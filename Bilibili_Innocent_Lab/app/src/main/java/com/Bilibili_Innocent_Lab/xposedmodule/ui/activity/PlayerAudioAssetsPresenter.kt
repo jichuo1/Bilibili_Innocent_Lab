@@ -1,7 +1,9 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.ui.activity
 
+import android.app.Dialog
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.view.View
 import android.widget.LinearLayout
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -14,7 +16,11 @@ import io.github.jichuo1.meguviz.android.extensions.toast
 
 private val audioPluginUiExecutor = ShutdownSafeExecutor("bil-audio-plugin-ui")
 
-internal fun MainActivity.addAudioAssetControls(body: LinearLayout) {
+internal fun MainActivity.addAudioAssetControls(
+    body: LinearLayout,
+    parentDialog: Dialog? = null,
+    parentContainer: View? = null
+) {
     val density = resources.displayMetrics.density
     fun gap(dp: Int) = LinearLayout.LayoutParams(-1, -2).apply { topMargin = (dp * density).toInt() }
     fun copyText(value: String) {
@@ -50,12 +56,18 @@ internal fun MainActivity.addAudioAssetControls(body: LinearLayout) {
         }
     }
 
-    action(R.string.player_audio_plugin_open_manager, filled = true) {
-        runCatching {
-            startActivity(DiagnosticsActivity.openPluginManagerIntent(this))
-        }.onFailure {
-            toast(getString(R.string.player_audio_plugin_open_failed))
-        }
+    var openManagerButton: View? = null
+    openManagerButton = action(R.string.player_audio_plugin_open_manager, filled = true) {
+        openPluginQuickPanel(
+            highlightPluginId = OFFICIAL_AUDIO_ORT_PLUGIN_ID,
+            morphAnchorBounds = openManagerButton?.let(::modalAnchorBounds),
+            coverBounds = if (parentDialog != null && parentContainer != null) {
+                modalSurfaceBounds(parentDialog, parentContainer)
+            } else {
+                null
+            },
+            onDismissed = { refreshStatus() }
+        )
     }
     action(R.string.player_audio_plugin_refresh) {
         refreshStatus()

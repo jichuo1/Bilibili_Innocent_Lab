@@ -41,7 +41,12 @@ class FoldableAdaptiveLayoutContractTest {
         assertTrue(presentModal.contains("usableWindowSizePx()"))
         assertTrue(presentModal.contains("AdaptiveWindowLayout.bubbleMaxWidthPx("))
 
-        for (fileName in listOf("DiagnosticsActivity.kt", "SettingsBackupActivity.kt", "FreeCopyActivity.kt")) {
+        for (fileName in listOf(
+            "DiagnosticsActivity.kt",
+            "SettingsBackupActivity.kt",
+            "FreeCopyActivity.kt",
+            "PluginManagerActivity.kt"
+        )) {
             val code = SourceContract.read("ui/activity/$fileName")
             assertTrue("$fileName 应接入 AdaptiveWindowLayout 居中与断点策略", code.contains("AdaptiveWindowLayout."))
             assertTrue("$fileName 应在重建时保存滚动偏移", code.contains("override fun onSaveInstanceState("))

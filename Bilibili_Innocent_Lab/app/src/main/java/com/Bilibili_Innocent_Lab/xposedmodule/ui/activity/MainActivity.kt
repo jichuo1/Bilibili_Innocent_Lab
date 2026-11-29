@@ -161,8 +161,14 @@ import android.app.Dialog
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.RippleDrawable
 import android.view.ViewGroup
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.diagnostics.PluginRuntimeDiagnosticsSnapshot
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.ui.PluginManagementDialogController
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.ui.PluginModalHost
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostReceiptClient
+import com.Bilibili_Innocent_Lab.xposedmodule.ui.theme.MonetColors
 import android.widget.FrameLayout as NativeFrameLayout
 import android.widget.EditText as NativeEditText
 import android.widget.LinearLayout as NativeLinearLayout
@@ -289,6 +295,104 @@ class MainActivity : SkinnedActivity() {
             }
             toast(getString(messageRes))
             recreate()
+        }
+    }
+
+    private var activePluginQuickDialog: Dialog? = null
+    private var pluginPickerOpen = false
+    private var pluginDiagnosticsQueryGen = 0L
+
+    private val openPluginDocumentLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        pluginPickerOpen = false
+        if (uri != null && !isFinishing && !isDestroyed) {
+            PluginManagementDialogController.handlePickedPackageUri(
+                host = pluginQuickPanelHost,
+                uri = uri,
+                diagnosticsSnapshot = null
+            )
+        }
+    }
+
+    private val pluginQuickPanelHost: PluginModalHost = object : PluginModalHost {
+        override val activity: SkinnedActivity
+            get() = this@MainActivity
+        override val monetColors: MonetColors
+            get() = this@MainActivity.monetColors
+        override val isLiquidSkinEffective: Boolean
+            get() = this@MainActivity.isModalLiquidSkinEffective
+        override val isMaterialYouSkinEffective: Boolean
+            get() = this@MainActivity.isModalMaterialYouSkinEffective
+        override val supportsFullPluginManagerShortcut: Boolean
+            get() = true
+
+        override fun skinCardBackground(color: Int, radiusDp: Float): Drawable =
+            this@MainActivity.skinCardBackground(color, radiusDp)
+
+        override fun skinModalBackground(color: Int, radiusDp: Float): Drawable =
+            this@MainActivity.modalSurfaceBackground(color, radiusDp)
+
+        override fun skinActionButton(view: NativeTextView, filled: Boolean, radiusDp: Float) =
+            this@MainActivity.skinActionButton(view, filled, radiusDp)
+
+        override fun skinStatusChip(view: NativeTextView, accent: Int, radiusDp: Float) =
+            this@MainActivity.skinStatusChip(view, accent, radiusDp)
+
+        override fun stylePreparedSkinControls(root: View) =
+            this@MainActivity.styleModalSkinControls(root)
+
+        override fun notifyPreparedSkinPositionChanged() =
+            this@MainActivity.notifyPreparedSkinPositionChanged()
+
+        override fun currentActiveDialog(): Dialog? =
+            activeConfirmDialog ?: activePluginQuickDialog
+
+        override fun onActiveDialogChanged(dialog: Dialog?) {
+            activePluginQuickDialog = dialog
+        }
+
+        override fun launchImportPluginPicker() {
+            if (pluginPickerOpen || isFinishing || isDestroyed) return
+            pluginPickerOpen = true
+            runCatching {
+                openPluginDocumentLauncher.launch(arrayOf("*/*"))
+            }.onFailure {
+                pluginPickerOpen = false
+                toast(PluginManagementDialogController.importPickerFailedMessage(this@MainActivity))
+            }
+        }
+
+        override fun openFullPluginManager(highlightPluginId: String?) {
+            launchPluginManager(highlightPluginId)
+        }
+
+        override fun presentModal(
+            dialog: Dialog,
+            container: BoundedModalContainer,
+            onDismissCleanup: () -> Unit,
+            onRequestDismiss: () -> Unit,
+            anchor: View?,
+            morphAnchorBounds: SettingsBackupMotionRect?,
+            coverBounds: SettingsBackupMotionRect?
+        ) {
+            presentModalDialog(
+                dialog = dialog,
+                container = container,
+                morphAnchor = anchor,
+                anchorStyle = AnchorStyle.CONTAINER,
+                morphAnchorBounds = morphAnchorBounds,
+                coverBounds = coverBounds,
+                onDismissed = onDismissCleanup
+            )
+        }
+
+        override fun dismissModal(
+            dialog: Dialog,
+            container: View,
+            afterDismiss: () -> Unit
+        ) {
+            dismissWithAnimation(dialog, container, afterDismiss)
         }
     }
 
@@ -593,6 +697,9 @@ class MainActivity : SkinnedActivity() {
     /** 设置备份入口及标题：用于跨 Activity 容器形变的来源坐标。 */
     internal var settingsBackupEntryView: View? = null
     internal var settingsBackupEntryTitleView: NativeTextView? = null
+    /** 插件管理入口及标题：用于跨 Activity 容器形变的来源坐标。 */
+    internal var pluginManagerEntryView: View? = null
+    internal var pluginManagerEntryTitleView: NativeTextView? = null
     internal var roamingCompatEnabled = false
     internal var noRootDesiredEnabled = false
     internal var predictiveBackEnabled = false
@@ -3460,6 +3567,46 @@ class MainActivity : SkinnedActivity() {
         suppressLegacyActivityTransition()
     }
 
+    internal fun launchPluginManager(highlightPluginId: String? = null) {
+        val card = pluginManagerEntryView
+        val title = pluginManagerEntryTitleView
+        val sourceWindow = findViewById<View>(Android_R.id.content)
+        if (card != null && title != null) {
+            PluginManagerTransitionOriginRegistry.register(card, title, sourceWindow)
+        }
+        val launchIntent = PluginManagerActivity.openIntent(this, highlightPluginId)
+        PluginManagerTransitionOriginRegistry.snapshot()?.putInto(launchIntent)
+        startActivity(launchIntent)
+        suppressLegacyActivityTransition()
+    }
+
+    internal fun openPluginQuickPanel(
+        highlightPluginId: String? = null,
+        anchor: View? = null,
+        morphAnchorBounds: SettingsBackupMotionRect? = null,
+        coverBounds: SettingsBackupMotionRect? = null,
+        onDismissed: (() -> Unit)? = null
+    ) {
+        if (isFinishing || isDestroyed) return
+        val token = ++pluginDiagnosticsQueryGen
+        PluginManagementDialogController.show(
+            host = pluginQuickPanelHost,
+            diagnosticsSnapshot = null,
+            highlightPluginId = highlightPluginId,
+            anchor = anchor,
+            morphAnchorBounds = morphAnchorBounds,
+            coverBounds = coverBounds,
+            onDismissed = onDismissed
+        )
+        HostReceiptClient.queryPluginDiagnostics(applicationContext, allowWake = false) { snapshot: PluginRuntimeDiagnosticsSnapshot? ->
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed && token == pluginDiagnosticsQueryGen) {
+                    PluginManagementDialogController.updateDiagnostics(snapshot)
+                }
+            }
+        }
+    }
+
     internal fun launchDiagnostics() {
         val entry = diagnosticsEntryView
         val title = diagnosticsEntryTitleView
@@ -3613,6 +3760,13 @@ class MainActivity : SkinnedActivity() {
         portraitContentFilterSummaryView = null
         videoRelateFilterSummaryView = null
         liquidBackgroundSummaryView = null
+        pluginDiagnosticsQueryGen++
+        PluginManagementDialogController.clearIfHostDestroyed(this)
+        activePluginQuickDialog?.dismiss()
+        activePluginQuickDialog = null
+        PluginManagerTransitionOriginRegistry.clear(pluginManagerEntryView)
+        pluginManagerEntryView = null
+        pluginManagerEntryTitleView = null
         SettingsBackupTransitionOriginRegistry.clear(settingsBackupEntryView)
         settingsBackupEntryView = null
         settingsBackupEntryTitleView = null
@@ -4251,6 +4405,7 @@ class MainActivity : SkinnedActivity() {
                         gravity = Gravity.CENTER
                         updatePadding(vertical = 8.dp)
                         background = roundedColor(monetColors.tertiary)
+                        foreground = selfRippleBackground(15f)
                         isClickable = true
                         isFocusable = true
                         isVisible = false
@@ -4434,6 +4589,8 @@ class MainActivity : SkinnedActivity() {
                         activationPageCard(this)
                         settingsBackupEntryCard(this)
                         space(key = "module:backup-gap", lparams = params(height = 10.dp))
+                        pluginManagerEntryCard(this)
+                        space(key = "module:plugin-gap", lparams = params(height = 10.dp))
                     }
                 },
                 {

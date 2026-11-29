@@ -131,6 +131,88 @@ internal fun MainActivity.settingsBackupEntryCard(scope: LinearSettingsScope) = 
     }
 }
 
+/** 插件管理入口卡片：点击后经容器形变展开独立插件管理二级页。 */
+internal fun MainActivity.pluginManagerEntryCard(scope: LinearSettingsScope) = with(scope) {
+    linearLayout(key = "SettingsCardSections:plugin-entry",
+        lparams = params(widthMatchParent = true) {
+            updateMargins(horizontal = 15.dp)
+        },
+        init = {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = skinCardBackground(monetColors.surfaceVariant)
+            foreground = selfRippleBackground(15f)
+            updatePadding(horizontal = 15.dp, vertical = 14.dp)
+            isClickable = true
+            isFocusable = true
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            pluginManagerEntryView = this
+            contentDescription = buildString {
+                append(stringResource(R.string.plugin_manager_entry_title))
+                append(". ")
+                append(stringResource(R.string.plugin_manager_entry_summary))
+            }
+            setOnClickListener {
+                launchPluginManager()
+            }
+        }
+    ) {
+        imageView(key = "SettingsCardSections:plugin-icon",
+            lparams = params(22.dp, 22.dp) {
+                marginEnd = 12.dp
+            }
+        ) {
+            setImageResource(R.drawable.ic_plugin_manager)
+            imageTintList = stateColorResource(R.color.colorTextGray)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        linearLayout(key = "SettingsCardSections:plugin-text-col",
+            lparams = params {
+                weight = 1f
+            },
+            init = {
+                orientation = LinearLayout.VERTICAL
+                importantForAccessibility =
+                    View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            }
+        ) {
+            textView(key = "SettingsCardSections:plugin-title", lparams = params(widthMatchParent = true)) {
+                pluginManagerEntryTitleView = this
+                text = stringResource(R.string.plugin_manager_entry_title)
+                textColor = colorResource(R.color.colorTextGray)
+                textSize = 15f
+                setTypeface(typeface, Typeface.BOLD)
+                post {
+                    val card = pluginManagerEntryView ?: return@post
+                    val sourceWindow = findViewById<View>(Android_R.id.content)
+                    PluginManagerTransitionOriginRegistry.register(
+                        card,
+                        this,
+                        sourceWindow
+                    )
+                }
+            }
+            textView(key = "SettingsCardSections:plugin-summary",
+                lparams = params(widthMatchParent = true) {
+                    topMargin = 4.dp
+                }
+            ) {
+                alpha = 0.68f
+                text = stringResource(R.string.plugin_manager_entry_summary)
+                textColor = colorResource(R.color.colorTextDark)
+                textSize = 12f
+            }
+        }
+        textView(key = "SettingsCardSections:plugin-chevron", lparams = params(28.dp, 40.dp)) {
+            gravity = Gravity.CENTER
+            text = "›"
+            textColor = colorResource(R.color.colorTextGray)
+            textSize = 24f
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+    }
+}
+
 /** 净化设置卡片；进阶子分区的分类标题在此注册 marker，顺序必须与 AdvancedSettingsCategory 一致。 */
 internal fun MainActivity.purifySettingsCard(scope: LinearSettingsScope) = with(scope) {
     linearLayout(key = "SettingsCardSections:138",
@@ -386,6 +468,9 @@ internal fun MainActivity.purifySettingsCard(scope: LinearSettingsScope) = with(
                 init = {
                     gravity = Gravity.CENTER or Gravity.START
                     updatePadding(vertical = 10.dp)
+                    background = selfRippleBackground(10f)
+                    isClickable = true
+                    isFocusable = true
                     setOnClickListener { toggleSecondaryMenu(SettingsSearchSection.PURIFICATION_ADVANCED) }
                 }
             ) {
@@ -602,6 +687,9 @@ internal fun MainActivity.enhancementSettingsCard(
                 init = {
                     gravity = Gravity.CENTER or Gravity.START
                     updatePadding(vertical = 10.dp)
+                    background = selfRippleBackground(10f)
+                    isClickable = true
+                    isFocusable = true
                     setOnClickListener { toggleSecondaryMenu(SettingsSearchSection.ENHANCEMENT_ADVANCED) }
                 }
             ) {

@@ -199,6 +199,8 @@ class DiagnosticsActivity : SkinnedActivity(),
             get() = this@DiagnosticsActivity.isLiquidSkinEffective
         override val isMaterialYouSkinEffective: Boolean
             get() = this@DiagnosticsActivity.isMaterialYouSkinEffective
+        override val supportsFullPluginManagerShortcut: Boolean
+            get() = true
 
         override fun skinCardBackground(color: Int, radiusDp: Float): Drawable =
             this@DiagnosticsActivity.skinCardBackground(color, radiusDp)
@@ -226,6 +228,14 @@ class DiagnosticsActivity : SkinnedActivity(),
             if (closed && !isFinishing && !isDestroyed) {
                 refreshPluginOverviewSummary(latestPluginDiagnostics)
             }
+        }
+
+        override fun installModalScrollStretch(scrollTarget: View, isStretchAllowed: () -> Boolean): View? =
+            this@DiagnosticsActivity.installPreparedLiquidStretch(scrollTarget, isStretchAllowed)
+
+        override fun openFullPluginManager(highlightPluginId: String?) {
+            if (isFinishing || isDestroyed) return
+            startActivity(PluginManagerActivity.openIntent(this@DiagnosticsActivity, highlightPluginId))
         }
 
         override fun launchImportPluginPicker() {
@@ -362,7 +372,7 @@ class DiagnosticsActivity : SkinnedActivity(),
             allowLaunchOriginForExit = allowLaunchOriginForExit,
             destinationTitle = { toolbarTitleView },
             isBusinessBlocked = { exportRunning || pickerOpen || activeDialog != null },
-            onMotionStarted = ::finishPageStretch,
+            onMotionStarted = ::onMotionStarted,
             onExpanded = ::onMotionExpanded,
             resolveGeometry = { resolveMotionGeometry(it) },
             hasLaunchOrigin = { launchOrigin != null || DiagnosticsTransitionOriginRegistry.snapshot() != null }
@@ -441,7 +451,13 @@ class DiagnosticsActivity : SkinnedActivity(),
         ViewCompat.requestApplyInsets(motionHost)
     }
 
+    private fun onMotionStarted() {
+        motionHost.followScreenCorners = true
+        finishPageStretch()
+    }
+
     private fun onMotionExpanded() {
+        motionHost.followScreenCorners = false
         installPageStretch()
         pendingScreenState?.let { state ->
             pendingScreenState = null
@@ -688,11 +704,11 @@ class DiagnosticsActivity : SkinnedActivity(),
         content.removeAllViews()
         content.addView(card().apply {
             addView(titleText(getString(R.string.diagnostics_collection_failed)), linearMatch())
-            addView(actionButton(
+            addView(actionButtonRow(actionButton(
                 getString(R.string.diagnostics_refresh),
                 getString(R.string.diagnostics_refresh),
                 ::beginManualRefresh
-            ), linearWrap().apply { topMargin = 12.dp })
+            )), linearMatch().apply { topMargin = 12.dp })
         }, cardParams())
         content.addView(pluginManagementCard(), cardParams())
         refreshPluginOverviewSummary(latestPluginDiagnostics)
@@ -707,9 +723,9 @@ class DiagnosticsActivity : SkinnedActivity(),
         pluginSummaryView = summaryView
         addView(summaryView, linearMatch().apply { topMargin = 6.dp })
         val buttonLabel = PluginManagementDialogController.entryCardButtonLabel(this@DiagnosticsActivity)
-        addView(actionButton(buttonLabel, buttonLabel) {
+        addView(actionButtonRow(actionButton(buttonLabel, buttonLabel) {
             openPluginManager()
-        }, linearWrap().apply { topMargin = 10.dp })
+        }), linearMatch().apply { topMargin = 10.dp })
     }
 
     private fun refreshPluginOverviewSummary(pluginSnapshot: PluginRuntimeDiagnosticsSnapshot?) {
@@ -750,12 +766,12 @@ class DiagnosticsActivity : SkinnedActivity(),
             content.addView(card().apply {
                 addView(titleText(getString(R.string.npatch_support_title)), linearMatch())
                 addView(bodyText(getString(R.string.npatch_support_description)), linearMatch())
-                addView(actionButton(getString(R.string.npatch_support_export), getString(R.string.npatch_support_export)) {
+                addView(actionButtonRow(actionButton(getString(R.string.npatch_support_export), getString(R.string.npatch_support_export)) {
                     if (!exportRunning && !pickerOpen) showExportPreview(supportBundle = true)
                 }.apply {
                     supportExportButton = this
                     isEnabled = !exportRunning
-                }, linearWrap())
+                }), linearMatch())
             }, cardParams())
         }
 
@@ -821,22 +837,22 @@ class DiagnosticsActivity : SkinnedActivity(),
             if (snapshot.inputs.nPatchEnvironment?.patch?.mode == com.Bilibili_Innocent_Lab.xposedmodule.runtime.noroot.NPatchMode.MANAGER) {
                 content.addView(card().apply {
                     addView(bodyText(getString(R.string.npatch_module_recover_manager)), linearMatch())
-                    addView(actionButton(getString(R.string.npatch_open_manager), getString(R.string.npatch_open_manager)) {
+                    addView(actionButtonRow(actionButton(getString(R.string.npatch_open_manager), getString(R.string.npatch_open_manager)) {
                         val intent = FrameworkManagerLauncher.resolvePackage(this@DiagnosticsActivity, "top.nkbe.npatch")
                         if (intent == null || runCatching { startActivity(intent) }.isFailure) {
                             Toast.makeText(this@DiagnosticsActivity, R.string.npatch_manager_launch_failed, Toast.LENGTH_LONG).show()
                         }
-                    }, linearWrap())
+                    }), linearMatch())
                 }, cardParams())
             }
             if (com.Bilibili_Innocent_Lab.xposedmodule.BuildConfig.DEBUG && snapshot.inputs.nPatchEnvironment?.patch?.markerPresent == true) {
                 content.addView(card().apply {
                     addView(bodyText(getString(R.string.npatch_test_crash_explanation)), linearMatch())
-                    addView(actionButton(getString(R.string.npatch_test_crash), getString(R.string.npatch_test_crash)) {
+                    addView(actionButtonRow(actionButton(getString(R.string.npatch_test_crash), getString(R.string.npatch_test_crash)) {
                         runCatching {
                             com.Bilibili_Innocent_Lab.xposedmodule.runtime.noroot.NPatchProcessDiagnostics.requestTestCrash(applicationContext)
                         }
-                    }, linearWrap())
+                    }), linearMatch())
                 }, cardParams())
             }
             val restoreY = pendingRestoreScrollY
@@ -898,6 +914,7 @@ class DiagnosticsActivity : SkinnedActivity(),
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.TOP
             setPadding(15.dp, 14.dp, 15.dp, 14.dp)
+            enablePassiveElasticCard(this, 10f)
             addView(View(this@DiagnosticsActivity).apply {
                 background = severityDot(item.severity)
             }, LinearLayout.LayoutParams(10.dp, 10.dp).apply {
@@ -1350,6 +1367,11 @@ class DiagnosticsActivity : SkinnedActivity(),
             },
             onRequestDismiss = {
                 dismissExportPreviewDialog(dialog, container)
+            },
+            installScrollStretch = { target ->
+                installPreparedLiquidStretch(target) {
+                    dialog.isShowing && !isFinishing && !isDestroyed
+                }
             }
         )
     }
@@ -1373,12 +1395,13 @@ class DiagnosticsActivity : SkinnedActivity(),
                 (18 * density).toInt(),
                 (10 * density).toInt()
             )
+            val radiusPx = 20 * density
             val mask = RecipeDrawable.forView(this, mask20Recipe)
             val content = RecipeDrawable.forView(
                 this,
                 if (filled) filledModalButtonRecipe(monetColors.primary) else transparent20Recipe
             )
-            background = RippleDrawable(
+            background = object : RippleDrawable(
                 ColorStateList.valueOf(
                     ColorUtils.setAlphaComponent(
                         if (filled) monetColors.onPrimary else getColor(R.color.colorTextGray),
@@ -1387,7 +1410,12 @@ class DiagnosticsActivity : SkinnedActivity(),
                 ),
                 content,
                 mask
-            )
+            ) {
+                override fun getOutline(outline: Outline) {
+                    if (bounds.isEmpty) outline.setEmpty()
+                    else outline.setRoundRect(bounds, radiusPx)
+                }
+            }
             skinActionButton(this, filled)
             isClickable = true
             isFocusable = true
@@ -1467,10 +1495,16 @@ class DiagnosticsActivity : SkinnedActivity(),
         return RecipeDrawable.forView(this, recipes[severityTone(severity).ordinal])
     }
 
+    private fun actionButtonRow(button: View) = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        addView(button, linearWrap())
+    }
+
     private fun card(padding: Int = 16.dp) = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(padding, padding, padding, padding)
         background = skinCardBackground(monetColors.surfaceVariant)
+        if (padding > 0) enablePassiveElasticCard(this, 15f)
     }
 
     private fun titleText(value: String) = TextView(this).apply {
@@ -1512,11 +1546,17 @@ class DiagnosticsActivity : SkinnedActivity(),
         } else {
             transparent14Recipe to mask14Recipe
         }
-        return RippleDrawable(
+        val radiusPx = radiusDp * resources.displayMetrics.density
+        return object : RippleDrawable(
             ColorStateList.valueOf(ColorUtils.setAlphaComponent(monetColors.primary, 0x28)),
             RecipeDrawable.forView(this, contentRecipe),
             RecipeDrawable.forView(this, maskRecipe)
-        )
+        ) {
+            override fun getOutline(outline: Outline) {
+                if (bounds.isEmpty) outline.setEmpty()
+                else outline.setRoundRect(bounds, radiusPx)
+            }
+        }
     }
 
     private fun cardParams(top: Int = 8.dp) = LinearLayout.LayoutParams(matchParent, wrapContent).apply {

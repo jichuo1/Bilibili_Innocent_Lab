@@ -1829,4 +1829,8 @@
     <string name="highlights_player_frame_mode">新增“强制指定插帧方式”开关与 GPU 能力感知选择面板：仅显示当前设备受支持的插帧路径，并在开启强制模式后禁止按帧数门槛自动回退。</string>
     <string name="highlights_system_environment_detection">兼容实验区新增“阻止检测系统环境”开关：仅对已适配的宿主本地 Root / Hook 检测结果返回干净副本，不改变设备真实状态或其它环境字段。</string>
     <string name="highlights_host_predictive_back">兼容实验区新增“强制启用宿主预见式返回”开关：在 Android 13+（推荐 14+）上为符合条件的哔哩哔哩标准页面开启系统预见式返回手势动画，自定义返回页面保持原行为。</string>
+    <string name="plugin_manager_title">插件管理</string>
+    <string name="plugin_manager_entry_title">插件管理</string>
+    <string name="plugin_manager_entry_summary">安装、启停、设置与校验独立功能插件（.bilp）</string>
+    <string name="plugin_manager_back">返回</string>
 </resources>

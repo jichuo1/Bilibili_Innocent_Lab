@@ -45,7 +45,7 @@ class SkinSurfaceAndMaterialWiringContractTest {
         for (dark in listOf(false, true)) {
             assertTrue(DiagnosticsEntryVisualSpec.scrimAlpha(dark) in 1..255)
         }
-        for (name in listOf("SettingsBackupActivity", "DiagnosticsActivity")) {
+        for (name in listOf("SettingsBackupActivity", "DiagnosticsActivity", "PluginManagerActivity")) {
             val hostActivity = SourceContract.read("ui/activity/$name.kt")
             assertTrue(name, hostActivity.contains("motionHost.setMotionSurfaceBackground("))
             assertTrue(name, hostActivity.contains("skinMotionSurfaceBackground("))
@@ -142,6 +142,8 @@ class SkinSurfaceAndMaterialWiringContractTest {
         val backup = SourceContract.read("ui/activity/SettingsBackupActivity.kt")
         assertTrue(backup.contains("skinActionButton(this, filled = true, radiusDp = 14f)"))
         assertTrue(backup.contains("skinActionButton(this, filled = false, radiusDp = 14f)"))
+        val pluginManager = SourceContract.read("ui/activity/PluginManagerActivity.kt")
+        assertTrue(pluginManager.contains("skinActionButton(this, filled = filled, radiusDp = 14f)"))
 
         val settingsPage = SettingsUiSource.settingsPage()
         assertTrue(settingsPage.contains("skinUpdateBadge(this)"))

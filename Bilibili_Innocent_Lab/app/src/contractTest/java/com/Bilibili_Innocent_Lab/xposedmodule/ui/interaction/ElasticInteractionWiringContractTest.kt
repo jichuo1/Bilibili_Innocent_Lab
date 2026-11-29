@@ -30,12 +30,15 @@ class ElasticInteractionWiringContractTest {
     @Test
     fun expandableHeadersAndActivationCardParticipateWithRoundedSelfRipples() {
         for (anchor in listOf(
+            "setOnClickListener { toggleSecondaryMenu(SettingsSearchSection.PURIFICATION_ADVANCED) }",
+            "setOnClickListener { toggleSecondaryMenu(SettingsSearchSection.ENHANCEMENT_ADVANCED) }",
             "setOnClickListener { toggleSecondaryMenu(SettingsSearchSection.APPEARANCE) }",
             "setOnClickListener { toggleSecondaryMenu(SettingsSearchSection.COMPATIBILITY) }"
         )) {
             val block = headerInitBefore(anchor)
             assertFalse(anchor, block.contains("EXCLUDED_TAG"))
             assertTrue(anchor, block.contains("background = selfRippleBackground(10f)"))
+            assertTrue(anchor, block.contains("isClickable = true"))
         }
 
         val advancedHeader = SettingsUiSource.function("advancedCategoryScope")
@@ -78,6 +81,7 @@ class ElasticInteractionWiringContractTest {
         assertFalse(diagnosticsRipple.contains("toDrawable()"))
         assertTrue(diagnosticsRipple.contains("RecipeDrawable.forView(this, contentRecipe)"))
         assertTrue(diagnosticsRipple.contains("RecipeDrawable.forView(this, maskRecipe)"))
+        assertTrue(diagnosticsRipple.contains("override fun getOutline(outline: Outline)"))
         for (recipe in listOf("transparent14Recipe", "mask14Recipe", "transparent20Recipe", "mask20Recipe")) {
             assertTrue(
                 recipe,
@@ -111,5 +115,64 @@ class ElasticInteractionWiringContractTest {
                 "typealias ElasticInteractionController = com.lumen.coacervation.engine.interaction.ElasticInteractionController"
             )
         )
+    }
+
+    @Test
+    fun modalsSecondaryActivitiesCheckBoxesAndCardsPreserveElasticInteraction() {
+        val modalPresenter = SourceContract.read("ui/activity/ModalPresenter.kt")
+        val centered = KotlinSourceScanner.functions(modalPresenter, "presentCenteredDialog").single()
+        assertTrue(centered.contains("activity.clearPreparedElasticInteractions()"))
+        assertTrue(centered.contains("container.tag = ElasticInteractionController.CONTAINER_TAG"))
+        assertTrue(centered.contains("protectInsetModalScrollViewport("))
+        assertTrue(centered.contains("protectInsetModalScrollViewports(container)"))
+        val sized = KotlinSourceScanner.functions(modalPresenter, "presentSizedModalDialog").single()
+        assertTrue(sized.contains("ModalPresenter.protectInsetModalScrollViewport(container, target, viewport)"))
+        assertTrue(sized.contains("ModalPresenter.protectInsetModalScrollViewports(container)"))
+
+        val skinned = SourceContract.read("ui/skin/activity/SkinnedActivity.kt")
+        val pass = KotlinSourceScanner.functions(skinned, "stylePreparedSkinControls").single()
+        val checkBoxBranch = pass.after("is CheckBox -> {").before("is EditText ->")
+        assertFalse("CheckBox must retain rounded ripple surface", checkBoxBranch.contains("view.background = null"))
+        assertTrue(checkBoxBranch.contains("replaceControlBackground(view, skinSelfRippleBackground(10f))"))
+        assertTrue(pass.after("is EditText -> {").contains("is android.widget.RadioButton -> {"))
+        assertTrue(skinned.contains("fun clearPreparedElasticInteractions()"))
+        val passiveHelper = KotlinSourceScanner.functions(skinned, "enablePassiveElasticCard").single()
+        assertTrue(passiveHelper.contains("view.foreground = skinSelfRippleBackground(radiusDp)"))
+        assertTrue(passiveHelper.contains("view.isClickable = true"))
+
+        for (page in listOf("DiagnosticsActivity", "SettingsBackupActivity", "PluginManagerActivity")) {
+            val code = SourceContract.read("ui/activity/$page.kt")
+            assertTrue(
+                "$page must clear followScreenCorners once settled expanded",
+                KotlinSourceScanner.functions(code, "onMotionExpanded").single()
+                    .contains("motionHost.followScreenCorners = false")
+            )
+            assertTrue(
+                "$page must re-enable followScreenCorners while morphing",
+                KotlinSourceScanner.functions(code, "onMotionStarted").single()
+                    .contains("motionHost.followScreenCorners = true")
+            )
+        }
+
+        val favoritesRender = KotlinSourceScanner.functions(
+            SourceContract.read("ui/activity/SettingsHomePresenter.kt"),
+            "renderFavorites"
+        ).single()
+        assertTrue(favoritesRender.contains("card.foreground = activity.selfRippleBackground(18f)"))
+        assertTrue(favoritesRender.contains("card.isClickable = true"))
+
+        val freeCopy = SourceContract.read("ui/activity/FreeCopyActivity.kt")
+        assertTrue(freeCopy.contains("tag = ElasticInteractionController.CONTAINER_TAG"))
+        assertTrue(freeCopy.contains("background = skinSelfRippleBackground(24f)"))
+
+        for (path in listOf(
+            "plugin/ui/PluginManagementDialogController.kt",
+            "plugin/ui/PluginInstallPreviewDialog.kt"
+        )) {
+            val code = SourceContract.read(path)
+            assertTrue("$path misses clipToPadding = false", code.contains("clipToPadding = false"))
+            assertTrue("$path misses enablePassiveElasticCard", code.contains("enablePassiveElasticCard("))
+            assertTrue("$path misses rounded RippleDrawable outline", code.contains("override fun getOutline(outline: Outline)"))
+        }
     }
 }

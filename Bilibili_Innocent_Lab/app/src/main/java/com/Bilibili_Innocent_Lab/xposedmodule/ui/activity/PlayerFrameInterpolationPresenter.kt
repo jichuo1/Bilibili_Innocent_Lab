@@ -186,16 +186,17 @@ internal fun MainActivity.playerFrameInterpolationSettingsRows(
         var latestPluginSnapshot: MediaPluginStatusSnapshot? = null
         var modeSummary: NativeTextView? = null
         var summary: NativeTextView? = null
+        var refreshPluginAndCapabilitiesAction: (() -> Unit)? = null
 
         fun isPluginReadyState(state: MediaPluginUiState?): Boolean =
             state == MediaPluginUiState.READY || state == MediaPluginUiState.INSTALLED_RESTART_REQUIRED
 
-        fun openPluginManagerAction() {
-            runCatching {
-                startActivity(DiagnosticsActivity.openPluginManagerIntent(this@playerFrameInterpolationSettingsRows))
-            }.onFailure {
-                toast(getString(R.string.player_audio_plugin_open_failed))
-            }
+        fun openPluginManagerAction(anchor: View? = null) {
+            openPluginQuickPanel(
+                highlightPluginId = OFFICIAL_RIFE_PLUGIN_ID,
+                anchor = anchor,
+                onDismissed = { refreshPluginAndCapabilitiesAction?.invoke() }
+            )
         }
 
         fun refreshModeSummary() {
@@ -282,7 +283,7 @@ internal fun MainActivity.playerFrameInterpolationSettingsRows(
                     }
                     val caps = gpuCapabilities
                     if (caps == null) {
-                        openPluginManagerAction()
+                        openPluginManagerAction(anchor)
                         return@setOnClickListener
                     }
                     showFrameInterpolationModeDialog(
@@ -294,7 +295,7 @@ internal fun MainActivity.playerFrameInterpolationSettingsRows(
                             configuredMode = value
                             refreshModeSummary()
                         },
-                        onRequestDownloadModel = { openPluginManagerAction() }
+                        onRequestDownloadModel = { openPluginManagerAction(anchor) }
                     )
                 }
             }
@@ -349,6 +350,7 @@ internal fun MainActivity.playerFrameInterpolationSettingsRows(
                 }
             }
         }
+        refreshPluginAndCapabilitiesAction = ::refreshStatusAndCapabilities
 
         var observedPrefs: SharedPreferences? = null
         val modePrefListener = SharedPreferences.OnSharedPreferenceChangeListener { source, changedKey ->
@@ -416,9 +418,9 @@ internal fun MainActivity.playerFrameInterpolationSettingsRows(
                 isClickable = true
                 isFocusable = true
                 bindSettingDependency(this, SettingsDependencies.FRAME_MODEL)
-                setOnClickListener {
+                setOnClickListener { anchor ->
                     if (!isEnabled) return@setOnClickListener
-                    openPluginManagerAction()
+                    openPluginManagerAction(anchor)
                 }
             }
         ) {

@@ -1829,4 +1829,8 @@
     <string name="highlights_player_frame_mode">新增「強制指定插幀方式」開關與 GPU 能力感知選擇面板：僅顯示目前裝置支援的插幀路徑，並在開啟強制模式後禁止依影格率門檻自動回退。</string>
     <string name="highlights_system_environment_detection">相容實驗區新增「阻止偵測系統環境」開關：僅對已適配的宿主本地 Root / Hook 偵測結果返回乾淨副本，不改變裝置真實狀態或其他環境欄位。</string>
     <string name="highlights_host_predictive_back">相容實驗區新增「強制啟用宿主預測式返回」開關：在 Android 13+（建議 14+）上為符合條件的嗶哩嗶哩標準頁面開啟系統預測式返回手勢動畫，自訂返回頁面保持原行為。</string>
+    <string name="plugin_manager_title">外掛管理</string>
+    <string name="plugin_manager_entry_title">外掛管理</string>
+    <string name="plugin_manager_entry_summary">安裝、啟停、設定與驗證獨立功能外掛（.bilp）</string>
+    <string name="plugin_manager_back">返回</string>
 </resources>

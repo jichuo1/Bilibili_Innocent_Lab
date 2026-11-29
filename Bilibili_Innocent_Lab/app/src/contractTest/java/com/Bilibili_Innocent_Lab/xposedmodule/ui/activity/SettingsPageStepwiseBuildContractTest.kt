@@ -94,6 +94,7 @@ class SettingsPageStepwiseBuildContractTest {
         val module = plan.after("4 -> listOf(").before("else -> error")
         val order = listOf(
             "activationPageCard(this)", "settingsBackupEntryCard(this)", "module:backup-gap",
+            "pluginManagerEntryCard(this)", "module:plugin-gap",
             "experimentalFeaturesCard(this, ::uiSettings)", "module:experimental-gap", "logSettingsCard(this)", "module:log-gap",
             "about-module\"", "module:about-gap", "about-module-extension"
         )

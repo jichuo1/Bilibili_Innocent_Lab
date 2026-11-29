@@ -124,7 +124,7 @@ class SkinMotionAndScrollRefreshContractTest {
             .before("protected fun clearElasticInteractions()")
         assertTrue(dispatch.contains("lumen.onDispatchTouchEvent(event)"))
 
-        for (name in listOf("SettingsBackupActivity", "DiagnosticsActivity")) {
+        for (name in listOf("SettingsBackupActivity", "DiagnosticsActivity", "PluginManagerActivity")) {
             val activity = SourceContract.read("ui/activity/$name.kt")
             assertTrue(name, activity.contains("LiquidStaticBackdropHost {"))
         }
@@ -176,5 +176,7 @@ class SkinMotionAndScrollRefreshContractTest {
             .after("liquidStretchViewport = liquidStretchScrollTarget?.let")
             .before("override fun onDestroy()")
         assertTrue(freeCopy.contains("bindPreparedSkinScrollHost(it)"))
+        val pluginManager = SourceContract.read("ui/activity/PluginManagerActivity.kt")
+        assertTrue(KotlinSourceScanner.functions(pluginManager, "buildRoot").single().contains("bindPreparedSkinScrollHost(scroll)"))
     }
 }

@@ -216,6 +216,11 @@
             android:exported="false"
             android:theme="@style/Theme.DiagnosticsTransition" />
 
+        <activity
+            android:name=".ui.activity.PluginManagerActivity"
+            android:exported="false"
+            android:theme="@style/Theme.PluginManagerTransition" />
+
         <activity-alias
             android:name=".Home"
             android:exported="true"

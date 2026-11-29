@@ -78,7 +78,7 @@ private fun MainActivity.showAudioRescueDialog(anchor: View, onSaved: () -> Unit
         updatePadding(horizontal = dp(12), vertical = dp(14))
     }
     body.addView(createModalTip(getString(R.string.player_audio_scope)))
-    addAudioAssetControls(body)
+    addAudioAssetControls(body, dialog, container)
     // Engine standard controls: MaterialSwitch for each option, the sliding selection for the channel mode,
     // the shared tip line and action buttons. No raw CheckBox / RadioButton / text-as-button rows.
     fun option(key: String, title: Int, tip: Int, top: Int): MaterialSwitch {

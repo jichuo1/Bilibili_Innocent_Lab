@@ -29,7 +29,7 @@ class SecondaryActivityWiringContractTest {
 
     @Test
     fun secondaryActivityMotionHostsWireControllerSkinNotifyGuardsAndCleanup() {
-        for (page in listOf("SettingsBackupActivity", "DiagnosticsActivity")) {
+        for (page in listOf("SettingsBackupActivity", "DiagnosticsActivity", "PluginManagerActivity")) {
             val code = SourceContract.read("ui/activity/$page.kt")
             assertTrue(page, code.contains("motionController = ContainerMorphController("))
             assertTrue(page, code.contains("motionController.start(savedInstanceState == null)"))
@@ -45,5 +45,9 @@ class SecondaryActivityWiringContractTest {
         val backup = SourceContract.read("ui/activity/SettingsBackupActivity.kt")
         assertTrue(backup.contains("busy || pickerOpen || page == Page.WORKING"))
         assertTrue(backup.contains("motionHost.registerNavigationBack(this)"))
+
+        val pluginManager = SourceContract.read("ui/activity/PluginManagerActivity.kt")
+        assertTrue(pluginManager.contains("pickerOpen || activeDialog != null"))
+        assertTrue(pluginManager.contains("motionHost.registerNavigationBack(this)"))
     }
 }

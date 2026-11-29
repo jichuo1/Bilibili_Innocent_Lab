@@ -6,6 +6,7 @@ import android.app.Dialog
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.Outline
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.RippleDrawable
@@ -74,6 +75,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.BoundedModalContainer
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.DiagnosticStatusPalette
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.DiagnosticStatusTone
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.ModalPresenter
+import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.SettingsBackupMotionRect
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.usableWindowSizePx
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.skin.activity.SkinnedActivity
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.theme.MonetColors
@@ -109,6 +111,8 @@ internal interface PluginModalHost {
     val monetColors: MonetColors
     val isLiquidSkinEffective: Boolean
     val isMaterialYouSkinEffective: Boolean
+    val supportsFullPluginManagerShortcut: Boolean
+        get() = false
     fun skinCardBackground(color: Int, radiusDp: Float = 15f): Drawable
     fun skinModalBackground(color: Int, radiusDp: Float = 28f): Drawable
     fun skinActionButton(view: TextView, filled: Boolean, radiusDp: Float = 20f)
@@ -118,6 +122,48 @@ internal interface PluginModalHost {
     fun currentActiveDialog(): Dialog?
     fun onActiveDialogChanged(dialog: Dialog?)
     fun launchImportPluginPicker()
+    fun openFullPluginManager(highlightPluginId: String? = null) {}
+    fun installModalScrollStretch(scrollTarget: View, isStretchAllowed: () -> Boolean): View? = null
+
+    fun presentModal(
+        dialog: Dialog,
+        container: BoundedModalContainer,
+        onDismissCleanup: () -> Unit,
+        onRequestDismiss: () -> Unit,
+        anchor: View? = null,
+        morphAnchorBounds: SettingsBackupMotionRect? = null,
+        coverBounds: SettingsBackupMotionRect? = null
+    ) {
+        ModalPresenter.presentCenteredDialog(
+            activity = activity,
+            dialog = dialog,
+            container = container,
+            isMaterialYouSkin = isMaterialYouSkinEffective,
+            styleControls = ::stylePreparedSkinControls,
+            notifyPositionChanged = ::notifyPreparedSkinPositionChanged,
+            onDismissCleanup = onDismissCleanup,
+            onRequestDismiss = { onRequestDismiss() },
+            installScrollStretch = { target ->
+                installModalScrollStretch(target) {
+                    dialog.isShowing && !activity.isFinishing && !activity.isDestroyed
+                }
+            }
+        )
+    }
+
+    fun dismissModal(
+        dialog: Dialog,
+        container: View,
+        afterDismiss: () -> Unit = {}
+    ) {
+        ModalPresenter.dismissCentered(
+            dialog = dialog,
+            container = container,
+            notifyPositionChanged = ::notifyPreparedSkinPositionChanged,
+            guardState = true,
+            afterDismiss = afterDismiss
+        )
+    }
 }
 
 internal data class PluginOverviewSummary(
@@ -153,6 +199,7 @@ internal object PluginManagementDialogController {
     }
     private val mainHandler = Handler(Looper.getMainLooper())
     private val sessionGeneration = AtomicLong(0L)
+    private val settingsDialogGeneration = AtomicLong(0L)
     @Volatile
     private var activeDownloadControl: PluginDownloadControl? = null
 
@@ -185,12 +232,18 @@ internal object PluginManagementDialogController {
     private class ActiveListSession(
         val generation: Long,
         val hostRef: WeakReference<PluginModalHost>,
-        val dialogRef: WeakReference<Dialog>,
-        val containerRef: WeakReference<View>,
+        val isEmbedded: Boolean,
+        val dialogRef: WeakReference<Dialog>?,
+        val containerRef: WeakReference<View>?,
         val bodyContainerRef: WeakReference<LinearLayout>,
         var latestDiagnostics: PluginRuntimeDiagnosticsSnapshot?,
         var pendingRestartNotice: Boolean = false,
         val highlightPluginId: String? = null,
+        val anchorRef: WeakReference<View>? = null,
+        val morphAnchorBounds: SettingsBackupMotionRect? = null,
+        val coverBounds: SettingsBackupMotionRect? = null,
+        val onDismissed: (() -> Unit)? = null,
+        var transitioningToChild: Boolean = false,
         var catalogState: CatalogUiState = CatalogUiState.Idle,
         var lastCatalogLoadedState: LoadedCatalogState? = null,
         var catalogContainerRef: WeakReference<LinearLayout>? = null,
@@ -241,6 +294,10 @@ internal object PluginManagementDialogController {
 
     fun importPickerFailedMessage(context: Context): String = uiLang(context).importPickerFailed
 
+    fun importActionLabel(context: Context): String = uiLang(context).importPackageAction
+
+    fun refreshActionLabel(context: Context): String = uiLang(context).refreshCatalogAction
+
     fun loadSummaryAsync(
         context: Context,
         diagnosticsSnapshot: PluginRuntimeDiagnosticsSnapshot?,
@@ -282,15 +339,23 @@ internal object PluginManagementDialogController {
         }
     }
 
+    private fun isSessionLive(generation: Long, host: PluginModalHost): Boolean {
+        val session = activeListSession ?: return false
+        if (sessionGeneration.get() != generation || session.generation != generation) return false
+        if (session.hostRef.get() !== host) return false
+        val activity = host.activity
+        if (activity.isFinishing || activity.isDestroyed) return false
+        return session.isEmbedded || session.dialogRef?.get()?.isShowing == true
+    }
+
     fun updateDiagnostics(snapshot: PluginRuntimeDiagnosticsSnapshot?) {
         val session = activeListSession ?: return
         session.latestDiagnostics = snapshot
         val host = session.hostRef.get() ?: return
-        val dialog = session.dialogRef.get() ?: return
-        val outerContainer = session.containerRef.get()
+        val dialog = session.dialogRef?.get()
+        val outerContainer = session.containerRef?.get()
         val bodyContainer = session.bodyContainerRef.get() ?: return
-        val activity = host.activity
-        if (activity.isFinishing || activity.isDestroyed || !dialog.isShowing) return
+        if (!isSessionLive(session.generation, host)) return
         reloadListInto(
             host = host,
             dialog = dialog,
@@ -300,6 +365,75 @@ internal object PluginManagementDialogController {
             diagnosticsSnapshot = snapshot,
             pendingRestartNotice = session.pendingRestartNotice
         )
+    }
+
+    fun attachEmbedded(
+        host: PluginModalHost,
+        bodyContainer: LinearLayout,
+        diagnosticsSnapshot: PluginRuntimeDiagnosticsSnapshot?,
+        pendingRestartNotice: Boolean = false,
+        highlightPluginId: String? = null
+    ) {
+        val activity = host.activity
+        if (activity.isFinishing || activity.isDestroyed) return
+        cancelActiveDownload()
+
+        val generation = sessionGeneration.incrementAndGet()
+        val lang = uiLang(activity)
+        val density = activity.resources.displayMetrics.density
+        renderLoadingBody(activity, bodyContainer, lang, density)
+        host.stylePreparedSkinControls(bodyContainer)
+
+        val session = ActiveListSession(
+            generation = generation,
+            hostRef = WeakReference(host),
+            isEmbedded = true,
+            dialogRef = null,
+            containerRef = null,
+            bodyContainerRef = WeakReference(bodyContainer),
+            latestDiagnostics = diagnosticsSnapshot,
+            pendingRestartNotice = pendingRestartNotice,
+            highlightPluginId = highlightPluginId
+        )
+        activeListSession = session
+        reloadListInto(
+            host = host,
+            dialog = null,
+            outerContainer = null,
+            bodyContainer = bodyContainer,
+            generation = generation,
+            diagnosticsSnapshot = diagnosticsSnapshot,
+            pendingRestartNotice = pendingRestartNotice
+        )
+    }
+
+    fun refreshEmbedded(
+        host: PluginModalHost,
+        forceCatalogRefresh: Boolean = false,
+        pendingRestartNotice: Boolean? = null
+    ) {
+        val session = activeListSession?.takeIf { it.isEmbedded && it.hostRef.get() === host } ?: return
+        val bodyContainer = session.bodyContainerRef.get() ?: return
+        if (!isSessionLive(session.generation, host)) return
+        if (forceCatalogRefresh && activeDownloadControl == null) {
+            session.catalogState = CatalogUiState.Idle
+        }
+        if (pendingRestartNotice != null) {
+            session.pendingRestartNotice = pendingRestartNotice
+        }
+        reloadListInto(
+            host = host,
+            dialog = null,
+            outerContainer = null,
+            bodyContainer = bodyContainer,
+            generation = session.generation,
+            diagnosticsSnapshot = session.latestDiagnostics,
+            pendingRestartNotice = session.pendingRestartNotice
+        )
+    }
+
+    fun detachEmbedded(activity: SkinnedActivity) {
+        clearIfHostDestroyed(activity)
     }
 
     fun clearIfHostDestroyed(activity: SkinnedActivity) {
@@ -323,26 +457,66 @@ internal object PluginManagementDialogController {
         host: PluginModalHost,
         diagnosticsSnapshot: PluginRuntimeDiagnosticsSnapshot?,
         pendingRestartNotice: Boolean = false,
-        highlightPluginId: String? = null
+        highlightPluginId: String? = null,
+        anchor: View? = null,
+        morphAnchorBounds: SettingsBackupMotionRect? = null,
+        coverBounds: SettingsBackupMotionRect? = null,
+        onDismissed: (() -> Unit)? = null
     ) {
         val activity = host.activity
         if (activity.isFinishing || activity.isDestroyed) return
-        host.currentActiveDialog()?.dismiss()
+        val activeCover = coverBounds?.takeIf { it.isValid }
+        if (activeCover == null) {
+            host.currentActiveDialog()?.dismiss()
+        }
         cancelActiveDownload()
 
         val generation = sessionGeneration.incrementAndGet()
         val lang = uiLang(activity)
         val density = activity.resources.displayMetrics.density
+        val darkTheme = activity.resources.configuration.isUiInNightMode
         val dialog = Dialog(activity)
         val container = createModalContainer(host, density)
 
+        lateinit var session: ActiveListSession
+
+        val headerRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
         val titleView = TextView(activity).apply {
             text = lang.managerTitle
             setTextColor(activity.getColor(R.color.colorTextGray))
             textSize = 19f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
         }
-        container.addView(titleView, matchWrap())
+        headerRow.addView(
+            titleView,
+            LinearLayout.LayoutParams(0, wrapContent, 1f).apply {
+                if (host.supportsFullPluginManagerShortcut) {
+                    marginEnd = (10 * density).toInt()
+                }
+            }
+        )
+        if (host.supportsFullPluginManagerShortcut) {
+            headerRow.addView(
+                inlineActionButton(
+                    host = host,
+                    label = "${lang.openFullManagerAction} ›",
+                    tone = DiagnosticStatusTone.INFO,
+                    darkTheme = darkTheme,
+                    density = density
+                ) {
+                    dismissModal(host, dialog, container) {
+                        host.openFullPluginManager(highlightPluginId)
+                    }
+                },
+                wrapWrap()
+            )
+        }
+        container.addView(headerRow, matchWrap())
 
         val bodyContainer = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
@@ -358,9 +532,14 @@ internal object PluginManagementDialogController {
         )
         val scroll = MaxHeightScrollView(activity, scrollMaxH).apply {
             overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            clipToPadding = false
             addView(bodyContainer, ViewGroup.LayoutParams(matchParent, wrapContent))
         }
         container.addView(scroll, matchWrap().apply { topMargin = (12 * density).toInt() })
+
+        if (activeCover != null) {
+            container.addView(View(activity), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        }
 
         val buttonRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -379,26 +558,30 @@ internal object PluginManagementDialogController {
         )
         container.addView(buttonRow, matchWrap().apply { topMargin = (16 * density).toInt() })
 
-        val session = ActiveListSession(
+        session = ActiveListSession(
             generation = generation,
             hostRef = WeakReference(host),
+            isEmbedded = false,
             dialogRef = WeakReference(dialog),
             containerRef = WeakReference(container),
             bodyContainerRef = WeakReference(bodyContainer),
             latestDiagnostics = diagnosticsSnapshot,
             pendingRestartNotice = pendingRestartNotice,
-            highlightPluginId = highlightPluginId
+            highlightPluginId = highlightPluginId,
+            anchorRef = anchor?.let(::WeakReference),
+            morphAnchorBounds = morphAnchorBounds,
+            coverBounds = activeCover,
+            onDismissed = onDismissed
         )
         activeListSession = session
         host.onActiveDialogChanged(dialog)
 
-        ModalPresenter.presentCenteredDialog(
-            activity = activity,
+        host.presentModal(
             dialog = dialog,
             container = container,
-            isMaterialYouSkin = host.isMaterialYouSkinEffective,
-            styleControls = host::stylePreparedSkinControls,
-            notifyPositionChanged = host::notifyPreparedSkinPositionChanged,
+            anchor = anchor,
+            morphAnchorBounds = morphAnchorBounds,
+            coverBounds = activeCover,
             onDismissCleanup = {
                 if (activeListSession === session) {
                     cancelActiveDownload()
@@ -406,6 +589,9 @@ internal object PluginManagementDialogController {
                 }
                 if (host.currentActiveDialog() === dialog) {
                     host.onActiveDialogChanged(null)
+                }
+                if (!session.transitioningToChild) {
+                    session.onDismissed?.invoke()
                 }
             },
             onRequestDismiss = {
@@ -418,7 +604,7 @@ internal object PluginManagementDialogController {
 
     private fun reloadListInto(
         host: PluginModalHost,
-        dialog: Dialog,
+        dialog: Dialog?,
         outerContainer: View?,
         bodyContainer: LinearLayout,
         generation: Long,
@@ -430,12 +616,7 @@ internal object PluginManagementDialogController {
             ioWorker.execute {
                 val loaded = loadCatalogSync(appContext, diagnosticsSnapshot)
                 mainHandler.post {
-                    val activity = host.activity
-                    if (sessionGeneration.get() != generation ||
-                        activity.isFinishing ||
-                        activity.isDestroyed ||
-                        !dialog.isShowing
-                    ) {
+                    if (!isSessionLive(generation, host)) {
                         return@post
                     }
                     renderLoadedList(
@@ -488,7 +669,7 @@ internal object PluginManagementDialogController {
 
     private fun renderLoadedList(
         host: PluginModalHost,
-        dialog: Dialog,
+        dialog: Dialog?,
         outerContainer: View?,
         bodyContainer: LinearLayout,
         generation: Long,
@@ -538,6 +719,7 @@ internal object PluginManagementDialogController {
                 val p = (16 * density).toInt()
                 setPadding(p, p, p, p)
                 background = host.skinCardBackground(host.monetColors.surfaceVariant, 15f)
+                activity.enablePassiveElasticCard(this, 15f)
                 addView(TextView(activity).apply {
                     text = lang.emptyTitle
                     setTextColor(activity.getColor(R.color.colorTextGray))
@@ -614,7 +796,7 @@ internal object PluginManagementDialogController {
 
     private fun buildPluginCard(
         host: PluginModalHost,
-        dialog: Dialog,
+        dialog: Dialog?,
         outerContainer: View?,
         bodyContainer: LinearLayout,
         generation: Long,
@@ -635,6 +817,7 @@ internal object PluginManagementDialogController {
             val p = (14 * density).toInt()
             setPadding(p, p, p, p)
             background = host.skinCardBackground(host.monetColors.surfaceVariant, 15f)
+            activity.enablePassiveElasticCard(this, 15f)
 
             val headerRow = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -794,21 +977,33 @@ internal object PluginManagementDialogController {
                         darkTheme = darkTheme,
                         density = density
                     ) {
-                        val containerView = outerContainer ?: dialog.window?.decorView
+                        val session = activeListSession
                         val openSettings = {
                             showSettingsDialog(
                                 host = host,
                                 item = item,
                                 schema = schema,
-                                diagnosticsSnapshot = snapshot,
-                                pendingRestartNotice = activeListSession?.pendingRestartNotice == true
+                                diagnosticsSnapshot = session?.latestDiagnostics ?: snapshot,
+                                pendingRestartNotice = session?.pendingRestartNotice == true,
+                                embedded = session?.isEmbedded == true,
+                                highlightPluginId = session?.highlightPluginId,
+                                returnAnchor = session?.anchorRef?.get(),
+                                returnMorphAnchorBounds = session?.morphAnchorBounds,
+                                returnCoverBounds = session?.coverBounds,
+                                returnOnDismissed = session?.onDismissed
                             )
                         }
-                        if (containerView != null) {
-                            dismissModal(host, dialog, containerView) { openSettings() }
-                        } else {
-                            dialog.dismiss()
+                        if (session?.isEmbedded == true || dialog == null) {
                             openSettings()
+                        } else {
+                            val containerView = outerContainer ?: dialog.window?.decorView
+                            session?.transitioningToChild = true
+                            if (containerView != null) {
+                                dismissModal(host, dialog, containerView) { openSettings() }
+                            } else {
+                                dialog.dismiss()
+                                openSettings()
+                            }
                         }
                     },
                     wrapWrap().apply { if (hasPrecedingAction) marginStart = (8 * density).toInt() }
@@ -871,6 +1066,7 @@ internal object PluginManagementDialogController {
             val p = (14 * density).toInt()
             setPadding(p, p, p, p)
             background = host.skinCardBackground(host.monetColors.surfaceVariant, 15f)
+            activity.enablePassiveElasticCard(this, 15f)
             addView(TextView(activity).apply {
                 text = runtime.pluginId
                 setTextColor(activity.getColor(R.color.colorTextGray))
@@ -910,7 +1106,7 @@ internal object PluginManagementDialogController {
 
     private fun performTogglePlugin(
         host: PluginModalHost,
-        dialog: Dialog,
+        dialog: Dialog?,
         outerContainer: View?,
         bodyContainer: LinearLayout,
         generation: Long,
@@ -934,7 +1130,7 @@ internal object PluginManagementDialogController {
                     if (changed) {
                         activeListSession?.pendingRestartNotice = true
                         Toast.makeText(activity, lang.toggleSavedToast, Toast.LENGTH_SHORT).show()
-                        if (dialog.isShowing) {
+                        if (isSessionLive(generation, host)) {
                             reloadListInto(
                                 host = host,
                                 dialog = dialog,
@@ -958,7 +1154,7 @@ internal object PluginManagementDialogController {
 
     private fun performClearQuarantine(
         host: PluginModalHost,
-        dialog: Dialog,
+        dialog: Dialog?,
         outerContainer: View?,
         bodyContainer: LinearLayout,
         generation: Long,
@@ -1006,7 +1202,7 @@ internal object PluginManagementDialogController {
                     if (cleared) {
                         activeListSession?.pendingRestartNotice = true
                         Toast.makeText(activity, lang.quarantineClearedToast, Toast.LENGTH_LONG).show()
-                        if (dialog.isShowing) {
+                        if (isSessionLive(generation, host)) {
                             reloadListInto(
                                 host = host,
                                 dialog = dialog,
@@ -1249,17 +1445,32 @@ internal object PluginManagementDialogController {
         val appContext = activity.applicationContext ?: activity
         val lang = uiLang(activity)
         val currentSession = activeListSession
+        val isEmbedded = currentSession?.isEmbedded == true
         val previousPendingRestart = currentSession?.pendingRestartNotice == true
         val previousHighlight = currentSession?.highlightPluginId
+        val returnAnchor = currentSession?.anchorRef?.get()
+        val returnMorphBounds = currentSession?.morphAnchorBounds
+        val returnCoverBounds = currentSession?.coverBounds
+        val returnOnDismissed = currentSession?.onDismissed
 
-        val reopenList = { pendingRestart: Boolean ->
+        val reopenList = { pendingRestart: Boolean, reloadEmbeddedOnCancel: Boolean ->
             if (!activity.isFinishing && !activity.isDestroyed) {
-                show(
-                    host = host,
-                    diagnosticsSnapshot = currentSession?.latestDiagnostics ?: diagnosticsSnapshot,
-                    pendingRestartNotice = pendingRestart,
-                    highlightPluginId = previousHighlight
-                )
+                if (isEmbedded) {
+                    if (reloadEmbeddedOnCancel || pendingRestart) {
+                        refreshEmbedded(host, pendingRestartNotice = pendingRestart)
+                    }
+                } else {
+                    show(
+                        host = host,
+                        diagnosticsSnapshot = currentSession?.latestDiagnostics ?: diagnosticsSnapshot,
+                        pendingRestartNotice = pendingRestart,
+                        highlightPluginId = previousHighlight,
+                        anchor = returnAnchor,
+                        morphAnchorBounds = returnMorphBounds,
+                        coverBounds = returnCoverBounds,
+                        onDismissed = returnOnDismissed
+                    )
+                }
             }
         }
 
@@ -1286,37 +1497,44 @@ internal object PluginManagementDialogController {
                                 lang.installSuccessDisabledToast(preview.displayName)
                             }
                             Toast.makeText(activity, toastText, Toast.LENGTH_LONG).show()
-                            reopenList(true)
+                            reopenList(true, true)
                         } else {
                             Toast.makeText(
                                 activity,
                                 formatVerifyError(lang, commitResult.exceptionOrNull()),
                                 Toast.LENGTH_LONG
                             ).show()
-                            reopenList(previousPendingRestart)
+                            reopenList(previousPendingRestart, false)
                         }
                     }
                 },
                 onCancel = {
                     cleanupTempFile(packageFile)
-                    reopenList(previousPendingRestart)
-                }
+                    reopenList(previousPendingRestart, false)
+                },
+                coverBounds = if (isEmbedded) null else returnCoverBounds
             )
         }
 
-        val currentDialog = currentSession?.dialogRef?.get()
-        val currentContainer = currentSession?.containerRef?.get() ?: currentDialog?.window?.decorView
-        if (currentDialog != null && currentDialog.isShowing && currentContainer != null) {
-            dismissModal(host, currentDialog, currentContainer) { showPreview() }
-        } else {
-            currentDialog?.dismiss()
+        if (isEmbedded) {
             showPreview()
+        } else {
+            val currentDialog = currentSession?.dialogRef?.get()
+            val currentContainer = currentSession?.containerRef?.get() ?: currentDialog?.window?.decorView
+            if (currentDialog != null && currentDialog.isShowing && currentContainer != null) {
+                currentSession.transitioningToChild = true
+                dismissModal(host, currentDialog, currentContainer) { showPreview() }
+            } else {
+                currentSession?.transitioningToChild = true
+                currentDialog?.dismiss()
+                showPreview()
+            }
         }
     }
 
     private fun confirmAndUninstallPlugin(
         host: PluginModalHost,
-        dialog: Dialog,
+        dialog: Dialog?,
         outerContainer: View?,
         item: PluginDisplayItem,
         snapshot: PluginRuntimeDiagnosticsSnapshot?
@@ -1324,11 +1542,30 @@ internal object PluginManagementDialogController {
         val activity = host.activity
         val appContext = activity.applicationContext ?: activity
         val lang = uiLang(activity)
-        val pendingRestart = activeListSession?.pendingRestartNotice == true
-        val highlight = activeListSession?.highlightPluginId
-        val reopen = { restart: Boolean ->
+        val currentSession = activeListSession
+        val isEmbedded = currentSession?.isEmbedded == true
+        val pendingRestart = currentSession?.pendingRestartNotice == true
+        val highlight = currentSession?.highlightPluginId
+        val returnAnchor = currentSession?.anchorRef?.get()
+        val returnMorphBounds = currentSession?.morphAnchorBounds
+        val returnCoverBounds = currentSession?.coverBounds
+        val returnOnDismissed = currentSession?.onDismissed
+        val reopen = { restart: Boolean, mutated: Boolean ->
             if (!activity.isFinishing && !activity.isDestroyed) {
-                show(host, snapshot, pendingRestartNotice = restart, highlightPluginId = highlight)
+                if (isEmbedded) {
+                    if (mutated) refreshEmbedded(host, pendingRestartNotice = restart)
+                } else {
+                    show(
+                        host = host,
+                        diagnosticsSnapshot = currentSession?.latestDiagnostics ?: snapshot,
+                        pendingRestartNotice = restart,
+                        highlightPluginId = highlight,
+                        anchor = returnAnchor,
+                        morphAnchorBounds = returnMorphBounds,
+                        coverBounds = returnCoverBounds,
+                        onDismissed = returnOnDismissed
+                    )
+                }
             }
         }
         val showConfirm = {
@@ -1343,28 +1580,34 @@ internal object PluginManagementDialogController {
                         if (activity.isFinishing || activity.isDestroyed) return@uninstallPluginAsync
                         if (res.getOrDefault(false)) {
                             Toast.makeText(activity, lang.uninstallDoneToast(item.displayName), Toast.LENGTH_LONG).show()
-                            reopen(true)
+                            reopen(true, true)
                         } else {
                             Toast.makeText(activity, lang.uninstallFailedToast, Toast.LENGTH_LONG).show()
-                            reopen(pendingRestart)
+                            reopen(pendingRestart, false)
                         }
                     }
                 },
-                onCancel = { reopen(pendingRestart) }
+                onCancel = { reopen(pendingRestart, false) },
+                coverBounds = if (isEmbedded) null else returnCoverBounds
             )
         }
-        val containerView = outerContainer ?: dialog.window?.decorView
-        if (containerView != null) {
-            dismissModal(host, dialog, containerView) { showConfirm() }
-        } else {
-            dialog.dismiss()
+        if (isEmbedded || dialog == null) {
             showConfirm()
+        } else {
+            val containerView = outerContainer ?: dialog.window?.decorView
+            currentSession?.transitioningToChild = true
+            if (containerView != null) {
+                dismissModal(host, dialog, containerView) { showConfirm() }
+            } else {
+                dialog.dismiss()
+                showConfirm()
+            }
         }
     }
 
     private fun confirmAndRollbackPlugin(
         host: PluginModalHost,
-        dialog: Dialog,
+        dialog: Dialog?,
         outerContainer: View?,
         item: PluginDisplayItem,
         snapshot: PluginRuntimeDiagnosticsSnapshot?
@@ -1372,11 +1615,30 @@ internal object PluginManagementDialogController {
         val activity = host.activity
         val appContext = activity.applicationContext ?: activity
         val lang = uiLang(activity)
-        val pendingRestart = activeListSession?.pendingRestartNotice == true
-        val highlight = activeListSession?.highlightPluginId
-        val reopen = { restart: Boolean ->
+        val currentSession = activeListSession
+        val isEmbedded = currentSession?.isEmbedded == true
+        val pendingRestart = currentSession?.pendingRestartNotice == true
+        val highlight = currentSession?.highlightPluginId
+        val returnAnchor = currentSession?.anchorRef?.get()
+        val returnMorphBounds = currentSession?.morphAnchorBounds
+        val returnCoverBounds = currentSession?.coverBounds
+        val returnOnDismissed = currentSession?.onDismissed
+        val reopen = { restart: Boolean, mutated: Boolean ->
             if (!activity.isFinishing && !activity.isDestroyed) {
-                show(host, snapshot, pendingRestartNotice = restart, highlightPluginId = highlight)
+                if (isEmbedded) {
+                    if (mutated) refreshEmbedded(host, pendingRestartNotice = restart)
+                } else {
+                    show(
+                        host = host,
+                        diagnosticsSnapshot = currentSession?.latestDiagnostics ?: snapshot,
+                        pendingRestartNotice = restart,
+                        highlightPluginId = highlight,
+                        anchor = returnAnchor,
+                        morphAnchorBounds = returnMorphBounds,
+                        coverBounds = returnCoverBounds,
+                        onDismissed = returnOnDismissed
+                    )
+                }
             }
         }
         val showConfirm = {
@@ -1397,28 +1659,34 @@ internal object PluginManagementDialogController {
                                 lang.rollbackFailedToast
                             }
                             Toast.makeText(activity, msg, Toast.LENGTH_LONG).show()
-                            reopen(true)
+                            reopen(true, true)
                         } else {
                             Toast.makeText(activity, lang.rollbackFailedToast, Toast.LENGTH_LONG).show()
-                            reopen(pendingRestart)
+                            reopen(pendingRestart, false)
                         }
                     }
                 },
-                onCancel = { reopen(pendingRestart) }
+                onCancel = { reopen(pendingRestart, false) },
+                coverBounds = if (isEmbedded) null else returnCoverBounds
             )
         }
-        val containerView = outerContainer ?: dialog.window?.decorView
-        if (containerView != null) {
-            dismissModal(host, dialog, containerView) { showConfirm() }
-        } else {
-            dialog.dismiss()
+        if (isEmbedded || dialog == null) {
             showConfirm()
+        } else {
+            val containerView = outerContainer ?: dialog.window?.decorView
+            currentSession?.transitioningToChild = true
+            if (containerView != null) {
+                dismissModal(host, dialog, containerView) { showConfirm() }
+            } else {
+                dialog.dismiss()
+                showConfirm()
+            }
         }
     }
 
     private fun renderCatalogSection(
         host: PluginModalHost,
-        dialog: Dialog,
+        dialog: Dialog?,
         outerContainer: View?,
         catalogContainer: LinearLayout,
         generation: Long,
@@ -1431,7 +1699,7 @@ internal object PluginManagementDialogController {
         val density = activity.resources.displayMetrics.density
         val darkTheme = activity.resources.configuration.isUiInNightMode
         val session = activeListSession
-        if (session == null || session.generation != generation || !dialog.isShowing) return
+        if (session == null || !isSessionLive(generation, host)) return
         if (forceRefresh) {
             session.catalogState = CatalogUiState.Idle
         }
@@ -1473,7 +1741,7 @@ internal object PluginManagementDialogController {
                 session.catalogState = CatalogUiState.Loading
                 renderCatalogLoadingCard(host, catalogContainer, lang, density)
                 fetchOfficialCatalogAsync(appContext, generation) { result ->
-                    if (sessionGeneration.get() != generation || activity.isFinishing || activity.isDestroyed || !dialog.isShowing) {
+                    if (!isSessionLive(generation, host)) {
                         return@fetchOfficialCatalogAsync
                     }
                     session.catalogState = result.fold(
@@ -1492,6 +1760,7 @@ internal object PluginManagementDialogController {
                     val p = (14 * density).toInt()
                     setPadding(p, p, p, p)
                     background = host.skinCardBackground(host.monetColors.surfaceVariant, 15f)
+                    activity.enablePassiveElasticCard(this, 15f)
                     addView(TextView(activity).apply {
                         text = lang.catalogFetchFailedBody
                         setTextColor(activity.getColor(R.color.colorTextDark))
@@ -1574,6 +1843,7 @@ internal object PluginManagementDialogController {
             val p = (14 * density).toInt()
             setPadding(p, p, p, p)
             background = host.skinCardBackground(host.monetColors.surfaceVariant, 15f)
+            activity.enablePassiveElasticCard(this, 15f)
             addView(ProgressBar(activity), LinearLayout.LayoutParams((22 * density).toInt(), (22 * density).toInt()))
             addView(TextView(activity).apply {
                 text = lang.catalogLoading
@@ -1586,7 +1856,7 @@ internal object PluginManagementDialogController {
 
     private fun buildRemoteCatalogCard(
         host: PluginModalHost,
-        dialog: Dialog,
+        dialog: Dialog?,
         outerContainer: View?,
         catalogContainer: LinearLayout,
         generation: Long,
@@ -1613,6 +1883,7 @@ internal object PluginManagementDialogController {
             val p = (14 * density).toInt()
             setPadding(p, p, p, p)
             background = host.skinCardBackground(host.monetColors.surfaceVariant, 15f)
+            activity.enablePassiveElasticCard(this, 15f)
 
             addView(TextView(activity).apply {
                 text = entry.localizedDisplayName(locale)
@@ -1754,7 +2025,7 @@ internal object PluginManagementDialogController {
 
     private fun startCatalogDownload(
         host: PluginModalHost,
-        dialog: Dialog,
+        dialog: Dialog?,
         outerContainer: View?,
         catalogContainer: LinearLayout,
         generation: Long,
@@ -1792,10 +2063,7 @@ internal object PluginManagementDialogController {
                             lastReportBytes = received
                             lastReportTimeMs = nowMs
                             mainHandler.post {
-                                if (sessionGeneration.get() == generation &&
-                                    !activity.isFinishing &&
-                                    !activity.isDestroyed &&
-                                    dialog.isShowing &&
+                                if (isSessionLive(generation, host) &&
                                     session.downloadingPluginId == entry.pluginId
                                 ) {
                                     session.downloadReceivedBytes = received
@@ -1830,7 +2098,7 @@ internal object PluginManagementDialogController {
                     mainHandler.post {
                         if (activeDownloadControl === control) activeDownloadControl = null
                         session.downloadingPluginId = null
-                        if (sessionGeneration.get() != generation || activity.isFinishing || activity.isDestroyed) {
+                        if (!isSessionLive(generation, host)) {
                             cleanupTempFile(verifiedFile)
                             return@post
                         }
@@ -1852,7 +2120,7 @@ internal object PluginManagementDialogController {
                         session.downloadReceivedBytes = 0L
                         session.downloadTotalBytes = 0L
                         if (sessionGeneration.get() == generation && !activity.isFinishing && !activity.isDestroyed) {
-                            if (dialog.isShowing) {
+                            if (isSessionLive(generation, host)) {
                                 renderCatalogSection(host, dialog, outerContainer, catalogContainer, generation, loadedState, forceRefresh = false)
                             }
                             val msg = if (wasCancelled) lang.downloadCancelledToast else formatVerifyError(lang, err)
@@ -1986,15 +2254,22 @@ internal object PluginManagementDialogController {
         item: PluginDisplayItem,
         schema: PluginSettingSchema,
         diagnosticsSnapshot: PluginRuntimeDiagnosticsSnapshot?,
-        pendingRestartNotice: Boolean
+        pendingRestartNotice: Boolean,
+        embedded: Boolean = false,
+        highlightPluginId: String? = null,
+        returnAnchor: View? = null,
+        returnMorphAnchorBounds: SettingsBackupMotionRect? = null,
+        returnCoverBounds: SettingsBackupMotionRect? = null,
+        returnOnDismissed: (() -> Unit)? = null
     ) {
         val activity = host.activity
         if (activity.isFinishing || activity.isDestroyed) return
 
-        val generation = sessionGeneration.incrementAndGet()
+        val generation = settingsDialogGeneration.incrementAndGet()
         val lang = uiLang(activity)
         val density = activity.resources.displayMetrics.density
         val darkTheme = activity.resources.configuration.isUiInNightMode
+        val activeCover = if (embedded) null else returnCoverBounds?.takeIf { it.isValid }
         val dialog = Dialog(activity)
         val container = createModalContainer(host, density)
 
@@ -2028,40 +2303,58 @@ internal object PluginManagementDialogController {
         )
         val scroll = MaxHeightScrollView(activity, scrollMaxH).apply {
             overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            clipToPadding = false
             addView(fieldsContainer, ViewGroup.LayoutParams(matchParent, wrapContent))
         }
         container.addView(scroll, matchWrap().apply { topMargin = (12 * density).toInt() })
 
+        if (activeCover != null) {
+            container.addView(View(activity), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        }
+
+        var returningToList = false
         val buttonRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
         }
-        buttonRow.addView(
-            modalButton(host, lang.backAction, filled = false) {
-                dismissModal(host, dialog, container) {
-                    show(host, diagnosticsSnapshot, pendingRestartNotice)
+        if (!embedded) {
+            buttonRow.addView(
+                modalButton(host, lang.backAction, filled = false) {
+                    returningToList = true
+                    dismissModal(host, dialog, container) {
+                        show(
+                            host = host,
+                            diagnosticsSnapshot = diagnosticsSnapshot,
+                            pendingRestartNotice = pendingRestartNotice,
+                            highlightPluginId = highlightPluginId,
+                            anchor = returnAnchor,
+                            morphAnchorBounds = returnMorphAnchorBounds,
+                            coverBounds = activeCover,
+                            onDismissed = returnOnDismissed
+                        )
+                    }
                 }
-            }
-        )
+            )
+        }
         buttonRow.addView(
             modalButton(host, lang.doneAction, filled = true) {
                 dismissModal(host, dialog, container)
             },
-            wrapWrap().apply { marginStart = (10 * density).toInt() }
+            wrapWrap().apply { if (!embedded) marginStart = (10 * density).toInt() }
         )
         container.addView(buttonRow, matchWrap().apply { topMargin = (16 * density).toInt() })
 
         host.onActiveDialogChanged(dialog)
-        ModalPresenter.presentCenteredDialog(
-            activity = activity,
+        host.presentModal(
             dialog = dialog,
             container = container,
-            isMaterialYouSkin = host.isMaterialYouSkinEffective,
-            styleControls = host::stylePreparedSkinControls,
-            notifyPositionChanged = host::notifyPreparedSkinPositionChanged,
+            coverBounds = activeCover,
             onDismissCleanup = {
                 if (host.currentActiveDialog() === dialog) {
                     host.onActiveDialogChanged(null)
+                }
+                if (!embedded && !returningToList) {
+                    returnOnDismissed?.invoke()
                 }
             },
             onRequestDismiss = {
@@ -2079,7 +2372,7 @@ internal object PluginManagementDialogController {
                 )
                 val controls = DeclarativePluginSettingsRenderer.render(schema, store)
                 mainHandler.post {
-                    if (sessionGeneration.get() != generation ||
+                    if (settingsDialogGeneration.get() != generation ||
                         activity.isFinishing ||
                         activity.isDestroyed ||
                         !dialog.isShowing
@@ -2124,6 +2417,7 @@ internal object PluginManagementDialogController {
             val p = (14 * density).toInt()
             setPadding(p, p, p, p)
             background = host.skinCardBackground(host.monetColors.surfaceVariant, 14f)
+            activity.enablePassiveElasticCard(this, 14f)
 
             val errorView = TextView(activity).apply {
                 setTextColor(errorColor)
@@ -2750,13 +3044,19 @@ internal object PluginManagementDialogController {
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             gravity = Gravity.CENTER
             setPadding((12 * density).toInt(), (7 * density).toInt(), (12 * density).toInt(), (7 * density).toInt())
+            val radiusPx = 14f * density
             val mask = RecipeDrawable.forView(this, mask14Recipe)
             val content = RecipeDrawable.forView(this, transparent14Recipe)
-            background = RippleDrawable(
+            background = object : RippleDrawable(
                 ColorStateList.valueOf(ColorUtils.setAlphaComponent(accent, 0x28)),
                 content,
                 mask
-            )
+            ) {
+                override fun getOutline(outline: Outline) {
+                    if (bounds.isEmpty) outline.setEmpty()
+                    else outline.setRoundRect(bounds, radiusPx)
+                }
+            }
             host.skinActionButton(this, filled = false, radiusDp = 14f)
             isClickable = true
             isFocusable = true
@@ -2779,9 +3079,10 @@ internal object PluginManagementDialogController {
             if (filled) typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             gravity = Gravity.CENTER
             setPadding((18 * density).toInt(), (10 * density).toInt(), (18 * density).toInt(), (10 * density).toInt())
+            val radiusPx = 20f * density
             val mask = RecipeDrawable.forView(this, mask20Recipe)
             val recipe = if (filled) filledModalButtonRecipe(host.monetColors.primary) else transparent20Recipe
-            background = RippleDrawable(
+            background = object : RippleDrawable(
                 ColorStateList.valueOf(
                     ColorUtils.setAlphaComponent(
                         if (filled) host.monetColors.onPrimary else activity.getColor(R.color.colorTextGray),
@@ -2790,7 +3091,12 @@ internal object PluginManagementDialogController {
                 ),
                 RecipeDrawable.forView(this, recipe),
                 mask
-            )
+            ) {
+                override fun getOutline(outline: Outline) {
+                    if (bounds.isEmpty) outline.setEmpty()
+                    else outline.setRoundRect(bounds, radiusPx)
+                }
+            }
             host.skinActionButton(this, filled)
             isClickable = true
             isFocusable = true
@@ -2811,11 +3117,9 @@ internal object PluginManagementDialogController {
         dialog: Dialog,
         container: View,
         afterDismiss: () -> Unit = {}
-    ) = ModalPresenter.dismissCentered(
+    ) = host.dismissModal(
         dialog = dialog,
         container = container,
-        notifyPositionChanged = host::notifyPreparedSkinPositionChanged,
-        guardState = true,
         afterDismiss = afterDismiss
     )
 
@@ -2859,6 +3163,7 @@ internal object PluginManagementDialogController {
         val emptyTitle: String
         val emptyBody: String
         val closeAction: String
+        val openFullManagerAction: String
         val backAction: String
         val doneAction: String
         val applyAction: String
@@ -2937,6 +3242,7 @@ internal object PluginManagementDialogController {
             override val emptyTitle = "暂无已安装插件"
             override val emptyBody = "尚未检测到 .bilp 插件包。可直接从下方官方插件仓库一键下载安装，或点击左下角「导入 .bilp」手动安装。"
             override val closeAction = "关闭"
+            override val openFullManagerAction = "完整界面"
             override val backAction = "返回"
             override val doneAction = "完成"
             override val applyAction = "应用"
@@ -3067,6 +3373,7 @@ internal object PluginManagementDialogController {
             override val emptyTitle = "尚無已安裝外掛程式"
             override val emptyBody = "尚未偵測到 .bilp 外掛程式套件。可於下方官方外掛程式倉庫一鍵下載安裝，或點擊「匯入 .bilp」手動安裝。"
             override val closeAction = "關閉"
+            override val openFullManagerAction = "完整介面"
             override val backAction = "返回"
             override val doneAction = "完成"
             override val applyAction = "套用"
@@ -3197,6 +3504,7 @@ internal object PluginManagementDialogController {
             override val emptyTitle = "No plugins installed"
             override val emptyBody = "No .bilp packages are installed yet. Download official plugins below or tap \"Import .bilp\" to install a local package."
             override val closeAction = "Close"
+            override val openFullManagerAction = "Full view"
             override val backAction = "Back"
             override val doneAction = "Done"
             override val applyAction = "Apply"

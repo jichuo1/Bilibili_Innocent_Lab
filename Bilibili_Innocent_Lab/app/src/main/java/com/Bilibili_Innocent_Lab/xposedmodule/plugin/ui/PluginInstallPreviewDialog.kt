@@ -6,6 +6,7 @@ import android.app.Dialog
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.Outline
 import android.graphics.Typeface
 import android.graphics.drawable.RippleDrawable
 import android.text.TextUtils
@@ -24,7 +25,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.AdaptiveWindowLayout
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.BoundedModalContainer
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.DiagnosticStatusPalette
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.DiagnosticStatusTone
-import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.ModalPresenter
+import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.SettingsBackupMotionRect
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.usableWindowSizePx
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.view.MaterialSwitch
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.widget.MaxHeightScrollView
@@ -56,14 +57,17 @@ internal object PluginInstallPreviewDialog {
         preview: PluginInstallPreview,
         sourceLabel: String,
         onDecision: (PluginInstallUserDecision, allowIdentityMigration: Boolean) -> Unit,
-        onCancel: () -> Unit
+        onCancel: () -> Unit,
+        coverBounds: SettingsBackupMotionRect? = null
     ) {
         val activity = host.activity
         if (activity.isFinishing || activity.isDestroyed) {
             onCancel()
             return
         }
-        host.currentActiveDialog()?.dismiss()
+        if (coverBounds == null) {
+            host.currentActiveDialog()?.dismiss()
+        }
 
         val lang = strings(activity)
         val density = activity.resources.displayMetrics.density
@@ -88,6 +92,7 @@ internal object PluginInstallPreviewDialog {
             val p = (14 * density).toInt()
             setPadding(p, p, p, p)
             background = host.skinCardBackground(host.monetColors.surfaceVariant, 15f)
+            activity.enablePassiveElasticCard(this, 15f)
 
             addView(TextView(activity).apply {
                 text = preview.displayName
@@ -145,6 +150,7 @@ internal object PluginInstallPreviewDialog {
             val p = (14 * density).toInt()
             setPadding(p, p, p, p)
             background = host.skinCardBackground(host.monetColors.surfaceVariant, 15f)
+            activity.enablePassiveElasticCard(this, 15f)
             addView(sectionTitle(activity, lang.verificationSectionTitle), matchWrap())
             addView(detailText(activity, "${lang.sourcePrefix}$sourceLabel", density), matchWrap().apply { topMargin = (6 * density).toInt() })
             addView(
@@ -195,6 +201,7 @@ internal object PluginInstallPreviewDialog {
             val p = (14 * density).toInt()
             setPadding(p, p, p, p)
             background = host.skinCardBackground(host.monetColors.surfaceVariant, 15f)
+            activity.enablePassiveElasticCard(this, 15f)
             addView(sectionTitle(activity, lang.permissionsSectionTitle), matchWrap())
             if (preview.declaredPermissions.isEmpty()) {
                 addView(detailText(activity, lang.noPermissions, density), matchWrap().apply { topMargin = (6 * density).toInt() })
@@ -280,6 +287,7 @@ internal object PluginInstallPreviewDialog {
                 val p = (12 * density).toInt()
                 setPadding(p, p, p, p)
                 background = host.skinCardBackground(host.monetColors.surfaceVariant, 14f)
+                activity.enablePassiveElasticCard(this, 14f)
                 addView(TextView(activity).apply {
                     text = lang.allowMigrationToggle
                     setTextColor(activity.getColor(R.color.colorTextGray))
@@ -312,6 +320,7 @@ internal object PluginInstallPreviewDialog {
         )
         val scroll = MaxHeightScrollView(activity, scrollMaxH).apply {
             overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            clipToPadding = false
             addView(body, ViewGroup.LayoutParams(matchParent, wrapContent))
         }
         container.addView(scroll, matchWrap().apply { topMargin = (12 * density).toInt() })
@@ -360,18 +369,16 @@ internal object PluginInstallPreviewDialog {
             }
             buttonRow.addView(installEnableBtn, wrapWrap().apply { marginStart = (8 * density).toInt() })
         }
+        if (coverBounds != null && coverBounds.isValid) {
+            container.addView(View(activity), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        }
         container.addView(buttonRow, matchWrap().apply { topMargin = (16 * density).toInt() })
 
         host.onActiveDialogChanged(dialog)
-        ModalPresenter.presentCenteredDialog(
-            activity = activity,
+        host.presentModal(
             dialog = dialog,
             container = container,
-            isMaterialYouSkin = host.isMaterialYouSkinEffective,
-            styleControls = { root ->
-                host.stylePreparedSkinControls(root)
-            },
-            notifyPositionChanged = host::notifyPreparedSkinPositionChanged,
+            coverBounds = coverBounds,
             onDismissCleanup = {
                 if (host.currentActiveDialog() === dialog) {
                     host.onActiveDialogChanged(null)
@@ -394,14 +401,17 @@ internal object PluginInstallPreviewDialog {
         confirmLabel: String,
         cancelLabel: String,
         onConfirm: () -> Unit,
-        onCancel: () -> Unit
+        onCancel: () -> Unit,
+        coverBounds: SettingsBackupMotionRect? = null
     ) {
         val activity = host.activity
         if (activity.isFinishing || activity.isDestroyed) {
             onCancel()
             return
         }
-        host.currentActiveDialog()?.dismiss()
+        if (coverBounds == null) {
+            host.currentActiveDialog()?.dismiss()
+        }
 
         val density = activity.resources.displayMetrics.density
         val dialog = Dialog(activity)
@@ -442,16 +452,16 @@ internal object PluginInstallPreviewDialog {
             },
             wrapWrap().apply { marginStart = (8 * density).toInt() }
         )
+        if (coverBounds != null && coverBounds.isValid) {
+            container.addView(View(activity), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        }
         container.addView(buttonRow, matchWrap().apply { topMargin = (18 * density).toInt() })
 
         host.onActiveDialogChanged(dialog)
-        ModalPresenter.presentCenteredDialog(
-            activity = activity,
+        host.presentModal(
             dialog = dialog,
             container = container,
-            isMaterialYouSkin = host.isMaterialYouSkinEffective,
-            styleControls = host::stylePreparedSkinControls,
-            notifyPositionChanged = host::notifyPreparedSkinPositionChanged,
+            coverBounds = coverBounds,
             onDismissCleanup = {
                 if (host.currentActiveDialog() === dialog) {
                     host.onActiveDialogChanged(null)
@@ -567,9 +577,10 @@ internal object PluginInstallPreviewDialog {
             if (filled) typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             gravity = Gravity.CENTER
             setPadding((14 * density).toInt(), (9 * density).toInt(), (14 * density).toInt(), (9 * density).toInt())
+            val radiusPx = 20f * density
             val mask = RecipeDrawable.forView(this, mask20Recipe)
             val recipe = if (filled) filledModalButtonRecipe(host.monetColors.primary) else transparent20Recipe
-            background = RippleDrawable(
+            background = object : RippleDrawable(
                 ColorStateList.valueOf(
                     ColorUtils.setAlphaComponent(
                         if (filled) host.monetColors.onPrimary else activity.getColor(R.color.colorTextGray),
@@ -578,7 +589,12 @@ internal object PluginInstallPreviewDialog {
                 ),
                 RecipeDrawable.forView(this, recipe),
                 mask
-            )
+            ) {
+                override fun getOutline(outline: Outline) {
+                    if (bounds.isEmpty) outline.setEmpty()
+                    else outline.setRoundRect(bounds, radiusPx)
+                }
+            }
             host.skinActionButton(this, filled)
             isClickable = true
             isFocusable = true
@@ -599,11 +615,9 @@ internal object PluginInstallPreviewDialog {
         dialog: Dialog,
         container: View,
         afterDismiss: () -> Unit
-    ) = ModalPresenter.dismissCentered(
+    ) = host.dismissModal(
         dialog = dialog,
         container = container,
-        notifyPositionChanged = host::notifyPreparedSkinPositionChanged,
-        guardState = true,
         afterDismiss = afterDismiss
     )
 

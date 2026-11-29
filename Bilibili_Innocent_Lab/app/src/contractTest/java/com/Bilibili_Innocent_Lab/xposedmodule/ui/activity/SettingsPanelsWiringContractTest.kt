@@ -120,8 +120,8 @@ class SettingsPanelsWiringContractTest {
             assertFalse("clickable text row $it must not come back", assets.contains(it))
         }
         assertTrue(
-            "audio plugin panel routes installation to plugin manager",
-            assets.contains("DiagnosticsActivity.openPluginManagerIntent(this)")
+            "audio plugin panel routes shortcut installation to quick popup panel",
+            assets.contains("openPluginQuickPanel(") && assets.contains("OFFICIAL_AUDIO_ORT_PLUGIN_ID")
         )
 
         val tip = SettingsUiSource.code(SettingsUiSource.function("createModalTip"))
