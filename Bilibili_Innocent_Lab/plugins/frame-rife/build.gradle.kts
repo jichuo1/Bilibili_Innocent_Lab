@@ -1,3 +1,4 @@
+import com.bilibili.innocentlab.buildlogic.BilDexClassDefCheck
 import com.bilibili.innocentlab.buildlogic.BilMediaElf16KbCheck
 import org.gradle.api.DefaultTask
 import org.gradle.api.artifacts.component.ModuleComponentIdentifier
@@ -610,9 +611,11 @@ abstract class ValidateFrameRifeBilpTask : DefaultTask() {
             check(entries.keys.none { it.startsWith("payloads/host.media.frame_interpolation/") && it.endsWith("libmeguviz_qcom_motion.so") })
             for ((name, bytes) in entries) {
                 if (name.endsWith(".dex")) {
-                    check(!bytes.toString(Charsets.ISO_8859_1).contains("Lcom/bilab/plugin/api/model/PluginManifest;")) {
-                        "$name leaked :plugin-api model classes"
-                    }
+                    BilDexClassDefCheck.verifyNoDefinedPackagePrefix(
+                        bytes,
+                        name,
+                        "Lcom/bilab/plugin/api/"
+                    )
                 }
                 if (name.endsWith(".so")) {
                     if (name.contains("/arm64-v8a/")) BilMediaElf16KbCheck.verifyElf64PageAlignment(bytes, name)

@@ -1,3 +1,4 @@
+import com.bilibili.innocentlab.buildlogic.BilDexClassDefCheck
 import com.bilibili.innocentlab.buildlogic.BilMediaElf16KbCheck
 import org.gradle.api.DefaultTask
 import org.gradle.api.file.ConfigurableFileCollection
@@ -533,10 +534,11 @@ abstract class ValidateAudioOrtBilpTask : DefaultTask() {
             check(!rootDex.contains("Lcom/bilab/plugin/api/spi/PluginAudioSpeechFactory;")) { "Root classes.dex must stay tiny" }
             for ((name, bytes) in entries) {
                 if (name.endsWith(".dex")) {
-                    val text = bytes.toString(Charsets.ISO_8859_1)
-                    check(!text.contains("Lcom/bilab/plugin/api/model/PluginManifest;")) {
-                        "$name leaked :plugin-api model classes"
-                    }
+                    BilDexClassDefCheck.verifyNoDefinedPackagePrefix(
+                        bytes,
+                        name,
+                        "Lcom/bilab/plugin/api/"
+                    )
                 }
                 if (name.endsWith(".so")) {
                     if (name.contains("/arm64-v8a/")) BilMediaElf16KbCheck.verifyElf64PageAlignment(bytes, name)
