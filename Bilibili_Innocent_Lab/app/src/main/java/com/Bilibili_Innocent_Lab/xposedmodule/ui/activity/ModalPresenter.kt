@@ -8,6 +8,7 @@ import android.animation.ValueAnimator
 import android.app.Dialog
 import android.content.Context
 import android.graphics.Color
+import android.graphics.Outline
 import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
 import android.util.Log
@@ -15,13 +16,17 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
 import android.view.ViewTreeObserver
 import android.view.Window
 import android.view.WindowManager
 import android.view.animation.Interpolator
+import android.widget.AbsListView
 import android.widget.FrameLayout as NativeFrameLayout
 import android.widget.LinearLayout as NativeLinearLayout
+import android.widget.ScrollView
 import android.widget.TextView as NativeTextView
+import androidx.core.view.ScrollingView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.appearance.ModalBackdropBlurStore
@@ -29,6 +34,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.PredictiveBackApi33
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.interaction.ElasticInteractionController
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.skin.activity.SkinnedActivity
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.theme.MonetColors
+import com.lumen.coacervation.engine.liquid.LiquidStretchViewport
 import com.lumen.coacervation.engine.motion.LumenAnimator
 import com.lumen.coacervation.engine.motion.LumenEasing
 import com.lumen.coacervation.engine.motion.modal.LumenPanelScroll
@@ -69,6 +75,42 @@ internal object ModalPresenter {
 
     /** 弹窗卡片矩形与可见表面之间的差值（仅气泡小角路径非零）。 */
     private val dialogSurfaceInsets = WeakHashMap<Dialog, Rect>()
+
+    private val INSET_SCROLL_OUTLINE_PROVIDER = object : ViewOutlineProvider() {
+        override fun getOutline(view: View, outline: Outline) {
+            outline.setRect(0, 0, view.width, view.height)
+        }
+    }
+
+    /**
+     * PanelContentClip rounds BACKGROUND-outlined scroll hosts to 28dp corners, which clips rows
+     * near scroll edges and forces ElasticOverflowPortal/roundedFraction to freeze drag motion.
+     * Containers that already provide >= 20dp horizontal inset keep rectangular scroll bounds.
+     */
+    internal fun protectInsetModalScrollViewport(container: View, scrollTarget: View, viewport: View? = null) {
+        val density = container.resources.displayMetrics.density
+        val minSideInset = (20 * density).toInt()
+        if (container.paddingLeft < minSideInset || container.paddingRight < minSideInset) return
+        val target = viewport ?: scrollTarget
+        if (!target.clipToOutline &&
+            (target.outlineProvider == null || target.outlineProvider === ViewOutlineProvider.BACKGROUND)
+        ) {
+            target.outlineProvider = INSET_SCROLL_OUTLINE_PROVIDER
+        }
+    }
+
+    internal fun protectInsetModalScrollViewports(container: View) {
+        fun visit(view: View) {
+            if (view is ScrollView || view is ScrollingView || view is LiquidStretchViewport || view is AbsListView) {
+                protectInsetModalScrollViewport(container, view)
+                return
+            }
+            if (view is ViewGroup) {
+                for (index in 0 until view.childCount) visit(view.getChildAt(index))
+            }
+        }
+        visit(container)
+    }
 
     internal fun scrimColor(monetColors: MonetColors): Int =
         SettingsModalScrim.color(monetColors.surface, monetColors.background)
@@ -254,8 +296,11 @@ internal object ModalPresenter {
         styleControls: (View) -> Unit,
         notifyPositionChanged: () -> Unit,
         onDismissCleanup: () -> Unit = {},
-        onRequestDismiss: (scrim: View) -> Unit
+        onRequestDismiss: (scrim: View) -> Unit,
+        installScrollStretch: ((View) -> View?)? = null
     ) {
+        activity.clearPreparedElasticInteractions()
+        container.tag = ElasticInteractionController.CONTAINER_TAG
         val density = activity.resources.displayMetrics.density
         val scrim = createScrimView(activity, activity.monetColors)
         val root = NativeFrameLayout(activity).apply {
@@ -355,6 +400,14 @@ internal object ModalPresenter {
         }
         dialog.setOnDismissListener { cleanup() }
         styleControls(container)
+        installScrollStretch?.let { install ->
+            LumenPanelScroll.prepare(container) { target ->
+                install(target).also { viewport ->
+                    protectInsetModalScrollViewport(container, target, viewport)
+                }
+            }
+        }
+        protectInsetModalScrollViewports(container)
         try {
             dialog.show()
         } catch (t: Throwable) {
@@ -567,8 +620,11 @@ internal fun MainActivity.presentSizedModalDialog(
     if (cover == null) activeConfirmDialog?.dismiss()
     styleModalSkinControls(container)
     LumenPanelScroll.prepare(container) { target ->
-        installModalLiquidStretch(target) { dialog.isShowing && !isFinishing && !isDestroyed }
+        installModalLiquidStretch(target) { dialog.isShowing && !isFinishing && !isDestroyed }.also { viewport ->
+            ModalPresenter.protectInsetModalScrollViewport(container, target, viewport)
+        }
     }
+    ModalPresenter.protectInsetModalScrollViewports(container)
     val density = resources.displayMetrics.density
     val pendingAnchoredAfterClose = AtomicReference<(() -> Unit)?>(null)
     val capturedAnchorBounds = morphAnchorBounds

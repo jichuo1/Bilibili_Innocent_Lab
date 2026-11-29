@@ -14,6 +14,8 @@ import androidx.annotation.MainThread
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
 import androidx.core.graphics.ColorUtils
+import androidx.core.view.ViewCompat
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
 import com.Bilibili_Innocent_Lab.xposedmodule.R
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.interaction.ElasticInteractionController
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.theme.ModernPalette
@@ -25,6 +27,7 @@ import com.lumen.coacervation.engine.liquid.LiquidChoiceDrawable
 import com.lumen.coacervation.engine.model.LumenPalette
 import com.lumen.coacervation.engine.model.SurfaceRole
 import com.lumen.coacervation.engine.runtime.SkinSessionDiagnostics
+import com.lumen.coacervation.engine.widget.CoverableRippleDrawable
 import io.github.jichuo1.meguviz.android.runtime.core.Registration
 import io.github.jichuo1.meguviz.android.window.InsetsSnapshot
 import io.github.jichuo1.meguviz.android.window.WindowCallbackLease
@@ -153,6 +156,27 @@ abstract class SkinnedActivity : AppCompatActivity() {
         dialogWindows.values.forEach { it.controller?.clear() }
     }
 
+    internal fun clearPreparedElasticInteractions() = clearElasticInteractions()
+
+    internal fun skinSelfRippleBackground(radiusDp: Float): Drawable =
+        CoverableRippleDrawable.rounded(toLumenPalette(), radiusDp * resources.displayMetrics.density)
+
+    /**
+     * Participates in global elastic drag deformation and rounded touch glow (matching
+     * MainActivity's activation card) without adding click behavior or screen-reader click claims.
+     */
+    internal fun enablePassiveElasticCard(view: View, radiusDp: Float = 15f) {
+        view.foreground = skinSelfRippleBackground(radiusDp)
+        view.isClickable = true
+        view.isFocusable = false
+        ViewCompat.replaceAccessibilityAction(
+            view,
+            AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_CLICK,
+            null,
+            null
+        )
+    }
+
     /** Installed after setContentView; caller releases it from its existing dismiss listener. */
     internal fun installDialogElasticInteraction(dialog: Dialog): () -> Unit {
         val targetWindow = dialog.window ?: return {}
@@ -248,12 +272,15 @@ abstract class SkinnedActivity : AppCompatActivity() {
                     view.buttonTintList = null
                     view.buttonDrawable = choice(size, size, checkbox = true)
                     view.refreshDrawableState()
-                    view.background = null
+                    replaceControlBackground(view, skinSelfRippleBackground(10f))
                 }
                 is EditText -> {
                     view.backgroundTintList = null
                     replaceControlBackground(view, lumen.surface(monetColors.surfaceVariant, 14f, SurfaceRole.SELECTED_ITEM))
                     view.foreground = lumen.controlOutline(14f)
+                }
+                is android.widget.RadioButton -> {
+                    replaceControlBackground(view, skinSelfRippleBackground(10f))
                 }
             }
             if (view is ViewGroup) for (index in 0 until view.childCount) visit(view.getChildAt(index))

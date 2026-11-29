@@ -794,17 +794,23 @@ internal class SettingsHomePresenter(
                 }
                 card.addView(peer, LinearLayout.LayoutParams(-1, -2))
             } else {
+                if (entry != null) {
+                    card.foreground = activity.selfRippleBackground(18f)
+                    card.isClickable = true
+                    card.isFocusable = true
+                    card.setOnClickListener {
+                        activity.collectSettingsSearchTargets().firstOrNull { id in it.settingIds }
+                            ?.let { activity.revealSettingsSearchTarget(it) }
+                    }
+                } else {
+                    activity.enablePassiveElasticCard(card, 18f)
+                }
                 card.addView(TextView(activity).apply {
                     text = entry?.title ?: activity.getString(R.string.settings_favorites_missing, id)
                     textSize = 15f; textColor = activity.getColor(R.color.colorTextGray)
                     minHeight = dp(48); gravity = Gravity.CENTER_VERTICAL
-                    if (entry != null) {
-                        isFocusable = true
-                        setOnClickListener {
-                            activity.collectSettingsSearchTargets().firstOrNull { id in it.settingIds }
-                                ?.let { activity.revealSettingsSearchTarget(it) }
-                        }
-                    }
+                    isClickable = false
+                    isFocusable = false
                 })
             }
             if (columns <= 1) {

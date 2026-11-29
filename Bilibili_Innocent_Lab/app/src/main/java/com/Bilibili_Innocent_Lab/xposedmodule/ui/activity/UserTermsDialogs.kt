@@ -714,6 +714,7 @@ private fun MainActivity.createTermsManagerLauncher(): NativeTextView {
             cornerRadius = 12 * density
             setColor(monetColors.surfaceVariant)
         }
+        foreground = selfRippleBackground(12f)
         setPadding(
             (14 * density).toInt(),
             (9 * density).toInt(),

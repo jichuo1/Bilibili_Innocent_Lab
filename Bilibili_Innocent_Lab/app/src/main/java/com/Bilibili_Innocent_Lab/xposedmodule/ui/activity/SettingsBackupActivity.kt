@@ -155,7 +155,8 @@ class SettingsBackupActivity : SkinnedActivity(),
             allowLaunchOriginForExit = allowLaunchOriginForExit,
             destinationTitle = { toolbarTitleView },
             isBusinessBlocked = { busy || pickerOpen || page == Page.WORKING },
-            onMotionStarted = ::finishPageStretch,
+            onMotionStarted = ::onMotionStarted,
+            onExpanded = ::onMotionExpanded,
             resolveGeometry = { resolveMotionGeometry() },
             exitTitleMode = { geometry ->
                 when {
@@ -667,7 +668,7 @@ class SettingsBackupActivity : SkinnedActivity(),
         lateinit var header: LinearLayout
         lateinit var chevron: ImageView
         lateinit var body: LinearLayout
-        val card = card().apply {
+        val card = card(passiveElastic = false).apply {
             setPadding(0, 0, 0, 0)
             header = LinearLayout(this@SettingsBackupActivity).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -735,6 +736,7 @@ class SettingsBackupActivity : SkinnedActivity(),
             orientation = LinearLayout.VERTICAL
             setPadding(dp(11), dp(11), dp(11), dp(11))
             background = skinCardBackground(monetColors.surface, 11f)
+            enablePassiveElasticCard(this, 11f)
         }
         val label = entry.spec?.let { getString(it.labelRes) } ?: previewSafeText(entry.id)
         row.addView(bodyText(label).apply {
@@ -789,7 +791,14 @@ class SettingsBackupActivity : SkinnedActivity(),
                         gravity = Gravity.CENTER
                     })
                 }
-                addView(primaryButton(getString(R.string.settings_backup_finish)) { handleBack() }.withTopMargin(18))
+                addView(LinearLayout(this@SettingsBackupActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    addView(primaryButton(getString(R.string.settings_backup_finish)) { handleBack() })
+                }, LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(18) })
             })
         }
     }
@@ -862,6 +871,7 @@ class SettingsBackupActivity : SkinnedActivity(),
         populate(content)
         val scrollView = NestedScrollView(this).apply {
             isFillViewport = true
+            clipToPadding = false
             addView(content)
         }
         pageScrollView = scrollView
@@ -912,6 +922,15 @@ class SettingsBackupActivity : SkinnedActivity(),
         }
     }
 
+    private fun onMotionStarted() {
+        motionHost.followScreenCorners = true
+        finishPageStretch()
+    }
+
+    private fun onMotionExpanded() {
+        motionHost.followScreenCorners = false
+    }
+
     private fun finishPageStretch() {
         morphDelegate.finishStretch(::finishPreparedLiquidStretch)
     }
@@ -924,13 +943,17 @@ class SettingsBackupActivity : SkinnedActivity(),
     ): View = card().apply {
         addView(titleText(title))
         addView(bodyText(summary).withTopMargin(8))
-        addView(primaryButton(action) { onClick() }.withTopMargin(14))
+        addView(LinearLayout(this@SettingsBackupActivity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(primaryButton(action) { onClick() })
+        }.withTopMargin(14))
     }
 
-    private fun card(): LinearLayout = LinearLayout(this).apply {
+    private fun card(passiveElastic: Boolean = true): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(16), dp(16), dp(16), dp(16))
         background = skinCardBackground(monetColors.surfaceVariant, 15f)
+        if (passiveElastic) enablePassiveElasticCard(this, 15f)
     }
 
     private fun infoCard(message: String, accent: Int): View = card().apply {
@@ -964,6 +987,7 @@ class SettingsBackupActivity : SkinnedActivity(),
         setPadding(dp(18), dp(11), dp(18), dp(11))
         background = ripple(monetColors.primary, 14f)
         skinActionButton(this, filled = true, radiusDp = 14f)
+        stateListAnimator = null
         minWidth = dp(48)
         minHeight = dp(48)
         isClickable = true
@@ -984,6 +1008,7 @@ class SettingsBackupActivity : SkinnedActivity(),
         setPadding(dp(18), dp(11), dp(18), dp(11))
         background = ripple(monetColors.surface, 14f)
         skinActionButton(this, filled = false, radiusDp = 14f)
+        stateListAnimator = null
         minWidth = dp(48)
         minHeight = dp(48)
         isClickable = true

@@ -24,6 +24,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.MineComponentSnapshot
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.MineComponentSnapshotQueryClient
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.MineComponentSnapshotStore
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.prefs
+import com.Bilibili_Innocent_Lab.xposedmodule.ui.skin.activity.SkinnedActivity
 import io.github.jichuo1.meguviz.android.extensions.textColor
 import io.github.jichuo1.meguviz.android.extensions.toast
 import android.widget.EditText as NativeEditText
@@ -217,7 +218,8 @@ internal fun MainActivity.showCloudKeyScanDialog(snapshot: MineComponentSnapshot
         override fun getItemId(position: Int) = position.toLong()
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
             val row = shown[position]
-            val view = (convertView as? CloudKeyRowView) ?: CloudKeyRowView(this@showCloudKeyScanDialog)
+            val view = (convertView as? CloudKeyRowView)
+                ?: CloudKeyRowView(this@showCloudKeyScanDialog).also(::styleModalSkinControls)
             view.bind(state, row) {
                 refreshStatus()
                 notifyDataSetChanged()
@@ -316,6 +318,7 @@ private class CloudKeyRowView(context: Context) : NativeLinearLayout(context) {
             cornerRadius = 12 * density
             setStroke(density.toInt().coerceAtLeast(1), ColorUtils.setAlphaComponent(context.getColor(R.color.colorTextGray), 0x66))
         }
+        (context as? SkinnedActivity)?.let { pin.foreground = it.skinSelfRippleBackground(12f) }
         pin.isClickable = true
         addView(pin, LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         setPadding(0, (4 * density).toInt(), 0, (4 * density).toInt())

@@ -29,6 +29,7 @@ import io.github.jichuo1.meguviz.android.extensions.textColor
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.prefs
 import com.Bilibili_Innocent_Lab.xposedmodule.R
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.terms.UserTermsConsentStore
+import com.Bilibili_Innocent_Lab.xposedmodule.ui.interaction.ElasticInteractionController
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.skin.activity.SkinnedActivity
 
 class FreeCopyActivity : SkinnedActivity() {
@@ -83,6 +84,7 @@ class FreeCopyActivity : SkinnedActivity() {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.CENTER or Gravity.START
                         background = skinTopBarBackground(monetColors.surface, 0f)
+                        tag = ElasticInteractionController.CONTAINER_TAG
                         updatePadding(left = 4, top = 6, right = 16, bottom = 6)
                         toolbarRow = this
                     }
@@ -96,6 +98,9 @@ class FreeCopyActivity : SkinnedActivity() {
                             gravity = Gravity.CENTER
                             textSize = 16f
                             textColor = colorResource(R.color.colorTextGray)
+                            background = skinSelfRippleBackground(24f)
+                            isClickable = true
+                            isFocusable = true
                             setOnClickListener { finish() }
                         }
                     )
