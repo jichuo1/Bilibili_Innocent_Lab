@@ -333,4 +333,97 @@ class PluginSystemSecurityContractTest {
             diagCode.contains("HostRuntimeDiagnosticsCodec") || diagCode.contains("RUNTIME_API_KEYS")
         )
     }
+
+    @Test
+    fun pluginStoreStaysInModuleProcessAndEnforcesOfficialIntegrity() {
+        val hookSources = SourceContract.mainSourcesUnder("hook")
+        assertTrue("Expected hook sources to be present", hookSources.isNotEmpty())
+        for ((path, raw) in hookSources) {
+            val code = KotlinSourceScanner.code(raw)
+            assertFalse(
+                "Host hook source '$path' must never reference OfficialPluginCatalogClient",
+                code.contains("OfficialPluginCatalogClient")
+            )
+            assertFalse(
+                "Host hook source '$path' must never reference PluginPackageDownloader",
+                code.contains("PluginPackageDownloader")
+            )
+            assertFalse(
+                "Host hook source '$path' must never import or call plugin.store.*",
+                code.contains("plugin.store.")
+            )
+        }
+
+        val downloaderPath = "plugin/store/PluginPackageDownloader.kt"
+        val downloaderCode = KotlinSourceScanner.code(SourceContract.read(downloaderPath))
+        assertTrue(
+            "PluginPackageDownloader must enforce BilpPackageBudgets.MAX_V2_PACKAGE_BYTES",
+            downloaderCode.contains("BilpPackageBudgets.MAX_V2_PACKAGE_BYTES")
+        )
+        assertTrue(
+            "PluginPackageDownloader must compare SHA-256 via constant-time MessageDigest.isEqual",
+            downloaderCode.contains("MessageDigest.isEqual(")
+        )
+        assertTrue(
+            "PluginPackageDownloader must open connections through openSafeRedirectedConnection",
+            downloaderCode.contains("openSafeRedirectedConnection(")
+        )
+
+        val catalogPath = "plugin/store/OfficialPluginCatalog.kt"
+        val catalogRaw = SourceContract.read(catalogPath)
+        val redirectFn = KotlinSourceScanner.function(
+            listOf(catalogPath to catalogRaw),
+            "openSafeRedirectedConnection",
+            "OfficialPluginCatalog.openSafeRedirectedConnection"
+        )
+        val redirectCode = KotlinSourceScanner.code(redirectFn)
+        val allowCheckWindow = redirectCode.before("open(currentUrl)")
+        assertTrue(
+            "openSafeRedirectedConnection must validate isAllowedRedirectUrl before opening connection",
+            allowCheckWindow.contains("isAllowedRedirectUrl(currentUrl)")
+        )
+        assertTrue(
+            "openSafeRedirectedConnection must disable implicit redirect following",
+            redirectCode.contains("instanceFollowRedirects = false")
+        )
+        val allowedCheckFn = KotlinSourceScanner.function(
+            listOf(catalogPath to catalogRaw),
+            "isAllowedRedirectUrl",
+            "OfficialPluginCatalog.isAllowedRedirectUrl"
+        )
+        val allowedCheckCode = KotlinSourceScanner.code(allowedCheckFn)
+        assertTrue(
+            "isAllowedRedirectUrl must strictly enforce HTTPS",
+            allowedCheckCode.contains("\"https\"") && allowedCheckCode.contains("url.protocol.equals")
+        )
+
+        val controllerPath = "plugin/ui/PluginManagementDialogController.kt"
+        val controllerRaw = SourceContract.read(controllerPath)
+        val startDownloadFn = KotlinSourceScanner.function(
+            listOf(controllerPath to controllerRaw),
+            "startCatalogDownload",
+            "PluginManagementDialogController.startCatalogDownload"
+        )
+        val startDownloadCode = KotlinSourceScanner.code(startDownloadFn)
+        val verifyWindow = startDownloadCode.before("presentPreviewAndCommit(")
+        assertTrue(
+            "startCatalogDownload must force allowExternalSelfSigned = false for official repository installs",
+            verifyWindow.contains("allowExternalSelfSigned = false") &&
+                startDownloadCode.after("presentPreviewAndCommit(").contains("allowExternalSelfSigned = false")
+        )
+        assertTrue(
+            "startCatalogDownload must inspect downloaded .bilp via PluginInstallPreviewCoordinator.inspectPackageFile",
+            verifyWindow.contains("PluginInstallPreviewCoordinator.inspectPackageFile(")
+        )
+        assertTrue(
+            "startCatalogDownload must require PluginTrustOrigin.OFFICIAL_SIGNED",
+            verifyWindow.contains("PluginTrustOrigin.OFFICIAL_SIGNED")
+        )
+        assertTrue(
+            "startCatalogDownload must verify catalog pluginId, versionCode, and sha256 before preview",
+            verifyWindow.contains("entry.pluginId") &&
+                verifyWindow.contains("entry.versionCode") &&
+                verifyWindow.contains("entry.sha256")
+        )
+    }
 }

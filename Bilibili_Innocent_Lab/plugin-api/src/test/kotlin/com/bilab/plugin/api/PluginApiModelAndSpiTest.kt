@@ -2,6 +2,9 @@ package com.bilab.plugin.api
 
 import com.bilab.plugin.api.model.AdaptPatchEntry
 import com.bilab.plugin.api.model.AdaptPatchTable
+import com.bilab.plugin.api.model.CapabilityAcquireResult
+import com.bilab.plugin.api.model.CapabilityPrepareResult
+import com.bilab.plugin.api.model.CapabilityVersionRange
 import com.bilab.plugin.api.model.DeclarativeFilterRules
 import com.bilab.plugin.api.model.DexQuerySpec
 import com.bilab.plugin.api.model.FilterRuleEntry
@@ -9,9 +12,14 @@ import com.bilab.plugin.api.model.FilterSurface
 import com.bilab.plugin.api.model.HostAppInfo
 import com.bilab.plugin.api.model.HostThemeSnapshot
 import com.bilab.plugin.api.model.PluginApiVersion
+import com.bilab.plugin.api.model.PluginCapabilityAccessMode
 import com.bilab.plugin.api.model.PluginCapabilityDecl
+import com.bilab.plugin.api.model.PluginCapabilityFailureReason
+import com.bilab.plugin.api.model.PluginCapabilityRequestTiming
+import com.bilab.plugin.api.model.PluginCapabilityRequirement
 import com.bilab.plugin.api.model.PluginManifest
 import com.bilab.plugin.api.model.PluginPermission
+import com.bilab.plugin.api.model.PluginProcessScope
 import com.bilab.plugin.api.model.PluginQuarantineReason
 import com.bilab.plugin.api.model.PluginSettingField
 import com.bilab.plugin.api.model.PluginSettingSchema
@@ -29,9 +37,21 @@ import com.bilab.plugin.api.spi.HookCallbackContext
 import com.bilab.plugin.api.spi.HookHandle
 import com.bilab.plugin.api.spi.PluginAgentToolDescriptor
 import com.bilab.plugin.api.spi.PluginAgentToolResult
+import com.bilab.plugin.api.spi.PluginAhbWindowRequest
+import com.bilab.plugin.api.spi.PluginAudioSpeechFactory
+import com.bilab.plugin.api.spi.PluginCapabilityClient
+import com.bilab.plugin.api.spi.PluginFrameQcomFactory
+import com.bilab.plugin.api.spi.PluginFrameReceipt
+import com.bilab.plugin.api.spi.PluginFrameRifeEngine
+import com.bilab.plugin.api.spi.PluginFrameRifeFactory
+import com.bilab.plugin.api.spi.PluginFrameRifeOpenResult
+import com.bilab.plugin.api.spi.PluginFrameWindowBackend
 import com.bilab.plugin.api.spi.PluginHookCallback
 import com.bilab.plugin.api.spi.PluginHookErrorPolicy
 import com.bilab.plugin.api.spi.PluginHookRegistrar
+import com.bilab.plugin.api.spi.PluginSpeechModel
+import com.bilab.plugin.api.spi.PluginWindowBackpressureException
+import com.bilab.plugin.api.spi.PluginWindowRetirementPendingException
 import com.bilab.plugin.api.spi.ResolvedFieldRef
 import com.bilab.plugin.api.spi.ResolvedMemberRef
 import com.bilab.plugin.api.spi.WireDirection
@@ -322,5 +342,100 @@ class PluginApiModelAndSpiTest {
         assertEquals("a.b.C", member.ownerClassName)
         assertEquals("int", field.fieldTypeName)
         assertEquals(null, cbCtx)
+    }
+
+    @Test
+    fun `bidirectional capability requirements and host api compatibility enforce bounds`() {
+        assertTrue(PluginApiVersion.isHostApiCompatible(minApiLevel = 1, maxApiLevel = null, targetApiLevel = 1, hostApiLevel = 1))
+        assertTrue(PluginApiVersion.isHostApiCompatible(minApiLevel = 1, maxApiLevel = 2, targetApiLevel = 2, hostApiLevel = 2))
+        assertFalse(PluginApiVersion.isHostApiCompatible(minApiLevel = 2, maxApiLevel = 3, targetApiLevel = 2, hostApiLevel = 1))
+        assertFalse(PluginApiVersion.isHostApiCompatible(minApiLevel = 1, maxApiLevel = 1, targetApiLevel = 1, hostApiLevel = 2))
+
+        val range = CapabilityVersionRange(minVersion = 1, maxVersion = 2)
+        assertTrue(1 in range)
+        assertFalse(3 in range)
+        assertEquals(emptyList<String>(), range.validate())
+        assertTrue(CapabilityVersionRange(minVersion = 3, maxVersion = 2).validate().isNotEmpty())
+
+        val req = PluginCapabilityRequirement(
+            capabilityId = "host.comment.observe",
+            versionRange = CapabilityVersionRange(1, 2),
+            accessMode = PluginCapabilityAccessMode.OBSERVE,
+            optional = false,
+            processes = setOf(PluginProcessScope.MAIN),
+            requestTiming = PluginCapabilityRequestTiming.INSTALL_TIME
+        )
+        assertEquals(emptyList<String>(), req.validate())
+
+        val manifest = PluginManifest(
+            id = "com.bilab.cap-test",
+            versionCode = 1,
+            versionName = "1.0.0",
+            displayName = "Cap Test",
+            tier = PluginTier.DECLARATIVE_BUNDLE,
+            permissions = setOf(PluginPermission.L1_CONTENT_FILTER),
+            capabilities = listOf(PluginCapabilityDecl("feed_filter", "Feed Filter", PluginPermission.L1_CONTENT_FILTER)),
+            requires = listOf(req),
+            targetProcesses = setOf(PluginProcessScope.MAIN)
+        )
+        assertEquals(emptyList<String>(), manifest.validate())
+        assertEquals(manifest.capabilities, manifest.provides)
+        assertTrue(manifest.copy(requires = listOf(req, req)).validate().isNotEmpty())
+        assertTrue(manifest.copy(targetProcesses = emptySet()).validate().isNotEmpty())
+
+        assertEquals(10, PluginCapabilityFailureReason.entries.size)
+        assertTrue(PluginCapabilityClient.NO_OP.prepare(req.capabilityId) is CapabilityPrepareResult.Failed)
+        assertTrue(PluginCapabilityClient.NO_OP.acquire(req.capabilityId) is CapabilityAcquireResult.Failed)
+    }
+
+    @Test
+    fun `media spi value types and exceptions preserve contracts in pure jvm module`() {
+        val reqA = PluginAhbWindowRequest(
+            sourceWidth = 1920,
+            sourceHeight = 1080,
+            outputWidth = 1920,
+            outputHeight = 1080,
+            sourceFps = 30f,
+            targetFps = 60,
+            primaries = 1,
+            matrix = 1,
+            pixelBudgets = longArrayOf(2073600L, 921600L),
+            flowTiers = intArrayOf(4, 6, 8),
+            capabilityLimitMs = 20.0,
+            bypassFrameBudget = false
+        )
+        val reqB = reqA.copy(
+            pixelBudgets = longArrayOf(2073600L, 921600L),
+            flowTiers = intArrayOf(4, 6, 8)
+        )
+        assertEquals(reqA, reqB)
+        assertEquals(reqA.hashCode(), reqB.hashCode())
+
+        val receipt = PluginFrameReceipt(jobId = 7L, status = 0, frameKind = 2, frame = "f", workDurationNs = 5000L)
+        assertEquals(7L, receipt.jobId)
+
+        val openResult = PluginFrameRifeOpenResult(statusCode = 0, engine = null)
+        assertEquals(0, openResult.statusCode)
+
+        val pressure = PluginWindowBackpressureException(-9)
+        assertEquals(-9, pressure.status)
+
+        var retired = false
+        val retirementPending = PluginWindowRetirementPendingException(
+            AutoCloseable { retired = true },
+            IllegalStateException("pending")
+        )
+        retirementPending.retirement.close()
+        assertTrue(retired)
+
+        val speechFactoryType = PluginAudioSpeechFactory::class.java
+        val speechModelType = PluginSpeechModel::class.java
+        val windowBackendType = PluginFrameWindowBackend::class.java
+        val qcomFactoryType = PluginFrameQcomFactory::class.java
+        val rifeEngineType = PluginFrameRifeEngine::class.java
+        val rifeFactoryType = PluginFrameRifeFactory::class.java
+        assertTrue(speechFactoryType.isInterface && speechModelType.isInterface)
+        assertTrue(windowBackendType.isInterface && qcomFactoryType.isInterface)
+        assertTrue(rifeEngineType.isInterface && rifeFactoryType.isInterface)
     }
 }

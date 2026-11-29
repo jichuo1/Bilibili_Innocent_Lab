@@ -370,6 +370,13 @@ internal object AdaptPlanner {
         return AdaptPlan(config.revision, required, AdaptPlanCatalog.closure(always, specOf), requesters)
     }
 
+    /** 将核心配置生成的计划与已受理插件请求的 PointFamily 需求合并，不反向启用核心安装器。 */
+    fun buildWithDemand(
+        config: HookConfigSource,
+        pluginFamilyRequests: Map<PointFamily, List<String>>,
+        specOf: (PointFamily) -> AdaptPlanCatalog.Spec? = AdaptPlanCatalog::spec
+    ): AdaptPlan = build(config, specOf).includingWithRequesters(pluginFamilyRequests)
+
     /**
      * 计划要求、但覆盖范围里从未尝试过的家族。覆盖范围未知（旧缓存没有 `cov`）视为全部未尝试。
      *

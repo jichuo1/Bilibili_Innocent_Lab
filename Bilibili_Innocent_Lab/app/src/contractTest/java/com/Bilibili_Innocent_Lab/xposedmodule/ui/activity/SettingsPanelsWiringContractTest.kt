@@ -119,7 +119,10 @@ class SettingsPanelsWiringContractTest {
         listOf("selfRippleBackground(", "isClickable", "setOnClickListener").forEach {
             assertFalse("clickable text row $it must not come back", assets.contains(it))
         }
-        assertTrue("busy state disables through the shared helper", assets.contains("enable(download, !value.busy)"))
+        assertTrue(
+            "audio plugin panel routes installation to plugin manager",
+            assets.contains("DiagnosticsActivity.openPluginManagerIntent(this)")
+        )
 
         val tip = SettingsUiSource.code(SettingsUiSource.function("createModalTip"))
         assertTrue(tip.contains("R.color.colorTextGray"))

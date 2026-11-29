@@ -1,0 +1,177 @@
+package com.Bilibili_Innocent_Lab.xposedmodule.plugin.state
+
+import android.content.Context
+import android.os.Build
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.BilpRifePluginProvider
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameInterpolationProviderBridge
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.OFFICIAL_RIFE_PLUGIN_ID
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPackageVerifier
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.PluginRepository
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.TrustedSignerRegistry
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.diagnostics.PluginRuntimeDiagnosticsSnapshot
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.diagnostics.PluginRuntimeStatus
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostReceiptClient
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostRuntimeDiagnosticsQueryContract
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ModuleNativeLoader
+import com.bilab.plugin.api.model.PluginQuarantineReason
+import java.io.File
+import java.util.Locale
+
+internal enum class MediaPluginUiState {
+    NOT_INSTALLED,
+    DISABLED,
+    INSTALLED_RESTART_REQUIRED,
+    READY,
+    QUARANTINED,
+    ABI_UNSUPPORTED
+}
+
+internal data class MediaPluginStatusSnapshot(
+    val pluginId: String,
+    val state: MediaPluginUiState,
+    val versionName: String? = null,
+    val quarantineReason: PluginQuarantineReason? = null,
+    val runtimeAbi: String? = null
+)
+
+/**
+ * UI-safe status inspector for official self-contained `.bilp v2` media plugins
+ * (`com.bilab.plugin.audio.ort` and `com.bilab.plugin.frame.rife`).
+ */
+internal object MediaPluginUiStatus {
+    private val SUPPORTED_ABIS = setOf("arm64-v8a", "armeabi-v7a")
+    private val localProbeBindLock = Any()
+
+    fun ensureLocalFramePluginBoundForProbe(context: Context): Boolean {
+        if (FrameInterpolationProviderBridge.activeProvider() != null) return true
+        val abi = ModuleNativeLoader.runtimeAbi()
+        if (abi !in SUPPORTED_ABIS) return false
+        val appContext = context.applicationContext ?: context
+        synchronized(localProbeBindLock) {
+            if (FrameInterpolationProviderBridge.activeProvider() != null) return true
+            val repo = PluginRepository.fromContext(appContext)
+            val entry = runCatching {
+                repo.exportIndexDocument().entries.firstOrNull { it.pluginId == OFFICIAL_RIFE_PLUGIN_ID }
+            }.getOrNull() ?: return false
+            if (!entry.enabled) return false
+            val packageFile = runCatching { repo.installedPackageFile(OFFICIAL_RIFE_PLUGIN_ID) }.getOrNull()
+                ?.takeIf { it.isFile } ?: return false
+            val hostVersionCode = resolveTargetHostVersionCode(appContext)
+            val bundle = runCatching {
+                BilpPackageVerifier.verify(
+                    packageFile = packageFile,
+                    hostVersionCode = hostVersionCode,
+                    signerRegistry = TrustedSignerRegistry()
+                )
+            }.getOrNull() ?: return false
+            val provider = BilpRifePluginProvider(
+                bundle = bundle,
+                packageFile = packageFile,
+                pluginCacheRoot = File(appContext.noBackupFilesDir, "bil_plugins/media_cache"),
+                enabled = true
+            )
+            FrameInterpolationProviderBridge.install(provider)
+            return true
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun resolveTargetHostVersionCode(context: Context): Long = runCatching {
+        val info = context.packageManager.getPackageInfo(HostRuntimeDiagnosticsQueryContract.TARGET_PACKAGE, 0)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode else info.versionCode.toLong()
+    }.getOrElse { 9_000_000L }
+
+    fun inspect(
+        context: Context,
+        pluginId: String,
+        runtimeAbi: String? = ModuleNativeLoader.runtimeAbi(),
+        diagnosticsSnapshot: PluginRuntimeDiagnosticsSnapshot? = null
+    ): MediaPluginStatusSnapshot {
+        val appContext = context.applicationContext ?: context
+        val repo = PluginRepository.fromContext(appContext)
+        val entry = runCatching {
+            repo.exportIndexDocument().entries.firstOrNull { it.pluginId == pluginId }
+        }.getOrNull()
+        val packageFile = if (entry != null) {
+            runCatching { repo.installedPackageFile(pluginId) }.getOrNull()
+        } else {
+            null
+        }
+        if (entry == null || packageFile == null || !packageFile.isFile) {
+            return MediaPluginStatusSnapshot(
+                pluginId = pluginId,
+                state = MediaPluginUiState.NOT_INSTALLED,
+                runtimeAbi = runtimeAbi
+            )
+        }
+        val normalizedAbi = runtimeAbi?.trim()?.lowercase(Locale.ROOT)
+        if (normalizedAbi != null && normalizedAbi !in SUPPORTED_ABIS) {
+            return MediaPluginStatusSnapshot(
+                pluginId = pluginId,
+                state = MediaPluginUiState.ABI_UNSUPPORTED,
+                versionName = entry.versionName,
+                runtimeAbi = normalizedAbi
+            )
+        }
+        if (!entry.enabled) {
+            return MediaPluginStatusSnapshot(
+                pluginId = pluginId,
+                state = MediaPluginUiState.DISABLED,
+                versionName = entry.versionName,
+                runtimeAbi = normalizedAbi
+            )
+        }
+        val runtimeEntry = diagnosticsSnapshot?.plugins?.firstOrNull { it.pluginId == pluginId }
+        if (runtimeEntry != null) {
+            return when (runtimeEntry.status) {
+                PluginRuntimeStatus.ACTIVE -> MediaPluginStatusSnapshot(
+                    pluginId = pluginId,
+                    state = MediaPluginUiState.READY,
+                    versionName = entry.versionName,
+                    runtimeAbi = normalizedAbi
+                )
+                PluginRuntimeStatus.QUARANTINED -> MediaPluginStatusSnapshot(
+                    pluginId = pluginId,
+                    state = MediaPluginUiState.QUARANTINED,
+                    versionName = entry.versionName,
+                    quarantineReason = runtimeEntry.quarantineReason,
+                    runtimeAbi = normalizedAbi
+                )
+                PluginRuntimeStatus.DISABLED -> MediaPluginStatusSnapshot(
+                    pluginId = pluginId,
+                    state = MediaPluginUiState.DISABLED,
+                    versionName = entry.versionName,
+                    runtimeAbi = normalizedAbi
+                )
+                PluginRuntimeStatus.UNLOADED -> MediaPluginStatusSnapshot(
+                    pluginId = pluginId,
+                    state = MediaPluginUiState.INSTALLED_RESTART_REQUIRED,
+                    versionName = entry.versionName,
+                    runtimeAbi = normalizedAbi
+                )
+            }
+        }
+        return MediaPluginStatusSnapshot(
+            pluginId = pluginId,
+            state = MediaPluginUiState.INSTALLED_RESTART_REQUIRED,
+            versionName = entry.versionName,
+            runtimeAbi = normalizedAbi
+        )
+    }
+
+    fun inspectAsync(
+        context: Context,
+        pluginId: String,
+        onResult: (MediaPluginStatusSnapshot) -> Unit
+    ) {
+        val appContext = context.applicationContext ?: context
+        HostReceiptClient.queryPluginDiagnostics(appContext, allowWake = false) { snapshot ->
+            val resolved = inspect(
+                context = appContext,
+                pluginId = pluginId,
+                diagnosticsSnapshot = snapshot
+            )
+            onResult(resolved)
+        }
+    }
+}

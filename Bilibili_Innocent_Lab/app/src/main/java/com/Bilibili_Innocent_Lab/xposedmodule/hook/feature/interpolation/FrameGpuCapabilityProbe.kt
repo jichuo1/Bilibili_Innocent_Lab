@@ -1,7 +1,7 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation
 
 import android.os.Looper
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.packing.FrameNativeLoader
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ModuleNativeLoader
 
 /** Bounded GPU capability snapshot derived from headless Vulkan physical-device queries. */
 internal enum class GpuArchitecture(val vendorId: Int) {
@@ -63,9 +63,15 @@ internal object FrameGpuCapabilityProbe {
     const val FLAG_COOP_MATRIX = 1L shl 8
     const val FLAG_DOT_PRODUCT = 1L shl 9
 
+    private val SUPPORTED_ABIS = setOf("arm64-v8a", "armeabi-v7a")
+
     @Volatile private var cachedResult: FrameGpuCapabilities? = null
 
     fun cached(): FrameGpuCapabilities? = cachedResult
+
+    fun resetCache() {
+        cachedResult = null
+    }
 
     /** Runs native Vulkan physical-device enumeration on a background worker and caches the result. */
     fun probe(): FrameGpuCapabilities {
@@ -73,13 +79,22 @@ internal object FrameGpuCapabilityProbe {
         check(Looper.myLooper() != Looper.getMainLooper()) { "GPU capability probe requires a background worker" }
         synchronized(this) {
             cachedResult?.let { return it }
+            val runtimeAbi = ModuleNativeLoader.runtimeAbi()
+            val runtimeAbiSupported = runtimeAbi != null && runtimeAbi in SUPPORTED_ABIS
             val raw = FrameWindowGeometry.rawGpuCapabilities()
-            val runtimeAbiSupported = FrameInterpolationNative.status != FrameNativeLoader.Status.UNSUPPORTED_ABI
             val qcomLibraryReady = runtimeAbiSupported &&
                 (raw and FLAG_QCOM_BLOCK_MATCH) != 0L &&
-                probeQcomMotionLibrary()
-            return unpack(raw, qcomLibraryReady = qcomLibraryReady, supportedRuntimeAbi = runtimeAbiSupported)
-                .also { cachedResult = it }
+                probeQcomMotionLibrary(runtimeAbi)
+            val unpacked = unpack(
+                raw = raw,
+                qcomLibraryReady = qcomLibraryReady,
+                supportedRuntimeAbi = runtimeAbiSupported
+            )
+            // Cache once the official plugin capability is active so pre-bootstrap probes don't lock out QCOM.
+            if (FrameInterpolationProviderBridge.qcomFactory() != null) {
+                cachedResult = unpacked
+            }
+            return unpacked
         }
     }
 
@@ -111,16 +126,11 @@ internal object FrameGpuCapabilityProbe {
         )
     }
 
-    private fun probeQcomMotionLibrary(): Boolean = probeQcomMotionLibraryWith {
-        Class.forName("io.github.jichuo1.meguviz.media.GlesMotionWarp")
-        // Verify QcomMotionNative actually initializes in its classloader namespace (internal System.loadLibrary);
-        // ModuleNativeLoader.load(...) alone can succeed via APK path fallback and cause a false positive.
-        val qcomNative = Class.forName(
-            "io.github.jichuo1.meguviz.media.QcomMotionNative",
-            true,
-            FrameGpuCapabilityProbe::class.java.classLoader
-        )
-        qcomNative.getDeclaredMethod("ensureLoaded").apply { isAccessible = true }.invoke(null)
+    private fun probeQcomMotionLibrary(runtimeAbi: String?): Boolean = probeQcomMotionLibraryWith {
+        val qcomFactory = FrameInterpolationProviderBridge.qcomFactory()
+            ?: FrameInterpolationProviderBridge.prepareQcom(runtimeAbi)
+            ?: error("QCOM plugin capability unavailable")
+        check(qcomFactory.isQcomAvailable()) { "QCOM native library init returned false" }
     }
 
     internal fun probeQcomMotionLibraryWith(loader: () -> Unit): Boolean = try {

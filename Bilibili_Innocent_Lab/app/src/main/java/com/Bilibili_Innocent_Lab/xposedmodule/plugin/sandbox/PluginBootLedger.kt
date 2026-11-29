@@ -14,7 +14,8 @@ internal data class BootLedgerEntry(
     val pluginId: String,
     val versionCode: Int,
     val consecutiveFailures: Int = 0,
-    val quarantineReason: PluginQuarantineReason? = null
+    val quarantineReason: PluginQuarantineReason? = null,
+    val packageSha256: String? = null
 )
 
 internal interface BootLedgerStore {
@@ -118,6 +119,7 @@ internal class FileBootLedgerStore(
                         .put("version_code", entry.versionCode)
                         .put("consecutive_failures", entry.consecutiveFailures)
                         .put("quarantine_reason", entry.quarantineReason?.name ?: JSONObject.NULL)
+                        .put("package_sha256", entry.packageSha256 ?: JSONObject.NULL)
                 )
             }
             return JSONObject()
@@ -143,11 +145,20 @@ internal class FileBootLedgerStore(
                     val reasonName = item.optString("quarantine_reason", "")
                     runCatching { PluginQuarantineReason.valueOf(reasonName) }.getOrNull()
                 }
+                val packageSha256 = if (!item.has("package_sha256") || item.isNull("package_sha256")) {
+                    null
+                } else {
+                    item.optString("package_sha256", "")
+                        .trim()
+                        .takeIf { it.isNotEmpty() }
+                        ?.lowercase(java.util.Locale.ROOT)
+                }
                 out[pluginId] = BootLedgerEntry(
                     pluginId = pluginId,
                     versionCode = versionCode,
                     consecutiveFailures = failures,
-                    quarantineReason = reason
+                    quarantineReason = reason,
+                    packageSha256 = packageSha256
                 )
             }
             return Collections.unmodifiableMap(out)
@@ -172,32 +183,71 @@ internal class PluginBootLedger @JvmOverloads constructor(
 
     private val lock = Any()
 
+    private fun normalizeSha(packageSha256: String?): String? =
+        packageSha256?.trim()?.takeIf { it.isNotEmpty() }?.lowercase(java.util.Locale.ROOT)
+
+    private fun isArtifactChanged(
+        existing: BootLedgerEntry,
+        versionCode: Int,
+        normalizedSha: String?
+    ): Boolean {
+        if (existing.versionCode != versionCode) return true
+        val existingSha = existing.packageSha256
+        return existingSha != null && normalizedSha != null && existingSha != normalizedSha
+    }
+
+    private fun isRecoverableQuarantine(reason: PluginQuarantineReason?): Boolean =
+        reason == PluginQuarantineReason.BOOT_CRASH_LOOP ||
+            reason == PluginQuarantineReason.CALLBACK_FAULT_STORM
+
+    fun isQuarantinedForArtifact(
+        pluginId: String,
+        versionCode: Int,
+        packageSha256: String? = null
+    ): Boolean = synchronized(lock) {
+        val existing = store.loadAll()[pluginId] ?: return@synchronized false
+        val reason = existing.quarantineReason ?: return@synchronized false
+        if (isArtifactChanged(existing, versionCode, normalizeSha(packageSha256)) &&
+            isRecoverableQuarantine(reason)
+        ) {
+            return@synchronized false
+        }
+        true
+    }
+
     /**
      * Records a boot attempt for [pluginId] at [versionCode].
      *
      * Returns `true` if boot is permitted, or `false` if already quarantined or if prior unclosed
      * attempts have reached [maxFailures] (automatically quarantining with [PluginQuarantineReason.BOOT_CRASH_LOOP]).
      */
-    fun recordAttempt(pluginId: String, versionCode: Int): Boolean {
+    fun recordAttempt(
+        pluginId: String,
+        versionCode: Int,
+        packageSha256: String? = null
+    ): Boolean {
         require(pluginId.isNotBlank()) { "pluginId must not be blank" }
         require(versionCode > 0) { "versionCode must be positive: $versionCode" }
+        val normalizedSha = normalizeSha(packageSha256)
         synchronized(lock) {
             val entries = store.loadAll().toMutableMap()
             val existing = entries[pluginId]
-            if (existing?.quarantineReason != null) {
+            val artifactChanged = existing != null && isArtifactChanged(existing, versionCode, normalizedSha)
+            if (existing?.quarantineReason != null &&
+                !(artifactChanged && isRecoverableQuarantine(existing.quarantineReason))
+            ) {
                 return false
             }
-            val priorUnclosed = if (existing != null && existing.versionCode == versionCode) {
-                existing.consecutiveFailures
-            } else {
-                0
-            }
+            val effectiveExisting = if (artifactChanged) null else existing
+            val priorUnclosed = effectiveExisting?.consecutiveFailures ?: 0
+            val persistedSha = normalizedSha ?: effectiveExisting?.packageSha256
             if (priorUnclosed >= maxFailures) {
                 entries[pluginId] = BootLedgerEntry(
                     pluginId = pluginId,
                     versionCode = versionCode,
                     consecutiveFailures = priorUnclosed,
-                    quarantineReason = PluginQuarantineReason.BOOT_CRASH_LOOP
+                    quarantineReason = PluginQuarantineReason.BOOT_CRASH_LOOP,
+                    packageSha256 = persistedSha
                 )
                 store.saveAll(entries)
                 return false
@@ -206,7 +256,8 @@ internal class PluginBootLedger @JvmOverloads constructor(
                 pluginId = pluginId,
                 versionCode = versionCode,
                 consecutiveFailures = priorUnclosed + 1,
-                quarantineReason = null
+                quarantineReason = null,
+                packageSha256 = persistedSha
             )
             store.saveAll(entries)
             return true
@@ -215,22 +266,33 @@ internal class PluginBootLedger @JvmOverloads constructor(
 
     /**
      * Marks the current boot attempt complete and resets the consecutive failure counter.
-     * Existing quarantines are preserved until explicitly cleared via [clear].
+     * Existing quarantines are preserved until explicitly cleared via [clear], unless a new artifact
+     * replaced a recoverable runtime fault quarantine.
      */
-    fun markSucceeded(pluginId: String, versionCode: Int) {
+    fun markSucceeded(
+        pluginId: String,
+        versionCode: Int,
+        packageSha256: String? = null
+    ) {
         require(pluginId.isNotBlank()) { "pluginId must not be blank" }
         require(versionCode > 0) { "versionCode must be positive: $versionCode" }
+        val normalizedSha = normalizeSha(packageSha256)
         synchronized(lock) {
             val entries = store.loadAll().toMutableMap()
             val existing = entries[pluginId]
-            if (existing?.quarantineReason != null) {
+            val artifactChanged = existing != null && isArtifactChanged(existing, versionCode, normalizedSha)
+            if (existing?.quarantineReason != null &&
+                !(artifactChanged && isRecoverableQuarantine(existing.quarantineReason))
+            ) {
                 return
             }
+            val persistedSha = normalizedSha ?: existing?.packageSha256?.takeIf { !artifactChanged }
             entries[pluginId] = BootLedgerEntry(
                 pluginId = pluginId,
                 versionCode = versionCode,
                 consecutiveFailures = 0,
-                quarantineReason = null
+                quarantineReason = null,
+                packageSha256 = persistedSha
             )
             store.saveAll(entries)
         }
@@ -240,26 +302,36 @@ internal class PluginBootLedger @JvmOverloads constructor(
      * Records an in-process boot exception without double-counting the open attempt from [recordAttempt].
      * Quarantines immediately if unclosed attempts have reached [maxFailures].
      */
-    fun markFailed(pluginId: String, versionCode: Int) {
+    fun markFailed(
+        pluginId: String,
+        versionCode: Int,
+        packageSha256: String? = null
+    ) {
         require(pluginId.isNotBlank()) { "pluginId must not be blank" }
         require(versionCode > 0) { "versionCode must be positive: $versionCode" }
+        val normalizedSha = normalizeSha(packageSha256)
         synchronized(lock) {
             val entries = store.loadAll().toMutableMap()
             val existing = entries[pluginId]
-            if (existing?.quarantineReason != null) {
+            val artifactChanged = existing != null && isArtifactChanged(existing, versionCode, normalizedSha)
+            if (existing?.quarantineReason != null &&
+                !(artifactChanged && isRecoverableQuarantine(existing.quarantineReason))
+            ) {
                 return
             }
-            val failures = if (existing != null && existing.versionCode == versionCode) {
+            val failures = if (existing != null && !artifactChanged) {
                 existing.consecutiveFailures.coerceAtLeast(1)
             } else {
                 1
             }
+            val persistedSha = normalizedSha ?: existing?.packageSha256?.takeIf { !artifactChanged }
             val reason = if (failures >= maxFailures) PluginQuarantineReason.BOOT_CRASH_LOOP else null
             entries[pluginId] = BootLedgerEntry(
                 pluginId = pluginId,
                 versionCode = versionCode,
                 consecutiveFailures = failures,
-                quarantineReason = reason
+                quarantineReason = reason,
+                packageSha256 = persistedSha
             )
             store.saveAll(entries)
         }
@@ -284,7 +356,8 @@ internal class PluginBootLedger @JvmOverloads constructor(
                 pluginId = pluginId,
                 versionCode = existing?.versionCode?.coerceAtLeast(1) ?: 1,
                 consecutiveFailures = existing?.consecutiveFailures ?: 0,
-                quarantineReason = reason
+                quarantineReason = reason,
+                packageSha256 = existing?.packageSha256
             )
             store.saveAll(entries)
         }

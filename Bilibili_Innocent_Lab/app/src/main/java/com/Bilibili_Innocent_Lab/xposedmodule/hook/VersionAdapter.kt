@@ -58,6 +58,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.PointFamily
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.PrivacyChannelAdapter
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.ProtocolFingerprintBuilder
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.SponsorPlayerClasses
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.capability.PluginAuxiliaryAdaptDemand
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.SponsorPlayerLocator
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.StandardDexFeatureAdapter
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.StoryQualityLocator
@@ -2301,6 +2302,35 @@ object VersionAdapter {
         }
     }
 
+    internal fun mergePluginAuxiliaryDemand(
+        plan: AdaptPlan,
+        flags: DexFeatureFlags,
+        pluginDemand: PluginAuxiliaryAdaptDemand
+    ): Pair<AdaptPlan, DexFeatureFlags> {
+        if (pluginDemand == PluginAuxiliaryAdaptDemand.EMPTY) return plan to flags
+        val extra = linkedSetOf<PointFamily>().apply {
+            addAll(pluginDemand.extraFamilies)
+            if (pluginDemand.blockUpdateRequested) add(PointFamily.BLOCK_UPDATE)
+            if (pluginDemand.playerQualityRequested) add(PointFamily.PLAYER_QUALITY)
+            if (pluginDemand.pauseAdRequested) add(PointFamily.PAUSE)
+            if (pluginDemand.commentPurifyRequested) add(PointFamily.COMMENT_PURIFY)
+            if (pluginDemand.commentTopologyRequested) add(PointFamily.COMMENT_TOPOLOGY)
+        }
+        val mergedPlan = if (extra.isEmpty()) plan else plan.including(extra)
+        val mergedFlags = flags.copy(
+            blockUpdateEnabled = flags.blockUpdateEnabled || pluginDemand.blockUpdateRequested,
+            playerQualityEnabled = flags.playerQualityEnabled || pluginDemand.playerQualityRequested,
+            pausedAdEnabled = flags.pausedAdEnabled || pluginDemand.pauseAdRequested,
+            commentQuickReplyEnabled = flags.commentQuickReplyEnabled || pluginDemand.commentPurifyRequested,
+            commentTopologyEnabled = flags.commentTopologyEnabled || pluginDemand.commentTopologyRequested,
+            kmpGrpcWireEnabled = flags.kmpGrpcWireEnabled ||
+                pluginDemand.kmpGrpcWireRequested ||
+                pluginDemand.commentTopologyRequested,
+            homeTabsRequested = flags.homeTabsRequested || mergedPlan.needs(PointFamily.HOME_TABS)
+        )
+        return mergedPlan to mergedFlags
+    }
+
     /**
      * 判断并执行适配。在 B 站启动（loadApp 完成注册后）调用：
      * - 缓存命中且必要入口完整 → 复用快路径，仍核对宿主指纹和各项补适配条件
@@ -2392,17 +2422,18 @@ object VersionAdapter {
         playerSpeedLongPressEnabled: Boolean = false,
         splashAutoNightEnabled: Boolean = false,
         /** 安装链从已接受的配置快照生成的定位计划；缺省 = 全量（原始行为）。 */
-        plan: AdaptPlan = AdaptPlan.full()
+        plan: AdaptPlan = AdaptPlan.full(),
+        pluginDemand: PluginAuxiliaryAdaptDemand = PluginAuxiliaryAdaptDemand.EMPTY
     ) {
         // 带 DEX 兜底的三类家族，其显式开关本身就是需求：计划与开关不一致时以多要为准（失效安全）。
-        val adaptPlan = plan.including(buildSet {
+        val baseAdaptPlan = plan.including(buildSet {
             if (blockUpdateEnabled) add(PointFamily.BLOCK_UPDATE)
             if (playerQualityEnabled) add(PointFamily.PLAYER_QUALITY)
             if (commentTopologyEnabled) add(PointFamily.COMMENT_TOPOLOGY)
             if (commentQuickReplyEnabled) add(PointFamily.COMMENT_PURIFY)
             if (pausedAdEnabled) add(PointFamily.PAUSE)
         })
-        val featureFlags = DexFeatureFlags(
+        val baseFeatureFlags = DexFeatureFlags(
             kotlinDefaultWordsEnabled = kotlinDefaultWordsEnabled,
             sponsorBlockEnabled = sponsorBlockEnabled,
             commentClassicStyleEnabled = commentClassicStyleEnabled,
@@ -2438,7 +2469,12 @@ object VersionAdapter {
             storyDanmakuToggleHidden = storyDanmakuToggleHidden,
             playerSpeedLongPressEnabled = playerSpeedLongPressEnabled,
             splashAutoNightEnabled = splashAutoNightEnabled,
-            homeTabsRequested = adaptPlan.needs(PointFamily.HOME_TABS)
+            homeTabsRequested = baseAdaptPlan.needs(PointFamily.HOME_TABS)
+        )
+        val (adaptPlan, featureFlags) = mergePluginAuxiliaryDemand(
+            baseAdaptPlan,
+            baseFeatureFlags,
+            pluginDemand
         )
         // reset 不同意味着不是同一次安装快照，必须重新读取而不能复用已缓存的 null/旧结果。
         val startup = if (startupCache.resetTimestamp == resetTimestamp.coerceAtLeast(0L)) {

@@ -8,7 +8,6 @@ import android.opengl.GLES20
 import android.os.Handler
 import android.os.HandlerThread
 import android.view.Surface
-import io.github.jichuo1.meguviz.media.MediaNative
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.CountDownLatch
@@ -28,7 +27,8 @@ internal class FrameGlCapture(
     private val width: Int,
     private val height: Int,
     private val sourceWidth: Int = width,
-    private val sourceHeight: Int = height
+    private val sourceHeight: Int = height,
+    private val rgbaToRgb: (ByteBuffer, Int, Int, ByteBuffer, Int) -> Int = FrameInterpolationProviderBridge::rgbaToRgb
 ) {
     private val downscale = sourceWidth >= width * 3 / 2 || sourceHeight >= height * 3 / 2
     /** 在捕获线程回调：timestampNs 为解码帧时间戳（PTS），read 把该帧读成 RGB8 写入给定缓冲。 */
@@ -141,7 +141,7 @@ internal class FrameGlCapture(
         pixels.clear()
         GLES20.glReadPixels(0, 0, width, height, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, pixels)
         if (GLES20.glGetError() != GLES20.GL_NO_ERROR) return false
-        return MediaNative.rgbaToRgb(pixels, width, height, buffer, format.stride) == 0
+        return rgbaToRgb(pixels, width, height, buffer, format.stride) == 0
     }
 
     private fun tearDown() {

@@ -5,6 +5,8 @@ package com.Bilibili_Innocent_Lab.xposedmodule.ui.activity
 import com.lumen.coacervation.engine.motion.morph.ContainerMorphController
 
 import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
 import android.content.res.ColorStateList
 import android.app.Activity
 import android.content.ActivityNotFoundException
@@ -27,6 +29,7 @@ import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.ViewCompat
@@ -82,8 +85,20 @@ import io.github.jichuo1.meguviz.ui.scheduler.UiScheduler
 /** 只读、本地优先的统一诊断中心。 */
 class DiagnosticsActivity : SkinnedActivity(),
     com.lumen.coacervation.engine.liquid.LiquidStaticBackdropHost {
-    private companion object {
-        const val FRAMEWORK_STATUS_SETTLE_MS = 1_500L
+    companion object {
+        const val EXTRA_OPEN_PLUGIN_MANAGER = "open_plugin_manager"
+        const val EXTRA_PLUGIN_TARGET_ID = "plugin_target_id"
+
+        fun openPluginManagerIntent(context: Context, targetPluginId: String? = null): Intent =
+            Intent(context, DiagnosticsActivity::class.java)
+                .putExtra(EXTRA_OPEN_PLUGIN_MANAGER, true)
+                .apply {
+                    if (!targetPluginId.isNullOrBlank()) {
+                        putExtra(EXTRA_PLUGIN_TARGET_ID, targetPluginId)
+                    }
+                }
+
+        private const val FRAMEWORK_STATUS_SETTLE_MS = 1_500L
         const val ENTER_DURATION_MS = 370L
         const val CLOSE_DURATION_MS = 320L
         const val BACK_COMMIT_DURATION_MS = 210L
@@ -151,6 +166,8 @@ class DiagnosticsActivity : SkinnedActivity(),
     private var cachedModalButtonRecipe: DrawingRecipe? = null
     private var frameworkCheckPending = true
     private var frameworkServiceObserved = false
+    private var pendingOpenPluginManager = false
+    private var pendingPluginTargetId: String? = null
     private var currentSnapshot: ModuleDiagnosticSnapshot? = null
     internal var activeDialog: Dialog? = null
         private set
@@ -173,7 +190,7 @@ class DiagnosticsActivity : SkinnedActivity(),
     private var latestPluginDiagnostics: PluginRuntimeDiagnosticsSnapshot? = null
     private var latestPluginSummary: PluginOverviewSummary? = null
     private var pluginSummaryView: TextView? = null
-    private val pluginModalHost = object : PluginModalHost {
+    private val pluginModalHost: PluginModalHost = object : PluginModalHost {
         override val activity: SkinnedActivity
             get() = this@DiagnosticsActivity
         override val monetColors: MonetColors
@@ -208,6 +225,21 @@ class DiagnosticsActivity : SkinnedActivity(),
             activeDialog = dialog
             if (closed && !isFinishing && !isDestroyed) {
                 refreshPluginOverviewSummary(latestPluginDiagnostics)
+            }
+        }
+
+        override fun launchImportPluginPicker() {
+            if (pickerOpen || exportRunning || isFinishing || isDestroyed) return
+            pickerOpen = true
+            runCatching {
+                openPluginDocumentLauncher.launch(arrayOf("*/*"))
+            }.onFailure {
+                pickerOpen = false
+                Toast.makeText(
+                    this@DiagnosticsActivity,
+                    PluginManagementDialogController.importPickerFailedMessage(this@DiagnosticsActivity),
+                    Toast.LENGTH_SHORT
+                ).show()
             }
         }
     }
@@ -260,6 +292,18 @@ class DiagnosticsActivity : SkinnedActivity(),
         viewModel.export(applicationContext, uri, snapshot, supportBundle = true)
     }
 
+    private val openPluginDocumentLauncher: ActivityResultLauncher<Array<String>> = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        pickerOpen = false
+        if (uri == null || isFinishing || isDestroyed) return@registerForActivityResult
+        PluginManagementDialogController.handlePickedPackageUri(
+            host = pluginModalHost,
+            uri = uri,
+            diagnosticsSnapshot = latestPluginDiagnostics
+        )
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (!UserTermsConsentStore.readOrInitialize(applicationContext).isAuthorized) {
@@ -272,6 +316,12 @@ class DiagnosticsActivity : SkinnedActivity(),
         launchOrigin = DiagnosticsTransitionOrigin.from(intent)
         allowLaunchOriginForExit = savedInstanceState == null
         pendingRestoreScrollY = savedInstanceState?.getInt(KEY_SCROLL_Y, 0)?.coerceAtLeast(0) ?: 0
+        if (intent?.getBooleanExtra(EXTRA_OPEN_PLUGIN_MANAGER, false) == true) {
+            pendingOpenPluginManager = true
+            pendingPluginTargetId = intent?.getStringExtra(EXTRA_PLUGIN_TARGET_ID)
+            intent?.removeExtra(EXTRA_OPEN_PLUGIN_MANAGER)
+            intent?.removeExtra(EXTRA_PLUGIN_TARGET_ID)
+        }
         val transitionSurfaceColor = if (isLiquidSkinEffective) {
             ColorUtils.setAlphaComponent(monetColors.surface, 0x28)
         } else monetColors.background
@@ -397,6 +447,7 @@ class DiagnosticsActivity : SkinnedActivity(),
             pendingScreenState = null
             renderScreenState(state)
         }
+        maybeHandlePendingPluginManagerRequest()
     }
 
     private fun resolveMotionGeometry(
@@ -645,6 +696,7 @@ class DiagnosticsActivity : SkinnedActivity(),
         }, cardParams())
         content.addView(pluginManagementCard(), cardParams())
         refreshPluginOverviewSummary(latestPluginDiagnostics)
+        maybeHandlePendingPluginManagerRequest()
     }
 
     private fun pluginManagementCard(): View = card().apply {
@@ -668,9 +720,21 @@ class DiagnosticsActivity : SkinnedActivity(),
         }
     }
 
-    private fun openPluginManager() {
+    private fun openPluginManager(targetPluginId: String? = null) {
         if (pickerOpen || exportRunning || isFinishing || isDestroyed) return
-        PluginManagementDialogController.show(pluginModalHost, latestPluginDiagnostics)
+        PluginManagementDialogController.show(
+            host = pluginModalHost,
+            diagnosticsSnapshot = latestPluginDiagnostics,
+            highlightPluginId = targetPluginId
+        )
+    }
+
+    private fun maybeHandlePendingPluginManagerRequest() {
+        if (!pendingOpenPluginManager || !motionController.isExpanded || isFinishing || isDestroyed) return
+        val targetId = pendingPluginTargetId
+        pendingOpenPluginManager = false
+        pendingPluginTargetId = null
+        mainHandler.post { openPluginManager(targetId) }
     }
 
     private fun renderSnapshot(snapshot: ModuleDiagnosticSnapshot) {
@@ -680,6 +744,7 @@ class DiagnosticsActivity : SkinnedActivity(),
         content.addView(overallCard(snapshot), cardParams())
         content.addView(pluginManagementCard(), cardParams())
         refreshPluginOverviewSummary(latestPluginDiagnostics)
+        maybeHandlePendingPluginManagerRequest()
         supportExportButton = null
         if (snapshot.inputs.nPatchEnvironment?.patch?.markerPresent == true) {
             content.addView(card().apply {

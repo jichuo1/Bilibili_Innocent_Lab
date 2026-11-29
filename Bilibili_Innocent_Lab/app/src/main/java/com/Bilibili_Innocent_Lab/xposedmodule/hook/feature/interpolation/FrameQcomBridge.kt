@@ -5,9 +5,9 @@ import android.media.MediaFormat
 import android.os.Handler
 import android.os.HandlerThread
 import android.view.Surface
-import io.github.jichuo1.meguviz.media.GlesMotionWarp
-import io.github.jichuo1.meguviz.media.FrameGenerationSession
-import io.github.jichuo1.meguviz.media.WindowBackend
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ModuleNativeLoader
+import com.bilab.plugin.api.spi.PluginFrameWindowBackend
+import com.bilab.plugin.api.spi.PluginWindowBackpressureException
 import java.lang.ref.WeakReference
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -32,7 +32,7 @@ internal class FrameQcomBridge private constructor(
     private val protectedContent: Boolean,
     private val secureDecoder: Boolean,
     private val tunneled: Boolean,
-    private var rifeFactory: ((Int, Int) -> WindowBackend?)?,
+    private var rifeFactory: ((Int, Int) -> PluginFrameWindowBackend?)?,
     private var playback: Playback?
 ) : FramePlaybackBridge {
     private class Playback(val display: Surface, val host: FrameCaptureBridge.Host, val isCurrent: () -> Boolean,
@@ -58,7 +58,7 @@ internal class FrameQcomBridge private constructor(
     // The right endpoint is required before estimation. Leave one full source period to finish it.
     private val delayNs = periodNs + periodNs / 2
     private var power: FramePowerAdvisor? = null
-    private var warp: WindowBackend? = null
+    private var warp: PluginFrameWindowBackend? = null
     private var preflightRetirement: AutoCloseable? = null
     @Volatile var awaitingRetirement = false
         private set
@@ -182,7 +182,7 @@ internal class FrameQcomBridge private constructor(
         }
     }
 
-    private fun openBackend(width: Int, height: Int): WindowBackend {
+    private fun openBackend(width: Int, height: Int): PluginFrameWindowBackend {
         if (mode == FrameStatus.Backend.RIFE) {
             try { return checkNotNull(rifeFactory?.invoke(width, height)) { "RIFE AHB unavailable" } }
             catch (pending: FrameWindowRetirementPending) {
@@ -191,7 +191,10 @@ internal class FrameQcomBridge private constructor(
             }
         }
         val (backend, usedAhb) = openQcomBackend(width, height, ahb) { w, h, asyncReadback, useAhb ->
-            GlesMotionWarp(w, h, asyncReadback, useAhb)
+            val factory = FrameInterpolationProviderBridge.qcomFactory()
+                ?: FrameInterpolationProviderBridge.prepareQcom(ModuleNativeLoader.runtimeAbi())
+                ?: throw IllegalStateException(VULKAN_QCOM_UNAVAILABLE_MESSAGE)
+            factory.openQcomWindow(w, h, asyncReadback, useAhb)
         }
         ahb = usedAhb
         return backend
@@ -425,7 +428,7 @@ internal class FrameQcomBridge private constructor(
     private fun draw(frame: Any, dueNs: Long, ptsNs: Long, midpoint: Boolean): Boolean {
         try {
             checkNotNull(warp).draw(frame, egl.width, egl.height)
-        } catch (pressure: WindowBackend.Backpressure) {
+        } catch (pressure: PluginWindowBackpressureException) {
             if (mode == FrameStatus.Backend.RIFE && (temporary(pressure.status) || midpoint && pressure.status == -9)) return false
             throw pressure
         }
@@ -475,9 +478,14 @@ internal class FrameQcomBridge private constructor(
         blockedOriginal = null
         captureRetryUntil = 0L
         when (val backend = warp) {
-            is FrameGenerationSession -> backend.invalidate()
             is FrameWindowEpoch -> backend.invalidate()
-            else -> if (job != 0L && !jobObsolete) backend?.cancel(job)
+            else -> {
+                if (mode == FrameStatus.Backend.RIFE) {
+                    backend?.invalidate()
+                } else if (job != 0L && !jobObsolete) {
+                    backend?.cancel(job)
+                }
+            }
         }
         jobObsolete = true
         releaseWaiting()
@@ -615,12 +623,12 @@ internal class FrameQcomBridge private constructor(
             width: Int,
             height: Int,
             tryAhb: Boolean,
-            createWarp: (Int, Int, Boolean, Boolean) -> WindowBackend
-        ): Pair<WindowBackend, Boolean> {
+            createWarp: (Int, Int, Boolean, Boolean) -> PluginFrameWindowBackend
+        ): Pair<PluginFrameWindowBackend, Boolean> {
             if (qcomUnavailable.get()) {
                 throw IllegalStateException(VULKAN_QCOM_UNAVAILABLE_MESSAGE)
             }
-            fun invoke(asyncReadback: Boolean, useAhb: Boolean): WindowBackend = try {
+            fun invoke(asyncReadback: Boolean, useAhb: Boolean): PluginFrameWindowBackend = try {
                 createWarp(width, height, asyncReadback, useAhb)
             } catch (error: LinkageError) {
                 qcomUnavailable.set(true)
@@ -752,7 +760,7 @@ internal class FrameQcomBridge private constructor(
         fun createRife(codec: MediaCodec, display: Surface, width: Int, height: Int, sourceFps: Float,
                        targetFps: Int, source: FrameHostMediaSignals.Values, host: FrameCaptureBridge.Host,
                        isCurrent: () -> Boolean, attach: (Surface) -> Boolean,
-                       openBackend: (Int, Int) -> WindowBackend?,
+                       openBackend: (Int, Int) -> PluginFrameWindowBackend?,
                        initialStandard: FrameMediaPolicy.Standard = FrameHostMediaSignals.signal(source).standard,
                        bypassFrameBudget: Boolean = false,
                        protectedContent: Boolean = false,

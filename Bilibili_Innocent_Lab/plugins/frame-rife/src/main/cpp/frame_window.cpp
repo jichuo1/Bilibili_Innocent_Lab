@@ -169,7 +169,7 @@ jlong packCapabilities(jlong flags, uint32_t subgroupSize, uint32_t vendorId) {
 }  // namespace
 
 extern "C" JNIEXPORT jlong JNICALL
-Java_com_Bilibili_1Innocent_1Lab_xposedmodule_hook_feature_interpolation_FrameWindowGeometry_extent(
+Java_com_bilab_plugin_frame_rife_FrameWindowGeometryNative_extent(
         JNIEnv* env, jobject, jobject surface) {
     if (!surface) return 0;
     ANativeWindow* window = ANativeWindow_fromSurface(env, surface);
@@ -182,7 +182,7 @@ Java_com_Bilibili_1Innocent_1Lab_xposedmodule_hook_feature_interpolation_FrameWi
 }
 
 extern "C" JNIEXPORT jlong JNICALL
-Java_com_Bilibili_1Innocent_1Lab_xposedmodule_hook_feature_interpolation_FrameWindowGeometry_probeGpuCapabilities(
+Java_com_bilab_plugin_frame_rife_FrameWindowGeometryNative_probeGpuCapabilities(
         JNIEnv*, jobject) {
     PFN_vkGetInstanceProcAddr getProc = loadVkGetInstanceProcAddr();
     if (!getProc) return 0;

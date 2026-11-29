@@ -4,9 +4,10 @@ import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.compile.JavaCompile
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile
-import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.security.MessageDigest
+import java.util.Locale
 import org.gradle.api.DefaultTask
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.ConfigurableFileCollection
@@ -15,18 +16,13 @@ import org.gradle.api.provider.Property
 import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputDirectory
 import org.gradle.api.tasks.InputFile
-import org.gradle.api.artifacts.component.ModuleComponentIdentifier
-import org.gradle.api.artifacts.type.ArtifactTypeDefinition
-import org.gradle.api.tasks.CacheableTask
+import org.gradle.api.tasks.Optional
 import org.gradle.api.tasks.Classpath
-import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.TaskAction
 import org.gradle.process.CommandLineArgumentProvider
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
-import java.util.zip.ZipOutputStream
-import java.time.LocalDateTime
 
 plugins {
     alias(libs.plugins.android.application)
@@ -62,127 +58,60 @@ object MediaElf16KbCheck {
         com.bilibili.innocentlab.buildlogic.BilMediaElf16KbCheck.verifyApk4KbAlignment(apk, expectedStoredSos)
 }
 
-/** Repackage the native bytes from the same published AAR as the Java API for lazy host loading. */
-@CacheableTask
-abstract class PackFrameNativePayload : DefaultTask() {
-    @get:InputFile @get:org.gradle.api.tasks.PathSensitive(PathSensitivity.NONE)
-    abstract val mediaAar: RegularFileProperty
-    @get:OutputDirectory abstract val assetsDirectory: DirectoryProperty
-    @get:OutputDirectory abstract val javaDirectory: DirectoryProperty
-
-    @TaskAction fun pack() {
-        val specs = mutableListOf<String>()
-        val library = "libmeguviz_media_rife_ncnn.so"
-        fun hash(value: ByteArray) = MessageDigest.getInstance("SHA-256").digest(value).toHexString()
-        val artifact = mediaAar.get().asFile
-        // Update with the published Media AAR when changing the version catalog.
-        check(hash(artifact.readBytes()) == "b0cec7a241488263908c7cff41c0abefe19456f2e5def2216047aa9b35239f6c") {
-            "MeguvizMedia AAR differs from the reviewed release"
-        }
-        ZipFile(artifact).use { aar ->
-            for (abi in listOf("arm64-v8a", "armeabi-v7a")) {
-                val nativeEntry = requireNotNull(aar.getEntry("jni/$abi/$library")) { "Missing $abi/$library in MeguvizMedia" }
-                check(nativeEntry.size in 1..16L * 1024 * 1024) { "Native payload exceeds fixed bound." }
-                val bytes = aar.getInputStream(nativeEntry).use { it.readNBytes(nativeEntry.size.toInt()) }
-                check(bytes.size.toLong() == nativeEntry.size) { "Incomplete MeguvizMedia native payload." }
-                if (abi == "arm64-v8a") {
-                    MediaElf16KbCheck.verifyElf64PageAlignment(bytes, "PackFrameNativePayload:$abi/$library")
-                } else if (abi == "armeabi-v7a") {
-                    MediaElf16KbCheck.verifyElf32PageAlignment(bytes, "PackFrameNativePayload:$abi/$library")
-                }
-                val archive = assetsDirectory.file("native-packing/$abi/VisionTool.zip").get().asFile
-                archive.parentFile.mkdirs()
-                ZipOutputStream(archive.outputStream()).use { zip ->
-                    zip.setLevel(9)
-                    val entry = ZipEntry("lib/$abi/$library")
-                    entry.setTimeLocal(LocalDateTime.of(1980, 1, 2, 0, 0))
-                    zip.putNextEntry(entry); zip.write(bytes); zip.closeEntry()
-                }
-                check(archive.length() in 1..8L * 1024 * 1024) { "Native archive exceeds fixed bound." }
-                specs += "        if (\"$abi\".equals(abi)) return new ArchiveSpec(\"$abi\", ${archive.length()}, \"${hash(archive.readBytes())}\", ${bytes.size}, \"${hash(bytes)}\");"
-            }
-        }
-        val source = javaDirectory.file("com/Bilibili_Innocent_Lab/xposedmodule/hook/feature/interpolation/packing/FrameNativeSpec.java").get().asFile
-        source.parentFile.mkdirs()
-        source.writeText("""package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.packing;
-final class FrameNativeSpec {
-    static ArchiveSpec forAbi(String abi) {
-${specs.joinToString("\n")}
-        throw new IllegalArgumentException("unsupported_abi");
-    }
-}
-""")
-    }
-}
-
 /** Keep the source archives lazy, tracked, and independent of the build-script instance at execution. */
 abstract class LumenContractJvmArguments : CommandLineArgumentProvider {
     @get:Classpath abstract val sources: ConfigurableFileCollection
     override fun asArguments(): Iterable<String> = listOf("-DinnocentLab.lumenSources=${sources.asPath}")
 }
 
-/** Guard the built APK itself, including dependency transitives and all generated asset sources. */
+/** Guard the built APK itself: core `:app` must carry zero ORT/QCOM/RIFE native libs, weights, or DEX bindings. */
 abstract class VerifyMediaApk : DefaultTask() {
     @get:InputDirectory @get:org.gradle.api.tasks.PathSensitive(PathSensitivity.RELATIVE)
     abstract val apkDirectory: DirectoryProperty
     @get:Input
     abstract val requireDanmakuWire: Property<Boolean>
 
-    private fun verifyVisionToolArchive(
-        apk: File,
-        zip: ZipFile,
-        visionPath: String,
-        is64Bit: Boolean,
-        required: Boolean
-    ) {
-        val visionEntry = zip.getEntry(visionPath)
-        if (visionEntry == null) {
-            check(!required) { "Missing $visionPath in ${apk.name}" }
-            return
-        }
-        val visionBytes = zip.getInputStream(visionEntry).use { it.readAllBytes() }
-        var visionSoCount = 0
-        ZipInputStream(ByteArrayInputStream(visionBytes)).use { zis ->
-            while (true) {
-                val inner = zis.nextEntry ?: break
-                if (!inner.isDirectory && inner.name.endsWith(".so")) {
-                    visionSoCount++
-                    val soBytes = zis.readAllBytes()
-                    if (is64Bit) {
-                        MediaElf16KbCheck.verifyElf64PageAlignment(soBytes, "${apk.name}:$visionPath/${inner.name}")
-                    } else {
-                        MediaElf16KbCheck.verifyElf32PageAlignment(soBytes, "${apk.name}:$visionPath/${inner.name}")
-                    }
-                }
-                zis.closeEntry()
-            }
-        }
-        check(visionSoCount > 0) { "No .so found inside $visionPath of ${apk.name}" }
-    }
-
     @TaskAction fun verify() {
         val apks = apkDirectory.get().asFile.walkTopDown().filter { it.isFile && it.extension == "apk" }.toList()
         check(apks.isNotEmpty()) { "Media packaging check found no APK" }
         val requireWire = requireDanmakuWire.getOrElse(false)
+        val forbiddenDexDescriptors = listOf(
+            "Lai/onnxruntime/",
+            "Lio/github/jichuo1/meguviz/media/"
+        )
         for (apk in apks) {
             val arm64Sos = mutableSetOf<String>()
             val armeabiSos = mutableSetOf<String>()
             ZipFile(apk).use { zip ->
                 val forbidden = zip.entries().asSequence().filter { entry ->
-                    entry.name.endsWith("/libonnxruntime.so") || entry.name.endsWith("/libonnxruntime4j_jni.so") ||
-                        entry.name.startsWith("assets/audio-rescue/") && entry.name.endsWith(".onnx")
+                    entry.name.endsWith("/libonnxruntime.so") ||
+                        entry.name.endsWith("/libonnxruntime4j_jni.so") ||
+                        entry.name.endsWith("/libmeguviz_media_rife_ncnn.so") ||
+                        entry.name.endsWith("/libmeguviz_qcom_motion.so") ||
+                        entry.name.endsWith("/libbil_frame_window.so") ||
+                        (entry.name.startsWith("assets/native-packing/") && entry.name.endsWith("/VisionTool.zip")) ||
+                        entry.name.endsWith(".onnx") ||
+                        entry.name.substringAfterLast('/') in setOf("flownet.param", "flownet.bin")
                 }.map { it.name }.toList()
-                check(forbidden.isEmpty()) { "Optional audio payload leaked into APK: $forbidden" }
+                check(forbidden.isEmpty()) { "Optional plugin payload leaked into core APK: $forbidden" }
+
+                val dexLeaks = mutableListOf<String>()
+                for (entry in zip.entries().asSequence()) {
+                    if (!entry.isDirectory && entry.name.matches(Regex("""classes\d*\.dex"""))) {
+                        val dexAscii = zip.getInputStream(entry).use { it.readAllBytes() }.toString(Charsets.ISO_8859_1)
+                        for (marker in forbiddenDexDescriptors) {
+                            if (dexAscii.contains(marker)) {
+                                dexLeaks += "${entry.name}:$marker"
+                            }
+                        }
+                    }
+                }
+                check(dexLeaks.isEmpty()) { "Media plugin Java/JNI classes leaked into core APK DEX: $dexLeaks" }
+
                 val abis = zip.entries().asSequence().map { it.name }.filter { it.startsWith("lib/") && it.endsWith(".so") }
                     .map { it.substringAfter("lib/").substringBefore('/') }.toSet()
-                check(abis.isNotEmpty() && abis.all { (zip.getEntry("lib/$it/libmeguviz_qcom_motion.so")?.size ?: 0L) > 0 }) {
-                    "QCOM motion library missing for a packaged ABI: $abis"
-                }
-                check(abis.all { (zip.getEntry("lib/$it/libbil_frame_window.so")?.size ?: 0L) > 0 }) {
-                    "Frame window library missing for a packaged ABI: $abis"
-                }
                 if (requireWire) {
-                    check(abis.all { (zip.getEntry("lib/$it/libinnocent_danmaku_wire.so")?.size ?: 0L) > 0 }) {
+                    check(abis.isNotEmpty() && abis.all { (zip.getEntry("lib/$it/libinnocent_danmaku_wire.so")?.size ?: 0L) > 0 }) {
                         "Danmaku wire library missing for a packaged ABI in release build: $abis"
                     }
                 }
@@ -215,21 +144,7 @@ abstract class VerifyMediaApk : DefaultTask() {
                     MediaElf16KbCheck.verifyElf32PageAlignment(soBytes, "${apk.name}:${entry.name}")
                     armeabiSos += entry.name
                 }
-                verifyVisionToolArchive(
-                    apk = apk,
-                    zip = zip,
-                    visionPath = "assets/native-packing/arm64-v8a/VisionTool.zip",
-                    is64Bit = true,
-                    required = true
-                )
-                verifyVisionToolArchive(
-                    apk = apk,
-                    zip = zip,
-                    visionPath = "assets/native-packing/armeabi-v7a/VisionTool.zip",
-                    is64Bit = false,
-                    required = false
-                )
-                logger.lifecycle("Media packaging verified: ${apk.name} (${apk.length()} bytes), QCOM motion & frame window for $abis, 16KB verified for ${arm64Sos.size} arm64-v8a .so(s), 4KB verified for ${armeabiSos.size} armeabi-v7a .so(s)")
+                logger.lifecycle("Core media-slim packaging verified: ${apk.name} (${apk.length()} bytes), abis=$abis, 16KB verified for ${arm64Sos.size} arm64-v8a .so(s), 4KB verified for ${armeabiSos.size} armeabi-v7a .so(s)")
             }
             MediaElf16KbCheck.verifyApk16KbAlignment(apk, arm64Sos)
             if (armeabiSos.isNotEmpty()) {
@@ -409,12 +324,6 @@ android {
             useLegacyPackaging = false
         }
     }
-    packaging.jniLibs.excludes += setOf(
-        "lib/arm64-v8a/libmeguviz_media_rife_ncnn.so",
-        "lib/armeabi-v7a/libmeguviz_media_rife_ncnn.so"
-    )
-    // Keep ORT's Java bridge in dex; weights and native runtime are verified on-demand downloads.
-    packaging.jniLibs.excludes += setOf("**/libonnxruntime.so", "**/libonnxruntime4j_jni.so")
 
     sourceSets {
         getByName("test") {
@@ -432,33 +341,7 @@ android {
     }
 }
 
-// Media publishes the optional Qualcomm JNI target in its matching source artifact.
-val mediaNativeSources = configurations.create("mediaNativeSources") {
-    isCanBeConsumed = false
-    isTransitive = false
-}
-val mediaRelease = libs.meguviz.media.get()
-dependencies.add(mediaNativeSources.name, mapOf(
-    "group" to mediaRelease.module.group, "name" to mediaRelease.module.name,
-    "version" to mediaRelease.versionConstraint.requiredVersion, "classifier" to "sources", "ext" to "jar"
-))
-val qcomSourcesDir = layout.buildDirectory.dir("intermediates/meguviz-qcom-source")
-val stageQcomSources = tasks.register<Copy>("stageQcomSources") {
-    from(mediaNativeSources)
-    into(qcomSourcesDir)
-    rename { "media-sources.jar" }
-}
-tasks.configureEach {
-    if (name.startsWith("configureCMake") || name.startsWith("buildCMake") || name.startsWith("generateJsonModel")) {
-        dependsOn(stageQcomSources)
-    }
-}
-
 androidComponents.onVariants { variant ->
-    variant.externalNativeBuild?.arguments?.add(qcomSourcesDir.map {
-        "-DBIL_MEDIA_SOURCE_ARCHIVE=${it.file("media-sources.jar").asFile.invariantSeparatorsPath}"
-    })
-    val variantName = variant.name
     // Keep the existing verification task name for CI and local callers.
     val mediaPackaging = tasks.register<VerifyMediaApk>("verify${variant.name.replaceFirstChar { it.uppercase() }}AudioApk") {
         apkDirectory.set(variant.artifacts.get(SingleArtifact.APK))
@@ -467,20 +350,6 @@ androidComponents.onVariants { variant ->
     tasks.matching { it.name == "assemble${variant.name.replaceFirstChar { it.uppercase() }}" }.configureEach {
         finalizedBy(mediaPackaging)
     }
-    val mediaModule = libs.meguviz.media.get().module
-    val mediaArtifacts = variant.runtimeConfiguration.incoming.artifactView {
-        attributes.attribute(ArtifactTypeDefinition.ARTIFACT_TYPE_ATTRIBUTE, "aar")
-        componentFilter { id ->
-            id is ModuleComponentIdentifier && id.group == mediaModule.group && id.module == mediaModule.name
-        }
-    }.files
-    val pack = tasks.register<PackFrameNativePayload>("pack${variant.name.replaceFirstChar(Char::uppercaseChar)}FrameNativePayload") {
-        mediaAar.set(layout.file(mediaArtifacts.elements.map { it.single().asFile }))
-        assetsDirectory.set(layout.buildDirectory.dir("generated/frame-native/${variant.name}/assets"))
-        javaDirectory.set(layout.buildDirectory.dir("generated/frame-native/${variant.name}/java"))
-    }
-    variant.sources.java?.addGeneratedSourceDirectory(pack, PackFrameNativePayload::javaDirectory)
-    variant.sources.assets?.addGeneratedSourceDirectory(pack, PackFrameNativePayload::assetsDirectory)
 }
 
 androidComponents.onVariants(androidComponents.selector().withBuildType("debug")) { variant ->
@@ -735,13 +604,11 @@ dependencies {
     implementation(project(":core-settings-schema"))
     implementation(project(":core-agent-protocol"))
     implementation(libs.shizuku.api)
-    implementation(libs.onnxruntime.android)
     implementation(libs.shizuku.provider)
     compileOnly(libs.libxposed.api)
     implementation(libs.libxposed.service)
 
     implementation(platform(libs.meguviz.bom))
-    implementation(libs.meguviz.media)
     implementation(libs.meguviz.memory)
 
     // MeguvizHook：API 102 后端；框架 API 仍由运行时提供（compileOnly），不会进入 APK。
@@ -801,4 +668,144 @@ dependencies {
     androidTestImplementation(libs.libxposed.api)
     androidTestImplementation(libs.androidx.test.ext.junit)
     androidTestImplementation(libs.androidx.test.espresso.core)
+}
+
+abstract class ValidateBilpPackageTask : DefaultTask() {
+    @get:InputFile
+    @get:Optional
+    abstract val bilpFile: RegularFileProperty
+
+    @TaskAction
+    fun validatePackage() {
+        val file = bilpFile.orNull?.asFile
+            ?: throw org.gradle.api.GradleException("Missing -Pbilp.file=<path> argument for validateBilpPackage")
+        if (!file.isFile) {
+            throw org.gradle.api.GradleException(".bilp package not found: ${file.absolutePath}")
+        }
+        val seenNames = LinkedHashSet<String>()
+        val entriesBytes = LinkedHashMap<String, ByteArray>()
+        var hasPayloads = false
+        var hasDex = false
+        ZipInputStream(file.inputStream().buffered()).use { zis ->
+            var totalBytes = 0L
+            while (true) {
+                val entry = zis.nextEntry ?: break
+                val name = entry.name
+                if (name.startsWith("/") || name.contains("\\") || name.split('/').any { it == ".." }) {
+                    throw org.gradle.api.GradleException("Unsafe ZIP entry path in .bilp: $name")
+                }
+                if (!seenNames.add(name)) {
+                    throw org.gradle.api.GradleException("Duplicate ZIP entry in .bilp: $name")
+                }
+                if (name.startsWith("com/bilab/plugin/api/")) {
+                    throw org.gradle.api.GradleException(".bilp must NOT bundle com/bilab/plugin/api/ ($name)")
+                }
+                val lower = name.lowercase(Locale.ROOT)
+                if (name.startsWith("payloads/")) {
+                    hasPayloads = true
+                    if (lower.endsWith(".apk") || lower.endsWith(".jar")) {
+                        throw org.gradle.api.GradleException("Forbidden APK/JAR under payloads/: $name")
+                    }
+                }
+                if (lower.endsWith(".dex")) {
+                    hasDex = true
+                }
+                val capture = name == "manifest.json" ||
+                    name == "META-INF/BILP_SIG.json" ||
+                    name == "payload-index.json" ||
+                    name == "settings_schema.json"
+                val out = if (capture) ByteArrayOutputStream() else null
+                val buf = ByteArray(16 * 1024)
+                var entryBytes = 0L
+                while (true) {
+                    val read = zis.read(buf)
+                    if (read < 0) break
+                    if (read > 0) {
+                        entryBytes += read
+                        totalBytes += read
+                        if (totalBytes > 256L * 1024L * 1024L) {
+                            throw org.gradle.api.GradleException(".bilp total uncompressed size exceeds 256MiB")
+                        }
+                        if (capture) {
+                            if (entryBytes > 512L * 1024L) {
+                                throw org.gradle.api.GradleException("Metadata entry too large: $name")
+                            }
+                            out?.write(buf, 0, read)
+                        }
+                    }
+                }
+                if (capture && out != null) {
+                    entriesBytes[name] = out.toByteArray()
+                }
+            }
+        }
+        val manifestBytes = entriesBytes["manifest.json"]
+            ?: throw org.gradle.api.GradleException(".bilp missing required manifest.json")
+        val manifestMap = groovy.json.JsonSlurper().parseText(manifestBytes.toString(Charsets.UTF_8)) as? Map<*, *>
+            ?: throw org.gradle.api.GradleException("manifest.json must be a JSON object")
+        val pluginId = (manifestMap["id"] as? String)?.trim().orEmpty()
+        if (pluginId.isEmpty()) {
+            throw org.gradle.api.GradleException("manifest.json missing non-blank id")
+        }
+        val versionCode = (manifestMap["versionCode"] as? Number)?.toInt() ?: 0
+        if (versionCode <= 0) {
+            throw org.gradle.api.GradleException("manifest.json versionCode must be positive")
+        }
+        val tier = (manifestMap["tier"] as? String)?.trim().orEmpty()
+        if (tier != "DECLARATIVE_BUNDLE" && tier != "SIGNED_CODE") {
+            throw org.gradle.api.GradleException("manifest.json invalid tier '$tier'")
+        }
+        if (tier == "SIGNED_CODE") {
+            if (!entriesBytes.containsKey("META-INF/BILP_SIG.json")) {
+                throw org.gradle.api.GradleException("SIGNED_CODE .bilp missing META-INF/BILP_SIG.json")
+            }
+            val entryClass = (manifestMap["entryClass"] as? String)?.trim().orEmpty()
+            if (entryClass.isEmpty()) {
+                throw org.gradle.api.GradleException("SIGNED_CODE .bilp missing entryClass")
+            }
+        }
+        if (hasPayloads && !entriesBytes.containsKey("payload-index.json")) {
+            throw org.gradle.api.GradleException(".bilp with payloads/ entries requires payload-index.json")
+        }
+        entriesBytes["payload-index.json"]?.let { rawIndex ->
+            val idxObj = groovy.json.JsonSlurper().parseText(rawIndex.toString(Charsets.UTF_8)) as? Map<*, *>
+                ?: throw org.gradle.api.GradleException("payload-index.json must be a JSON object")
+            if (idxObj["entries"] !is List<*>) {
+                throw org.gradle.api.GradleException("payload-index.json missing entries array")
+            }
+        }
+        entriesBytes["settings_schema.json"]?.let { rawSchema ->
+            val schemaObj = groovy.json.JsonSlurper().parseText(rawSchema.toString(Charsets.UTF_8)) as? Map<*, *>
+                ?: throw org.gradle.api.GradleException("settings_schema.json must be a JSON object")
+            val schemaId = (schemaObj["pluginId"] as? String)?.trim().orEmpty()
+            if (schemaId != pluginId) {
+                throw org.gradle.api.GradleException("settings_schema.json pluginId '$schemaId' != '$pluginId'")
+            }
+            val fields = schemaObj["fields"] as? List<*>
+                ?: throw org.gradle.api.GradleException("settings_schema.json fields must be array")
+            val expectedPrefix = "plg.$pluginId."
+            for (item in fields) {
+                val fieldMap = item as? Map<*, *> ?: continue
+                val key = fieldMap["key"] as? String ?: ""
+                if (!key.startsWith(expectedPrefix) || key.length <= expectedPrefix.length) {
+                    throw org.gradle.api.GradleException("Setting key '$key' violates namespace '$expectedPrefix'")
+                }
+            }
+        }
+        logger.lifecycle("validateBilpPackage OK: $pluginId v$versionCode ($tier, dex=$hasDex, payloads=$hasPayloads, entries=${seenNames.size})")
+    }
+}
+
+val bilpTaskBaseDir = layout.projectDirectory.asFile
+tasks.register<ValidateBilpPackageTask>("validateBilpPackage") {
+    group = "verification"
+    description = "Validates a .bilp plugin archive passed via -Pbilp.file=<path>"
+    bilpFile.set(
+        layout.file(
+            providers.gradleProperty("bilp.file").map { raw ->
+                val f = File(raw)
+                if (f.isAbsolute) f else File(bilpTaskBaseDir, raw)
+            }
+        )
+    )
 }

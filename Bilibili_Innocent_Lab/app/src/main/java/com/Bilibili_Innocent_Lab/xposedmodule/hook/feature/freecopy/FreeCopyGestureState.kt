@@ -112,9 +112,9 @@ internal object FreeCopyGestureState {
         val isDescOnly = descId != View.NO_ID && view.id == descId
         val isTitle = !isDescOnly && FreeCopyTextExtractor.isTitleView(view)
         val isDesc = isDescOnly || isTitle
-        if (isDescOnly && !FreeCopyRuntimeConfig.runtimeDescriptionFreeCopyEnabled) return@OnLongClickListener false
+        if (isDescOnly && !FreeCopyRuntimeConfig.isDescriptionFreeCopyActive()) return@OnLongClickListener false
         if (isTitle && !FreeCopyRuntimeConfig.runtimeTitleFreeCopyEnabled) return@OnLongClickListener false
-        if (!isDesc && !FreeCopyRuntimeConfig.runtimeCommentFreeCopyEnabled) return@OnLongClickListener false
+        if (!isDesc && !FreeCopyRuntimeConfig.isCommentFreeCopyActive()) return@OnLongClickListener false
         if (isDesc && (!view.isAttachedToWindow || !view.isShown ||
                 view.windowVisibility != View.VISIBLE)
         ) return@OnLongClickListener false
@@ -384,7 +384,7 @@ internal object FreeCopyGestureState {
         val descId = FreeCopyTextExtractor.descViewId
         val isTitleTarget = FreeCopyRuntimeConfig.runtimeTitleFreeCopyEnabled && FreeCopyTextExtractor.isTitleView(v)
         val isDescLikeTarget =
-            (FreeCopyRuntimeConfig.runtimeDescriptionFreeCopyEnabled &&
+            (FreeCopyRuntimeConfig.isDescriptionFreeCopyActive() &&
                 descId != View.NO_ID && v.id == descId) ||
                 isTitleTarget
         if (!isDescLikeTarget) {
@@ -393,6 +393,7 @@ internal object FreeCopyGestureState {
                     clearDescTouchSession(resetHandled = true)
                 }
                 if (!FreeCopyRuntimeConfig.runtimeCommentFreeCopyEnabled) return false
+                if (FreeCopyRuntimeConfig.coreSuppressionChecker?.invoke("free_copy.comment") == true) return false
                 if (freeCopyGesture.sessionId != 0L && !freeCopyGesture.matches(ev.downTime)) {
                     clearCommentTouchSession(resetHandled = true)
                 }
@@ -430,6 +431,7 @@ internal object FreeCopyGestureState {
                 return finishDescLikeTouch(ev, null)
             }
             if (!FreeCopyRuntimeConfig.runtimeCommentFreeCopyEnabled) return false
+            if (FreeCopyRuntimeConfig.coreSuppressionChecker?.invoke("free_copy.comment") == true) return false
             if (freeCopyGesture.sessionId == 0L || !freeCopyGesture.matches(ev.downTime)) return false
             when (action) {
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {

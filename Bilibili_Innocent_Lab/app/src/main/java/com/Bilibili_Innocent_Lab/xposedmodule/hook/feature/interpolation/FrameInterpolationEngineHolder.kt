@@ -1,7 +1,6 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation
 
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.packing.FrameNativeLoader
-import io.github.jichuo1.meguviz.media.MediaNative
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ModuleNativeLoader
 import java.io.File
 import java.nio.ByteBuffer
 import java.util.concurrent.ArrayBlockingQueue
@@ -189,20 +188,23 @@ internal class FrameInterpolationEngineHolder(
     }
 
     private fun load() {
-        val native = runCatching { FrameInterpolationNative.prepare(moduleApk, hostCodeCache) }
-            .getOrDefault(FrameNativeLoader.Status.FAILED)
-        if (native == FrameNativeLoader.Status.UNSUPPORTED_ABI || native == FrameNativeLoader.Status.RESTART_REQUIRED) {
+        val native = runCatching { FrameInterpolationNative.prepare() }
+            .getOrDefault(FrameInterpolationNative.Status.FAILED)
+        if (native == FrameInterpolationNative.Status.UNSUPPORTED_ABI ||
+            native == FrameInterpolationNative.Status.RESTART_REQUIRED
+        ) {
             fail("native:$native", null); return
         }
-        if (native != FrameNativeLoader.Status.READY) { fail("native:$native"); return }
+        if (native != FrameInterpolationNative.Status.READY) { fail("native:$native"); return }
         // fp16、GPU RGB8 转换、自适应光流（≤1080p 用 1/4，以上用 1/8，光流输入约 480×270）。
         // 2026-10-19 真机（Adreno 840，宿主稳态）：720p 11 ms、1080p 21 ms、1440p 16 ms、4K 32 ms。
-        val modelDirectory = runCatching { modelSource() }.getOrNull() ?: run { fail("model:unavailable"); return }
+        val modelDirectory = runCatching { modelSource() }.getOrNull()
         val largest = capabilitySizes.maxOf { (width, height) -> width.toLong() * height }
-        fun openVulkan(fp16: Boolean) = FrameInterpolationBackend.openResearchModel(
-            modelDirectory, FrameInterpolationBackend.Backend.VULKAN, 1, fp16 = fp16, flowScale = 4,
+        fun openVulkan(fp16: Boolean) = FrameInterpolationBackend.openFromPlugin(
+            FrameInterpolationBackend.Backend.VULKAN, 1, fp16 = fp16, flowScale = 4,
             gpuIo = true, protectStaticDetails = protectStaticDetails,
-            maxPixels = maxOf(FrameInterpolationBackend.MAX_PIXELS, largest), adaptiveFlow = true)
+            maxPixels = maxOf(FrameInterpolationBackend.MAX_PIXELS, largest), adaptiveFlow = true,
+            overrideModelDirectory = modelDirectory)
         var opened = openVulkan(true)
         if (opened.status == FrameInterpolationBackend.Status.UNSUPPORTED_BACKEND ||
             opened.status == FrameInterpolationBackend.Status.MODEL_LOAD_FAILED) {
@@ -217,7 +219,7 @@ internal class FrameInterpolationEngineHolder(
             fail("model:${opened.status}", if (terminal) null else FramePreparationRetry.Work.LOAD); return
         }
         backend = engine
-        modelName = modelDirectory.name
+        modelName = modelDirectory?.name ?: OFFICIAL_RIFE_PLUGIN_ID
         if (modelOnly) {
             preparationRetry.ready()
             state = State.MODEL_READY
@@ -500,7 +502,7 @@ internal class FrameInterpolationEngineHolder(
                                  alpha: Float, leftId: Long, rightId: Long): FrameInterpolationBackend.Status {
             val started = System.nanoTime()
             lastNativeUs = 0L
-            val content = MediaNative.analyzeScene(left, right, format.width, format.height, format.stride)
+            val content = engine.analyzeScene(left, right, format.width, format.height, format.stride)
             lastGuardUs = (System.nanoTime() - started) / 1_000L
             if (content < 0) return FrameInterpolationBackend.Status.INVALID_ARGUMENT
             val still = content == 1

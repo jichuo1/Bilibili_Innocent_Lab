@@ -4,6 +4,13 @@ import android.content.ContentProviderClient
 import android.content.Context
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.audio.AudioSpeechProviderBridge
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.audio.BilpAudioOrtPluginProvider
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.audio.OFFICIAL_AUDIO_ORT_PLUGIN_ID
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.BilpRifePluginProvider
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameInterpolationProviderBridge
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.OFFICIAL_RIFE_PLUGIN_ID
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPackageBudgets
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPackageVerifier
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpVerifyException
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.PluginIndexCodec
@@ -20,9 +27,12 @@ import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginSettingsReade
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.SandboxedPluginHookRegistrar
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.TierCExtensionSink
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.TierCPluginRuntime
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.security.PluginSecurityGateway
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.security.RuntimeRevocationCoordinator
 import com.Bilibili_Innocent_Lab.xposedmodule.provider.PluginPayloadProvider
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.payload.DualChannelFdOpener
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.payload.SecurePayloadStore
 import com.bilab.core.settings.PluginSettingKeySpace
 import com.bilab.plugin.api.model.AdaptPatchEntry
 import com.bilab.plugin.api.model.DexQuerySpec
@@ -34,13 +44,17 @@ import com.bilab.plugin.api.model.PluginTier
 import com.bilab.plugin.api.spi.ContentFilterExtension
 import com.bilab.plugin.api.spi.DanmakuBatchFilter
 import org.json.JSONObject
+import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileOutputStream
 import java.io.FilterInputStream
 import java.io.InputStream
 import java.lang.reflect.Executable
 import java.lang.reflect.Field
 import java.lang.reflect.Member
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.Collections
 import java.util.Locale
@@ -48,6 +62,7 @@ import java.util.Locale
 internal interface PluginPackageSource {
     fun fetchIndexJson(): String?
     fun fetchPackageBytes(entry: PluginIndexEntry): ByteArray?
+    fun fetchPackageFile(entry: PluginIndexEntry, cacheDir: File): File? = null
     fun fetchSettingsJson(): String? = null
 }
 
@@ -84,7 +99,7 @@ internal class ProviderPluginPackageSource(
             columnName = PluginPayloadProvider.COLUMN_SETTINGS_JSON
         )
 
-    override fun fetchPackageBytes(entry: PluginIndexEntry): ByteArray? {
+    private fun openPackageStream(entry: PluginIndexEntry): InputStream? {
         val resolver = context.contentResolver ?: return null
         val uri = PluginPayloadProvider.PACKAGE_URI.buildUpon()
             .appendQueryParameter(PluginPayloadProvider.PARAM_PLUGIN_ID, entry.pluginId)
@@ -92,7 +107,7 @@ internal class ProviderPluginPackageSource(
         val unstableClient = runCatching {
             resolver.acquireUnstableContentProviderClient(PluginPayloadProvider.AUTHORITY)
         }.getOrNull()
-        val stream = DualChannelFdOpener.openReadOnly(
+        return DualChannelFdOpener.openReadOnly(
             openRemote = {
                 val client = unstableClient ?: return@openReadOnly null
                 try {
@@ -119,8 +134,11 @@ internal class ProviderPluginPackageSource(
                     }
                 }
             }
-        ) ?: return null
+        )
+    }
 
+    override fun fetchPackageBytes(entry: PluginIndexEntry): ByteArray? {
+        val stream = openPackageStream(entry) ?: return null
         return stream.use { input ->
             val maxBytes = BilpPackageVerifier.MAX_PACKAGE_FILE_BYTES.toInt()
             val out = ByteArrayOutputStream()
@@ -135,6 +153,73 @@ internal class ProviderPluginPackageSource(
                 out.write(buffer, 0, read)
             }
             out.toByteArray()
+        }
+    }
+
+    override fun fetchPackageFile(entry: PluginIndexEntry, cacheDir: File): File? {
+        val expectedSha = entry.packageSha256.lowercase(Locale.ROOT)
+        val safeId = entry.pluginId.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val packagesDir = File(cacheDir, "packages").apply { mkdirs() }
+        val target = File(packagesDir, "$safeId-${expectedSha.take(16)}.bilp")
+        if (SecurePayloadStore.isSafeRegularFile(target)) {
+            val cachedDigest = runCatching {
+                target.inputStream().buffered().use { input ->
+                    SecurePayloadStore.digestStream(input, maxBytes = BilpPackageBudgets.MAX_V2_PACKAGE_BYTES)
+                }
+            }.getOrNull()
+            if (cachedDigest != null &&
+                MessageDigest.isEqual(
+                    cachedDigest.sha256.lowercase(Locale.ROOT).toByteArray(Charsets.US_ASCII),
+                    expectedSha.toByteArray(Charsets.US_ASCII)
+                )
+            ) {
+                return target
+            }
+            runCatching { Files.deleteIfExists(target.toPath()) }
+        }
+        val stream = openPackageStream(entry) ?: return null
+        val tempFile = File.createTempFile("bilp-stream-", ".tmp", packagesDir)
+        return try {
+            val digest = MessageDigest.getInstance("SHA-256")
+            var total = 0L
+            val buffer = ByteArray(16 * 1024)
+            stream.use { input ->
+                BufferedOutputStream(FileOutputStream(tempFile)).use { out ->
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        if (read == 0) continue
+                        total += read.toLong()
+                        if (total > BilpPackageBudgets.MAX_V2_PACKAGE_BYTES) {
+                            return null
+                        }
+                        digest.update(buffer, 0, read)
+                        out.write(buffer, 0, read)
+                    }
+                }
+            }
+            val actualSha = PluginBootstrap.sha256HexFromDigest(digest.digest())
+            if (!MessageDigest.isEqual(
+                    actualSha.toByteArray(Charsets.US_ASCII),
+                    expectedSha.toByteArray(Charsets.US_ASCII)
+                )
+            ) {
+                return null
+            }
+            tempFile.setReadOnly()
+            Files.move(
+                tempFile.toPath(),
+                target.toPath(),
+                StandardCopyOption.REPLACE_EXISTING
+            )
+            target.setReadOnly()
+            target
+        } catch (_: Throwable) {
+            null
+        } finally {
+            if (tempFile.exists()) {
+                runCatching { tempFile.delete() }
+            }
         }
     }
 
@@ -205,10 +290,49 @@ internal object PluginBootstrap {
         PluginRuntimeDiagnostics.record(id, tier, status, reason, faults, hooks)
     }
 
+    private val DEFAULT_MEDIA_PLUGIN_BINDER: (VerifiedBilpBundle, File, File) -> AutoCloseable? =
+        { bundle, packageFile, cacheDir ->
+            when (bundle.manifest.id) {
+                OFFICIAL_AUDIO_ORT_PLUGIN_ID -> {
+                    val provider = BilpAudioOrtPluginProvider(
+                        bundle = bundle,
+                        packageFile = packageFile,
+                        pluginCacheRoot = File(cacheDir, "media_cache"),
+                        enabled = true,
+                        enforcePinnedSpec = true,
+                        warmupOnLoad = false
+                    )
+                    AudioSpeechProviderBridge.install(provider)
+                    AutoCloseable {
+                        if (AudioSpeechProviderBridge.activeProvider() === provider) {
+                            AudioSpeechProviderBridge.install(null)
+                        }
+                        provider.releaseIfIdle()
+                    }
+                }
+                OFFICIAL_RIFE_PLUGIN_ID -> {
+                    val provider = BilpRifePluginProvider(
+                        bundle = bundle,
+                        packageFile = packageFile,
+                        pluginCacheRoot = File(cacheDir, "media_cache"),
+                        enabled = true
+                    )
+                    FrameInterpolationProviderBridge.install(provider)
+                    AutoCloseable {
+                        if (FrameInterpolationProviderBridge.activeProvider() === provider) {
+                            FrameInterpolationProviderBridge.install(null)
+                        }
+                    }
+                }
+                else -> null
+            }
+        }
+
     private class PendingTierCPlugin(
         val entry: PluginIndexEntry,
         val bundle: VerifiedBilpBundle,
-        val packageBytes: ByteArray
+        val packageBytes: ByteArray = ByteArray(0),
+        val packageFile: File? = null
     )
 
     fun bootstrap(
@@ -225,7 +349,12 @@ internal object PluginBootstrap {
         settingsReader: PluginSettingsReader = PluginSettingsReader.EMPTY,
         diagnosticsSink: PluginDiagnosticSink? = DEFAULT_DIAGNOSTIC_SINK,
         apiLevel: Int = PluginApiVersion.CURRENT_API_LEVEL,
-        apkPaths: List<File> = emptyList()
+        apkPaths: List<File> = emptyList(),
+        revocationCoordinator: RuntimeRevocationCoordinator? = null,
+        securityGateway: PluginSecurityGateway? = null,
+        cacheDir: File? = null,
+        mediaPluginBinder: ((VerifiedBilpBundle, File, File) -> AutoCloseable?)? = DEFAULT_MEDIA_PLUGIN_BINDER,
+        allowExternalSelfSigned: Boolean = false
     ): PluginBootstrapResult {
         if (pluginIndexDigest.isBlank()) return PluginBootstrapResult.EMPTY
 
@@ -294,40 +423,94 @@ internal object PluginBootstrap {
                 )
                 continue
             }
+            if (revocationCoordinator?.isRevoked(
+                    pluginId = entry.pluginId,
+                    versionCode = entry.versionCode,
+                    packageSha256 = entry.packageSha256,
+                    signerSha256 = entry.publicKeySha256
+                ) == true
+            ) {
+                quarantineEntry(
+                    entry,
+                    PluginQuarantineReason.PERMISSION_DENIED,
+                    quarantined,
+                    diagnosticsSink
+                )
+                continue
+            }
 
             try {
-                val packageBytes = source.fetchPackageBytes(entry)
-                if (packageBytes == null || packageBytes.isEmpty()) {
-                    quarantineEntry(
-                        entry,
-                        PluginQuarantineReason.INVALID_PACKAGE,
-                        quarantined,
-                        diagnosticsSink
-                    )
-                    continue
-                }
-                val actualSha = sha256Hex(packageBytes)
                 val expectedSha = entry.packageSha256.lowercase(Locale.ROOT)
-                if (!MessageDigest.isEqual(
-                        actualSha.toByteArray(Charsets.US_ASCII),
-                        expectedSha.toByteArray(Charsets.US_ASCII)
-                    )
-                ) {
-                    quarantineEntry(
-                        entry,
-                        PluginQuarantineReason.SIGNATURE_MISMATCH,
-                        quarantined,
-                        diagnosticsSink
-                    )
-                    continue
+                var resolvedFile: File? = if (cacheDir != null) {
+                    source.fetchPackageFile(entry, cacheDir)
+                } else {
+                    null
                 }
+                var resolvedBytes = ByteArray(0)
+                val bundle: VerifiedBilpBundle = if (resolvedFile != null) {
+                    val verified = BilpPackageVerifier.verify(
+                        packageFile = resolvedFile,
+                        hostVersionCode = hostVersionCode,
+                        signerRegistry = signerRegistry,
+                        apiLevel = apiLevel,
+                        allowExternalSelfSigned = allowExternalSelfSigned
+                    )
+                    if (!MessageDigest.isEqual(
+                            verified.packageSha256.lowercase(Locale.ROOT).toByteArray(Charsets.US_ASCII),
+                            expectedSha.toByteArray(Charsets.US_ASCII)
+                        )
+                    ) {
+                        quarantineEntry(
+                            entry,
+                            PluginQuarantineReason.SIGNATURE_MISMATCH,
+                            quarantined,
+                            diagnosticsSink
+                        )
+                        continue
+                    }
+                    verified
+                } else {
+                    val packageBytes = source.fetchPackageBytes(entry)
+                    if (packageBytes == null || packageBytes.isEmpty()) {
+                        quarantineEntry(
+                            entry,
+                            PluginQuarantineReason.INVALID_PACKAGE,
+                            quarantined,
+                            diagnosticsSink
+                        )
+                        continue
+                    }
+                    val actualSha = sha256Hex(packageBytes)
+                    if (!MessageDigest.isEqual(
+                            actualSha.toByteArray(Charsets.US_ASCII),
+                            expectedSha.toByteArray(Charsets.US_ASCII)
+                        )
+                    ) {
+                        quarantineEntry(
+                            entry,
+                            PluginQuarantineReason.SIGNATURE_MISMATCH,
+                            quarantined,
+                            diagnosticsSink
+                        )
+                        continue
+                    }
 
-                val bundle = BilpPackageVerifier.verify(
-                    packageBytes = packageBytes,
-                    hostVersionCode = hostVersionCode,
-                    signerRegistry = signerRegistry,
-                    apiLevel = apiLevel
-                )
+                    val verified = BilpPackageVerifier.verify(
+                        packageBytes = packageBytes,
+                        hostVersionCode = hostVersionCode,
+                        signerRegistry = signerRegistry,
+                        apiLevel = apiLevel,
+                        allowExternalSelfSigned = allowExternalSelfSigned
+                    )
+                    if (cacheDir != null &&
+                        verified.formatVersion == 2 &&
+                        entry.tier == PluginTier.SIGNED_CODE
+                    ) {
+                        resolvedFile = persistVerifiedPackageBytes(cacheDir, entry.pluginId, expectedSha, packageBytes)
+                    }
+                    resolvedBytes = packageBytes
+                    verified
+                }
                 if (!matchesIndexEntry(entry, bundle)) {
                     quarantineEntry(
                         entry,
@@ -335,6 +518,24 @@ internal object PluginBootstrap {
                         quarantined,
                         diagnosticsSink
                     )
+                    continue
+                }
+                if (revocationCoordinator?.isRevoked(
+                        pluginId = entry.pluginId,
+                        versionCode = bundle.manifest.versionCode,
+                        packageSha256 = bundle.packageSha256,
+                        signerSha256 = bundle.verifiedPublicKeySha256
+                    ) == true
+                ) {
+                    quarantineEntry(
+                        entry,
+                        PluginQuarantineReason.PERMISSION_DENIED,
+                        quarantined,
+                        diagnosticsSink
+                    )
+                    continue
+                }
+                if (!PluginProcessMatcher.matchesTargetProcesses(hostAppInfo.processName, bundle.manifest.targetProcesses)) {
                     continue
                 }
 
@@ -392,7 +593,8 @@ internal object PluginBootstrap {
                         pendingTierC += PendingTierCPlugin(
                             entry = entry,
                             bundle = bundle,
-                            packageBytes = packageBytes
+                            packageBytes = resolvedBytes,
+                            packageFile = resolvedFile
                         )
                     }
                 }
@@ -424,6 +626,16 @@ internal object PluginBootstrap {
                 val entry = pending.entry
                 try {
                     val pluginId = entry.pluginId
+                    if (revocationCoordinator?.isRevoked(
+                            pluginId = pluginId,
+                            versionCode = pending.bundle.manifest.versionCode,
+                            packageSha256 = pending.bundle.packageSha256,
+                            signerSha256 = pending.bundle.verifiedPublicKeySha256
+                        ) == true
+                    ) {
+                        quarantineEntry(entry, PluginQuarantineReason.PERMISSION_DENIED, quarantined, diagnosticsSink)
+                        continue
+                    }
                     val resolvedMembers = LinkedHashMap<String, Member>()
                     val pluginQueryIds = acceptedQueryIdsByPlugin[pluginId].orEmpty()
                     for (queryId in pluginQueryIds) {
@@ -456,17 +668,31 @@ internal object PluginBootstrap {
                         fallback = settingsReader
                     )
                     val loaded = HostThreadGuard.call("plugin.tierc.$pluginId", null) {
-                        tierCRuntime.activate(
-                            bundle = pending.bundle,
-                            packageBytes = pending.packageBytes,
-                            hostAppInfo = hostAppInfo,
-                            themeSnapshot = themeSnapshot,
-                            hostClassLoader = hostClassLoader,
-                            hookBridge = hookBridge,
-                            settingsReader = pluginSettingsReader,
-                            diagnosticsSink = diagnosticsSink,
-                            extensionSink = extensionSink
-                        )
+                        if (pending.packageFile != null) {
+                            tierCRuntime.activate(
+                                bundle = pending.bundle,
+                                packageFile = pending.packageFile,
+                                hostAppInfo = hostAppInfo,
+                                themeSnapshot = themeSnapshot,
+                                hostClassLoader = hostClassLoader,
+                                hookBridge = hookBridge,
+                                settingsReader = pluginSettingsReader,
+                                diagnosticsSink = diagnosticsSink,
+                                extensionSink = extensionSink
+                            )
+                        } else {
+                            tierCRuntime.activate(
+                                bundle = pending.bundle,
+                                packageBytes = pending.packageBytes,
+                                hostAppInfo = hostAppInfo,
+                                themeSnapshot = themeSnapshot,
+                                hostClassLoader = hostClassLoader,
+                                hookBridge = hookBridge,
+                                settingsReader = pluginSettingsReader,
+                                diagnosticsSink = diagnosticsSink,
+                                extensionSink = extensionSink
+                            )
+                        }
                     }
                     if (loaded == null) {
                         val ledgerReason = runCatching {
@@ -475,6 +701,15 @@ internal object PluginBootstrap {
                         quarantined[pluginId] = ledgerReason
                     } else {
                         activeTierC += pluginId
+                        if (pending.packageFile != null && cacheDir != null && mediaPluginBinder != null) {
+                            runCatching {
+                                mediaPluginBinder(pending.bundle, pending.packageFile, cacheDir)
+                            }.onFailure { err ->
+                                HostThreadGuard.report("plugin.media_bind.$pluginId", err)
+                            }.getOrNull()?.let { handle ->
+                                loaded.resourceScope.register("media.binder.$pluginId", handle)
+                            }
+                        }
                     }
                 } catch (throwable: Throwable) {
                     HostThreadGuard.report("plugin.bootstrap.${entry.pluginId}", throwable)
@@ -555,9 +790,14 @@ internal object PluginBootstrap {
         if (m.versionCode != entry.versionCode) return false
         if (m.tier != entry.tier) return false
         if (m.permissions != entry.permissions) return false
-        val indexPub = entry.publicKeySha256?.lowercase(Locale.ROOT)
-        val manifestPub = m.publicKeySha256?.lowercase(Locale.ROOT)
-        if (indexPub != null && manifestPub != null && indexPub != manifestPub) return false
+        val indexPub = entry.publicKeySha256?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() }
+        val actualPub = bundle.verifiedPublicKeySha256?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() }
+            ?: m.publicKeySha256?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() }
+        if (m.tier == PluginTier.SIGNED_CODE) {
+            if (indexPub == null || actualPub == null || indexPub != actualPub) return false
+        } else if (indexPub != actualPub) {
+            return false
+        }
         return true
     }
 
@@ -590,8 +830,45 @@ internal object PluginBootstrap {
         }
     }
 
-    private fun sha256Hex(bytes: ByteArray): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+    private fun persistVerifiedPackageBytes(
+        cacheDir: File,
+        pluginId: String,
+        expectedSha: String,
+        packageBytes: ByteArray
+    ): File? = runCatching {
+        val safeId = pluginId.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val packagesDir = File(cacheDir, "packages").apply { mkdirs() }
+        val target = File(packagesDir, "$safeId-${expectedSha.take(16)}.bilp")
+        if (SecurePayloadStore.isSafeRegularFile(target)) {
+            val cachedDigest = runCatching {
+                target.inputStream().buffered().use { input ->
+                    SecurePayloadStore.digestStream(input, maxBytes = BilpPackageBudgets.MAX_V2_PACKAGE_BYTES)
+                }
+            }.getOrNull()
+            if (cachedDigest != null &&
+                MessageDigest.isEqual(
+                    cachedDigest.sha256.lowercase(Locale.ROOT).toByteArray(Charsets.US_ASCII),
+                    expectedSha.toByteArray(Charsets.US_ASCII)
+                )
+            ) {
+                return@runCatching target
+            }
+        }
+        val tempFile = File.createTempFile("bilp-bytes-", ".tmp", packagesDir)
+        try {
+            tempFile.writeBytes(packageBytes)
+            tempFile.setReadOnly()
+            Files.move(tempFile.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            target.setReadOnly()
+            target
+        } finally {
+            if (tempFile.exists()) {
+                tempFile.delete()
+            }
+        }
+    }.getOrNull()
+
+    internal fun sha256HexFromDigest(digest: ByteArray): String {
         val chars = CharArray(digest.size * 2)
         for (i in digest.indices) {
             val v = digest[i].toInt() and 0xFF
@@ -600,6 +877,9 @@ internal object PluginBootstrap {
         }
         return String(chars)
     }
+
+    private fun sha256Hex(bytes: ByteArray): String =
+        sha256HexFromDigest(MessageDigest.getInstance("SHA-256").digest(bytes))
 
     private class BootstrapTierCExtensionSink(
         private val pipeline: ContentFilterPipeline,

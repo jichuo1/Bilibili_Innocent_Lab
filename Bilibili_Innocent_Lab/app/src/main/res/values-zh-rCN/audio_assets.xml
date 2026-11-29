@@ -1,6 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="player_audio_assets_description">语音增强需要额外文件（首次下载约 56 MB），防爆音和声道修复无需下载。点击后才会联网；也可导入原版 GTCRN .onnx 和 ONNX Runtime 1.31.0 .aar 两个文件。</string>
+    <string name="player_audio_assets_description">AI 人声增强由官方独立 .bilp 插件（Audio ORT）提供；防爆音、声道修复与基础降噪已内置，未安装插件也可正常工作。</string>
+    <string name="player_audio_plugin_open_manager">打开插件管理安装 / 管理 (.bilp)</string>
+    <string name="player_audio_plugin_open_failed">无法打开插件管理页面。</string>
+    <string name="player_audio_plugin_refresh">刷新插件状态</string>
+    <string name="player_audio_plugin_checking">正在检查官方 Audio ORT 插件状态…</string>
+    <string name="player_audio_plugin_ready">官方 Audio ORT 插件已生效%1$s。若刚更新或切换插件状态，请重启哔哩哔哩。</string>
+    <string name="player_audio_plugin_restart_required">官方 Audio ORT 插件已安装%1$s，请重启哔哩哔哩以加载到宿主进程。</string>
+    <string name="player_audio_plugin_disabled">官方 Audio ORT 插件已安装%1$s，但当前在插件管理中处于禁用状态。</string>
+    <string name="player_audio_plugin_abi_unsupported">当前进程 ABI（%1$s）暂不受官方 Audio ORT 插件支持。</string>
+    <string name="player_audio_plugin_quarantined">官方 Audio ORT 插件已在宿主中被隔离（%1$s），请在插件管理中检查或重新导入。</string>
+    <string name="player_audio_plugin_not_installed">尚未安装官方 Audio ORT 插件（.bilp）。安装前人声增强将透传原声，防爆音与基础降噪仍可用。</string>
     <string name="player_audio_assets_download">下载 / 继续下载</string>
     <string name="player_audio_assets_import">导入离线文件</string>
     <string name="player_audio_assets_links">复制离线下载地址</string>

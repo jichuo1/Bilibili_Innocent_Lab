@@ -83,6 +83,7 @@ internal class FrameInterpolationFeatureInstaller(
     /** 本进程实测到的系统实际刷新上限（帧率上限自适应）；会随新视频会话与显示模式变化重置，null 表示未发现限制。 */
     @Volatile private var displayLimit: Float? = null
     private val displayListenerRegistered = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val pluginListenerRegistered = java.util.concurrent.atomic.AtomicBoolean(false)
     @Volatile private var lastObservedModeId: Int? = null
     @Volatile private var lastObservedRefreshHz: Float = 0f
 
@@ -809,14 +810,10 @@ internal class FrameInterpolationFeatureInstaller(
             gpuDiagnostics = verificationAllowed && external != null && File(external, "$VERIFY_DIR/measure-gpu").isFile
             if (decided && !nativeOnly) {
                 val debugModel = external?.let { File(it, "$VERIFY_DIR/${FrameModelSpec.NAME}") }
-                // 模型来源：debug 验证目录（仅验证构建）优先，否则用模块下载后写入的远程文件，复制并校验到宿主私有目录。
+                // RIFE 权重随 `.bilp v2` 插件按需物化；仅 debug 验证构建允许通过 Verify 目录覆盖模型文件。
                 val modelSource: () -> File? = {
                     if (verifying && debugModel != null && File(debugModel, FrameModelSpec.WEIGHTS.fileName).isFile) debugModel
-                    else when (val result = FrameModelCache.materialize(host.noBackupFilesDir) { name ->
-                        remoteFile?.invoke(name)?.let(android.os.ParcelFileDescriptor::AutoCloseInputStream) }) {
-                        is FrameModelCache.Result.Ready -> result.directory
-                        else -> { log("model.unavailable", result.toString()); null }
-                    }
+                    else null
                 }
                 // 能力测量到面板分辨率为止：面板达 4K 才测 3840×2160（4K 测量本身约占 500 MB 显存池）。
                 val panelLong = runCatching {
@@ -836,6 +833,23 @@ internal class FrameInterpolationFeatureInstaller(
                 holder.onReady = ::schedulePendingTakeover
                 holder.onPreparationChanged = ::schedulePendingTakeover
                 routes = FramePlaybackRoutes(holder, routeStrategy)
+                if (pluginListenerRegistered.compareAndSet(false, true)) {
+                    FrameInterpolationProviderBridge.addListener { _ ->
+                        runCatching {
+                            activationExecutor.execute(HostThreadGuard.runnable("frame_interp.plugin_refresh") {
+                                FrameGpuCapabilityProbe.resetCache()
+                                val refreshedCaps = runCatching { FrameGpuCapabilityProbe.probe() }.getOrNull()
+                                val refreshedStrategy = resolveRouteStrategy(modePolicy, refreshedCaps)
+                                routes = FramePlaybackRoutes(holder, refreshedStrategy)
+                                log(
+                                    "plugin.updated",
+                                    "state=${FrameInterpolationProviderBridge.status()} strategy=${refreshedStrategy.logName}"
+                                )
+                                schedulePendingTakeover()
+                            })
+                        }
+                    }
+                }
                 log("mode.policy", "force=$forceMode configured=$forcedMode strategy=${routeStrategy.logName}")
                 schedulePendingTakeover()
             }

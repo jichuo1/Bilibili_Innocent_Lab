@@ -9,6 +9,7 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.RippleDrawable
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.text.Editable
@@ -29,6 +30,11 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.core.graphics.ColorUtils
 import com.Bilibili_Innocent_Lab.xposedmodule.R
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.backup.PluginBackupInspection
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.backup.PluginBackupManager
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.backup.PluginBackupManifest
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.backup.PluginBackupRestoreReport
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPackageBudgets
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPackageVerifier
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpVerifyException
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.PluginIndexEntry
@@ -40,8 +46,24 @@ import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.FileBootLedgerStore
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginBootLedger
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.settings.PluginSettingsStore
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.settings.SharedPreferencesPluginPreferenceBackend
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginGenerationState
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginInstallAction
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginInstallOutcome
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginInstallPreview
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginInstallPreviewCoordinator
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginInstallUserDecision
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginRevocationSource
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginTrustOrigin
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.store.CatalogFetchResult
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.store.OfficialPluginCatalogClient
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.store.OfficialPluginCatalogConfig
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.store.OfficialPluginCatalogEntry
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.store.PluginDownloadControl
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.store.PluginDownloadFailure
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.store.PluginPackageDownloader
 import com.Bilibili_Innocent_Lab.xposedmodule.provider.PluginPayloadProvider
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostRuntimeDiagnosticsQueryContract
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ModuleNativeLoader
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.payload.ArchiveVerifier
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.payload.SecurePayloadStore
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.payload.ZipLimits
@@ -73,6 +95,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileOutputStream
 import java.lang.ref.WeakReference
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
@@ -94,6 +117,7 @@ internal interface PluginModalHost {
     fun notifyPreparedSkinPositionChanged()
     fun currentActiveDialog(): Dialog?
     fun onActiveDialogChanged(dialog: Dialog?)
+    fun launchImportPluginPicker()
 }
 
 internal data class PluginOverviewSummary(
@@ -111,18 +135,26 @@ internal object PluginManagementDialogController {
     private const val MODULE_BOOT_LEDGER_REL = "bilab_plugins/boot_ledger.json"
 
     private val SAFE_JSON_INSPECT_LIMITS = ZipLimits(
-        maxEntries = 256,
-        maxEntryBytes = 8L * 1024L * 1024L,
-        maxTotalBytes = 32L * 1024L * 1024L,
-        maxCompressionRatio = 50.0,
+        maxEntries = BilpPackageBudgets.MAX_ENTRIES_V2,
+        maxEntryBytes = BilpPackageBudgets.MAX_NATIVE_ENTRY_BYTES,
+        maxTotalBytes = BilpPackageBudgets.MAX_V2_PACKAGE_BYTES,
+        maxCompressionRatio = BilpPackageBudgets.MAX_COMPRESSION_RATIO,
         forbiddenExtensions = emptySet()
     )
 
     private val ioWorker = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "bil-plugin-ui").apply { isDaemon = true }
     }
+    private val catalogWorker = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "bil-plugin-catalog").apply { isDaemon = true }
+    }
+    private val downloadWorker = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "bil-plugin-download").apply { isDaemon = true }
+    }
     private val mainHandler = Handler(Looper.getMainLooper())
     private val sessionGeneration = AtomicLong(0L)
+    @Volatile
+    private var activeDownloadControl: PluginDownloadControl? = null
 
     private var cachedFilledBtnColor: Int? = null
     private var cachedFilledBtnRecipe: DrawingRecipe? = null
@@ -143,6 +175,13 @@ internal object PluginManagementDialogController {
         FillSpec.solid(Color.WHITE)
     )
 
+    private sealed interface CatalogUiState {
+        data object Idle : CatalogUiState
+        data object Loading : CatalogUiState
+        data class Loaded(val result: CatalogFetchResult) : CatalogUiState
+        data class Failed(val detail: String) : CatalogUiState
+    }
+
     private class ActiveListSession(
         val generation: Long,
         val hostRef: WeakReference<PluginModalHost>,
@@ -150,7 +189,14 @@ internal object PluginManagementDialogController {
         val containerRef: WeakReference<View>,
         val bodyContainerRef: WeakReference<LinearLayout>,
         var latestDiagnostics: PluginRuntimeDiagnosticsSnapshot?,
-        var pendingRestartNotice: Boolean = false
+        var pendingRestartNotice: Boolean = false,
+        val highlightPluginId: String? = null,
+        var catalogState: CatalogUiState = CatalogUiState.Idle,
+        var lastCatalogLoadedState: LoadedCatalogState? = null,
+        var catalogContainerRef: WeakReference<LinearLayout>? = null,
+        var downloadingPluginId: String? = null,
+        var downloadReceivedBytes: Long = 0L,
+        var downloadTotalBytes: Long = 0L
     )
 
     @Volatile
@@ -169,7 +215,8 @@ internal object PluginManagementDialogController {
         val schemaRejected: Boolean,
         val runtimeEntry: PluginDiagnosticEntry?,
         val localBootQuarantineReason: PluginQuarantineReason?,
-        val localBootFailureCount: Int
+        val localBootFailureCount: Int,
+        val hasPreviousGood: Boolean
     ) {
         val effectiveQuarantineReason: PluginQuarantineReason?
             get() = runtimeEntry?.quarantineReason ?: entry.quarantineReason ?: localBootQuarantineReason
@@ -192,6 +239,8 @@ internal object PluginManagementDialogController {
     fun formatOverviewSummary(context: Context, summary: PluginOverviewSummary?): String =
         uiLang(context).formatSummary(summary)
 
+    fun importPickerFailedMessage(context: Context): String = uiLang(context).importPickerFailed
+
     fun loadSummaryAsync(
         context: Context,
         diagnosticsSnapshot: PluginRuntimeDiagnosticsSnapshot?,
@@ -200,8 +249,8 @@ internal object PluginManagementDialogController {
         val appContext = context.applicationContext ?: context
         runCatching {
             ioWorker.execute {
-                val repo = PluginRepository.fromContext(appContext)
-                val entries = repo.exportIndexDocument().entries
+                val repo = PluginRepository.fromContext(appContext, allowExternalSelfSigned = true)
+                val entries = runCatching { repo.exportIndexDocument().entries }.getOrDefault(emptyList())
                 val bootLedger = createModuleBootLedger(appContext)
                 val runtimeById = diagnosticsSnapshot?.plugins?.associateBy { it.pluginId }.orEmpty()
                 val quarantinedIds = HashSet<String>()
@@ -256,19 +305,30 @@ internal object PluginManagementDialogController {
     fun clearIfHostDestroyed(activity: SkinnedActivity) {
         val session = activeListSession
         if (session?.hostRef?.get()?.activity === activity) {
+            cancelActiveDownload()
             sessionGeneration.incrementAndGet()
             activeListSession = null
         }
     }
 
+    private fun cancelActiveDownload() {
+        activeDownloadControl?.cancel()
+        activeDownloadControl = null
+        activeListSession?.downloadingPluginId = null
+        activeListSession?.downloadReceivedBytes = 0L
+        activeListSession?.downloadTotalBytes = 0L
+    }
+
     fun show(
         host: PluginModalHost,
         diagnosticsSnapshot: PluginRuntimeDiagnosticsSnapshot?,
-        pendingRestartNotice: Boolean = false
+        pendingRestartNotice: Boolean = false,
+        highlightPluginId: String? = null
     ) {
         val activity = host.activity
         if (activity.isFinishing || activity.isDestroyed) return
         host.currentActiveDialog()?.dismiss()
+        cancelActiveDownload()
 
         val generation = sessionGeneration.incrementAndGet()
         val lang = uiLang(activity)
@@ -307,9 +367,15 @@ internal object PluginManagementDialogController {
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
         }
         buttonRow.addView(
+            modalButton(host, lang.importPackageAction, filled = false) {
+                host.launchImportPluginPicker()
+            }
+        )
+        buttonRow.addView(
             modalButton(host, lang.closeAction, filled = true) {
                 dismissModal(host, dialog, container)
-            }
+            },
+            wrapWrap().apply { marginStart = (8 * density).toInt() }
         )
         container.addView(buttonRow, matchWrap().apply { topMargin = (16 * density).toInt() })
 
@@ -320,7 +386,8 @@ internal object PluginManagementDialogController {
             containerRef = WeakReference(container),
             bodyContainerRef = WeakReference(bodyContainer),
             latestDiagnostics = diagnosticsSnapshot,
-            pendingRestartNotice = pendingRestartNotice
+            pendingRestartNotice = pendingRestartNotice,
+            highlightPluginId = highlightPluginId
         )
         activeListSession = session
         host.onActiveDialogChanged(dialog)
@@ -334,6 +401,7 @@ internal object PluginManagementDialogController {
             notifyPositionChanged = host::notifyPreparedSkinPositionChanged,
             onDismissCleanup = {
                 if (activeListSession === session) {
+                    cancelActiveDownload()
                     activeListSession = null
                 }
                 if (host.currentActiveDialog() === dialog) {
@@ -388,16 +456,19 @@ internal object PluginManagementDialogController {
         appContext: Context,
         diagnosticsSnapshot: PluginRuntimeDiagnosticsSnapshot?
     ): LoadedCatalogState {
-        val repo = PluginRepository.fromContext(appContext)
-        val indexDoc = repo.exportIndexDocument()
-        val packagesDir = repo.packagesDirectory()
+        val repo = PluginRepository.fromContext(appContext, allowExternalSelfSigned = true)
+        val entries = runCatching { repo.exportIndexDocument().entries }.getOrDefault(emptyList())
+        val generationSlots = runCatching { repo.exportGenerationsDocument().slots }.getOrDefault(emptyMap())
         val bootLedger = createModuleBootLedger(appContext)
         val hostVersionCode = resolveHostVersionCode(appContext)
         val runtimeById = diagnosticsSnapshot?.plugins?.associateBy { it.pluginId }.orEmpty()
 
-        val items = indexDoc.entries.map { entry ->
-            val packageFile = File(packagesDir, "${entry.pluginId}.bilp")
+        val items = entries.map { entry ->
+            val packageFile = runCatching { repo.installedPackageFile(entry.pluginId) }.getOrNull()
             val inspected = inspectInstalledPackage(packageFile, entry, hostVersionCode)
+            val hasPrev = generationSlots[entry.pluginId]?.history?.any {
+                it.state == PluginGenerationState.PREVIOUS_GOOD
+            } == true
             PluginDisplayItem(
                 entry = entry,
                 displayName = inspected.displayName,
@@ -405,11 +476,12 @@ internal object PluginManagementDialogController {
                 schemaRejected = inspected.schemaRejected,
                 runtimeEntry = runtimeById[entry.pluginId],
                 localBootQuarantineReason = bootLedger.quarantineReason(entry.pluginId),
-                localBootFailureCount = bootLedger.consecutiveFailureCount(entry.pluginId)
+                localBootFailureCount = bootLedger.consecutiveFailureCount(entry.pluginId),
+                hasPreviousGood = hasPrev
             )
         }
 
-        val knownIds = indexDoc.entries.mapTo(HashSet()) { it.pluginId }
+        val knownIds = entries.mapTo(HashSet()) { it.pluginId }
         val orphans = diagnosticsSnapshot?.plugins?.filterNot { it.pluginId in knownIds }.orEmpty()
         return LoadedCatalogState(items = items, orphanRuntimeEntries = orphans, snapshot = diagnosticsSnapshot)
     }
@@ -427,6 +499,10 @@ internal object PluginManagementDialogController {
         val lang = uiLang(activity)
         val density = activity.resources.displayMetrics.density
         val darkTheme = activity.resources.configuration.isUiInNightMode
+        val session = activeListSession
+        if (session != null && session.generation == generation) {
+            session.lastCatalogLoadedState = state
+        }
         bodyContainer.removeAllViews()
 
         bodyContainer.addView(
@@ -478,7 +554,13 @@ internal object PluginManagementDialogController {
             }
             bodyContainer.addView(emptyCard, matchWrap().apply { topMargin = (10 * density).toInt() })
         } else {
-            state.items.forEach { item ->
+            val highlightId = session?.highlightPluginId
+            val sortedItems = if (highlightId != null) {
+                state.items.sortedByDescending { it.entry.pluginId == highlightId }
+            } else {
+                state.items
+            }
+            sortedItems.forEach { item ->
                 bodyContainer.addView(
                     buildPluginCard(
                         host = host,
@@ -508,6 +590,23 @@ internal object PluginManagementDialogController {
                 )
             }
         }
+
+        val catalogContainer = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        if (session != null && session.generation == generation) {
+            session.catalogContainerRef = WeakReference(catalogContainer)
+        }
+        bodyContainer.addView(catalogContainer, matchWrap().apply { topMargin = (14 * density).toInt() })
+        renderCatalogSection(
+            host = host,
+            dialog = dialog,
+            outerContainer = outerContainer,
+            catalogContainer = catalogContainer,
+            generation = generation,
+            loadedState = state,
+            forceRefresh = false
+        )
 
         host.stylePreparedSkinControls(bodyContainer)
         host.notifyPreparedSkinPositionChanged()
@@ -654,73 +753,108 @@ internal object PluginManagementDialogController {
 
             val schema = item.settingsSchema
             val hasSettings = schema != null && schema.fields.isNotEmpty()
-            if (quarantined || hasSettings || item.schemaRejected) {
-                val actionRow = LinearLayout(activity).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.END or Gravity.CENTER_VERTICAL
-                }
-                if (item.schemaRejected && !hasSettings) {
-                    actionRow.addView(TextView(activity).apply {
-                        text = lang.settingsUnavailableUntrusted
-                        setTextColor(DiagnosticStatusPalette.color(DiagnosticStatusTone.ATTENTION, darkTheme))
-                        textSize = 12f
-                    }, LinearLayout.LayoutParams(0, wrapContent, 1f))
-                }
-                if (quarantined) {
-                    actionRow.addView(
-                        inlineActionButton(host, lang.clearQuarantineAction, DiagnosticStatusTone.ATTENTION, darkTheme, density) { btn ->
-                            btn.isEnabled = false
-                            performClearQuarantine(
-                                host = host,
-                                dialog = dialog,
-                                outerContainer = outerContainer,
-                                bodyContainer = bodyContainer,
-                                generation = generation,
-                                pluginId = entry.pluginId,
-                                hasRepoQuarantine = entry.quarantineReason != null,
-                                diagnosticsSnapshot = snapshot,
-                                onFailed = { btn.isEnabled = true }
-                            )
-                        },
-                        wrapWrap()
-                    )
-                }
-                if (hasSettings && schema != null) {
-                    actionRow.addView(
-                        inlineActionButton(
-                            host = host,
-                            label = lang.settingsButton(schema.fields.size),
-                            tone = DiagnosticStatusTone.INFO,
-                            darkTheme = darkTheme,
-                            density = density
-                        ) {
-                            val containerView = outerContainer ?: dialog.window?.decorView
-                            if (containerView != null) {
-                                dismissModal(host, dialog, containerView) {
-                                    showSettingsDialog(
-                                        host = host,
-                                        item = item,
-                                        schema = schema,
-                                        diagnosticsSnapshot = snapshot,
-                                        pendingRestartNotice = activeListSession?.pendingRestartNotice == true
-                                    )
-                                }
-                            } else {
-                                dialog.dismiss()
-                                showSettingsDialog(
-                                    host = host,
-                                    item = item,
-                                    schema = schema,
-                                    diagnosticsSnapshot = snapshot,
-                                    pendingRestartNotice = activeListSession?.pendingRestartNotice == true
-                                )
-                            }
-                        },
-                        wrapWrap().apply { if (quarantined) marginStart = (8 * density).toInt() }
-                    )
-                }
-                addView(actionRow, matchWrap().apply { topMargin = (10 * density).toInt() })
+            val actionRow = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.END or Gravity.CENTER_VERTICAL
             }
+            if (item.schemaRejected && !hasSettings) {
+                actionRow.addView(TextView(activity).apply {
+                    text = lang.settingsUnavailableUntrusted
+                    setTextColor(DiagnosticStatusPalette.color(DiagnosticStatusTone.ATTENTION, darkTheme))
+                    textSize = 12f
+                }, LinearLayout.LayoutParams(0, wrapContent, 1f))
+            }
+            var hasPrecedingAction = false
+            if (quarantined) {
+                actionRow.addView(
+                    inlineActionButton(host, lang.clearQuarantineAction, DiagnosticStatusTone.ATTENTION, darkTheme, density) { btn ->
+                        btn.isEnabled = false
+                        performClearQuarantine(
+                            host = host,
+                            dialog = dialog,
+                            outerContainer = outerContainer,
+                            bodyContainer = bodyContainer,
+                            generation = generation,
+                            pluginId = entry.pluginId,
+                            hasRepoQuarantine = entry.quarantineReason != null,
+                            diagnosticsSnapshot = snapshot,
+                            onFailed = { btn.isEnabled = true }
+                        )
+                    },
+                    wrapWrap()
+                )
+                hasPrecedingAction = true
+            }
+            if (hasSettings) {
+                actionRow.addView(
+                    inlineActionButton(
+                        host = host,
+                        label = lang.settingsButton(schema.fields.size),
+                        tone = DiagnosticStatusTone.INFO,
+                        darkTheme = darkTheme,
+                        density = density
+                    ) {
+                        val containerView = outerContainer ?: dialog.window?.decorView
+                        val openSettings = {
+                            showSettingsDialog(
+                                host = host,
+                                item = item,
+                                schema = schema,
+                                diagnosticsSnapshot = snapshot,
+                                pendingRestartNotice = activeListSession?.pendingRestartNotice == true
+                            )
+                        }
+                        if (containerView != null) {
+                            dismissModal(host, dialog, containerView) { openSettings() }
+                        } else {
+                            dialog.dismiss()
+                            openSettings()
+                        }
+                    },
+                    wrapWrap().apply { if (hasPrecedingAction) marginStart = (8 * density).toInt() }
+                )
+                hasPrecedingAction = true
+            }
+            if (item.hasPreviousGood) {
+                actionRow.addView(
+                    inlineActionButton(
+                        host = host,
+                        label = lang.rollbackAction,
+                        tone = DiagnosticStatusTone.ATTENTION,
+                        darkTheme = darkTheme,
+                        density = density
+                    ) {
+                        confirmAndRollbackPlugin(
+                            host = host,
+                            dialog = dialog,
+                            outerContainer = outerContainer,
+                            item = item,
+                            snapshot = snapshot
+                        )
+                    },
+                    wrapWrap().apply { if (hasPrecedingAction) marginStart = (8 * density).toInt() }
+                )
+                hasPrecedingAction = true
+            }
+            actionRow.addView(
+                inlineActionButton(
+                    host = host,
+                    label = lang.uninstallAction,
+                    tone = DiagnosticStatusTone.ACTION_REQUIRED,
+                    darkTheme = darkTheme,
+                    density = density
+                ) {
+                    confirmAndUninstallPlugin(
+                        host = host,
+                        dialog = dialog,
+                        outerContainer = outerContainer,
+                        item = item,
+                        snapshot = snapshot
+                    )
+                },
+                wrapWrap().apply { if (hasPrecedingAction) marginStart = (8 * density).toInt() }
+            )
+            addView(actionRow, matchWrap().apply { topMargin = (10 * density).toInt() })
         }
     }
 
@@ -789,7 +923,7 @@ internal object PluginManagementDialogController {
         val lang = uiLang(host.activity)
         runCatching {
             ioWorker.execute {
-                val repo = PluginRepository.fromContext(appContext)
+                val repo = PluginRepository.fromContext(appContext, allowExternalSelfSigned = true)
                 val changed = repo.setEnabled(pluginId, desiredEnabled)
                 if (changed) {
                     syncRemotePluginDigest(appContext, repo)
@@ -837,28 +971,28 @@ internal object PluginManagementDialogController {
         val lang = uiLang(host.activity)
         runCatching {
             ioWorker.execute {
-                val repo = PluginRepository.fromContext(appContext)
+                val repo = PluginRepository.fromContext(appContext, allowExternalSelfSigned = true)
                 val bootLedger = createModuleBootLedger(appContext)
                 var cleared = true
                 var errorDetail: String? = null
 
                 if (hasRepoQuarantine) {
-                    val pkgFile = File(repo.packagesDirectory(), "$pluginId.bilp")
                     val hostVersionCode = resolveHostVersionCode(appContext)
-                    val reinstall = repo.install(
-                        packageFile = pkgFile,
+                    val clearResult = repo.clearFaultQuarantine(
+                        pluginId = pluginId,
                         hostVersionCode = hostVersionCode,
-                        enableOnInstall = true,
+                        enableAfterClear = true,
                         apiLevel = PluginApiVersion.CURRENT_API_LEVEL
                     )
-                    if (reinstall.isFailure) {
+                    if (clearResult.isFailure) {
                         cleared = false
-                        errorDetail = (reinstall.exceptionOrNull() as? BilpVerifyException)?.reason?.let {
+                        errorDetail = (clearResult.exceptionOrNull() as? BilpVerifyException)?.reason?.let {
                             lang.quarantineReason(it)
                         } ?: lang.clearQuarantineVerifyFailed
                     }
-                } else {
-                    repo.setEnabled(pluginId, true)
+                } else if (!repo.setEnabled(pluginId, true)) {
+                    cleared = false
+                    errorDetail = lang.clearQuarantineVerifyFailed
                 }
 
                 if (cleared) {
@@ -895,6 +1029,955 @@ internal object PluginManagementDialogController {
             }
         }.onFailure {
             mainHandler.post { onFailed() }
+        }
+    }
+
+    internal fun inspectPackagePreviewAsync(
+        context: Context,
+        packageFile: File,
+        allowExternalSelfSigned: Boolean = true,
+        callback: (Result<PluginInstallPreview>) -> Unit
+    ) {
+        val appContext = context.applicationContext ?: context
+        runCatching {
+            ioWorker.execute {
+                val base = appContext.noBackupFilesDir ?: appContext.filesDir
+                val repo = PluginRepository(
+                    rootDir = File(base, "bilab_plugins"),
+                    allowExternalSelfSigned = allowExternalSelfSigned
+                )
+                val hostVersionCode = resolveHostVersionCode(appContext)
+                val res = PluginInstallPreviewCoordinator.inspectPackageFile(
+                    packageFile = packageFile,
+                    hostVersionCode = hostVersionCode,
+                    repo = repo,
+                    allowExternalSelfSigned = allowExternalSelfSigned
+                )
+                mainHandler.post { callback(res) }
+            }
+        }.onFailure { err ->
+            mainHandler.post { callback(Result.failure(err)) }
+        }
+    }
+
+    internal fun commitReviewedInstallAsync(
+        context: Context,
+        packageFile: File,
+        decision: PluginInstallUserDecision,
+        allowIdentityMigration: Boolean = false,
+        allowExternalSelfSigned: Boolean = true,
+        callback: (Result<PluginInstallOutcome?>) -> Unit
+    ) {
+        val appContext = context.applicationContext ?: context
+        runCatching {
+            ioWorker.execute {
+                val base = appContext.noBackupFilesDir ?: appContext.filesDir
+                val repo = PluginRepository(
+                    rootDir = File(base, "bilab_plugins"),
+                    allowExternalSelfSigned = allowExternalSelfSigned
+                )
+                val hostVersionCode = resolveHostVersionCode(appContext)
+                val res = PluginInstallPreviewCoordinator.commitReviewedInstall(
+                    packageFile = packageFile,
+                    hostVersionCode = hostVersionCode,
+                    decision = decision,
+                    allowIdentityMigration = allowIdentityMigration,
+                    repo = repo
+                )
+                if (res.getOrNull() != null) {
+                    syncRemotePluginDigest(appContext, repo)
+                }
+                mainHandler.post { callback(res) }
+            }
+        }.onFailure { err ->
+            mainHandler.post { callback(Result.failure(err)) }
+        }
+    }
+
+    internal fun revokePluginAsync(
+        context: Context,
+        pluginId: String,
+        callback: (Boolean) -> Unit
+    ) {
+        val appContext = context.applicationContext ?: context
+        runCatching {
+            ioWorker.execute {
+                val repo = PluginRepository.fromContext(appContext)
+                val ok = runCatching {
+                    repo.revokePlugin(pluginId, PluginRevocationSource.USER_LOCAL)
+                    syncRemotePluginDigest(appContext, repo)
+                }.isSuccess
+                mainHandler.post { callback(ok) }
+            }
+        }.onFailure {
+            mainHandler.post { callback(false) }
+        }
+    }
+
+    internal fun rollbackPluginAsync(
+        context: Context,
+        pluginId: String,
+        callback: (Result<PluginInstallOutcome>) -> Unit
+    ) {
+        val appContext = context.applicationContext ?: context
+        runCatching {
+            ioWorker.execute {
+                val repo = PluginRepository.fromContext(appContext, allowExternalSelfSigned = true)
+                val res = repo.rollbackToPreviousGood(
+                    pluginId = pluginId,
+                    hostVersionCode = resolveHostVersionCode(appContext)
+                )
+                if (res.isSuccess) {
+                    createModuleBootLedger(appContext).clear(pluginId)
+                    syncRemotePluginDigest(appContext, repo)
+                }
+                mainHandler.post { callback(res) }
+            }
+        }.onFailure { err ->
+            mainHandler.post { callback(Result.failure(err)) }
+        }
+    }
+
+    internal fun uninstallPluginAsync(
+        context: Context,
+        pluginId: String,
+        callback: (Result<Boolean>) -> Unit
+    ) {
+        val appContext = context.applicationContext ?: context
+        runCatching {
+            ioWorker.execute {
+                val repo = PluginRepository.fromContext(appContext, allowExternalSelfSigned = true)
+                val res = runCatching {
+                    val removed = repo.uninstall(pluginId)
+                    if (removed) {
+                        createModuleBootLedger(appContext).clear(pluginId)
+                        syncRemotePluginDigest(appContext, repo)
+                    }
+                    removed
+                }
+                mainHandler.post { callback(res) }
+            }
+        }.onFailure { err ->
+            mainHandler.post { callback(Result.failure(err)) }
+        }
+    }
+
+    internal fun handlePickedPackageUri(
+        host: PluginModalHost,
+        uri: Uri,
+        diagnosticsSnapshot: PluginRuntimeDiagnosticsSnapshot?
+    ) {
+        val activity = host.activity
+        val appContext = activity.applicationContext ?: activity
+        val lang = uiLang(activity)
+        Toast.makeText(activity, lang.inspectingImportToast, Toast.LENGTH_SHORT).show()
+        runCatching {
+            ioWorker.execute {
+                val importDir = File(appContext.cacheDir, "bilp_import")
+                var tempFile: File? = null
+                try {
+                    if (Files.isSymbolicLink(importDir.toPath())) error("unsafe_import_dir")
+                    if (!importDir.exists() && !importDir.mkdirs()) error("mkdir_failed")
+                    val candidate = File(importDir, "import-${System.nanoTime()}.bilp")
+                    tempFile = candidate
+                    val stream = appContext.contentResolver.openInputStream(uri) ?: error("open_stream_failed")
+                    stream.use { input ->
+                        FileOutputStream(candidate).use { out ->
+                            SecurePayloadStore.digestStream(
+                                input = input,
+                                maxBytes = BilpPackageBudgets.MAX_V2_PACKAGE_BYTES,
+                                output = out
+                            )
+                        }
+                    }
+                    val repo = PluginRepository.fromContext(appContext, allowExternalSelfSigned = true)
+                    val hostVersionCode = resolveHostVersionCode(appContext)
+                    val previewResult = PluginInstallPreviewCoordinator.inspectPackageFile(
+                        packageFile = candidate,
+                        hostVersionCode = hostVersionCode,
+                        repo = repo,
+                        allowExternalSelfSigned = true
+                    )
+                    mainHandler.post {
+                        if (activity.isFinishing || activity.isDestroyed) {
+                            cleanupTempFile(candidate)
+                            return@post
+                        }
+                        val preview = previewResult.getOrNull()
+                        if (preview == null) {
+                            cleanupTempFile(candidate)
+                            val errMsg = formatVerifyError(lang, previewResult.exceptionOrNull())
+                            Toast.makeText(activity, errMsg, Toast.LENGTH_LONG).show()
+                            return@post
+                        }
+                        presentPreviewAndCommit(
+                            host = host,
+                            packageFile = candidate,
+                            preview = preview,
+                            sourceLabel = lang.sourceLocalImport,
+                            allowExternalSelfSigned = true,
+                            diagnosticsSnapshot = diagnosticsSnapshot
+                        )
+                    }
+                } catch (err: Throwable) {
+                    cleanupTempFile(tempFile)
+                    mainHandler.post {
+                        if (!activity.isFinishing && !activity.isDestroyed) {
+                            Toast.makeText(activity, formatVerifyError(lang, err), Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            }
+        }.onFailure { err ->
+            mainHandler.post {
+                if (!activity.isFinishing && !activity.isDestroyed) {
+                    Toast.makeText(activity, formatVerifyError(lang, err), Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun presentPreviewAndCommit(
+        host: PluginModalHost,
+        packageFile: File,
+        preview: PluginInstallPreview,
+        sourceLabel: String,
+        allowExternalSelfSigned: Boolean,
+        diagnosticsSnapshot: PluginRuntimeDiagnosticsSnapshot?
+    ) {
+        val activity = host.activity
+        val appContext = activity.applicationContext ?: activity
+        val lang = uiLang(activity)
+        val currentSession = activeListSession
+        val previousPendingRestart = currentSession?.pendingRestartNotice == true
+        val previousHighlight = currentSession?.highlightPluginId
+
+        val reopenList = { pendingRestart: Boolean ->
+            if (!activity.isFinishing && !activity.isDestroyed) {
+                show(
+                    host = host,
+                    diagnosticsSnapshot = currentSession?.latestDiagnostics ?: diagnosticsSnapshot,
+                    pendingRestartNotice = pendingRestart,
+                    highlightPluginId = previousHighlight
+                )
+            }
+        }
+
+        val showPreview = {
+            PluginInstallPreviewDialog.showInstallPreview(
+                host = host,
+                preview = preview,
+                sourceLabel = sourceLabel,
+                onDecision = { decision, allowMigration ->
+                    commitReviewedInstallAsync(
+                        context = appContext,
+                        packageFile = packageFile,
+                        decision = decision,
+                        allowIdentityMigration = allowMigration,
+                        allowExternalSelfSigned = allowExternalSelfSigned
+                    ) { commitResult ->
+                        cleanupTempFile(packageFile)
+                        if (activity.isFinishing || activity.isDestroyed) return@commitReviewedInstallAsync
+                        val outcome = commitResult.getOrNull()
+                        if (commitResult.isSuccess && outcome != null) {
+                            val toastText = if (outcome.enabledAfterAction) {
+                                lang.installSuccessEnabledToast(preview.displayName)
+                            } else {
+                                lang.installSuccessDisabledToast(preview.displayName)
+                            }
+                            Toast.makeText(activity, toastText, Toast.LENGTH_LONG).show()
+                            reopenList(true)
+                        } else {
+                            Toast.makeText(
+                                activity,
+                                formatVerifyError(lang, commitResult.exceptionOrNull()),
+                                Toast.LENGTH_LONG
+                            ).show()
+                            reopenList(previousPendingRestart)
+                        }
+                    }
+                },
+                onCancel = {
+                    cleanupTempFile(packageFile)
+                    reopenList(previousPendingRestart)
+                }
+            )
+        }
+
+        val currentDialog = currentSession?.dialogRef?.get()
+        val currentContainer = currentSession?.containerRef?.get() ?: currentDialog?.window?.decorView
+        if (currentDialog != null && currentDialog.isShowing && currentContainer != null) {
+            dismissModal(host, currentDialog, currentContainer) { showPreview() }
+        } else {
+            currentDialog?.dismiss()
+            showPreview()
+        }
+    }
+
+    private fun confirmAndUninstallPlugin(
+        host: PluginModalHost,
+        dialog: Dialog,
+        outerContainer: View?,
+        item: PluginDisplayItem,
+        snapshot: PluginRuntimeDiagnosticsSnapshot?
+    ) {
+        val activity = host.activity
+        val appContext = activity.applicationContext ?: activity
+        val lang = uiLang(activity)
+        val pendingRestart = activeListSession?.pendingRestartNotice == true
+        val highlight = activeListSession?.highlightPluginId
+        val reopen = { restart: Boolean ->
+            if (!activity.isFinishing && !activity.isDestroyed) {
+                show(host, snapshot, pendingRestartNotice = restart, highlightPluginId = highlight)
+            }
+        }
+        val showConfirm = {
+            PluginInstallPreviewDialog.showConfirmAction(
+                host = host,
+                title = lang.uninstallConfirmTitle,
+                message = lang.uninstallConfirmMessage(item.displayName, item.entry.pluginId),
+                confirmLabel = lang.uninstallAction,
+                cancelLabel = lang.cancelAction,
+                onConfirm = {
+                    uninstallPluginAsync(appContext, item.entry.pluginId) { res ->
+                        if (activity.isFinishing || activity.isDestroyed) return@uninstallPluginAsync
+                        if (res.getOrDefault(false)) {
+                            Toast.makeText(activity, lang.uninstallDoneToast(item.displayName), Toast.LENGTH_LONG).show()
+                            reopen(true)
+                        } else {
+                            Toast.makeText(activity, lang.uninstallFailedToast, Toast.LENGTH_LONG).show()
+                            reopen(pendingRestart)
+                        }
+                    }
+                },
+                onCancel = { reopen(pendingRestart) }
+            )
+        }
+        val containerView = outerContainer ?: dialog.window?.decorView
+        if (containerView != null) {
+            dismissModal(host, dialog, containerView) { showConfirm() }
+        } else {
+            dialog.dismiss()
+            showConfirm()
+        }
+    }
+
+    private fun confirmAndRollbackPlugin(
+        host: PluginModalHost,
+        dialog: Dialog,
+        outerContainer: View?,
+        item: PluginDisplayItem,
+        snapshot: PluginRuntimeDiagnosticsSnapshot?
+    ) {
+        val activity = host.activity
+        val appContext = activity.applicationContext ?: activity
+        val lang = uiLang(activity)
+        val pendingRestart = activeListSession?.pendingRestartNotice == true
+        val highlight = activeListSession?.highlightPluginId
+        val reopen = { restart: Boolean ->
+            if (!activity.isFinishing && !activity.isDestroyed) {
+                show(host, snapshot, pendingRestartNotice = restart, highlightPluginId = highlight)
+            }
+        }
+        val showConfirm = {
+            PluginInstallPreviewDialog.showConfirmAction(
+                host = host,
+                title = lang.rollbackConfirmTitle,
+                message = lang.rollbackConfirmMessage(item.displayName, item.entry.pluginId),
+                confirmLabel = lang.rollbackAction,
+                cancelLabel = lang.cancelAction,
+                onConfirm = {
+                    rollbackPluginAsync(appContext, item.entry.pluginId) { res ->
+                        if (activity.isFinishing || activity.isDestroyed) return@rollbackPluginAsync
+                        if (res.isSuccess) {
+                            val outcome = res.getOrNull()
+                            val msg = if (outcome != null) {
+                                lang.rollbackDoneToast(item.displayName, outcome.manifest.versionName)
+                            } else {
+                                lang.rollbackFailedToast
+                            }
+                            Toast.makeText(activity, msg, Toast.LENGTH_LONG).show()
+                            reopen(true)
+                        } else {
+                            Toast.makeText(activity, lang.rollbackFailedToast, Toast.LENGTH_LONG).show()
+                            reopen(pendingRestart)
+                        }
+                    }
+                },
+                onCancel = { reopen(pendingRestart) }
+            )
+        }
+        val containerView = outerContainer ?: dialog.window?.decorView
+        if (containerView != null) {
+            dismissModal(host, dialog, containerView) { showConfirm() }
+        } else {
+            dialog.dismiss()
+            showConfirm()
+        }
+    }
+
+    private fun renderCatalogSection(
+        host: PluginModalHost,
+        dialog: Dialog,
+        outerContainer: View?,
+        catalogContainer: LinearLayout,
+        generation: Long,
+        loadedState: LoadedCatalogState,
+        forceRefresh: Boolean
+    ) {
+        val activity = host.activity
+        val appContext = activity.applicationContext ?: activity
+        val lang = uiLang(activity)
+        val density = activity.resources.displayMetrics.density
+        val darkTheme = activity.resources.configuration.isUiInNightMode
+        val session = activeListSession
+        if (session == null || session.generation != generation || !dialog.isShowing) return
+        if (forceRefresh) {
+            session.catalogState = CatalogUiState.Idle
+        }
+
+        catalogContainer.removeAllViews()
+
+        val headerRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val headerTitleCol = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        headerTitleCol.addView(TextView(activity).apply {
+            text = lang.catalogSectionTitle
+            setTextColor(activity.getColor(R.color.colorTextGray))
+            textSize = 15.5f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }, matchWrap())
+        headerTitleCol.addView(TextView(activity).apply {
+            text = OfficialPluginCatalogConfig.DEFAULT_REPOSITORY
+            setTextColor(activity.getColor(R.color.colorTextDark))
+            textSize = 11.5f
+            alpha = 0.72f
+        }, matchWrap().apply { topMargin = (2 * density).toInt() })
+        headerRow.addView(headerTitleCol, LinearLayout.LayoutParams(0, wrapContent, 1f))
+        headerRow.addView(
+            inlineActionButton(host, lang.refreshCatalogAction, DiagnosticStatusTone.INFO, darkTheme, density) {
+                if (activeDownloadControl == null) {
+                    renderCatalogSection(host, dialog, outerContainer, catalogContainer, generation, loadedState, forceRefresh = true)
+                }
+            },
+            wrapWrap()
+        )
+        catalogContainer.addView(headerRow, matchWrap())
+
+        when (val cState = session.catalogState) {
+            CatalogUiState.Idle -> {
+                session.catalogState = CatalogUiState.Loading
+                renderCatalogLoadingCard(host, catalogContainer, lang, density)
+                fetchOfficialCatalogAsync(appContext, generation) { result ->
+                    if (sessionGeneration.get() != generation || activity.isFinishing || activity.isDestroyed || !dialog.isShowing) {
+                        return@fetchOfficialCatalogAsync
+                    }
+                    session.catalogState = result.fold(
+                        onSuccess = { CatalogUiState.Loaded(it) },
+                        onFailure = { CatalogUiState.Failed(it.message ?: it.javaClass.simpleName) }
+                    )
+                    renderCatalogSection(host, dialog, outerContainer, catalogContainer, generation, loadedState, forceRefresh = false)
+                }
+            }
+            CatalogUiState.Loading -> {
+                renderCatalogLoadingCard(host, catalogContainer, lang, density)
+            }
+            is CatalogUiState.Failed -> {
+                val errCard = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    val p = (14 * density).toInt()
+                    setPadding(p, p, p, p)
+                    background = host.skinCardBackground(host.monetColors.surfaceVariant, 15f)
+                    addView(TextView(activity).apply {
+                        text = lang.catalogFetchFailedBody
+                        setTextColor(activity.getColor(R.color.colorTextDark))
+                        textSize = 12.5f
+                        alpha = 0.85f
+                        setLineSpacing(2 * density, 1f)
+                    }, matchWrap())
+                    val retryRow = LinearLayout(activity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.END
+                    }
+                    retryRow.addView(
+                        inlineActionButton(host, lang.retryAction, DiagnosticStatusTone.INFO, darkTheme, density) {
+                            renderCatalogSection(host, dialog, outerContainer, catalogContainer, generation, loadedState, forceRefresh = true)
+                        },
+                        wrapWrap()
+                    )
+                    addView(retryRow, matchWrap().apply { topMargin = (8 * density).toInt() })
+                }
+                catalogContainer.addView(errCard, matchWrap().apply { topMargin = (8 * density).toInt() })
+            }
+            is CatalogUiState.Loaded -> {
+                val catalog = cState.result.catalog
+                if (catalog.plugins.isEmpty()) {
+                    catalogContainer.addView(
+                        buildNoticeBanner(activity, lang.catalogEmpty, DiagnosticStatusTone.INFO, darkTheme, density),
+                        matchWrap().apply { topMargin = (8 * density).toInt() }
+                    )
+                } else {
+                    val installedById = loadedState.items.associateBy { it.entry.pluginId }
+                    val runtimeAbi = ModuleNativeLoader.runtimeAbi()
+                    val hostVersionCode = resolveHostVersionCode(appContext)
+                    val locales = activity.resources.configuration.locales
+                    val locale = if (locales.isEmpty) Locale.getDefault() else locales[0]
+                    val highlightId = session.highlightPluginId
+                    val entries = if (highlightId != null) {
+                        catalog.plugins.sortedByDescending { it.pluginId == highlightId }
+                    } else {
+                        catalog.plugins
+                    }
+                    entries.forEach { entry ->
+                        catalogContainer.addView(
+                            buildRemoteCatalogCard(
+                                host = host,
+                                dialog = dialog,
+                                outerContainer = outerContainer,
+                                catalogContainer = catalogContainer,
+                                generation = generation,
+                                loadedState = loadedState,
+                                session = session,
+                                entry = entry,
+                                installedItem = installedById[entry.pluginId],
+                                runtimeAbi = runtimeAbi,
+                                hostVersionCode = hostVersionCode,
+                                locale = locale,
+                                lang = lang,
+                                density = density,
+                                darkTheme = darkTheme
+                            ),
+                            matchWrap().apply { topMargin = (8 * density).toInt() }
+                        )
+                    }
+                }
+            }
+        }
+        host.stylePreparedSkinControls(catalogContainer)
+        host.notifyPreparedSkinPositionChanged()
+    }
+
+    private fun renderCatalogLoadingCard(
+        host: PluginModalHost,
+        catalogContainer: LinearLayout,
+        lang: PluginUiStrings,
+        density: Float
+    ) {
+        val activity = host.activity
+        catalogContainer.addView(LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            val p = (14 * density).toInt()
+            setPadding(p, p, p, p)
+            background = host.skinCardBackground(host.monetColors.surfaceVariant, 15f)
+            addView(ProgressBar(activity), LinearLayout.LayoutParams((22 * density).toInt(), (22 * density).toInt()))
+            addView(TextView(activity).apply {
+                text = lang.catalogLoading
+                setTextColor(activity.getColor(R.color.colorTextDark))
+                textSize = 13f
+                alpha = 0.82f
+            }, LinearLayout.LayoutParams(0, wrapContent, 1f).apply { marginStart = (10 * density).toInt() })
+        }, matchWrap().apply { topMargin = (8 * density).toInt() })
+    }
+
+    private fun buildRemoteCatalogCard(
+        host: PluginModalHost,
+        dialog: Dialog,
+        outerContainer: View?,
+        catalogContainer: LinearLayout,
+        generation: Long,
+        loadedState: LoadedCatalogState,
+        session: ActiveListSession,
+        entry: OfficialPluginCatalogEntry,
+        installedItem: PluginDisplayItem?,
+        runtimeAbi: String?,
+        hostVersionCode: Long,
+        locale: Locale,
+        lang: PluginUiStrings,
+        density: Float,
+        darkTheme: Boolean
+    ): View {
+        val activity = host.activity
+        val installedVer = installedItem?.entry?.versionCode
+        val abiSupported = entry.supportsAbi(runtimeAbi)
+        val hostCompatible = entry.isHostCompatible(hostVersionCode, PluginApiVersion.CURRENT_API_LEVEL)
+        val isDownloadingThis = session.downloadingPluginId == entry.pluginId
+        val isAnyDownloading = session.downloadingPluginId != null
+
+        return LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            val p = (14 * density).toInt()
+            setPadding(p, p, p, p)
+            background = host.skinCardBackground(host.monetColors.surfaceVariant, 15f)
+
+            addView(TextView(activity).apply {
+                text = entry.localizedDisplayName(locale)
+                setTextColor(activity.getColor(R.color.colorTextGray))
+                textSize = 15f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+            }, matchWrap())
+
+            addView(TextView(activity).apply {
+                text = "${entry.pluginId} · v${entry.versionName} (${entry.versionCode}) · ${formatBytes(entry.sizeBytes)}"
+                setTextColor(activity.getColor(R.color.colorTextDark))
+                textSize = 12f
+                alpha = 0.78f
+            }, matchWrap().apply { topMargin = (2 * density).toInt() })
+
+            val summary = entry.localizedSummary(locale)
+            if (summary.isNotEmpty()) {
+                addView(TextView(activity).apply {
+                    text = summary
+                    setTextColor(activity.getColor(R.color.colorTextDark))
+                    textSize = 12.5f
+                    alpha = 0.85f
+                    setLineSpacing(2 * density, 1f)
+                }, matchWrap().apply { topMargin = (6 * density).toInt() })
+            }
+
+            val badges = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val abiLabel = if (entry.supportedAbis.isEmpty()) "Universal" else entry.supportedAbis.joinToString("/")
+            badges.addView(
+                statusChip(
+                    host = host,
+                    text = abiLabel,
+                    tone = if (abiSupported) DiagnosticStatusTone.INFO else DiagnosticStatusTone.ACTION_REQUIRED,
+                    darkTheme = darkTheme,
+                    density = density
+                ),
+                wrapWrap()
+            )
+            val (stateChipText, stateChipTone) = when {
+                !abiSupported -> lang.catalogAbiMismatch(runtimeAbi ?: "-") to DiagnosticStatusTone.ACTION_REQUIRED
+                !hostCompatible -> lang.catalogIncompatibleHost to DiagnosticStatusTone.ACTION_REQUIRED
+                installedVer != null && installedVer >= entry.versionCode -> lang.catalogUpToDateChip to DiagnosticStatusTone.OK
+                installedVer != null -> lang.catalogUpdateChip(installedItem.entry.versionName, entry.versionName) to DiagnosticStatusTone.ATTENTION
+                else -> lang.catalogAvailableChip to DiagnosticStatusTone.INFO
+            }
+            badges.addView(
+                statusChip(host, stateChipText, stateChipTone, darkTheme, density),
+                wrapWrap().apply { marginStart = (6 * density).toInt() }
+            )
+            addView(badges, matchWrap().apply { topMargin = (8 * density).toInt() })
+
+            if (isDownloadingThis) {
+                val total = session.downloadTotalBytes.coerceAtLeast(entry.sizeBytes)
+                val received = session.downloadReceivedBytes.coerceIn(0L, total)
+                val pct = ((received * 100L) / total).toInt().coerceIn(0, 100)
+                addView(
+                    ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply {
+                        max = 100
+                        progress = pct
+                    },
+                    matchWrap().apply { topMargin = (8 * density).toInt() }
+                )
+                val progRow = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                progRow.addView(TextView(activity).apply {
+                    text = "${formatBytes(received)} / ${formatBytes(total)} ($pct%)"
+                    setTextColor(activity.getColor(R.color.colorTextDark))
+                    textSize = 12f
+                    alpha = 0.82f
+                }, LinearLayout.LayoutParams(0, wrapContent, 1f))
+                progRow.addView(
+                    inlineActionButton(host, lang.cancelDownloadAction, DiagnosticStatusTone.ACTION_REQUIRED, darkTheme, density) {
+                        cancelActiveDownload()
+                        renderCatalogSection(host, dialog, outerContainer, catalogContainer, generation, loadedState, forceRefresh = false)
+                    },
+                    wrapWrap()
+                )
+                addView(progRow, matchWrap().apply { topMargin = (4 * density).toInt() })
+            } else if (abiSupported && hostCompatible && (installedVer == null || installedVer < entry.versionCode)) {
+                val actionLabel = if (installedVer == null) {
+                    lang.catalogDownloadInstallAction
+                } else {
+                    lang.catalogUpdateInstallAction(entry.versionName)
+                }
+                val actionRow = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.END
+                }
+                actionRow.addView(
+                    inlineActionButton(host, actionLabel, DiagnosticStatusTone.INFO, darkTheme, density) { btn ->
+                        if (isAnyDownloading) {
+                            Toast.makeText(activity, lang.downloadBusyToast, Toast.LENGTH_SHORT).show()
+                        } else {
+                            btn.isEnabled = false
+                            startCatalogDownload(
+                                host = host,
+                                dialog = dialog,
+                                outerContainer = outerContainer,
+                                catalogContainer = catalogContainer,
+                                generation = generation,
+                                loadedState = loadedState,
+                                session = session,
+                                entry = entry
+                            )
+                        }
+                    },
+                    wrapWrap()
+                )
+                addView(actionRow, matchWrap().apply { topMargin = (8 * density).toInt() })
+            }
+        }
+    }
+
+    private fun fetchOfficialCatalogAsync(
+        appContext: Context,
+        generation: Long,
+        callback: (Result<CatalogFetchResult>) -> Unit
+    ) {
+        runCatching {
+            catalogWorker.execute {
+                val result = runCatching { OfficialPluginCatalogClient().fetchCatalog() }
+                mainHandler.post {
+                    if (sessionGeneration.get() == generation) {
+                        callback(result)
+                    }
+                }
+            }
+        }.onFailure { err ->
+            mainHandler.post { callback(Result.failure(err)) }
+        }
+    }
+
+    private fun startCatalogDownload(
+        host: PluginModalHost,
+        dialog: Dialog,
+        outerContainer: View?,
+        catalogContainer: LinearLayout,
+        generation: Long,
+        loadedState: LoadedCatalogState,
+        session: ActiveListSession,
+        entry: OfficialPluginCatalogEntry
+    ) {
+        val activity = host.activity
+        val appContext = activity.applicationContext ?: activity
+        val lang = uiLang(activity)
+        val control = PluginDownloadControl()
+        activeDownloadControl = control
+        session.downloadingPluginId = entry.pluginId
+        session.downloadReceivedBytes = 0L
+        session.downloadTotalBytes = entry.sizeBytes
+        renderCatalogSection(host, dialog, outerContainer, catalogContainer, generation, loadedState, forceRefresh = false)
+
+        runCatching {
+            downloadWorker.execute {
+                var downloadedFile: File? = null
+                try {
+                    val stagingDir = File(appContext.cacheDir, "bilp_download")
+                    var lastReportBytes = 0L
+                    var lastReportTimeMs = 0L
+                    downloadedFile = PluginPackageDownloader().download(
+                        entry = entry,
+                        stagingDir = stagingDir,
+                        control = control
+                    ) { received, total ->
+                        val nowMs = System.currentTimeMillis()
+                        if (received == total ||
+                            received - lastReportBytes >= 256L * 1024L ||
+                            nowMs - lastReportTimeMs >= 250L
+                        ) {
+                            lastReportBytes = received
+                            lastReportTimeMs = nowMs
+                            mainHandler.post {
+                                if (sessionGeneration.get() == generation &&
+                                    !activity.isFinishing &&
+                                    !activity.isDestroyed &&
+                                    dialog.isShowing &&
+                                    session.downloadingPluginId == entry.pluginId
+                                ) {
+                                    session.downloadReceivedBytes = received
+                                    session.downloadTotalBytes = total
+                                    renderCatalogSection(host, dialog, outerContainer, catalogContainer, generation, loadedState, forceRefresh = false)
+                                }
+                            }
+                        }
+                    }
+
+                    val officialRepo = PluginRepository.fromContext(appContext, allowExternalSelfSigned = false)
+                    val hostVersionCode = resolveHostVersionCode(appContext)
+                    val preview = PluginInstallPreviewCoordinator.inspectPackageFile(
+                        packageFile = downloadedFile,
+                        hostVersionCode = hostVersionCode,
+                        repo = officialRepo,
+                        allowExternalSelfSigned = false
+                    ).getOrThrow()
+
+                    check(preview.trustOrigin == PluginTrustOrigin.OFFICIAL_SIGNED) {
+                        "official_signature_required"
+                    }
+                    check(preview.pluginId == entry.pluginId && preview.versionCode == entry.versionCode) {
+                        "catalog_manifest_mismatch"
+                    }
+                    check(preview.packageSha256.equals(entry.sha256, ignoreCase = true)) {
+                        "catalog_digest_mismatch"
+                    }
+
+                    val verifiedFile = downloadedFile
+                    downloadedFile = null
+                    mainHandler.post {
+                        if (activeDownloadControl === control) activeDownloadControl = null
+                        session.downloadingPluginId = null
+                        if (sessionGeneration.get() != generation || activity.isFinishing || activity.isDestroyed) {
+                            cleanupTempFile(verifiedFile)
+                            return@post
+                        }
+                        presentPreviewAndCommit(
+                            host = host,
+                            packageFile = verifiedFile,
+                            preview = preview,
+                            sourceLabel = lang.sourceOfficialRepo,
+                            allowExternalSelfSigned = false,
+                            diagnosticsSnapshot = session.latestDiagnostics
+                        )
+                    }
+                } catch (err: Throwable) {
+                    cleanupTempFile(downloadedFile)
+                    val wasCancelled = control.isCancelled() || (err as? PluginDownloadFailure)?.code == "cancelled"
+                    mainHandler.post {
+                        if (activeDownloadControl === control) activeDownloadControl = null
+                        session.downloadingPluginId = null
+                        session.downloadReceivedBytes = 0L
+                        session.downloadTotalBytes = 0L
+                        if (sessionGeneration.get() == generation && !activity.isFinishing && !activity.isDestroyed) {
+                            if (dialog.isShowing) {
+                                renderCatalogSection(host, dialog, outerContainer, catalogContainer, generation, loadedState, forceRefresh = false)
+                            }
+                            val msg = if (wasCancelled) lang.downloadCancelledToast else formatVerifyError(lang, err)
+                            Toast.makeText(activity, msg, Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            }
+        }.onFailure { err ->
+            if (activeDownloadControl === control) activeDownloadControl = null
+            session.downloadingPluginId = null
+            Toast.makeText(activity, formatVerifyError(lang, err), Toast.LENGTH_LONG).show()
+            renderCatalogSection(host, dialog, outerContainer, catalogContainer, generation, loadedState, forceRefresh = false)
+        }
+    }
+
+    private fun cleanupTempFile(file: File?) {
+        if (file == null) return
+        runCatching { Files.deleteIfExists(file.toPath()) }
+    }
+
+    private fun formatVerifyError(lang: PluginUiStrings, err: Throwable?): String = when (err) {
+        is BilpVerifyException -> "${lang.importVerifyFailedPrefix}${lang.quarantineReason(err.reason)}"
+        is PluginDownloadFailure -> "${lang.downloadFailedPrefix}${err.code}"
+        else -> "${lang.importVerifyFailedPrefix}${err?.message ?: err?.javaClass?.simpleName ?: "unknown"}"
+    }
+
+    private fun formatBytes(bytes: Long): String {
+        val mb = bytes / (1024.0 * 1024.0)
+        return if (mb >= 0.1) String.format(Locale.US, "%.1f MB", mb)
+        else String.format(Locale.US, "%.0f KB", bytes / 1024.0)
+    }
+
+    internal fun exportOriginalPackageAsync(
+        context: Context,
+        pluginId: String,
+        destFile: File,
+        callback: (Result<File>) -> Unit
+    ) {
+        val appContext = context.applicationContext ?: context
+        runCatching {
+            ioWorker.execute {
+                val repo = PluginRepository.fromContext(appContext)
+                val res = PluginBackupManager.exportOriginalBilp(repo, pluginId, destFile)
+                mainHandler.post { callback(res) }
+            }
+        }.onFailure { err ->
+            mainHandler.post { callback(Result.failure(err)) }
+        }
+    }
+
+    internal fun exportBackupArchiveAsync(
+        context: Context,
+        destFile: File,
+        pluginIds: Set<String>? = null,
+        callback: (Result<PluginBackupManifest>) -> Unit
+    ) {
+        val appContext = context.applicationContext ?: context
+        runCatching {
+            ioWorker.execute {
+                val repo = PluginRepository.fromContext(appContext)
+                val store = PluginSettingsStore(
+                    SharedPreferencesPluginPreferenceBackend(
+                        appContext.getSharedPreferences(PluginPayloadProvider.SETTINGS_PREFS_NAME, Context.MODE_PRIVATE)
+                    )
+                )
+                val res = PluginBackupManager.exportBackupArchive(
+                    repo = repo,
+                    settingsStore = store,
+                    destFile = destFile,
+                    pluginIds = pluginIds
+                )
+                mainHandler.post { callback(res) }
+            }
+        }.onFailure { err ->
+            mainHandler.post { callback(Result.failure(err)) }
+        }
+    }
+
+    internal fun inspectBackupArchiveAsync(
+        archiveFile: File,
+        callback: (Result<PluginBackupInspection>) -> Unit
+    ) {
+        runCatching {
+            ioWorker.execute {
+                val res = PluginBackupManager.inspectBackupArchive(archiveFile)
+                mainHandler.post { callback(res) }
+            }
+        }.onFailure { err ->
+            mainHandler.post { callback(Result.failure(err)) }
+        }
+    }
+
+    internal fun restoreBackupArchiveAsync(
+        context: Context,
+        archiveFile: File,
+        allowExternalSelfSigned: Boolean = true,
+        callback: (Result<PluginBackupRestoreReport>) -> Unit
+    ) {
+        val appContext = context.applicationContext ?: context
+        runCatching {
+            ioWorker.execute {
+                val base = appContext.noBackupFilesDir ?: appContext.filesDir
+                val repo = PluginRepository(
+                    rootDir = File(base, "bilab_plugins"),
+                    allowExternalSelfSigned = allowExternalSelfSigned
+                )
+                val store = PluginSettingsStore(
+                    SharedPreferencesPluginPreferenceBackend(
+                        appContext.getSharedPreferences(PluginPayloadProvider.SETTINGS_PREFS_NAME, Context.MODE_PRIVATE)
+                    )
+                )
+                val res = PluginBackupManager.restoreBackupArchive(
+                    archiveFile = archiveFile,
+                    repo = repo,
+                    settingsStore = store,
+                    hostVersionCode = resolveHostVersionCode(appContext)
+                )
+                if (res.isSuccess) {
+                    syncRemotePluginDigest(appContext, repo)
+                }
+                mainHandler.post { callback(res) }
+            }
+        }.onFailure { err ->
+            mainHandler.post { callback(Result.failure(err)) }
         }
     }
 
@@ -1399,16 +2482,16 @@ internal object PluginManagementDialogController {
     }
 
     private fun inspectInstalledPackage(
-        packageFile: File,
+        packageFile: File?,
         entry: PluginIndexEntry,
         hostVersionCode: Long
     ): InspectedPackage {
-        if (!SecurePayloadStore.isSafeRegularFile(packageFile)) {
+        if (packageFile == null || !SecurePayloadStore.isSafeRegularFile(packageFile)) {
             return InspectedPackage(entry.pluginId, settingsSchema = null, schemaRejected = false)
         }
         val digestOk = runCatching {
             Files.newInputStream(packageFile.toPath(), NOFOLLOW_LINKS).use { input ->
-                SecurePayloadStore.digestStream(input, maxBytes = BilpPackageVerifier.MAX_PACKAGE_FILE_BYTES)
+                SecurePayloadStore.digestStream(input, maxBytes = BilpPackageBudgets.MAX_V2_PACKAGE_BYTES)
                     .sha256 == entry.packageSha256
             }
         }.getOrDefault(false)
@@ -1417,7 +2500,11 @@ internal object PluginManagementDialogController {
         }
 
         return try {
-            val verified = BilpPackageVerifier.verify(packageFile, hostVersionCode)
+            val verified = BilpPackageVerifier.verify(
+                packageFile = packageFile,
+                hostVersionCode = hostVersionCode,
+                allowExternalSelfSigned = true
+            )
             InspectedPackage(
                 displayName = verified.manifest.displayName,
                 settingsSchema = verified.settingsSchema,
@@ -1794,6 +2881,33 @@ internal object PluginManagementDialogController {
         val statusUnloaded: String
         val statusDisabled: String
         val statusEnabledOffline: String
+        val importPackageAction: String
+        val importPickerFailed: String
+        val inspectingImportToast: String
+        val importVerifyFailedPrefix: String
+        val downloadFailedPrefix: String
+        val sourceLocalImport: String
+        val sourceOfficialRepo: String
+        val rollbackAction: String
+        val uninstallAction: String
+        val cancelAction: String
+        val uninstallConfirmTitle: String
+        val uninstallFailedToast: String
+        val rollbackConfirmTitle: String
+        val rollbackFailedToast: String
+        val catalogSectionTitle: String
+        val refreshCatalogAction: String
+        val catalogLoading: String
+        val catalogFetchFailedBody: String
+        val retryAction: String
+        val catalogEmpty: String
+        val catalogIncompatibleHost: String
+        val catalogUpToDateChip: String
+        val catalogAvailableChip: String
+        val catalogDownloadInstallAction: String
+        val cancelDownloadAction: String
+        val downloadBusyToast: String
+        val downloadCancelledToast: String
 
         fun liveConnected(processName: String, count: Int): String
         fun tierLabel(tier: PluginTier): String
@@ -1803,6 +2917,15 @@ internal object PluginManagementDialogController {
         fun runtimeStatus(status: PluginRuntimeStatus): String
         fun quarantineReason(reason: PluginQuarantineReason): String
         fun formatSummary(summary: PluginOverviewSummary?): String
+        fun installSuccessEnabledToast(name: String): String
+        fun installSuccessDisabledToast(name: String): String
+        fun uninstallConfirmMessage(name: String, pluginId: String): String
+        fun uninstallDoneToast(name: String): String
+        fun rollbackConfirmMessage(name: String, pluginId: String): String
+        fun rollbackDoneToast(name: String, versionName: String): String
+        fun catalogAbiMismatch(abi: String): String
+        fun catalogUpdateChip(currentVer: String, targetVer: String): String
+        fun catalogUpdateInstallAction(targetVer: String): String
 
         data object ZH_CN : PluginUiStrings {
             override val managerTitle = "插件管理"
@@ -1812,7 +2935,7 @@ internal object PluginManagementDialogController {
             override val restartPendingNotice = "已保存插件启用/隔离变更，请重启哔哩哔哩以使宿主侧重新加载。"
             override val liveDisconnected = "实时宿主未连接，当前展示本地已安装索引与模块侧记录。"
             override val emptyTitle = "暂无已安装插件"
-            override val emptyBody = "尚未检测到 .bilp 插件包。安装声明式或已签名代码插件后，可在此管理启用状态、诊断与设置。"
+            override val emptyBody = "尚未检测到 .bilp 插件包。可直接从下方官方插件仓库一键下载安装，或点击左下角「导入 .bilp」手动安装。"
             override val closeAction = "关闭"
             override val backAction = "返回"
             override val doneAction = "完成"
@@ -1836,6 +2959,33 @@ internal object PluginManagementDialogController {
             override val statusUnloaded = "待加载（需重启）"
             override val statusDisabled = "已停用"
             override val statusEnabledOffline = "已启用"
+            override val importPackageAction = "导入 .bilp"
+            override val importPickerFailed = "无法打开系统文件选择器"
+            override val inspectingImportToast = "正在校验 .bilp 插件包…"
+            override val importVerifyFailedPrefix = "校验失败："
+            override val downloadFailedPrefix = "下载失败："
+            override val sourceLocalImport = "本地 .bilp 导入"
+            override val sourceOfficialRepo = "官方插件仓库"
+            override val rollbackAction = "回滚"
+            override val uninstallAction = "卸载"
+            override val cancelAction = "取消"
+            override val uninstallConfirmTitle = "确认卸载插件"
+            override val uninstallFailedToast = "卸载失败"
+            override val rollbackConfirmTitle = "确认回滚插件"
+            override val rollbackFailedToast = "回滚失败，无法恢复上一版本"
+            override val catalogSectionTitle = "官方插件仓库"
+            override val refreshCatalogAction = "刷新"
+            override val catalogLoading = "正在获取官方插件目录…"
+            override val catalogFetchFailedBody = "暂时无法拉取官方插件目录（请检查网络，或确认独立插件仓库已发布 catalog.json；你也可以手动下载 .bilp 后点击下方「导入 .bilp」）。"
+            override val retryAction = "重试"
+            override val catalogEmpty = "官方插件目录暂无可用条目"
+            override val catalogIncompatibleHost = "宿主版本不兼容"
+            override val catalogUpToDateChip = "已是最新"
+            override val catalogAvailableChip = "可安装"
+            override val catalogDownloadInstallAction = "下载并安装"
+            override val cancelDownloadAction = "取消下载"
+            override val downloadBusyToast = "已有正在进行的下载任务"
+            override val downloadCancelledToast = "已取消下载"
 
             override fun liveConnected(processName: String, count: Int) =
                 "实时宿主已连接（$processName），上报 $count 项运行时记录"
@@ -1880,6 +3030,31 @@ internal object PluginManagementDialogController {
                 val quarantinePart = if (summary.quarantinedCount > 0) " · 已隔离 ${summary.quarantinedCount}" else ""
                 return "已安装 ${summary.installedCount}（已启用 ${summary.enabledCount}）· $hostPart$quarantinePart"
             }
+
+            override fun installSuccessEnabledToast(name: String) =
+                "已安装并启用「$name」，请重启哔哩哔哩生效"
+
+            override fun installSuccessDisabledToast(name: String) =
+                "已安装「$name」（当前未启用）"
+
+            override fun uninstallConfirmMessage(name: String, pluginId: String) =
+                "确认从模块存储中卸载「$name」（$pluginId）？卸载后将在下次重启哔哩哔哩生效。"
+
+            override fun uninstallDoneToast(name: String) =
+                "已卸载「$name」，请重启哔哩哔哩生效"
+
+            override fun rollbackConfirmMessage(name: String, pluginId: String) =
+                "确认将「$name」（$pluginId）回滚到上一个可用版本？"
+
+            override fun rollbackDoneToast(name: String, versionName: String) =
+                "已回滚「$name」至 v$versionName，请重启哔哩哔哩生效"
+
+            override fun catalogAbiMismatch(abi: String) = "ABI 不支持 ($abi)"
+
+            override fun catalogUpdateChip(currentVer: String, targetVer: String) =
+                "可更新 v$currentVer -> v$targetVer"
+
+            override fun catalogUpdateInstallAction(targetVer: String) = "更新至 v$targetVer"
         }
 
         data object ZH_HANT : PluginUiStrings {
@@ -1890,7 +3065,7 @@ internal object PluginManagementDialogController {
             override val restartPendingNotice = "已儲存外掛程式啟用／隔離變更，請重啟嗶哩嗶哩以套用。"
             override val liveDisconnected = "即時宿主未連線，目前僅顯示本機已安裝清單與模組記錄。"
             override val emptyTitle = "尚無已安裝外掛程式"
-            override val emptyBody = "尚未偵測到 .bilp 外掛程式套件。安裝後可於此管理啟用狀態、診斷與設定。"
+            override val emptyBody = "尚未偵測到 .bilp 外掛程式套件。可於下方官方外掛程式倉庫一鍵下載安裝，或點擊「匯入 .bilp」手動安裝。"
             override val closeAction = "關閉"
             override val backAction = "返回"
             override val doneAction = "完成"
@@ -1914,6 +3089,33 @@ internal object PluginManagementDialogController {
             override val statusUnloaded = "待載入（需重啟）"
             override val statusDisabled = "已停用"
             override val statusEnabledOffline = "已啟用"
+            override val importPackageAction = "匯入 .bilp"
+            override val importPickerFailed = "無法開啟系統檔案選擇器"
+            override val inspectingImportToast = "正在校驗 .bilp 外掛程式封裝…"
+            override val importVerifyFailedPrefix = "校驗失敗："
+            override val downloadFailedPrefix = "下載失敗："
+            override val sourceLocalImport = "本機 .bilp 匯入"
+            override val sourceOfficialRepo = "官方外掛程式倉庫"
+            override val rollbackAction = "回復"
+            override val uninstallAction = "解除安裝"
+            override val cancelAction = "取消"
+            override val uninstallConfirmTitle = "確認解除安裝"
+            override val uninstallFailedToast = "解除安裝失敗"
+            override val rollbackConfirmTitle = "確認回復版本"
+            override val rollbackFailedToast = "回復失敗，無法還原至上一版本"
+            override val catalogSectionTitle = "官方外掛程式倉庫"
+            override val refreshCatalogAction = "重新整理"
+            override val catalogLoading = "正在取得官方外掛程式目錄…"
+            override val catalogFetchFailedBody = "暫時無法取得官方外掛程式目錄（請檢查網路連線，或手動下載 .bilp 後點擊「匯入 .bilp」）。"
+            override val retryAction = "重試"
+            override val catalogEmpty = "官方目錄尚無可用外掛程式"
+            override val catalogIncompatibleHost = "宿主版本不相容"
+            override val catalogUpToDateChip = "已是最新"
+            override val catalogAvailableChip = "可安裝"
+            override val catalogDownloadInstallAction = "下載並安裝"
+            override val cancelDownloadAction = "取消下載"
+            override val downloadBusyToast = "目前已有下載任務進行中"
+            override val downloadCancelledToast = "已取消下載"
 
             override fun liveConnected(processName: String, count: Int) =
                 "即時宿主已連線（$processName），上報 $count 筆執行階段記錄"
@@ -1958,6 +3160,31 @@ internal object PluginManagementDialogController {
                 val quarantinePart = if (summary.quarantinedCount > 0) " · 已隔離 ${summary.quarantinedCount}" else ""
                 return "已安裝 ${summary.installedCount}（已啟用 ${summary.enabledCount}）· $hostPart$quarantinePart"
             }
+
+            override fun installSuccessEnabledToast(name: String) =
+                "已安裝並啟用「$name」，請重啟嗶哩嗶哩生效"
+
+            override fun installSuccessDisabledToast(name: String) =
+                "已安裝「$name」（目前尚未啟用）"
+
+            override fun uninstallConfirmMessage(name: String, pluginId: String) =
+                "確認解除安裝「$name」（$pluginId）？將在下次重啟嗶哩嗶哩生效。"
+
+            override fun uninstallDoneToast(name: String) =
+                "已解除安裝「$name」，請重啟嗶哩嗶哩生效"
+
+            override fun rollbackConfirmMessage(name: String, pluginId: String) =
+                "確認將「$name」（$pluginId）回復至上一個可用版本？"
+
+            override fun rollbackDoneToast(name: String, versionName: String) =
+                "已回復「$name」至 v$versionName，請重啟嗶哩嗶哩生效"
+
+            override fun catalogAbiMismatch(abi: String) = "不支援的 ABI ($abi)"
+
+            override fun catalogUpdateChip(currentVer: String, targetVer: String) =
+                "可更新 v$currentVer -> v$targetVer"
+
+            override fun catalogUpdateInstallAction(targetVer: String) = "更新至 v$targetVer"
         }
 
         data object EN : PluginUiStrings {
@@ -1968,7 +3195,7 @@ internal object PluginManagementDialogController {
             override val restartPendingNotice = "Plugin activation changes saved. Restart Bilibili for the host to reload plugins."
             override val liveDisconnected = "Live host is offline. Showing locally installed manifests and module records."
             override val emptyTitle = "No plugins installed"
-            override val emptyBody = "No .bilp packages are installed yet. Installed Tier B/C plugins can be managed and configured here."
+            override val emptyBody = "No .bilp packages are installed yet. Download official plugins below or tap \"Import .bilp\" to install a local package."
             override val closeAction = "Close"
             override val backAction = "Back"
             override val doneAction = "Done"
@@ -1992,6 +3219,33 @@ internal object PluginManagementDialogController {
             override val statusUnloaded = "Pending Restart"
             override val statusDisabled = "Disabled"
             override val statusEnabledOffline = "Enabled"
+            override val importPackageAction = "Import .bilp"
+            override val importPickerFailed = "Failed to open system file picker"
+            override val inspectingImportToast = "Inspecting .bilp package..."
+            override val importVerifyFailedPrefix = "Verification failed: "
+            override val downloadFailedPrefix = "Download failed: "
+            override val sourceLocalImport = "Local .bilp import"
+            override val sourceOfficialRepo = "Official Plugin Repository"
+            override val rollbackAction = "Rollback"
+            override val uninstallAction = "Uninstall"
+            override val cancelAction = "Cancel"
+            override val uninstallConfirmTitle = "Uninstall Plugin"
+            override val uninstallFailedToast = "Failed to uninstall plugin"
+            override val rollbackConfirmTitle = "Rollback Plugin"
+            override val rollbackFailedToast = "Rollback failed; previous version unavailable"
+            override val catalogSectionTitle = "Official Plugin Repository"
+            override val refreshCatalogAction = "Refresh"
+            override val catalogLoading = "Fetching official plugin catalog..."
+            override val catalogFetchFailedBody = "Unable to load official plugin catalog (check network or confirm catalog.json is published; you can still import a .bilp manually)."
+            override val retryAction = "Retry"
+            override val catalogEmpty = "No plugins available in official catalog yet"
+            override val catalogIncompatibleHost = "Host version incompatible"
+            override val catalogUpToDateChip = "Up to date"
+            override val catalogAvailableChip = "Available"
+            override val catalogDownloadInstallAction = "Download & Install"
+            override val cancelDownloadAction = "Cancel"
+            override val downloadBusyToast = "Another plugin download is already in progress"
+            override val downloadCancelledToast = "Download cancelled"
 
             override fun liveConnected(processName: String, count: Int) =
                 "Live host ($processName): $count runtime record(s)"
@@ -2036,6 +3290,31 @@ internal object PluginManagementDialogController {
                 val quarantinePart = if (summary.quarantinedCount > 0) " · Quarantined ${summary.quarantinedCount}" else ""
                 return "Installed ${summary.installedCount} (Enabled ${summary.enabledCount}) · $hostPart$quarantinePart"
             }
+
+            override fun installSuccessEnabledToast(name: String) =
+                "Installed and enabled \"$name\". Restart Bilibili to apply"
+
+            override fun installSuccessDisabledToast(name: String) =
+                "Installed \"$name\" (currently disabled)"
+
+            override fun uninstallConfirmMessage(name: String, pluginId: String) =
+                "Uninstall \"$name\" ($pluginId)? Takes effect on the next Bilibili restart."
+
+            override fun uninstallDoneToast(name: String) =
+                "Uninstalled \"$name\". Restart Bilibili to apply"
+
+            override fun rollbackConfirmMessage(name: String, pluginId: String) =
+                "Rollback \"$name\" ($pluginId) to the previous working version?"
+
+            override fun rollbackDoneToast(name: String, versionName: String) =
+                "Rolled back \"$name\" to v$versionName. Restart Bilibili to apply"
+
+            override fun catalogAbiMismatch(abi: String) = "Unsupported ABI ($abi)"
+
+            override fun catalogUpdateChip(currentVer: String, targetVer: String) =
+                "Update v$currentVer -> v$targetVer"
+
+            override fun catalogUpdateInstallAction(targetVer: String) = "Update to v$targetVer"
         }
     }
 }

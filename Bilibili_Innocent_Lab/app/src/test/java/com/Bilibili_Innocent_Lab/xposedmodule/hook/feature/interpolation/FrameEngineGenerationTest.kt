@@ -1,5 +1,8 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation
 
+import com.bilab.plugin.api.spi.PluginAhbWindowRequest
+import com.bilab.plugin.api.spi.PluginFrameRifeEngine
+import com.bilab.plugin.api.spi.PluginFrameWindowBackend
 import java.io.File
 import java.nio.ByteBuffer
 import org.junit.Assert.assertEquals
@@ -58,9 +61,79 @@ class FrameEngineGenerationTest {
         assertFalse(holder.releaseIfIdle())
     }
 
-    private fun engine(handle: Long) = FrameInterpolationBackend::class.java
-        .getDeclaredConstructor(Long::class.javaPrimitiveType, Long::class.javaPrimitiveType)
-        .apply { isAccessible = true }.newInstance(handle, 64L)
+    private fun engine(@Suppress("UNUSED_PARAMETER") handle: Long): FrameInterpolationBackend {
+        val fakeEngine = object : PluginFrameRifeEngine {
+            override fun process(
+                left: ByteBuffer,
+                right: ByteBuffer,
+                output: ByteBuffer,
+                width: Int,
+                height: Int,
+                alpha: Float,
+                leftStride: Int,
+                rightStride: Int,
+                outputStride: Int,
+                leftId: Long,
+                rightId: Long,
+                flowScale: Int
+            ): Int = FrameInterpolationBackend.Status.NOT_LOADED.nativeValue
+
+            override fun probeInterpolation(
+                left: ByteBuffer,
+                right: ByteBuffer,
+                output: ByteBuffer,
+                width: Int,
+                height: Int,
+                flowScale: Int,
+                leftId: Long,
+                rightId: Long
+            ): Int = FrameInterpolationBackend.Status.NOT_LOADED.nativeValue
+
+            override fun rgbaToRgb(
+                rgba: ByteBuffer,
+                width: Int,
+                height: Int,
+                rgbOut: ByteBuffer,
+                outputStride: Int
+            ): Int = -1
+
+            override fun isDuplicate(
+                previous: ByteBuffer,
+                current: ByteBuffer,
+                width: Int,
+                height: Int,
+                stride: Int
+            ): Boolean = false
+
+            override fun analyzeScene(
+                left: ByteBuffer,
+                right: ByteBuffer,
+                width: Int,
+                height: Int,
+                stride: Int
+            ): Int = -1
+
+            override fun unreliablePermille(): Int = 0
+            override fun histogramPermille(): Int = 0
+            override fun patchedTiles(): Int = 0
+            override fun setMotionGuard(enabled: Boolean) = Unit
+            override fun stageNanos(): LongArray = LongArray(3)
+            override fun executionInfo(): String? = null
+            override fun deviceLost(): Boolean = false
+            override fun openAhbWindow(
+                request: PluginAhbWindowRequest,
+                isCurrent: () -> Boolean,
+                onProbeLog: (String) -> Unit
+            ): PluginFrameWindowBackend? = null
+
+            override fun nativeWorkerCpuNanos(): Long? = null
+            override fun close() = Unit
+        }
+        return FrameInterpolationBackend::class.java
+            .getDeclaredConstructor(PluginFrameRifeEngine::class.java, Long::class.javaPrimitiveType)
+            .apply { isAccessible = true }
+            .newInstance(fakeEngine, 64L)
+    }
 
     private fun probe(synthesizer: FrameInterpolationSession.Synthesizer): FrameInterpolationBackend.Status {
         val input = ByteBuffer.allocateDirect(3)

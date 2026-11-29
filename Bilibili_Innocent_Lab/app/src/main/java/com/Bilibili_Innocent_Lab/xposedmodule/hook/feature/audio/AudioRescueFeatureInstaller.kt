@@ -62,8 +62,18 @@ internal class AudioRescueFeatureInstaller(
             return FeatureInstallResult.Skipped("non-main-process")
         infoLogger = environment.logInfo
         ModuleNativeLoader.registerModuleApk(moduleApk?.path)
-        if ((config.noiseReduction || config.voiceFocus) && moduleApk != null && hostCodeCache != null && remoteFile != null)
-            AudioRescueModel.prepare(moduleApk, hostCodeCache, remoteFile, environment.logInfo)
+        if (config.noiseReduction || config.voiceFocus) {
+            AudioSpeechProviderBridge.addListener { provider ->
+                val cache = hostCodeCache
+                val log = infoLogger
+                if (provider != null && cache != null && log != null) {
+                    AudioRescueModel.prepare(cache, log)
+                }
+            }
+            if (hostCodeCache != null) {
+                AudioRescueModel.prepare(hostCodeCache, environment.logInfo)
+            }
+        }
         val int = Int::class.javaPrimitiveType!!
         val long = Long::class.javaPrimitiveType!!
         // Every public PCM write entry of AudioTrack. The timestamped ByteBuffer overload that
@@ -187,9 +197,8 @@ internal class AudioRescueFeatureInstaller(
         // Compressed passthrough, surround and unknown formats are never interpreted as PCM.
         if (track.state != AudioTrack.STATE_INITIALIZED || !isEligibleMediaTrack(track) ||
             track.audioFormat !in setOf(2, 3, 4) || track.channelCount !in 1..2 || track.sampleRate !in 8000..192000) return@synchronized null
-        if (AudioRescueModel.current() == null && (config.noiseReduction || config.voiceFocus) &&
-            moduleApk != null && hostCodeCache != null && remoteFile != null) {
-            infoLogger?.let { AudioRescueModel.prepare(moduleApk, hostCodeCache, remoteFile, it) }
+        if (AudioRescueModel.current() == null && (config.noiseReduction || config.voiceFocus) && hostCodeCache != null) {
+            infoLogger?.let { AudioRescueModel.prepare(hostCodeCache, it) }
         }
         Session(track.sampleRate, track.channelCount, track.audioFormat, config).also { tracks[track] = it }
     }

@@ -1,6 +1,5 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation
 
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.packing.FrameNativeLoader
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ModuleNativeLoader
 import java.io.File
 import java.io.FileOutputStream
@@ -138,19 +137,24 @@ class FrameNativeRuntimeTest {
             )
         )
 
-        // FrameNativeLoader rejects translated x86/x86_64 and accepts native ARM.
-        val select = FrameNativeLoader::class.java.getDeclaredMethod(
-            "selectRuntimeAbi",
-            Boolean::class.javaPrimitiveType,
-            ByteArray::class.java,
-            String::class.java,
-            Array<String>::class.java
-        ).apply { isAccessible = true }
-        assertNull(select.invoke(null, true, elfHeader(2, 62), "x86_64", arrayOf("x86_64", "arm64-v8a")))
-        assertNull(select.invoke(null, true, elfHeader(2, 183), "x86_64", arrayOf("x86_64", "arm64-v8a")))
-        assertNull(select.invoke(null, false, elfHeader(1, 3), "i686", arrayOf("x86", "armeabi-v7a")))
-        assertEquals("arm64-v8a", select.invoke(null, true, elfHeader(2, 183), "aarch64", arrayOf("arm64-v8a")))
-        assertEquals("armeabi-v7a", select.invoke(null, false, elfHeader(1, 40), "aarch64", arrayOf("armeabi-v7a")))
+        // FrameInterpolationNative rejects non-ARM translated ABIs and fails closed without plugin.
+        try {
+            FrameInterpolationProviderBridge.resetForTest()
+            assertEquals(
+                FrameInterpolationNative.Status.UNSUPPORTED_ABI,
+                FrameInterpolationNative.prepare("x86_64")
+            )
+            assertEquals(
+                FrameInterpolationNative.Status.UNSUPPORTED_ABI,
+                FrameInterpolationNative.prepare("x86")
+            )
+            assertEquals(
+                FrameInterpolationNative.Status.NOT_PREPARED,
+                FrameInterpolationNative.prepare("arm64-v8a")
+            )
+        } finally {
+            FrameInterpolationProviderBridge.resetForTest()
+        }
 
         // ModuleNativeLoader searches nativeLibraryDir and 16KB page-aligned split APKs.
         val tempDir = tempFolder.newFolder("native-loader")

@@ -17,8 +17,13 @@ data class PluginManifest(
     val capabilities: List<PluginCapabilityDecl> = emptyList(),
     val entryClass: String? = null,
     val sha256: String? = null,
-    val publicKeySha256: String? = null
+    val publicKeySha256: String? = null,
+    val requires: List<PluginCapabilityRequirement> = emptyList(),
+    val targetProcesses: Set<PluginProcessScope> = setOf(PluginProcessScope.MAIN)
 ) {
+    val provides: List<PluginCapabilityDecl>
+        get() = capabilities
+
     fun validate(): List<String> {
         val errors = mutableListOf<String>()
         if (!ID_REGEX.matches(id) || id.contains("..")) {
@@ -77,6 +82,19 @@ data class PluginManifest(
         if (publicKeySha256 != null && !SHA256_HEX_REGEX.matches(publicKeySha256)) {
             errors += "publicKeySha256 must be a 64-char lowercase/uppercase hex digest"
         }
+        if (requires.size > MAX_REQUIREMENTS) {
+            errors += "Too many capability requirements: ${requires.size} > $MAX_REQUIREMENTS"
+        }
+        val seenRequirementIds = HashSet<String>()
+        for (req in requires) {
+            errors += req.validate()
+            if (!seenRequirementIds.add(req.capabilityId)) {
+                errors += "Duplicate required capabilityId '${req.capabilityId}'"
+            }
+        }
+        if (targetProcesses.isEmpty()) {
+            errors += "targetProcesses must not be empty"
+        }
         return errors
     }
 
@@ -89,6 +107,7 @@ data class PluginManifest(
 
     companion object {
         const val MAX_CAPABILITIES = 8
+        const val MAX_REQUIREMENTS = 16
         val ID_REGEX = Regex("[a-z0-9][a-z0-9._-]{2,63}")
         private val SHA256_HEX_REGEX = Regex("[0-9a-fA-F]{64}")
     }

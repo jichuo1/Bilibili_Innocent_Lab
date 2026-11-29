@@ -192,6 +192,8 @@ internal object PluginRuntimeHolder {
         com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.ContentFilterPipeline?>(null)
     val runtimeRef = java.util.concurrent.atomic.AtomicReference<
         com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.TierCPluginRuntime?>(null)
+    val suppressionRegistry =
+        com.Bilibili_Innocent_Lab.xposedmodule.plugin.conflict.FeatureSuppressionRegistry()
 
     fun currentPipeline(): com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.ContentFilterPipeline? =
         pipelineRef.get()
@@ -548,6 +550,75 @@ class HookEntry : XposedModule() {
                 }.getOrElse {
                     com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.InMemoryBootLedgerStore()
                 }
+                val securityGateway = com.Bilibili_Innocent_Lab.xposedmodule.plugin.security.PluginSecurityGateway()
+                val revocationCoordinator = com.Bilibili_Innocent_Lab.xposedmodule.plugin.security.RuntimeRevocationCoordinator(
+                    securityGateway = securityGateway
+                )
+                val sharedDispatcher = com.Bilibili_Innocent_Lab.xposedmodule.plugin.dispatch.SharedHookDispatcher { executable, onBeforeFrame, onAfterFrame ->
+                    val hookKey = "plugin.shared:${executable.declaringClass.name}#${executable.name}"
+                    val extraKey = "bil.shd.frame"
+                    val paramCount = executable.parameterCount
+                    val modernHandle = modernRuntime.install(
+                        hookKey,
+                        executable,
+                        HookExceptionPolicy.PROTECT_HOST
+                    ) {
+                        before {
+                            val param = this
+                            val locals = java.util.HashMap<String, Any?>()
+                            param.setObjectExtra(extraKey, locals)
+                            val frame = object : com.Bilibili_Innocent_Lab.xposedmodule.plugin.dispatch.PhysicalHookFrame {
+                                override val thisObject: Any? = param.thisObject
+                                override val argCount: Int = paramCount
+                                override fun argOrNull(index: Int): Any? = param.argOrNull(index)
+                                override fun setArg(index: Int, value: Any?) {
+                                    if (index in 0 until paramCount) {
+                                        param.args[index] = value
+                                    }
+                                }
+                                override fun hasResult(): Boolean = param.wasResultAssignedByHook()
+                                override fun resultOrNull(): Any? = param.result
+                                override fun setResult(value: Any?) {
+                                    param.result = value
+                                }
+                                override val hasFailure: Boolean = param.hasThrowable
+                                override fun getExtra(key: String): Any? = locals[key]
+                                override fun setExtra(key: String, value: Any?) {
+                                    locals[key] = value
+                                }
+                            }
+                            onBeforeFrame(frame)
+                        }
+                        after {
+                            val param = this
+                            @Suppress("UNCHECKED_CAST")
+                            val locals = (param.getObjectExtra(extraKey) as? MutableMap<String, Any?>)
+                                ?: java.util.HashMap()
+                            val frame = object : com.Bilibili_Innocent_Lab.xposedmodule.plugin.dispatch.PhysicalHookFrame {
+                                override val thisObject: Any? = param.thisObject
+                                override val argCount: Int = paramCount
+                                override fun argOrNull(index: Int): Any? = param.argOrNull(index)
+                                override fun setArg(index: Int, value: Any?) = Unit
+                                override fun hasResult(): Boolean = param.wasResultAssignedByHook()
+                                override fun resultOrNull(): Any? = param.result
+                                override fun setResult(value: Any?) {
+                                    param.result = value
+                                }
+                                override val hasFailure: Boolean = param.hasThrowable
+                                override fun getExtra(key: String): Any? = locals[key]
+                                override fun setExtra(key: String, value: Any?) {
+                                    locals[key] = value
+                                }
+                            }
+                            onAfterFrame(frame)
+                        }
+                    }
+                    object : com.Bilibili_Innocent_Lab.xposedmodule.plugin.dispatch.PhysicalHookHandle {
+                        override fun unhook() {
+                            modernHandle.unhook()
+                        }
+                    }
+                }
                 val circuitBreaker = com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginFaultCircuitBreaker()
                 val agentTools = com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.SandboxedPluginAgentTools(
                     onFault = { pluginId -> circuitBreaker.recordFault(pluginId) }
@@ -555,8 +626,14 @@ class HookEntry : XposedModule() {
                 val tierCRuntime = com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.TierCPluginRuntime(
                     bootLedger = com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginBootLedger(ledgerStore),
                     circuitBreaker = circuitBreaker,
-                    agentTools = agentTools
+                    agentTools = agentTools,
+                    securityGateway = securityGateway,
+                    revocationCoordinator = revocationCoordinator,
+                    sharedHookDispatcher = sharedDispatcher,
+                    suppressionRegistry = PluginRuntimeHolder.suppressionRegistry
                 )
+                com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.freecopy.FreeCopyRuntimeConfig.coreSuppressionChecker =
+                    PluginRuntimeHolder.suppressionRegistry::isSuppressed
                 PluginRuntimeHolder.pipelineRef.compareAndSet(null, activePipeline)
                 PluginRuntimeHolder.runtimeRef.set(tierCRuntime)
                 @Suppress("DEPRECATION")
@@ -590,76 +667,13 @@ class HookEntry : XposedModule() {
                         info.splitSourceDirs?.forEach { add(java.io.File(it)) }
                     }
                 }.getOrDefault(emptyList())
-                val hookBridge = com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginHookBridge { member, onBefore, onAfter ->
-                    val executable = member.executable as? java.lang.reflect.Executable
-                    if (executable == null) {
-                        return@PluginHookBridge object : com.bilab.plugin.api.spi.HookHandle {
-                            override val hookId: String = "${member.ownerClassName}#${member.memberName}${member.descriptor}"
-                            override val isActive: Boolean = false
-                            override fun close() = Unit
-                        }
+                val hookBridge = com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginHookBridge.fromSharedDispatcher(
+                    dispatcher = sharedDispatcher,
+                    securityGateProvider = { member ->
+                        val pluginId = member.pluginId
+                        { pluginId == null || !revocationCoordinator.isRevoked(pluginId) }
                     }
-                    val hookKey = "plugin.${member.pluginId}:${member.ownerClassName}#${member.memberName}${member.descriptor}"
-                    val closed = java.util.concurrent.atomic.AtomicBoolean(false)
-                    val paramCount = executable.parameterCount
-                    val modernHandle = modernRuntime.install(
-                        hookKey,
-                        executable,
-                        HookExceptionPolicy.PROTECT_HOST
-                    ) {
-                        before {
-                            val argArr = Array(paramCount) { idx -> argOrNull(idx) }
-                            val ctx = com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.HostHookCallbackContext(
-                                member = member,
-                                thisObject = thisObject,
-                                args = argArr,
-                                initialResult = result,
-                                initialHasResult = wasResultAssignedByHook(),
-                                hasFailure = hasThrowable
-                            )
-                            setObjectExtra(hookKey, ctx)
-                            onBefore(ctx)
-                            for (i in 0 until paramCount) {
-                                if (ctx.isArgModified(i)) {
-                                    args[i] = argArr[i]
-                                }
-                            }
-                            if (ctx.wasResultAssignedByHook()) {
-                                result = ctx.resultOrNull()
-                            }
-                        }
-                        after {
-                            val cachedCtx = getObjectExtra(hookKey) as?
-                                com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.HostHookCallbackContext
-                            val ctx = if (cachedCtx != null) {
-                                cachedCtx.syncAfter(result, hasThrowable = hasThrowable)
-                                cachedCtx
-                            } else {
-                                com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.HostHookCallbackContext(
-                                    member = member,
-                                    thisObject = thisObject,
-                                    args = Array(paramCount) { idx -> argOrNull(idx) },
-                                    initialResult = result,
-                                    initialHasResult = wasResultAssignedByHook(),
-                                    hasFailure = hasThrowable
-                                )
-                            }
-                            onAfter(ctx)
-                            if (ctx.wasResultAssignedByHook()) {
-                                result = ctx.resultOrNull()
-                            }
-                        }
-                    }
-                    object : com.bilab.plugin.api.spi.HookHandle {
-                        override val hookId: String = hookKey
-                        override val isActive: Boolean get() = !closed.get()
-                        override fun close() {
-                            if (closed.compareAndSet(false, true)) {
-                                modernHandle.unhook()
-                            }
-                        }
-                    }
-                }
+                )
                 val diagnosticsSink = com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginDiagnosticSink { id, tier, status, reason, faults, hooks ->
                     com.Bilibili_Innocent_Lab.xposedmodule.plugin.diagnostics.PluginRuntimeDiagnostics.record(
                         id, tier, status, reason, faults, hooks
@@ -682,7 +696,11 @@ class HookEntry : XposedModule() {
                     tierCRuntime = tierCRuntime,
                     hookBridge = hookBridge,
                     diagnosticsSink = diagnosticsSink,
-                    apkPaths = apkPaths
+                    apkPaths = apkPaths,
+                    revocationCoordinator = revocationCoordinator,
+                    securityGateway = securityGateway,
+                    cacheDir = java.io.File(appContext.noBackupFilesDir, "bil_plugins"),
+                    allowExternalSelfSigned = true
                 )
                 com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostReceiptHost.publishPluginDiagnostics()
             }
@@ -917,22 +935,9 @@ class HookEntry : XposedModule() {
                 attachedContext: Context,
                 prefs: HookConfigSource
             ) = AudioRescueFeatureInstaller(
-                readAudioRescueConfig(prefs), debugTrace = BuildConfig.DEBUG,
-                moduleApk = runCatching { java.io.File(moduleApplicationInfo.sourceDir) }.getOrNull(),
-                hostCodeCache = attachedContext.codeCacheDir,
-                // Framework Remote first; module provider fallback for LSPatch, which does not
-                // expose that service. Only fixed, verified assets are served by the provider.
-                remoteFile = { name ->
-                    runCatching { openRemoteFile(name) }.getOrNull()?.let {
-                        android.os.ParcelFileDescriptor.AutoCloseInputStream(it)
-                    } ?: runCatching {
-                        val uri = RoamingCompatProvider.AUDIO_ASSET_URI
-                            .buildUpon()
-                            .appendQueryParameter(RoamingCompatProvider.AUDIO_ASSET_NAME, name)
-                            .build()
-                        attachedContext.contentResolver.openInputStream(uri)
-                    }.getOrNull()
-                }
+                readAudioRescueConfig(prefs),
+                debugTrace = BuildConfig.DEBUG,
+                hostCodeCache = attachedContext.codeCacheDir
             )
 
             fun buildPlayerCodecForceInstaller(
@@ -957,7 +962,6 @@ class HookEntry : XposedModule() {
                         FrameInterpolationEntryGate.entryOpen(),
                     verificationAllowed = com.Bilibili_Innocent_Lab.xposedmodule.BuildConfig.DEBUG,
                     moduleApk = runCatching { java.io.File(moduleApplicationInfo.sourceDir) }.getOrNull(),
-                    remoteFile = { name -> runCatching { openRemoteFile(name) }.getOrNull() },
                     maxFps = prefs.getInt(FeaturePreferences.PLAYER_FRAME_INTERPOLATION_MAX_FPS, 60)
                         .takeIf { it in FrameRateTarget.CEILINGS } ?: 60,
                     statusToast = prefs.getBoolean(FeaturePreferences.PLAYER_FRAME_INTERPOLATION_STATUS_TOAST, false),
@@ -1014,6 +1018,20 @@ class HookEntry : XposedModule() {
                                     buildFrameInterpolationInstaller(prefs).also(frameInterpolationInstallerRef::set)
                                 )
                             )
+                            val subprocessDigest = activeHookConfig.get()?.getString(
+                                RemoteHookConfigContract.KEY_PLUGIN_INDEX_DIGEST,
+                                ""
+                            ).orEmpty()
+                            if (subprocessDigest.isNotBlank()) {
+                                maybeBootstrapPlugins(
+                                    attachedContext,
+                                    hookConfig,
+                                    biliClassLoader,
+                                    processName,
+                                    pluginPipelineRef,
+                                    pluginBootstrapStarted
+                                )
+                            }
                         }
                     }
                 }
@@ -2521,7 +2539,8 @@ class HookEntry : XposedModule() {
                         kmpGrpcWireEngine = hostAdaptResult?.kmpGrpcWireEngine,
                         pluginBatchFilters = pluginDanmakuFiltersProvider,
                         pluginFiltersEnabled = pluginDanmakuEnabled,
-                        pluginPipeline = sharedPluginPipeline
+                        pluginPipeline = sharedPluginPipeline,
+                        coreSuppressionChecker = PluginRuntimeHolder.suppressionRegistry::isSuppressed
                     ),
                     LiveRoomWidgetFeatureInstaller(
                         blockRoomSwitch = prefs.getBoolean(

@@ -30,10 +30,11 @@ class FrameInterpolationEntryAndPolicyContractTest {
         assertTrue(gate.after("fun entryOpen(").contains("production(nativeReady).missing.all { it in RUNTIME_ENFORCED }"))
 
         val engine = SourceContract.read("$dir/FrameInterpolationEngineHolder.kt")
-        assertTrue(engine.contains("if (native != FrameNativeLoader.Status.READY) { fail(\"native:\$native\"); return }"))
-        assertTrue(engine.contains("fail(\"model:unavailable\")"))
+        assertTrue(engine.contains("if (native != FrameInterpolationNative.Status.READY) { fail(\"native:\$native\"); return }"))
+        assertTrue(engine.contains("fail(\"model:\${opened.status}\""))
         assertTrue(engine.contains("if (maxPixels == 0L) { fail(\"capability\", FramePreparationRetry.Work.CAPABILITY); return }"))
-        assertTrue(engine.contains("native == FrameNativeLoader.Status.UNSUPPORTED_ABI || native == FrameNativeLoader.Status.RESTART_REQUIRED"))
+        assertTrue(engine.contains("native == FrameInterpolationNative.Status.UNSUPPORTED_ABI ||"))
+        assertTrue(engine.contains("native == FrameInterpolationNative.Status.RESTART_REQUIRED"))
         assertTrue(engine.contains("retryIfDue(newPlayback = false)"))
         val cache = SourceContract.read("$dir/FrameModelCache.kt")
         assertTrue(cache.contains("FrameModelSpec.matches("))
@@ -54,7 +55,7 @@ class FrameInterpolationEntryAndPolicyContractTest {
 
         val forbidden = listOf(
             "FrameInterpolationSession(", "FrameTimeline(", "FrameBufferLedger(",
-            "openResearchModel(", "FrameNativeLoader.prepare(", "FrameInterpolationNative.prepare("
+            "openFromPlugin(", "FrameInterpolationNative.prepare("
         )
         val sources = SourceContract.allMainKotlinSources()
         assertTrue("scan root must cover the hook entry", sources.any { it.first == "hook/HookEntry.kt" })
@@ -90,7 +91,7 @@ class FrameInterpolationEntryAndPolicyContractTest {
         assertTrue(activation.contains("verificationAllowed && external != null && File(external, \"\$VERIFY_DIR/enable\").isFile"))
         assertTrue(activation.contains("val external = if (verificationAllowed) host.getExternalFilesDir(null) else null"))
         assertTrue(activation.contains("if (verifying && debugModel != null && File(debugModel, FrameModelSpec.WEIGHTS.fileName).isFile) debugModel"))
-        assertTrue(activation.contains("FrameModelCache.materialize(host.noBackupFilesDir)"))
+        assertTrue(activation.contains("FrameInterpolationProviderBridge.addListener"))
         assertFalse(activation.contains("holder.warmUp()"))
         val fastActivation = activation.before("private fun prepareActivation(")
         assertFalse(fastActivation.contains("getExternalFilesDir"))
@@ -137,11 +138,18 @@ class FrameInterpolationEntryAndPolicyContractTest {
         assertTrue(configureAfter.after("finally {").contains("inConfigure.leave()"))
 
         val build = SourceContract.readRepoFile("app/build.gradle.kts")
-        assertTrue(build.contains("\"native-packing/\$abi/VisionTool.zip\""))
-        assertTrue(build.contains("zip.setLevel(9)"))
-        val excludes = build.after("packaging.jniLibs.excludes += setOf(").before(")")
-        assertTrue(excludes.contains("\"lib/arm64-v8a/libmeguviz_media_rife_ncnn.so\""))
-        assertTrue(excludes.contains("\"lib/armeabi-v7a/libmeguviz_media_rife_ncnn.so\""))
+        val verifyTask = build.after("abstract class VerifyMediaApk").before("val abis = zip.entries()")
+        listOf(
+            "\"Lai/onnxruntime/\"",
+            "\"Lio/github/jichuo1/meguviz/media/\"",
+            "\"/libonnxruntime.so\"",
+            "\"/libmeguviz_media_rife_ncnn.so\"",
+            "\"/libmeguviz_qcom_motion.so\"",
+            "\"/libbil_frame_window.so\"",
+            "\"/VisionTool.zip\""
+        ).forEach { forbiddenAsset ->
+            assertTrue("VerifyMediaApk must block leaked asset $forbiddenAsset", verifyTask.contains(forbiddenAsset))
+        }
 
         val probe = installer.after("private fun clockProbeEnabled()").before("private fun skipped(")
         assertTrue(probe.contains("verificationAllowed &&"))
@@ -189,8 +197,8 @@ class FrameInterpolationEntryAndPolicyContractTest {
 
         val ahb = SourceContract.read("$dir/FrameRifeAhbBackend.kt")
         assertTrue(
-            ahb.after("fun open(").before("val profile = FrameGenerationProfile(")
-                .contains("if (bypassFrameBudget)")
+            ahb.after("fun open(").before("engine.openAhbWindow(")
+                .contains("bypassFrameBudget = bypassFrameBudget")
         )
 
         val engine = SourceContract.read("$dir/FrameInterpolationEngineHolder.kt")

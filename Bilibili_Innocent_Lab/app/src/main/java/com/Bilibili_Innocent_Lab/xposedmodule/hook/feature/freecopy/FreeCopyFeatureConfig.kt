@@ -93,6 +93,16 @@ internal object FreeCopyRuntimeConfig {
     val descLikeFreeCopyEnabled: Boolean
         get() = runtimeDescriptionFreeCopyEnabled || runtimeTitleFreeCopyEnabled
 
+    /** HOT_GATE 冲突仲裁挂起的运行时只读抑制判定（评论/简介两个试点）。 */
+    @Volatile
+    var coreSuppressionChecker: ((String) -> Boolean)? = null
+
+    fun isCommentFreeCopyActive(): Boolean =
+        runtimeCommentFreeCopyEnabled && coreSuppressionChecker?.invoke("free_copy.comment") != true
+
+    fun isDescriptionFreeCopyActive(): Boolean =
+        runtimeDescriptionFreeCopyEnabled && coreSuppressionChecker?.invoke("free_copy.description") != true
+
     /** B 站当前是否为亮色主题的缓存（仅自动跟随开启时使用；null=未确定，回退手动开关）。 */
     @Volatile
     var freeCopyLightCache: Boolean? = null

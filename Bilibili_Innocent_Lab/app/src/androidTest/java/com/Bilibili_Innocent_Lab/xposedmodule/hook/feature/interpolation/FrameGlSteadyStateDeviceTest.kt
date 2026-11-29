@@ -10,8 +10,6 @@ import android.view.Surface
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameInterpolationSession.Outcome
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.packing.FrameNativeLoader
-import java.io.File
 import java.nio.ByteBuffer
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicInteger
@@ -36,9 +34,6 @@ class FrameGlSteadyStateDeviceTest {
         const val TOLERANCE = 3
         val QUADRANTS = intArrayOf(Color.rgb(255, 0, 0), Color.rgb(0, 255, 0), Color.rgb(0, 0, 255), Color.rgb(255, 255, 255))
     }
-
-    private fun prepareNative() = assertEquals(FrameNativeLoader.Status.READY,
-        FrameInterpolationNative.prepare(File(context.applicationInfo.sourceDir), context.codeCacheDir))
 
     /** 左上红、右上绿、左下蓝、右下白：同时区分上下与左右翻转。 */
     private fun quadrantColor(x: Int, y: Int, width: Int, height: Int) =
@@ -76,7 +71,6 @@ class FrameGlSteadyStateDeviceTest {
 
     /** 返回（读回与图案一致的帧数, 读回失败或不一致的帧数）。 */
     private fun runCapture(width: Int, height: Int, sourceWidth: Int, sourceHeight: Int): Pair<Int, Int> {
-        prepareNative()
         val matched = AtomicInteger()
         val failed = AtomicInteger()
         val capture = FrameGlCapture(width, height, sourceWidth, sourceHeight)

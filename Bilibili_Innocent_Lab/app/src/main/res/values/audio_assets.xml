@@ -1,6 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="player_audio_assets_description">Speech enhancement needs optional files (about 56 MB). Peak protection and channel repair work without them. Download only starts when tapped. Offline import accepts the original GTCRN .onnx and ONNX Runtime 1.31.0 .aar files.</string>
+    <string name="player_audio_assets_description">AI speech enhancement requires installing the official .bilp plugin package (Audio ORT). Peak protection and stereo channel repair continue to work built-in without plugins.</string>
+    <string name="player_audio_plugin_open_manager">Open Plugin Management (.bilp)</string>
+    <string name="player_audio_plugin_open_failed">Unable to open Plugin Management.</string>
+    <string name="player_audio_plugin_refresh">Refresh plugin status</string>
+    <string name="player_audio_plugin_checking">Checking official Audio ORT plugin status…</string>
+    <string name="player_audio_plugin_ready">Official Audio ORT plugin active%1$s. Restart Bilibili only if you updated or toggled plugins.</string>
+    <string name="player_audio_plugin_restart_required">Official Audio ORT plugin installed%1$s. Restart Bilibili for the host to load it.</string>
+    <string name="player_audio_plugin_disabled">Official Audio ORT plugin installed%1$s but currently disabled in Plugin Management.</string>
+    <string name="player_audio_plugin_abi_unsupported">Official Audio ORT plugin does not support this process ABI (%1$s).</string>
+    <string name="player_audio_plugin_quarantined">Official Audio ORT plugin was quarantined by the host (%1$s). Inspect or re-import in Plugin Management.</string>
+    <string name="player_audio_plugin_not_installed">Official Audio ORT plugin (.bilp) is not installed yet. AI voice enhancement passes through until installed; peak protection and basic noise suppression stay available.</string>
     <string name="player_audio_assets_download">Download / resume</string>
     <string name="player_audio_assets_import">Import offline files</string>
     <string name="player_audio_assets_links">Copy offline download links</string>

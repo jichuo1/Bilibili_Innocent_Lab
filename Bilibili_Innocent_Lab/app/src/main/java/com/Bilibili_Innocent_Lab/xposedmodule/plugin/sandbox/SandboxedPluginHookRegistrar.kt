@@ -1,6 +1,11 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox
 
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ModernHookLog
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.dispatch.HookSubscriberKind
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.dispatch.HookSubscriptionRequest
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.dispatch.SharedHookDispatcher
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.dispatch.SharedHookSubscribeResult
+import com.bilab.plugin.api.model.PluginCapabilityAccessMode
 import com.bilab.plugin.api.spi.HookCallbackContext
 import com.bilab.plugin.api.spi.HookHandle
 import com.bilab.plugin.api.spi.PluginHookCallback
@@ -60,6 +65,41 @@ internal fun interface PluginHookBridge {
                 override val hookId: String = "${member.ownerClassName}#${member.memberName}${member.descriptor}"
                 override val isActive: Boolean = false
                 override fun close() = Unit
+            }
+        }
+
+        fun fromSharedDispatcher(
+            dispatcher: SharedHookDispatcher,
+            accessModeResolver: (HostResolvedMemberRef) -> PluginCapabilityAccessMode = { PluginCapabilityAccessMode.OBSERVE },
+            pointIdResolver: (HostResolvedMemberRef) -> String = { "${it.ownerClassName}#${it.memberName}" },
+            securityGateProvider: (HostResolvedMemberRef) -> (() -> Boolean)? = { null }
+        ): PluginHookBridge = PluginHookBridge { member, onBefore, onAfter ->
+            val executable = member.executable as? Executable
+                ?: return@PluginHookBridge NO_OP.installHook(member, onBefore, onAfter)
+            val ownerId = member.pluginId ?: "unknown"
+            val accessMode = accessModeResolver(member)
+            when (
+                val res = dispatcher.subscribe(
+                    HookSubscriptionRequest(
+                        subscriptionId = "plugin.$ownerId:${member.ownerClassName}#${member.memberName}${member.descriptor}",
+                        ownerId = ownerId,
+                        kind = HookSubscriberKind.PLUGIN,
+                        pointId = pointIdResolver(member),
+                        member = executable,
+                        accessMode = accessMode,
+                        allowOrderedWriteChain = accessMode == PluginCapabilityAccessMode.WRITE,
+                        securityGate = securityGateProvider(member),
+                        onBefore = onBefore,
+                        onAfter = onAfter
+                    )
+                )
+            ) {
+                is SharedHookSubscribeResult.Subscribed -> res.handle
+                is SharedHookSubscribeResult.Rejected -> object : HookHandle {
+                    override val hookId: String = "${member.ownerClassName}#${member.memberName}${member.descriptor}"
+                    override val isActive: Boolean = false
+                    override fun close() = Unit
+                }
             }
         }
     }
@@ -140,7 +180,8 @@ internal class SandboxedPluginHookRegistrar(
     private val hookBridge: PluginHookBridge,
     private val circuitBreaker: PluginFaultCircuitBreaker = PluginFaultCircuitBreaker(),
     private val onTrip: (() -> Unit)? = null,
-    private val onFault: ((Throwable) -> Unit)? = null
+    private val onFault: ((Throwable) -> Unit)? = null,
+    private val securityGate: (() -> Boolean)? = null
 ) : PluginHookRegistrar, AutoCloseable {
 
     private inner class SandboxedHookHandle(
@@ -353,7 +394,9 @@ internal class SandboxedPluginHookRegistrar(
     }
 
     private fun shouldShortCircuit(): Boolean =
-        registrarClosed.get() || circuitBreaker.isTripped(pluginId)
+        registrarClosed.get() ||
+            circuitBreaker.isTripped(pluginId) ||
+            (securityGate?.invoke() == false)
 
     private fun handleCallbackFailure(throwable: Throwable) {
         try {

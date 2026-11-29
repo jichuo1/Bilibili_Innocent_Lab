@@ -3,16 +3,29 @@ package com.bilab.plugin.api.model
 /**
  * Typed configuration field declared by a plugin for module-UI rendering and validation.
  */
+/**
+ * Controls whether a plugin setting field may leave the device in plain backup archives.
+ */
+enum class PluginSettingExportPolicy {
+    EXPORTABLE,
+    EXPORT_NEVER
+}
+
+/**
+ * Declarative UI setting field rendered natively by the host without running plugin views.
+ */
 sealed interface PluginSettingField {
     val key: String
     val title: String
     val description: String
+    val exportPolicy: PluginSettingExportPolicy
 
     data class BoolField(
         override val key: String,
         override val title: String,
         val defaultValue: Boolean = false,
-        override val description: String = ""
+        override val description: String = "",
+        override val exportPolicy: PluginSettingExportPolicy = PluginSettingExportPolicy.EXPORTABLE
     ) : PluginSettingField
 
     data class IntField(
@@ -21,7 +34,8 @@ sealed interface PluginSettingField {
         val defaultValue: Int,
         val min: Int = Int.MIN_VALUE,
         val max: Int = Int.MAX_VALUE,
-        override val description: String = ""
+        override val description: String = "",
+        override val exportPolicy: PluginSettingExportPolicy = PluginSettingExportPolicy.EXPORTABLE
     ) : PluginSettingField {
         init {
             require(min <= max) { "min ($min) must be <= max ($max)" }
@@ -34,7 +48,8 @@ sealed interface PluginSettingField {
         override val title: String,
         val defaultValue: String = "",
         val maxLength: Int = DEFAULT_MAX_LENGTH,
-        override val description: String = ""
+        override val description: String = "",
+        override val exportPolicy: PluginSettingExportPolicy = PluginSettingExportPolicy.EXPORTABLE
     ) : PluginSettingField {
         init {
             require(maxLength > 0) { "maxLength must be positive" }
@@ -51,7 +66,8 @@ sealed interface PluginSettingField {
         override val title: String,
         val options: List<String>,
         val defaultValue: String = options.firstOrNull().orEmpty(),
-        override val description: String = ""
+        override val description: String = "",
+        override val exportPolicy: PluginSettingExportPolicy = PluginSettingExportPolicy.EXPORTABLE
     ) : PluginSettingField {
         init {
             require(options.isNotEmpty()) { "EnumField options must not be empty" }
@@ -66,7 +82,8 @@ sealed interface PluginSettingField {
  */
 data class PluginSettingSchema(
     val pluginId: String,
-    val fields: List<PluginSettingField>
+    val fields: List<PluginSettingField>,
+    val schemaVersion: Int = 1
 ) {
     val keyPrefix: String
         get() = "plg.$pluginId."
@@ -75,6 +92,9 @@ data class PluginSettingSchema(
         val errors = mutableListOf<String>()
         if (!PluginManifest.ID_REGEX.matches(pluginId) || pluginId.contains("..")) {
             errors += "Invalid pluginId '$pluginId'"
+        }
+        if (schemaVersion < 1) {
+            errors += "schemaVersion must be >= 1, got $schemaVersion"
         }
         val expectedPrefix = keyPrefix
         val seenKeys = HashSet<String>()

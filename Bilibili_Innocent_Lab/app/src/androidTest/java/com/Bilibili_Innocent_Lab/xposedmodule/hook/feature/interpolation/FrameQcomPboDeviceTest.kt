@@ -6,8 +6,8 @@ import android.graphics.PixelFormat
 import android.media.ImageReader
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import io.github.jichuo1.meguviz.media.GlesMotionWarp
-import io.github.jichuo1.meguviz.media.WindowBackend
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.MediaPluginUiStatus
+import com.bilab.plugin.api.spi.PluginFrameReceipt
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.Assume.assumeTrue
@@ -19,6 +19,10 @@ import java.util.concurrent.TimeUnit
 class FrameQcomPboDeviceTest {
     @Test fun asyncPboProducesAndDrawsMidpoint() {
         assumeTrue("requires a QCOM qualification device", InstrumentationRegistry.getArguments().getString("qcomDevice") == "true")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        assumeTrue("official frame plugin not installed", MediaPluginUiStatus.ensureLocalFramePluginBoundForProbe(context))
+        val factory = FrameInterpolationProviderBridge.prepareQcom()
+        assumeTrue("QCOM plugin factory unavailable", factory != null)
         val width = 1280
         val height = 720
         val egl = FrameQcomEgl()
@@ -26,7 +30,7 @@ class FrameQcomPboDeviceTest {
             try {
                 egl.prepare(width, height)
                 egl.connect(display.surface, 60)
-                val warp = GlesMotionWarp(width, height, true, false)
+                val warp = factory!!.openQcomWindow(width, height, asyncReadback = true, useAhb = false)
                 val owned = mutableListOf<Any>()
                 try {
                     val paint = Paint().apply { color = Color.WHITE }
@@ -55,7 +59,7 @@ class FrameQcomPboDeviceTest {
                         if (job <= 0) Thread.sleep(1)
                     }
                     assertTrue("PBO pair was never accepted", job > 0)
-                    var result: WindowBackend.Completion? = null
+                    var result: PluginFrameReceipt? = null
                     while (result == null && System.nanoTime() < deadline) {
                         result = warp.poll()
                         if (result == null) Thread.sleep(1)

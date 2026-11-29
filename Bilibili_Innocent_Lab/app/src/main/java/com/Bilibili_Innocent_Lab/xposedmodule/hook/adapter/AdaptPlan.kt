@@ -84,6 +84,24 @@ internal class AdaptPlan internal constructor(
         return AdaptPlan(configRevision, expanded, always, requesters + added)
     }
 
+    /** 追加带 requester 来源标识的家族集合（含定位依赖），保留原有 requester 列表不覆盖。 */
+    fun includingWithRequesters(extra: Map<PointFamily, List<String>>): AdaptPlan {
+        if (extra.isEmpty()) return this
+        val expanded = AdaptPlanCatalog.closure(required + extra.keys)
+        val mergedRequesters = LinkedHashMap<PointFamily, List<String>>(expanded.size)
+        for (family in expanded) {
+            val existingReqs = requesters[family].orEmpty()
+            val addedReqs = extra[family].orEmpty()
+            val combined = buildList {
+                existingReqs.forEach { if (it !in this) add(it) }
+                addedReqs.forEach { if (it !in this) add(it) }
+                if (isEmpty()) add("dependency")
+            }
+            mergedRequesters[family] = combined
+        }
+        return AdaptPlan(configRevision, expanded, always, mergedRequesters)
+    }
+
     override fun equals(other: Any?): Boolean =
         other is AdaptPlan && configRevision == other.configRevision && required == other.required &&
             always == other.always

@@ -3,7 +3,7 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.packing.FrameNativeLoader
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.MediaPluginUiStatus
 import java.io.File
 import java.nio.ByteBuffer
 import org.junit.Assert.*
@@ -24,16 +24,32 @@ class FrameInterpolationModelBenchmarkTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val modelDir: File? get() = context.filesDir.resolve("rife-v4.6")
 
+    private fun ensurePluginReady(model: File? = modelDir) {
+        assumeTrue("model not pushed", model != null && File(model, "flownet.bin").isFile)
+        assumeTrue("official frame plugin not installed", MediaPluginUiStatus.ensureLocalFramePluginBoundForProbe(context))
+        assertEquals(FrameInterpolationNative.Status.READY, FrameInterpolationNative.prepare())
+    }
+
     private fun open(backend: FrameInterpolationBackend.Backend, threads: Int,
                      fp16: Boolean = false, flowScale: Int = 1, gpuIo: Boolean = false,
                      protectStaticDetails: Boolean = false, maxPixels: Long = 1920L * 1080L,
-                     fusedWarp: Boolean = gpuIo && flowScale > 1, rawGpuInput: Boolean = false): FrameInterpolationBackend {
+                     fusedWarp: Boolean = gpuIo && flowScale > 1, rawGpuInput: Boolean = false,
+                     adaptiveFlow: Boolean = false): FrameInterpolationBackend {
         val dir = modelDir
-        assumeTrue("model not pushed", dir != null && File(dir, "flownet.bin").isFile)
-        assertEquals(FrameNativeLoader.Status.READY,
-            FrameInterpolationNative.prepare(File(context.applicationInfo.sourceDir), context.codeCacheDir))
-        val opened = FrameInterpolationBackend.openResearchModel(dir!!, backend, threads, fp16, flowScale, gpuIo,
-            protectStaticDetails, maxPixels, fusedWarp, rawGpuInput)
+        ensurePluginReady(dir)
+        val opened = FrameInterpolationBackend.openFromPlugin(
+            backend = backend,
+            threads = threads,
+            fp16 = fp16,
+            flowScale = flowScale,
+            gpuIo = gpuIo,
+            protectStaticDetails = protectStaticDetails,
+            maxPixels = maxPixels,
+            fusedWarp = fusedWarp,
+            rawGpuInput = rawGpuInput,
+            adaptiveFlow = adaptiveFlow,
+            overrideModelDirectory = dir
+        )
         assertEquals("open $backend", FrameInterpolationBackend.Status.OK, opened.status)
         return opened.engine!!
     }
@@ -632,12 +648,18 @@ class FrameInterpolationModelBenchmarkTest {
             }
             val outputs = LinkedHashMap<String, ByteArray>()
             for ((name, config) in engines) {
-                val engine = FrameInterpolationBackend.openResearchModel(modelDir!!.also {
-                    assumeTrue("model not pushed", File(it, "flownet.bin").isFile)
-                    assertEquals(FrameNativeLoader.Status.READY,
-                        FrameInterpolationNative.prepare(File(context.applicationInfo.sourceDir), context.codeCacheDir))
-                }, FrameInterpolationBackend.Backend.VULKAN, 1, true, config.first, true, true,
-                    maxOf(1920L * 1080L, w.toLong() * h), adaptiveFlow = config.second)
+                ensurePluginReady(modelDir)
+                val engine = FrameInterpolationBackend.openFromPlugin(
+                    backend = FrameInterpolationBackend.Backend.VULKAN,
+                    threads = 1,
+                    fp16 = true,
+                    flowScale = config.first,
+                    gpuIo = true,
+                    protectStaticDetails = true,
+                    maxPixels = maxOf(1920L * 1080L, w.toLong() * h),
+                    adaptiveFlow = config.second,
+                    overrideModelDirectory = modelDir
+                )
                 assertEquals("open $name", FrameInterpolationBackend.Status.OK, engine.status)
                 try {
                     val out = ByteBuffer.allocateDirect(w * h * 3)
@@ -661,14 +683,11 @@ class FrameInterpolationModelBenchmarkTest {
      * 对真值中间帧的 PSNR；横屏与竖屏各测一次。
      */
     @Test fun flowTiersAt1080p() {
-        val model = modelDir!!
-        assumeTrue("model not pushed", File(model, "flownet.bin").isFile)
-        assertEquals(FrameNativeLoader.Status.READY,
-            FrameInterpolationNative.prepare(File(context.applicationInfo.sourceDir), context.codeCacheDir))
-        val opened = FrameInterpolationBackend.openResearchModel(model, FrameInterpolationBackend.Backend.VULKAN, 1,
-            true, 4, true, true, 2560L * 1440L, adaptiveFlow = true)
-        assertEquals(FrameInterpolationBackend.Status.OK, opened.status)
-        val engine = opened.engine!!
+        val engine = open(
+            FrameInterpolationBackend.Backend.VULKAN, 1,
+            fp16 = true, flowScale = 4, gpuIo = true, protectStaticDetails = true,
+            maxPixels = 2560L * 1440L, adaptiveFlow = true
+        )
         try {
             for ((w, h) in listOf(1920 to 1080, 1080 to 1920)) {
                 val d = (maxOf(w, h) / 80) and 1.inv()
@@ -700,14 +719,11 @@ class FrameInterpolationModelBenchmarkTest {
      * 正常运动不得误判为转场且画质不降；整屏切镜必须达到转场阈值（宿主据此换成最近原帧）。
      */
     @Test fun transitionGuard() {
-        val model = modelDir!!
-        assumeTrue("model not pushed", File(model, "flownet.bin").isFile)
-        assertEquals(FrameNativeLoader.Status.READY,
-            FrameInterpolationNative.prepare(File(context.applicationInfo.sourceDir), context.codeCacheDir))
-        val opened = FrameInterpolationBackend.openResearchModel(model, FrameInterpolationBackend.Backend.VULKAN, 1,
-            true, 4, true, true, 2560L * 1440L, adaptiveFlow = true)
-        assertEquals(FrameInterpolationBackend.Status.OK, opened.status)
-        val engine = opened.engine!!
+        val engine = open(
+            FrameInterpolationBackend.Backend.VULKAN, 1,
+            fp16 = true, flowScale = 4, gpuIo = true, protectStaticDetails = true,
+            maxPixels = 2560L * 1440L, adaptiveFlow = true
+        )
         val (w, h) = 1920 to 1080
         val n = w * h * 3
         fun mix(a: ByteArray, b: ByteArray, t: Double) = ByteArray(n) { i ->
@@ -780,14 +796,11 @@ class FrameInterpolationModelBenchmarkTest {
      * 比较 1/4、1/6 光流在候选向量选择关/开下的画质与耗时；开启后不得劣于关闭。
      */
     @Test fun fastObjectBoundaries() {
-        val model = modelDir!!
-        assumeTrue("model not pushed", File(model, "flownet.bin").isFile)
-        assertEquals(FrameNativeLoader.Status.READY,
-            FrameInterpolationNative.prepare(File(context.applicationInfo.sourceDir), context.codeCacheDir))
-        val opened = FrameInterpolationBackend.openResearchModel(model, FrameInterpolationBackend.Backend.VULKAN, 1,
-            true, 4, true, true, 2560L * 1440L, adaptiveFlow = true)
-        assertEquals(FrameInterpolationBackend.Status.OK, opened.status)
-        val engine = opened.engine!!
+        val engine = open(
+            FrameInterpolationBackend.Backend.VULKAN, 1,
+            fp16 = true, flowScale = 4, gpuIo = true, protectStaticDetails = true,
+            maxPixels = 2560L * 1440L, adaptiveFlow = true
+        )
         val (w, h) = 1920 to 1080
         val n = w * h * 3
         val background = scene(w, h, 0)
@@ -832,8 +845,17 @@ class FrameInterpolationModelBenchmarkTest {
             assertEquals(FrameInterpolationBackend.Status.OK, engine.process(left, right, out, w, h, 0.5f, flowScale = 6))
             report("FAST flow-1/6 guard=off region=%.2fdB".format(regionPsnr(ByteArray(n).also { out.duplicate().get(it) })), listOf(0.0))
             engine.setMotionGuard(true)
-            val full = FrameInterpolationBackend.openResearchModel(model, FrameInterpolationBackend.Backend.VULKAN, 1,
-                true, 1, true, true, 2560L * 1440L, fusedWarp = false)
+            val full = FrameInterpolationBackend.openFromPlugin(
+                backend = FrameInterpolationBackend.Backend.VULKAN,
+                threads = 1,
+                fp16 = true,
+                flowScale = 1,
+                gpuIo = true,
+                protectStaticDetails = true,
+                maxPixels = 2560L * 1440L,
+                fusedWarp = false,
+                overrideModelDirectory = modelDir
+            )
             if (full.status == FrameInterpolationBackend.Status.OK) try {
                 assertEquals(FrameInterpolationBackend.Status.OK, full.engine!!.process(left, right, out, w, h, 0.5f))
                 val output = ByteArray(n).also { out.duplicate().get(it) }
@@ -858,14 +880,11 @@ class FrameInterpolationModelBenchmarkTest {
      * 与其上方 4 px 粗的细线圆环一起平移 2d。对真值中间帧，在细线圆环区域与整个头部区域计 PSNR。
      */
     @Test fun thinLinesOnFlatBackground() {
-        val model = modelDir!!
-        assumeTrue("model not pushed", File(model, "flownet.bin").isFile)
-        assertEquals(FrameNativeLoader.Status.READY,
-            FrameInterpolationNative.prepare(File(context.applicationInfo.sourceDir), context.codeCacheDir))
-        val opened = FrameInterpolationBackend.openResearchModel(model, FrameInterpolationBackend.Backend.VULKAN, 1,
-            true, 4, true, true, 2560L * 1440L, adaptiveFlow = true)
-        assertEquals(FrameInterpolationBackend.Status.OK, opened.status)
-        val engine = opened.engine!!
+        val engine = open(
+            FrameInterpolationBackend.Backend.VULKAN, 1,
+            fp16 = true, flowScale = 4, gpuIo = true, protectStaticDetails = true,
+            maxPixels = 2560L * 1440L, adaptiveFlow = true
+        )
         val (w, h) = 1920 to 1080
         val n = w * h * 3
         val cy = 620; val r = 220; val loopCy = cy - r - 40; val loopR = 34
@@ -923,12 +942,11 @@ class FrameInterpolationModelBenchmarkTest {
         val dir = context.filesDir.resolve("replay")
         val pairs = dir.listFiles { f -> f.name.endsWith("-a.ppm") }?.sortedBy { it.name }.orEmpty()
         assumeTrue("no captured pairs", pairs.isNotEmpty())
-        val model = modelDir!!
-        assertEquals(FrameNativeLoader.Status.READY,
-            FrameInterpolationNative.prepare(File(context.applicationInfo.sourceDir), context.codeCacheDir))
-        val opened = FrameInterpolationBackend.openResearchModel(model, FrameInterpolationBackend.Backend.VULKAN, 1,
-            true, 4, true, true, 2560L * 1440L, adaptiveFlow = true)
-        val engine = opened.engine!!
+        val engine = open(
+            FrameInterpolationBackend.Backend.VULKAN, 1,
+            fp16 = true, flowScale = 4, gpuIo = true, protectStaticDetails = true,
+            maxPixels = 2560L * 1440L, adaptiveFlow = true
+        )
         fun read(file: File): Triple<Int, Int, ByteArray> {
             val bytes = file.readBytes()
             var offset = 0; val fields = ArrayList<String>()

@@ -164,6 +164,8 @@ interface PluginHostContext {
     val themeSnapshot: HostThemeSnapshot
     val resourceScope: PluginResourceScope
     val hookRegistrar: PluginHookRegistrar?
+    val capabilityClient: PluginCapabilityClient
+        get() = PluginCapabilityClient.NO_OP
 
     fun isPermissionGranted(permission: PluginPermission): Boolean
     fun resolveMember(queryId: String): ResolvedMemberRef?

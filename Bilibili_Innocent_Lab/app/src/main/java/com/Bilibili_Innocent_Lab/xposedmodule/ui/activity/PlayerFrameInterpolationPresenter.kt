@@ -3,11 +3,9 @@ package com.Bilibili_Innocent_Lab.xposedmodule.ui.activity
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.meguviz.LinearSettingsScope
 
 import android.content.SharedPreferences
-import android.util.Log
 import android.view.View
-import android.widget.TextView as NativeTextView
 import android.widget.LinearLayout as NativeLinearLayout
-import androidx.core.content.edit
+import android.widget.TextView as NativeTextView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.Bilibili_Innocent_Lab.xposedmodule.R
@@ -17,19 +15,25 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameGp
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameInterpolationEntryGate
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameInterpolationMode
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameRateTarget
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.OFFICIAL_RIFE_PLUGIN_ID
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.MediaPluginStatusSnapshot
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.MediaPluginUiState
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.MediaPluginUiStatus
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.ModuleUiSettings
-import com.Bilibili_Innocent_Lab.xposedmodule.settings.frame.FrameModelDownloader
-import com.Bilibili_Innocent_Lab.xposedmodule.settings.frame.FrameModelCheckGate
+import com.Bilibili_Innocent_Lab.xposedmodule.settings.prefs
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.remote.ModernFrameworkStatusListener
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.remote.RemoteHookConfigStore
-import com.Bilibili_Innocent_Lab.xposedmodule.settings.prefs
 import io.github.jichuo1.meguviz.android.extensions.textColor
 import io.github.jichuo1.meguviz.android.extensions.toast
 import io.github.jichuo1.meguviz.android.extensions.updatePadding
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+
+private val framePluginUiExecutor = ShutdownSafeExecutor("bil-frame-plugin-ui")
 
 /**
- * 播放页「视频插帧」：开关 + 模型下载行。入口只在 [FrameInterpolationEntryGate.entryOpen] 时渲染；
- * 模型只在用户点击后下载（[FrameModelDownloader]），检查与下载都在后台线程，结果回主线程刷新摘要。
+ * 播放页「视频插帧」：QCOM 与 RIFE 均由独立官方 `.bilp v2` 插件 (`com.bilab.plugin.frame.rife`) 提供，
+ * 设置页展示插件状态、设备 GPU/QCOM 探测能力，并一键跳转插件管理导入或切换。
  */
 internal fun MainActivity.playerFrameInterpolationSettingsRows(
     performer: LinearSettingsScope,
@@ -37,7 +41,8 @@ internal fun MainActivity.playerFrameInterpolationSettingsRows(
 ) {
     if (!FrameInterpolationEntryGate.entryOpen()) return
     with(performer) {
-        textView(key = "PlayerFrameInterpolationPresenter:39",
+        textView(
+            key = "PlayerFrameInterpolationPresenter:39",
             lparams = params(widthMatchParent = true) {
                 topMargin = AdvancedSubsectionStyle.TOP_MARGIN_DP.dp
                 bottomMargin = AdvancedSubsectionStyle.BOTTOM_MARGIN_DP.dp
@@ -47,7 +52,8 @@ internal fun MainActivity.playerFrameInterpolationSettingsRows(
             applyAdvancedSubsectionStyle()
         }
         val key = FeaturePreferences.PLAYER_FRAME_INTERPOLATION
-        materialSwitch(key = "PlayerFrameInterpolationPresenter:49",
+        materialSwitch(
+            key = "PlayerFrameInterpolationPresenter:49",
             lparams = params(widthMatchParent = true) {
                 topMargin = 12.dp
                 bottomMargin = 5.dp
@@ -65,8 +71,11 @@ internal fun MainActivity.playerFrameInterpolationSettingsRows(
         val maxFpsKey = FeaturePreferences.PLAYER_FRAME_INTERPOLATION_MAX_FPS
         var maxFps = uiSettings.int(maxFpsKey).takeIf { it in FrameRateTarget.CEILINGS } ?: 60
         var maxFpsSummary: NativeTextView? = null
-        fun refreshMaxFps() { maxFpsSummary?.text = getString(R.string.player_frame_max_fps_current, maxFps) }
-        linearLayout(key = "PlayerFrameInterpolationPresenter:72",
+        fun refreshMaxFps() {
+            maxFpsSummary?.text = getString(R.string.player_frame_max_fps_current, maxFps)
+        }
+        linearLayout(
+            key = "PlayerFrameInterpolationPresenter:72",
             lparams = params(widthMatchParent = true) { topMargin = 8.dp },
             init = {
                 orientation = NativeLinearLayout.VERTICAL
@@ -76,7 +85,10 @@ internal fun MainActivity.playerFrameInterpolationSettingsRows(
                 isFocusable = true
                 bindSettingDestination(this, maxFpsKey)
                 setOnClickListener { anchor ->
-                    showFrameInterpolationMaxFpsDialog(maxFps, anchor) { value -> maxFps = value; refreshMaxFps() }
+                    showFrameInterpolationMaxFpsDialog(maxFps, anchor) { value ->
+                        maxFps = value
+                        refreshMaxFps()
+                    }
                 }
             }
         ) {
@@ -85,7 +97,10 @@ internal fun MainActivity.playerFrameInterpolationSettingsRows(
                 textColor = colorResource(R.color.colorTextGray)
                 textSize = 15f
             }
-            textView(key = "PlayerFrameInterpolationPresenter:91", lparams = params(widthMatchParent = true) { topMargin = 5.dp }) {
+            textView(
+                key = "PlayerFrameInterpolationPresenter:91",
+                lparams = params(widthMatchParent = true) { topMargin = 5.dp }
+            ) {
                 alpha = 0.6f
                 textColor = colorResource(R.color.colorTextDark)
                 textSize = 12f
@@ -95,7 +110,8 @@ internal fun MainActivity.playerFrameInterpolationSettingsRows(
             }
         }
         val thermalKey = FeaturePreferences.PLAYER_FRAME_INTERPOLATION_DISABLE_THERMAL_CONTROL
-        materialSwitch(key = "PlayerFrameInterpolationPresenter:101",
+        materialSwitch(
+            key = "PlayerFrameInterpolationPresenter:101",
             lparams = params(widthMatchParent = true) { topMargin = 8.dp; bottomMargin = 2.dp }
         ) {
             bindFavoriteSwitch(this, thermalKey)
@@ -115,7 +131,8 @@ internal fun MainActivity.playerFrameInterpolationSettingsRows(
             textSize = 12f
         }
         val statusKey = FeaturePreferences.PLAYER_FRAME_INTERPOLATION_STATUS_TOAST
-        materialSwitch(key = "PlayerFrameInterpolationPresenter:140",
+        materialSwitch(
+            key = "PlayerFrameInterpolationPresenter:140",
             lparams = params(widthMatchParent = true) {
                 topMargin = 8.dp
                 bottomMargin = 2.dp
@@ -139,7 +156,8 @@ internal fun MainActivity.playerFrameInterpolationSettingsRows(
         }
         val forceModeKey = FeaturePreferences.PLAYER_FRAME_INTERPOLATION_FORCE_MODE
         var forceModeEnabled = uiSettings.bool(forceModeKey)
-        materialSwitch(key = "PlayerFrameInterpolationPresenter:forceMode",
+        materialSwitch(
+            key = "PlayerFrameInterpolationPresenter:forceMode",
             lparams = params(widthMatchParent = true) { topMargin = 8.dp; bottomMargin = 2.dp }
         ) {
             bindFavoriteSwitch(this, forceModeKey)
@@ -160,17 +178,40 @@ internal fun MainActivity.playerFrameInterpolationSettingsRows(
             textColor = colorResource(R.color.colorTextDark)
             textSize = 12f
         }
+
         val modeKey = FeaturePreferences.PLAYER_FRAME_INTERPOLATION_MODE
         var configuredMode = uiSettings.string(modeKey)
         var gpuCapabilities: FrameGpuCapabilities? = FrameGpuCapabilityProbe.cached()
-        var latestModelState: FrameModelDownloader.State? = null
+        var gpuProbeFinished = gpuCapabilities != null
+        var latestPluginSnapshot: MediaPluginStatusSnapshot? = null
         var modeSummary: NativeTextView? = null
-        var downloadModel: () -> Unit = {}
+        var summary: NativeTextView? = null
+
+        fun isPluginReadyState(state: MediaPluginUiState?): Boolean =
+            state == MediaPluginUiState.READY || state == MediaPluginUiState.INSTALLED_RESTART_REQUIRED
+
+        fun openPluginManagerAction() {
+            runCatching {
+                startActivity(DiagnosticsActivity.openPluginManagerIntent(this@playerFrameInterpolationSettingsRows))
+            }.onFailure {
+                toast(getString(R.string.player_audio_plugin_open_failed))
+            }
+        }
+
         fun refreshModeSummary() {
             val view = modeSummary ?: return
+            if (!gpuProbeFinished) {
+                view.text = getString(R.string.player_frame_mode_checking)
+                return
+            }
+            val pluginState = latestPluginSnapshot?.state
             val caps = gpuCapabilities
             if (caps == null) {
-                view.text = getString(R.string.player_frame_mode_checking)
+                view.text = if (!isPluginReadyState(pluginState)) {
+                    getString(R.string.player_frame_mode_plugin_required_summary)
+                } else {
+                    getString(R.string.player_frame_mode_unavailable_summary)
+                }
                 return
             }
             val candidates = FrameInterpolationMode.supportedCandidates(caps)
@@ -180,10 +221,12 @@ internal fun MainActivity.playerFrameInterpolationSettingsRows(
             }
             val archLabel = frameInterpolationArchitectureLabel(caps)
             val candidateNames = candidates.joinToString(" / ") { mode ->
-                getString(when (mode) {
-                    FrameInterpolationMode.QCOM -> R.string.player_frame_mode_short_qcom
-                    FrameInterpolationMode.RIFE -> R.string.player_frame_mode_short_rife
-                })
+                getString(
+                    when (mode) {
+                        FrameInterpolationMode.QCOM -> R.string.player_frame_mode_short_qcom
+                        FrameInterpolationMode.RIFE -> R.string.player_frame_mode_short_rife
+                    }
+                )
             }
             val effective = FrameInterpolationMode.resolveCandidate(configuredMode, candidates)
             val base = if (!forceModeEnabled) {
@@ -201,12 +244,27 @@ internal fun MainActivity.playerFrameInterpolationSettingsRows(
                 }
                 getString(R.string.player_frame_mode_forced_summary, selectedLabel, features)
             }
-            val needModel = latestModelState != null && latestModelState != FrameModelDownloader.State.READY &&
-                (candidates == listOf(FrameInterpolationMode.RIFE) ||
-                    (forceModeEnabled && effective == FrameInterpolationMode.RIFE))
-            view.text = if (needModel) "$base\n${getString(R.string.player_frame_mode_need_model_suffix)}" else base
+            val needPluginSuffix = pluginState != null && !isPluginReadyState(pluginState)
+            view.text = if (needPluginSuffix) "$base\n${getString(R.string.player_frame_mode_need_model_suffix)}" else base
         }
-        linearLayout(key = "PlayerFrameInterpolationPresenter:mode",
+
+        fun formatFramePluginStatus(snapshot: MediaPluginStatusSnapshot): String {
+            val versionSuffix = snapshot.versionName?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+            return when (snapshot.state) {
+                MediaPluginUiState.READY -> getString(R.string.player_frame_plugin_ready, versionSuffix)
+                MediaPluginUiState.INSTALLED_RESTART_REQUIRED ->
+                    getString(R.string.player_frame_plugin_restart_required, versionSuffix)
+                MediaPluginUiState.DISABLED -> getString(R.string.player_frame_plugin_disabled, versionSuffix)
+                MediaPluginUiState.ABI_UNSUPPORTED ->
+                    getString(R.string.player_frame_plugin_abi_unsupported, snapshot.runtimeAbi ?: "unknown")
+                MediaPluginUiState.QUARANTINED ->
+                    getString(R.string.player_frame_plugin_quarantined, snapshot.quarantineReason?.name ?: "UNKNOWN")
+                MediaPluginUiState.NOT_INSTALLED -> getString(R.string.player_frame_plugin_not_installed)
+            }
+        }
+
+        linearLayout(
+            key = "PlayerFrameInterpolationPresenter:mode",
             lparams = params(widthMatchParent = true) { topMargin = 8.dp },
             init = {
                 orientation = NativeLinearLayout.VERTICAL
@@ -218,21 +276,25 @@ internal fun MainActivity.playerFrameInterpolationSettingsRows(
                 bindSettingDependency(this, "player.frame_interpolation.mode")
                 setOnClickListener { anchor ->
                     if (!isEnabled) return@setOnClickListener
+                    if (!gpuProbeFinished) {
+                        toast(getString(R.string.player_frame_mode_checking))
+                        return@setOnClickListener
+                    }
                     val caps = gpuCapabilities
                     if (caps == null) {
-                        toast(getString(R.string.player_frame_mode_checking))
+                        openPluginManagerAction()
                         return@setOnClickListener
                     }
                     showFrameInterpolationModeDialog(
                         currentMode = configuredMode,
                         capabilities = caps,
-                        modelReady = latestModelState == FrameModelDownloader.State.READY,
+                        modelReady = isPluginReadyState(latestPluginSnapshot?.state),
                         anchor = anchor,
                         onSaved = { value ->
                             configuredMode = value
                             refreshModeSummary()
                         },
-                        onRequestDownloadModel = { downloadModel() }
+                        onRequestDownloadModel = { openPluginManagerAction() }
                     )
                 }
             }
@@ -242,7 +304,10 @@ internal fun MainActivity.playerFrameInterpolationSettingsRows(
                 textColor = colorResource(R.color.colorTextGray)
                 textSize = 15f
             }
-            textView(key = "PlayerFrameInterpolationPresenter:modeSummary", lparams = params(widthMatchParent = true) { topMargin = 5.dp }) {
+            textView(
+                key = "PlayerFrameInterpolationPresenter:modeSummary",
+                lparams = params(widthMatchParent = true) { topMargin = 5.dp }
+            ) {
                 alpha = 0.6f
                 textColor = colorResource(R.color.colorTextDark)
                 textSize = 12f
@@ -251,79 +316,45 @@ internal fun MainActivity.playerFrameInterpolationSettingsRows(
                 refreshModeSummary()
             }
         }
-        var summary: NativeTextView? = null
-        val checks = FrameModelCheckGate()
-        fun show(token: Long, text: String) = runOnUiThread {
-            if (!isDestroyed && checks.current(token)) summary?.text = text
-        }
-        fun showState(token: Long, state: FrameModelDownloader.State) {
-            runOnUiThread {
-                if (!isDestroyed && checks.current(token)) {
-                    latestModelState = state
-                    refreshModeSummary()
-                }
-            }
-            show(token, getString(when (state) {
-                FrameModelDownloader.State.READY -> R.string.player_frame_model_ready
-                FrameModelDownloader.State.MISSING -> R.string.player_frame_model_missing
-                FrameModelDownloader.State.FRAMEWORK_UNAVAILABLE -> R.string.player_frame_model_framework_unavailable
-                FrameModelDownloader.State.FRAMEWORK_PENDING -> R.string.player_frame_model_framework_pending
-                FrameModelDownloader.State.FRAMEWORK_UNSUPPORTED -> R.string.player_frame_model_framework_unsupported
-                FrameModelDownloader.State.INVALID -> R.string.player_frame_model_invalid
-                FrameModelDownloader.State.REMOTE_FAILED -> R.string.player_frame_model_remote_failed
-                FrameModelDownloader.State.LOCAL_FAILED -> R.string.player_frame_model_local_failed
-            }))
-        }
-        var refresh: () -> Unit = {}
-        var queueRetries = 0
-        val retryRefresh = Runnable { refresh() }
-        fun runInBackground(work: (Long) -> Unit) {
-            val token = checks.begin() ?: return
-            val accepted = FrameModelDownloader.execute {
-                try { work(token) }
-                catch (_: Exception) { showState(token, FrameModelDownloader.State.LOCAL_FAILED) }
-                finally { runOnUiThread { if (checks.finish(token)) refresh() } }
-            }
-            if (!accepted) {
-                showState(token, FrameModelDownloader.State.FRAMEWORK_PENDING)
-                checks.finish(token)
-                if (checks.attached && queueRetries++ < 3) summary?.postDelayed(retryRefresh, 500L)
-            } else {
-                queueRetries = 0
-            }
-        }
-        downloadModel = {
-            runInBackground { token ->
-                if (FrameModelDownloader.state(applicationContext) == FrameModelDownloader.State.READY) {
-                    showState(token, FrameModelDownloader.State.READY); return@runInBackground
-                }
-                var shown = -1
-                FrameModelDownloader.download(applicationContext) { progress ->
-                    when (progress) {
-                        is FrameModelDownloader.Progress.Downloading -> {
-                            val percent = if (progress.total > 0) (progress.downloaded * 100 / progress.total).toInt() else 0
-                            if (percent != shown) {
-                                shown = percent
-                                show(token, getString(R.string.player_frame_model_downloading, progress.part, percent))
+
+        val attached = AtomicBoolean(false)
+        val generation = AtomicLong(0L)
+        val probeDispatched = AtomicBoolean(false)
+
+        fun refreshStatusAndCapabilities() {
+            val token = generation.get()
+            framePluginUiExecutor.submit {
+                MediaPluginUiStatus.inspectAsync(applicationContext, OFFICIAL_RIFE_PLUGIN_ID) { pluginSnapshot ->
+                    framePluginUiExecutor.submit {
+                        if (isPluginReadyState(pluginSnapshot.state)) {
+                            val bound = MediaPluginUiStatus.ensureLocalFramePluginBoundForProbe(applicationContext)
+                            if (bound) FrameGpuCapabilityProbe.resetCache()
+                        }
+                        val probed = if (isPluginReadyState(pluginSnapshot.state)) {
+                            runCatching { FrameGpuCapabilityProbe.probe() }.getOrNull()
+                        } else {
+                            null
+                        }
+                        runOnUiThread {
+                            if (attached.get() && token == generation.get() && !isDestroyed) {
+                                latestPluginSnapshot = pluginSnapshot
+                                gpuCapabilities = probed
+                                gpuProbeFinished = true
+                                probeDispatched.set(false)
+                                summary?.text = formatFramePluginStatus(pluginSnapshot)
+                                refreshModeSummary()
                             }
                         }
-                        FrameModelDownloader.Progress.Publishing ->
-                            show(token, getString(R.string.player_frame_model_publishing))
-                        FrameModelDownloader.Progress.Done -> showState(token, FrameModelDownloader.State.READY)
-                        is FrameModelDownloader.Progress.Failed ->
-                            progress.state?.let { showState(token, it) }
-                                ?: show(token, getString(R.string.player_frame_model_download_failed))
                     }
                 }
             }
         }
-        refresh = { runInBackground { token -> showState(token, FrameModelDownloader.refresh(applicationContext)) } }
-        var probeDispatched = false
+
         var observedPrefs: SharedPreferences? = null
         val modePrefListener = SharedPreferences.OnSharedPreferenceChangeListener { source, changedKey ->
             if (changedKey == null || changedKey == forceModeKey || changedKey == modeKey) {
                 runOnUiThread {
-                    if (checks.attached && !isDestroyed) {
+                    if (attached.get() && !isDestroyed) {
                         forceModeEnabled = source.getBoolean(forceModeKey, false)
                         configuredMode = source.getString(modeKey, FrameInterpolationMode.AUTO_DEFAULT).orEmpty()
                         refreshModeSummary()
@@ -333,22 +364,27 @@ internal fun MainActivity.playerFrameInterpolationSettingsRows(
         }
         val frameworkListener = ModernFrameworkStatusListener {
             runOnUiThread {
-                if (checks.attached && !isDestroyed) { checks.invalidate(); refresh() }
+                if (attached.get() && !isDestroyed) refreshStatusAndCapabilities()
             }
         }
+
         fun stopObserving() {
             observedPrefs?.unregisterOnSharedPreferenceChangeListener(modePrefListener)
             observedPrefs = null
-            if (!checks.attached) return
-            checks.attach(false)
-            summary?.removeCallbacks(retryRefresh)
+            if (!attached.compareAndSet(true, false)) return
+            generation.incrementAndGet()
+            probeDispatched.set(false)
             RemoteHookConfigStore.removeStatusListener(frameworkListener)
         }
+
         fun startObserving() {
-            if (checks.attached || summary?.isAttachedToWindow != true ||
-                !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return
-            checks.attach(true)
-            queueRetries = 0
+            if (attached.get() || summary?.isAttachedToWindow != true ||
+                !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+            ) {
+                return
+            }
+            if (!attached.compareAndSet(false, true)) return
+            generation.incrementAndGet()
             runCatching { prefs() }.getOrNull()?.let { currentPrefs ->
                 observedPrefs = currentPrefs
                 currentPrefs.registerOnSharedPreferenceChangeListener(modePrefListener)
@@ -356,21 +392,12 @@ internal fun MainActivity.playerFrameInterpolationSettingsRows(
                 configuredMode = currentPrefs.getString(modeKey, FrameInterpolationMode.AUTO_DEFAULT).orEmpty()
                 refreshModeSummary()
             }
-            if (gpuCapabilities == null && !probeDispatched) {
-                probeDispatched = true
-                FrameModelDownloader.execute {
-                    val probed = runCatching { FrameGpuCapabilityProbe.probe() }.getOrNull()
-                    runOnUiThread {
-                        if (!isDestroyed) {
-                            if (probed != null) gpuCapabilities = probed
-                            else probeDispatched = false
-                            refreshModeSummary()
-                        }
-                    }
-                }
+            if (probeDispatched.compareAndSet(false, true)) {
+                refreshStatusAndCapabilities()
             }
             RemoteHookConfigStore.addStatusListener(frameworkListener)
         }
+
         val lifecycleObserver = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START -> startObserving()
@@ -378,7 +405,9 @@ internal fun MainActivity.playerFrameInterpolationSettingsRows(
                 else -> Unit
             }
         }
-        linearLayout(key = "PlayerFrameInterpolationPresenter:225",
+
+        linearLayout(
+            key = "PlayerFrameInterpolationPresenter:225",
             lparams = params(widthMatchParent = true) { topMargin = 8.dp },
             init = {
                 orientation = NativeLinearLayout.VERTICAL
@@ -389,7 +418,7 @@ internal fun MainActivity.playerFrameInterpolationSettingsRows(
                 bindSettingDependency(this, SettingsDependencies.FRAME_MODEL)
                 setOnClickListener {
                     if (!isEnabled) return@setOnClickListener
-                    downloadModel()
+                    openPluginManagerAction()
                 }
             }
         ) {
@@ -398,7 +427,10 @@ internal fun MainActivity.playerFrameInterpolationSettingsRows(
                 textColor = colorResource(R.color.colorTextGray)
                 textSize = 15f
             }
-            textView(key = "PlayerFrameInterpolationPresenter:267", lparams = params(widthMatchParent = true) { topMargin = 5.dp }) {
+            textView(
+                key = "PlayerFrameInterpolationPresenter:267",
+                lparams = params(widthMatchParent = true) { topMargin = 5.dp }
+            ) {
                 alpha = 0.6f
                 textColor = colorResource(R.color.colorTextDark)
                 textSize = 12f
@@ -409,6 +441,7 @@ internal fun MainActivity.playerFrameInterpolationSettingsRows(
                         lifecycle.addObserver(lifecycleObserver)
                         startObserving()
                     }
+
                     override fun onViewDetachedFromWindow(view: View) {
                         stopObserving()
                         lifecycle.removeObserver(lifecycleObserver)

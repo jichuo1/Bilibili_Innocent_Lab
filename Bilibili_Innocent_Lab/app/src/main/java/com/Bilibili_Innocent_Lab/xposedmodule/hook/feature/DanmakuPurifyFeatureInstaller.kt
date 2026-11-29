@@ -62,7 +62,8 @@ internal class DanmakuPurifyFeatureInstaller(
     private val kmpGrpcWireEngine: com.Bilibili_Innocent_Lab.xposedmodule.hook.VersionAdapter.HookPoint? = null,
     private val pluginBatchFilters: () -> List<DanmakuBatchFilter> = { emptyList() },
     private val pluginFiltersEnabled: Boolean = false,
-    private val pluginPipeline: ContentFilterPipeline? = null
+    private val pluginPipeline: ContentFilterPipeline? = null,
+    private val coreSuppressionChecker: ((String) -> Boolean)? = null
 ) : FeatureInstaller {
 
     override val id: String = ID
@@ -290,7 +291,7 @@ internal class DanmakuPurifyFeatureInstaller(
         val transformRaw: ((ByteArray) -> ByteArray)? = wirePlan?.let { plan ->
             raw@{ bytes ->
                 environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.OBSERVED)
-                val live = liveRules?.invoke() ?: LiveDanmakuRules(minimumWeight, removeVipColorful)
+                val live = effectiveLiveRules()
                 val wireResult = purifyWireBytes(plan, environment, bytes, members, live)
                 if (wireResult != null) {
                     if (wireResult.bytes !== bytes) {
@@ -397,6 +398,17 @@ internal class DanmakuPurifyFeatureInstaller(
         return installed
     }
 
+    internal fun effectiveLiveRules(): LiveDanmakuRules {
+        val live = liveRules?.invoke() ?: LiveDanmakuRules(minimumWeight, removeVipColorful)
+        return if (live.colorful &&
+            coreSuppressionChecker?.invoke("danmaku.vip_gradient_purify") == true
+        ) {
+            live.copy(colorful = false)
+        } else {
+            live
+        }
+    }
+
     /** 一次响应只做一次净化；两条链路共用，重复调用对同一 reply 是幂等的。 */
     private fun purify(
         environment: HookEnvironment,
@@ -408,7 +420,7 @@ internal class DanmakuPurifyFeatureInstaller(
         // 字段未设置时宿主拿到的是进程级单例，改它会污染整个进程。
         if (defaultReply != null && reply === defaultReply) return reply
         environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.OBSERVED)
-        val live = liveRules?.invoke() ?: LiveDanmakuRules(minimumWeight, removeVipColorful)
+        val live = effectiveLiveRules()
         // wire 快路径优先：序列化 → 字节扫描 → 判定 → 字节重写 → parseFrom 核验。
         // 任何一步不可用/不一致都返回 null，继续走下方既有反射链路。
         members.wire?.let { plan ->

@@ -6,12 +6,27 @@ package com.bilab.plugin.api.model
 object PluginApiVersion {
     const val CURRENT_API_LEVEL: Int = 1
     const val MIN_SUPPORTED_API_LEVEL: Int = 1
+    const val UNBOUNDED_MAX_API_LEVEL: Int = Int.MAX_VALUE
 
     fun isCompatible(minApiLevel: Int, maxApiLevel: Int): Boolean =
         minApiLevel >= MIN_SUPPORTED_API_LEVEL &&
             minApiLevel <= CURRENT_API_LEVEL &&
             maxApiLevel >= CURRENT_API_LEVEL &&
             minApiLevel <= maxApiLevel
+
+    fun isHostApiCompatible(
+        minApiLevel: Int,
+        maxApiLevel: Int? = null,
+        targetApiLevel: Int = CURRENT_API_LEVEL,
+        hostApiLevel: Int = CURRENT_API_LEVEL
+    ): Boolean {
+        if (minApiLevel < MIN_SUPPORTED_API_LEVEL) return false
+        if (targetApiLevel < minApiLevel) return false
+        if (maxApiLevel != null && maxApiLevel < minApiLevel) return false
+        if (hostApiLevel < minApiLevel) return false
+        if (maxApiLevel != null && hostApiLevel > maxApiLevel) return false
+        return true
+    }
 }
 
 /**

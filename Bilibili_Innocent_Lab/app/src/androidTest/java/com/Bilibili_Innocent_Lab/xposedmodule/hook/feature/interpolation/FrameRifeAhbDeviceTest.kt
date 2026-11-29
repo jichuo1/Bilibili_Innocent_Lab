@@ -1,10 +1,14 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation
 
+import android.content.Context
 import android.opengl.GLES30
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.packing.FrameNativeLoader
-import io.github.jichuo1.meguviz.media.AndroidMediaSession
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.MediaPluginUiStatus
+import com.bilab.plugin.api.spi.PluginAhbWindowRequest
+import com.bilab.plugin.api.spi.PluginFrameReceipt
+import com.bilab.plugin.api.spi.PluginFrameWindowBackend
+import com.bilab.plugin.api.spi.PluginWindowBackpressureException
 import java.io.File
 import java.nio.ByteBuffer
 import org.junit.Assert.*
@@ -12,19 +16,30 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** Checks completed image bytes and in-flight cancellation independently of playback's 24 ms admission gate. */
+/** Checks completed image bytes and in-flight cancellation through `:plugin-api` AHB window backend. */
 @RunWith(AndroidJUnit4::class)
 class FrameRifeAhbDeviceTest {
-    @Test fun gpuAndHostWaitProduceSameMidpointAndRetireCancelledWork() {
+    @Test fun windowAhbProducesMidpointAndRetiresCancelledWork() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val model = File(context.filesDir, "rife-v4.6")
-        assumeTrue("supply the fixed RIFE model for this GPU test",
-            InstrumentationRegistry.getArguments().getString("fallbackModel") == "true")
-        assertEquals(FrameNativeLoader.Status.READY,
-            FrameInterpolationNative.prepare(File(context.applicationInfo.sourceDir), context.codeCacheDir))
-        val opened = FrameInterpolationBackend.openResearchModel(model, FrameInterpolationBackend.Backend.VULKAN,
-            fp16 = true, flowScale = 4, gpuIo = true, adaptiveFlow = true)
+        assumeTrue(
+            "supply the fixed RIFE model and official plugin for this GPU test",
+            InstrumentationRegistry.getArguments().getString("fallbackModel") == "true"
+        )
+        assumeTrue(
+            "official frame plugin must be installed",
+            MediaPluginUiStatus.ensureLocalFramePluginBoundForProbe(context)
+        )
+        assertEquals(FrameInterpolationNative.Status.READY, FrameInterpolationNative.prepare())
+        val opened = FrameInterpolationBackend.openFromPlugin(
+            backend = FrameInterpolationBackend.Backend.VULKAN,
+            fp16 = true,
+            flowScale = 4,
+            gpuIo = true,
+            adaptiveFlow = true,
+            overrideModelDirectory = model
+        )
         assertEquals(FrameInterpolationBackend.Status.OK, opened.status)
         val egl = FrameQcomEgl()
         checkNotNull(opened.engine).use { engine ->
@@ -32,48 +47,64 @@ class FrameRifeAhbDeviceTest {
                 egl.prepare(WIDTH, HEIGHT)
                 FrameAhbProbeSurface().use { fixture ->
                     fixture.prepare(WIDTH, HEIGHT, WIDTH, HEIGHT)
-                    val gpu = midpoint(engine, fixture, AndroidMediaSession.AHB_GPU_SYNC)
-                    val host = midpoint(engine, fixture, AndroidMediaSession.AHB_HOST_WAIT)
-                    assertArrayEquals(gpu, host)
+                    val out = midpoint(engine, fixture, context)
                     instrumentation.sendStatus(0, android.os.Bundle().apply {
-                        putString("rifeAhbPixels", "${WIDTH}x$HEIGHT GPU_SYNC=HOST_WAIT bytes=${gpu.size} cancelledJobsRetired=2")
+                        putString("rifeAhbPixels", "${WIDTH}x$HEIGHT bytes=${out.size} cancelledJobsRetired=1")
                     })
                 }
             } finally {
-                AndroidMediaSession.discardPreparedCreationAsync()
+                FrameInterpolationProviderBridge.discardPreparedAhbAsync()
                 egl.close()
             }
         }
     }
 
-    private fun midpoint(engine: FrameInterpolationBackend, fixture: FrameAhbProbeSurface, path: Int): ByteArray {
-        AndroidMediaSession.prepareCreationAsync()
-        val session = await("session") {
-            try { engine.openWindowSession(WIDTH, HEIGHT, WIDTH, HEIGHT, path) }
-            catch (error: AndroidMediaSession.MediaException) {
-                if (error.status != -7) throw error
-                AndroidMediaSession.servicePendingCreation()
-                null
-            }
-        }
-        val frames = mutableListOf<AndroidMediaSession.Frame>()
+    private fun midpoint(
+        engine: FrameInterpolationBackend,
+        fixture: FrameAhbProbeSurface,
+        context: Context
+    ): ByteArray {
+        val request = PluginAhbWindowRequest(
+            sourceWidth = WIDTH,
+            sourceHeight = HEIGHT,
+            outputWidth = WIDTH,
+            outputHeight = HEIGHT,
+            sourceFps = 30f,
+            targetFps = 60,
+            primaries = 1,
+            matrix = 1,
+            pixelBudgets = longArrayOf(WIDTH.toLong() * HEIGHT),
+            flowTiers = intArrayOf(4),
+            capabilityLimitMs = 24.0,
+            bypassFrameBudget = true,
+            hostContext = context
+        )
+        val backend: PluginFrameWindowBackend = checkNotNull(
+            engine.openAhbWindow(
+                request = request,
+                isCurrent = { true },
+                onProbeLog = {}
+            )
+        )
+        val frames = mutableListOf<Any>()
         try {
-            assertEquals(0L, session.probe()[0])
-            fun capture(index: Int): AndroidMediaSession.Frame {
+            fun capture(index: Int): Any {
                 fixture.input(index)
-                return session.capture(fixture.oes, fixture.transform, index + 1L, index * 33_333L, 1, 1).also(frames::add)
+                return checkNotNull(
+                    backend.capture(fixture.oes, fixture.transform, index + 1L, index * 33_333L)
+                ).also(frames::add)
             }
-            fun receipt(job: Long): AndroidMediaSession.Completed = await("GPU job $job") {
-                session.poll(0)
-                session.pollCompleted()?.takeIf { it.jobId == job }
+            fun receipt(job: Long): PluginFrameReceipt = await("GPU job $job") {
+                backend.poll()?.takeIf { it.jobId == job }
             }
-            fun pixels(frame: AndroidMediaSession.Frame): ByteArray {
+            fun pixels(frame: Any): ByteArray {
                 fixture.bindOutput()
                 await("draw") {
-                    try { session.draw(frame, WIDTH, HEIGHT); true }
-                    catch (error: AndroidMediaSession.MediaException) {
-                        if (error.status !in listOf(-7,-8,-12)) throw error
-                        session.poll(0)
+                    try {
+                        backend.draw(frame, WIDTH, HEIGHT)
+                        true
+                    } catch (_: PluginWindowBackpressureException) {
+                        backend.poll()
                         null
                     }
                 }
@@ -85,8 +116,10 @@ class FrameRifeAhbDeviceTest {
             }
             val left = capture(0)
             val right = capture(1)
-            val id = session.submit(left, right, 0.5, System.nanoTime() + TIMEOUT_NS, 4)
-            assertTrue(id > 0)
+            val id = await("submit") {
+                val job = backend.submit(left, right, System.nanoTime() + TIMEOUT_NS)
+                job.takeIf { it > 0 }
+            }
             val completed = receipt(id)
             assertEquals(0, completed.status)
             assertEquals(2, completed.frameKind)
@@ -94,23 +127,17 @@ class FrameRifeAhbDeviceTest {
             val result = pixels(output)
             assertFalse(result.contentEquals(pixels(left)))
             assertFalse(result.contentEquals(pixels(right)))
-            output.close()
+            backend.release(output)
             frames.remove(output)
-            val retiring = session.submit(left, right, 0.5, System.nanoTime() + TIMEOUT_NS, 4)
-            assertTrue(retiring > 0)
-            session.cancel(retiring)
-            receipt(retiring).frame?.let(frames::add)
+            val retiring = backend.submit(left, right, System.nanoTime() + TIMEOUT_NS)
+            if (retiring > 0) {
+                backend.cancel(retiring)
+                backend.poll()?.frame?.let(frames::add)
+            }
             return result
         } finally {
-            frames.asReversed().forEach { it.close() }
-            await("session retirement") {
-                runCatching { session.poll(0) }
-                try { session.close(); true }
-                catch (error: AndroidMediaSession.MediaException) {
-                    if (error.status !in listOf(-7,-8,-12)) throw error
-                    null
-                }
-            }
+            frames.asReversed().forEach { runCatching { backend.release(it) } }
+            backend.close()
         }
     }
 

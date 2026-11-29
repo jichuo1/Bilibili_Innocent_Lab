@@ -7,10 +7,28 @@ import com.bilab.core.settings.CoreSettingValue
 import com.bilab.core.settings.CoreSettingValueType
 import com.bilab.core.settings.PluginSettingKeySpace
 import com.bilab.plugin.api.model.PluginManifest
+import com.bilab.plugin.api.model.PluginSettingExportPolicy
 import com.bilab.plugin.api.model.PluginSettingField
 import com.bilab.plugin.api.model.PluginSettingSchema
+import org.json.JSONArray
+import org.json.JSONObject
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
+
+internal data class PluginSettingsRawSnapshot(
+    val pluginId: String,
+    val schemaVersion: Int = 1,
+    val entries: Map<String, Any>
+)
+
+internal data class PluginSettingsRestoreReport(
+    val pluginId: String,
+    val restoredKeys: Set<String>,
+    val unknownFromNewerKeys: Set<String>,
+    val skippedExportNeverKeys: Set<String>,
+    val rejectedForeignKeys: Set<String>,
+    val rejectedInvalidKeys: Set<String>
+)
 
 /**
  * Abstract storage backend for plugin-namespaced preferences (`plg.<pluginId>.<localKey>`).
@@ -22,6 +40,8 @@ internal interface PluginPreferenceBackend {
     fun putBoolean(key: String, value: Boolean)
     fun putInt(key: String, value: Int)
     fun putString(key: String, value: String)
+    fun rawAllEntries(): Map<String, Any> = emptyMap()
+    fun removeKey(key: String) {}
 }
 
 /**
@@ -68,6 +88,12 @@ internal class InMemoryPluginPreferenceBackend(
     fun clear() = store.clear()
 
     fun rawSnapshot(): Map<String, Any> = Collections.unmodifiableMap(LinkedHashMap(store))
+
+    override fun rawAllEntries(): Map<String, Any> = rawSnapshot()
+
+    override fun removeKey(key: String) {
+        store.remove(key)
+    }
 }
 
 /**
@@ -95,6 +121,20 @@ internal class SharedPreferencesPluginPreferenceBackend(
 
     override fun putString(key: String, value: String) {
         prefs.edit().putString(key, value).apply()
+    }
+
+    override fun rawAllEntries(): Map<String, Any> = Collections.unmodifiableMap(
+        LinkedHashMap<String, Any>().apply {
+            for ((k, v) in prefs.all) {
+                if (v is Boolean || v is Int || v is String) {
+                    put(k, v)
+                }
+            }
+        }
+    )
+
+    override fun removeKey(key: String) {
+        prefs.edit().remove(key).apply()
     }
 }
 
@@ -396,6 +436,165 @@ internal class PluginSettingsStore(
         return Collections.unmodifiableMap(result)
     }
 
+    /**
+     * Exports a backup-safe raw settings snapshot for [pluginId], including forward/unknown keys
+     * under `"plg.<pluginId>."` while excluding any field marked [PluginSettingExportPolicy.EXPORT_NEVER].
+     */
+    fun exportRawSnapshot(
+        pluginId: String,
+        schema: PluginSettingSchema? = null
+    ): PluginSettingsRawSnapshot {
+        require(PluginManifest.ID_REGEX.matches(pluginId) && !pluginId.contains("..")) {
+            "Invalid pluginId '$pluginId'"
+        }
+        val effectiveSchema = schema?.also {
+            it.requireValid()
+            require(it.pluginId == pluginId) { "Schema pluginId '${it.pluginId}' != '$pluginId'" }
+        } ?: schemasByPlugin[pluginId]
+
+        val exportNeverKeys = HashSet<String>()
+        val result = LinkedHashMap<String, Any>()
+        if (effectiveSchema != null) {
+            for (field in effectiveSchema.fields) {
+                val isolatedKey = PluginSettingKeySpace.requireIsolatedKey(pluginId, field.key)
+                if (field.exportPolicy == PluginSettingExportPolicy.EXPORT_NEVER) {
+                    exportNeverKeys += isolatedKey
+                    continue
+                }
+                result[isolatedKey] = readFieldValue(pluginId, field)
+            }
+        }
+        val tracked = trackedTypesByPlugin[pluginId]
+        if (tracked != null) {
+            for ((key, type) in tracked.entries.sortedBy { it.key }) {
+                if (key in result || key in exportNeverKeys) continue
+                if (!PluginSettingKeySpace.belongsToPlugin(key, pluginId)) continue
+                when (type) {
+                    CoreSettingValueType.BOOLEAN -> readExistingBoolean(key)?.let { result[key] = it }
+                    CoreSettingValueType.INTEGER -> readExistingInt(key, 0)?.let { result[key] = it }
+                    CoreSettingValueType.STRING -> readExistingString(key)?.let { result[key] = it }
+                }
+            }
+        }
+        for ((key, value) in backend.rawAllEntries().entries.sortedBy { it.key }) {
+            if (key in result || key in exportNeverKeys) continue
+            if (!PluginSettingKeySpace.belongsToPlugin(key, pluginId)) continue
+            if (value is Boolean || value is Int || value is String) {
+                result[key] = value
+            }
+        }
+        return PluginSettingsRawSnapshot(
+            pluginId = pluginId,
+            schemaVersion = effectiveSchema?.schemaVersion ?: 1,
+            entries = Collections.unmodifiableMap(result)
+        )
+    }
+
+    /**
+     * Restores a plugin settings snapshot without clearing the underlying backend, isolating foreign
+     * keys, honoring [PluginSettingExportPolicy.EXPORT_NEVER], validating known fields fail-closed,
+     * and preserving unknown keys belonging to `"plg.<pluginId>."`.
+     */
+    fun restoreRawSnapshot(
+        pluginId: String,
+        snapshot: PluginSettingsRawSnapshot,
+        schema: PluginSettingSchema? = null
+    ): PluginSettingsRestoreReport {
+        require(PluginManifest.ID_REGEX.matches(pluginId) && !pluginId.contains("..")) {
+            "Invalid pluginId '$pluginId'"
+        }
+        require(snapshot.pluginId == pluginId) {
+            "Snapshot pluginId '${snapshot.pluginId}' does not match '$pluginId'"
+        }
+        val effectiveSchema = schema?.also {
+            it.requireValid()
+            require(it.pluginId == pluginId) { "Schema pluginId '${it.pluginId}' != '$pluginId'" }
+            registerSchema(it)
+        } ?: schemasByPlugin[pluginId]
+
+        val fieldByKey = effectiveSchema?.fields?.associateBy {
+            PluginSettingKeySpace.requireIsolatedKey(pluginId, it.key)
+        }.orEmpty()
+
+        val restoredKeys = LinkedHashSet<String>()
+        val unknownFromNewerKeys = LinkedHashSet<String>()
+        val skippedExportNeverKeys = LinkedHashSet<String>()
+        val rejectedForeignKeys = LinkedHashSet<String>()
+        val rejectedInvalidKeys = LinkedHashSet<String>()
+
+        for ((key, rawValue) in snapshot.entries) {
+            if (!PluginSettingKeySpace.belongsToPlugin(key, pluginId)) {
+                rejectedForeignKeys += key
+                continue
+            }
+            val field = fieldByKey[key]
+            if (field != null) {
+                if (field.exportPolicy == PluginSettingExportPolicy.EXPORT_NEVER) {
+                    skippedExportNeverKeys += key
+                    continue
+                }
+                val def = definitionFor(pluginId, key) ?: toCoreDefinition(pluginId, field)
+                when (field) {
+                    is PluginSettingField.BoolField -> {
+                        if (rawValue !is Boolean) {
+                            rejectedInvalidKeys += key
+                            continue
+                        }
+                        backend.putBoolean(key, rawValue)
+                        trackKey(pluginId, key, CoreSettingValueType.BOOLEAN)
+                        restoredKeys += key
+                    }
+                    is PluginSettingField.IntField -> {
+                        if (rawValue !is Int || !CoreSettingValidator.accepts(def, CoreSettingValue.IntValue(rawValue))) {
+                            rejectedInvalidKeys += key
+                            continue
+                        }
+                        backend.putInt(key, rawValue)
+                        trackKey(pluginId, key, CoreSettingValueType.INTEGER)
+                        restoredKeys += key
+                    }
+                    is PluginSettingField.TextField, is PluginSettingField.EnumField -> {
+                        if (rawValue !is String || !CoreSettingValidator.accepts(def, CoreSettingValue.Text(rawValue))) {
+                            rejectedInvalidKeys += key
+                            continue
+                        }
+                        backend.putString(key, rawValue)
+                        trackKey(pluginId, key, CoreSettingValueType.STRING)
+                        restoredKeys += key
+                    }
+                }
+            } else {
+                when (rawValue) {
+                    is Boolean -> {
+                        backend.putBoolean(key, rawValue)
+                        trackKey(pluginId, key, CoreSettingValueType.BOOLEAN)
+                        unknownFromNewerKeys += key
+                    }
+                    is Int -> {
+                        backend.putInt(key, rawValue)
+                        trackKey(pluginId, key, CoreSettingValueType.INTEGER)
+                        unknownFromNewerKeys += key
+                    }
+                    is String -> {
+                        backend.putString(key, rawValue)
+                        trackKey(pluginId, key, CoreSettingValueType.STRING)
+                        unknownFromNewerKeys += key
+                    }
+                    else -> rejectedInvalidKeys += key
+                }
+            }
+        }
+
+        return PluginSettingsRestoreReport(
+            pluginId = pluginId,
+            restoredKeys = Collections.unmodifiableSet(restoredKeys),
+            unknownFromNewerKeys = Collections.unmodifiableSet(unknownFromNewerKeys),
+            skippedExportNeverKeys = Collections.unmodifiableSet(skippedExportNeverKeys),
+            rejectedForeignKeys = Collections.unmodifiableSet(rejectedForeignKeys),
+            rejectedInvalidKeys = Collections.unmodifiableSet(rejectedInvalidKeys)
+        )
+    }
+
     private fun definitionFor(pluginId: String, isolatedKey: String): CoreSettingDefinition? =
         definitionsByPlugin[pluginId]?.get(isolatedKey)
 
@@ -461,6 +660,70 @@ internal class PluginSettingsStore(
                     allowedStrings = field.options.toSet()
                 )
             }
+        }
+
+        internal fun encodeRawSnapshotJson(snapshot: PluginSettingsRawSnapshot): String {
+            require(PluginManifest.ID_REGEX.matches(snapshot.pluginId) && !snapshot.pluginId.contains("..")) {
+                "Invalid pluginId '${snapshot.pluginId}'"
+            }
+            require(snapshot.schemaVersion >= 1) { "Invalid schemaVersion=${snapshot.schemaVersion}" }
+            val entriesArr = JSONArray()
+            for ((key, value) in snapshot.entries.entries.sortedBy { it.key }) {
+                val (typeName, jsonValue) = when (value) {
+                    is Boolean -> "bool" to value
+                    is Int -> "int" to value
+                    is String -> "string" to value
+                    else -> error("Unsupported setting snapshot value type for '$key'")
+                }
+                entriesArr.put(
+                    JSONObject()
+                        .put("key", key)
+                        .put("type", typeName)
+                        .put("value", jsonValue)
+                )
+            }
+            return JSONObject()
+                .put("pluginId", snapshot.pluginId)
+                .put("schemaVersion", snapshot.schemaVersion)
+                .put("entries", entriesArr)
+                .toString()
+        }
+
+        internal fun decodeRawSnapshotJson(rawJson: String): PluginSettingsRawSnapshot {
+            val root = JSONObject(rawJson)
+            val pluginId = (root.opt("pluginId") as? String)?.trim().orEmpty()
+            require(PluginManifest.ID_REGEX.matches(pluginId) && !pluginId.contains("..")) {
+                "Invalid settings snapshot pluginId '$pluginId'"
+            }
+            val schemaVersion = root.optInt("schemaVersion", -1)
+            require(schemaVersion >= 1) { "Invalid settings snapshot schemaVersion=$schemaVersion" }
+            val arr = root.get("entries") as? JSONArray ?: error("entries must be array")
+            val map = LinkedHashMap<String, Any>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.opt(i) as? JSONObject ?: error("snapshot entry must be object")
+                val key = (obj.opt("key") as? String)?.takeIf { it.isNotEmpty() } ?: error("missing entry key")
+                val type = (obj.opt("type") as? String)?.trim().orEmpty()
+                val raw = obj.opt("value") ?: error("missing entry value for '$key'")
+                val typedValue: Any = when (type) {
+                    "bool" -> raw as? Boolean ?: error("expected bool for '$key'")
+                    "int" -> when (raw) {
+                        is Int -> raw
+                        is Long -> {
+                            require(raw in Int.MIN_VALUE..Int.MAX_VALUE) { "int overflow for '$key'" }
+                            raw.toInt()
+                        }
+                        else -> error("expected int for '$key'")
+                    }
+                    "string" -> raw as? String ?: error("expected string for '$key'")
+                    else -> error("unsupported type '$type'")
+                }
+                map[key] = typedValue
+            }
+            return PluginSettingsRawSnapshot(
+                pluginId = pluginId,
+                schemaVersion = schemaVersion,
+                entries = Collections.unmodifiableMap(map)
+            )
         }
     }
 }

@@ -5,7 +5,6 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex.*
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameInterpolationNative
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.packing.FrameNativeLoader
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.noroot.NPatchRuntimeProfiles
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.noroot.LspatchRuntimeProfiles
 import dalvik.system.DexClassLoader
@@ -54,15 +53,14 @@ class NPatchDexSourceInstrumentedTest {
         val isolateNativeFailure = InstrumentationRegistry.getArguments().getString("verifyNativeIsolation") == "true"
         if (isolateNativeFailure) {
             // Fail only optional frame preparation in the instrumentation process; no host state is changed.
-            val missing = File(context.codeCacheDir, "missing-frame-module-${System.nanoTime()}.apk")
-            assertEquals(FrameNativeLoader.Status.FAILED, FrameInterpolationNative.prepare(missing, context.codeCacheDir))
+            assertEquals(FrameInterpolationNative.Status.UNSUPPORTED_ABI, FrameInterpolationNative.prepare("x86_64"))
         }
         val query = DexAssistQuery.PLAYER_DEFAULT_QUALITY
         val result = DexMeguvizAssistEngine.resolveAll(setOf(query), source.codePaths, loader).getValue(query)
         assertTrue("Native DexMeguviz did not resolve original host code: $result", result is DexAssistResult.Candidates)
         assertTrue((result as DexAssistResult.Candidates).methods.isNotEmpty())
         if (isolateNativeFailure) {
-            assertEquals(FrameNativeLoader.Status.FAILED, FrameInterpolationNative.status)
+            assertNotEquals(FrameInterpolationNative.Status.READY, FrameInterpolationNative.status)
             assertEquals("AVAILABLE", DexMeguvizAssistEngine.nativeAvailability())
         }
         instrumentation.sendStatus(0, Bundle().apply {

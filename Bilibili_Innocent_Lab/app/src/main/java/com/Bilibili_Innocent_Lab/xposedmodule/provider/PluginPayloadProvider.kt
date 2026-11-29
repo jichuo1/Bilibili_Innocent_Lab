@@ -113,10 +113,11 @@ class PluginPayloadProvider : ContentProvider() {
             ?: return null
         val providerContext = context ?: return null
         val repo = PluginRepository.fromContext(providerContext)
-        val packageFile = repo.verifiedPackageFile(pluginId) ?: return null
+        val packageFile = runCatching { repo.verifiedPackageFile(pluginId) }.getOrNull() ?: return null
         val canonicalPackagesDir = repo.packagesDirectory().canonicalFile.toPath()
+        val canonicalPluginDir = canonicalPackagesDir.resolve(pluginId)
         val canonicalFile = packageFile.canonicalFile.toPath()
-        if (canonicalFile.parent != canonicalPackagesDir) {
+        if (canonicalFile.parent != canonicalPackagesDir && canonicalFile.parent != canonicalPluginDir) {
             throw SecurityException("Plugin package path escaped repository directory")
         }
         return ParcelFileDescriptor.open(packageFile, ParcelFileDescriptor.MODE_READ_ONLY)

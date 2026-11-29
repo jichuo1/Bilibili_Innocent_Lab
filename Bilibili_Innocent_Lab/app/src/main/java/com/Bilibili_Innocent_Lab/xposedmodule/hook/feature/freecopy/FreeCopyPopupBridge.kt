@@ -38,7 +38,7 @@ internal object FreeCopyPopupBridge {
 
     /** 仅由已核对的评论模型桥调用；不把整个 Compose 窗口登记成评论触摸根。 */
     fun showCommentModelBubble(anchor: View, rawText: String): Boolean {
-        if (!FreeCopyRuntimeConfig.runtimeCommentFreeCopyEnabled || rawText.isBlank() ||
+        if (!FreeCopyRuntimeConfig.isCommentFreeCopyActive() || rawText.isBlank() ||
             !anchor.isAttachedToWindow || !anchor.isShown || !anchor.hasWindowFocus()
         ) return false
         val previous = FreeCopyGestureState.ourBubbleDialogRef?.get()
@@ -56,11 +56,11 @@ internal object FreeCopyPopupBridge {
     fun showFreeCopyPopup(anchor: View, rawContent: FreeCopyContent) {
         val descId = FreeCopyTextExtractor.descViewId
         val copyCapability = when {
-            FreeCopyRuntimeConfig.runtimeDescriptionFreeCopyEnabled &&
+            FreeCopyRuntimeConfig.isDescriptionFreeCopyActive() &&
                 descId != View.NO_ID && anchor.id == descId -> "free_copy_description_enabled"
             FreeCopyRuntimeConfig.runtimeTitleFreeCopyEnabled &&
                 FreeCopyTextExtractor.isTitleView(anchor) -> "free_copy_title_enabled"
-            FreeCopyRuntimeConfig.runtimeCommentFreeCopyEnabled &&
+            FreeCopyRuntimeConfig.isCommentFreeCopyActive() &&
                 FreeCopyBindScheduler.isRegisteredCommentTreeMember(anchor) -> "free_copy_comment_enabled"
             else -> null
         }

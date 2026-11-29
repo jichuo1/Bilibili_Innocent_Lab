@@ -1,6 +1,24 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.plugin.container
 
 import android.content.Context
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginActivationJournalEntry
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginActivationJournalStatus
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginGenerationRecord
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginGenerationSlot
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginGenerationState
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginGenerationsDocument
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginGrantStore
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginInstallAction
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginInstallOptions
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginInstallOutcome
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginInstallRejectReason
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginMaliciousEvidenceCode
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginPermissionGrantRecord
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginPermissionUpgradeDiff
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginRevocationSource
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginRevocationStore
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginStoreCorruptException
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.RevocationCheckResult
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.payload.SecurePayloadStore
 import com.bilab.plugin.api.model.PluginApiVersion
 import com.bilab.plugin.api.model.PluginManifest
@@ -15,25 +33,53 @@ import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption.CREATE
 import java.nio.file.StandardOpenOption.WRITE
+import java.util.Collections
+import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
+internal class PluginIndexCorruptException(
+    message: String,
+    cause: Throwable? = null
+) : RuntimeException(message, cause)
+
+internal class PluginInstallRejectedException(
+    val rejectReason: PluginInstallRejectReason,
+    message: String
+) : RuntimeException(message)
+
 /**
- * 模块进程侧安全 `.bilp` 插件仓储：
- * 基于 [SecurePayloadStore] 执行 `NOFOLLOW_LINKS`、只读文件权限、流式 SHA-256 校验及原子替换，
- * 管理已安装 `.bilp` 包、索引状态、隔离记录与远端信任摘要生成。
+ * 模块进程侧安全 `.bilp` 多代插件仓储：
+ * - 索引严格 fail-closed：损坏的 `plugin_index.json` 抛 [PluginIndexCorruptException]，绝不重建抹掉其余插件；
+ * - 不可变多代包存储：`store/packages/<pluginId>/<versionCode>-<packageSha256>.bilp`（向下兼容历史扁平路径）；
+ * - 升级/降级/同版策略：同版同 hash 幂等、同版异包拒绝、低版本只能显式回滚、换 signer/tier 默认拒绝、
+ *   原停用保持停用、新增权限触发 `requiresReauthorization` 且不静默放权；
+ * - `activation_journal.json` 以 `plugin_index.json` 为提交点执行崩溃前滚/回滚；
+ * - 独立维护 [PluginGrantStore] 与 [PluginRevocationStore]，卸载/重装/升级/清故障账本均不清除安全撤销。
  */
 internal class PluginRepository(
     private val rootDir: File,
     private val signerRegistry: TrustedSignerRegistry = TrustedSignerRegistry(),
-    private val enforcePosixPermissions: Boolean = true
+    private val enforcePosixPermissions: Boolean = true,
+    private val allowExternalSelfSigned: Boolean = false
 ) {
     private val canonicalRootPath: Path = resolveCanonicalPath(rootDir)
     private val repoLock: ReentrantLock = LOCKS_BY_CANONICAL_ROOT.computeIfAbsent(
         canonicalRootPath.toString()
     ) { ReentrantLock() }
     private val activeFileLockDepth = ThreadLocal.withInitial { 0 }
+
+    private val generationStore = PluginGenerationStore(rootDir, enforcePosixPermissions)
+    private val grantStore = PluginGrantStore(rootDir, enforcePosixPermissions)
+    private val revocationStore = PluginRevocationStore(rootDir, enforcePosixPermissions)
+
+    fun generationStore(): PluginGenerationStore = generationStore
+
+    fun grantStore(): PluginGrantStore = grantStore
+
+    fun revocationStore(): PluginRevocationStore = revocationStore
 
     fun packagesDirectory(): File = withRepoLock(createLockDir = true) {
         ensurePackagesDir()
@@ -49,9 +95,15 @@ internal class PluginRepository(
             packageBytes = packageBytes,
             hostVersionCode = hostVersionCode,
             signerRegistry = signerRegistry,
-            apiLevel = apiLevel
+            apiLevel = apiLevel,
+            allowExternalSelfSigned = allowExternalSelfSigned,
+            revokedSignerSha256 = currentRevokedSigners()
         )
-        persistVerifiedBundle(bundle, enableOnInstall) { ByteArrayInputStream(packageBytes) }
+        installWithPolicy(
+            bundle = bundle,
+            options = PluginInstallOptions(enableOnInstall = enableOnInstall)
+        ) { ByteArrayInputStream(packageBytes) }
+        bundle
     }
 
     fun install(
@@ -64,47 +116,518 @@ internal class PluginRepository(
             packageFile = packageFile,
             hostVersionCode = hostVersionCode,
             signerRegistry = signerRegistry,
-            apiLevel = apiLevel
+            apiLevel = apiLevel,
+            allowExternalSelfSigned = allowExternalSelfSigned,
+            revokedSignerSha256 = currentRevokedSigners()
         )
-        persistVerifiedBundle(bundle, enableOnInstall) { Files.newInputStream(packageFile.toPath(), NOFOLLOW_LINKS) }
+        installWithPolicy(
+            bundle = bundle,
+            options = PluginInstallOptions(enableOnInstall = enableOnInstall)
+        ) { Files.newInputStream(packageFile.toPath(), NOFOLLOW_LINKS) }
+        bundle
     }
 
-    private fun persistVerifiedBundle(
-        bundle: VerifiedBilpBundle,
-        enableOnInstall: Boolean,
-        streamOpener: () -> InputStream
-    ): VerifiedBilpBundle = withRepoLock(createLockDir = true) {
-        val packagesDir = ensurePackagesDir()
-        val pkgFile = resolveSafePackageFileLocked(packagesDir, bundle.manifest.id)
-            ?: throw SecurityException("Unsafe package destination path for '${bundle.manifest.id}'")
-        val fileName = pkgFile.name
-        val expectedSize = streamOpener().use { input ->
-            SecurePayloadStore.digestStream(input, maxBytes = BilpPackageVerifier.MAX_PACKAGE_FILE_BYTES).size
-        }
-        SecurePayloadStore.installVerified(
-            directory = packagesDir,
-            targetFileName = fileName,
-            expectedSize = expectedSize,
-            expectedSha256 = bundle.packageSha256,
-            input = streamOpener,
-            enforcePermissions = enforcePosixPermissions,
-            fileMode = SecurePayloadStore.MODE_FILE_READONLY
-        ).getOrThrow()
+    fun installWithPolicy(
+        packageBytes: ByteArray,
+        hostVersionCode: Long,
+        options: PluginInstallOptions = PluginInstallOptions(),
+        apiLevel: Int = PluginApiVersion.CURRENT_API_LEVEL
+    ): Result<PluginInstallOutcome> = runCatching {
+        val bundle = BilpPackageVerifier.verify(
+            packageBytes = packageBytes,
+            hostVersionCode = hostVersionCode,
+            signerRegistry = signerRegistry,
+            apiLevel = apiLevel,
+            allowExternalSelfSigned = allowExternalSelfSigned,
+            revokedSignerSha256 = currentRevokedSigners()
+        )
+        installWithPolicy(bundle, options) { ByteArrayInputStream(packageBytes) }
+    }
 
-        val current = readIndexDocumentLocked()
-        val nextEntries = current.entries
-            .filterNot { it.pluginId == bundle.manifest.id } +
-            PluginIndexEntry(
-                pluginId = bundle.manifest.id,
+    fun installWithPolicy(
+        packageFile: File,
+        hostVersionCode: Long,
+        options: PluginInstallOptions = PluginInstallOptions(),
+        apiLevel: Int = PluginApiVersion.CURRENT_API_LEVEL
+    ): Result<PluginInstallOutcome> = runCatching {
+        val bundle = BilpPackageVerifier.verify(
+            packageFile = packageFile,
+            hostVersionCode = hostVersionCode,
+            signerRegistry = signerRegistry,
+            apiLevel = apiLevel,
+            allowExternalSelfSigned = allowExternalSelfSigned,
+            revokedSignerSha256 = currentRevokedSigners()
+        )
+        installWithPolicy(bundle, options) { Files.newInputStream(packageFile.toPath(), NOFOLLOW_LINKS) }
+    }
+
+    private fun installWithPolicy(
+        bundle: VerifiedBilpBundle,
+        options: PluginInstallOptions,
+        streamOpener: () -> InputStream
+    ): PluginInstallOutcome = withRepoLock(createLockDir = true) {
+        recoverPendingJournalLocked()
+        commitVerifiedBundleLocked(
+            bundle = bundle,
+            options = options,
+            isCandidateCommit = false,
+            streamOpener = streamOpener
+        )
+    }
+
+    fun stageCandidate(
+        packageBytes: ByteArray,
+        hostVersionCode: Long,
+        allowIdentityMigration: Boolean = false,
+        apiLevel: Int = PluginApiVersion.CURRENT_API_LEVEL
+    ): Result<PluginGenerationRecord> = runCatching {
+        val bundle = BilpPackageVerifier.verify(
+            packageBytes = packageBytes,
+            hostVersionCode = hostVersionCode,
+            signerRegistry = signerRegistry,
+            apiLevel = apiLevel,
+            allowExternalSelfSigned = allowExternalSelfSigned,
+            revokedSignerSha256 = currentRevokedSigners()
+        )
+        stageCandidateInternal(bundle, allowIdentityMigration) { ByteArrayInputStream(packageBytes) }
+    }
+
+    fun stageCandidate(
+        packageFile: File,
+        hostVersionCode: Long,
+        allowIdentityMigration: Boolean = false,
+        apiLevel: Int = PluginApiVersion.CURRENT_API_LEVEL
+    ): Result<PluginGenerationRecord> = runCatching {
+        val bundle = BilpPackageVerifier.verify(
+            packageFile = packageFile,
+            hostVersionCode = hostVersionCode,
+            signerRegistry = signerRegistry,
+            apiLevel = apiLevel,
+            allowExternalSelfSigned = allowExternalSelfSigned,
+            revokedSignerSha256 = currentRevokedSigners()
+        )
+        stageCandidateInternal(bundle, allowIdentityMigration) {
+            Files.newInputStream(packageFile.toPath(), NOFOLLOW_LINKS)
+        }
+    }
+
+    private fun stageCandidateInternal(
+        bundle: VerifiedBilpBundle,
+        allowIdentityMigration: Boolean,
+        streamOpener: () -> InputStream
+    ): PluginGenerationRecord = withRepoLock(createLockDir = true) {
+        recoverPendingJournalLocked()
+        val pluginId = bundle.manifest.id
+        val verifiedSigner = bundle.verifiedPublicKeySha256?.lowercase(Locale.ROOT)
+        enforceRevocationAdmissionLocked(
+            pluginId = pluginId,
+            versionCode = bundle.manifest.versionCode,
+            packageSha256 = bundle.packageSha256,
+            verifiedSignerSha256 = verifiedSigner
+        )
+        val indexDoc = readIndexDocumentStrictLocked()
+        val existing = indexDoc.entries.firstOrNull { it.pluginId == pluginId }
+        if (existing != null) {
+            validateUpgradeCompatibilityLocked(
+                existing = existing,
+                incoming = bundle,
+                allowIdentityMigration = allowIdentityMigration,
+                allowSameVersionSameHash = false
+            )
+        }
+        val genDoc = generationStore.readGenerationsStrict()
+        val slot = genDoc.slots[pluginId] ?: PluginGenerationSlot(pluginId = pluginId)
+        val relPath = writeImmutablePackageLocked(
+            pluginId = pluginId,
+            versionCode = bundle.manifest.versionCode,
+            packageSha256 = bundle.packageSha256,
+            streamOpener = streamOpener
+        )
+        val candidateGen = slot.nextGeneration
+        val candidateRecord = PluginGenerationRecord(
+            pluginId = pluginId,
+            generation = candidateGen,
+            versionCode = bundle.manifest.versionCode,
+            versionName = bundle.manifest.versionName,
+            tier = bundle.manifest.tier,
+            packageSha256 = bundle.packageSha256,
+            verifiedSignerSha256 = verifiedSigner,
+            relativePackagePath = relPath,
+            state = PluginGenerationState.CANDIDATE,
+            enabledOnCommit = existing?.enabled ?: true,
+            createdAtMs = System.currentTimeMillis()
+        )
+        val nextSlot = slot.copy(
+            nextGeneration = candidateGen + 1L,
+            candidate = candidateRecord
+        )
+        generationStore.writeGenerations(
+            PluginGenerationsDocument(
+                schemaVersion = PluginGenerationsDocument.CURRENT_SCHEMA_VERSION,
+                revision = nextRevision(genDoc.revision),
+                slots = Collections.unmodifiableMap(genDoc.slots + (pluginId to nextSlot))
+            )
+        )
+        candidateRecord
+    }
+
+    fun commitCandidate(
+        pluginId: String,
+        hostVersionCode: Long,
+        options: PluginInstallOptions = PluginInstallOptions(),
+        apiLevel: Int = PluginApiVersion.CURRENT_API_LEVEL
+    ): Result<PluginInstallOutcome> = runCatching {
+        withRepoLock(createLockDir = true) {
+            require(isValidPluginId(pluginId)) { "Invalid pluginId '$pluginId'" }
+            recoverPendingJournalLocked()
+            val genDoc = generationStore.readGenerationsStrict()
+            val candidate = genDoc.slots[pluginId]?.candidate
+                ?: throw PluginInstallRejectedException(
+                    PluginInstallRejectReason.NO_PREVIOUS_GENERATION,
+                    "No staged candidate for '$pluginId'"
+                )
+            val packagesDir = ensurePackagesDir()
+            val candidateFile = resolveImmutablePackageFileLocked(
+                packagesDir = packagesDir,
+                pluginId = candidate.pluginId,
+                versionCode = candidate.versionCode,
+                packageSha256 = candidate.packageSha256
+            ) ?: throw PluginInstallRejectedException(
+                PluginInstallRejectReason.UNSAFE_PATH,
+                "Unsafe candidate path for '$pluginId'"
+            )
+            val bundle = BilpPackageVerifier.verify(
+                packageFile = candidateFile,
+                hostVersionCode = hostVersionCode,
+                signerRegistry = signerRegistry,
+                apiLevel = apiLevel,
+                allowExternalSelfSigned = allowExternalSelfSigned,
+                revokedSignerSha256 = currentRevokedSigners()
+            )
+            if (bundle.packageSha256 != candidate.packageSha256 || bundle.manifest.id != pluginId) {
+                throw PluginInstallRejectedException(
+                    PluginInstallRejectReason.SAME_VERSION_DIFFERENT_PACKAGE,
+                    "Staged candidate digest mismatch for '$pluginId'"
+                )
+            }
+            commitVerifiedBundleLocked(
+                bundle = bundle,
+                options = options,
+                isCandidateCommit = true
+            ) { Files.newInputStream(candidateFile.toPath(), NOFOLLOW_LINKS) }
+        }
+    }
+
+    fun rollbackToPreviousGood(
+        pluginId: String,
+        hostVersionCode: Long,
+        options: PluginInstallOptions = PluginInstallOptions(autoGrantUpgradePermissions = false),
+        apiLevel: Int = PluginApiVersion.CURRENT_API_LEVEL
+    ): Result<PluginInstallOutcome> = runCatching {
+        withRepoLock(createLockDir = true) {
+            if (!isValidPluginId(pluginId)) {
+                throw PluginInstallRejectedException(
+                    PluginInstallRejectReason.UNSAFE_PATH,
+                    "Invalid pluginId '$pluginId'"
+                )
+            }
+            recoverPendingJournalLocked()
+            val indexDoc = readIndexDocumentStrictLocked()
+            val currentEntry = indexDoc.entries.firstOrNull { it.pluginId == pluginId }
+            val genDoc = generationStore.readGenerationsStrict()
+            val slot = genDoc.slots[pluginId]
+                ?: throw PluginInstallRejectedException(
+                    PluginInstallRejectReason.NO_PREVIOUS_GENERATION,
+                    "No generation slot for '$pluginId'"
+                )
+            val targetRecord = slot.history.firstOrNull { it.state == PluginGenerationState.PREVIOUS_GOOD }
+                ?: throw PluginInstallRejectedException(
+                    PluginInstallRejectReason.NO_PREVIOUS_GENERATION,
+                    "No previous-known-good generation for '$pluginId'"
+                )
+            val packagesDir = existingSafePackagesDirLocked()
+                ?: throw PluginInstallRejectedException(
+                    PluginInstallRejectReason.NO_PREVIOUS_GENERATION,
+                    "Missing packages directory for rollback"
+                )
+            val targetFile = resolveImmutablePackageFileLocked(
+                packagesDir = packagesDir,
+                pluginId = targetRecord.pluginId,
+                versionCode = targetRecord.versionCode,
+                packageSha256 = targetRecord.packageSha256
+            ) ?: throw PluginInstallRejectedException(
+                PluginInstallRejectReason.UNSAFE_PATH,
+                "Unsafe rollback package path for '$pluginId'"
+            )
+            val bundle = BilpPackageVerifier.verify(
+                packageFile = targetFile,
+                hostVersionCode = hostVersionCode,
+                signerRegistry = signerRegistry,
+                apiLevel = apiLevel,
+                allowExternalSelfSigned = allowExternalSelfSigned,
+                revokedSignerSha256 = currentRevokedSigners()
+            )
+            if (bundle.packageSha256 != targetRecord.packageSha256) {
+                throw PluginInstallRejectedException(
+                    PluginInstallRejectReason.SAME_VERSION_DIFFERENT_PACKAGE,
+                    "Rollback package digest mismatch for '$pluginId'"
+                )
+            }
+            val verifiedSigner = bundle.verifiedPublicKeySha256?.lowercase(Locale.ROOT)
+            enforceRevocationAdmissionLocked(
+                pluginId = pluginId,
+                versionCode = bundle.manifest.versionCode,
+                packageSha256 = bundle.packageSha256,
+                verifiedSignerSha256 = verifiedSigner
+            )
+            if (currentEntry != null) {
+                if (currentEntry.tier != bundle.manifest.tier && !options.allowIdentityMigration) {
+                    throw PluginInstallRejectedException(
+                        PluginInstallRejectReason.TIER_MISMATCH,
+                        "Rollback tier mismatch for '$pluginId'"
+                    )
+                }
+                val existingSigner = currentEntry.publicKeySha256?.lowercase(Locale.ROOT)
+                if (existingSigner != verifiedSigner && !options.allowIdentityMigration) {
+                    throw PluginInstallRejectedException(
+                        PluginInstallRejectReason.SIGNER_MISMATCH,
+                        "Rollback signer mismatch for '$pluginId'"
+                    )
+                }
+            }
+
+            val baselineGrant = resolveExistingGrantBaseline(pluginId, currentEntry)
+            val diff = PluginGrantStore.computeUpgradeDiff(baselineGrant, bundle.manifest, verifiedSigner)
+            val nextEnabled = computeEnabledAfterChange(
+                existing = currentEntry,
+                defaultEnable = options.enableOnInstall,
+                diff = diff,
+                autoGrantUpgradePermissions = options.autoGrantUpgradePermissions,
+                nextQuarantineReason = preserveSecurityQuarantineOnly(currentEntry?.quarantineReason)
+            )
+            val nextQuarantine = preserveSecurityQuarantineOnly(currentEntry?.quarantineReason)
+            val nextGeneration = slot.nextGeneration
+
+            val journalEntry = PluginActivationJournalEntry(
+                transactionId = UUID.randomUUID().toString(),
+                pluginId = pluginId,
+                action = PluginInstallAction.ROLLED_BACK,
+                status = PluginActivationJournalStatus.PREPARED,
+                previousActiveGeneration = slot.active?.generation,
+                previousPackageSha256 = slot.active?.packageSha256,
+                targetGeneration = nextGeneration,
+                targetVersionCode = bundle.manifest.versionCode,
+                targetPackageSha256 = bundle.packageSha256,
+                targetEnabled = nextEnabled,
+                targetRelativePackagePath = targetRecord.relativePackagePath,
+                createdAtMs = System.currentTimeMillis()
+            )
+            generationStore.writeJournal(journalEntry)
+
+            val nextEntries = indexDoc.entries.filterNot { it.pluginId == pluginId } + PluginIndexEntry(
+                pluginId = pluginId,
                 versionCode = bundle.manifest.versionCode,
                 versionName = bundle.manifest.versionName,
                 tier = bundle.manifest.tier,
-                enabled = enableOnInstall,
+                enabled = nextEnabled,
                 packageSha256 = bundle.packageSha256,
-                publicKeySha256 = bundle.manifest.publicKeySha256,
+                publicKeySha256 = verifiedSigner,
                 permissions = bundle.manifest.permissions,
-                quarantineReason = null
+                quarantineReason = nextQuarantine
             )
+            writeIndexDocumentLocked(
+                PluginIndexDocument(
+                    schemaVersion = PluginIndexCodec.CURRENT_SCHEMA_VERSION,
+                    revision = nextRevision(indexDoc.revision),
+                    entries = nextEntries.sortedBy { it.pluginId }
+                )
+            )
+
+            grantStore.applyUpgradeGrant(
+                manifest = bundle.manifest,
+                packageSha256 = bundle.packageSha256,
+                verifiedSignerSha256 = verifiedSigner,
+                grantAdded = options.autoGrantUpgradePermissions
+            )
+
+            val promoted = PluginGenerationRecord(
+                pluginId = pluginId,
+                generation = nextGeneration,
+                versionCode = bundle.manifest.versionCode,
+                versionName = bundle.manifest.versionName,
+                tier = bundle.manifest.tier,
+                packageSha256 = bundle.packageSha256,
+                verifiedSignerSha256 = verifiedSigner,
+                relativePackagePath = targetRecord.relativePackagePath,
+                state = PluginGenerationState.ACTIVE,
+                enabledOnCommit = nextEnabled,
+                createdAtMs = System.currentTimeMillis()
+            )
+            val retiredPrior = slot.active
+                ?.takeIf { it.packageSha256 != targetRecord.packageSha256 }
+                ?.copy(state = PluginGenerationState.RETIRED)
+            val remainingHistory = slot.history
+                .filterNot { it.packageSha256 == targetRecord.packageSha256 }
+                .let { list -> if (retiredPrior != null) listOf(retiredPrior) + list else list }
+                .take(PluginGenerationsDocument.MAX_HISTORY_PER_PLUGIN)
+            val nextSlot = PluginGenerationSlot(
+                pluginId = pluginId,
+                nextGeneration = nextGeneration + 1L,
+                active = promoted,
+                candidate = slot.candidate,
+                history = Collections.unmodifiableList(remainingHistory)
+            )
+            generationStore.writeGenerations(
+                PluginGenerationsDocument(
+                    schemaVersion = PluginGenerationsDocument.CURRENT_SCHEMA_VERSION,
+                    revision = nextRevision(genDoc.revision),
+                    slots = Collections.unmodifiableMap(genDoc.slots + (pluginId to nextSlot))
+                )
+            )
+            generationStore.clearJournal()
+
+            PluginInstallOutcome(
+                pluginId = pluginId,
+                manifest = bundle.manifest,
+                packageSha256 = bundle.packageSha256,
+                verifiedSignerKeyId = bundle.verifiedSignerKeyId,
+                verifiedSignerSha256 = verifiedSigner,
+                generation = nextGeneration,
+                action = PluginInstallAction.ROLLED_BACK,
+                enabledAfterAction = nextEnabled,
+                requiresReauthorization = diff.requiresReauthorization && !options.autoGrantUpgradePermissions,
+                permissionDiff = diff
+            )
+        }
+    }
+
+    private fun commitVerifiedBundleLocked(
+        bundle: VerifiedBilpBundle,
+        options: PluginInstallOptions,
+        isCandidateCommit: Boolean,
+        streamOpener: () -> InputStream
+    ): PluginInstallOutcome {
+        val pluginId = bundle.manifest.id
+        val verifiedSigner = bundle.verifiedPublicKeySha256?.lowercase(Locale.ROOT)
+        enforceRevocationAdmissionLocked(
+            pluginId = pluginId,
+            versionCode = bundle.manifest.versionCode,
+            packageSha256 = bundle.packageSha256,
+            verifiedSignerSha256 = verifiedSigner
+        )
+
+        val current = readIndexDocumentStrictLocked()
+        val existing = current.entries.firstOrNull { it.pluginId == pluginId }
+        val genDoc = generationStore.readGenerationsStrict()
+        val slot = genDoc.slots[pluginId] ?: PluginGenerationSlot(pluginId = pluginId)
+
+        if (existing != null) {
+            validateUpgradeCompatibilityLocked(
+                existing = existing,
+                incoming = bundle,
+                allowIdentityMigration = options.allowIdentityMigration,
+                allowSameVersionSameHash = true
+            )
+            if (existing.versionCode == bundle.manifest.versionCode &&
+                existing.packageSha256 == bundle.packageSha256
+            ) {
+                // 幂等重装：若磁盘尚未迁移至多代目录，则仅补写不可变副本，绝不改变 enabled / quarantine / index revision。
+                val packagesDir = ensurePackagesDir()
+                val targetImmutable = resolveImmutablePackageFileLocked(
+                    packagesDir = packagesDir,
+                    pluginId = pluginId,
+                    versionCode = bundle.manifest.versionCode,
+                    packageSha256 = bundle.packageSha256
+                )
+                if (targetImmutable == null || !SecurePayloadStore.isSafeRegularFile(targetImmutable)) {
+                    writeImmutablePackageLocked(
+                        pluginId = pluginId,
+                        versionCode = bundle.manifest.versionCode,
+                        packageSha256 = bundle.packageSha256,
+                        streamOpener = streamOpener
+                    )
+                }
+                return PluginInstallOutcome(
+                    pluginId = pluginId,
+                    manifest = bundle.manifest,
+                    packageSha256 = bundle.packageSha256,
+                    verifiedSignerKeyId = bundle.verifiedSignerKeyId,
+                    verifiedSignerSha256 = verifiedSigner,
+                    generation = slot.active?.generation ?: 1L,
+                    action = PluginInstallAction.IDEMPOTENT_NOOP,
+                    enabledAfterAction = existing.enabled,
+                    requiresReauthorization = false,
+                    permissionDiff = null
+                )
+            }
+        }
+
+        val action = if (existing == null) PluginInstallAction.INSTALLED else PluginInstallAction.UPGRADED
+        val diff: PluginPermissionUpgradeDiff?
+        val nextQuarantine: PluginQuarantineReason?
+        val nextEnabled: Boolean
+
+        if (existing == null) {
+            diff = null
+            nextQuarantine = null
+            nextEnabled = options.enableOnInstall
+        } else {
+            val baselineGrant = resolveExistingGrantBaseline(pluginId, existing)
+            diff = PluginGrantStore.computeUpgradeDiff(
+                existing = baselineGrant,
+                incomingManifest = bundle.manifest,
+                incomingVerifiedSignerSha256 = verifiedSigner,
+                trustedPreviousSignerSha256 = bundle.verifiedRotationProof?.previousPublicKeySha256
+            )
+            nextQuarantine = preserveSecurityQuarantineOnly(existing.quarantineReason)
+            nextEnabled = computeEnabledAfterChange(
+                existing = existing,
+                defaultEnable = options.enableOnInstall,
+                diff = diff,
+                autoGrantUpgradePermissions = options.autoGrantUpgradePermissions,
+                nextQuarantineReason = nextQuarantine
+            )
+        }
+
+        val relPath = writeImmutablePackageLocked(
+            pluginId = pluginId,
+            versionCode = bundle.manifest.versionCode,
+            packageSha256 = bundle.packageSha256,
+            streamOpener = streamOpener
+        )
+        val targetGeneration = if (isCandidateCommit && slot.candidate?.packageSha256 == bundle.packageSha256) {
+            slot.candidate.generation
+        } else {
+            slot.nextGeneration
+        }
+
+        val journalEntry = PluginActivationJournalEntry(
+            transactionId = UUID.randomUUID().toString(),
+            pluginId = pluginId,
+            action = action,
+            status = PluginActivationJournalStatus.PREPARED,
+            previousActiveGeneration = slot.active?.generation,
+            previousPackageSha256 = slot.active?.packageSha256,
+            targetGeneration = targetGeneration,
+            targetVersionCode = bundle.manifest.versionCode,
+            targetPackageSha256 = bundle.packageSha256,
+            targetEnabled = nextEnabled,
+            targetRelativePackagePath = relPath,
+            createdAtMs = System.currentTimeMillis()
+        )
+        generationStore.writeJournal(journalEntry)
+
+        val nextEntries = current.entries.filterNot { it.pluginId == pluginId } + PluginIndexEntry(
+            pluginId = pluginId,
+            versionCode = bundle.manifest.versionCode,
+            versionName = bundle.manifest.versionName,
+            tier = bundle.manifest.tier,
+            enabled = nextEnabled,
+            packageSha256 = bundle.packageSha256,
+            publicKeySha256 = verifiedSigner,
+            permissions = bundle.manifest.permissions,
+            quarantineReason = nextQuarantine
+        )
         writeIndexDocumentLocked(
             PluginIndexDocument(
                 schemaVersion = PluginIndexCodec.CURRENT_SCHEMA_VERSION,
@@ -112,20 +635,105 @@ internal class PluginRepository(
                 entries = nextEntries.sortedBy { it.pluginId }
             )
         )
-        bundle
+
+        if (existing == null) {
+            if (nextEnabled) {
+                grantStore.recordGrant(
+                    pluginId = pluginId,
+                    versionCode = bundle.manifest.versionCode,
+                    packageSha256 = bundle.packageSha256,
+                    tier = bundle.manifest.tier,
+                    verifiedSignerSha256 = verifiedSigner,
+                    permissions = bundle.manifest.permissions
+                )
+            }
+        } else {
+            grantStore.applyUpgradeGrant(
+                manifest = bundle.manifest,
+                packageSha256 = bundle.packageSha256,
+                verifiedSignerSha256 = verifiedSigner,
+                grantAdded = options.autoGrantUpgradePermissions,
+                trustedPreviousSignerSha256 = bundle.verifiedRotationProof?.previousPublicKeySha256
+            )
+        }
+
+        val promotedRecord = PluginGenerationRecord(
+            pluginId = pluginId,
+            generation = targetGeneration,
+            versionCode = bundle.manifest.versionCode,
+            versionName = bundle.manifest.versionName,
+            tier = bundle.manifest.tier,
+            packageSha256 = bundle.packageSha256,
+            verifiedSignerSha256 = verifiedSigner,
+            relativePackagePath = relPath,
+            state = PluginGenerationState.ACTIVE,
+            enabledOnCommit = nextEnabled,
+            createdAtMs = System.currentTimeMillis()
+        )
+        val nextHistory = buildUpdatedHistory(slot.active, slot.history, bundle.packageSha256)
+        val nextCandidate = if (slot.candidate?.packageSha256 == bundle.packageSha256) null else slot.candidate
+        val nextSlot = PluginGenerationSlot(
+            pluginId = pluginId,
+            nextGeneration = maxOf(slot.nextGeneration, targetGeneration + 1L),
+            active = promotedRecord,
+            candidate = nextCandidate,
+            history = nextHistory
+        )
+        val updatedGenDoc = PluginGenerationsDocument(
+            schemaVersion = PluginGenerationsDocument.CURRENT_SCHEMA_VERSION,
+            revision = nextRevision(genDoc.revision),
+            slots = Collections.unmodifiableMap(genDoc.slots + (pluginId to nextSlot))
+        )
+        generationStore.writeGenerations(updatedGenDoc)
+        revocationStore.recordSeenVersion(pluginId, bundle.manifest.versionCode)
+        bundle.verifiedRotationProof?.let { proof ->
+            revocationStore.raiseMinSafeVersion(pluginId, proof.minSafeVersionCode)
+        }
+        pruneUnreferencedImmutablePackagesLocked(pluginId, nextSlot)
+        deleteLegacyFlatFileIfPresentLocked(pluginId)
+        generationStore.clearJournal()
+
+        return PluginInstallOutcome(
+            pluginId = pluginId,
+            manifest = bundle.manifest,
+            packageSha256 = bundle.packageSha256,
+            verifiedSignerKeyId = bundle.verifiedSignerKeyId,
+            verifiedSignerSha256 = verifiedSigner,
+            generation = targetGeneration,
+            action = action,
+            enabledAfterAction = nextEnabled,
+            requiresReauthorization = diff != null && diff.requiresReauthorization && !options.autoGrantUpgradePermissions,
+            permissionDiff = diff
+        )
     }
 
     fun uninstall(pluginId: String): Boolean = withRepoLock(createLockDir = true) {
         if (!isValidPluginId(pluginId)) return@withRepoLock false
-        val current = readIndexDocumentLocked()
+        recoverPendingJournalLocked()
+        val current = readIndexDocumentStrictLocked()
         val removedFromIndex = current.entries.any { it.pluginId == pluginId }
+
         val packagesDir = ensurePackagesDir()
-        val pkgFile = resolveSafePackageFileLocked(packagesDir, pluginId) ?: return@withRepoLock false
-        val deletedFile = if (SecurePayloadStore.isSafeRegularFile(pkgFile)) {
-            runCatching { Files.deleteIfExists(pkgFile.toPath()) }.getOrDefault(false)
-        } else {
-            false
+        var deletedFiles = false
+        resolveLegacyPackageFileLocked(packagesDir, pluginId)?.let { legacy ->
+            if (SecurePayloadStore.isSafeRegularFile(legacy)) {
+                deletedFiles = runCatching { Files.deleteIfExists(legacy.toPath()) }.getOrDefault(false) || deletedFiles
+            }
         }
+        val pluginGenDir = File(packagesDir, pluginId)
+        if (Files.exists(pluginGenDir.toPath(), NOFOLLOW_LINKS)) {
+            if (SecurePayloadStore.isSafeDirectory(pluginGenDir, expectedParent = packagesDir)) {
+                pluginGenDir.listFiles()?.forEach { child ->
+                    if (!Files.isSymbolicLink(child.toPath()) && SecurePayloadStore.isSafeRegularFile(child)) {
+                        if (runCatching { Files.deleteIfExists(child.toPath()) }.getOrDefault(false)) {
+                            deletedFiles = true
+                        }
+                    }
+                }
+                runCatching { Files.deleteIfExists(pluginGenDir.toPath()) }
+            }
+        }
+
         if (removedFromIndex) {
             writeIndexDocumentLocked(
                 PluginIndexDocument(
@@ -135,15 +743,45 @@ internal class PluginRepository(
                 )
             )
         }
-        removedFromIndex || deletedFile
+        val genDoc = generationStore.readGenerationsStrict()
+        if (genDoc.slots.containsKey(pluginId)) {
+            generationStore.writeGenerations(
+                PluginGenerationsDocument(
+                    schemaVersion = PluginGenerationsDocument.CURRENT_SCHEMA_VERSION,
+                    revision = nextRevision(genDoc.revision),
+                    slots = Collections.unmodifiableMap(genDoc.slots - pluginId)
+                )
+            )
+        }
+        // 清理授予的权限记录，但绝不清除 revocationStore 中的撤销 tombstone 与反回放记录。
+        grantStore.revokeGrant(pluginId)
+        removedFromIndex || deletedFiles
     }
 
     fun setEnabled(pluginId: String, enabled: Boolean): Boolean = withRepoLock(createLockDir = true) {
         if (!isValidPluginId(pluginId)) return@withRepoLock false
-        val current = readIndexDocumentLocked()
+        recoverPendingJournalLocked()
+        val current = readIndexDocumentStrictLocked()
         val target = current.entries.firstOrNull { it.pluginId == pluginId } ?: return@withRepoLock false
-        if (enabled && target.quarantineReason != null) {
-            return@withRepoLock false
+        if (enabled) {
+            if (target.quarantineReason != null) return@withRepoLock false
+            val admission = revocationStore.evaluateAdmission(
+                pluginId = target.pluginId,
+                versionCode = target.versionCode,
+                packageSha256 = target.packageSha256,
+                verifiedSignerSha256 = target.publicKeySha256
+            )
+            if (admission is RevocationCheckResult.Blocked) return@withRepoLock false
+            val requiredClosure = PluginGrantStore.expandPermissionClosure(target.permissions)
+            if (requiredClosure.isNotEmpty()) {
+                val grant = grantStore.grantFor(pluginId) ?: return@withRepoLock false
+                if (grant.verifiedSignerSha256 != target.publicKeySha256?.lowercase(Locale.ROOT) ||
+                    grant.tier != target.tier ||
+                    !requiredClosure.all { it in grant.grantedPermissions }
+                ) {
+                    return@withRepoLock false
+                }
+            }
         }
         if (target.enabled == enabled) return@withRepoLock true
         val updated = current.entries.map { entry ->
@@ -159,9 +797,82 @@ internal class PluginRepository(
         true
     }
 
+    fun authorizeAndEnable(
+        pluginId: String,
+        hostVersionCode: Long,
+        apiLevel: Int = PluginApiVersion.CURRENT_API_LEVEL
+    ): Result<PluginIndexEntry> = runCatching {
+        withRepoLock(createLockDir = true) {
+            require(isValidPluginId(pluginId)) { "Invalid pluginId '$pluginId'" }
+            recoverPendingJournalLocked()
+            val current = readIndexDocumentStrictLocked()
+            val entry = current.entries.firstOrNull { it.pluginId == pluginId }
+                ?: throw IllegalStateException("Plugin '$pluginId' is not installed")
+            if (entry.quarantineReason != null) {
+                throw PluginInstallRejectedException(
+                    PluginInstallRejectReason.REVOKED_PLUGIN,
+                    "Quarantined plugin '$pluginId' cannot be enabled without clearing quarantine"
+                )
+            }
+            enforceRevocationAdmissionLocked(
+                pluginId = entry.pluginId,
+                versionCode = entry.versionCode,
+                packageSha256 = entry.packageSha256,
+                verifiedSignerSha256 = entry.publicKeySha256
+            )
+            val pkgFile = resolveVerifiedEntryFileLocked(entry)
+                ?: throw BilpVerifyException(
+                    PluginQuarantineReason.INVALID_PACKAGE,
+                    "Missing or tampered package file"
+                )
+            val verified = BilpPackageVerifier.verify(
+                packageFile = pkgFile,
+                hostVersionCode = hostVersionCode,
+                signerRegistry = signerRegistry,
+                apiLevel = apiLevel,
+                allowExternalSelfSigned = allowExternalSelfSigned,
+                revokedSignerSha256 = currentRevokedSigners()
+            )
+            if (verified.packageSha256 != entry.packageSha256) {
+                throw BilpVerifyException(
+                    PluginQuarantineReason.SIGNATURE_MISMATCH,
+                    "Package sha256 mismatch while authorizing '$pluginId'"
+                )
+            }
+            val verifiedSigner = verified.verifiedPublicKeySha256?.lowercase(Locale.ROOT)
+            if (verifiedSigner != entry.publicKeySha256?.lowercase(Locale.ROOT)) {
+                throw PluginInstallRejectedException(
+                    PluginInstallRejectReason.SIGNER_MISMATCH,
+                    "Verified signer mismatch while authorizing '$pluginId'"
+                )
+            }
+            grantStore.recordGrant(
+                pluginId = pluginId,
+                versionCode = verified.manifest.versionCode,
+                packageSha256 = verified.packageSha256,
+                tier = verified.manifest.tier,
+                verifiedSignerSha256 = verifiedSigner,
+                permissions = verified.manifest.permissions
+            )
+            val nextEntry = if (entry.enabled) entry else entry.copy(enabled = true)
+            if (!entry.enabled) {
+                val updated = current.entries.map { if (it.pluginId == pluginId) nextEntry else it }
+                writeIndexDocumentLocked(
+                    PluginIndexDocument(
+                        schemaVersion = PluginIndexCodec.CURRENT_SCHEMA_VERSION,
+                        revision = nextRevision(current.revision),
+                        entries = updated
+                    )
+                )
+            }
+            nextEntry
+        }
+    }
+
     fun markQuarantined(pluginId: String, reason: PluginQuarantineReason): Boolean = withRepoLock(createLockDir = true) {
         if (!isValidPluginId(pluginId)) return@withRepoLock false
-        val current = readIndexDocumentLocked()
+        recoverPendingJournalLocked()
+        val current = readIndexDocumentStrictLocked()
         if (current.entries.none { it.pluginId == pluginId }) return@withRepoLock false
         val updated = current.entries.map { entry ->
             if (entry.pluginId == pluginId) {
@@ -180,38 +891,466 @@ internal class PluginRepository(
         true
     }
 
+    fun clearFaultQuarantine(
+        pluginId: String,
+        hostVersionCode: Long,
+        enableAfterClear: Boolean = true,
+        apiLevel: Int = PluginApiVersion.CURRENT_API_LEVEL
+    ): Result<PluginIndexEntry> = runCatching {
+        withRepoLock(createLockDir = true) {
+            require(isValidPluginId(pluginId)) { "Invalid pluginId '$pluginId'" }
+            recoverPendingJournalLocked()
+            val current = readIndexDocumentStrictLocked()
+            val entry = current.entries.firstOrNull { it.pluginId == pluginId }
+                ?: throw IllegalStateException("Plugin '$pluginId' is not installed")
+            if (entry.quarantineReason != null && entry.quarantineReason !in RECOVERABLE_FAULT_REASONS) {
+                throw PluginInstallRejectedException(
+                    PluginInstallRejectReason.REVOKED_PLUGIN,
+                    "Security quarantine '${entry.quarantineReason}' cannot be cleared as fault"
+                )
+            }
+            enforceRevocationAdmissionLocked(
+                pluginId = entry.pluginId,
+                versionCode = entry.versionCode,
+                packageSha256 = entry.packageSha256,
+                verifiedSignerSha256 = entry.publicKeySha256
+            )
+            val pkgFile = resolveVerifiedEntryFileLocked(entry)
+                ?: throw BilpVerifyException(PluginQuarantineReason.INVALID_PACKAGE, "Missing or tampered package file")
+            val verified = BilpPackageVerifier.verify(
+                packageFile = pkgFile,
+                hostVersionCode = hostVersionCode,
+                signerRegistry = signerRegistry,
+                apiLevel = apiLevel,
+                allowExternalSelfSigned = allowExternalSelfSigned,
+                revokedSignerSha256 = currentRevokedSigners()
+            )
+            if (verified.packageSha256 != entry.packageSha256) {
+                throw BilpVerifyException(
+                    PluginQuarantineReason.SIGNATURE_MISMATCH,
+                    "Package sha256 mismatch while clearing quarantine"
+                )
+            }
+            val nextEntry = entry.copy(
+                enabled = enableAfterClear,
+                quarantineReason = null
+            )
+            val updated = current.entries.map { if (it.pluginId == pluginId) nextEntry else it }
+            writeIndexDocumentLocked(
+                PluginIndexDocument(
+                    schemaVersion = PluginIndexCodec.CURRENT_SCHEMA_VERSION,
+                    revision = nextRevision(current.revision),
+                    entries = updated
+                )
+            )
+            nextEntry
+        }
+    }
+
+    fun revokePlugin(
+        pluginId: String,
+        source: PluginRevocationSource,
+        reason: PluginQuarantineReason = PluginQuarantineReason.PERMISSION_DENIED,
+        evidenceCode: PluginMaliciousEvidenceCode? = null,
+        revokeActivePackageHash: Boolean = false
+    ) = withRepoLock(createLockDir = true) {
+        require(isValidPluginId(pluginId)) { "Invalid pluginId '$pluginId'" }
+        recoverPendingJournalLocked()
+        val current = readIndexDocumentStrictLocked()
+        val entry = current.entries.firstOrNull { it.pluginId == pluginId }
+        revocationStore.revokePlugin(
+            pluginId = pluginId,
+            signerSha256 = entry?.publicKeySha256,
+            packageSha256 = entry?.packageSha256,
+            source = source,
+            reason = reason,
+            evidenceCode = evidenceCode
+        )
+        if (revokeActivePackageHash && entry != null) {
+            revocationStore.revokePackage(
+                packageSha256 = entry.packageSha256,
+                pluginId = pluginId,
+                signerSha256 = entry.publicKeySha256,
+                source = source,
+                reason = reason,
+                evidenceCode = evidenceCode,
+                enqueueOutbox = false
+            )
+        }
+        grantStore.revokeGrant(pluginId)
+        if (entry != null) {
+            val updated = current.entries.map { item ->
+                if (item.pluginId == pluginId) item.copy(enabled = false, quarantineReason = reason) else item
+            }
+            writeIndexDocumentLocked(
+                PluginIndexDocument(
+                    schemaVersion = PluginIndexCodec.CURRENT_SCHEMA_VERSION,
+                    revision = nextRevision(current.revision),
+                    entries = updated
+                )
+            )
+        }
+    }
+
+    fun revokePublisher(
+        signerSha256: String,
+        source: PluginRevocationSource,
+        reason: PluginQuarantineReason = PluginQuarantineReason.SIGNATURE_MISMATCH,
+        evidenceCode: PluginMaliciousEvidenceCode? = null
+    ) = withRepoLock(createLockDir = true) {
+        val normalizedSigner = signerSha256.trim().lowercase(Locale.ROOT)
+        recoverPendingJournalLocked()
+        revocationStore.revokeSigner(
+            signerSha256 = normalizedSigner,
+            source = source,
+            reason = reason,
+            evidenceCode = evidenceCode
+        )
+        grantStore.revokeBySigner(normalizedSigner)
+        val current = readIndexDocumentStrictLocked()
+        var touched = false
+        val updated = current.entries.map { item ->
+            if (item.publicKeySha256?.lowercase(Locale.ROOT) == normalizedSigner) {
+                touched = true
+                item.copy(enabled = false, quarantineReason = reason)
+            } else {
+                item
+            }
+        }
+        if (touched) {
+            writeIndexDocumentLocked(
+                PluginIndexDocument(
+                    schemaVersion = PluginIndexCodec.CURRENT_SCHEMA_VERSION,
+                    revision = nextRevision(current.revision),
+                    entries = updated
+                )
+            )
+        }
+    }
+
     fun exportIndexDocument(): PluginIndexDocument = withRepoLock(createLockDir = false) {
-        readIndexDocumentLocked()
+        readIndexDocumentStrictLocked()
+    }
+
+    fun exportGenerationsDocument(): PluginGenerationsDocument = withRepoLock(createLockDir = false) {
+        recoverPendingJournalLocked()
+        generationStore.readGenerationsStrict()
+    }
+
+    fun recoverPendingTransactions() = withRepoLock(createLockDir = false) {
+        recoverPendingJournalLocked()
     }
 
     fun exportIndexJson(): String = PluginIndexCodec.encodeJson(exportIndexDocument())
 
     fun currentRemoteDigest(): String = PluginIndexCodec.expectedRemoteDigest(exportIndexDocument())
 
+    fun installedPackageFile(pluginId: String): File? = withRepoLock(createLockDir = false) {
+        if (!isValidPluginId(pluginId)) return@withRepoLock null
+        val doc = readIndexDocumentStrictLocked()
+        val entry = doc.entries.firstOrNull { it.pluginId == pluginId } ?: return@withRepoLock null
+        resolveVerifiedEntryFileLocked(entry)
+    }
+
+    fun exportablePackageFile(pluginId: String): Pair<PluginIndexEntry, File>? = withRepoLock(createLockDir = false) {
+        if (!isValidPluginId(pluginId)) return@withRepoLock null
+        val doc = readIndexDocumentStrictLocked()
+        val entry = doc.entries.firstOrNull { it.pluginId == pluginId } ?: return@withRepoLock null
+        if (entry.quarantineReason != null) return@withRepoLock null
+        val admission = revocationStore.evaluateAdmission(
+            pluginId = entry.pluginId,
+            versionCode = entry.versionCode,
+            packageSha256 = entry.packageSha256,
+            verifiedSignerSha256 = entry.publicKeySha256
+        )
+        if (admission is RevocationCheckResult.Blocked) return@withRepoLock null
+        val file = resolveVerifiedEntryFileLocked(entry) ?: return@withRepoLock null
+        entry to file
+    }
+
     fun verifiedPackageFile(pluginId: String): File? = withRepoLock(createLockDir = false) {
         if (!isValidPluginId(pluginId)) return@withRepoLock null
-        val doc = readIndexDocumentLocked()
+        val doc = readIndexDocumentStrictLocked()
         val entry = doc.entries.firstOrNull { it.pluginId == pluginId } ?: return@withRepoLock null
         if (!entry.enabled || entry.quarantineReason != null) return@withRepoLock null
-
-        val baseDir = existingSafeBaseDirLocked() ?: return@withRepoLock null
-        val packagesDir = File(baseDir, PACKAGES_DIR_NAME)
-        if (!SecurePayloadStore.isSafeDirectory(packagesDir)) return@withRepoLock null
-        val target = resolveSafePackageFileLocked(packagesDir, pluginId) ?: return@withRepoLock null
-        if (!SecurePayloadStore.isSafeRegularFile(target)) return@withRepoLock null
-
-        val actual = runCatching {
-            Files.newInputStream(target.toPath(), NOFOLLOW_LINKS).use { input ->
-                SecurePayloadStore.digestStream(input, maxBytes = BilpPackageVerifier.MAX_PACKAGE_FILE_BYTES)
-            }
-        }.getOrNull() ?: return@withRepoLock null
-        if (actual.sha256 != entry.packageSha256) return@withRepoLock null
-        target
+        val admission = revocationStore.evaluateAdmission(
+            pluginId = entry.pluginId,
+            versionCode = entry.versionCode,
+            packageSha256 = entry.packageSha256,
+            verifiedSignerSha256 = entry.publicKeySha256
+        )
+        if (admission is RevocationCheckResult.Blocked) return@withRepoLock null
+        resolveVerifiedEntryFileLocked(entry)
     }
 
     fun openVerifiedPackageStream(pluginId: String): InputStream? = withRepoLock(createLockDir = false) {
         val file = verifiedPackageFile(pluginId) ?: return@withRepoLock null
         runCatching { Files.newInputStream(file.toPath(), NOFOLLOW_LINKS) }.getOrNull()
+    }
+
+    private fun resolveVerifiedEntryFileLocked(entry: PluginIndexEntry): File? {
+        val packagesDir = existingSafePackagesDirLocked() ?: return null
+        val candidates = listOfNotNull(
+            resolveImmutablePackageFileLocked(packagesDir, entry.pluginId, entry.versionCode, entry.packageSha256),
+            resolveLegacyPackageFileLocked(packagesDir, entry.pluginId)
+        )
+        for (candidate in candidates) {
+            if (!SecurePayloadStore.isSafeRegularFile(candidate)) continue
+            val actual = runCatching {
+                Files.newInputStream(candidate.toPath(), NOFOLLOW_LINKS).use { input ->
+                    SecurePayloadStore.digestStream(input, maxBytes = BilpPackageBudgets.MAX_V2_PACKAGE_BYTES)
+                }
+            }.getOrNull() ?: continue
+            if (actual.sha256 == entry.packageSha256) {
+                return candidate
+            }
+        }
+        return null
+    }
+
+    private fun currentRevokedSigners(): Set<String> =
+        revocationStore.readDocument().revokedSignerKeyHashes.keys
+
+    private fun enforceRevocationAdmissionLocked(
+        pluginId: String,
+        versionCode: Int,
+        packageSha256: String,
+        verifiedSignerSha256: String?
+    ) {
+        when (val result = revocationStore.evaluateAdmission(pluginId, versionCode, packageSha256, verifiedSignerSha256)) {
+            is RevocationCheckResult.Allowed -> Unit
+            is RevocationCheckResult.Blocked -> throw PluginInstallRejectedException(result.rejectReason, result.detail)
+        }
+    }
+
+    private fun validateUpgradeCompatibilityLocked(
+        existing: PluginIndexEntry,
+        incoming: VerifiedBilpBundle,
+        allowIdentityMigration: Boolean,
+        allowSameVersionSameHash: Boolean
+    ) {
+        val pluginId = incoming.manifest.id
+        if (incoming.manifest.versionCode == existing.versionCode) {
+            if (incoming.packageSha256 == existing.packageSha256 && allowSameVersionSameHash) {
+                return
+            }
+            throw PluginInstallRejectedException(
+                PluginInstallRejectReason.SAME_VERSION_DIFFERENT_PACKAGE,
+                "Same versionCode=${existing.versionCode} with different package digest for '$pluginId'"
+            )
+        }
+        if (incoming.manifest.versionCode < existing.versionCode) {
+            throw PluginInstallRejectedException(
+                PluginInstallRejectReason.DOWNGRADE_REJECTED,
+                "Downgrade rejected for '$pluginId': ${incoming.manifest.versionCode} < ${existing.versionCode}"
+            )
+        }
+        if (existing.tier != incoming.manifest.tier && !allowIdentityMigration) {
+            throw PluginInstallRejectedException(
+                PluginInstallRejectReason.TIER_MISMATCH,
+                "Tier change from ${existing.tier} to ${incoming.manifest.tier} requires explicit migration"
+            )
+        }
+        val existingSigner = existing.publicKeySha256?.lowercase(Locale.ROOT)
+        val incomingSigner = incoming.verifiedPublicKeySha256?.lowercase(Locale.ROOT)
+        val validRotationContinuity = incoming.verifiedRotationProof?.let { proof ->
+            existingSigner != null &&
+                proof.previousPublicKeySha256.equals(existingSigner, ignoreCase = true) &&
+                proof.newPublicKeySha256.equals(incomingSigner, ignoreCase = true) &&
+                incoming.manifest.versionCode >= proof.minSafeVersionCode
+        } == true
+        if (existingSigner != incomingSigner && !validRotationContinuity && !allowIdentityMigration) {
+            throw PluginInstallRejectedException(
+                PluginInstallRejectReason.SIGNER_MISMATCH,
+                "Signer continuity broken for '$pluginId'"
+            )
+        }
+    }
+
+    private fun resolveExistingGrantBaseline(
+        pluginId: String,
+        existing: PluginIndexEntry?
+    ): PluginPermissionGrantRecord? {
+        grantStore.grantFor(pluginId)?.let { return it }
+        val legacy = existing ?: return null
+        return PluginPermissionGrantRecord(
+            pluginId = pluginId,
+            versionCode = legacy.versionCode,
+            packageSha256 = legacy.packageSha256,
+            tier = legacy.tier,
+            verifiedSignerSha256 = legacy.publicKeySha256?.lowercase(Locale.ROOT),
+            grantedPermissions = PluginGrantStore.expandPermissionClosure(legacy.permissions)
+        )
+    }
+
+    private fun preserveSecurityQuarantineOnly(reason: PluginQuarantineReason?): PluginQuarantineReason? =
+        reason?.takeIf { it !in RECOVERABLE_FAULT_REASONS }
+
+    private fun computeEnabledAfterChange(
+        existing: PluginIndexEntry?,
+        defaultEnable: Boolean,
+        diff: PluginPermissionUpgradeDiff,
+        autoGrantUpgradePermissions: Boolean,
+        nextQuarantineReason: PluginQuarantineReason?
+    ): Boolean {
+        if (nextQuarantineReason != null) return false
+        val baseEnabled = existing?.enabled ?: defaultEnable
+        if (!baseEnabled) return false
+        if (diff.requiresReauthorization && !autoGrantUpgradePermissions) return false
+        return true
+    }
+
+    private fun buildUpdatedHistory(
+        previousActive: PluginGenerationRecord?,
+        existingHistory: List<PluginGenerationRecord>,
+        promotedSha256: String
+    ): List<PluginGenerationRecord> {
+        val demoted = previousActive
+            ?.takeIf { it.packageSha256 != promotedSha256 }
+            ?.copy(state = PluginGenerationState.PREVIOUS_GOOD)
+        val filtered = existingHistory.filter {
+            it.packageSha256 != promotedSha256 && it.packageSha256 != previousActive?.packageSha256
+        }
+        return Collections.unmodifiableList(
+            ((listOfNotNull(demoted) + filtered)).take(PluginGenerationsDocument.MAX_HISTORY_PER_PLUGIN)
+        )
+    }
+
+    private fun writeImmutablePackageLocked(
+        pluginId: String,
+        versionCode: Int,
+        packageSha256: String,
+        streamOpener: () -> InputStream
+    ): String {
+        val packagesDir = ensurePackagesDir()
+        val pluginDir = SecurePayloadStore.prepareDirectory(
+            root = packagesDir,
+            relativePath = pluginId,
+            enforcePermissions = enforcePosixPermissions
+        ).getOrElse { err ->
+            throw PluginInstallRejectedException(
+                PluginInstallRejectReason.UNSAFE_PATH,
+                "Failed to prepare generation package dir for '$pluginId': ${err.message}"
+            )
+        }
+        val fileName = immutableFileName(versionCode, packageSha256)
+        val target = resolveImmutablePackageFileLocked(packagesDir, pluginId, versionCode, packageSha256)
+            ?: throw PluginInstallRejectedException(
+                PluginInstallRejectReason.UNSAFE_PATH,
+                "Unsafe immutable package destination for '$pluginId'"
+            )
+        val expectedSize = streamOpener().use { input ->
+            SecurePayloadStore.digestStream(input, maxBytes = BilpPackageBudgets.MAX_V2_PACKAGE_BYTES).size
+        }
+        SecurePayloadStore.installVerified(
+            directory = pluginDir,
+            targetFileName = fileName,
+            expectedSize = expectedSize,
+            expectedSha256 = packageSha256,
+            input = streamOpener,
+            enforcePermissions = enforcePosixPermissions,
+            fileMode = SecurePayloadStore.MODE_FILE_READONLY,
+            publicationLock = repoLock
+        ).getOrThrow()
+        check(target.canonicalFile.toPath().parent == pluginDir.canonicalFile.toPath())
+        return "$pluginId/$fileName"
+    }
+
+    private fun pruneUnreferencedImmutablePackagesLocked(pluginId: String, slot: PluginGenerationSlot) {
+        val packagesDir = existingSafePackagesDirLocked() ?: return
+        val pluginDir = File(packagesDir, pluginId)
+        if (!SecurePayloadStore.isSafeDirectory(pluginDir, expectedParent = packagesDir)) return
+        val retainedNames = buildSet {
+            slot.active?.let { add(immutableFileName(it.versionCode, it.packageSha256)) }
+            slot.candidate?.let { add(immutableFileName(it.versionCode, it.packageSha256)) }
+            slot.history.forEach { add(immutableFileName(it.versionCode, it.packageSha256)) }
+        }
+        pluginDir.listFiles()?.forEach { child ->
+            if (!Files.isSymbolicLink(child.toPath()) &&
+                SecurePayloadStore.isSafeRegularFile(child) &&
+                child.name !in retainedNames
+            ) {
+                runCatching { Files.deleteIfExists(child.toPath()) }
+            }
+        }
+    }
+
+    private fun deleteLegacyFlatFileIfPresentLocked(pluginId: String) {
+        val packagesDir = existingSafePackagesDirLocked() ?: return
+        val legacy = resolveLegacyPackageFileLocked(packagesDir, pluginId) ?: return
+        if (SecurePayloadStore.isSafeRegularFile(legacy)) {
+            runCatching { Files.deleteIfExists(legacy.toPath()) }
+        }
+    }
+
+    private fun recoverPendingJournalLocked() {
+        val journal = generationStore.readJournalStrict() ?: return
+        if (journal.status != PluginActivationJournalStatus.PREPARED) {
+            generationStore.clearJournal()
+            return
+        }
+        val indexDoc = readIndexDocumentStrictLocked()
+        val activeEntry = indexDoc.entries.firstOrNull { it.pluginId == journal.pluginId }
+        val genDoc = generationStore.readGenerationsStrict()
+        val slot = genDoc.slots[journal.pluginId] ?: PluginGenerationSlot(pluginId = journal.pluginId)
+        if (activeEntry != null && activeEntry.packageSha256 == journal.targetPackageSha256) {
+            // 提交点 plugin_index.json 已切换，前滚补齐 plugin_generations.json 与版本下限。
+            val alreadySynced = slot.active?.packageSha256 == journal.targetPackageSha256 &&
+                slot.active.generation == journal.targetGeneration
+            val syncedSlot = if (!alreadySynced) {
+                val promoted = PluginGenerationRecord(
+                    pluginId = journal.pluginId,
+                    generation = journal.targetGeneration,
+                    versionCode = journal.targetVersionCode,
+                    versionName = activeEntry.versionName,
+                    tier = activeEntry.tier,
+                    packageSha256 = journal.targetPackageSha256,
+                    verifiedSignerSha256 = activeEntry.publicKeySha256,
+                    relativePackagePath = journal.targetRelativePackagePath,
+                    state = PluginGenerationState.ACTIVE,
+                    enabledOnCommit = journal.targetEnabled,
+                    createdAtMs = journal.createdAtMs
+                )
+                val nextHistory = if (journal.action == PluginInstallAction.ROLLED_BACK) {
+                    val retiredPrior = slot.active
+                        ?.takeIf { it.packageSha256 != promoted.packageSha256 }
+                        ?.copy(state = PluginGenerationState.RETIRED)
+                    Collections.unmodifiableList(
+                        slot.history
+                            .filterNot { it.packageSha256 == promoted.packageSha256 }
+                            .let { list -> if (retiredPrior != null) listOf(retiredPrior) + list else list }
+                            .take(PluginGenerationsDocument.MAX_HISTORY_PER_PLUGIN)
+                    )
+                } else {
+                    buildUpdatedHistory(slot.active, slot.history, promoted.packageSha256)
+                }
+                val nextCandidate = slot.candidate?.takeUnless { it.packageSha256 == promoted.packageSha256 }
+                PluginGenerationSlot(
+                    pluginId = journal.pluginId,
+                    nextGeneration = maxOf(slot.nextGeneration, journal.targetGeneration + 1L),
+                    active = promoted,
+                    candidate = nextCandidate,
+                    history = nextHistory
+                ).also { nextSlot ->
+                    generationStore.writeGenerations(
+                        PluginGenerationsDocument(
+                            schemaVersion = PluginGenerationsDocument.CURRENT_SCHEMA_VERSION,
+                            revision = nextRevision(genDoc.revision),
+                            slots = Collections.unmodifiableMap(genDoc.slots + (journal.pluginId to nextSlot))
+                        )
+                    )
+                }
+            } else {
+                slot
+            }
+            revocationStore.recordSeenVersion(journal.pluginId, journal.targetVersionCode)
+            pruneUnreferencedImmutablePackagesLocked(journal.pluginId, syncedSlot)
+            deleteLegacyFlatFileIfPresentLocked(journal.pluginId)
+        } else {
+            // 提交点尚未切换：清理未提交前提前写入的不可变包文件。
+            pruneUnreferencedImmutablePackagesLocked(journal.pluginId, slot)
+        }
+        generationStore.clearJournal()
     }
 
     private inline fun <T> withRepoLock(createLockDir: Boolean, block: () -> T): T = repoLock.withLock {
@@ -222,7 +1361,14 @@ internal class PluginRepository(
         val lockDir = if (createLockDir) {
             runCatching { ensureBaseDir() }.getOrNull()
         } else {
-            existingSafeBaseDirLocked()
+            val baseDir = File(rootDir, REPO_DIR_NAME)
+            if (Files.exists(baseDir.toPath(), NOFOLLOW_LINKS) &&
+                SecurePayloadStore.isSafeDirectory(baseDir, expectedParent = rootDir)
+            ) {
+                baseDir
+            } else {
+                null
+            }
         }
         val lockFile = lockDir?.let { File(it, REPO_LOCK_FILE_NAME) }
         var fileChannel: FileChannel? = null
@@ -253,55 +1399,91 @@ internal class PluginRepository(
         }
     }
 
-    private fun existingSafeBaseDirLocked(): File? {
+    private fun existingSafePackagesDirLocked(): File? {
+        val baseDir = existingSafeBaseDirOrNullIfAbsentLocked() ?: return null
+        val packagesDir = File(baseDir, PACKAGES_DIR_NAME)
+        val path = packagesDir.toPath()
+        if (!Files.exists(path, NOFOLLOW_LINKS)) return null
+        return if (SecurePayloadStore.isSafeDirectory(packagesDir, expectedParent = baseDir)) packagesDir else null
+    }
+
+    private fun existingSafeBaseDirOrNullIfAbsentLocked(): File? {
+        if (Files.isSymbolicLink(rootDir.toPath())) {
+            throw PluginIndexCorruptException("Plugin root directory is a symbolic link")
+        }
         val baseDir = File(rootDir, REPO_DIR_NAME)
         val basePath = baseDir.toPath()
+        if (Files.isSymbolicLink(basePath)) {
+            throw PluginIndexCorruptException("Plugin store directory is a symbolic link")
+        }
         if (!Files.exists(basePath, NOFOLLOW_LINKS)) return null
-        if (!SecurePayloadStore.isSafeDirectory(baseDir)) return null
-        val canonicalBase = runCatching { baseDir.canonicalFile.toPath() }.getOrNull() ?: return null
-        if (canonicalBase.parent != canonicalRootPath) return null
+        if (!SecurePayloadStore.isSafeDirectory(baseDir, expectedParent = rootDir)) {
+            throw PluginIndexCorruptException("Unsafe plugin store directory")
+        }
         return baseDir
     }
 
-    private fun resolveSafePackageFileLocked(packagesDir: File, pluginId: String): File? {
-        if (!isValidPluginId(pluginId)) return null
-        if (!SecurePayloadStore.isSafeDirectory(packagesDir)) return null
-        val canonicalDir = runCatching { packagesDir.canonicalFile.toPath() }.getOrNull() ?: return null
-        val target = File(packagesDir, packageFileName(pluginId))
-        val targetPath = target.toPath()
-        if (Files.isSymbolicLink(targetPath)) return null
+    private fun resolveImmutablePackageFileLocked(
+        packagesDir: File,
+        pluginId: String,
+        versionCode: Int,
+        packageSha256: String
+    ): File? {
+        if (!isValidPluginId(pluginId) || versionCode <= 0) return null
+        val pluginDir = File(packagesDir, pluginId)
+        val pluginDirPath = pluginDir.toPath()
+        if (!Files.exists(pluginDirPath, NOFOLLOW_LINKS)) return null
+        if (!SecurePayloadStore.isSafeDirectory(pluginDir, expectedParent = packagesDir)) return null
+        val canonicalDir = runCatching { pluginDir.canonicalFile.toPath() }.getOrNull() ?: return null
+        val target = File(pluginDir, immutableFileName(versionCode, packageSha256))
+        if (Files.isSymbolicLink(target.toPath())) return null
         val canonicalTarget = runCatching { target.canonicalFile.toPath() }.getOrNull() ?: return null
         if (canonicalTarget.parent != canonicalDir) return null
         return target
     }
 
-    private fun readIndexDocumentLocked(): PluginIndexDocument {
-        val baseDir = existingSafeBaseDirLocked()
+    private fun resolveLegacyPackageFileLocked(packagesDir: File, pluginId: String): File? {
+        if (!isValidPluginId(pluginId)) return null
+        if (!SecurePayloadStore.isSafeDirectory(packagesDir)) return null
+        val canonicalDir = runCatching { packagesDir.canonicalFile.toPath() }.getOrNull() ?: return null
+        val target = File(packagesDir, "$pluginId.bilp")
+        if (Files.isSymbolicLink(target.toPath())) return null
+        val canonicalTarget = runCatching { target.canonicalFile.toPath() }.getOrNull() ?: return null
+        if (canonicalTarget.parent != canonicalDir) return null
+        return target
+    }
+
+    private fun readIndexDocumentStrictLocked(): PluginIndexDocument {
+        val baseDir = existingSafeBaseDirOrNullIfAbsentLocked()
             ?: return PluginIndexDocument(revision = 0L, entries = emptyList())
-        val canonicalBase = runCatching { baseDir.canonicalFile.toPath() }.getOrNull()
-            ?: return PluginIndexDocument(revision = 0L, entries = emptyList())
+        val canonicalBase = runCatching { baseDir.canonicalFile.toPath() }.getOrElse { err ->
+            throw PluginIndexCorruptException("Failed to resolve store base directory", err)
+        }
         val indexFile = File(baseDir, INDEX_FILE_NAME)
-        if (!Files.exists(indexFile.toPath(), NOFOLLOW_LINKS)) {
+        val indexPath = indexFile.toPath()
+        if (Files.isSymbolicLink(indexPath)) {
+            throw PluginIndexCorruptException("plugin_index.json is a symbolic link")
+        }
+        if (!Files.exists(indexPath, NOFOLLOW_LINKS)) {
             return PluginIndexDocument(revision = 0L, entries = emptyList())
         }
         val canonicalIndexParent = runCatching { indexFile.canonicalFile.toPath().parent }.getOrNull()
-        if (canonicalIndexParent != canonicalBase) {
-            return PluginIndexDocument(revision = 0L, entries = emptyList())
-        }
-        if (!SecurePayloadStore.isSafeRegularFile(indexFile)) {
-            return PluginIndexDocument(revision = 0L, entries = emptyList())
+        if (canonicalIndexParent != canonicalBase || !SecurePayloadStore.isSafeRegularFile(indexFile)) {
+            throw PluginIndexCorruptException("plugin_index.json has unsafe path or file type")
         }
         val length = indexFile.length()
         if (length <= 0L || length > PluginIndexCodec.MAX_INDEX_JSON_BYTES.toLong()) {
-            return PluginIndexDocument(revision = 0L, entries = emptyList())
+            throw PluginIndexCorruptException("plugin_index.json length out of bounds: $length")
         }
-        val raw = runCatching {
-            Files.newInputStream(indexFile.toPath(), NOFOLLOW_LINKS).use { input ->
+        val raw = try {
+            Files.newInputStream(indexPath, NOFOLLOW_LINKS).use { input ->
                 String(input.readBytes(), Charsets.UTF_8)
             }
-        }.getOrNull() ?: return PluginIndexDocument(revision = 0L, entries = emptyList())
+        } catch (err: Throwable) {
+            throw PluginIndexCorruptException("Failed to read plugin_index.json: ${err.message}", err)
+        }
         return PluginIndexCodec.decodeJson(raw)
-            ?: PluginIndexDocument(revision = 0L, entries = emptyList())
+            ?: throw PluginIndexCorruptException("Malformed or unsupported plugin_index.json")
     }
 
     private fun writeIndexDocumentLocked(doc: PluginIndexDocument) {
@@ -312,7 +1494,8 @@ internal class PluginRepository(
             target = indexFile,
             bytes = encodedBytes,
             enforcePermissions = enforcePosixPermissions,
-            fileMode = SecurePayloadStore.MODE_FILE_READONLY
+            fileMode = SecurePayloadStore.MODE_FILE_READONLY,
+            publicationLock = repoLock
         ).getOrThrow()
     }
 
@@ -343,10 +1526,8 @@ internal class PluginRepository(
         return packagesDir
     }
 
-    private fun packageFileName(pluginId: String): String {
-        require(isValidPluginId(pluginId)) { "Invalid pluginId '$pluginId'" }
-        return "$pluginId.bilp"
-    }
+    private fun immutableFileName(versionCode: Int, packageSha256: String): String =
+        "$versionCode-${packageSha256.lowercase(Locale.ROOT)}.bilp"
 
     private fun isValidPluginId(pluginId: String): Boolean =
         PluginManifest.ID_REGEX.matches(pluginId) && !pluginId.contains("..")
@@ -359,6 +1540,10 @@ internal class PluginRepository(
         private const val PACKAGES_DIR_NAME = "packages"
         private const val INDEX_FILE_NAME = "plugin_index.json"
         private const val REPO_LOCK_FILE_NAME = ".repo.lock"
+        private val RECOVERABLE_FAULT_REASONS = setOf(
+            PluginQuarantineReason.BOOT_CRASH_LOOP,
+            PluginQuarantineReason.CALLBACK_FAULT_STORM
+        )
         private val LOCKS_BY_CANONICAL_ROOT = ConcurrentHashMap<String, ReentrantLock>()
 
         private fun resolveCanonicalPath(file: File): Path = runCatching {
@@ -369,11 +1554,16 @@ internal class PluginRepository(
 
         fun fromContext(
             context: Context,
-            signerRegistry: TrustedSignerRegistry = TrustedSignerRegistry()
+            signerRegistry: TrustedSignerRegistry = TrustedSignerRegistry(),
+            allowExternalSelfSigned: Boolean = false
         ): PluginRepository {
             val baseRoot = context.noBackupFilesDir ?: context.filesDir
             val base = File(baseRoot, "bilab_plugins")
-            return PluginRepository(base, signerRegistry)
+            return PluginRepository(
+                rootDir = base,
+                signerRegistry = signerRegistry,
+                allowExternalSelfSigned = allowExternalSelfSigned
+            )
         }
     }
 }

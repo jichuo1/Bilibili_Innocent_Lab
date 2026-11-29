@@ -5,16 +5,31 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostResourceReg
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostTrimSeverity
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ModernHookLog
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ReflectAccess
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.capability.HostCapabilityCatalog
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.conflict.FeatureSuppressionRegistry
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.VerifiedBilpBundle
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.diagnostics.PluginRuntimeStatus
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.dispatch.SharedHookDispatcher
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.ContentFilterPipeline
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.security.PluginSecurityGateway
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.security.RevocationConfirmStatus
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.security.RevocationReceipt
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.security.RuntimeRevocationCoordinator
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.settings.PluginSettingsStore
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginMaliciousEvidenceCode
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.payload.Elf16KbVerifier
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.payload.SecurePayloadStore
 import com.bilab.core.settings.PluginSettingKeySpace
+import com.bilab.plugin.api.model.CapabilityAcquireResult
+import com.bilab.plugin.api.model.CapabilityLeaseToken
+import com.bilab.plugin.api.model.CapabilityPrepareResult
 import com.bilab.plugin.api.model.HostAppInfo
+import com.bilab.plugin.api.model.HostCapabilityDescriptor
+import com.bilab.plugin.api.model.HostCapabilityHandle
 import com.bilab.plugin.api.model.HostThemeSnapshot
 import com.bilab.plugin.api.model.PluginApiVersion
+import com.bilab.plugin.api.model.PluginCapabilityAccessMode
+import com.bilab.plugin.api.model.PluginCapabilityFailureReason
 import com.bilab.plugin.api.model.PluginManifest
 import com.bilab.plugin.api.model.PluginPermission
 import com.bilab.plugin.api.model.PluginQuarantineReason
@@ -23,6 +38,7 @@ import com.bilab.plugin.api.spi.AgentToolExtension
 import com.bilab.plugin.api.spi.BilPlugin
 import com.bilab.plugin.api.spi.ContentFilterExtension
 import com.bilab.plugin.api.spi.DanmakuBatchFilter
+import com.bilab.plugin.api.spi.PluginCapabilityClient
 import com.bilab.plugin.api.spi.PluginHostContext
 import com.bilab.plugin.api.spi.PluginHookRegistrar
 import com.bilab.plugin.api.spi.PluginResourceScope
@@ -43,6 +59,7 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 
 /**
@@ -225,7 +242,8 @@ internal class PluginHostContextImpl(
     private val filterPipeline: ContentFilterPipeline?,
     private val agentTools: SandboxedPluginAgentTools,
     private val onPluginFault: (Throwable) -> Unit,
-    private val logSink: (isError: Boolean, pluginId: String, tag: String, message: String) -> Unit
+    private val logSink: (isError: Boolean, pluginId: String, tag: String, message: String) -> Unit,
+    private val boundCapabilityClient: PluginCapabilityClient = PluginCapabilityClient.NO_OP
 ) : PluginHostContext {
 
     private val pluginId: String = manifest.id
@@ -233,6 +251,9 @@ internal class PluginHostContextImpl(
 
     override val hookRegistrar: PluginHookRegistrar?
         get() = if (isPermissionGranted(PluginPermission.L2_ADAPT_AND_HOOK)) sandboxedHookRegistrar else null
+
+    override val capabilityClient: PluginCapabilityClient
+        get() = boundCapabilityClient
 
     val rejectedSettingReadCount: Int
         get() = rejectedSettingsReads.get()
@@ -441,7 +462,11 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
     ) -> ClassLoader = DEFAULT_CLASS_LOADER_FACTORY,
     private val logSink: (isError: Boolean, pluginId: String, tag: String, message: String) -> Unit =
         ::defaultLogSink,
-    private val nativeLibRootDir: File? = null
+    private val nativeLibRootDir: File? = null,
+    private val securityGateway: PluginSecurityGateway? = null,
+    private val revocationCoordinator: RuntimeRevocationCoordinator? = null,
+    private val sharedHookDispatcher: SharedHookDispatcher? = null,
+    private val suppressionRegistry: FeatureSuppressionRegistry? = null
 ) {
     private class ActiveRecord(
         val pluginId: String,
@@ -454,7 +479,11 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
         val resourceScope: TierCPluginResourceScope,
         var diagnosticsSink: PluginDiagnosticSink?,
         var breakerListenerHandle: AutoCloseable?,
-        val handle: LoadedTierCPlugin
+        val handle: LoadedTierCPlugin,
+        val packageSha256: String? = null,
+        val verifiedSignerSha256: String? = null,
+        val sessionGeneration: Long = 0L,
+        val hasNativeLibs: Boolean = false
     ) {
         val unloaded = AtomicBoolean(false)
 
@@ -486,6 +515,8 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
     ): LoadedTierCPlugin? = activateManifest(
         manifest = bundle.manifest,
         packageBytes = packageBytes,
+        packageFile = null,
+        hasLazyV2Payloads = bundle.formatVersion == 2 && bundle.payloadIndex != null,
         hostAppInfo = hostAppInfo,
         themeSnapshot = themeSnapshot,
         hostClassLoader = hostClassLoader,
@@ -493,12 +524,45 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
         settingsReader = settingsReader,
         diagnosticsSink = diagnosticsSink,
         extensionSink = extensionSink,
-        hasNativeLibs = bundle.verifiedNativeLibs.isNotEmpty()
+        hasNativeLibs = bundle.verifiedNativeLibs.isNotEmpty() ||
+            bundle.payloadIndex?.hasNativeEntries() == true,
+        packageSha256 = bundle.packageSha256.takeIf { it.isNotBlank() },
+        verifiedSignerSha256 = bundle.verifiedPublicKeySha256
+    )
+
+    fun activate(
+        bundle: VerifiedBilpBundle,
+        packageFile: File,
+        hostAppInfo: HostAppInfo,
+        themeSnapshot: HostThemeSnapshot,
+        hostClassLoader: ClassLoader?,
+        hookBridge: PluginHookBridge = PluginHookBridge.NO_OP,
+        settingsReader: PluginSettingsReader? = null,
+        diagnosticsSink: PluginDiagnosticSink? = null,
+        extensionSink: TierCExtensionSink = defaultExtensionSink
+    ): LoadedTierCPlugin? = activateManifest(
+        manifest = bundle.manifest,
+        packageBytes = ByteArray(0),
+        packageFile = packageFile,
+        hasLazyV2Payloads = bundle.formatVersion == 2 && bundle.payloadIndex != null,
+        hostAppInfo = hostAppInfo,
+        themeSnapshot = themeSnapshot,
+        hostClassLoader = hostClassLoader,
+        hookBridge = hookBridge,
+        settingsReader = settingsReader,
+        diagnosticsSink = diagnosticsSink,
+        extensionSink = extensionSink,
+        hasNativeLibs = bundle.verifiedNativeLibs.isNotEmpty() ||
+            bundle.payloadIndex?.hasNativeEntries() == true,
+        packageSha256 = bundle.packageSha256.takeIf { it.isNotBlank() },
+        verifiedSignerSha256 = bundle.verifiedPublicKeySha256
     )
 
     fun activateManifest(
         manifest: PluginManifest,
         packageBytes: ByteArray = ByteArray(0),
+        packageFile: File? = null,
+        hasLazyV2Payloads: Boolean = false,
         hostAppInfo: HostAppInfo = DEFAULT_HOST_APP_INFO,
         themeSnapshot: HostThemeSnapshot = DEFAULT_THEME_SNAPSHOT,
         hostClassLoader: ClassLoader? = TierCPluginRuntime::class.java.classLoader,
@@ -506,7 +570,9 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
         settingsReader: PluginSettingsReader? = null,
         diagnosticsSink: PluginDiagnosticSink? = null,
         extensionSink: TierCExtensionSink = defaultExtensionSink,
-        hasNativeLibs: Boolean = false
+        hasNativeLibs: Boolean = false,
+        packageSha256: String? = null,
+        verifiedSignerSha256: String? = null
     ): LoadedTierCPlugin? {
         val pluginId = manifest.id
         if (manifest.tier != PluginTier.SIGNED_CODE || manifest.validate().isNotEmpty()) {
@@ -586,7 +652,7 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
             return null
         }
 
-        if (safeIsQuarantined(pluginId)) {
+        if (safeIsQuarantined(pluginId, manifest.versionCode, packageSha256)) {
             reportDiagnostic(
                 diagnosticsSink,
                 pluginId,
@@ -603,7 +669,7 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
             unload(pluginId)
         }
 
-        if (!safeRecordAttempt(pluginId, manifest.versionCode)) {
+        if (!safeRecordAttempt(pluginId, manifest.versionCode, packageSha256)) {
             reportDiagnostic(
                 diagnosticsSink,
                 pluginId,
@@ -614,6 +680,45 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
                 hookCount = 0
             )
             return null
+        }
+
+        val sessionGeneration = if (revocationCoordinator != null) {
+            revocationCoordinator.beginActivation(
+                pluginId = pluginId,
+                versionCode = manifest.versionCode,
+                packageSha256 = packageSha256,
+                signerSha256 = verifiedSignerSha256
+            ) ?: run {
+                safeQuarantine(pluginId, PluginQuarantineReason.PERMISSION_DENIED)
+                reportDiagnostic(
+                    diagnosticsSink,
+                    pluginId,
+                    manifest.tier,
+                    PluginRuntimeStatus.QUARANTINED,
+                    PluginQuarantineReason.PERMISSION_DENIED,
+                    faultCount = circuitBreaker.faultCount(pluginId),
+                    hookCount = 0
+                )
+                return null
+            }
+        } else {
+            1L.also { gen ->
+                securityGateway?.registerActiveGeneration(pluginId, gen)
+            }
+        }
+        val sessionSecurityGate: () -> Boolean = {
+            (revocationCoordinator == null || revocationCoordinator.isActivationStillValid(
+                pluginId = pluginId,
+                versionCode = manifest.versionCode,
+                packageSha256 = packageSha256,
+                signerSha256 = verifiedSignerSha256,
+                sessionGeneration = sessionGeneration
+            )) && (securityGateway == null || securityGateway.checkSessionActive(
+                pluginId = pluginId,
+                packageSha256 = packageSha256.orEmpty(),
+                verifiedSignerSha256 = verifiedSignerSha256,
+                sessionGeneration = sessionGeneration
+            ))
         }
 
         val moduleApiParent = TierCPluginRuntime::class.java.classLoader
@@ -632,11 +737,22 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
                 circuitBreaker = circuitBreaker,
                 onTrip = {
                     handleCircuitBreakerTrip(pluginId)
-                }
+                },
+                securityGate = sessionSecurityGate
             )
         } else {
             null
         }
+        val boundCapabilityClient = buildPluginCapabilityClient(
+            manifest = manifest,
+            hostAppInfo = hostAppInfo,
+            packageSha256 = packageSha256.orEmpty(),
+            sessionGeneration = sessionGeneration,
+            resourceScope = resourceScope,
+            extensionSink = extensionSink,
+            hookRegistrar = hookRegistrar,
+            sessionSecurityGate = sessionSecurityGate
+        )
         val effectiveSettingsReader = settingsReader ?: settingsStore?.let { store ->
             object : PluginSettingsReader {
                 override fun getBoolean(key: String, defaultValue: Boolean): Boolean =
@@ -664,7 +780,8 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
                     handleCircuitBreakerTrip(pluginId)
                 }
             },
-            logSink = logSink
+            logSink = logSink,
+            boundCapabilityClient = boundCapabilityClient
         )
 
         var pluginClassLoader: ClassLoader? = null
@@ -673,21 +790,48 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
         var breakerListener: AutoCloseable? = null
 
         return try {
-            val nativeSearchPath = resolveEffectiveNativeRootDir()?.let { rootDir ->
-                extractVerifiedNativeLibraries(
-                    manifest = manifest,
-                    packageBytes = packageBytes,
-                    nativeRootDir = rootDir,
-                    preferredAbi = hostAppInfo.abi
-                )
+            val nativeSearchPath = if (hasLazyV2Payloads) {
+                null
+            } else if (packageFile != null) {
+                resolveEffectiveNativeRootDir()?.let { rootDir ->
+                    extractVerifiedNativeLibrariesFromFile(
+                        manifest = manifest,
+                        packageFile = packageFile,
+                        nativeRootDir = rootDir,
+                        preferredAbi = hostAppInfo.abi
+                    )
+                }
+            } else {
+                resolveEffectiveNativeRootDir()?.let { rootDir ->
+                    extractVerifiedNativeLibraries(
+                        manifest = manifest,
+                        packageBytes = packageBytes,
+                        nativeRootDir = rootDir,
+                        preferredAbi = hostAppInfo.abi
+                    )
+                }
             }
+            val dexStagingRoot = resolveEffectiveNativeRootDir()?.let { File(it.parentFile ?: it, "bilab_plugin_dex") }
             val loader = if (classLoaderFactory === DEFAULT_CLASS_LOADER_FACTORY) {
-                defaultTierCClassLoader(
-                    manifest = manifest,
-                    packageBytes = packageBytes,
-                    bridgeParent = bridgeParent,
-                    librarySearchPath = nativeSearchPath
-                )
+                if (packageFile != null) {
+                    defaultTierCClassLoaderFromFile(
+                        manifest = manifest,
+                        packageFile = packageFile,
+                        bridgeParent = bridgeParent,
+                        librarySearchPath = nativeSearchPath,
+                        dexStagingRoot = dexStagingRoot,
+                        packageSha256 = packageSha256.orEmpty()
+                    )
+                } else {
+                    defaultTierCClassLoader(
+                        manifest = manifest,
+                        packageBytes = packageBytes,
+                        bridgeParent = bridgeParent,
+                        librarySearchPath = nativeSearchPath,
+                        dexStagingRoot = dexStagingRoot,
+                        packageSha256 = packageSha256.orEmpty()
+                    )
+                }
             } else {
                 classLoaderFactory(manifest, packageBytes, bridgeParent)
             }
@@ -712,6 +856,28 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
                 "PluginSession id '${loadedSession.pluginId}' does not match '$pluginId'"
             }
             session = loadedSession
+
+            // 激活竞态收口：onLoad 期间或插入 activeRecords 前若发生热撤销，立刻回收宿主资源并拒收会话。
+            if (!sessionSecurityGate()) {
+                runCatching { hookRegistrar?.close() }
+                runCatching { sharedHookDispatcher?.unsubscribeOwner(pluginId) }
+                runCatching { resourceScope.close() }
+                runCatching { agentTools.unregisterPlugin(pluginId) }
+                runCatching { filterPipeline?.unregisterPlugin(pluginId) }
+                runCatching { suppressionRegistry?.releaseAllForPlugin(pluginId) }
+                runCatching { loadedSession.close() }
+                safeQuarantine(pluginId, PluginQuarantineReason.PERMISSION_DENIED)
+                reportDiagnostic(
+                    diagnosticsSink,
+                    pluginId,
+                    manifest.tier,
+                    PluginRuntimeStatus.QUARANTINED,
+                    PluginQuarantineReason.PERMISSION_DENIED,
+                    faultCount = circuitBreaker.faultCount(pluginId),
+                    hookCount = 0
+                )
+                return null
+            }
 
             val loadedHandle = LoadedTierCPlugin(
                 pluginId = pluginId,
@@ -741,13 +907,44 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
                 resourceScope = resourceScope,
                 diagnosticsSink = diagnosticsSink,
                 breakerListenerHandle = breakerListener,
-                handle = loadedHandle
+                handle = loadedHandle,
+                packageSha256 = packageSha256,
+                verifiedSignerSha256 = verifiedSignerSha256,
+                sessionGeneration = sessionGeneration,
+                hasNativeLibs = hasNativeLibs
             )
-            synchronized(lifecycleLock) {
-                activeRecords[pluginId] = record
+            val committedIntoActive = synchronized(lifecycleLock) {
+                if (!sessionSecurityGate()) {
+                    false
+                } else {
+                    activeRecords[pluginId] = record
+                    true
+                }
+            }
+            if (!committedIntoActive) {
+                loadedHandle.markInactive()
+                runCatching { breakerListener.close() }
+                runCatching { hookRegistrar?.close() }
+                runCatching { sharedHookDispatcher?.unsubscribeOwner(pluginId) }
+                runCatching { resourceScope.close() }
+                runCatching { agentTools.unregisterPlugin(pluginId) }
+                runCatching { filterPipeline?.unregisterPlugin(pluginId) }
+                runCatching { suppressionRegistry?.releaseAllForPlugin(pluginId) }
+                runCatching { loadedSession.close() }
+                safeQuarantine(pluginId, PluginQuarantineReason.PERMISSION_DENIED)
+                reportDiagnostic(
+                    diagnosticsSink,
+                    pluginId,
+                    manifest.tier,
+                    PluginRuntimeStatus.QUARANTINED,
+                    PluginQuarantineReason.PERMISSION_DENIED,
+                    faultCount = circuitBreaker.faultCount(pluginId),
+                    hookCount = 0
+                )
+                return null
             }
 
-            safeMarkSucceeded(pluginId, manifest.versionCode)
+            safeMarkSucceeded(pluginId, manifest.versionCode, packageSha256)
 
             if (circuitBreaker.isTripped(pluginId)) {
                 handleCircuitBreakerTrip(pluginId)
@@ -774,11 +971,12 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
             runCatching { resourceScope.close() }
             runCatching { agentTools.unregisterPlugin(pluginId) }
             runCatching { filterPipeline?.unregisterPlugin(pluginId) }
+            runCatching { suppressionRegistry?.releaseAllForPlugin(pluginId) }
             pluginClassLoader = null
             pluginInstance = null
             session = null
 
-            safeMarkFailed(pluginId, manifest.versionCode)
+            safeMarkFailed(pluginId, manifest.versionCode, packageSha256)
             val quarantine = safeQuarantineReason(pluginId)
             val status = if (quarantine != null) PluginRuntimeStatus.QUARANTINED else PluginRuntimeStatus.UNLOADED
             reportDiagnostic(
@@ -807,18 +1005,17 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
         val tier = record.manifest.tier
         val faults = circuitBreaker.faultCount(pluginId)
 
-        record.handle.markInactive()
-        runCatching { record.breakerListenerHandle?.close() }
-        runCatching { record.hookRegistrar?.close() }
+        // 先撤销代次并关闭所有宿主托管入口，再尝试调用插件 onUnload（永不依赖 onUnload 才能清理宿主）。
+        securityGateway?.invalidateGeneration(pluginId, record.sessionGeneration)
+        closeHostResourcesForRecord(record)
         val activeSession = record.session
         val activePlugin = record.plugin
         if (activeSession != null) {
-            runCatching { activePlugin?.onUnload(activeSession) }
-            runCatching { activeSession.close() }
+            runUnloadWithGuard {
+                runCatching { activePlugin?.onUnload(activeSession) }
+                runCatching { activeSession.close() }
+            }
         }
-        runCatching { record.resourceScope.close() }
-        runCatching { agentTools.unregisterPlugin(pluginId) }
-        runCatching { filterPipeline?.unregisterPlugin(pluginId) }
         record.clearStrongRefs()
 
         val status = if (quarantineReason != null) PluginRuntimeStatus.QUARANTINED else PluginRuntimeStatus.UNLOADED
@@ -832,6 +1029,237 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
             hookCount = 0
         )
         return true
+    }
+
+    fun revokeActivePlugin(
+        pluginId: String,
+        quarantineReason: PluginQuarantineReason = PluginQuarantineReason.PERMISSION_DENIED,
+        evidenceCode: PluginMaliciousEvidenceCode? = null
+    ): RevocationReceipt? {
+        val record = synchronized(lifecycleLock) {
+            activeRecords.remove(pluginId)
+        }
+        val coordinator = revocationCoordinator
+        val closedHooks = record?.hookRegistrar?.activeHookCount ?: 0
+        safeQuarantine(pluginId, quarantineReason)
+
+        if (coordinator == null) {
+            if (record != null && record.unloaded.compareAndSet(false, true)) {
+                securityGateway?.invalidateGeneration(pluginId, record.sessionGeneration)
+                closeHostResourcesForRecord(record)
+                val activeSession = record.session
+                val activePlugin = record.plugin
+                val timedOut = if (activeSession != null) {
+                    !runUnloadWithGuard {
+                        activePlugin?.onUnload(activeSession)
+                        activeSession.close()
+                    }
+                } else {
+                    false
+                }
+                record.clearStrongRefs()
+                reportDiagnostic(
+                    record.diagnosticsSink,
+                    pluginId,
+                    record.manifest.tier,
+                    PluginRuntimeStatus.QUARANTINED,
+                    quarantineReason,
+                    faultCount = circuitBreaker.faultCount(pluginId),
+                    hookCount = 0
+                )
+                val restartReq = record.hasNativeLibs || timedOut
+                return RevocationReceipt(
+                    pluginId = pluginId,
+                    signerSha256 = null,
+                    revision = 0L,
+                    status = if (restartReq) RevocationConfirmStatus.RESTART_REQUIRED else RevocationConfirmStatus.HOT_BLOCKED_CONFIRMED,
+                    closedHookCount = closedHooks,
+                    unloadTimedOutOrFailed = timedOut,
+                    requiresRestart = restartReq
+                )
+            }
+            releaseHostResourcesByPluginId(pluginId)
+            return null
+        }
+
+        val unloadAction: (() -> Unit)? = if (record != null && record.unloaded.compareAndSet(false, true)) {
+            val activeSession = record.session
+            val activePlugin = record.plugin
+            if (activeSession != null) {
+                {
+                    activePlugin?.onUnload(activeSession)
+                    activeSession.close()
+                }
+            } else {
+                null
+            }
+        } else {
+            null
+        }
+        val receipt = coordinator.revokePluginNow(
+            pluginId = pluginId,
+            packageSha256 = record?.packageSha256,
+            hasNativeLibs = record?.hasNativeLibs ?: false,
+            closedHookCount = closedHooks,
+            onHostTeardown = {
+                if (record != null) {
+                    closeHostResourcesForRecord(record)
+                } else {
+                    releaseHostResourcesByPluginId(pluginId)
+                }
+            },
+            onPluginUnload = unloadAction
+        )
+        if (record != null) {
+            record.clearStrongRefs()
+            reportDiagnostic(
+                record.diagnosticsSink,
+                pluginId,
+                record.manifest.tier,
+                PluginRuntimeStatus.QUARANTINED,
+                quarantineReason = quarantineReason,
+                faultCount = circuitBreaker.faultCount(pluginId),
+                hookCount = 0
+            )
+        }
+        return receipt
+    }
+
+    private fun closeHostResourcesForRecord(record: ActiveRecord) {
+        record.handle.markInactive()
+        runCatching { record.breakerListenerHandle?.close() }
+        runCatching { record.hookRegistrar?.close() }
+        runCatching { record.resourceScope.close() }
+        releaseHostResourcesByPluginId(record.pluginId)
+    }
+
+    private fun releaseHostResourcesByPluginId(pluginId: String) {
+        runCatching { sharedHookDispatcher?.unsubscribeOwner(pluginId) }
+        runCatching { agentTools.unregisterPlugin(pluginId) }
+        runCatching { filterPipeline?.unregisterPlugin(pluginId) }
+        runCatching { suppressionRegistry?.releaseAllForPlugin(pluginId) }
+    }
+
+    private fun runUnloadWithGuard(timeoutMs: Long = RuntimeRevocationCoordinator.DEFAULT_UNLOAD_TIMEOUT_MS, action: () -> Unit): Boolean {
+        val latch = java.util.concurrent.CountDownLatch(1)
+        val ok = AtomicBoolean(true)
+        val worker = Thread({
+            try {
+                action()
+            } catch (_: Throwable) {
+                ok.set(false)
+            } finally {
+                latch.countDown()
+            }
+        }, "bil-tierc-unload")
+        worker.isDaemon = true
+        worker.start()
+        val completed = runCatching {
+            latch.await(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+        }.getOrDefault(false)
+        if (!completed) {
+            runCatching { worker.interrupt() }
+            return false
+        }
+        return ok.get()
+    }
+
+    private fun buildPluginCapabilityClient(
+        manifest: PluginManifest,
+        hostAppInfo: HostAppInfo,
+        packageSha256: String,
+        sessionGeneration: Long,
+        resourceScope: TierCPluginResourceScope,
+        extensionSink: TierCExtensionSink,
+        hookRegistrar: SandboxedPluginHookRegistrar?,
+        sessionSecurityGate: () -> Boolean
+    ): PluginCapabilityClient {
+        val pluginId = manifest.id
+        val declaredReqById = manifest.requires.associateBy { it.capabilityId }
+        val leaseSeq = java.util.concurrent.atomic.AtomicLong(1L)
+        return object : PluginCapabilityClient {
+            override fun describe(capabilityId: String): HostCapabilityDescriptor? {
+                if (!sessionSecurityGate()) return null
+                return HostCapabilityCatalog.spec(capabilityId)?.descriptor
+            }
+
+            override fun listDeclaredCapabilities(): List<HostCapabilityDescriptor> {
+                if (!sessionSecurityGate()) return emptyList()
+                return manifest.requires.mapNotNull { HostCapabilityCatalog.spec(it.capabilityId)?.descriptor }
+            }
+
+            override fun prepare(capabilityId: String): CapabilityPrepareResult {
+                if (!sessionSecurityGate()) {
+                    return CapabilityPrepareResult.Failed(PluginCapabilityFailureReason.QUARANTINED, "Session inactive or revoked")
+                }
+                val spec = HostCapabilityCatalog.spec(capabilityId)
+                    ?: return CapabilityPrepareResult.Failed(PluginCapabilityFailureReason.HOST_POINT_MISSING, "Unknown capability '$capabilityId'")
+                val req = declaredReqById[capabilityId]
+                    ?: return CapabilityPrepareResult.Failed(PluginCapabilityFailureReason.PERMISSION_DENIED, "Capability '$capabilityId' is not declared in requires")
+                if (spec.descriptor.version !in req.versionRange) {
+                    return CapabilityPrepareResult.Failed(PluginCapabilityFailureReason.API_INCOMPATIBLE, "Capability version mismatch")
+                }
+                if (manifest.permissions.none { it.includes(spec.descriptor.requiredPermission) }) {
+                    return CapabilityPrepareResult.Failed(PluginCapabilityFailureReason.PERMISSION_DENIED, "Missing permission ${spec.descriptor.requiredPermission}")
+                }
+                return CapabilityPrepareResult.Ready(spec.descriptor)
+            }
+
+            override fun acquire(
+                capabilityId: String,
+                accessMode: PluginCapabilityAccessMode
+            ): CapabilityAcquireResult {
+                if (!sessionSecurityGate()) {
+                    return CapabilityAcquireResult.Failed(PluginCapabilityFailureReason.QUARANTINED, "Session inactive or revoked")
+                }
+                val spec = HostCapabilityCatalog.spec(capabilityId)
+                    ?: return CapabilityAcquireResult.Failed(PluginCapabilityFailureReason.HOST_POINT_MISSING, "Unknown capability '$capabilityId'")
+                if (capabilityId !in declaredReqById) {
+                    return CapabilityAcquireResult.Failed(PluginCapabilityFailureReason.PERMISSION_DENIED, "Capability '$capabilityId' not declared in manifest requires")
+                }
+                if (accessMode !in spec.descriptor.supportedAccessModes ||
+                    (accessMode != PluginCapabilityAccessMode.OBSERVE && !spec.writeEnabledInCurrentWave)
+                ) {
+                    return CapabilityAcquireResult.Failed(PluginCapabilityFailureReason.PERMISSION_DENIED, "Access mode $accessMode unavailable")
+                }
+                if (manifest.permissions.none { it.includes(spec.descriptor.requiredPermission) }) {
+                    return CapabilityAcquireResult.Failed(PluginCapabilityFailureReason.PERMISSION_DENIED, "Missing permission ${spec.descriptor.requiredPermission}")
+                }
+                val closed = AtomicBoolean(false)
+                val token = CapabilityLeaseToken(
+                    leaseId = "lease-$pluginId-${leaseSeq.getAndIncrement()}",
+                    pluginId = pluginId,
+                    packageSha256 = packageSha256,
+                    sessionGeneration = sessionGeneration,
+                    capabilityId = capabilityId,
+                    accessMode = accessMode,
+                    processName = hostAppInfo.processName
+                )
+                val handle = object : HostCapabilityHandle {
+                    override val lease: CapabilityLeaseToken = token
+                    override val isActive: Boolean
+                        get() = !closed.get() && sessionSecurityGate()
+
+                    override fun resolvedPoint(pointId: String): ResolvedMemberRef? {
+                        if (!isActive || pointId !in spec.pointIds) return null
+                        val registrar = hookRegistrar ?: return null
+                        return extensionSink.resolveMember(pluginId, pointId, registrar)
+                    }
+
+                    override fun resolvedField(fieldId: String): ResolvedFieldRef? {
+                        if (!isActive || fieldId !in spec.pointIds) return null
+                        val registrar = hookRegistrar ?: return null
+                        return extensionSink.resolveField(pluginId, fieldId, registrar)
+                    }
+
+                    override fun close() {
+                        closed.set(true)
+                    }
+                }
+                resourceScope.register("cap_lease:$pluginId:${token.leaseId}", handle)
+                return CapabilityAcquireResult.Acquired(handle)
+            }
+        }
     }
 
     fun unloadAll() {
@@ -858,9 +1286,13 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
         unload(pluginId, quarantineReason = PluginQuarantineReason.CALLBACK_FAULT_STORM)
     }
 
-    private fun safeIsQuarantined(pluginId: String): Boolean {
+    private fun safeIsQuarantined(
+        pluginId: String,
+        versionCode: Int,
+        packageSha256: String?
+    ): Boolean {
         if (fallbackQuarantines.containsKey(pluginId)) return true
-        return runCatching { bootLedger.isQuarantined(pluginId) }
+        return runCatching { bootLedger.isQuarantinedForArtifact(pluginId, versionCode, packageSha256) }
             .onFailure { err ->
                 runCatching {
                     logSink(true, pluginId, "TierCPluginRuntime", "Boot ledger read error: ${err::class.java.simpleName}")
@@ -891,9 +1323,13 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
             }
     }
 
-    private fun safeRecordAttempt(pluginId: String, versionCode: Int): Boolean {
+    private fun safeRecordAttempt(
+        pluginId: String,
+        versionCode: Int,
+        packageSha256: String?
+    ): Boolean {
         if (fallbackQuarantines.containsKey(pluginId)) return false
-        return runCatching { bootLedger.recordAttempt(pluginId, versionCode) }
+        return runCatching { bootLedger.recordAttempt(pluginId, versionCode, packageSha256) }
             .onFailure { err ->
                 runCatching {
                     logSink(true, pluginId, "TierCPluginRuntime", "Boot ledger attempt error: ${err::class.java.simpleName}")
@@ -902,8 +1338,12 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
             .getOrDefault(true)
     }
 
-    private fun safeMarkSucceeded(pluginId: String, versionCode: Int) {
-        runCatching { bootLedger.markSucceeded(pluginId, versionCode) }
+    private fun safeMarkSucceeded(
+        pluginId: String,
+        versionCode: Int,
+        packageSha256: String?
+    ) {
+        runCatching { bootLedger.markSucceeded(pluginId, versionCode, packageSha256) }
             .onSuccess { fallbackQuarantines.remove(pluginId) }
             .onFailure { err ->
                 runCatching {
@@ -912,8 +1352,12 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
             }
     }
 
-    private fun safeMarkFailed(pluginId: String, versionCode: Int) {
-        runCatching { bootLedger.markFailed(pluginId, versionCode) }
+    private fun safeMarkFailed(
+        pluginId: String,
+        versionCode: Int,
+        packageSha256: String?
+    ) {
+        runCatching { bootLedger.markFailed(pluginId, versionCode, packageSha256) }
             .onFailure { err ->
                 fallbackQuarantines.putIfAbsent(pluginId, PluginQuarantineReason.BOOT_CRASH_LOOP)
                 runCatching {
@@ -988,7 +1432,9 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
             manifest: PluginManifest,
             packageBytes: ByteArray,
             bridgeParent: PluginApiBridgeClassLoader,
-            librarySearchPath: String? = null
+            librarySearchPath: String? = null,
+            dexStagingRoot: File? = null,
+            packageSha256: String = ""
         ): ClassLoader {
             require(packageBytes.isNotEmpty()) {
                 "Empty package bytes for Tier-C plugin '${manifest.id}'"
@@ -997,7 +1443,82 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
             require(dexBuffers.isNotEmpty()) {
                 "No classes*.dex entries found in Tier-C plugin '${manifest.id}'"
             }
-            return instantiateInMemoryDexClassLoader(dexBuffers, bridgeParent, librarySearchPath)
+            return PluginClassLoaderFactory.createClassLoader(
+                pluginId = manifest.id,
+                versionCode = manifest.versionCode,
+                packageSha256 = packageSha256,
+                dexBuffers = dexBuffers,
+                parent = bridgeParent,
+                librarySearchPath = librarySearchPath,
+                dexStagingRoot = dexStagingRoot
+            )
+        }
+
+        @JvmOverloads
+        internal fun defaultTierCClassLoaderFromFile(
+            manifest: PluginManifest,
+            packageFile: File,
+            bridgeParent: PluginApiBridgeClassLoader,
+            librarySearchPath: String? = null,
+            dexStagingRoot: File? = null,
+            packageSha256: String = ""
+        ): ClassLoader {
+            require(SecurePayloadStore.isSafeRegularFile(packageFile)) {
+                "Unavailable package file for Tier-C plugin '${manifest.id}'"
+            }
+            val dexBuffers = extractDexBuffersFromFile(packageFile)
+            require(dexBuffers.isNotEmpty()) {
+                "No classes*.dex entries found in Tier-C plugin '${manifest.id}'"
+            }
+            return PluginClassLoaderFactory.createClassLoader(
+                pluginId = manifest.id,
+                versionCode = manifest.versionCode,
+                packageSha256 = packageSha256,
+                dexBuffers = dexBuffers,
+                parent = bridgeParent,
+                librarySearchPath = librarySearchPath,
+                dexStagingRoot = dexStagingRoot
+            )
+        }
+
+        internal fun extractDexBuffersFromFile(packageFile: File): Array<ByteBuffer> {
+            val dexEntries = ArrayList<Pair<String, ByteBuffer>>()
+            val seenNames = HashSet<String>()
+            val scratch = ByteArray(16 * 1024)
+            var totalBytes = 0
+            ZipFile(packageFile).use { zip ->
+                val entries = zip.entries()
+                while (entries.hasMoreElements()) {
+                    val entry = entries.nextElement()
+                    val name = entry.name
+                    if (!entry.isDirectory && isRootDexEntry(name)) {
+                        require(seenNames.add(name)) {
+                            "Duplicate root dex entry '$name'"
+                        }
+                        val out = ByteArrayOutputStream()
+                        zip.getInputStream(entry).use { zis ->
+                            while (true) {
+                                val read = zis.read(scratch)
+                                if (read < 0) break
+                                if (read == 0) continue
+                                totalBytes += read
+                                require(totalBytes <= MAX_DEX_BYTES) {
+                                    "Tier-C dex payload exceeds $MAX_DEX_BYTES bytes"
+                                }
+                                out.write(scratch, 0, read)
+                            }
+                        }
+                        dexEntries += name to ByteBuffer.wrap(out.toByteArray())
+                    }
+                }
+            }
+            dexEntries.sortWith(
+                compareBy<Pair<String, ByteBuffer>>(
+                    { rootDexOrderIndex(it.first) ?: Int.MAX_VALUE },
+                    { it.first }
+                )
+            )
+            return Array(dexEntries.size) { index -> dexEntries[index].second }
         }
 
         internal fun extractDexBuffers(packageBytes: ByteArray): Array<ByteBuffer> {
@@ -1056,6 +1577,33 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
             packageBytes: ByteArray,
             nativeRootDir: File,
             preferredAbi: String?
+        ): String? = extractVerifiedNativeLibrariesFromStream(
+            manifest = manifest,
+            openZipStream = { ZipInputStream(ByteArrayInputStream(packageBytes)) },
+            nativeRootDir = nativeRootDir,
+            preferredAbi = preferredAbi
+        )
+
+        internal fun extractVerifiedNativeLibrariesFromFile(
+            manifest: PluginManifest,
+            packageFile: File,
+            nativeRootDir: File,
+            preferredAbi: String?
+        ): String? {
+            if (!SecurePayloadStore.isSafeRegularFile(packageFile)) return null
+            return extractVerifiedNativeLibrariesFromStream(
+                manifest = manifest,
+                openZipStream = { ZipInputStream(packageFile.inputStream().buffered()) },
+                nativeRootDir = nativeRootDir,
+                preferredAbi = preferredAbi
+            )
+        }
+
+        private fun extractVerifiedNativeLibrariesFromStream(
+            manifest: PluginManifest,
+            openZipStream: () -> ZipInputStream,
+            nativeRootDir: File,
+            preferredAbi: String?
         ): String? {
             val hasNativePrivilege = manifest.permissions.any {
                 it.includes(PluginPermission.L3_NATIVE_OR_PRIVILEGED)
@@ -1070,7 +1618,7 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
             val scratch = ByteArray(16 * 1024)
             var totalNativeBytes = 0
 
-            ZipInputStream(ByteArrayInputStream(packageBytes)).use { zis ->
+            openZipStream().use { zis ->
                 while (true) {
                     val entry = zis.nextEntry ?: break
                     val name = entry.name
@@ -1245,49 +1793,6 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
                 sb.append("0123456789abcdef"[v and 0x0F])
             }
             return sb.toString()
-        }
-
-        private fun instantiateInMemoryDexClassLoader(
-            dexBuffers: Array<ByteBuffer>,
-            parent: ClassLoader,
-            librarySearchPath: String? = null
-        ): ClassLoader {
-            val cls = Class.forName("dalvik.system.InMemoryDexClassLoader")
-            if (!librarySearchPath.isNullOrEmpty()) {
-                val threeArgCreated = runCatching {
-                    val threeArgCtor = cls.getConstructor(
-                        Array<ByteBuffer>::class.java,
-                        String::class.java,
-                        ClassLoader::class.java
-                    )
-                    threeArgCtor.newInstance(dexBuffers, librarySearchPath, parent) as ClassLoader
-                }.getOrNull()
-                if (threeArgCreated != null) {
-                    return threeArgCreated
-                }
-            }
-            if (dexBuffers.size == 1 && librarySearchPath.isNullOrEmpty()) {
-                val singleCreated = runCatching {
-                    val singleCtor = cls.getConstructor(ByteBuffer::class.java, ClassLoader::class.java)
-                    singleCtor.newInstance(dexBuffers[0], parent) as ClassLoader
-                }.getOrNull()
-                if (singleCreated != null) {
-                    return singleCreated
-                }
-            }
-            val arrayCreated = runCatching {
-                val arrayCtor = cls.getConstructor(Array<ByteBuffer>::class.java, ClassLoader::class.java)
-                arrayCtor.newInstance(dexBuffers, parent) as ClassLoader
-            }.getOrNull()
-            if (arrayCreated != null) {
-                return arrayCreated
-            }
-            if (dexBuffers.size == 1) {
-                val singleCtor = cls.getConstructor(ByteBuffer::class.java, ClassLoader::class.java)
-                return singleCtor.newInstance(dexBuffers[0], parent) as ClassLoader
-            }
-            val arrayCtor = cls.getConstructor(Array<ByteBuffer>::class.java, ClassLoader::class.java)
-            return arrayCtor.newInstance(dexBuffers, parent) as ClassLoader
         }
     }
 }

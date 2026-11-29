@@ -1,5 +1,6 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.plugin.container
 
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginTrustOrigin
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.payload.ArchiveVerifier
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.payload.Elf16KbVerifier
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.payload.SecurePayloadStore
@@ -7,15 +8,21 @@ import com.Bilibili_Innocent_Lab.xposedmodule.runtime.payload.VerifiedZipEntry
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.payload.ZipLimits
 import com.bilab.plugin.api.model.AdaptPatchEntry
 import com.bilab.plugin.api.model.AdaptPatchTable
+import com.bilab.plugin.api.model.CapabilityVersionRange
 import com.bilab.plugin.api.model.DeclarativeFilterRules
 import com.bilab.plugin.api.model.DexQuerySpec
 import com.bilab.plugin.api.model.FilterRuleEntry
 import com.bilab.plugin.api.model.FilterSurface
 import com.bilab.plugin.api.model.PluginApiVersion
+import com.bilab.plugin.api.model.PluginCapabilityAccessMode
 import com.bilab.plugin.api.model.PluginCapabilityDecl
+import com.bilab.plugin.api.model.PluginCapabilityRequestTiming
+import com.bilab.plugin.api.model.PluginCapabilityRequirement
 import com.bilab.plugin.api.model.PluginManifest
 import com.bilab.plugin.api.model.PluginPermission
+import com.bilab.plugin.api.model.PluginProcessScope
 import com.bilab.plugin.api.model.PluginQuarantineReason
+import com.bilab.plugin.api.model.PluginSettingExportPolicy
 import com.bilab.plugin.api.model.PluginSettingField
 import com.bilab.plugin.api.model.PluginSettingSchema
 import com.bilab.plugin.api.model.PluginTier
@@ -23,13 +30,19 @@ import com.bilab.plugin.api.model.SemanticTemplateRule
 import com.bilab.plugin.api.model.ThemeRecipe
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 import java.io.File
+import java.io.FileInputStream
+import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.Path
 import java.security.MessageDigest
+import java.util.Base64
 import java.util.Locale
 import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
@@ -47,7 +60,13 @@ internal data class VerifiedBilpBundle(
     val semanticTemplates: List<SemanticTemplateRule> = emptyList(),
     val themeRecipe: ThemeRecipe? = null,
     val verifiedNativeLibs: Map<String, ByteArray> = emptyMap(),
-    val hasDexCode: Boolean = false
+    val hasDexCode: Boolean = false,
+    val verifiedSignerKeyId: String? = null,
+    val verifiedPublicKeySha256: String? = null,
+    val trustOrigin: PluginTrustOrigin = PluginTrustOrigin.UNSIGNED_DECLARATIVE,
+    val formatVersion: Int = 1,
+    val payloadIndex: BilpPayloadIndex? = null,
+    val verifiedRotationProof: BilpKeyRotationProof? = null
 )
 
 /**
@@ -68,7 +87,10 @@ internal class BilpVerifyException(
  */
 internal object BilpPackageVerifier {
     const val ENTRY_MANIFEST = "manifest.json"
+    const val ENTRY_PAYLOAD_INDEX = "payload-index.json"
     const val ENTRY_SIGNATURE = "META-INF/BILP_SIG.json"
+    const val ENTRY_EXTERNAL_SIGNER = "META-INF/BILP_SIGNER.json"
+    const val ENTRY_KEY_ROTATION = BilpKeyRotationVerifier.ENTRY_KEY_ROTATION
     const val ENTRY_SETTINGS_SCHEMA = "settings_schema.json"
     const val ENTRY_FILTER_RULES = "filter_rules.json"
     const val ENTRY_ADAPT_PATCHES = "adapt_patches.json"
@@ -76,11 +98,13 @@ internal object BilpPackageVerifier {
     const val ENTRY_SEMANTIC_TEMPLATES = "semantic_templates.json"
     const val ENTRY_THEME_RECIPE = "theme_recipe.json"
 
-    const val MAX_PACKAGE_FILE_BYTES = 32L * 1024L * 1024L
-    const val MAX_JSON_ENTRY_BYTES = 2 * 1024 * 1024
+    const val MAX_PACKAGE_FILE_BYTES = BilpPackageBudgets.MAX_V1_PACKAGE_BYTES
+    const val MAX_JSON_ENTRY_BYTES = BilpPackageBudgets.MAX_JSON_ENTRY_BYTES
     const val MAX_REGEX_PATTERN_LENGTH = 512
 
     private val SHA256_HEX_REGEX = Regex("[0-9a-f]{64}")
+    private const val PAYLOADS_PREFIX = "payloads/"
+    private const val V2_IN_MEMORY_ELF_VERIFY_THRESHOLD = 2 * 1024 * 1024
     private const val ARM64_SO_PREFIX = "lib/arm64-v8a/"
     private const val ARMEABI_V7A_SO_PREFIX = "lib/armeabi-v7a/"
     private const val ELF_CLASS_32 = 1
@@ -90,6 +114,7 @@ internal object BilpPackageVerifier {
     private const val MIN_COMPRESSION_RATIO_CHECK_BYTES = 262_144L
     private val JSON_ENTRY_NAMES = setOf(
         ENTRY_MANIFEST,
+        ENTRY_PAYLOAD_INDEX,
         ENTRY_SETTINGS_SCHEMA,
         ENTRY_FILTER_RULES,
         ENTRY_ADAPT_PATCHES,
@@ -114,7 +139,9 @@ internal object BilpPackageVerifier {
         packageBytes: ByteArray,
         hostVersionCode: Long,
         signerRegistry: TrustedSignerRegistry = TrustedSignerRegistry(),
-        apiLevel: Int = PluginApiVersion.CURRENT_API_LEVEL
+        apiLevel: Int = PluginApiVersion.CURRENT_API_LEVEL,
+        allowExternalSelfSigned: Boolean = false,
+        revokedSignerSha256: Set<String> = emptySet()
     ): VerifiedBilpBundle {
         if (packageBytes.isEmpty() || packageBytes.size.toLong() > MAX_PACKAGE_FILE_BYTES) {
             throw BilpVerifyException(
@@ -122,14 +149,21 @@ internal object BilpPackageVerifier {
                 "Invalid .bilp package size: ${packageBytes.size}"
             )
         }
+        verifyZipHeaderBytes(packageBytes)
         val packageSha256 = sha256Hex(MessageDigest.getInstance("SHA-256").digest(packageBytes))
-        val (verifiedEntries, capturedBytes) = verifyZipBytesInMemory(packageBytes, SIGNED_CODE_ZIP_LIMITS)
+        val (verifiedEntries, capturedBytes) = scanZipWithSha256(
+            archiveLength = packageBytes.size.toLong(),
+            maxTotalBytes = MAX_PACKAGE_FILE_BYTES,
+            maxEntries = BilpPackageBudgets.MAX_ENTRIES_V2
+        ) { ByteArrayInputStream(packageBytes) }
         return verifyResolvedEntries(
             verifiedEntries = verifiedEntries,
             packageSha256 = packageSha256,
             hostVersionCode = hostVersionCode,
             signerRegistry = signerRegistry,
-            apiLevel = apiLevel
+            apiLevel = apiLevel,
+            allowExternalSelfSigned = allowExternalSelfSigned,
+            revokedSignerSha256 = revokedSignerSha256
         ) { meta, maxBytes ->
             readCapturedEntryBytes(capturedBytes, meta, maxBytes)
         }
@@ -139,7 +173,9 @@ internal object BilpPackageVerifier {
         packageFile: File,
         hostVersionCode: Long,
         signerRegistry: TrustedSignerRegistry = TrustedSignerRegistry(),
-        apiLevel: Int = PluginApiVersion.CURRENT_API_LEVEL
+        apiLevel: Int = PluginApiVersion.CURRENT_API_LEVEL,
+        allowExternalSelfSigned: Boolean = false,
+        revokedSignerSha256: Set<String> = emptySet()
     ): VerifiedBilpBundle {
         if (!SecurePayloadStore.isSafeRegularFile(packageFile)) {
             throw BilpVerifyException(
@@ -147,9 +183,24 @@ internal object BilpPackageVerifier {
                 "Package is missing or not a regular non-symlink file: ${packageFile.name}"
             )
         }
+        val headerBytes = ByteArray(4)
+        val headerRead = runCatching {
+            FileInputStream(packageFile).use { it.read(headerBytes) }
+        }.getOrElse { err ->
+            throw BilpVerifyException(
+                PluginQuarantineReason.INVALID_PACKAGE,
+                "Failed to read package header: ${err.message}",
+                err
+            )
+        }
+        if (headerRead < 4) {
+            throw BilpVerifyException(PluginQuarantineReason.INVALID_PACKAGE, "Package file is truncated")
+        }
+        verifyZipHeaderBytes(headerBytes)
+
         val streamDigest = runCatching {
             Files.newInputStream(packageFile.toPath(), NOFOLLOW_LINKS).use { input ->
-                SecurePayloadStore.digestStream(input, maxBytes = MAX_PACKAGE_FILE_BYTES)
+                SecurePayloadStore.digestStream(input, maxBytes = BilpPackageBudgets.MAX_V2_PACKAGE_BYTES)
             }
         }.getOrElse { err ->
             throw BilpVerifyException(
@@ -161,29 +212,23 @@ internal object BilpPackageVerifier {
         if (streamDigest.size <= 0L) {
             throw BilpVerifyException(PluginQuarantineReason.INVALID_PACKAGE, "Package file is empty")
         }
-        val verifiedEntries = ArchiveVerifier.verifyZip(packageFile, SIGNED_CODE_ZIP_LIMITS).getOrElse { err ->
-            throw BilpVerifyException(
-                PluginQuarantineReason.INVALID_PACKAGE,
-                "Archive verification failed: ${err.message}",
-                err
-            )
-        }
-        return ZipFile(packageFile).use { zip ->
-            verifyResolvedEntries(
-                verifiedEntries = verifiedEntries,
-                packageSha256 = streamDigest.sha256,
-                hostVersionCode = hostVersionCode,
-                signerRegistry = signerRegistry,
-                apiLevel = apiLevel
-            ) { meta, maxBytes ->
-                if (meta.size > maxBytes.toLong()) {
-                    throw BilpVerifyException(
-                        PluginQuarantineReason.INVALID_PACKAGE,
-                        "Entry '${meta.name}' exceeds max size $maxBytes"
-                    )
-                }
-                readEntryBytes(zip, meta)
-            }
+
+        val (verifiedEntries, capturedBytes) = scanZipFileWithSha256(
+            packageFile = packageFile,
+            archiveLength = streamDigest.size,
+            maxTotalBytes = BilpPackageBudgets.MAX_V2_PACKAGE_BYTES,
+            maxEntries = BilpPackageBudgets.MAX_ENTRIES_V2
+        )
+        return verifyResolvedEntries(
+            verifiedEntries = verifiedEntries,
+            packageSha256 = streamDigest.sha256,
+            hostVersionCode = hostVersionCode,
+            signerRegistry = signerRegistry,
+            apiLevel = apiLevel,
+            allowExternalSelfSigned = allowExternalSelfSigned,
+            revokedSignerSha256 = revokedSignerSha256
+        ) { meta, maxBytes ->
+            readCapturedEntryBytes(capturedBytes, meta, maxBytes)
         }
     }
 
@@ -219,28 +264,41 @@ internal object BilpPackageVerifier {
                 }
         )
 
+    private data class VerifiedSignatureOutcome(
+        val signature: SignatureVerifyResult.Verified,
+        val trustOrigin: PluginTrustOrigin,
+        val rotationProof: BilpKeyRotationProof? = null
+    )
+
     private fun verifyResolvedEntries(
         verifiedEntries: List<VerifiedZipEntry>,
         packageSha256: String,
         hostVersionCode: Long,
         signerRegistry: TrustedSignerRegistry,
         apiLevel: Int,
+        allowExternalSelfSigned: Boolean,
+        revokedSignerSha256: Set<String> = emptySet(),
         readBytesBounded: (VerifiedZipEntry, Int) -> ByteArray
     ): VerifiedBilpBundle {
         val entryByName = verifiedEntries.associateBy { it.name }
         val manifestMeta = entryByName[ENTRY_MANIFEST]
             ?: throw BilpVerifyException(PluginQuarantineReason.INVALID_PACKAGE, "Missing $ENTRY_MANIFEST")
 
-        val manifestJson = String(readBytesBounded(manifestMeta, MAX_JSON_ENTRY_BYTES), Charsets.UTF_8)
+        val manifestJson = String(
+            readBytesBounded(manifestMeta, BilpPackageBudgets.MAX_MANIFEST_JSON_BYTES),
+            Charsets.UTF_8
+        )
         val manifest = parseManifest(manifestJson)
         validateManifestStrict(manifest)
 
-        when (manifest.tier) {
+        val verifiedOutcome = when (manifest.tier) {
             PluginTier.DECLARATIVE_BUNDLE -> verifyDeclarativeBoundaries(
                 verifiedEntries = verifiedEntries,
                 entryByName = entryByName,
                 manifest = manifest,
                 signerRegistry = signerRegistry,
+                allowExternalSelfSigned = allowExternalSelfSigned,
+                revokedSignerSha256 = revokedSignerSha256,
                 readBytesBounded = readBytesBounded
             )
             PluginTier.SIGNED_CODE -> verifySignedCodeBoundaries(
@@ -248,6 +306,8 @@ internal object BilpPackageVerifier {
                 entryByName = entryByName,
                 manifest = manifest,
                 signerRegistry = signerRegistry,
+                allowExternalSelfSigned = allowExternalSelfSigned,
+                revokedSignerSha256 = revokedSignerSha256,
                 readBytesBounded = readBytesBounded
             )
         }
@@ -263,6 +323,17 @@ internal object BilpPackageVerifier {
                 PluginQuarantineReason.HOST_VERSION_INCOMPATIBLE,
                 "Plugin '${manifest.id}' requires host version ${manifest.minHostVersionCode}..${manifest.maxHostVersionCode}, current=$hostVersionCode"
             )
+        }
+
+        val payloadIndex = if (manifest.tier == PluginTier.SIGNED_CODE) {
+            verifyPayloadIndexAndEntries(
+                verifiedEntries = verifiedEntries,
+                entryByName = entryByName,
+                manifest = manifest,
+                readBytesBounded = readBytesBounded
+            )
+        } else {
+            null
         }
 
         val nativeLibs = if (manifest.tier == PluginTier.SIGNED_CODE) {
@@ -304,26 +375,36 @@ internal object BilpPackageVerifier {
             semanticTemplates = semanticTemplates,
             themeRecipe = themeRecipe,
             verifiedNativeLibs = nativeLibs,
-            hasDexCode = hasDexCode
+            hasDexCode = hasDexCode,
+            verifiedSignerKeyId = verifiedOutcome?.signature?.signerKeyId,
+            verifiedPublicKeySha256 = verifiedOutcome?.signature?.publicKeySha256?.lowercase(Locale.ROOT),
+            trustOrigin = verifiedOutcome?.trustOrigin ?: PluginTrustOrigin.UNSIGNED_DECLARATIVE,
+            formatVersion = if (payloadIndex != null) 2 else 1,
+            payloadIndex = payloadIndex,
+            verifiedRotationProof = verifiedOutcome?.rotationProof
         )
     }
 
-    private fun verifyZipBytesInMemory(
-        packageBytes: ByteArray,
-        limits: ZipLimits
-    ): Pair<List<VerifiedZipEntry>, Map<String, ByteArray>> {
-        if (packageBytes.size < 4 ||
-            packageBytes[0] != 0x50.toByte() ||
-            packageBytes[1] != 0x4B.toByte() ||
-            !((packageBytes[2] == 0x03.toByte() && packageBytes[3] == 0x04.toByte()) ||
-                (packageBytes[2] == 0x05.toByte() && packageBytes[3] == 0x06.toByte()))
+    private fun verifyZipHeaderBytes(bytes: ByteArray) {
+        if (bytes.size < 4 ||
+            bytes[0] != 0x50.toByte() ||
+            bytes[1] != 0x4B.toByte() ||
+            !((bytes[2] == 0x03.toByte() && bytes[3] == 0x04.toByte()) ||
+                (bytes[2] == 0x05.toByte() && bytes[3] == 0x06.toByte()))
         ) {
             throw BilpVerifyException(
                 PluginQuarantineReason.INVALID_PACKAGE,
                 "Archive verification failed: invalid ZIP header"
             )
         }
-        val archiveLength = packageBytes.size.toLong()
+    }
+
+    private fun scanZipWithSha256(
+        archiveLength: Long,
+        maxTotalBytes: Long,
+        maxEntries: Int,
+        openStream: () -> InputStream
+    ): Pair<List<VerifiedZipEntry>, Map<String, ByteArray>> {
         val verified = ArrayList<VerifiedZipEntry>()
         val capturedBytes = HashMap<String, ByteArray>()
         val seenNames = HashSet<String>()
@@ -333,96 +414,42 @@ internal object BilpPackageVerifier {
         var totalBytes = 0L
 
         try {
-            ZipInputStream(ByteArrayInputStream(packageBytes)).use { zis ->
+            ZipInputStream(openStream()).use { zis ->
                 while (true) {
                     val entry = zis.nextEntry ?: break
                     entryCount++
-                    require(entryCount <= limits.maxEntries) {
-                        "Zip entry count exceeds limit ${limits.maxEntries}"
+                    require(entryCount <= maxEntries) {
+                        "Zip entry count exceeds limit $maxEntries"
                     }
                     val name = entry.name
                     require(seenNames.add(name)) { "Duplicate zip entry: $name" }
-
                     if (entry.isDirectory) {
-                        require(name.endsWith("/")) { "Invalid zip directory entry: $name" }
-                        val trimmed = name.dropLast(1)
-                        require(trimmed.isNotEmpty() && ArchiveVerifier.isSafeRelativePath(trimmed)) {
-                            "Unsafe zip directory path: $name"
-                        }
+                        validateZipDirectoryName(name)
                         zis.closeEntry()
                         continue
                     }
-
-                    require(ArchiveVerifier.isSafeRelativePath(name)) { "Unsafe zip entry path: $name" }
-                    val declaredSize = entry.size
-                    if (declaredSize >= 0L) {
-                        require(declaredSize <= limits.maxEntryBytes) {
-                            "Zip entry $name declared size $declaredSize exceeds ${limits.maxEntryBytes}"
-                        }
-                    }
-
-                    val captureLimit = captureMaxBytesForEntry(name)
-                    val captureOut = if (captureLimit > 0) ByteArrayOutputStream() else null
-                    digest.reset()
-                    var entryBytes = 0L
-                    while (true) {
-                        val remainingEntry = limits.maxEntryBytes - entryBytes
-                        val remainingTotal = limits.maxTotalBytes - totalBytes
-                        val remaining = minOf(remainingEntry, remainingTotal)
-                        val maxRead = if (remaining < buffer.size.toLong()) (remaining + 1L).toInt() else buffer.size
-                        val count = zis.read(buffer, 0, maxRead)
-                        if (count < 0) break
-                        if (count == 0) continue
-                        entryBytes += count.toLong()
-                        totalBytes += count.toLong()
-                        require(entryBytes <= limits.maxEntryBytes) {
-                            "Zip entry $name exceeds maxEntryBytes=${limits.maxEntryBytes}"
-                        }
-                        require(totalBytes <= limits.maxTotalBytes) {
-                            "Zip archive exceeds maxTotalBytes=${limits.maxTotalBytes}"
-                        }
-                        digest.update(buffer, 0, count)
-                        if (captureOut != null) {
-                            require(entryBytes <= captureLimit.toLong()) {
-                                "Entry '$name' exceeds max size $captureLimit"
-                            }
-                            captureOut.write(buffer, 0, count)
-                        }
-                    }
+                    val (entryMeta, captured) = drainAndVerifyEntry(
+                        name = name,
+                        declaredSize = entry.size,
+                        compressedSize = entry.compressedSize,
+                        archiveLength = archiveLength,
+                        entryInput = zis,
+                        totalBytesSoFar = totalBytes,
+                        maxTotalBytes = maxTotalBytes,
+                        buffer = buffer,
+                        digest = digest
+                    )
                     zis.closeEntry()
-
                     val resolvedDeclaredSize = entry.size
                     if (resolvedDeclaredSize >= 0L) {
-                        require(entryBytes == resolvedDeclaredSize) {
-                            "Zip entry $name size mismatch: actual=$entryBytes declared=$resolvedDeclaredSize"
+                        require(entryMeta.size == resolvedDeclaredSize) {
+                            "Zip entry $name size mismatch: actual=${entryMeta.size} declared=$resolvedDeclaredSize"
                         }
                     }
-                    val compressedSize = entry.compressedSize
-                    if (compressedSize >= 0L) {
-                        require(compressedSize <= archiveLength) {
-                            "Invalid compressed size for $name: $compressedSize"
-                        }
-                        if (entryBytes > 0L) {
-                            require(compressedSize > 0L) {
-                                "Zip entry $name has non-empty payload with compressedSize=$compressedSize"
-                            }
-                            if (entryBytes >= MIN_COMPRESSION_RATIO_CHECK_BYTES) {
-                                val ratio = entryBytes.toDouble() / compressedSize.toDouble()
-                                require(ratio <= limits.maxCompressionRatio) {
-                                    "Zip entry $name compression ratio $ratio exceeds ${limits.maxCompressionRatio}"
-                                }
-                            }
-                        }
-                    }
-                    val entrySha = sha256Hex(digest.digest())
-                    verified += VerifiedZipEntry(
-                        name = name,
-                        size = entryBytes,
-                        compressedSize = compressedSize.coerceAtLeast(0L),
-                        sha256 = entrySha
-                    )
-                    if (captureOut != null) {
-                        capturedBytes[name] = captureOut.toByteArray()
+                    totalBytes += entryMeta.size
+                    verified += entryMeta
+                    if (captured != null) {
+                        capturedBytes[name] = captured
                     }
                 }
             }
@@ -438,10 +465,212 @@ internal object BilpPackageVerifier {
         return verified to capturedBytes
     }
 
+    private fun scanZipFileWithSha256(
+        packageFile: File,
+        archiveLength: Long,
+        maxTotalBytes: Long,
+        maxEntries: Int
+    ): Pair<List<VerifiedZipEntry>, Map<String, ByteArray>> {
+        val verified = ArrayList<VerifiedZipEntry>()
+        val capturedBytes = HashMap<String, ByteArray>()
+        val seenNames = HashSet<String>()
+        val buffer = ByteArray(64 * 1024)
+        val digest = MessageDigest.getInstance("SHA-256")
+        var entryCount = 0
+        var totalBytes = 0L
+
+        try {
+            ZipFile(packageFile).use { zip ->
+                val entries = zip.entries()
+                while (entries.hasMoreElements()) {
+                    val entry = entries.nextElement()
+                    entryCount++
+                    require(entryCount <= maxEntries) {
+                        "Zip entry count exceeds limit $maxEntries"
+                    }
+                    val name = entry.name
+                    require(seenNames.add(name)) { "Duplicate zip entry: $name" }
+                    if (entry.isDirectory) {
+                        validateZipDirectoryName(name)
+                        continue
+                    }
+                    val (entryMeta, captured) = zip.getInputStream(entry).use { entryInput ->
+                        drainAndVerifyEntry(
+                            name = name,
+                            declaredSize = entry.size,
+                            compressedSize = entry.compressedSize,
+                            archiveLength = archiveLength,
+                            entryInput = entryInput,
+                            totalBytesSoFar = totalBytes,
+                            maxTotalBytes = maxTotalBytes,
+                            buffer = buffer,
+                            digest = digest
+                        )
+                    }
+                    totalBytes += entryMeta.size
+                    verified += entryMeta
+                    if (captured != null) {
+                        capturedBytes[name] = captured
+                    }
+                }
+            }
+        } catch (ex: BilpVerifyException) {
+            throw ex
+        } catch (err: Throwable) {
+            throw BilpVerifyException(
+                PluginQuarantineReason.INVALID_PACKAGE,
+                "Archive verification failed: ${err.message}",
+                err
+            )
+        }
+        return verified to capturedBytes
+    }
+
+    private fun validateZipDirectoryName(name: String) {
+        require(name.endsWith("/")) { "Invalid zip directory entry: $name" }
+        val trimmed = name.dropLast(1)
+        require(trimmed.isNotEmpty() && ArchiveVerifier.isSafeRelativePath(trimmed)) {
+            "Unsafe zip directory path: $name"
+        }
+    }
+
+    private fun drainAndVerifyEntry(
+        name: String,
+        declaredSize: Long,
+        compressedSize: Long,
+        archiveLength: Long,
+        entryInput: InputStream,
+        totalBytesSoFar: Long,
+        maxTotalBytes: Long,
+        buffer: ByteArray,
+        digest: MessageDigest
+    ): Pair<VerifiedZipEntry, ByteArray?> {
+        require(ArchiveVerifier.isSafeRelativePath(name)) { "Unsafe zip entry path: $name" }
+        val maxEntryBytes = maxEntryBytesForName(name)
+        if (declaredSize >= 0L) {
+            require(declaredSize <= maxEntryBytes) {
+                "Zip entry $name declared size $declaredSize exceeds $maxEntryBytes"
+            }
+        }
+        val captureLimit = captureMaxBytesForEntry(name)
+        val captureOut = if (captureLimit > 0) ByteArrayOutputStream() else null
+        val isV2PayloadSo = isV2PayloadSoEntry(name)
+        val elfMemOut = if (isV2PayloadSo) ByteArrayOutputStream() else null
+        var elfTempFile: Path? = null
+        var elfTempOut: BufferedOutputStream? = null
+
+        digest.reset()
+        var entryBytes = 0L
+        var runningTotal = totalBytesSoFar
+        try {
+            while (true) {
+                val remainingEntry = maxEntryBytes - entryBytes
+                val remainingTotal = maxTotalBytes - runningTotal
+                val remaining = minOf(remainingEntry, remainingTotal)
+                val maxRead = if (remaining < buffer.size.toLong()) (remaining + 1L).toInt() else buffer.size
+                val count = entryInput.read(buffer, 0, maxRead)
+                if (count < 0) break
+                if (count == 0) continue
+                entryBytes += count.toLong()
+                runningTotal += count.toLong()
+                require(entryBytes <= maxEntryBytes) {
+                    "Zip entry $name exceeds maxEntryBytes=$maxEntryBytes"
+                }
+                require(runningTotal <= maxTotalBytes) {
+                    "Zip archive exceeds maxTotalBytes=$maxTotalBytes"
+                }
+                digest.update(buffer, 0, count)
+                if (captureOut != null) {
+                    require(entryBytes <= captureLimit.toLong()) {
+                        "Entry '$name' exceeds max size $captureLimit"
+                    }
+                    captureOut.write(buffer, 0, count)
+                }
+                if (isV2PayloadSo) {
+                    if (elfTempOut == null && elfMemOut != null && elfMemOut.size() + count <= V2_IN_MEMORY_ELF_VERIFY_THRESHOLD) {
+                        elfMemOut.write(buffer, 0, count)
+                    } else {
+                        if (elfTempOut == null) {
+                            val tempPath = Files.createTempFile("bilp-v2-so-", ".tmp")
+                            elfTempFile = tempPath
+                            val out = BufferedOutputStream(Files.newOutputStream(tempPath))
+                            if (elfMemOut != null && elfMemOut.size() > 0) {
+                                out.write(elfMemOut.toByteArray())
+                                elfMemOut.reset()
+                            }
+                            elfTempOut = out
+                        }
+                        elfTempOut.write(buffer, 0, count)
+                    }
+                }
+            }
+            elfTempOut?.close()
+            elfTempOut = null
+
+            if (declaredSize >= 0L) {
+                require(entryBytes == declaredSize) {
+                    "Zip entry $name size mismatch: actual=$entryBytes declared=$declaredSize"
+                }
+            }
+            if (compressedSize >= 0L) {
+                require(compressedSize <= archiveLength) {
+                    "Invalid compressed size for $name: $compressedSize"
+                }
+                if (entryBytes > 0L) {
+                    require(compressedSize > 0L) {
+                        "Zip entry $name has non-empty payload with compressedSize=$compressedSize"
+                    }
+                    if (entryBytes >= MIN_COMPRESSION_RATIO_CHECK_BYTES) {
+                        val ratio = entryBytes.toDouble() / compressedSize.toDouble()
+                        require(ratio <= BilpPackageBudgets.MAX_COMPRESSION_RATIO) {
+                            "Zip entry $name compression ratio $ratio exceeds ${BilpPackageBudgets.MAX_COMPRESSION_RATIO}"
+                        }
+                    }
+                }
+            }
+            if (isV2PayloadSo) {
+                verifyV2PayloadSoElf(name, elfMemOut, elfTempFile)
+            }
+        } finally {
+            runCatching { elfTempOut?.close() }
+            elfTempFile?.let { tmp -> runCatching { Files.deleteIfExists(tmp) } }
+        }
+
+        val entrySha = sha256Hex(digest.digest())
+        val meta = VerifiedZipEntry(
+            name = name,
+            size = entryBytes,
+            compressedSize = compressedSize.coerceAtLeast(0L),
+            sha256 = entrySha
+        )
+        return meta to captureOut?.toByteArray()
+    }
+
+    private fun isV2PayloadSoEntry(name: String): Boolean =
+        name.startsWith(PAYLOADS_PREFIX) && name.lowercase(Locale.ROOT).endsWith(".so")
+
+    private fun maxEntryBytesForName(name: String): Long {
+        val lower = name.lowercase(Locale.ROOT)
+        return when {
+            name == ENTRY_MANIFEST -> BilpPackageBudgets.MAX_MANIFEST_JSON_BYTES.toLong()
+            name == ENTRY_SIGNATURE ||
+                name == ENTRY_EXTERNAL_SIGNER ||
+                name == ENTRY_KEY_ROTATION -> PluginSignatureVerifier.MAX_ENVELOPE_BYTES.toLong()
+            name in JSON_ENTRY_NAMES -> MAX_JSON_ENTRY_BYTES.toLong()
+            lower.endsWith(".dex") -> BilpPackageBudgets.MAX_DEX_ENTRY_BYTES.toLong()
+            lower.endsWith(".so") -> BilpPackageBudgets.MAX_NATIVE_ENTRY_BYTES
+            name.startsWith(PAYLOADS_PREFIX) -> BilpPackageBudgets.MAX_MODEL_ENTRY_BYTES
+            else -> SIGNED_CODE_ZIP_LIMITS.maxEntryBytes
+        }
+    }
+
     private fun captureMaxBytesForEntry(name: String): Int = when {
-        name == ENTRY_SIGNATURE -> PluginSignatureVerifier.MAX_ENVELOPE_BYTES
+        name == ENTRY_SIGNATURE ||
+            name == ENTRY_EXTERNAL_SIGNER ||
+            name == ENTRY_KEY_ROTATION -> PluginSignatureVerifier.MAX_ENVELOPE_BYTES
         name in JSON_ENTRY_NAMES -> MAX_JSON_ENTRY_BYTES
-        name.lowercase(Locale.ROOT).endsWith(".so") -> SIGNED_CODE_ZIP_LIMITS.maxEntryBytes.toInt()
+        !name.startsWith(PAYLOADS_PREFIX) && name.lowercase(Locale.ROOT).endsWith(".so") ->
+            SIGNED_CODE_ZIP_LIMITS.maxEntryBytes.toInt()
         else -> 0
     }
 
@@ -490,8 +719,10 @@ internal object BilpPackageVerifier {
         entryByName: Map<String, VerifiedZipEntry>,
         manifest: PluginManifest,
         signerRegistry: TrustedSignerRegistry,
+        allowExternalSelfSigned: Boolean,
+        revokedSignerSha256: Set<String> = emptySet(),
         readBytesBounded: (VerifiedZipEntry, Int) -> ByteArray
-    ) {
+    ): VerifiedSignatureOutcome? {
         if (manifest.entryClass != null) {
             throw BilpVerifyException(
                 PluginQuarantineReason.INVALID_PACKAGE,
@@ -521,6 +752,12 @@ internal object BilpPackageVerifier {
                 )
             }
             val lower = entry.name.lowercase(Locale.ROOT)
+            if (entry.name == ENTRY_PAYLOAD_INDEX || entry.name.startsWith(PAYLOADS_PREFIX)) {
+                throw BilpVerifyException(
+                    PluginQuarantineReason.PERMISSION_DENIED,
+                    "DECLARATIVE_BUNDLE forbids v2 executable/native payloads '${entry.name}'"
+                )
+            }
             if (TIER_B_FORBIDDEN_EXTENSIONS.any { lower.endsWith(it) }) {
                 throw BilpVerifyException(
                     PluginQuarantineReason.PERMISSION_DENIED,
@@ -529,10 +766,22 @@ internal object BilpPackageVerifier {
             }
         }
         val sigEntry = entryByName[ENTRY_SIGNATURE]
-        if (sigEntry != null || manifest.publicKeySha256 != null) {
-            verifySignatureBinding(verifiedEntries, sigEntry, manifest, signerRegistry, readBytesBounded)
+        val verifiedSig = if (sigEntry != null || manifest.publicKeySha256 != null) {
+            verifySignatureBinding(
+                verifiedEntries = verifiedEntries,
+                entryByName = entryByName,
+                sigEntry = sigEntry,
+                manifest = manifest,
+                signerRegistry = signerRegistry,
+                allowExternalSelfSigned = allowExternalSelfSigned,
+                revokedSignerSha256 = revokedSignerSha256,
+                readBytesBounded = readBytesBounded
+            )
+        } else {
+            null
         }
         verifyOptionalContentDigest(verifiedEntries, manifest)
+        return verifiedSig
     }
 
     private fun verifySignedCodeBoundaries(
@@ -540,66 +789,255 @@ internal object BilpPackageVerifier {
         entryByName: Map<String, VerifiedZipEntry>,
         manifest: PluginManifest,
         signerRegistry: TrustedSignerRegistry,
+        allowExternalSelfSigned: Boolean,
+        revokedSignerSha256: Set<String> = emptySet(),
         readBytesBounded: (VerifiedZipEntry, Int) -> ByteArray
-    ) {
+    ): VerifiedSignatureOutcome {
         val sigEntry = entryByName[ENTRY_SIGNATURE]
             ?: throw BilpVerifyException(
                 PluginQuarantineReason.SIGNATURE_MISMATCH,
                 "SIGNED_CODE plugin '${manifest.id}' missing $ENTRY_SIGNATURE"
             )
-        verifySignatureBinding(verifiedEntries, sigEntry, manifest, signerRegistry, readBytesBounded)
+        val verifiedSig = verifySignatureBinding(
+            verifiedEntries = verifiedEntries,
+            entryByName = entryByName,
+            sigEntry = sigEntry,
+            manifest = manifest,
+            signerRegistry = signerRegistry,
+            allowExternalSelfSigned = allowExternalSelfSigned,
+            revokedSignerSha256 = revokedSignerSha256,
+            readBytesBounded = readBytesBounded
+        )
         verifyOptionalContentDigest(verifiedEntries, manifest)
         for (entry in verifiedEntries) {
             val lower = entry.name.lowercase(Locale.ROOT)
-            if (lower.endsWith(".apk")) {
+            if (lower.endsWith(".apk") || lower.endsWith(".jar")) {
                 throw BilpVerifyException(
                     PluginQuarantineReason.INVALID_PACKAGE,
-                    "Nested APK entry is forbidden in .bilp: ${entry.name}"
+                    "Nested APK/JAR entry is forbidden in .bilp: ${entry.name}"
                 )
             }
         }
+        return verifiedSig
+    }
+
+    private fun verifyPayloadIndexAndEntries(
+        verifiedEntries: List<VerifiedZipEntry>,
+        entryByName: Map<String, VerifiedZipEntry>,
+        manifest: PluginManifest,
+        readBytesBounded: (VerifiedZipEntry, Int) -> ByteArray
+    ): BilpPayloadIndex? {
+        val indexEntry = entryByName[ENTRY_PAYLOAD_INDEX]
+        val zipPayloads = verifiedEntries.filter { it.name.startsWith(PAYLOADS_PREFIX) }
+        if (indexEntry == null) {
+            if (zipPayloads.isNotEmpty()) {
+                throw BilpVerifyException(
+                    PluginQuarantineReason.INVALID_PACKAGE,
+                    "v2 payload entries require $ENTRY_PAYLOAD_INDEX"
+                )
+            }
+            if (verifiedEntries.size > SIGNED_CODE_ZIP_LIMITS.maxEntries) {
+                throw BilpVerifyException(
+                    PluginQuarantineReason.INVALID_PACKAGE,
+                    "v1 package entry count ${verifiedEntries.size} exceeds ${SIGNED_CODE_ZIP_LIMITS.maxEntries}"
+                )
+            }
+            var totalBytes = 0L
+            for (entry in verifiedEntries) {
+                totalBytes += entry.size
+                if (totalBytes > MAX_PACKAGE_FILE_BYTES) {
+                    throw BilpVerifyException(
+                        PluginQuarantineReason.INVALID_PACKAGE,
+                        "v1 package uncompressed size exceeds $MAX_PACKAGE_FILE_BYTES"
+                    )
+                }
+            }
+            return null
+        }
+
+        val indexJson = String(readBytesBounded(indexEntry, MAX_JSON_ENTRY_BYTES), Charsets.UTF_8)
+        val payloadIndex = invalidOnError(ENTRY_PAYLOAD_INDEX) {
+            BilpPayloadIndexCodec.decodeJson(indexJson)
+        }
+        val zipPayloadByName = zipPayloads.associateBy { it.name }
+        val indexedByPath = payloadIndex.entries.associateBy { it.path }
+
+        for (entry in payloadIndex.entries) {
+            val zipMeta = zipPayloadByName[entry.path]
+                ?: throw BilpVerifyException(
+                    PluginQuarantineReason.INVALID_PACKAGE,
+                    "Missing payload entry '${entry.path}' declared in $ENTRY_PAYLOAD_INDEX"
+                )
+            if (zipMeta.size != entry.size ||
+                !MessageDigest.isEqual(
+                    zipMeta.sha256.lowercase(Locale.ROOT).toByteArray(Charsets.US_ASCII),
+                    entry.sha256.lowercase(Locale.ROOT).toByteArray(Charsets.US_ASCII)
+                )
+            ) {
+                throw BilpVerifyException(
+                    PluginQuarantineReason.SIGNATURE_MISMATCH,
+                    "Payload digest or size mismatch for '${entry.path}'"
+                )
+            }
+        }
+        for (zipPath in zipPayloadByName.keys) {
+            if (zipPath !in indexedByPath) {
+                throw BilpVerifyException(
+                    PluginQuarantineReason.INVALID_PACKAGE,
+                    "Undeclared payload entry '$zipPath' not present in $ENTRY_PAYLOAD_INDEX"
+                )
+            }
+        }
+        if (payloadIndex.hasNativeEntries() &&
+            manifest.permissions.none { it.includes(PluginPermission.L3_NATIVE_OR_PRIVILEGED) }
+        ) {
+            throw BilpVerifyException(
+                PluginQuarantineReason.PERMISSION_DENIED,
+                "Native payload entries require ${PluginPermission.L3_NATIVE_OR_PRIVILEGED} permission"
+            )
+        }
+        return payloadIndex
     }
 
     private fun verifySignatureBinding(
         verifiedEntries: List<VerifiedZipEntry>,
+        entryByName: Map<String, VerifiedZipEntry>,
         sigEntry: VerifiedZipEntry?,
         manifest: PluginManifest,
         signerRegistry: TrustedSignerRegistry,
+        allowExternalSelfSigned: Boolean,
+        revokedSignerSha256: Set<String> = emptySet(),
         readBytesBounded: (VerifiedZipEntry, Int) -> ByteArray
-    ) {
+    ): VerifiedSignatureOutcome {
         if (sigEntry == null) {
             throw BilpVerifyException(
                 PluginQuarantineReason.SIGNATURE_MISMATCH,
                 "Missing $ENTRY_SIGNATURE for '${manifest.id}'"
             )
         }
+        val normalizedRevoked = revokedSignerSha256.mapTo(HashSet()) { it.lowercase(Locale.ROOT) }
         val sigJson = String(readBytesBounded(sigEntry, PluginSignatureVerifier.MAX_ENVELOPE_BYTES), Charsets.UTF_8)
         val signableDigest = computeEntriesDigest(
             verifiedEntries
                 .filter { it.name != ENTRY_SIGNATURE }
                 .map { Triple(it.name, it.size, it.sha256) }
         )
-        when (val result = signerRegistry.verifySignature(signableDigest, sigJson)) {
-            is SignatureVerifyResult.Rejected -> throw BilpVerifyException(
-                result.reason,
-                "Signature verification rejected for '${manifest.id}': ${result.detail}"
-            )
+        val officialResult = signerRegistry.verifySignature(signableDigest, sigJson)
+        val (verified, trustOrigin, rotationProof) = when (officialResult) {
             is SignatureVerifyResult.Verified -> {
-                val expectedKeySha = manifest.publicKeySha256?.lowercase(Locale.ROOT)
-                val actualKeySha = result.publicKeySha256.lowercase(Locale.ROOT)
-                if (expectedKeySha != null &&
-                    !MessageDigest.isEqual(
-                        actualKeySha.toByteArray(Charsets.US_ASCII),
-                        expectedKeySha.toByteArray(Charsets.US_ASCII)
+                Triple(officialResult, PluginTrustOrigin.OFFICIAL_SIGNED, null)
+            }
+            is SignatureVerifyResult.Rejected -> {
+                val rotationEntry = entryByName[ENTRY_KEY_ROTATION]
+                if (rotationEntry != null) {
+                    val rotation = BilpKeyRotationVerifier.verifyRotation(
+                        rawJson = String(
+                            readBytesBounded(rotationEntry, PluginSignatureVerifier.MAX_ENVELOPE_BYTES),
+                            Charsets.UTF_8
+                        ),
+                        expectedPluginId = manifest.id,
+                        currentVersionCode = manifest.versionCode,
+                        signerRegistry = signerRegistry,
+                        revokedSignerSha256 = normalizedRevoked,
+                        allowExternalSelfSigned = allowExternalSelfSigned
                     )
-                ) {
-                    throw BilpVerifyException(
-                        PluginQuarantineReason.SIGNATURE_MISMATCH,
-                        "Manifest publicKeySha256 mismatch for '${manifest.id}'"
+                    val rotResult = TrustedSignerRegistry(listOf(rotation.proof.toNewTrustedSigner()))
+                        .verifySignature(signableDigest, sigJson)
+                    if (rotResult !is SignatureVerifyResult.Verified) {
+                        val detail = (rotResult as? SignatureVerifyResult.Rejected)?.detail ?: "rotation verify failed"
+                        throw BilpVerifyException(
+                            PluginQuarantineReason.SIGNATURE_MISMATCH,
+                            "Rotated key signature rejected for '${manifest.id}': $detail"
+                        )
+                    }
+                    Triple(rotResult, rotation.trustOrigin, rotation.proof)
+                } else {
+                    val signerEntry = entryByName[ENTRY_EXTERNAL_SIGNER]
+                    if (!allowExternalSelfSigned || signerEntry == null) {
+                        throw BilpVerifyException(
+                            officialResult.reason,
+                            "Signature verification rejected for '${manifest.id}': ${officialResult.detail}"
+                        )
+                    }
+                    val lowerId = manifest.id.lowercase(Locale.ROOT)
+                    if (lowerId.startsWith("com.bilab.") ||
+                        lowerId == "com.bilab" ||
+                        lowerId.startsWith("com.bilibili_innocent_lab.") ||
+                        lowerId == "com.bilibili_innocent_lab"
+                    ) {
+                        throw BilpVerifyException(
+                            PluginQuarantineReason.SIGNATURE_MISMATCH,
+                            "External publisher cannot claim reserved official plugin id '${manifest.id}'"
+                        )
+                    }
+                    val externalSigner = parseExternalSignerDescriptor(
+                        String(readBytesBounded(signerEntry, PluginSignatureVerifier.MAX_ENVELOPE_BYTES), Charsets.UTF_8)
                     )
+                    val extResult = TrustedSignerRegistry(listOf(externalSigner))
+                        .verifySignature(signableDigest, sigJson)
+                    if (extResult !is SignatureVerifyResult.Verified) {
+                        val detail = (extResult as? SignatureVerifyResult.Rejected)?.detail ?: "external verify failed"
+                        throw BilpVerifyException(
+                            PluginQuarantineReason.SIGNATURE_MISMATCH,
+                            "External publisher signature rejected for '${manifest.id}': $detail"
+                        )
+                    }
+                    Triple(extResult, PluginTrustOrigin.EXTERNAL_SIGNED, null)
                 }
             }
         }
+        val expectedKeySha = manifest.publicKeySha256?.lowercase(Locale.ROOT)
+        val actualKeySha = verified.publicKeySha256.lowercase(Locale.ROOT)
+        if (expectedKeySha != null &&
+            !MessageDigest.isEqual(
+                actualKeySha.toByteArray(Charsets.US_ASCII),
+                expectedKeySha.toByteArray(Charsets.US_ASCII)
+            )
+        ) {
+            throw BilpVerifyException(
+                PluginQuarantineReason.SIGNATURE_MISMATCH,
+                "Manifest publicKeySha256 mismatch for '${manifest.id}'"
+            )
+        }
+        return VerifiedSignatureOutcome(verified, trustOrigin, rotationProof)
+    }
+
+    private fun parseExternalSignerDescriptor(rawJson: String): TrustedSigner = try {
+        val obj = JSONObject(rawJson)
+        val keyId = reqString(obj, "keyId")
+        val algorithm = reqString(obj, "algorithm")
+        require(algorithm in TrustedSignerRegistry.SUPPORTED_ALGORITHMS) {
+            "Unsupported external signer algorithm '$algorithm'"
+        }
+        val publicKeyBase64 = reqString(obj, "publicKeyBase64")
+        val declaredSha = reqString(obj, "publicKeySha256").lowercase(Locale.ROOT)
+        require(SHA256_HEX_REGEX.matches(declaredSha)) {
+            "Invalid external signer publicKeySha256"
+        }
+        val decodedPub = Base64.getDecoder().decode(publicKeyBase64)
+        val computedSha = PluginSignatureVerifier.computePublicKeySha256(decodedPub)
+        require(
+            MessageDigest.isEqual(
+                computedSha.toByteArray(Charsets.US_ASCII),
+                declaredSha.toByteArray(Charsets.US_ASCII)
+            )
+        ) {
+            "External signer publicKeySha256 mismatch against publicKeyBase64"
+        }
+        TrustedSigner(
+            keyId = keyId,
+            algorithm = algorithm,
+            publicKeyBase64 = publicKeyBase64,
+            publicKeySha256 = computedSha
+        )
+    } catch (e: BilpVerifyException) {
+        throw e
+    } catch (e: Throwable) {
+        throw BilpVerifyException(
+            PluginQuarantineReason.SIGNATURE_MISMATCH,
+            "Invalid $ENTRY_EXTERNAL_SIGNER: ${e.message}",
+            e
+        )
     }
 
     private fun verifyOptionalContentDigest(
@@ -629,7 +1067,9 @@ internal object BilpPackageVerifier {
         manifest: PluginManifest,
         readBytesBounded: (VerifiedZipEntry, Int) -> ByteArray
     ): Map<String, ByteArray> {
-        val soEntries = verifiedEntries.filter { it.name.lowercase(Locale.ROOT).endsWith(".so") }
+        val soEntries = verifiedEntries.filter {
+            it.name.lowercase(Locale.ROOT).endsWith(".so") && !it.name.startsWith(PAYLOADS_PREFIX)
+        }
         if (soEntries.isEmpty()) return emptyMap()
 
         val maxSoBytes = SIGNED_CODE_ZIP_LIMITS.maxEntryBytes.toInt()
@@ -680,6 +1120,78 @@ internal object BilpPackageVerifier {
             name.length > prefix.length &&
             !name.substring(prefix.length).contains('/')
 
+    private fun verifyV2PayloadSoElf(
+        entryName: String,
+        memOut: ByteArrayOutputStream?,
+        tempFile: Path?
+    ) {
+        val abi = extractV2NativeAbi(entryName)
+            ?: throw BilpVerifyException(
+                PluginQuarantineReason.INVALID_PACKAGE,
+                "Unsupported v2 native library path '$entryName'; expected $PAYLOADS_PREFIX<capability>/(arm64-v8a|armeabi-v7a)/<name>.so"
+            )
+        val fileObj = tempFile?.toFile()
+        val memBytes = if (fileObj == null) memOut?.toByteArray() ?: ByteArray(0) else null
+        val head20 = if (fileObj != null) {
+            ByteArray(20).also { buf ->
+                Files.newInputStream(tempFile, NOFOLLOW_LINKS).use { input ->
+                    var offset = 0
+                    while (offset < buf.size) {
+                        val read = input.read(buf, offset, buf.size - offset)
+                        if (read < 0) break
+                        offset += read
+                    }
+                    if (offset < 20) {
+                        throw BilpVerifyException(
+                            PluginQuarantineReason.ELF_ALIGNMENT_INVALID,
+                            "Native library '$entryName' truncated before ELF e_machine"
+                        )
+                    }
+                }
+            }
+        } else {
+            memBytes!!
+        }
+
+        if (abi == "arm64-v8a") {
+            val alignResult = if (fileObj != null) {
+                Elf16KbVerifier.verifyElf64FilePageAlignment(fileObj, entryName, BilpPackageBudgets.MAX_NATIVE_ENTRY_BYTES)
+            } else {
+                Elf16KbVerifier.verifyElf64PageAlignment(memBytes!!, entryName)
+            }
+            alignResult.getOrElse { err ->
+                throw BilpVerifyException(
+                    PluginQuarantineReason.ELF_ALIGNMENT_INVALID,
+                    "Native library '$entryName' failed 16KB ELF64 alignment check: ${err.message}",
+                    err
+                )
+            }
+            verifyElfClassAndMachine(head20, ELF_CLASS_64, ELF_MACHINE_AARCH64, entryName)
+        } else {
+            val alignResult = if (fileObj != null) {
+                Elf16KbVerifier.verifyElf32FilePageAlignment(fileObj, entryName, BilpPackageBudgets.MAX_NATIVE_ENTRY_BYTES)
+            } else {
+                Elf16KbVerifier.verifyElf32PageAlignment(memBytes!!, entryName)
+            }
+            alignResult.getOrElse { err ->
+                throw BilpVerifyException(
+                    PluginQuarantineReason.ELF_ALIGNMENT_INVALID,
+                    "Native library '$entryName' failed 4KB ELF32 alignment check: ${err.message}",
+                    err
+                )
+            }
+            verifyElfClassAndMachine(head20, ELF_CLASS_32, ELF_MACHINE_ARM, entryName)
+        }
+    }
+
+    private fun extractV2NativeAbi(entryName: String): String? {
+        val segments = entryName.split('/')
+        if (segments.size != 4) return null
+        if (segments[0] != "payloads") return null
+        val abi = segments[2]
+        return abi.takeIf { it == "arm64-v8a" || it == "armeabi-v7a" }
+    }
+
     private fun verifyElfClassAndMachine(
         bytes: ByteArray,
         expectedClass: Int,
@@ -700,46 +1212,6 @@ internal object BilpPackageVerifier {
                 "Native library '$entryName' ELF architecture mismatch (EI_CLASS=$eiClass, e_machine=$eMachine)"
             )
         }
-    }
-
-    private fun readEntryBytes(zip: ZipFile, meta: VerifiedZipEntry): ByteArray {
-        val zipEntry = zip.getEntry(meta.name)
-            ?: throw BilpVerifyException(PluginQuarantineReason.INVALID_PACKAGE, "Missing entry ${meta.name}")
-        val expectedLen = meta.size.toInt()
-        val out = ByteArrayOutputStream(expectedLen.coerceAtLeast(0))
-        val buffer = ByteArray(16 * 1024)
-        zip.getInputStream(zipEntry).use { input ->
-            while (true) {
-                val count = input.read(buffer)
-                if (count < 0) break
-                out.write(buffer, 0, count)
-                if (out.size().toLong() > meta.size) {
-                    throw BilpVerifyException(
-                        PluginQuarantineReason.INVALID_PACKAGE,
-                        "Entry '${meta.name}' size exceeded verified bound"
-                    )
-                }
-            }
-        }
-        val bytes = out.toByteArray()
-        if (bytes.size.toLong() != meta.size) {
-            throw BilpVerifyException(
-                PluginQuarantineReason.INVALID_PACKAGE,
-                "Entry '${meta.name}' size mismatch"
-            )
-        }
-        val actualSha = sha256Hex(MessageDigest.getInstance("SHA-256").digest(bytes))
-        if (!MessageDigest.isEqual(
-                actualSha.toByteArray(Charsets.US_ASCII),
-                meta.sha256.toByteArray(Charsets.US_ASCII)
-            )
-        ) {
-            throw BilpVerifyException(
-                PluginQuarantineReason.INVALID_PACKAGE,
-                "Entry '${meta.name}' digest mismatch"
-            )
-        }
-        return bytes
     }
 
     private fun parseManifest(json: String): PluginManifest = invalidOnError("manifest.json") {
@@ -767,8 +1239,13 @@ internal object BilpPackageVerifier {
         }
 
         val capabilities = mutableListOf<PluginCapabilityDecl>()
-        if (obj.has("capabilities") && !obj.isNull("capabilities")) {
-            val arr = obj.get("capabilities") as? JSONArray ?: error("capabilities must be array")
+        val capsSourceKey = when {
+            obj.has("capabilities") && !obj.isNull("capabilities") -> "capabilities"
+            obj.has("provides") && !obj.isNull("provides") -> "provides"
+            else -> null
+        }
+        if (capsSourceKey != null) {
+            val arr = obj.get(capsSourceKey) as? JSONArray ?: error("$capsSourceKey must be array")
             for (i in 0 until arr.length()) {
                 val capObj = arr.opt(i) as? JSONObject ?: error("capability must be object")
                 val localId = reqString(capObj, "localId")
@@ -777,6 +1254,51 @@ internal object BilpPackageVerifier {
                 val capPerm = PluginPermission.entries.firstOrNull { it.name == capPermName }
                     ?: error("Unknown capability permission '$capPermName'")
                 capabilities += PluginCapabilityDecl(localId, capDisplayName, capPerm)
+            }
+        }
+
+        val requires = mutableListOf<PluginCapabilityRequirement>()
+        if (obj.has("requires") && !obj.isNull("requires")) {
+            val arr = obj.get("requires") as? JSONArray ?: error("requires must be array")
+            for (i in 0 until arr.length()) {
+                val reqObj = arr.opt(i) as? JSONObject ?: error("requirement must be object")
+                val capabilityId = reqString(reqObj, "capabilityId")
+                val minVersion = optInt(reqObj, "minVersion", 1)
+                val maxVersion = optInt(reqObj, "maxVersion", Int.MAX_VALUE)
+                val accessModeName = optString(reqObj, "accessMode", PluginCapabilityAccessMode.OBSERVE.name)
+                val accessMode = PluginCapabilityAccessMode.entries.firstOrNull { it.name == accessModeName }
+                    ?: error("Unknown accessMode '$accessModeName'")
+                val optional = optBoolean(reqObj, "optional", false)
+                val processNames = optStringList(reqObj, "processes")
+                val processes = if (processNames.isEmpty()) {
+                    setOf(PluginProcessScope.MAIN)
+                } else {
+                    processNames.mapTo(linkedSetOf()) { procName ->
+                        PluginProcessScope.entries.firstOrNull { it.name == procName }
+                            ?: error("Unknown process scope '$procName'")
+                    }
+                }
+                val timingName = optString(reqObj, "requestTiming", PluginCapabilityRequestTiming.INSTALL_TIME.name)
+                val requestTiming = PluginCapabilityRequestTiming.entries.firstOrNull { it.name == timingName }
+                    ?: error("Unknown requestTiming '$timingName'")
+                requires += PluginCapabilityRequirement(
+                    capabilityId = capabilityId,
+                    versionRange = CapabilityVersionRange(minVersion, maxVersion),
+                    accessMode = accessMode,
+                    optional = optional,
+                    processes = processes,
+                    requestTiming = requestTiming
+                )
+            }
+        }
+
+        val targetProcessNames = optStringList(obj, "targetProcesses")
+        val targetProcesses = if (targetProcessNames.isEmpty()) {
+            setOf(PluginProcessScope.MAIN)
+        } else {
+            targetProcessNames.mapTo(linkedSetOf()) { procName ->
+                PluginProcessScope.entries.firstOrNull { it.name == procName }
+                    ?: error("Unknown targetProcess '$procName'")
             }
         }
 
@@ -798,7 +1320,9 @@ internal object BilpPackageVerifier {
             capabilities = capabilities,
             entryClass = entryClass,
             sha256 = sha256,
-            publicKeySha256 = publicKeySha256
+            publicKeySha256 = publicKeySha256,
+            requires = requires,
+            targetProcesses = targetProcesses
         )
     }
 
@@ -809,6 +1333,7 @@ internal object BilpPackageVerifier {
             require(pluginId == expectedPluginId) {
                 "settings_schema pluginId '$pluginId' does not match manifest id '$expectedPluginId'"
             }
+            val schemaVersion = optInt(obj, "schemaVersion", 1)
             val fieldsArr = obj.get("fields") as? JSONArray ?: error("fields must be array")
             val fields = ArrayList<PluginSettingField>(fieldsArr.length())
             for (i in 0 until fieldsArr.length()) {
@@ -817,12 +1342,20 @@ internal object BilpPackageVerifier {
                 val key = reqString(f, "key")
                 val title = reqString(f, "title")
                 val description = optString(f, "description", "")
+                val exportPolicyName = optNullableString(f, "exportPolicy")
+                val exportPolicy = if (exportPolicyName == null) {
+                    PluginSettingExportPolicy.EXPORTABLE
+                } else {
+                    PluginSettingExportPolicy.entries.firstOrNull { it.name == exportPolicyName }
+                        ?: error("Unknown exportPolicy '$exportPolicyName'")
+                }
                 fields += when (type) {
                     "bool", "boolean" -> PluginSettingField.BoolField(
                         key = key,
                         title = title,
                         defaultValue = optBoolean(f, "defaultValue", false),
-                        description = description
+                        description = description,
+                        exportPolicy = exportPolicy
                     )
                     "int", "integer" -> PluginSettingField.IntField(
                         key = key,
@@ -830,14 +1363,16 @@ internal object BilpPackageVerifier {
                         defaultValue = reqInt(f, "defaultValue"),
                         min = optInt(f, "min", Int.MIN_VALUE),
                         max = optInt(f, "max", Int.MAX_VALUE),
-                        description = description
+                        description = description,
+                        exportPolicy = exportPolicy
                     )
                     "text", "string" -> PluginSettingField.TextField(
                         key = key,
                         title = title,
                         defaultValue = optString(f, "defaultValue", ""),
                         maxLength = optInt(f, "maxLength", PluginSettingField.TextField.DEFAULT_MAX_LENGTH),
-                        description = description
+                        description = description,
+                        exportPolicy = exportPolicy
                     )
                     "enum" -> {
                         val optsArr = f.get("options") as? JSONArray ?: error("options must be array")
@@ -854,13 +1389,16 @@ internal object BilpPackageVerifier {
                             title = title,
                             options = options,
                             defaultValue = defaultValue,
-                            description = description
+                            description = description,
+                            exportPolicy = exportPolicy
                         )
                     }
                     else -> error("Unsupported setting field type '$type'")
                 }
             }
-            PluginSettingSchema(pluginId = pluginId, fields = fields).also { it.requireValid() }
+            PluginSettingSchema(pluginId = pluginId, fields = fields, schemaVersion = schemaVersion).also {
+                it.requireValid()
+            }
         }
 
     private fun parseFilterRules(json: String): DeclarativeFilterRules = invalidOnError(ENTRY_FILTER_RULES) {

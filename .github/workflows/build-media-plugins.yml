@@ -1,0 +1,366 @@
+name: Build Official Media Plugins (.bilp v2)
+
+on:
+  workflow_dispatch:
+    inputs:
+      plugin:
+        description: Target official media plugin(s)
+        required: true
+        default: all
+        type: choice
+        options:
+          - all
+          - audio-ort
+          - frame-rife
+      version_code:
+        description: Plugin manifest versionCode
+        required: true
+        default: '1'
+        type: string
+      version_name:
+        description: Plugin manifest versionName
+        required: true
+        default: '1.0.0'
+        type: string
+      allow_ephemeral_test_key:
+        description: Allow ephemeral test signing key when BILP_SIGN_KEY_PEM is unset (non-production)
+        required: false
+        default: false
+        type: boolean
+      plugin_repo:
+        description: Independent plugin repository (<owner>/<repo>) for generated catalog-entries.json
+        required: false
+        default: 'jichuo1/Bilibili_Innocent_Lab_Plugins'
+        type: string
+      publish_to_plugin_repo:
+        description: Upload signed .bilp assets to independent plugin repo Release & update catalog.json (requires PLUGIN_REPO_TOKEN secret)
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-media-plugins-${{ github.ref }}-${{ github.event.inputs.plugin }}
+  cancel-in-progress: false
+
+env:
+  CI_COMPILE_SDK: '37'
+  CI_COMPILE_SDK_PACKAGE: 'platforms;android-37.2'
+  CI_BUILD_TOOLS: '37.0.0'
+  CI_NDK_VERSION: '30.0.16248370'
+  CI_CMAKE_VERSION: '4.1.2'
+  CI_GRADLE_JVMARGS: '-Xmx6144m -Dfile.encoding=UTF-8'
+  JDK_JAVA_OPTIONS: '-XX:MaxMetaspaceSize=1024m -XX:ReservedCodeCacheSize=512m -XX:+UseCodeCacheFlushing'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: Bilibili_Innocent_Lab
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Validate inputs and signing credentials
+        shell: bash
+        env:
+          INPUT_PLUGIN: ${{ inputs.plugin }}
+          INPUT_VERSION_CODE: ${{ inputs.version_code }}
+          INPUT_VERSION_NAME: ${{ inputs.version_name }}
+          INPUT_ALLOW_EPHEMERAL: ${{ inputs.allow_ephemeral_test_key }}
+          INPUT_PLUGIN_REPO: ${{ inputs.plugin_repo }}
+          INPUT_PUBLISH_PLUGIN_REPO: ${{ inputs.publish_to_plugin_repo }}
+          BILP_SIGN_KEY_PEM: ${{ secrets.BILP_SIGN_KEY_PEM }}
+          PLUGIN_REPO_TOKEN: ${{ secrets.PLUGIN_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          case "$INPUT_PLUGIN" in
+            all|audio-ort|frame-rife) ;;
+            *)
+              echo "Unsupported plugin selection: $INPUT_PLUGIN"
+              exit 1
+              ;;
+          esac
+          if [[ ! "$INPUT_VERSION_CODE" =~ ^[1-9][0-9]*$ ]]; then
+            echo "version_code must be a positive integer: $INPUT_VERSION_CODE"
+            exit 1
+          fi
+          if [[ ! "$INPUT_VERSION_NAME" =~ ^[0-9A-Za-z._+-]+$ ]]; then
+            echo "version_name contains invalid characters: $INPUT_VERSION_NAME"
+            exit 1
+          fi
+          if [[ -z "$BILP_SIGN_KEY_PEM" && "$INPUT_ALLOW_EPHEMERAL" != "true" ]]; then
+            echo "BILP_SIGN_KEY_PEM secret is required (or set allow_ephemeral_test_key=true for non-production test builds)."
+            exit 1
+          fi
+          if [[ "$INPUT_PUBLISH_PLUGIN_REPO" == "true" ]]; then
+            if [[ ! "$INPUT_PLUGIN_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+              echo "Invalid plugin_repo format: $INPUT_PLUGIN_REPO"
+              exit 1
+            fi
+            if [[ "$INPUT_ALLOW_EPHEMERAL" == "true" ]]; then
+              echo "Refusing to publish ephemeral test-key builds to $INPUT_PLUGIN_REPO."
+              exit 1
+            fi
+            if [[ -z "$PLUGIN_REPO_TOKEN" ]]; then
+              echo "PLUGIN_REPO_TOKEN secret (Fine-grained PAT with Contents Read/Write on $INPUT_PLUGIN_REPO) is required when publish_to_plugin_repo=true."
+              exit 1
+            fi
+          fi
+
+      - name: Set up Java
+        uses: actions/setup-java@v6.1.0
+        with:
+          distribution: temurin
+          java-version: '27'
+
+      - name: Set up Gradle and restore build cache
+        id: gradle-cache
+        uses: ./.github/actions/gradle-cache
+
+      - name: Probe base Android SDK packages
+        id: sdk
+        working-directory: .
+        run: python3 .github/release-templates/android_sdk_probe.py --build-tools "$CI_BUILD_TOOLS" --platform android-37.2 --github-output "$GITHUB_OUTPUT" --github-env "$GITHUB_ENV"
+
+      - name: Check Android SDK NDK and CMake availability
+        id: native_sdk
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          if [[ -n "$sdk_root" && -d "$sdk_root/ndk/$CI_NDK_VERSION" && -d "$sdk_root/cmake/$CI_CMAKE_VERSION" && "${{ steps.sdk.outputs.ready }}" == "true" ]]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: android-actions/setup-android@v4.0.4
+        if: steps.native_sdk.outputs.ready != 'true'
+        with:
+          cmdline-tools-version: '16111833'
+          packages: platform-tools
+
+      - name: Install Android SDK, NDK and CMake
+        if: steps.native_sdk.outputs.ready != 'true'
+        run: sdkmanager "$CI_COMPILE_SDK_PACKAGE" "build-tools;$CI_BUILD_TOOLS" "ndk;$CI_NDK_VERSION" "cmake;$CI_CMAKE_VERSION"
+
+      - name: Require exact base Android SDK packages
+        working-directory: .
+        run: python3 .github/release-templates/android_sdk_probe.py --build-tools "$CI_BUILD_TOOLS" --platform android-37.2 --require-ready --github-env "$GITHUB_ENV"
+
+      - name: Package and validate official media plugins
+        shell: bash
+        env:
+          INPUT_PLUGIN: ${{ inputs.plugin }}
+          INPUT_VERSION_CODE: ${{ inputs.version_code }}
+          INPUT_VERSION_NAME: ${{ inputs.version_name }}
+          INPUT_ALLOW_EPHEMERAL: ${{ inputs.allow_ephemeral_test_key }}
+          ORG_GRADLE_PROJECT_org_gradle_jvmargs: ${{ env.CI_GRADLE_JVMARGS }}
+          BILP_SIGN_KEY_PEM: ${{ secrets.BILP_SIGN_KEY_PEM }}
+          BILP_SIGN_KEY_ID: ${{ secrets.BILP_SIGN_KEY_ID }}
+          BILP_SIGN_ALGORITHM: ${{ secrets.BILP_SIGN_ALGORITHM }}
+          BILP_SIGN_PUBLIC_KEY_SHA256: ${{ secrets.BILP_SIGN_PUBLIC_KEY_SHA256 }}
+        run: |
+          set -euo pipefail
+          tasks=(":plugin-api:test")
+          if [[ "$INPUT_PLUGIN" == "all" || "$INPUT_PLUGIN" == "audio-ort" ]]; then
+            tasks+=(":plugins:audio-ort:packageBilp" ":plugins:audio-ort:validateBilp")
+          fi
+          if [[ "$INPUT_PLUGIN" == "all" || "$INPUT_PLUGIN" == "frame-rife" ]]; then
+            tasks+=(":plugins:frame-rife:packageBilp" ":plugins:frame-rife:validateBilp")
+          fi
+
+          gradle_props=(
+            "-PinnocentLab.includeMediaPlugins=true"
+            "-Pbilp.allowModelDownload=true"
+            "-Pbilp.versionCode=$INPUT_VERSION_CODE"
+            "-Pbilp.versionName=$INPUT_VERSION_NAME"
+          )
+          if [[ -z "$BILP_SIGN_KEY_PEM" && "$INPUT_ALLOW_EPHEMERAL" == "true" ]]; then
+            gradle_props+=("-Pbilp.ephemeralTestKey=true")
+          fi
+
+          ./gradlew "${gradle_props[@]}" "${tasks[@]}" --console=plain --no-daemon
+
+      - name: Collect .bilp packages, SHA256SUMS and catalog-entries.json
+        shell: bash
+        env:
+          INPUT_PLUGIN: ${{ inputs.plugin }}
+          INPUT_VERSION_NAME: ${{ inputs.version_name }}
+          INPUT_PLUGIN_REPO: ${{ inputs.plugin_repo }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$INPUT_PLUGIN_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+            echo "Invalid plugin_repo format: $INPUT_PLUGIN_REPO"
+            exit 1
+          fi
+
+          dist_dir="build/outputs/bilp-dist"
+          rm -rf "$dist_dir"
+          mkdir -p "$dist_dir"
+
+          copied=0
+          if [[ "$INPUT_PLUGIN" == "all" || "$INPUT_PLUGIN" == "audio-ort" ]]; then
+            for f in plugins/audio-ort/build/outputs/bilp/*.bilp; do
+              cp "$f" "$dist_dir/"
+              copied=$((copied + 1))
+            done
+          fi
+          if [[ "$INPUT_PLUGIN" == "all" || "$INPUT_PLUGIN" == "frame-rife" ]]; then
+            for f in plugins/frame-rife/build/outputs/bilp/*.bilp; do
+              cp "$f" "$dist_dir/"
+              copied=$((copied + 1))
+            done
+          fi
+          if [[ "$copied" -eq 0 ]]; then
+            echo "No .bilp files produced!"
+            exit 1
+          fi
+
+          (cd "$dist_dir" && sha256sum *.bilp > SHA256SUMS.txt)
+
+          python3 - "$dist_dir" "$INPUT_PLUGIN_REPO" "v${INPUT_VERSION_NAME}" <<'PY'
+          import datetime
+          import hashlib
+          import json
+          import pathlib
+          import sys
+          import zipfile
+
+          dist_dir = pathlib.Path(sys.argv[1])
+          repo = sys.argv[2]
+          release_tag = sys.argv[3]
+
+          META = {
+              "com.bilab.plugin.audio.ort": {
+                  "displayNameZh": "GTCRN 神经网络语音增强（ONNX Runtime）",
+                  "displayNameZhHant": "GTCRN 神經網路語音增強（ONNX Runtime）",
+                  "summary": "Standalone GTCRN DNS3 ONNX model and ONNX Runtime native libraries for speech denoising and enhancement.",
+                  "summaryZh": "提供 GTCRN DNS3 ONNX 模型与 ONNX Runtime 原生运行时，启用播放器神经降噪与人声增强。",
+                  "summaryZhHant": "提供 GTCRN DNS3 ONNX 模型與 ONNX Runtime 原生執行環境，啟用播放器神經降噪與人聲增強。",
+              },
+              "com.bilab.plugin.frame.rife": {
+                  "displayNameZh": "视频实时插帧运行时（QCOM & RIFE v4.6）",
+                  "displayNameZhHant": "影片即時補幀執行環境（QCOM & RIFE v4.6）",
+                  "summary": "Standalone QCOM block-match motion and RIFE v4.6 ncnn/Vulkan frame interpolation runtime + weights.",
+                  "summaryZh": "提供 QCOM 运动块匹配与 RIFE v4.6 Vulkan/ncnn 插帧引擎、窗口几何库及模型权重。",
+                  "summaryZhHant": "提供 QCOM 運動塊匹配與 RIFE v4.6 Vulkan/ncnn 補幀引擎、視窗幾何庫及模型權重。",
+              },
+          }
+
+          plugins = []
+          for bilp_path in sorted(dist_dir.glob("*.bilp")):
+              raw = bilp_path.read_bytes()
+              sha256 = hashlib.sha256(raw).hexdigest()
+              with zipfile.ZipFile(bilp_path, "r") as zf:
+                  manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+                  payload_idx = json.loads(zf.read("payload-index.json").decode("utf-8"))
+              abis = sorted({
+                  entry["abi"]
+                  for entry in payload_idx.get("entries", [])
+                  if entry.get("abi") in ("arm64-v8a", "armeabi-v7a")
+              })
+              pid = manifest["id"]
+              meta = META.get(pid, {})
+              entry = {
+                  "pluginId": pid,
+                  "displayName": manifest["displayName"],
+                  "summary": meta.get("summary", ""),
+                  "versionCode": manifest["versionCode"],
+                  "versionName": manifest["versionName"],
+                  "minHostVersionCode": manifest.get("minHostVersionCode", 1),
+                  "minApiLevel": manifest.get("minApiLevel", 1),
+                  "maxApiLevel": manifest.get("maxApiLevel", 1),
+                  "supportedAbis": abis,
+                  "fileName": bilp_path.name,
+                  "sizeBytes": len(raw),
+                  "sha256": sha256,
+                  "releaseTag": release_tag,
+                  "downloadUrls": [
+                      f"https://github.com/{repo}/releases/download/{release_tag}/{bilp_path.name}"
+                  ],
+              }
+              for k in ("displayNameZh", "displayNameZhHant", "summaryZh", "summaryZhHant"):
+                  if k in meta:
+                      entry[k] = meta[k]
+              plugins.append(entry)
+
+          catalog = {
+              "schemaVersion": 1,
+              "generatedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "repository": repo,
+              "plugins": plugins,
+          }
+          out_path = dist_dir / "catalog-entries.json"
+          out_path.write_text(json.dumps(catalog, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+          print("Generated", out_path)
+          PY
+
+          cat "$dist_dir/SHA256SUMS.txt" >> "$GITHUB_STEP_SUMMARY" || true
+          cat "$dist_dir/catalog-entries.json" >> "$GITHUB_STEP_SUMMARY" || true
+
+      - name: Upload media plugin packages
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: bilab-media-plugins-${{ inputs.plugin }}-v${{ inputs.version_name }}
+          path: Bilibili_Innocent_Lab/build/outputs/bilp-dist/
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 6
+
+      - name: Check out independent plugin repository
+        if: ${{ inputs.publish_to_plugin_repo }}
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: ${{ inputs.plugin_repo }}
+          ref: main
+          token: ${{ secrets.PLUGIN_REPO_TOKEN }}
+          path: plugin-repo-checkout
+
+      - name: Publish release and update catalog.json in independent plugin repo
+        if: ${{ inputs.publish_to_plugin_repo }}
+        working-directory: .
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.PLUGIN_REPO_TOKEN }}
+          INPUT_PLUGIN_REPO: ${{ inputs.plugin_repo }}
+          INPUT_VERSION_NAME: ${{ inputs.version_name }}
+        run: |
+          set -euo pipefail
+          dist_dir="Bilibili_Innocent_Lab/build/outputs/bilp-dist"
+          release_tag="v${INPUT_VERSION_NAME}"
+          assets=("$dist_dir"/*.bilp "$dist_dir/SHA256SUMS.txt")
+
+          if gh release view "$release_tag" -R "$INPUT_PLUGIN_REPO" >/dev/null 2>&1; then
+            gh release upload "$release_tag" "${assets[@]}" -R "$INPUT_PLUGIN_REPO" --clobber
+          else
+            gh release create "$release_tag" "${assets[@]}" \
+              -R "$INPUT_PLUGIN_REPO" \
+              --title "$release_tag" \
+              --notes-file "$dist_dir/SHA256SUMS.txt"
+          fi
+
+          python3 plugin-repo-checkout/scripts/merge_catalog.py \
+            --merge "$dist_dir/catalog-entries.json" \
+            --catalog plugin-repo-checkout/catalog.json \
+            --repository "$INPUT_PLUGIN_REPO"
+          python3 plugin-repo-checkout/scripts/merge_catalog.py \
+            --validate plugin-repo-checkout/catalog.json \
+            --repository "$INPUT_PLUGIN_REPO"
+
+          git -C plugin-repo-checkout config user.name "github-actions[bot]"
+          git -C plugin-repo-checkout config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if ! git -C plugin-repo-checkout diff --quiet catalog.json; then
+            git -C plugin-repo-checkout add catalog.json
+            git -C plugin-repo-checkout commit -m "chore(catalog): publish ${release_tag} plugins"
+            git -C plugin-repo-checkout push origin HEAD:main
+          else
+            echo "catalog.json is already up to date"
+          fi

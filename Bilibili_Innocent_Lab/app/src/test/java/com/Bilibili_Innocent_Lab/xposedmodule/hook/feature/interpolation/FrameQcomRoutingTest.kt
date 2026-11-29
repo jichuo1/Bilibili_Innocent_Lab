@@ -1,6 +1,7 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation
 
-import io.github.jichuo1.meguviz.media.WindowBackend
+import com.bilab.plugin.api.spi.PluginFrameReceipt
+import com.bilab.plugin.api.spi.PluginFrameWindowBackend
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
@@ -15,10 +16,10 @@ class FrameQcomRoutingTest {
         flags: Long = 0L
     ): Long = flags or ((subgroupSize.toLong() and 0xFFL) shl 16) or ((vendorId.toLong() and 0xFFFFFFFFL) shl 32)
 
-    private class FakeWindowBackend : WindowBackend {
+    private class FakeWindowBackend : PluginFrameWindowBackend {
         override fun capture(oesTexture: Int, transform: FloatArray, frameId: Long, ptsUs: Long): Any? = null
-        override fun submit(left: Any, right: Any, dueNs: Long): Long = 0L
-        override fun poll(): WindowBackend.Completion? = null
+        override fun submit(leftFrame: Any, rightFrame: Any, deadlineNs: Long): Long = 0L
+        override fun poll(): PluginFrameReceipt? = null
         override fun draw(frame: Any, width: Int, height: Int) = Unit
         override fun release(frame: Any) = Unit
         override fun close() = Unit

@@ -319,6 +319,7 @@ internal object FreeCopyBindScheduler {
             runCatching { FreeCopyTextExtractor.onTitleCandidateTextSet(v) }
         }
         if (!FreeCopyRuntimeConfig.runtimeDescriptionFreeCopyEnabled) return
+        if (FreeCopyRuntimeConfig.coreSuppressionChecker?.invoke("free_copy.description") == true) return
         if (FreeCopyTextExtractor.descViewId == View.NO_ID) {
             FreeCopyTextExtractor.resolveDescViewId(v.context)
             if (FreeCopyTextExtractor.descViewId == View.NO_ID) return
@@ -359,8 +360,8 @@ internal object FreeCopyBindScheduler {
     fun applyFreeCopyListener(root: View, rawText: String?, checkReply: Boolean = true): Boolean {
         val descId = FreeCopyTextExtractor.descViewId
         val isDescription = descId != View.NO_ID && root.id == descId
-        if (isDescription && !FreeCopyRuntimeConfig.runtimeDescriptionFreeCopyEnabled) return false
-        if (!isDescription && !FreeCopyRuntimeConfig.runtimeCommentFreeCopyEnabled) return false
+        if (isDescription && !FreeCopyRuntimeConfig.isDescriptionFreeCopyActive()) return false
+        if (!isDescription && !FreeCopyRuntimeConfig.isCommentFreeCopyActive()) return false
         val views = ArrayList<View>(32)
         var hasReply = false
         var hasDate = false

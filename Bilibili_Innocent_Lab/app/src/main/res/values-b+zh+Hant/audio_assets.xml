@@ -1,6 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="player_audio_assets_description">語音增強需要額外檔案（首次下載約 56 MB），防爆音和聲道修復無需下載。點擊後才會連線；也可匯入原版 GTCRN .onnx 與 ONNX Runtime 1.31.0 .aar 兩個檔案。</string>
+    <string name="player_audio_assets_description">AI 人聲增強由官方獨立 .bilp 外掛（Audio ORT）提供；防爆音、聲道修復與基礎降噪已內建，未安裝外掛亦可正常運作。</string>
+    <string name="player_audio_plugin_open_manager">開啟外掛管理安裝 / 管理 (.bilp)</string>
+    <string name="player_audio_plugin_open_failed">無法開啟外掛管理頁面。</string>
+    <string name="player_audio_plugin_refresh">重新整理外掛狀態</string>
+    <string name="player_audio_plugin_checking">正在檢查官方 Audio ORT 外掛狀態…</string>
+    <string name="player_audio_plugin_ready">官方 Audio ORT 外掛已生效%1$s。若剛更新或切換外掛狀態，請重新啟動嗶哩嗶哩。</string>
+    <string name="player_audio_plugin_restart_required">官方 Audio ORT 外掛已安裝%1$s，請重新啟動嗶哩嗶哩以載入至宿主程序。</string>
+    <string name="player_audio_plugin_disabled">官方 Audio ORT 外掛已安裝%1$s，但目前在外掛管理中處於停用狀態。</string>
+    <string name="player_audio_plugin_abi_unsupported">目前程序 ABI（%1$s）暫不受官方 Audio ORT 外掛支援。</string>
+    <string name="player_audio_plugin_quarantined">官方 Audio ORT 外掛已在宿主中被隔離（%1$s），請在外掛管理中檢查或重新匯入。</string>
+    <string name="player_audio_plugin_not_installed">尚未安裝官方 Audio ORT 外掛（.bilp）。安裝前人聲增強會透傳原聲，防爆音與基礎降噪仍可使用。</string>
     <string name="player_audio_assets_download">下載 / 繼續下載</string>
     <string name="player_audio_assets_import">匯入離線檔案</string>
     <string name="player_audio_assets_links">複製離線下載網址</string>

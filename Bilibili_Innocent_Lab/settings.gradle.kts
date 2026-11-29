@@ -47,6 +47,12 @@ if (providers.gradleProperty("innocentLab.baselineProfile").orNull == "true") {
     include(":baselineprofile")
 }
 
+// Dual official media plugin subprojects are opt-in so core :app CI/lint/release gates never
+// evaluate plugin CMake/AAR tasks unless -PinnocentLab.includeMediaPlugins=true is passed.
+if (providers.gradleProperty("innocentLab.includeMediaPlugins").orNull == "true") {
+    include(":plugins:audio-ort", ":plugins:frame-rife")
+}
+
 // Explicit development override; normal builds keep the official Maven artifacts.
 providers.gradleProperty("lumen.sourceDir").orNull?.let { sourceDir ->
     includeBuild(file(sourceDir)) {

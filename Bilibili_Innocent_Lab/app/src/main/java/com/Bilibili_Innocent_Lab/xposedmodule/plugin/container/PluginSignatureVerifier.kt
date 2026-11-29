@@ -99,14 +99,14 @@ internal class TrustedSignerRegistry @JvmOverloads constructor(
             TrustedSigner(
                 keyId = "bilab-root-ecdsa-p256-v1",
                 algorithm = ALGORITHM_ECDSA_SHA256,
-                publicKeyBase64 = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEFP0MXkkbENVTKnmgO0FV2XN2XvWavlJowPDhPTta2Ekf+4zNvyTMV4c6En7uVbeHHjSnppe8YMnIe9oFu+x4pA==",
-                publicKeySha256 = "e0093a71d3a76f1ba7d9c484dcca48fbf6e222f8df16ef325b732b78d84c4af5"
+                publicKeyBase64 = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEldNUkoXiXS25tUHWtKZqqN8SN8CSUCZTU3NMHC3KzeOTJP3i8KXwqKMGFfHeb2nAw/6UMSMkH4MtBlfjaAorrg==",
+                publicKeySha256 = "ab1415952b7811668389e4cc46cfbf2086de8b61ed644f03437ecc686eca63c7"
             ),
             TrustedSigner(
                 keyId = "bilab-root-ed25519-v1",
                 algorithm = ALGORITHM_ED25519,
-                publicKeyBase64 = "MCowBQYDK2VwAyEAVi7PK4H/DHt0olNmamI+jpNVz0GTgUurgT7OtU9biVY=",
-                publicKeySha256 = "27e1686107f5baab148dc1aa2820870d869d93646f96308098f0916fa9843185"
+                publicKeyBase64 = "MCowBQYDK2VwAyEAG59LcQW9LxJvb8zWzM3LVClppsiGQy7iDWg/NViM99E=",
+                publicKeySha256 = "2fcc3e809b5443600f1fdbefb194d6e76d7abc31deac89b7de9092824af9e058"
             )
         )
     }
@@ -294,6 +294,60 @@ internal object PluginSignatureVerifier {
             )
         } else {
             rejected("signature_verification_failed")
+        }
+    }
+
+    internal fun signRawBytes(
+        algorithm: String,
+        privateKey: PrivateKey,
+        message: ByteArray
+    ): ByteArray {
+        require(algorithm in TrustedSignerRegistry.SUPPORTED_ALGORITHMS) {
+            "Unsupported signature algorithm: $algorithm"
+        }
+        val signer = Signature.getInstance(algorithm)
+        signer.initSign(privateKey)
+        signer.update(message)
+        return signer.sign()
+    }
+
+    internal fun verifyRawSignature(
+        algorithm: String,
+        publicKeyBase64: String,
+        expectedPublicKeySha256: String,
+        message: ByteArray,
+        signatureBase64: String
+    ): Boolean {
+        if (algorithm !in TrustedSignerRegistry.SUPPORTED_ALGORITHMS) return false
+        val publicKeyBytes = runCatching { Base64.getDecoder().decode(publicKeyBase64) }.getOrNull()
+            ?.takeIf { it.isNotEmpty() }
+            ?: return false
+        val actualKeyDigest = MessageDigest.getInstance("SHA-256").digest(publicKeyBytes)
+        val expectedKeyDigest = hexToBytes(expectedPublicKeySha256.lowercase(Locale.ROOT)) ?: return false
+        if (!MessageDigest.isEqual(actualKeyDigest, expectedKeyDigest)) return false
+        val signatureBytes = runCatching { Base64.getDecoder().decode(signatureBase64) }.getOrNull()
+            ?.takeIf { it.isNotEmpty() }
+            ?: return false
+        return when (algorithm) {
+            TrustedSignerRegistry.ALGORITHM_ECDSA_SHA256 -> {
+                val publicKey = decodePublicKey(algorithm, publicKeyBytes) ?: return false
+                runCatching {
+                    val verifier = Signature.getInstance(algorithm)
+                    verifier.initVerify(publicKey)
+                    verifier.update(message)
+                    verifier.verify(signatureBytes)
+                }.getOrDefault(false)
+            }
+            TrustedSignerRegistry.ALGORITHM_ED25519 -> {
+                val rawPublicKey = extractRawEd25519PublicKey(publicKeyBytes) ?: return false
+                verifyEd25519WithJcaOrPureFallback(
+                    spkiBytes = publicKeyBytes,
+                    rawPublicKey32 = rawPublicKey,
+                    message = message,
+                    signatureBytes = signatureBytes
+                )
+            }
+            else -> false
         }
     }
 

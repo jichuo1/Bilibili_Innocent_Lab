@@ -4,7 +4,6 @@ import android.media.MediaCodec
 import android.media.MediaFormat
 import android.view.Choreographer
 import android.view.Surface
-import io.github.jichuo1.meguviz.media.MediaNative
 import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -121,7 +120,7 @@ internal class FrameCaptureBridge private constructor(
         // 只认近乎完全相同的画面：宿主真机慢速摇镜被宽松的「基本静止」判为重复后连丢两帧，100 ms 间隔里每个槽位
         // 都要推理，负载翻倍并跳槽（录屏中慢镜段每半秒只有 18–23 帧）。
         duplicate = { previous, current, format ->
-            MediaNative.isDuplicate(previous, current, format.width, format.height, format.stride) == 1 })
+            FrameInterpolationProviderBridge.isDuplicate(previous, current, format.width, format.height, format.stride) })
     // 捕获线程写、驱动线程读：admitted、lastArrivalNs、discontinuity；后者两线程都会递增。
     @Volatile private var admitted = false
     private val discontinuityCount = java.util.concurrent.atomic.AtomicLong()
