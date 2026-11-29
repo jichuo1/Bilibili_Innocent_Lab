@@ -933,7 +933,8 @@ internal class PluginRepository(
             }
             val nextEntry = entry.copy(
                 enabled = enableAfterClear,
-                quarantineReason = null
+                quarantineReason = null,
+                quarantineResetEpoch = entry.quarantineResetEpoch + 1L
             )
             val updated = current.entries.map { if (it.pluginId == pluginId) nextEntry else it }
             writeIndexDocumentLocked(

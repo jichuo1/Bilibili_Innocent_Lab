@@ -544,7 +544,15 @@ class HookEntry : XposedModule() {
                 val tierBRuntime = com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.TierBPluginRuntime(
                     activePipeline
                 )
-                val ledgerFile = java.io.File(appContext.noBackupFilesDir, "bil_plugins/boot_ledger.json")
+                val ledgerFile = java.io.File(
+                    appContext.noBackupFilesDir,
+                    "bil_plugins/${
+                        com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginBootLedger.ledgerFileNameForProcess(
+                            processName,
+                            TARGET_PACKAGE
+                        )
+                    }"
+                )
                 val ledgerStore = runCatching {
                     com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.FileBootLedgerStore(ledgerFile)
                 }.getOrElse {
@@ -700,7 +708,8 @@ class HookEntry : XposedModule() {
                     revocationCoordinator = revocationCoordinator,
                     securityGateway = securityGateway,
                     cacheDir = java.io.File(appContext.noBackupFilesDir, "bil_plugins"),
-                    allowExternalSelfSigned = true
+                    allowExternalSelfSigned = true,
+                    moduleVersionCode = BuildConfig.VERSION_CODE.toLong()
                 )
                 com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostReceiptHost.publishPluginDiagnostics()
             }

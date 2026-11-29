@@ -354,7 +354,8 @@ internal object PluginBootstrap {
         securityGateway: PluginSecurityGateway? = null,
         cacheDir: File? = null,
         mediaPluginBinder: ((VerifiedBilpBundle, File, File) -> AutoCloseable?)? = DEFAULT_MEDIA_PLUGIN_BINDER,
-        allowExternalSelfSigned: Boolean = false
+        allowExternalSelfSigned: Boolean = false,
+        moduleVersionCode: Long? = null
     ): PluginBootstrapResult {
         if (pluginIndexDigest.isBlank()) return PluginBootstrapResult.EMPTY
 
@@ -678,7 +679,9 @@ internal object PluginBootstrap {
                                 hookBridge = hookBridge,
                                 settingsReader = pluginSettingsReader,
                                 diagnosticsSink = diagnosticsSink,
-                                extensionSink = extensionSink
+                                extensionSink = extensionSink,
+                                moduleVersionCode = moduleVersionCode,
+                                quarantineResetEpoch = entry.quarantineResetEpoch
                             )
                         } else {
                             tierCRuntime.activate(
@@ -690,7 +693,9 @@ internal object PluginBootstrap {
                                 hookBridge = hookBridge,
                                 settingsReader = pluginSettingsReader,
                                 diagnosticsSink = diagnosticsSink,
-                                extensionSink = extensionSink
+                                extensionSink = extensionSink,
+                                moduleVersionCode = moduleVersionCode,
+                                quarantineResetEpoch = entry.quarantineResetEpoch
                             )
                         }
                     }

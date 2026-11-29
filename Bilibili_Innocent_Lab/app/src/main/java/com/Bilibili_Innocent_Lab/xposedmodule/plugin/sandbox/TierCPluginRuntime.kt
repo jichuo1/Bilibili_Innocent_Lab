@@ -511,7 +511,9 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
         hookBridge: PluginHookBridge = PluginHookBridge.NO_OP,
         settingsReader: PluginSettingsReader? = null,
         diagnosticsSink: PluginDiagnosticSink? = null,
-        extensionSink: TierCExtensionSink = defaultExtensionSink
+        extensionSink: TierCExtensionSink = defaultExtensionSink,
+        moduleVersionCode: Long? = null,
+        quarantineResetEpoch: Long = 0L
     ): LoadedTierCPlugin? = activateManifest(
         manifest = bundle.manifest,
         packageBytes = packageBytes,
@@ -527,7 +529,9 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
         hasNativeLibs = bundle.verifiedNativeLibs.isNotEmpty() ||
             bundle.payloadIndex?.hasNativeEntries() == true,
         packageSha256 = bundle.packageSha256.takeIf { it.isNotBlank() },
-        verifiedSignerSha256 = bundle.verifiedPublicKeySha256
+        verifiedSignerSha256 = bundle.verifiedPublicKeySha256,
+        moduleVersionCode = moduleVersionCode,
+        quarantineResetEpoch = quarantineResetEpoch
     )
 
     fun activate(
@@ -539,7 +543,9 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
         hookBridge: PluginHookBridge = PluginHookBridge.NO_OP,
         settingsReader: PluginSettingsReader? = null,
         diagnosticsSink: PluginDiagnosticSink? = null,
-        extensionSink: TierCExtensionSink = defaultExtensionSink
+        extensionSink: TierCExtensionSink = defaultExtensionSink,
+        moduleVersionCode: Long? = null,
+        quarantineResetEpoch: Long = 0L
     ): LoadedTierCPlugin? = activateManifest(
         manifest = bundle.manifest,
         packageBytes = ByteArray(0),
@@ -555,7 +561,9 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
         hasNativeLibs = bundle.verifiedNativeLibs.isNotEmpty() ||
             bundle.payloadIndex?.hasNativeEntries() == true,
         packageSha256 = bundle.packageSha256.takeIf { it.isNotBlank() },
-        verifiedSignerSha256 = bundle.verifiedPublicKeySha256
+        verifiedSignerSha256 = bundle.verifiedPublicKeySha256,
+        moduleVersionCode = moduleVersionCode,
+        quarantineResetEpoch = quarantineResetEpoch
     )
 
     fun activateManifest(
@@ -572,7 +580,9 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
         extensionSink: TierCExtensionSink = defaultExtensionSink,
         hasNativeLibs: Boolean = false,
         packageSha256: String? = null,
-        verifiedSignerSha256: String? = null
+        verifiedSignerSha256: String? = null,
+        moduleVersionCode: Long? = null,
+        quarantineResetEpoch: Long = 0L
     ): LoadedTierCPlugin? {
         val pluginId = manifest.id
         if (manifest.tier != PluginTier.SIGNED_CODE || manifest.validate().isNotEmpty()) {
@@ -652,7 +662,7 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
             return null
         }
 
-        if (safeIsQuarantined(pluginId, manifest.versionCode, packageSha256)) {
+        if (safeIsQuarantined(pluginId, manifest.versionCode, packageSha256, moduleVersionCode, quarantineResetEpoch)) {
             reportDiagnostic(
                 diagnosticsSink,
                 pluginId,
@@ -669,7 +679,7 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
             unload(pluginId)
         }
 
-        if (!safeRecordAttempt(pluginId, manifest.versionCode, packageSha256)) {
+        if (!safeRecordAttempt(pluginId, manifest.versionCode, packageSha256, moduleVersionCode, quarantineResetEpoch)) {
             reportDiagnostic(
                 diagnosticsSink,
                 pluginId,
@@ -944,7 +954,7 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
                 return null
             }
 
-            safeMarkSucceeded(pluginId, manifest.versionCode, packageSha256)
+            safeMarkSucceeded(pluginId, manifest.versionCode, packageSha256, moduleVersionCode, quarantineResetEpoch)
 
             if (circuitBreaker.isTripped(pluginId)) {
                 handleCircuitBreakerTrip(pluginId)
@@ -976,7 +986,7 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
             pluginInstance = null
             session = null
 
-            safeMarkFailed(pluginId, manifest.versionCode, packageSha256)
+            safeMarkFailed(pluginId, manifest.versionCode, packageSha256, moduleVersionCode, quarantineResetEpoch)
             val quarantine = safeQuarantineReason(pluginId)
             val status = if (quarantine != null) PluginRuntimeStatus.QUARANTINED else PluginRuntimeStatus.UNLOADED
             reportDiagnostic(
@@ -989,7 +999,7 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
                 hookCount = 0
             )
             runCatching {
-                logSink(true, pluginId, "TierCPluginRuntime", "Activation failed: ${throwable::class.java.simpleName}")
+                logSink(true, pluginId, "TierCPluginRuntime", "Activation failed: ${formatThrowableSummary(throwable)}")
             }
             null
         }
@@ -1289,10 +1299,20 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
     private fun safeIsQuarantined(
         pluginId: String,
         versionCode: Int,
-        packageSha256: String?
+        packageSha256: String?,
+        moduleVersionCode: Long? = null,
+        quarantineResetEpoch: Long = 0L
     ): Boolean {
         if (fallbackQuarantines.containsKey(pluginId)) return true
-        return runCatching { bootLedger.isQuarantinedForArtifact(pluginId, versionCode, packageSha256) }
+        return runCatching {
+            bootLedger.isQuarantinedForArtifact(
+                pluginId = pluginId,
+                versionCode = versionCode,
+                packageSha256 = packageSha256,
+                moduleVersionCode = moduleVersionCode,
+                quarantineResetEpoch = quarantineResetEpoch
+            )
+        }
             .onFailure { err ->
                 runCatching {
                     logSink(true, pluginId, "TierCPluginRuntime", "Boot ledger read error: ${err::class.java.simpleName}")
@@ -1326,10 +1346,20 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
     private fun safeRecordAttempt(
         pluginId: String,
         versionCode: Int,
-        packageSha256: String?
+        packageSha256: String?,
+        moduleVersionCode: Long? = null,
+        quarantineResetEpoch: Long = 0L
     ): Boolean {
         if (fallbackQuarantines.containsKey(pluginId)) return false
-        return runCatching { bootLedger.recordAttempt(pluginId, versionCode, packageSha256) }
+        return runCatching {
+            bootLedger.recordAttempt(
+                pluginId = pluginId,
+                versionCode = versionCode,
+                packageSha256 = packageSha256,
+                moduleVersionCode = moduleVersionCode,
+                quarantineResetEpoch = quarantineResetEpoch
+            )
+        }
             .onFailure { err ->
                 runCatching {
                     logSink(true, pluginId, "TierCPluginRuntime", "Boot ledger attempt error: ${err::class.java.simpleName}")
@@ -1341,9 +1371,19 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
     private fun safeMarkSucceeded(
         pluginId: String,
         versionCode: Int,
-        packageSha256: String?
+        packageSha256: String?,
+        moduleVersionCode: Long? = null,
+        quarantineResetEpoch: Long = 0L
     ) {
-        runCatching { bootLedger.markSucceeded(pluginId, versionCode, packageSha256) }
+        runCatching {
+            bootLedger.markSucceeded(
+                pluginId = pluginId,
+                versionCode = versionCode,
+                packageSha256 = packageSha256,
+                moduleVersionCode = moduleVersionCode,
+                quarantineResetEpoch = quarantineResetEpoch
+            )
+        }
             .onSuccess { fallbackQuarantines.remove(pluginId) }
             .onFailure { err ->
                 runCatching {
@@ -1355,9 +1395,19 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
     private fun safeMarkFailed(
         pluginId: String,
         versionCode: Int,
-        packageSha256: String?
+        packageSha256: String?,
+        moduleVersionCode: Long? = null,
+        quarantineResetEpoch: Long = 0L
     ) {
-        runCatching { bootLedger.markFailed(pluginId, versionCode, packageSha256) }
+        runCatching {
+            bootLedger.markFailed(
+                pluginId = pluginId,
+                versionCode = versionCode,
+                packageSha256 = packageSha256,
+                moduleVersionCode = moduleVersionCode,
+                quarantineResetEpoch = quarantineResetEpoch
+            )
+        }
             .onFailure { err ->
                 fallbackQuarantines.putIfAbsent(pluginId, PluginQuarantineReason.BOOT_CRASH_LOOP)
                 runCatching {
@@ -1421,6 +1471,22 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
             textSecondaryColor = 0xFF61666D.toInt(),
             density = 1.0f
         )
+
+        internal fun formatThrowableSummary(throwable: Throwable): String {
+            val chain = ArrayList<String>(3)
+            var current: Throwable? = throwable
+            while (current != null && chain.size < 3) {
+                val simple = current::class.java.simpleName.ifEmpty { current::class.java.name }
+                chain += simple
+                val next = when (current) {
+                    is java.lang.reflect.InvocationTargetException -> current.targetException ?: current.cause
+                    else -> current.cause
+                }
+                if (next === current) break
+                current = next
+            }
+            return chain.joinToString("->")
+        }
 
         private fun defaultLogSink(isError: Boolean, pluginId: String, tag: String, message: String) {
             val formatted = "[BIL:Plugin:$pluginId][$tag] $message"

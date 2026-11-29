@@ -51,6 +51,24 @@ class MediaPluginBilpValidationContractTest {
     }
 
     @Test
+    fun appBuildWiresR8PluginRuntimeAbiVerificationOnApkAndMinifyOutputs() {
+        val appBuild = SourceContract.readRepoFile("app/build.gradle.kts")
+        assertTrue(
+            "app/build.gradle.kts VerifyMediaApk must call BilDexClassDefCheck.verifyPluginRuntimeAbi",
+            appBuild.contains("BilDexClassDefCheck.verifyPluginRuntimeAbi(\n                    apkDexFiles,\n                    apk.name\n                )")
+        )
+        assertTrue(
+            "app/build.gradle.kts must register verifyReleasePluginRuntimeAbi task",
+            appBuild.contains("register<VerifyPluginRuntimeAbiDexTask>(\n    \"verifyReleasePluginRuntimeAbi\"\n)")
+        )
+        assertTrue(
+            "app/build.gradle.kts must finalize minifyReleaseWithR8 with verifyReleasePluginRuntimeAbi",
+            appBuild.contains("it.name == \"minifyReleaseWithR8\"") &&
+                appBuild.contains("finalizedBy(verifyReleasePluginRuntimeAbi)")
+        )
+    }
+
+    @Test
     fun dexClassDefCheckAcceptsApiReferencesAndRejectsDefinedLeaksOrCorruptDex() {
         val checker = loadBilDexClassDefCheck()
         val readDefined = checker.getMethod(
@@ -105,6 +123,32 @@ class MediaPluginBilpValidationContractTest {
         }
         assertInvocationFailsWith(IllegalStateException::class.java, "too small") {
             readDefined.invoke(null, ByteArray(16), "tiny.dex")
+        }
+    }
+
+    @Test
+    fun pluginRuntimeAbiCheckAcceptsCompleteAbiAndRejectsMissingOrObfuscatedSignatures() {
+        val checker = loadBilDexClassDefCheck()
+        val verifyAbi = checker.getMethod(
+            "verifyPluginRuntimeAbi",
+            List::class.java,
+            String::class.java
+        )
+
+        val validDex = buildSyntheticAbiDex(useObfuscatedDefaultMarker = false)
+        verifyAbi.invoke(null, listOf(validDex), "synthetic-valid")
+
+        val obfuscatedDex = buildSyntheticAbiDex(useObfuscatedDefaultMarker = true)
+        assertInvocationFailsWith(IllegalStateException::class.java, "DefaultConstructorMarker") {
+            verifyAbi.invoke(null, listOf(obfuscatedDex), "synthetic-obfuscated")
+        }
+
+        val strippedDex = buildSyntheticDex(
+            typeDescriptors = listOf("Lcom/bilab/plugin/api/spi/BilPlugin;"),
+            definedTypeIndices = listOf(0)
+        )
+        assertInvocationFailsWith(IllegalStateException::class.java, "missingClasses") {
+            verifyAbi.invoke(null, listOf(strippedDex), "synthetic-stripped")
         }
     }
 
@@ -203,5 +247,162 @@ class MediaPluginBilpValidationContractTest {
                 out.write(next or 0x80)
             }
         }
+    }
+
+    private fun buildSyntheticAbiDex(useObfuscatedDefaultMarker: Boolean): ByteArray {
+        val markerDesc = if (useObfuscatedDefaultMarker) "Ld20;" else "Lkotlin/jvm/internal/DefaultConstructorMarker;"
+        val requiredClasses = mutableListOf(
+            "Lcom/bilab/plugin/api/spi/BilPlugin;",
+            "Lcom/bilab/plugin/api/model/PluginManifest;",
+            "Lcom/bilab/plugin/api/spi/PluginFrameRifeOpenResult;",
+            "Lkotlin/jvm/internal/DefaultConstructorMarker;",
+            "Lkotlin/jvm/internal/Intrinsics;",
+            "Lkotlin/collections/SetsKt;",
+            "Lkotlin/collections/CollectionsKt;",
+            "Lkotlin/collections/ArraysKt;",
+            "Lkotlin/Result;",
+            "Lkotlin/ResultKt;",
+            "Lkotlin/Pair;",
+            "Lkotlin/TuplesKt;",
+            "Lkotlin/Unit;",
+            "Lkotlin/io/CloseableKt;",
+            "Lkotlin/jvm/functions/Function0;",
+            "Lkotlin/jvm/functions/Function1;",
+            "Lkotlin/jvm/functions/Function2;",
+            "Lkotlin/math/MathKt;",
+            "Lkotlin/ranges/IntRange;",
+            "Lkotlin/ranges/RangesKt;",
+            "Lkotlin/text/Charsets;"
+        )
+        val extraTypes = listOf(
+            "V", "I", "J", "Z",
+            "Ljava/lang/String;",
+            "Lcom/bilab/plugin/api/model/PluginTier;",
+            "Ljava/util/Set;",
+            "Ljava/util/List;",
+            "Lcom/bilab/plugin/api/spi/PluginFrameRifeEngine;",
+            "[Ljava/lang/Object;",
+            "Ljava/lang/Throwable;",
+            "Ljava/lang/Object;",
+            "Ld20;"
+        ).distinct()
+        val typeDescriptors = (requiredClasses + extraTypes).distinct()
+        val typeIdx = typeDescriptors.withIndex().associate { it.value to it.index }
+
+        data class ProtoSpec(val ret: String, val params: List<String>)
+        data class MethodSpec(val cls: String, val name: String, val proto: ProtoSpec)
+
+        val protoManifestCtor = ProtoSpec(
+            "V",
+            listOf(
+                "Ljava/lang/String;", "I", "Ljava/lang/String;", "Ljava/lang/String;",
+                "Lcom/bilab/plugin/api/model/PluginTier;", "I", "I", "J", "J",
+                "Ljava/util/Set;", "Ljava/util/List;", "Ljava/lang/String;", "Ljava/lang/String;",
+                "Ljava/lang/String;", "Ljava/util/List;", "Ljava/util/Set;", "I", markerDesc
+            )
+        )
+        val protoRifeCtor = ProtoSpec("V", listOf("I", "Lcom/bilab/plugin/api/spi/PluginFrameRifeEngine;", "I", markerDesc))
+        val protoSetOf = ProtoSpec("Ljava/util/Set;", listOf("[Ljava/lang/Object;"))
+        val protoCreateFailure = ProtoSpec("Ljava/lang/Object;", listOf("Ljava/lang/Throwable;"))
+        val protoAreEqual = ProtoSpec("Z", listOf("Ljava/lang/Object;", "Ljava/lang/Object;"))
+
+        val methodSpecs = listOf(
+            MethodSpec("Lcom/bilab/plugin/api/model/PluginManifest;", "<init>", protoManifestCtor),
+            MethodSpec("Lcom/bilab/plugin/api/spi/PluginFrameRifeOpenResult;", "<init>", protoRifeCtor),
+            MethodSpec("Lkotlin/collections/SetsKt;", "setOf", protoSetOf),
+            MethodSpec("Lkotlin/ResultKt;", "createFailure", protoCreateFailure),
+            MethodSpec("Lkotlin/jvm/internal/Intrinsics;", "areEqual", protoAreEqual)
+        )
+        val protos = methodSpecs.map { it.proto }.distinct()
+        val protoIdx = protos.withIndex().associate { it.value to it.index }
+        val methodIdxByClass = methodSpecs.withIndex().groupBy { it.value.cls }
+
+        val methodNames = methodSpecs.map { it.name }.distinct()
+        val strings = (typeDescriptors + methodNames + "shorty").distinct()
+        val strIdx = strings.withIndex().associate { it.value to it.index }
+        val shortyIdx = strIdx.getValue("shorty")
+
+        val headerSize = 112
+        val stringIdsOff = headerSize
+        val typeIdsOff = stringIdsOff + strings.size * 4
+        val protoIdsOff = typeIdsOff + typeDescriptors.size * 4
+        val methodIdsOff = protoIdsOff + protos.size * 12
+        val classDefsOff = methodIdsOff + methodSpecs.size * 8
+        val dataCursorBase = classDefsOff + requiredClasses.size * 32
+
+        val dataStream = ByteArrayOutputStream()
+        val stringOffsets = IntArray(strings.size)
+        strings.forEachIndexed { idx, s ->
+            stringOffsets[idx] = dataCursorBase + dataStream.size()
+            val utf8 = s.toByteArray(StandardCharsets.UTF_8)
+            writeUleb128(dataStream, s.length)
+            dataStream.write(utf8)
+            dataStream.write(0)
+        }
+        while ((dataCursorBase + dataStream.size()) % 4 != 0) dataStream.write(0)
+        val protoParamOffsets = IntArray(protos.size)
+        protos.forEachIndexed { idx, p ->
+            if (p.params.isNotEmpty()) {
+                protoParamOffsets[idx] = dataCursorBase + dataStream.size()
+                val tl = ByteBuffer.allocate(4 + p.params.size * 2).order(ByteOrder.LITTLE_ENDIAN)
+                tl.putInt(p.params.size)
+                p.params.forEach { tl.putShort(typeIdx.getValue(it).toShort()) }
+                dataStream.write(tl.array())
+                while ((dataCursorBase + dataStream.size()) % 4 != 0) dataStream.write(0)
+            }
+        }
+        val classDataOffsets = IntArray(requiredClasses.size)
+        requiredClasses.forEachIndexed { idx, cls ->
+            val methods = methodIdxByClass[cls].orEmpty().sortedBy { it.index }
+            if (methods.isNotEmpty()) {
+                classDataOffsets[idx] = dataCursorBase + dataStream.size()
+                writeUleb128(dataStream, 0) // static_fields_size
+                writeUleb128(dataStream, 0) // instance_fields_size
+                writeUleb128(dataStream, methods.size) // direct_methods_size
+                writeUleb128(dataStream, 0) // virtual_methods_size
+                var prev = 0
+                for (m in methods) {
+                    writeUleb128(dataStream, m.index - prev)
+                    writeUleb128(dataStream, 1) // public
+                    writeUleb128(dataStream, 0) // abstract/stub code_off
+                    prev = m.index
+                }
+            }
+        }
+
+        val totalSize = dataCursorBase + dataStream.size()
+        val buf = ByteBuffer.allocate(totalSize).order(ByteOrder.LITTLE_ENDIAN)
+        buf.put("dex\n039\u0000".toByteArray(StandardCharsets.US_ASCII))
+        buf.putInt(32, totalSize)
+        buf.putInt(36, headerSize)
+        buf.putInt(40, 0x1234_5678)
+        buf.putInt(56, strings.size); buf.putInt(60, stringIdsOff)
+        buf.putInt(64, typeDescriptors.size); buf.putInt(68, typeIdsOff)
+        buf.putInt(72, protos.size); buf.putInt(76, protoIdsOff)
+        buf.putInt(88, methodSpecs.size); buf.putInt(92, methodIdsOff)
+        buf.putInt(96, requiredClasses.size); buf.putInt(100, classDefsOff)
+
+        stringOffsets.forEachIndexed { idx, off -> buf.putInt(stringIdsOff + idx * 4, off) }
+        typeDescriptors.forEachIndexed { idx, desc -> buf.putInt(typeIdsOff + idx * 4, strIdx.getValue(desc)) }
+        protos.forEachIndexed { idx, p ->
+            val pos = protoIdsOff + idx * 12
+            buf.putInt(pos, shortyIdx)
+            buf.putInt(pos + 4, typeIdx.getValue(p.ret))
+            buf.putInt(pos + 8, protoParamOffsets[idx])
+        }
+        methodSpecs.forEachIndexed { idx, m ->
+            val pos = methodIdsOff + idx * 8
+            buf.putShort(pos, typeIdx.getValue(m.cls).toShort())
+            buf.putShort(pos + 2, protoIdx.getValue(m.proto).toShort())
+            buf.putInt(pos + 4, strIdx.getValue(m.name))
+        }
+        requiredClasses.forEachIndexed { idx, cls ->
+            val pos = classDefsOff + idx * 32
+            buf.putInt(pos, typeIdx.getValue(cls))
+            buf.putInt(pos + 24, classDataOffsets[idx])
+        }
+        buf.position(dataCursorBase)
+        buf.put(dataStream.toByteArray())
+        return buf.array()
     }
 }

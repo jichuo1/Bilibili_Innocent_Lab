@@ -96,9 +96,12 @@ abstract class VerifyMediaApk : DefaultTask() {
                 check(forbidden.isEmpty()) { "Optional plugin payload leaked into core APK: $forbidden" }
 
                 val dexLeaks = mutableListOf<String>()
+                val apkDexFiles = mutableListOf<ByteArray>()
                 for (entry in zip.entries().asSequence()) {
                     if (!entry.isDirectory && entry.name.matches(Regex("""classes\d*\.dex"""))) {
-                        val dexAscii = zip.getInputStream(entry).use { it.readAllBytes() }.toString(Charsets.ISO_8859_1)
+                        val dexBytes = zip.getInputStream(entry).use { it.readAllBytes() }
+                        apkDexFiles += dexBytes
+                        val dexAscii = dexBytes.toString(Charsets.ISO_8859_1)
                         for (marker in forbiddenDexDescriptors) {
                             if (dexAscii.contains(marker)) {
                                 dexLeaks += "${entry.name}:$marker"
@@ -107,6 +110,10 @@ abstract class VerifyMediaApk : DefaultTask() {
                     }
                 }
                 check(dexLeaks.isEmpty()) { "Media plugin Java/JNI classes leaked into core APK DEX: $dexLeaks" }
+                com.bilibili.innocentlab.buildlogic.BilDexClassDefCheck.verifyPluginRuntimeAbi(
+                    apkDexFiles,
+                    apk.name
+                )
 
                 val abis = zip.entries().asSequence().map { it.name }.filter { it.startsWith("lib/") && it.endsWith(".so") }
                     .map { it.substringAfter("lib/").substringBefore('/') }.toSet()
@@ -151,6 +158,27 @@ abstract class VerifyMediaApk : DefaultTask() {
                 MediaElf16KbCheck.verifyApk4KbAlignment(apk, armeabiSos)
             }
         }
+    }
+}
+
+/** Guard release R8 DEX outputs so bridged `:plugin-api` and `kotlin.*` contracts stay intact. */
+abstract class VerifyPluginRuntimeAbiDexTask : DefaultTask() {
+    @get:org.gradle.api.tasks.InputFiles
+    @get:org.gradle.api.tasks.PathSensitive(PathSensitivity.RELATIVE)
+    abstract val dexInputs: ConfigurableFileCollection
+
+    @TaskAction
+    fun verify() {
+        val dexBytes = dexInputs.files.asSequence()
+            .flatMap { root -> if (root.isDirectory) root.walkTopDown() else sequenceOf(root) }
+            .filter { it.isFile && it.extension.equals("dex", ignoreCase = true) }
+            .sortedBy { it.name }
+            .map { it.readBytes() }
+            .toList()
+        com.bilibili.innocentlab.buildlogic.BilDexClassDefCheck.verifyPluginRuntimeAbi(
+            dexBytes,
+            "minifyReleaseWithR8"
+        )
     }
 }
 
@@ -350,6 +378,15 @@ androidComponents.onVariants { variant ->
     tasks.matching { it.name == "assemble${variant.name.replaceFirstChar { it.uppercase() }}" }.configureEach {
         finalizedBy(mediaPackaging)
     }
+}
+
+val verifyReleasePluginRuntimeAbi = tasks.register<VerifyPluginRuntimeAbiDexTask>(
+    "verifyReleasePluginRuntimeAbi"
+) {
+    dexInputs.from(tasks.matching { it.name == "minifyReleaseWithR8" })
+}
+tasks.matching { it.name == "minifyReleaseWithR8" }.configureEach {
+    finalizedBy(verifyReleasePluginRuntimeAbi)
 }
 
 androidComponents.onVariants(androidComponents.selector().withBuildType("debug")) { variant ->

@@ -22,7 +22,8 @@ internal data class PluginIndexEntry(
     val packageSha256: String,
     val publicKeySha256: String? = null,
     val permissions: Set<PluginPermission> = emptySet(),
-    val quarantineReason: PluginQuarantineReason? = null
+    val quarantineReason: PluginQuarantineReason? = null,
+    val quarantineResetEpoch: Long = 0L
 )
 
 /**
@@ -126,6 +127,15 @@ internal object PluginIndexCodec {
                     }
                     out.writeNullableString(entry.quarantineReason?.name)
                 }
+                val resetEpochs = sorted.filter { it.quarantineResetEpoch > 0L }
+                if (resetEpochs.isNotEmpty()) {
+                    out.writeString("quarantineResetEpochs:v1")
+                    out.writeInt(resetEpochs.size)
+                    for (entry in resetEpochs) {
+                        out.writeString(entry.pluginId)
+                        out.writeLong(entry.quarantineResetEpoch)
+                    }
+                }
             }
             baos.toByteArray()
         }
@@ -188,6 +198,9 @@ internal object PluginIndexCodec {
         if (entry.quarantineReason != null) {
             obj.put("quarantineReason", entry.quarantineReason.name)
         }
+        if (entry.quarantineResetEpoch > 0L) {
+            obj.put("quarantineResetEpoch", entry.quarantineResetEpoch)
+        }
         return obj
     }
 
@@ -221,6 +234,12 @@ internal object PluginIndexCodec {
             null
         }
 
+        val quarantineResetEpoch = if (obj.has("quarantineResetEpoch") && !obj.isNull("quarantineResetEpoch")) {
+            asExactLong(obj.opt("quarantineResetEpoch"))?.takeIf { it >= 0L } ?: return null
+        } else {
+            0L
+        }
+
         val entry = PluginIndexEntry(
             pluginId = pluginId,
             versionCode = versionCode,
@@ -230,7 +249,8 @@ internal object PluginIndexCodec {
             packageSha256 = packageSha256,
             publicKeySha256 = publicKeySha256,
             permissions = permissions,
-            quarantineReason = quarantineReason
+            quarantineReason = quarantineReason,
+            quarantineResetEpoch = quarantineResetEpoch
         )
         return entry.takeIf(::isValidEntry)
     }
@@ -246,6 +266,7 @@ internal object PluginIndexCodec {
             return false
         }
         if (entry.enabled && entry.quarantineReason != null) return false
+        if (entry.quarantineResetEpoch < 0L) return false
         return true
     }
 

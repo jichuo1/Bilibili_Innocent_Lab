@@ -4,30 +4,139 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
 /**
- * Pure-Java DEX {@code class_defs} inspector (Configuration Cache safe).
+ * Pure-Java DEX {@code class_defs} and method ABI inspector (Configuration Cache safe).
  *
  * <p>Plugin compilation against {@code compileOnly :plugin-api} legitimately records API
  * descriptors in {@code string_ids}/{@code type_ids} as external type references. Bundle-leak
- * checks must inspect {@code class_defs} to detect classes actually defined in the DEX.
+ * checks inspect {@code class_defs} to detect classes actually defined in the DEX, and R8 runtime
+ * ABI checks inspect defined classes and methods across output DEX shards to guarantee bridged
+ * {@code :plugin-api} and {@code kotlin.*} runtime contracts were not stripped or signature-mangled.
  */
 public final class BilDexClassDefCheck {
     private static final int DEX_HEADER_MIN_BYTES = 112;
     private static final long DEX_ENDIAN_CONSTANT = 0x1234_5678L;
+    private static final long DEX_NO_INDEX = 0xFFFF_FFFFL;
     private static final int STRING_ID_ITEM_BYTES = 4;
     private static final int TYPE_ID_ITEM_BYTES = 4;
+    private static final int PROTO_ID_ITEM_BYTES = 12;
+    private static final int METHOD_ID_ITEM_BYTES = 8;
     private static final int CLASS_DEF_ITEM_BYTES = 32;
+
+    private static final List<String> REQUIRED_PLUGIN_RUNTIME_CLASSES = Collections.unmodifiableList(Arrays.asList(
+            "Lcom/bilab/plugin/api/spi/BilPlugin;",
+            "Lcom/bilab/plugin/api/model/PluginManifest;",
+            "Lcom/bilab/plugin/api/spi/PluginFrameRifeOpenResult;",
+            "Lkotlin/jvm/internal/DefaultConstructorMarker;",
+            "Lkotlin/jvm/internal/Intrinsics;",
+            "Lkotlin/collections/SetsKt;",
+            "Lkotlin/collections/CollectionsKt;",
+            "Lkotlin/collections/ArraysKt;",
+            "Lkotlin/Result;",
+            "Lkotlin/ResultKt;",
+            "Lkotlin/Pair;",
+            "Lkotlin/TuplesKt;",
+            "Lkotlin/Unit;",
+            "Lkotlin/io/CloseableKt;",
+            "Lkotlin/jvm/functions/Function0;",
+            "Lkotlin/jvm/functions/Function1;",
+            "Lkotlin/jvm/functions/Function2;",
+            "Lkotlin/math/MathKt;",
+            "Lkotlin/ranges/IntRange;",
+            "Lkotlin/ranges/RangesKt;",
+            "Lkotlin/text/Charsets;"
+    ));
+
+    private static final List<String> REQUIRED_PLUGIN_RUNTIME_METHODS = Collections.unmodifiableList(Arrays.asList(
+            "Lcom/bilab/plugin/api/model/PluginManifest;-><init>(Ljava/lang/String;ILjava/lang/String;Ljava/lang/String;Lcom/bilab/plugin/api/model/PluginTier;IIJJLjava/util/Set;Ljava/util/List;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/util/Set;ILkotlin/jvm/internal/DefaultConstructorMarker;)V",
+            "Lcom/bilab/plugin/api/spi/PluginFrameRifeOpenResult;-><init>(ILcom/bilab/plugin/api/spi/PluginFrameRifeEngine;ILkotlin/jvm/internal/DefaultConstructorMarker;)V",
+            "Lkotlin/collections/SetsKt;->setOf([Ljava/lang/Object;)Ljava/util/Set;",
+            "Lkotlin/ResultKt;->createFailure(Ljava/lang/Throwable;)Ljava/lang/Object;",
+            "Lkotlin/jvm/internal/Intrinsics;->areEqual(Ljava/lang/Object;Ljava/lang/Object;)Z"
+    ));
 
     private BilDexClassDefCheck() {
     }
 
-    public static Set<String> readDefinedClassDescriptors(byte[] dexBytes, String entryName) {
+    private static final class DexHeaderTables {
+        final ByteBuffer buf;
+        final String[] strings;
+        final String[] types;
+        final long classDefsSize;
+        final long classDefsOff;
+        final long protoIdsSize;
+        final long protoIdsOff;
+        final long methodIdsSize;
+        final long methodIdsOff;
+        final long totalLen;
+
+        DexHeaderTables(
+                ByteBuffer buf,
+                String[] strings,
+                String[] types,
+                long classDefsSize,
+                long classDefsOff,
+                long protoIdsSize,
+                long protoIdsOff,
+                long methodIdsSize,
+                long methodIdsOff,
+                long totalLen
+        ) {
+            this.buf = buf;
+            this.strings = strings;
+            this.types = types;
+            this.classDefsSize = classDefsSize;
+            this.classDefsOff = classDefsOff;
+            this.protoIdsSize = protoIdsSize;
+            this.protoIdsOff = protoIdsOff;
+            this.methodIdsSize = methodIdsSize;
+            this.methodIdsOff = methodIdsOff;
+            this.totalLen = totalLen;
+        }
+    }
+
+    private static final class UlebReader {
+        private final byte[] data;
+        private final String entryName;
+        int pos;
+
+        UlebReader(byte[] data, int startPos, String entryName) {
+            this.data = data;
+            this.pos = startPos;
+            this.entryName = entryName;
+        }
+
+        int readUleb128() {
+            int result = 0;
+            int shift = 0;
+            int count = 0;
+            while (pos < data.length) {
+                int b = data[pos++] & 0xFF;
+                result |= (b & 0x7F) << shift;
+                count++;
+                if ((b & 0x80) == 0) {
+                    return result;
+                }
+                if (count >= 5) {
+                    throw new IllegalStateException(entryName + " has invalid ULEB128 integer");
+                }
+                shift += 7;
+            }
+            throw new IllegalStateException(entryName + " truncated while reading ULEB128");
+        }
+    }
+
+    private static DexHeaderTables parseHeaderTables(byte[] dexBytes, String entryName) {
         Objects.requireNonNull(entryName, "entryName");
         if (dexBytes == null || dexBytes.length < DEX_HEADER_MIN_BYTES) {
             throw new IllegalStateException(entryName + " is too small to be a valid DEX file");
@@ -54,29 +163,58 @@ public final class BilDexClassDefCheck {
         long stringIdsOff = u32(buf, 60);
         long typeIdsSize = u32(buf, 64);
         long typeIdsOff = u32(buf, 68);
+        long protoIdsSize = u32(buf, 72);
+        long protoIdsOff = u32(buf, 76);
+        long methodIdsSize = u32(buf, 88);
+        long methodIdsOff = u32(buf, 92);
         long classDefsSize = u32(buf, 96);
         long classDefsOff = u32(buf, 100);
 
         verifyTableBounds(entryName, "string_ids", stringIdsSize, stringIdsOff, STRING_ID_ITEM_BYTES, totalLen);
         verifyTableBounds(entryName, "type_ids", typeIdsSize, typeIdsOff, TYPE_ID_ITEM_BYTES, totalLen);
+        verifyTableBounds(entryName, "proto_ids", protoIdsSize, protoIdsOff, PROTO_ID_ITEM_BYTES, totalLen);
+        verifyTableBounds(entryName, "method_ids", methodIdsSize, methodIdsOff, METHOD_ID_ITEM_BYTES, totalLen);
         verifyTableBounds(entryName, "class_defs", classDefsSize, classDefsOff, CLASS_DEF_ITEM_BYTES, totalLen);
 
+        String[] strings = new String[(int) stringIdsSize];
+        for (int i = 0; i < strings.length; i++) {
+            long strDataOff = u32(buf, (int) (stringIdsOff + (long) i * STRING_ID_ITEM_BYTES));
+            strings[i] = readStringData(dexBytes, strDataOff, entryName, i);
+        }
+
+        String[] types = new String[(int) typeIdsSize];
+        for (int i = 0; i < types.length; i++) {
+            long descriptorIdx = u32(buf, (int) (typeIdsOff + (long) i * TYPE_ID_ITEM_BYTES));
+            if (descriptorIdx >= strings.length) {
+                throw new IllegalStateException(entryName + " type_id[" + i + "] descriptor_idx out of bounds: " + descriptorIdx);
+            }
+            types[i] = strings[(int) descriptorIdx];
+        }
+
+        return new DexHeaderTables(
+                buf,
+                strings,
+                types,
+                classDefsSize,
+                classDefsOff,
+                protoIdsSize,
+                protoIdsOff,
+                methodIdsSize,
+                methodIdsOff,
+                totalLen
+        );
+    }
+
+    public static Set<String> readDefinedClassDescriptors(byte[] dexBytes, String entryName) {
+        DexHeaderTables tables = parseHeaderTables(dexBytes, entryName);
         Set<String> defined = new LinkedHashSet<>();
-        for (long i = 0; i < classDefsSize; i++) {
-            int defPos = (int) (classDefsOff + i * CLASS_DEF_ITEM_BYTES);
-            long classIdx = u32(buf, defPos);
-            if (classIdx >= typeIdsSize) {
+        for (long i = 0; i < tables.classDefsSize; i++) {
+            int defPos = (int) (tables.classDefsOff + i * CLASS_DEF_ITEM_BYTES);
+            long classIdx = u32(tables.buf, defPos);
+            if (classIdx >= tables.types.length) {
                 throw new IllegalStateException(entryName + " class_def[" + i + "] class_idx out of bounds: " + classIdx);
             }
-            int typePos = (int) (typeIdsOff + classIdx * TYPE_ID_ITEM_BYTES);
-            long descriptorIdx = u32(buf, typePos);
-            if (descriptorIdx >= stringIdsSize) {
-                throw new IllegalStateException(entryName + " type_id[" + classIdx + "] descriptor_idx out of bounds: " + descriptorIdx);
-            }
-            int strIdPos = (int) (stringIdsOff + descriptorIdx * STRING_ID_ITEM_BYTES);
-            long stringDataOff = u32(buf, strIdPos);
-            String descriptor = readStringData(dexBytes, stringDataOff, entryName, descriptorIdx);
-            defined.add(descriptor);
+            defined.add(tables.types[(int) classIdx]);
         }
         return Collections.unmodifiableSet(defined);
     }
@@ -99,6 +237,174 @@ public final class BilDexClassDefCheck {
         }
         if (!leaked.isEmpty()) {
             throw new IllegalStateException(entryName + " defined forbidden classes: " + leaked);
+        }
+    }
+
+    public static void verifyPluginRuntimeAbi(List<byte[]> dexFiles, String label) {
+        Objects.requireNonNull(label, "label");
+        if (dexFiles == null || dexFiles.isEmpty()) {
+            throw new IllegalStateException(label + " produced zero DEX files for plugin runtime ABI check");
+        }
+        Set<String> allDefinedClasses = new LinkedHashSet<>();
+        Set<String> allDefinedMethods = new LinkedHashSet<>();
+        Map<String, String> allSuperclasses = new HashMap<>();
+        for (int i = 0; i < dexFiles.size(); i++) {
+            String shardLabel = label + "[dex#" + (i + 1) + "]";
+            byte[] dexBytes = dexFiles.get(i);
+            collectDefinedClassesAndMethods(dexBytes, shardLabel, allDefinedClasses, allDefinedMethods, allSuperclasses);
+        }
+
+        List<String> missingClasses = new ArrayList<>();
+        for (String requiredClass : REQUIRED_PLUGIN_RUNTIME_CLASSES) {
+            if (!allDefinedClasses.contains(requiredClass)) {
+                missingClasses.add(requiredClass);
+            }
+        }
+        List<String> missingMethods = new ArrayList<>();
+        for (String requiredMethod : REQUIRED_PLUGIN_RUNTIME_METHODS) {
+            if (!isMethodResolvableInHierarchy(requiredMethod, allDefinedMethods, allSuperclasses)) {
+                missingMethods.add(requiredMethod);
+            }
+        }
+        if (!missingClasses.isEmpty() || !missingMethods.isEmpty()) {
+            throw new IllegalStateException(
+                    label + " stripped or renamed required Tier-C plugin runtime ABI entries: missingClasses="
+                            + missingClasses + ", missingMethods=" + missingMethods
+            );
+        }
+    }
+
+    private static boolean isMethodResolvableInHierarchy(
+            String requiredMethod,
+            Set<String> definedMethods,
+            Map<String, String> superclasses
+    ) {
+        if (definedMethods.contains(requiredMethod)) {
+            return true;
+        }
+        int arrowIdx = requiredMethod.indexOf("->");
+        if (arrowIdx <= 0) {
+            return false;
+        }
+        String owner = requiredMethod.substring(0, arrowIdx);
+        String memberSuffix = requiredMethod.substring(arrowIdx);
+        Set<String> visited = new HashSet<>();
+        String current = owner;
+        while (current != null && visited.add(current)) {
+            if (definedMethods.contains(current + memberSuffix)) {
+                return true;
+            }
+            current = superclasses.get(current);
+        }
+        return false;
+    }
+
+    private static void collectDefinedClassesAndMethods(
+            byte[] dexBytes,
+            String entryName,
+            Set<String> outClasses,
+            Set<String> outMethods,
+            Map<String, String> outSuperclasses
+    ) {
+        DexHeaderTables tables = parseHeaderTables(dexBytes, entryName);
+
+        String[] protoSignatures = new String[(int) tables.protoIdsSize];
+        for (int i = 0; i < protoSignatures.length; i++) {
+            int pos = (int) (tables.protoIdsOff + (long) i * PROTO_ID_ITEM_BYTES);
+            long returnTypeIdx = u32(tables.buf, pos + 4);
+            long paramsOff = u32(tables.buf, pos + 8);
+            if (returnTypeIdx >= tables.types.length) {
+                throw new IllegalStateException(entryName + " proto_id[" + i + "] return_type_idx out of bounds: " + returnTypeIdx);
+            }
+            StringBuilder sb = new StringBuilder("(");
+            if (paramsOff != 0L) {
+                if (paramsOff < DEX_HEADER_MIN_BYTES || paramsOff + 4 > tables.totalLen) {
+                    throw new IllegalStateException(entryName + " proto_id[" + i + "] parameters_off out of bounds: " + paramsOff);
+                }
+                long paramCount = u32(tables.buf, (int) paramsOff);
+                long listBytes = 4L + paramCount * 2L;
+                if (listBytes > tables.totalLen || paramsOff > tables.totalLen - listBytes) {
+                    throw new IllegalStateException(entryName + " proto_id[" + i + "] type_list out of bounds: size=" + paramCount);
+                }
+                for (long j = 0; j < paramCount; j++) {
+                    int typeIdx = tables.buf.getShort((int) (paramsOff + 4L + j * 2L)) & 0xFFFF;
+                    if (typeIdx >= tables.types.length) {
+                        throw new IllegalStateException(entryName + " proto_id[" + i + "] param type_idx out of bounds: " + typeIdx);
+                    }
+                    sb.append(tables.types[typeIdx]);
+                }
+            }
+            sb.append(')').append(tables.types[(int) returnTypeIdx]);
+            protoSignatures[i] = sb.toString();
+        }
+
+        String[] methodSignatures = new String[(int) tables.methodIdsSize];
+        for (int i = 0; i < methodSignatures.length; i++) {
+            int pos = (int) (tables.methodIdsOff + (long) i * METHOD_ID_ITEM_BYTES);
+            int classIdx = tables.buf.getShort(pos) & 0xFFFF;
+            int protoIdx = tables.buf.getShort(pos + 2) & 0xFFFF;
+            long nameIdx = u32(tables.buf, pos + 4);
+            if (classIdx >= tables.types.length || protoIdx >= protoSignatures.length || nameIdx >= tables.strings.length) {
+                throw new IllegalStateException(entryName + " method_id[" + i + "] index out of bounds");
+            }
+            methodSignatures[i] = tables.types[classIdx] + "->" + tables.strings[(int) nameIdx] + protoSignatures[protoIdx];
+        }
+
+        for (long i = 0; i < tables.classDefsSize; i++) {
+            int defPos = (int) (tables.classDefsOff + i * CLASS_DEF_ITEM_BYTES);
+            long classIdx = u32(tables.buf, defPos);
+            if (classIdx >= tables.types.length) {
+                throw new IllegalStateException(entryName + " class_def[" + i + "] class_idx out of bounds: " + classIdx);
+            }
+            String classDescriptor = tables.types[(int) classIdx];
+            outClasses.add(classDescriptor);
+            long superclassIdx = u32(tables.buf, defPos + 8);
+            if (superclassIdx != DEX_NO_INDEX) {
+                if (superclassIdx >= tables.types.length) {
+                    throw new IllegalStateException(entryName + " class_def[" + i + "] superclass_idx out of bounds: " + superclassIdx);
+                }
+                outSuperclasses.put(classDescriptor, tables.types[(int) superclassIdx]);
+            }
+            long classDataOff = u32(tables.buf, defPos + 24);
+            if (classDataOff != 0L) {
+                if (classDataOff < DEX_HEADER_MIN_BYTES || classDataOff >= tables.totalLen) {
+                    throw new IllegalStateException(entryName + " class_def[" + i + "] class_data_off out of bounds: " + classDataOff);
+                }
+                UlebReader reader = new UlebReader(dexBytes, (int) classDataOff, entryName);
+                int staticFieldsSize = reader.readUleb128();
+                int instanceFieldsSize = reader.readUleb128();
+                int directMethodsSize = reader.readUleb128();
+                int virtualMethodsSize = reader.readUleb128();
+                if (staticFieldsSize < 0 || instanceFieldsSize < 0 || directMethodsSize < 0 || virtualMethodsSize < 0) {
+                    throw new IllegalStateException(entryName + " class_def[" + i + "] has negative class_data counts");
+                }
+                for (int f = 0; f < staticFieldsSize + instanceFieldsSize; f++) {
+                    reader.readUleb128();
+                    reader.readUleb128();
+                }
+                int methodIdx = 0;
+                for (int m = 0; m < directMethodsSize; m++) {
+                    int diff = reader.readUleb128();
+                    reader.readUleb128();
+                    reader.readUleb128();
+                    methodIdx += diff;
+                    if (methodIdx < 0 || methodIdx >= methodSignatures.length) {
+                        throw new IllegalStateException(entryName + " class_def[" + i + "] direct method_idx out of bounds: " + methodIdx);
+                    }
+                    outMethods.add(methodSignatures[methodIdx]);
+                }
+                methodIdx = 0;
+                for (int m = 0; m < virtualMethodsSize; m++) {
+                    int diff = reader.readUleb128();
+                    reader.readUleb128();
+                    reader.readUleb128();
+                    methodIdx += diff;
+                    if (methodIdx < 0 || methodIdx >= methodSignatures.length) {
+                        throw new IllegalStateException(entryName + " class_def[" + i + "] virtual method_idx out of bounds: " + methodIdx);
+                    }
+                    outMethods.add(methodSignatures[methodIdx]);
+                }
+            }
         }
     }
 

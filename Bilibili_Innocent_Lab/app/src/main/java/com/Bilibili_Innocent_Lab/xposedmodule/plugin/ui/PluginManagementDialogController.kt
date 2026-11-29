@@ -959,7 +959,6 @@ internal object PluginManagementDialogController {
                             bodyContainer = bodyContainer,
                             generation = generation,
                             pluginId = entry.pluginId,
-                            hasRepoQuarantine = entry.quarantineReason != null,
                             diagnosticsSnapshot = snapshot,
                             onFailed = { btn.isEnabled = true }
                         )
@@ -1159,7 +1158,6 @@ internal object PluginManagementDialogController {
         bodyContainer: LinearLayout,
         generation: Long,
         pluginId: String,
-        hasRepoQuarantine: Boolean,
         diagnosticsSnapshot: PluginRuntimeDiagnosticsSnapshot?,
         onFailed: () -> Unit
     ) {
@@ -1172,23 +1170,18 @@ internal object PluginManagementDialogController {
                 var cleared = true
                 var errorDetail: String? = null
 
-                if (hasRepoQuarantine) {
-                    val hostVersionCode = resolveHostVersionCode(appContext)
-                    val clearResult = repo.clearFaultQuarantine(
-                        pluginId = pluginId,
-                        hostVersionCode = hostVersionCode,
-                        enableAfterClear = true,
-                        apiLevel = PluginApiVersion.CURRENT_API_LEVEL
-                    )
-                    if (clearResult.isFailure) {
-                        cleared = false
-                        errorDetail = (clearResult.exceptionOrNull() as? BilpVerifyException)?.reason?.let {
-                            lang.quarantineReason(it)
-                        } ?: lang.clearQuarantineVerifyFailed
-                    }
-                } else if (!repo.setEnabled(pluginId, true)) {
+                val hostVersionCode = resolveHostVersionCode(appContext)
+                val clearResult = repo.clearFaultQuarantine(
+                    pluginId = pluginId,
+                    hostVersionCode = hostVersionCode,
+                    enableAfterClear = true,
+                    apiLevel = PluginApiVersion.CURRENT_API_LEVEL
+                )
+                if (clearResult.isFailure) {
                     cleared = false
-                    errorDetail = lang.clearQuarantineVerifyFailed
+                    errorDetail = (clearResult.exceptionOrNull() as? BilpVerifyException)?.reason?.let {
+                        lang.quarantineReason(it)
+                    } ?: lang.clearQuarantineVerifyFailed
                 }
 
                 if (cleared) {

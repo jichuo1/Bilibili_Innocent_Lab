@@ -168,7 +168,8 @@ class PluginApiBoundaryContractTest {
         val requiredKeepRules = listOf(
             "-keep class com.bilab.plugin.api.** { *; }",
             "-keep interface com.bilab.plugin.api.** { *; }",
-            "-keep enum com.bilab.plugin.api.** { *; }"
+            "-keep enum com.bilab.plugin.api.** { *; }",
+            "-keep class kotlin.** { *; }"
         )
 
         for (path in proguardFiles) {
