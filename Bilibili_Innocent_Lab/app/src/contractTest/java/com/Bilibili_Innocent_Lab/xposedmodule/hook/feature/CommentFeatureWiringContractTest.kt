@@ -109,7 +109,7 @@ class CommentFeatureWiringContractTest {
         for (key in listOf(
             "COMMENT_FISH_FILTER_ENABLED", "COMMENT_FISH_SENSITIVITY", "COMMENT_FISH_NICKNAME_WORDS",
             "COMMENT_FISH_TEXT_WORDS", "COMMENT_FISH_WHITELIST", "COMMENT_FISH_PROTECT_HIGH_LEVEL",
-            "COMMENT_FISH_STRONG_MODE", "COMMENT_FISH_ENGINE_MODE"
+            "COMMENT_FISH_STRONG_MODE", "COMMENT_FISH_ENGINE_MODE", "COMMENT_FISH_BUILT_IN_RULE"
         )) assertTrue(key, wiring.contains("FeaturePreferences.$key"))
         // 保护开关默认开：读不到时站在保守一侧。
         assertTrue(wiring.contains("FeaturePreferences.COMMENT_FISH_PROTECT_HIGH_LEVEL, true"))

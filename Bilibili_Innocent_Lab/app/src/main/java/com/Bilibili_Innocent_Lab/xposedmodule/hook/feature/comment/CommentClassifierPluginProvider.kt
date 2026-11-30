@@ -6,6 +6,9 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.OjinjinEngineMode
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.OjinjinFusionScorer
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.OjinjinFusionWeights
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.OjinjinNeuralScore
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.catalog.CoreFeatureConflictCatalog
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.conflict.FeatureSuppressionLease
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.conflict.FeatureSuppressionRegistry
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPayloadKind
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.VerifiedBilpBundle
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.LazyPayloadMaterializer
@@ -13,6 +16,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.MaterializeResult
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.MaterializeStatus
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginApiBridgeClassLoader
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginClassLoaderFactory
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginTrustOrigin
 import com.Bilibili_Innocent_Lab.xposedmodule.provider.PluginPayloadProvider
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ModuleNativeLoader
@@ -31,14 +35,17 @@ import java.security.MessageDigest
 import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.ZipInputStream
 
-internal const val OFFICIAL_COMMENT_CLASSIFIER_PLUGIN_ID = "com.bilab.plugin.comment.classifier"
-internal const val CAPABILITY_CLASSIFIER_RUNTIME = "host.comment.classifier_runtime"
+internal const val OFFICIAL_COMMENT_CLASSIFIER_PLUGIN_ID = CoreFeatureConflictCatalog.COMMENT_CLASSIFIER_PLUGIN_ID
+internal const val CAPABILITY_CLASSIFIER_RUNTIME = CoreFeatureConflictCatalog.COMMENT_CLASSIFIER_CAPABILITY
 
 internal enum class CommentClassifierProviderState {
     NOT_INSTALLED,
@@ -182,8 +189,14 @@ internal object CommentClassifierAtomicValidator {
         if (bundle.manifest.id != OFFICIAL_COMMENT_CLASSIFIER_PLUGIN_ID) {
             return ValidationResult(false, CommentClassifierProviderState.NOT_INSTALLED, "plugin_id_mismatch")
         }
-        if (bundle.manifest.tier != PluginTier.SIGNED_CODE) {
+        if (bundle.manifest.tier != PluginTier.SIGNED_CODE || bundle.trustOrigin != PluginTrustOrigin.OFFICIAL_SIGNED) {
             return ValidationResult(false, CommentClassifierProviderState.NOT_INSTALLED, "unsupported_tier")
+        }
+        if (bundle.manifest.minApiLevel < 2 || bundle.manifest.requires.none {
+                !it.optional && it.capabilityId == CAPABILITY_CLASSIFIER_RUNTIME
+            }
+        ) {
+            return ValidationResult(false, CommentClassifierProviderState.NOT_INSTALLED, "missing_runtime_requirement")
         }
         val normalizedAbi = runtimeAbi?.trim()?.lowercase(Locale.ROOT).orEmpty()
         if (normalizedAbi !in SUPPORTED_ABIS) {
@@ -335,16 +348,15 @@ internal class BilpCommentClassifierPluginProvider(
             val neededSlots = LinkedHashSet<String>(resolved.modelMappings.size)
             for ((slotKey, actualModelId) in resolved.modelMappings) {
                 val expectedRecord = remoteIndex[actualModelId]
-                val officialSpec = CommentClassifierModelCatalog.findOfficial(actualModelId)
-                val expectedSha = officialSpec?.sha256?.takeIf { it.isNotEmpty() } ?: expectedRecord?.sha256
-                val expectedSize = officialSpec?.sizeBytes?.takeIf { it > 0L } ?: expectedRecord?.sizeBytes
+                val expectedSha = expectedRecord?.sha256
+                val expectedSize = expectedRecord?.sizeBytes
                 if (expectedRecord == null || expectedSha.isNullOrEmpty() || expectedSize == null || expectedSize <= 0L) {
                     currentState = CommentClassifierProviderState.MODELS_MISSING
                     log("comment_classifier.models", "not_downloaded model=$actualModelId")
                     return currentState
                 }
                 val alreadyCached = preparedModelDirs[slotKey]
-                val expectedDirName = "${actualModelId}_${expectedSha.take(16)}"
+                val expectedDirName = "${actualModelId}_$expectedSha"
                 if (alreadyCached != null && alreadyCached.name == expectedDirName && alreadyCached.isDirectory) {
                     neededSlots += slotKey
                     continue
@@ -455,7 +467,11 @@ internal class BilpCommentClassifierPluginProvider(
     ): File? {
         val targetDir = File(modelsExtractRoot, dirName)
         val readyMarker = File(targetDir, ".ready")
-        if (readyMarker.isFile && targetDir.isDirectory && !Files.isSymbolicLink(targetDir.toPath())) {
+        if (Files.isRegularFile(readyMarker.toPath(), NOFOLLOW_LINKS) &&
+            Files.isDirectory(targetDir.toPath(), NOFOLLOW_LINKS) &&
+            runCatching { readyMarker.length() == expectedSha.length.toLong() && readyMarker.readText() == expectedSha }
+                .getOrDefault(false)
+        ) {
             return targetDir
         }
         modelsExtractRoot.mkdirs()
@@ -507,6 +523,7 @@ internal class BilpCommentClassifierPluginProvider(
         val destCanonical = destDir.canonicalFile.toPath()
         var entriesCount = 0
         var uncompressedTotal = 0L
+        val names = HashSet<String>()
         val buf = ByteArray(32 * 1024)
         ZipInputStream(BufferedInputStream(FileInputStream(zipFile))).use { zis ->
             while (true) {
@@ -520,6 +537,7 @@ internal class BilpCommentClassifierPluginProvider(
                 if (!entry.isDirectory) {
                     val leaf = rawName.substringAfterLast('/')
                     if (leaf.isNotEmpty()) {
+                        check(names.add(leaf)) { "Duplicate flattened model entry" }
                         val outFile = destDir.toPath().resolve(leaf).toFile()
                         if (!outFile.canonicalFile.toPath().startsWith(destCanonical)) {
                             throw SecurityException("Escaped entry: $leaf")
@@ -545,10 +563,10 @@ internal class BilpCommentClassifierPluginProvider(
         }
     }
 
-    override fun predictBatch(texts: List<String>, mode: OjinjinEngineMode): PluginCommentBatchScore? {
-        val classifier = activeClassifier ?: return null
-        if (currentState != CommentClassifierProviderState.READY || texts.isEmpty()) return null
-        return runCatching { classifier.predictBatch(texts, mode.id) }.getOrNull()
+    override fun predictBatch(texts: List<String>, mode: OjinjinEngineMode): PluginCommentBatchScore? = synchronized(lock) {
+        val classifier = activeClassifier ?: return@synchronized null
+        if (currentState != CommentClassifierProviderState.READY || texts.isEmpty()) return@synchronized null
+        runCatching { classifier.predictBatch(texts, mode.id) }.getOrNull()
     }
 
     override fun fusionWeights(tier: String): OjinjinFusionWeights? =
@@ -670,126 +688,169 @@ internal object CommentClassifierProviderBridge {
     }
 }
 
-/**
- * 宿主侧 AI 评论分类运行协调器：
- * - 对评论分页响应提供后台批处理预热（`prewarmBatch`），热路径 getter 只做 O(1) 非阻塞缓存查表；
- * - 插件首次物化与模型解包全部放在单线程守护池异步执行，绝不卡主线程或拖慢首屏加载。
- */
+/** 模型准备、预测和权重读取统一在后台执行。宿主回调只提交最新批次并读内存。 */
 internal class CommentClassifierRuntimeCoordinator(
     private val providerLookup: () -> CommentClassifierPluginProvider? = CommentClassifierProviderBridge::activeProvider,
     private val abiResolver: () -> String? = ModuleNativeLoader::runtimeAbi,
-    private val backgroundExecutor: ExecutorService = sharedExecutor
+    private val backgroundExecutor: ExecutorService = sharedExecutor,
+    private val suppressionRegistry: FeatureSuppressionRegistry? = null
 ) {
+    data class CachedPrediction(val score: OjinjinNeuralScore, val weights: OjinjinFusionWeights?)
+
+    private data class Work(
+        val provider: CommentClassifierPluginProvider,
+        val mode: OjinjinEngineMode,
+        val hostCodeCache: File,
+        val texts: List<String>,
+        val completed: CountDownLatch?,
+        val log: (String, String) -> Unit
+    )
+
+    private data class Active(
+        val provider: CommentClassifierPluginProvider,
+        val mode: OjinjinEngineMode,
+        val lease: FeatureSuppressionLease?
+    )
+
     private val cacheLock = Any()
-    private val scoreCache = object : LinkedHashMap<String, OjinjinNeuralScore>(256, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, OjinjinNeuralScore>?): Boolean =
+    private val scoreCache = object : LinkedHashMap<String, CachedPrediction>(256, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedPrediction>?): Boolean =
             size > MAX_CACHED_SCORES
     }
+    private var active: Active? = null
     private val cacheGeneration = AtomicInteger(0)
-    private val prepareScheduled = AtomicBoolean(false)
+    private val pending = AtomicReference<Work?>(null)
+    private val workerScheduled = AtomicBoolean(false)
 
     fun generation(): Int = cacheGeneration.get()
 
-    fun lookupCached(text: String, mode: OjinjinEngineMode): OjinjinNeuralScore? {
-        if (mode == OjinjinEngineMode.RULES_ONLY || text.isBlank()) return null
-        val key = cacheKey(mode, text)
-        return synchronized(cacheLock) { scoreCache[key] }
+    fun ruleSuppressed(mode: OjinjinEngineMode): Boolean = synchronized(cacheLock) {
+        activeFor(mode)
     }
 
-    fun fusionWeights(tier: String): OjinjinFusionWeights? =
-        providerLookup()?.fusionWeights(tier)
+    fun lookupCached(text: String, mode: OjinjinEngineMode): CachedPrediction? = synchronized(cacheLock) {
+        if (activeFor(mode)) scoreCache[text] else null
+    }
 
-    fun scheduleWarmup(
-        mode: OjinjinEngineMode,
-        hostCodeCache: File?,
-        log: (String, String) -> Unit = { _, _ -> }
-    ) {
-        if (mode == OjinjinEngineMode.RULES_ONLY || hostCodeCache == null) return
-        val provider = providerLookup() ?: return
-        if (provider.isReadyFor(mode) || !prepareScheduled.compareAndSet(false, true)) return
-        backgroundExecutor.execute {
-            try {
-                if (!provider.isReadyFor(mode)) {
-                    val state = provider.prepareForMode(mode, hostCodeCache, abiResolver(), log)
-                    if (state == CommentClassifierProviderState.READY) {
-                        cacheGeneration.incrementAndGet()
-                    }
-                }
-            } finally {
-                prepareScheduled.set(false)
-            }
-        }
+    private fun activeFor(mode: OjinjinEngineMode): Boolean {
+        val session = active ?: return false
+        return session.provider === providerLookup() && mode == session.mode &&
+            (suppressionRegistry == null || session.lease?.let(suppressionRegistry::isActive) == true)
     }
 
     fun prewarmBatch(
         texts: List<String>,
         mode: OjinjinEngineMode,
         hostCodeCache: File?,
-        isMainThread: Boolean,
+        awaitActiveModel: Boolean = false,
         log: (String, String) -> Unit = { _, _ -> }
     ) {
-        if (mode == OjinjinEngineMode.RULES_ONLY || texts.isEmpty()) return
+        if (mode == OjinjinEngineMode.RULES_ONLY || hostCodeCache == null || texts.isEmpty()) return
         val provider = providerLookup() ?: return
-        val uniqueMissing = ArrayList<String>(texts.size)
-        val seen = HashSet<String>(texts.size)
-        synchronized(cacheLock) {
-            for (raw in texts) {
-                if (raw.isBlank() || !seen.add(raw)) continue
-                if (scoreCache[cacheKey(mode, raw)] == null) {
-                    uniqueMissing += raw
-                }
-            }
+        val missing = synchronized(cacheLock) {
+            val cacheUsable = activeFor(mode)
+            texts.asSequence().filter { it.isNotBlank() && (!cacheUsable || it !in scoreCache) }
+                .distinct().take(MAX_BATCH_SIZE).toList()
         }
-        if (uniqueMissing.isEmpty()) return
-
-        if (provider.isReadyFor(mode) && !isMainThread) {
-            scoreAndCache(provider, uniqueMissing, mode)
-            return
-        }
-
-        if (prepareScheduled.compareAndSet(false, true)) {
-            backgroundExecutor.execute {
-                try {
-                    if (!provider.isReadyFor(mode) && hostCodeCache != null) {
-                        provider.prepareForMode(mode, hostCodeCache, abiResolver(), log)
-                    }
-                    if (provider.isReadyFor(mode)) {
-                        scoreAndCache(provider, uniqueMissing, mode)
-                    }
-                } finally {
-                    prepareScheduled.set(false)
-                }
-            }
-        } else if (provider.isReadyFor(mode)) {
-            backgroundExecutor.execute {
-                scoreAndCache(provider, uniqueMissing, mode)
+        if (missing.isEmpty()) return
+        val completed = if (awaitActiveModel && ruleSuppressed(mode)) CountDownLatch(1) else null
+        pending.getAndSet(Work(provider, mode, hostCodeCache, missing, completed, log))?.completed?.countDown()
+        scheduleWorker()
+        if (completed != null) {
+            // KMP 的响应只改写一次。仅后台回调为已接管的模型等待一小段时间，超时照常交付。
+            try {
+                completed.await(READY_REPLY_BUDGET_MS, TimeUnit.MILLISECONDS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
             }
         }
     }
 
-    private fun scoreAndCache(
-        provider: CommentClassifierPluginProvider,
-        texts: List<String>,
-        mode: OjinjinEngineMode
-    ) {
-        val batch = provider.predictBatch(texts, mode) ?: return
-        val count = minOf(texts.size, batch.logits.size, batch.usedTiers.size)
-        if (count <= 0) return
-        val cal = batch.calibratedProbs
-        synchronized(cacheLock) {
-            for (i in 0 until count) {
-                val calProb = cal?.getOrNull(i)
-                scoreCache[cacheKey(mode, texts[i])] = OjinjinNeuralScore(
-                    logit = batch.logits[i],
-                    tier = batch.usedTiers[i],
-                    calibratedProb = calProb
-                )
+    private fun scheduleWorker() {
+        if (!workerScheduled.compareAndSet(false, true)) return
+        backgroundExecutor.execute {
+            try {
+                while (true) {
+                    val work = pending.getAndSet(null) ?: break
+                    try {
+                        runCatching { evaluate(work) }.onFailure { deactivate(work) }
+                    } finally {
+                        work.completed?.countDown()
+                    }
+                }
+            } finally {
+                workerScheduled.set(false)
+                if (pending.get() != null) scheduleWorker()
             }
         }
+    }
+
+    private fun evaluate(work: Work) {
+        val provider = work.provider
+        if (providerLookup() !== provider) return
+        if (!provider.isReadyFor(work.mode)) {
+            val state = provider.prepareForMode(work.mode, work.hostCodeCache, abiResolver(), work.log)
+            if (state != CommentClassifierProviderState.READY) {
+                deactivate(work)
+                return
+            }
+        }
+        val batch = provider.predictBatch(work.texts, work.mode)
+        val calibrated = batch?.calibratedProbs
+        if (batch == null || batch.logits.size != work.texts.size || batch.usedTiers.size != work.texts.size ||
+            (calibrated != null && calibrated.size != work.texts.size)
+        ) {
+            deactivate(work)
+            return
+        }
+        val weightsByTier = batch.usedTiers.toSet().associateWith(provider::fusionWeights)
+        val predictions = work.texts.indices.mapNotNull { index ->
+            val logit = batch.logits[index]
+            val probability = calibrated?.get(index)
+            if (!logit.isFinite() || probability?.isFinite() == false) return@mapNotNull null
+            val tier = batch.usedTiers[index]
+            val score = OjinjinNeuralScore(logit, tier, probability)
+            work.texts[index] to CachedPrediction(score, weightsByTier[tier])
+        }
+        if (predictions.isEmpty()) {
+            deactivate(work)
+            return
+        }
+        synchronized(cacheLock) {
+            if (providerLookup() !== provider) return
+            if (!activeFor(work.mode)) {
+                clearActive()
+                val lease = suppressionRegistry?.suppress(
+                    CoreFeatureConflictCatalog.COMMENT_AI_RULE,
+                    OFFICIAL_COMMENT_CLASSIFIER_PLUGIN_ID,
+                    reason = "model_ready"
+                )
+                if (providerLookup() !== provider || (suppressionRegistry != null && lease == null)) {
+                    lease?.let { suppressionRegistry.releaseLease(it.leaseId) }
+                    return
+                }
+                active = Active(provider, work.mode, lease)
+            }
+            scoreCache.putAll(predictions)
+            cacheGeneration.incrementAndGet()
+        }
+    }
+
+    private fun deactivate(work: Work) = synchronized(cacheLock) {
+        val session = active
+        if (session?.provider === work.provider && session.mode == work.mode) clearActive()
+    }
+
+    private fun clearActive() {
+        active?.lease?.let { suppressionRegistry?.releaseLease(it.leaseId) }
+        active = null
+        scoreCache.clear()
         cacheGeneration.incrementAndGet()
     }
 
     companion object {
+        private const val READY_REPLY_BUDGET_MS = 80L
+        private const val MAX_BATCH_SIZE = 80
         private const val MAX_CACHED_SCORES = 2048
 
         private val sharedExecutor: ExecutorService by lazy {
@@ -797,8 +858,5 @@ internal class CommentClassifierRuntimeCoordinator(
                 Thread(runnable, "bil-comment-classifier-ort").apply { isDaemon = true }
             }
         }
-
-        private fun cacheKey(mode: OjinjinEngineMode, text: String): String =
-            "${mode.id}\u0000$text"
     }
 }

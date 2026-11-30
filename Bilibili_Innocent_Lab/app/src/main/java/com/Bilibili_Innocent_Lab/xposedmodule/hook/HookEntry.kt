@@ -2506,11 +2506,13 @@ class HookEntry : XposedModule() {
                             rawWhitelist = prefs.getString(FeaturePreferences.COMMENT_FISH_WHITELIST, "").orEmpty(),
                             protectHighLevel = prefs.getBoolean(FeaturePreferences.COMMENT_FISH_PROTECT_HIGH_LEVEL, true),
                             strongMode = prefs.getBoolean(FeaturePreferences.COMMENT_FISH_STRONG_MODE, false),
-                            engineModeId = prefs.getString(FeaturePreferences.COMMENT_FISH_ENGINE_MODE, "").orEmpty()
+                            engineModeId = prefs.getString(FeaturePreferences.COMMENT_FISH_ENGINE_MODE, "").orEmpty(),
+                            builtInRuleId = prefs.getString(FeaturePreferences.COMMENT_FISH_BUILT_IN_RULE, "").orEmpty()
                         ),
                         kmpGrpcWireEngine = hostAdaptResult?.kmpGrpcWireEngine,
                         pluginPipeline = sharedPluginPipeline,
-                        hostCodeCacheDir = attachedContext.codeCacheDir
+                        hostCodeCacheDir = attachedContext.codeCacheDir,
+                        suppressionRegistry = PluginRuntimeHolder.suppressionRegistry
                     )
                 )
             )

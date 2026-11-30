@@ -152,7 +152,7 @@ class PluginStoreCatalogAndDownloaderTest {
         assertTrue(roundtripEntry.isHostCompatible(hostVersionCode = 9_210_000L, apiLevel = 1))
         assertFalse(roundtripEntry.isHostCompatible(hostVersionCode = 8_999_999L, apiLevel = 1))
         assertFalse(roundtripEntry.isHostCompatible(hostVersionCode = 10_000_000L, apiLevel = 1))
-        assertFalse(roundtripEntry.isHostCompatible(hostVersionCode = 9_210_000L, apiLevel = 2))
+        assertTrue(roundtripEntry.isHostCompatible(hostVersionCode = 9_210_000L, apiLevel = 2))
 
         val expanded = OfficialPluginCatalogCodec.expandDownloadSources(roundtripEntry)
         assertEquals(

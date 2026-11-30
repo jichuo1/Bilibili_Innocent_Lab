@@ -202,18 +202,15 @@ internal class CommentClassifierModelStore(
 
     fun loadCachedCatalog(): List<OfficialCommentModelSpec> {
         val cacheFile = File(modelsDir, CATALOG_CACHE_FILE_NAME)
-        val decoded = if (isSafeRegularFile(cacheFile)) {
-            runCatching {
-                CommentClassifierModelCatalog.decodeCatalogJson(cacheFile.readText(StandardCharsets.UTF_8))
-            }.getOrElse { emptyList() }
-        } else {
-            emptyList()
-        }
-        return CommentClassifierModelCatalog.mergeCatalog(decoded, officialModels)
+        if (!isSafeRegularFile(cacheFile)) return officialModels
+        return runCatching {
+            val raw = cacheFile.readText(StandardCharsets.UTF_8)
+            require(JSONObject(raw).optJSONArray("models") != null)
+            CommentClassifierModelCatalog.decodeCatalogJson(raw)
+        }.getOrElse { officialModels }
     }
 
     fun saveCachedCatalog(items: List<OfficialCommentModelSpec>) {
-        if (items.isEmpty()) return
         ensureSafeDirectory()
         val cacheFile = File(modelsDir, CATALOG_CACHE_FILE_NAME)
         val tmpFile = File(modelsDir, "$CATALOG_CACHE_FILE_NAME.tmp")
@@ -255,6 +252,12 @@ internal class CommentClassifierModelStore(
         if (!CommentClassifierModelCatalog.isValidModelId(spec.id)) {
             throw CommentModelDownloadFailure("unsafe_model_id", spec.id)
         }
+        if (!CommentClassifierModelCatalog.isValidSha256(spec.sha256)) {
+            throw CommentModelDownloadFailure("hash_mismatch")
+        }
+        if (spec.sizeBytes !in 1..MAX_CUSTOM_ZIP_BYTES) {
+            throw CommentModelDownloadFailure("size_overflow")
+        }
         ensureSafeDirectory()
         val finalFile = File(modelsDir, "${spec.id}.zip")
         val resumeFile = File(modelsDir, "${spec.id}.part")
@@ -267,7 +270,7 @@ internal class CommentClassifierModelStore(
         }
         if (isSafeRegularFile(finalFile) && finalFile.length() == spec.sizeBytes) {
             val actualSha = sha256Hex(finalFile)
-            val expectedOk = spec.sha256.isEmpty() || MessageDigest.isEqual(
+            val expectedOk = MessageDigest.isEqual(
                 actualSha.toByteArray(Charsets.US_ASCII),
                 spec.sha256.lowercase(Locale.ROOT).toByteArray(Charsets.US_ASCII)
             )
@@ -302,7 +305,7 @@ internal class CommentClassifierModelStore(
                     throw CommentModelDownloadFailure("hash_mismatch")
                 }
                 val actualSha = sha256Hex(resumeFile)
-                if (spec.sha256.isNotEmpty() && !MessageDigest.isEqual(
+                if (!MessageDigest.isEqual(
                         actualSha.toByteArray(Charsets.US_ASCII),
                         spec.sha256.lowercase(Locale.ROOT).toByteArray(Charsets.US_ASCII)
                     )
@@ -623,7 +626,9 @@ internal class CommentClassifierModelStore(
                         }
                     }
                     val leaf = name.substringAfterLast('/')
-                    if (leaf.isNotEmpty()) baseNames += leaf
+                    if (leaf.isEmpty() || !baseNames.add(leaf)) {
+                        throw CommentModelDownloadFailure("invalid_zip", "duplicate_or_empty_entry")
+                    }
                 }
             }
             return when {

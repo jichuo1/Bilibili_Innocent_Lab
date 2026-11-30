@@ -7,13 +7,15 @@ internal class FishSnapshots(
     val videos: Map<Long, FishRootEcho.Video>,
     val peers: Map<Long, Map<Long, Int>>,
     val accounts: Map<Long, Int>,
-    val neuralGeneration: Int = 0
+    val neuralGeneration: Int = 0,
+    val builtInRuleSuppressed: Boolean = false
 ) {
     fun sameAs(other: FishSnapshots): Boolean =
         videos === other.videos &&
             peers === other.peers &&
             accounts === other.accounts &&
-            neuralGeneration == other.neuralGeneration
+            neuralGeneration == other.neuralGeneration &&
+            builtInRuleSuppressed == other.builtInRuleSuppressed
 }
 
 /**

@@ -45,7 +45,7 @@ internal object CommentClassifierReleaseClient {
         val synced = LinkedHashSet<String>()
         val failed = LinkedHashMap<CommentModelRepo, String>()
         val profilesByRepo = LinkedHashMap<CommentModelRepo, Map<String, CommentModelProfile>>()
-        val fallbackPool = CommentClassifierModelCatalog.mergeCatalog(cachedCatalog)
+        val fallbackPool = cachedCatalog
 
         for (repo in CommentModelRepo.entries) {
             try {

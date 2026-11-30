@@ -22,7 +22,12 @@ import com.Bilibili_Innocent_Lab.xposedmodule.plugin.store.CommentClassifierRele
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.store.CommentModelDeviceBenchmark
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.store.CommentModelDownloadControl
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.store.CommentModelLocalBenchmark
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.catalog.CoreFeatureConflictCatalog
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.conflict.FeatureSuppressionRegistry
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPackageVerifier
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.PluginRepository
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginInstallPreviewCoordinator
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginInstallUserDecision
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPayloadEntry
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPayloadIndex
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPayloadIndexCodec
@@ -194,6 +199,19 @@ class CommentClassifierPluginProviderTest {
         val validFile = tempFolder.newFile("classifier-thin.bilp")
         writeV2Package(validFile, OFFICIAL_COMMENT_CLASSIFIER_PLUGIN_ID, signer, privateKey, runtimePayload)
         val validBundle = BilpPackageVerifier.verify(validFile, HOST_VERSION, registry)
+        val repository = PluginRepository(tempFolder.newFolder("classifier_repository"), registry, enforcePosixPermissions = false)
+        val preview = PluginInstallPreviewCoordinator.inspectPackageFile(
+            validFile, HOST_VERSION, repository, registry
+        ).getOrThrow()
+        assertEquals(setOf(CoreFeatureConflictCatalog.COMMENT_AI_RULE), preview.conflictFeatureIds)
+        assertTrue(preview.unknownRequiredCapabilities.isEmpty())
+        assertTrue(PluginInstallPreviewCoordinator.inspectPackageFile(
+            validFile, HOST_VERSION, repository, registry, apiLevel = 1
+        ).isFailure)
+        val installedPackage = PluginInstallPreviewCoordinator.commitReviewedInstall(
+            validFile, HOST_VERSION, PluginInstallUserDecision.INSTALL_AND_AUTHORIZE, repo = repository
+        ).getOrThrow()
+        assertTrue(installedPackage?.enabledAfterAction == true)
 
         val validatorOk = CommentClassifierAtomicValidator.validateBundle(
             bundle = validBundle,
@@ -258,7 +276,7 @@ class CommentClassifierPluginProviderTest {
             override fun execute(command: Runnable) = command.run()
         }
 
-        // Before model is downloaded -> MODELS_MISSING cleanly (host keeps running built-in OjinjinRules).
+        // An unavailable model keeps the selected offline rule active.
         assertEquals(
             CommentClassifierProviderState.MODELS_MISSING,
             provider.prepareForMode(OjinjinEngineMode.CUSTOM_LOCAL, cacheRoot, "arm64-v8a")
@@ -266,23 +284,34 @@ class CommentClassifierPluginProviderTest {
 
         // Expose imported model -> prepare succeeds, extracts zip, and caches calibratedProb.
         exposeModels = true
+        val suppression = FeatureSuppressionRegistry()
         val coordinator = CommentClassifierRuntimeCoordinator(
             providerLookup = { provider },
             abiResolver = { "arm64-v8a" },
-            backgroundExecutor = directExecutor
+            backgroundExecutor = directExecutor,
+            suppressionRegistry = suppression
         )
-        coordinator.prewarmBatch(listOf("AI 评论", "普通评论"), OjinjinEngineMode.CUSTOM_LOCAL, cacheRoot, isMainThread = false)
+        assertFalse(coordinator.ruleSuppressed(OjinjinEngineMode.CUSTOM_LOCAL))
+        coordinator.prewarmBatch(listOf("AI 评论", "普通评论"), OjinjinEngineMode.CUSTOM_LOCAL, cacheRoot)
+        assertTrue(coordinator.ruleSuppressed(OjinjinEngineMode.CUSTOM_LOCAL))
+        assertFalse(coordinator.ruleSuppressed(OjinjinEngineMode.RULES_ONLY))
+        assertEquals(setOf(OFFICIAL_COMMENT_CLASSIFIER_PLUGIN_ID), suppression.activeOwners(CoreFeatureConflictCatalog.COMMENT_AI_RULE))
+        assertFalse(suppression.isSuppressed("comment.filter"))
         assertEquals(CommentClassifierProviderState.READY, provider.state)
         assertTrue(provider.isReadyFor(OjinjinEngineMode.CUSTOM_LOCAL))
         assertEquals(listOf(setOf("custom_local")), openedDirsHistory)
         assertEquals(
             OjinjinNeuralScore(1.9f, "custom_local", 0.87f),
-            coordinator.lookupCached("AI 评论", OjinjinEngineMode.CUSTOM_LOCAL)
+            coordinator.lookupCached("AI 评论", OjinjinEngineMode.CUSTOM_LOCAL)?.score
         )
         assertEquals(
             OjinjinNeuralScore(-1.8f, "custom_local", 0.14f),
-            coordinator.lookupCached("普通评论", OjinjinEngineMode.CUSTOM_LOCAL)
+            coordinator.lookupCached("普通评论", OjinjinEngineMode.CUSTOM_LOCAL)?.score
         )
+
+        suppression.releaseAllForPlugin(OFFICIAL_COMMENT_CLASSIFIER_PLUGIN_ID)
+        assertFalse(coordinator.ruleSuppressed(OjinjinEngineMode.CUSTOM_LOCAL))
+        assertNull(coordinator.lookupCached("AI 评论", OjinjinEngineMode.CUSTOM_LOCAL))
 
         // Native init UnsatisfiedLinkError locks RESTART_REQUIRED.
         val failingProvider = BilpCommentClassifierPluginProvider(
@@ -474,8 +503,9 @@ class CommentClassifierPluginProviderTest {
             .put("versionName", "1.0.0")
             .put("displayName", pluginId)
             .put("tier", PluginTier.SIGNED_CODE.name)
-            .put("minApiLevel", 1)
-            .put("maxApiLevel", 1)
+            .put("minApiLevel", 2)
+            .put("maxApiLevel", 2)
+            .put("requires", JSONArray().put(JSONObject().put("capabilityId", CAPABILITY_CLASSIFIER_RUNTIME)))
             .put("minHostVersionCode", 1L)
             .put("permissions", JSONArray().put(PluginPermission.L2_ADAPT_AND_HOOK.name).put(PluginPermission.L3_NATIVE_OR_PRIVILEGED.name))
             .put("entryClass", entryClass)
@@ -693,6 +723,18 @@ class CommentClassifierPluginProviderTest {
         assertTrue(emptyCacResult.models.none { it.repo == CommentModelRepo.MEGUVIZ_CAC })
         assertEquals(listOf("ojinjinnet_v1_6_0_pro", "ojinjinnet_v1_6_0_nano", "ojinjinnet_v1_4_0_pro"), emptyCacResult.models.map { it.id })
 
+        val cacheRoot = tempFolder.newFolder("empty_catalog_readback")
+        val catalogStore = CommentClassifierModelStore(cacheRoot)
+        catalogStore.saveCachedCatalog(partialResult.models)
+        val allWithdrawn = CommentClassifierReleaseClient.fetchAllReleases(
+            cachedCatalog = catalogStore.loadCachedCatalog(),
+            fetcher = { "[]" },
+            profileFetcher = { null }
+        )
+        assertTrue(allWithdrawn.models.isEmpty())
+        catalogStore.saveCachedCatalog(allWithdrawn.models)
+        assertTrue(catalogStore.loadCachedCatalog().isEmpty())
+
         // Once MeguvizCAC publishes releases again, discovery restores them automatically.
         val restoredCacResult = CommentClassifierReleaseClient.fetchAllReleases(
             cachedCatalog = emptyCacResult.models,
@@ -758,6 +800,14 @@ class CommentClassifierPluginProviderTest {
         assertTrue(cascadeResolved.isReady)
         assertEquals("ojinjinnet_v1_6_0_nano", cascadeResolved.modelMappings["ojinjin_nano"])
         assertEquals("ojinjinnet_v1_6_0_pro", cascadeResolved.modelMappings["ojinjin_pro"])
+        assertEquals(
+            cascadeResolved.modelMappings,
+            CommentClassifierModelCatalog.resolveSelectionToInstalled(OjinjinEngineMode.CASCADE, installed).modelMappings
+        )
+        val proOnly = installed.filterKeys { it.endsWith("_pro") }
+        assertFalse(CommentClassifierModelCatalog.resolveSelectionToInstalled(
+            OjinjinEngineMode.CASCADE, proOnly, emptyList()
+        ).isReady)
 
         val oldDirectResolved = CommentClassifierModelCatalog.resolveSelectionToInstalled(
             OjinjinEngineMode.fromId("ojinjinnet_v1_4_0_pro"),
@@ -910,7 +960,12 @@ class CommentClassifierPluginProviderTest {
               }
             ]
         """.trimIndent()
-        val cacRemote = CommentClassifierModelCatalog.parseGitHubReleasesJson(CommentModelRepo.MEGUVIZ_CAC, cacRemoteJson).single()
+        assertTrue(CommentClassifierModelCatalog.parseGitHubReleasesJson(CommentModelRepo.MEGUVIZ_CAC, cacRemoteJson).isEmpty())
+        val withDigest = cacRemoteJson.replace(
+            "\"size\": 9931485,",
+            "\"size\": 9931485, \"digest\": \"sha256:0c81dd68fa7ead21d3bc16441bbc189d033f9d28655926e0227ce039d1824a97\","
+        )
+        val cacRemote = CommentClassifierModelCatalog.parseGitHubReleasesJson(CommentModelRepo.MEGUVIZ_CAC, withDigest).single()
         assertEquals("MeguvizCAC v0.3.0 (2x4-e192)", cacRemote.title)
         assertEquals("9.47 MB · MeguvizCAC v0.3.0", cacRemote.subtitle)
     }

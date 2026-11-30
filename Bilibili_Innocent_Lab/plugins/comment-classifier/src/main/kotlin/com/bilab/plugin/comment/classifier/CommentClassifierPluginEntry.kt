@@ -1,5 +1,7 @@
 package com.bilab.plugin.comment.classifier
 
+import com.bilab.plugin.api.model.CapabilityVersionRange
+import com.bilab.plugin.api.model.PluginCapabilityRequirement
 import com.bilab.plugin.api.model.PluginManifest
 import com.bilab.plugin.api.model.PluginPermission
 import com.bilab.plugin.api.model.PluginProcessScope
@@ -22,14 +24,18 @@ class CommentClassifierPluginEntry : BilPlugin {
         versionName = "1.0.0",
         displayName = "AI 评论分类器运行时（OjinjinNet + MeguvizCAC）",
         tier = PluginTier.SIGNED_CODE,
-        minApiLevel = 1,
-        maxApiLevel = 1,
+        minApiLevel = 2,
+        maxApiLevel = 2,
         minHostVersionCode = 1L,
         permissions = setOf(
             PluginPermission.L2_ADAPT_AND_HOOK,
             PluginPermission.L3_NATIVE_OR_PRIVILEGED
         ),
         entryClass = CommentClassifierPluginEntry::class.java.name,
+        requires = listOf(PluginCapabilityRequirement(
+            capabilityId = "host.comment.classifier_runtime",
+            versionRange = CapabilityVersionRange(1, 1)
+        )),
         targetProcesses = setOf(PluginProcessScope.MAIN)
     )
 

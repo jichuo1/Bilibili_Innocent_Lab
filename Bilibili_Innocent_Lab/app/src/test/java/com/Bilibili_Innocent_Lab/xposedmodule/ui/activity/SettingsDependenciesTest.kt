@@ -94,7 +94,7 @@ class SettingsDependenciesTest {
 
     fun `ai comment filter options follow only its own switch and keep saved choices`() {
         val children = listOf(
-            "comments.fish_filter.sensitivity", "comments.fish_filter.engine_mode",
+            "comments.fish_filter.sensitivity", "comments.fish_filter.engine_mode", "comments.fish_filter.built_in_rule",
             "comments.fish_filter.nickname_words", "comments.fish_filter.text_words",
             "comments.fish_filter.whitelist", "comments.fish_filter.protect_high_level",
             "comments.fish_filter.strong_mode"

@@ -32,7 +32,7 @@ internal data class OjinjinEngineMode(val id: String) {
         val CUSTOM_LOCAL = OjinjinEngineMode("custom_local")
         val RULES_ONLY = OjinjinEngineMode("rules")
 
-        val DEFAULT = CASCADE
+        val DEFAULT = RULES_ONLY
 
         val BUILTIN_MODES: List<OjinjinEngineMode> = listOf(
             CASCADE,

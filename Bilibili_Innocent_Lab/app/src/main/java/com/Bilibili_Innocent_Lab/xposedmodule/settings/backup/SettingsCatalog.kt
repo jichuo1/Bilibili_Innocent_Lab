@@ -18,7 +18,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.specs.SystemAndAge
 internal object SettingsCatalog {
     const val PRODUCT_ID = "bilibili-innocent-lab.settings"
     const val SCOPE_ID = "core-user-settings"
-    const val CATALOG_VERSION = 87
+    const val CATALOG_VERSION = 88
     private val LOGICAL_ID_PATTERN = Regex("[a-z0-9][a-z0-9._-]{0,127}")
     const val ID_PLAYER_DEFAULT_SPEED = "player.default_speed.percent"
     const val ID_PLAYER_LONG_PRESS_SPEED = "player.long_press_speed.percent"
@@ -47,6 +47,7 @@ internal object SettingsCatalog {
     const val ID_COMMENT_FISH_SENSITIVITY = "comments.fish_filter.sensitivity"
     const val ID_COMMENT_FISH_STRONG_MODE = "comments.fish_filter.strong_mode"
     const val ID_COMMENT_FISH_ENGINE_MODE = "comments.fish_filter.engine_mode"
+    const val ID_COMMENT_FISH_BUILT_IN_RULE = "comments.fish_filter.built_in_rule"
     const val ID_SEMANTIC_JEV_ENDPOINT = "compat.semantic_jev.endpoint"
     const val ID_SEMANTIC_JEV_SENSITIVITY = "compat.semantic_jev.sensitivity"
     const val ID_SEMANTIC_JEV_WAIT_FIRST_SCREEN = "compat.semantic_jev.wait_first_screen"
@@ -142,7 +143,7 @@ internal object SettingsCatalog {
     val byStorageKey: Map<String, SettingSpec> = specs.associateBy(SettingSpec::storageKey)
 
     init {
-        check(specs.size == 282) { "Expected 282 catalog settings, found ${specs.size}" }
+        check(specs.size == 283) { "Expected 283 catalog settings, found ${specs.size}" }
         check(byId.size == specs.size) { "Duplicate logical setting id" }
         check(byStorageKey.size == specs.size) {
             "Duplicate settings storage key"

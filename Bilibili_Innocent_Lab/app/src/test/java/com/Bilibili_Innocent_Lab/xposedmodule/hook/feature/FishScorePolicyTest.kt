@@ -61,9 +61,10 @@ class FishScorePolicyTest {
     fun `no single weak dimension removes a comment at the standard threshold`() {
         // 名字带鱼的真人、Lv2 的普通新号、问句与短吐槽都不够 60 分。
         assertFalse(removes("咸鱼爱好者", 3, "今天也是摸鱼的一天呢"))
+        assertFalse(removes("鲸鱼爱好者", 2, "鲸鱼的叫声真好听，我昨天刚在纪录片里看到"))
         assertFalse(removes("路过的网友", 1, "哈哈哈哈哈哈"))
         assertFalse(removes("路过的网友", 2, "请问这个是什么歌？"))
-        assertFalse(removes("路人", 2, "哈哈哈哈"))
+        assertFalse(removes("肥鱼", 2, "哈哈哈哈"))
         assertFalse(removes("普通昵称", 2, "来打卡"))
         assertFalse(removes("普通昵称", 2, "让我来看看，这个我也想知道"))
         assertFalse(removes("学AI的小李", 2, "我是学AI的，来看看大家怎么说"))
@@ -113,10 +114,9 @@ class FishScorePolicyTest {
         val below = "哈哈哈哈哈哈这段我刚才又看了好一会儿"
         val above = "这段内容值得一看我已经看完整个过程了"
         assertEquals(75, strong.threshold)
-        assertTrue(FishScorePolicy.score(strong, "路人", null, below) < strong.threshold)
-        assertEquals(FishScorePolicy.score(regular, "赛博", null, above) * 2, FishScorePolicy.score(strong, "赛博", null, above))
-        assertTrue(FishScorePolicy.score(strong, "赛博", null, above) >= strong.threshold)
-        assertFalse(removes("路人", null, below, strong))
+        assertEquals(74, FishScorePolicy.score(strong, "肥鱼", null, below))
+        assertEquals(76, FishScorePolicy.score(strong, "赛博", null, above))
+        assertFalse(removes("肥鱼", null, below, strong))
         assertFalse(removes("赛博", null, above, regular))
         assertTrue(removes("赛博", null, above, strong))
         assertEquals(198, FishScorePolicy.score(strong, "小蓝的大肥鱼", 2, "本鲸来汇报啦（摇了摇尾巴）"))
@@ -228,12 +228,25 @@ class FishScorePolicyTest {
         repeat(20) { removes("小蓝的大肥鱼", 2, text, plan) }
     }
 
+    private fun modelTakeoverPausesBothBuiltInRulesAndRetainsSafetyPreferences() {
+        for (rule in BuiltInCommentRule.entries) {
+            val plan = requireNotNull(FishScorePolicy.Config(true, builtInRuleId = rule.id).plan())
+            val message = "本鲸来给主人汇报啦（摇了摇尾巴）"
+            val name = "小蓝的大肥鱼"
+            assertFalse(FishScorePolicy.shouldRemove(plan, name, null, 2, message, builtInRuleSuppressed = true))
+            val score = OjinjinNeuralScore(9f, "custom_local", 0.99f)
+            assertTrue(FishScorePolicy.shouldRemove(plan, name, null, 2, message, neural = score, builtInRuleSuppressed = true))
+            assertFalse(FishScorePolicy.shouldRemove(plan, name, null, 5, message, neural = score, builtInRuleSuppressed = true))
+        }
+    }
+
     @org.junit.Test
     fun verifyAllCases() {
         fun runIsolated(block: (FishScorePolicyTest) -> Unit) {
             val s = FishScorePolicyTest()
             block(s)
         }
+        runIsolated { s -> s.modelTakeoverPausesBothBuiltInRulesAndRetainsSafetyPreferences() }
         runIsolated { s -> s.`a typical fish account is removed even when the text alone looks harmless`() }
         runIsolated { s -> s.`no single weak dimension removes a comment at the standard threshold`() }
         runIsolated { s -> s.`veterans officials and the whitelist are never scored`() }

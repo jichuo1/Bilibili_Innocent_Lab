@@ -240,7 +240,8 @@ internal data class ResolvedSelectionPlan(
     val modelMappings: Map<String, String>,
     val missingSpecs: List<OfficialCommentModelSpec>
 ) {
-    val isReady: Boolean get() = missingSpecs.isEmpty() && modelMappings.isNotEmpty()
+    val isReady: Boolean get() = missingSpecs.isEmpty() && modelMappings.isNotEmpty() &&
+        (modeId != OjinjinEngineMode.CASCADE.id || modelMappings.keys.containsAll(OjinjinEngineMode.CASCADE.requiredModelIds()))
 }
 
 /**
@@ -512,7 +513,10 @@ internal object CommentClassifierModelCatalog {
                 val fallback = fallbackById[id]
                 val roleHint = inferRoleHint(repo, assetName)
                 val family = inferFamily(repo, tag, assetName)
-                val sha = apiSha.ifEmpty { fallback?.sha256.orEmpty() }
+                val sha = apiSha.ifEmpty {
+                    fallback?.takeIf { it.sizeBytes == sizeBytes && it.downloadUrl == downloadUrl }?.sha256.orEmpty()
+                }
+                if (!isValidSha256(sha)) continue
                 val title = buildDisplayTitle(repo, tag, assetName, roleHint)
                 val subtitle = buildDisplaySubtitle(repo, tag, sizeBytes)
 
@@ -702,7 +706,7 @@ internal object CommentClassifierModelCatalog {
             if (!isValidModelId(id) || versionTag.isEmpty() || sizeBytes <= 0L || !isAllowedOfficialSourceUrl(downloadUrl)) {
                 continue
             }
-            if (sha.isNotEmpty() && !isValidSha256(sha)) continue
+            if (!isValidSha256(sha)) continue
             val fileName = item.optString("fileName", "").trim().ifEmpty { downloadUrl.substringAfterLast('/') }
             val family = OfficialCommentModelFamily.fromId(item.optString("family", ""))
             val roleHint = CommentModelRoleHint.fromId(item.optString("roleHint", "")) ?: inferRoleHint(repo, fileName)
@@ -751,8 +755,8 @@ internal object CommentClassifierModelCatalog {
         val sortedCatalog = sortCatalog(catalog)
         return when (mode.id) {
             OjinjinEngineMode.CASCADE.id -> {
-                val nanoId = pickNewestInstalledByRole(CommentModelRoleHint.OJINJIN_NANO, "ojinjin_nano", installedRecords, sortedCatalog)
-                val proId = pickNewestInstalledByRole(CommentModelRoleHint.OJINJIN_PRO, "ojinjin_pro", installedRecords, sortedCatalog)
+                val nanoId = pickNewestInstalledByRole(CommentModelRoleHint.OJINJIN_NANO, "ojinjin_nano", installedRecords)
+                val proId = pickNewestInstalledByRole(CommentModelRoleHint.OJINJIN_PRO, "ojinjin_pro", installedRecords)
                 val mappings = LinkedHashMap<String, String>(2)
                 val missing = ArrayList<OfficialCommentModelSpec>(2)
                 if (nanoId != null) {
@@ -789,7 +793,7 @@ internal object CommentClassifierModelCatalog {
         installedRecords: Map<String, InstalledCommentModelRecord>,
         sortedCatalog: List<OfficialCommentModelSpec>
     ): ResolvedSelectionPlan {
-        val picked = pickNewestInstalledByRole(role, legacySlotKey, installedRecords, sortedCatalog)
+        val picked = pickNewestInstalledByRole(role, legacySlotKey, installedRecords)
         return if (picked != null) {
             ResolvedSelectionPlan(slotKey, mapOf(legacySlotKey to picked), emptyList())
         } else {
@@ -801,19 +805,19 @@ internal object CommentClassifierModelCatalog {
     private fun pickNewestInstalledByRole(
         role: CommentModelRoleHint,
         legacySlotKey: String,
-        installedRecords: Map<String, InstalledCommentModelRecord>,
-        sortedCatalog: List<OfficialCommentModelSpec>
+        installedRecords: Map<String, InstalledCommentModelRecord>
     ): String? {
-        for (spec in sortedCatalog) {
-            if (spec.roleHint == role) {
-                findInstalledIdForSelection(spec.id, installedRecords)?.let { return it }
+        return installedRecords.values.asSequence()
+            .filter { record ->
+                record.roleHint == role.id || record.id == legacySlotKey ||
+                    (record.id.startsWith("ojinjinnet_") && record.id.endsWith(role.id.removePrefix("ojinjin")))
             }
-        }
-        val fromRecords = installedRecords.values
-            .filter { it.roleHint == role.id || it.id.endsWith(role.id.removePrefix("ojinjin")) }
-            .minWithOrNull { a, b -> compareVersionTagsDesc(a.versionTag, b.versionTag) }
-        if (fromRecords != null) return fromRecords.id
-        return if (legacySlotKey in installedRecords) legacySlotKey else null
+            .minWithOrNull { a, b ->
+                compareVersionTagsDesc(
+                    a.versionTag.ifBlank { findOfficial(a.id)?.versionTag.orEmpty() },
+                    b.versionTag.ifBlank { findOfficial(b.id)?.versionTag.orEmpty() }
+                ).takeIf { it != 0 } ?: a.id.compareTo(b.id)
+            }?.id
     }
 
     private fun findLatestOfficialByRole(
@@ -858,7 +862,7 @@ internal object CommentClassifierModelCatalog {
             if (!isValidModelId(id) || size <= 0L) {
                 continue
             }
-            if (sha.isNotEmpty() && !isValidSha256(sha)) {
+            if (!isValidSha256(sha)) {
                 continue
             }
             out[id] = InstalledCommentModelRecord(

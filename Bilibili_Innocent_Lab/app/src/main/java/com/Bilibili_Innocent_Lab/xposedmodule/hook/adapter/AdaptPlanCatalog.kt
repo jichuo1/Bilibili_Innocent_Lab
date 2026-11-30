@@ -302,7 +302,7 @@ internal object AdaptPlanCatalog {
                 P.COMMENT_FILTER_KEYWORDS, P.COMMENT_MIN_LEVEL, P.COMMENT_USER_FILTER_RULES, P.COMMENT_SEMANTIC_FILTER_RULES,
                 P.COMMENT_FISH_SENSITIVITY, P.COMMENT_FISH_NICKNAME_WORDS, P.COMMENT_FISH_TEXT_WORDS,
                 P.COMMENT_FISH_WHITELIST, P.COMMENT_FISH_PROTECT_HIGH_LEVEL, P.COMMENT_FISH_STRONG_MODE,
-                P.COMMENT_FISH_ENGINE_MODE
+                P.COMMENT_FISH_ENGINE_MODE, P.COMMENT_FISH_BUILT_IN_RULE
             ))),
             evidence = "CommentFilterFeatureInstaller(keyword/level/at-only/user/semantic/fish, points = hostAdaptResult?.commentFilter)；评论净化与回复脉络各读自己的点，不读这个家族"
         ),

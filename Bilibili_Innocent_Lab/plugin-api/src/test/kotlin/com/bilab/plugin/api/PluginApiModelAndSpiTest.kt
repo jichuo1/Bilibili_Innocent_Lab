@@ -71,9 +71,11 @@ class PluginApiModelAndSpiTest {
 
     @Test
     fun `api version and enums satisfy baseline contract`() {
-        assertEquals(1, PluginApiVersion.CURRENT_API_LEVEL)
+        assertEquals(2, PluginApiVersion.CURRENT_API_LEVEL)
         assertTrue(PluginApiVersion.isCompatible(1, 1))
-        assertFalse(PluginApiVersion.isCompatible(2, 3))
+        assertTrue(PluginApiVersion.isCompatible(2, 2))
+        assertFalse(PluginApiVersion.supportsRange(2, 2, hostApiLevel = 1))
+        assertFalse(PluginApiVersion.isCompatible(3, 3))
         assertFalse(PluginApiVersion.isCompatible(2, 1))
 
         assertEquals(0, PluginPermission.L0_DATA_ONLY.level)

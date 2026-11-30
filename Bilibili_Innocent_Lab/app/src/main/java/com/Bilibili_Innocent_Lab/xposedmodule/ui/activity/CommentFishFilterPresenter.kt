@@ -15,6 +15,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.Bilibili_Innocent_Lab.xposedmodule.R
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FeaturePreferences
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.BuiltInCommentRule
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FishScorePolicy
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.OjinjinEngineMode
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CommentClassifierModelCatalog
@@ -77,6 +78,30 @@ internal fun MainActivity.commentFishFilterSettingsRows(performer: LinearSetting
             mirror = { commentFishSensitivity = it }
         ) { anchor, onSaved ->
             showCommentFishSensitivityDialog(anchor, onSaved)
+        }
+        fishSettingRow(
+            this, "CommentFishFilterPresenter:built-in-rule", FeaturePreferences.COMMENT_FISH_BUILT_IN_RULE,
+            initialValue = commentFishBuiltInRule,
+            summary = { id ->
+                getString(R.string.comment_fish_built_in_rule) + "\n" +
+                    getString(R.string.comment_fish_current, commentFishBuiltInRuleLabel(BuiltInCommentRule.fromId(id)))
+            },
+            mirror = { commentFishBuiltInRule = it }
+        ) { anchor, onSaved ->
+            showFishChoiceDialog(
+                titleRes = R.string.comment_fish_built_in_rule,
+                options = BuiltInCommentRule.entries.map { rule ->
+                    FishChoice(rule.id, commentFishBuiltInRuleLabel(rule), getString(
+                        when (rule) {
+                            BuiltInCommentRule.LEGACY -> R.string.comment_fish_built_in_legacy_tip
+                            BuiltInCommentRule.OJINJIN -> R.string.comment_fish_built_in_ojinjin_tip
+                        }
+                    ))
+                },
+                selectedId = commentFishBuiltInRule,
+                anchor = anchor,
+                onSelected = onSaved
+            )
         }
         var refreshPluginAndModelRows: () -> Unit = {}
         var engineModeRowRef: NativeTextView? = null
@@ -322,6 +347,13 @@ private fun MainActivity.writeFishText(key: String, value: String) {
     }
 }
 
+private fun MainActivity.commentFishBuiltInRuleLabel(rule: BuiltInCommentRule): String = getString(
+    when (rule) {
+        BuiltInCommentRule.LEGACY -> R.string.comment_fish_built_in_legacy
+        BuiltInCommentRule.OJINJIN -> R.string.comment_fish_built_in_ojinjin
+    }
+)
+
 internal fun MainActivity.commentFishSensitivitySummaryText(id: String): String =
     getString(R.string.comment_fish_sensitivity) + "\n" +
         getString(R.string.comment_fish_current, commentFishSensitivityLabel(FishScorePolicy.Sensitivity.fromId(id)))
@@ -384,11 +416,16 @@ private fun MainActivity.commentFishEngineModeLabel(
     }
     val store = CommentClassifierModelStore.fromContext(applicationContext)
     val pool = catalog ?: store.loadCachedCatalog()
+    val installedMap = installed ?: store.listInstalledRecords().associateBy { it.id }
+    val resolved = CommentClassifierModelCatalog.resolveSelectionToInstalled(mode, installedMap, pool)
+    val selected = resolved.modelMappings.values.singleOrNull()?.let(installedMap::get)
+    if (selected != null) {
+        val title = pool.firstOrNull { it.id == selected.id }?.profile?.title
+        return title?.takeIf(String::isNotBlank) ?: selected.displayName
+    }
     resolveSpecForEngineMode(mode, pool)?.let { spec ->
         return spec.profile?.title?.ifBlank { spec.title } ?: spec.title
     }
-    val installedMap = installed ?: store.listInstalledRecords().associateBy { it.id }
-    installedMap[mode.id]?.displayName?.takeIf { it.isNotBlank() }?.let { return it }
     return when (builtinId) {
         OjinjinEngineMode.NANO -> getString(R.string.comment_fish_engine_mode_nano)
         OjinjinEngineMode.LITE -> getString(R.string.comment_fish_engine_mode_lite)
@@ -451,11 +488,10 @@ private fun MainActivity.formatFishPluginStatus(snapshot: MediaPluginStatusSnaps
 internal fun MainActivity.showCommentFishSensitivityDialog(anchor: View? = null, onSelected: (String) -> Unit) {
     showFishChoiceDialog(
         titleRes = R.string.comment_fish_sensitivity,
-        options = FishScorePolicy.Sensitivity.entries,
+        options = FishScorePolicy.Sensitivity.entries.map {
+            FishChoice(it.id, commentFishSensitivityLabel(it), commentFishSensitivityTip(it))
+        },
         selectedId = commentFishSensitivity,
-        optionId = { it.id },
-        optionTitle = { commentFishSensitivityLabel(it) },
-        optionTip = { commentFishSensitivityTip(it) },
         anchor = anchor,
         onSelected = onSelected
     )
@@ -517,25 +553,18 @@ internal fun MainActivity.showCommentFishEngineModeDialog(anchor: View? = null, 
     }
     showFishChoiceDialog(
         titleRes = R.string.comment_fish_engine_mode,
-        options = options,
-        selectedId = commentFishEngineMode,
-        optionId = { it.id },
-        optionTitle = { mode ->
-            if (mode == OjinjinEngineMode.RULES_ONLY) {
-                commentFishEngineModeLabel(mode, cachedCatalog, installedRecords)
-            } else {
+        options = options.map { mode ->
+            val label = commentFishEngineModeLabel(mode, cachedCatalog, installedRecords)
+            val title = if (mode == OjinjinEngineMode.RULES_ONLY) label else {
                 val ready = CommentClassifierModelCatalog.resolveSelectionToInstalled(
                     mode, installedRecords, cachedCatalog
                 ).isReady
-                val prefix = if (ready) {
-                    "[${getString(R.string.comment_fish_model_status_ready)}] "
-                } else {
-                    "[${getString(R.string.comment_fish_model_status_missing)}] "
-                }
-                prefix + commentFishEngineModeLabel(mode, cachedCatalog, installedRecords)
+                val status = getString(if (ready) R.string.comment_fish_model_status_ready else R.string.comment_fish_model_status_missing)
+                "[$status] $label"
             }
+            FishChoice(mode.id, title, commentFishEngineModeTip(mode, cachedCatalog))
         },
-        optionTip = { commentFishEngineModeTip(it, cachedCatalog) },
+        selectedId = commentFishEngineMode,
         anchor = anchor,
         onSelected = onSelected
     )
@@ -1438,13 +1467,12 @@ private fun MainActivity.showCommentModelDeleteConfirmDialog(
     presentModalDialog(dialog, container, anchor)
 }
 
-private fun <T> MainActivity.showFishChoiceDialog(
+private data class FishChoice(val id: String, val title: String, val tip: String)
+
+private fun MainActivity.showFishChoiceDialog(
     @StringRes titleRes: Int,
-    options: List<T>,
+    options: List<FishChoice>,
     selectedId: String,
-    optionId: (T) -> String,
-    optionTitle: (T) -> String,
-    optionTip: (T) -> String,
     anchor: View?,
     onSelected: (String) -> Unit
 ) {
@@ -1468,14 +1496,13 @@ private fun <T> MainActivity.showFishChoiceDialog(
         orientation = NativeLinearLayout.VERTICAL
     }
     options.forEachIndexed { index, item ->
-        val id = optionId(item)
         listLayout.addView(
             createGitHubMenuRow(
-                title = optionTitle(item),
-                subtitle = optionTip(item),
-                highlight = id == selectedId
+                title = item.title,
+                subtitle = item.tip,
+                highlight = item.id == selectedId
             ) {
-                onSelected(id)
+                onSelected(item.id)
                 dismissWithAnimation(dialog, container) {}
             },
             NativeLinearLayout.LayoutParams(

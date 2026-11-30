@@ -954,6 +954,11 @@
     <string name="comment_fish_sensitivity_loose_tip">只隱藏特徵非常明顯的帳號</string>
     <string name="comment_fish_sensitivity_standard_tip">兼顧漏判與誤傷</string>
     <string name="comment_fish_sensitivity_strict_tip">隱藏更多，真人新帳號更容易被誤傷</string>
+    <string name="comment_fish_built_in_rule">內建 AI 留言規則</string>
+    <string name="comment_fish_built_in_legacy">原版 B 站留言規則</string>
+    <string name="comment_fish_built_in_legacy_tip">沿用原有的離線帳號、正文和回覆加權評分。</string>
+    <string name="comment_fish_built_in_ojinjin">OjinjinRules Pro</string>
+    <string name="comment_fish_built_in_ojinjin_tip">使用本機 OjinjinRules 分類。模型生效期間自動暫停所選規則。</string>
     <string name="comment_fish_engine_mode">AI 偵測引擎與模型檔位</string>
     <string name="comment_fish_engine_mode_cascade">OjinjinNet 級聯（快慢協同）</string>
     <string name="comment_fish_engine_mode_cascade_tip">日常先以極速版篩查，僅少數疑難評論交由完整版複核（需下載 Nano + Pro）</string>

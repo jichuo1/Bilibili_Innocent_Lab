@@ -10,7 +10,20 @@ import java.io.File
 import java.nio.FloatBuffer
 import java.nio.LongBuffer
 import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.util.Arrays
+
+internal fun resolveCacModelFile(modelDir: File, name: String): File {
+    require(name.isNotBlank() && '/' !in name && '\\' !in name && name.endsWith(".onnx", ignoreCase = true)) {
+        "Invalid ONNX model file name"
+    }
+    val file = File(modelDir, name)
+    require(Files.isRegularFile(file.toPath(), NOFOLLOW_LINKS) && file.canonicalFile.parentFile == modelDir.canonicalFile) {
+        "ONNX model file must be in its model directory"
+    }
+    return file
+}
 
 internal object OrtTensorCompat {
     fun openSession(environment: OrtEnvironment, modelFile: File, threads: Int): OrtSession =
@@ -82,8 +95,8 @@ internal class CacV03LoopOrtBackend(
         defaultLowercase = false,
         byteOffset = byteOffset
     )
-    private val preludeFile = File(modelDir, manifest.optString("prelude_file", "prelude.onnx"))
-    private val coreFile = File(modelDir, manifest.optString("core_file", "core_step.onnx"))
+    private val preludeFile = resolveCacModelFile(modelDir, manifest.optString("prelude_file", "prelude.onnx"))
+    private val coreFile = resolveCacModelFile(modelDir, manifest.optString("core_file", "core_step.onnx"))
     private val preludeSess = OrtTensorCompat.openSession(environment, preludeFile, intraOpThreads)
     private val coreSess = OrtTensorCompat.openSession(environment, coreFile, intraOpThreads)
     private val stepIdShape: LongArray = run {
@@ -344,13 +357,10 @@ internal class CacV02OrtBackend(
     companion object {
         private fun resolveV02OnnxFile(modelDir: File, manifest: JSONObject): File {
             val declared = manifest.optString("onnx_file", "").trim()
-            if (declared.isNotEmpty()) {
-                val f = File(modelDir, declared)
-                if (f.isFile) return f
-            }
-            return modelDir.listFiles()
-                ?.firstOrNull { it.isFile && it.extension.equals("onnx", ignoreCase = true) }
-                ?: error("Missing ONNX file for MeguvizCAC v0.2 in $modelDir")
+            if (declared.isNotEmpty()) return resolveCacModelFile(modelDir, declared)
+            val name = modelDir.listFiles()?.singleOrNull { it.extension.equals("onnx", ignoreCase = true) }?.name
+                ?: error("Expected a single ONNX file for MeguvizCAC v0.2")
+            return resolveCacModelFile(modelDir, name)
         }
     }
 }

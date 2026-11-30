@@ -94,6 +94,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.VersionAdapter
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.DetailModulePurifyPolicy
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.ComponentLibraryPoolMatcher
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FeaturePreferences
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.BuiltInCommentRule
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FishScorePolicy
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.CommentFilterFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.DanmakuPurifyPolicy
@@ -611,6 +612,7 @@ class MainActivity : SkinnedActivity() {
     internal var commentUserFilterRules = ""
     internal var commentFishFilterEnabled = false
     internal var commentFishSensitivity = FishScorePolicy.Sensitivity.DEFAULT.id
+    internal var commentFishBuiltInRule = BuiltInCommentRule.LEGACY.id
     internal var commentFishEngineMode = com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.OjinjinEngineMode.DEFAULT.id
     internal var commentFishStrongMode = false
     internal var commentFishNicknameWords = ""
@@ -4027,6 +4029,7 @@ class MainActivity : SkinnedActivity() {
         commentFishFilterEnabled = uiSettings.bool(FeaturePreferences.COMMENT_FISH_FILTER_ENABLED)
         commentFishSensitivity = FishScorePolicy.Sensitivity.fromId(
             uiSettings.string(FeaturePreferences.COMMENT_FISH_SENSITIVITY)).id
+        commentFishBuiltInRule = BuiltInCommentRule.fromId(uiSettings.string(FeaturePreferences.COMMENT_FISH_BUILT_IN_RULE)).id
         commentFishEngineMode = com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.OjinjinEngineMode.fromId(
             uiSettings.string(FeaturePreferences.COMMENT_FISH_ENGINE_MODE)).id
         commentFishStrongMode = uiSettings.bool(FeaturePreferences.COMMENT_FISH_STRONG_MODE)

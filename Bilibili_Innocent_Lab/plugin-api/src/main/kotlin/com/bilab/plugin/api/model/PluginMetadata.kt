@@ -4,15 +4,15 @@ package com.bilab.plugin.api.model
  * Versioning contract for the plugin ABI/SPI boundary.
  */
 object PluginApiVersion {
-    const val CURRENT_API_LEVEL: Int = 1
+    const val CURRENT_API_LEVEL: Int = 2
     const val MIN_SUPPORTED_API_LEVEL: Int = 1
     const val UNBOUNDED_MAX_API_LEVEL: Int = Int.MAX_VALUE
 
     fun isCompatible(minApiLevel: Int, maxApiLevel: Int): Boolean =
-        minApiLevel >= MIN_SUPPORTED_API_LEVEL &&
-            minApiLevel <= CURRENT_API_LEVEL &&
-            maxApiLevel >= CURRENT_API_LEVEL &&
-            minApiLevel <= maxApiLevel
+        supportsRange(minApiLevel, maxApiLevel, CURRENT_API_LEVEL)
+
+    fun supportsRange(minApiLevel: Int, maxApiLevel: Int, hostApiLevel: Int): Boolean =
+        minApiLevel in MIN_SUPPORTED_API_LEVEL..hostApiLevel && maxApiLevel >= minApiLevel
 
     fun isHostApiCompatible(
         minApiLevel: Int,

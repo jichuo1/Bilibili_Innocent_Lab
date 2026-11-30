@@ -242,7 +242,7 @@ abstract class PackageCommentClassifierBilpTask : DefaultTask() {
         val (keyId, algorithm, privateKey, pubSha256) = resolveSigningKey()
         val vCode = pluginVersionCode.get()
         val vName = pluginVersionName.get()
-        val manifestJson = """{"id":"$PLUGIN_ID","versionCode":$vCode,"versionName":"$vName","displayName":"AI 评论分类器运行时（OjinjinNet + MeguvizCAC）","tier":"SIGNED_CODE","minApiLevel":1,"maxApiLevel":1,"minHostVersionCode":1,"permissions":["L2_ADAPT_AND_HOOK","L3_NATIVE_OR_PRIVILEGED"],"entryClass":"com.bilab.plugin.comment.classifier.CommentClassifierPluginEntry","publicKeySha256":"$pubSha256","targetProcesses":["MAIN"]}"""
+        val manifestJson = """{"id":"$PLUGIN_ID","versionCode":$vCode,"versionName":"$vName","displayName":"AI 评论分类器运行时（OjinjinNet + MeguvizCAC）","tier":"SIGNED_CODE","minApiLevel":2,"maxApiLevel":2,"minHostVersionCode":1,"permissions":["L2_ADAPT_AND_HOOK","L3_NATIVE_OR_PRIVILEGED"],"entryClass":"com.bilab.plugin.comment.classifier.CommentClassifierPluginEntry","publicKeySha256":"$pubSha256","targetProcesses":["MAIN"],"requires":[{"capabilityId":"$CAP_RUNTIME","minVersion":1,"maxVersion":1}]}"""
             .toByteArray(Charsets.UTF_8)
         entries["manifest.json"] = manifestJson
 
@@ -477,6 +477,10 @@ abstract class ValidateCommentClassifierBilpTask : DefaultTask() {
             val rootDex = entries["classes.dex"]?.toString(Charsets.ISO_8859_1) ?: error("Missing classes.dex")
             check(!rootDex.contains("Lai/onnxruntime/")) { "Root classes.dex must not reference ORT classes" }
             check(!rootDex.contains("Lcom/bilab/plugin/api/spi/PluginCommentClassifierFactory;")) { "Root classes.dex must stay tiny" }
+            val manifest = entries.getValue("manifest.json").toString(Charsets.UTF_8)
+            check(manifest.contains("\"minApiLevel\":2") && manifest.contains("\"capabilityId\":\"host.comment.classifier_runtime\"")) {
+                "Classifier packages must declare the plugin API and runtime capability they require"
+            }
             for ((name, bytes) in entries) {
                 if (name.endsWith(".dex")) {
                     BilDexClassDefCheck.verifyNoDefinedPackagePrefix(
