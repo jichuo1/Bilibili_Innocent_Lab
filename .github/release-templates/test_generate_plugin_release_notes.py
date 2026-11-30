@@ -81,6 +81,14 @@ class PluginWorkflowContractTest(unittest.TestCase):
         self.assertIn('--notes-file "$dist_dir/RELEASE_NOTES.md"', text)
         self.assertNotIn('--notes-file "$dist_dir/SHA256SUMS.txt"', text)
 
+        self.assertIn('release_tag="comment-classifier-$release_tag"', text)
+        self.assertIn('git check-ref-format "refs/tags/$release_tag"', text)
+        self.assertIn('python3 - "$dist_dir" "$INPUT_PLUGIN_REPO" "$BILP_RELEASE_TAG"', text)
+        self.assertEqual(text.count('release_tag="$BILP_RELEASE_TAG"'), 2)
+        source = "Bilibili_Innocent_Lab/plugins/comment-classifier"
+        self.assertIn(source, plugin_notes.plugin_pathspecs("comment-classifier"))
+        self.assertIn(source, plugin_notes.plugin_pathspecs("all"))
+
         for slot in (1, 2, 3):
             prefix = f"RELEASE_NOTES_LLM_{slot}_"
             with self.subTest(slot=slot):

@@ -45,9 +45,11 @@ COMMON_PLUGIN_PATHSPECS: tuple[str, ...] = (
 PLUGIN_MODULE_PATHSPECS: dict[str, tuple[str, ...]] = {
     "audio-ort": ("Bilibili_Innocent_Lab/plugins/audio-ort",),
     "frame-rife": ("Bilibili_Innocent_Lab/plugins/frame-rife",),
+    "comment-classifier": ("Bilibili_Innocent_Lab/plugins/comment-classifier",),
     "all": (
         "Bilibili_Innocent_Lab/plugins/audio-ort",
         "Bilibili_Innocent_Lab/plugins/frame-rife",
+        "Bilibili_Innocent_Lab/plugins/comment-classifier",
     ),
 }
 
@@ -572,7 +574,7 @@ def generate_plugin_notes(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--plugin", required=True, choices=("all", "audio-ort", "frame-rife"))
+    parser.add_argument("--plugin", required=True, choices=tuple(PLUGIN_MODULE_PATHSPECS))
     parser.add_argument("--repo-root", required=True, type=Path)
     parser.add_argument("--main-repository-url", required=True)
     parser.add_argument("--plugin-repo", required=True)

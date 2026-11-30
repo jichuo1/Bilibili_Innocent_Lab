@@ -107,6 +107,12 @@ jobs:
             echo "version_name contains invalid characters: $INPUT_VERSION_NAME"
             exit 1
           fi
+          release_tag="v${INPUT_VERSION_NAME}"
+          if [[ "$INPUT_PLUGIN" == "comment-classifier" ]]; then
+            release_tag="comment-classifier-$release_tag"
+          fi
+          git check-ref-format "refs/tags/$release_tag"
+          printf 'BILP_RELEASE_TAG=%s\n' "$release_tag" >> "$GITHUB_ENV"
           if [[ -z "$BILP_SIGN_KEY_PEM" && "$INPUT_ALLOW_EPHEMERAL" != "true" ]]; then
             echo "BILP_SIGN_KEY_PEM secret is required (or set allow_ephemeral_test_key=true for non-production test builds)."
             exit 1
@@ -208,7 +214,6 @@ jobs:
         shell: bash
         env:
           INPUT_PLUGIN: ${{ inputs.plugin }}
-          INPUT_VERSION_NAME: ${{ inputs.version_name }}
           INPUT_PLUGIN_REPO: ${{ inputs.plugin_repo }}
         run: |
           set -euo pipefail
@@ -247,7 +252,7 @@ jobs:
 
           (cd "$dist_dir" && sha256sum *.bilp > SHA256SUMS.txt)
 
-          python3 - "$dist_dir" "$INPUT_PLUGIN_REPO" "v${INPUT_VERSION_NAME}" <<'PY'
+          python3 - "$dist_dir" "$INPUT_PLUGIN_REPO" "$BILP_RELEASE_TAG" <<'PY'
           import datetime
           import hashlib
           import json
@@ -339,7 +344,6 @@ jobs:
         shell: bash
         env:
           INPUT_PLUGIN: ${{ inputs.plugin }}
-          INPUT_VERSION_NAME: ${{ inputs.version_name }}
           INPUT_PLUGIN_REPO: ${{ inputs.plugin_repo }}
           RELEASE_SUMMARY: ${{ inputs.release_summary }}
           BASELINE_COMMIT: ${{ inputs.baseline_commit }}
@@ -369,7 +373,7 @@ jobs:
         run: |
           set -euo pipefail
           dist_dir="Bilibili_Innocent_Lab/build/outputs/bilp-dist"
-          release_tag="v${INPUT_VERSION_NAME}"
+          release_tag="$BILP_RELEASE_TAG"
           python3 .github/release-templates/generate_plugin_release_notes.py \
             --plugin "$INPUT_PLUGIN" \
             --repo-root . \
@@ -421,11 +425,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.PLUGIN_REPO_TOKEN }}
           INPUT_PLUGIN_REPO: ${{ inputs.plugin_repo }}
-          INPUT_VERSION_NAME: ${{ inputs.version_name }}
         run: |
           set -euo pipefail
           dist_dir="Bilibili_Innocent_Lab/build/outputs/bilp-dist"
-          release_tag="v${INPUT_VERSION_NAME}"
+          release_tag="$BILP_RELEASE_TAG"
           assets=("$dist_dir"/*.bilp "$dist_dir/SHA256SUMS.txt")
           if [[ -f "$dist_dir/RELEASE_NOTES_FULL.md" ]]; then
             assets+=("$dist_dir/RELEASE_NOTES_FULL.md")
