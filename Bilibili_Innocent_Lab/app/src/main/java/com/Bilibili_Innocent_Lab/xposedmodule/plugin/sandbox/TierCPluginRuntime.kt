@@ -597,7 +597,7 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
             )
             return null
         }
-        if (PluginApiVersion.CURRENT_API_LEVEL !in manifest.minApiLevel..manifest.maxApiLevel) {
+        if (!PluginApiVersion.isCompatible(manifest.minApiLevel, manifest.maxApiLevel)) {
             reportDiagnostic(
                 diagnosticsSink,
                 pluginId,

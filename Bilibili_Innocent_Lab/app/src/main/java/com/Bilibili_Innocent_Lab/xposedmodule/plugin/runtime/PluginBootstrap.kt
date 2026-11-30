@@ -7,6 +7,9 @@ import android.os.ParcelFileDescriptor
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.audio.AudioSpeechProviderBridge
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.audio.BilpAudioOrtPluginProvider
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.audio.OFFICIAL_AUDIO_ORT_PLUGIN_ID
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.BilpCommentClassifierPluginProvider
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CommentClassifierProviderBridge
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.OFFICIAL_COMMENT_CLASSIFIER_PLUGIN_ID
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.BilpRifePluginProvider
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameInterpolationProviderBridge
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.OFFICIAL_RIFE_PLUGIN_ID
@@ -322,6 +325,22 @@ internal object PluginBootstrap {
                         if (FrameInterpolationProviderBridge.activeProvider() === provider) {
                             FrameInterpolationProviderBridge.install(null)
                         }
+                    }
+                }
+                OFFICIAL_COMMENT_CLASSIFIER_PLUGIN_ID -> {
+                    val provider = BilpCommentClassifierPluginProvider(
+                        bundle = bundle,
+                        packageFile = packageFile,
+                        pluginCacheRoot = File(cacheDir, "media_cache"),
+                        enabled = true,
+                        enforcePinnedOrtSpec = true
+                    )
+                    CommentClassifierProviderBridge.install(provider)
+                    AutoCloseable {
+                        if (CommentClassifierProviderBridge.activeProvider() === provider) {
+                            CommentClassifierProviderBridge.install(null)
+                        }
+                        provider.releaseIfIdle()
                     }
                 }
                 else -> null

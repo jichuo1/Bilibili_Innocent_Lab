@@ -22,6 +22,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.RadioButton
@@ -143,6 +144,8 @@ internal interface PluginModalHost {
             notifyPositionChanged = ::notifyPreparedSkinPositionChanged,
             onDismissCleanup = onDismissCleanup,
             onRequestDismiss = { onRequestDismiss() },
+            morphAnchor = anchor,
+            coversVisibleDialog = coverBounds?.isValid == true,
             installScrollStretch = { target ->
                 installModalScrollStretch(target) {
                     dialog.isShowing && !activity.isFinishing && !activity.isDestroyed
@@ -156,6 +159,7 @@ internal interface PluginModalHost {
         container: View,
         afterDismiss: () -> Unit = {}
     ) {
+        if (ModalPresenter.tryDismissAnchored(dialog, afterDismiss = afterDismiss)) return
         ModalPresenter.dismissCentered(
             dialog = dialog,
             container = container,
@@ -975,35 +979,8 @@ internal object PluginManagementDialogController {
                         tone = DiagnosticStatusTone.INFO,
                         darkTheme = darkTheme,
                         density = density
-                    ) {
-                        val session = activeListSession
-                        val openSettings = {
-                            showSettingsDialog(
-                                host = host,
-                                item = item,
-                                schema = schema,
-                                diagnosticsSnapshot = session?.latestDiagnostics ?: snapshot,
-                                pendingRestartNotice = session?.pendingRestartNotice == true,
-                                embedded = session?.isEmbedded == true,
-                                highlightPluginId = session?.highlightPluginId,
-                                returnAnchor = session?.anchorRef?.get(),
-                                returnMorphAnchorBounds = session?.morphAnchorBounds,
-                                returnCoverBounds = session?.coverBounds,
-                                returnOnDismissed = session?.onDismissed
-                            )
-                        }
-                        if (session?.isEmbedded == true || dialog == null) {
-                            openSettings()
-                        } else {
-                            val containerView = outerContainer ?: dialog.window?.decorView
-                            session?.transitioningToChild = true
-                            if (containerView != null) {
-                                dismissModal(host, dialog, containerView) { openSettings() }
-                            } else {
-                                dialog.dismiss()
-                                openSettings()
-                            }
-                        }
+                    ) { button ->
+                        openSettingsDialog(host, item, schema, generation, button, dialog, outerContainer)
                     },
                     wrapWrap().apply { if (hasPrecedingAction) marginStart = (8 * density).toInt() }
                 )
@@ -2242,27 +2219,56 @@ internal object PluginManagementDialogController {
         }
     }
 
-    private fun showSettingsDialog(
+    private fun openSettingsDialog(
         host: PluginModalHost,
         item: PluginDisplayItem,
         schema: PluginSettingSchema,
-        diagnosticsSnapshot: PluginRuntimeDiagnosticsSnapshot?,
-        pendingRestartNotice: Boolean,
-        embedded: Boolean = false,
-        highlightPluginId: String? = null,
-        returnAnchor: View? = null,
-        returnMorphAnchorBounds: SettingsBackupMotionRect? = null,
-        returnCoverBounds: SettingsBackupMotionRect? = null,
-        returnOnDismissed: (() -> Unit)? = null
+        listGeneration: Long,
+        anchor: View,
+        parentDialog: Dialog?,
+        parentContainer: View?
+    ) {
+        if (!isSessionLive(listGeneration, host) || host.currentActiveDialog() !== parentDialog) return
+        val request = settingsDialogGeneration.incrementAndGet()
+        val activity = host.activity
+        val appContext = activity.applicationContext ?: activity
+        ioWorker.execute {
+            val controls = runCatching {
+                val store = PluginSettingsStore(
+                    SharedPreferencesPluginPreferenceBackend(
+                        appContext.getSharedPreferences(PluginPayloadProvider.SETTINGS_PREFS_NAME, Context.MODE_PRIVATE)
+                    )
+                )
+                DeclarativePluginSettingsRenderer.render(schema, store)
+            }
+            mainHandler.post {
+                if (settingsDialogGeneration.get() != request || !isSessionLive(listGeneration, host) ||
+                    host.currentActiveDialog() !== parentDialog || !anchor.isAttachedToWindow || !anchor.isShown
+                ) return@post
+                val fields = controls.getOrElse {
+                    Toast.makeText(activity, uiLang(activity).settingsLoadFailed, Toast.LENGTH_SHORT).show()
+                    return@post
+                }
+                val cover = if (parentDialog == null) null else {
+                    ModalPresenter.surfaceBounds(parentDialog, parentContainer ?: return@post) ?: return@post
+                }
+                showSettingsDialog(host, item, fields, anchor, parentDialog, cover)
+            }
+        }
+    }
+
+    private fun showSettingsDialog(
+        host: PluginModalHost,
+        item: PluginDisplayItem,
+        controls: List<DeclarativeSettingControl>,
+        anchor: View,
+        parentDialog: Dialog?,
+        coverBounds: SettingsBackupMotionRect?
     ) {
         val activity = host.activity
-        if (activity.isFinishing || activity.isDestroyed) return
-
-        val generation = settingsDialogGeneration.incrementAndGet()
         val lang = uiLang(activity)
         val density = activity.resources.displayMetrics.density
         val darkTheme = activity.resources.configuration.isUiInNightMode
-        val activeCover = if (embedded) null else returnCoverBounds?.takeIf { it.isValid }
         val dialog = Dialog(activity)
         val container = createModalContainer(host, density)
 
@@ -2284,9 +2290,23 @@ internal object PluginManagementDialogController {
 
         val fieldsContainer = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
         }
-        renderLoadingBody(activity, fieldsContainer, lang, density)
-
+        if (controls.isEmpty()) {
+            fieldsContainer.addView(TextView(activity).apply {
+                text = lang.noSettingsFields
+                setTextColor(activity.getColor(R.color.colorTextDark))
+                textSize = 14f
+            }, matchWrap())
+        } else {
+            controls.forEachIndexed { index, control ->
+                fieldsContainer.addView(
+                    renderDeclarativeControl(host, control, lang, density, darkTheme),
+                    matchWrap().apply { if (index > 0) topMargin = (10 * density).toInt() }
+                )
+            }
+        }
         val scrollMaxH = AdaptiveWindowLayout.modalScrollMaxHeightPx(
             activity.usableWindowSizePx().second,
             density,
@@ -2294,104 +2314,46 @@ internal object PluginManagementDialogController {
             windowFraction = 0.56f,
             minFloorDp = 150
         )
-        val scroll = MaxHeightScrollView(activity, scrollMaxH).apply {
-            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+        // The decorated inline page owns the four corners. Lumen clips this surface around the scroll host.
+        val scrollSurface = FrameLayout(activity).apply {
+            background = RecipeDrawable.forView(this, transparent14Recipe)
+            val inset = (4 * density).toInt()
+            setPadding(inset, inset, inset, inset)
+            clipChildren = false
             clipToPadding = false
-            addView(fieldsContainer, ViewGroup.LayoutParams(matchParent, wrapContent))
+            addView(MaxHeightScrollView(activity, scrollMaxH).apply {
+                overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+                clipToPadding = false
+                addView(fieldsContainer, ViewGroup.LayoutParams(matchParent, wrapContent))
+            }, FrameLayout.LayoutParams(matchParent, wrapContent))
         }
-        container.addView(scroll, matchWrap().apply { topMargin = (12 * density).toInt() })
-
-        if (activeCover != null) {
-            container.addView(View(activity), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        container.addView(scrollSurface, matchWrap().apply { topMargin = (12 * density).toInt() })
+        if (coverBounds != null) {
+            container.addView(View(activity), LinearLayout.LayoutParams(matchParent, 0, 1f))
         }
 
-        var returningToList = false
+        val closeSettings = { dismissModal(host, dialog, container) }
         val buttonRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            addView(modalButton(host, lang.doneAction, filled = true, onClick = closeSettings), wrapWrap())
         }
-        if (!embedded) {
-            buttonRow.addView(
-                modalButton(host, lang.backAction, filled = false) {
-                    returningToList = true
-                    dismissModal(host, dialog, container) {
-                        show(
-                            host = host,
-                            diagnosticsSnapshot = diagnosticsSnapshot,
-                            pendingRestartNotice = pendingRestartNotice,
-                            highlightPluginId = highlightPluginId,
-                            anchor = returnAnchor,
-                            morphAnchorBounds = returnMorphAnchorBounds,
-                            coverBounds = activeCover,
-                            onDismissed = returnOnDismissed
-                        )
-                    }
-                }
-            )
-        }
-        buttonRow.addView(
-            modalButton(host, lang.doneAction, filled = true) {
-                dismissModal(host, dialog, container)
-            },
-            wrapWrap().apply { if (!embedded) marginStart = (10 * density).toInt() }
-        )
         container.addView(buttonRow, matchWrap().apply { topMargin = (16 * density).toInt() })
 
         host.onActiveDialogChanged(dialog)
         host.presentModal(
             dialog = dialog,
             container = container,
-            coverBounds = activeCover,
+            anchor = anchor,
+            coverBounds = coverBounds,
             onDismissCleanup = {
-                if (host.currentActiveDialog() === dialog) {
-                    host.onActiveDialogChanged(null)
-                }
-                if (!embedded && !returningToList) {
-                    returnOnDismissed?.invoke()
+                val active = host.currentActiveDialog()
+                if (active === dialog || active === parentDialog) {
+                    host.onActiveDialogChanged(parentDialog?.takeIf(Dialog::isShowing))
                 }
             },
-            onRequestDismiss = {
-                dismissModal(host, dialog, container)
-            }
+            onRequestDismiss = closeSettings
         )
-
-        val appContext = activity.applicationContext ?: activity
-        runCatching {
-            ioWorker.execute {
-                val store = PluginSettingsStore(
-                    SharedPreferencesPluginPreferenceBackend(
-                        appContext.getSharedPreferences(PluginPayloadProvider.SETTINGS_PREFS_NAME, Context.MODE_PRIVATE)
-                    )
-                )
-                val controls = DeclarativePluginSettingsRenderer.render(schema, store)
-                mainHandler.post {
-                    if (settingsDialogGeneration.get() != generation ||
-                        activity.isFinishing ||
-                        activity.isDestroyed ||
-                        !dialog.isShowing
-                    ) {
-                        return@post
-                    }
-                    fieldsContainer.removeAllViews()
-                    if (controls.isEmpty()) {
-                        fieldsContainer.addView(TextView(activity).apply {
-                            text = lang.noSettingsFields
-                            setTextColor(activity.getColor(R.color.colorTextDark))
-                            textSize = 14f
-                        }, matchWrap())
-                    } else {
-                        controls.forEachIndexed { index, control ->
-                            fieldsContainer.addView(
-                                renderDeclarativeControl(host, control, lang, density, darkTheme),
-                                matchWrap().apply { if (index > 0) topMargin = (10 * density).toInt() }
-                            )
-                        }
-                    }
-                    host.stylePreparedSkinControls(fieldsContainer)
-                    host.notifyPreparedSkinPositionChanged()
-                }
-            }
-        }
     }
 
     private fun renderDeclarativeControl(
@@ -3171,6 +3133,7 @@ internal object PluginManagementDialogController {
         val settingApplied: String
         val invalidIntegerInput: String
         val settingsUnavailableUntrusted: String
+        val settingsLoadFailed: String
         val toggleSavedToast: String
         val toggleRejectedToast: String
         val quarantineClearedToast: String
@@ -3250,6 +3213,7 @@ internal object PluginManagementDialogController {
             override val settingApplied = "已保存"
             override val invalidIntegerInput = "请输入有效的整数"
             override val settingsUnavailableUntrusted = "包未通过完整性校验，已禁止读取配置表单"
+            override val settingsLoadFailed = "读取插件设置失败"
             override val toggleSavedToast = "插件状态已更新，请重启宿主应用使其生效"
             override val toggleRejectedToast = "该插件处于隔离状态，请先解除隔离"
             override val quarantineClearedToast = "已解除隔离并启用插件，请重启哔哩哔哩生效"
@@ -3381,6 +3345,7 @@ internal object PluginManagementDialogController {
             override val settingApplied = "已儲存"
             override val invalidIntegerInput = "請輸入有效的整數"
             override val settingsUnavailableUntrusted = "套件未通過完整性驗證，已禁止讀取設定表單"
+            override val settingsLoadFailed = "讀取外掛程式設定失敗"
             override val toggleSavedToast = "外掛程式狀態已更新，請重啟宿主應用程式生效"
             override val toggleRejectedToast = "該外掛程式處於隔離狀態，請先解除隔離"
             override val quarantineClearedToast = "已解除隔離並啟用外掛程式，請重啟嗶哩嗶哩生效"
@@ -3512,6 +3477,7 @@ internal object PluginManagementDialogController {
             override val settingApplied = "Saved"
             override val invalidIntegerInput = "Enter a valid integer"
             override val settingsUnavailableUntrusted = "Settings unavailable: package failed integrity verification"
+            override val settingsLoadFailed = "Unable to load plugin settings"
             override val toggleSavedToast = "Updated. Restart Bilibili to apply plugin state"
             override val toggleRejectedToast = "Plugin is quarantined. Clear quarantine before enabling"
             override val quarantineClearedToast = "Quarantine cleared and plugin enabled. Restart Bilibili to apply"

@@ -212,7 +212,10 @@ internal object PluginInstallPreviewCoordinator {
         val conflictFeatures = CoreFeatureConflictCatalog.allSpecs()
             .filter { spec ->
                 spec.mode != FeatureSuspensionMode.FORBIDDEN &&
-                    spec.familyKeys.any { it in requestedFamilies }
+                    (spec.familyKeys.any { it in requestedFamilies } ||
+                        (bundle.trustOrigin == PluginTrustOrigin.OFFICIAL_SIGNED &&
+                            manifest.id == CoreFeatureConflictCatalog.COMMENT_CLASSIFIER_PLUGIN_ID &&
+                            manifest.requires.any { !it.optional && it.capabilityId == spec.takeoverCapabilityId }))
             }
             .mapTo(linkedSetOf()) { it.featureId }
 

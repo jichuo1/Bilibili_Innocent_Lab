@@ -29,6 +29,7 @@ import android.widget.TextView as NativeTextView
 import androidx.core.view.ScrollingView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.doOnPreDraw
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.appearance.ModalBackdropBlurStore
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.PredictiveBackApi33
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.interaction.ElasticInteractionController
@@ -297,30 +298,49 @@ internal object ModalPresenter {
         notifyPositionChanged: () -> Unit,
         onDismissCleanup: () -> Unit = {},
         onRequestDismiss: (scrim: View) -> Unit,
+        morphAnchor: View? = null,
+        coversVisibleDialog: Boolean = false,
         installScrollStretch: ((View) -> View?)? = null
     ) {
         activity.clearPreparedElasticInteractions()
         container.tag = ElasticInteractionController.CONTAINER_TAG
         val density = activity.resources.displayMetrics.density
         val scrim = createScrimView(activity, activity.monetColors)
-        val root = NativeFrameLayout(activity).apply {
-            addView(
-                scrim,
-                NativeFrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
-                )
-            )
-            addView(
-                container,
-                NativeFrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    gravity = Gravity.CENTER
-                    setMargins((32 * density).toInt(), (16 * density).toInt(), (32 * density).toInt(), (16 * density).toInt())
+        val scrimScale = if (coversVisibleDialog && morphAnchor != null) 0f else 1f
+        val modalBackground = container.background ?: ColorDrawable(activity.monetColors.surface)
+        val morphLayer = if (morphAnchor != null && ValueAnimator.areAnimatorsEnabled() &&
+            modalViewBounds(morphAnchor) != null
+        ) {
+            IconAnchoredMotionLayer(
+                activity,
+                surfaceBackground = modalBackground,
+                fallbackColor = activity.monetColors.surface,
+                surfaceRadiusPx = MODAL_CORNER_RADIUS_DP * density,
+                surfaceElevation = container.elevation
+            ).also { layer ->
+                container.scaleX = 1f
+                container.scaleY = 1f
+                if (layer.usesPersistentSurface) {
+                    container.background = null
+                    container.elevation = 0f
                 }
-            )
+            }
+        } else null
+        val root = (if (morphAnchor != null) ModalCardRoot(activity) else NativeFrameLayout(activity)).apply {
+            addView(scrim, NativeFrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            val cardParams = NativeFrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                gravity = Gravity.CENTER
+                setMargins((32 * density).toInt(), (16 * density).toInt(), (32 * density).toInt(), (16 * density).toInt())
+            }
+            if (morphLayer == null) {
+                addView(container, cardParams)
+            } else {
+                morphLayer.addView(container, cardParams)
+                addView(morphLayer, NativeFrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            }
         }
         val closeInsets = observeSafeMargins(
             session = activity.dialogWindowSession(dialog),
@@ -330,45 +350,100 @@ internal object ModalPresenter {
             baseVerticalPx = (16 * density).toInt()
         )
         configureFullscreenWindow(dialog, activity.window, root)
-        val backdropBlur = ModalBackdropBlur.createOrNull(
+        val backdropBlur = if (scrimScale == 0f) null else ModalBackdropBlur.createOrNull(
             window = dialog.window,
             userEnabled = ModalBackdropBlurStore.read(activity),
             materialYouSkin = isMaterialYouSkin,
             density = density
         )
         val disposeElasticInteraction = activity.installDialogElasticInteraction(dialog)
-        dialogScrims[dialog] = WeakReference(scrim)
+        if (scrimScale > 0f) registerScrim(dialog, scrim)
         dialog.setCanceledOnTouchOutside(false)
         val decelerate = LumenEasing.emphasizedDecelerate()
+        val pendingClose = AtomicReference<(() -> Unit)?>(null)
+        val morphController = morphLayer?.let { layer ->
+            val titleMotion = ModalTitleMotion.create(morphAnchor, (container as? ViewGroup)?.firstChildOrNull<NativeTextView>(), root)
+                ?.also { title ->
+                    title.elevation = layer.elevation + 1f
+                    root.addView(title, NativeFrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+                }
+            IconAnchoredMotionController(
+                layer = layer,
+                content = container,
+                surfaceDrawable = modalBackground,
+                resolveGeometry = {
+                    morphAnchor?.let(::modalViewBounds)?.let { resolveIconAnchoredGeometry(layer, container, it, density) }
+                },
+                titleMotion = titleMotion,
+                onFrame = { progress ->
+                    scrim.alpha = progress * scrimScale
+                    backdropBlur?.apply(progress)
+                },
+                onContentMoved = notifyPositionChanged,
+                onClosed = {
+                    activity.dismissAfterFinalFrame(dialog) { pendingClose.getAndSet(null)?.invoke() }
+                }
+            )
+        }
+        if (morphLayer != null && morphController != null) {
+            morphLayer.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+                val hadLayout = oldRight > oldLeft && oldBottom > oldTop
+                val resized = right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop
+                if (hadLayout && resized && !morphController.isExpanded) morphController.handleWindowSizeChange()
+            }
+            val controllerRef = WeakReference(morphController)
+            val pendingRef = WeakReference(pendingClose)
+            registerAnchoredCloser(dialog) { interactive, after ->
+                val controller = controllerRef.get() ?: return@registerAnchoredCloser false
+                if (!controller.isClosing) pendingRef.get()?.set(after)
+                controller.requestClose(interactive)
+            }
+        }
+        var dismissRequested = false
+        var predictiveAnchored = false
+        fun requestDismiss(interactive: Boolean = false) {
+            if (dismissRequested) return
+            dismissRequested = true
+            if (!tryDismissAnchored(dialog, interactive)) onRequestDismiss(scrim)
+        }
         val backCallback: Any? = when {
             AndroidVersion.isAtLeast(AndroidVersion.U) -> PredictiveBackApi33.animationCallback(
-                onStarted = { if (!container.hasTransientState()) LumenAnimator.property(container).cancel() },
+                onStarted = {
+                    if (!dismissRequested) {
+                        predictiveAnchored = morphController?.beginPredictiveBack() == true
+                        if (!predictiveAnchored && !container.hasTransientState()) LumenAnimator.property(container).cancel()
+                    }
+                },
                 onProgressed = { progress ->
-                    if (!container.hasTransientState()) {
+                    if (!dismissRequested && predictiveAnchored) {
+                        morphController?.progressPredictiveBack(progress)
+                    } else if (!dismissRequested && !container.hasTransientState()) {
                         container.scaleX = 1f - 0.05f * progress
                         container.scaleY = 1f - 0.05f * progress
                         container.alpha = 1f - 0.15f * progress
-                        scrim.alpha = container.alpha
+                        scrim.alpha = container.alpha * scrimScale
                         notifyPositionChanged()
                     }
                 },
                 onCancelled = {
-                    if (!container.hasTransientState()) {
+                    if (!dismissRequested && predictiveAnchored) {
+                        morphController?.cancelPredictiveBack()
+                    } else if (!dismissRequested && !container.hasTransientState()) {
                         LumenAnimator.property(container)
                             .scaleX(1f).scaleY(1f).alpha(1f)
                             .setDuration(260L).setInterpolator(decelerate)
                             .setUpdateListener {
                                 backdropBlur?.apply(container.alpha)
-                                scrim.alpha = container.alpha
+                                scrim.alpha = container.alpha * scrimScale
                                 notifyPositionChanged()
                             }
                             .start()
                     }
                 },
-                onInvoked = { onRequestDismiss(scrim) }
+                onInvoked = { requestDismiss(interactive = predictiveAnchored) }
             )
             AndroidVersion.isAtLeast(AndroidVersion.T) -> PredictiveBackApi33.plainCallback {
-                onRequestDismiss(scrim)
+                requestDismiss()
             }
             else -> null
         }
@@ -376,7 +451,7 @@ internal object ModalPresenter {
         dialog.setOnKeyListener { _, keyCode, event ->
             if (keyCode == KeyEvent.KEYCODE_BACK) {
                 if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) {
-                    onRequestDismiss(scrim)
+                    requestDismiss()
                 }
                 true
             } else {
@@ -388,6 +463,7 @@ internal object ModalPresenter {
             if (cleanedUp) return
             cleanedUp = true
             closeInsets()
+            morphController?.cancelMotion()
             disposeElasticInteraction()
             backdropBlur?.clear()
             clearDialogTracking(dialog)
@@ -424,17 +500,32 @@ internal object ModalPresenter {
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT
         )
-        animateCenteredEnter(
-            container = container,
-            scrim = scrim,
-            backdropBlur = backdropBlur,
-            decelerate = decelerate,
-            notifyPositionChanged = notifyPositionChanged
-        )
+        if (morphLayer != null && morphController != null) {
+            morphLayer.doOnPreDraw {
+                if (!dialog.isShowing || dismissRequested || morphController.isClosing) return@doOnPreDraw
+                if (morphController.prepareFirstFrame()) {
+                    morphLayer.post {
+                        if (dialog.isShowing && !dismissRequested && !morphController.isClosing) {
+                            morphController.startEntry()
+                        }
+                    }
+                } else {
+                    morphController.snapToExpanded()
+                }
+            }
+        } else {
+            animateCenteredEnter(
+                container = container,
+                scrim = scrim.takeIf { scrimScale > 0f },
+                backdropBlur = backdropBlur,
+                decelerate = decelerate,
+                notifyPositionChanged = notifyPositionChanged
+            )
+        }
     }
 
-    internal fun surfaceBounds(dialog: Dialog, container: View, activity: MainActivity): SettingsBackupMotionRect? {
-        val bounds = activity.modalAnchorBounds(container) ?: return null
+    internal fun surfaceBounds(dialog: Dialog, container: View): SettingsBackupMotionRect? {
+        val bounds = modalViewBounds(container) ?: return null
         val insets = dialogSurfaceInsets[dialog] ?: return bounds
         return SettingsBackupMotionRect(
             left = bounds.left + insets.left,
@@ -450,7 +541,7 @@ internal object ModalPresenter {
         container: View,
         onDismissed: () -> Unit
     ) {
-        if (dialogAnchoredClosers[dialog]?.invoke(false, onDismissed) == true) return
+        if (tryDismissAnchored(dialog, afterDismiss = onDismissed)) return
         dismissCentered(
             dialog = dialog,
             container = container,
@@ -461,6 +552,12 @@ internal object ModalPresenter {
             afterDismiss = onDismissed
         )
     }
+
+    internal fun tryDismissAnchored(
+        dialog: Dialog,
+        interactive: Boolean = false,
+        afterDismiss: (() -> Unit)? = null
+    ): Boolean = dialogAnchoredClosers[dialog]?.invoke(interactive, afterDismiss) == true
 
     internal fun registerAnchoredCloser(
         dialog: Dialog,
@@ -495,10 +592,12 @@ internal object ModalPresenter {
 
 /** 弹窗画出来的那块表面在屏幕上的矩形。拿不到布局位置时返回 null。 */
 internal fun MainActivity.modalSurfaceBounds(dialog: Dialog, container: View): SettingsBackupMotionRect? =
-    ModalPresenter.surfaceBounds(dialog, container, this)
+    ModalPresenter.surfaceBounds(dialog, container)
 
 /** 只使用当前可见的点击条目，不能拿整个可滚动父分组作为来源。 */
-internal fun MainActivity.modalAnchorBounds(anchor: View): SettingsBackupMotionRect? {
+internal fun MainActivity.modalAnchorBounds(anchor: View): SettingsBackupMotionRect? = modalViewBounds(anchor)
+
+private fun modalViewBounds(anchor: View): SettingsBackupMotionRect? {
     if (!anchor.isAttachedToWindow || !anchor.isShown) return null
     val visible = Rect()
     if (!anchor.getGlobalVisibleRect(visible) || visible.isEmpty) return null
@@ -515,7 +614,7 @@ internal fun MainActivity.modalAnchorBounds(anchor: View): SettingsBackupMotionR
     ).takeIf { it.isValid }
 }
 
-private fun MainActivity.resolveIconAnchoredGeometry(
+private fun resolveIconAnchoredGeometry(
     layer: IconAnchoredMotionLayer,
     card: View,
     anchorOnScreen: SettingsBackupMotionRect,
@@ -546,7 +645,7 @@ private fun MainActivity.resolveIconAnchoredGeometry(
     ).takeIf { it.isUsable }
 }
 
-private fun MainActivity.dismissAfterFinalFrame(dialog: Dialog, then: () -> Unit) {
+private fun SkinnedActivity.dismissAfterFinalFrame(dialog: Dialog, then: () -> Unit) {
     val decor = dialog.window?.decorView
     val finish = {
         if (dialog.isShowing) runCatching { dialog.dismiss() }

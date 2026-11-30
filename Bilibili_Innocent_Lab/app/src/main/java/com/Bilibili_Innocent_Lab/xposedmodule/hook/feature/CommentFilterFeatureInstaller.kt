@@ -4,10 +4,13 @@ import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isSubclassOf
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.classOf
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.VersionAdapter
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.KmpGrpcWireAdapter
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.conflict.FeatureSuppressionRegistry
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CommentClassifierRuntimeCoordinator
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.ContentFilterPipeline
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isStatic
 import com.bilab.plugin.api.spi.CommentView
+import java.io.File
 import java.lang.reflect.Method
 import java.util.concurrent.ConcurrentHashMap
 
@@ -44,10 +47,16 @@ internal class CommentFilterFeatureInstaller(
     /** 屏蔽 AI 评论与回复：离线加权打分，启用时才定型出判据。 */
     fishFilter: FishScorePolicy.Config = FishScorePolicy.Config.DISABLED,
     /** 主线程上不做同步联网；单测可替换。 */
-    private val isMainThread: () -> Boolean = { android.os.Looper.myLooper() == android.os.Looper.getMainLooper() },
+    private val isMainThread: () -> Boolean = {
+        runCatching { android.os.Looper.myLooper() == android.os.Looper.getMainLooper() }.getOrDefault(true)
+    },
     private val fishVideoMetadata: FishVideoMetadata? = if (fishFilter.enabled) FishVideoMetadata() else null,
     private val kmpGrpcWireEngine: VersionAdapter.HookPoint? = null,
-    private val pluginPipeline: ContentFilterPipeline? = null
+    private val pluginPipeline: ContentFilterPipeline? = null,
+    private val hostCodeCacheDir: File? = null,
+    suppressionRegistry: FeatureSuppressionRegistry? = null,
+    private val ojinjinCoordinator: CommentClassifierRuntimeCoordinator? =
+        if (fishFilter.enabled) CommentClassifierRuntimeCoordinator(suppressionRegistry = suppressionRegistry) else null
 ) : FeatureInstaller {
 
     override val id: String = ID
@@ -155,7 +164,7 @@ internal class CommentFilterFeatureInstaller(
                         val semantic = semanticVerdicts(source, accessors, plan)
                         // 同一列表在视频资料到达或更新后重新评分，滚动时复用同一份结论。
                         val rules = if (plan.fish != null) {
-                            val snapshots = fishSnapshots()
+                            val snapshots = fishSnapshots(plan.fish.engineMode)
                             ruleVerdictMemo.getOrCompute(source, snapshots) {
                                 val root = rootEchoOf(thisObject, accessors)
                                 ruleVerdicts(source, accessors, plan, root, videoIdentity, peerSource, snapshots)
@@ -206,7 +215,7 @@ internal class CommentFilterFeatureInstaller(
                                 computeSemanticVerdicts(listOf(reply), accessors)?.get(reply) == SemanticVerdict.BLOCK
                             if (semanticBlocked || shouldRemove(readSignals(
                                     reply, accessors, plan, videoIdentity = videoIdentity, peerSource = peerSource,
-                                    snapshots = if (plan.fish != null) fishSnapshots() else null
+                                    snapshots = plan.fish?.let { fishSnapshots(it.engineMode) }
                                 ), plan) || shouldDropByPlugin(reply, accessors, isPinned = true)
                             ) {
                                 result = defaultReply
@@ -235,8 +244,8 @@ internal class CommentFilterFeatureInstaller(
         }
         if (installed == 0) return missing(environment, "registration-failed")
         // 提前判定层是加速通道，不计入覆盖单位：装不上时仍按"下次加载生效"工作。
-        if (plan.semanticEnabled || peerSource != null) {
-            installMossPrefetch(environment, accessors, plan.semanticEnabled, peerSource)
+        if (plan.semanticEnabled || peerSource != null || shouldUseOjinjinNeural(plan)) {
+            installMossPrefetch(environment, accessors, plan, peerSource)
         }
         val sharedInstalled = installed
         val sharedExpected = adapted.replyListGetters.size + adapted.topReplyGetters.size
@@ -331,13 +340,21 @@ internal class CommentFilterFeatureInstaller(
 
     @Volatile private var lastFishSnapshots = FishSnapshots(emptyMap(), emptyMap(), emptyMap())
 
-    private fun fishSnapshots(): FishSnapshots {
+    private fun shouldUseOjinjinNeural(plan: JudgementPlan): Boolean =
+        plan.fish?.engineMode != null && plan.fish.engineMode != OjinjinEngineMode.RULES_ONLY
+
+    private fun fishSnapshots(mode: OjinjinEngineMode): FishSnapshots {
         val videos = fishVideoMetadata?.snapshot.orEmpty()
         val peers = fishPeerEcho?.snapshot.orEmpty()
         val accounts = fishAccountMetadata?.snapshot.orEmpty()
+        val neuralGen = ojinjinCoordinator?.generation() ?: 0
+        val ruleSuppressed = ojinjinCoordinator?.ruleSuppressed(mode) == true
         val previous = lastFishSnapshots
-        if (previous.videos === videos && previous.peers === peers && previous.accounts === accounts) return previous
-        return FishSnapshots(videos, peers, accounts).also { lastFishSnapshots = it }
+        if (previous.videos === videos && previous.peers === peers &&
+            previous.accounts === accounts && previous.neuralGeneration == neuralGen &&
+            previous.builtInRuleSuppressed == ruleSuppressed
+        ) return previous
+        return FishSnapshots(videos, peers, accounts, neuralGen, ruleSuppressed).also { lastFishSnapshots = it }
     }
 
     private fun observePeers(response: Any, accessors: Accessors, source: PeerSource?) {
@@ -367,6 +384,16 @@ internal class CommentFilterFeatureInstaller(
         peerSource: PeerSource?,
         snapshots: FishSnapshots
     ): java.util.IdentityHashMap<Any, Boolean> {
+        val coord = ojinjinCoordinator
+        val fish = plan.fish
+        if (coord != null && fish != null && fish.engineMode != OjinjinEngineMode.RULES_ONLY && accessors.hasMessagePath) {
+            val texts = source.mapNotNull { reply ->
+                reply?.let { messageOf(it, accessors) }?.takeIf(String::isNotEmpty)
+            }
+            if (texts.isNotEmpty()) {
+                coord.prewarmBatch(texts, fish.engineMode, hostCodeCacheDir)
+            }
+        }
         val verdicts = java.util.IdentityHashMap<Any, Boolean>(source.size)
         for (reply in source) {
             if (reply != null) verdicts[reply] = shouldRemove(
@@ -415,11 +442,13 @@ internal class CommentFilterFeatureInstaller(
         return invokeCompatible(accessors.message, content)?.toString()?.trim().orEmpty()
     }
 
-    /** 观察原始 Java 评论响应，共用跨账号采样和语义预判入口。 */
+    /** 观察原始 Java 评论响应，共用跨账号采样、语义预判与 OjinjinNet 批推理入口。 */
     private fun installMossPrefetch(
-        environment: HookEnvironment, accessors: Accessors, semanticEnabled: Boolean, peerSource: PeerSource?
+        environment: HookEnvironment, accessors: Accessors, plan: JudgementPlan, peerSource: PeerSource?
     ) {
-        val judge = semanticJudge?.takeIf { semanticEnabled }
+        val judge = semanticJudge?.takeIf { plan.semanticEnabled }
+        val ojinjinMode = plan.fish?.engineMode?.takeIf { it != OjinjinEngineMode.RULES_ONLY }
+        val coord = ojinjinCoordinator?.takeIf { ojinjinMode != null }
         val replyInfoClass = accessors.content?.declaringClass ?: return
         val loader = replyInfoClass.classLoader ?: return
         val packageName = replyInfoClass.name.substringBeforeLast('.')
@@ -431,14 +460,21 @@ internal class CommentFilterFeatureInstaller(
         val readers = ConcurrentHashMap<Class<*>, List<Method>>()
         fun observe(response: Any) {
             observePeers(response, accessors, peerSource)
-            if (judge == null) return
+            if (judge == null && coord == null) return
             // 收正文必须走原始读取：这里的列表 getter 正是本安装器挂钩的那些，嵌套调用
             // 会让 after 回调抢先以 PREFETCH 认领全部 key，observe 自己的 WAIT 拿到空
             // claimedKeys 直接返回全 UNKNOWN，"首屏等待"永远空转。与 prewarmSemantic 同口径。
             val texts = KotlinMossChannel.raw { collectReplyTexts(response, replyInfoClass, accessors, readers) }
             if (texts.isEmpty()) return
-            val mode = if (judge.waitFirstScreen && !isMainThread()) SemanticMode.WAIT else SemanticMode.PREFETCH
-            judge.evaluate(texts, mode, onReport = reportTo("comment-moss"))
+            if (judge != null) {
+                val mode = if (judge.waitFirstScreen && !isMainThread()) SemanticMode.WAIT else SemanticMode.PREFETCH
+                judge.evaluate(texts, mode, onReport = reportTo("comment-moss"))
+            }
+            if (coord != null && ojinjinMode != null) {
+                coord.prewarmBatch(texts, ojinjinMode, hostCodeCacheDir) { tag, msg ->
+                    environment.logInfo(tag, msg)
+                }
+            }
         }
         var hooks = 0
         PREFETCH_RPCS.forEach { rpc ->
@@ -507,7 +543,8 @@ internal class CommentFilterFeatureInstaller(
         fun transformFor(rpcRewriter: ProtobufReplyTreeRewriter): (Any) -> KotlinMossResponseHandlerProxy.ConfirmedReply = { javaReply ->
             observePeers(javaReply, accessors, peerSource)
             prewarmSemantic(javaReply, replyInfoClass, accessors, plan, readers)
-            val snapshots = if (plan.fish != null) fishSnapshots() else null
+            prewarmOjinjinNeural(environment, javaReply, replyInfoClass, accessors, plan, readers)
+            val snapshots = plan.fish?.let { fishSnapshots(it.engineMode) }
             val result = rpcRewriter.rewrite(javaReply) { replies, owner ->
                 kotlinDecide(environment, replies, accessors, plan, owner, videoIdentity, peerSource, snapshots)
             }
@@ -596,6 +633,23 @@ internal class CommentFilterFeatureInstaller(
         if (texts.isEmpty()) return
         val mode = if (judge.waitFirstScreen && !isMainThread()) SemanticMode.WAIT else SemanticMode.PREFETCH
         judge.evaluate(texts, mode, onReport = reportTo("comment-kmoss"))
+    }
+
+    private fun prewarmOjinjinNeural(
+        environment: HookEnvironment,
+        javaReply: Any,
+        replyInfoClass: Class<*>,
+        accessors: Accessors,
+        plan: JudgementPlan,
+        readers: ConcurrentHashMap<Class<*>, List<Method>>
+    ) {
+        val coord = ojinjinCoordinator ?: return
+        val mode = plan.fish?.engineMode?.takeIf { it != OjinjinEngineMode.RULES_ONLY } ?: return
+        val texts = KotlinMossChannel.raw { collectReplyTexts(javaReply, replyInfoClass, accessors, readers) }
+        if (texts.isEmpty()) return
+        coord.prewarmBatch(texts, mode, hostCodeCacheDir, awaitActiveModel = !isMainThread()) { tag, msg ->
+            environment.logInfo(tag, msg)
+        }
     }
 
     /** 同一层的一批评论 → 要删的那些（按引用）。在 moss 回调里，可能是后台线程。 */
@@ -725,6 +779,13 @@ internal class CommentFilterFeatureInstaller(
                 }
             }
         }
+        val ruleSuppressed = snapshots?.builtInRuleSuppressed == true ||
+            (snapshots == null && fish != null && ojinjinCoordinator?.ruleSuppressed(fish.engineMode) == true)
+        val prediction = if (ruleSuppressed && fish != null && !message.isNullOrBlank()) {
+            ojinjinCoordinator?.lookupCached(message, fish.engineMode)
+        } else {
+            null
+        }
         return Signals(
             message = message,
             level = level,
@@ -748,7 +809,10 @@ internal class CommentFilterFeatureInstaller(
                     val peerPoints = if (peers != null) peerSource?.id(reply)?.let(peers::get) ?: 0 else 0
                     FishScorePolicy.Evidence(peerPoints, accountPoints)
                 }
-            } else null
+            } else null,
+            neural = prediction?.score,
+            fusionWeights = prediction?.weights,
+            builtInRuleSuppressed = ruleSuppressed
         )
     }
 
@@ -828,7 +892,10 @@ internal class CommentFilterFeatureInstaller(
         val root: FishRootEcho.Root? = null,
         /** 只有原有分数接近阈值时才读取评论对象的类型和 ID。 */
         val video: (() -> FishRootEcho.Video?)? = null,
-        val extra: (() -> FishScorePolicy.Evidence)? = null
+        val extra: (() -> FishScorePolicy.Evidence)? = null,
+        val neural: OjinjinNeuralScore? = null,
+        val fusionWeights: OjinjinFusionWeights? = null,
+        val builtInRuleSuppressed: Boolean = false
     )
 
     /** 安装期定型的判据集合；热路径只读它，不再回头判断适配是否完整。 */
@@ -1035,7 +1102,7 @@ internal class CommentFilterFeatureInstaller(
             // 最贵的判据放最后：前面任一条命中就不再打分。
             (plan.fish != null && FishScorePolicy.shouldRemove(
                 plan.fish, signals.authorName, signals.authorMid, signals.level, signals.message,
-                signals.root, signals.video, signals.extra
+                signals.root, signals.video, signals.extra, signals.neural, signals.fusionWeights, signals.builtInRuleSuppressed
             ))
 
         /** 兼容旧签名的窄入口，供只关心关键词/等级两条判据的单测使用。 */

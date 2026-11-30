@@ -312,7 +312,7 @@ internal object BilpPackageVerifier {
             )
         }
 
-        if (apiLevel !in manifest.minApiLevel..manifest.maxApiLevel) {
+        if (!PluginApiVersion.supportsRange(manifest.minApiLevel, manifest.maxApiLevel, apiLevel)) {
             throw BilpVerifyException(
                 PluginQuarantineReason.API_LEVEL_INCOMPATIBLE,
                 "Plugin '${manifest.id}' requires API level ${manifest.minApiLevel}..${manifest.maxApiLevel}, current=$apiLevel"

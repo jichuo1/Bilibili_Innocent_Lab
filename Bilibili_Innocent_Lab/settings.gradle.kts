@@ -50,7 +50,7 @@ if (providers.gradleProperty("innocentLab.baselineProfile").orNull == "true") {
 // Dual official media plugin subprojects are opt-in so core :app CI/lint/release gates never
 // evaluate plugin CMake/AAR tasks unless -PinnocentLab.includeMediaPlugins=true is passed.
 if (providers.gradleProperty("innocentLab.includeMediaPlugins").orNull == "true") {
-    include(":plugins:audio-ort", ":plugins:frame-rife")
+    include(":plugins:audio-ort", ":plugins:frame-rife", ":plugins:comment-classifier")
 }
 
 // Explicit development override; normal builds keep the official Maven artifacts.

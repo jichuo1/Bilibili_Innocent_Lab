@@ -102,7 +102,7 @@ data class PluginManifest(
         hostVersionCode: Long,
         apiLevel: Int = PluginApiVersion.CURRENT_API_LEVEL
     ): Boolean =
-        apiLevel in minApiLevel..maxApiLevel &&
+        PluginApiVersion.supportsRange(minApiLevel, maxApiLevel, apiLevel) &&
             hostVersionCode in minHostVersionCode..maxHostVersionCode
 
     companion object {

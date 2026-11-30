@@ -1,5 +1,17 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
 
+import kotlin.math.floor
+import kotlin.math.roundToInt
+
+internal enum class BuiltInCommentRule(val id: String) {
+    LEGACY("legacy"),
+    OJINJIN("ojinjin");
+
+    companion object {
+        fun fromId(id: String?): BuiltInCommentRule = entries.firstOrNull { it.id == id } ?: LEGACY
+    }
+}
+
 /**
  * 「屏蔽 AI 评论与回复」的离线加权打分判据。
  *
@@ -102,6 +114,16 @@ internal object FishScorePolicy {
     const val MAX_CUSTOM_WORDS = 64
     private const val MIN_CUSTOM_WORD_LENGTH = 2
 
+    // OjinjinRules v2.1 Pro distilled operating probabilities (`ojinjin-rules-pro.js` thresholds.reply).
+    private const val STRICT_RULES_PROB = 0.45
+    private const val STANDARD_RULES_PROB = 0.5787
+    private const val LOOSE_RULES_PROB = 0.65
+
+    // OjinjinNet v1.5 calibrated logistic fusion operating probabilities (OOB default = 0.50).
+    private const val STRICT_FUSION_PROB = 0.35
+    private const val STANDARD_FUSION_PROB = 0.50
+    private const val LOOSE_FUSION_PROB = 0.72
+
     /** 敏感度三档；阈值越低判得越严。[id] 是存储身份，**不可改名**。 */
     internal enum class Sensitivity(val id: String, val threshold: Int) {
         LOOSE("loose", 75),
@@ -122,15 +144,19 @@ internal object FishScorePolicy {
         val nicknameWords: Set<String>,
         val textWords: Set<String>,
         val whitelist: AuthorRuleSet,
-        val strongMode: Boolean = false
+        val strongMode: Boolean = false,
+        val engineMode: OjinjinEngineMode = OjinjinEngineMode.DEFAULT,
+        val builtInRule: BuiltInCommentRule = BuiltInCommentRule.LEGACY
     ) {
         override fun equals(other: Any?): Boolean = other is Plan && threshold == other.threshold &&
             protectHighLevel == other.protectHighLevel && nicknameWords == other.nicknameWords &&
-            textWords == other.textWords && whitelist == other.whitelist && strongMode == other.strongMode
+            textWords == other.textWords && whitelist == other.whitelist && strongMode == other.strongMode &&
+            engineMode == other.engineMode && builtInRule == other.builtInRule
 
-        override fun hashCode(): Int = listOf(threshold, protectHighLevel, nicknameWords, textWords, whitelist, strongMode).hashCode()
+        override fun hashCode(): Int =
+            listOf(threshold, protectHighLevel, nicknameWords, textWords, whitelist, strongMode, engineMode, builtInRule).hashCode()
 
-        fun describe(): String = "fish>=$threshold" +
+        fun describe(): String = "fish>=$threshold(ojinjin:${engineMode.id})" +
             (if (nicknameWords.isNotEmpty() || textWords.isNotEmpty()) "+words" else "") +
             (if (whitelist.isNotEmpty()) "+allow" else "")
     }
@@ -143,7 +169,9 @@ internal object FishScorePolicy {
         val rawTextWords: String = "",
         val rawWhitelist: String = "",
         val protectHighLevel: Boolean = true,
-        val strongMode: Boolean = false
+        val strongMode: Boolean = false,
+        val engineModeId: String = "",
+        val builtInRuleId: String = ""
     ) {
         fun plan(): Plan? = if (!enabled) null else Plan(
             threshold = Sensitivity.fromId(sensitivityId).threshold,
@@ -151,7 +179,9 @@ internal object FishScorePolicy {
             nicknameWords = customWords(rawNicknameWords),
             textWords = customWords(rawTextWords),
             whitelist = AuthorRuleSet.parse(rawWhitelist),
-            strongMode = strongMode
+            strongMode = strongMode,
+            engineMode = OjinjinEngineMode.fromId(engineModeId),
+            builtInRule = BuiltInCommentRule.fromId(builtInRuleId)
         )
 
         companion object {
@@ -171,6 +201,7 @@ internal object FishScorePolicy {
      * @param level 读不到传 null，不能当作 0。
      * @param root 这条回复所在楼的主评论；不是楼中楼（主楼、置顶位）时传 null。
      * @param video 延迟读取与这条评论属于同一稿件的视频标题、简介。
+     * @param neural 当插件已加载并在当前模式命中缓存时提供的纯文本神经网络 logit，可为 null。模型接管后，无有效推理结果的评论保留。
      */
     fun shouldRemove(
         plan: Plan,
@@ -180,11 +211,15 @@ internal object FishScorePolicy {
         message: String?,
         root: FishRootEcho.Root? = null,
         video: (() -> FishRootEcho.Video?)? = null,
-        extra: (() -> Evidence)? = null
+        extra: (() -> Evidence)? = null,
+        neural: OjinjinNeuralScore? = null,
+        fusionWeights: OjinjinFusionWeights? = null,
+        builtInRuleSuppressed: Boolean = false
     ): Boolean {
         if (plan.whitelist.isNotEmpty() && plan.whitelist.matches(name, mid)) return false
         if (plan.protectHighLevel && level != null && level >= PROTECTED_LEVEL) return false
-        return score(plan, name, level, message, root, video, extra) >= plan.threshold
+        if (builtInRuleSuppressed && neural == null) return false
+        return score(plan, name, level, message, root, video, extra, neural, fusionWeights) >= plan.threshold
     }
 
     internal data class Evidence(val peerPoints: Int = 0, val accountPoints: Int = 0)
@@ -192,7 +227,9 @@ internal object FishScorePolicy {
     /**
      * 普通总分限制在 0..99；强力模式在同样的评分完成后将总分乘二。
      *
-     * 跨账号复述和账号资料需要已有昵称或正文证据，所有复述共享同一个上限。
+     * - 离线路径使用用户所选的独立判据，原版规则在临界区间读取账号和复述证据；
+     * - OjinjinNet 路径运行 10 维逻辑回归融合（需主评论与视频回溯特征），融合后账号与跨账号复述按需延迟加分；
+     * - MeguvizCAC 校准概率路径直接使用去偏置端到端概率，跳过主评论/视频回溯，仅按需延迟读取账号与跨账号复述证据。
      */
     fun score(
         plan: Plan,
@@ -201,10 +238,71 @@ internal object FishScorePolicy {
         message: String?,
         root: FishRootEcho.Root? = null,
         video: (() -> FishRootEcho.Video?)? = null,
-        extra: (() -> Evidence)? = null
+        extra: (() -> Evidence)? = null,
+        neural: OjinjinNeuralScore? = null,
+        fusionWeights: OjinjinFusionWeights? = null
     ): Int {
         val normalizedName = name?.takeIf(String::isNotBlank)?.let(TextNormalizer::forMatching)
         val normalizedMessage = message?.takeIf(String::isNotBlank)?.let(TextNormalizer::forMatching)
+        if (neural == null && plan.builtInRule == BuiltInCommentRule.LEGACY) {
+            return scoreLegacy(plan, normalizedName, level, normalizedMessage, root, video, extra)
+        }
+        val customBoost =
+            (if (normalizedName != null && containsAny(plan.nicknameWords, normalizedName)) CUSTOM_WORD_WEIGHT else 0) +
+            (if (normalizedMessage != null && containsAny(plan.textWords, normalizedMessage)) CUSTOM_WORD_WEIGHT else 0)
+        if (neural == null) {
+            val probability = normalizedMessage?.let {
+                OjinjinRulesEngine.scoreReply(message, name, level, isSub = root != null)
+            } ?: return 0
+            return finishScore(
+                plan,
+                probabilityToScore(probability, STRICT_RULES_PROB, STANDARD_RULES_PROB, LOOSE_RULES_PROB) + customBoost
+            )
+        }
+
+        val calibrated = neural.calibratedProb
+        val base = if (calibrated != null && calibrated.isFinite()) {
+            (calibrated.coerceIn(0f, 1f) * 100f).roundToInt() + customBoost
+        } else {
+            val aux = OjinjinFusionAuxFeatures(
+                namePts = normalizedName?.let { nameScore(it) } ?: 0,
+                textPts = normalizedMessage?.let { textScore(it, normalizedName) } ?: 0,
+                levelPts = levelScore(level),
+                rootEchoPts = normalizedMessage?.let { computeRootEcho(root, normalizedName, it) } ?: 0,
+                videoEchoPts = if (normalizedMessage != null && video != null) {
+                    runCatching(video).getOrNull()?.points(normalizedMessage) ?: 0
+                } else 0,
+                cleanLen = normalizedMessage?.let(OjinjinFusionScorer::cleanLength) ?: 0,
+                isSub = root != null,
+                hasOwnerLink = normalizedName != null && normalizedMessage != null &&
+                    MENTION.findAll(normalizedMessage).any { ownerLink(normalizedName, it.groupValues[1]) },
+                isLv5Plus = level != null && level >= PROTECTED_LEVEL
+            )
+            val probability = OjinjinFusionScorer.fuseProbability(neural, aux, fusionWeights)
+            probabilityToScore(probability, STRICT_FUSION_PROB, STANDARD_FUSION_PROB, LOOSE_FUSION_PROB) + customBoost
+        }
+        val evidence = if (extra != null && base < plan.threshold &&
+            base + MAX_ACCOUNT_POINTS + FishPeerEcho.MAX_POINTS >= plan.threshold
+        ) extra() else null
+        val accountPoints = evidence?.accountPoints?.coerceIn(0, MAX_ACCOUNT_POINTS) ?: 0
+        val peerPoints = evidence?.peerPoints?.coerceIn(0, FishPeerEcho.MAX_POINTS) ?: 0
+        return finishScore(plan, base + accountPoints + peerPoints)
+    }
+
+    private fun finishScore(plan: Plan, total: Int): Int {
+        val score = total.coerceIn(0, 99)
+        return if (plan.strongMode) score * 2 else score
+    }
+
+    private fun scoreLegacy(
+        plan: Plan,
+        normalizedName: String?,
+        level: Int?,
+        normalizedMessage: String?,
+        root: FishRootEcho.Root?,
+        video: (() -> FishRootEcho.Video?)?,
+        extra: (() -> Evidence)?
+    ): Int {
         val independent = (normalizedName?.let { nameScore(it, plan.nicknameWords) } ?: 0) +
             (normalizedMessage?.let { textScore(it, normalizedName, plan.textWords) } ?: 0)
         var total = independent + levelScore(level)
@@ -213,11 +311,7 @@ internal object FishScorePolicy {
         ) extra() else null
         total += evidence?.accountPoints?.coerceIn(0, MAX_ACCOUNT_POINTS) ?: 0
         if (normalizedMessage != null && total < plan.threshold && total + FishRootEcho.MAX_POINTS >= plan.threshold) {
-            val rootPoints = if (root != null && (normalizedName == null || normalizedName != root.authorName())) {
-                FishRootEcho.points(root, normalizedMessage)
-            } else {
-                0
-            }
+            val rootPoints = computeRootEcho(root, normalizedName, normalizedMessage)
             val videoPoints = if (video != null && total + rootPoints < plan.threshold) {
                 runCatching(video).getOrNull()?.points(normalizedMessage) ?: 0
             } else {
@@ -226,8 +320,41 @@ internal object FishScorePolicy {
             val peerPoints = evidence?.peerPoints?.coerceIn(0, FishPeerEcho.MAX_POINTS) ?: 0
             total += maxOf(rootPoints, videoPoints, peerPoints)
         }
-        val score = total.coerceIn(0, 99)
-        return if (plan.strongMode) score * 2 else score
+        return finishScore(plan, total)
+    }
+
+    private fun computeRootEcho(
+        root: FishRootEcho.Root?,
+        normalizedName: String?,
+        normalizedMessage: String
+    ): Int = if (root != null && (normalizedName == null || normalizedName != root.authorName())) {
+        FishRootEcho.points(root, normalizedMessage)
+    } else {
+        0
+    }
+
+    private fun probabilityToScore(
+        prob: Double,
+        strictProb: Double,
+        standardProb: Double,
+        looseProb: Double
+    ): Int {
+        val p = if (prob.isFinite()) prob.coerceIn(0.0, 1.0) else 0.0
+        return when {
+            p < strictProb -> ((p / strictProb) * Sensitivity.STRICT.threshold).roundToInt()
+                .coerceIn(0, Sensitivity.STRICT.threshold - 1)
+            p < standardProb -> Sensitivity.STRICT.threshold +
+                floor(((p - strictProb) / (standardProb - strictProb)) *
+                    (Sensitivity.STANDARD.threshold - Sensitivity.STRICT.threshold)).toInt()
+                    .coerceIn(0, Sensitivity.STANDARD.threshold - Sensitivity.STRICT.threshold - 1)
+            p < looseProb -> Sensitivity.STANDARD.threshold +
+                floor(((p - standardProb) / (looseProb - standardProb)) *
+                    (Sensitivity.LOOSE.threshold - Sensitivity.STANDARD.threshold)).toInt()
+                    .coerceIn(0, Sensitivity.LOOSE.threshold - Sensitivity.STANDARD.threshold - 1)
+            else -> Sensitivity.LOOSE.threshold +
+                (((p - looseProb) / (1.0 - looseProb)) * (99 - Sensitivity.LOOSE.threshold)).roundToInt()
+                    .coerceIn(0, 99 - Sensitivity.LOOSE.threshold)
+        }
     }
 
     internal fun nameScore(name: String, customWords: Set<String> = emptySet()): Int {

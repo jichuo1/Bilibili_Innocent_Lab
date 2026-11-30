@@ -1,6 +1,7 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.plugin.capability
 
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.PointFamily
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.catalog.CoreFeatureConflictCatalog
 import com.bilab.plugin.api.model.HostCapabilityDescriptor
 import com.bilab.plugin.api.model.PluginCapabilityAccessMode
 import com.bilab.plugin.api.model.PluginPermission
@@ -23,7 +24,7 @@ internal data class HostCapabilitySpec(
  * - 依赖注入的 `AdaptPlanCatalog.closure` 仅扩大定位范围，绝不顺带授予被依赖家族的业务访问权（例如 `MINE_ENTRY`）。
  */
 internal object HostCapabilityCatalog {
-    const val CATALOG_VERSION = 1
+    const val CATALOG_VERSION = 2
 
     private val specs: List<HostCapabilitySpec> = listOf(
         // Wave 2 首批只读家族能力（无需额外后台 DEX）
@@ -199,6 +200,17 @@ internal object HostCapabilityCatalog {
             requiredFamilies = setOf(PointFamily.COMMENT_PURIFY),
             auxiliaryKeys = setOf("comment_purify_dex"),
             pointIds = setOf("comment.purify.item")
+        ),
+        HostCapabilitySpec(
+            descriptor = HostCapabilityDescriptor(
+                capabilityId = CoreFeatureConflictCatalog.COMMENT_CLASSIFIER_CAPABILITY,
+                version = 1,
+                displayName = "评论分类器原生推理",
+                supportedAccessModes = setOf(PluginCapabilityAccessMode.OBSERVE),
+                supportedProcesses = setOf(PluginProcessScope.MAIN),
+                requiredPermission = PluginPermission.L3_NATIVE_OR_PRIVILEGED,
+                requiresNativePayload = true
+            )
         ),
         HostCapabilitySpec(
             descriptor = HostCapabilityDescriptor(
