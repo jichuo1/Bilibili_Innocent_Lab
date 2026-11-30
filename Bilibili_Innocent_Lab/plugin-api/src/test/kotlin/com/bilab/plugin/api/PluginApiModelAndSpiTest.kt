@@ -40,6 +40,9 @@ import com.bilab.plugin.api.spi.PluginAgentToolResult
 import com.bilab.plugin.api.spi.PluginAhbWindowRequest
 import com.bilab.plugin.api.spi.PluginAudioSpeechFactory
 import com.bilab.plugin.api.spi.PluginCapabilityClient
+import com.bilab.plugin.api.spi.PluginCommentBatchScore
+import com.bilab.plugin.api.spi.PluginCommentClassifier
+import com.bilab.plugin.api.spi.PluginCommentClassifierFactory
 import com.bilab.plugin.api.spi.PluginFrameQcomFactory
 import com.bilab.plugin.api.spi.PluginFrameReceipt
 import com.bilab.plugin.api.spi.PluginFrameRifeEngine
@@ -437,5 +440,21 @@ class PluginApiModelAndSpiTest {
         assertTrue(speechFactoryType.isInterface && speechModelType.isInterface)
         assertTrue(windowBackendType.isInterface && qcomFactoryType.isInterface)
         assertTrue(rifeEngineType.isInterface && rifeFactoryType.isInterface)
+        assertTrue(PluginCommentClassifier::class.java.isInterface && PluginCommentClassifierFactory::class.java.isInterface)
+
+        val scoreA = PluginCommentBatchScore(
+            floatArrayOf(1.2f, -0.5f),
+            arrayOf("nano", "pro"),
+            escalatedCount = 1,
+            calibratedProbs = floatArrayOf(0.88f, 0.31f)
+        )
+        val scoreB = PluginCommentBatchScore(
+            floatArrayOf(1.2f, -0.5f),
+            arrayOf("nano", "pro"),
+            escalatedCount = 1,
+            calibratedProbs = floatArrayOf(0.88f, 0.31f)
+        )
+        assertEquals(scoreA, scoreB)
+        assertEquals(scoreA.hashCode(), scoreB.hashCode())
     }
 }

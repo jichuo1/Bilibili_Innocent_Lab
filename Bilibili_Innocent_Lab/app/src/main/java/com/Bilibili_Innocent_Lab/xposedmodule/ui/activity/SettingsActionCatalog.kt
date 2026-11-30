@@ -33,6 +33,7 @@ internal object SettingsActionCatalog {
             FeaturePreferences.COMMENT_MIN_LEVEL,
             FeaturePreferences.COMMENT_USER_FILTER_RULES,
             FeaturePreferences.COMMENT_FISH_SENSITIVITY,
+            FeaturePreferences.COMMENT_FISH_ENGINE_MODE,
             FeaturePreferences.COMMENT_FISH_NICKNAME_WORDS,
             FeaturePreferences.COMMENT_FISH_TEXT_WORDS,
             FeaturePreferences.COMMENT_FISH_WHITELIST,

@@ -1,0 +1,884 @@
+package com.Bilibili_Innocent_Lab.xposedmodule.plugin
+
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.OjinjinEngineMode
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.OjinjinNeuralScore
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.BilpCommentClassifierPluginProvider
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CAPABILITY_CLASSIFIER_RUNTIME
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CommentClassifierAtomicValidator
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CommentClassifierModelCatalog
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CommentClassifierProviderBridge
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CommentClassifierProviderState
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CommentClassifierRuntimeCoordinator
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CommentModelProfile
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CommentModelRoleHint
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CommentModelRepo
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CommentModelSource
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.InstalledCommentModelRecord
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.OFFICIAL_COMMENT_CLASSIFIER_PLUGIN_ID
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.OfficialCommentModelFamily
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.OfficialCommentModelSpec
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.store.CommentClassifierModelStore
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.store.CommentClassifierReleaseClient
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.store.CommentModelDeviceBenchmark
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.store.CommentModelDownloadControl
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.store.CommentModelLocalBenchmark
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPackageVerifier
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPayloadEntry
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPayloadIndex
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPayloadIndexCodec
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPayloadKind
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.PluginIndexCodec
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.PluginIndexDocument
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.PluginIndexEntry
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.PluginSignatureVerifier
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.TrustedSigner
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.TrustedSignerRegistry
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.ContentFilterPipeline
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.PluginBootstrap
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.PluginBootstrapStatus
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.PluginPackageSource
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.TierBPluginRuntime
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.InMemoryBootLedgerStore
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginBootLedger
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.TierCPluginRuntime
+import com.bilab.plugin.api.model.HostAppInfo
+import com.bilab.plugin.api.model.HostThemeSnapshot
+import com.bilab.plugin.api.model.PluginManifest
+import com.bilab.plugin.api.model.PluginPermission
+import com.bilab.plugin.api.model.PluginProcessScope
+import com.bilab.plugin.api.model.PluginTier
+import com.bilab.plugin.api.spi.BilPlugin
+import com.bilab.plugin.api.spi.PluginCommentBatchScore
+import com.bilab.plugin.api.spi.PluginCommentClassifier
+import com.bilab.plugin.api.spi.PluginHostContext
+import com.bilab.plugin.api.spi.PluginSession
+import com.bilab.testfixtures.TestElf16KbBuilder
+import com.bilab.testfixtures.TestZipBuilder
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.InputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.KeyPairGenerator
+import java.security.MessageDigest
+import java.security.PrivateKey
+import java.security.spec.ECGenParameterSpec
+import java.util.Base64
+import java.util.Locale
+import java.util.concurrent.AbstractExecutorService
+import java.util.concurrent.TimeUnit
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+/**
+ * End-to-end tests for thin `:plugins:comment-classifier`, on-demand model store/download/import,
+ * provider lifecycle, calibrated MeguvizCAC score propagation, and PluginBootstrap routing.
+ */
+class CommentClassifierPluginProviderTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    @Test
+    fun `official catalog SHA256, URL allowlist, download with Range resume, and local zip import work securely`() {
+        // 1. Catalog allowlist covers both OjinjinNet and MeguvizCAC releases + gh-proxy mirror only.
+        assertEquals(7, CommentClassifierModelCatalog.OFFICIAL_MODELS.size)
+        for (spec in CommentClassifierModelCatalog.OFFICIAL_MODELS) {
+            assertTrue(CommentClassifierModelCatalog.isValidSha256(spec.sha256))
+            assertTrue(spec.sizeBytes > 0L)
+            for (url in spec.downloadSources()) {
+                assertTrue("URL must pass allowlist: $url", CommentClassifierModelCatalog.isAllowedOfficialSourceUrl(url))
+            }
+        }
+        assertFalse(CommentClassifierModelCatalog.isAllowedOfficialSourceUrl("https://evil.example.com/model.zip"))
+        assertFalse(CommentClassifierModelCatalog.isAllowedOfficialSourceUrl("http://github.com/jichuo1/MeguvizCAC/releases/download/v0.3.0/x.zip"))
+
+        // 2. Mock HTTP download + Range resume + SHA-256 verification.
+        val sampleCacZip = buildZipBytes(
+            mapOf(
+                "manifest.json" to """{"name":"MeguvizCAC","prelude_file":"prelude.onnx","core_file":"core_step.onnx"}""".toByteArray(),
+                "vocab.txt" to "[PAD]\n[UNK]\n[CLS]\n[SEP]\n".toByteArray(),
+                "prelude.onnx" to byteArrayOf(1, 2, 3, 4),
+                "core_step.onnx" to byteArrayOf(5, 6, 7, 8)
+            )
+        )
+        val spec = OfficialCommentModelSpec(
+            id = "cac_v03_2x4_e192",
+            repo = CommentModelRepo.MEGUVIZ_CAC,
+            versionTag = "v0.3.0",
+            family = OfficialCommentModelFamily.MEGUVIZ_CAC_V03,
+            roleHint = CommentModelRoleHint.CAC,
+            title = "MeguvizCAC Test",
+            subtitle = "Test",
+            fileName = "meguvizcac-v0.3-loop-2x4-e192-int8.zip",
+            sizeBytes = sampleCacZip.size.toLong(),
+            sha256 = sha256Hex(sampleCacZip),
+            downloadUrl = "https://github.com/jichuo1/MeguvizCAC/releases/download/v0.3.0/meguvizcac-v0.3-loop-2x4-e192-int8.zip"
+        )
+        val modelsDir = tempFolder.newFolder("models_store")
+        val partialSplit = sampleCacZip.size / 2
+        File(modelsDir, "${spec.id}.part").writeBytes(sampleCacZip.copyOfRange(0, partialSplit))
+
+        val store = CommentClassifierModelStore(
+            modelsDir = modelsDir,
+            officialModels = listOf(spec),
+            openConnection = { url -> MockRangeConnection(url, sampleCacZip) }
+        )
+        val downloaded = store.downloadOfficialModel(spec, CommentModelDownloadControl())
+        assertTrue(downloaded.isFile)
+        assertEquals(spec.sizeBytes, downloaded.length())
+        assertEquals(setOf("cac_v03_2x4_e192"), CommentClassifierModelCatalog.parseIndexJson(store.exportIndexJson()).keys)
+
+        // 3. Local .zip import (valid MeguvizCAC v0.3 vs Zip-Slip rejected).
+        val imported = store.importCustomModelZip(ByteArrayInputStream(sampleCacZip), "my-cac-v04.zip")
+        assertEquals("custom_local", imported.id)
+        assertEquals("cac_v03", imported.formatHint)
+        assertNotNull(store.customModelRecord())
+
+        val maliciousZip = buildZipBytes(
+            mapOf(
+                "../../evil.txt" to "pwn".toByteArray(),
+                "vocab.txt" to "[PAD]\n".toByteArray(),
+                "model_int8.onnx" to byteArrayOf(1)
+            )
+        )
+        try {
+            store.importCustomModelZip(ByteArrayInputStream(maliciousZip), "bad.zip")
+            fail("Expected Zip-Slip import to fail")
+        } catch (_: Exception) {
+            // Expected fail-closed rejection; previously imported valid custom model must remain intact.
+        }
+        assertNotNull(store.customModelRecord())
+        assertTrue(store.deleteModel("custom_local"))
+        assertNull(store.customModelRecord())
+    }
+
+    @Test
+    fun `thin provider validates runtime package, materializes models on demand, propagates CAC probs, and locks restart on native failure`() {
+        val (signer, privateKey) = createEcdsaKeyPair("comment-classifier-test-key")
+        val registry = TrustedSignerRegistry(listOf(signer))
+        val minimalDex = ByteArray(128) { idx -> if (idx < 4) "dex\n"[idx].code.toByte() else idx.toByte() }
+        val arm64Elf = TestElf16KbBuilder.buildElf64(16384L)
+
+        val runtimePayload = listOf(
+            "payloads/$CAPABILITY_CLASSIFIER_RUNTIME/comment_classifier.dex" to Triple(
+                CAPABILITY_CLASSIFIER_RUNTIME,
+                null to BilpPayloadKind.DEX,
+                minimalDex
+            ),
+            "payloads/$CAPABILITY_CLASSIFIER_RUNTIME/arm64-v8a/libonnxruntime.so" to Triple(
+                CAPABILITY_CLASSIFIER_RUNTIME,
+                "arm64-v8a" to BilpPayloadKind.NATIVE_LIB,
+                arm64Elf
+            ),
+            "payloads/$CAPABILITY_CLASSIFIER_RUNTIME/arm64-v8a/libonnxruntime4j_jni.so" to Triple(
+                CAPABILITY_CLASSIFIER_RUNTIME,
+                "arm64-v8a" to BilpPayloadKind.NATIVE_LIB,
+                arm64Elf
+            )
+        )
+
+        val validFile = tempFolder.newFile("classifier-thin.bilp")
+        writeV2Package(validFile, OFFICIAL_COMMENT_CLASSIFIER_PLUGIN_ID, signer, privateKey, runtimePayload)
+        val validBundle = BilpPackageVerifier.verify(validFile, HOST_VERSION, registry)
+
+        val validatorOk = CommentClassifierAtomicValidator.validateBundle(
+            bundle = validBundle,
+            runtimeAbi = "arm64-v8a",
+            enforcePinnedOrtSpec = false
+        )
+        assertTrue(validatorOk.valid)
+
+        // Prepare synthetic custom_local + cac_v03_2x4_e192 zip in a mock CommentModelSource.
+        val fakeCacDir = tempFolder.newFolder("src_models")
+        val cacZipBytes = buildZipBytes(
+            mapOf(
+                "manifest.json" to """{"name":"MeguvizCAC","prelude_file":"prelude.onnx","core_file":"core_step.onnx"}""".toByteArray(),
+                "vocab.txt" to "[PAD]\n[UNK]\n[CLS]\n[SEP]\n".toByteArray(),
+                "prelude.onnx" to byteArrayOf(11, 22),
+                "core_step.onnx" to byteArrayOf(33, 44)
+            )
+        )
+        val modelStoreDir = File(fakeCacDir, "store").apply { mkdirs() }
+        val modelStore = CommentClassifierModelStore(modelStoreDir)
+        modelStore.importCustomModelZip(ByteArrayInputStream(cacZipBytes), "local-cac.zip")
+
+        var exposeModels = false
+        val mockSource = object : CommentModelSource {
+            override fun fetchModelIndexJson(): String? = if (exposeModels) modelStore.exportIndexJson() else "{}"
+            override fun openModelZip(modelId: String): InputStream? =
+                if (exposeModels) modelStore.installedModelFile(modelId)?.inputStream() else null
+        }
+
+        val cacheRoot = tempFolder.newFolder("provider_cache")
+        val openedDirsHistory = mutableListOf<Set<String>>()
+        val provider = BilpCommentClassifierPluginProvider(
+            bundle = validBundle,
+            packageFile = validFile,
+            pluginCacheRoot = cacheRoot,
+            enforcePosixPermissions = false,
+            modelSourceLookup = { mockSource },
+            classifierLoader = { _, _, dirs ->
+                openedDirsHistory += dirs.keys.toSet()
+                object : PluginCommentClassifier {
+                    override fun availableModes(): Set<String> = dirs.keys
+                    override fun predictBatch(texts: List<String>, mode: String): PluginCommentBatchScore {
+                        val probs = FloatArray(texts.size) { idx -> if (texts[idx].contains("AI")) 0.87f else 0.14f }
+                        val logits = FloatArray(texts.size) { idx -> if (texts[idx].contains("AI")) 1.9f else -1.8f }
+                        return PluginCommentBatchScore(
+                            logits = logits,
+                            usedTiers = Array(texts.size) { mode },
+                            escalatedCount = 0,
+                            calibratedProbs = probs
+                        )
+                    }
+                }
+            }
+        )
+
+        val directExecutor = object : AbstractExecutorService() {
+            override fun shutdown() = Unit
+            override fun shutdownNow(): List<Runnable> = emptyList()
+            override fun isShutdown(): Boolean = false
+            override fun isTerminated(): Boolean = false
+            override fun awaitTermination(timeout: Long, unit: TimeUnit): Boolean = true
+            override fun execute(command: Runnable) = command.run()
+        }
+
+        // Before model is downloaded -> MODELS_MISSING cleanly (host keeps running built-in OjinjinRules).
+        assertEquals(
+            CommentClassifierProviderState.MODELS_MISSING,
+            provider.prepareForMode(OjinjinEngineMode.CUSTOM_LOCAL, cacheRoot, "arm64-v8a")
+        )
+
+        // Expose imported model -> prepare succeeds, extracts zip, and caches calibratedProb.
+        exposeModels = true
+        val coordinator = CommentClassifierRuntimeCoordinator(
+            providerLookup = { provider },
+            abiResolver = { "arm64-v8a" },
+            backgroundExecutor = directExecutor
+        )
+        coordinator.prewarmBatch(listOf("AI 评论", "普通评论"), OjinjinEngineMode.CUSTOM_LOCAL, cacheRoot, isMainThread = false)
+        assertEquals(CommentClassifierProviderState.READY, provider.state)
+        assertTrue(provider.isReadyFor(OjinjinEngineMode.CUSTOM_LOCAL))
+        assertEquals(listOf(setOf("custom_local")), openedDirsHistory)
+        assertEquals(
+            OjinjinNeuralScore(1.9f, "custom_local", 0.87f),
+            coordinator.lookupCached("AI 评论", OjinjinEngineMode.CUSTOM_LOCAL)
+        )
+        assertEquals(
+            OjinjinNeuralScore(-1.8f, "custom_local", 0.14f),
+            coordinator.lookupCached("普通评论", OjinjinEngineMode.CUSTOM_LOCAL)
+        )
+
+        // Native init UnsatisfiedLinkError locks RESTART_REQUIRED.
+        val failingProvider = BilpCommentClassifierPluginProvider(
+            bundle = validBundle,
+            packageFile = validFile,
+            pluginCacheRoot = tempFolder.newFolder("failing_cache"),
+            enforcePosixPermissions = false,
+            modelSourceLookup = { mockSource },
+            classifierLoader = { _, _, _ -> throw UnsatisfiedLinkError("simulated native link error") }
+        )
+        assertEquals(
+            CommentClassifierProviderState.RESTART_REQUIRED,
+            failingProvider.prepareForMode(OjinjinEngineMode.CUSTOM_LOCAL, cacheRoot, "arm64-v8a")
+        )
+        assertEquals(
+            CommentClassifierProviderState.RESTART_REQUIRED,
+            failingProvider.prepareForMode(OjinjinEngineMode.CUSTOM_LOCAL, cacheRoot, "arm64-v8a")
+        )
+    }
+
+    @Test
+    fun `plugin bootstrap routes official comment-classifier package into media binder`() {
+        val (signer, privateKey) = createEcdsaKeyPair("boot-classifier-key")
+        val registry = TrustedSignerRegistry(listOf(signer))
+        val pkgFile = tempFolder.newFile("boot-classifier.bilp")
+        val dexPayload = ByteArray(64) { idx -> idx.toByte() }
+        writeV2Package(
+            target = pkgFile,
+            pluginId = OFFICIAL_COMMENT_CLASSIFIER_PLUGIN_ID,
+            signer = signer,
+            privateKey = privateKey,
+            payloadSpecs = listOf(
+                "payloads/$CAPABILITY_CLASSIFIER_RUNTIME/comment_classifier.dex" to Triple(
+                    CAPABILITY_CLASSIFIER_RUNTIME,
+                    null to BilpPayloadKind.DEX,
+                    dexPayload
+                )
+            ),
+            entryClass = BootstrapDummyClassifierPlugin::class.java.name
+        )
+        val pkgSha = sha256Hex(pkgFile.readBytes())
+        val indexEntry = PluginIndexEntry(
+            pluginId = OFFICIAL_COMMENT_CLASSIFIER_PLUGIN_ID,
+            versionCode = 1,
+            versionName = "1.0.0",
+            tier = PluginTier.SIGNED_CODE,
+            enabled = true,
+            packageSha256 = pkgSha,
+            publicKeySha256 = signer.publicKeySha256,
+            permissions = setOf(PluginPermission.L2_ADAPT_AND_HOOK, PluginPermission.L3_NATIVE_OR_PRIVILEGED)
+        )
+        val indexDoc = PluginIndexDocument(revision = 1L, entries = listOf(indexEntry))
+        val indexJson = PluginIndexCodec.encodeJson(indexDoc)
+        val indexDigest = PluginIndexCodec.canonicalDigest(indexDoc)
+        val cacheRoot = tempFolder.newFolder("boot_cache")
+        val source = object : PluginPackageSource {
+            override fun fetchIndexJson(): String = indexJson
+            override fun fetchPackageBytes(entry: PluginIndexEntry): ByteArray? = null
+            override fun fetchPackageFile(entry: PluginIndexEntry, cacheDir: File): File = pkgFile
+        }
+        val runtime = TierCPluginRuntime(
+            bootLedger = PluginBootLedger(InMemoryBootLedgerStore()),
+            classLoaderFactory = { _, _, _ -> ClassifierBootLoader(javaClass.classLoader!!) }
+        )
+        try {
+            val res = PluginBootstrap.bootstrap(
+                pluginIndexDigest = indexDigest,
+                hostVersionCode = HOST_VERSION,
+                hostAppInfo = HostAppInfo("tv.danmaku.bili", HOST_VERSION, "9.21.0", "tv.danmaku.bili", "arm64-v8a"),
+                themeSnapshot = HostThemeSnapshot(
+                    isDark = false,
+                    surfaceColor = 0xFFFFFFFF.toInt(),
+                    accentColor = 0xFFFB7299.toInt(),
+                    textPrimaryColor = 0xFF18191C.toInt(),
+                    textSecondaryColor = 0xFF61666D.toInt(),
+                    density = 1.0f
+                ),
+                hostClassLoader = javaClass.classLoader,
+                source = source,
+                tierBRuntime = TierBPluginRuntime(ContentFilterPipeline()),
+                tierCRuntime = runtime,
+                signerRegistry = registry,
+                diagnosticsSink = null,
+                cacheDir = cacheRoot
+            )
+            assertEquals(PluginBootstrapStatus.SUCCEEDED, res.status)
+            assertNotNull(CommentClassifierProviderBridge.activeProvider())
+            assertTrue(runtime.unload(OFFICIAL_COMMENT_CLASSIFIER_PLUGIN_ID))
+            assertNull(CommentClassifierProviderBridge.activeProvider())
+        } finally {
+            CommentClassifierProviderBridge.resetForTest()
+        }
+    }
+
+    private class MockRangeConnection(url: URL, private val data: ByteArray) : HttpURLConnection(url) {
+        private var startOffset = 0
+        private var code = 200
+
+        override fun connect() = Unit
+        override fun disconnect() = Unit
+        override fun usingProxy(): Boolean = false
+
+        override fun getResponseCode(): Int {
+            val range = getRequestProperty("Range")
+            if (range != null && range.startsWith("bytes=") && range.endsWith("-")) {
+                startOffset = range.removePrefix("bytes=").removeSuffix("-").toInt()
+                code = 206
+            } else {
+                startOffset = 0
+                code = 200
+            }
+            return code
+        }
+
+        override fun getHeaderField(name: String?): String? = when (name) {
+            "Content-Range" -> if (code == 206) "bytes $startOffset-${data.size - 1}/${data.size}" else null
+            else -> null
+        }
+
+        override fun getContentLengthLong(): Long = (data.size - startOffset).toLong()
+
+        override fun getInputStream(): InputStream =
+            ByteArrayInputStream(data, startOffset, data.size - startOffset)
+    }
+
+    private class ClassifierBootLoader(parent: ClassLoader) : ClassLoader(parent) {
+        override fun loadClass(name: String, resolve: Boolean): Class<*> =
+            if (name == BootstrapDummyClassifierPlugin::class.java.name) BootstrapDummyClassifierPlugin::class.java
+            else super.loadClass(name, resolve)
+    }
+
+    class BootstrapDummyClassifierPlugin : BilPlugin {
+        override val manifest = PluginManifest(
+            id = OFFICIAL_COMMENT_CLASSIFIER_PLUGIN_ID,
+            versionCode = 1,
+            versionName = "1.0.0",
+            displayName = "Comment Classifier",
+            tier = PluginTier.SIGNED_CODE,
+            permissions = setOf(PluginPermission.L2_ADAPT_AND_HOOK, PluginPermission.L3_NATIVE_OR_PRIVILEGED),
+            entryClass = BootstrapDummyClassifierPlugin::class.java.name,
+            targetProcesses = setOf(PluginProcessScope.MAIN)
+        )
+
+        override fun onLoad(host: PluginHostContext): PluginSession = object : PluginSession {
+            override val pluginId: String = manifest.id
+            override var isActive: Boolean = true
+            override fun close() { isActive = false }
+        }
+    }
+
+    private data class SignerKeyPair(val signer: TrustedSigner, val privateKey: PrivateKey)
+
+    private fun createEcdsaKeyPair(keyId: String): SignerKeyPair {
+        val kpg = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }
+        val kp = kpg.generateKeyPair()
+        val pubB64 = Base64.getEncoder().encodeToString(kp.public.encoded)
+        val pubSha = PluginSignatureVerifier.computePublicKeySha256(kp.public.encoded)
+        return SignerKeyPair(TrustedSigner(keyId, "SHA256withECDSA", pubB64, pubSha), kp.private)
+    }
+
+    private fun buildZipBytes(entries: Map<String, ByteArray>): ByteArray {
+        val baos = ByteArrayOutputStream()
+        ZipOutputStream(baos).use { zos ->
+            for ((name, data) in entries) {
+                zos.putNextEntry(ZipEntry(name))
+                zos.write(data)
+                zos.closeEntry()
+            }
+        }
+        return baos.toByteArray()
+    }
+
+    private fun writeV2Package(
+        target: File,
+        pluginId: String,
+        signer: TrustedSigner,
+        privateKey: PrivateKey,
+        payloadSpecs: List<Pair<String, Triple<String, Pair<String?, BilpPayloadKind>, ByteArray>>>,
+        entryClass: String = "$pluginId.Entry"
+    ) {
+        val indexEntries = payloadSpecs.map { (path, spec) ->
+            val (capId, abiAndKind, rawBytes) = spec
+            BilpPayloadEntry(path, capId, abiAndKind.first, abiAndKind.second, rawBytes.size.toLong(), sha256Hex(rawBytes))
+        }
+        val payloadIndexJson = BilpPayloadIndexCodec.encodeJson(BilpPayloadIndex(2, indexEntries)).toByteArray(Charsets.UTF_8)
+        val manifestBytes = JSONObject()
+            .put("id", pluginId)
+            .put("versionCode", 1)
+            .put("versionName", "1.0.0")
+            .put("displayName", pluginId)
+            .put("tier", PluginTier.SIGNED_CODE.name)
+            .put("minApiLevel", 1)
+            .put("maxApiLevel", 1)
+            .put("minHostVersionCode", 1L)
+            .put("permissions", JSONArray().put(PluginPermission.L2_ADAPT_AND_HOOK.name).put(PluginPermission.L3_NATIVE_OR_PRIVILEGED.name))
+            .put("entryClass", entryClass)
+            .put("publicKeySha256", signer.publicKeySha256)
+            .put("targetProcesses", JSONArray().put(PluginProcessScope.MAIN.name))
+            .toString().toByteArray(Charsets.UTF_8)
+
+        val entries = linkedMapOf<String, ByteArray>(
+            "manifest.json" to manifestBytes,
+            "payload-index.json" to payloadIndexJson,
+            "classes.dex" to byteArrayOf(0x64, 0x65, 0x78, 0x0a, 0x30, 0x33, 0x35, 0x00)
+        )
+        for ((path, spec) in payloadSpecs) {
+            entries[path] = spec.third
+        }
+        val digest = BilpPackageVerifier.computeSignableDigest(entries)
+        val sigBytes = java.security.Signature.getInstance(signer.algorithm).apply {
+            initSign(privateKey)
+            update("bilp.sig.v1:$digest".toByteArray(Charsets.UTF_8))
+        }.sign()
+        entries["META-INF/BILP_SIG.json"] = JSONObject()
+            .put("schemaVersion", 1)
+            .put("keyId", signer.keyId)
+            .put("algorithm", signer.algorithm)
+            .put("payloadSha256", digest)
+            .put("signature", Base64.getEncoder().encodeToString(sigBytes))
+            .put("publicKeySha256", signer.publicKeySha256)
+            .toString().toByteArray(Charsets.UTF_8)
+
+        TestZipBuilder.buildZip(target, entries)
+    }
+
+    private fun sha256Hex(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(Locale.ROOT, it) }
+
+    @Test
+    fun `dynamic GitHub releases discovery handles new and historical models, partial failures, cache round-trip, and cascade resolution`() {
+        val ojZipNew = buildZipBytes(
+            mapOf("vocab.txt" to "[PAD]\n[UNK]\n".toByteArray(), "model_int8.onnx" to byteArrayOf(1, 2, 3))
+        )
+        val ojZipOld = buildZipBytes(
+            mapOf("vocab.txt" to "[PAD]\n[UNK]\n".toByteArray(), "model_int8.onnx" to byteArrayOf(4, 5, 6, 7))
+        )
+        val ojShaNew = sha256Hex(ojZipNew)
+        val ojShaOld = sha256Hex(ojZipOld)
+        val ojJson = """
+            [
+              {
+                "tag_name": "v1.6.0",
+                "draft": false,
+                "published_at": "2026-12-01T00:00:00Z",
+                "assets": [
+                  {
+                    "name": "ojinjinnet-nano-int8-v1.6.0.zip",
+                    "size": ${ojZipNew.size},
+                    "digest": "sha256:$ojShaNew",
+                    "browser_download_url": "https://github.com/LiJiaHua1024/OjinjinNet/releases/download/v1.6.0/ojinjinnet-nano-int8-v1.6.0.zip"
+                  },
+                  {
+                    "name": "ojinjinnet-pro-int8-v1.6.0.zip",
+                    "size": ${ojZipNew.size},
+                    "digest": "sha256:$ojShaNew",
+                    "browser_download_url": "https://github.com/LiJiaHua1024/OjinjinNet/releases/download/v1.6.0/ojinjinnet-pro-int8-v1.6.0.zip"
+                  },
+                  {
+                    "name": "SHA256SUMS.txt",
+                    "size": 128,
+                    "browser_download_url": "https://github.com/LiJiaHua1024/OjinjinNet/releases/download/v1.6.0/SHA256SUMS.txt"
+                  }
+                ]
+              },
+              {
+                "tag_name": "v1.4.0",
+                "draft": false,
+                "published_at": "2026-11-15T00:00:00Z",
+                "assets": [
+                  {
+                    "name": "ojinjinnet-pro-int8-v1.4.0.zip",
+                    "size": ${ojZipOld.size},
+                    "digest": "sha256:$ojShaOld",
+                    "browser_download_url": "https://github.com/LiJiaHua1024/OjinjinNet/releases/download/v1.4.0/ojinjinnet-pro-int8-v1.4.0.zip"
+                  }
+                ]
+              }
+            ]
+        """.trimIndent()
+        val cacJson = """
+            [
+              {
+                "tag_name": "v0.4-data",
+                "draft": false,
+                "assets": [
+                  {
+                    "name": "stage2_qwen_bundle.zip",
+                    "size": 999999,
+                    "browser_download_url": "https://github.com/jichuo1/MeguvizCAC/releases/download/v0.4-data/stage2_qwen_bundle.zip"
+                  }
+                ]
+              },
+              {
+                "tag_name": "v0.3.0",
+                "draft": false,
+                "assets": [
+                  {
+                    "name": "meguvizcac-v0.3-loop-2x4-e192-int8.zip",
+                    "size": 9931485,
+                    "digest": "sha256:0c81dd68fa7ead21d3bc16441bbc189d033f9d28655926e0227ce039d1824a97",
+                    "browser_download_url": "https://github.com/jichuo1/MeguvizCAC/releases/download/v0.3.0/meguvizcac-v0.3-loop-2x4-e192-int8.zip"
+                  }
+                ]
+              },
+              {
+                "tag_name": "v0.2.0",
+                "draft": false,
+                "assets": [
+                  {
+                    "name": "meguvizcac-v0.2-int8.zip",
+                    "size": 14563981,
+                    "digest": "sha256:3619dd0b61104bcc6ef6dfe81d022e0d2c667714c57baf63956c6ca368d61bb6",
+                    "browser_download_url": "https://github.com/jichuo1/MeguvizCAC/releases/download/v0.2.0/meguvizcac-v0.2-int8.zip"
+                  }
+                ]
+              }
+            ]
+        """.trimIndent()
+
+        val ojParsed = CommentClassifierModelCatalog.parseGitHubReleasesJson(CommentModelRepo.OJINJIN_NET, ojJson)
+        assertEquals(listOf("ojinjinnet_v1_6_0_pro", "ojinjinnet_v1_6_0_nano", "ojinjinnet_v1_4_0_pro"), ojParsed.map { it.id })
+        assertTrue(ojParsed[0].isLatestInRepo)
+        assertTrue(ojParsed[1].isLatestInRepo)
+        assertFalse(ojParsed[2].isLatestInRepo)
+
+        val cacParsed = CommentClassifierModelCatalog.parseGitHubReleasesJson(CommentModelRepo.MEGUVIZ_CAC, cacJson)
+        assertEquals(listOf("meguvizcac_v0_3_0_loop_2x4_e192", "meguvizcac_v0_2_0"), cacParsed.map { it.id })
+        assertTrue(cacParsed[0].isLatestInRepo)
+        assertFalse(cacParsed[1].isLatestInRepo)
+
+        // Partial remote failure keeps built-in CAC fallback while adopting remote OjinjinNet releases + per-repo bil_models.json profiles.
+        val ojProfileJson = """
+            {
+              "schemaVersion": 1,
+              "updatedAt": "2026-11-30",
+              "benchmarkNote": "Blind test CPU INT8",
+              "models": {
+                "ojinjinnet_v1_6_0_pro": {
+                  "title": "OjinjinNet v1.6.0 Pro Custom",
+                  "shortDescription": "High accuracy tier",
+                  "catchRatePct": 96.5,
+                  "falsePositivePct": 0.4,
+                  "throughputPerSec": 180.0
+                },
+                "ojinjinnet-nano-int8-v1.6.0.zip": {
+                  "shortDescription": "Latency converted monotonically to throughput",
+                  "catchRatePct": 91.0,
+                  "falsePositivePct": 1.2,
+                  "latencyMs": 1.25
+                }
+              }
+            }
+        """.trimIndent()
+        val partialResult = CommentClassifierReleaseClient.fetchAllReleases(
+            fetcher = { repo ->
+                when (repo) {
+                    CommentModelRepo.OJINJIN_NET -> ojJson
+                    CommentModelRepo.MEGUVIZ_CAC -> error("timeout")
+                }
+            },
+            profileFetcher = { repo ->
+                when (repo) {
+                    CommentModelRepo.OJINJIN_NET -> ojProfileJson
+                    CommentModelRepo.MEGUVIZ_CAC -> null
+                }
+            }
+        )
+        assertTrue(partialResult.fromRemote)
+        assertEquals(setOf("ojinjinnet"), partialResult.syncedRepoIds)
+        assertTrue(partialResult.failedRepos.containsKey(CommentModelRepo.MEGUVIZ_CAC))
+        val proWithProfile = partialResult.models.first { it.id == "ojinjinnet_v1_6_0_pro" }
+        val nanoWithProfile = partialResult.models.first { it.id == "ojinjinnet_v1_6_0_nano" }
+        val cacWithoutProfile = partialResult.models.first { it.id == "meguvizcac_v0_3_0_loop_2x4_e192" }
+        assertEquals("OjinjinNet v1.6.0 Pro Custom", proWithProfile.profile?.title)
+        assertEquals(96, proWithProfile.profile?.resolvedCatchBar())
+        assertEquals(180.0, proWithProfile.profile?.throughputPerSec ?: 0.0, 1e-6)
+        assertEquals(800.0, nanoWithProfile.profile?.throughputPerSec ?: 0.0, 1e-6)
+        assertTrue(
+            "Faster model must have strictly longer speed bar",
+            (nanoWithProfile.profile?.resolvedSpeedBar() ?: 0) > (proWithProfile.profile?.resolvedSpeedBar() ?: 0)
+        )
+        assertTrue(
+            "Lower FPR model must have longer safe bar",
+            (proWithProfile.profile?.resolvedSafeBar() ?: 0) > (nanoWithProfile.profile?.resolvedSafeBar() ?: 0)
+        )
+        assertNull("Missing repo bil_models.json must omit profile gracefully", cacWithoutProfile.profile)
+        assertTrue(
+            CommentClassifierModelCatalog.isAllowedProfileSourceUrl(
+                "https://raw.githubusercontent.com/LiJiaHua1024/OjinjinNet/HEAD/bil_models.json"
+            )
+        )
+        assertFalse(
+            CommentClassifierModelCatalog.isAllowedProfileSourceUrl(
+                "https://raw.githubusercontent.com/evil/repo/HEAD/bil_models.json"
+            )
+        )
+
+        val dir = tempFolder.newFolder("dynamic_store")
+        val payloads = mapOf(
+            ojParsed[0].downloadUrl to ojZipNew,
+            ojParsed[1].downloadUrl to ojZipNew,
+            ojParsed[2].downloadUrl to ojZipOld
+        )
+        val store = CommentClassifierModelStore(
+            modelsDir = dir,
+            openConnection = { url ->
+                val data = payloads[url.toString().removePrefix("https://gh-proxy.com/")]
+                    ?: error("Unexpected url $url")
+                MockRangeConnection(url, data)
+            }
+        )
+        store.saveCachedCatalog(partialResult.models)
+        val loadedCatalog = store.loadCachedCatalog()
+        assertEquals(partialResult.models.map { it.id }, loadedCatalog.map { it.id })
+        assertEquals(
+            800.0,
+            loadedCatalog.first { it.id == "ojinjinnet_v1_6_0_nano" }.profile?.throughputPerSec ?: 0.0,
+            1e-6
+        )
+
+        // Download future v1.6.0 Nano + Pro AND historical v1.4.0 Pro simultaneously without overwriting.
+        store.downloadOfficialModel(ojParsed[1]) // v1.6.0 Nano
+        store.downloadOfficialModel(ojParsed[0]) // v1.6.0 Pro
+        store.downloadOfficialModel(ojParsed[2]) // v1.4.0 Pro
+        val installed = store.listInstalledRecords().associateBy { it.id }
+        assertEquals(
+            setOf("ojinjinnet_v1_6_0_pro", "ojinjinnet_v1_6_0_nano", "ojinjinnet_v1_4_0_pro"),
+            installed.keys
+        )
+
+        // Cascade picks newest installed Nano + Pro; selecting v1.4.0 Pro resolves directly to historical model.
+        val cascadeResolved = CommentClassifierModelCatalog.resolveSelectionToInstalled(
+            OjinjinEngineMode.CASCADE,
+            installed,
+            loadedCatalog
+        )
+        assertTrue(cascadeResolved.isReady)
+        assertEquals("ojinjinnet_v1_6_0_nano", cascadeResolved.modelMappings["ojinjin_nano"])
+        assertEquals("ojinjinnet_v1_6_0_pro", cascadeResolved.modelMappings["ojinjin_pro"])
+
+        val oldDirectResolved = CommentClassifierModelCatalog.resolveSelectionToInstalled(
+            OjinjinEngineMode.fromId("ojinjinnet_v1_4_0_pro"),
+            installed,
+            loadedCatalog
+        )
+        assertTrue(oldDirectResolved.isReady)
+        assertEquals(mapOf("ojinjinnet_v1_4_0_pro" to "ojinjinnet_v1_4_0_pro"), oldDirectResolved.modelMappings)
+
+        // OjinjinNet zip without vocab.txt (only tokenizer.json) must fail fast on import instead of later at prepare time.
+        val ojMissingVocabZip = buildZipBytes(
+            mapOf(
+                "tokenizer.json" to "{}".toByteArray(),
+                "model_int8.onnx" to byteArrayOf(1, 2, 3)
+            )
+        )
+        try {
+            store.importCustomModelZip(ByteArrayInputStream(ojMissingVocabZip), "bad-ojinjin.zip")
+            fail("Expected OjinjinNet zip without vocab.txt to fail inspection")
+        } catch (_: Exception) {
+            // Expected missing_vocab failure.
+        }
+
+        // Keyed listener replaces previous listener under the same key rather than accumulating.
+        CommentClassifierProviderBridge.resetForTest()
+        var firstCount = 0
+        var secondCount = 0
+        CommentClassifierProviderBridge.setListener("feature") { firstCount++ }
+        CommentClassifierProviderBridge.setListener("feature") { secondCount++ }
+        CommentClassifierProviderBridge.install(null)
+        assertEquals(0, firstCount)
+        assertEquals(1, secondCount)
+        CommentClassifierProviderBridge.resetForTest()
+    }
+
+    @Test
+    fun `mflops hardware-independent bars, device throughput override, local benchmark, and persistence invalidation`() {
+        val rawProfileJson = """
+            {
+              "schemaVersion": 1,
+              "benchmarkNote": "OjinjinBench-v3 Hard（端到端）",
+              "models": {
+                "ojinjinnet_v1_5_0_nano": {
+                  "shortDescription": "体积最小速度最快，日常评论区已够用。",
+                  "catchRatePct": 90.7,
+                  "falsePositivePct": 0.57,
+                  "mflops": 12.2
+                },
+                "ojinjinnet_v1_5_0_lite": {
+                  "shortDescription": "单模型主力档。",
+                  "catchRatePct": 93.9,
+                  "falsePositivePct": 0.66,
+                  "mflops": 666.9
+                },
+                "ojinjinnet_v1_5_0_pro": {
+                  "shortDescription": "高难隐蔽水军识别最强。",
+                  "catchRatePct": 94.4,
+                  "falsePositivePct": 0.41,
+                  "gmacs": 2.7934
+                }
+              }
+            }
+        """.trimIndent()
+        val parsedProfiles = CommentClassifierModelCatalog.parseRepoModelProfilesJson(rawProfileJson)
+        val nanoProfile = parsedProfiles.getValue("ojinjinnet_v1_5_0_nano")
+        val liteProfile = parsedProfiles.getValue("ojinjinnet_v1_5_0_lite")
+        val proProfile = parsedProfiles.getValue("ojinjinnet_v1_5_0_pro")
+
+        assertEquals(12.2, nanoProfile.mflops ?: 0.0, 1e-6)
+        assertEquals(666.9, liteProfile.mflops ?: 0.0, 1e-6)
+        assertEquals(5586.8, proProfile.mflops ?: 0.0, 1e-3)
+        assertTrue(
+            "Lower MFLOPs must map monotonically to longer speed bars",
+            (nanoProfile.resolvedSpeedBar() ?: 0) > (liteProfile.resolvedSpeedBar() ?: 0) &&
+                (liteProfile.resolvedSpeedBar() ?: 0) > (proProfile.resolvedSpeedBar() ?: 0)
+        )
+        // Device-measured throughput overrides MFLOPs bar monotonically.
+        val slowDeviceBar = nanoProfile.resolvedSpeedBar(deviceThroughputPerSec = 50.0) ?: 0
+        val fastDeviceBar = proProfile.resolvedSpeedBar(deviceThroughputPerSec = 950.0) ?: 0
+        assertTrue(fastDeviceBar > slowDeviceBar)
+
+        // Catalog JSON round-trip preserves mflops without fabrication.
+        val merged = CommentClassifierModelCatalog.applyProfiles(
+            CommentClassifierModelCatalog.BUILTIN_FALLBACK_MODELS,
+            mapOf(CommentModelRepo.OJINJIN_NET to parsedProfiles)
+        )
+        val dir = tempFolder.newFolder("local_bench_store")
+        val store = CommentClassifierModelStore(modelsDir = dir)
+        store.saveCachedCatalog(merged)
+        val reloadedNano = store.loadCachedCatalog().first { it.id == "ojinjinnet_v1_5_0_nano" }.profile!!
+        assertEquals(12.2, reloadedNano.mflops ?: 0.0, 1e-6)
+
+        // Local benchmark runs 2-sample warmup + 20-sample timed pass.
+        val calls = ArrayList<Int>()
+        var fakeNs = 1_000_000_000L
+        val fakeClassifier = object : PluginCommentClassifier {
+            override fun availableModes(): Set<String> = setOf("ojinjinnet_v1_5_0_lite")
+            override fun predictBatch(texts: List<String>, mode: String): PluginCommentBatchScore {
+                calls += texts.size
+                if (texts.size == CommentModelLocalBenchmark.BENCHMARK_SAMPLE_COMMENTS.size) {
+                    fakeNs += 40_000_000L // 40 ms for 20 comments => 500.0 comments/s, 2.0 ms/comment
+                }
+                return PluginCommentBatchScore(
+                    logits = FloatArray(texts.size) { -1.0f },
+                    usedTiers = Array(texts.size) { mode }
+                )
+            }
+        }
+        val sha = "a".repeat(64)
+        val bench = CommentModelLocalBenchmark.runWithClassifier(
+            modelId = "ojinjinnet_v1_5_0_lite",
+            sha256 = sha,
+            modeId = "ojinjinnet_v1_5_0_lite",
+            classifier = fakeClassifier,
+            nanoClock = { fakeNs }
+        )
+        assertEquals(listOf(2, 20), calls)
+        assertEquals(40.0, bench.pageLatencyMs, 1e-6)
+        assertEquals(2.0, bench.avgLatencyMs, 1e-6)
+        assertEquals(500.0, bench.throughputPerSec, 1e-6)
+
+        // Persist, verify sha256 match/mismatch invalidation, and clean up on deleteModel.
+        store.saveDeviceBenchmark(bench)
+        assertEquals(500.0, store.deviceBenchmarkFor("ojinjinnet_v1_5_0_lite", sha)?.throughputPerSec ?: 0.0, 1e-6)
+        assertNull(store.deviceBenchmarkFor("ojinjinnet_v1_5_0_lite", "b".repeat(64)))
+
+        val zipFile = File(dir, "ojinjinnet_v1_5_0_lite.zip")
+        zipFile.writeBytes(byteArrayOf(1, 2, 3))
+        assertTrue(store.deleteModel("ojinjinnet_v1_5_0_lite"))
+        assertNull(store.deviceBenchmarkFor("ojinjinnet_v1_5_0_lite", sha))
+
+        // Verify thin-loader fallback & remote specs contain only objective metadata (no hardcoded prose).
+        for (spec in CommentClassifierModelCatalog.BUILTIN_FALLBACK_MODELS) {
+            assertNull(spec.profile)
+            assertTrue("Objective subtitle must mention repo: ${spec.subtitle}", spec.repo.displayName in spec.subtitle)
+            assertFalse("Must not hardcode subjective copy in ${spec.id}", "误杀" in spec.subtitle || "正文语义" in spec.subtitle)
+        }
+        val cacRemoteJson = """
+            [
+              {
+                "tag_name": "v0.3.0",
+                "draft": false,
+                "assets": [
+                  {
+                    "name": "meguvizcac-v0.3-loop-2x4-e192-int8.zip",
+                    "size": 9931485,
+                    "browser_download_url": "https://github.com/jichuo1/MeguvizCAC/releases/download/v0.3.0/meguvizcac-v0.3-loop-2x4-e192-int8.zip"
+                  }
+                ]
+              }
+            ]
+        """.trimIndent()
+        val cacRemote = CommentClassifierModelCatalog.parseGitHubReleasesJson(CommentModelRepo.MEGUVIZ_CAC, cacRemoteJson).single()
+        assertEquals("MeguvizCAC v0.3.0 (2x4-e192)", cacRemote.title)
+        assertEquals("9.47 MB · MeguvizCAC v0.3.0", cacRemote.subtitle)
+    }
+
+    private companion object {
+        const val HOST_VERSION = 9_210_000L
+    }
+}

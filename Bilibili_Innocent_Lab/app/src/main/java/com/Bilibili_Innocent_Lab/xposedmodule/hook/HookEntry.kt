@@ -692,6 +692,9 @@ class HookEntry : XposedModule() {
                         com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostReceiptHost.publishPluginDiagnostics()
                     }
                 }
+                com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CommentModelSourceBridge.install(
+                    com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.ProviderCommentModelSource(appContext)
+                )
                 val source = com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.ProviderPluginPackageSource(appContext)
                 com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.PluginBootstrap.bootstrap(
                     pluginIndexDigest = pluginIndexDigest,
@@ -2502,10 +2505,12 @@ class HookEntry : XposedModule() {
                             rawTextWords = prefs.getString(FeaturePreferences.COMMENT_FISH_TEXT_WORDS, "").orEmpty(),
                             rawWhitelist = prefs.getString(FeaturePreferences.COMMENT_FISH_WHITELIST, "").orEmpty(),
                             protectHighLevel = prefs.getBoolean(FeaturePreferences.COMMENT_FISH_PROTECT_HIGH_LEVEL, true),
-                            strongMode = prefs.getBoolean(FeaturePreferences.COMMENT_FISH_STRONG_MODE, false)
+                            strongMode = prefs.getBoolean(FeaturePreferences.COMMENT_FISH_STRONG_MODE, false),
+                            engineModeId = prefs.getString(FeaturePreferences.COMMENT_FISH_ENGINE_MODE, "").orEmpty()
                         ),
                         kmpGrpcWireEngine = hostAdaptResult?.kmpGrpcWireEngine,
-                        pluginPipeline = sharedPluginPipeline
+                        pluginPipeline = sharedPluginPipeline,
+                        hostCodeCacheDir = attachedContext.codeCacheDir
                     )
                 )
             )

@@ -299,6 +299,7 @@ internal object FeaturePreferences {
     const val COMMENT_FISH_TEXT_WORDS = "comment_fish_text_words"
     const val COMMENT_FISH_WHITELIST = "comment_fish_whitelist"
     const val COMMENT_FISH_PROTECT_HIGH_LEVEL = "comment_fish_protect_high_level"
+    const val COMMENT_FISH_ENGINE_MODE = "comment_fish_engine_mode"
 
     /** 弹幕权重过滤：低于阈值的弹幕在 protobuf 边界删除。 */
     const val DANMAKU_WEIGHT_FILTER_ENABLED = "danmaku_weight_filter_enabled"

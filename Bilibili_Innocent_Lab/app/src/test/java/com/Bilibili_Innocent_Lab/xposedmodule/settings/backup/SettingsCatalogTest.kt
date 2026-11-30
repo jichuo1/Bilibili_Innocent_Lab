@@ -2,6 +2,7 @@ package com.Bilibili_Innocent_Lab.xposedmodule.settings.backup
 
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.HookEntry
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FeaturePreferences
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.OjinjinEngineMode
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerBufferConfig
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.insight.InsightConfig
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.remote.RemoteHookConfigContract
@@ -34,15 +35,15 @@ class SettingsCatalogTest {
 
     @Test
     fun `current catalog satisfies global schema security and normalization invariants`() {
-        assertEquals(86, SettingsCatalog.CATALOG_VERSION)
-        assertEquals(281, SettingsCatalog.specs.size)
-        assertEquals(281, SettingsCatalog.specs.map { it.id }.distinct().size)
-        assertEquals(281, SettingsCatalog.specs.map { it.storageKey }.distinct().size)
-        assertEquals(275, SettingsCatalog.specs.count { it.restorePolicy == RestorePolicy.AUTOMATIC })
+        assertEquals(87, SettingsCatalog.CATALOG_VERSION)
+        assertEquals(282, SettingsCatalog.specs.size)
+        assertEquals(282, SettingsCatalog.specs.map { it.id }.distinct().size)
+        assertEquals(282, SettingsCatalog.specs.map { it.storageKey }.distinct().size)
+        assertEquals(276, SettingsCatalog.specs.count { it.restorePolicy == RestorePolicy.AUTOMATIC })
         assertEquals(6, SettingsCatalog.specs.count { it.restorePolicy == RestorePolicy.MANUAL })
         assertEquals(174, SettingsCatalog.specs.count { it.type == SettingValueType.BOOLEAN })
         assertEquals(25, SettingsCatalog.specs.count { it.type == SettingValueType.INTEGER })
-        assertEquals(82, SettingsCatalog.specs.count { it.type == SettingValueType.STRING })
+        assertEquals(83, SettingsCatalog.specs.count { it.type == SettingValueType.STRING })
         assertTrue(SettingsCatalog.specs.all { it.accepts(it.defaultValue) })
         assertTrue(SettingsCatalog.specs.all { it.id.matches(Regex("[a-z0-9][a-z0-9._-]{0,127}")) })
 
@@ -131,5 +132,14 @@ class SettingsCatalogTest {
         val added86 = SettingsCatalog.specs.filter { it.introducedCatalogVersion == 86 }.associateBy { it.id }
         assertEquals(setOf(SettingsCatalog.ID_HOST_PREDICTIVE_BACK), added86.keys)
         assertTrue(ImportEffect.RESTART_BILIBILI in added86.getValue(SettingsCatalog.ID_HOST_PREDICTIVE_BACK).effects)
+
+        val added87 = SettingsCatalog.specs.filter { it.introducedCatalogVersion == 87 }.associateBy { it.id }
+        assertEquals(setOf(SettingsCatalog.ID_COMMENT_FISH_ENGINE_MODE), added87.keys)
+        val engineMode = added87.getValue(SettingsCatalog.ID_COMMENT_FISH_ENGINE_MODE)
+        assertEquals(FeaturePreferences.COMMENT_FISH_ENGINE_MODE, engineMode.storageKey)
+        assertEquals(SettingValue.Text(OjinjinEngineMode.DEFAULT.id), engineMode.defaultValue)
+        assertEquals(null, engineMode.allowedStrings)
+        assertTrue(engineMode.accepts(SettingValue.Text("ojinjinnet_v1_4_0_pro")))
+        assertTrue(ImportEffect.RESTART_BILIBILI in engineMode.effects)
     }
 }

@@ -1,0 +1,51 @@
+package com.bilab.plugin.comment.classifier
+
+import com.bilab.plugin.api.spi.PluginCommentClassifier
+import com.bilab.plugin.api.spi.PluginCommentClassifierFactory
+import java.io.File
+
+/**
+ * Reflection/SPI factory instantiated lazily in capability classloader when comment AI filtering runs.
+ */
+class CommentClassifierPluginFactory : PluginCommentClassifierFactory {
+
+    override fun open(
+        nativeDir: File,
+        modelDirs: Map<String, File>,
+        intraOpThreads: Int
+    ): PluginCommentClassifier {
+        ensureNativeLoaded(nativeDir)
+        return UnifiedCommentOrtClassifier(modelDirs = modelDirs, intraOpThreads = intraOpThreads)
+    }
+
+    companion object {
+        private const val LIB_ORT = "libonnxruntime.so"
+        private const val LIB_ORT_JNI = "libonnxruntime4j_jni.so"
+
+        private val loadLock = Any()
+
+        @Volatile
+        private var loadedDirCanonical: String? = null
+
+        @Suppress("UnsafeDynamicallyLoadedCode")
+        private fun ensureNativeLoaded(nativeDir: File) {
+            val canonicalDir = nativeDir.canonicalFile
+            val pathKey = canonicalDir.path
+            if (loadedDirCanonical == pathKey) return
+            synchronized(loadLock) {
+                if (loadedDirCanonical == pathKey) return
+                check(loadedDirCanonical == null) {
+                    "ORT natives already bound to a different native directory"
+                }
+                val ort = File(canonicalDir, LIB_ORT)
+                val ortJni = File(canonicalDir, LIB_ORT_JNI)
+                check(ort.isFile && ortJni.isFile) {
+                    "Missing ORT native libraries under $canonicalDir"
+                }
+                System.load(ort.absolutePath)
+                System.load(ortJni.absolutePath)
+                loadedDirCanonical = pathKey
+            }
+        }
+    }
+}

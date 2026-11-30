@@ -301,6 +301,22 @@ class MainActivity : SkinnedActivity() {
     private var activePluginQuickDialog: Dialog? = null
     private var pluginPickerOpen = false
     private var pluginDiagnosticsQueryGen = 0L
+    private var onCommentClassifierModelPicked: ((android.net.Uri) -> Unit)? = null
+
+    internal val commentClassifierModelPicker = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val callback = onCommentClassifierModelPicked
+        onCommentClassifierModelPicked = null
+        if (uri != null && !isFinishing && !isDestroyed) {
+            callback?.invoke(uri)
+        }
+    }
+
+    internal fun launchCommentClassifierModelZipPicker(onPicked: (android.net.Uri) -> Unit) {
+        onCommentClassifierModelPicked = onPicked
+        commentClassifierModelPicker.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream", "*/*"))
+    }
 
     private val openPluginDocumentLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -595,6 +611,7 @@ class MainActivity : SkinnedActivity() {
     internal var commentUserFilterRules = ""
     internal var commentFishFilterEnabled = false
     internal var commentFishSensitivity = FishScorePolicy.Sensitivity.DEFAULT.id
+    internal var commentFishEngineMode = com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.OjinjinEngineMode.DEFAULT.id
     internal var commentFishStrongMode = false
     internal var commentFishNicknameWords = ""
     internal var commentFishTextWords = ""
@@ -4010,6 +4027,8 @@ class MainActivity : SkinnedActivity() {
         commentFishFilterEnabled = uiSettings.bool(FeaturePreferences.COMMENT_FISH_FILTER_ENABLED)
         commentFishSensitivity = FishScorePolicy.Sensitivity.fromId(
             uiSettings.string(FeaturePreferences.COMMENT_FISH_SENSITIVITY)).id
+        commentFishEngineMode = com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.OjinjinEngineMode.fromId(
+            uiSettings.string(FeaturePreferences.COMMENT_FISH_ENGINE_MODE)).id
         commentFishStrongMode = uiSettings.bool(FeaturePreferences.COMMENT_FISH_STRONG_MODE)
         commentFishNicknameWords = uiSettings.string(FeaturePreferences.COMMENT_FISH_NICKNAME_WORDS)
         commentFishTextWords = uiSettings.string(FeaturePreferences.COMMENT_FISH_TEXT_WORDS)
