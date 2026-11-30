@@ -93,8 +93,9 @@ class CommentClassifierPluginProviderTest {
 
     @Test
     fun `official catalog SHA256, URL allowlist, download with Range resume, and local zip import work securely`() {
-        // 1. Catalog allowlist covers both OjinjinNet and MeguvizCAC releases + gh-proxy mirror only.
-        assertEquals(7, CommentClassifierModelCatalog.OFFICIAL_MODELS.size)
+        // 1. Built-in fallback catalog covers stable OjinjinNet releases + gh-proxy mirror only.
+        assertEquals(3, CommentClassifierModelCatalog.OFFICIAL_MODELS.size)
+        assertTrue(CommentClassifierModelCatalog.OFFICIAL_MODELS.all { it.repo == CommentModelRepo.OJINJIN_NET })
         for (spec in CommentClassifierModelCatalog.OFFICIAL_MODELS) {
             assertTrue(CommentClassifierModelCatalog.isValidSha256(spec.sha256))
             assertTrue(spec.sizeBytes > 0L)
@@ -636,6 +637,7 @@ class CommentClassifierPluginProviderTest {
             }
         """.trimIndent()
         val partialResult = CommentClassifierReleaseClient.fetchAllReleases(
+            cachedCatalog = CommentClassifierModelCatalog.BUILTIN_FALLBACK_MODELS + cacParsed,
             fetcher = { repo ->
                 when (repo) {
                     CommentModelRepo.OJINJIN_NET -> ojJson
@@ -668,6 +670,41 @@ class CommentClassifierPluginProviderTest {
             (proWithProfile.profile?.resolvedSafeBar() ?: 0) > (nanoWithProfile.profile?.resolvedSafeBar() ?: 0)
         )
         assertNull("Missing repo bil_models.json must omit profile gracefully", cacWithoutProfile.profile)
+
+        // When a synced repo returns empty releases ("[]"), purge stale cached entries rather than keeping dead links.
+        val emptyCacResult = CommentClassifierReleaseClient.fetchAllReleases(
+            cachedCatalog = partialResult.models,
+            fetcher = { repo ->
+                when (repo) {
+                    CommentModelRepo.OJINJIN_NET -> ojJson
+                    CommentModelRepo.MEGUVIZ_CAC -> "[]"
+                }
+            },
+            profileFetcher = { repo ->
+                when (repo) {
+                    CommentModelRepo.OJINJIN_NET -> ojProfileJson
+                    CommentModelRepo.MEGUVIZ_CAC -> null
+                }
+            }
+        )
+        assertTrue(emptyCacResult.fromRemote)
+        assertEquals(setOf("ojinjinnet", "meguvizcac"), emptyCacResult.syncedRepoIds)
+        assertTrue(emptyCacResult.failedRepos.isEmpty())
+        assertTrue(emptyCacResult.models.none { it.repo == CommentModelRepo.MEGUVIZ_CAC })
+        assertEquals(listOf("ojinjinnet_v1_6_0_pro", "ojinjinnet_v1_6_0_nano", "ojinjinnet_v1_4_0_pro"), emptyCacResult.models.map { it.id })
+
+        // Once MeguvizCAC publishes releases again, discovery restores them automatically.
+        val restoredCacResult = CommentClassifierReleaseClient.fetchAllReleases(
+            cachedCatalog = emptyCacResult.models,
+            fetcher = { repo ->
+                when (repo) {
+                    CommentModelRepo.OJINJIN_NET -> ojJson
+                    CommentModelRepo.MEGUVIZ_CAC -> cacJson
+                }
+            },
+            profileFetcher = { null }
+        )
+        assertTrue(restoredCacResult.models.any { it.id == "meguvizcac_v0_3_0_loop_2x4_e192" })
         assertTrue(
             CommentClassifierModelCatalog.isAllowedProfileSourceUrl(
                 "https://raw.githubusercontent.com/LiJiaHua1024/OjinjinNet/HEAD/bil_models.json"

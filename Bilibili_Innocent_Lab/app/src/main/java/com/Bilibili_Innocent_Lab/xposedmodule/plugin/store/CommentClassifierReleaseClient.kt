@@ -41,6 +41,7 @@ internal object CommentClassifierReleaseClient {
         profileFetcher: (CommentModelRepo) -> String? = ::fetchRepoProfileJson
     ): CommentClassifierReleaseFetchResult {
         val remoteCollected = ArrayList<OfficialCommentModelSpec>()
+        val syncedRepos = LinkedHashSet<CommentModelRepo>()
         val synced = LinkedHashSet<String>()
         val failed = LinkedHashMap<CommentModelRepo, String>()
         val profilesByRepo = LinkedHashMap<CommentModelRepo, Map<String, CommentModelProfile>>()
@@ -55,6 +56,7 @@ internal object CommentClassifierReleaseClient {
                     fallbackCatalog = fallbackPool
                 )
                 remoteCollected += parsed
+                syncedRepos += repo
                 synced += repo.id
             } catch (t: Throwable) {
                 failed[repo] = t.message ?: t.javaClass.simpleName
@@ -67,7 +69,8 @@ internal object CommentClassifierReleaseClient {
 
         val merged = CommentClassifierModelCatalog.mergeCatalog(
             remoteModels = remoteCollected,
-            fallbackModels = fallbackPool
+            fallbackModels = fallbackPool,
+            authoritativeRepos = syncedRepos
         )
         val withProfiles = CommentClassifierModelCatalog.applyProfiles(merged, profilesByRepo)
         return CommentClassifierReleaseFetchResult(

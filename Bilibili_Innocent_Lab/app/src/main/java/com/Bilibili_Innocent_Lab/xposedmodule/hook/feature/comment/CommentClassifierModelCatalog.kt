@@ -315,66 +315,6 @@ internal object CommentClassifierModelCatalog {
             downloadUrl = "https://github.com/LiJiaHua1024/OjinjinNet/releases/download/v1.5.0/ojinjinnet-pro-int8-v1.5.0.zip",
             isLatestInRepo = true,
             legacyId = "ojinjin_pro"
-        ),
-        OfficialCommentModelSpec(
-            id = "meguvizcac_v0_3_0_loop_2x4_e192",
-            repo = CommentModelRepo.MEGUVIZ_CAC,
-            versionTag = "v0.3.0",
-            family = OfficialCommentModelFamily.MEGUVIZ_CAC_V03,
-            roleHint = CommentModelRoleHint.CAC,
-            title = "MeguvizCAC v0.3.0 (2x4-e192)",
-            subtitle = "9.47 MB · MeguvizCAC v0.3.0",
-            fileName = "meguvizcac-v0.3-loop-2x4-e192-int8.zip",
-            sizeBytes = 9_931_485L,
-            sha256 = "0c81dd68fa7ead21d3bc16441bbc189d033f9d28655926e0227ce039d1824a97",
-            downloadUrl = "https://github.com/jichuo1/MeguvizCAC/releases/download/v0.3.0/meguvizcac-v0.3-loop-2x4-e192-int8.zip",
-            isLatestInRepo = true,
-            legacyId = "cac_v03_2x4_e192"
-        ),
-        OfficialCommentModelSpec(
-            id = "meguvizcac_v0_3_0_loop_2x4_e128",
-            repo = CommentModelRepo.MEGUVIZ_CAC,
-            versionTag = "v0.3.0",
-            family = OfficialCommentModelFamily.MEGUVIZ_CAC_V03,
-            roleHint = CommentModelRoleHint.CAC,
-            title = "MeguvizCAC v0.3.0 (2x4-e128)",
-            subtitle = "8.51 MB · MeguvizCAC v0.3.0",
-            fileName = "meguvizcac-v0.3-loop-2x4-e128-int8.zip",
-            sizeBytes = 8_920_900L,
-            sha256 = "368c0e3059d1710338e440889ca9376087997b85849edf565432bed122b05643",
-            downloadUrl = "https://github.com/jichuo1/MeguvizCAC/releases/download/v0.3.0/meguvizcac-v0.3-loop-2x4-e128-int8.zip",
-            isLatestInRepo = true,
-            legacyId = "cac_v03_2x4_e128"
-        ),
-        OfficialCommentModelSpec(
-            id = "meguvizcac_v0_3_0_loop_1x5_e128",
-            repo = CommentModelRepo.MEGUVIZ_CAC,
-            versionTag = "v0.3.0",
-            family = OfficialCommentModelFamily.MEGUVIZ_CAC_V03,
-            roleHint = CommentModelRoleHint.CAC,
-            title = "MeguvizCAC v0.3.0 (1x5-e128)",
-            subtitle = "6.52 MB · MeguvizCAC v0.3.0",
-            fileName = "meguvizcac-v0.3-loop-1x5-e128-int8.zip",
-            sizeBytes = 6_838_376L,
-            sha256 = "5e3de785d6b40cf8b5f4ce22e46281936e3091d2ca5c5c29eb4ed70b1d5c9140",
-            downloadUrl = "https://github.com/jichuo1/MeguvizCAC/releases/download/v0.3.0/meguvizcac-v0.3-loop-1x5-e128-int8.zip",
-            isLatestInRepo = true,
-            legacyId = "cac_v03_1x5_e128"
-        ),
-        OfficialCommentModelSpec(
-            id = "meguvizcac_v0_2_0",
-            repo = CommentModelRepo.MEGUVIZ_CAC,
-            versionTag = "v0.2.0",
-            family = OfficialCommentModelFamily.MEGUVIZ_CAC_V02,
-            roleHint = CommentModelRoleHint.CAC,
-            title = "MeguvizCAC v0.2.0",
-            subtitle = "13.89 MB · MeguvizCAC v0.2.0",
-            fileName = "meguvizcac-v0.2-int8.zip",
-            sizeBytes = 14_563_981L,
-            sha256 = "3619dd0b61104bcc6ef6dfe81d022e0d2c667714c57baf63956c6ca368d61bb6",
-            downloadUrl = "https://github.com/jichuo1/MeguvizCAC/releases/download/v0.2.0/meguvizcac-v0.2-int8.zip",
-            isLatestInRepo = false,
-            legacyId = "cac_v02"
         )
     )
 
@@ -685,11 +625,12 @@ internal object CommentClassifierModelCatalog {
      */
     fun mergeCatalog(
         remoteModels: List<OfficialCommentModelSpec>,
-        fallbackModels: List<OfficialCommentModelSpec> = BUILTIN_FALLBACK_MODELS
+        fallbackModels: List<OfficialCommentModelSpec> = BUILTIN_FALLBACK_MODELS,
+        authoritativeRepos: Set<CommentModelRepo> = emptySet()
     ): List<OfficialCommentModelSpec> {
-        if (remoteModels.isEmpty()) return sortCatalog(fallbackModels)
+        if (remoteModels.isEmpty() && authoritativeRepos.isEmpty()) return sortCatalog(fallbackModels)
         val merged = LinkedHashMap<String, OfficialCommentModelSpec>()
-        val coveredRepos = remoteModels.mapTo(HashSet()) { it.repo }
+        val coveredRepos = remoteModels.mapTo(HashSet()) { it.repo } + authoritativeRepos
         for (spec in remoteModels) {
             merged[spec.id] = spec
         }
