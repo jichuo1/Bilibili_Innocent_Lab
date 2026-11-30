@@ -73,10 +73,11 @@ class SettingsPanelsWiringContractTest {
         assertTrue(present.contains("maxOf(target.height.toInt(), minOf(container.measuredHeight, available))"))
         assertTrue(present.contains("View.MeasureSpec.UNSPECIFIED"))
         val surface = SettingsUiSource.function("modalSurfaceBounds")
-        assertTrue(surface.contains("ModalPresenter.surfaceBounds(dialog, container, this)"))
+        assertTrue(surface.contains("ModalPresenter.surfaceBounds(dialog, container)"))
         val impl = SettingsUiSource.file("ModalPresenter")
             .after("internal fun surfaceBounds(")
             .before("internal fun dismissAnchoredOrCentered(")
+        assertTrue(impl.contains("modalViewBounds(container)"))
         assertTrue(impl.contains("bounds.top + insets.top"))
         assertTrue(impl.contains("bounds.bottom - insets.bottom"))
 

@@ -118,6 +118,32 @@ class ElasticInteractionWiringContractTest {
     }
 
     @Test
+    fun pluginSettingsKeepTheirOpeningButtonAndUseTheEngineScrollSurface() {
+        val ui = SourceContract.read("plugin/ui/PluginManagementDialogController.kt")
+        val card = KotlinSourceScanner.functions(ui, "buildPluginCard").single()
+        assertTrue(card.contains("openSettingsDialog(host, item, schema, generation, button, dialog, outerContainer)"))
+        val open = KotlinSourceScanner.functions(ui, "openSettingsDialog").single()
+        assertTrue(open.contains("host.currentActiveDialog() !== parentDialog"))
+        assertTrue(open.contains("!anchor.isAttachedToWindow"))
+        assertTrue(open.after("DeclarativePluginSettingsRenderer.render(schema, store)")
+            .contains("showSettingsDialog(host, item, fields, anchor, parentDialog, cover)"))
+        val panel = KotlinSourceScanner.functions(ui, "showSettingsDialog").single()
+        assertTrue(panel.contains("anchor = anchor"))
+        assertTrue(panel.contains("parentDialog?.takeIf(Dialog::isShowing)"))
+        assertTrue(panel.contains("container.addView(scrollSurface"))
+        assertTrue(panel.after("val scrollSurface = FrameLayout(activity)").before("container.addView(scrollSurface")
+            .contains("background = RecipeDrawable.forView(this, transparent14Recipe)"))
+
+        val modal = SourceContract.read("ui/activity/ModalPresenter.kt")
+        val centered = KotlinSourceScanner.functions(modal, "presentCenteredDialog").single()
+        assertTrue(centered.contains("ModalCardRoot(activity)"))
+        assertTrue(centered.contains("IconAnchoredMotionController("))
+        assertTrue(centered.contains("morphController.startEntry()"))
+        assertTrue(centered.contains("tryDismissAnchored(dialog, interactive)"))
+        assertTrue(centered.contains("LumenPanelScroll.prepare(container)"))
+    }
+
+    @Test
     fun modalsSecondaryActivitiesCheckBoxesAndCardsPreserveElasticInteraction() {
         val modalPresenter = SourceContract.read("ui/activity/ModalPresenter.kt")
         val centered = KotlinSourceScanner.functions(modalPresenter, "presentCenteredDialog").single()

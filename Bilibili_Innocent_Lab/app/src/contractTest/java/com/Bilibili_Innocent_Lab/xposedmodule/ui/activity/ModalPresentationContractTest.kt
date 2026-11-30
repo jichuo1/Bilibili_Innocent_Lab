@@ -159,7 +159,8 @@ class ModalPresentationContractTest {
         assertFalse(fallback.contains("remove("))
         assertFalse(fallback.contains("clear("))
 
-        val origin = SettingsUiSource.function("modalAnchorBounds")
+        assertTrue(SettingsUiSource.function("modalAnchorBounds").contains("modalViewBounds(anchor)"))
+        val origin = SettingsUiSource.function("modalViewBounds")
         assertTrue(origin.contains("getGlobalVisibleRect(visible)"))
         assertTrue(origin.contains("val sourceRoot = anchor.rootView"))
         assertTrue(origin.contains("sourceRoot.getLocationOnScreen(rootLocation)"))
@@ -199,11 +200,11 @@ class ModalPresentationContractTest {
         assertTrue(SourceContract.read("ui/activity/MainActivity.kt")
             .contains("val isModalMaterialYouSkinEffective: Boolean get() = isMaterialYouSkinEffective"))
         assertTrue(presenter.contains("materialYouSkin = isModalMaterialYouSkinEffective"))
-        assertEquals(
-            2,
-            Regex("onFrame = \\{ progress ->[\\s\\S]{0,160}?backdropBlur\\?\\.apply\\(progress\\)")
-                .findAll(presenter).count()
-        )
+        val blurFrame = Regex("onFrame = \\{ progress ->[\\s\\S]{0,160}?backdropBlur\\?\\.apply\\(progress\\)")
+        assertEquals(2, blurFrame.findAll(SettingsUiSource.function("presentSizedModalDialog")).count())
+        val centered = SettingsUiSource.function("presentCenteredDialog")
+        assertTrue(centered.contains("if (scrimScale == 0f) null else ModalBackdropBlur.createOrNull("))
+        assertEquals(1, blurFrame.findAll(centered).count())
         assertTrue(
             Regex("setUpdateListener \\{[\\s\\S]{0,160}?backdropBlur\\?\\.apply\\(container\\.alpha\\)")
                 .containsMatchIn(presenter)
