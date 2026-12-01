@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="plugin_permission_center_entry" type="id" />
+    <item name="plugin_permission_center_content" type="id" />
+    <string name="plugin_permission_center_title">Plugin permissions</string>
+    <string name="plugin_permission_center_entry_summary">Review requests and manage authorization</string>
+    <string name="plugin_permission_center_summary">See which installed plugins request each permission and which requests you have authorized.</string>
+    <string name="plugin_permission_browse_type">By permission</string>
+    <string name="plugin_permission_browse_plugin">By plugin</string>
+    <string name="plugin_permission_type_count">Authorized %1$d of %2$d</string>
+    <string name="plugin_permission_granted">Authorized</string>
+    <string name="plugin_permission_not_granted">Not authorized</string>
+    <string name="plugin_permission_inherited">%1$s (included by a higher requested level)</string>
+    <string name="plugin_permission_group_empty">No plugins in this group</string>
+    <string name="plugin_permission_no_plugins">No plugins installed</string>
+    <string name="plugin_permission_no_requests">No declared permissions</string>
+    <string name="plugin_permission_load_failed">Could not read the permission records</string>
+    <string name="plugin_permission_retry">Retry</string>
+    <string name="plugin_permission_plugin_identity">%1$s · v%2$s</string>
+    <string name="plugin_permission_plugin_enabled">Plugin enabled</string>
+    <string name="plugin_permission_plugin_disabled">Plugin disabled</string>
+    <string name="plugin_permission_quarantined">This plugin is quarantined. Check Quarantine Management before authorizing it.</string>
+    <string name="plugin_permission_package_scope">Authorization covers all permissions declared by this package. Granting authorization leaves the plugin on or off as it is.</string>
+    <string name="plugin_permission_authorize">Authorize</string>
+    <string name="plugin_permission_revoke">Revoke authorization</string>
+    <string name="plugin_permission_revoke_message">Revoke all granted permissions and disable %1$s? The change takes effect after restarting Bilibili.</string>
+    <string name="plugin_permission_change_failed">Could not complete the permission change. The current status has been refreshed.</string>
+    <string name="plugin_permission_authorized">Authorization saved. The plugin enable setting was kept.</string>
+    <string name="plugin_permission_revoked">Authorization revoked and plugin disabled. Restart Bilibili for the change to take effect.</string>
+</resources>

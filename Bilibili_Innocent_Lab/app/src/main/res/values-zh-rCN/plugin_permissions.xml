@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="plugin_permission_center_title">插件权限中心</string>
+    <string name="plugin_permission_center_entry_summary">查看权限请求和管理授权</string>
+    <string name="plugin_permission_center_summary">查看已安装插件请求了哪些权限，以及你已授权哪些请求。</string>
+    <string name="plugin_permission_browse_type">按权限</string>
+    <string name="plugin_permission_browse_plugin">按插件</string>
+    <string name="plugin_permission_type_count">已授权 %1$d / %2$d</string>
+    <string name="plugin_permission_granted">已授权</string>
+    <string name="plugin_permission_not_granted">未授权</string>
+    <string name="plugin_permission_inherited">%1$s（由申请的较高权限等级包含）</string>
+    <string name="plugin_permission_group_empty">此分组没有插件</string>
+    <string name="plugin_permission_no_plugins">尚未安装插件</string>
+    <string name="plugin_permission_no_requests">未声明插件权限</string>
+    <string name="plugin_permission_load_failed">无法读取插件权限记录</string>
+    <string name="plugin_permission_retry">重试</string>
+    <string name="plugin_permission_plugin_identity">%1$s · v%2$s</string>
+    <string name="plugin_permission_plugin_enabled">插件已启用</string>
+    <string name="plugin_permission_plugin_disabled">插件已停用</string>
+    <string name="plugin_permission_quarantined">此插件已隔离，请前往「隔离管理」查看后再处理授权。</string>
+    <string name="plugin_permission_package_scope">授权涵盖此安装包声明的全部插件权限。授权后，原有启停状态保持不变。</string>
+    <string name="plugin_permission_authorize">授权</string>
+    <string name="plugin_permission_revoke">撤销授权</string>
+    <string name="plugin_permission_revoke_message">撤销 %1$s 的全部授权并停用该插件？变更在重启哔哩哔哩后生效。</string>
+    <string name="plugin_permission_change_failed">未能完成权限变更，已重新读取当前状态。</string>
+    <string name="plugin_permission_authorized">授权已保存，插件启停状态未变。</string>
+    <string name="plugin_permission_revoked">授权已撤销，插件已停用。重启哔哩哔哩后生效。</string>
+</resources>

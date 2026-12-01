@@ -218,6 +218,7 @@
 
         <activity
             android:name=".ui.activity.PluginManagerActivity"
+            android:enableOnBackInvokedCallback="true"
             android:exported="false"
             android:theme="@style/Theme.PluginManagerTransition" />
 

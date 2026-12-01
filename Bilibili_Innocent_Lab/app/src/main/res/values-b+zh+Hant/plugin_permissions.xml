@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="plugin_permission_center_title">外掛程式權限中心</string>
+    <string name="plugin_permission_center_entry_summary">查看權限請求和管理授權</string>
+    <string name="plugin_permission_center_summary">查看已安裝的外掛程式請求了哪些權限，以及你已授權哪些請求。</string>
+    <string name="plugin_permission_browse_type">依權限</string>
+    <string name="plugin_permission_browse_plugin">依外掛程式</string>
+    <string name="plugin_permission_type_count">已授權 %1$d / %2$d</string>
+    <string name="plugin_permission_granted">已授權</string>
+    <string name="plugin_permission_not_granted">未授權</string>
+    <string name="plugin_permission_inherited">%1$s（由申請的較高權限等級涵蓋）</string>
+    <string name="plugin_permission_group_empty">此群組沒有外掛程式</string>
+    <string name="plugin_permission_no_plugins">尚未安裝外掛程式</string>
+    <string name="plugin_permission_no_requests">未宣告外掛程式權限</string>
+    <string name="plugin_permission_load_failed">無法讀取外掛程式權限記錄</string>
+    <string name="plugin_permission_retry">重試</string>
+    <string name="plugin_permission_plugin_identity">%1$s · v%2$s</string>
+    <string name="plugin_permission_plugin_enabled">外掛程式已啟用</string>
+    <string name="plugin_permission_plugin_disabled">外掛程式已停用</string>
+    <string name="plugin_permission_quarantined">此外掛程式已隔離，請前往「隔離管理」查看後再處理授權。</string>
+    <string name="plugin_permission_package_scope">授權涵蓋此安裝套件宣告的全部外掛程式權限。授權後會保留原本的啟用狀態。</string>
+    <string name="plugin_permission_authorize">授權</string>
+    <string name="plugin_permission_revoke">撤銷授權</string>
+    <string name="plugin_permission_revoke_message">撤銷 %1$s 的全部授權並停用此外掛程式？變更會在重新啟動嗶哩嗶哩後生效。</string>
+    <string name="plugin_permission_change_failed">未能完成權限變更，已重新讀取目前的狀態。</string>
+    <string name="plugin_permission_authorized">授權已儲存，外掛程式的啟用狀態維持不變。</string>
+    <string name="plugin_permission_revoked">授權已撤銷，外掛程式已停用。重新啟動嗶哩嗶哩後生效。</string>
+</resources>

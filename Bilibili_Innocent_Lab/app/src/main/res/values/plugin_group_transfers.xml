@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item type="id" name="plugin_group_review" />
+    <item type="id" name="plugin_group_enable_all" />
+    <item type="id" name="plugin_group_disable_all" />
+    <item type="id" name="plugin_group_confirm_install" />
+    <item type="id" name="plugin_group_member_enabled" />
+
+    <string name="plugin_group_review_title">Review plugin group</string>
+    <string name="plugin_group_review_reading">Checking group packages…</string>
+    <string name="plugin_group_review_installing">Installing the reviewed packages…</string>
+    <string name="plugin_group_review_name">Group name</string>
+    <string name="plugin_group_review_invalid_name">Enter a valid group name</string>
+    <string name="plugin_group_review_disclosure">Enabling a plugin grants its listed permissions. It takes effect after restarting Bilibili.</string>
+    <string name="plugin_group_review_existing">Existing plugins in this import move to the new group and use the enable settings below.</string>
+    <string name="plugin_group_review_enable_all">Enable all</string>
+    <string name="plugin_group_review_disable_all">Disable all</string>
+    <string name="plugin_group_review_enable_member">Enable after installation</string>
+    <string name="plugin_group_review_install">Install group</string>
+    <string name="plugin_group_review_no_eligible">None of the packages in this group can be installed.</string>
+    <string name="plugin_group_review_identity">%1$s · v%2$s (%3$d)</string>
+    <string name="plugin_group_review_version_unknown">%1$s · version code %2$d</string>
+    <string name="plugin_group_review_permissions">Requested permissions</string>
+    <string name="plugin_group_review_trust_official">Official plugin</string>
+    <string name="plugin_group_review_trust_external">Signed by an external publisher</string>
+    <string name="plugin_group_review_trust_declarative">Unsigned declarative plugin</string>
+    <string name="plugin_group_review_no_permissions">No requested permissions</string>
+    <string name="plugin_group_review_conflicts">May replace built-in features: %1$s</string>
+    <string name="plugin_group_review_blocked">Skipped: %1$s</string>
+    <string name="plugin_group_review_blocked_generic">This package could not be verified or installed.</string>
+    <string name="plugin_group_review_blocked_identity">Signer or plugin tier changed. Review it in an individual import.</string>
+    <string name="plugin_group_review_blocked_revoked">The package, plugin, or signer has been revoked.</string>
+    <string name="plugin_group_review_blocked_version">The package conflicts with the installed version or minimum safe version.</string>
+    <string name="plugin_group_review_blocked_host">This package is incompatible with the current Bilibili version or plugin API.</string>
+    <string name="plugin_group_review_blocked_signature">Package signature verification failed.</string>
+    <string name="plugin_group_review_blocked_permission">The package requests permissions it cannot use.</string>
+    <string name="plugin_group_review_blocked_native">A native library failed verification.</string>
+    <string name="plugin_group_import_read_failed">Could not read or verify this plugin group.</string>
+    <string name="plugin_group_import_commit_failed">Could not finish installing this plugin group.</string>
+    <string name="plugin_group_import_result_title">Group installation results</string>
+    <string name="plugin_group_import_result_saved">Group saved as %1$s.</string>
+    <string name="plugin_group_import_result_group_failed">The group could not be saved. Packages already installed remain installed.</string>
+    <string name="plugin_group_import_result_restart">Restart Bilibili to apply plugin changes.</string>
+    <string name="plugin_group_import_result_sync_failed">Could not publish the plugin changes. The installed packages were kept.</string>
+    <string name="plugin_group_import_result_enabled">Installed and enabled</string>
+    <string name="plugin_group_import_result_disabled">Installed and disabled</string>
+    <string name="plugin_group_import_result_partial">Installed, but could not enable: %1$s</string>
+    <string name="plugin_group_import_result_failed">Installation failed: %1$s</string>
+    <string name="plugin_group_import_result_skipped">Skipped</string>
+    <string name="plugin_group_transfer_close">Close</string>
+    <string name="plugin_group_export_progress">Exporting the plugin group…</string>
+    <string name="plugin_group_export_success">Plugin group exported.</string>
+    <string name="plugin_group_export_failed">Could not export the plugin group.</string>
+</resources>

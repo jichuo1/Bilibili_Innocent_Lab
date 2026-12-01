@@ -50,4 +50,29 @@ class SecondaryActivityWiringContractTest {
         assertTrue(pluginManager.contains("pickerOpen || activeDialog != null"))
         assertTrue(pluginManager.contains("motionHost.registerNavigationBack(this)"))
     }
+
+    @Test
+    fun pluginManagerKeepsBackRoutingEnabledWhenPredictiveMotionIsOff() {
+        val manifest = SourceContract.read("src/main/AndroidManifest.xml")
+        val pluginActivity = manifest.after("android:name=\".ui.activity.PluginManagerActivity\"").before("/>")
+        assertTrue(pluginActivity.contains("android:enableOnBackInvokedCallback=\"true\""))
+
+        val pluginManager = SourceContract.read("ui/activity/PluginManagerActivity.kt")
+        assertFalse(pluginManager.contains("applyPredictiveBack("))
+        assertTrue(pluginManager.contains("shouldFinishOnBack = { permissionCenter == null && groupPage == null }"))
+        assertTrue(pluginManager.contains("onInternalBack = ::popInternalPage"))
+        val internalBack = pluginManager.after("private fun popInternalPage()").before("internal fun handleGroupImport(")
+        assertTrue(internalBack.contains("if (groupPage != null) hideGroupManagement() else permissionCenter?.back()"))
+        val registration = pluginManager.after("morphDelegate.attachPredictiveBack(").before("motionController.start(")
+        assertTrue(registration.contains("animateProgress = PredictiveBack.isSystemEnforced"))
+        assertTrue(registration.contains("HookEntry.PREF_PREDICTIVE_BACK_ENABLED"))
+
+        val delegate = SourceContract.read("ui/activity/ContainerMorphActivityDelegate.kt")
+        val attach = delegate.after("fun attachPredictiveBack(").before("fun installStretch(")
+        assertTrue(attach.contains("animateProgress: Boolean = true"))
+        assertTrue(attach.contains("if (animateProgress) controller.beginPredictiveBack()"))
+        assertTrue(attach.contains("if (animateProgress) controller.progressPredictiveBack("))
+        assertTrue(attach.contains("if (animateProgress) controller.cancelPredictiveBack()"))
+        assertTrue(attach.contains("override fun handleOnBackPressed() {\n                controller.commitBack()"))
+    }
 }

@@ -1,0 +1,378 @@
+package com.Bilibili_Innocent_Lab.xposedmodule.ui.activity
+
+import android.content.ContentValues
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.PointF
+import android.graphics.Rect
+import android.os.Build
+import android.os.SystemClock
+import android.provider.MediaStore
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.ViewGroup
+import android.widget.EditText
+import android.widget.TextView
+import androidx.test.core.app.ActivityScenario
+import androidx.test.espresso.Espresso.onView
+import androidx.test.espresso.action.ViewActions.click as espressoClick
+import androidx.test.espresso.assertion.ViewAssertions.matches
+import androidx.test.espresso.matcher.RootMatchers.isDialog
+import androidx.test.espresso.matcher.ViewMatchers.isChecked
+import androidx.test.espresso.matcher.ViewMatchers.isClickable
+import androidx.test.espresso.matcher.ViewMatchers.withId
+import androidx.test.espresso.matcher.ViewMatchers.withTagValue
+import androidx.test.espresso.matcher.ViewMatchers.withText
+import androidx.test.filters.SdkSuppress
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.Bilibili_Innocent_Lab.xposedmodule.R
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPackageVerifier
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.PluginRepository
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.group.PluginGroup
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.group.PluginGroupArchive
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.group.PluginGroupStore
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginInstallOptions
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.ui.PluginInstallPreviewDialog
+import com.Bilibili_Innocent_Lab.xposedmodule.settings.modulePreferences
+import com.Bilibili_Innocent_Lab.xposedmodule.settings.remote.RemoteHookConfigContract
+import com.Bilibili_Innocent_Lab.xposedmodule.settings.terms.UserTermsConsentStore
+import com.Bilibili_Innocent_Lab.xposedmodule.settings.terms.UserTermsDecision
+import com.bilab.plugin.api.model.PluginPermission
+import org.hamcrest.Matchers.allOf
+import org.hamcrest.Matchers.equalTo
+import org.hamcrest.Matchers.not
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+@RunWith(AndroidJUnit4::class)
+class PluginGroupLayoutInstrumentedTest {
+    @Test
+    fun installedGroupAndKeywordSearchStayInsideTheViewport() = withEmptyStore { context, repo, groups ->
+        for ((id, name) in fixtures) {
+            repo.installWithPolicy(bundle(id, name), hostVersionCode = 0L,
+                options = PluginInstallOptions(enableOnInstall = false)).getOrThrow()
+        }
+        val group = groups.importGroup(groupName, fixtures.map { it.first })
+        val alternateGroup = groups.create(alternateGroupName)
+
+        ActivityScenario.launch(PluginManagerActivity::class.java).use { scenario ->
+            step(scenario, "The installed group did not appear") { root ->
+                val groupHeading = visibleText(root, groupName) ?: return@step false
+                assertFits(root, groupHeading)
+                click(groupHeading)
+                true
+            }
+            step(scenario, "The expanded group did not show both members") { root ->
+                val first = visibleText(root, fixtures.first().second) ?: return@step false
+                val second = visibleText(root, fixtures.last().second) ?: return@step false
+                assertFits(root, first)
+                assertFits(root, second)
+                true
+            }
+            capture(context, "plugin-group-folder.png")
+            step(scenario, "Group management entry did not appear") { root ->
+                val entry = root.findViewById<View>(R.id.plugin_groups_entry)?.takeIf { it.isShown }
+                    ?: return@step false
+                assertFits(root, entry)
+                click(entry)
+                true
+            }
+            step(scenario, "Group search did not lay out") { root ->
+                val group = root.findViewById<View>(R.id.plugin_groups_content)?.takeIf { it.height > 0 }
+                    ?: return@step false
+                val search = root.findViewById<EditText>(R.id.plugin_groups_search)?.takeIf { it.isShown }
+                    ?: return@step false
+                val top = IntArray(2).also(group::getLocationOnScreen)[1]
+                val windowTop = IntArray(2).also(root::getLocationOnScreen)[1]
+                assertTrue("Group page must begin below the toolbar",
+                    top - windowTop in 0..(140 * root.resources.displayMetrics.density).toInt())
+                assertFits(root, search)
+                search.setText("Adapter")
+                true
+            }
+            step(scenario, "Keyword search did not expose the matching plugin") { root ->
+                val content = root.findViewById<View>(R.id.plugin_groups_content) ?: return@step false
+                val match = visibleText(content, fixtures.last().second) ?: return@step false
+                assertFits(root, match)
+                assertFalse(visibleText(content, fixtures.first().second) != null)
+                true
+            }
+            capture(context, "plugin-group-search.png")
+            step(scenario, "Group search did not clear") { root ->
+                val search = root.findViewById<EditText>(R.id.plugin_groups_search) ?: return@step false
+                search.setText("")
+                true
+            }
+            dragPlugin(scenario, fixtures.first().second, fixtures.last().second)
+            val ids = fixtures.map { it.first }
+            waitFor("The two plugins did not reorder") {
+                groups.readGroups().first { it.id == group.id }.pluginIds == ids.reversed()
+            }
+            dragPlugin(scenario, fixtures.first().second, alternateGroupName)
+            waitFor("The plugin did not move to the other group") {
+                groups.readGroups().first { it.id == alternateGroup.id }.pluginIds == listOf(ids.first())
+            }
+            lateinit var ungroupedLabel: String
+            lateinit var uninstallLabel: String
+            scenario.onActivity {
+                ungroupedLabel = it.getString(R.string.plugin_groups_ungrouped)
+                uninstallLabel = it.getString(R.string.plugin_groups_uninstall_all)
+            }
+            dragPlugin(scenario, fixtures.first().second, ungroupedLabel)
+            waitFor("The plugin did not move out of the group") {
+                groups.readGroups().all { ids.first() !in it.pluginIds }
+            }
+            scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+            var opening = false
+            step(scenario, "The installed group did not expose its uninstall action") { root ->
+                if (root.findViewById<View>(R.id.plugin_groups_content)?.isShown == true) return@step false
+                val uninstall = root.findViewById<View>(R.id.plugin_groups_folder_uninstall)?.takeIf { it.isShown }
+                if (uninstall == null) {
+                    if (opening) return@step false
+                    val heading = visibleText(root, groupName) ?: return@step false
+                    click(heading)
+                    opening = true
+                    return@step false
+                }
+                assertFits(root, uninstall)
+                click(uninstall)
+                true
+            }
+            onView(allOf(withText(uninstallLabel), isClickable())).inRoot(isDialog())
+                .perform(espressoClick())
+            waitFor("Group uninstall did not remove only its current member") {
+                repo.exportIndexDocument().entries.map { it.pluginId } == listOf(ids.first()) &&
+                    groups.readGroups().all { it.pluginIds.isEmpty() }
+            }
+        }
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = 29)
+    fun reviewAppliesBulkAndIndividualEnableChoices() = withEmptyStore { context, repo, groups ->
+        val workingDir = File(context.cacheDir, "plugin-group-layout-${SystemClock.elapsedRealtime()}").apply {
+            check(mkdir())
+        }
+        try {
+            val source = PluginRepository(File(workingDir, "source"))
+            for ((id, name) in fixtures) {
+                source.installWithPolicy(bundle(id, name), hostVersionCode = 0L,
+                    options = PluginInstallOptions(enableOnInstall = false)).getOrThrow()
+            }
+            val ids = fixtures.map { it.first }
+            val resolver = context.contentResolver
+            val downloads = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            val archive = checkNotNull(resolver.insert(downloads, ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, "${workingDir.name}.bilgroup")
+                put(MediaStore.MediaColumns.MIME_TYPE, "application/zip")
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }))
+            try {
+                checkNotNull(resolver.openOutputStream(archive)).use {
+                    PluginGroupArchive.export(PluginGroup("fixture", groupName, ids), source, it)
+                }
+                ActivityScenario.launch(PluginManagerActivity::class.java).use { scenario ->
+                    lateinit var permission: String
+                    scenario.onActivity {
+                        permission = PluginInstallPreviewDialog.permissionLabel(it, PluginPermission.L0_DATA_ONLY)
+                        it.handleGroupImport(archive)
+                    }
+                    waitFor("The group installation review did not finish loading") {
+                        runCatching { memberSwitch(ids.first()).check(matches(not(isChecked()))) }.isSuccess
+                    }
+                    val grantedLabels = ArrayList<View>()
+                    onView(withId(R.id.plugin_group_review)).inRoot(isDialog()).check { view, _ ->
+                        grantedLabels += descendants(checkNotNull(view)).filter(withText(permission)::matches).toList()
+                    }
+                    assertEquals(2, grantedLabels.size)
+                    onView(withId(R.id.plugin_group_enable_all)).inRoot(isDialog()).perform(espressoClick())
+                    ids.forEach { memberSwitch(it).check(matches(isChecked())) }
+                    onView(withId(R.id.plugin_group_disable_all)).inRoot(isDialog()).perform(espressoClick())
+                    ids.forEach { memberSwitch(it).check(matches(not(isChecked()))) }
+                    memberSwitch(ids.first()).perform(espressoClick())
+                    capture(context, "plugin-group-install.png")
+                    onView(withId(R.id.plugin_group_confirm_install)).inRoot(isDialog()).perform(espressoClick())
+
+                    waitFor("The installed group was not committed") {
+                        groups.readGroups().singleOrNull()?.pluginIds == ids
+                    }
+                    val byId = repo.exportIndexDocument().entries.associateBy { it.pluginId }
+                    assertEquals(ids.toSet(), byId.keys)
+                    assertTrue(byId.getValue(ids.first()).enabled)
+                    assertFalse(byId.getValue(ids.last()).enabled)
+                }
+            } finally {
+                resolver.delete(archive, null, null)
+            }
+        } finally {
+            workingDir.deleteRecursively()
+        }
+    }
+
+    private fun memberSwitch(id: String) = onView(
+        allOf(withId(R.id.plugin_group_member_enabled), withTagValue(equalTo<Any>(id)))
+    ).inRoot(isDialog())
+
+    private fun withEmptyStore(action: (Context, PluginRepository, PluginGroupStore) -> Unit) {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        assumeTrue("Requires a dedicated emulator",
+            InstrumentationRegistry.getArguments().getString("allowIsolatedSettingsWrites") == "true" &&
+                Build.HARDWARE in setOf("ranchu", "goldfish"))
+        val context = instrumentation.targetContext
+        val repo = PluginRepository.fromContext(context)
+        val groups = PluginGroupStore.fromContext(context)
+        assumeTrue("Requires an empty plugin store", repo.exportIndexDocument().entries.isEmpty() && groups.readGroups().isEmpty())
+        val preferences = context.getSharedPreferences(UserTermsConsentStore.PREF_FILE, Context.MODE_PRIVATE)
+        val before = preferences.all.filterKeys { it in consentKeys }
+        val modulePreferences = context.modulePreferences()
+        val digestKey = RemoteHookConfigContract.KEY_PLUGIN_INDEX_DIGEST
+        val digestBefore = modulePreferences.getString(digestKey, null)
+        try {
+            if (!UserTermsConsentStore.readOrInitialize(context).isAuthorized) {
+                assertTrue(UserTermsConsentStore.writeDecision(context, UserTermsDecision.ACCEPTED))
+            }
+            action(context, repo, groups)
+        } finally {
+            groups.readGroups().filter { it.name == groupName || it.name == alternateGroupName }.forEach { groups.remove(it.id) }
+            fixtures.forEach { (id, _) ->
+                if (repo.exportIndexDocument().entries.any { it.pluginId == id }) repo.uninstall(id)
+            }
+            assertTrue(modulePreferences.edit().putString(digestKey, digestBefore).commit())
+            val restore = preferences.edit()
+            for (key in consentKeys) when (val value = before[key]) {
+                is String -> restore.putString(key, value)
+                is Boolean -> restore.putBoolean(key, value)
+                is Int -> restore.putInt(key, value)
+                is Long -> restore.putLong(key, value)
+                else -> restore.remove(key)
+            }
+            assertTrue(restore.commit())
+        }
+    }
+
+    private fun step(scenario: ActivityScenario<PluginManagerActivity>, message: String, action: (View) -> Boolean) {
+        waitFor(message) {
+            var complete = false
+            scenario.onActivity { complete = action(it.window.decorView) }
+            complete
+        }
+    }
+
+    private fun waitFor(message: String, action: () -> Boolean) {
+        val deadline = SystemClock.elapsedRealtime() + 12_000L
+        do {
+            if (action()) return
+            SystemClock.sleep(50L)
+        } while (SystemClock.elapsedRealtime() < deadline)
+        throw AssertionError(message)
+    }
+
+    private fun dragPlugin(scenario: ActivityScenario<PluginManagerActivity>, plugin: String, destination: String) {
+        lateinit var start: PointF
+        var endY = 0f
+        step(scenario, "Drag handles did not lay out for $plugin and $destination") { root ->
+            val content = root.findViewById<View>(R.id.plugin_groups_content) ?: return@step false
+            val source = visibleText(content, plugin) ?: return@step false
+            val target = visibleText(content, destination) ?: return@step false
+            val handle = generateSequence<View>(source) { it.parent as? View }
+                .mapNotNull { it.findViewById<View>(R.id.plugin_groups_drag_handle) }.firstOrNull()
+                ?: return@step false
+            val sourceBounds = Rect()
+            val targetBounds = Rect()
+            if (!handle.isShown || !handle.getGlobalVisibleRect(sourceBounds) ||
+                !(target.parent?.parent as? View ?: target).getGlobalVisibleRect(targetBounds)
+            ) return@step false
+            start = PointF(sourceBounds.exactCenterX(), sourceBounds.exactCenterY())
+            val direction = if (targetBounds.exactCenterY() >= start.y) 1 else -1
+            endY = targetBounds.exactCenterY() + direction * targetBounds.height() / 4f
+            true
+        }
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        val down = SystemClock.uptimeMillis()
+        fun send(action: Int, y: Float) {
+            val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, start.x, y, 0)
+            event.source = InputDevice.SOURCE_TOUCHSCREEN
+            try {
+                assertTrue(automation.injectInputEvent(event, true))
+            } finally {
+                event.recycle()
+            }
+        }
+        send(MotionEvent.ACTION_DOWN, start.y)
+        SystemClock.sleep(ViewConfiguration.getLongPressTimeout().toLong() + 150L)
+        for (move in 1..16) {
+            send(MotionEvent.ACTION_MOVE, start.y + (endY - start.y) * move / 16f)
+            SystemClock.sleep(25L)
+        }
+        send(MotionEvent.ACTION_UP, endY)
+    }
+
+    private fun visibleText(root: View, value: String): TextView? = descendants(root)
+        .filterIsInstance<TextView>().firstOrNull { it.isShown && it.text.toString().contains(value) }
+
+    private fun descendants(view: View): Sequence<View> = sequence {
+        yield(view)
+        if (view is ViewGroup) {
+            for (position in 0 until view.childCount) yieldAll(descendants(view.getChildAt(position)))
+        }
+    }
+
+    private fun click(view: View) {
+        val target = generateSequence(view) { it.parent as? View }.first { it.isClickable && it.isEnabled }
+        assertTrue(target.performClick())
+    }
+
+    private fun assertFits(root: View, view: View) {
+        val outer = IntArray(2).also(root::getLocationOnScreen)
+        val inner = IntArray(2).also(view::getLocationOnScreen)
+        assertTrue("View is outside the horizontal viewport",
+            view.width > 0 && inner[0] >= outer[0] && inner[0] + view.width <= outer[0] + root.width)
+    }
+
+    private fun capture(context: Context, fileName: String) {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        SystemClock.sleep(360L)
+        instrumentation.waitForIdleSync()
+        val screenshot = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
+        File(context.cacheDir, fileName).outputStream().use {
+            assertTrue(screenshot.compress(Bitmap.CompressFormat.PNG, 100, it))
+        }
+        screenshot.recycle()
+    }
+
+    private fun bundle(id: String, name: String): ByteArray = ByteArrayOutputStream().also { output ->
+        ZipOutputStream(output).use { zip ->
+            zip.putNextEntry(ZipEntry(BilpPackageVerifier.ENTRY_MANIFEST))
+            zip.write("""
+                {"id":"$id","versionCode":1,"versionName":"1.0","displayName":"$name",
+                 "tier":"DECLARATIVE_BUNDLE","minApiLevel":1,"maxApiLevel":1,
+                 "minHostVersionCode":0,"permissions":["L0_DATA_ONLY"]}
+            """.trimIndent().toByteArray())
+            zip.closeEntry()
+        }
+    }.toByteArray()
+
+    private companion object {
+        const val groupName = "Playback Layout Suite"
+        const val alternateGroupName = "Alternate Layout Suite"
+        val fixtures = listOf(
+            "com.bilab.test.groups.audio" to "Audio Layout Fixture",
+            "com.bilab.test.groups.frame" to "Frame Adapter Fixture"
+        )
+        val consentKeys = with(UserTermsConsentStore) {
+            listOf(KEY_DECISION, KEY_TERMS_VERSION, KEY_CONSENT_REVISION, KEY_PENDING_ACCEPTANCE,
+                KEY_PENDING_TERMS_VERSION, KEY_PENDING_REVISION, KEY_PENDING_PREVIOUS_DECISION)
+        }
+    }
+}

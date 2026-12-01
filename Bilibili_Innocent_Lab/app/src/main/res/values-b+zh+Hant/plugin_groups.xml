@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="plugin_groups_title">外掛程式群組管理</string>
+    <string name="plugin_groups_entry_summary">為已安裝的外掛程式分組與排序</string>
+    <string name="plugin_groups_create">新增群組</string>
+    <string name="plugin_groups_import">匯入群組</string>
+    <string name="plugin_groups_export">匯出群組</string>
+    <string name="plugin_groups_search">搜尋外掛程式或群組</string>
+    <string name="plugin_groups_ungrouped">未分組</string>
+    <string name="plugin_groups_loading">正在讀取群組…</string>
+    <string name="plugin_groups_load_failed">無法讀取群組。重新開啟此頁即可重試。</string>
+    <string name="plugin_groups_working">正在儲存變更…</string>
+    <string name="plugin_groups_no_matches">沒有相符的外掛程式或群組</string>
+    <string name="plugin_groups_clear_search_to_drag">清除搜尋後即可拖曳。</string>
+    <string name="plugin_groups_drag_hint">長按把手排序，將外掛程式拖到群組名稱上可變更歸屬。</string>
+    <string name="plugin_groups_drag_handle">≡</string>
+    <string name="plugin_groups_edit_failed">無法儲存群組變更。</string>
+    <string name="plugin_groups_empty">此群組沒有已安裝的外掛程式。</string>
+    <string name="plugin_groups_rename">重新命名群組</string>
+    <string name="plugin_groups_move_to">將 %1$s 移至群組</string>
+    <string name="plugin_groups_move_up">上移</string>
+    <string name="plugin_groups_move_down">下移</string>
+    <string name="plugin_groups_dissolve">解散群組</string>
+    <string name="plugin_groups_dissolve_confirm">解散 %1$s？群組中的外掛程式會移到未分組並保留安裝。</string>
+    <string name="plugin_groups_enable_all">批次啟用</string>
+    <string name="plugin_groups_enable_confirm">啟用 %1$s 中已獲授權的外掛程式？群組有 %2$d 個已安裝的外掛程式。重新啟動嗶哩嗶哩後生效。</string>
+    <string name="plugin_groups_disable_all">批次停用</string>
+    <string name="plugin_groups_disable_confirm">停用 %1$s 中的外掛程式？群組有 %2$d 個已安裝的外掛程式。重新啟動嗶哩嗶哩後生效。</string>
+    <string name="plugin_groups_uninstall_all">批次解除安裝群組外掛程式</string>
+    <string name="plugin_groups_uninstall_confirm">解除安裝 %1$s 中已安裝的 %2$d 個外掛程式？群組本身會保留。</string>
+    <string name="plugin_groups_name">群組名稱</string>
+    <string name="plugin_groups_name_required">請輸入群組名稱。</string>
+    <string name="plugin_groups_save">儲存</string>
+    <string name="plugin_groups_batch_result">已變更 %1$d 項，略過 %2$d 項</string>
+    <string name="plugin_groups_batch_sync_failed">已變更 %1$d 項，略過 %2$d 項。未能同步至宿主。</string>
+    <string name="plugin_groups_batch_stale">群組或安裝套件已有變動。請查看目前清單後重試。</string>
+    <string name="plugin_groups_picker_failed">無法開啟檔案選擇器。</string>
+    <string name="plugin_groups_expanded">已展開</string>
+    <string name="plugin_groups_collapsed">已收合</string>
+    <plurals name="plugin_groups_count">
+        <item quantity="other">%d 個外掛程式</item>
+    </plurals>
+    <string name="plugin_groups_manage_row">管理</string>
+    <string name="plugin_groups_move_row">移動</string>
+    <string name="plugin_groups_manage_named">管理 %1$s</string>
+    <string name="plugin_groups_move_named">移動 %1$s</string>
+    <string name="plugin_groups_uninstall_folder">全部解除安裝</string>
+    <string name="plugin_groups_member_quarantined">外掛程式已隔離</string>
+    <string name="plugin_groups_members_cleanup_failed">已變更 %1$d 項，略過 %2$d 項。無法清除群組歸屬。</string>
+    <string name="plugin_groups_single_cleanup_failed">外掛程式已解除安裝，但無法清除其群組歸屬。</string>
+</resources>

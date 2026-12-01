@@ -17,6 +17,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.graphics.ColorUtils
 import com.Bilibili_Innocent_Lab.xposedmodule.R
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.PluginIndexEntry
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginInstallPreview
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginInstallRejectReason
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginInstallUserDecision
@@ -394,6 +395,41 @@ internal object PluginInstallPreviewDialog {
         )
     }
 
+    fun confirmInstalledPermissions(
+        host: PluginModalHost,
+        entry: PluginIndexEntry,
+        displayName: String,
+        parentDialog: Dialog?,
+        onConfirm: () -> Unit,
+        onCancel: () -> Unit,
+        actionLabel: String? = null,
+        actionDescription: String? = null
+    ) {
+        val lang = strings(host.activity)
+        val permissions = entry.permissions.sortedBy { it.ordinal }.joinToString("\n", transform = lang::permissionLabel)
+        val label = actionLabel ?: lang.authorizeAction
+        showConfirmAction(
+            host = host,
+            title = label,
+            message = buildString {
+                append(displayName).append(" · v").append(entry.versionName).append('\n')
+                append(entry.pluginId).append("\n\n")
+                append(lang.permissionsSectionTitle).append('\n')
+                append(permissions.ifEmpty { lang.noPermissions }).append("\n\n")
+                append(lang.packageShaPrefix).append(entry.packageSha256)
+                if (actionDescription != null) append("\n\n").append(actionDescription)
+            },
+            confirmLabel = label,
+            cancelLabel = lang.cancelAction,
+            onConfirm = onConfirm,
+            onCancel = onCancel,
+            parentDialog = parentDialog
+        )
+    }
+
+    fun permissionLabel(context: Context, permission: PluginPermission): String =
+        strings(context).permissionLabel(permission)
+
     fun showConfirmAction(
         host: PluginModalHost,
         title: String,
@@ -402,14 +438,15 @@ internal object PluginInstallPreviewDialog {
         cancelLabel: String,
         onConfirm: () -> Unit,
         onCancel: () -> Unit,
-        coverBounds: SettingsBackupMotionRect? = null
+        coverBounds: SettingsBackupMotionRect? = null,
+        parentDialog: Dialog? = null
     ) {
         val activity = host.activity
         if (activity.isFinishing || activity.isDestroyed) {
             onCancel()
             return
         }
-        if (coverBounds == null) {
+        if (coverBounds == null && parentDialog == null) {
             host.currentActiveDialog()?.dismiss()
         }
 
@@ -464,7 +501,7 @@ internal object PluginInstallPreviewDialog {
             coverBounds = coverBounds,
             onDismissCleanup = {
                 if (host.currentActiveDialog() === dialog) {
-                    host.onActiveDialogChanged(null)
+                    host.onActiveDialogChanged(parentDialog?.takeIf { it.isShowing })
                 }
                 if (!handled) {
                     handled = true
@@ -675,6 +712,7 @@ internal object PluginInstallPreviewDialog {
         val allowMigrationToggle: String
         val cancelAction: String
         val installOnlyAction: String
+        val authorizeAction: String
         val installEnableAction: String
 
         fun tierLabel(tier: PluginTier): String
@@ -703,6 +741,7 @@ internal object PluginInstallPreviewDialog {
             override val allowMigrationToggle = "允许切换签名者或分级迁移（将重置旧授权状态）"
             override val cancelAction = "取消"
             override val installOnlyAction = "仅安装"
+            override val authorizeAction = "授权并启用"
             override val installEnableAction = "安装并启用"
 
             override fun tierLabel(tier: PluginTier) = when (tier) {
@@ -711,7 +750,7 @@ internal object PluginInstallPreviewDialog {
             }
 
             override fun upgradeSummary(oldVer: String, newVer: Int, addedPermissions: Int) =
-                "版本升级：v$oldVer -> v$newVer · 新增权限：$addedPermissions 项"
+                "版本升级：v$oldVer -> v$newVer · 待授权权限：$addedPermissions 项"
 
             override fun permissionLabel(permission: PluginPermission) = when (permission) {
                 PluginPermission.L0_DATA_ONLY -> "L0 · 被动声明（内容规则 / 主题）"
@@ -756,6 +795,7 @@ internal object PluginInstallPreviewDialog {
             override val allowMigrationToggle = "允許切換簽章者或分級遷移（將重設舊授權）"
             override val cancelAction = "取消"
             override val installOnlyAction = "僅安裝"
+            override val authorizeAction = "授權並啟用"
             override val installEnableAction = "安裝並啟用"
 
             override fun tierLabel(tier: PluginTier) = when (tier) {
@@ -764,7 +804,7 @@ internal object PluginInstallPreviewDialog {
             }
 
             override fun upgradeSummary(oldVer: String, newVer: Int, addedPermissions: Int) =
-                "版本升級：v$oldVer -> v$newVer · 新增權限：$addedPermissions 項"
+                "版本升級：v$oldVer -> v$newVer · 待授權權限：$addedPermissions 項"
 
             override fun permissionLabel(permission: PluginPermission) = when (permission) {
                 PluginPermission.L0_DATA_ONLY -> "L0 · 被動宣告（規則／主題）"
@@ -809,6 +849,7 @@ internal object PluginInstallPreviewDialog {
             override val allowMigrationToggle = "Allow signer/tier identity migration (resets previous grants)"
             override val cancelAction = "Cancel"
             override val installOnlyAction = "Install Only"
+            override val authorizeAction = "Authorize and enable"
             override val installEnableAction = "Install & Enable"
 
             override fun tierLabel(tier: PluginTier) = when (tier) {
@@ -817,7 +858,7 @@ internal object PluginInstallPreviewDialog {
             }
 
             override fun upgradeSummary(oldVer: String, newVer: Int, addedPermissions: Int) =
-                "Upgrade: v$oldVer -> v$newVer · New permissions: $addedPermissions"
+                "Upgrade: v$oldVer -> v$newVer · Permissions to authorize: $addedPermissions"
 
             override fun permissionLabel(permission: PluginPermission) = when (permission) {
                 PluginPermission.L0_DATA_ONLY -> "L0 · Passive declaration (rules / theme)"

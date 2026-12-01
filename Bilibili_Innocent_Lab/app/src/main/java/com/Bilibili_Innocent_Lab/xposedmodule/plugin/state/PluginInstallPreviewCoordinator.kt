@@ -121,7 +121,9 @@ internal object PluginInstallPreviewCoordinator {
         decision: PluginInstallUserDecision,
         allowIdentityMigration: Boolean = false,
         repo: PluginRepository,
-        apiLevel: Int = PluginApiVersion.CURRENT_API_LEVEL
+        apiLevel: Int = PluginApiVersion.CURRENT_API_LEVEL,
+        expectedPackageSha256: String? = null,
+        onPackageInstalled: (PluginInstallOutcome) -> Unit = {}
     ): Result<PluginInstallOutcome?> = runCatching {
         if (decision == PluginInstallUserDecision.CANCEL) return@runCatching null
         val authorize = decision == PluginInstallUserDecision.INSTALL_AND_AUTHORIZE
@@ -133,10 +135,14 @@ internal object PluginInstallPreviewCoordinator {
                 allowIdentityMigration = allowIdentityMigration,
                 autoGrantUpgradePermissions = authorize
             ),
-            apiLevel = apiLevel
+            apiLevel = apiLevel,
+            expectedPackageSha256 = expectedPackageSha256
         ).getOrThrow()
+        onPackageInstalled(outcome)
         if (authorize && !outcome.enabledAfterAction) {
-            repo.authorizeAndEnable(outcome.pluginId, hostVersionCode, apiLevel).getOrThrow()
+            repo.authorizeAndEnable(
+                outcome.pluginId, hostVersionCode, apiLevel, expectedPackageSha256 = outcome.packageSha256
+            ).getOrThrow()
             outcome.copy(enabledAfterAction = true, requiresReauthorization = false)
         } else {
             outcome
@@ -152,17 +158,7 @@ internal object PluginInstallPreviewCoordinator {
         val verifiedSigner = bundle.verifiedPublicKeySha256?.lowercase(Locale.ROOT)
         val indexDoc = repo.exportIndexDocument()
         val existing: PluginIndexEntry? = indexDoc.entries.firstOrNull { it.pluginId == pluginId }
-        val existingGrant = repo.grantStore().grantFor(pluginId)
-            ?: existing?.let {
-                PluginPermissionGrantRecord(
-                    pluginId = pluginId,
-                    versionCode = it.versionCode,
-                    packageSha256 = it.packageSha256,
-                    tier = it.tier,
-                    verifiedSignerSha256 = it.publicKeySha256?.lowercase(Locale.ROOT),
-                    grantedPermissions = PluginGrantStore.expandPermissionClosure(it.permissions)
-                )
-            }
+        val existingGrant = repo.grantStore().grantFor(pluginId) ?: PluginRepository.legacyGrantFor(existing)
         val diff = if (existing != null) {
             PluginGrantStore.computeUpgradeDiff(existingGrant, manifest, verifiedSigner)
         } else {
