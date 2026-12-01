@@ -59,6 +59,12 @@ class CoreSettingsSchemaTest {
 
     @Test
     fun `plugin setting key space enforces strict namespace isolation`() {
+        val parent = PluginSettingKeySpace.keyFor("com.bilab", "filter.enabled")
+        val child = PluginSettingKeySpace.keyFor("com.bilab.filter", "enabled")
+        assertFalse(parent == child)
+        assertFalse(PluginSettingKeySpace.belongsToPlugin(child, "com.bilab"))
+        assertFalse(PluginSettingKeySpace.belongsToPlugin(parent, "com.bilab.filter"))
+        assertEquals(parent, PluginSettingKeySpace.requireIsolatedKey("com.bilab", child))
         assertEquals("plg.", PluginSettingKeySpace.PREFIX)
         val key = PluginSettingKeySpace.keyFor("com.bilab.filter", "enabled")
         assertEquals("plg.com.bilab.filter.enabled", key)

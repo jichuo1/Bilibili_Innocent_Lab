@@ -38,6 +38,7 @@ class DefaultApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        com.Bilibili_Innocent_Lab.xposedmodule.plugin.settings.migrateLegacyPluginSettings(this)
         LumenEngine.configure(
             LumenEngineConfig(
                 LumenStorageNames(

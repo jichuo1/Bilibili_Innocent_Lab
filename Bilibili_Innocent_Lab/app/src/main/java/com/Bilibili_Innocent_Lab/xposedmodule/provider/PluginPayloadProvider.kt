@@ -46,7 +46,7 @@ class PluginPayloadProvider : ContentProvider() {
         const val COLUMN_REVISION = "revision"
         const val COLUMN_SETTINGS_JSON = "settings_json"
         const val COLUMN_MODEL_INDEX_JSON = "model_index_json"
-        const val SETTINGS_PREFS_NAME = "plugin_settings"
+        const val SETTINGS_PREFS_NAME = "plugin_settings_v2"
 
         val INDEX_URI: Uri = "content://$AUTHORITY/$PATH_INDEX".toUri()
         val PACKAGE_URI: Uri = "content://$AUTHORITY/$PATH_PACKAGE".toUri()

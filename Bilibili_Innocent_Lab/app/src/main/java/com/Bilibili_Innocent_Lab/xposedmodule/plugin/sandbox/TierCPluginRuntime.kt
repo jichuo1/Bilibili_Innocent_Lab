@@ -259,7 +259,7 @@ internal class PluginHostContextImpl(
         get() = rejectedSettingsReads.get()
 
     fun resolveSettingsReadAllowed(key: String): Boolean =
-        PluginSettingKeySpace.belongsToPlugin(key, pluginId)
+        runCatching { PluginSettingKeySpace.requireIsolatedKey(pluginId, key) }.isSuccess
 
     override fun isPermissionGranted(permission: PluginPermission): Boolean =
         manifest.permissions.any { it.includes(permission) }
@@ -281,7 +281,7 @@ internal class PluginHostContextImpl(
             rejectedSettingsReads.incrementAndGet()
             return defaultValue
         }
-        return settingsReader.getBoolean(key, defaultValue)
+        return settingsReader.getBoolean(PluginSettingKeySpace.requireIsolatedKey(pluginId, key), defaultValue)
     }
 
     override fun readSettingInt(key: String, defaultValue: Int): Int {
@@ -289,7 +289,7 @@ internal class PluginHostContextImpl(
             rejectedSettingsReads.incrementAndGet()
             return defaultValue
         }
-        return settingsReader.getInt(key, defaultValue)
+        return settingsReader.getInt(PluginSettingKeySpace.requireIsolatedKey(pluginId, key), defaultValue)
     }
 
     override fun readSettingString(key: String, defaultValue: String): String {
@@ -297,7 +297,7 @@ internal class PluginHostContextImpl(
             rejectedSettingsReads.incrementAndGet()
             return defaultValue
         }
-        return settingsReader.getString(key, defaultValue)
+        return settingsReader.getString(PluginSettingKeySpace.requireIsolatedKey(pluginId, key), defaultValue)
     }
 
     override fun registerContentFilter(extension: ContentFilterExtension): AutoCloseable {

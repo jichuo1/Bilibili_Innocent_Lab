@@ -128,7 +128,7 @@ object PluginSettingKeySpace {
     fun keyFor(pluginId: String, localKey: String): String {
         require(isValidPluginId(pluginId)) { "Invalid pluginId: '$pluginId'" }
         require(isValidLocalKey(localKey)) { "Invalid localKey: '$localKey'" }
-        return "$PREFIX$pluginId.$localKey"
+        return "$PREFIX$pluginId." + localKey.replace('.', '%')
     }
 
     fun belongsToPlugin(key: String, pluginId: String): Boolean {
@@ -136,14 +136,14 @@ object PluginSettingKeySpace {
         val expectedPrefix = "$PREFIX$pluginId."
         if (!key.startsWith(expectedPrefix)) return false
         val localPart = key.substring(expectedPrefix.length)
-        return isValidLocalKey(localPart)
+        return '.' !in localPart && isValidLocalKey(localPart.replace('%', '.'))
     }
 
     fun requireIsolatedKey(pluginId: String, key: String): String {
-        require(belongsToPlugin(key, pluginId)) {
-            "Key '$key' is outside isolated namespace '$PREFIX$pluginId.'"
-        }
-        return key
+        if (belongsToPlugin(key, pluginId)) return key
+        val prefix = "$PREFIX$pluginId."
+        require(key.startsWith(prefix)) { "Key '$key' is outside namespace '$prefix'" }
+        return keyFor(pluginId, key.removePrefix(prefix))
     }
 
     private fun isValidPluginId(pluginId: String): Boolean =
