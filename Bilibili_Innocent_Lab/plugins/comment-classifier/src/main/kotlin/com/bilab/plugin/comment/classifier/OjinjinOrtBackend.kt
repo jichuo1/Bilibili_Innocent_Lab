@@ -141,8 +141,7 @@ internal class OjinjinOrtBackend(
         val cascadeFile = File(dir, "model_cascade_int8.onnx").takeIf { it.isFile }
         fun session(file: File) = lazy {
             val workers = when {
-                shareCascadeWorkers && (key == "ojinjin_pro" && file == modelFile ||
-                    key == "ojinjin_nano" && file == (cascadeFile ?: modelFile)) -> OrtWorkers.SHARED_CASCADE
+                shareCascadeWorkers -> OrtWorkers.SHARED_CASCADE
                 intraOpThreads > 1 -> OrtWorkers.PRIVATE_BOUNDED_SPIN
                 else -> OrtWorkers.PRIVATE_SLEEPING
             }

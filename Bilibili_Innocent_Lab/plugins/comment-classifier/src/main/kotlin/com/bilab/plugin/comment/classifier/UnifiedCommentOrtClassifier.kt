@@ -142,7 +142,7 @@ internal class UnifiedCommentOrtClassifier(
             OrtEnvironment.ThreadingOptions().use { options ->
                 options.setGlobalIntraOpNumThreads(CASCADE_THREADS)
                 options.setGlobalInterOpNumThreads(1)
-                options.setGlobalSpinControl(true)
+                options.setGlobalSpinControl(false)
                 try {
                     OrtEnvironment.getEnvironment(OrtLoggingLevel.ORT_LOGGING_LEVEL_WARNING, "comment-classifier", options)
                 } catch (_: IllegalStateException) {

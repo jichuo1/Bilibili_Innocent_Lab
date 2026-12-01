@@ -983,6 +983,124 @@ class CommentClassifierPluginProviderTest {
         assertEquals("9.47 MB · MeguvizCAC v0.3.0", cacRemote.subtitle)
     }
 
+    @Test
+    fun modeSwitchAcrossDifferentThreadBudgetsOnEightCoreDeviceInvalidatesReadinessAndRebuilds() {
+        val signer = createEcdsaKeyPair("provider-threads")
+        val registry = TrustedSignerRegistry(listOf(signer.signer))
+        val pkgFile = tempFolder.newFile("classifier-threads.bilp")
+        val elf64 = TestElf16KbBuilder.buildElf64(16384L)
+        writeV2Package(
+            target = pkgFile,
+            pluginId = OFFICIAL_COMMENT_CLASSIFIER_PLUGIN_ID,
+            signer = signer.signer,
+            privateKey = signer.privateKey,
+            payloadSpecs = listOf(
+                "payloads/$CAPABILITY_CLASSIFIER_RUNTIME/classes.dex" to
+                    Triple(CAPABILITY_CLASSIFIER_RUNTIME, null to BilpPayloadKind.DEX, byteArrayOf(0x64, 0x65, 0x78, 0x0a, 0x30, 0x33, 0x35, 0x00)),
+                "payloads/$CAPABILITY_CLASSIFIER_RUNTIME/arm64-v8a/libonnxruntime.so" to
+                    Triple(CAPABILITY_CLASSIFIER_RUNTIME, "arm64-v8a" to BilpPayloadKind.NATIVE_LIB, elf64),
+                "payloads/$CAPABILITY_CLASSIFIER_RUNTIME/arm64-v8a/libonnxruntime4j_jni.so" to
+                    Triple(CAPABILITY_CLASSIFIER_RUNTIME, "arm64-v8a" to BilpPayloadKind.NATIVE_LIB, elf64)
+            )
+        )
+        val bundle = BilpPackageVerifier.verify(pkgFile, HOST_VERSION, registry)
+
+        val nanoZip = buildZipBytes(
+            mapOf("vocab.txt" to "[PAD]\n[UNK]\n".toByteArray(), "model_int8.onnx" to byteArrayOf(1, 2, 3))
+        )
+        val customZip = buildZipBytes(
+            mapOf(
+                "manifest.json" to """{"name":"Custom","prelude_file":"prelude.onnx","core_file":"core_step.onnx"}""".toByteArray(),
+                "vocab.txt" to "[PAD]\n[UNK]\n".toByteArray(),
+                "prelude.onnx" to byteArrayOf(4, 5),
+                "core_step.onnx" to byteArrayOf(6, 7)
+            )
+        )
+        val indexJson = JSONObject()
+            .put("schemaVersion", 1)
+            .put(
+                "models",
+                JSONArray()
+                    .put(
+                        JSONObject()
+                            .put("id", "ojinjin_nano")
+                            .put("sizeBytes", nanoZip.size.toLong())
+                            .put("sha256", sha256Hex(nanoZip))
+                            .put("displayName", "Ojinjin Nano")
+                            .put("formatHint", "ojinjin")
+                            .put("repoId", "ojinjinnet")
+                            .put("versionTag", "v1.5.0")
+                            .put("roleHint", "ojinjin_nano")
+                    )
+                    .put(
+                        JSONObject()
+                            .put("id", "custom_local")
+                            .put("sizeBytes", customZip.size.toLong())
+                            .put("sha256", sha256Hex(customZip))
+                            .put("displayName", "Custom Local")
+                            .put("formatHint", "cac_v03")
+                    )
+            )
+            .toString()
+        val source = object : CommentModelSource {
+            override fun fetchModelIndexJson(): String = indexJson
+            override fun openModelZip(modelId: String) = when (modelId) {
+                "ojinjin_nano" -> java.io.ByteArrayInputStream(nanoZip)
+                "custom_local" -> java.io.ByteArrayInputStream(customZip)
+                else -> null
+            }
+        }
+
+        val cacheRoot = tempFolder.newFolder("provider_threads_cache")
+        var loaderOpens = 0
+        val advertisedModes = setOf(
+            OjinjinEngineMode.NANO.id,
+            "ojinjin_nano",
+            OjinjinEngineMode.CUSTOM_LOCAL.id
+        )
+        val provider = BilpCommentClassifierPluginProvider(
+            bundle = bundle,
+            packageFile = pkgFile,
+            pluginCacheRoot = cacheRoot,
+            enforcePosixPermissions = false,
+            availableProcessors = 8,
+            intraOpThreads = null,
+            modelSourceLookup = { source },
+            classifierLoader = { _, _, _ ->
+                loaderOpens++
+                object : PluginCommentClassifier {
+                    override fun availableModes(): Set<String> = advertisedModes
+                    override fun predictBatch(texts: List<String>, mode: String): PluginCommentBatchScore =
+                        PluginCommentBatchScore(
+                            logits = FloatArray(texts.size),
+                            usedTiers = Array(texts.size) { mode },
+                            escalatedCount = 0
+                        )
+                }
+            }
+        )
+
+        assertEquals(4, defaultClassifierThreads(OjinjinEngineMode.NANO, 8))
+        assertEquals(2, defaultClassifierThreads(OjinjinEngineMode.CUSTOM_LOCAL, 8))
+
+        assertEquals(
+            CommentClassifierProviderState.READY,
+            provider.prepareForMode(OjinjinEngineMode.NANO, cacheRoot, "arm64-v8a")
+        )
+        assertTrue(provider.isReadyFor(OjinjinEngineMode.NANO))
+        assertEquals(1, loaderOpens)
+        // Switching to a 2-thread mode after 4-thread Ojinjin init must not hit stale fast-path readiness.
+        assertFalse(provider.isReadyFor(OjinjinEngineMode.CUSTOM_LOCAL))
+
+        assertEquals(
+            CommentClassifierProviderState.READY,
+            provider.prepareForMode(OjinjinEngineMode.CUSTOM_LOCAL, cacheRoot, "arm64-v8a")
+        )
+        assertEquals(2, loaderOpens)
+        assertTrue(provider.isReadyFor(OjinjinEngineMode.CUSTOM_LOCAL))
+        assertFalse(provider.isReadyFor(OjinjinEngineMode.NANO))
+    }
+
     private companion object {
         const val HOST_VERSION = 9_210_000L
     }

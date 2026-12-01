@@ -250,7 +250,8 @@ internal class BilpCommentClassifierPluginProvider(
     private val dexStagingRoot: File? = null,
     private val intraOpThreads: Int? = null,
     private val modelSourceLookup: () -> CommentModelSource? = CommentModelSourceBridge::activeSource,
-    private val classifierLoader: ((MaterializeResult, File?, Map<String, File>) -> PluginCommentClassifier)? = null
+    private val classifierLoader: ((MaterializeResult, File?, Map<String, File>) -> PluginCommentClassifier)? = null,
+    private val availableProcessors: Int = Runtime.getRuntime().availableProcessors()
 ) : CommentClassifierPluginProvider {
 
     private val lock = Any()
@@ -275,17 +276,21 @@ internal class BilpCommentClassifierPluginProvider(
 
     @Volatile
     private var activeClassifier: PluginCommentClassifier? = null
+    @Volatile
     private var activeThreadCount = 0
-    private val availableProcessors = Runtime.getRuntime().availableProcessors()
 
     override val state: CommentClassifierProviderState
         get() = currentState
 
     override fun isReadyFor(mode: OjinjinEngineMode): Boolean {
         if (!enabled || restartLocked || mode == OjinjinEngineMode.RULES_ONLY) return false
+        val expectedThreads = threadsFor(mode)
+        if (activeClassifier == null || currentState != CommentClassifierProviderState.READY || activeThreadCount != expectedThreads) {
+            return false
+        }
         synchronized(lock) {
             val cls = activeClassifier ?: return false
-            if (currentState != CommentClassifierProviderState.READY || activeThreadCount != threadsFor(mode)) return false
+            if (currentState != CommentClassifierProviderState.READY || activeThreadCount != expectedThreads) return false
             val requiredSlots = preparedModeSlots[mode.id] ?: mode.requiredModelIds().toSet()
             return requiredSlots.isNotEmpty() &&
                 requiredSlots.all { it in preparedModelDirs } &&
@@ -432,8 +437,8 @@ internal class BilpCommentClassifierPluginProvider(
                     factory.open(nativeDir, snapshotDirs, threadCount)
                 }
                 val previous = activeClassifier
-                activeClassifier = created
                 activeThreadCount = threadCount
+                activeClassifier = created
                 if (previous != null && previous !== created) {
                     runCatching { previous.close() }
                 }
