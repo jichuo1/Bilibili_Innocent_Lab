@@ -79,7 +79,8 @@ class FrameNativeRuntimeTest {
     private fun writeStoredApk(target: File, entryName: String, payload: ByteArray, alignment: Int) {
         val nameBytesLen = entryName.toByteArray(Charsets.UTF_8).size
         val baseHeader = 30 + nameBytesLen
-        val extraLen = if (alignment > 1) (alignment - (baseHeader % alignment)) % alignment else 0
+        // Android's ZIP alignment field stores the ID, data length and alignment as 16-bit values.
+        val padding = (alignment - (baseHeader + 6) % alignment) % alignment
         val crc = CRC32().apply { update(payload) }.value
         ZipOutputStream(FileOutputStream(target)).use { zos ->
             val entry = ZipEntry(entryName).apply {
@@ -87,7 +88,11 @@ class FrameNativeRuntimeTest {
                 size = payload.size.toLong()
                 compressedSize = payload.size.toLong()
                 this.crc = crc
-                if (extraLen > 0) extra = ByteArray(extraLen)
+                extra = ByteBuffer.allocate(6 + padding).order(ByteOrder.LITTLE_ENDIAN)
+                    .putShort(0xd935.toShort())
+                    .putShort((2 + padding).toShort())
+                    .putShort(alignment.toShort())
+                    .array()
             }
             zos.putNextEntry(entry)
             zos.write(payload)
@@ -193,7 +198,7 @@ class FrameNativeRuntimeTest {
         val unalignedSplit = File(tempDir, "split_unaligned.apk")
         writeStoredApk(unalignedSplit, "lib/arm64-v8a/libbad_align.so", minimalElf64(16384L), alignment = 4)
         ModuleNativeLoader.registerModuleApk(baseApk.path, libDir.path, arrayOf(unalignedSplit.path))
-        assertThrows(UnsatisfiedLinkError::class.java) {
+        val alignmentError = assertThrows(UnsatisfiedLinkError::class.java) {
             ModuleNativeLoader.loadWith(
                 name = "bad_align",
                 loadLibrary = { throw UnsatisfiedLinkError("not extracted") },
@@ -202,6 +207,11 @@ class FrameNativeRuntimeTest {
                 runtimePageSize = 16384L
             )
         }
+
+        assertEquals(
+            "APK native entry failed 16KB/4KB check: ${unalignedSplit.canonicalPath}!/lib/arm64-v8a/libbad_align.so",
+            alignmentError.message
+        )
 
         // Canonical APK fallback and missing APK failure preservation.
         ModuleNativeLoader.clearRegisteredApkForTest()
