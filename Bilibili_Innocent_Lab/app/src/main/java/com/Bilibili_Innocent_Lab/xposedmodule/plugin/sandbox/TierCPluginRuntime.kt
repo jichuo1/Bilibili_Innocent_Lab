@@ -1256,7 +1256,7 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
                     override fun resolvedPoint(pointId: String): ResolvedMemberRef? {
                         if (!isActive || pointId !in spec.pointIds) return null
                         val registrar = hookRegistrar ?: return null
-                        return hostPoints.issueOpaqueMemberRef(registrar, capabilityId, pointId)
+                        return hostPoints.issueOpaqueMemberRef(registrar, capabilityId, pointId, accessMode) { isActive }
                     }
 
                     override fun resolvedField(fieldId: String): ResolvedFieldRef? {

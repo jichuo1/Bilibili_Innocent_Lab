@@ -6,6 +6,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.PointFamily
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.HostResolvedFieldRef
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.HostResolvedMemberRef
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.SandboxedPluginHookRegistrar
+import com.bilab.plugin.api.model.PluginCapabilityAccessMode
 import com.bilab.plugin.api.model.PluginCapabilityFailureReason
 import com.bilab.plugin.api.model.PluginProcessScope
 import java.lang.reflect.Executable
@@ -141,7 +142,9 @@ internal class HostPointSnapshot(
     fun issueOpaqueMemberRef(
         registrar: SandboxedPluginHookRegistrar,
         capabilityId: String,
-        pointId: String
+        pointId: String,
+        accessMode: PluginCapabilityAccessMode = PluginCapabilityAccessMode.OBSERVE,
+        leaseActive: () -> Boolean = { true }
     ): HostResolvedMemberRef? {
         val capSpec = HostCapabilityCatalog.spec(capabilityId) ?: return null
         if (pointId !in capSpec.pointIds) return null
@@ -150,7 +153,9 @@ internal class HostPointSnapshot(
             if (readinessOf(family) != FamilyReadiness.READY) return null
         }
         val executable = resolvedMembers[pointId] ?: return null
-        return registrar.issueMemberRef(executable)
+        if (accessMode !in pointSpec.allowedModes || !leaseActive()) return null
+        return registrar.issueMemberRef(executable, accessMode, leaseActive,
+            orderedWrites = pointSpec.writerPolicy == HookPointWriterPolicy.ORDERED_CHAIN)
     }
 
     fun issueOpaqueFieldRef(
