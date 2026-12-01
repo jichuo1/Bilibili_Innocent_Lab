@@ -8,6 +8,8 @@ import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.PluginIndexEntry
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.PluginRepository
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.TrustedSignerRegistry
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.VerifiedBilpBundle
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginBundledLibraryDetector
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ModuleNativeLoader
 import com.bilab.plugin.api.model.PluginApiVersion
 import com.bilab.plugin.api.model.PluginCapabilityRequirement
 import com.bilab.plugin.api.model.PluginPermission
@@ -41,7 +43,10 @@ internal data class PluginInstallPreview(
     val conflictFeatureIds: Set<String>,
     val requiresIdentityMigration: Boolean,
     val blockedReason: PluginInstallRejectReason?,
-    val blockedDetail: String?
+    val blockedDetail: String?,
+    val sharedDedupLibraries: List<String> = emptyList(),
+    val estimatedDedupSavedBytes: Long = 0L,
+    val conflictingNativeLibraries: List<String> = emptyList()
 )
 
 /**
@@ -51,13 +56,19 @@ internal data class PluginInstallPreview(
  */
 internal object PluginInstallPreviewCoordinator {
 
+    private val SUPPORTED_PREVIEW_ABIS = setOf("arm64-v8a", "armeabi-v7a")
+
+    private fun defaultPreviewAbiFilter(): String? =
+        ModuleNativeLoader.runtimeAbi()?.takeIf { it in SUPPORTED_PREVIEW_ABIS }
+
     fun inspectPackageBytes(
         packageBytes: ByteArray,
         hostVersionCode: Long,
         repo: PluginRepository,
         signerRegistry: TrustedSignerRegistry = TrustedSignerRegistry(),
         allowExternalSelfSigned: Boolean = false,
-        apiLevel: Int = PluginApiVersion.CURRENT_API_LEVEL
+        apiLevel: Int = PluginApiVersion.CURRENT_API_LEVEL,
+        abiFilter: String? = defaultPreviewAbiFilter()
     ): Result<PluginInstallPreview> = runCatching {
         val bundle = BilpPackageVerifier.verify(
             packageBytes = packageBytes,
@@ -66,7 +77,12 @@ internal object PluginInstallPreviewCoordinator {
             apiLevel = apiLevel,
             allowExternalSelfSigned = allowExternalSelfSigned
         )
-        buildPreview(bundle, repo)
+        buildPreview(
+            bundle = bundle,
+            repo = repo,
+            packageBytes = packageBytes,
+            abiFilter = abiFilter
+        )
     }
 
     fun inspectPackageFile(
@@ -75,7 +91,8 @@ internal object PluginInstallPreviewCoordinator {
         repo: PluginRepository,
         signerRegistry: TrustedSignerRegistry = TrustedSignerRegistry(),
         allowExternalSelfSigned: Boolean = false,
-        apiLevel: Int = PluginApiVersion.CURRENT_API_LEVEL
+        apiLevel: Int = PluginApiVersion.CURRENT_API_LEVEL,
+        abiFilter: String? = defaultPreviewAbiFilter()
     ): Result<PluginInstallPreview> = runCatching {
         val bundle = BilpPackageVerifier.verify(
             packageFile = packageFile,
@@ -84,7 +101,12 @@ internal object PluginInstallPreviewCoordinator {
             apiLevel = apiLevel,
             allowExternalSelfSigned = allowExternalSelfSigned
         )
-        buildPreview(bundle, repo)
+        buildPreview(
+            bundle = bundle,
+            repo = repo,
+            packageFile = packageFile,
+            abiFilter = abiFilter
+        )
     }
 
     fun commitReviewedInstall(
@@ -145,7 +167,10 @@ internal object PluginInstallPreviewCoordinator {
 
     private fun buildPreview(
         bundle: VerifiedBilpBundle,
-        repo: PluginRepository
+        repo: PluginRepository,
+        packageFile: File? = null,
+        packageBytes: ByteArray? = null,
+        abiFilter: String? = defaultPreviewAbiFilter()
     ): PluginInstallPreview {
         val manifest = bundle.manifest
         val pluginId = manifest.id
@@ -219,6 +244,14 @@ internal object PluginInstallPreviewCoordinator {
             }
             .mapTo(linkedSetOf()) { it.featureId }
 
+        val libImpact = PluginBundledLibraryDetector.previewImpact(
+            candidateBundle = bundle,
+            candidatePackageFile = packageFile,
+            candidatePackageBytes = packageBytes,
+            repo = repo,
+            abiFilter = abiFilter
+        )
+
         return PluginInstallPreview(
             pluginId = pluginId,
             versionCode = manifest.versionCode,
@@ -239,7 +272,10 @@ internal object PluginInstallPreviewCoordinator {
             conflictFeatureIds = conflictFeatures,
             requiresIdentityMigration = requiresMigration,
             blockedReason = blockedReason,
-            blockedDetail = blockedDetail
+            blockedDetail = blockedDetail,
+            sharedDedupLibraries = libImpact.sharedDedupGroups.map { it.soName }.distinct(),
+            estimatedDedupSavedBytes = libImpact.estimatedSavedBytes,
+            conflictingNativeLibraries = libImpact.conflictGroups.map { "${it.soName} (${it.abi})" }.distinct()
         )
     }
 }

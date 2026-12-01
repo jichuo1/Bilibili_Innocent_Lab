@@ -510,4 +510,59 @@ class PluginSystemSecurityContractTest {
             scheduleIdx > returnIdx
         )
     }
+
+    @Test
+    fun sharedLibraryClassLoaderAndNativeDedupStoreEnforceIsolationAndNoSymlinkContracts() {
+        val sharedClPath = "plugin/sandbox/SharedPluginLibraryClassLoader.kt"
+        val sharedClRaw = SourceContract.read(sharedClPath)
+        val sharedClCode = KotlinSourceScanner.code(sharedClRaw)
+        assertTrue(
+            "SharedPluginLibraryClassLoader must extend ClassLoader(bridgeParent)",
+            Regex("""class\s+SharedPluginLibraryClassLoader\b[\s\S]*?:\s*ClassLoader\s*\(\s*bridgeParent\s*\)""")
+                .containsMatchIn(sharedClCode)
+        )
+        assertTrue(
+            "SharedPluginLibraryClassLoader.loadClass must check PluginApiBridgeClassLoader.isBlockedClass before delegation",
+            sharedClCode.contains("PluginApiBridgeClassLoader.isBlockedClass(")
+        )
+        assertTrue(
+            "SharedPluginLibraryClassLoader must check matchesAnyPrefix before runtimeDelegateLoader delegation",
+            sharedClCode.contains("if (matchesAnyPrefix(unwrapped, allowedClassPrefixes))")
+        )
+        assertTrue(
+            "SharedPluginLibraryClassLoader must forbid overlapping bridge/boot prefixes in allowed shared prefixes",
+            sharedClCode.contains("isReservedOrBlockedPrefix(")
+        )
+
+        val registryCode = KotlinSourceScanner.code(
+            SourceContract.read("plugin/sandbox/SharedPluginRuntimeRegistry.kt")
+        )
+        assertTrue(
+            "SharedPluginRuntimeRegistry must reject UNSIGNED_DECLARATIVE plugins",
+            registryCode.contains("PluginTrustOrigin.UNSIGNED_DECLARATIVE")
+        )
+        assertTrue(
+            "SharedPluginRuntimeRegistry must bind CacheKey/groupKey with trustOrigin and verifiedSignerSha256",
+            registryCode.contains("trustOrigin.name") &&
+                registryCode.contains("normalizedSigner") &&
+                registryCode.contains("supportsSharedProtocol")
+        )
+
+        val storeCode = KotlinSourceScanner.code(
+            SourceContract.read("plugin/sandbox/SharedNativeLibraryStore.kt")
+        )
+        assertTrue(
+            "SharedNativeLibraryStore must use SecurePayloadStore and NOFOLLOW_LINKS",
+            storeCode.contains("SecurePayloadStore.installVerified(") &&
+                storeCode.contains("NOFOLLOW_LINKS")
+        )
+        assertFalse(
+            "SharedNativeLibraryStore must never create symbolic links",
+            storeCode.contains("createSymbolicLink")
+        )
+        assertTrue(
+            "SharedNativeLibraryStore must fail closed with RESTART_REQUIRED on native version conflicts",
+            storeCode.contains("MaterializeStatus.RESTART_REQUIRED")
+        )
+    }
 }

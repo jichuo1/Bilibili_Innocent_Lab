@@ -4,6 +4,9 @@ import android.app.ActivityManager
 import android.content.Context
 import android.os.Process
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.PluginIndexEntry
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginBundledLibraryDetector
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.SharedNativeLibraryStore
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.SharedRuntimeFamilyRegistry
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.payload.SecurePayloadStore
 import java.io.File
@@ -59,7 +62,10 @@ internal object HostPluginPackageCache {
                 if (processes != null && processes.any { it.pid == Process.myPid() } &&
                     processes.none { it.uid == Process.myUid() && it.pid != Process.myPid() &&
                         PluginProcessMatcher.resolveScope(it.processName, context.packageName) != null }
-                ) prune(dir, keep)
+                ) {
+                    prune(dir, keep)
+                    pruneSharedNativeStore(root, dir, entries, keep)
+                }
             }
             if (keep.isNotEmpty()) processLease = channel.lock(0, Long.MAX_VALUE, true)
         } finally {
@@ -73,5 +79,55 @@ internal object HostPluginPackageCache {
                 Files.deleteIfExists(file.toPath())
             }
         }
+    }
+
+    private fun pruneSharedNativeStore(
+        root: File,
+        packagesDir: File,
+        entries: List<PluginIndexEntry>,
+        keep: Set<String>
+    ) {
+        val sharedRoot = File(root, "media_cache/shared_native")
+        if (!Files.exists(sharedRoot.toPath(), NOFOLLOW_LINKS)) return
+        if (!SecurePayloadStore.isSafeDirectory(sharedRoot)) return
+        val store = SharedNativeLibraryStore(sharedRoot)
+        if (keep.isEmpty()) {
+            store.pruneUnused(emptyMap(), emptyMap(), clearAllWhenEmpty = true)
+            return
+        }
+        val activeEntries = entries.filter { it.enabled && it.quarantineReason == null }
+        val activeFiles = activeEntries.mapNotNull { entry ->
+            val safeId = entry.pluginId.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            val pkgFile = File(packagesDir, "$safeId-${entry.packageSha256.lowercase(Locale.ROOT).take(16)}.bilp")
+            if (SecurePayloadStore.isSafeRegularFile(pkgFile)) entry to pkgFile else null
+        }
+        // Only prune shared native cache when all enabled packages are materialized locally in packages/
+        if (activeFiles.size != activeEntries.size) return
+
+        val bundleDigestsByAbi = LinkedHashMap<String, MutableSet<String>>()
+        val blobShaByAbi = LinkedHashMap<String, MutableSet<String>>()
+        for ((entry, pkgFile) in activeFiles) {
+            val specs = PluginBundledLibraryDetector.inspectPackageFile(entry.pluginId, entry.versionCode, pkgFile)
+            for ((abi, abiSpecs) in specs.groupBy { it.abi }) {
+                val blobs = blobShaByAbi.getOrPut(abi) { LinkedHashSet() }
+                val bundles = bundleDigestsByAbi.getOrPut(abi) { LinkedHashSet() }
+                abiSpecs.forEach { blobs += it.sha256 }
+
+                val byCap = abiSpecs.groupBy { it.capabilityId }
+                for (capSpecs in byCap.values) {
+                    val pairs = capSpecs.map { it.soName to it.sha256 }
+                    bundles += SharedRuntimeFamilyRegistry.computeBundleDigest(pairs)
+                    for (fam in SharedRuntimeFamilyRegistry.matchingFamilies(capSpecs.map { it.soName })) {
+                        val famPairs = pairs.filter {
+                            it.first in fam.requiredLibraries || it.first in fam.optionalLibraries
+                        }
+                        if (famPairs.isNotEmpty()) {
+                            bundles += SharedRuntimeFamilyRegistry.computeBundleDigest(famPairs)
+                        }
+                    }
+                }
+            }
+        }
+        store.pruneUnused(bundleDigestsByAbi, blobShaByAbi)
     }
 }

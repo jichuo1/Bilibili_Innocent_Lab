@@ -11,11 +11,12 @@ import com.Bilibili_Innocent_Lab.xposedmodule.plugin.conflict.FeatureSuppression
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.conflict.FeatureSuppressionRegistry
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPayloadKind
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.VerifiedBilpBundle
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.EligibleSharedRuntimeGroup
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.LazyPayloadMaterializer
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.MaterializeResult
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.MaterializeStatus
-import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginApiBridgeClassLoader
-import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginClassLoaderFactory
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.SharedNativeLibraryStore
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.SharedPluginRuntimeRegistry
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginTrustOrigin
 import com.Bilibili_Innocent_Lab.xposedmodule.provider.PluginPayloadProvider
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
@@ -255,7 +256,12 @@ internal class BilpCommentClassifierPluginProvider(
 ) : CommentClassifierPluginProvider {
 
     private val lock = Any()
-    private val materializer = LazyPayloadMaterializer(File(pluginCacheRoot, "comment_classifier_plugin"))
+    private val sharedNativeRoot = File(pluginCacheRoot, "shared_native")
+    private val sharedNativeStore = SharedNativeLibraryStore(sharedNativeRoot)
+    private val materializer = LazyPayloadMaterializer(
+        rootDir = File(pluginCacheRoot, "comment_classifier_plugin"),
+        sharedNativeStore = sharedNativeStore
+    )
     private val modelsExtractRoot = File(pluginCacheRoot, "comment_classifier_models")
     private val preparedModelDirs = LinkedHashMap<String, File>(8)
     private val preparedModeSlots = HashMap<String, Set<String>>(4)
@@ -270,6 +276,12 @@ internal class BilpCommentClassifierPluginProvider(
 
     @Volatile
     private var runtimeResult: MaterializeResult? = null
+
+    @Volatile
+    private var cachedEligibleGroup: EligibleSharedRuntimeGroup? = null
+
+    @Volatile
+    private var cachedSharedClUsed: Boolean = false
 
     @Volatile
     private var classifierFactory: PluginCommentClassifierFactory? = null
@@ -394,12 +406,20 @@ internal class BilpCommentClassifierPluginProvider(
             }
             preparedModeSlots[mode.id] = neededSlots
 
+            val eligibleGroup = cachedEligibleGroup ?: SharedPluginRuntimeRegistry.computeEligibleGroupForCapability(
+                storeRoot = sharedNativeRoot,
+                packageFile = packageFile,
+                bundle = bundle,
+                capabilityId = CAPABILITY_CLASSIFIER_RUNTIME,
+                runtimeAbi = runtimeAbi
+            ).also { cachedEligibleGroup = it }
             val runtimeMat = runtimeResult ?: materializer.prepareCapability(
                 packageFile = packageFile,
                 bundle = bundle,
                 capabilityId = CAPABILITY_CLASSIFIER_RUNTIME,
                 runtimeAbi = runtimeAbi,
-                enforcePosixPermissions = enforcePosixPermissions
+                enforcePosixPermissions = enforcePosixPermissions,
+                sharedRuntimeGroupKey = eligibleGroup?.groupKey
             ).also { res ->
                 if (res.status == MaterializeStatus.READY) runtimeResult = res
             }
@@ -420,8 +440,10 @@ internal class BilpCommentClassifierPluginProvider(
                     materializer.markNativeLoaded(
                         pluginId = bundle.manifest.id,
                         capabilityId = CAPABILITY_CLASSIFIER_RUNTIME,
+                        runtimeAbi = runtimeAbi,
                         soName = lib.path.substringAfterLast('/'),
-                        sha256 = lib.sha256
+                        sha256 = lib.sha256,
+                        sharedRuntimeGroupKey = eligibleGroup?.groupKey
                     )
                 }
                 val staging = dexStagingRoot ?: runtimeMat.capabilityDir ?: hostCodeCache
@@ -430,8 +452,16 @@ internal class BilpCommentClassifierPluginProvider(
                 val created = if (classifierLoader != null) {
                     classifierLoader.invoke(runtimeMat, staging, snapshotDirs)
                 } else {
-                    val factory = classifierFactory ?: loadPluginFactory(runtimeMat, staging).also {
-                        classifierFactory = it
+                    val factory = classifierFactory ?: run {
+                        val (loadedFactory, sharedUsed) = loadPluginFactory(
+                            runtimeMat = runtimeMat,
+                            stagingDir = staging,
+                            runtimeAbi = runtimeAbi,
+                            eligibleGroup = eligibleGroup
+                        )
+                        cachedSharedClUsed = sharedUsed
+                        classifierFactory = loadedFactory
+                        loadedFactory
                     }
                     val nativeDir = checkNotNull(runtimeMat.nativeSearchDir) { "Missing classifier nativeSearchDir" }
                     factory.open(nativeDir, snapshotDirs, threadCount)
@@ -457,7 +487,8 @@ internal class BilpCommentClassifierPluginProvider(
                 currentState = CommentClassifierProviderState.READY
                 log(
                     "comment_classifier.ready",
-                    "abi=$runtimeAbi mode=${mode.id} models=${snapshotDirs.keys.joinToString(",")}"
+                    "abi=$runtimeAbi mode=${mode.id} models=${snapshotDirs.keys.joinToString(",")} " +
+                        "dedup=${runtimeMat.deduplicatedNativeCount} savedBytes=${runtimeMat.deduplicatedNativeBytes} sharedCl=$cachedSharedClUsed"
                 )
                 currentState
             } catch (failure: Throwable) {
@@ -607,25 +638,27 @@ internal class BilpCommentClassifierPluginProvider(
 
     private fun loadPluginFactory(
         runtimeMat: MaterializeResult,
-        stagingDir: File
-    ): PluginCommentClassifierFactory {
+        stagingDir: File,
+        runtimeAbi: String?,
+        eligibleGroup: EligibleSharedRuntimeGroup?
+    ): Pair<PluginCommentClassifierFactory, Boolean> {
         check(runtimeMat.dexFiles.isNotEmpty()) { "Missing comment-classifier runtime dex" }
         stagingDir.mkdirs()
         val moduleParent = checkNotNull(
             BilpCommentClassifierPluginProvider::class.java.classLoader
                 ?: PluginCommentClassifierFactory::class.java.classLoader
         )
-        val bridgeLoader = PluginApiBridgeClassLoader(moduleApiParent = moduleParent)
-        val loader = PluginClassLoaderFactory.createCapabilityClassLoader(
-            pluginId = bundle.manifest.id,
-            versionCode = bundle.manifest.versionCode,
-            packageSha256 = bundle.packageSha256,
+        val (loader, sharedClUsed) = SharedPluginRuntimeRegistry.createCapabilityChildClassLoader(
+            storeRoot = sharedNativeRoot,
+            packageFile = packageFile,
+            bundle = bundle,
             capabilityId = CAPABILITY_CLASSIFIER_RUNTIME,
-            dexFiles = runtimeMat.dexFiles,
-            nativeSearchDir = runtimeMat.nativeSearchDir,
-            parent = bridgeLoader,
+            runtimeAbi = runtimeAbi,
+            materialized = runtimeMat,
+            moduleApiParent = moduleParent,
             dexStagingRoot = stagingDir,
-            enforcePosixPermissions = enforcePosixPermissions
+            enforcePosixPermissions = enforcePosixPermissions,
+            precomputedEligibleGroup = eligibleGroup
         )
         val clazz = checkNotNull(KavaMemberLookup.classOrNull(loader, FACTORY_CLASS)) {
             "Missing $FACTORY_CLASS in plugin DEX"
@@ -634,8 +667,9 @@ internal class BilpCommentClassifierPluginProvider(
             "Missing no-arg constructor on $FACTORY_CLASS"
         }
         val instance = ctor.newInstance()
-        return instance as? PluginCommentClassifierFactory
+        val factory = instance as? PluginCommentClassifierFactory
             ?: error("$FACTORY_CLASS does not implement PluginCommentClassifierFactory")
+        return factory to sharedClUsed
     }
 
     private fun mapMaterializeFailure(status: MaterializeStatus): CommentClassifierProviderState = when (status) {

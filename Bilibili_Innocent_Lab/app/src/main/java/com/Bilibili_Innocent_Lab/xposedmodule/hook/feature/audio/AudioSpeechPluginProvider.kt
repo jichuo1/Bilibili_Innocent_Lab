@@ -3,11 +3,14 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.audio
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.audio.assets.AudioAssetSpec
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPayloadKind
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.VerifiedBilpBundle
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.EligibleSharedRuntimeGroup
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.LazyPayloadMaterializer
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.MaterializeResult
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.MaterializeStatus
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginApiBridgeClassLoader
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginClassLoaderFactory
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.SharedNativeLibraryStore
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.SharedPluginRuntimeRegistry
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginTrustOrigin
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ModuleNativeLoader
@@ -264,7 +267,12 @@ internal class BilpAudioOrtPluginProvider(
 
     private val lock = Any()
     private val activeHolders = WeakHashMap<Any, Boolean>()
-    private val materializer = LazyPayloadMaterializer(File(pluginCacheRoot, "audio_ort_plugin"))
+    private val sharedNativeRoot = File(pluginCacheRoot, "shared_native")
+    private val sharedNativeStore = SharedNativeLibraryStore(sharedNativeRoot)
+    private val materializer = LazyPayloadMaterializer(
+        rootDir = File(pluginCacheRoot, "audio_ort_plugin"),
+        sharedNativeStore = sharedNativeStore
+    )
 
     @Volatile
     private var currentState: AudioOrtProviderState =
@@ -315,12 +323,20 @@ internal class BilpAudioOrtPluginProvider(
             }
 
             currentState = AudioOrtProviderState.PREPARING
+            val eligibleGroup = SharedPluginRuntimeRegistry.computeEligibleGroupForCapability(
+                storeRoot = sharedNativeRoot,
+                packageFile = packageFile,
+                bundle = bundle,
+                capabilityId = CAPABILITY_AUDIO_ORT,
+                runtimeAbi = runtimeAbi
+            )
             val materialized = materializer.prepareCapability(
                 packageFile = packageFile,
                 bundle = bundle,
                 capabilityId = CAPABILITY_AUDIO_ORT,
                 runtimeAbi = runtimeAbi,
-                enforcePosixPermissions = enforcePosixPermissions
+                enforcePosixPermissions = enforcePosixPermissions,
+                sharedRuntimeGroupKey = eligibleGroup?.groupKey
             )
             if (materialized.status != MaterializeStatus.READY) {
                 currentState = when (materialized.status) {
@@ -370,15 +386,26 @@ internal class BilpAudioOrtPluginProvider(
                     materializer.markNativeLoaded(
                         pluginId = bundle.manifest.id,
                         capabilityId = CAPABILITY_AUDIO_ORT,
+                        runtimeAbi = runtimeAbi,
                         soName = lib.path.substringAfterLast('/'),
-                        sha256 = lib.sha256
+                        sha256 = lib.sha256,
+                        sharedRuntimeGroupKey = eligibleGroup?.groupKey
                     )
                 }
                 val staging = dexStagingRoot ?: materialized.capabilityDir ?: hostCodeCache
+                var sharedClUsed = false
                 val created = if (modelLoader != null) {
                     modelLoader.invoke(materialized, staging, readonlyModel)
                 } else {
-                    instantiateFromPluginDex(materialized, staging, readonlyModel)
+                    val (model, usedShared) = instantiateFromPluginDex(
+                        materialized = materialized,
+                        stagingRoot = staging,
+                        modelBuffer = readonlyModel,
+                        runtimeAbi = runtimeAbi,
+                        eligibleGroup = eligibleGroup
+                    )
+                    sharedClUsed = usedShared
+                    model
                 }
                 loaded = created
                 if (warmupOnLoad) {
@@ -390,7 +417,8 @@ internal class BilpAudioOrtPluginProvider(
                 currentState = AudioOrtProviderState.READY
                 log(
                     "audio_ort_plugin.ready",
-                    "abi=$runtimeAbi extracted=${materialized.extractedEntryCount} reused=${materialized.reusedEntryCount}"
+                    "abi=$runtimeAbi extracted=${materialized.extractedEntryCount} reused=${materialized.reusedEntryCount} " +
+                        "dedup=${materialized.deduplicatedNativeCount} savedBytes=${materialized.deduplicatedNativeBytes} sharedCl=$sharedClUsed"
                 )
                 currentState
             } catch (failure: Throwable) {
@@ -413,22 +441,24 @@ internal class BilpAudioOrtPluginProvider(
     private fun instantiateFromPluginDex(
         materialized: MaterializeResult,
         stagingRoot: File,
-        modelBuffer: ByteBuffer
-    ): AudioSpeechModel {
+        modelBuffer: ByteBuffer,
+        runtimeAbi: String?,
+        eligibleGroup: EligibleSharedRuntimeGroup?
+    ): Pair<AudioSpeechModel, Boolean> {
         require(materialized.dexFiles.isNotEmpty()) { "Missing audio_ort DEX files" }
         val nativeDir = checkNotNull(materialized.nativeSearchDir) { "Missing audio_ort nativeSearchDir" }
         val moduleParent = checkNotNull(BilpAudioOrtPluginProvider::class.java.classLoader)
-        val bridge = PluginApiBridgeClassLoader(moduleApiParent = moduleParent)
-        val loader = PluginClassLoaderFactory.createCapabilityClassLoader(
-            pluginId = bundle.manifest.id,
-            versionCode = bundle.manifest.versionCode,
-            packageSha256 = bundle.packageSha256,
+        val (loader, sharedClUsed) = SharedPluginRuntimeRegistry.createCapabilityChildClassLoader(
+            storeRoot = sharedNativeRoot,
+            packageFile = packageFile,
+            bundle = bundle,
             capabilityId = CAPABILITY_AUDIO_ORT,
-            dexFiles = materialized.dexFiles,
-            nativeSearchDir = nativeDir,
-            parent = bridge,
+            runtimeAbi = runtimeAbi,
+            materialized = materialized,
+            moduleApiParent = moduleParent,
             dexStagingRoot = stagingRoot,
-            enforcePosixPermissions = enforcePosixPermissions
+            enforcePosixPermissions = enforcePosixPermissions,
+            precomputedEligibleGroup = eligibleGroup
         )
         val factoryCls = checkNotNull(KavaMemberLookup.classOrNull(loader, FACTORY_CLASS)) {
             "Missing $FACTORY_CLASS in plugin DEX"
@@ -438,7 +468,7 @@ internal class BilpAudioOrtPluginProvider(
         }
         val factory = ctor.newInstance() as? PluginAudioSpeechFactory
             ?: error("$FACTORY_CLASS does not implement PluginAudioSpeechFactory")
-        return PluginSpeechModelAdapter(factory.openFromBuffer(nativeDir, modelBuffer))
+        return PluginSpeechModelAdapter(factory.openFromBuffer(nativeDir, modelBuffer)) to sharedClUsed
     }
 
     override fun acquire(holder: Any): AudioSpeechModel? = synchronized(lock) {

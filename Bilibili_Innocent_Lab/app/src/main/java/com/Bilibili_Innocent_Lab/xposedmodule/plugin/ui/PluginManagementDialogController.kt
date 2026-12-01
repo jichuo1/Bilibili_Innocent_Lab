@@ -44,8 +44,10 @@ import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.PluginRepository
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.diagnostics.PluginDiagnosticEntry
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.diagnostics.PluginRuntimeDiagnosticsSnapshot
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.diagnostics.PluginRuntimeStatus
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.BundledLibraryAuditReport
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.FileBootLedgerStore
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginBootLedger
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginBundledLibraryDetector
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.settings.PluginSettingsStore
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.settings.SharedPreferencesPluginPreferenceBackend
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginGenerationState
@@ -177,7 +179,10 @@ internal data class PluginOverviewSummary(
     val quarantinedCount: Int,
     val totalFaults: Int,
     val totalHooks: Int,
-    val liveConnected: Boolean
+    val liveConnected: Boolean,
+    val dedupedLibraryCount: Int = 0,
+    val dedupSavedBytes: Long = 0L,
+    val nativeConflictCount: Int = 0
 )
 
 internal object PluginManagementDialogController {
@@ -286,7 +291,8 @@ internal object PluginManagementDialogController {
     private data class LoadedCatalogState(
         val items: List<PluginDisplayItem>,
         val orphanRuntimeEntries: List<PluginDiagnosticEntry>,
-        val snapshot: PluginRuntimeDiagnosticsSnapshot?
+        val snapshot: PluginRuntimeDiagnosticsSnapshot?,
+        val libraryAudit: BundledLibraryAuditReport? = null
     )
 
     fun entryCardTitle(context: Context): String = uiLang(context).managerTitle
@@ -330,6 +336,11 @@ internal object PluginManagementDialogController {
                         quarantinedIds.add(runtime.pluginId)
                     }
                 }
+                val runtimeAbi = ModuleNativeLoader.runtimeAbi()
+                    ?.takeIf { it == "arm64-v8a" || it == "armeabi-v7a" }
+                val libraryAudit = runCatching {
+                    PluginBundledLibraryDetector.auditRepository(repo, abiFilter = runtimeAbi)
+                }.getOrNull()
                 val summary = PluginOverviewSummary(
                     installedCount = entries.size,
                     enabledCount = entries.count { it.enabled && it.quarantineReason == null },
@@ -337,7 +348,10 @@ internal object PluginManagementDialogController {
                     quarantinedCount = quarantinedIds.size,
                     totalFaults = diagnosticsSnapshot?.plugins?.sumOf { it.faultCount } ?: 0,
                     totalHooks = diagnosticsSnapshot?.plugins?.sumOf { it.hookCount } ?: 0,
-                    liveConnected = diagnosticsSnapshot != null
+                    liveConnected = diagnosticsSnapshot != null,
+                    dedupedLibraryCount = libraryAudit?.deduplicableGroups?.size ?: 0,
+                    dedupSavedBytes = libraryAudit?.totalEstimatedSavedBytes ?: 0L,
+                    nativeConflictCount = libraryAudit?.conflictGroups?.size ?: 0
                 )
                 mainHandler.post { callback(summary) }
             }
@@ -669,7 +683,17 @@ internal object PluginManagementDialogController {
 
         val knownIds = entries.mapTo(HashSet()) { it.pluginId }
         val orphans = diagnosticsSnapshot?.plugins?.filterNot { it.pluginId in knownIds }.orEmpty()
-        return LoadedCatalogState(items = items, orphanRuntimeEntries = orphans, snapshot = diagnosticsSnapshot)
+        val runtimeAbi = ModuleNativeLoader.runtimeAbi()
+            ?.takeIf { it == "arm64-v8a" || it == "armeabi-v7a" }
+        val libraryAudit = runCatching {
+            PluginBundledLibraryDetector.auditRepository(repo, abiFilter = runtimeAbi)
+        }.getOrNull()
+        return LoadedCatalogState(
+            items = items,
+            orphanRuntimeEntries = orphans,
+            snapshot = diagnosticsSnapshot,
+            libraryAudit = libraryAudit
+        )
     }
 
     private fun renderLoadedList(
@@ -717,6 +741,26 @@ internal object PluginManagementDialogController {
             ),
             matchWrap().apply { topMargin = (8 * density).toInt() }
         )
+
+        val audit = state.libraryAudit
+        if (audit != null && (audit.deduplicableGroups.isNotEmpty() || audit.conflictGroups.isNotEmpty())) {
+            val auditBannerText = lang.formatSharedLibraryAuditBanner(audit)
+            val auditTone = if (audit.conflictGroups.isNotEmpty()) {
+                DiagnosticStatusTone.ATTENTION
+            } else {
+                DiagnosticStatusTone.INFO
+            }
+            bodyContainer.addView(
+                buildNoticeBanner(
+                    activity = activity,
+                    text = auditBannerText,
+                    tone = auditTone,
+                    darkTheme = darkTheme,
+                    density = density
+                ),
+                matchWrap().apply { topMargin = (8 * density).toInt() }
+            )
+        }
 
         if (state.items.isEmpty() && state.orphanRuntimeEntries.isEmpty()) {
             val emptyCard = LinearLayout(activity).apply {
@@ -3212,6 +3256,12 @@ internal object PluginManagementDialogController {
     private val matchParent = ViewGroup.LayoutParams.MATCH_PARENT
     private val wrapContent = ViewGroup.LayoutParams.WRAP_CONTENT
 
+    private fun formatByteSize(bytes: Long): String = when {
+        bytes >= 1024L * 1024L -> String.format(Locale.ROOT, "%.1f MB", bytes / (1024.0 * 1024.0))
+        bytes >= 1024L -> String.format(Locale.ROOT, "%.0f KB", bytes / 1024.0)
+        else -> "$bytes B"
+    }
+
     private fun uiLang(context: Context): PluginUiStrings {
         val locales = context.resources.configuration.locales
         val locale = if (locales.isEmpty) Locale.getDefault() else locales[0]
@@ -3299,6 +3349,7 @@ internal object PluginManagementDialogController {
         fun runtimeStatus(status: PluginRuntimeStatus): String
         fun quarantineReason(reason: PluginQuarantineReason): String
         fun formatSummary(summary: PluginOverviewSummary?): String
+        fun formatSharedLibraryAuditBanner(audit: BundledLibraryAuditReport): String
         fun installSuccessEnabledToast(name: String): String
         fun installSuccessDisabledToast(name: String): String
         fun uninstallConfirmMessage(name: String, pluginId: String): String
@@ -3412,7 +3463,29 @@ internal object PluginManagementDialogController {
                     "实时宿主未连接"
                 }
                 val quarantinePart = if (summary.quarantinedCount > 0) " · 已隔离 ${summary.quarantinedCount}" else ""
-                return "已安装 ${summary.installedCount}（已启用 ${summary.enabledCount}）· $hostPart$quarantinePart"
+                val dedupPart = if (summary.dedupedLibraryCount > 0) {
+                    " · 共享去重 ${summary.dedupedLibraryCount} 项（省 ${formatByteSize(summary.dedupSavedBytes)}）"
+                } else {
+                    ""
+                }
+                val conflictPart = if (summary.nativeConflictCount > 0) {
+                    " · 原生冲突 ${summary.nativeConflictCount} 项"
+                } else {
+                    ""
+                }
+                return "已安装 ${summary.installedCount}（已启用 ${summary.enabledCount}）· $hostPart$quarantinePart$dedupPart$conflictPart"
+            }
+
+            override fun formatSharedLibraryAuditBanner(audit: BundledLibraryAuditReport): String = buildString {
+                if (audit.deduplicableGroups.isNotEmpty()) {
+                    val libs = audit.deduplicableGroups.joinToString("、") { it.soName }
+                    append("已检测到共享附带库并自动去重归并调用路径：$libs（共节省 ${formatByteSize(audit.totalEstimatedSavedBytes)}）")
+                }
+                if (audit.conflictGroups.isNotEmpty()) {
+                    if (isNotEmpty()) append('\n')
+                    val conflicts = audit.conflictGroups.joinToString("、") { "${it.soName}(${it.abi})" }
+                    append("原生库版本冲突警告：$conflicts（同进程无法同时加载不同哈希版本）")
+                }
             }
 
             override fun installSuccessEnabledToast(name: String) =
@@ -3544,7 +3617,29 @@ internal object PluginManagementDialogController {
                     "即時宿主未連線"
                 }
                 val quarantinePart = if (summary.quarantinedCount > 0) " · 已隔離 ${summary.quarantinedCount}" else ""
-                return "已安裝 ${summary.installedCount}（已啟用 ${summary.enabledCount}）· $hostPart$quarantinePart"
+                val dedupPart = if (summary.dedupedLibraryCount > 0) {
+                    " · 共用去重 ${summary.dedupedLibraryCount} 項（省 ${formatByteSize(summary.dedupSavedBytes)}）"
+                } else {
+                    ""
+                }
+                val conflictPart = if (summary.nativeConflictCount > 0) {
+                    " · 原生衝突 ${summary.nativeConflictCount} 項"
+                } else {
+                    ""
+                }
+                return "已安裝 ${summary.installedCount}（已啟用 ${summary.enabledCount}）· $hostPart$quarantinePart$dedupPart$conflictPart"
+            }
+
+            override fun formatSharedLibraryAuditBanner(audit: BundledLibraryAuditReport): String = buildString {
+                if (audit.deduplicableGroups.isNotEmpty()) {
+                    val libs = audit.deduplicableGroups.joinToString("、") { it.soName }
+                    append("已偵測到共用附帶程式庫並自動去重歸併呼叫路徑：$libs（共節省 ${formatByteSize(audit.totalEstimatedSavedBytes)}）")
+                }
+                if (audit.conflictGroups.isNotEmpty()) {
+                    if (isNotEmpty()) append('\n')
+                    val conflicts = audit.conflictGroups.joinToString("、") { "${it.soName}(${it.abi})" }
+                    append("原生程式庫版本衝突警告：$conflicts（同處理程序無法同時載入不同雜湊版本）")
+                }
             }
 
             override fun installSuccessEnabledToast(name: String) =
@@ -3676,7 +3771,29 @@ internal object PluginManagementDialogController {
                     "Live host offline"
                 }
                 val quarantinePart = if (summary.quarantinedCount > 0) " · Quarantined ${summary.quarantinedCount}" else ""
-                return "Installed ${summary.installedCount} (Enabled ${summary.enabledCount}) · $hostPart$quarantinePart"
+                val dedupPart = if (summary.dedupedLibraryCount > 0) {
+                    " · Deduped ${summary.dedupedLibraryCount} lib(s) (${formatByteSize(summary.dedupSavedBytes)} saved)"
+                } else {
+                    ""
+                }
+                val conflictPart = if (summary.nativeConflictCount > 0) {
+                    " · Native conflicts ${summary.nativeConflictCount}"
+                } else {
+                    ""
+                }
+                return "Installed ${summary.installedCount} (Enabled ${summary.enabledCount}) · $hostPart$quarantinePart$dedupPart$conflictPart"
+            }
+
+            override fun formatSharedLibraryAuditBanner(audit: BundledLibraryAuditReport): String = buildString {
+                if (audit.deduplicableGroups.isNotEmpty()) {
+                    val libs = audit.deduplicableGroups.joinToString(", ") { it.soName }
+                    append("Detected shared bundled libraries with auto-dedup & merged runtime call paths: $libs (${formatByteSize(audit.totalEstimatedSavedBytes)} saved)")
+                }
+                if (audit.conflictGroups.isNotEmpty()) {
+                    if (isNotEmpty()) append('\n')
+                    val conflicts = audit.conflictGroups.joinToString(", ") { "${it.soName} (${it.abi})" }
+                    append("Native library version conflict warning: $conflicts (different hashes cannot coexist in one process)")
+                }
             }
 
             override fun installSuccessEnabledToast(name: String) =

@@ -22,6 +22,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.plugin.security.RevocationReceipt
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.security.RuntimeRevocationCoordinator
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.settings.PluginSettingsStore
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginMaliciousEvidenceCode
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginTrustOrigin
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.payload.Elf16KbVerifier
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.payload.SecurePayloadStore
 import com.bilab.core.settings.PluginSettingKeySpace
@@ -540,6 +541,7 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
             bundle.payloadIndex?.hasNativeEntries() == true,
         packageSha256 = bundle.packageSha256.takeIf { it.isNotBlank() },
         verifiedSignerSha256 = bundle.verifiedPublicKeySha256,
+        trustOrigin = bundle.trustOrigin,
         moduleVersionCode = moduleVersionCode,
         quarantineResetEpoch = quarantineResetEpoch
     )
@@ -573,6 +575,7 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
             bundle.payloadIndex?.hasNativeEntries() == true,
         packageSha256 = bundle.packageSha256.takeIf { it.isNotBlank() },
         verifiedSignerSha256 = bundle.verifiedPublicKeySha256,
+        trustOrigin = bundle.trustOrigin,
         moduleVersionCode = moduleVersionCode,
         quarantineResetEpoch = quarantineResetEpoch
     )
@@ -593,6 +596,7 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
         hasNativeLibs: Boolean = false,
         packageSha256: String? = null,
         verifiedSignerSha256: String? = null,
+        trustOrigin: PluginTrustOrigin = PluginTrustOrigin.OFFICIAL_SIGNED,
         moduleVersionCode: Long? = null,
         quarantineResetEpoch: Long = 0L
     ): LoadedTierCPlugin? {
@@ -784,27 +788,66 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
         var breakerListener: AutoCloseable? = null
 
         return try {
-            val nativeSearchPath = if (hasLazyV2Payloads) {
-                null
-            } else if (packageFile != null) {
-                resolveEffectiveNativeRootDir()?.let { rootDir ->
-                    extractVerifiedNativeLibrariesFromFile(
-                        manifest = manifest,
-                        packageFile = packageFile,
-                        nativeRootDir = rootDir,
-                        preferredAbi = hostAppInfo.abi
-                    )
+            val effectiveNativeRootDir = resolveEffectiveNativeRootDir()
+            val preExtractedDexBuffers = if (
+                !hasLazyV2Payloads &&
+                effectiveNativeRootDir != null &&
+                classLoaderFactory === DEFAULT_CLASS_LOADER_FACTORY &&
+                (hasNativeLibs || manifest.permissions.any { it.includes(PluginPermission.L3_NATIVE_OR_PRIVILEGED) })
+            ) {
+                if (packageFile != null) {
+                    require(SecurePayloadStore.isSafeRegularFile(packageFile)) {
+                        "Unavailable package file for Tier-C plugin '${manifest.id}'"
+                    }
+                    extractDexBuffersFromFile(packageFile)
+                } else if (packageBytes.isNotEmpty()) {
+                    extractDexBuffers(packageBytes)
+                } else {
+                    null
                 }
             } else {
-                resolveEffectiveNativeRootDir()?.let { rootDir ->
-                    extractVerifiedNativeLibraries(
-                        manifest = manifest,
-                        packageBytes = packageBytes,
-                        nativeRootDir = rootDir,
-                        preferredAbi = hostAppInfo.abi
+                null
+            }
+            val resolveSharedGroup: (List<Pair<String, String>>) -> EligibleSharedRuntimeGroup? = { libs ->
+                if (effectiveNativeRootDir != null &&
+                    preExtractedDexBuffers != null &&
+                    verifiedSignerSha256 != null
+                ) {
+                    val matchedFamily = SharedRuntimeFamilyRegistry.matchingFamilies(libs.map { it.first }).firstOrNull()
+                    val supportsProtocol = matchedFamily != null &&
+                        DexStringInspector.containsString(preExtractedDexBuffers, matchedFamily.compatMarkerToken)
+                    SharedPluginRuntimeRegistry.computeEligibleGroup(
+                        storeRoot = effectiveNativeRootDir,
+                        abi = hostAppInfo.abi,
+                        trustOrigin = trustOrigin,
+                        verifiedSignerSha256 = verifiedSignerSha256,
+                        nativeLibs = libs,
+                        supportsSharedProtocol = supportsProtocol
                     )
+                } else {
+                    null
                 }
             }
+            val extractedV1 = if (hasLazyV2Payloads || effectiveNativeRootDir == null) {
+                null
+            } else if (packageFile != null) {
+                extractVerifiedNativeLibrariesInternal(
+                    manifest = manifest,
+                    openZipStream = { ZipInputStream(packageFile.inputStream().buffered()) },
+                    nativeRootDir = effectiveNativeRootDir,
+                    preferredAbi = hostAppInfo.abi,
+                    resolveSharedGroup = resolveSharedGroup
+                )
+            } else {
+                extractVerifiedNativeLibrariesInternal(
+                    manifest = manifest,
+                    openZipStream = { ZipInputStream(ByteArrayInputStream(packageBytes)) },
+                    nativeRootDir = effectiveNativeRootDir,
+                    preferredAbi = hostAppInfo.abi,
+                    resolveSharedGroup = resolveSharedGroup
+                )
+            }
+            val nativeSearchPath = extractedV1?.canonicalSearchPath
             val pluginNativeReadyCapabilities = resolveNativeReadyCapabilities(
                 manifest = manifest,
                 payloadIndex = payloadIndex,
@@ -840,25 +883,88 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
                 logSink = logSink,
                 boundCapabilityClient = boundCapabilityClient
             )
-            val dexStagingRoot = resolveEffectiveNativeRootDir()?.let { File(it.parentFile ?: it, "bilab_plugin_dex") }
+            val dexStagingRoot = effectiveNativeRootDir?.let { File(it.parentFile ?: it, "bilab_plugin_dex") }
+            if (extractedV1 != null && effectiveNativeRootDir != null) {
+                val store = SharedNativeLibraryStore(effectiveNativeRootDir)
+                for ((soName, _, sha256) in extractedV1.nativeSpecs) {
+                    store.markNativeLoaded(
+                        pluginId = pluginId,
+                        capabilityId = null,
+                        abi = hostAppInfo.abi,
+                        soName = soName,
+                        sha256 = sha256,
+                        sharedRuntimeGroupKey = extractedV1.eligibleGroup?.groupKey
+                    )
+                }
+            }
             val loader = if (classLoaderFactory === DEFAULT_CLASS_LOADER_FACTORY) {
-                if (packageFile != null) {
-                    defaultTierCClassLoaderFromFile(
-                        manifest = manifest,
-                        packageFile = packageFile,
-                        bridgeParent = bridgeParent,
-                        librarySearchPath = nativeSearchPath,
-                        dexStagingRoot = dexStagingRoot,
-                        packageSha256 = packageSha256.orEmpty()
+                val dexBuffers = preExtractedDexBuffers ?: if (packageFile != null) {
+                    require(SecurePayloadStore.isSafeRegularFile(packageFile)) {
+                        "Unavailable package file for Tier-C plugin '${manifest.id}'"
+                    }
+                    extractDexBuffersFromFile(packageFile)
+                } else {
+                    require(packageBytes.isNotEmpty()) {
+                        "Empty package bytes for Tier-C plugin '${manifest.id}'"
+                    }
+                    extractDexBuffers(packageBytes)
+                }
+                require(dexBuffers.isNotEmpty()) {
+                    "No classes*.dex entries found in Tier-C plugin '${manifest.id}'"
+                }
+                val eligibleGroup = extractedV1?.eligibleGroup
+                val sharedBundleDir = if (
+                    eligibleGroup != null &&
+                    !extractedV1.materializeResult.usedIsolatedFallback
+                ) {
+                    extractedV1.materializeResult.searchDirs.firstOrNull { dir ->
+                        eligibleGroup.requiredLibraryNames.all { lib -> File(dir, lib).isFile }
+                    }
+                } else {
+                    null
+                }
+                if (eligibleGroup != null && sharedBundleDir != null) {
+                    val sharedParent = SharedPluginRuntimeRegistry.getOrCreateSharedParent(
+                        eligibleGroup = eligibleGroup,
+                        nativeBundleDir = sharedBundleDir,
+                        moduleApiParent = moduleApiParent,
+                        hostClassLoader = hostClassLoader,
+                        hostPackagePrefix = hostPackagePrefix,
+                        dexStagingRoot = dexStagingRoot ?: sharedBundleDir.parentFile,
+                        enforcePosixPermissions = true
+                    ) { delegateBridge, bundleDir ->
+                        PluginClassLoaderFactory.createClassLoader(
+                            pluginId = "shared.${eligibleGroup.family.familyId}",
+                            versionCode = 1,
+                            packageSha256 = eligibleGroup.familyNativeDigest,
+                            dexBuffers = dexBuffers,
+                            parent = delegateBridge,
+                            librarySearchPath = bundleDir.canonicalPath,
+                            dexStagingRoot = dexStagingRoot ?: bundleDir.parentFile
+                        )
+                    }
+                    val sharedPath = runCatching { sharedBundleDir.canonicalPath }.getOrElse { sharedBundleDir.absolutePath }
+                    val remainingDirs = extractedV1.materializeResult.searchDirs.filterNot { dir ->
+                        runCatching { dir.canonicalPath }.getOrElse { dir.absolutePath } == sharedPath
+                    }
+                    PluginClassLoaderFactory.createClassLoader(
+                        pluginId = manifest.id,
+                        versionCode = manifest.versionCode,
+                        packageSha256 = packageSha256.orEmpty(),
+                        dexBuffers = dexBuffers,
+                        parent = sharedParent,
+                        librarySearchPath = SharedNativeLibraryStore.canonicalSearchPath(remainingDirs),
+                        dexStagingRoot = dexStagingRoot
                     )
                 } else {
-                    defaultTierCClassLoader(
-                        manifest = manifest,
-                        packageBytes = packageBytes,
-                        bridgeParent = bridgeParent,
+                    PluginClassLoaderFactory.createClassLoader(
+                        pluginId = manifest.id,
+                        versionCode = manifest.versionCode,
+                        packageSha256 = packageSha256.orEmpty(),
+                        dexBuffers = dexBuffers,
+                        parent = bridgeParent,
                         librarySearchPath = nativeSearchPath,
-                        dexStagingRoot = dexStagingRoot,
-                        packageSha256 = packageSha256.orEmpty()
+                        dexStagingRoot = dexStagingRoot
                     )
                 }
             } else {
@@ -1528,7 +1634,6 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
         private const val MAX_DEX_BYTES = 16 * 1024 * 1024
         private const val MAX_NATIVE_SO_BYTES = 16 * 1024 * 1024
         private const val MAX_TOTAL_NATIVE_BYTES = 32 * 1024 * 1024
-        private const val MODE_DIR_READONLY = 0x140
         private val SUPPORTED_NATIVE_ABIS = setOf("arm64-v8a", "armeabi-v7a")
 
         internal val DEFAULT_CLASS_LOADER_FACTORY: (
@@ -1722,17 +1827,24 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
                 (name.startsWith("classes") && name.endsWith(".dex") && name.length > "classes.dex".length)
         }
 
+        internal data class ExtractedV1NativeLibraries(
+            val materializeResult: SharedNativeMaterializeResult,
+            val eligibleGroup: EligibleSharedRuntimeGroup?,
+            val nativeSpecs: List<Triple<String, Long, String>>,
+            val canonicalSearchPath: String?
+        )
+
         internal fun extractVerifiedNativeLibraries(
             manifest: PluginManifest,
             packageBytes: ByteArray,
             nativeRootDir: File,
             preferredAbi: String?
-        ): String? = extractVerifiedNativeLibrariesFromStream(
+        ): String? = extractVerifiedNativeLibrariesInternal(
             manifest = manifest,
             openZipStream = { ZipInputStream(ByteArrayInputStream(packageBytes)) },
             nativeRootDir = nativeRootDir,
             preferredAbi = preferredAbi
-        )
+        )?.canonicalSearchPath
 
         internal fun extractVerifiedNativeLibrariesFromFile(
             manifest: PluginManifest,
@@ -1741,20 +1853,21 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
             preferredAbi: String?
         ): String? {
             if (!SecurePayloadStore.isSafeRegularFile(packageFile)) return null
-            return extractVerifiedNativeLibrariesFromStream(
+            return extractVerifiedNativeLibrariesInternal(
                 manifest = manifest,
                 openZipStream = { ZipInputStream(packageFile.inputStream().buffered()) },
                 nativeRootDir = nativeRootDir,
                 preferredAbi = preferredAbi
-            )
+            )?.canonicalSearchPath
         }
 
-        private fun extractVerifiedNativeLibrariesFromStream(
+        internal fun extractVerifiedNativeLibrariesInternal(
             manifest: PluginManifest,
             openZipStream: () -> ZipInputStream,
             nativeRootDir: File,
-            preferredAbi: String?
-        ): String? {
+            preferredAbi: String?,
+            resolveSharedGroup: ((List<Pair<String, String>>) -> EligibleSharedRuntimeGroup?)? = null
+        ): ExtractedV1NativeLibraries? {
             val hasNativePrivilege = manifest.permissions.any {
                 it.includes(PluginPermission.L3_NATIVE_OR_PRIVILEGED)
             }
@@ -1816,65 +1929,43 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
                 return null
             }
 
-            val safePluginSegment = sanitizePathSegment(manifest.id)
-            val relativeDir = "$safePluginSegment/v${manifest.versionCode}/$targetAbi"
-            val targetDir = SecurePayloadStore.prepareDirectory(
-                root = nativeRootDir,
-                relativePath = relativeDir,
-                mode = SecurePayloadStore.MODE_DIR_PRIVATE,
-                enforcePermissions = true
-            ).getOrThrow()
-
-            val expectedNames = verifiedLibs.keys
-            val cacheReady = verifiedLibs.all { (soName, pair) ->
+            val libDigests = verifiedLibs.map { (soName, pair) -> soName to pair.second }
+            val eligibleGroup = resolveSharedGroup?.invoke(libDigests)
+            val sharedStore = SharedNativeLibraryStore(nativeRootDir)
+            val sources = verifiedLibs.map { (soName, pair) ->
                 val (bytes, sha256) = pair
-                SecurePayloadStore.verifyFile(File(targetDir, soName), bytes.size.toLong(), sha256)
-            } && targetDir.listFiles()?.none { child ->
-                child.isFile && !expectedNames.contains(child.name)
-            } == true
-
-            if (cacheReady) {
-                for (soName in expectedNames) {
-                    runCatching {
-                        SecurePayloadStore.enforcePosixMode(
-                            File(targetDir, soName).toPath(),
-                            SecurePayloadStore.MODE_FILE_READONLY
-                        )
-                    }
-                }
-                runCatching {
-                    SecurePayloadStore.enforcePosixMode(targetDir.toPath(), MODE_DIR_READONLY)
-                }
-                return targetDir.canonicalFile.absolutePath
+                NativeLibrarySource(
+                    soName = soName,
+                    expectedSize = bytes.size.toLong(),
+                    expectedSha256 = sha256,
+                    openStream = { ByteArrayInputStream(bytes) }
+                )
             }
-
-            runCatching {
-                SecurePayloadStore.enforcePosixMode(targetDir.toPath(), SecurePayloadStore.MODE_DIR_PRIVATE)
+            val result = sharedStore.prepareNativeBundle(
+                pluginId = manifest.id,
+                capabilityId = null,
+                abi = targetAbi,
+                sources = sources,
+                sharedRuntimeGroupKey = eligibleGroup?.groupKey,
+                requireSingleDir = false,
+                enforcePosixPermissions = true
+            )
+            if (result.status == MaterializeStatus.RESTART_REQUIRED) {
+                throw IllegalStateException("Native library version conflict for '${manifest.id}': ${result.detail}")
             }
-            try {
-                targetDir.listFiles()?.forEach { child ->
-                    if (child.isFile && !expectedNames.contains(child.name)) {
-                        child.delete()
-                    }
-                }
-                for ((soName, pair) in verifiedLibs) {
-                    val (bytes, sha256) = pair
-                    SecurePayloadStore.installVerified(
-                        directory = targetDir,
-                        targetFileName = soName,
-                        expectedSize = bytes.size.toLong(),
-                        expectedSha256 = sha256,
-                        input = { ByteArrayInputStream(bytes) },
-                        enforcePermissions = true,
-                        fileMode = SecurePayloadStore.MODE_FILE_READONLY
-                    ).getOrThrow()
-                }
-            } finally {
-                runCatching {
-                    SecurePayloadStore.enforcePosixMode(targetDir.toPath(), MODE_DIR_READONLY)
-                }
+            check(result.status == MaterializeStatus.READY) {
+                "Failed to prepare native libraries for '${manifest.id}': ${result.status} ${result.detail}"
             }
-            return targetDir.canonicalFile.absolutePath
+            val searchPath = SharedNativeLibraryStore.canonicalSearchPath(result.searchDirs)
+            val nativeSpecs = verifiedLibs.map { (soName, pair) ->
+                Triple(soName, pair.first.size.toLong(), pair.second)
+            }
+            return ExtractedV1NativeLibraries(
+                materializeResult = result,
+                eligibleGroup = eligibleGroup,
+                nativeSpecs = nativeSpecs,
+                canonicalSearchPath = searchPath
+            )
         }
 
 

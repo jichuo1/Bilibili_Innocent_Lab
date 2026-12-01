@@ -290,6 +290,35 @@ internal object PluginInstallPreviewDialog {
             )
         }
 
+        if (preview.sharedDedupLibraries.isNotEmpty()) {
+            body.addView(
+                noticeBanner(
+                    activity = activity,
+                    text = lang.sharedNativeDedupNotice(
+                        preview.sharedDedupLibraries,
+                        preview.estimatedDedupSavedBytes
+                    ),
+                    tone = DiagnosticStatusTone.OK,
+                    darkTheme = darkTheme,
+                    density = density
+                ),
+                matchWrap().apply { topMargin = (10 * density).toInt() }
+            )
+        }
+
+        if (preview.conflictingNativeLibraries.isNotEmpty()) {
+            body.addView(
+                noticeBanner(
+                    activity = activity,
+                    text = "${lang.conflictingNativeNotice}${preview.conflictingNativeLibraries.joinToString(", ")}",
+                    tone = DiagnosticStatusTone.ATTENTION,
+                    darkTheme = darkTheme,
+                    density = density
+                ),
+                matchWrap().apply { topMargin = (10 * density).toInt() }
+            )
+        }
+
         val migratableBlock = preview.requiresIdentityMigration &&
             (preview.blockedReason == PluginInstallRejectReason.SIGNER_MISMATCH ||
                 preview.blockedReason == PluginInstallRejectReason.TIER_MISMATCH)
@@ -656,6 +685,12 @@ internal object PluginInstallPreviewDialog {
     private fun shortHex(hex: String): String =
         if (hex.length <= 20) hex else "${hex.take(12)}…${hex.takeLast(8)}"
 
+    private fun formatByteSize(bytes: Long): String = when {
+        bytes >= 1024L * 1024L -> String.format(Locale.ROOT, "%.1f MB", bytes / (1024.0 * 1024.0))
+        bytes >= 1024L -> String.format(Locale.ROOT, "%.0f KB", bytes / 1024.0)
+        else -> "$bytes B"
+    }
+
     private fun matchWrap() = LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT,
         ViewGroup.LayoutParams.WRAP_CONTENT
@@ -704,12 +739,14 @@ internal object PluginInstallPreviewDialog {
         val declaredCapsPrefix: String
         val unknownCapsNotice: String
         val conflictFeaturesNotice: String
+        val conflictingNativeNotice: String
         val allowMigrationToggle: String
         val cancelAction: String
         val installOnlyAction: String
         val authorizeAction: String
         val installEnableAction: String
 
+        fun sharedNativeDedupNotice(libs: List<String>, savedBytes: Long): String
         fun tierLabel(tier: PluginTier): String
         fun upgradeSummary(oldVer: String, newVer: Int, addedPermissions: Int): String
         fun permissionLabel(permission: PluginPermission): String
@@ -733,11 +770,15 @@ internal object PluginInstallPreviewDialog {
             override val declaredCapsPrefix = "提供能力："
             override val unknownCapsNotice = "存在当前模块未识别的能力请求："
             override val conflictFeaturesNotice = "注意：将与以下内置功能产生接管/互斥关系："
+            override val conflictingNativeNotice = "注意：检测到以下附带原生库与已安装插件存在版本/摘要冲突（同进程不可同时加载）："
             override val allowMigrationToggle = "允许切换签名者或分级迁移（将重置旧授权状态）"
             override val cancelAction = "取消"
             override val installOnlyAction = "仅安装"
             override val authorizeAction = "授权并启用"
             override val installEnableAction = "安装并启用"
+
+            override fun sharedNativeDedupNotice(libs: List<String>, savedBytes: Long) =
+                "共享库检测：将与已安装插件自动去重并归并调用路径（${libs.joinToString(", ")}，预计节省 ${formatByteSize(savedBytes)}）"
 
             override fun tierLabel(tier: PluginTier) = when (tier) {
                 PluginTier.DECLARATIVE_BUNDLE -> "Tier B · 声明式"
@@ -787,11 +828,15 @@ internal object PluginInstallPreviewDialog {
             override val declaredCapsPrefix = "提供能力："
             override val unknownCapsNotice = "包含目前模組未識別的能力請求："
             override val conflictFeaturesNotice = "注意：將與以下內建功能產生接管／互斥："
+            override val conflictingNativeNotice = "注意：偵測到以下附帶原生程式庫與已安裝外掛程式存在版本／雜湊衝突（同處理程序不可同時載入）："
             override val allowMigrationToggle = "允許切換簽章者或分級遷移（將重設舊授權）"
             override val cancelAction = "取消"
             override val installOnlyAction = "僅安裝"
             override val authorizeAction = "授權並啟用"
             override val installEnableAction = "安裝並啟用"
+
+            override fun sharedNativeDedupNotice(libs: List<String>, savedBytes: Long) =
+                "共用程式庫偵測：將與已安裝外掛程式自動去重並歸併呼叫路徑（${libs.joinToString(", ")}，預估節省 ${formatByteSize(savedBytes)}）"
 
             override fun tierLabel(tier: PluginTier) = when (tier) {
                 PluginTier.DECLARATIVE_BUNDLE -> "Tier B · 宣告式"
@@ -841,11 +886,15 @@ internal object PluginInstallPreviewDialog {
             override val declaredCapsPrefix = "Provides capabilities: "
             override val unknownCapsNotice = "Unrecognized capability requirement(s): "
             override val conflictFeaturesNotice = "Overlaps built-in module feature(s): "
+            override val conflictingNativeNotice = "Warning: native library version/hash conflict with installed plugin(s); cannot coexist in one process: "
             override val allowMigrationToggle = "Allow signer/tier identity migration (resets previous grants)"
             override val cancelAction = "Cancel"
             override val installOnlyAction = "Install Only"
             override val authorizeAction = "Authorize and enable"
             override val installEnableAction = "Install & Enable"
+
+            override fun sharedNativeDedupNotice(libs: List<String>, savedBytes: Long) =
+                "Shared library dedup: will merge runtime call path & deduplicate ${libs.joinToString(", ")} (saves ~${formatByteSize(savedBytes)})"
 
             override fun tierLabel(tier: PluginTier) = when (tier) {
                 PluginTier.DECLARATIVE_BUNDLE -> "Tier B · Declarative"

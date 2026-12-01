@@ -636,6 +636,10 @@ class HookEntry : XposedModule() {
                     bootLedger = com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginBootLedger(ledgerStore),
                     circuitBreaker = circuitBreaker,
                     agentTools = agentTools,
+                    nativeLibRootDir = java.io.File(
+                        java.io.File(appContext.noBackupFilesDir, "bil_plugins"),
+                        "media_cache/shared_native"
+                    ),
                     securityGateway = securityGateway,
                     revocationCoordinator = revocationCoordinator,
                     sharedHookDispatcher = sharedDispatcher,

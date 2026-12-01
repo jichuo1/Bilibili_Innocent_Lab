@@ -61,6 +61,8 @@ class AudioOrtPluginFactory : PluginAudioSpeechFactory {
     }
 
     companion object {
+        const val SHARED_RUNTIME_PROTOCOL = "bilab.shared_runtime.onnxruntime.v1"
+
         private const val LIB_ORT = "libonnxruntime.so"
         private const val LIB_ORT_JNI = "libonnxruntime4j_jni.so"
         private const val MAX_MODEL_BYTES = 16L * 1024L * 1024L
@@ -77,13 +79,24 @@ class AudioOrtPluginFactory : PluginAudioSpeechFactory {
             if (loadedDirCanonical == pathKey) return
             synchronized(loadLock) {
                 if (loadedDirCanonical == pathKey) return
-                check(loadedDirCanonical == null) {
-                    "ORT natives already bound to a different native directory"
-                }
                 val ort = File(canonicalDir, LIB_ORT)
                 val ortJni = File(canonicalDir, LIB_ORT_JNI)
                 check(ort.isFile && ortJni.isFile) {
                     "Missing ORT native libraries under $canonicalDir"
+                }
+                val factoryLoader = AudioOrtPluginFactory::class.java.classLoader
+                val ortLoader = ai.onnxruntime.OrtEnvironment::class.java.classLoader
+                if (factoryLoader != null &&
+                    ortLoader != null &&
+                    ortLoader !== factoryLoader &&
+                    SHARED_RUNTIME_PROTOCOL.isNotEmpty()
+                ) {
+                    // Shared parent ClassLoader owns ai.onnxruntime.* and its native bindings.
+                    loadedDirCanonical = pathKey
+                    return
+                }
+                check(loadedDirCanonical == null) {
+                    "ORT natives already bound to a different native directory"
                 }
                 System.load(ort.absolutePath)
                 System.load(ortJni.absolutePath)
