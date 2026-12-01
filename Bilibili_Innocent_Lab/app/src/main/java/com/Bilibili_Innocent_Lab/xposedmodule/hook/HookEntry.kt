@@ -657,7 +657,7 @@ class HookEntry : XposedModule() {
                     versionCode = hostVersionCode,
                     versionName = hostVersionName,
                     processName = processName,
-                    abi = android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"
+                    abi = com.Bilibili_Innocent_Lab.xposedmodule.runtime.ModuleNativeLoader.runtimeAbi().orEmpty()
                 )
                 val res = appContext.resources
                 val isDark = (res.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==

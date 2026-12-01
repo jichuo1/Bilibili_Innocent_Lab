@@ -1,6 +1,5 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox
 
-import android.os.Build
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostResourceRegistry
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostTrimSeverity
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ModernHookLog
@@ -1688,7 +1687,7 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
                 return null
             }
 
-            val targetAbi = resolveTargetNativeAbi(preferredAbi)
+            val targetAbi = preferredAbi?.takeIf { it in SUPPORTED_NATIVE_ABIS } ?: return null
             val expectedPrefix = "lib/$targetAbi/"
             val verifiedLibs = LinkedHashMap<String, Pair<ByteArray, String>>()
             val scratch = ByteArray(16 * 1024)
@@ -1803,19 +1802,7 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
             return targetDir.canonicalFile.absolutePath
         }
 
-        private fun resolveTargetNativeAbi(preferredAbi: String?): String {
-            val normalized = preferredAbi?.trim()
-            if (!normalized.isNullOrEmpty() && normalized in SUPPORTED_NATIVE_ABIS) {
-                return normalized
-            }
-            val deviceAbis = runCatching { Build.SUPPORTED_ABIS?.toList().orEmpty() }.getOrDefault(emptyList())
-            for (abi in deviceAbis) {
-                if (abi in SUPPORTED_NATIVE_ABIS) {
-                    return abi
-                }
-            }
-            return "arm64-v8a"
-        }
+
 
         private fun verifyElfForAbi(abi: String, entryName: String, bytes: ByteArray) {
             require(bytes.size >= 20) { "Native library too small: $entryName" }
