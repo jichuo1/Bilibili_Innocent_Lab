@@ -25,15 +25,32 @@ internal fun resolveCacModelFile(modelDir: File, name: String): File {
     return file
 }
 
+internal enum class OrtWorkers { PRIVATE_SLEEPING, PRIVATE_BOUNDED_SPIN, SHARED_CASCADE }
+
 internal object OrtTensorCompat {
-    fun openSession(environment: OrtEnvironment, modelFile: File, threads: Int): OrtSession =
+    fun openSession(
+        environment: OrtEnvironment,
+        modelFile: File,
+        threads: Int,
+        workers: OrtWorkers = OrtWorkers.PRIVATE_SLEEPING
+    ): OrtSession =
         OrtSession.SessionOptions().use { opts ->
-            opts.setIntraOpNumThreads(threads.coerceIn(1, 4))
-            opts.setInterOpNumThreads(1)
             opts.setExecutionMode(OrtSession.SessionOptions.ExecutionMode.SEQUENTIAL)
             opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-            opts.addConfigEntry("session.intra_op.allow_spinning", "0")
-            opts.addConfigEntry("session.inter_op.allow_spinning", "0")
+            if (workers == OrtWorkers.SHARED_CASCADE) {
+                opts.disablePerSessionThreads()
+            } else {
+                opts.setIntraOpNumThreads(threads.coerceIn(1, 4))
+                opts.setInterOpNumThreads(1)
+                val spin = workers == OrtWorkers.PRIVATE_BOUNDED_SPIN
+                opts.addConfigEntry("session.intra_op.allow_spinning", if (spin) "1" else "0")
+                opts.addConfigEntry("session.inter_op.allow_spinning", "0")
+                if (spin) {
+                    opts.addConfigEntry("session.intra_op.spin_duration_us", "1000")
+                    opts.addConfigEntry("session.intra_op.spin_backoff_max", "8")
+                    opts.addConfigEntry("session.force_spinning_stop", "1")
+                }
+            }
             environment.createSession(modelFile.absolutePath, opts)
         }
 

@@ -9,6 +9,21 @@ import java.nio.file.Files
 class OjinjinWordPieceTokenizerTest {
 
     @Test
+    fun `Chinese fast path preserves zero duplicate unknown and extended vocabulary ids`() {
+        val file = Files.createTempFile("han-vocab", ".txt").toFile()
+        try {
+            file.writeText("一\n[UNK]\n[CLS]\n[SEP]\n好\n㐀\n𠀀\n好\na\n")
+            val tok = OjinjinWordPieceTokenizer(file)
+            assertArrayEquals(
+                longArrayOf(2, 8, 0, 7, 1, 5, 6, 8, 3),
+                tok.encode("A一好龿㐀𠀀A")
+            )
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
     fun `wordpiece tokenizer matches python reference on real vocab when present`() {
         val vocabFile = File("E:/bil-edge-classifier/exports_v15/nano_v15_final/vocab.txt")
         if (!vocabFile.isFile) return

@@ -226,6 +226,14 @@ internal object CommentClassifierAtomicValidator {
     }
 }
 
+internal fun defaultClassifierThreads(mode: OjinjinEngineMode, availableProcessors: Int): Int {
+    if (availableProcessors < 8) return 2
+    return when (mode) {
+        OjinjinEngineMode.CASCADE, OjinjinEngineMode.NANO, OjinjinEngineMode.LITE, OjinjinEngineMode.PRO -> 4
+        else -> if (mode.id.startsWith("ojinjin_") || mode.id.startsWith("ojinjinnet_")) 4 else 2
+    }
+}
+
 /**
  * 基于薄运行时的统一 `.bilp v2` 评论 AI 模型宿主提供器：
  * - 插件本身仅包含 ONNX Runtime + WordPiece/ByteFallback 分词与双图调度器，零权重打包；
@@ -240,7 +248,7 @@ internal class BilpCommentClassifierPluginProvider(
     private val enforcePinnedOrtSpec: Boolean = false,
     private val enforcePosixPermissions: Boolean = true,
     private val dexStagingRoot: File? = null,
-    private val intraOpThreads: Int = 2,
+    private val intraOpThreads: Int? = null,
     private val modelSourceLookup: () -> CommentModelSource? = CommentModelSourceBridge::activeSource,
     private val classifierLoader: ((MaterializeResult, File?, Map<String, File>) -> PluginCommentClassifier)? = null
 ) : CommentClassifierPluginProvider {
@@ -267,23 +275,26 @@ internal class BilpCommentClassifierPluginProvider(
 
     @Volatile
     private var activeClassifier: PluginCommentClassifier? = null
+    private var activeThreadCount = 0
+    private val availableProcessors = Runtime.getRuntime().availableProcessors()
 
     override val state: CommentClassifierProviderState
         get() = currentState
 
     override fun isReadyFor(mode: OjinjinEngineMode): Boolean {
         if (!enabled || restartLocked || mode == OjinjinEngineMode.RULES_ONLY) return false
-        val cls = activeClassifier ?: return false
-        if (currentState != CommentClassifierProviderState.READY) return false
-        val requiredSlots = synchronized(lock) {
-            preparedModeSlots[mode.id] ?: mode.requiredModelIds().toSet()
-        }
         synchronized(lock) {
+            val cls = activeClassifier ?: return false
+            if (currentState != CommentClassifierProviderState.READY || activeThreadCount != threadsFor(mode)) return false
+            val requiredSlots = preparedModeSlots[mode.id] ?: mode.requiredModelIds().toSet()
             return requiredSlots.isNotEmpty() &&
                 requiredSlots.all { it in preparedModelDirs } &&
                 mode.id in cls.availableModes()
         }
     }
+
+    private fun threadsFor(mode: OjinjinEngineMode): Int =
+        intraOpThreads ?: defaultClassifierThreads(mode, availableProcessors)
 
     override fun prepareForMode(
         mode: OjinjinEngineMode,
@@ -410,6 +421,7 @@ internal class BilpCommentClassifierPluginProvider(
                 }
                 val staging = dexStagingRoot ?: runtimeMat.capabilityDir ?: hostCodeCache
                 val snapshotDirs = Collections.unmodifiableMap(LinkedHashMap(preparedModelDirs))
+                val threadCount = threadsFor(mode)
                 val created = if (classifierLoader != null) {
                     classifierLoader.invoke(runtimeMat, staging, snapshotDirs)
                 } else {
@@ -417,10 +429,11 @@ internal class BilpCommentClassifierPluginProvider(
                         classifierFactory = it
                     }
                     val nativeDir = checkNotNull(runtimeMat.nativeSearchDir) { "Missing classifier nativeSearchDir" }
-                    factory.open(nativeDir, snapshotDirs, intraOpThreads)
+                    factory.open(nativeDir, snapshotDirs, threadCount)
                 }
                 val previous = activeClassifier
                 activeClassifier = created
+                activeThreadCount = threadCount
                 if (previous != null && previous !== created) {
                     runCatching { previous.close() }
                 }

@@ -15,6 +15,8 @@ import java.util.Locale
 internal class OjinjinWordPieceTokenizer(vocabFile: File) {
 
     private val vocab = HashMap<String, Int>(16384)
+    // Most Chinese comments consist of single BMP ideographs. Avoid a String allocation per lookup.
+    private val commonHanIds = IntArray(0x9FFF - 0x4E00 + 1) { -1 }
     val padId: Int
     val unkId: Int
     private val clsId: Int
@@ -31,7 +33,11 @@ internal class OjinjinWordPieceTokenizer(vocabFile: File) {
             var idx = 0
             while (true) {
                 val line = reader.readLine() ?: break
-                vocab[line] = idx++
+                vocab[line] = idx
+                if (line.length == 1 && line[0].code in 0x4E00..0x9FFF) {
+                    commonHanIds[line[0].code - 0x4E00] = idx
+                }
+                idx++
             }
         }
         padId = vocab["[PAD]"] ?: 0
@@ -64,9 +70,14 @@ internal class OjinjinWordPieceTokenizer(vocabFile: File) {
             val cp = text.codePointAt(offset)
             val step = Character.charCount(cp)
             when {
+                cp in 0x4E00..0x9FFF -> {
+                    flushRaw()
+                    val id = commonHanIds[cp - 0x4E00]
+                    ids.add(if (id >= 0) id else unkId)
+                }
                 cp == 0 || cp == 0xFFFD || isControl(cp) -> Unit
                 isWhitespace(cp) -> flushRaw()
-                isChineseChar(cp) -> {
+                isOtherChineseChar(cp) -> {
                     flushRaw()
                     val s = String(Character.toChars(cp))
                     ids.add(vocab[s] ?: unkId)
@@ -162,9 +173,8 @@ internal class OjinjinWordPieceTokenizer(vocabFile: File) {
                 t == Character.OTHER_PUNCTUATION.toInt()
         }
 
-        private fun isChineseChar(cp: Int): Boolean =
-            cp in 0x4E00..0x9FFF ||
-                cp in 0x3400..0x4DBF ||
+        private fun isOtherChineseChar(cp: Int): Boolean =
+            cp in 0x3400..0x4DBF ||
                 cp in 0x20000..0x2A6DF ||
                 cp in 0x2A700..0x2B73F ||
                 cp in 0x2B740..0x2B81F ||

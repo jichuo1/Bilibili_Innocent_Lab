@@ -18,22 +18,22 @@ import kotlin.math.exp
 internal class OjinjinOrtBackend(
     private val environment: OrtEnvironment,
     private val modelDirs: Map<String, File>,
-    private val intraOpThreads: Int
+    private val intraOpThreads: Int,
+    private val shareCascadeWorkers: Boolean
 ) : AutoCloseable {
 
     private class TierBundle(
-        val dir: File,
         val tokenizer: OjinjinWordPieceTokenizer,
-        val session: OrtSession,
-        val cascadeSession: OrtSession?,
+        val main: Lazy<OrtSession>,
+        val cascade: Lazy<OrtSession>?,
         val cascadeCutoff: Double,
         val maxLen: Int,
-        val headLen: Int,
-        val fusionWeightsJson: String?
+        val headLen: Int
     ) : AutoCloseable {
         override fun close() {
-            runCatching { session.close() }
-            runCatching { cascadeSession?.close() }
+            for (session in listOfNotNull(main, cascade)) {
+                if (session.isInitialized()) runCatching { session.value.close() }
+            }
         }
     }
 
@@ -42,18 +42,12 @@ internal class OjinjinOrtBackend(
     @Volatile
     private var closed = false
 
-    fun fusionWeightsJson(key: String): String? {
-        val dir = modelDirs[key] ?: return null
-        val file = File(dir, "fusion_weights.json")
-        return if (file.isFile) runCatching { file.readText(StandardCharsets.UTF_8) }.getOrNull() else null
-    }
-
     fun predictSingleKey(texts: List<String>, dirKey: String, reportedTier: String): PluginCommentBatchScore {
         val bundle = getOrOpenTier(dirKey, needCascade = false)
         val seqs = Array(texts.size) { i ->
             bundle.tokenizer.encode(texts[i], maxLen = bundle.maxLen, headLen = bundle.headLen)
         }
-        val logits = runBucketedSingle(bundle.session, seqs, bundle.tokenizer.padId, bundle.maxLen)
+        val logits = runBucketedSingle(bundle.main.value, seqs, bundle.tokenizer.padId, bundle.maxLen)
         val usedTiers = Array(texts.size) { reportedTier }
         return PluginCommentBatchScore(logits = logits, usedTiers = usedTiers, escalatedCount = 0, calibratedProbs = null)
     }
@@ -69,14 +63,14 @@ internal class OjinjinOrtBackend(
             nano.tokenizer.encode(texts[i], maxLen = nano.maxLen, headLen = nano.headLen)
         }
 
-        val cascadeSess = nano.cascadeSession
+        val cascadeSess = nano.cascade?.value
         val fastLogits = FloatArray(texts.size)
         val deferProbs = FloatArray(texts.size)
 
         if (cascadeSess != null) {
             runBucketedCascade(cascadeSess, seqs, nano.tokenizer.padId, nano.maxLen, fastLogits, deferProbs)
         } else {
-            val z = runBucketedSingle(nano.session, seqs, nano.tokenizer.padId, nano.maxLen)
+            val z = runBucketedSingle(nano.main.value, seqs, nano.tokenizer.padId, nano.maxLen)
             System.arraycopy(z, 0, fastLogits, 0, z.size)
             for (i in z.indices) {
                 val p = sigmoid(z[i].toDouble()).toFloat()
@@ -101,7 +95,7 @@ internal class OjinjinOrtBackend(
         val proSeqs = Array(escalateIndices.size) { k ->
             pro.tokenizer.encode(texts[escalateIndices[k]], maxLen = pro.maxLen, headLen = pro.headLen)
         }
-        val proLogits = runBucketedSingle(pro.session, proSeqs, pro.tokenizer.padId, pro.maxLen)
+        val proLogits = runBucketedSingle(pro.main.value, proSeqs, pro.tokenizer.padId, pro.maxLen)
         for (k in escalateIndices.indices) {
             val idx = escalateIndices[k]
             fastLogits[idx] = proLogits[k]
@@ -118,53 +112,50 @@ internal class OjinjinOrtBackend(
     private fun getOrOpenTier(key: String, needCascade: Boolean): TierBundle {
         synchronized(lock) {
             check(!closed) { "OjinjinOrtBackend closed" }
-            val existing = loadedTiers[key]
-            if (existing != null && (!needCascade || existing.cascadeSession != null ||
-                !File(existing.dir, "model_cascade_int8.onnx").isFile)
-            ) {
-                return existing
+            val tier = loadedTiers.getOrPut(key) {
+                loadTier(key, requireNotNull(modelDirs[key]) { "Missing model directory for '$key'" })
             }
-            val dir = requireNotNull(modelDirs[key]) { "Missing model directory for '$key'" }
-            val vocabFile = File(dir, "vocab.txt").also { require(it.isFile) { "Missing vocab.txt in $dir" } }
-            val modelFile = File(dir, "model_int8.onnx").also { require(it.isFile) { "Missing model_int8.onnx in $dir" } }
-            val manifestFile = File(dir, "manifest.json")
-            val fusionFile = File(dir, "fusion_weights.json")
-
-            var maxLen = DEFAULT_MAX_LEN
-            var headLen = DEFAULT_HEAD_LEN
-            var cascadeCutoff = DEFAULT_CASCADE_L2D_CUTOFF
-            if (manifestFile.isFile) {
-                val obj = JSONObject(manifestFile.readText(StandardCharsets.UTF_8))
-                maxLen = obj.optInt("max_len", maxLen)
-                headLen = obj.optInt("head_len", if (maxLen == 128) 94 else DEFAULT_HEAD_LEN)
-                obj.optJSONObject("cascade_thresholds")
-                    ?.optJSONObject("l2d_fp")
-                    ?.optDouble("10", cascadeCutoff)
-                    ?.let { if (!it.isNaN()) cascadeCutoff = it }
-            }
-            val fusionJson = if (fusionFile.isFile) fusionFile.readText(StandardCharsets.UTF_8) else null
-
-            val tokenizer = existing?.tokenizer ?: OjinjinWordPieceTokenizer(vocabFile)
-            val mainSession = existing?.session ?: OrtTensorCompat.openSession(environment, modelFile, intraOpThreads)
-            val cascadeFile = File(dir, "model_cascade_int8.onnx")
-            val cascadeSession = existing?.cascadeSession ?: if (needCascade && cascadeFile.isFile) {
-                OrtTensorCompat.openSession(environment, cascadeFile, intraOpThreads)
-            } else {
-                null
-            }
-            val bundle = TierBundle(
-                dir = dir,
-                tokenizer = tokenizer,
-                session = mainSession,
-                cascadeSession = cascadeSession,
-                cascadeCutoff = cascadeCutoff,
-                maxLen = maxLen,
-                headLen = headLen,
-                fusionWeightsJson = fusionJson
-            )
-            loadedTiers[key] = bundle
-            return bundle
+            // Open under the lifecycle lock. Cascade needs only its two-output graph until escalation.
+            (if (needCascade) tier.cascade ?: tier.main else tier.main).value
+            return tier
         }
+    }
+
+    private fun loadTier(key: String, dir: File): TierBundle {
+        val vocabFile = File(dir, "vocab.txt").also { require(it.isFile) { "Missing vocab.txt in $dir" } }
+        val modelFile = File(dir, "model_int8.onnx").also { require(it.isFile) { "Missing model_int8.onnx in $dir" } }
+        val manifestFile = File(dir, "manifest.json")
+        var maxLen = DEFAULT_MAX_LEN
+        var headLen = DEFAULT_HEAD_LEN
+        var cascadeCutoff = DEFAULT_CASCADE_L2D_CUTOFF
+        if (manifestFile.isFile) {
+            val obj = JSONObject(manifestFile.readText(StandardCharsets.UTF_8))
+            maxLen = obj.optInt("max_len", maxLen)
+            headLen = obj.optInt("head_len", if (maxLen == 128) 94 else DEFAULT_HEAD_LEN)
+            obj.optJSONObject("cascade_thresholds")
+                ?.optJSONObject("l2d_fp")
+                ?.optDouble("10", cascadeCutoff)
+                ?.let { if (!it.isNaN()) cascadeCutoff = it }
+        }
+
+        val cascadeFile = File(dir, "model_cascade_int8.onnx").takeIf { it.isFile }
+        fun session(file: File) = lazy {
+            val workers = when {
+                shareCascadeWorkers && (key == "ojinjin_pro" && file == modelFile ||
+                    key == "ojinjin_nano" && file == (cascadeFile ?: modelFile)) -> OrtWorkers.SHARED_CASCADE
+                intraOpThreads > 1 -> OrtWorkers.PRIVATE_BOUNDED_SPIN
+                else -> OrtWorkers.PRIVATE_SLEEPING
+            }
+            OrtTensorCompat.openSession(environment, file, intraOpThreads, workers)
+        }
+        return TierBundle(
+            tokenizer = OjinjinWordPieceTokenizer(vocabFile),
+            main = session(modelFile),
+            cascade = cascadeFile?.let(::session),
+            cascadeCutoff = cascadeCutoff,
+            maxLen = maxLen,
+            headLen = headLen
+        )
     }
 
     private fun runBucketedSingle(

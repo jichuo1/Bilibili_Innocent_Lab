@@ -17,6 +17,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.InstalledComm
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.OFFICIAL_COMMENT_CLASSIFIER_PLUGIN_ID
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.OfficialCommentModelFamily
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.OfficialCommentModelSpec
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.defaultClassifierThreads
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.store.CommentClassifierModelStore
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.store.CommentClassifierReleaseClient
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.store.CommentModelDeviceBenchmark
@@ -92,6 +93,18 @@ import java.util.zip.ZipOutputStream
  * provider lifecycle, calibrated MeguvizCAC score propagation, and PluginBootstrap routing.
  */
 class CommentClassifierPluginProviderTest {
+
+    @Test
+    fun `larger worker budget applies only to Ojinjin on devices with eight available CPUs`() {
+        for (id in listOf("nano", "lite", "pro", "cascade", "ojinjin_lite", "ojinjinnet_v1_5_0_pro")) {
+            val mode = OjinjinEngineMode.fromId(id)
+            assertEquals(4, defaultClassifierThreads(mode, 8))
+            assertEquals(2, defaultClassifierThreads(mode, 6))
+        }
+        for (id in listOf("custom_local", "cac_v02", "meguvizcac_v0_3_0_loop_2x4_e192", "rules")) {
+            assertEquals(2, defaultClassifierThreads(OjinjinEngineMode.fromId(id), 8))
+        }
+    }
 
     @get:Rule
     val tempFolder = TemporaryFolder()
