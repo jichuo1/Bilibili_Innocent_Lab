@@ -257,7 +257,10 @@ internal data class PluginActivationJournalEntry(
     val targetPackageSha256: String,
     val targetEnabled: Boolean,
     val targetRelativePackagePath: String,
-    val createdAtMs: Long = 0L
+    val createdAtMs: Long = 0L,
+    val grantAdded: Boolean? = null,
+    val rotationPredecessor: String? = null,
+    val minimumSafeVersion: Int? = null
 )
 
 internal data class PluginInstallOutcome(

@@ -420,6 +420,7 @@ internal class PluginRepository(
                 targetPackageSha256 = bundle.packageSha256,
                 targetEnabled = nextEnabled,
                 targetRelativePackagePath = targetRecord.relativePackagePath,
+                grantAdded = options.autoGrantUpgradePermissions,
                 createdAtMs = System.currentTimeMillis()
             )
             generationStore.writeJournal(journalEntry)
@@ -616,6 +617,9 @@ internal class PluginRepository(
             targetPackageSha256 = bundle.packageSha256,
             targetEnabled = nextEnabled,
             targetRelativePackagePath = relPath,
+            grantAdded = options.autoGrantUpgradePermissions,
+            rotationPredecessor = bundle.verifiedRotationProof?.previousPublicKeySha256,
+            minimumSafeVersion = bundle.verifiedRotationProof?.minSafeVersionCode,
             createdAtMs = System.currentTimeMillis()
         )
         generationStore.writeJournal(journalEntry)
@@ -1348,6 +1352,8 @@ internal class PluginRepository(
             } else {
                 slot
             }
+            replayCommittedGrant(journal, activeEntry)
+            journal.minimumSafeVersion?.let { revocationStore.raiseMinSafeVersion(journal.pluginId, it) }
             revocationStore.recordSeenVersion(journal.pluginId, journal.targetVersionCode)
             pruneUnreferencedImmutablePackagesLocked(journal.pluginId, syncedSlot)
             deleteLegacyFlatFileIfPresentLocked(journal.pluginId)
@@ -1356,6 +1362,21 @@ internal class PluginRepository(
             pruneUnreferencedImmutablePackagesLocked(journal.pluginId, slot)
         }
         generationStore.clearJournal()
+    }
+
+    private fun replayCommittedGrant(journal: PluginActivationJournalEntry, entry: PluginIndexEntry) {
+        if (grantStore.grantFor(entry.pluginId)?.packageSha256 == entry.packageSha256) return
+        if (journal.action == PluginInstallAction.INSTALLED) {
+            if (entry.enabled) grantStore.recordGrant(entry.pluginId, entry.versionCode, entry.packageSha256,
+                entry.tier, entry.publicKeySha256, entry.permissions)
+            return
+        }
+        val grantAdded = journal.grantAdded ?: false
+        val manifest = PluginManifest(id = entry.pluginId, versionCode = entry.versionCode,
+            versionName = entry.versionName, displayName = entry.pluginId, tier = entry.tier,
+            permissions = entry.permissions)
+        grantStore.applyUpgradeGrant(manifest, entry.packageSha256, entry.publicKeySha256,
+            grantAdded = grantAdded, trustedPreviousSignerSha256 = journal.rotationPredecessor)
     }
 
     private inline fun <T> withRepoLock(createLockDir: Boolean, block: () -> T): T = repoLock.withLock {
