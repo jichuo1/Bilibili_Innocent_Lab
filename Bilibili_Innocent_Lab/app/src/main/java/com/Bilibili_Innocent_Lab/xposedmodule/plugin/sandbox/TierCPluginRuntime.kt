@@ -5,6 +5,9 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostResourceReg
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostTrimSeverity
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ModernHookLog
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ReflectAccess
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.capability.PluginPreflight
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.PluginProcessMatcher
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginGrantStore
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.capability.HostPointSnapshot
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.capability.HostCapabilityCatalog
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.conflict.FeatureSuppressionRegistry
@@ -1186,6 +1189,8 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
     ): PluginCapabilityClient {
         val pluginId = manifest.id
         val declaredReqById = manifest.requires.associateBy { it.capabilityId }
+        val scope = PluginProcessMatcher.resolveScope(hostAppInfo.processName, hostAppInfo.packageName)
+        val permissions = PluginGrantStore.expandPermissionClosure(manifest.permissions)
         val leaseSeq = java.util.concurrent.atomic.AtomicLong(1L)
         return object : PluginCapabilityClient {
             override fun describe(capabilityId: String): HostCapabilityDescriptor? {
@@ -1206,13 +1211,10 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
                     ?: return CapabilityPrepareResult.Failed(PluginCapabilityFailureReason.HOST_POINT_MISSING, "Unknown capability '$capabilityId'")
                 val req = declaredReqById[capabilityId]
                     ?: return CapabilityPrepareResult.Failed(PluginCapabilityFailureReason.PERMISSION_DENIED, "Capability '$capabilityId' is not declared in requires")
-                if (spec.descriptor.version !in req.versionRange) {
-                    return CapabilityPrepareResult.Failed(PluginCapabilityFailureReason.API_INCOMPATIBLE, "Capability version mismatch")
-                }
-                if (manifest.permissions.none { it.includes(spec.descriptor.requiredPermission) }) {
-                    return CapabilityPrepareResult.Failed(PluginCapabilityFailureReason.PERMISSION_DENIED, "Missing permission ${spec.descriptor.requiredPermission}")
-                }
-                val readiness = hostPoints.evaluateCapabilityReadiness(capabilityId)
+                if (scope == null) return CapabilityPrepareResult.Failed(PluginCapabilityFailureReason.DISABLED, "Unknown process")
+                val rejection = PluginPreflight.validateRequirement(req, manifest.tier, permissions, scope)
+                if (rejection != null) return CapabilityPrepareResult.Failed(rejection, "Requirement unavailable in current host")
+                val readiness = hostPoints.evaluateCapabilityReadiness(capabilityId, scope)
                 if (!readiness.ready) return CapabilityPrepareResult.Failed(
                     readiness.failureReason ?: PluginCapabilityFailureReason.HOST_POINT_MISSING, readiness.detail
                 )
@@ -1226,24 +1228,16 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
                 capabilityId: String,
                 accessMode: PluginCapabilityAccessMode
             ): CapabilityAcquireResult {
-                if (!sessionSecurityGate()) {
-                    return CapabilityAcquireResult.Failed(PluginCapabilityFailureReason.QUARANTINED, "Session inactive or revoked")
-                }
-                val spec = HostCapabilityCatalog.spec(capabilityId)
-                    ?: return CapabilityAcquireResult.Failed(PluginCapabilityFailureReason.HOST_POINT_MISSING, "Unknown capability '$capabilityId'")
                 val prepared = prepare(capabilityId)
                 if (prepared is CapabilityPrepareResult.Failed) return CapabilityAcquireResult.Failed(prepared.reason, prepared.detail)
-                if (capabilityId !in declaredReqById) {
-                    return CapabilityAcquireResult.Failed(PluginCapabilityFailureReason.PERMISSION_DENIED, "Capability '$capabilityId' not declared in manifest requires")
-                }
+                if (prepared !is CapabilityPrepareResult.Ready) return CapabilityAcquireResult.Failed(
+                    PluginCapabilityFailureReason.PREPARING, "Capability is being prepared"
+                )
+                val spec = HostCapabilityCatalog.spec(capabilityId)!!
+                val declared = declaredReqById.getValue(capabilityId).accessMode
                 if (accessMode !in spec.descriptor.supportedAccessModes ||
-                    (accessMode != PluginCapabilityAccessMode.OBSERVE && !spec.writeEnabledInCurrentWave)
-                ) {
-                    return CapabilityAcquireResult.Failed(PluginCapabilityFailureReason.PERMISSION_DENIED, "Access mode $accessMode unavailable")
-                }
-                if (manifest.permissions.none { it.includes(spec.descriptor.requiredPermission) }) {
-                    return CapabilityAcquireResult.Failed(PluginCapabilityFailureReason.PERMISSION_DENIED, "Missing permission ${spec.descriptor.requiredPermission}")
-                }
+                    (accessMode != declared && accessMode != PluginCapabilityAccessMode.OBSERVE)
+                ) return CapabilityAcquireResult.Failed(PluginCapabilityFailureReason.PERMISSION_DENIED, "Undeclared access mode $accessMode")
                 val closed = AtomicBoolean(false)
                 val token = CapabilityLeaseToken(
                     leaseId = "lease-$pluginId-${leaseSeq.getAndIncrement()}",

@@ -224,7 +224,7 @@ internal object PluginPreflight {
         )
     }
 
-    private fun validateRequirement(
+    fun validateRequirement(
         req: PluginCapabilityRequirement,
         tier: PluginTier,
         grantedClosure: Set<PluginPermission>,
