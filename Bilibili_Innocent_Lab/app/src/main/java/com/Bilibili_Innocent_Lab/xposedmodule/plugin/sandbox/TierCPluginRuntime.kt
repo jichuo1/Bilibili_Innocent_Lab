@@ -5,6 +5,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostResourceReg
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostTrimSeverity
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ModernHookLog
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ReflectAccess
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.capability.HostPointSnapshot
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.capability.HostCapabilityCatalog
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.conflict.FeatureSuppressionRegistry
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.VerifiedBilpBundle
@@ -466,7 +467,8 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
     private val securityGateway: PluginSecurityGateway? = null,
     private val revocationCoordinator: RuntimeRevocationCoordinator? = null,
     private val sharedHookDispatcher: SharedHookDispatcher? = null,
-    private val suppressionRegistry: FeatureSuppressionRegistry? = null
+    private val suppressionRegistry: FeatureSuppressionRegistry? = null,
+    private val hostPoints: HostPointSnapshot = HostPointSnapshot()
 ) {
     private class ActiveRecord(
         val pluginId: String,
@@ -759,7 +761,6 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
             packageSha256 = packageSha256.orEmpty(),
             sessionGeneration = sessionGeneration,
             resourceScope = resourceScope,
-            extensionSink = extensionSink,
             hookRegistrar = hookRegistrar,
             sessionSecurityGate = sessionSecurityGate
         )
@@ -1180,7 +1181,6 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
         packageSha256: String,
         sessionGeneration: Long,
         resourceScope: TierCPluginResourceScope,
-        extensionSink: TierCExtensionSink,
         hookRegistrar: SandboxedPluginHookRegistrar?,
         sessionSecurityGate: () -> Boolean
     ): PluginCapabilityClient {
@@ -1212,6 +1212,13 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
                 if (manifest.permissions.none { it.includes(spec.descriptor.requiredPermission) }) {
                     return CapabilityPrepareResult.Failed(PluginCapabilityFailureReason.PERMISSION_DENIED, "Missing permission ${spec.descriptor.requiredPermission}")
                 }
+                val readiness = hostPoints.evaluateCapabilityReadiness(capabilityId)
+                if (!readiness.ready) return CapabilityPrepareResult.Failed(
+                    readiness.failureReason ?: PluginCapabilityFailureReason.HOST_POINT_MISSING, readiness.detail
+                )
+                if (spec.requiredFamilies.isNotEmpty() && !spec.pointIds.all(hostPoints::hasResolvedPoint)) {
+                    return CapabilityPrepareResult.Failed(PluginCapabilityFailureReason.HOST_POINT_MISSING, "Unresolved public hook point")
+                }
                 return CapabilityPrepareResult.Ready(spec.descriptor)
             }
 
@@ -1224,6 +1231,8 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
                 }
                 val spec = HostCapabilityCatalog.spec(capabilityId)
                     ?: return CapabilityAcquireResult.Failed(PluginCapabilityFailureReason.HOST_POINT_MISSING, "Unknown capability '$capabilityId'")
+                val prepared = prepare(capabilityId)
+                if (prepared is CapabilityPrepareResult.Failed) return CapabilityAcquireResult.Failed(prepared.reason, prepared.detail)
                 if (capabilityId !in declaredReqById) {
                     return CapabilityAcquireResult.Failed(PluginCapabilityFailureReason.PERMISSION_DENIED, "Capability '$capabilityId' not declared in manifest requires")
                 }
@@ -1253,13 +1262,13 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
                     override fun resolvedPoint(pointId: String): ResolvedMemberRef? {
                         if (!isActive || pointId !in spec.pointIds) return null
                         val registrar = hookRegistrar ?: return null
-                        return extensionSink.resolveMember(pluginId, pointId, registrar)
+                        return hostPoints.issueOpaqueMemberRef(registrar, capabilityId, pointId)
                     }
 
                     override fun resolvedField(fieldId: String): ResolvedFieldRef? {
                         if (!isActive || fieldId !in spec.pointIds) return null
                         val registrar = hookRegistrar ?: return null
-                        return extensionSink.resolveField(pluginId, fieldId, registrar)
+                        return hostPoints.issueOpaqueFieldRef(registrar, capabilityId, fieldId)
                     }
 
                     override fun close() {

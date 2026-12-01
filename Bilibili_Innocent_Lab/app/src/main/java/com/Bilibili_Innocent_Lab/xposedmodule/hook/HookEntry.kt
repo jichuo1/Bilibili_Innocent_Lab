@@ -526,7 +526,8 @@ class HookEntry : XposedModule() {
         biliClassLoader: ClassLoader,
         processName: String,
         pipelineRef: java.util.concurrent.atomic.AtomicReference<com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.ContentFilterPipeline?>,
-        bootstrapStarted: java.util.concurrent.atomic.AtomicBoolean
+        bootstrapStarted: java.util.concurrent.atomic.AtomicBoolean,
+        adaptation: VersionAdapter.AdaptResult? = null
     ) {
         val pluginIndexDigest = hookConfig.getString(
             RemoteHookConfigContract.KEY_PLUGIN_INDEX_DIGEST,
@@ -638,7 +639,8 @@ class HookEntry : XposedModule() {
                     securityGateway = securityGateway,
                     revocationCoordinator = revocationCoordinator,
                     sharedHookDispatcher = sharedDispatcher,
-                    suppressionRegistry = PluginRuntimeHolder.suppressionRegistry
+                    suppressionRegistry = PluginRuntimeHolder.suppressionRegistry,
+                    hostPoints = com.Bilibili_Innocent_Lab.xposedmodule.plugin.capability.HostPointSnapshot.fromAdaptation(adaptation, biliClassLoader)
                 )
                 com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.freecopy.FreeCopyRuntimeConfig.coreSuppressionChecker =
                     PluginRuntimeHolder.suppressionRegistry::isSuppressed
@@ -883,6 +885,7 @@ class HookEntry : XposedModule() {
             val freeCopyInstallerRef =
                 java.util.concurrent.atomic.AtomicReference<FreeCopyFeatureInstaller?>(null)
             val pluginPipelineRef = PluginRuntimeHolder.pipelineRef
+            val pluginAdaptation = java.util.concurrent.atomic.AtomicReference<VersionAdapter.AdaptResult?>()
             val pluginBootstrapStarted = java.util.concurrent.atomic.AtomicBoolean(false)
             val memoryPressureInstalled = java.util.concurrent.atomic.AtomicBoolean(false)
             lateinit var scheduleAuthorizationRetry: (Context, android.app.Application?) -> Unit
@@ -1212,6 +1215,7 @@ class HookEntry : XposedModule() {
                         logError("mine_snapshot_query_receiver", "[BIL] $message")
                     }
                 )
+                pluginAdaptation.set(hostAdaptResult)
                 HostRuntimeDiagnosticsBridge.publishAdaptation(hostAdaptResult)
             }
 
@@ -3123,7 +3127,8 @@ class HookEntry : XposedModule() {
                                 biliClassLoader,
                                 processName,
                                 pluginPipelineRef,
-                                pluginBootstrapStarted
+                                pluginBootstrapStarted,
+                                pluginAdaptation.get()
                             )
                         }
                     }
@@ -3425,7 +3430,8 @@ class HookEntry : XposedModule() {
                                     biliClassLoader,
                                     processName,
                                     pluginPipelineRef,
-                                    pluginBootstrapStarted
+                                    pluginBootstrapStarted,
+                                    pluginAdaptation.get()
                                 )
                             }
                         }

@@ -136,6 +136,8 @@ internal class HostPointSnapshot(
         )
     }
 
+    fun hasResolvedPoint(pointId: String): Boolean = pointId in resolvedMembers || pointId in resolvedFields
+
     fun issueOpaqueMemberRef(
         registrar: SandboxedPluginHookRegistrar,
         capabilityId: String,
@@ -167,6 +169,44 @@ internal class HostPointSnapshot(
     }
 
     companion object {
+        fun fromAdaptation(result: VersionAdapter.AdaptResult?, loader: ClassLoader): HostPointSnapshot {
+            if (result == null) return HostPointSnapshot()
+            val registry = com.Bilibili_Innocent_Lab.xposedmodule.hook.HookPointRegistry(loader)
+            val candidates = mapOf(
+                "comment.low.bind" to result.commentLow,
+                "comment.high.bind" to result.commentHigh,
+                "comment.filter.apply" to result.commentFilter?.replyListGetters?.firstOrNull(),
+                "feed.recommend.card" to result.homeRecommendFeed?.responseItemGetters?.firstOrNull(),
+                "detail.relate.item" to result.videoRelate?.responseItemGetters?.firstOrNull(),
+                "home.tabs.filter" to result.homeTabs?.buildMethod,
+                "home.top_bar.layout" to result.homeTopBar?.baseOnViewCreated,
+                "home.bottom_bar.tab" to result.bottomBar?.bindTabMethod,
+                "home.banner.bind" to result.banner?.lifecycleMethods?.firstOrNull(),
+                "home.components.render" to result.homeComponents?.onViewCreated,
+                "home.dynamic_tabs.list" to result.dynamicTabs?.listGetter,
+                "home.story_feed.item" to result.storyFeed?.responseItemGetters?.firstOrNull(),
+                "mine.components.item" to result.mineComponents?.itemListGetters?.firstOrNull(),
+                "mine.account.info" to result.mineAccountMine?.buildMethods?.firstOrNull(),
+                "mine.vip.badge" to result.mineVip?.rootGetter,
+                "player.status_bar.render" to result.playerStatusBar?.onCreateMethods?.firstOrNull(),
+                "player.portrait.layout" to result.playerPortrait?.visibilityMethods?.firstOrNull(),
+                "player.overlays.bind" to result.playerInteractiveOverlays?.commandGetter,
+                "splash.ads.load" to result.splashAds?.listGetters?.firstOrNull(),
+                "update.check.invoke" to result.blockUpdate,
+                "player.quality.select" to result.playerQuality?.defaultQualityMethod,
+                "player.pause_ad.show" to result.pause.panelShow,
+                "comment.purify.item" to result.commentPurify?.urlMapGetters?.firstOrNull(),
+                "comment.topology.tree" to result.commentTopology?.mapperMethods?.firstOrNull()
+            )
+            val members = buildMap {
+                for ((id, point) in candidates) {
+                    if (point == null) continue
+                    registry.resolveAdapted(id, point.className, point.methodName, point.paramClassNames)?.let { put(id, it) }
+                }
+            }
+            return HostPointSnapshot(adaptResult = result, resolvedMembers = members)
+        }
+
         fun deriveAuxiliaryReadyKeys(result: VersionAdapter.AdaptResult?): Set<String> {
             if (result == null) return emptySet()
             val keys = linkedSetOf<String>()
