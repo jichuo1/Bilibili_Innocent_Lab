@@ -9,9 +9,11 @@ import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.SandboxedPluginHook
 import com.bilab.plugin.api.model.PluginCapabilityAccessMode
 import com.bilab.plugin.api.model.PluginCapabilityFailureReason
 import com.bilab.plugin.api.model.PluginProcessScope
+import com.bilab.plugin.api.spi.HookHandle
 import java.lang.reflect.Executable
 import java.lang.reflect.Field
 import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 
 internal enum class FamilyReadiness {
     READY,
@@ -40,8 +42,26 @@ internal class HostPointSnapshot(
     private val resolvedMembers: Map<String, Executable> = emptyMap(),
     private val resolvedFields: Map<String, Field> = emptyMap(),
     private val auxiliaryReadyKeys: Set<String> = emptySet(),
-    private val payloadReadyCapabilityIds: Set<String> = emptySet()
+    private val payloadReadyCapabilityIds: Set<String> = emptySet(),
+    private val lazyMemberResolver: ((String) -> Executable?)? = null
 ) {
+
+    private val lazyResolvedCache = ConcurrentHashMap<String, Executable>()
+    private val lazyMissingCache = ConcurrentHashMap.newKeySet<String>()
+
+    private fun resolveMember(pointId: String): Executable? {
+        resolvedMembers[pointId]?.let { return it }
+        val resolver = lazyMemberResolver ?: return null
+        lazyResolvedCache[pointId]?.let { return it }
+        if (pointId in lazyMissingCache) return null
+        val resolved = resolver(pointId)
+        if (resolved != null) {
+            lazyResolvedCache.putIfAbsent(pointId, resolved)
+            return lazyResolvedCache[pointId] ?: resolved
+        }
+        lazyMissingCache.add(pointId)
+        return null
+    }
 
     fun readinessOf(family: PointFamily): FamilyReadiness {
         if (explicitReadiness != null) {
@@ -137,14 +157,15 @@ internal class HostPointSnapshot(
         )
     }
 
-    fun hasResolvedPoint(pointId: String): Boolean = pointId in resolvedMembers || pointId in resolvedFields
+    fun hasResolvedPoint(pointId: String): Boolean = resolveMember(pointId) != null || pointId in resolvedFields
 
     fun issueOpaqueMemberRef(
         registrar: SandboxedPluginHookRegistrar,
         capabilityId: String,
         pointId: String,
         accessMode: PluginCapabilityAccessMode = PluginCapabilityAccessMode.OBSERVE,
-        leaseActive: () -> Boolean = { true }
+        leaseActive: () -> Boolean = { true },
+        onHookRegistered: ((HookHandle) -> Unit)? = null
     ): HostResolvedMemberRef? {
         val capSpec = HostCapabilityCatalog.spec(capabilityId) ?: return null
         if (pointId !in capSpec.pointIds) return null
@@ -152,10 +173,15 @@ internal class HostPointSnapshot(
         pointSpec.family?.let { family ->
             if (readinessOf(family) != FamilyReadiness.READY) return null
         }
-        val executable = resolvedMembers[pointId] ?: return null
+        val executable = resolveMember(pointId) ?: return null
         if (accessMode !in pointSpec.allowedModes || !leaseActive()) return null
-        return registrar.issueMemberRef(executable, accessMode, leaseActive,
-            orderedWrites = pointSpec.writerPolicy == HookPointWriterPolicy.ORDERED_CHAIN)
+        return registrar.issueMemberRef(
+            executable = executable,
+            accessMode = accessMode,
+            leaseActive = leaseActive,
+            orderedWrites = pointSpec.writerPolicy == HookPointWriterPolicy.ORDERED_CHAIN,
+            onHookRegistered = onHookRegistered
+        )
     }
 
     fun issueOpaqueFieldRef(
@@ -176,7 +202,9 @@ internal class HostPointSnapshot(
     companion object {
         fun fromAdaptation(result: VersionAdapter.AdaptResult?, loader: ClassLoader): HostPointSnapshot {
             if (result == null) return HostPointSnapshot()
-            val registry = com.Bilibili_Innocent_Lab.xposedmodule.hook.HookPointRegistry(loader)
+            val registry by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+                com.Bilibili_Innocent_Lab.xposedmodule.hook.HookPointRegistry(loader)
+            }
             val candidates = mapOf(
                 "comment.low.bind" to result.commentLow,
                 "comment.high.bind" to result.commentHigh,
@@ -203,13 +231,13 @@ internal class HostPointSnapshot(
                 "comment.purify.item" to result.commentPurify?.urlMapGetters?.firstOrNull(),
                 "comment.topology.tree" to result.commentTopology?.mapperMethods?.firstOrNull()
             )
-            val members = buildMap {
-                for ((id, point) in candidates) {
-                    if (point == null) continue
-                    registry.resolveAdapted(id, point.className, point.methodName, point.paramClassNames)?.let { put(id, it) }
+            return HostPointSnapshot(
+                adaptResult = result,
+                lazyMemberResolver = { id ->
+                    val point = candidates[id] ?: return@HostPointSnapshot null
+                    registry.resolveAdapted(id, point.className, point.methodName, point.paramClassNames)
                 }
-            }
-            return HostPointSnapshot(adaptResult = result, resolvedMembers = members)
+            )
         }
 
         fun deriveAuxiliaryReadyKeys(result: VersionAdapter.AdaptResult?): Set<String> {

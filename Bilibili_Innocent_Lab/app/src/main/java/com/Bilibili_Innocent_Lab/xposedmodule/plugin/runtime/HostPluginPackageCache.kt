@@ -4,6 +4,7 @@ import android.app.ActivityManager
 import android.content.Context
 import android.os.Process
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.PluginIndexEntry
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.payload.SecurePayloadStore
 import java.io.File
 import java.nio.channels.FileChannel
@@ -13,16 +14,29 @@ import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.StandardOpenOption.CREATE
 import java.nio.file.StandardOpenOption.READ
 import java.nio.file.StandardOpenOption.WRITE
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 internal object HostPluginPackageCache {
     // Providers may reopen the package long after bootstrap to materialize a model or native library.
+    @Volatile
     private var processLease: FileLock? = null
-    private val packageName = Regex("[a-z0-9._-]+-[0-9a-f]{16}\\.bilp")
+    private val cleanScheduled = AtomicBoolean(false)
+    private val packageName = Regex("[a-zA-Z0-9._-]+-[0-9a-f]{16}\\.bilp")
 
     fun cleanIfUnused(context: Context) {
-        val root = File(context.noBackupFilesDir, "bil_plugins")
-        if (!File(root, "packages").isDirectory) return
-        Thread({ runCatching { prepare(context, root, emptyList()) } }, "bil-plugin-cache-clean").start()
+        if (processLease != null || !cleanScheduled.compareAndSet(false, true)) return
+        val appContext = context.applicationContext ?: context
+        val thread = Thread({
+            HostThreadGuard.run("plugin.cache.clean") {
+                val root = File(appContext.noBackupFilesDir, "bil_plugins")
+                if (File(root, "packages").isDirectory) {
+                    prepare(appContext, root, emptyList())
+                }
+            }
+        }, "bil-plugin-cache-clean")
+        thread.isDaemon = true
+        thread.start()
     }
 
     @Synchronized
@@ -30,7 +44,10 @@ internal object HostPluginPackageCache {
         if (processLease != null) return
         val dir = File(root, "packages")
         val keep = entries.filter { it.enabled && it.quarantineReason == null }
-            .mapTo(hashSetOf()) { it.pluginId + "-" + it.packageSha256.take(16) + ".bilp" }
+            .mapTo(hashSetOf()) { entry ->
+                val safeId = entry.pluginId.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                "$safeId-${entry.packageSha256.lowercase(Locale.ROOT).take(16)}.bilp"
+            }
         if (keep.isEmpty() && !dir.exists()) return
         if (!dir.exists()) dir.mkdirs()
         check(SecurePayloadStore.isSafeDirectory(dir, root))

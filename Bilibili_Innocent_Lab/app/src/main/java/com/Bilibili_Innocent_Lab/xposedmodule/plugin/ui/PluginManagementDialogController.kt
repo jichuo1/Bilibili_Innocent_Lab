@@ -310,6 +310,7 @@ internal object PluginManagementDialogController {
         val appContext = context.applicationContext ?: context
         runCatching {
             ioWorker.execute {
+                com.Bilibili_Innocent_Lab.xposedmodule.plugin.settings.ensureLegacyPluginSettingsMigrated(appContext)
                 val repo = PluginRepository.fromContext(appContext, allowExternalSelfSigned = true)
                 val entries = runCatching { repo.exportIndexDocument().entries }.getOrDefault(emptyList())
                 val bootLedger = createModuleBootLedger(appContext)
@@ -862,7 +863,7 @@ internal object PluginManagementDialogController {
                         outerContainer = outerContainer,
                         bodyContainer = bodyContainer,
                         generation = generation,
-                        entry = entry,
+                        item = item,
                         desiredEnabled = isChecked,
                         diagnosticsSnapshot = snapshot,
                         onRollback = {
@@ -1086,45 +1087,154 @@ internal object PluginManagementDialogController {
         outerContainer: View?,
         bodyContainer: LinearLayout,
         generation: Long,
-        entry: PluginIndexEntry,
+        item: PluginDisplayItem,
         desiredEnabled: Boolean,
         diagnosticsSnapshot: PluginRuntimeDiagnosticsSnapshot?,
         onRollback: () -> Unit
     ) {
-        val appContext = host.activity.applicationContext ?: host.activity
-        val lang = uiLang(host.activity)
-        val repo = PluginRepository.fromContext(appContext, allowExternalSelfSigned = true)
-        fun finish(changed: Boolean) {
+        val activity = host.activity
+        val appContext = activity.applicationContext ?: activity
+        val lang = uiLang(activity)
+        val entry = item.entry
+
+        fun finishInline(changed: Boolean) {
             if (!isSessionLive(generation, host)) return
             if (!changed) {
                 onRollback()
-                Toast.makeText(host.activity, lang.toggleRejectedToast, Toast.LENGTH_LONG).show()
+                Toast.makeText(activity, lang.toggleRejectedToast, Toast.LENGTH_LONG).show()
                 return
             }
             activeListSession?.pendingRestartNotice = true
-            Toast.makeText(host.activity, lang.toggleSavedToast, Toast.LENGTH_SHORT).show()
-            reloadListInto(host, dialog, outerContainer, bodyContainer, generation,
-                activeListSession?.latestDiagnostics ?: diagnosticsSnapshot, true)
+            Toast.makeText(activity, lang.toggleSavedToast, Toast.LENGTH_SHORT).show()
+            reloadListInto(
+                host = host,
+                dialog = dialog,
+                outerContainer = outerContainer,
+                bodyContainer = bodyContainer,
+                generation = generation,
+                diagnosticsSnapshot = activeListSession?.latestDiagnostics ?: diagnosticsSnapshot,
+                pendingRestartNotice = true
+            )
         }
-        ioWorker.execute {
-            val changed = runCatching {
-                repo.setEnabled(entry.pluginId, desiredEnabled).also { if (it) syncRemotePluginDigest(appContext, repo) }
-            }
-            mainHandler.post {
-                if (!isSessionLive(generation, host)) return@post
-                if (changed.getOrNull() != false || !desiredEnabled || entry.quarantineReason != null) {
-                    finish(changed.getOrDefault(false))
-                    return@post
+
+        fun promptAuthorization() {
+            val currentSession = activeListSession
+            val isEmbedded = currentSession?.isEmbedded == true || dialog == null
+            val pendingRestart = currentSession?.pendingRestartNotice == true
+            val highlight = currentSession?.highlightPluginId
+            val returnAnchor = currentSession?.anchorRef?.get()
+            val returnMorphBounds = currentSession?.morphAnchorBounds
+            val returnCoverBounds = currentSession?.coverBounds
+            val returnOnDismissed = currentSession?.onDismissed
+
+            fun reopenModal(restart: Boolean) {
+                if (!activity.isFinishing && !activity.isDestroyed) {
+                    show(
+                        host = host,
+                        diagnosticsSnapshot = currentSession?.latestDiagnostics ?: diagnosticsSnapshot,
+                        pendingRestartNotice = restart,
+                        highlightPluginId = highlight,
+                        anchor = returnAnchor,
+                        morphAnchorBounds = returnMorphBounds,
+                        coverBounds = returnCoverBounds,
+                        onDismissed = returnOnDismissed
+                    )
                 }
-                PluginInstallPreviewDialog.confirmInstalledPermissions(host.activity, entry, onCancel = onRollback) {
+            }
+
+            fun runAuthorize(onComplete: (Boolean) -> Unit) {
+                runCatching {
                     ioWorker.execute {
                         val authorized = runCatching {
-                            repo.authorizeAndEnable(entry.pluginId, resolveHostVersionCode(appContext),
-                                expectedPackageSha256 = entry.packageSha256).getOrThrow()
+                            val repo = PluginRepository.fromContext(appContext, allowExternalSelfSigned = true)
+                            repo.authorizeAndEnable(
+                                pluginId = entry.pluginId,
+                                hostVersionCode = resolveHostVersionCode(appContext),
+                                expectedPackageSha256 = entry.packageSha256
+                            ).getOrThrow()
                             syncRemotePluginDigest(appContext, repo)
                         }.isSuccess
-                        mainHandler.post { finish(authorized) }
+                        mainHandler.post { onComplete(authorized) }
                     }
+                }.onFailure {
+                    mainHandler.post { onComplete(false) }
+                }
+            }
+
+            val showConfirm = {
+                PluginInstallPreviewDialog.confirmInstalledPermissions(
+                    host = host,
+                    displayName = item.displayName,
+                    entry = entry,
+                    onCancel = {
+                        if (isEmbedded) {
+                            if (isSessionLive(generation, host)) onRollback()
+                        } else {
+                            reopenModal(pendingRestart)
+                        }
+                    },
+                    onConfirm = {
+                        runAuthorize { authorized ->
+                            if (isEmbedded) {
+                                finishInline(authorized)
+                            } else if (!activity.isFinishing && !activity.isDestroyed) {
+                                Toast.makeText(
+                                    activity,
+                                    if (authorized) lang.toggleSavedToast else lang.toggleRejectedToast,
+                                    if (authorized) Toast.LENGTH_SHORT else Toast.LENGTH_LONG
+                                ).show()
+                                reopenModal(if (authorized) true else pendingRestart)
+                            }
+                        }
+                    },
+                    coverBounds = if (isEmbedded) null else returnCoverBounds
+                )
+            }
+
+            if (isEmbedded) {
+                showConfirm()
+            } else {
+                val containerView = outerContainer ?: dialog.window?.decorView
+                currentSession?.transitioningToChild = true
+                if (containerView != null) {
+                    dismissModal(host, dialog, containerView) { showConfirm() }
+                } else {
+                    dialog.dismiss()
+                    showConfirm()
+                }
+            }
+        }
+
+        runCatching {
+            ioWorker.execute {
+                val outcome = runCatching {
+                    val repo = PluginRepository.fromContext(appContext, allowExternalSelfSigned = true)
+                    val changed = repo.setEnabled(entry.pluginId, desiredEnabled)
+                    if (changed) {
+                        syncRemotePluginDigest(appContext, repo)
+                        true to false
+                    } else {
+                        val needsAuth = desiredEnabled && repo.needsAuthorizationToEnable(entry.pluginId)
+                        false to needsAuth
+                    }
+                }
+                mainHandler.post {
+                    if (!isSessionLive(generation, host)) return@post
+                    val (changed, needsAuth) = outcome.getOrElse {
+                        finishInline(false)
+                        return@post
+                    }
+                    if (!needsAuth) {
+                        finishInline(changed)
+                        return@post
+                    }
+                    promptAuthorization()
+                }
+            }
+        }.onFailure {
+            mainHandler.post {
+                if (isSessionLive(generation, host)) {
+                    onRollback()
                 }
             }
         }
@@ -1144,6 +1254,7 @@ internal object PluginManagementDialogController {
         val lang = uiLang(host.activity)
         runCatching {
             ioWorker.execute {
+                com.Bilibili_Innocent_Lab.xposedmodule.plugin.settings.ensureLegacyPluginSettingsMigrated(appContext)
                 val repo = PluginRepository.fromContext(appContext, allowExternalSelfSigned = true)
                 val bootLedger = createModuleBootLedger(appContext)
                 var cleared = true
@@ -1209,6 +1320,7 @@ internal object PluginManagementDialogController {
         val appContext = context.applicationContext ?: context
         runCatching {
             ioWorker.execute {
+                com.Bilibili_Innocent_Lab.xposedmodule.plugin.settings.ensureLegacyPluginSettingsMigrated(appContext)
                 val base = appContext.noBackupFilesDir ?: appContext.filesDir
                 val repo = PluginRepository(
                     rootDir = File(base, "bilab_plugins"),
@@ -1239,6 +1351,7 @@ internal object PluginManagementDialogController {
         val appContext = context.applicationContext ?: context
         runCatching {
             ioWorker.execute {
+                com.Bilibili_Innocent_Lab.xposedmodule.plugin.settings.ensureLegacyPluginSettingsMigrated(appContext)
                 val base = appContext.noBackupFilesDir ?: appContext.filesDir
                 val repo = PluginRepository(
                     rootDir = File(base, "bilab_plugins"),
@@ -1290,6 +1403,7 @@ internal object PluginManagementDialogController {
         val appContext = context.applicationContext ?: context
         runCatching {
             ioWorker.execute {
+                com.Bilibili_Innocent_Lab.xposedmodule.plugin.settings.ensureLegacyPluginSettingsMigrated(appContext)
                 val repo = PluginRepository.fromContext(appContext, allowExternalSelfSigned = true)
                 val res = repo.rollbackToPreviousGood(
                     pluginId = pluginId,
@@ -1314,6 +1428,7 @@ internal object PluginManagementDialogController {
         val appContext = context.applicationContext ?: context
         runCatching {
             ioWorker.execute {
+                com.Bilibili_Innocent_Lab.xposedmodule.plugin.settings.ensureLegacyPluginSettingsMigrated(appContext)
                 val repo = PluginRepository.fromContext(appContext, allowExternalSelfSigned = true)
                 val res = runCatching {
                     val removed = repo.uninstall(pluginId)
@@ -2153,6 +2268,7 @@ internal object PluginManagementDialogController {
         val appContext = context.applicationContext ?: context
         runCatching {
             ioWorker.execute {
+                com.Bilibili_Innocent_Lab.xposedmodule.plugin.settings.ensureLegacyPluginSettingsMigrated(appContext)
                 val repo = PluginRepository.fromContext(appContext, allowExternalSelfSigned = true)
                 val store = PluginSettingsStore(
                     SharedPreferencesPluginPreferenceBackend(
@@ -2196,6 +2312,7 @@ internal object PluginManagementDialogController {
         val appContext = context.applicationContext ?: context
         runCatching {
             ioWorker.execute {
+                com.Bilibili_Innocent_Lab.xposedmodule.plugin.settings.ensureLegacyPluginSettingsMigrated(appContext)
                 val base = appContext.noBackupFilesDir ?: appContext.filesDir
                 val repo = PluginRepository(
                     rootDir = File(base, "bilab_plugins"),
@@ -2237,6 +2354,7 @@ internal object PluginManagementDialogController {
         val appContext = activity.applicationContext ?: activity
         ioWorker.execute {
             val controls = runCatching {
+                com.Bilibili_Innocent_Lab.xposedmodule.plugin.settings.ensureLegacyPluginSettingsMigrated(appContext)
                 val store = PluginSettingsStore(
                     SharedPreferencesPluginPreferenceBackend(
                         appContext.getSharedPreferences(PluginPayloadProvider.SETTINGS_PREFS_NAME, Context.MODE_PRIVATE)

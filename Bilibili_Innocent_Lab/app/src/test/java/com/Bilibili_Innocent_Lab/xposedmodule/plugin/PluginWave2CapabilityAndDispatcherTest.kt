@@ -464,6 +464,207 @@ class PluginWave2CapabilityAndDispatcherTest {
         assertEquals(1, physicalUnhookCount.get())
     }
 
+    @Test
+    fun closingCapabilityLeaseImmediatelyUnhooksSharedDispatcherAndBlocksFurtherRegistration() {
+        val physicalInstallCount = AtomicInteger(0)
+        val physicalUnhookCount = AtomicInteger(0)
+        var installedBefore: ((PhysicalHookFrame) -> Unit)? = null
+        val dispatcher = SharedHookDispatcher { _, onBefore, _ ->
+            physicalInstallCount.incrementAndGet()
+            installedBefore = onBefore
+            object : com.Bilibili_Innocent_Lab.xposedmodule.plugin.dispatch.PhysicalHookHandle {
+                override fun unhook() {
+                    physicalUnhookCount.incrementAndGet()
+                }
+            }
+        }
+        val handleMethod = DispatcherSampleTarget::class.java.getDeclaredMethod("handleItem", String::class.java)
+        val observeMethod = DispatcherSampleTarget::class.java.getDeclaredMethod("observeMine", Int::class.javaPrimitiveType)
+        val snapshot = HostPointSnapshot(
+            explicitReadiness = mapOf(PointFamily.VIDEO_RELATE to FamilyReadiness.READY),
+            resolvedMembers = mapOf(
+                "danmaku.batch.filter" to handleMethod,
+                "detail.relate.item" to observeMethod
+            )
+        )
+        val runtime = com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.TierCPluginRuntime(
+            bootLedger = com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginBootLedger(
+                com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.InMemoryBootLedgerStore()
+            ),
+            sharedHookDispatcher = dispatcher,
+            hostPoints = snapshot,
+            classLoaderFactory = { manifest, _, parent -> Wave2IsolatedLoader(manifest.entryClass!!, parent) }
+        )
+        val manifest = com.bilab.plugin.api.model.PluginManifest(
+            id = "com.bilab.wave2.lease",
+            versionCode = 1,
+            versionName = "1.0.0",
+            displayName = "Wave2 Lease",
+            tier = PluginTier.SIGNED_CODE,
+            minHostVersionCode = 9_000_000L,
+            maxHostVersionCode = 9_999_999L,
+            permissions = setOf(PluginPermission.L1_CONTENT_FILTER, PluginPermission.L2_ADAPT_AND_HOOK),
+            entryClass = Wave2LeasePlugin::class.java.name,
+            requires = listOf(
+                PluginCapabilityRequirement("host.danmaku.batch", accessMode = PluginCapabilityAccessMode.WRITE),
+                PluginCapabilityRequirement("host.detail.relate.observe", accessMode = PluginCapabilityAccessMode.OBSERVE)
+            )
+        )
+        val loaded = runtime.activateManifest(
+            manifest = manifest,
+            hostAppInfo = com.bilab.plugin.api.model.HostAppInfo(
+                "tv.danmaku.bili",
+                9_210_000L,
+                "9.21.0",
+                "tv.danmaku.bili",
+                "arm64-v8a"
+            ),
+            hookBridge = com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginHookBridge.fromSharedDispatcher(dispatcher)
+        )
+        assertNotNull(loaded)
+        val registrar = loaded!!.hostContext.hookRegistrar!!
+
+        val writeAcquire = loaded.hostContext.capabilityClient.acquire(
+            "host.danmaku.batch",
+            PluginCapabilityAccessMode.WRITE
+        ) as com.bilab.plugin.api.model.CapabilityAcquireResult.Acquired
+        val writeRef = writeAcquire.handle.resolvedPoint("danmaku.batch.filter")!!
+        val activeHook = registrar.register(
+            "h1",
+            writeRef,
+            object : com.bilab.plugin.api.spi.PluginHookCallback {
+                override fun before(context: com.bilab.plugin.api.spi.HookCallbackContext) {
+                    context.setResult("plugin:" + context.argOrNull(0))
+                }
+            }
+        )
+        assertTrue(activeHook.isActive)
+        assertEquals(1, physicalInstallCount.get())
+        val frame = FakePhysicalFrame(arrayOf("dm"))
+        installedBefore!!.invoke(frame)
+        assertEquals("plugin:dm", frame.resultOrNull())
+
+        writeAcquire.handle.close()
+        assertFalse(activeHook.isActive)
+        assertEquals(1, physicalUnhookCount.get())
+        assertEquals(0, dispatcher.physicalHookCount())
+
+        val secondWriter = dispatcher.subscribe(
+            com.Bilibili_Innocent_Lab.xposedmodule.plugin.dispatch.HookSubscriptionRequest(
+                subscriptionId = "writer2",
+                ownerId = "other.plugin",
+                kind = com.Bilibili_Innocent_Lab.xposedmodule.plugin.dispatch.HookSubscriberKind.PLUGIN,
+                pointId = "danmaku.batch.filter",
+                member = handleMethod,
+                accessMode = PluginCapabilityAccessMode.WRITE
+            )
+        ) as com.Bilibili_Innocent_Lab.xposedmodule.plugin.dispatch.SharedHookSubscribeResult.Subscribed
+        secondWriter.handle.close()
+        assertEquals(2, physicalInstallCount.get())
+
+        val closedLeaseHook = registrar.register(
+            "h2",
+            writeRef,
+            object : com.bilab.plugin.api.spi.PluginHookCallback {}
+        )
+        assertFalse(closedLeaseHook.isActive)
+        assertEquals(2, physicalInstallCount.get())
+
+        val obsAcquire = loaded.hostContext.capabilityClient.acquire(
+            "host.detail.relate.observe",
+            PluginCapabilityAccessMode.OBSERVE
+        ) as com.bilab.plugin.api.model.CapabilityAcquireResult.Acquired
+        val obsRef = obsAcquire.handle.resolvedPoint("detail.relate.item")!!
+        assertFalse(registrar.registerReplaceConstant("r1", obsRef, 99).isActive)
+        assertThrows(IllegalArgumentException::class.java) {
+            registrar.registerReplaceConstant("   ", obsRef, 99)
+        }
+        obsAcquire.handle.close()
+        runtime.unloadAll()
+    }
+
+    @Test
+    fun wireCapabilityFailsClosedUntilHostEnablesWireExtensions() {
+        val wireCandidate = PluginPreflightCandidate(
+            pluginId = "com.bilab.wave2.wire",
+            versionCode = 1,
+            packageSha256 = "w".repeat(64),
+            tier = PluginTier.SIGNED_CODE,
+            enabled = true,
+            grantedPermissions = setOf(PluginPermission.L2_ADAPT_AND_HOOK),
+            requires = listOf(PluginCapabilityRequirement("host.wire.grpc", accessMode = PluginCapabilityAccessMode.WRITE))
+        )
+        val defaultPreflight = PluginPreflight.evaluate(listOf(wireCandidate))
+        assertEquals(PluginCapabilityFailureReason.HOST_POINT_MISSING, defaultPreflight.rejectedPlugins["com.bilab.wave2.wire"])
+        assertFalse(defaultPreflight.demand.toAuxiliaryDemand().kmpGrpcWireRequested)
+
+        val enabledPreflight = PluginPreflight.evaluate(listOf(wireCandidate), supportsWireExtensions = true)
+        assertTrue("host.wire.grpc" in (enabledPreflight.acceptedCapabilitiesByPlugin["com.bilab.wave2.wire"] ?: emptySet()))
+        assertTrue(enabledPreflight.demand.toAuxiliaryDemand().kmpGrpcWireRequested)
+
+        val runtime = com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.TierCPluginRuntime(
+            bootLedger = com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginBootLedger(
+                com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.InMemoryBootLedgerStore()
+            ),
+            classLoaderFactory = { manifest, _, parent -> Wave2IsolatedLoader(manifest.entryClass!!, parent) }
+        )
+        val loaded = runtime.activateManifest(
+            manifest = com.bilab.plugin.api.model.PluginManifest(
+                id = "com.bilab.wave2.wire",
+                versionCode = 1,
+                versionName = "1.0.0",
+                displayName = "Wave2 Wire",
+                tier = PluginTier.SIGNED_CODE,
+                minHostVersionCode = 9_000_000L,
+                maxHostVersionCode = 9_999_999L,
+                permissions = setOf(PluginPermission.L2_ADAPT_AND_HOOK),
+                entryClass = Wave2WirePlugin::class.java.name,
+                requires = listOf(PluginCapabilityRequirement("host.wire.grpc", accessMode = PluginCapabilityAccessMode.WRITE))
+            ),
+            hostAppInfo = com.bilab.plugin.api.model.HostAppInfo(
+                "tv.danmaku.bili",
+                9_210_000L,
+                "9.21.0",
+                "tv.danmaku.bili",
+                "arm64-v8a"
+            )
+        )
+        assertNotNull(loaded)
+        val prep = loaded!!.hostContext.capabilityClient.prepare("host.wire.grpc")
+            as com.bilab.plugin.api.model.CapabilityPrepareResult.Failed
+        assertEquals(PluginCapabilityFailureReason.HOST_POINT_MISSING, prep.reason)
+        assertThrows(UnsupportedOperationException::class.java) {
+            loaded.hostContext.registerWireExtension(
+                object : com.bilab.plugin.api.spi.WireExtension {
+                    override val supportedPaths: Set<String> = setOf("/test")
+                    override fun onPacket(packet: com.bilab.plugin.api.spi.WirePacketInfo) =
+                        com.bilab.plugin.api.spi.WireTransformResult.Unchanged
+                }
+            )
+        }
+        runtime.unloadAll()
+    }
+
+    private class Wave2IsolatedLoader(
+        private val targetClassName: String,
+        parent: ClassLoader
+    ) : ClassLoader(parent) {
+        override fun loadClass(name: String, resolve: Boolean): Class<*> {
+            val sessionName = Wave2EmptySession::class.java.name
+            if (name == targetClassName || name == sessionName) {
+                findLoadedClass(name)?.let { return it }
+                val res = name.replace('.', '/') + ".class"
+                val bytes = requireNotNull(
+                    PluginWave2CapabilityAndDispatcherTest::class.java.classLoader?.getResourceAsStream(res)
+                ).use { it.readBytes() }
+                return defineClass(name, bytes, 0, bytes.size).also {
+                    if (resolve) resolveClass(it)
+                }
+            }
+            return super.loadClass(name, resolve)
+        }
+    }
+
     private class FakePhysicalFrame(
         val args: Array<Any?>
     ) : PhysicalHookFrame {
@@ -489,4 +690,39 @@ class PluginWave2CapabilityAndDispatcherTest {
             extras[key] = value
         }
     }
+}
+
+internal class Wave2LeasePlugin : com.bilab.plugin.api.spi.BilPlugin {
+    override val manifest = com.bilab.plugin.api.model.PluginManifest(
+        id = "com.bilab.wave2.lease",
+        versionCode = 1,
+        versionName = "1.0.0",
+        displayName = "Wave2 Lease",
+        tier = PluginTier.SIGNED_CODE,
+        permissions = setOf(PluginPermission.L1_CONTENT_FILTER, PluginPermission.L2_ADAPT_AND_HOOK),
+        entryClass = Wave2LeasePlugin::class.java.name
+    )
+
+    override fun onLoad(host: com.bilab.plugin.api.spi.PluginHostContext): com.bilab.plugin.api.spi.PluginSession =
+        Wave2EmptySession(manifest.id)
+}
+
+internal class Wave2WirePlugin : com.bilab.plugin.api.spi.BilPlugin {
+    override val manifest = com.bilab.plugin.api.model.PluginManifest(
+        id = "com.bilab.wave2.wire",
+        versionCode = 1,
+        versionName = "1.0.0",
+        displayName = "Wave2 Wire",
+        tier = PluginTier.SIGNED_CODE,
+        permissions = setOf(PluginPermission.L2_ADAPT_AND_HOOK),
+        entryClass = Wave2WirePlugin::class.java.name
+    )
+
+    override fun onLoad(host: com.bilab.plugin.api.spi.PluginHostContext): com.bilab.plugin.api.spi.PluginSession =
+        Wave2EmptySession(manifest.id)
+}
+
+internal class Wave2EmptySession(override val pluginId: String) : com.bilab.plugin.api.spi.PluginSession {
+    override val isActive: Boolean = true
+    override fun close() = Unit
 }

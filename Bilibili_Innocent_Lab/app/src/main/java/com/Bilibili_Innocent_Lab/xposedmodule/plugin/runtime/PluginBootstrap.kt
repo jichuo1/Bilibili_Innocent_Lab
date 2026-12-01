@@ -412,7 +412,11 @@ internal object PluginBootstrap {
             )
         }
 
-        if (cacheDir != null) source.prepareCache(cacheDir, indexDoc.entries)
+        if (cacheDir != null) {
+            HostThreadGuard.run("plugin.bootstrap.prepare_cache") {
+                source.prepareCache(cacheDir, indexDoc.entries)
+            }
+        }
         val settingsJson = HostThreadGuard.call("plugin.bootstrap.fetch_settings", null) {
             source.fetchSettingsJson()
         }

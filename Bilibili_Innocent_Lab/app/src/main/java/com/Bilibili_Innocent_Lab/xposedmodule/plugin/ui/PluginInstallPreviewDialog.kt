@@ -53,23 +53,35 @@ internal object PluginInstallPreviewDialog {
     )
 
     fun confirmInstalledPermissions(
-        activity: android.app.Activity,
+        host: PluginModalHost,
+        displayName: String,
         entry: com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.PluginIndexEntry,
         onCancel: () -> Unit,
-        onConfirm: () -> Unit
+        onConfirm: () -> Unit,
+        coverBounds: SettingsBackupMotionRect? = null
     ) {
-        val lang = strings(activity)
-        android.app.AlertDialog.Builder(activity)
-            .setTitle(lang.authorizeAction)
-            .setMessage(listOf(
-                entry.pluginId + " · v" + entry.versionName,
-                entry.permissions.joinToString("\n") { lang.permissionLabel(it) },
-                lang.packageShaPrefix + entry.packageSha256
-            ).joinToString("\n\n"))
-            .setNegativeButton(lang.cancelAction) { _, _ -> onCancel() }
-            .setOnCancelListener { onCancel() }
-            .setPositiveButton(lang.authorizeAction) { _, _ -> onConfirm() }
-            .show()
+        val lang = strings(host.activity)
+        val permsText = if (entry.permissions.isEmpty()) {
+            lang.noPermissions
+        } else {
+            entry.permissions.sortedBy { it.ordinal }.joinToString("\n") { "• ${lang.permissionLabel(it)}" }
+        }
+        val sections = buildList {
+            add("$displayName\n${entry.pluginId} · v${entry.versionName} (${entry.versionCode})\n${lang.tierLabel(entry.tier)}")
+            entry.publicKeySha256?.takeIf { it.isNotBlank() }?.let { add("${lang.signerPrefix}$it") }
+            add("${lang.permissionsSectionTitle}\n$permsText")
+            add("${lang.packageShaPrefix}${entry.packageSha256}")
+        }
+        showConfirmAction(
+            host = host,
+            title = lang.authorizeAction,
+            message = sections.joinToString("\n\n"),
+            confirmLabel = lang.authorizeAction,
+            cancelLabel = lang.cancelAction,
+            onConfirm = onConfirm,
+            onCancel = onCancel,
+            coverBounds = coverBounds
+        )
     }
 
     fun showInstallPreview(

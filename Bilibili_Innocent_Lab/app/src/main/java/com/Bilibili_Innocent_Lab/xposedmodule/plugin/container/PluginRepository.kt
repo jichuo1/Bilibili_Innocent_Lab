@@ -804,6 +804,27 @@ internal class PluginRepository(
         true
     }
 
+    fun needsAuthorizationToEnable(pluginId: String): Boolean = withRepoLock(createLockDir = false) {
+        if (!isValidPluginId(pluginId)) return@withRepoLock false
+        recoverPendingJournalLocked()
+        val current = readIndexDocumentStrictLocked()
+        val entry = current.entries.firstOrNull { it.pluginId == pluginId } ?: return@withRepoLock false
+        if (entry.quarantineReason != null) return@withRepoLock false
+        val admission = revocationStore.evaluateAdmission(
+            pluginId = entry.pluginId,
+            versionCode = entry.versionCode,
+            packageSha256 = entry.packageSha256,
+            verifiedSignerSha256 = entry.publicKeySha256
+        )
+        if (admission is RevocationCheckResult.Blocked) return@withRepoLock false
+        val requiredClosure = PluginGrantStore.expandPermissionClosure(entry.permissions)
+        if (requiredClosure.isEmpty()) return@withRepoLock false
+        val grant = grantStore.grantFor(pluginId) ?: return@withRepoLock true
+        grant.verifiedSignerSha256 != entry.publicKeySha256?.lowercase(Locale.ROOT) ||
+            grant.tier != entry.tier ||
+            !requiredClosure.all { it in grant.grantedPermissions }
+    }
+
     fun authorizeAndEnable(
         pluginId: String,
         hostVersionCode: Long,
@@ -1062,11 +1083,25 @@ internal class PluginRepository(
         resolveVerifiedEntryFileLocked(entry)
     }
 
-    fun verifiedSettingsSchema(pluginId: String, digest: String, hostVersionCode: Long) =
-        exportablePackageFile(pluginId)?.takeIf { (entry, _) -> entry.packageSha256 == digest }?.let { (_, file) ->
-            BilpPackageVerifier.verify(file, hostVersionCode, signerRegistry, allowExternalSelfSigned = allowExternalSelfSigned)
-                .takeIf { it.packageSha256 == digest }?.settingsSchema
-        }
+    fun verifiedSettingsSchema(
+        pluginId: String,
+        digest: String,
+        hostVersionCode: Long,
+        apiLevel: Int = PluginApiVersion.CURRENT_API_LEVEL
+    ): com.bilab.plugin.api.model.PluginSettingSchema? = runCatching {
+        exportablePackageFile(pluginId)
+            ?.takeIf { (entry, _) -> entry.packageSha256 == digest }
+            ?.let { (_, file) ->
+                BilpPackageVerifier.verify(
+                    packageFile = file,
+                    hostVersionCode = hostVersionCode,
+                    signerRegistry = signerRegistry,
+                    apiLevel = apiLevel,
+                    allowExternalSelfSigned = allowExternalSelfSigned,
+                    revokedSignerSha256 = currentRevokedSigners()
+                ).takeIf { it.packageSha256 == digest }?.settingsSchema
+            }
+    }.getOrNull()
 
     fun exportablePackageFile(pluginId: String): Pair<PluginIndexEntry, File>? = withRepoLock(createLockDir = false) {
         if (!isValidPluginId(pluginId)) return@withRepoLock null

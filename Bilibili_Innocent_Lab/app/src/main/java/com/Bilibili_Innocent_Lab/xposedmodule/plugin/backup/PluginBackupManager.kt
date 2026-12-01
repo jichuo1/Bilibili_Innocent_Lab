@@ -355,7 +355,7 @@ internal object PluginBackupManager {
                     val parsedSnapshot = PluginSettingsStore.decodeRawSnapshotJson(
                         String(rawSettingsBytes, Charsets.UTF_8)
                     )
-                    val schema = repo.verifiedSettingsSchema(spec.pluginId, outcome.packageSha256, hostVersionCode)
+                    val schema = repo.verifiedSettingsSchema(spec.pluginId, outcome.packageSha256, hostVersionCode, apiLevel)
                     if (schema != null) {
                         settingsReport = settingsStore.restoreRawSnapshot(spec.pluginId, parsedSnapshot, schema)
                     }
@@ -370,10 +370,13 @@ internal object PluginBackupManager {
                     pluginId = spec.pluginId,
                     status = status,
                     settingsReport = settingsReport,
-                    detail = if (status == BackupRestorePluginStatus.RESTORED_DISABLED) {
-                        "Restored disabled (grants omitted)"
-                    } else {
-                        "Kept existing package and restored settings"
+                    detail = when {
+                        status == BackupRestorePluginStatus.RESTORED_DISABLED ->
+                            "Restored disabled (grants omitted)"
+                        !outcome.enabledAfterAction ->
+                            "Kept existing package (disabled until re-authorized) and restored settings"
+                        else ->
+                            "Kept existing package and restored settings"
                     }
                 )
             }

@@ -70,7 +70,11 @@ internal data class VerifiedBilpBundle(
 ) {
     fun continuesSigner(previous: String?): Boolean =
         previous.equals(verifiedPublicKeySha256, ignoreCase = true) ||
-            (previous != null && verifiedRotationProof?.previousPublicKeySha256.equals(previous, ignoreCase = true))
+            (previous != null && verifiedRotationProof?.let { proof ->
+                proof.previousPublicKeySha256.equals(previous, ignoreCase = true) &&
+                    proof.newPublicKeySha256.equals(verifiedPublicKeySha256, ignoreCase = true) &&
+                    manifest.versionCode >= proof.minSafeVersionCode
+            } == true)
 }
 
 /**

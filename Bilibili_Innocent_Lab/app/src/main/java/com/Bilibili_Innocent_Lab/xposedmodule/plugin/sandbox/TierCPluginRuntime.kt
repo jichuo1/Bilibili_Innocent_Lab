@@ -10,6 +10,8 @@ import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginGrantStore
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.capability.HostPointSnapshot
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.capability.HostCapabilityCatalog
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.conflict.FeatureSuppressionRegistry
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPayloadIndex
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPayloadKind
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.VerifiedBilpBundle
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.diagnostics.PluginRuntimeStatus
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.dispatch.SharedHookDispatcher
@@ -41,6 +43,7 @@ import com.bilab.plugin.api.spi.AgentToolExtension
 import com.bilab.plugin.api.spi.BilPlugin
 import com.bilab.plugin.api.spi.ContentFilterExtension
 import com.bilab.plugin.api.spi.DanmakuBatchFilter
+import com.bilab.plugin.api.spi.HookHandle
 import com.bilab.plugin.api.spi.PluginCapabilityClient
 import com.bilab.plugin.api.spi.PluginHostContext
 import com.bilab.plugin.api.spi.PluginHookRegistrar
@@ -525,6 +528,7 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
         packageBytes = packageBytes,
         packageFile = null,
         hasLazyV2Payloads = bundle.formatVersion == 2 && bundle.payloadIndex != null,
+        payloadIndex = bundle.payloadIndex,
         hostAppInfo = hostAppInfo,
         themeSnapshot = themeSnapshot,
         hostClassLoader = hostClassLoader,
@@ -557,6 +561,7 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
         packageBytes = ByteArray(0),
         packageFile = packageFile,
         hasLazyV2Payloads = bundle.formatVersion == 2 && bundle.payloadIndex != null,
+        payloadIndex = bundle.payloadIndex,
         hostAppInfo = hostAppInfo,
         themeSnapshot = themeSnapshot,
         hostClassLoader = hostClassLoader,
@@ -577,6 +582,7 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
         packageBytes: ByteArray = ByteArray(0),
         packageFile: File? = null,
         hasLazyV2Payloads: Boolean = false,
+        payloadIndex: BilpPayloadIndex? = null,
         hostAppInfo: HostAppInfo = DEFAULT_HOST_APP_INFO,
         themeSnapshot: HostThemeSnapshot = DEFAULT_THEME_SNAPSHOT,
         hostClassLoader: ClassLoader? = TierCPluginRuntime::class.java.classLoader,
@@ -759,16 +765,6 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
         } else {
             null
         }
-        val boundCapabilityClient = buildPluginCapabilityClient(
-            manifest = manifest,
-            hostAppInfo = hostAppInfo,
-            packageSha256 = packageSha256.orEmpty(),
-            sessionGeneration = sessionGeneration,
-            resourceScope = resourceScope,
-            supportsWireExtensions = extensionSink.supportsWireExtensions,
-            hookRegistrar = hookRegistrar,
-            sessionSecurityGate = sessionSecurityGate
-        )
         val effectiveSettingsReader = settingsReader ?: settingsStore?.let { store ->
             object : PluginSettingsReader {
                 override fun getBoolean(key: String, defaultValue: Boolean): Boolean =
@@ -781,24 +777,6 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
                     store.getString(pluginId, key, defaultValue)
             }
         } ?: PluginSettingsReader.EMPTY
-        val hostContext = PluginHostContextImpl(
-            manifest = manifest,
-            appInfo = hostAppInfo,
-            themeSnapshot = themeSnapshot,
-            resourceScope = resourceScope,
-            sandboxedHookRegistrar = hookRegistrar,
-            settingsReader = effectiveSettingsReader,
-            extensionSink = extensionSink,
-            filterPipeline = filterPipeline,
-            agentTools = agentTools,
-            onPluginFault = {
-                if (circuitBreaker.recordFault(pluginId)) {
-                    handleCircuitBreakerTrip(pluginId)
-                }
-            },
-            logSink = logSink,
-            boundCapabilityClient = boundCapabilityClient
-        )
 
         var pluginClassLoader: ClassLoader? = null
         var pluginInstance: BilPlugin? = null
@@ -827,6 +805,41 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
                     )
                 }
             }
+            val pluginNativeReadyCapabilities = resolveNativeReadyCapabilities(
+                manifest = manifest,
+                payloadIndex = payloadIndex,
+                abi = hostAppInfo.abi.takeIf { it.isNotBlank() },
+                hasExtractedV1NativeLibs = nativeSearchPath != null
+            )
+            val boundCapabilityClient = buildPluginCapabilityClient(
+                manifest = manifest,
+                hostAppInfo = hostAppInfo,
+                packageSha256 = packageSha256.orEmpty(),
+                sessionGeneration = sessionGeneration,
+                resourceScope = resourceScope,
+                supportsWireExtensions = extensionSink.supportsWireExtensions,
+                pluginNativeReadyCapabilities = pluginNativeReadyCapabilities,
+                hookRegistrar = hookRegistrar,
+                sessionSecurityGate = sessionSecurityGate
+            )
+            val hostContext = PluginHostContextImpl(
+                manifest = manifest,
+                appInfo = hostAppInfo,
+                themeSnapshot = themeSnapshot,
+                resourceScope = resourceScope,
+                sandboxedHookRegistrar = hookRegistrar,
+                settingsReader = effectiveSettingsReader,
+                extensionSink = extensionSink,
+                filterPipeline = filterPipeline,
+                agentTools = agentTools,
+                onPluginFault = {
+                    if (circuitBreaker.recordFault(pluginId)) {
+                        handleCircuitBreakerTrip(pluginId)
+                    }
+                },
+                logSink = logSink,
+                boundCapabilityClient = boundCapabilityClient
+            )
             val dexStagingRoot = resolveEffectiveNativeRootDir()?.let { File(it.parentFile ?: it, "bilab_plugin_dex") }
             val loader = if (classLoaderFactory === DEFAULT_CLASS_LOADER_FACTORY) {
                 if (packageFile != null) {
@@ -984,6 +997,7 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
                 runCatching { session.close() }
             }
             runCatching { hookRegistrar?.close() }
+            runCatching { sharedHookDispatcher?.unsubscribeOwner(pluginId) }
             runCatching { resourceScope.close() }
             runCatching { agentTools.unregisterPlugin(pluginId) }
             runCatching { filterPipeline?.unregisterPlugin(pluginId) }
@@ -1180,6 +1194,32 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
         return ok.get()
     }
 
+    private fun resolveNativeReadyCapabilities(
+        manifest: PluginManifest,
+        payloadIndex: BilpPayloadIndex?,
+        abi: String?,
+        hasExtractedV1NativeLibs: Boolean
+    ): Set<String> {
+        val readyIds = LinkedHashSet<String>()
+        for (req in manifest.requires) {
+            val capId = req.capabilityId
+            val capSpec = HostCapabilityCatalog.spec(capId) ?: continue
+            if (!capSpec.descriptor.requiresNativePayload) continue
+            val ready = if (payloadIndex != null) {
+                val entries = payloadIndex.entriesFor(capId, abi)
+                entries.isNotEmpty() &&
+                    (!payloadIndex.hasNativeEntriesFor(capId) ||
+                        (abi != null && entries.any { it.kind == BilpPayloadKind.NATIVE_LIB && it.abi == abi }))
+            } else {
+                hasExtractedV1NativeLibs
+            }
+            if (ready) {
+                readyIds += capId
+            }
+        }
+        return readyIds
+    }
+
     private fun buildPluginCapabilityClient(
         manifest: PluginManifest,
         hostAppInfo: HostAppInfo,
@@ -1187,6 +1227,7 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
         sessionGeneration: Long,
         resourceScope: TierCPluginResourceScope,
         supportsWireExtensions: Boolean,
+        pluginNativeReadyCapabilities: Set<String>,
         hookRegistrar: SandboxedPluginHookRegistrar?,
         sessionSecurityGate: () -> Boolean
     ): PluginCapabilityClient {
@@ -1215,12 +1256,19 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
                 val req = declaredReqById[capabilityId]
                     ?: return CapabilityPrepareResult.Failed(PluginCapabilityFailureReason.PERMISSION_DENIED, "Capability '$capabilityId' is not declared in requires")
                 if (scope == null) return CapabilityPrepareResult.Failed(PluginCapabilityFailureReason.DISABLED, "Unknown process")
-                val rejection = PluginPreflight.validateRequirement(req, manifest.tier, permissions, scope)
+                val rejection = PluginPreflight.validateRequirement(
+                    req = req,
+                    tier = manifest.tier,
+                    grantedClosure = permissions,
+                    processScope = scope,
+                    supportsWireExtensions = supportsWireExtensions
+                )
                 if (rejection != null) return CapabilityPrepareResult.Failed(rejection, "Requirement unavailable in current host")
-                if (capabilityId == "host.wire.grpc" && !supportsWireExtensions) {
-                    return CapabilityPrepareResult.Failed(PluginCapabilityFailureReason.HOST_POINT_MISSING, "Host wire dispatch is unavailable")
-                }
-                val readiness = hostPoints.evaluateCapabilityReadiness(capabilityId, scope)
+                val readiness = hostPoints.evaluateCapabilityReadiness(
+                    capabilityId = capabilityId,
+                    processScope = scope,
+                    payloadReadyOverride = if (capabilityId in pluginNativeReadyCapabilities) true else null
+                )
                 if (!readiness.ready) return CapabilityPrepareResult.Failed(
                     readiness.failureReason ?: PluginCapabilityFailureReason.HOST_POINT_MISSING, readiness.detail
                 )
@@ -1245,6 +1293,8 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
                     (accessMode != declared && accessMode != PluginCapabilityAccessMode.OBSERVE)
                 ) return CapabilityAcquireResult.Failed(PluginCapabilityFailureReason.PERMISSION_DENIED, "Undeclared access mode $accessMode")
                 val closed = AtomicBoolean(false)
+                val leaseLock = Any()
+                val leaseHandles = ArrayList<HookHandle>()
                 val token = CapabilityLeaseToken(
                     leaseId = "lease-$pluginId-${leaseSeq.getAndIncrement()}",
                     pluginId = pluginId,
@@ -1262,7 +1312,26 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
                     override fun resolvedPoint(pointId: String): ResolvedMemberRef? {
                         if (!isActive || pointId !in spec.pointIds) return null
                         val registrar = hookRegistrar ?: return null
-                        return hostPoints.issueOpaqueMemberRef(registrar, capabilityId, pointId, accessMode) { isActive }
+                        return hostPoints.issueOpaqueMemberRef(
+                            registrar = registrar,
+                            capabilityId = capabilityId,
+                            pointId = pointId,
+                            accessMode = accessMode,
+                            leaseActive = { isActive },
+                            onHookRegistered = { hookHandle ->
+                                val active = synchronized(leaseLock) {
+                                    if (isActive) {
+                                        leaseHandles += hookHandle
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
+                                if (!active) {
+                                    runCatching { hookHandle.close() }
+                                }
+                            }
+                        )
                     }
 
                     override fun resolvedField(fieldId: String): ResolvedFieldRef? {
@@ -1273,6 +1342,12 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
 
                     override fun close() {
                         closed.set(true)
+                        val handlesToClose = synchronized(leaseLock) {
+                            leaseHandles.toList().also { leaseHandles.clear() }
+                        }
+                        for (hookHandle in handlesToClose) {
+                            runCatching { hookHandle.close() }
+                        }
                     }
                 }
                 resourceScope.register("cap_lease:$pluginId:${token.leaseId}", handle)

@@ -37,7 +37,8 @@ internal class HostResolvedMemberRef internal constructor(
     val leaseActive: () -> Boolean = { true },
     val orderedWrites: Boolean = false,
     internal val pluginId: String? = null,
-    internal val registrarToken: Any
+    internal val registrarToken: Any,
+    internal val onHookRegistered: ((HookHandle) -> Unit)? = null
 ) : ResolvedMemberRef
 
 /**
@@ -238,7 +239,8 @@ internal class SandboxedPluginHookRegistrar(
         executable: Member? = null,
         accessMode: PluginCapabilityAccessMode = PluginCapabilityAccessMode.OBSERVE,
         leaseActive: () -> Boolean = { true },
-        orderedWrites: Boolean = false
+        orderedWrites: Boolean = false,
+        onHookRegistered: ((HookHandle) -> Unit)? = null
     ): HostResolvedMemberRef {
         val ref = HostResolvedMemberRef(
             ownerClassName = ownerClassName,
@@ -249,7 +251,8 @@ internal class SandboxedPluginHookRegistrar(
             leaseActive = leaseActive,
             orderedWrites = orderedWrites,
             pluginId = pluginId,
-            registrarToken = registrarToken
+            registrarToken = registrarToken,
+            onHookRegistered = onHookRegistered
         )
         synchronized(issuedLock) {
             if (!registrarClosed.get()) {
@@ -263,7 +266,8 @@ internal class SandboxedPluginHookRegistrar(
         executable: Executable,
         accessMode: PluginCapabilityAccessMode = PluginCapabilityAccessMode.OBSERVE,
         leaseActive: () -> Boolean = { true },
-        orderedWrites: Boolean = false
+        orderedWrites: Boolean = false,
+        onHookRegistered: ((HookHandle) -> Unit)? = null
     ): HostResolvedMemberRef = issueMemberRef(
         ownerClassName = executable.declaringClass.name,
         memberName = if (executable is Constructor<*>) "<init>" else executable.name,
@@ -271,7 +275,8 @@ internal class SandboxedPluginHookRegistrar(
         executable = executable,
         accessMode = accessMode,
         leaseActive = leaseActive,
-        orderedWrites = orderedWrites
+        orderedWrites = orderedWrites,
+        onHookRegistered = onHookRegistered
     )
 
     fun issueFieldRef(
@@ -342,12 +347,12 @@ internal class SandboxedPluginHookRegistrar(
     ): HookHandle {
         require(hookId.isNotBlank()) { "hookId must not be blank" }
         val hostMember = requireIssuedMember(member)
-        if (shouldShortCircuit()) {
+        if (shouldShortCircuit() || !hostMember.leaseActive()) {
             return inactiveHandle(hookId)
         }
 
         val onBefore: (HookCallbackContext) -> Unit = { context ->
-            if (!shouldShortCircuit()) {
+            if (!shouldShortCircuit() && hostMember.leaseActive()) {
                 try {
                     callback.before(context)
                 } catch (throwable: Throwable) {
@@ -356,7 +361,7 @@ internal class SandboxedPluginHookRegistrar(
             }
         }
         val onAfter: (HookCallbackContext) -> Unit = { context ->
-            if (!shouldShortCircuit()) {
+            if (!shouldShortCircuit() && hostMember.leaseActive()) {
                 try {
                     callback.after(context)
                 } catch (throwable: Throwable) {
@@ -379,6 +384,7 @@ internal class SandboxedPluginHookRegistrar(
             handle.close()
             return inactiveHandle(hookId)
         }
+        hostMember.onHookRegistered?.invoke(handle)
         return handle
     }
 
@@ -387,6 +393,7 @@ internal class SandboxedPluginHookRegistrar(
         member: ResolvedMemberRef,
         constantResult: Any?
     ): HookHandle {
+        require(hookId.isNotBlank()) { "hookId must not be blank" }
         val ref = requireIssuedMember(member)
         if (ref.accessMode == PluginCapabilityAccessMode.OBSERVE || !ref.leaseActive()) return inactiveHandle(hookId)
         return register(hookId, member, object : PluginHookCallback {

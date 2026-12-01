@@ -204,6 +204,7 @@ class PluginPayloadProvider : ContentProvider() {
         providerContext: android.content.Context,
         pluginIdFilter: String?
     ): String = runCatching {
+        com.Bilibili_Innocent_Lab.xposedmodule.plugin.settings.ensureLegacyPluginSettingsMigrated(providerContext)
         val prefs = providerContext.getSharedPreferences(
             SETTINGS_PREFS_NAME,
             android.content.Context.MODE_PRIVATE
