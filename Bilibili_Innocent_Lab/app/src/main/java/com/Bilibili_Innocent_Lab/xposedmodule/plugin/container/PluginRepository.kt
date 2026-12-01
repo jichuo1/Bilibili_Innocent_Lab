@@ -1164,14 +1164,7 @@ internal class PluginRepository(
             )
         }
         val existingSigner = existing.publicKeySha256?.lowercase(Locale.ROOT)
-        val incomingSigner = incoming.verifiedPublicKeySha256?.lowercase(Locale.ROOT)
-        val validRotationContinuity = incoming.verifiedRotationProof?.let { proof ->
-            existingSigner != null &&
-                proof.previousPublicKeySha256.equals(existingSigner, ignoreCase = true) &&
-                proof.newPublicKeySha256.equals(incomingSigner, ignoreCase = true) &&
-                incoming.manifest.versionCode >= proof.minSafeVersionCode
-        } == true
-        if (existingSigner != incomingSigner && !validRotationContinuity && !allowIdentityMigration) {
+        if (!incoming.continuesSigner(existingSigner) && !allowIdentityMigration) {
             throw PluginInstallRejectedException(
                 PluginInstallRejectReason.SIGNER_MISMATCH,
                 "Signer continuity broken for '$pluginId'"

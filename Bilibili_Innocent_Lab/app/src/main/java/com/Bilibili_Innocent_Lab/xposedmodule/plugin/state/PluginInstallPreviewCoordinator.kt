@@ -164,7 +164,7 @@ internal object PluginInstallPreviewCoordinator {
                 )
             }
         val diff = if (existing != null) {
-            PluginGrantStore.computeUpgradeDiff(existingGrant, manifest, verifiedSigner)
+            PluginGrantStore.computeUpgradeDiff(existingGrant, manifest, verifiedSigner, bundle.verifiedRotationProof?.previousPublicKeySha256)
         } else {
             null
         }
@@ -195,7 +195,7 @@ internal object PluginInstallPreviewCoordinator {
                     blockedReason = PluginInstallRejectReason.TIER_MISMATCH
                     blockedDetail = "Tier changed from ${existing.tier} to ${manifest.tier}"
                 }
-                existingSigner != verifiedSigner -> {
+                !bundle.continuesSigner(existingSigner) -> {
                     requiresMigration = true
                     blockedReason = PluginInstallRejectReason.SIGNER_MISMATCH
                     blockedDetail = "Signer continuity changed"

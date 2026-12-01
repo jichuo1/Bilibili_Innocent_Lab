@@ -93,6 +93,11 @@ class PluginWave8BackupRotationAndEcosystemTest {
                 BilpPackageVerifier.ENTRY_KEY_ROTATION to BilpKeyRotationVerifier.encodeJson(proof).toByteArray(Charsets.UTF_8)
             )
         )
+        val preview = com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginInstallPreviewCoordinator
+            .inspectPackageBytes(v2Bytes, HOST_VERSION, repo, registry).getOrThrow()
+        assertNull(preview.blockedReason)
+        assertFalse(preview.requiresIdentityMigration)
+        assertEquals(false, preview.permissionDiff?.requiresReauthorization)
         val v2Install = repo.installWithPolicy(
             packageBytes = v2Bytes,
             hostVersionCode = HOST_VERSION,
