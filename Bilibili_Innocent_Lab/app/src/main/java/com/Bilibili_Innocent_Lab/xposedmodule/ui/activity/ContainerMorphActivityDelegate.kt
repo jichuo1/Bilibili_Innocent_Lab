@@ -37,18 +37,19 @@ internal class ContainerMorphActivityDelegate(
         PredictiveBack.apply(activity.window, enabled)
     }
 
-    fun attachPredictiveBack(controller: ContainerMorphController) {
+    /** Back commitment remains routed through the controller even when progress animation is disabled. */
+    fun attachPredictiveBack(controller: ContainerMorphController, animateProgress: Boolean = true) {
         activity.onBackPressedDispatcher.addCallback(activity, object : OnBackPressedCallback(true) {
             override fun handleOnBackStarted(backEvent: BackEventCompat) {
-                controller.beginPredictiveBack()
+                if (animateProgress) controller.beginPredictiveBack()
             }
 
             override fun handleOnBackProgressed(backEvent: BackEventCompat) {
-                controller.progressPredictiveBack(backEvent.progress)
+                if (animateProgress) controller.progressPredictiveBack(backEvent.progress)
             }
 
             override fun handleOnBackCancelled() {
-                controller.cancelPredictiveBack()
+                if (animateProgress) controller.cancelPredictiveBack()
             }
 
             override fun handleOnBackPressed() {

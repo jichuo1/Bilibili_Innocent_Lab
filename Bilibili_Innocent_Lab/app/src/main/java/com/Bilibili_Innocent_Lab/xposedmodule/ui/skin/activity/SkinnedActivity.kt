@@ -18,6 +18,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
 import com.Bilibili_Innocent_Lab.xposedmodule.R
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.interaction.ElasticInteractionController
+import com.Bilibili_Innocent_Lab.xposedmodule.ui.interaction.WindowElasticTouchInput
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.theme.ModernPalette
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.theme.MonetColors
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.widget.GithubUpdateBadgeDrawable
@@ -49,7 +50,7 @@ abstract class SkinnedActivity : AppCompatActivity() {
         LumenActivityDelegate(this, ::toLumenPalette)
     }
     private var materialPaletteOrNull: MonetColors? = null
-    private var elasticInteraction: ElasticInteractionController? = null
+    private var elasticInteraction: WindowElasticTouchInput? = null
 
     private class DialogWindowHost(
         val window: Window,
@@ -57,7 +58,7 @@ abstract class SkinnedActivity : AppCompatActivity() {
         val detachTarget: View,
         val detachListener: View.OnAttachStateChangeListener
     ) {
-        var controller: ElasticInteractionController? = null
+        var elasticInput: WindowElasticTouchInput? = null
         var callbackLease: WindowCallbackLease? = null
         var released = false
     }
@@ -122,8 +123,8 @@ abstract class SkinnedActivity : AppCompatActivity() {
         host.detachTarget.removeOnAttachStateChangeListener(host.detachListener)
         runCatching { host.callbackLease?.close() }
         host.callbackLease = null
-        runCatching { host.controller?.dispose() }
-        host.controller = null
+        runCatching { host.elasticInput?.dispose() }
+        host.elasticInput = null
         runCatching { host.session.close() }
         dialogWindows.remove(host.window)
     }
@@ -141,19 +142,23 @@ abstract class SkinnedActivity : AppCompatActivity() {
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         if (lifecycleEnded) return super.dispatchTouchEvent(event)
         lumen.onDispatchTouchEvent(event)
-        val controller = elasticInteraction ?: ElasticInteractionController(
-            root = window.decorView,
-            notifyPositionChanged = { notifyPreparedSkinPositionChanged() },
-            highlightColor = monetColors.primary
-        ).also { elasticInteraction = it }
-        controller.travelPolicy = com.lumen.coacervation.engine.interaction.ElasticTravelPolicy.PARENT_BOUNDS
-        return controller.dispatch(event) { original -> super.dispatchTouchEvent(original) }
+        val input = elasticInteraction ?: run {
+            val root = window.decorView
+            val controller = ElasticInteractionController(
+                root = root,
+                notifyPositionChanged = { notifyPreparedSkinPositionChanged() },
+                highlightColor = monetColors.primary
+            )
+            controller.travelPolicy = com.lumen.coacervation.engine.interaction.ElasticTravelPolicy.PARENT_BOUNDS
+            WindowElasticTouchInput(root, controller).also { elasticInteraction = it }
+        }
+        return input.dispatch(event) { original -> super.dispatchTouchEvent(original) }
     }
 
     /** Only restores visual ownership; original click/checked listeners stay authoritative. */
     protected fun clearElasticInteractions() {
         elasticInteraction?.clear()
-        dialogWindows.values.forEach { it.controller?.clear() }
+        dialogWindows.values.forEach { it.elasticInput?.clear() }
     }
 
     internal fun clearPreparedElasticInteractions() = clearElasticInteractions()
@@ -182,21 +187,23 @@ abstract class SkinnedActivity : AppCompatActivity() {
         val targetWindow = dialog.window ?: return {}
         val session = dialogWindowSession(dialog) ?: return {}
         val host = dialogWindows[targetWindow] ?: return {}
-        if (host.controller != null) return { releaseDialogHost(host) }
+        if (host.elasticInput != null) return { releaseDialogHost(host) }
         if (targetWindow.callback == null) return { releaseDialogHost(host) }
+        val root = targetWindow.decorView
         val controller = ElasticInteractionController(
-            root = targetWindow.decorView,
+            root = root,
             notifyPositionChanged = { notifyPreparedSkinPositionChanged() },
             highlightColor = monetColors.primary
         )
         controller.travelPolicy = com.lumen.coacervation.engine.interaction.ElasticTravelPolicy.PARENT_BOUNDS
+        val input = WindowElasticTouchInput(root, controller)
         val lease = WindowCallbackLease.install(session) { original ->
             object : Window.Callback by original {
                 override fun dispatchTouchEvent(event: MotionEvent): Boolean =
-                    controller.dispatch(event) { forwarded -> original.dispatchTouchEvent(forwarded) }
+                    input.dispatch(event) { forwarded -> original.dispatchTouchEvent(forwarded) }
             }
         }
-        host.controller = controller
+        host.elasticInput = input
         host.callbackLease = lease
         return { releaseDialogHost(host) }
     }

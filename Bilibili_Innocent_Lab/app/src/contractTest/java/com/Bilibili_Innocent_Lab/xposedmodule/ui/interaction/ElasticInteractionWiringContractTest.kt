@@ -118,6 +118,17 @@ class ElasticInteractionWiringContractTest {
     }
 
     @Test
+    fun activityAndDialogUseTheSameElasticTouchInputAdapter() {
+        val host = SourceContract.read("ui/skin/activity/SkinnedActivity.kt")
+        val activity = host.after("override fun dispatchTouchEvent(").before("protected fun clearElasticInteractions()")
+        val dialog = KotlinSourceScanner.functions(host, "installDialogElasticInteraction").single()
+        for (dispatch in listOf(activity, dialog)) {
+            assertTrue(dispatch.contains("WindowElasticTouchInput(root, controller)"))
+            assertTrue(dispatch.contains("input.dispatch(event)"))
+        }
+    }
+
+    @Test
     fun modalsSecondaryActivitiesCheckBoxesAndCardsPreserveElasticInteraction() {
         val modalPresenter = SourceContract.read("ui/activity/ModalPresenter.kt")
         val centered = KotlinSourceScanner.functions(modalPresenter, "presentCenteredDialog").single()
