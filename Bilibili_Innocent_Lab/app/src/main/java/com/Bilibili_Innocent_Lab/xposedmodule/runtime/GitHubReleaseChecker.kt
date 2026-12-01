@@ -3,7 +3,6 @@ package com.Bilibili_Innocent_Lab.xposedmodule.runtime
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
-import java.io.Reader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
@@ -15,7 +14,7 @@ import java.util.Locale
  * - PREVIEW：走 `/releases?per_page=20`，同时接收 Stable 与 Alpha，并按语义版本
  *   选出最高一项——Alpha 用户不会在正式版发布后错过正式版更新。
  *
- * 两侧均保留：URL 仓库白名单、超时、gh-proxy 镜像回退、512KB 响应上限。
+ * 两侧均保留：URL 仓库白名单、超时、gh-proxy 镜像回退、512 Ki 个 UTF-16 代码单元的响应上限。
  */
 object GitHubReleaseChecker {
 
@@ -38,24 +37,15 @@ object GitHubReleaseChecker {
 
     /**
      * 官方端点永远优先；镜像仅在 I/O、HTTP、超时或非法响应失败后才会被请求，
-     * 正常用户不会把检查请求发给第三方。gh-proxy.com 支持转发 GitHub API 响应。
+     * 正常用户不会把检查请求发给第三方。失败后使用共用的 GitHub 代理线路。
      */
-    internal val RELEASE_ENDPOINTS = listOf(
-        ReleaseEndpoint("GitHub", LATEST_RELEASE_API),
-        ReleaseEndpoint("gh-proxy.com", "https://gh-proxy.com/$LATEST_RELEASE_API")
-    )
+    internal val RELEASE_ENDPOINTS = apiEndpoints(LATEST_RELEASE_API)
+    internal val PREVIEW_RELEASE_ENDPOINTS = apiEndpoints(RELEASES_LIST_API)
 
-    internal val PREVIEW_RELEASE_ENDPOINTS = listOf(
-        ReleaseEndpoint("GitHub", RELEASES_LIST_API),
-        ReleaseEndpoint("gh-proxy.com", "https://gh-proxy.com/$RELEASES_LIST_API")
-    )
-
-    internal data class ReleaseEndpoint(
-        val name: String,
-        val url: String,
-        val connectTimeoutMs: Int = CONNECT_TIMEOUT_MS,
-        val readTimeoutMs: Int = READ_TIMEOUT_MS
-    )
+    internal fun apiEndpoints(officialUrl: String): List<GitHubEndpoint> {
+        val official = GitHubEndpoint("GitHub", officialUrl, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS)
+        return listOf(official) + GitHubTransport.mirrorsOf(official)
+    }
 
     /** 更新渠道。STABLE 只接收正式 Release；PREVIEW 同时接收正式与 Alpha 并取最高版本。 */
     enum class UpdateChannel(val storageValue: String) {
@@ -185,70 +175,42 @@ object GitHubReleaseChecker {
     /** Tries each endpoint in order and preserves every failure for diagnostics. */
     @Throws(IOException::class)
     internal fun <T> fetchWithFallback(
-        endpoints: List<ReleaseEndpoint>,
-        fetch: (ReleaseEndpoint) -> T
-    ): T {
-        require(endpoints.isNotEmpty()) { "At least one release endpoint is required" }
-        val failures = ArrayList<IOException>(endpoints.size)
-        for (endpoint in endpoints) {
-            try {
-                return fetch(endpoint)
-            } catch (error: IOException) {
-                failures += IOException("${endpoint.name} update check failed", error)
-            }
-        }
-
-        throw IOException(
-            "GitHub and all update-check mirrors are unavailable",
-            failures.lastOrNull()
-        ).also { combined ->
-            failures.dropLast(1).forEach(combined::addSuppressed)
-        }
-    }
+        endpoints: List<GitHubEndpoint>,
+        fetch: (GitHubEndpoint) -> T
+    ): T = GitHubTransport.fetchFirst(
+        endpoints, "GitHub and all update-check mirrors are unavailable", "update check failed", fetch
+    ).value
 
     @Throws(IOException::class)
-    private fun fetchLatestFromEndpoint(endpoint: ReleaseEndpoint): ReleaseInfo =
+    private fun fetchLatestFromEndpoint(endpoint: GitHubEndpoint): ReleaseInfo =
         parseLatestStableRelease(fetchPayload(endpoint))
 
     @Throws(IOException::class)
-    private fun fetchPreviewFromEndpoint(endpoint: ReleaseEndpoint): ReleaseInfo =
+    private fun fetchPreviewFromEndpoint(endpoint: GitHubEndpoint): ReleaseInfo =
         parsePreviewReleases(fetchPayload(endpoint))
 
     @Throws(IOException::class)
-    internal fun fetchPayload(endpoint: ReleaseEndpoint): String {
-        val connection = (URL(endpoint.url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = endpoint.connectTimeoutMs
-            readTimeout = endpoint.readTimeoutMs
-            instanceFollowRedirects = true
-            setRequestProperty("Accept", "application/vnd.github+json")
-            setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
-            setRequestProperty("User-Agent", USER_AGENT)
-        }
-
-        try {
-            val status = connection.responseCode
-            if (status !in 200..299) {
-                throw IOException("${endpoint.name} returned HTTP $status")
-            }
-
-            return connection.inputStream.bufferedReader(Charsets.UTF_8).use(::readLimited)
-        } finally {
-            connection.disconnect()
-        }
-    }
+    internal fun fetchPayload(endpoint: GitHubEndpoint): String = GitHubTransport.fetchText(
+        endpoint = endpoint,
+        // UTF-8 每个 UTF-16 代码单元最多对应 3 字节，保留更新接口原有的字符上限。
+        maxBytes = MAX_RESPONSE_LENGTH * 3,
+        userAgent = USER_AGENT,
+        headers = mapOf("Accept" to "application/vnd.github+json", "X-GitHub-Api-Version" to "2022-11-28")
+    ).also { if (it.length > MAX_RESPONSE_LENGTH) throw IOException("GitHub release response is too large") }
 
     @Throws(IOException::class)
     private fun probeGitHubReleasePage(url: String) {
-        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = RELEASE_DETAILS_CONNECT_TIMEOUT_MS
-            readTimeout = RELEASE_DETAILS_READ_TIMEOUT_MS
-            instanceFollowRedirects = true
-            useCaches = false
-            setRequestProperty("Accept", "text/html")
-            setRequestProperty("User-Agent", USER_AGENT)
-        }
+        val connection = openSafeRedirectedConnection(
+            open = { it.openConnection() as HttpURLConnection },
+            initialUrl = url,
+            connectTimeoutMs = RELEASE_DETAILS_CONNECT_TIMEOUT_MS,
+            readTimeoutMs = RELEASE_DETAILS_READ_TIMEOUT_MS,
+            headers = mapOf("Accept" to "text/html"),
+            userAgent = USER_AGENT,
+            isAllowedRouteUrl = { target ->
+                runCatching { validateGitHubUrl(target.toExternalForm(), "release page") }.isSuccess
+            }
+        )
 
         try {
             val status = connection.responseCode
@@ -362,21 +324,6 @@ object GitHubReleaseChecker {
             prerelease = prerelease,
             releaseNotesTruncated = releaseNotes.truncated
         )
-    }
-
-    @Throws(IOException::class)
-    private fun readLimited(reader: Reader): String {
-        val result = StringBuilder()
-        val buffer = CharArray(8 * 1024)
-        while (true) {
-            val count = reader.read(buffer)
-            if (count < 0) break
-            if (result.length + count > MAX_RESPONSE_LENGTH) {
-                throw IOException("GitHub release response is too large")
-            }
-            result.append(buffer, 0, count)
-        }
-        return result.toString()
     }
 
     /**

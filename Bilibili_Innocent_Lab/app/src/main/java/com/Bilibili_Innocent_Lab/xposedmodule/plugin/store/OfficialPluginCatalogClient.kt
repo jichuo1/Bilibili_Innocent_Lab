@@ -1,6 +1,6 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.plugin.store
 
-import java.io.ByteArrayOutputStream
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.GitHubTransport
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
@@ -22,62 +22,28 @@ internal class OfficialPluginCatalogClient(
 ) {
     @Throws(IOException::class)
     fun fetchCatalog(): CatalogFetchResult {
-        require(endpoints.isNotEmpty()) { "At least one catalog endpoint is required" }
-        val failures = ArrayList<IOException>(endpoints.size)
-        for ((index, endpoint) in endpoints.withIndex()) {
-            try {
-                val raw = fetchPayload(endpoint)
-                val catalog = OfficialPluginCatalogCodec.decodeJson(raw, expectedRepository)
-                return CatalogFetchResult(
-                    catalog = catalog,
-                    endpointName = endpoint.name,
-                    usedMirror = index > 0
-                )
-            } catch (err: Exception) {
-                failures += err as? IOException ?: IOException("${endpoint.name} catalog invalid: ${err.message}", err)
-            }
-        }
-        throw IOException(
+        val fetched = GitHubTransport.fetchFirst(
+            endpoints,
             "Unable to fetch official plugin catalog from GitHub or fallback mirrors",
-            failures.lastOrNull()
-        ).also { combined ->
-            failures.dropLast(1).forEach(combined::addSuppressed)
+            "catalog request failed"
+        ) { endpoint ->
+            val raw = GitHubTransport.fetchText(
+                endpoint = endpoint,
+                maxBytes = OfficialPluginCatalogConfig.MAX_CATALOG_BYTES,
+                userAgent = OfficialPluginCatalogConfig.USER_AGENT,
+                headers = mapOf("Accept" to "application/json"),
+                open = open
+            )
+            try {
+                OfficialPluginCatalogCodec.decodeJson(raw, expectedRepository)
+            } catch (error: Exception) {
+                throw IOException("Invalid official plugin catalog", error)
+            }
         }
-    }
-
-    @Throws(IOException::class)
-    private fun fetchPayload(endpoint: CatalogEndpoint): String {
-        val conn = openSafeRedirectedConnection(
-            open = open,
-            initialUrl = endpoint.url,
-            connectTimeoutMs = endpoint.connectTimeoutMs,
-            readTimeoutMs = endpoint.readTimeoutMs,
-            headers = mapOf("Accept" to "application/json")
+        return CatalogFetchResult(
+            catalog = fetched.value,
+            endpointName = fetched.endpoint.name,
+            usedMirror = fetched.usedFallback
         )
-        try {
-            val status = conn.responseCode
-            if (status !in 200..299) {
-                throw IOException("${endpoint.name} returned HTTP $status")
-            }
-            val length = conn.contentLengthLong
-            if (length > OfficialPluginCatalogConfig.MAX_CATALOG_BYTES) {
-                throw IOException("${endpoint.name} catalog exceeds size limit")
-            }
-            val out = ByteArrayOutputStream()
-            val buf = ByteArray(16 * 1024)
-            conn.inputStream.use { input ->
-                while (true) {
-                    val read = input.read(buf)
-                    if (read < 0) break
-                    if (out.size() + read > OfficialPluginCatalogConfig.MAX_CATALOG_BYTES) {
-                        throw IOException("${endpoint.name} catalog stream exceeds size limit")
-                    }
-                    out.write(buf, 0, read)
-                }
-            }
-            return out.toString(Charsets.UTF_8.name())
-        } finally {
-            conn.disconnect()
-        }
     }
 }

@@ -823,7 +823,7 @@ private class GitHubReleaseCheckerCases {
         JSONArray().apply { items.forEach { put(JSONObject(it)) } }.toString()
 
     private fun endpoint(name: String, url: String) =
-        GitHubReleaseChecker.ReleaseEndpoint(name, url, connectTimeoutMs = 1, readTimeoutMs = 1)
+        GitHubEndpoint(name, url, connectTimeoutMs = 1, readTimeoutMs = 1)
 
     private fun stableRelease() = GitHubReleaseChecker.ReleaseInfo(
         tagName = "v1.0.5",

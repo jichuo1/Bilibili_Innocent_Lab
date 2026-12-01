@@ -1,6 +1,7 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.plugin.store
 
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPackageBudgets
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.openSafeRedirectedConnection
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.payload.SecurePayloadStore
 import com.bilab.plugin.api.model.PluginManifest
 import java.io.File
@@ -165,7 +166,9 @@ internal class PluginPackageDownloader(
             connectTimeoutMs = CONNECT_TIMEOUT_MS,
             readTimeoutMs = READ_TIMEOUT_MS,
             headers = headers,
-            onConnectionOpened = control::connect
+            onConnectionOpened = control::connect,
+            userAgent = OfficialPluginCatalogConfig.USER_AGENT,
+            isAllowedRouteUrl = OfficialPluginCatalogConfig::isAllowedRedirectUrl
         )
         val status = conn.responseCode
         if (status != 200 && status != 206) {

@@ -18,15 +18,14 @@ internal object CanaryBuildChecker {
     internal data class Run(val id: Long, val number: Long, val sha: String, val url: String)
 
     fun fetchLatest(): GitHubReleaseChecker.ReleaseInfo = GitHubReleaseChecker.fetchWithFallback(
-        listOf(GitHubReleaseChecker.ReleaseEndpoint("GitHub", RUNS_API),
-            GitHubReleaseChecker.ReleaseEndpoint("gh-proxy.com", "https://gh-proxy.com/$RUNS_API"))
+        GitHubReleaseChecker.apiEndpoints(RUNS_API)
     ) { endpoint ->
-        val proxy = if (endpoint.url.startsWith("https://gh-proxy.com/")) "https://gh-proxy.com/" else ""
         val runs = parseRuns(GitHubReleaseChecker.fetchPayload(endpoint))
         var latest: GitHubReleaseChecker.ReleaseInfo? = null
         for (run in runs) {
-            val artifacts = GitHubReleaseChecker.fetchPayload(GitHubReleaseChecker.ReleaseEndpoint(
-                endpoint.name, "$proxy$API_ROOT/actions/runs/${run.id}/artifacts?per_page=$MAX_ARTIFACTS"))
+            val artifacts = GitHubReleaseChecker.fetchPayload(
+                endpoint.forResource("$API_ROOT/actions/runs/${run.id}/artifacts?per_page=$MAX_ARTIFACTS")
+            )
             latest = parseArtifacts(artifacts, run)
             if (latest != null) break
         }

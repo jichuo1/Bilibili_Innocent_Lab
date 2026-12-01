@@ -158,6 +158,7 @@ class PluginStoreCatalogAndDownloaderTest {
         assertEquals(
             listOf(
                 "https://github.com/${OfficialPluginCatalogConfig.DEFAULT_REPOSITORY}/releases/download/audio-ort-v1.2.0/bilab-audio-ort-v1.2.0.bilp",
+                "https://gh-proxy.org/https://github.com/${OfficialPluginCatalogConfig.DEFAULT_REPOSITORY}/releases/download/audio-ort-v1.2.0/bilab-audio-ort-v1.2.0.bilp",
                 "https://gh-proxy.com/https://github.com/${OfficialPluginCatalogConfig.DEFAULT_REPOSITORY}/releases/download/audio-ort-v1.2.0/bilab-audio-ort-v1.2.0.bilp"
             ),
             expanded
@@ -285,26 +286,28 @@ class PluginStoreCatalogAndDownloaderTest {
         assertTrue(fallbackResult.usedMirror)
         assertEquals("jsDelivr", fallbackResult.endpointName)
 
-        // 3. 302 redirect to allowlisted host succeeds; disallowed host or http downgrade fails
+        // 3. A relative redirect to the same endpoint succeeds; disallowed host or HTTP downgrade fails.
+        var sameEndpointRequests = 0
         val allowedRedirectClient = OfficialPluginCatalogClient(
             open = { url ->
-                when (url.host) {
-                    "raw.githubusercontent.com" -> FakeHttpURLConnection(
+                if (++sameEndpointRequests == 1) {
+                    FakeHttpURLConnection(
                         url = url,
                         statusCode = 302,
-                        headers = mapOf("Location" to "https://objects.githubusercontent.com/cat/catalog.json")
+                        headers = mapOf("Location" to "catalog.json")
                     )
-                    "objects.githubusercontent.com" -> FakeHttpURLConnection(
+                } else {
+                    FakeHttpURLConnection(
                         url = url,
                         statusCode = 200,
                         body = validJson.toByteArray(Charsets.UTF_8)
                     )
-                    else -> error("unexpected url $url")
                 }
             },
             endpoints = listOf(endpoints.first())
         )
         assertFalse(allowedRedirectClient.fetchCatalog().usedMirror)
+        assertEquals(2, sameEndpointRequests)
 
         val evilRedirectClient = OfficialPluginCatalogClient(
             open = { url ->
@@ -357,6 +360,101 @@ class PluginStoreCatalogAndDownloaderTest {
             endpoints = listOf(endpoints.first())
         )
         assertThrows(IOException::class.java) { oversizedStreamClient.fetchCatalog() }
+    }
+
+    @Test
+    fun catalogDefaultRoutesTryPrimaryProxyThenBackupAndDisconnectFailedConnections() {
+        val body = officialCatalogBody(listOf(sampleCatalogEntry("a".repeat(64), 128L)))
+        val repository = OfficialPluginCatalogConfig.DEFAULT_REPOSITORY
+        val raw = "https://raw.githubusercontent.com/$repository/main/catalog.json"
+        val cdn = "https://cdn.jsdelivr.net/gh/$repository@main/catalog.json"
+        val primary = "https://gh-proxy.org/$raw"
+        val backup = "https://gh-proxy.com/$raw"
+        for ((successUrl, expectedRequests) in listOf(
+            primary to listOf(raw, cdn, primary),
+            backup to listOf(raw, cdn, primary, backup)
+        )) {
+            val opened = mutableListOf<FakeHttpURLConnection>()
+            val client = OfficialPluginCatalogClient(open = { url ->
+                val connection = when (url.toExternalForm()) {
+                    raw -> FakeHttpURLConnection(url, statusCode = 200, onConnectCapture = {
+                        throw IOException("response unavailable")
+                    })
+                    successUrl -> FakeHttpURLConnection(url, statusCode = 200, body = body)
+                    else -> FakeHttpURLConnection(url, statusCode = 503)
+                }
+                connection.also { opened += it }
+            })
+
+            val result = client.fetchCatalog()
+            assertTrue(result.usedMirror)
+            assertEquals(URL(successUrl).host, result.endpointName)
+            assertEquals(1, result.catalog.plugins.size)
+            assertEquals(expectedRequests, opened.map { it.url.toExternalForm() })
+            assertTrue(opened.all { it.disconnected })
+        }
+    }
+
+    @Test
+    fun emptyOfficialCatalogStopsBeforeAnyMirror() {
+        val requests = mutableListOf<String>()
+        val client = OfficialPluginCatalogClient(open = { url ->
+            requests += url.host
+            FakeHttpURLConnection(url, statusCode = 200, body = officialCatalogBody(emptyList()))
+        })
+
+        val result = client.fetchCatalog()
+        assertFalse(result.usedMirror)
+        assertTrue(result.catalog.plugins.isEmpty())
+        assertEquals(listOf("raw.githubusercontent.com"), requests)
+    }
+
+    @Test
+    fun catalogRedirectCannotChangeTheConfiguredHostPathQueryOrFragment() {
+        val body = officialCatalogBody(listOf(sampleCatalogEntry("a".repeat(64), 128L)))
+        val repository = OfficialPluginCatalogConfig.DEFAULT_REPOSITORY
+        val raw = "https://raw.githubusercontent.com/$repository/main/catalog.json"
+        val cdn = "https://cdn.jsdelivr.net/gh/$repository@main/catalog.json"
+        val invalidTargets = listOf(
+            "https://objects.githubusercontent.com/$repository/main/catalog.json",
+            "https://raw.githubusercontent.com/$repository/main/other.json",
+            "$raw?alternate=1",
+            "$raw#alternate"
+        )
+        for (target in invalidTargets) {
+            val requests = mutableListOf<String>()
+            val client = OfficialPluginCatalogClient(open = { url ->
+                val requested = url.toExternalForm()
+                requests += requested
+                if (requested == raw) {
+                    FakeHttpURLConnection(url, statusCode = 302, headers = mapOf("Location" to target))
+                } else {
+                    FakeHttpURLConnection(url, statusCode = 200, body = body)
+                }
+            })
+
+            val result = client.fetchCatalog()
+            assertTrue(target, result.usedMirror)
+            assertEquals(target, "jsDelivr", result.endpointName)
+            assertEquals(target, listOf(raw, cdn), requests)
+        }
+    }
+
+    @Test
+    fun downloadCandidatesMustMatchTheCatalogReleaseTagAndFilename() {
+        val entry = sampleCatalogEntry("a".repeat(64), 128L)
+        val release = "https://github.com/${OfficialPluginCatalogConfig.DEFAULT_REPOSITORY}/releases/download"
+        val mismatches = listOf(
+            "$release/another-tag/${entry.fileName}",
+            "$release/${entry.releaseTag}/another-file.bilp"
+        )
+        for (url in mismatches) {
+            val wrong = entry.copy(downloadUrls = listOf(url))
+            assertThrows(IllegalArgumentException::class.java) {
+                OfficialPluginCatalogCodec.decodeJson(officialCatalogBody(listOf(wrong)).toString(Charsets.UTF_8))
+            }
+            assertTrue("Mismatched release URLs must not create mirror candidates", OfficialPluginCatalogCodec.expandDownloadSources(wrong).isEmpty())
+        }
     }
 
     @Test
@@ -786,6 +884,16 @@ class PluginStoreCatalogAndDownloaderTest {
         allowExternalSelfSigned = allowExternalSelfSigned
     )
 
+    private fun officialCatalogBody(entries: List<OfficialPluginCatalogEntry>): ByteArray =
+        OfficialPluginCatalogCodec.encodeJson(
+            OfficialPluginCatalog(
+                schemaVersion = OfficialPluginCatalogCodec.CURRENT_SCHEMA_VERSION,
+                generatedAt = null,
+                repository = OfficialPluginCatalogConfig.DEFAULT_REPOSITORY,
+                plugins = entries
+            )
+        ).toByteArray(Charsets.UTF_8)
+
     private fun sampleCatalogEntry(
         sha256: String,
         sizeBytes: Long,
@@ -965,6 +1073,8 @@ class PluginStoreCatalogAndDownloaderTest {
     ) : HttpURLConnection(url) {
         private val reqHeaders = LinkedHashMap<String, String>()
         private val invokedCapture = AtomicBoolean(false)
+        var disconnected = false
+            private set
 
         override fun setRequestProperty(key: String?, value: String?) {
             if (key != null && value != null) reqHeaders[key] = value
@@ -1006,7 +1116,9 @@ class PluginStoreCatalogAndDownloaderTest {
             }
         }
 
-        override fun disconnect() {}
+        override fun disconnect() {
+            disconnected = true
+        }
         override fun usingProxy(): Boolean = false
         override fun connect() {}
     }

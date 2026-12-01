@@ -1,11 +1,12 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.plugin.store
 
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPackageBudgets
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.GitHubEndpoint
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.GitHubTransport
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.isAllowedHttpsUrl
 import com.bilab.plugin.api.model.PluginManifest
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.IOException
-import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
 
@@ -14,8 +15,9 @@ internal object OfficialPluginCatalogConfig {
     const val REPOSITORY_URL = "https://github.com/jichuo1/Bilibili_Innocent_Lab_Plugins"
     const val CATALOG_PATH = "catalog.json"
     const val MAX_CATALOG_BYTES = 512 * 1024
-    const val MAX_REDIRECTS = 5
     const val USER_AGENT = "Bilibili-Innocent-Lab-PluginStore/1"
+    private const val RAW_CATALOG_URL = "https://raw.githubusercontent.com/$DEFAULT_REPOSITORY/main/$CATALOG_PATH"
+    private val rawCatalog = CatalogEndpoint(name = "GitHub Raw", url = RAW_CATALOG_URL)
 
     val ALLOWED_REDIRECT_HOSTS: Set<String> = linkedSetOf(
         "github.com",
@@ -23,61 +25,44 @@ internal object OfficialPluginCatalogConfig {
         "release-assets.githubusercontent.com",
         "github-releases.githubusercontent.com",
         "raw.githubusercontent.com",
-        "cdn.jsdelivr.net",
-        "gh-proxy.com"
-    )
+        "cdn.jsdelivr.net"
+    ) + GitHubTransport.mirrorHosts
 
     val CATALOG_ENDPOINTS: List<CatalogEndpoint> = listOf(
-        CatalogEndpoint(
-            name = "GitHub Raw",
-            url = "https://raw.githubusercontent.com/$DEFAULT_REPOSITORY/main/$CATALOG_PATH"
-        ),
+        rawCatalog,
         CatalogEndpoint(
             name = "jsDelivr",
             url = "https://cdn.jsdelivr.net/gh/$DEFAULT_REPOSITORY@main/$CATALOG_PATH"
-        ),
-        CatalogEndpoint(
-            name = "gh-proxy.com",
-            url = "https://gh-proxy.com/https://raw.githubusercontent.com/$DEFAULT_REPOSITORY/main/$CATALOG_PATH"
         )
-    )
+    ) + GitHubTransport.mirrorsOf(rawCatalog)
 
-    fun isAllowedRedirectUrl(url: URL): Boolean {
-        if (!url.protocol.equals("https", ignoreCase = true)) return false
-        if (url.userInfo != null) return false
-        if (url.port != -1 && url.port != 443) return false
-        val host = url.host.lowercase(Locale.ROOT)
-        return host in ALLOWED_REDIRECT_HOSTS
-    }
+    fun isAllowedRedirectUrl(url: URL): Boolean =
+        isAllowedHttpsUrl(url) && url.host.lowercase(Locale.ROOT) in ALLOWED_REDIRECT_HOSTS
 
     fun isAllowedOfficialDownloadUrl(
         rawUrl: String,
-        expectedRepository: String = DEFAULT_REPOSITORY
+        expectedRepository: String = DEFAULT_REPOSITORY,
+        expectedReleaseTag: String? = null,
+        expectedFileName: String? = null
     ): Boolean {
         val parsed = runCatching { URL(rawUrl.trim()) }.getOrNull() ?: return false
-        if (!parsed.protocol.equals("https", ignoreCase = true)) return false
-        if (parsed.userInfo != null) return false
+        if (!isAllowedHttpsUrl(parsed)) return false
         if (!parsed.host.equals("github.com", ignoreCase = true)) return false
-        if (parsed.port != -1 && parsed.port != 443) return false
-        if (parsed.ref != null) return false
+        if (parsed.query != null) return false
         val path = parsed.path
         val prefix = "/$expectedRepository/releases/download/"
         if (!path.startsWith(prefix) || path.contains("..") || path.contains('\\')) return false
         val tail = path.removePrefix(prefix)
         val slash = tail.indexOf('/')
         if (slash <= 0 || slash >= tail.length - 1) return false
+        if (expectedReleaseTag != null && tail.substring(0, slash) != expectedReleaseTag) return false
         val fileName = tail.substring(slash + 1)
         if ('/' in fileName) return false
-        return fileName.endsWith(".bilp")
+        return fileName.endsWith(".bilp") && (expectedFileName == null || fileName == expectedFileName)
     }
 }
 
-internal data class CatalogEndpoint(
-    val name: String,
-    val url: String,
-    val connectTimeoutMs: Int = 8_000,
-    val readTimeoutMs: Int = 10_000
-)
+internal typealias CatalogEndpoint = GitHubEndpoint
 
 internal data class OfficialPluginCatalogEntry(
     val pluginId: String,
@@ -239,7 +224,7 @@ internal object OfficialPluginCatalogCodec {
         val rawUrls = optStringList(obj, "downloadUrls")
         require(rawUrls.isNotEmpty()) { "Missing downloadUrls for $pluginId" }
         for (url in rawUrls) {
-            require(OfficialPluginCatalogConfig.isAllowedOfficialDownloadUrl(url, expectedRepository)) {
+            require(OfficialPluginCatalogConfig.isAllowedOfficialDownloadUrl(url, expectedRepository, releaseTag, fileName)) {
                 "Disallowed official download URL for $pluginId"
             }
         }
@@ -271,9 +256,11 @@ internal object OfficialPluginCatalogCodec {
         expectedRepository: String = OfficialPluginCatalogConfig.DEFAULT_REPOSITORY
     ): List<String> {
         val direct = entry.downloadUrls.filter {
-            OfficialPluginCatalogConfig.isAllowedOfficialDownloadUrl(it, expectedRepository)
+            OfficialPluginCatalogConfig.isAllowedOfficialDownloadUrl(it, expectedRepository, entry.releaseTag, entry.fileName)
         }
-        val mirrors = direct.map { url -> "https://gh-proxy.com/$url" }
+        val mirrors = direct.flatMap { url ->
+            GitHubTransport.mirrorsOf(GitHubEndpoint("GitHub", url)).map(GitHubEndpoint::url)
+        }
         return (direct + mirrors).distinct()
     }
 
@@ -313,56 +300,5 @@ internal object OfficialPluginCatalogCodec {
     private fun optStringList(obj: JSONObject, key: String): List<String> {
         val arr = obj.optJSONArray(key) ?: return emptyList()
         return List(arr.length()) { idx -> arr.getString(idx).trim() }
-    }
-}
-
-/**
- * 共享的安全 HTTPS 重定向打开器：禁止自动跳转（防止降级到 HTTP 或跳出白名单主机）。
- */
-internal fun openSafeRedirectedConnection(
-    open: (URL) -> HttpURLConnection,
-    initialUrl: String,
-    connectTimeoutMs: Int,
-    readTimeoutMs: Int,
-    headers: Map<String, String> = emptyMap(),
-    onConnectionOpened: (HttpURLConnection) -> Unit = {},
-    maxRedirects: Int = OfficialPluginCatalogConfig.MAX_REDIRECTS
-): HttpURLConnection {
-    var currentUrl = runCatching { URL(initialUrl) }.getOrElse {
-        throw IOException("Malformed catalog/plugin URL", it)
-    }
-    var redirects = 0
-    while (true) {
-        if (!OfficialPluginCatalogConfig.isAllowedRedirectUrl(currentUrl)) {
-            throw IOException("Disallowed redirect/endpoint host: ${currentUrl.host}")
-        }
-        val conn = open(currentUrl).apply {
-            requestMethod = "GET"
-            connectTimeout = connectTimeoutMs
-            readTimeout = readTimeoutMs
-            instanceFollowRedirects = false
-            useCaches = false
-            setRequestProperty("User-Agent", OfficialPluginCatalogConfig.USER_AGENT)
-            for ((k, v) in headers) {
-                setRequestProperty(k, v)
-            }
-        }
-        onConnectionOpened(conn)
-        val status = conn.responseCode
-        if (status in listOf(301, 302, 303, 307, 308)) {
-            val location = conn.getHeaderField("Location")?.trim().orEmpty()
-            conn.disconnect()
-            if (location.isEmpty()) {
-                throw IOException("HTTP $status redirect missing Location")
-            }
-            if (++redirects > maxRedirects) {
-                throw IOException("Too many redirects (>$maxRedirects)")
-            }
-            currentUrl = runCatching { URL(currentUrl, location) }.getOrElse {
-                throw IOException("Malformed redirect target", it)
-            }
-            continue
-        }
-        return conn
     }
 }
