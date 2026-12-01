@@ -1053,6 +1053,12 @@ internal class PluginRepository(
         resolveVerifiedEntryFileLocked(entry)
     }
 
+    fun verifiedSettingsSchema(pluginId: String, digest: String, hostVersionCode: Long) =
+        exportablePackageFile(pluginId)?.takeIf { (entry, _) -> entry.packageSha256 == digest }?.let { (_, file) ->
+            BilpPackageVerifier.verify(file, hostVersionCode, signerRegistry, allowExternalSelfSigned = allowExternalSelfSigned)
+                .takeIf { it.packageSha256 == digest }?.settingsSchema
+        }
+
     fun exportablePackageFile(pluginId: String): Pair<PluginIndexEntry, File>? = withRepoLock(createLockDir = false) {
         if (!isValidPluginId(pluginId)) return@withRepoLock null
         val doc = readIndexDocumentStrictLocked()

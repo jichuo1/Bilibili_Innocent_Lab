@@ -274,7 +274,6 @@ class PluginWave8BackupRotationAndEcosystemTest {
                 )
             )
         )
-        srcSettings.registerSchema(schemaA)
 
         // 1. Export original .bilp and check exact digest match
         val exportedOriginal = File(tempFolder.root, "alpha_original.bilp")
@@ -288,8 +287,14 @@ class PluginWave8BackupRotationAndEcosystemTest {
             repo = srcRepo,
             settingsStore = srcSettings,
             destFile = bakFile,
-            schemasByPlugin = mapOf(idA to schemaA)
+            hostVersionCode = HOST_VERSION
         ).getOrThrow()
+        java.util.zip.ZipFile(bakFile).use { zip ->
+            val entry = zip.getEntry(bakManifest.plugins.single { it.pluginId == idA }.settingsEntryName)
+            val json = zip.getInputStream(entry).bufferedReader().use { it.readText() }
+            assertFalse(json.contains("local_only"))
+            assertTrue(json.contains("plg.$idA.clean"))
+        }
         assertEquals(2, bakManifest.plugins.size)
         val inspection = PluginBackupManager.inspectBackupArchive(bakFile).getOrThrow()
         assertTrue(inspection.zipEntries.none { it.name.contains("grant") || it.name.contains("revocation") })
@@ -307,8 +312,7 @@ class PluginWave8BackupRotationAndEcosystemTest {
             archiveFile = bakFile,
             repo = dstRepo,
             settingsStore = dstSettings,
-            hostVersionCode = HOST_VERSION,
-            schemasByPlugin = mapOf(idA to schemaA)
+            hostVersionCode = HOST_VERSION
         ).getOrThrow()
 
         val itemA = report.items.first { it.pluginId == idA }

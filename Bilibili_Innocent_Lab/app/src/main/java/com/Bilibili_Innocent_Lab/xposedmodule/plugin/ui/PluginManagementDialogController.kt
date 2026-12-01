@@ -2151,7 +2151,7 @@ internal object PluginManagementDialogController {
         val appContext = context.applicationContext ?: context
         runCatching {
             ioWorker.execute {
-                val repo = PluginRepository.fromContext(appContext)
+                val repo = PluginRepository.fromContext(appContext, allowExternalSelfSigned = true)
                 val store = PluginSettingsStore(
                     SharedPreferencesPluginPreferenceBackend(
                         appContext.getSharedPreferences(PluginPayloadProvider.SETTINGS_PREFS_NAME, Context.MODE_PRIVATE)
@@ -2161,7 +2161,8 @@ internal object PluginManagementDialogController {
                     repo = repo,
                     settingsStore = store,
                     destFile = destFile,
-                    pluginIds = pluginIds
+                    pluginIds = pluginIds,
+                    hostVersionCode = resolveHostVersionCode(appContext)
                 )
                 mainHandler.post { callback(res) }
             }
