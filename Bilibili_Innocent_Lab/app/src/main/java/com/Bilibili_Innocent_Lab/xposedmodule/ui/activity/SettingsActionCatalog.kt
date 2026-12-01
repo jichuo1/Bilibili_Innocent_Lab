@@ -1,5 +1,6 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.ui.activity
 
+import com.Bilibili_Innocent_Lab.xposedmodule.R
 import com.Bilibili_Innocent_Lab.xposedmodule.agent.AgentPreferences
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.HookEntry
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FeaturePreferences
@@ -13,7 +14,12 @@ import com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.SettingSpec
 internal object SettingsActionCatalog {
     fun descriptors(): List<SettingDescriptor> = buildList {
         fun action(spec: SettingSpec, page: Int, section: String) {
-            add(SettingDescriptor(spec.id, spec.storageKey, spec.labelRes, page, section,
+            val title = when (spec.id) {
+                SettingsCatalog.ID_COMMENT_FISH_ENGINE_MODE,
+                SettingsCatalog.ID_COMMENT_FISH_BUILT_IN_RULE -> R.string.comment_fish_method
+                else -> spec.labelRes
+            }
+            add(SettingDescriptor(spec.id, spec.storageKey, title, page, section,
                 directToggle = false, favoriteEligible = false))
         }
         fun byId(id: String, page: Int, section: String) =

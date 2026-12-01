@@ -1,0 +1,22 @@
+<resources>
+    <string name="comment_fish_method">AI 评论判定方式</string>
+    <string name="comment_fish_method_preferred">已选 · %1$s</string>
+    <string name="comment_fish_method_summary_fallback">备用规则 · %1$s</string>
+    <string name="comment_fish_method_loading">正在检查已下载的模型…</string>
+    <string name="comment_fish_method_single">请选择一种判定方式。更改后重启哔哩哔哩生效。</string>
+    <string name="comment_fish_method_model_fallback">模型不可用时，使用最近选择的内置规则。更改判定方式后重启哔哩哔哩生效。</string>
+    <string name="comment_fish_method_missing_fallback">之前选择的模型不可用，已标出的内置规则会作为备用。点选该规则可切换为仅使用规则。</string>
+    <string name="comment_fish_method_ojinjin_rule_tip">使用 OjinjinRules 在本地按规则判定。</string>
+    <string name="comment_fish_method_cascade_ready">先用 Nano 筛查，疑难评论交给 Pro 复核。两个模型均已下载。</string>
+    <string name="comment_fish_method_selected">已选</string>
+    <string name="comment_fish_method_fallback_badge">备用规则</string>
+    <string name="comment_fish_method_more">获取更多判定方式</string>
+    <string name="comment_fish_method_save_failed">未能保存判定方式。</string>
+    <string name="comment_fish_method_download_tip">下载模型或导入本地 ZIP 后，返回判定方式面板选择。模型判定需要分类器插件。</string>
+    <string name="comment_fish_method_model_selected">已选为判定方式</string>
+    <string name="comment_fish_method_runtime_ready">分类器插件%1$s已就绪。</string>
+    <string name="comment_fish_method_runtime_disabled">分类器插件%1$s已停用。模型不可用时使用内置规则。</string>
+    <string name="comment_fish_method_runtime_abi">分类器插件暂不支持此设备的 ABI（%1$s）。模型不可用时使用内置规则。</string>
+    <string name="comment_fish_method_runtime_quarantined">分类器插件已隔离（%1$s）。模型不可用时使用内置规则。</string>
+    <string name="comment_fish_method_runtime_missing">安装并启用分类器插件后即可使用模型判定。</string>
+</resources>

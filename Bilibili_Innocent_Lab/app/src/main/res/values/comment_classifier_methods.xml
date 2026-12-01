@@ -1,0 +1,29 @@
+<resources>
+    <item name="comment_fish_method_entry" type="id" />
+    <item name="comment_fish_method_panel" type="id" />
+    <item name="comment_fish_method_option" type="id" />
+    <item name="comment_fish_method_more" type="id" />
+    <item name="comment_fish_model_download_panel" type="id" />
+    <item name="comment_fish_model_runtime_action" type="id" />
+
+    <string name="comment_fish_method">AI comment detection method</string>
+    <string name="comment_fish_method_preferred">Selected · %1$s</string>
+    <string name="comment_fish_method_summary_fallback">Fallback rule · %1$s</string>
+    <string name="comment_fish_method_loading">Checking downloaded models…</string>
+    <string name="comment_fish_method_single">Choose one method. Restart Bilibili after changing the selection.</string>
+    <string name="comment_fish_method_model_fallback">When the selected model is unavailable, the last selected built-in rule is used. Restart Bilibili after changing the selection.</string>
+    <string name="comment_fish_method_missing_fallback">The previously selected model is unavailable. The highlighted built-in rule is the fallback. You can select it to use it on its own.</string>
+    <string name="comment_fish_method_ojinjin_rule_tip">Uses OjinjinRules for local, rule-based detection.</string>
+    <string name="comment_fish_method_cascade_ready">Nano screens comments first. Pro checks harder cases. Both models are downloaded.</string>
+    <string name="comment_fish_method_selected">Selected</string>
+    <string name="comment_fish_method_fallback_badge">Fallback rule</string>
+    <string name="comment_fish_method_more">Get more detection methods</string>
+    <string name="comment_fish_method_save_failed">Could not save the detection method.</string>
+    <string name="comment_fish_method_download_tip">Download a model or import a local ZIP, then return to the detection method picker to select it. Model detection requires the classifier plugin.</string>
+    <string name="comment_fish_method_model_selected">Selected for detection</string>
+    <string name="comment_fish_method_runtime_ready">Classifier plugin%1$s is ready.</string>
+    <string name="comment_fish_method_runtime_disabled">Classifier plugin%1$s is disabled. The built-in rule is used when the model is unavailable.</string>
+    <string name="comment_fish_method_runtime_abi">The classifier plugin does not support this device ABI (%1$s). The built-in rule is used when the model is unavailable.</string>
+    <string name="comment_fish_method_runtime_quarantined">Classifier plugin quarantined (%1$s). The built-in rule is used when the model is unavailable.</string>
+    <string name="comment_fish_method_runtime_missing">Install and enable the classifier plugin to use model detection.</string>
+</resources>

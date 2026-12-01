@@ -1,6 +1,7 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.ui.activity
 
 import android.content.SharedPreferences
+import com.Bilibili_Innocent_Lab.xposedmodule.R
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FeaturePreferences
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.SettingsCatalog
 import java.lang.reflect.Proxy
@@ -419,7 +420,12 @@ private class SettingsActionCatalogCases {
         descriptors.forEach { descriptor ->
             val spec = SettingsCatalog.byId.getValue(descriptor.id)
             assertEquals(spec.storageKey, descriptor.storageKey)
-            assertEquals(spec.labelRes, descriptor.titleRes)
+            val expectedTitle = when (descriptor.id) {
+                SettingsCatalog.ID_COMMENT_FISH_ENGINE_MODE,
+                SettingsCatalog.ID_COMMENT_FISH_BUILT_IN_RULE -> R.string.comment_fish_method
+                else -> spec.labelRes
+            }
+            assertEquals(expectedTitle, descriptor.titleRes)
             assertTrue(descriptor.page in 1..4)
         }
     }

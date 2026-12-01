@@ -3273,6 +3273,9 @@ class MainActivity : SkinnedActivity() {
         val root = settingsSearchRoot ?: return emptyList()
         val targets = mutableListOf<RuntimeSettingsSearchTarget>()
         var nextKey = 0
+        val commentMethodSearchDetail by lazy(LazyThreadSafetyMode.NONE) {
+            getString(R.string.comment_fish_built_in_rule) + " · " + getString(R.string.comment_fish_engine_mode)
+        }
 
         fun collectText(view: View, output: MutableList<String>) {
             if (view is NativeTextView) {
@@ -3299,6 +3302,7 @@ class MainActivity : SkinnedActivity() {
                     texts += getString(homeRecommendFilterLabel(it))
                 }
             }
+            if (view.id == R.id.comment_fish_method_entry) texts += commentMethodSearchDetail
             val title = texts.firstOrNull()?.lineSequence()?.firstOrNull()?.trim().orEmpty()
             if (title.isBlank()) return
             val key = "setting-${nextKey++}"
@@ -3358,8 +3362,9 @@ class MainActivity : SkinnedActivity() {
         val home = settingsHome
         if (home != null) settingStore?.descriptors?.filter { it.id !in indexedIds }?.forEach { descriptor ->
             val section = SettingsSearchSection.valueOf(descriptor.section)
+            val detail = if (descriptor.titleRes == R.string.comment_fish_method) commentMethodSearchDetail else ""
             targets += RuntimeSettingsSearchTarget(
-                SettingsSearchItem("model:${descriptor.id}", getString(descriptor.titleRes), "", settingsSearchSectionLabel(section)),
+                SettingsSearchItem("model:${descriptor.id}", getString(descriptor.titleRes), detail, settingsSearchSectionLabel(section)),
                 home.pageRoot(descriptor.page), section, setOf(descriptor.id), descriptor.id,
             )
         }
