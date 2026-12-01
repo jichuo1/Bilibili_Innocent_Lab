@@ -244,6 +244,8 @@ tasks.register("lintFast") {
     dependsOn("lintDebug")
 }
 
+val includeEd25519Benchmark = providers.gradleProperty("innocentLab.ed25519Benchmark").orNull == "true"
+
 android {
     namespace = gropify.project.app.packageName
     compileSdk {
@@ -365,6 +367,9 @@ android {
             if (includeManualAudioArtifacts) {
                 kotlin.directories.add("src/manualTest/java")
             }
+            if (includeEd25519Benchmark) {
+                kotlin.directories.add("src/benchmarkTest/java")
+            }
         }
     }
 }
@@ -470,6 +475,9 @@ val configuredTestMaxParallelForks = (Runtime.getRuntime().availableProcessors()
 tasks.withType<Test>().configureEach {
     maxParallelForks = configuredTestMaxParallelForks
     maxHeapSize = "1024m"
+    if (includeEd25519Benchmark && name == "testDebugUnitTest") {
+        testLogging.showStandardStreams = true
+    }
     inputs.files(unitDocInputs)
         .withPropertyName("unitDocInputs")
         .withPathSensitivity(PathSensitivity.RELATIVE)

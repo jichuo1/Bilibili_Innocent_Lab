@@ -1035,13 +1035,7 @@ class PluginSystemEndToEndTest {
         }
         assertEquals(64, signature64.size)
 
-        // Warm up JIT once, then verify correctness & latency (< 50 ms)
         assertTrue(Ed25519PureVerifier.verify(rawPublicKey32, message, signature64))
-        val startedNs = System.nanoTime()
-        val verified = Ed25519PureVerifier.verify(rawPublicKey32, message, signature64)
-        val elapsedMs = (System.nanoTime() - startedNs) / 1_000_000L
-        assertTrue(verified)
-        assertTrue("Ed25519PureVerifier.verify took ${elapsedMs}ms (expected < 50ms)", elapsedMs < 50L)
 
         // Tampered message
         val tamperedMsg = message.copyOf().apply { this[0] = (this[0].toInt() xor 0x01).toByte() }
