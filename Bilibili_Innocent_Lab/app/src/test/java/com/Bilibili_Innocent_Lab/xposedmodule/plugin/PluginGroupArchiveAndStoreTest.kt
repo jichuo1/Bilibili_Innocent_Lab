@@ -58,6 +58,22 @@ class PluginGroupArchiveAndStoreTest {
     }
 
     @Test
+    fun crossGroupMovesKeepTheDropBesideTheTargetMember() {
+        val root = temporary.newFolder("anchored-members")
+        val store = PluginGroupStore(root, enforcePosixPermissions = false)
+        val source = store.importGroup("Source", listOf(PLUGIN_A, PLUGIN_D))
+        val destination = store.importGroup("Destination", listOf(PLUGIN_B, PLUGIN_C))
+
+        assertTrue(store.movePlugin(PLUGIN_A, destination.id, anchorPluginId = PLUGIN_C))
+        assertTrue(store.movePlugin(PLUGIN_D, destination.id, anchorPluginId = PLUGIN_B, placeAfterAnchor = true))
+        assertFalse(store.movePlugin(PLUGIN_A, source.id, anchorPluginId = PLUGIN_B))
+
+        val reopened = PluginGroupStore(root, enforcePosixPermissions = false).readGroups()
+        assertTrue(reopened.first().pluginIds.isEmpty())
+        assertEquals(listOf(PLUGIN_B, PLUGIN_D, PLUGIN_A, PLUGIN_C), reopened.last().pluginIds)
+    }
+
+    @Test
     fun archivePreservesExactPackagesAndRequiresEachSelectedInstallDecision() {
         val packageA = buildBilp(PLUGIN_A)
         val packageB = buildBilp(PLUGIN_B)
@@ -184,6 +200,8 @@ class PluginGroupArchiveAndStoreTest {
         private const val HOST_VERSION = 9_210_000L
         private const val PLUGIN_A = "com.example.groups.a"
         private const val PLUGIN_B = "com.example.groups.b"
+        private const val PLUGIN_C = "com.example.groups.c"
+        private const val PLUGIN_D = "com.example.groups.d"
         private const val MISSING_PLUGIN = "com.example.groups.missing"
     }
 }

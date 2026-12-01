@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="plugin_permission_quarantine_sync_failed">Quarantine was cleared locally, but the change could not be synced to Bilibili.</string>
     <item name="plugin_permission_center_entry" type="id" />
     <item name="plugin_permission_center_content" type="id" />
     <string name="plugin_permission_center_title">Plugin permissions</string>

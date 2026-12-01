@@ -57,20 +57,33 @@ internal class PluginGroupStore(
         true
     }
 
-    fun movePlugin(pluginId: String, destinationGroupId: String?): Boolean {
+    fun movePlugin(
+        pluginId: String,
+        destinationGroupId: String?,
+        anchorPluginId: String? = null,
+        placeAfterAnchor: Boolean = false
+    ): Boolean {
         require(PluginStoreSupport.isValidPluginId(pluginId)) { "Invalid plugin ID" }
         return mutate { groups ->
             val destination = groups.indexOfFirst { it.id == destinationGroupId }
             require(destinationGroupId == null || destination >= 0) { "Plugin group no longer exists" }
             val origin = groups.indexOfFirst { pluginId in it.pluginIds }
             if (origin == destination) return@mutate false
+            val destinationMembers = groups.getOrNull(destination)?.pluginIds.orEmpty().toMutableList()
+            if (anchorPluginId != null) {
+                val anchorPosition = destinationMembers.indexOf(anchorPluginId)
+                if (anchorPosition < 0) return@mutate false
+                destinationMembers.add(anchorPosition + if (placeAfterAnchor) 1 else 0, pluginId)
+            } else if (destination >= 0) {
+                destinationMembers.add(pluginId)
+            }
             if (origin >= 0) {
                 val group = groups[origin]
                 groups[origin] = group.copy(pluginIds = immutableMembers(group.pluginIds - pluginId))
             }
             if (destination >= 0) {
                 val group = groups[destination]
-                groups[destination] = group.copy(pluginIds = immutableMembers(group.pluginIds + pluginId))
+                groups[destination] = group.copy(pluginIds = immutableMembers(destinationMembers))
             }
             true
         }

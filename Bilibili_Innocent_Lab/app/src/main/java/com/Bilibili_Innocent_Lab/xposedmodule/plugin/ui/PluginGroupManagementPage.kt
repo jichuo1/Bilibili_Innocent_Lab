@@ -42,7 +42,12 @@ internal sealed interface PluginGroupEdit {
     data class Dissolve(val id: String) : PluginGroupEdit
     data class ReorderGroup(val id: String, val delta: Int) : PluginGroupEdit
     data class ReorderMember(val id: String, val pluginId: String, val delta: Int) : PluginGroupEdit
-    data class MovePlugin(val pluginId: String, val groupId: String?) : PluginGroupEdit
+    data class MovePlugin(
+        val pluginId: String,
+        val groupId: String?,
+        val anchorPluginId: String? = null,
+        val placeAfterAnchor: Boolean = false
+    ) : PluginGroupEdit
 }
 
 internal enum class PluginGroupBulkAction(@StringRes val label: Int, @StringRes val message: Int) {
@@ -121,7 +126,7 @@ internal class PluginGroupManagementPage(
             val destination = adapter.row(to) ?: return false
             if (!canMoveOver(source, destination)) return false
             adapter.move(from, to)
-            dropEdit = editForFinalPosition(source, destination)
+            dropEdit = editForFinalPosition(source, destination, placeAfterAnchor = from < to)
             return true
         }
 
@@ -146,7 +151,7 @@ internal class PluginGroupManagementPage(
             dropEdit = null
             list.post {
                 if (!closed) {
-                    if (edit != null) submit(edit) else render()
+                    if (edit != null) submit(edit, retainDraggedOrder = true) else render()
                 }
             }
         }
@@ -175,7 +180,7 @@ internal class PluginGroupManagementPage(
             setTextColor(activity.getColor(R.color.colorTextGray))
             doAfterTextChanged {
                 query = it?.toString().orEmpty().trim()
-                if (!inDrag) render()
+                if (!inDrag && !working) render()
             }
         }, matchWrap(dp(8)))
         root.addView(feedback, matchWrap())
@@ -184,17 +189,21 @@ internal class PluginGroupManagementPage(
         host.stylePreparedSkinControls(root)
     }
 
-    fun refresh() {
-        if (closed || working || inDrag) return
+    fun refresh() = loadGroupState()
+
+    private fun loadGroupState(afterEdit: Boolean = false) {
+        if (closed || inDrag || (working && !afterEdit)) return
         val token = ++loadToken
         if (state == null) feedback.setText(R.string.plugin_groups_loading)
         PluginManagementDialogController.loadGroupManagement(host) { result ->
             if (closed || loadToken != token || inDrag) return@loadGroupManagement
+            if (afterEdit) working = false
             val loaded = result.getOrNull()
             if (loaded == null) {
                 state = null
                 adapter.submit(emptyList())
                 create.isEnabled = false
+                importButton.isEnabled = true
                 feedback.setText(R.string.plugin_groups_load_failed)
             } else {
                 state = loaded
@@ -259,7 +268,7 @@ internal class PluginGroupManagementPage(
             (source.groupId != destination.groupId || source.groupId != null)
     }
 
-    private fun editForFinalPosition(source: Row, destination: Row): PluginGroupEdit? {
+    private fun editForFinalPosition(source: Row, destination: Row, placeAfterAnchor: Boolean): PluginGroupEdit? {
         val groups = state?.groups.orEmpty()
         if (source is Row.Group) {
             val group = source.group ?: return null
@@ -273,7 +282,10 @@ internal class PluginGroupManagementPage(
             is Row.Group -> destination.group?.id
             is Row.Member -> destination.groupId
         }
-        if (destinationGroup != source.groupId) return PluginGroupEdit.MovePlugin(id, destinationGroup)
+        if (destinationGroup != source.groupId) {
+            val anchor = (destination as? Row.Member)?.member?.entry?.pluginId
+            return PluginGroupEdit.MovePlugin(id, destinationGroup, anchor?.takeIf { destinationGroup != null }, placeAfterAnchor)
+        }
         if (destination is Row.Group || source.groupId == null) return null
         val members = groups.firstOrNull { it.id == source.groupId }?.pluginIds.orEmpty()
         val visibleBefore = members.filter { it in installedIds }
@@ -286,16 +298,24 @@ internal class PluginGroupManagementPage(
         } else null
     }
 
-    private fun submit(edit: PluginGroupEdit) {
+    private fun submit(edit: PluginGroupEdit, retainDraggedOrder: Boolean = false) {
         if (closed || working) return
         working = true
         loadToken++
-        render()
+        if (retainDraggedOrder) {
+            create.isEnabled = false
+            importButton.isEnabled = false
+            feedback.setText(R.string.plugin_groups_working)
+        } else {
+            render()
+        }
         PluginManagementDialogController.editPluginGroups(host, edit) { success ->
             if (closed) return@editPluginGroups
-            working = false
-            if (!success) Toast.makeText(activity, R.string.plugin_groups_edit_failed, Toast.LENGTH_LONG).show()
-            refresh()
+            if (!success) {
+                Toast.makeText(activity, R.string.plugin_groups_edit_failed, Toast.LENGTH_LONG).show()
+                render()
+            }
+            loadGroupState(afterEdit = true)
         }
     }
 
@@ -371,12 +391,7 @@ internal class PluginGroupManagementPage(
                     true
                 }
             },
-            onFinished = {
-                if (!closed) {
-                    working = false
-                    refresh()
-                }
-            }
+            onFinished = { loadGroupState(afterEdit = true) }
         )
     }
 

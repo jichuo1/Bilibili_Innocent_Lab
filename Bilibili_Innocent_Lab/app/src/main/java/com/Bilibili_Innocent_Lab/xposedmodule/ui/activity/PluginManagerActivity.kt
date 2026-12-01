@@ -92,6 +92,8 @@ class PluginManagerActivity : SkinnedActivity(),
     private var scrollView: NestedScrollView? = null
     private var toolbarTitleView: TextView? = null
     private var toolbarActions: List<View> = emptyList()
+    private var toolbarRefreshView: TextView? = null
+    private var compactToolbar = false
     private var insetsRegistration: Registration? = null
     private var pendingRestoreScrollY = 0
     private var highlightPluginId: String? = null
@@ -291,6 +293,7 @@ class PluginManagerActivity : SkinnedActivity(),
         scrollView = null
         toolbarTitleView = null
         toolbarActions = emptyList()
+        toolbarRefreshView = null
         if (::motionController.isInitialized) motionController.onDestroy()
         morphDelegate.onDestroy(null, ::finishPreparedLiquidStretch)
         super.onDestroy()
@@ -550,6 +553,7 @@ class PluginManagerActivity : SkinnedActivity(),
             if (w <= 0 || h <= 0) return@addOnLayoutChangeListener
             val density = resources.displayMetrics.density
             val metrics = AdaptiveWindowLayout.classifyPx(w, h, density)
+            updateToolbarWidth(w < dp(360))
             val maxW = AdaptiveWindowLayout.contentMaxWidthPx(metrics, density)
             val sidePad = AdaptiveWindowLayout.horizontalContentPaddingPx(w, maxW, dp(15))
             if (scrollBody.paddingStart != sidePad || scrollBody.paddingEnd != sidePad) {
@@ -618,6 +622,8 @@ class PluginManagerActivity : SkinnedActivity(),
             queryLiveDiagnosticsAsync()
             PluginManagementDialogController.refreshEmbedded(pluginModalHost, forceCatalogRefresh = true)
         }
+        toolbarRefreshView = refresh
+        refresh.contentDescription = refresh.text
         addView(refresh, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
             dp(36)
@@ -636,6 +642,27 @@ class PluginManagerActivity : SkinnedActivity(),
             dp(36)
         ))
         toolbarActions = listOf(refresh, importButton)
+    }
+
+    private fun updateToolbarWidth(compact: Boolean) {
+        if (compactToolbar == compact) return
+        val refresh = toolbarRefreshView ?: return
+        compactToolbar = compact
+        toolbarTitleView?.apply {
+            isSingleLine = !compact
+            maxLines = if (compact) 2 else 1
+            textSize = if (compact) 16f else 17f
+        }
+        val refreshIcon = if (compact) getDrawable(R.drawable.ic_cached)?.mutate()?.apply {
+            setTint(getColor(R.color.colorTextGray))
+        } else null
+        refresh.setCompoundDrawablesRelativeWithIntrinsicBounds(refreshIcon, null, null, null)
+        refresh.text = if (compact) null else refresh.contentDescription
+        refresh.setPaddingRelative(dp(12), 0, dp(12), 0)
+        refresh.layoutParams = refresh.layoutParams.apply {
+            width = if (compact) dp(48) else ViewGroup.LayoutParams.WRAP_CONTENT
+            height = if (compact) dp(48) else dp(36)
+        }
     }
 
     private fun toolbarPillButton(

@@ -15,12 +15,15 @@ import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.TextView
+import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.action.ViewActions.click as espressoClick
+import androidx.test.espresso.action.ViewActions.scrollTo
 import androidx.test.espresso.assertion.ViewAssertions.matches
 import androidx.test.espresso.matcher.RootMatchers.isDialog
 import androidx.test.espresso.matcher.ViewMatchers.isChecked
+import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
 import androidx.test.espresso.matcher.ViewMatchers.isClickable
 import androidx.test.espresso.matcher.ViewMatchers.withId
 import androidx.test.espresso.matcher.ViewMatchers.withTagValue
@@ -68,6 +71,11 @@ class PluginGroupLayoutInstrumentedTest {
 
         ActivityScenario.launch(PluginManagerActivity::class.java).use { scenario ->
             step(scenario, "The installed group did not appear") { root ->
+                val pageTitle = visibleText(root, root.context.getString(R.string.plugin_manager_title))
+                    ?: return@step false
+                val titleLayout = pageTitle.layout ?: return@step false
+                assertTrue("Plugin manager title is truncated",
+                    (0 until titleLayout.lineCount).all { titleLayout.getEllipsisCount(it) == 0 })
                 val groupHeading = visibleText(root, groupName) ?: return@step false
                 assertFits(root, groupHeading)
                 click(groupHeading)
@@ -122,6 +130,12 @@ class PluginGroupLayoutInstrumentedTest {
             dragPlugin(scenario, fixtures.first().second, alternateGroupName)
             waitFor("The plugin did not move to the other group") {
                 groups.readGroups().first { it.id == alternateGroup.id }.pluginIds == listOf(ids.first())
+            }
+            dragPlugin(scenario, fixtures.first().second, fixtures.last().second)
+            waitFor("The plugin did not return before the target member") {
+                val saved = groups.readGroups()
+                saved.first { it.id == group.id }.pluginIds == ids &&
+                    saved.first { it.id == alternateGroup.id }.pluginIds.isEmpty()
             }
             lateinit var ungroupedLabel: String
             lateinit var uninstallLabel: String
@@ -184,13 +198,18 @@ class PluginGroupLayoutInstrumentedTest {
                 }
                 ActivityScenario.launch(PluginManagerActivity::class.java).use { scenario ->
                     lateinit var permission: String
+                    lateinit var memberCount: String
+                    lateinit var resultTitle: String
                     scenario.onActivity {
                         permission = PluginInstallPreviewDialog.permissionLabel(it, PluginPermission.L0_DATA_ONLY)
+                        memberCount = it.getString(R.string.plugin_group_review_summary, ids.size, ids.size)
+                        resultTitle = it.getString(R.string.plugin_group_import_result_title)
                         it.handleGroupImport(archive)
                     }
                     waitFor("The group installation review did not finish loading") {
                         runCatching { memberSwitch(ids.first()).check(matches(not(isChecked()))) }.isSuccess
                     }
+                    onView(withText(memberCount)).inRoot(isDialog()).check(matches(isDisplayed()))
                     val grantedLabels = ArrayList<View>()
                     onView(withId(R.id.plugin_group_review)).inRoot(isDialog()).check { view, _ ->
                         grantedLabels += descendants(checkNotNull(view)).filter(withText(permission)::matches).toList()
@@ -200,12 +219,21 @@ class PluginGroupLayoutInstrumentedTest {
                     ids.forEach { memberSwitch(it).check(matches(isChecked())) }
                     onView(withId(R.id.plugin_group_disable_all)).inRoot(isDialog()).perform(espressoClick())
                     ids.forEach { memberSwitch(it).check(matches(not(isChecked()))) }
-                    memberSwitch(ids.first()).perform(espressoClick())
+                    memberSwitch(ids.first()).perform(scrollTo(), espressoClick())
+                    onView(withText(memberCount)).inRoot(isDialog()).perform(scrollTo())
                     capture(context, "plugin-group-install.png")
                     onView(withId(R.id.plugin_group_confirm_install)).inRoot(isDialog()).perform(espressoClick())
 
                     waitFor("The installed group was not committed") {
                         groups.readGroups().singleOrNull()?.pluginIds == ids
+                    }
+                    waitFor("The group installation report did not appear") {
+                        runCatching {
+                            onView(withText(resultTitle)).inRoot(isDialog()).check(matches(isDisplayed()))
+                        }.isSuccess
+                    }
+                    fixtures.forEach { (_, name) ->
+                        onView(withText(name)).inRoot(isDialog()).check(matches(isDisplayed()))
                     }
                     val byId = repo.exportIndexDocument().entries.associateBy { it.pluginId }
                     assertEquals(ids.toSet(), byId.keys)
@@ -283,8 +311,12 @@ class PluginGroupLayoutInstrumentedTest {
         var endY = 0f
         step(scenario, "Drag handles did not lay out for $plugin and $destination") { root ->
             val content = root.findViewById<View>(R.id.plugin_groups_content) ?: return@step false
+            if (visibleText(content, root.context.getString(R.string.plugin_groups_working)) != null) return@step false
             val source = visibleText(content, plugin) ?: return@step false
             val target = visibleText(content, destination) ?: return@step false
+            val list = generateSequence<View>(source) { it.parent as? View }
+                .filterIsInstance<RecyclerView>().firstOrNull() ?: return@step false
+            if (list.isLayoutRequested || list.isComputingLayout || list.itemAnimator?.isRunning == true) return@step false
             val handle = generateSequence<View>(source) { it.parent as? View }
                 .mapNotNull { it.findViewById<View>(R.id.plugin_groups_drag_handle) }.firstOrNull()
                 ?: return@step false

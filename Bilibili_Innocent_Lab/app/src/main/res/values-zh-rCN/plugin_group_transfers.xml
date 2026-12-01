@@ -5,6 +5,7 @@
     <string name="plugin_group_review_installing">正在安装已确认的插件…</string>
     <string name="plugin_group_review_name">分组名称</string>
     <string name="plugin_group_review_invalid_name">请输入有效的分组名称</string>
+    <string name="plugin_group_review_summary">共 %1$d 个插件，可安装 %2$d 个。向下滚动可逐个核对。</string>
     <string name="plugin_group_review_disclosure">选择启用即授予该插件列出的权限，重启哔哩哔哩后生效。</string>
     <string name="plugin_group_review_existing">此次导入的已安装插件会移至新分组，并应用下方的启用选择。</string>
     <string name="plugin_group_review_enable_all">全部启用</string>

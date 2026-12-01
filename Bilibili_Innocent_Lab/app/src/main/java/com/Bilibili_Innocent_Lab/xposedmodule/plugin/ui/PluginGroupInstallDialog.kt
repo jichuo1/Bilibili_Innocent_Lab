@@ -40,6 +40,7 @@ internal class PluginGroupInstallDialog(
     private var closing = false
     private var committing = false
     private val blockedMembers = LinkedHashMap<String, Int>()
+    private val memberDisplayNames = LinkedHashMap<String, String>()
     private val root = BoundedModalContainer(
         activity, AdaptiveWindowLayout.modalMaxWidthPx(activity.usableWindowSizePx().first, density)
     ).apply {
@@ -92,6 +93,12 @@ internal class PluginGroupInstallDialog(
         if (!active) return
         body.removeAllViews()
         actions.removeAllViews()
+        blockedMembers.clear()
+        memberDisplayNames.clear()
+        for (item in preview.items) {
+            blockedReason(item)?.let { blockedMembers[item.pluginId] = it }
+            memberDisplayNames[item.pluginId] = item.preview?.displayName?.take(120) ?: item.pluginId
+        }
         val name = EditText(activity).apply {
             hint = activity.getString(R.string.plugin_group_review_name)
             contentDescription = hint
@@ -101,8 +108,11 @@ internal class PluginGroupInstallDialog(
             setSelectAllOnFocus(false)
         }
         body.addView(name, matchWrap())
+        body.addView(label(activity.getString(
+            R.string.plugin_group_review_summary, preview.items.size, preview.items.size - blockedMembers.size
+        )), matchWrap(top = 8))
         body.addView(label(activity.getString(R.string.plugin_group_review_disclosure)), matchWrap(top = 5))
-        if (preview.items.any { it.preview?.existingVersionCode != null && blockedReason(it) == null }) {
+        if (preview.items.any { it.preview?.existingVersionCode != null && it.pluginId !in blockedMembers }) {
             body.addView(label(activity.getString(R.string.plugin_group_review_existing)), matchWrap(top = 5))
         }
 
@@ -110,13 +120,13 @@ internal class PluginGroupInstallDialog(
         val bulkActions = row()
         body.addView(bulkActions, matchWrap(top = 8))
         preview.items.forEach { item ->
-            val blocked = blockedReason(item)
-            if (blocked != null) blockedMembers[item.pluginId] = blocked
+            val blocked = blockedMembers[item.pluginId]
+            val displayName = memberDisplayNames.getValue(item.pluginId)
             val card = column().apply {
                 val padding = dp(11)
                 setPadding(padding, padding, padding, padding)
                 background = host.skinCardBackground(host.monetColors.surfaceVariant)
-                addView(label(item.preview?.displayName?.take(120) ?: item.pluginId, heading = true), matchWrap())
+                addView(label(displayName, heading = true), matchWrap())
                 val details = item.preview
                 addView(label(if (details == null) activity.getString(
                     R.string.plugin_group_review_version_unknown, item.pluginId, item.versionCode
@@ -148,7 +158,7 @@ internal class PluginGroupInstallDialog(
                         id = R.id.plugin_group_member_enabled
                         tag = item.pluginId
                         text = actionLabel
-                        contentDescription = "${details?.displayName?.take(120) ?: item.pluginId} · $actionLabel"
+                        contentDescription = "$displayName · $actionLabel"
                         setSingleLine(false)
                         isChecked = false
                     }
@@ -215,7 +225,7 @@ internal class PluginGroupInstallDialog(
                 reason != null -> activity.getString(R.string.plugin_group_review_blocked, activity.getString(reason))
                 else -> activity.getString(R.string.plugin_group_import_result_skipped)
             }
-            body.addView(label(item.pluginId, heading = true), matchWrap(top = 9))
+            body.addView(label(memberDisplayNames[item.pluginId] ?: item.pluginId, heading = true), matchWrap(top = 9))
             body.addView(label(status), matchWrap(top = 2))
         }
         if (report.items.any { it.outcome != null }) {

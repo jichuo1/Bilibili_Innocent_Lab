@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="plugin_permission_quarantine_sync_failed">已在模块内解除隔离，但未能同步到哔哩哔哩。</string>
     <string name="plugin_permission_center_title">插件权限中心</string>
     <string name="plugin_permission_center_entry_summary">查看权限请求和管理授权</string>
     <string name="plugin_permission_center_summary">查看已安装插件请求了哪些权限，以及你已授权哪些请求。</string>

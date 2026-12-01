@@ -534,7 +534,9 @@ internal object PluginManagementDialogController {
                     is PluginGroupEdit.Dissolve -> store.remove(edit.id)
                     is PluginGroupEdit.ReorderGroup -> store.moveGroup(edit.id, edit.delta)
                     is PluginGroupEdit.ReorderMember -> store.moveMember(edit.id, edit.pluginId, edit.delta)
-                    is PluginGroupEdit.MovePlugin -> store.movePlugin(edit.pluginId, edit.groupId)
+                    is PluginGroupEdit.MovePlugin -> store.movePlugin(
+                        edit.pluginId, edit.groupId, edit.anchorPluginId, edit.placeAfterAnchor
+                    )
                 }
             }.getOrDefault(false)
             mainHandler.post {
@@ -1744,24 +1746,31 @@ internal object PluginManagementDialogController {
                         expectedPackageSha256 = entry.packageSha256
                     ).getOrThrow()
                     createModuleBootLedger(appContext).clear(entry.pluginId)
-                    syncRemotePluginDigest(appContext, repo)
-                    cleared
+                    val synced = runCatching { syncRemotePluginDigest(appContext, repo) }.getOrDefault(false)
+                    cleared to synced
                 }
 
                 mainHandler.post {
                     val activity = host.activity
                     if (!isSessionLive(generation, host)) return@post
-                    val cleared = clearResult.getOrNull()
-                    if (cleared != null) {
+                    val result = clearResult.getOrNull()
+                    if (result != null) {
+                        val (cleared, synced) = result
                         val session = activeListSession
-                        session?.pendingRestartNotice = true
-                        session?.requestedQuarantineResets?.put(entry.pluginId, cleared)
-                        val message = if (cleared.enabled) lang.quarantineClearedToast else lang.quarantineClearedDisabledToast
+                        if (synced) {
+                            session?.pendingRestartNotice = true
+                            session?.requestedQuarantineResets?.put(entry.pluginId, cleared)
+                        }
+                        val message = when {
+                            !synced -> activity.getString(R.string.plugin_permission_quarantine_sync_failed)
+                            cleared.enabled -> lang.quarantineClearedToast
+                            else -> lang.quarantineClearedDisabledToast
+                        }
                         Toast.makeText(activity, message, Toast.LENGTH_LONG).show()
                         reloadListInto(
                             host, dialog, outerContainer, bodyContainer, generation,
                             session?.latestDiagnostics ?: diagnosticsSnapshot,
-                            pendingRestartNotice = true
+                            pendingRestartNotice = session?.pendingRestartNotice ?: synced
                         )
                     } else {
                         onFailed()

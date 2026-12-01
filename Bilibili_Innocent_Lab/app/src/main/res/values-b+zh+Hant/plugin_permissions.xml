@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="plugin_permission_quarantine_sync_failed">已在模組內解除隔離，但未能同步到嗶哩嗶哩。</string>
     <string name="plugin_permission_center_title">外掛程式權限中心</string>
     <string name="plugin_permission_center_entry_summary">查看權限請求和管理授權</string>
     <string name="plugin_permission_center_summary">查看已安裝的外掛程式請求了哪些權限，以及你已授權哪些請求。</string>
