@@ -52,6 +52,26 @@ internal object PluginInstallPreviewDialog {
         FillSpec.solid(Color.WHITE)
     )
 
+    fun confirmInstalledPermissions(
+        activity: android.app.Activity,
+        entry: com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.PluginIndexEntry,
+        onCancel: () -> Unit,
+        onConfirm: () -> Unit
+    ) {
+        val lang = strings(activity)
+        android.app.AlertDialog.Builder(activity)
+            .setTitle(lang.authorizeAction)
+            .setMessage(listOf(
+                entry.pluginId + " · v" + entry.versionName,
+                entry.permissions.joinToString("\n") { lang.permissionLabel(it) },
+                lang.packageShaPrefix + entry.packageSha256
+            ).joinToString("\n\n"))
+            .setNegativeButton(lang.cancelAction) { _, _ -> onCancel() }
+            .setOnCancelListener { onCancel() }
+            .setPositiveButton(lang.authorizeAction) { _, _ -> onConfirm() }
+            .show()
+    }
+
     fun showInstallPreview(
         host: PluginModalHost,
         preview: PluginInstallPreview,
@@ -675,6 +695,7 @@ internal object PluginInstallPreviewDialog {
         val allowMigrationToggle: String
         val cancelAction: String
         val installOnlyAction: String
+        val authorizeAction: String
         val installEnableAction: String
 
         fun tierLabel(tier: PluginTier): String
@@ -703,6 +724,7 @@ internal object PluginInstallPreviewDialog {
             override val allowMigrationToggle = "允许切换签名者或分级迁移（将重置旧授权状态）"
             override val cancelAction = "取消"
             override val installOnlyAction = "仅安装"
+            override val authorizeAction = "授权并启用"
             override val installEnableAction = "安装并启用"
 
             override fun tierLabel(tier: PluginTier) = when (tier) {
@@ -756,6 +778,7 @@ internal object PluginInstallPreviewDialog {
             override val allowMigrationToggle = "允許切換簽章者或分級遷移（將重設舊授權）"
             override val cancelAction = "取消"
             override val installOnlyAction = "僅安裝"
+            override val authorizeAction = "授權並啟用"
             override val installEnableAction = "安裝並啟用"
 
             override fun tierLabel(tier: PluginTier) = when (tier) {
@@ -809,6 +832,7 @@ internal object PluginInstallPreviewDialog {
             override val allowMigrationToggle = "Allow signer/tier identity migration (resets previous grants)"
             override val cancelAction = "Cancel"
             override val installOnlyAction = "Install Only"
+            override val authorizeAction = "Authorize and enable"
             override val installEnableAction = "Install & Enable"
 
             override fun tierLabel(tier: PluginTier) = when (tier) {

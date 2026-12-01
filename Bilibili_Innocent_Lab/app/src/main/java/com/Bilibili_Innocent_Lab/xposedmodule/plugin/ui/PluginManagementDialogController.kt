@@ -862,7 +862,7 @@ internal object PluginManagementDialogController {
                         outerContainer = outerContainer,
                         bodyContainer = bodyContainer,
                         generation = generation,
-                        pluginId = entry.pluginId,
+                        entry = entry,
                         desiredEnabled = isChecked,
                         diagnosticsSnapshot = snapshot,
                         onRollback = {
@@ -1086,45 +1086,47 @@ internal object PluginManagementDialogController {
         outerContainer: View?,
         bodyContainer: LinearLayout,
         generation: Long,
-        pluginId: String,
+        entry: PluginIndexEntry,
         desiredEnabled: Boolean,
         diagnosticsSnapshot: PluginRuntimeDiagnosticsSnapshot?,
         onRollback: () -> Unit
     ) {
         val appContext = host.activity.applicationContext ?: host.activity
         val lang = uiLang(host.activity)
-        runCatching {
-            ioWorker.execute {
-                val repo = PluginRepository.fromContext(appContext, allowExternalSelfSigned = true)
-                val changed = repo.setEnabled(pluginId, desiredEnabled)
-                if (changed) {
-                    syncRemotePluginDigest(appContext, repo)
+        val repo = PluginRepository.fromContext(appContext, allowExternalSelfSigned = true)
+        fun finish(changed: Boolean) {
+            if (!isSessionLive(generation, host)) return
+            if (!changed) {
+                onRollback()
+                Toast.makeText(host.activity, lang.toggleRejectedToast, Toast.LENGTH_LONG).show()
+                return
+            }
+            activeListSession?.pendingRestartNotice = true
+            Toast.makeText(host.activity, lang.toggleSavedToast, Toast.LENGTH_SHORT).show()
+            reloadListInto(host, dialog, outerContainer, bodyContainer, generation,
+                activeListSession?.latestDiagnostics ?: diagnosticsSnapshot, true)
+        }
+        ioWorker.execute {
+            val changed = runCatching {
+                repo.setEnabled(entry.pluginId, desiredEnabled).also { if (it) syncRemotePluginDigest(appContext, repo) }
+            }
+            mainHandler.post {
+                if (!isSessionLive(generation, host)) return@post
+                if (changed.getOrNull() != false || !desiredEnabled || entry.quarantineReason != null) {
+                    finish(changed.getOrDefault(false))
+                    return@post
                 }
-                mainHandler.post {
-                    val activity = host.activity
-                    if (sessionGeneration.get() != generation || activity.isFinishing || activity.isDestroyed) return@post
-                    if (changed) {
-                        activeListSession?.pendingRestartNotice = true
-                        Toast.makeText(activity, lang.toggleSavedToast, Toast.LENGTH_SHORT).show()
-                        if (isSessionLive(generation, host)) {
-                            reloadListInto(
-                                host = host,
-                                dialog = dialog,
-                                outerContainer = outerContainer,
-                                bodyContainer = bodyContainer,
-                                generation = generation,
-                                diagnosticsSnapshot = activeListSession?.latestDiagnostics ?: diagnosticsSnapshot,
-                                pendingRestartNotice = true
-                            )
-                        }
-                    } else {
-                        onRollback()
-                        Toast.makeText(activity, lang.toggleRejectedToast, Toast.LENGTH_LONG).show()
+                PluginInstallPreviewDialog.confirmInstalledPermissions(host.activity, entry, onCancel = onRollback) {
+                    ioWorker.execute {
+                        val authorized = runCatching {
+                            repo.authorizeAndEnable(entry.pluginId, resolveHostVersionCode(appContext),
+                                expectedPackageSha256 = entry.packageSha256).getOrThrow()
+                            syncRemotePluginDigest(appContext, repo)
+                        }.isSuccess
+                        mainHandler.post { finish(authorized) }
                     }
                 }
             }
-        }.onFailure {
-            mainHandler.post { onRollback() }
         }
     }
 

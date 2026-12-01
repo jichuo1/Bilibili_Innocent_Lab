@@ -803,7 +803,8 @@ internal class PluginRepository(
     fun authorizeAndEnable(
         pluginId: String,
         hostVersionCode: Long,
-        apiLevel: Int = PluginApiVersion.CURRENT_API_LEVEL
+        apiLevel: Int = PluginApiVersion.CURRENT_API_LEVEL,
+        expectedPackageSha256: String? = null
     ): Result<PluginIndexEntry> = runCatching {
         withRepoLock(createLockDir = true) {
             require(isValidPluginId(pluginId)) { "Invalid pluginId '$pluginId'" }
@@ -811,6 +812,7 @@ internal class PluginRepository(
             val current = readIndexDocumentStrictLocked()
             val entry = current.entries.firstOrNull { it.pluginId == pluginId }
                 ?: throw IllegalStateException("Plugin '$pluginId' is not installed")
+            require(expectedPackageSha256 == null || entry.packageSha256 == expectedPackageSha256) { "Package changed since review" }
             if (entry.quarantineReason != null) {
                 throw PluginInstallRejectedException(
                     PluginInstallRejectReason.REVOKED_PLUGIN,
