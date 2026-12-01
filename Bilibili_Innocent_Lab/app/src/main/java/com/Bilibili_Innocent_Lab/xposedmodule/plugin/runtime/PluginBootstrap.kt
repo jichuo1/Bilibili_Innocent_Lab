@@ -63,6 +63,7 @@ import java.util.Collections
 import java.util.Locale
 
 internal interface PluginPackageSource {
+    fun prepareCache(root: File, entries: List<PluginIndexEntry>) {}
     fun fetchIndexJson(): String?
     fun fetchPackageBytes(entry: PluginIndexEntry): ByteArray?
     fun fetchPackageFile(entry: PluginIndexEntry, cacheDir: File): File? = null
@@ -89,6 +90,8 @@ internal class ProviderPluginPackageSource(
             }
         }
     }
+
+    override fun prepareCache(root: File, entries: List<PluginIndexEntry>) = HostPluginPackageCache.prepare(context, root, entries)
 
     override fun fetchIndexJson(): String? =
         querySingleStringColumn(
@@ -409,6 +412,7 @@ internal object PluginBootstrap {
             )
         }
 
+        if (cacheDir != null) source.prepareCache(cacheDir, indexDoc.entries)
         val settingsJson = HostThreadGuard.call("plugin.bootstrap.fetch_settings", null) {
             source.fetchSettingsJson()
         }

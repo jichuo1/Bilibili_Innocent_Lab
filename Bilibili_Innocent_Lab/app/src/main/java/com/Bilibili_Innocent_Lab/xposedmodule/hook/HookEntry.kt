@@ -999,6 +999,9 @@ class HookEntry : XposedModule() {
                         logVerbose = hookConfig.getString(PREF_LOG_LEVEL, LOG_LEVEL_COMPLETE) != LOG_LEVEL_MINIMAL
                         RoamingCompatHook.configure(logEnabled, logVerbose, modernRuntime)
                         val attachedContext = authorizationContext.applicationContext ?: authorizationContext
+                        if (prefs.getString(RemoteHookConfigContract.KEY_PLUGIN_INDEX_DIGEST, "").isNullOrBlank()) {
+                            com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.HostPluginPackageCache.cleanIfUnused(attachedContext)
+                        }
                         val subprocessEnv = HookEnvironment(
                             processName = processName,
                             classLoader = biliClassLoader,
@@ -1706,6 +1709,9 @@ class HookEntry : XposedModule() {
                 RemoteHookConfigContract.KEY_PLUGIN_INDEX_DIGEST,
                 ""
             ).orEmpty()
+            if (sharedPluginIndexDigest.isBlank()) {
+                com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.HostPluginPackageCache.cleanIfUnused(attachedContext)
+            }
             val sharedPluginPipeline: com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.ContentFilterPipeline? =
                 if (sharedPluginIndexDigest.isNotBlank()) {
                     val created = com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.ContentFilterPipeline()

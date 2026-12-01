@@ -75,6 +75,18 @@ class PluginWave4StreamingAndNativeTest {
     val tempFolder = TemporaryFolder()
 
     @Test
+    fun packageCachePrunesOnlyUnreferencedPackageFiles() {
+        val dir = tempFolder.newFolder("packages")
+        val active = File(dir, "com.example.test-0123456789abcdef.bilp").apply { writeText("active") }
+        val old = File(dir, "com.example.test-0000000000000000.bilp").apply { writeText("old") }
+        val lock = File(dir, ".readers").apply { createNewFile() }
+        com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.HostPluginPackageCache.prune(dir, setOf(active.name))
+        assertTrue(active.exists())
+        assertFalse(old.exists())
+        assertTrue(lock.exists())
+    }
+
+    @Test
     fun auxiliaryDexDemandMergesIntoAdaptPlanAndSnapshotEvenWhenCoreOff() {
         val coreConfig = SnapshotHookConfigSource(emptyMap(), revision = 1L)
         val corePlan = AdaptPlanner.build(coreConfig)
