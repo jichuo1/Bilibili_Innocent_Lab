@@ -112,6 +112,31 @@ internal object PluginClassLoaderFactory {
         dexStagingRoot: File?,
         apiLevel: Int = currentSdkInt(),
         enforcePosixPermissions: Boolean = true
+    ): ClassLoader = createCapabilityClassLoader(
+        pluginId = pluginId,
+        versionCode = versionCode,
+        packageSha256 = packageSha256,
+        capabilityId = capabilityId,
+        dexFiles = dexFiles,
+        nativeSearchDirs = listOfNotNull(nativeSearchDir),
+        parent = parent,
+        dexStagingRoot = dexStagingRoot,
+        apiLevel = apiLevel,
+        enforcePosixPermissions = enforcePosixPermissions
+    )
+
+    @JvmOverloads
+    fun createCapabilityClassLoader(
+        pluginId: String,
+        versionCode: Int,
+        packageSha256: String,
+        capabilityId: String,
+        dexFiles: List<File>,
+        nativeSearchDirs: List<File>,
+        parent: ClassLoader,
+        dexStagingRoot: File?,
+        apiLevel: Int = currentSdkInt(),
+        enforcePosixPermissions: Boolean = true
     ): ClassLoader {
         require(dexFiles.isNotEmpty()) {
             "Capability '$capabilityId' for '$pluginId' has no DEX files"
@@ -128,7 +153,7 @@ internal object PluginClassLoaderFactory {
             val bytes = Files.readAllBytes(file.toPath())
             ByteBuffer.wrap(bytes)
         }
-        val searchPath = nativeSearchDir?.canonicalFile?.absolutePath
+        val searchPath = SharedNativeLibraryStore.canonicalSearchPath(nativeSearchDirs)
         return when (selectStrategy(apiLevel, searchPath != null)) {
             ClassLoaderStrategy.IN_MEMORY_NO_NATIVE -> instantiateInMemoryNoNative(dexBuffers, parent)
             ClassLoaderStrategy.IN_MEMORY_WITH_NATIVE_API29_PLUS -> {

@@ -6,11 +6,14 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.PointFamily
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.HostResolvedFieldRef
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.HostResolvedMemberRef
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.SandboxedPluginHookRegistrar
+import com.bilab.plugin.api.model.PluginCapabilityAccessMode
 import com.bilab.plugin.api.model.PluginCapabilityFailureReason
 import com.bilab.plugin.api.model.PluginProcessScope
+import com.bilab.plugin.api.spi.HookHandle
 import java.lang.reflect.Executable
 import java.lang.reflect.Field
 import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 
 internal enum class FamilyReadiness {
     READY,
@@ -39,8 +42,26 @@ internal class HostPointSnapshot(
     private val resolvedMembers: Map<String, Executable> = emptyMap(),
     private val resolvedFields: Map<String, Field> = emptyMap(),
     private val auxiliaryReadyKeys: Set<String> = emptySet(),
-    private val payloadReadyCapabilityIds: Set<String> = emptySet()
+    private val payloadReadyCapabilityIds: Set<String> = emptySet(),
+    private val lazyMemberResolver: ((String) -> Executable?)? = null
 ) {
+
+    private val lazyResolvedCache = ConcurrentHashMap<String, Executable>()
+    private val lazyMissingCache = ConcurrentHashMap.newKeySet<String>()
+
+    private fun resolveMember(pointId: String): Executable? {
+        resolvedMembers[pointId]?.let { return it }
+        val resolver = lazyMemberResolver ?: return null
+        lazyResolvedCache[pointId]?.let { return it }
+        if (pointId in lazyMissingCache) return null
+        val resolved = resolver(pointId)
+        if (resolved != null) {
+            lazyResolvedCache.putIfAbsent(pointId, resolved)
+            return lazyResolvedCache[pointId] ?: resolved
+        }
+        lazyMissingCache.add(pointId)
+        return null
+    }
 
     fun readinessOf(family: PointFamily): FamilyReadiness {
         if (explicitReadiness != null) {
@@ -136,10 +157,15 @@ internal class HostPointSnapshot(
         )
     }
 
+    fun hasResolvedPoint(pointId: String): Boolean = resolveMember(pointId) != null || pointId in resolvedFields
+
     fun issueOpaqueMemberRef(
         registrar: SandboxedPluginHookRegistrar,
         capabilityId: String,
-        pointId: String
+        pointId: String,
+        accessMode: PluginCapabilityAccessMode = PluginCapabilityAccessMode.OBSERVE,
+        leaseActive: () -> Boolean = { true },
+        onHookRegistered: ((HookHandle) -> Unit)? = null
     ): HostResolvedMemberRef? {
         val capSpec = HostCapabilityCatalog.spec(capabilityId) ?: return null
         if (pointId !in capSpec.pointIds) return null
@@ -147,8 +173,15 @@ internal class HostPointSnapshot(
         pointSpec.family?.let { family ->
             if (readinessOf(family) != FamilyReadiness.READY) return null
         }
-        val executable = resolvedMembers[pointId] ?: return null
-        return registrar.issueMemberRef(executable)
+        val executable = resolveMember(pointId) ?: return null
+        if (accessMode !in pointSpec.allowedModes || !leaseActive()) return null
+        return registrar.issueMemberRef(
+            executable = executable,
+            accessMode = accessMode,
+            leaseActive = leaseActive,
+            orderedWrites = pointSpec.writerPolicy == HookPointWriterPolicy.ORDERED_CHAIN,
+            onHookRegistered = onHookRegistered
+        )
     }
 
     fun issueOpaqueFieldRef(
@@ -167,6 +200,46 @@ internal class HostPointSnapshot(
     }
 
     companion object {
+        fun fromAdaptation(result: VersionAdapter.AdaptResult?, loader: ClassLoader): HostPointSnapshot {
+            if (result == null) return HostPointSnapshot()
+            val registry by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+                com.Bilibili_Innocent_Lab.xposedmodule.hook.HookPointRegistry(loader)
+            }
+            val candidates = mapOf(
+                "comment.low.bind" to result.commentLow,
+                "comment.high.bind" to result.commentHigh,
+                "comment.filter.apply" to result.commentFilter?.replyListGetters?.firstOrNull(),
+                "feed.recommend.card" to result.homeRecommendFeed?.responseItemGetters?.firstOrNull(),
+                "detail.relate.item" to result.videoRelate?.responseItemGetters?.firstOrNull(),
+                "home.tabs.filter" to result.homeTabs?.buildMethod,
+                "home.top_bar.layout" to result.homeTopBar?.baseOnViewCreated,
+                "home.bottom_bar.tab" to result.bottomBar?.bindTabMethod,
+                "home.banner.bind" to result.banner?.lifecycleMethods?.firstOrNull(),
+                "home.components.render" to result.homeComponents?.onViewCreated,
+                "home.dynamic_tabs.list" to result.dynamicTabs?.listGetter,
+                "home.story_feed.item" to result.storyFeed?.responseItemGetters?.firstOrNull(),
+                "mine.components.item" to result.mineComponents?.itemListGetters?.firstOrNull(),
+                "mine.account.info" to result.mineAccountMine?.buildMethods?.firstOrNull(),
+                "mine.vip.badge" to result.mineVip?.rootGetter,
+                "player.status_bar.render" to result.playerStatusBar?.onCreateMethods?.firstOrNull(),
+                "player.portrait.layout" to result.playerPortrait?.visibilityMethods?.firstOrNull(),
+                "player.overlays.bind" to result.playerInteractiveOverlays?.commandGetter,
+                "splash.ads.load" to result.splashAds?.listGetters?.firstOrNull(),
+                "update.check.invoke" to result.blockUpdate,
+                "player.quality.select" to result.playerQuality?.defaultQualityMethod,
+                "player.pause_ad.show" to result.pause.panelShow,
+                "comment.purify.item" to result.commentPurify?.urlMapGetters?.firstOrNull(),
+                "comment.topology.tree" to result.commentTopology?.mapperMethods?.firstOrNull()
+            )
+            return HostPointSnapshot(
+                adaptResult = result,
+                lazyMemberResolver = { id ->
+                    val point = candidates[id] ?: return@HostPointSnapshot null
+                    registry.resolveAdapted(id, point.className, point.methodName, point.paramClassNames)
+                }
+            )
+        }
+
         fun deriveAuxiliaryReadyKeys(result: VersionAdapter.AdaptResult?): Set<String> {
             if (result == null) return emptySet()
             val keys = linkedSetOf<String>()

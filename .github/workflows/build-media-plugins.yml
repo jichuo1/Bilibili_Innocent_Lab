@@ -12,6 +12,7 @@ on:
           - all
           - audio-ort
           - frame-rife
+          - comment-classifier
       version_code:
         description: Plugin manifest versionCode
         required: true
@@ -92,7 +93,7 @@ jobs:
         run: |
           set -euo pipefail
           case "$INPUT_PLUGIN" in
-            all|audio-ort|frame-rife) ;;
+            all|audio-ort|frame-rife|comment-classifier) ;;
             *)
               echo "Unsupported plugin selection: $INPUT_PLUGIN"
               exit 1
@@ -106,6 +107,12 @@ jobs:
             echo "version_name contains invalid characters: $INPUT_VERSION_NAME"
             exit 1
           fi
+          release_tag="v${INPUT_VERSION_NAME}"
+          if [[ "$INPUT_PLUGIN" == "comment-classifier" ]]; then
+            release_tag="comment-classifier-$release_tag"
+          fi
+          git check-ref-format "refs/tags/$release_tag"
+          printf 'BILP_RELEASE_TAG=%s\n' "$release_tag" >> "$GITHUB_ENV"
           if [[ -z "$BILP_SIGN_KEY_PEM" && "$INPUT_ALLOW_EPHEMERAL" != "true" ]]; then
             echo "BILP_SIGN_KEY_PEM secret is required (or set allow_ephemeral_test_key=true for non-production test builds)."
             exit 1
@@ -187,6 +194,9 @@ jobs:
           if [[ "$INPUT_PLUGIN" == "all" || "$INPUT_PLUGIN" == "frame-rife" ]]; then
             tasks+=(":plugins:frame-rife:packageBilp" ":plugins:frame-rife:validateBilp")
           fi
+          if [[ "$INPUT_PLUGIN" == "all" || "$INPUT_PLUGIN" == "comment-classifier" ]]; then
+            tasks+=(":plugins:comment-classifier:packageBilp" ":plugins:comment-classifier:validateBilp")
+          fi
 
           gradle_props=(
             "-PinnocentLab.includeMediaPlugins=true"
@@ -204,7 +214,6 @@ jobs:
         shell: bash
         env:
           INPUT_PLUGIN: ${{ inputs.plugin }}
-          INPUT_VERSION_NAME: ${{ inputs.version_name }}
           INPUT_PLUGIN_REPO: ${{ inputs.plugin_repo }}
         run: |
           set -euo pipefail
@@ -230,6 +239,12 @@ jobs:
               copied=$((copied + 1))
             done
           fi
+          if [[ "$INPUT_PLUGIN" == "all" || "$INPUT_PLUGIN" == "comment-classifier" ]]; then
+            for f in plugins/comment-classifier/build/outputs/bilp/*.bilp; do
+              cp "$f" "$dist_dir/"
+              copied=$((copied + 1))
+            done
+          fi
           if [[ "$copied" -eq 0 ]]; then
             echo "No .bilp files produced!"
             exit 1
@@ -237,7 +252,7 @@ jobs:
 
           (cd "$dist_dir" && sha256sum *.bilp > SHA256SUMS.txt)
 
-          python3 - "$dist_dir" "$INPUT_PLUGIN_REPO" "v${INPUT_VERSION_NAME}" <<'PY'
+          python3 - "$dist_dir" "$INPUT_PLUGIN_REPO" "$BILP_RELEASE_TAG" <<'PY'
           import datetime
           import hashlib
           import json
@@ -263,6 +278,13 @@ jobs:
                   "summary": "Standalone QCOM block-match motion and RIFE v4.6 ncnn/Vulkan frame interpolation runtime + weights.",
                   "summaryZh": "提供 QCOM 运动块匹配与 RIFE v4.6 Vulkan/ncnn 插帧引擎、窗口几何库及模型权重。",
                   "summaryZhHant": "提供 QCOM 運動塊匹配與 RIFE v4.6 Vulkan/ncnn 補幀引擎、視窗幾何庫及模型權重。",
+              },
+              "com.bilab.plugin.comment.classifier": {
+                  "displayNameZh": "AI 评论分类器运行时（OjinjinNet + MeguvizCAC）",
+                  "displayNameZhHant": "AI 評論分類器執行環境（OjinjinNet + MeguvizCAC）",
+                  "summary": "Unified ONNX Runtime native runtime & WordPiece/ByteFallback tokenizers supporting on-demand OjinjinNet v1.5, MeguvizCAC v0.3/v0.2, and custom local ONNX models.",
+                  "summaryZh": "提供精简版 ONNX Runtime 原生推理运行时与统一分词/双图早退引擎，零权重打包，支持按需下载 OjinjinNet v1.5、MeguvizCAC v0.3/v0.2 与自定义本地模型。",
+                  "summaryZhHant": "提供精簡版 ONNX Runtime 原生推論執行環境與統一分詞/雙圖早退引擎，零權重打包，支援按需下載 OjinjinNet v1.5、MeguvizCAC v0.3/v0.2 與自訂本機模型。",
               },
           }
 
@@ -322,7 +344,6 @@ jobs:
         shell: bash
         env:
           INPUT_PLUGIN: ${{ inputs.plugin }}
-          INPUT_VERSION_NAME: ${{ inputs.version_name }}
           INPUT_PLUGIN_REPO: ${{ inputs.plugin_repo }}
           RELEASE_SUMMARY: ${{ inputs.release_summary }}
           BASELINE_COMMIT: ${{ inputs.baseline_commit }}
@@ -352,7 +373,7 @@ jobs:
         run: |
           set -euo pipefail
           dist_dir="Bilibili_Innocent_Lab/build/outputs/bilp-dist"
-          release_tag="v${INPUT_VERSION_NAME}"
+          release_tag="$BILP_RELEASE_TAG"
           python3 .github/release-templates/generate_plugin_release_notes.py \
             --plugin "$INPUT_PLUGIN" \
             --repo-root . \
@@ -404,11 +425,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.PLUGIN_REPO_TOKEN }}
           INPUT_PLUGIN_REPO: ${{ inputs.plugin_repo }}
-          INPUT_VERSION_NAME: ${{ inputs.version_name }}
         run: |
           set -euo pipefail
           dist_dir="Bilibili_Innocent_Lab/build/outputs/bilp-dist"
-          release_tag="v${INPUT_VERSION_NAME}"
+          release_tag="$BILP_RELEASE_TAG"
           assets=("$dist_dir"/*.bilp "$dist_dir/SHA256SUMS.txt")
           if [[ -f "$dist_dir/RELEASE_NOTES_FULL.md" ]]; then
             assets+=("$dist_dir/RELEASE_NOTES_FULL.md")

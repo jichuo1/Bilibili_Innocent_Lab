@@ -96,6 +96,10 @@ internal class FeatureSuppressionRegistry {
         return removedCount
     }
 
+    fun isActive(lease: FeatureSuppressionLease): Boolean = synchronized(lock) {
+        leaseToFeature[lease.leaseId] == lease.featureId
+    }
+
     fun isSuppressed(featureId: String): Boolean = featureId in suppressedFeatures
 
     fun activeOwners(featureId: String): Set<String> = synchronized(lock) {
@@ -212,7 +216,11 @@ internal class PluginConflictArbitrator(
             when (conflictSpec?.mode) {
                 null, FeatureSuspensionMode.FORBIDDEN -> forbiddenIds += featureId
                 FeatureSuspensionMode.COLD_ONLY -> coldOnlyIds += featureId
-                FeatureSuspensionMode.HOT_GATE -> hotGateIds += featureId
+                FeatureSuspensionMode.HOT_GATE -> {
+                    val capabilityId = conflictSpec.takeoverCapabilityId
+                    if (capabilityId == null || capabilityId == request.capabilityId) hotGateIds += featureId
+                    else forbiddenIds += featureId
+                }
             }
         }
 

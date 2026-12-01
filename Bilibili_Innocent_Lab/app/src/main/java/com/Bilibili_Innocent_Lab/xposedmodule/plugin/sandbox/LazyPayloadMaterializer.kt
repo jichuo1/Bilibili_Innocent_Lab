@@ -30,11 +30,16 @@ internal data class MaterializeResult(
     val status: MaterializeStatus,
     val capabilityDir: File? = null,
     val nativeSearchDir: File? = null,
+    val nativeSearchDirs: List<File> = listOfNotNull(nativeSearchDir),
     val dexFiles: List<File> = emptyList(),
     val assetFiles: Map<String, File> = emptyMap(),
     val extractedEntryCount: Int = 0,
     val extractedBytes: Long = 0L,
     val reusedEntryCount: Int = 0,
+    val deduplicatedNativeCount: Int = 0,
+    val deduplicatedNativeBytes: Long = 0L,
+    val nativeBundleDigest: String? = null,
+    val usedIsolatedNativeFallback: Boolean = false,
     val detail: String = ""
 )
 
@@ -43,11 +48,13 @@ internal data class MaterializeResult(
  * - 未请求/已禁用/能力未启用时不碰磁盘（零目录与零原生解压）；
  * - 首次调用仅从 `ZipFile` 中解压当前 `capabilityId` 且匹配当前 `runtimeAbi` 的条目；
  * - 所有条目通过 `SecurePayloadStore.installVerified` 核验长度、SHA-256 及 `.so` ELF 页对齐并设为只读；
- * - 若同进程内已加载同一 `.so` 的另一哈希版本，立即返回 `RESTART_REQUIRED` 防止同进程混载。
+ * - 若同进程内已加载同一 `.so` 的另一哈希版本，立即返回 `RESTART_REQUIRED` 防止同进程混载；
+ * - 配置 [sharedNativeStore] 后，原生 `.so` 自动走内容寻址跨插件去重与路径归并。
  */
-internal class LazyPayloadMaterializer(
+internal class LazyPayloadMaterializer @JvmOverloads constructor(
     private val rootDir: File,
-    private val loadedNativeRegistry: ConcurrentHashMap<String, String> = PROCESS_LOADED_NATIVES
+    private val loadedNativeRegistry: ConcurrentHashMap<String, String> = PROCESS_LOADED_NATIVES,
+    private val sharedNativeStore: SharedNativeLibraryStore? = null
 ) {
     private val rootKey: String by lazy(LazyThreadSafetyMode.PUBLICATION) {
         runCatching { rootDir.canonicalPath }.getOrElse { rootDir.absolutePath }
@@ -59,25 +66,56 @@ internal class LazyPayloadMaterializer(
         soName: String,
         sha256: String
     ) {
-        loadedNativeRegistry[nativeRegistryKey(pluginId, capabilityId, soName)] =
-            sha256.lowercase(Locale.ROOT)
+        markNativeLoaded(
+            pluginId = pluginId,
+            capabilityId = capabilityId,
+            runtimeAbi = null,
+            soName = soName,
+            sha256 = sha256,
+            sharedRuntimeGroupKey = null
+        )
     }
 
+    fun markNativeLoaded(
+        pluginId: String,
+        capabilityId: String,
+        runtimeAbi: String?,
+        soName: String,
+        sha256: String,
+        sharedRuntimeGroupKey: String? = null
+    ) {
+        val normalized = sha256.lowercase(Locale.ROOT)
+        loadedNativeRegistry[nativeRegistryKey(pluginId, capabilityId, soName)] = normalized
+        sharedNativeStore?.markNativeLoaded(
+            pluginId = pluginId,
+            capabilityId = capabilityId,
+            abi = runtimeAbi,
+            soName = soName,
+            sha256 = normalized,
+            sharedRuntimeGroupKey = sharedRuntimeGroupKey
+        )
+    }
+
+    @JvmOverloads
     fun prepareCapability(
         packageFile: File,
         bundle: VerifiedBilpBundle,
         capabilityId: String,
         runtimeAbi: String?,
-        enforcePosixPermissions: Boolean = true
+        enforcePosixPermissions: Boolean = true,
+        sharedRuntimeGroupKey: String? = null,
+        requireSingleNativeDir: Boolean = true
     ): MaterializeResult = StartupTrace.measure("plugin.prewarm.payload") {
-        prepareDeclaredCapability(packageFile, bundle, capabilityId, runtimeAbi, enforcePosixPermissions)
-            .also { result ->
-                when (result.status) {
-                    MaterializeStatus.HASH_MISMATCH -> StartupTrace.mark("plugin.risk.payload_integrity")
-                    MaterializeStatus.NOT_DECLARED -> StartupTrace.mark("plugin.risk.capability_missing")
-                    else -> Unit
-                }
+        prepareDeclaredCapability(
+            packageFile, bundle, capabilityId, runtimeAbi, enforcePosixPermissions, sharedRuntimeGroupKey,
+            requireSingleNativeDir
+        ).also { result ->
+            when (result.status) {
+                MaterializeStatus.HASH_MISMATCH -> StartupTrace.mark("plugin.risk.payload_integrity")
+                MaterializeStatus.NOT_DECLARED -> StartupTrace.mark("plugin.risk.capability_missing")
+                else -> Unit
             }
+        }
     }
 
     private fun prepareDeclaredCapability(
@@ -85,7 +123,9 @@ internal class LazyPayloadMaterializer(
         bundle: VerifiedBilpBundle,
         capabilityId: String,
         runtimeAbi: String?,
-        enforcePosixPermissions: Boolean
+        enforcePosixPermissions: Boolean,
+        sharedRuntimeGroupKey: String?,
+        requireSingleNativeDir: Boolean
     ): MaterializeResult {
         if (!SecurePayloadStore.isSafeRegularFile(packageFile)) {
             return MaterializeResult(
@@ -142,112 +182,177 @@ internal class LazyPayloadMaterializer(
                     detail = "loaded_native_hash_conflict:$fileName"
                 )
             }
-        }
-
-        val safePlugin = sanitizeSegment(pluginId)
-        val safeCap = sanitizeSegment(capabilityId)
-        val pkgShort = bundle.packageSha256.take(16).ifEmpty { "0" }
-        val abiSegment = normalizedAbi?.takeIf { it in SUPPORTED_ABIS } ?: "common"
-        val relativeCapDir = "$safePlugin/v${bundle.manifest.versionCode}-$pkgShort/$safeCap/$abiSegment"
-        val capDir = SecurePayloadStore.prepareDirectory(
-            root = rootDir,
-            relativePath = relativeCapDir,
-            mode = SecurePayloadStore.MODE_DIR_PRIVATE,
-            enforcePermissions = enforcePosixPermissions
-        ).getOrElse { err ->
-            return MaterializeResult(
-                status = MaterializeStatus.FAILED,
-                detail = "cap_dir_prepare_failed:${err.javaClass.simpleName}"
-            )
-        }
-
-        val needsNativeDir = matchingEntries.any { it.kind == BilpPayloadKind.NATIVE_LIB }
-        val nativeDir = if (needsNativeDir) {
-            SecurePayloadStore.prepareDirectory(
-                root = capDir,
-                relativePath = "lib",
-                mode = SecurePayloadStore.MODE_DIR_PRIVATE,
-                enforcePermissions = enforcePosixPermissions
-            ).getOrElse { err ->
-                return MaterializeResult(
-                    status = MaterializeStatus.FAILED,
-                    detail = "native_dir_prepare_failed:${err.javaClass.simpleName}"
-                )
-            }
-        } else {
-            null
-        }
-        val dexDir = if (matchingEntries.any { it.kind == BilpPayloadKind.DEX }) {
-            SecurePayloadStore.prepareDirectory(
-                root = capDir,
-                relativePath = "dex",
-                mode = SecurePayloadStore.MODE_DIR_PRIVATE,
-                enforcePermissions = enforcePosixPermissions
-            ).getOrElse { err ->
-                return MaterializeResult(
-                    status = MaterializeStatus.FAILED,
-                    detail = "dex_dir_prepare_failed:${err.javaClass.simpleName}"
-                )
-            }
-        } else {
-            null
-        }
-        val assetsDir = if (matchingEntries.any { it.kind == BilpPayloadKind.MODEL_ASSET || it.kind == BilpPayloadKind.RESOURCE }) {
-            SecurePayloadStore.prepareDirectory(
-                root = capDir,
-                relativePath = "assets",
-                mode = SecurePayloadStore.MODE_DIR_PRIVATE,
-                enforcePermissions = enforcePosixPermissions
-            ).getOrElse { err ->
-                return MaterializeResult(
-                    status = MaterializeStatus.FAILED,
-                    detail = "assets_dir_prepare_failed:${err.javaClass.simpleName}"
-                )
-            }
-        } else {
-            null
-        }
-
-        val dexFiles = ArrayList<File>()
-        val assetFiles = LinkedHashMap<String, File>()
-        val missingEntries = ArrayList<Pair<BilpPayloadEntry, Pair<File, String>>>()
-        var reusedCount = 0
-
-        for (entry in matchingEntries) {
-            val subRelative = entry.path.removePrefix("payloads/$capabilityId/")
-            val (targetParent, targetName) = when (entry.kind) {
-                BilpPayloadKind.NATIVE_LIB -> nativeDir!! to entry.path.substringAfterLast('/')
-                BilpPayloadKind.DEX -> dexDir!! to flattenRelativeName(subRelative)
-                BilpPayloadKind.MODEL_ASSET, BilpPayloadKind.RESOURCE ->
-                    assetsDir!! to stripScopePrefix(subRelative, entry.abi)
-            }
-            val candidateFile = File(targetParent, targetName)
-            if (SecurePayloadStore.verifyFile(candidateFile, entry.size, entry.sha256)) {
-                if (enforcePosixPermissions) {
-                    runCatching {
-                        SecurePayloadStore.enforcePosixMode(
-                            candidateFile.toPath(),
-                            SecurePayloadStore.MODE_FILE_READONLY
-                        )
-                    }
+            if (sharedNativeStore != null && normalizedAbi != null) {
+                val conflict = sharedNativeStore.checkProcessConflict(normalizedAbi, fileName, entry.sha256)
+                if (conflict != null) {
+                    return MaterializeResult(
+                        status = MaterializeStatus.RESTART_REQUIRED,
+                        detail = "loaded_native_hash_conflict:$fileName"
+                    )
                 }
-                reusedCount++
-                when (entry.kind) {
-                    BilpPayloadKind.DEX -> dexFiles += candidateFile
-                    BilpPayloadKind.MODEL_ASSET, BilpPayloadKind.RESOURCE ->
-                        assetFiles[targetName] = candidateFile
-                    BilpPayloadKind.NATIVE_LIB -> Unit
+            }
+        }
+
+        val nativeEntries = matchingEntries.filter { it.kind == BilpPayloadKind.NATIVE_LIB }
+        val nonNativeEntries = if (sharedNativeStore != null) {
+            matchingEntries.filter { it.kind != BilpPayloadKind.NATIVE_LIB }
+        } else {
+            matchingEntries
+        }
+
+        val zipSession = LazyZipSession(packageFile)
+        return try {
+            var sharedNativeResult: SharedNativeMaterializeResult? = null
+            if (sharedNativeStore != null && nativeEntries.isNotEmpty()) {
+                val sources = nativeEntries.map { entry ->
+                    val soName = entry.path.substringAfterLast('/')
+                    NativeLibrarySource(
+                        soName = soName,
+                        expectedSize = entry.size,
+                        expectedSha256 = entry.sha256,
+                        openStream = {
+                            val zip = zipSession.open()
+                            val ze = zip.getEntry(entry.path)
+                                ?: throw MissingPayloadZipEntryException(entry.path)
+                            BoundedZipStream(zip.getInputStream(ze), entry.size)
+                        },
+                        validateStagedElf = { staged -> validateStagedNativeElf(staged, entry, normalizedAbi!!) }
+                    )
+                }
+                val nativeRes = try {
+                    sharedNativeStore.prepareNativeBundle(
+                        pluginId = pluginId,
+                        capabilityId = capabilityId,
+                        abi = normalizedAbi!!,
+                        sources = sources,
+                        sharedRuntimeGroupKey = sharedRuntimeGroupKey,
+                        requireSingleDir = requireSingleNativeDir,
+                        enforcePosixPermissions = enforcePosixPermissions
+                    )
+                } catch (missing: MissingPayloadZipEntryException) {
+                    return MaterializeResult(
+                        status = MaterializeStatus.HASH_MISMATCH,
+                        detail = "missing_zip_entry:${missing.entryPath}"
+                    )
+                } catch (_: Throwable) {
+                    return MaterializeResult(
+                        status = MaterializeStatus.FAILED,
+                        detail = "package_open_failed"
+                    )
+                }
+                if (nativeRes.status != MaterializeStatus.READY) {
+                    return MaterializeResult(
+                        status = nativeRes.status,
+                        detail = nativeRes.detail
+                    )
+                }
+                sharedNativeResult = nativeRes
+            }
+
+            val safePlugin = sanitizeSegment(pluginId)
+            val safeCap = sanitizeSegment(capabilityId)
+            val pkgShort = bundle.packageSha256.take(16).ifEmpty { "0" }
+            val abiSegment = normalizedAbi?.takeIf { it in SUPPORTED_ABIS } ?: "common"
+            val relativeCapDir = "$safePlugin/v${bundle.manifest.versionCode}-$pkgShort/$safeCap/$abiSegment"
+            val capDir = SecurePayloadStore.prepareDirectory(
+                root = rootDir,
+                relativePath = relativeCapDir,
+                mode = SecurePayloadStore.MODE_DIR_PRIVATE,
+                enforcePermissions = enforcePosixPermissions
+            ).getOrElse { err ->
+                return MaterializeResult(
+                    status = MaterializeStatus.FAILED,
+                    detail = "cap_dir_prepare_failed:${err.javaClass.simpleName}"
+                )
+            }
+
+            val needsLocalNativeDir = sharedNativeStore == null && nativeEntries.isNotEmpty()
+            val localNativeDir = if (needsLocalNativeDir) {
+                SecurePayloadStore.prepareDirectory(
+                    root = capDir,
+                    relativePath = "lib",
+                    mode = SecurePayloadStore.MODE_DIR_PRIVATE,
+                    enforcePermissions = enforcePosixPermissions
+                ).getOrElse { err ->
+                    return MaterializeResult(
+                        status = MaterializeStatus.FAILED,
+                        detail = "native_dir_prepare_failed:${err.javaClass.simpleName}"
+                    )
                 }
             } else {
-                missingEntries += entry to (targetParent to targetName)
+                null
             }
-        }
+            val dexDir = if (nonNativeEntries.any { it.kind == BilpPayloadKind.DEX }) {
+                SecurePayloadStore.prepareDirectory(
+                    root = capDir,
+                    relativePath = "dex",
+                    mode = SecurePayloadStore.MODE_DIR_PRIVATE,
+                    enforcePermissions = enforcePosixPermissions
+                ).getOrElse { err ->
+                    return MaterializeResult(
+                        status = MaterializeStatus.FAILED,
+                        detail = "dex_dir_prepare_failed:${err.javaClass.simpleName}"
+                    )
+                }
+            } else {
+                null
+            }
+            val assetsDir = if (nonNativeEntries.any { it.kind == BilpPayloadKind.MODEL_ASSET || it.kind == BilpPayloadKind.RESOURCE }) {
+                SecurePayloadStore.prepareDirectory(
+                    root = capDir,
+                    relativePath = "assets",
+                    mode = SecurePayloadStore.MODE_DIR_PRIVATE,
+                    enforcePermissions = enforcePosixPermissions
+                ).getOrElse { err ->
+                    return MaterializeResult(
+                        status = MaterializeStatus.FAILED,
+                        detail = "assets_dir_prepare_failed:${err.javaClass.simpleName}"
+                    )
+                }
+            } else {
+                null
+            }
 
-        var extractedCount = 0
-        var extractedBytes = 0L
-        if (missingEntries.isNotEmpty()) {
-            try {
-                ZipFile(packageFile).use { zip ->
+            val dexFiles = ArrayList<File>()
+            val assetFiles = LinkedHashMap<String, File>()
+            val missingEntries = ArrayList<Pair<BilpPayloadEntry, Pair<File, String>>>()
+            var reusedCount = sharedNativeResult?.reusedCount ?: 0
+
+            for (entry in nonNativeEntries) {
+                val subRelative = entry.path.removePrefix("payloads/$capabilityId/")
+                val (targetParent, targetName) = when (entry.kind) {
+                    BilpPayloadKind.NATIVE_LIB -> localNativeDir!! to entry.path.substringAfterLast('/')
+                    BilpPayloadKind.DEX -> dexDir!! to flattenRelativeName(subRelative)
+                    BilpPayloadKind.MODEL_ASSET, BilpPayloadKind.RESOURCE ->
+                        assetsDir!! to stripScopePrefix(subRelative, entry.abi)
+                }
+                val candidateFile = File(targetParent, targetName)
+                if (SecurePayloadStore.verifyFile(candidateFile, entry.size, entry.sha256)) {
+                    if (enforcePosixPermissions) {
+                        runCatching {
+                            SecurePayloadStore.enforcePosixMode(
+                                candidateFile.toPath(),
+                                SecurePayloadStore.MODE_FILE_READONLY
+                            )
+                        }
+                    }
+                    reusedCount++
+                    when (entry.kind) {
+                        BilpPayloadKind.DEX -> dexFiles += candidateFile
+                        BilpPayloadKind.MODEL_ASSET, BilpPayloadKind.RESOURCE ->
+                            assetFiles[targetName] = candidateFile
+                        BilpPayloadKind.NATIVE_LIB -> Unit
+                    }
+                } else {
+                    missingEntries += entry to (targetParent to targetName)
+                }
+            }
+
+            var extractedCount = sharedNativeResult?.extractedCount ?: 0
+            var extractedBytes = sharedNativeResult?.extractedBytes ?: 0L
+            if (missingEntries.isNotEmpty()) {
+                try {
+                    val zip = zipSession.open()
                     for ((entry, targetPair) in missingEntries) {
                         val zipEntry = zip.getEntry(entry.path)
                             ?: return MaterializeResult(
@@ -283,25 +388,34 @@ internal class LazyPayloadMaterializer(
                             BilpPayloadKind.NATIVE_LIB -> Unit
                         }
                     }
+                } catch (_: Throwable) {
+                    return MaterializeResult(
+                        status = MaterializeStatus.FAILED,
+                        detail = "package_open_failed"
+                    )
                 }
-            } catch (_: Throwable) {
-                return MaterializeResult(
-                    status = MaterializeStatus.FAILED,
-                    detail = "package_open_failed"
-                )
             }
-        }
 
-        return MaterializeResult(
-            status = MaterializeStatus.READY,
-            capabilityDir = capDir,
-            nativeSearchDir = nativeDir,
-            dexFiles = Collections.unmodifiableList(dexFiles.sortedBy { it.name }),
-            assetFiles = Collections.unmodifiableMap(assetFiles),
-            extractedEntryCount = extractedCount,
-            extractedBytes = extractedBytes,
-            reusedEntryCount = reusedCount
-        )
+            val resolvedPrimaryNative = sharedNativeResult?.primaryDir ?: localNativeDir
+            val resolvedNativeDirs = sharedNativeResult?.searchDirs ?: listOfNotNull(localNativeDir)
+            MaterializeResult(
+                status = MaterializeStatus.READY,
+                capabilityDir = capDir,
+                nativeSearchDir = resolvedPrimaryNative,
+                nativeSearchDirs = resolvedNativeDirs,
+                dexFiles = Collections.unmodifiableList(dexFiles.sortedBy { it.name }),
+                assetFiles = Collections.unmodifiableMap(assetFiles),
+                extractedEntryCount = extractedCount,
+                extractedBytes = extractedBytes,
+                reusedEntryCount = reusedCount,
+                deduplicatedNativeCount = sharedNativeResult?.deduplicatedCount ?: 0,
+                deduplicatedNativeBytes = sharedNativeResult?.deduplicatedBytes ?: 0L,
+                nativeBundleDigest = sharedNativeResult?.bundleDigest,
+                usedIsolatedNativeFallback = sharedNativeResult?.usedIsolatedFallback ?: false
+            )
+        } finally {
+            zipSession.close()
+        }
     }
 
     private fun validateStagedNativeElf(stagedPath: Path, entry: BilpPayloadEntry, abi: String) {
@@ -364,6 +478,24 @@ internal class LazyPayloadMaterializer(
 
     private fun sanitizeSegment(raw: String): String =
         raw.replace(Regex("[^a-zA-Z0-9._-]"), "_").trim('.').ifEmpty { "item" }
+
+    private class MissingPayloadZipEntryException(val entryPath: String) :
+        RuntimeException("Missing zip entry: $entryPath")
+
+    private class LazyZipSession(private val file: File) : AutoCloseable {
+        private var opened: ZipFile? = null
+
+        fun open(): ZipFile {
+            opened?.let { return it }
+            return ZipFile(file).also { opened = it }
+        }
+
+        override fun close() {
+            val z = opened ?: return
+            opened = null
+            runCatching { z.close() }
+        }
+    }
 
     private class BoundedZipStream(
         private val delegate: InputStream,

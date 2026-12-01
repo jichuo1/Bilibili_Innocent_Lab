@@ -1,12 +1,17 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox
 
-import android.os.Build
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostResourceRegistry
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostTrimSeverity
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ModernHookLog
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ReflectAccess
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.capability.PluginPreflight
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.PluginProcessMatcher
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginGrantStore
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.capability.HostPointSnapshot
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.capability.HostCapabilityCatalog
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.conflict.FeatureSuppressionRegistry
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPayloadIndex
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPayloadKind
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.VerifiedBilpBundle
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.diagnostics.PluginRuntimeStatus
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.dispatch.SharedHookDispatcher
@@ -17,6 +22,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.plugin.security.RevocationReceipt
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.security.RuntimeRevocationCoordinator
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.settings.PluginSettingsStore
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginMaliciousEvidenceCode
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginTrustOrigin
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.payload.Elf16KbVerifier
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.payload.SecurePayloadStore
 import com.bilab.core.settings.PluginSettingKeySpace
@@ -38,6 +44,7 @@ import com.bilab.plugin.api.spi.AgentToolExtension
 import com.bilab.plugin.api.spi.BilPlugin
 import com.bilab.plugin.api.spi.ContentFilterExtension
 import com.bilab.plugin.api.spi.DanmakuBatchFilter
+import com.bilab.plugin.api.spi.HookHandle
 import com.bilab.plugin.api.spi.PluginCapabilityClient
 import com.bilab.plugin.api.spi.PluginHostContext
 import com.bilab.plugin.api.spi.PluginHookRegistrar
@@ -103,8 +110,10 @@ internal interface TierCExtensionSink {
     fun registerDanmakuBatchFilter(pluginId: String, filter: DanmakuBatchFilter): AutoCloseable =
         AutoCloseable { }
 
+    val supportsWireExtensions: Boolean get() = false
+
     fun registerWireExtension(pluginId: String, extension: WireExtension): AutoCloseable =
-        AutoCloseable { }
+        throw UnsupportedOperationException("Host wire dispatch is unavailable")
 
     fun registerAgentToolExtension(pluginId: String, extension: AgentToolExtension): AutoCloseable =
         AutoCloseable { }
@@ -259,7 +268,7 @@ internal class PluginHostContextImpl(
         get() = rejectedSettingsReads.get()
 
     fun resolveSettingsReadAllowed(key: String): Boolean =
-        PluginSettingKeySpace.belongsToPlugin(key, pluginId)
+        runCatching { PluginSettingKeySpace.requireIsolatedKey(pluginId, key) }.isSuccess
 
     override fun isPermissionGranted(permission: PluginPermission): Boolean =
         manifest.permissions.any { it.includes(permission) }
@@ -281,7 +290,7 @@ internal class PluginHostContextImpl(
             rejectedSettingsReads.incrementAndGet()
             return defaultValue
         }
-        return settingsReader.getBoolean(key, defaultValue)
+        return settingsReader.getBoolean(PluginSettingKeySpace.requireIsolatedKey(pluginId, key), defaultValue)
     }
 
     override fun readSettingInt(key: String, defaultValue: Int): Int {
@@ -289,7 +298,7 @@ internal class PluginHostContextImpl(
             rejectedSettingsReads.incrementAndGet()
             return defaultValue
         }
-        return settingsReader.getInt(key, defaultValue)
+        return settingsReader.getInt(PluginSettingKeySpace.requireIsolatedKey(pluginId, key), defaultValue)
     }
 
     override fun readSettingString(key: String, defaultValue: String): String {
@@ -297,7 +306,7 @@ internal class PluginHostContextImpl(
             rejectedSettingsReads.incrementAndGet()
             return defaultValue
         }
-        return settingsReader.getString(key, defaultValue)
+        return settingsReader.getString(PluginSettingKeySpace.requireIsolatedKey(pluginId, key), defaultValue)
     }
 
     override fun registerContentFilter(extension: ContentFilterExtension): AutoCloseable {
@@ -466,7 +475,8 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
     private val securityGateway: PluginSecurityGateway? = null,
     private val revocationCoordinator: RuntimeRevocationCoordinator? = null,
     private val sharedHookDispatcher: SharedHookDispatcher? = null,
-    private val suppressionRegistry: FeatureSuppressionRegistry? = null
+    private val suppressionRegistry: FeatureSuppressionRegistry? = null,
+    private val hostPoints: HostPointSnapshot = HostPointSnapshot()
 ) {
     private class ActiveRecord(
         val pluginId: String,
@@ -519,6 +529,7 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
         packageBytes = packageBytes,
         packageFile = null,
         hasLazyV2Payloads = bundle.formatVersion == 2 && bundle.payloadIndex != null,
+        payloadIndex = bundle.payloadIndex,
         hostAppInfo = hostAppInfo,
         themeSnapshot = themeSnapshot,
         hostClassLoader = hostClassLoader,
@@ -530,6 +541,7 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
             bundle.payloadIndex?.hasNativeEntries() == true,
         packageSha256 = bundle.packageSha256.takeIf { it.isNotBlank() },
         verifiedSignerSha256 = bundle.verifiedPublicKeySha256,
+        trustOrigin = bundle.trustOrigin,
         moduleVersionCode = moduleVersionCode,
         quarantineResetEpoch = quarantineResetEpoch
     )
@@ -551,6 +563,7 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
         packageBytes = ByteArray(0),
         packageFile = packageFile,
         hasLazyV2Payloads = bundle.formatVersion == 2 && bundle.payloadIndex != null,
+        payloadIndex = bundle.payloadIndex,
         hostAppInfo = hostAppInfo,
         themeSnapshot = themeSnapshot,
         hostClassLoader = hostClassLoader,
@@ -562,6 +575,7 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
             bundle.payloadIndex?.hasNativeEntries() == true,
         packageSha256 = bundle.packageSha256.takeIf { it.isNotBlank() },
         verifiedSignerSha256 = bundle.verifiedPublicKeySha256,
+        trustOrigin = bundle.trustOrigin,
         moduleVersionCode = moduleVersionCode,
         quarantineResetEpoch = quarantineResetEpoch
     )
@@ -571,6 +585,7 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
         packageBytes: ByteArray = ByteArray(0),
         packageFile: File? = null,
         hasLazyV2Payloads: Boolean = false,
+        payloadIndex: BilpPayloadIndex? = null,
         hostAppInfo: HostAppInfo = DEFAULT_HOST_APP_INFO,
         themeSnapshot: HostThemeSnapshot = DEFAULT_THEME_SNAPSHOT,
         hostClassLoader: ClassLoader? = TierCPluginRuntime::class.java.classLoader,
@@ -581,6 +596,7 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
         hasNativeLibs: Boolean = false,
         packageSha256: String? = null,
         verifiedSignerSha256: String? = null,
+        trustOrigin: PluginTrustOrigin = PluginTrustOrigin.OFFICIAL_SIGNED,
         moduleVersionCode: Long? = null,
         quarantineResetEpoch: Long = 0L
     ): LoadedTierCPlugin? {
@@ -597,7 +613,7 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
             )
             return null
         }
-        if (PluginApiVersion.CURRENT_API_LEVEL !in manifest.minApiLevel..manifest.maxApiLevel) {
+        if (!PluginApiVersion.isCompatible(manifest.minApiLevel, manifest.maxApiLevel)) {
             reportDiagnostic(
                 diagnosticsSink,
                 pluginId,
@@ -753,16 +769,6 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
         } else {
             null
         }
-        val boundCapabilityClient = buildPluginCapabilityClient(
-            manifest = manifest,
-            hostAppInfo = hostAppInfo,
-            packageSha256 = packageSha256.orEmpty(),
-            sessionGeneration = sessionGeneration,
-            resourceScope = resourceScope,
-            extensionSink = extensionSink,
-            hookRegistrar = hookRegistrar,
-            sessionSecurityGate = sessionSecurityGate
-        )
         val effectiveSettingsReader = settingsReader ?: settingsStore?.let { store ->
             object : PluginSettingsReader {
                 override fun getBoolean(key: String, defaultValue: Boolean): Boolean =
@@ -775,24 +781,6 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
                     store.getString(pluginId, key, defaultValue)
             }
         } ?: PluginSettingsReader.EMPTY
-        val hostContext = PluginHostContextImpl(
-            manifest = manifest,
-            appInfo = hostAppInfo,
-            themeSnapshot = themeSnapshot,
-            resourceScope = resourceScope,
-            sandboxedHookRegistrar = hookRegistrar,
-            settingsReader = effectiveSettingsReader,
-            extensionSink = extensionSink,
-            filterPipeline = filterPipeline,
-            agentTools = agentTools,
-            onPluginFault = {
-                if (circuitBreaker.recordFault(pluginId)) {
-                    handleCircuitBreakerTrip(pluginId)
-                }
-            },
-            logSink = logSink,
-            boundCapabilityClient = boundCapabilityClient
-        )
 
         var pluginClassLoader: ClassLoader? = null
         var pluginInstance: BilPlugin? = null
@@ -800,46 +788,183 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
         var breakerListener: AutoCloseable? = null
 
         return try {
-            val nativeSearchPath = if (hasLazyV2Payloads) {
-                null
-            } else if (packageFile != null) {
-                resolveEffectiveNativeRootDir()?.let { rootDir ->
-                    extractVerifiedNativeLibrariesFromFile(
-                        manifest = manifest,
-                        packageFile = packageFile,
-                        nativeRootDir = rootDir,
-                        preferredAbi = hostAppInfo.abi
-                    )
+            val effectiveNativeRootDir = resolveEffectiveNativeRootDir()
+            val preExtractedDexBuffers = if (
+                !hasLazyV2Payloads &&
+                effectiveNativeRootDir != null &&
+                classLoaderFactory === DEFAULT_CLASS_LOADER_FACTORY &&
+                (hasNativeLibs || manifest.permissions.any { it.includes(PluginPermission.L3_NATIVE_OR_PRIVILEGED) })
+            ) {
+                if (packageFile != null) {
+                    require(SecurePayloadStore.isSafeRegularFile(packageFile)) {
+                        "Unavailable package file for Tier-C plugin '${manifest.id}'"
+                    }
+                    extractDexBuffersFromFile(packageFile)
+                } else if (packageBytes.isNotEmpty()) {
+                    extractDexBuffers(packageBytes)
+                } else {
+                    null
                 }
             } else {
-                resolveEffectiveNativeRootDir()?.let { rootDir ->
-                    extractVerifiedNativeLibraries(
-                        manifest = manifest,
-                        packageBytes = packageBytes,
-                        nativeRootDir = rootDir,
-                        preferredAbi = hostAppInfo.abi
+                null
+            }
+            val resolveSharedGroup: (List<Pair<String, String>>) -> EligibleSharedRuntimeGroup? = { libs ->
+                if (effectiveNativeRootDir != null &&
+                    preExtractedDexBuffers != null &&
+                    verifiedSignerSha256 != null
+                ) {
+                    val matchedFamily = SharedRuntimeFamilyRegistry.matchingFamilies(libs.map { it.first }).firstOrNull()
+                    val supportsProtocol = matchedFamily != null &&
+                        DexStringInspector.containsString(preExtractedDexBuffers, matchedFamily.compatMarkerToken)
+                    SharedPluginRuntimeRegistry.computeEligibleGroup(
+                        storeRoot = effectiveNativeRootDir,
+                        abi = hostAppInfo.abi,
+                        trustOrigin = trustOrigin,
+                        verifiedSignerSha256 = verifiedSignerSha256,
+                        nativeLibs = libs,
+                        supportsSharedProtocol = supportsProtocol
+                    )
+                } else {
+                    null
+                }
+            }
+            val extractedV1 = if (hasLazyV2Payloads || effectiveNativeRootDir == null) {
+                null
+            } else if (packageFile != null) {
+                extractVerifiedNativeLibrariesInternal(
+                    manifest = manifest,
+                    openZipStream = { ZipInputStream(packageFile.inputStream().buffered()) },
+                    nativeRootDir = effectiveNativeRootDir,
+                    preferredAbi = hostAppInfo.abi,
+                    resolveSharedGroup = resolveSharedGroup
+                )
+            } else {
+                extractVerifiedNativeLibrariesInternal(
+                    manifest = manifest,
+                    openZipStream = { ZipInputStream(ByteArrayInputStream(packageBytes)) },
+                    nativeRootDir = effectiveNativeRootDir,
+                    preferredAbi = hostAppInfo.abi,
+                    resolveSharedGroup = resolveSharedGroup
+                )
+            }
+            val nativeSearchPath = extractedV1?.canonicalSearchPath
+            val pluginNativeReadyCapabilities = resolveNativeReadyCapabilities(
+                manifest = manifest,
+                payloadIndex = payloadIndex,
+                abi = hostAppInfo.abi.takeIf { it.isNotBlank() },
+                hasExtractedV1NativeLibs = nativeSearchPath != null
+            )
+            val boundCapabilityClient = buildPluginCapabilityClient(
+                manifest = manifest,
+                hostAppInfo = hostAppInfo,
+                packageSha256 = packageSha256.orEmpty(),
+                sessionGeneration = sessionGeneration,
+                resourceScope = resourceScope,
+                supportsWireExtensions = extensionSink.supportsWireExtensions,
+                pluginNativeReadyCapabilities = pluginNativeReadyCapabilities,
+                hookRegistrar = hookRegistrar,
+                sessionSecurityGate = sessionSecurityGate
+            )
+            val hostContext = PluginHostContextImpl(
+                manifest = manifest,
+                appInfo = hostAppInfo,
+                themeSnapshot = themeSnapshot,
+                resourceScope = resourceScope,
+                sandboxedHookRegistrar = hookRegistrar,
+                settingsReader = effectiveSettingsReader,
+                extensionSink = extensionSink,
+                filterPipeline = filterPipeline,
+                agentTools = agentTools,
+                onPluginFault = {
+                    if (circuitBreaker.recordFault(pluginId)) {
+                        handleCircuitBreakerTrip(pluginId)
+                    }
+                },
+                logSink = logSink,
+                boundCapabilityClient = boundCapabilityClient
+            )
+            val dexStagingRoot = effectiveNativeRootDir?.let { File(it.parentFile ?: it, "bilab_plugin_dex") }
+            if (extractedV1 != null && effectiveNativeRootDir != null) {
+                val store = SharedNativeLibraryStore(effectiveNativeRootDir)
+                for ((soName, _, sha256) in extractedV1.nativeSpecs) {
+                    store.markNativeLoaded(
+                        pluginId = pluginId,
+                        capabilityId = null,
+                        abi = hostAppInfo.abi,
+                        soName = soName,
+                        sha256 = sha256,
+                        sharedRuntimeGroupKey = extractedV1.eligibleGroup?.groupKey
                     )
                 }
             }
-            val dexStagingRoot = resolveEffectiveNativeRootDir()?.let { File(it.parentFile ?: it, "bilab_plugin_dex") }
             val loader = if (classLoaderFactory === DEFAULT_CLASS_LOADER_FACTORY) {
-                if (packageFile != null) {
-                    defaultTierCClassLoaderFromFile(
-                        manifest = manifest,
-                        packageFile = packageFile,
-                        bridgeParent = bridgeParent,
-                        librarySearchPath = nativeSearchPath,
-                        dexStagingRoot = dexStagingRoot,
-                        packageSha256 = packageSha256.orEmpty()
+                val dexBuffers = preExtractedDexBuffers ?: if (packageFile != null) {
+                    require(SecurePayloadStore.isSafeRegularFile(packageFile)) {
+                        "Unavailable package file for Tier-C plugin '${manifest.id}'"
+                    }
+                    extractDexBuffersFromFile(packageFile)
+                } else {
+                    require(packageBytes.isNotEmpty()) {
+                        "Empty package bytes for Tier-C plugin '${manifest.id}'"
+                    }
+                    extractDexBuffers(packageBytes)
+                }
+                require(dexBuffers.isNotEmpty()) {
+                    "No classes*.dex entries found in Tier-C plugin '${manifest.id}'"
+                }
+                val eligibleGroup = extractedV1?.eligibleGroup
+                val sharedBundleDir = if (
+                    eligibleGroup != null &&
+                    !extractedV1.materializeResult.usedIsolatedFallback
+                ) {
+                    extractedV1.materializeResult.searchDirs.firstOrNull { dir ->
+                        eligibleGroup.requiredLibraryNames.all { lib -> File(dir, lib).isFile }
+                    }
+                } else {
+                    null
+                }
+                if (eligibleGroup != null && sharedBundleDir != null) {
+                    val sharedParent = SharedPluginRuntimeRegistry.getOrCreateSharedParent(
+                        eligibleGroup = eligibleGroup,
+                        nativeBundleDir = sharedBundleDir,
+                        moduleApiParent = moduleApiParent,
+                        hostClassLoader = hostClassLoader,
+                        hostPackagePrefix = hostPackagePrefix,
+                        dexStagingRoot = dexStagingRoot ?: sharedBundleDir.parentFile,
+                        enforcePosixPermissions = true
+                    ) { delegateBridge, bundleDir ->
+                        PluginClassLoaderFactory.createClassLoader(
+                            pluginId = "shared.${eligibleGroup.family.familyId}",
+                            versionCode = 1,
+                            packageSha256 = eligibleGroup.familyNativeDigest,
+                            dexBuffers = dexBuffers,
+                            parent = delegateBridge,
+                            librarySearchPath = bundleDir.canonicalPath,
+                            dexStagingRoot = dexStagingRoot ?: bundleDir.parentFile
+                        )
+                    }
+                    val sharedPath = runCatching { sharedBundleDir.canonicalPath }.getOrElse { sharedBundleDir.absolutePath }
+                    val remainingDirs = extractedV1.materializeResult.searchDirs.filterNot { dir ->
+                        runCatching { dir.canonicalPath }.getOrElse { dir.absolutePath } == sharedPath
+                    }
+                    PluginClassLoaderFactory.createClassLoader(
+                        pluginId = manifest.id,
+                        versionCode = manifest.versionCode,
+                        packageSha256 = packageSha256.orEmpty(),
+                        dexBuffers = dexBuffers,
+                        parent = sharedParent,
+                        librarySearchPath = SharedNativeLibraryStore.canonicalSearchPath(remainingDirs),
+                        dexStagingRoot = dexStagingRoot
                     )
                 } else {
-                    defaultTierCClassLoader(
-                        manifest = manifest,
-                        packageBytes = packageBytes,
-                        bridgeParent = bridgeParent,
+                    PluginClassLoaderFactory.createClassLoader(
+                        pluginId = manifest.id,
+                        versionCode = manifest.versionCode,
+                        packageSha256 = packageSha256.orEmpty(),
+                        dexBuffers = dexBuffers,
+                        parent = bridgeParent,
                         librarySearchPath = nativeSearchPath,
-                        dexStagingRoot = dexStagingRoot,
-                        packageSha256 = packageSha256.orEmpty()
+                        dexStagingRoot = dexStagingRoot
                     )
                 }
             } else {
@@ -978,6 +1103,7 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
                 runCatching { session.close() }
             }
             runCatching { hookRegistrar?.close() }
+            runCatching { sharedHookDispatcher?.unsubscribeOwner(pluginId) }
             runCatching { resourceScope.close() }
             runCatching { agentTools.unregisterPlugin(pluginId) }
             runCatching { filterPipeline?.unregisterPlugin(pluginId) }
@@ -1174,18 +1300,47 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
         return ok.get()
     }
 
+    private fun resolveNativeReadyCapabilities(
+        manifest: PluginManifest,
+        payloadIndex: BilpPayloadIndex?,
+        abi: String?,
+        hasExtractedV1NativeLibs: Boolean
+    ): Set<String> {
+        val readyIds = LinkedHashSet<String>()
+        for (req in manifest.requires) {
+            val capId = req.capabilityId
+            val capSpec = HostCapabilityCatalog.spec(capId) ?: continue
+            if (!capSpec.descriptor.requiresNativePayload) continue
+            val ready = if (payloadIndex != null) {
+                val entries = payloadIndex.entriesFor(capId, abi)
+                entries.isNotEmpty() &&
+                    (!payloadIndex.hasNativeEntriesFor(capId) ||
+                        (abi != null && entries.any { it.kind == BilpPayloadKind.NATIVE_LIB && it.abi == abi }))
+            } else {
+                hasExtractedV1NativeLibs
+            }
+            if (ready) {
+                readyIds += capId
+            }
+        }
+        return readyIds
+    }
+
     private fun buildPluginCapabilityClient(
         manifest: PluginManifest,
         hostAppInfo: HostAppInfo,
         packageSha256: String,
         sessionGeneration: Long,
         resourceScope: TierCPluginResourceScope,
-        extensionSink: TierCExtensionSink,
+        supportsWireExtensions: Boolean,
+        pluginNativeReadyCapabilities: Set<String>,
         hookRegistrar: SandboxedPluginHookRegistrar?,
         sessionSecurityGate: () -> Boolean
     ): PluginCapabilityClient {
         val pluginId = manifest.id
         val declaredReqById = manifest.requires.associateBy { it.capabilityId }
+        val scope = PluginProcessMatcher.resolveScope(hostAppInfo.processName, hostAppInfo.packageName)
+        val permissions = PluginGrantStore.expandPermissionClosure(manifest.permissions)
         val leaseSeq = java.util.concurrent.atomic.AtomicLong(1L)
         return object : PluginCapabilityClient {
             override fun describe(capabilityId: String): HostCapabilityDescriptor? {
@@ -1206,11 +1361,25 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
                     ?: return CapabilityPrepareResult.Failed(PluginCapabilityFailureReason.HOST_POINT_MISSING, "Unknown capability '$capabilityId'")
                 val req = declaredReqById[capabilityId]
                     ?: return CapabilityPrepareResult.Failed(PluginCapabilityFailureReason.PERMISSION_DENIED, "Capability '$capabilityId' is not declared in requires")
-                if (spec.descriptor.version !in req.versionRange) {
-                    return CapabilityPrepareResult.Failed(PluginCapabilityFailureReason.API_INCOMPATIBLE, "Capability version mismatch")
-                }
-                if (manifest.permissions.none { it.includes(spec.descriptor.requiredPermission) }) {
-                    return CapabilityPrepareResult.Failed(PluginCapabilityFailureReason.PERMISSION_DENIED, "Missing permission ${spec.descriptor.requiredPermission}")
+                if (scope == null) return CapabilityPrepareResult.Failed(PluginCapabilityFailureReason.DISABLED, "Unknown process")
+                val rejection = PluginPreflight.validateRequirement(
+                    req = req,
+                    tier = manifest.tier,
+                    grantedClosure = permissions,
+                    processScope = scope,
+                    supportsWireExtensions = supportsWireExtensions
+                )
+                if (rejection != null) return CapabilityPrepareResult.Failed(rejection, "Requirement unavailable in current host")
+                val readiness = hostPoints.evaluateCapabilityReadiness(
+                    capabilityId = capabilityId,
+                    processScope = scope,
+                    payloadReadyOverride = if (capabilityId in pluginNativeReadyCapabilities) true else null
+                )
+                if (!readiness.ready) return CapabilityPrepareResult.Failed(
+                    readiness.failureReason ?: PluginCapabilityFailureReason.HOST_POINT_MISSING, readiness.detail
+                )
+                if (spec.requiredFamilies.isNotEmpty() && !spec.pointIds.all(hostPoints::hasResolvedPoint)) {
+                    return CapabilityPrepareResult.Failed(PluginCapabilityFailureReason.HOST_POINT_MISSING, "Unresolved public hook point")
                 }
                 return CapabilityPrepareResult.Ready(spec.descriptor)
             }
@@ -1219,23 +1388,19 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
                 capabilityId: String,
                 accessMode: PluginCapabilityAccessMode
             ): CapabilityAcquireResult {
-                if (!sessionSecurityGate()) {
-                    return CapabilityAcquireResult.Failed(PluginCapabilityFailureReason.QUARANTINED, "Session inactive or revoked")
-                }
-                val spec = HostCapabilityCatalog.spec(capabilityId)
-                    ?: return CapabilityAcquireResult.Failed(PluginCapabilityFailureReason.HOST_POINT_MISSING, "Unknown capability '$capabilityId'")
-                if (capabilityId !in declaredReqById) {
-                    return CapabilityAcquireResult.Failed(PluginCapabilityFailureReason.PERMISSION_DENIED, "Capability '$capabilityId' not declared in manifest requires")
-                }
+                val prepared = prepare(capabilityId)
+                if (prepared is CapabilityPrepareResult.Failed) return CapabilityAcquireResult.Failed(prepared.reason, prepared.detail)
+                if (prepared !is CapabilityPrepareResult.Ready) return CapabilityAcquireResult.Failed(
+                    PluginCapabilityFailureReason.PREPARING, "Capability is being prepared"
+                )
+                val spec = HostCapabilityCatalog.spec(capabilityId)!!
+                val declared = declaredReqById.getValue(capabilityId).accessMode
                 if (accessMode !in spec.descriptor.supportedAccessModes ||
-                    (accessMode != PluginCapabilityAccessMode.OBSERVE && !spec.writeEnabledInCurrentWave)
-                ) {
-                    return CapabilityAcquireResult.Failed(PluginCapabilityFailureReason.PERMISSION_DENIED, "Access mode $accessMode unavailable")
-                }
-                if (manifest.permissions.none { it.includes(spec.descriptor.requiredPermission) }) {
-                    return CapabilityAcquireResult.Failed(PluginCapabilityFailureReason.PERMISSION_DENIED, "Missing permission ${spec.descriptor.requiredPermission}")
-                }
+                    (accessMode != declared && accessMode != PluginCapabilityAccessMode.OBSERVE)
+                ) return CapabilityAcquireResult.Failed(PluginCapabilityFailureReason.PERMISSION_DENIED, "Undeclared access mode $accessMode")
                 val closed = AtomicBoolean(false)
+                val leaseLock = Any()
+                val leaseHandles = ArrayList<HookHandle>()
                 val token = CapabilityLeaseToken(
                     leaseId = "lease-$pluginId-${leaseSeq.getAndIncrement()}",
                     pluginId = pluginId,
@@ -1253,17 +1418,42 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
                     override fun resolvedPoint(pointId: String): ResolvedMemberRef? {
                         if (!isActive || pointId !in spec.pointIds) return null
                         val registrar = hookRegistrar ?: return null
-                        return extensionSink.resolveMember(pluginId, pointId, registrar)
+                        return hostPoints.issueOpaqueMemberRef(
+                            registrar = registrar,
+                            capabilityId = capabilityId,
+                            pointId = pointId,
+                            accessMode = accessMode,
+                            leaseActive = { isActive },
+                            onHookRegistered = { hookHandle ->
+                                val active = synchronized(leaseLock) {
+                                    if (isActive) {
+                                        leaseHandles += hookHandle
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
+                                if (!active) {
+                                    runCatching { hookHandle.close() }
+                                }
+                            }
+                        )
                     }
 
                     override fun resolvedField(fieldId: String): ResolvedFieldRef? {
                         if (!isActive || fieldId !in spec.pointIds) return null
                         val registrar = hookRegistrar ?: return null
-                        return extensionSink.resolveField(pluginId, fieldId, registrar)
+                        return hostPoints.issueOpaqueFieldRef(registrar, capabilityId, fieldId)
                     }
 
                     override fun close() {
                         closed.set(true)
+                        val handlesToClose = synchronized(leaseLock) {
+                            leaseHandles.toList().also { leaseHandles.clear() }
+                        }
+                        for (hookHandle in handlesToClose) {
+                            runCatching { hookHandle.close() }
+                        }
                     }
                 }
                 resourceScope.register("cap_lease:$pluginId:${token.leaseId}", handle)
@@ -1444,7 +1634,6 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
         private const val MAX_DEX_BYTES = 16 * 1024 * 1024
         private const val MAX_NATIVE_SO_BYTES = 16 * 1024 * 1024
         private const val MAX_TOTAL_NATIVE_BYTES = 32 * 1024 * 1024
-        private const val MODE_DIR_READONLY = 0x140
         private val SUPPORTED_NATIVE_ABIS = setOf("arm64-v8a", "armeabi-v7a")
 
         internal val DEFAULT_CLASS_LOADER_FACTORY: (
@@ -1638,17 +1827,24 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
                 (name.startsWith("classes") && name.endsWith(".dex") && name.length > "classes.dex".length)
         }
 
+        internal data class ExtractedV1NativeLibraries(
+            val materializeResult: SharedNativeMaterializeResult,
+            val eligibleGroup: EligibleSharedRuntimeGroup?,
+            val nativeSpecs: List<Triple<String, Long, String>>,
+            val canonicalSearchPath: String?
+        )
+
         internal fun extractVerifiedNativeLibraries(
             manifest: PluginManifest,
             packageBytes: ByteArray,
             nativeRootDir: File,
             preferredAbi: String?
-        ): String? = extractVerifiedNativeLibrariesFromStream(
+        ): String? = extractVerifiedNativeLibrariesInternal(
             manifest = manifest,
             openZipStream = { ZipInputStream(ByteArrayInputStream(packageBytes)) },
             nativeRootDir = nativeRootDir,
             preferredAbi = preferredAbi
-        )
+        )?.canonicalSearchPath
 
         internal fun extractVerifiedNativeLibrariesFromFile(
             manifest: PluginManifest,
@@ -1657,20 +1853,21 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
             preferredAbi: String?
         ): String? {
             if (!SecurePayloadStore.isSafeRegularFile(packageFile)) return null
-            return extractVerifiedNativeLibrariesFromStream(
+            return extractVerifiedNativeLibrariesInternal(
                 manifest = manifest,
                 openZipStream = { ZipInputStream(packageFile.inputStream().buffered()) },
                 nativeRootDir = nativeRootDir,
                 preferredAbi = preferredAbi
-            )
+            )?.canonicalSearchPath
         }
 
-        private fun extractVerifiedNativeLibrariesFromStream(
+        internal fun extractVerifiedNativeLibrariesInternal(
             manifest: PluginManifest,
             openZipStream: () -> ZipInputStream,
             nativeRootDir: File,
-            preferredAbi: String?
-        ): String? {
+            preferredAbi: String?,
+            resolveSharedGroup: ((List<Pair<String, String>>) -> EligibleSharedRuntimeGroup?)? = null
+        ): ExtractedV1NativeLibraries? {
             val hasNativePrivilege = manifest.permissions.any {
                 it.includes(PluginPermission.L3_NATIVE_OR_PRIVILEGED)
             }
@@ -1678,7 +1875,7 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
                 return null
             }
 
-            val targetAbi = resolveTargetNativeAbi(preferredAbi)
+            val targetAbi = preferredAbi?.takeIf { it in SUPPORTED_NATIVE_ABIS } ?: return null
             val expectedPrefix = "lib/$targetAbi/"
             val verifiedLibs = LinkedHashMap<String, Pair<ByteArray, String>>()
             val scratch = ByteArray(16 * 1024)
@@ -1732,80 +1929,46 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
                 return null
             }
 
-            val safePluginSegment = sanitizePathSegment(manifest.id)
-            val relativeDir = "$safePluginSegment/v${manifest.versionCode}/$targetAbi"
-            val targetDir = SecurePayloadStore.prepareDirectory(
-                root = nativeRootDir,
-                relativePath = relativeDir,
-                mode = SecurePayloadStore.MODE_DIR_PRIVATE,
-                enforcePermissions = true
-            ).getOrThrow()
-
-            val expectedNames = verifiedLibs.keys
-            val cacheReady = verifiedLibs.all { (soName, pair) ->
+            val libDigests = verifiedLibs.map { (soName, pair) -> soName to pair.second }
+            val eligibleGroup = resolveSharedGroup?.invoke(libDigests)
+            val sharedStore = SharedNativeLibraryStore(nativeRootDir)
+            val sources = verifiedLibs.map { (soName, pair) ->
                 val (bytes, sha256) = pair
-                SecurePayloadStore.verifyFile(File(targetDir, soName), bytes.size.toLong(), sha256)
-            } && targetDir.listFiles()?.none { child ->
-                child.isFile && !expectedNames.contains(child.name)
-            } == true
-
-            if (cacheReady) {
-                for (soName in expectedNames) {
-                    runCatching {
-                        SecurePayloadStore.enforcePosixMode(
-                            File(targetDir, soName).toPath(),
-                            SecurePayloadStore.MODE_FILE_READONLY
-                        )
-                    }
-                }
-                runCatching {
-                    SecurePayloadStore.enforcePosixMode(targetDir.toPath(), MODE_DIR_READONLY)
-                }
-                return targetDir.canonicalFile.absolutePath
+                NativeLibrarySource(
+                    soName = soName,
+                    expectedSize = bytes.size.toLong(),
+                    expectedSha256 = sha256,
+                    openStream = { ByteArrayInputStream(bytes) }
+                )
             }
-
-            runCatching {
-                SecurePayloadStore.enforcePosixMode(targetDir.toPath(), SecurePayloadStore.MODE_DIR_PRIVATE)
+            val result = sharedStore.prepareNativeBundle(
+                pluginId = manifest.id,
+                capabilityId = null,
+                abi = targetAbi,
+                sources = sources,
+                sharedRuntimeGroupKey = eligibleGroup?.groupKey,
+                requireSingleDir = false,
+                enforcePosixPermissions = true
+            )
+            if (result.status == MaterializeStatus.RESTART_REQUIRED) {
+                throw IllegalStateException("Native library version conflict for '${manifest.id}': ${result.detail}")
             }
-            try {
-                targetDir.listFiles()?.forEach { child ->
-                    if (child.isFile && !expectedNames.contains(child.name)) {
-                        child.delete()
-                    }
-                }
-                for ((soName, pair) in verifiedLibs) {
-                    val (bytes, sha256) = pair
-                    SecurePayloadStore.installVerified(
-                        directory = targetDir,
-                        targetFileName = soName,
-                        expectedSize = bytes.size.toLong(),
-                        expectedSha256 = sha256,
-                        input = { ByteArrayInputStream(bytes) },
-                        enforcePermissions = true,
-                        fileMode = SecurePayloadStore.MODE_FILE_READONLY
-                    ).getOrThrow()
-                }
-            } finally {
-                runCatching {
-                    SecurePayloadStore.enforcePosixMode(targetDir.toPath(), MODE_DIR_READONLY)
-                }
+            check(result.status == MaterializeStatus.READY) {
+                "Failed to prepare native libraries for '${manifest.id}': ${result.status} ${result.detail}"
             }
-            return targetDir.canonicalFile.absolutePath
+            val searchPath = SharedNativeLibraryStore.canonicalSearchPath(result.searchDirs)
+            val nativeSpecs = verifiedLibs.map { (soName, pair) ->
+                Triple(soName, pair.first.size.toLong(), pair.second)
+            }
+            return ExtractedV1NativeLibraries(
+                materializeResult = result,
+                eligibleGroup = eligibleGroup,
+                nativeSpecs = nativeSpecs,
+                canonicalSearchPath = searchPath
+            )
         }
 
-        private fun resolveTargetNativeAbi(preferredAbi: String?): String {
-            val normalized = preferredAbi?.trim()
-            if (!normalized.isNullOrEmpty() && normalized in SUPPORTED_NATIVE_ABIS) {
-                return normalized
-            }
-            val deviceAbis = runCatching { Build.SUPPORTED_ABIS?.toList().orEmpty() }.getOrDefault(emptyList())
-            for (abi in deviceAbis) {
-                if (abi in SUPPORTED_NATIVE_ABIS) {
-                    return abi
-                }
-            }
-            return "arm64-v8a"
-        }
+
 
         private fun verifyElfForAbi(abi: String, entryName: String, bytes: ByteArray) {
             require(bytes.size >= 20) { "Native library too small: $entryName" }

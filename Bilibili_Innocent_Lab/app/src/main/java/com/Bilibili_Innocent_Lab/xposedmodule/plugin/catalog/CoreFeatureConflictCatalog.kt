@@ -28,7 +28,8 @@ internal data class CoreFeatureConflictSpec(
     val mode: FeatureSuspensionMode,
     val locatorOrigin: FeatureLocatorOrigin,
     val familyKeys: Set<String> = emptySet(),
-    val note: String = ""
+    val note: String = "",
+    val takeoverCapabilityId: String? = null
 )
 
 /**
@@ -37,6 +38,9 @@ internal data class CoreFeatureConflictSpec(
  * 后续 Wave 7 冲突仲裁器仅允许按公开 [featureId] 引用此处登记的项，禁止通配符或原始配置键写入。
  */
 internal object CoreFeatureConflictCatalog {
+    const val COMMENT_AI_RULE = "comment.ai_rule"
+    const val COMMENT_CLASSIFIER_CAPABILITY = "host.comment.classifier_runtime"
+    const val COMMENT_CLASSIFIER_PLUGIN_ID = "com.bilab.plugin.comment.classifier"
 
     private val specs: List<CoreFeatureConflictSpec> = listOf(
         // 首批 3 个经过边界评估的 HOT_GATE 试点
@@ -136,6 +140,11 @@ internal object CoreFeatureConflictCatalog {
         CoreFeatureConflictSpec("media.audio_rescue", "player_ui", FeatureSuspensionMode.COLD_ONLY, FeatureLocatorOrigin.DIRECT_LOCATOR, note = "双进程 AudioTrack + ORT 会话需冷启动生效"),
         CoreFeatureConflictSpec("media.frame_interpolation", "player_ui", FeatureSuspensionMode.COLD_ONLY, FeatureLocatorOrigin.DIRECT_LOCATOR, note = "MediaCodec/QCOM/RIFE 插帧渲染链路需冷启动生效"),
         CoreFeatureConflictSpec("comment.purify", "comment", FeatureSuspensionMode.COLD_ONLY, FeatureLocatorOrigin.MIXED, setOf("comment_purify")),
+        CoreFeatureConflictSpec(
+            COMMENT_AI_RULE, "comment", FeatureSuspensionMode.HOT_GATE, FeatureLocatorOrigin.OUTSIDE_PLAN,
+            note = "Only the built-in AI rule pauses while the selected classifier model is producing results",
+            takeoverCapabilityId = COMMENT_CLASSIFIER_CAPABILITY
+        ),
         CoreFeatureConflictSpec("comment.filter", "comment", FeatureSuspensionMode.COLD_ONLY, FeatureLocatorOrigin.MIXED, setOf("comment_filter")),
         CoreFeatureConflictSpec("comment.topology", "comment", FeatureSuspensionMode.COLD_ONLY, FeatureLocatorOrigin.MIXED, setOf("comment_topology", "low", "high")),
         CoreFeatureConflictSpec("comment.section", "comment", FeatureSuspensionMode.COLD_ONLY, FeatureLocatorOrigin.POINT_FAMILY, setOf("comment_section")),

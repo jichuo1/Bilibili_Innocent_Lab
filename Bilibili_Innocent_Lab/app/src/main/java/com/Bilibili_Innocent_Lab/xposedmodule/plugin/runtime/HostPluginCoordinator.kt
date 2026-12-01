@@ -2,12 +2,15 @@ package com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime
 
 import android.content.Context
 import android.content.res.Configuration
-import android.os.Build
 import com.Bilibili_Innocent_Lab.xposedmodule.BuildConfig
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.VersionAdapter
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.config.HookConfigSource
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CommentModelSourceBridge
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.ProviderCommentModelSource
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.freecopy.FreeCopyRuntimeConfig
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.HookExceptionPolicy
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ModernHookRuntime
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.capability.HostPointSnapshot
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.conflict.FeatureSuppressionRegistry
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.diagnostics.PluginRuntimeDiagnostics
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.diagnostics.PluginRuntimeStatus
@@ -26,6 +29,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.plugin.security.PluginSecurityGate
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.security.RuntimeRevocationCoordinator
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostReceiptHost
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ModuleNativeLoader
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.StartupTrace
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.remote.RemoteHookConfigContract
 import com.bilab.plugin.api.model.HostAppInfo
@@ -53,7 +57,13 @@ internal class HostPluginCoordinator {
 
     fun prepareContentPipeline(): ContentFilterPipeline? = session.get()?.takeIf { it.isMainProcess }?.pipeline
 
-    fun suppressionChecker(): (String) -> Boolean = session.get()?.suppressionRegistry?.let { it::isSuppressed }
+    fun onHostAdaptation(result: VersionAdapter.AdaptResult?) {
+        session.get()?.adaptation = result
+    }
+
+    fun featureSuppressionRegistry(): FeatureSuppressionRegistry? = session.get()?.suppressionRegistry
+
+    fun suppressionChecker(): (String) -> Boolean = featureSuppressionRegistry()?.let { it::isSuppressed }
         ?: KEEP_CORE_ACTIVE
 
     fun currentAgentTools(): SandboxedPluginAgentTools? = session.get()?.runtime?.agentTools
@@ -76,6 +86,7 @@ internal class HostPluginCoordinator {
         val isMainProcess = processName == targetPackage
         val pipeline by lazy { ContentFilterPipeline() }
         val suppressionRegistry = FeatureSuppressionRegistry()
+        @Volatile var adaptation: VersionAdapter.AdaptResult? = null
         @Volatile var runtime: TierCPluginRuntime? = null
             private set
         private val started = AtomicBoolean(false)
@@ -91,14 +102,10 @@ internal class HostPluginCoordinator {
 
         private fun activate(appContext: Context) {
             val tierBRuntime = TierBPluginRuntime(pipeline)
+            val cacheRoot = File(appContext.noBackupFilesDir, "bil_plugins")
             val ledgerFile = File(
-                appContext.noBackupFilesDir,
-                "bil_plugins/${
-                    PluginBootLedger.ledgerFileNameForProcess(
-                        processName,
-                        targetPackage
-                    )
-                }"
+                cacheRoot,
+                PluginBootLedger.ledgerFileNameForProcess(processName, targetPackage)
             )
             val ledgerStore = runCatching {
                 FileBootLedgerStore(ledgerFile)
@@ -182,10 +189,12 @@ internal class HostPluginCoordinator {
                 bootLedger = PluginBootLedger(ledgerStore),
                 circuitBreaker = circuitBreaker,
                 agentTools = agentTools,
+                nativeLibRootDir = File(cacheRoot, "media_cache/shared_native"),
                 securityGateway = securityGateway,
                 revocationCoordinator = revocationCoordinator,
                 sharedHookDispatcher = sharedDispatcher,
-                suppressionRegistry = suppressionRegistry
+                suppressionRegistry = suppressionRegistry,
+                hostPoints = HostPointSnapshot.fromAdaptation(adaptation, hostClassLoader)
             )
             FreeCopyRuntimeConfig.coreSuppressionChecker =
                 suppressionRegistry::isSuppressed
@@ -201,7 +210,7 @@ internal class HostPluginCoordinator {
                 versionCode = hostVersionCode,
                 versionName = hostVersionName,
                 processName = processName,
-                abi = Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"
+                abi = ModuleNativeLoader.runtimeAbi().orEmpty()
             )
             val res = appContext.resources
             val isDark = (res.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
@@ -238,6 +247,7 @@ internal class HostPluginCoordinator {
                     HostReceiptHost.publishPluginDiagnostics()
                 }
             }
+            if (isMainProcess) CommentModelSourceBridge.install(ProviderCommentModelSource(appContext))
             val source = ProviderPluginPackageSource(appContext)
             PluginBootstrap.bootstrap(
                 pluginIndexDigest = pluginIndexDigest,
@@ -253,7 +263,7 @@ internal class HostPluginCoordinator {
                 apkPaths = apkPaths,
                 revocationCoordinator = revocationCoordinator,
                 securityGateway = securityGateway,
-                cacheDir = File(appContext.noBackupFilesDir, "bil_plugins"),
+                cacheDir = cacheRoot,
                 allowExternalSelfSigned = true,
                 moduleVersionCode = BuildConfig.VERSION_CODE.toLong()
             )

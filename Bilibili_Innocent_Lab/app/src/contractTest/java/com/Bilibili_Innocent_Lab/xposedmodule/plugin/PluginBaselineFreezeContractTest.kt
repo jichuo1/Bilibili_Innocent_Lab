@@ -178,7 +178,8 @@ class PluginBaselineFreezeContractTest {
             setOf(
                 "free_copy.comment",
                 "free_copy.description",
-                "danmaku.vip_gradient_purify"
+                "danmaku.vip_gradient_purify",
+                CoreFeatureConflictCatalog.COMMENT_AI_RULE
             ),
             CoreFeatureConflictCatalog.hotGatePilotIds()
         )

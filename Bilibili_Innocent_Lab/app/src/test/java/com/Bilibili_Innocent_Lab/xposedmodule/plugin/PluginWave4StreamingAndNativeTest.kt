@@ -76,6 +76,18 @@ class PluginWave4StreamingAndNativeTest {
     val tempFolder = TemporaryFolder()
 
     @Test
+    fun packageCachePrunesOnlyUnreferencedPackageFiles() {
+        val dir = tempFolder.newFolder("packages")
+        val active = File(dir, "com.example.test-0123456789abcdef.bilp").apply { writeText("active") }
+        val old = File(dir, "com.example.test-0000000000000000.bilp").apply { writeText("old") }
+        val lock = File(dir, ".readers").apply { createNewFile() }
+        com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.HostPluginPackageCache.prune(dir, setOf(active.name))
+        assertTrue(active.exists())
+        assertFalse(old.exists())
+        assertTrue(lock.exists())
+    }
+
+    @Test
     fun auxiliaryDexDemandMergesIntoAdaptPlanAndSnapshotEvenWhenCoreOff() {
         val coreConfig = SnapshotHookConfigSource(emptyMap(), revision = 1L)
         val corePlan = AdaptPlanner.build(coreConfig)
@@ -483,6 +495,242 @@ class PluginWave4StreamingAndNativeTest {
         assertTrue("Process mismatch must skip without quarantining", ijkResult.quarantined.isEmpty())
     }
 
+    @Test
+    fun bootstrapSucceedsWhenSourcePrepareCacheThrows() {
+        val signerFixture = createEcdsaSigner("official-cache-fail")
+        val registry = TrustedSignerRegistry(listOf(signerFixture.signer))
+        val mainOnlyBytes = buildDualTargetBilp(
+            pluginId = "com.bilab.plugin.mainonly",
+            entryClass = Wave4MainOnlyPlugin::class.java.name,
+            targetProcesses = setOf(PluginProcessScope.MAIN),
+            signer = signerFixture.signer,
+            privateKey = signerFixture.privateKey
+        )
+        val entries = listOf(
+            PluginIndexEntry(
+                pluginId = "com.bilab.plugin.mainonly",
+                versionCode = 1,
+                versionName = "1.0.0",
+                tier = PluginTier.SIGNED_CODE,
+                enabled = true,
+                packageSha256 = sha256Hex(mainOnlyBytes),
+                publicKeySha256 = signerFixture.signer.publicKeySha256,
+                permissions = setOf(PluginPermission.L2_ADAPT_AND_HOOK)
+            )
+        )
+        val indexDoc = PluginIndexDocument(revision = 1L, entries = entries)
+        val indexJson = PluginIndexCodec.encodeJson(indexDoc)
+        val indexDigest = PluginIndexCodec.canonicalDigest(indexDoc)
+        val prepareCalled = AtomicBoolean(false)
+
+        val pkgSource = object : PluginPackageSource {
+            override fun prepareCache(root: File, entries: List<PluginIndexEntry>) {
+                prepareCalled.set(true)
+                throw java.io.IOException("disk read-only")
+            }
+
+            override fun fetchIndexJson(): String = indexJson
+
+            override fun fetchPackageBytes(entry: PluginIndexEntry): ByteArray? =
+                if (entry.pluginId == "com.bilab.plugin.mainonly") mainOnlyBytes else null
+        }
+
+        val runtime = TierCPluginRuntime(
+            bootLedger = PluginBootLedger(InMemoryBootLedgerStore()),
+            classLoaderFactory = { manifest, _, parent -> IsolatedTestLoader(manifest.entryClass!!, parent) }
+        )
+        val result = PluginBootstrap.bootstrap(
+            pluginIndexDigest = indexDigest,
+            hostVersionCode = HOST_VERSION,
+            hostAppInfo = HostAppInfo("tv.danmaku.bili", HOST_VERSION, "9.21.0", "tv.danmaku.bili", "arm64-v8a"),
+            themeSnapshot = THEME_SNAPSHOT,
+            hostClassLoader = javaClass.classLoader,
+            source = pkgSource,
+            tierBRuntime = TierBPluginRuntime(
+                com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.ContentFilterPipeline()
+            ),
+            tierCRuntime = runtime,
+            signerRegistry = registry,
+            diagnosticsSink = null,
+            cacheDir = tempFolder.newFolder("prepare_cache_fail_root")
+        )
+        assertTrue(prepareCalled.get())
+        assertEquals(PluginBootstrapStatus.SUCCEEDED, result.status)
+        assertTrue("com.bilab.plugin.mainonly" in result.activeTierCIds)
+        runtime.unloadAll()
+    }
+
+    @Test
+    fun tierCRuntimeEvaluatesV2NativePayloadReadinessByHostAbi() {
+        val signerFixture = createEcdsaSigner("official-native-abi")
+        val registry = TrustedSignerRegistry(listOf(signerFixture.signer))
+        val elf64 = TestElf16KbBuilder.buildElf64(16384L)
+        val pkgId = "com.bilab.plugin.nativecap"
+        val payloadSpecs = listOf(
+            "payloads/host.media.audio_ort/arm64-v8a/libort.so" to
+                Triple("host.media.audio_ort", "arm64-v8a" to BilpPayloadKind.NATIVE_LIB, elf64)
+        )
+        val payloadEntries = payloadSpecs.map { (path, spec) ->
+            BilpPayloadEntry(
+                path = path,
+                capabilityId = spec.first,
+                abi = spec.second.first,
+                kind = spec.second.second,
+                size = spec.third.size.toLong(),
+                sha256 = sha256Hex(spec.third)
+            )
+        }
+        val manifestObj = org.json.JSONObject()
+            .put("id", pkgId)
+            .put("versionCode", 1)
+            .put("versionName", "1.0.0")
+            .put("displayName", "Native Cap Plugin")
+            .put("tier", PluginTier.SIGNED_CODE.name)
+            .put("minApiLevel", 1)
+            .put("maxApiLevel", 2)
+            .put("minHostVersionCode", 9000000L)
+            .put("maxHostVersionCode", 9999999L)
+            .put(
+                "permissions",
+                org.json.JSONArray(
+                    listOf(
+                        PluginPermission.L2_ADAPT_AND_HOOK.name,
+                        PluginPermission.L3_NATIVE_OR_PRIVILEGED.name
+                    )
+                )
+            )
+            .put("entryClass", Wave4NativeCapPlugin::class.java.name)
+            .put("publicKeySha256", signerFixture.signer.publicKeySha256)
+            .put(
+                "requires",
+                org.json.JSONArray().put(
+                    org.json.JSONObject()
+                        .put("capabilityId", "host.media.audio_ort")
+                        .put("minVersion", 1)
+                        .put("maxVersion", 1)
+                        .put("accessMode", PluginCapabilityAccessMode.OBSERVE.name)
+                )
+            )
+        val unsigned = LinkedHashMap<String, ByteArray>().apply {
+            put(BilpPackageVerifier.ENTRY_MANIFEST, manifestObj.toString().toByteArray(Charsets.UTF_8))
+            put(
+                BilpPackageVerifier.ENTRY_PAYLOAD_INDEX,
+                BilpPayloadIndexCodec.encodeJson(BilpPayloadIndex(2, payloadEntries)).toByteArray(Charsets.UTF_8)
+            )
+            put("classes.dex", MINIMAL_DEX_BYTES)
+            for ((path, spec) in payloadSpecs) {
+                put(path, spec.third)
+            }
+        }
+        val sigJson = PluginSignatureVerifier.signPayloadSha256(
+            payloadSha256 = BilpPackageVerifier.computeSignableDigest(unsigned),
+            keyId = signerFixture.signer.keyId,
+            algorithm = signerFixture.signer.algorithm,
+            privateKey = signerFixture.privateKey,
+            publicKeySha256 = signerFixture.signer.publicKeySha256
+        ).toByteArray(Charsets.UTF_8)
+        val pkgFile = tempFolder.newFile("native-cap-v2.bilp")
+        pkgFile.writeBytes(
+            TestZipBuilder.buildZipBytes(
+                LinkedHashMap(unsigned).apply { put(BilpPackageVerifier.ENTRY_SIGNATURE, sigJson) }
+            )
+        )
+
+        val bundle = BilpPackageVerifier.verify(pkgFile, HOST_VERSION, registry)
+
+        val runtimeArm64 = TierCPluginRuntime(
+            bootLedger = PluginBootLedger(InMemoryBootLedgerStore()),
+            nativeLibRootDir = tempFolder.newFolder("native_arm64"),
+            classLoaderFactory = { manifest, _, parent -> IsolatedTestLoader(manifest.entryClass!!, parent) }
+        )
+        val loadedArm64 = runtimeArm64.activate(
+            bundle = bundle,
+            packageFile = pkgFile,
+            hostAppInfo = HostAppInfo("tv.danmaku.bili", HOST_VERSION, "9.21.0", "tv.danmaku.bili", "arm64-v8a"),
+            themeSnapshot = THEME_SNAPSHOT,
+            hostClassLoader = javaClass.classLoader
+        )
+        assertNotNull(loadedArm64)
+        assertTrue(
+            loadedArm64!!.hostContext.capabilityClient.prepare("host.media.audio_ort")
+                is com.bilab.plugin.api.model.CapabilityPrepareResult.Ready
+        )
+        val acquired = loadedArm64.hostContext.capabilityClient.acquire(
+            "host.media.audio_ort",
+            PluginCapabilityAccessMode.OBSERVE
+        ) as? com.bilab.plugin.api.model.CapabilityAcquireResult.Acquired
+        assertNotNull(acquired)
+        acquired!!.handle.close()
+        runtimeArm64.unloadAll()
+
+        val runtimeX86 = TierCPluginRuntime(
+            bootLedger = PluginBootLedger(InMemoryBootLedgerStore()),
+            nativeLibRootDir = tempFolder.newFolder("native_x86"),
+            classLoaderFactory = { manifest, _, parent -> IsolatedTestLoader(manifest.entryClass!!, parent) }
+        )
+        val loadedX86 = runtimeX86.activate(
+            bundle = bundle,
+            packageFile = pkgFile,
+            hostAppInfo = HostAppInfo("tv.danmaku.bili", HOST_VERSION, "9.21.0", "tv.danmaku.bili", "x86_64"),
+            themeSnapshot = THEME_SNAPSHOT,
+            hostClassLoader = javaClass.classLoader
+        )
+        assertNotNull(loadedX86)
+        val x86Prep = loadedX86!!.hostContext.capabilityClient.prepare("host.media.audio_ort")
+            as? com.bilab.plugin.api.model.CapabilityPrepareResult.Failed
+        assertNotNull(x86Prep)
+        assertEquals(
+            com.bilab.plugin.api.model.PluginCapabilityFailureReason.PREPARING,
+            x86Prep!!.reason
+        )
+        runtimeX86.unloadAll()
+    }
+
+    @Test
+    fun extractVerifiedNativeLibrariesReturnsNullForNullBlankOrUnsupportedAbi() {
+        val signerFixture = createEcdsaSigner("official-ext-abi")
+        val registry = TrustedSignerRegistry(listOf(signerFixture.signer))
+        val elf64 = TestElf16KbBuilder.buildElf64(16384L)
+        val manifestObj = org.json.JSONObject()
+            .put("id", "com.bilab.plugin.v1ext")
+            .put("versionCode", 1)
+            .put("versionName", "1.0.0")
+            .put("displayName", "V1 Native Ext")
+            .put("tier", PluginTier.SIGNED_CODE.name)
+            .put("minApiLevel", 1)
+            .put("maxApiLevel", 1)
+            .put("minHostVersionCode", 9000000L)
+            .put("maxHostVersionCode", 9999999L)
+            .put(
+                "permissions",
+                org.json.JSONArray(listOf(PluginPermission.L3_NATIVE_OR_PRIVILEGED.name))
+            )
+            .put("entryClass", Wave4MainOnlyPlugin::class.java.name)
+            .put("publicKeySha256", signerFixture.signer.publicKeySha256)
+        val unsigned = linkedMapOf(
+            BilpPackageVerifier.ENTRY_MANIFEST to manifestObj.toString().toByteArray(Charsets.UTF_8),
+            "classes.dex" to MINIMAL_DEX_BYTES,
+            "lib/arm64-v8a/libort.so" to elf64
+        )
+        val sigJson = PluginSignatureVerifier.signPayloadSha256(
+            payloadSha256 = BilpPackageVerifier.computeSignableDigest(unsigned),
+            keyId = signerFixture.signer.keyId,
+            algorithm = signerFixture.signer.algorithm,
+            privateKey = signerFixture.privateKey,
+            publicKeySha256 = signerFixture.signer.publicKeySha256
+        ).toByteArray(Charsets.UTF_8)
+        val pkgBytes = TestZipBuilder.buildZipBytes(
+            LinkedHashMap(unsigned).apply { put(BilpPackageVerifier.ENTRY_SIGNATURE, sigJson) }
+        )
+        val bundle = BilpPackageVerifier.verify(pkgBytes, HOST_VERSION, registry)
+        val extRoot = tempFolder.newFolder("extract_abi_filter")
+
+        org.junit.Assert.assertNull(TierCPluginRuntime.extractVerifiedNativeLibraries(bundle.manifest, pkgBytes, extRoot, null))
+        org.junit.Assert.assertNull(TierCPluginRuntime.extractVerifiedNativeLibraries(bundle.manifest, pkgBytes, extRoot, "   "))
+        org.junit.Assert.assertNull(TierCPluginRuntime.extractVerifiedNativeLibraries(bundle.manifest, pkgBytes, extRoot, "x86_64"))
+        assertNotNull(TierCPluginRuntime.extractVerifiedNativeLibraries(bundle.manifest, pkgBytes, extRoot, "arm64-v8a"))
+    }
+
     private fun buildElf32(pageAlign: Long = 4096L): ByteArray {
         val totalSize = 52 + 32
         val bytes = ByteArray(totalSize)
@@ -730,6 +978,27 @@ internal class Wave4DualProcessPlugin : BilPlugin {
         permissions = setOf(PluginPermission.L2_ADAPT_AND_HOOK),
         entryClass = Wave4DualProcessPlugin::class.java.name,
         targetProcesses = setOf(PluginProcessScope.MAIN, PluginProcessScope.IJK_SERVICE)
+    )
+
+    override fun onLoad(host: PluginHostContext): PluginSession = SimpleWave4Session(manifest.id)
+}
+
+internal class Wave4NativeCapPlugin : BilPlugin {
+    override val manifest: PluginManifest = PluginManifest(
+        id = "com.bilab.plugin.nativecap",
+        versionCode = 1,
+        versionName = "1.0.0",
+        displayName = "Native Cap Plugin",
+        tier = PluginTier.SIGNED_CODE,
+        permissions = setOf(PluginPermission.L2_ADAPT_AND_HOOK, PluginPermission.L3_NATIVE_OR_PRIVILEGED),
+        entryClass = Wave4NativeCapPlugin::class.java.name,
+        requires = listOf(
+            PluginCapabilityRequirement(
+                capabilityId = "host.media.audio_ort",
+                versionRange = CapabilityVersionRange(1, 1),
+                accessMode = PluginCapabilityAccessMode.OBSERVE
+            )
+        )
     )
 
     override fun onLoad(host: PluginHostContext): PluginSession = SimpleWave4Session(manifest.id)

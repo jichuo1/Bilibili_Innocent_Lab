@@ -4,6 +4,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPackageBudget
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.GitHubEndpoint
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.GitHubTransport
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.isAllowedHttpsUrl
+import com.bilab.plugin.api.model.PluginApiVersion
 import com.bilab.plugin.api.model.PluginManifest
 import org.json.JSONArray
 import org.json.JSONObject
@@ -120,9 +121,7 @@ internal data class OfficialPluginCatalogEntry(
     fun isHostCompatible(hostVersionCode: Long, apiLevel: Int): Boolean {
         if (hostVersionCode < minHostVersionCode) return false
         if (maxHostVersionCode != null && hostVersionCode > maxHostVersionCode) return false
-        if (apiLevel < minApiLevel) return false
-        if (maxApiLevel != null && apiLevel > maxApiLevel) return false
-        return true
+        return PluginApiVersion.supportsRange(minApiLevel, maxApiLevel ?: Int.MAX_VALUE, apiLevel)
     }
 }
 

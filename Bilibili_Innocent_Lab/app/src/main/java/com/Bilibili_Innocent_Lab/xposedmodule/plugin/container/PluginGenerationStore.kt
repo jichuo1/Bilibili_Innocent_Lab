@@ -245,6 +245,9 @@ internal class PluginGenerationStore(
                 .put("targetEnabled", entry.targetEnabled)
                 .put("targetRelativePackagePath", entry.targetRelativePackagePath)
                 .put("createdAtMs", entry.createdAtMs)
+            entry.grantAdded?.let { obj.put("grantAdded", it) }
+            entry.rotationPredecessor?.let { obj.put("rotationPredecessor", it) }
+            entry.minimumSafeVersion?.let { obj.put("minimumSafeVersion", it) }
             entry.previousActiveGeneration?.let { obj.put("previousActiveGeneration", it) }
             entry.previousPackageSha256?.let {
                 obj.put("previousPackageSha256", PluginStoreSupport.normalizeSha256Strict(it, "previousPackageSha256"))
@@ -282,6 +285,11 @@ internal class PluginGenerationStore(
                 ),
                 targetEnabled = PluginStoreSupport.reqBoolean(obj, "targetEnabled"),
                 targetRelativePackagePath = relPath,
+                grantAdded = if (obj.has("grantAdded")) PluginStoreSupport.reqBoolean(obj, "grantAdded") else null,
+                rotationPredecessor = PluginStoreSupport.normalizeNullableSha256Strict(
+                    PluginStoreSupport.optNullableString(obj, "rotationPredecessor"), "rotationPredecessor"
+                ),
+                minimumSafeVersion = if (obj.has("minimumSafeVersion")) PluginStoreSupport.reqInt(obj, "minimumSafeVersion") else null,
                 createdAtMs = PluginStoreSupport.optLong(obj, "createdAtMs", 0L)
             )
         }

@@ -423,6 +423,7 @@ internal class PluginRepository(
                 targetPackageSha256 = bundle.packageSha256,
                 targetEnabled = nextEnabled,
                 targetRelativePackagePath = targetRecord.relativePackagePath,
+                grantAdded = options.autoGrantUpgradePermissions,
                 createdAtMs = System.currentTimeMillis()
             )
             generationStore.writeJournal(journalEntry)
@@ -619,6 +620,9 @@ internal class PluginRepository(
             targetPackageSha256 = bundle.packageSha256,
             targetEnabled = nextEnabled,
             targetRelativePackagePath = relPath,
+            grantAdded = options.autoGrantUpgradePermissions,
+            rotationPredecessor = bundle.verifiedRotationProof?.previousPublicKeySha256,
+            minimumSafeVersion = bundle.verifiedRotationProof?.minSafeVersionCode,
             createdAtMs = System.currentTimeMillis()
         )
         generationStore.writeJournal(journalEntry)
@@ -831,6 +835,14 @@ internal class PluginRepository(
                 entries = current.entries.map { if (it.pluginId == updated.pluginId) updated else it }
             )
         )
+    }
+
+    fun needsAuthorizationToEnable(pluginId: String): Boolean = withRepoLock(createLockDir = false) {
+        if (!isValidPluginId(pluginId)) return@withRepoLock false
+        recoverPendingJournalLocked()
+        val entry = readIndexDocumentStrictLocked().entries.firstOrNull { it.pluginId == pluginId }
+            ?: return@withRepoLock false
+        entry.quarantineReason == null && !isAdmissionBlockedLocked(entry) && !hasRequiredGrantLocked(entry)
     }
 
     private fun isAdmissionBlockedLocked(entry: PluginIndexEntry): Boolean =
@@ -1156,6 +1168,26 @@ internal class PluginRepository(
         resolveVerifiedEntryFileLocked(entry)
     }
 
+    fun verifiedSettingsSchema(
+        pluginId: String,
+        digest: String,
+        hostVersionCode: Long,
+        apiLevel: Int = PluginApiVersion.CURRENT_API_LEVEL
+    ): com.bilab.plugin.api.model.PluginSettingSchema? = runCatching {
+        exportablePackageFile(pluginId)
+            ?.takeIf { (entry, _) -> entry.packageSha256 == digest }
+            ?.let { (_, file) ->
+                BilpPackageVerifier.verify(
+                    packageFile = file,
+                    hostVersionCode = hostVersionCode,
+                    signerRegistry = signerRegistry,
+                    apiLevel = apiLevel,
+                    allowExternalSelfSigned = allowExternalSelfSigned,
+                    revokedSignerSha256 = currentRevokedSigners()
+                ).takeIf { it.packageSha256 == digest }?.settingsSchema
+            }
+    }.getOrNull()
+
     fun exportablePackageFile(pluginId: String): Pair<PluginIndexEntry, File>? = withRepoLock(createLockDir = false) {
         if (!isValidPluginId(pluginId)) return@withRepoLock null
         val doc = readIndexDocumentStrictLocked()
@@ -1256,14 +1288,7 @@ internal class PluginRepository(
             )
         }
         val existingSigner = existing.publicKeySha256?.lowercase(Locale.ROOT)
-        val incomingSigner = incoming.verifiedPublicKeySha256?.lowercase(Locale.ROOT)
-        val validRotationContinuity = incoming.verifiedRotationProof?.let { proof ->
-            existingSigner != null &&
-                proof.previousPublicKeySha256.equals(existingSigner, ignoreCase = true) &&
-                proof.newPublicKeySha256.equals(incomingSigner, ignoreCase = true) &&
-                incoming.manifest.versionCode >= proof.minSafeVersionCode
-        } == true
-        if (existingSigner != incomingSigner && !validRotationContinuity && !allowIdentityMigration) {
+        if (!incoming.continuesSigner(existingSigner) && !allowIdentityMigration) {
             throw PluginInstallRejectedException(
                 PluginInstallRejectReason.SIGNER_MISMATCH,
                 "Signer continuity broken for '$pluginId'"
@@ -1436,6 +1461,8 @@ internal class PluginRepository(
             } else {
                 slot
             }
+            replayCommittedGrant(journal, activeEntry)
+            journal.minimumSafeVersion?.let { revocationStore.raiseMinSafeVersion(journal.pluginId, it) }
             revocationStore.recordSeenVersion(journal.pluginId, journal.targetVersionCode)
             pruneUnreferencedImmutablePackagesLocked(journal.pluginId, syncedSlot)
             deleteLegacyFlatFileIfPresentLocked(journal.pluginId)
@@ -1444,6 +1471,21 @@ internal class PluginRepository(
             pruneUnreferencedImmutablePackagesLocked(journal.pluginId, slot)
         }
         generationStore.clearJournal()
+    }
+
+    private fun replayCommittedGrant(journal: PluginActivationJournalEntry, entry: PluginIndexEntry) {
+        if (grantStore.grantFor(entry.pluginId)?.packageSha256 == entry.packageSha256) return
+        if (journal.action == PluginInstallAction.INSTALLED) {
+            if (entry.enabled) grantStore.recordGrant(entry.pluginId, entry.versionCode, entry.packageSha256,
+                entry.tier, entry.publicKeySha256, entry.permissions)
+            return
+        }
+        val grantAdded = journal.grantAdded ?: false
+        val manifest = PluginManifest(id = entry.pluginId, versionCode = entry.versionCode,
+            versionName = entry.versionName, displayName = entry.pluginId, tier = entry.tier,
+            permissions = entry.permissions)
+        grantStore.applyUpgradeGrant(manifest, entry.packageSha256, entry.publicKeySha256,
+            grantAdded = grantAdded, trustedPreviousSignerSha256 = journal.rotationPredecessor)
     }
 
     private inline fun <T> withRepoLock(createLockDir: Boolean, block: () -> T): T = repoLock.withLock {

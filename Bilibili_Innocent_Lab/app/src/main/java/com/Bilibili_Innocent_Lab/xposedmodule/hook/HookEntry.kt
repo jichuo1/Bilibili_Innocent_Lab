@@ -45,6 +45,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.HookExceptionPolicy
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ModernHookLog
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ModernHookRuntime
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.HostPluginCoordinator
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.HostPluginPackageCache
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ModernMemberHookCreator
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.BlockUpdateFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.BlockComponentLibraryFeatureInstaller
@@ -780,6 +781,9 @@ class HookEntry : XposedModule() {
                         logVerbose = hookConfig.getString(PREF_LOG_LEVEL, LOG_LEVEL_COMPLETE) != LOG_LEVEL_MINIMAL
                         RoamingCompatHook.configure(logEnabled, logVerbose, modernRuntime)
                         val attachedContext = authorizationContext.applicationContext ?: authorizationContext
+                        if (prefs.getString(RemoteHookConfigContract.KEY_PLUGIN_INDEX_DIGEST, "").isNullOrBlank()) {
+                            HostPluginPackageCache.cleanIfUnused(attachedContext)
+                        }
                         val subprocessEnv = HookEnvironment(
                             processName = processName,
                             classLoader = biliClassLoader,
@@ -983,6 +987,7 @@ class HookEntry : XposedModule() {
                         logError("mine_snapshot_query_receiver", "[BIL] $message")
                     }
                 )
+                hostPlugins.onHostAdaptation(hostAdaptResult)
                 HostRuntimeDiagnosticsBridge.publishAdaptation(hostAdaptResult)
             }
 
@@ -1470,6 +1475,9 @@ class HookEntry : XposedModule() {
             )
 
             val sharedPluginPipeline = hostPlugins.prepareContentPipeline()
+            if (sharedPluginPipeline == null) {
+                HostPluginPackageCache.cleanIfUnused(attachedContext)
+            }
 
             featureInstallCoordinator.installAll(
                 listOf(
@@ -2265,10 +2273,14 @@ class HookEntry : XposedModule() {
                             rawTextWords = prefs.getString(FeaturePreferences.COMMENT_FISH_TEXT_WORDS, "").orEmpty(),
                             rawWhitelist = prefs.getString(FeaturePreferences.COMMENT_FISH_WHITELIST, "").orEmpty(),
                             protectHighLevel = prefs.getBoolean(FeaturePreferences.COMMENT_FISH_PROTECT_HIGH_LEVEL, true),
-                            strongMode = prefs.getBoolean(FeaturePreferences.COMMENT_FISH_STRONG_MODE, false)
+                            strongMode = prefs.getBoolean(FeaturePreferences.COMMENT_FISH_STRONG_MODE, false),
+                            engineModeId = prefs.getString(FeaturePreferences.COMMENT_FISH_ENGINE_MODE, "").orEmpty(),
+                            builtInRuleId = prefs.getString(FeaturePreferences.COMMENT_FISH_BUILT_IN_RULE, "").orEmpty()
                         ),
                         kmpGrpcWireEngine = hostAdaptResult?.kmpGrpcWireEngine,
-                        pluginPipeline = sharedPluginPipeline
+                        pluginPipeline = sharedPluginPipeline,
+                        hostCodeCacheDir = attachedContext.codeCacheDir,
+                        suppressionRegistry = hostPlugins.featureSuppressionRegistry()
                     )
                 )
             )

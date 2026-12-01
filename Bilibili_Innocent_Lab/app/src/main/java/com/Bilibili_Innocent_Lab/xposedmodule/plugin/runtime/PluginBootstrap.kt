@@ -7,6 +7,9 @@ import android.os.ParcelFileDescriptor
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.audio.AudioSpeechProviderBridge
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.audio.BilpAudioOrtPluginProvider
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.audio.OFFICIAL_AUDIO_ORT_PLUGIN_ID
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.BilpCommentClassifierPluginProvider
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CommentClassifierProviderBridge
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.OFFICIAL_COMMENT_CLASSIFIER_PLUGIN_ID
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.BilpRifePluginProvider
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameInterpolationProviderBridge
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.OFFICIAL_RIFE_PLUGIN_ID
@@ -60,6 +63,7 @@ import java.util.Collections
 import java.util.Locale
 
 internal interface PluginPackageSource {
+    fun prepareCache(root: File, entries: List<PluginIndexEntry>) {}
     fun fetchIndexJson(): String?
     fun fetchPackageBytes(entry: PluginIndexEntry): ByteArray?
     fun fetchPackageFile(entry: PluginIndexEntry, cacheDir: File): File? = null
@@ -160,6 +164,8 @@ internal class ProviderPluginPackageSource(
             }
         }
     }
+
+    override fun prepareCache(root: File, entries: List<PluginIndexEntry>) = HostPluginPackageCache.prepare(context, root, entries)
 
     override fun fetchIndexJson(): String? =
         querySingleStringColumn(
@@ -333,6 +339,22 @@ internal object PluginBootstrap {
                         }
                     }
                 }
+                OFFICIAL_COMMENT_CLASSIFIER_PLUGIN_ID -> {
+                    val provider = BilpCommentClassifierPluginProvider(
+                        bundle = bundle,
+                        packageFile = packageFile,
+                        pluginCacheRoot = File(cacheDir, "media_cache"),
+                        enabled = true,
+                        enforcePinnedOrtSpec = true
+                    )
+                    CommentClassifierProviderBridge.install(provider)
+                    AutoCloseable {
+                        if (CommentClassifierProviderBridge.activeProvider() === provider) {
+                            CommentClassifierProviderBridge.install(null)
+                        }
+                        provider.releaseIfIdle()
+                    }
+                }
                 else -> null
             }
         }
@@ -403,6 +425,11 @@ internal object PluginBootstrap {
             )
         }
 
+        if (cacheDir != null) {
+            HostThreadGuard.run("plugin.bootstrap.prepare_cache") {
+                source.prepareCache(cacheDir, indexDoc.entries)
+            }
+        }
         val settingsSnapshot = StartupTrace.measure("plugin.settings.fetch") {
             val settingsJson = HostThreadGuard.call("plugin.bootstrap.fetch_settings", null) {
                 source.fetchSettingsJson()

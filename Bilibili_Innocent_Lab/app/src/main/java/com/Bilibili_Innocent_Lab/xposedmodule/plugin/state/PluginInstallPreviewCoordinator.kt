@@ -8,6 +8,8 @@ import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.PluginIndexEntry
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.PluginRepository
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.TrustedSignerRegistry
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.VerifiedBilpBundle
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginBundledLibraryDetector
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ModuleNativeLoader
 import com.bilab.plugin.api.model.PluginApiVersion
 import com.bilab.plugin.api.model.PluginCapabilityRequirement
 import com.bilab.plugin.api.model.PluginPermission
@@ -41,7 +43,10 @@ internal data class PluginInstallPreview(
     val conflictFeatureIds: Set<String>,
     val requiresIdentityMigration: Boolean,
     val blockedReason: PluginInstallRejectReason?,
-    val blockedDetail: String?
+    val blockedDetail: String?,
+    val sharedDedupLibraries: List<String> = emptyList(),
+    val estimatedDedupSavedBytes: Long = 0L,
+    val conflictingNativeLibraries: List<String> = emptyList()
 )
 
 /**
@@ -51,13 +56,19 @@ internal data class PluginInstallPreview(
  */
 internal object PluginInstallPreviewCoordinator {
 
+    private val SUPPORTED_PREVIEW_ABIS = setOf("arm64-v8a", "armeabi-v7a")
+
+    private fun defaultPreviewAbiFilter(): String? =
+        ModuleNativeLoader.runtimeAbi()?.takeIf { it in SUPPORTED_PREVIEW_ABIS }
+
     fun inspectPackageBytes(
         packageBytes: ByteArray,
         hostVersionCode: Long,
         repo: PluginRepository,
         signerRegistry: TrustedSignerRegistry = TrustedSignerRegistry(),
         allowExternalSelfSigned: Boolean = false,
-        apiLevel: Int = PluginApiVersion.CURRENT_API_LEVEL
+        apiLevel: Int = PluginApiVersion.CURRENT_API_LEVEL,
+        abiFilter: String? = defaultPreviewAbiFilter()
     ): Result<PluginInstallPreview> = runCatching {
         val bundle = BilpPackageVerifier.verify(
             packageBytes = packageBytes,
@@ -66,7 +77,12 @@ internal object PluginInstallPreviewCoordinator {
             apiLevel = apiLevel,
             allowExternalSelfSigned = allowExternalSelfSigned
         )
-        buildPreview(bundle, repo)
+        buildPreview(
+            bundle = bundle,
+            repo = repo,
+            packageBytes = packageBytes,
+            abiFilter = abiFilter
+        )
     }
 
     fun inspectPackageFile(
@@ -75,7 +91,8 @@ internal object PluginInstallPreviewCoordinator {
         repo: PluginRepository,
         signerRegistry: TrustedSignerRegistry = TrustedSignerRegistry(),
         allowExternalSelfSigned: Boolean = false,
-        apiLevel: Int = PluginApiVersion.CURRENT_API_LEVEL
+        apiLevel: Int = PluginApiVersion.CURRENT_API_LEVEL,
+        abiFilter: String? = defaultPreviewAbiFilter()
     ): Result<PluginInstallPreview> = runCatching {
         val bundle = BilpPackageVerifier.verify(
             packageFile = packageFile,
@@ -84,7 +101,12 @@ internal object PluginInstallPreviewCoordinator {
             apiLevel = apiLevel,
             allowExternalSelfSigned = allowExternalSelfSigned
         )
-        buildPreview(bundle, repo)
+        buildPreview(
+            bundle = bundle,
+            repo = repo,
+            packageFile = packageFile,
+            abiFilter = abiFilter
+        )
     }
 
     fun commitReviewedInstall(
@@ -151,7 +173,10 @@ internal object PluginInstallPreviewCoordinator {
 
     private fun buildPreview(
         bundle: VerifiedBilpBundle,
-        repo: PluginRepository
+        repo: PluginRepository,
+        packageFile: File? = null,
+        packageBytes: ByteArray? = null,
+        abiFilter: String? = defaultPreviewAbiFilter()
     ): PluginInstallPreview {
         val manifest = bundle.manifest
         val pluginId = manifest.id
@@ -160,7 +185,7 @@ internal object PluginInstallPreviewCoordinator {
         val existing: PluginIndexEntry? = indexDoc.entries.firstOrNull { it.pluginId == pluginId }
         val existingGrant = repo.grantStore().grantFor(pluginId) ?: PluginRepository.legacyGrantFor(existing)
         val diff = if (existing != null) {
-            PluginGrantStore.computeUpgradeDiff(existingGrant, manifest, verifiedSigner)
+            PluginGrantStore.computeUpgradeDiff(existingGrant, manifest, verifiedSigner, bundle.verifiedRotationProof?.previousPublicKeySha256)
         } else {
             null
         }
@@ -191,7 +216,7 @@ internal object PluginInstallPreviewCoordinator {
                     blockedReason = PluginInstallRejectReason.TIER_MISMATCH
                     blockedDetail = "Tier changed from ${existing.tier} to ${manifest.tier}"
                 }
-                existingSigner != verifiedSigner -> {
+                !bundle.continuesSigner(existingSigner) -> {
                     requiresMigration = true
                     blockedReason = PluginInstallRejectReason.SIGNER_MISMATCH
                     blockedDetail = "Signer continuity changed"
@@ -208,9 +233,20 @@ internal object PluginInstallPreviewCoordinator {
         val conflictFeatures = CoreFeatureConflictCatalog.allSpecs()
             .filter { spec ->
                 spec.mode != FeatureSuspensionMode.FORBIDDEN &&
-                    spec.familyKeys.any { it in requestedFamilies }
+                    (spec.familyKeys.any { it in requestedFamilies } ||
+                        (bundle.trustOrigin == PluginTrustOrigin.OFFICIAL_SIGNED &&
+                            manifest.id == CoreFeatureConflictCatalog.COMMENT_CLASSIFIER_PLUGIN_ID &&
+                            manifest.requires.any { !it.optional && it.capabilityId == spec.takeoverCapabilityId }))
             }
             .mapTo(linkedSetOf()) { it.featureId }
+
+        val libImpact = PluginBundledLibraryDetector.previewImpact(
+            candidateBundle = bundle,
+            candidatePackageFile = packageFile,
+            candidatePackageBytes = packageBytes,
+            repo = repo,
+            abiFilter = abiFilter
+        )
 
         return PluginInstallPreview(
             pluginId = pluginId,
@@ -232,7 +268,10 @@ internal object PluginInstallPreviewCoordinator {
             conflictFeatureIds = conflictFeatures,
             requiresIdentityMigration = requiresMigration,
             blockedReason = blockedReason,
-            blockedDetail = blockedDetail
+            blockedDetail = blockedDetail,
+            sharedDedupLibraries = libImpact.sharedDedupGroups.map { it.soName }.distinct(),
+            estimatedDedupSavedBytes = libImpact.estimatedSavedBytes,
+            conflictingNativeLibraries = libImpact.conflictGroups.map { "${it.soName} (${it.abi})" }.distinct()
         )
     }
 }

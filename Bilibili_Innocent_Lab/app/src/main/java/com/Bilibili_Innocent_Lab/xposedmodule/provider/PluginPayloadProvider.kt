@@ -11,9 +11,11 @@ import android.os.Process
 import androidx.core.net.toUri
 import com.Bilibili_Innocent_Lab.xposedmodule.BuildConfig
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.HookEntry
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CommentClassifierModelCatalog
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.PluginIndexCodec
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.PluginIndexDocument
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.PluginRepository
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.store.CommentClassifierModelStore
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostCallerIdentityVerifier
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.terms.UserTermsConsentStore
 import com.bilab.core.settings.PluginSettingKeySpace
@@ -34,17 +36,23 @@ class PluginPayloadProvider : ContentProvider() {
         const val PATH_INDEX = "plugin_index"
         const val PATH_PACKAGE = "plugin_package"
         const val PATH_SETTINGS = "plugin_settings"
+        const val PATH_COMMENT_MODEL_INDEX = "comment_model_index"
+        const val PATH_COMMENT_MODEL = "comment_model"
         const val PARAM_PLUGIN_ID = "id"
+        const val PARAM_MODEL_ID = "id"
 
         const val COLUMN_INDEX_JSON = "index_json"
         const val COLUMN_INDEX_DIGEST = "index_digest"
         const val COLUMN_REVISION = "revision"
         const val COLUMN_SETTINGS_JSON = "settings_json"
-        const val SETTINGS_PREFS_NAME = "plugin_settings"
+        const val COLUMN_MODEL_INDEX_JSON = "model_index_json"
+        const val SETTINGS_PREFS_NAME = "plugin_settings_v2"
 
         val INDEX_URI: Uri = "content://$AUTHORITY/$PATH_INDEX".toUri()
         val PACKAGE_URI: Uri = "content://$AUTHORITY/$PATH_PACKAGE".toUri()
         val SETTINGS_URI: Uri = "content://$AUTHORITY/$PATH_SETTINGS".toUri()
+        val COMMENT_MODEL_INDEX_URI: Uri = "content://$AUTHORITY/$PATH_COMMENT_MODEL_INDEX".toUri()
+        val COMMENT_MODEL_URI: Uri = "content://$AUTHORITY/$PATH_COMMENT_MODEL".toUri()
     }
 
     override fun onCreate(): Boolean = true
@@ -61,10 +69,23 @@ class PluginPayloadProvider : ContentProvider() {
         val pathSegments = uri.pathSegments
         val isIndexQuery = pathSegments == listOf(PATH_INDEX)
         val isSettingsQuery = pathSegments == listOf(PATH_SETTINGS)
-        if (!isIndexQuery && !isSettingsQuery) return null
+        val isCommentModelIndexQuery = pathSegments == listOf(PATH_COMMENT_MODEL_INDEX)
+        if (!isIndexQuery && !isSettingsQuery && !isCommentModelIndexQuery) return null
 
         val providerContext = context ?: return null
         val authorized = isHookAuthorized()
+
+        if (isCommentModelIndexQuery) {
+            val json = if (authorized) {
+                runCatching { CommentClassifierModelStore.fromContext(providerContext).exportIndexJson() }
+                    .getOrElse { "{}" }
+            } else {
+                "{}"
+            }
+            return MatrixCursor(arrayOf(COLUMN_MODEL_INDEX_JSON)).apply {
+                addRow(arrayOf<Any?>(json))
+            }
+        }
 
         if (isSettingsQuery) {
             val rawPluginId = uri.getQueryParameter(PARAM_PLUGIN_ID)
@@ -99,19 +120,37 @@ class PluginPayloadProvider : ContentProvider() {
         uri.authority != AUTHORITY -> null
         uri.pathSegments == listOf(PATH_INDEX) -> "application/json"
         uri.pathSegments == listOf(PATH_SETTINGS) -> "application/json"
+        uri.pathSegments == listOf(PATH_COMMENT_MODEL_INDEX) -> "application/json"
         uri.pathSegments == listOf(PATH_PACKAGE) -> "application/octet-stream"
+        uri.pathSegments == listOf(PATH_COMMENT_MODEL) -> "application/zip"
         else -> null
     }
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor? {
-        if (uri.authority != AUTHORITY || uri.pathSegments != listOf(PATH_PACKAGE)) return null
+        if (uri.authority != AUTHORITY) return null
+        val segments = uri.pathSegments
+        val isPluginPackage = segments == listOf(PATH_PACKAGE)
+        val isCommentModel = segments == listOf(PATH_COMMENT_MODEL)
+        if (!isPluginPackage && !isCommentModel) return null
         enforceTrustedCaller()
-        if (mode != "r") throw SecurityException("Plugin packages are read-only")
+        if (mode != "r") throw SecurityException("Plugin packages and models are read-only")
         if (!isHookAuthorized()) throw FileNotFoundException("Plugin delivery is not authorized")
+        val providerContext = context ?: return null
+        if (isCommentModel) {
+            val modelId = uri.getQueryParameter(PARAM_MODEL_ID)
+                ?.takeIf { CommentClassifierModelCatalog.isValidModelId(it) && !it.contains("..") }
+                ?: return null
+            val store = CommentClassifierModelStore.fromContext(providerContext)
+            val modelFile = store.installedModelFile(modelId) ?: return null
+            val canonicalModelsDir = store.modelsDir.canonicalFile.toPath()
+            if (modelFile.canonicalFile.toPath().parent != canonicalModelsDir) {
+                throw SecurityException("Comment model path escaped store directory")
+            }
+            return ParcelFileDescriptor.open(modelFile, ParcelFileDescriptor.MODE_READ_ONLY)
+        }
         val pluginId = uri.getQueryParameter(PARAM_PLUGIN_ID)
             ?.takeIf { PluginManifest.ID_REGEX.matches(it) && !it.contains("..") }
             ?: return null
-        val providerContext = context ?: return null
         val repo = PluginRepository.fromContext(providerContext)
         val packageFile = runCatching { repo.verifiedPackageFile(pluginId) }.getOrNull() ?: return null
         val canonicalPackagesDir = repo.packagesDirectory().canonicalFile.toPath()
@@ -165,6 +204,7 @@ class PluginPayloadProvider : ContentProvider() {
         providerContext: android.content.Context,
         pluginIdFilter: String?
     ): String = runCatching {
+        com.Bilibili_Innocent_Lab.xposedmodule.plugin.settings.ensureLegacyPluginSettingsMigrated(providerContext)
         val prefs = providerContext.getSharedPreferences(
             SETTINGS_PREFS_NAME,
             android.content.Context.MODE_PRIVATE

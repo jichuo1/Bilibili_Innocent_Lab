@@ -68,7 +68,15 @@ internal data class VerifiedBilpBundle(
     val formatVersion: Int = 1,
     val payloadIndex: BilpPayloadIndex? = null,
     val verifiedRotationProof: BilpKeyRotationProof? = null
-)
+) {
+    fun continuesSigner(previous: String?): Boolean =
+        previous.equals(verifiedPublicKeySha256, ignoreCase = true) ||
+            (previous != null && verifiedRotationProof?.let { proof ->
+                proof.previousPublicKeySha256.equals(previous, ignoreCase = true) &&
+                    proof.newPublicKeySha256.equals(verifiedPublicKeySha256, ignoreCase = true) &&
+                    manifest.versionCode >= proof.minSafeVersionCode
+            } == true)
+}
 
 /**
  * `.bilp` 容器验证异常，携带着明确的隔离原因 [reason]。
@@ -345,7 +353,7 @@ internal object BilpPackageVerifier {
             )
         }
 
-        if (apiLevel !in manifest.minApiLevel..manifest.maxApiLevel) {
+        if (!PluginApiVersion.supportsRange(manifest.minApiLevel, manifest.maxApiLevel, apiLevel)) {
             throw BilpVerifyException(
                 PluginQuarantineReason.API_LEVEL_INCOMPATIBLE,
                 "Plugin '${manifest.id}' requires API level ${manifest.minApiLevel}..${manifest.maxApiLevel}, current=$apiLevel"

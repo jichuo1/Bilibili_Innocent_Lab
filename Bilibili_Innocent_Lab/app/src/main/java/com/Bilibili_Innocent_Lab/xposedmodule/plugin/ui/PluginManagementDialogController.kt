@@ -22,6 +22,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.RadioButton
@@ -44,8 +45,10 @@ import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.PluginRepository
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.diagnostics.PluginDiagnosticEntry
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.diagnostics.PluginRuntimeDiagnosticsSnapshot
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.diagnostics.PluginRuntimeStatus
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.BundledLibraryAuditReport
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.FileBootLedgerStore
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginBootLedger
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginBundledLibraryDetector
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.settings.PluginSettingsStore
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.settings.SharedPreferencesPluginPreferenceBackend
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginGenerationState
@@ -148,6 +151,8 @@ internal interface PluginModalHost {
             notifyPositionChanged = ::notifyPreparedSkinPositionChanged,
             onDismissCleanup = onDismissCleanup,
             onRequestDismiss = { onRequestDismiss() },
+            morphAnchor = anchor,
+            coversVisibleDialog = coverBounds?.isValid == true,
             installScrollStretch = { target ->
                 installModalScrollStretch(target) {
                     dialog.isShowing && !activity.isFinishing && !activity.isDestroyed
@@ -161,6 +166,7 @@ internal interface PluginModalHost {
         container: View,
         afterDismiss: () -> Unit = {}
     ) {
+        if (ModalPresenter.tryDismissAnchored(dialog, afterDismiss = afterDismiss)) return
         ModalPresenter.dismissCentered(
             dialog = dialog,
             container = container,
@@ -178,7 +184,10 @@ internal data class PluginOverviewSummary(
     val quarantinedCount: Int,
     val totalFaults: Int,
     val totalHooks: Int,
-    val liveConnected: Boolean
+    val liveConnected: Boolean,
+    val dedupedLibraryCount: Int = 0,
+    val dedupSavedBytes: Long = 0L,
+    val nativeConflictCount: Int = 0
 )
 
 internal data class PluginPermissionItem(
@@ -304,7 +313,8 @@ internal object PluginManagementDialogController {
         val items: List<PluginDisplayItem>,
         val orphanRuntimeEntries: List<PluginDiagnosticEntry>,
         val snapshot: PluginRuntimeDiagnosticsSnapshot?,
-        val groups: List<PluginGroup>
+        val groups: List<PluginGroup>,
+        val libraryAudit: BundledLibraryAuditReport? = null
     )
 
     fun entryCardTitle(context: Context): String = uiLang(context).managerTitle
@@ -328,6 +338,7 @@ internal object PluginManagementDialogController {
         val appContext = context.applicationContext ?: context
         runCatching {
             ioWorker.execute {
+                com.Bilibili_Innocent_Lab.xposedmodule.plugin.settings.ensureLegacyPluginSettingsMigrated(appContext)
                 val repo = PluginRepository.fromContext(appContext, allowExternalSelfSigned = true)
                 val entries = runCatching { repo.exportIndexDocument().entries }.getOrDefault(emptyList())
                 val bootLedger = createModuleBootLedger(appContext)
@@ -347,6 +358,11 @@ internal object PluginManagementDialogController {
                         quarantinedIds.add(runtime.pluginId)
                     }
                 }
+                val runtimeAbi = ModuleNativeLoader.runtimeAbi()
+                    ?.takeIf { it == "arm64-v8a" || it == "armeabi-v7a" }
+                val libraryAudit = runCatching {
+                    PluginBundledLibraryDetector.auditRepository(repo, abiFilter = runtimeAbi)
+                }.getOrNull()
                 val summary = PluginOverviewSummary(
                     installedCount = entries.size,
                     enabledCount = entries.count { it.enabled && it.quarantineReason == null },
@@ -354,7 +370,10 @@ internal object PluginManagementDialogController {
                     quarantinedCount = quarantinedIds.size,
                     totalFaults = diagnosticsSnapshot?.plugins?.sumOf { it.faultCount } ?: 0,
                     totalHooks = diagnosticsSnapshot?.plugins?.sumOf { it.hookCount } ?: 0,
-                    liveConnected = diagnosticsSnapshot != null
+                    liveConnected = diagnosticsSnapshot != null,
+                    dedupedLibraryCount = libraryAudit?.deduplicableGroups?.size ?: 0,
+                    dedupSavedBytes = libraryAudit?.totalEstimatedSavedBytes ?: 0L,
+                    nativeConflictCount = libraryAudit?.conflictGroups?.size ?: 0
                 )
                 mainHandler.post { callback(summary) }
             }
@@ -942,7 +961,18 @@ internal object PluginManagementDialogController {
         val orphans = diagnosticsSnapshot?.plugins?.filterNot { it.pluginId in knownIds }.orEmpty()
         val groups = if (includeGroups) runCatching { PluginGroupStore.fromContext(appContext).readGroups() }
             .getOrDefault(emptyList()) else emptyList()
-        return LoadedCatalogState(items = items, orphanRuntimeEntries = orphans, snapshot = diagnosticsSnapshot, groups = groups)
+        val runtimeAbi = ModuleNativeLoader.runtimeAbi()
+            ?.takeIf { it == "arm64-v8a" || it == "armeabi-v7a" }
+        val libraryAudit = runCatching {
+            PluginBundledLibraryDetector.auditRepository(repo, abiFilter = runtimeAbi)
+        }.getOrNull()
+        return LoadedCatalogState(
+            items = items,
+            orphanRuntimeEntries = orphans,
+            snapshot = diagnosticsSnapshot,
+            groups = groups,
+            libraryAudit = libraryAudit
+        )
     }
 
     private fun renderLoadedList(
@@ -990,6 +1020,26 @@ internal object PluginManagementDialogController {
             ),
             matchWrap().apply { topMargin = (8 * density).toInt() }
         )
+
+        val audit = state.libraryAudit
+        if (audit != null && (audit.deduplicableGroups.isNotEmpty() || audit.conflictGroups.isNotEmpty())) {
+            val auditBannerText = lang.formatSharedLibraryAuditBanner(audit)
+            val auditTone = if (audit.conflictGroups.isNotEmpty()) {
+                DiagnosticStatusTone.ATTENTION
+            } else {
+                DiagnosticStatusTone.INFO
+            }
+            bodyContainer.addView(
+                buildNoticeBanner(
+                    activity = activity,
+                    text = auditBannerText,
+                    tone = auditTone,
+                    darkTheme = darkTheme,
+                    density = density
+                ),
+                matchWrap().apply { topMargin = (8 * density).toInt() }
+            )
+        }
 
         val quarantineRows = session?.takeIf { it.isEmbedded && it.generation == generation }?.let {
             bodyContainer.addView(
@@ -1412,35 +1462,8 @@ internal object PluginManagementDialogController {
                         tone = DiagnosticStatusTone.INFO,
                         darkTheme = darkTheme,
                         density = density
-                    ) {
-                        val session = activeListSession
-                        val openSettings = {
-                            showSettingsDialog(
-                                host = host,
-                                item = item,
-                                schema = schema,
-                                diagnosticsSnapshot = session?.latestDiagnostics ?: snapshot,
-                                pendingRestartNotice = session?.pendingRestartNotice == true,
-                                embedded = session?.isEmbedded == true,
-                                highlightPluginId = session?.highlightPluginId,
-                                returnAnchor = session?.anchorRef?.get(),
-                                returnMorphAnchorBounds = session?.morphAnchorBounds,
-                                returnCoverBounds = session?.coverBounds,
-                                returnOnDismissed = session?.onDismissed
-                            )
-                        }
-                        if (session?.isEmbedded == true || dialog == null) {
-                            openSettings()
-                        } else {
-                            val containerView = outerContainer ?: dialog.window?.decorView
-                            session?.transitioningToChild = true
-                            if (containerView != null) {
-                                dismissModal(host, dialog, containerView) { openSettings() }
-                            } else {
-                                dialog.dismiss()
-                                openSettings()
-                            }
-                        }
+                    ) { button ->
+                        openSettingsDialog(host, item, schema, generation, button, dialog, outerContainer)
                     },
                     wrapWrap().apply { if (hasPrecedingAction) marginStart = (8 * density).toInt() }
                 )
@@ -1555,26 +1578,127 @@ internal object PluginManagementDialogController {
         val appContext = activity.applicationContext ?: activity
         val lang = uiLang(activity)
         val entry = item.entry
-        fun finish(result: PluginRepository.ToggleResult, rejection: String? = null) {
+
+        fun showToggleResult(result: PluginRepository.ToggleResult, rejection: String?) {
+            val message = when (result) {
+                PluginRepository.ToggleResult.APPLIED -> lang.toggleSavedToast
+                PluginRepository.ToggleResult.QUARANTINED -> lang.toggleQuarantinedToast
+                else -> rejection ?: lang.toggleRejectedToast
+            }
+            val duration = if (result == PluginRepository.ToggleResult.APPLIED) Toast.LENGTH_SHORT else Toast.LENGTH_LONG
+            Toast.makeText(activity, message, duration).show()
+        }
+
+        fun finishInline(result: PluginRepository.ToggleResult, rejection: String? = null) {
             if (!isSessionLive(generation, host)) return
             if (result != PluginRepository.ToggleResult.APPLIED) {
                 onRollback()
-                val message = if (result == PluginRepository.ToggleResult.QUARANTINED) {
-                    lang.toggleQuarantinedToast
-                } else {
-                    rejection ?: lang.toggleRejectedToast
-                }
-                Toast.makeText(activity, message, Toast.LENGTH_LONG).show()
+                showToggleResult(result, rejection)
                 return
             }
             activeListSession?.pendingRestartNotice = true
-            Toast.makeText(activity, lang.toggleSavedToast, Toast.LENGTH_SHORT).show()
+            showToggleResult(result, rejection)
             reloadListInto(
-                host, dialog, outerContainer, bodyContainer, generation,
-                activeListSession?.latestDiagnostics ?: diagnosticsSnapshot,
+                host = host,
+                dialog = dialog,
+                outerContainer = outerContainer,
+                bodyContainer = bodyContainer,
+                generation = generation,
+                diagnosticsSnapshot = activeListSession?.latestDiagnostics ?: diagnosticsSnapshot,
                 pendingRestartNotice = true
             )
         }
+
+        fun promptAuthorization() {
+            val currentSession = activeListSession
+            val isEmbedded = currentSession?.isEmbedded == true || dialog == null
+            val pendingRestart = currentSession?.pendingRestartNotice == true
+            val highlight = currentSession?.highlightPluginId
+            val returnAnchor = currentSession?.anchorRef?.get()
+            val returnMorphBounds = currentSession?.morphAnchorBounds
+            val returnCoverBounds = currentSession?.coverBounds
+            val returnOnDismissed = currentSession?.onDismissed
+
+            fun reopenModal(restart: Boolean) {
+                if (!activity.isFinishing && !activity.isDestroyed) {
+                    show(
+                        host = host,
+                        diagnosticsSnapshot = currentSession?.latestDiagnostics ?: diagnosticsSnapshot,
+                        pendingRestartNotice = restart,
+                        highlightPluginId = highlight,
+                        anchor = returnAnchor,
+                        morphAnchorBounds = returnMorphBounds,
+                        coverBounds = returnCoverBounds,
+                        onDismissed = returnOnDismissed
+                    )
+                }
+            }
+
+            fun runAuthorize(onComplete: (PluginRepository.ToggleResult, String?) -> Unit) {
+                runCatching {
+                    ioWorker.execute {
+                        val authorized = runCatching {
+                            val repo = PluginRepository.fromContext(appContext, allowExternalSelfSigned = true)
+                            repo.authorizeAndEnable(
+                                pluginId = entry.pluginId,
+                                hostVersionCode = resolveHostVersionCode(appContext),
+                                expectedPackageSha256 = entry.packageSha256
+                            ).getOrThrow()
+                            syncRemotePluginDigest(appContext, repo)
+                        }
+                        mainHandler.post {
+                            val rejection = (authorized.exceptionOrNull() as? BilpVerifyException)
+                                ?.reason?.let(lang::quarantineReason)
+                            val result = if (authorized.isSuccess) PluginRepository.ToggleResult.APPLIED
+                                else PluginRepository.ToggleResult.REJECTED
+                            onComplete(result, rejection)
+                        }
+                    }
+                }.onFailure {
+                    mainHandler.post { onComplete(PluginRepository.ToggleResult.REJECTED, null) }
+                }
+            }
+
+            val showConfirm = {
+                PluginInstallPreviewDialog.confirmInstalledPermissions(
+                    host = host,
+                    displayName = item.displayName,
+                    entry = entry,
+                    onCancel = {
+                        if (isEmbedded) {
+                            if (isSessionLive(generation, host)) onRollback()
+                        } else {
+                            reopenModal(pendingRestart)
+                        }
+                    },
+                    onConfirm = {
+                        runAuthorize { result, rejection ->
+                            if (isEmbedded) {
+                                finishInline(result, rejection)
+                            } else if (!activity.isFinishing && !activity.isDestroyed) {
+                                showToggleResult(result, rejection)
+                                reopenModal(result == PluginRepository.ToggleResult.APPLIED || pendingRestart)
+                            }
+                        }
+                    },
+                    coverBounds = if (isEmbedded) null else returnCoverBounds
+                )
+            }
+
+            if (isEmbedded) {
+                showConfirm()
+            } else {
+                val containerView = outerContainer ?: dialog.window?.decorView
+                currentSession?.transitioningToChild = true
+                if (containerView != null) {
+                    dismissModal(host, dialog, containerView) { showConfirm() }
+                } else {
+                    dialog.dismiss()
+                    showConfirm()
+                }
+            }
+        }
+
         runCatching {
             ioWorker.execute {
                 val result = runCatching {
@@ -1585,47 +1709,15 @@ internal object PluginManagementDialogController {
                 }.getOrDefault(PluginRepository.ToggleResult.REJECTED)
                 mainHandler.post {
                     if (!isSessionLive(generation, host)) return@post
-                    if (result != PluginRepository.ToggleResult.AUTHORIZATION_REQUIRED) {
-                        finish(result)
-                        return@post
+                    if (result == PluginRepository.ToggleResult.AUTHORIZATION_REQUIRED) {
+                        promptAuthorization()
+                    } else {
+                        finishInline(result)
                     }
-                    PluginInstallPreviewDialog.confirmInstalledPermissions(
-                        host = host,
-                        entry = entry,
-                        displayName = item.displayName,
-                        parentDialog = dialog,
-                        onCancel = onRollback,
-                        onConfirm = {
-                            if (isSessionLive(generation, host)) {
-                                runCatching {
-                                    ioWorker.execute {
-                                        val authorized = runCatching {
-                                            val repo = PluginRepository.fromContext(appContext, allowExternalSelfSigned = true)
-                                            repo.authorizeAndEnable(
-                                                pluginId = entry.pluginId,
-                                                hostVersionCode = resolveHostVersionCode(appContext),
-                                                expectedPackageSha256 = entry.packageSha256
-                                            ).getOrThrow()
-                                            syncRemotePluginDigest(appContext, repo)
-                                        }
-                                        mainHandler.post {
-                                            val rejection = (authorized.exceptionOrNull() as? BilpVerifyException)
-                                                ?.reason?.let(lang::quarantineReason)
-                                            finish(
-                                                if (authorized.isSuccess) PluginRepository.ToggleResult.APPLIED
-                                                else PluginRepository.ToggleResult.REJECTED,
-                                                rejection
-                                            )
-                                        }
-                                    }
-                                }.onFailure { finish(PluginRepository.ToggleResult.REJECTED) }
-                            }
-                        }
-                    )
                 }
             }
         }.onFailure {
-            mainHandler.post { finish(PluginRepository.ToggleResult.REJECTED) }
+            mainHandler.post { finishInline(PluginRepository.ToggleResult.REJECTED) }
         }
     }
 
@@ -1644,6 +1736,7 @@ internal object PluginManagementDialogController {
         runCatching {
             ioWorker.execute {
                 val clearResult = runCatching {
+                    com.Bilibili_Innocent_Lab.xposedmodule.plugin.settings.ensureLegacyPluginSettingsMigrated(appContext)
                     val repo = PluginRepository.fromContext(appContext, allowExternalSelfSigned = true)
                     val cleared = repo.clearFaultQuarantine(
                         pluginId = entry.pluginId,
@@ -1691,6 +1784,7 @@ internal object PluginManagementDialogController {
         val appContext = context.applicationContext ?: context
         runCatching {
             ioWorker.execute {
+                com.Bilibili_Innocent_Lab.xposedmodule.plugin.settings.ensureLegacyPluginSettingsMigrated(appContext)
                 val base = appContext.noBackupFilesDir ?: appContext.filesDir
                 val repo = PluginRepository(
                     rootDir = File(base, "bilab_plugins"),
@@ -1721,6 +1815,7 @@ internal object PluginManagementDialogController {
         val appContext = context.applicationContext ?: context
         runCatching {
             ioWorker.execute {
+                com.Bilibili_Innocent_Lab.xposedmodule.plugin.settings.ensureLegacyPluginSettingsMigrated(appContext)
                 val base = appContext.noBackupFilesDir ?: appContext.filesDir
                 val repo = PluginRepository(
                     rootDir = File(base, "bilab_plugins"),
@@ -1772,6 +1867,7 @@ internal object PluginManagementDialogController {
         val appContext = context.applicationContext ?: context
         runCatching {
             ioWorker.execute {
+                com.Bilibili_Innocent_Lab.xposedmodule.plugin.settings.ensureLegacyPluginSettingsMigrated(appContext)
                 val repo = PluginRepository.fromContext(appContext, allowExternalSelfSigned = true)
                 val res = repo.rollbackToPreviousGood(
                     pluginId = pluginId,
@@ -1804,6 +1900,7 @@ internal object PluginManagementDialogController {
         val appContext = context.applicationContext ?: context
         runCatching {
             ioWorker.execute {
+                com.Bilibili_Innocent_Lab.xposedmodule.plugin.settings.ensureLegacyPluginSettingsMigrated(appContext)
                 val repo = PluginRepository.fromContext(appContext, allowExternalSelfSigned = true)
                 val res = runCatching {
                     val removed = uninstallConfirmedPackage(repo, pluginId, expectedPackageSha256)
@@ -2649,7 +2746,8 @@ internal object PluginManagementDialogController {
         val appContext = context.applicationContext ?: context
         runCatching {
             ioWorker.execute {
-                val repo = PluginRepository.fromContext(appContext)
+                com.Bilibili_Innocent_Lab.xposedmodule.plugin.settings.ensureLegacyPluginSettingsMigrated(appContext)
+                val repo = PluginRepository.fromContext(appContext, allowExternalSelfSigned = true)
                 val store = PluginSettingsStore(
                     SharedPreferencesPluginPreferenceBackend(
                         appContext.getSharedPreferences(PluginPayloadProvider.SETTINGS_PREFS_NAME, Context.MODE_PRIVATE)
@@ -2659,7 +2757,8 @@ internal object PluginManagementDialogController {
                     repo = repo,
                     settingsStore = store,
                     destFile = destFile,
-                    pluginIds = pluginIds
+                    pluginIds = pluginIds,
+                    hostVersionCode = resolveHostVersionCode(appContext)
                 )
                 mainHandler.post { callback(res) }
             }
@@ -2691,6 +2790,7 @@ internal object PluginManagementDialogController {
         val appContext = context.applicationContext ?: context
         runCatching {
             ioWorker.execute {
+                com.Bilibili_Innocent_Lab.xposedmodule.plugin.settings.ensureLegacyPluginSettingsMigrated(appContext)
                 val base = appContext.noBackupFilesDir ?: appContext.filesDir
                 val repo = PluginRepository(
                     rootDir = File(base, "bilab_plugins"),
@@ -2717,27 +2817,57 @@ internal object PluginManagementDialogController {
         }
     }
 
-    private fun showSettingsDialog(
+    private fun openSettingsDialog(
         host: PluginModalHost,
         item: PluginDisplayItem,
         schema: PluginSettingSchema,
-        diagnosticsSnapshot: PluginRuntimeDiagnosticsSnapshot?,
-        pendingRestartNotice: Boolean,
-        embedded: Boolean = false,
-        highlightPluginId: String? = null,
-        returnAnchor: View? = null,
-        returnMorphAnchorBounds: SettingsBackupMotionRect? = null,
-        returnCoverBounds: SettingsBackupMotionRect? = null,
-        returnOnDismissed: (() -> Unit)? = null
+        listGeneration: Long,
+        anchor: View,
+        parentDialog: Dialog?,
+        parentContainer: View?
+    ) {
+        if (!isSessionLive(listGeneration, host) || host.currentActiveDialog() !== parentDialog) return
+        val request = settingsDialogGeneration.incrementAndGet()
+        val activity = host.activity
+        val appContext = activity.applicationContext ?: activity
+        ioWorker.execute {
+            val controls = runCatching {
+                com.Bilibili_Innocent_Lab.xposedmodule.plugin.settings.ensureLegacyPluginSettingsMigrated(appContext)
+                val store = PluginSettingsStore(
+                    SharedPreferencesPluginPreferenceBackend(
+                        appContext.getSharedPreferences(PluginPayloadProvider.SETTINGS_PREFS_NAME, Context.MODE_PRIVATE)
+                    )
+                )
+                DeclarativePluginSettingsRenderer.render(schema, store)
+            }
+            mainHandler.post {
+                if (settingsDialogGeneration.get() != request || !isSessionLive(listGeneration, host) ||
+                    host.currentActiveDialog() !== parentDialog || !anchor.isAttachedToWindow || !anchor.isShown
+                ) return@post
+                val fields = controls.getOrElse {
+                    Toast.makeText(activity, uiLang(activity).settingsLoadFailed, Toast.LENGTH_SHORT).show()
+                    return@post
+                }
+                val cover = if (parentDialog == null) null else {
+                    ModalPresenter.surfaceBounds(parentDialog, parentContainer ?: return@post) ?: return@post
+                }
+                showSettingsDialog(host, item, fields, anchor, parentDialog, cover)
+            }
+        }
+    }
+
+    private fun showSettingsDialog(
+        host: PluginModalHost,
+        item: PluginDisplayItem,
+        controls: List<DeclarativeSettingControl>,
+        anchor: View,
+        parentDialog: Dialog?,
+        coverBounds: SettingsBackupMotionRect?
     ) {
         val activity = host.activity
-        if (activity.isFinishing || activity.isDestroyed) return
-
-        val generation = settingsDialogGeneration.incrementAndGet()
         val lang = uiLang(activity)
         val density = activity.resources.displayMetrics.density
         val darkTheme = activity.resources.configuration.isUiInNightMode
-        val activeCover = if (embedded) null else returnCoverBounds?.takeIf { it.isValid }
         val dialog = Dialog(activity)
         val container = createModalContainer(host, density)
 
@@ -2759,9 +2889,23 @@ internal object PluginManagementDialogController {
 
         val fieldsContainer = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
         }
-        renderLoadingBody(activity, fieldsContainer, lang, density)
-
+        if (controls.isEmpty()) {
+            fieldsContainer.addView(TextView(activity).apply {
+                text = lang.noSettingsFields
+                setTextColor(activity.getColor(R.color.colorTextDark))
+                textSize = 14f
+            }, matchWrap())
+        } else {
+            controls.forEachIndexed { index, control ->
+                fieldsContainer.addView(
+                    renderDeclarativeControl(host, control, lang, density, darkTheme),
+                    matchWrap().apply { if (index > 0) topMargin = (10 * density).toInt() }
+                )
+            }
+        }
         val scrollMaxH = AdaptiveWindowLayout.modalScrollMaxHeightPx(
             activity.usableWindowSizePx().second,
             density,
@@ -2769,104 +2913,46 @@ internal object PluginManagementDialogController {
             windowFraction = 0.56f,
             minFloorDp = 150
         )
-        val scroll = MaxHeightScrollView(activity, scrollMaxH).apply {
-            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+        // The decorated inline page owns the four corners. Lumen clips this surface around the scroll host.
+        val scrollSurface = FrameLayout(activity).apply {
+            background = RecipeDrawable.forView(this, transparent14Recipe)
+            val inset = (4 * density).toInt()
+            setPadding(inset, inset, inset, inset)
+            clipChildren = false
             clipToPadding = false
-            addView(fieldsContainer, ViewGroup.LayoutParams(matchParent, wrapContent))
+            addView(MaxHeightScrollView(activity, scrollMaxH).apply {
+                overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+                clipToPadding = false
+                addView(fieldsContainer, ViewGroup.LayoutParams(matchParent, wrapContent))
+            }, FrameLayout.LayoutParams(matchParent, wrapContent))
         }
-        container.addView(scroll, matchWrap().apply { topMargin = (12 * density).toInt() })
-
-        if (activeCover != null) {
-            container.addView(View(activity), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        container.addView(scrollSurface, matchWrap().apply { topMargin = (12 * density).toInt() })
+        if (coverBounds != null) {
+            container.addView(View(activity), LinearLayout.LayoutParams(matchParent, 0, 1f))
         }
 
-        var returningToList = false
+        val closeSettings = { dismissModal(host, dialog, container) }
         val buttonRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            addView(modalButton(host, lang.doneAction, filled = true, onClick = closeSettings), wrapWrap())
         }
-        if (!embedded) {
-            buttonRow.addView(
-                modalButton(host, lang.backAction, filled = false) {
-                    returningToList = true
-                    dismissModal(host, dialog, container) {
-                        show(
-                            host = host,
-                            diagnosticsSnapshot = diagnosticsSnapshot,
-                            pendingRestartNotice = pendingRestartNotice,
-                            highlightPluginId = highlightPluginId,
-                            anchor = returnAnchor,
-                            morphAnchorBounds = returnMorphAnchorBounds,
-                            coverBounds = activeCover,
-                            onDismissed = returnOnDismissed
-                        )
-                    }
-                }
-            )
-        }
-        buttonRow.addView(
-            modalButton(host, lang.doneAction, filled = true) {
-                dismissModal(host, dialog, container)
-            },
-            wrapWrap().apply { if (!embedded) marginStart = (10 * density).toInt() }
-        )
         container.addView(buttonRow, matchWrap().apply { topMargin = (16 * density).toInt() })
 
         host.onActiveDialogChanged(dialog)
         host.presentModal(
             dialog = dialog,
             container = container,
-            coverBounds = activeCover,
+            anchor = anchor,
+            coverBounds = coverBounds,
             onDismissCleanup = {
-                if (host.currentActiveDialog() === dialog) {
-                    host.onActiveDialogChanged(null)
-                }
-                if (!embedded && !returningToList) {
-                    returnOnDismissed?.invoke()
+                val active = host.currentActiveDialog()
+                if (active === dialog || active === parentDialog) {
+                    host.onActiveDialogChanged(parentDialog?.takeIf(Dialog::isShowing))
                 }
             },
-            onRequestDismiss = {
-                dismissModal(host, dialog, container)
-            }
+            onRequestDismiss = closeSettings
         )
-
-        val appContext = activity.applicationContext ?: activity
-        runCatching {
-            ioWorker.execute {
-                val store = PluginSettingsStore(
-                    SharedPreferencesPluginPreferenceBackend(
-                        appContext.getSharedPreferences(PluginPayloadProvider.SETTINGS_PREFS_NAME, Context.MODE_PRIVATE)
-                    )
-                )
-                val controls = DeclarativePluginSettingsRenderer.render(schema, store)
-                mainHandler.post {
-                    if (settingsDialogGeneration.get() != generation ||
-                        activity.isFinishing ||
-                        activity.isDestroyed ||
-                        !dialog.isShowing
-                    ) {
-                        return@post
-                    }
-                    fieldsContainer.removeAllViews()
-                    if (controls.isEmpty()) {
-                        fieldsContainer.addView(TextView(activity).apply {
-                            text = lang.noSettingsFields
-                            setTextColor(activity.getColor(R.color.colorTextDark))
-                            textSize = 14f
-                        }, matchWrap())
-                    } else {
-                        controls.forEachIndexed { index, control ->
-                            fieldsContainer.addView(
-                                renderDeclarativeControl(host, control, lang, density, darkTheme),
-                                matchWrap().apply { if (index > 0) topMargin = (10 * density).toInt() }
-                            )
-                        }
-                    }
-                    host.stylePreparedSkinControls(fieldsContainer)
-                    host.notifyPreparedSkinPositionChanged()
-                }
-            }
-        }
     }
 
     private fun renderDeclarativeControl(
@@ -3606,6 +3692,12 @@ internal object PluginManagementDialogController {
     private val matchParent = ViewGroup.LayoutParams.MATCH_PARENT
     private val wrapContent = ViewGroup.LayoutParams.WRAP_CONTENT
 
+    private fun formatByteSize(bytes: Long): String = when {
+        bytes >= 1024L * 1024L -> String.format(Locale.ROOT, "%.1f MB", bytes / (1024.0 * 1024.0))
+        bytes >= 1024L -> String.format(Locale.ROOT, "%.0f KB", bytes / 1024.0)
+        else -> "$bytes B"
+    }
+
     private fun uiLang(context: Context): PluginUiStrings {
         val locales = context.resources.configuration.locales
         val locale = if (locales.isEmpty) Locale.getDefault() else locales[0]
@@ -3652,6 +3744,7 @@ internal object PluginManagementDialogController {
         val settingApplied: String
         val invalidIntegerInput: String
         val settingsUnavailableUntrusted: String
+        val settingsLoadFailed: String
         val toggleSavedToast: String
         val toggleRejectedToast: String
         val toggleQuarantinedToast: String
@@ -3699,6 +3792,7 @@ internal object PluginManagementDialogController {
         fun quarantineReason(reason: PluginQuarantineReason): String
         fun quarantineManagement(count: Int): String
         fun formatSummary(summary: PluginOverviewSummary?): String
+        fun formatSharedLibraryAuditBanner(audit: BundledLibraryAuditReport): String
         fun installSuccessEnabledToast(name: String): String
         fun installSuccessDisabledToast(name: String): String
         fun uninstallConfirmMessage(name: String, pluginId: String): String
@@ -3738,6 +3832,7 @@ internal object PluginManagementDialogController {
             override val settingApplied = "已保存"
             override val invalidIntegerInput = "请输入有效的整数"
             override val settingsUnavailableUntrusted = "包未通过完整性校验，已禁止读取配置表单"
+            override val settingsLoadFailed = "读取插件设置失败"
             override val toggleSavedToast = "插件状态已更新，请重启宿主应用使其生效"
             override val toggleRejectedToast = "未能更改插件状态，请刷新后重试"
             override val toggleQuarantinedToast = "该插件已隔离，请在隔离管理中查看原因"
@@ -3819,7 +3914,29 @@ internal object PluginManagementDialogController {
                     "实时宿主未连接"
                 }
                 val quarantinePart = if (summary.quarantinedCount > 0) " · 已隔离 ${summary.quarantinedCount}" else ""
-                return "已安装 ${summary.installedCount}（已启用 ${summary.enabledCount}）· $hostPart$quarantinePart"
+                val dedupPart = if (summary.dedupedLibraryCount > 0) {
+                    " · 共享去重 ${summary.dedupedLibraryCount} 项（省 ${formatByteSize(summary.dedupSavedBytes)}）"
+                } else {
+                    ""
+                }
+                val conflictPart = if (summary.nativeConflictCount > 0) {
+                    " · 原生冲突 ${summary.nativeConflictCount} 项"
+                } else {
+                    ""
+                }
+                return "已安装 ${summary.installedCount}（已启用 ${summary.enabledCount}）· $hostPart$quarantinePart$dedupPart$conflictPart"
+            }
+
+            override fun formatSharedLibraryAuditBanner(audit: BundledLibraryAuditReport): String = buildString {
+                if (audit.deduplicableGroups.isNotEmpty()) {
+                    val libs = audit.deduplicableGroups.joinToString("、") { it.soName }
+                    append("已检测到共享附带库并自动去重归并调用路径：$libs（共节省 ${formatByteSize(audit.totalEstimatedSavedBytes)}）")
+                }
+                if (audit.conflictGroups.isNotEmpty()) {
+                    if (isNotEmpty()) append('\n')
+                    val conflicts = audit.conflictGroups.joinToString("、") { "${it.soName}(${it.abi})" }
+                    append("原生库版本冲突警告：$conflicts（同进程无法同时加载不同哈希版本）")
+                }
             }
 
             override fun installSuccessEnabledToast(name: String) =
@@ -3877,6 +3994,7 @@ internal object PluginManagementDialogController {
             override val settingApplied = "已儲存"
             override val invalidIntegerInput = "請輸入有效的整數"
             override val settingsUnavailableUntrusted = "套件未通過完整性驗證，已禁止讀取設定表單"
+            override val settingsLoadFailed = "讀取外掛程式設定失敗"
             override val toggleSavedToast = "外掛程式狀態已更新，請重啟宿主應用程式生效"
             override val toggleRejectedToast = "無法變更外掛程式狀態，請重新整理後再試一次"
             override val toggleQuarantinedToast = "此外掛程式已隔離，請在隔離管理中查看原因"
@@ -3958,7 +4076,29 @@ internal object PluginManagementDialogController {
                     "即時宿主未連線"
                 }
                 val quarantinePart = if (summary.quarantinedCount > 0) " · 已隔離 ${summary.quarantinedCount}" else ""
-                return "已安裝 ${summary.installedCount}（已啟用 ${summary.enabledCount}）· $hostPart$quarantinePart"
+                val dedupPart = if (summary.dedupedLibraryCount > 0) {
+                    " · 共用去重 ${summary.dedupedLibraryCount} 項（省 ${formatByteSize(summary.dedupSavedBytes)}）"
+                } else {
+                    ""
+                }
+                val conflictPart = if (summary.nativeConflictCount > 0) {
+                    " · 原生衝突 ${summary.nativeConflictCount} 項"
+                } else {
+                    ""
+                }
+                return "已安裝 ${summary.installedCount}（已啟用 ${summary.enabledCount}）· $hostPart$quarantinePart$dedupPart$conflictPart"
+            }
+
+            override fun formatSharedLibraryAuditBanner(audit: BundledLibraryAuditReport): String = buildString {
+                if (audit.deduplicableGroups.isNotEmpty()) {
+                    val libs = audit.deduplicableGroups.joinToString("、") { it.soName }
+                    append("已偵測到共用附帶程式庫並自動去重歸併呼叫路徑：$libs（共節省 ${formatByteSize(audit.totalEstimatedSavedBytes)}）")
+                }
+                if (audit.conflictGroups.isNotEmpty()) {
+                    if (isNotEmpty()) append('\n')
+                    val conflicts = audit.conflictGroups.joinToString("、") { "${it.soName}(${it.abi})" }
+                    append("原生程式庫版本衝突警告：$conflicts（同處理程序無法同時載入不同雜湊版本）")
+                }
             }
 
             override fun installSuccessEnabledToast(name: String) =
@@ -4016,6 +4156,7 @@ internal object PluginManagementDialogController {
             override val settingApplied = "Saved"
             override val invalidIntegerInput = "Enter a valid integer"
             override val settingsUnavailableUntrusted = "Settings unavailable: package failed integrity verification"
+            override val settingsLoadFailed = "Unable to load plugin settings"
             override val toggleSavedToast = "Updated. Restart Bilibili to apply plugin state"
             override val toggleRejectedToast = "Couldn't change the plugin state. Refresh and try again"
             override val toggleQuarantinedToast = "Plugin is quarantined. Open Quarantine Management for details"
@@ -4097,7 +4238,29 @@ internal object PluginManagementDialogController {
                     "Live host offline"
                 }
                 val quarantinePart = if (summary.quarantinedCount > 0) " · Quarantined ${summary.quarantinedCount}" else ""
-                return "Installed ${summary.installedCount} (Enabled ${summary.enabledCount}) · $hostPart$quarantinePart"
+                val dedupPart = if (summary.dedupedLibraryCount > 0) {
+                    " · Deduped ${summary.dedupedLibraryCount} lib(s) (${formatByteSize(summary.dedupSavedBytes)} saved)"
+                } else {
+                    ""
+                }
+                val conflictPart = if (summary.nativeConflictCount > 0) {
+                    " · Native conflicts ${summary.nativeConflictCount}"
+                } else {
+                    ""
+                }
+                return "Installed ${summary.installedCount} (Enabled ${summary.enabledCount}) · $hostPart$quarantinePart$dedupPart$conflictPart"
+            }
+
+            override fun formatSharedLibraryAuditBanner(audit: BundledLibraryAuditReport): String = buildString {
+                if (audit.deduplicableGroups.isNotEmpty()) {
+                    val libs = audit.deduplicableGroups.joinToString(", ") { it.soName }
+                    append("Detected shared bundled libraries with auto-dedup & merged runtime call paths: $libs (${formatByteSize(audit.totalEstimatedSavedBytes)} saved)")
+                }
+                if (audit.conflictGroups.isNotEmpty()) {
+                    if (isNotEmpty()) append('\n')
+                    val conflicts = audit.conflictGroups.joinToString(", ") { "${it.soName} (${it.abi})" }
+                    append("Native library version conflict warning: $conflicts (different hashes cannot coexist in one process)")
+                }
             }
 
             override fun installSuccessEnabledToast(name: String) =

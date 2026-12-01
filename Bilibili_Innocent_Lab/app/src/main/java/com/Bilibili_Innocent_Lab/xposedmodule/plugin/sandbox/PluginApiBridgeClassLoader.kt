@@ -157,6 +157,18 @@ internal class PluginApiBridgeClassLoader(
     override fun findResources(name: String): Enumeration<URL> = Collections.emptyEnumeration()
 
     companion object {
+        internal fun unwrapClassDescriptor(rawName: String): String? = unwrapClassName(rawName)
+
+        internal fun isBlockedClass(rawName: String): Boolean {
+            val unwrapped = unwrapClassName(rawName) ?: return true
+            return isBlockedClassName(unwrapped)
+        }
+
+        internal fun isBlockedResource(rawName: String): Boolean {
+            val normalized = normalizeResourceName(rawName) ?: return true
+            return isBlockedResourceName(normalized)
+        }
+
         private val BLOCKED_CLASS_PREFIXES = listOf(
             "com.Bilibili_Innocent_Lab.",
             "io.github.libxposed.",

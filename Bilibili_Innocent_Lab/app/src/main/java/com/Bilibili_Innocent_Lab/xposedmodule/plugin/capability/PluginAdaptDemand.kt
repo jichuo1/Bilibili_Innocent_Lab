@@ -119,7 +119,8 @@ internal object PluginPreflight {
         candidates: List<PluginPreflightCandidate>,
         processScope: PluginProcessScope = PluginProcessScope.MAIN,
         coreConfigRevision: Long = 0L,
-        pluginIndexDigest: String = ""
+        pluginIndexDigest: String = "",
+        supportsWireExtensions: Boolean = false
     ): PluginPreflightResult {
         if (candidates.isEmpty()) return PluginPreflightResult.EMPTY
 
@@ -152,7 +153,13 @@ internal object PluginPreflight {
             var fatalFailure: PluginCapabilityFailureReason? = null
 
             for (req in candidate.requires) {
-                val failure = validateRequirement(req, candidate.tier, grantedClosure, processScope)
+                val failure = validateRequirement(
+                    req = req,
+                    tier = candidate.tier,
+                    grantedClosure = grantedClosure,
+                    processScope = processScope,
+                    supportsWireExtensions = supportsWireExtensions
+                )
                 if (failure != null) {
                     rejectedForPlugin[req.capabilityId] = failure
                     if (!req.optional && fatalFailure == null) {
@@ -224,11 +231,12 @@ internal object PluginPreflight {
         )
     }
 
-    private fun validateRequirement(
+    fun validateRequirement(
         req: PluginCapabilityRequirement,
         tier: PluginTier,
         grantedClosure: Set<PluginPermission>,
-        processScope: PluginProcessScope
+        processScope: PluginProcessScope,
+        supportsWireExtensions: Boolean = false
     ): PluginCapabilityFailureReason? {
         val spec = HostCapabilityCatalog.spec(req.capabilityId)
             ?: return PluginCapabilityFailureReason.HOST_POINT_MISSING
@@ -249,6 +257,9 @@ internal object PluginPreflight {
         }
         if (spec.descriptor.requiredPermission !in grantedClosure) {
             return PluginCapabilityFailureReason.PERMISSION_DENIED
+        }
+        if (req.capabilityId == "host.wire.grpc" && !supportsWireExtensions) {
+            return PluginCapabilityFailureReason.HOST_POINT_MISSING
         }
         return null
     }

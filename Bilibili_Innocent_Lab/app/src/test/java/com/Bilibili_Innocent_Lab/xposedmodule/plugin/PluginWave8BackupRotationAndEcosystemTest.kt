@@ -93,6 +93,11 @@ class PluginWave8BackupRotationAndEcosystemTest {
                 BilpPackageVerifier.ENTRY_KEY_ROTATION to BilpKeyRotationVerifier.encodeJson(proof).toByteArray(Charsets.UTF_8)
             )
         )
+        val preview = com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginInstallPreviewCoordinator
+            .inspectPackageBytes(v2Bytes, HOST_VERSION, repo, registry).getOrThrow()
+        assertNull(preview.blockedReason)
+        assertFalse(preview.requiresIdentityMigration)
+        assertEquals(false, preview.permissionDiff?.requiresReauthorization)
         val v2Install = repo.installWithPolicy(
             packageBytes = v2Bytes,
             hostVersionCode = HOST_VERSION,
@@ -274,7 +279,6 @@ class PluginWave8BackupRotationAndEcosystemTest {
                 )
             )
         )
-        srcSettings.registerSchema(schemaA)
 
         // 1. Export original .bilp and check exact digest match
         val exportedOriginal = File(tempFolder.root, "alpha_original.bilp")
@@ -288,8 +292,14 @@ class PluginWave8BackupRotationAndEcosystemTest {
             repo = srcRepo,
             settingsStore = srcSettings,
             destFile = bakFile,
-            schemasByPlugin = mapOf(idA to schemaA)
+            hostVersionCode = HOST_VERSION
         ).getOrThrow()
+        java.util.zip.ZipFile(bakFile).use { zip ->
+            val entry = zip.getEntry(bakManifest.plugins.single { it.pluginId == idA }.settingsEntryName)
+            val json = zip.getInputStream(entry).bufferedReader().use { it.readText() }
+            assertFalse(json.contains("local_only"))
+            assertTrue(json.contains("plg.$idA.clean"))
+        }
         assertEquals(2, bakManifest.plugins.size)
         val inspection = PluginBackupManager.inspectBackupArchive(bakFile).getOrThrow()
         assertTrue(inspection.zipEntries.none { it.name.contains("grant") || it.name.contains("revocation") })
@@ -307,8 +317,7 @@ class PluginWave8BackupRotationAndEcosystemTest {
             archiveFile = bakFile,
             repo = dstRepo,
             settingsStore = dstSettings,
-            hostVersionCode = HOST_VERSION,
-            schemasByPlugin = mapOf(idA to schemaA)
+            hostVersionCode = HOST_VERSION
         ).getOrThrow()
 
         val itemA = report.items.first { it.pluginId == idA }
@@ -324,6 +333,10 @@ class PluginWave8BackupRotationAndEcosystemTest {
         assertTrue(dstRepo.revocationStore().readDocument().revokedPlugins.containsKey(idB))
         assertEquals(true, dstSettings.getBoolean(idA, "plg.$idA.clean", false))
         assertEquals("", dstSettings.getString(idA, "plg.$idA.secret", ""))
+
+        assertTrue(dstRepo.authorizeAndEnable(idA, HOST_VERSION).isSuccess)
+        PluginBackupManager.restoreBackupArchive(bakFile, dstRepo, dstSettings, HOST_VERSION).getOrThrow()
+        assertFalse(dstRepo.exportIndexDocument().entries.single { it.pluginId == idA }.enabled)
 
         // 4. Attempting to restore an older backup onto a repo with newer version v5 is blocked as DOWNGRADE_REJECTED
         val newerRepo = PluginRepository(
@@ -350,6 +363,279 @@ class PluginWave8BackupRotationAndEcosystemTest {
         assertEquals(BackupRestorePluginStatus.BLOCKED, downA.status)
         assertEquals(PluginInstallRejectReason.DOWNGRADE_REJECTED, downA.rejectReason)
         assertEquals(5, newerRepo.exportIndexDocument().entries.first { it.pluginId == idA }.versionCode)
+    }
+
+    @Test
+    fun pendingJournalRecoveryReplaysCommittedGrantRotationAndMinSafeVersion() {
+        val root = tempFolder.newFolder("wave8_journal_replay")
+        val oldSigner = createEcdsaSigner("w8-j-old")
+        val newSigner = createEcdsaSigner("w8-j-new")
+        val registry = TrustedSignerRegistry(listOf(oldSigner.signer, newSigner.signer))
+        val repo = PluginRepository(
+            rootDir = root,
+            signerRegistry = registry,
+            enforcePosixPermissions = false
+        )
+        val pluginId = "com.bilab.wave8.journal"
+        val v1Bytes = buildDeclarativeSignedBilp(
+            pluginId = pluginId,
+            versionCode = 1,
+            signer = oldSigner.signer,
+            privateKey = oldSigner.privateKey,
+            permissions = setOf(PluginPermission.L1_CONTENT_FILTER)
+        )
+        val v1Out = repo.install(v1Bytes, HOST_VERSION, enableOnInstall = true).getOrThrow()
+        assertEquals(oldSigner.signer.publicKeySha256, repo.grantStore().grantFor(pluginId)?.verifiedSignerSha256)
+
+        val v2Bytes = buildDeclarativeSignedBilp(
+            pluginId = pluginId,
+            versionCode = 2,
+            signer = newSigner.signer,
+            privateKey = newSigner.privateKey,
+            permissions = setOf(PluginPermission.L1_CONTENT_FILTER)
+        )
+        val v2Sha = sha256Hex(v2Bytes)
+        val committedFile = java.io.File(root, "store/packages/$pluginId/2-$v2Sha.bilp").apply {
+            parentFile?.mkdirs()
+            writeBytes(v2Bytes)
+        }
+        val v2Entry = com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.PluginIndexEntry(
+            pluginId = pluginId,
+            versionCode = 2,
+            versionName = "2.0.0",
+            tier = PluginTier.DECLARATIVE_BUNDLE,
+            enabled = true,
+            packageSha256 = v2Sha,
+            publicKeySha256 = newSigner.signer.publicKeySha256,
+            permissions = setOf(PluginPermission.L1_CONTENT_FILTER)
+        )
+        java.io.File(root, "store/plugin_index.json").writeText(
+            com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.PluginIndexCodec.encodeJson(
+                com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.PluginIndexDocument(
+                    revision = 2L,
+                    entries = listOf(v2Entry)
+                )
+            ),
+            Charsets.UTF_8
+        )
+        val genStore = com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.PluginGenerationStore(
+            rootDir = root,
+            enforcePosixPermissions = false
+        )
+        genStore.writeJournal(
+            com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginActivationJournalEntry(
+                transactionId = "tx-replay-rotation",
+                pluginId = pluginId,
+                action = PluginInstallAction.UPGRADED,
+                status = com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginActivationJournalStatus.PREPARED,
+                previousActiveGeneration = 1L,
+                previousPackageSha256 = v1Out.packageSha256,
+                targetGeneration = 2L,
+                targetVersionCode = 2,
+                targetPackageSha256 = v2Sha,
+                targetEnabled = true,
+                targetRelativePackagePath = "$pluginId/2-$v2Sha.bilp",
+                createdAtMs = 9999L,
+                grantAdded = true,
+                rotationPredecessor = oldSigner.signer.publicKeySha256,
+                minimumSafeVersion = 3
+            )
+        )
+
+        repo.recoverPendingTransactions()
+
+        assertTrue(committedFile.isFile)
+        assertNull(genStore.readJournalStrict())
+        assertEquals(2, repo.exportGenerationsDocument().slots.getValue(pluginId).active?.versionCode)
+        assertEquals(newSigner.signer.publicKeySha256, repo.grantStore().grantFor(pluginId)?.verifiedSignerSha256)
+        val floor = repo.revocationStore().readDocument().versionFloors[pluginId]
+        assertNotNull(floor)
+        assertEquals(3, floor!!.minAcceptedVersionCode)
+    }
+
+    @Test
+    fun needsAuthorizationToEnableAndAuthorizeAndEnableDigestGuard() {
+        val root = tempFolder.newFolder("wave8_auth_guard")
+        val signer = createEcdsaSigner("w8-auth")
+        val repo = PluginRepository(
+            rootDir = root,
+            signerRegistry = TrustedSignerRegistry(listOf(signer.signer)),
+            enforcePosixPermissions = false
+        )
+        val pluginId = "com.bilab.wave8.auth"
+        val pkgBytes = buildDeclarativeSignedBilp(
+            pluginId = pluginId,
+            versionCode = 1,
+            signer = signer.signer,
+            privateKey = signer.privateKey,
+            permissions = setOf(PluginPermission.L1_CONTENT_FILTER)
+        )
+        val outcome = repo.install(pkgBytes, HOST_VERSION, enableOnInstall = false).getOrThrow()
+
+        assertTrue(repo.needsAuthorizationToEnable(pluginId))
+        assertTrue(repo.authorizeAndEnable(pluginId, HOST_VERSION, expectedPackageSha256 = "0".repeat(64)).isFailure)
+        assertTrue(repo.needsAuthorizationToEnable(pluginId))
+
+        val authorized = repo.authorizeAndEnable(
+            pluginId = pluginId,
+            hostVersionCode = HOST_VERSION,
+            expectedPackageSha256 = outcome.packageSha256
+        )
+        assertTrue(authorized.isSuccess)
+        assertEquals(false, repo.needsAuthorizationToEnable(pluginId))
+        assertEquals(true, repo.exportIndexDocument().entries.first { it.pluginId == pluginId }.enabled)
+    }
+
+    @Test
+    fun backupExportSkipsIncompatiblePluginSchemaWithoutFailingHealthyPlugins() {
+        val root = tempFolder.newFolder("wave8_backup_partial_schema")
+        val signer = createEcdsaSigner("w8-bak-partial")
+        val repo = PluginRepository(
+            rootDir = root,
+            signerRegistry = TrustedSignerRegistry(listOf(signer.signer)),
+            enforcePosixPermissions = false
+        )
+        val healthyId = "com.bilab.wave8.healthy"
+        val oldId = "com.bilab.wave8.oldhost"
+        val schemaHealthy = PluginSettingSchema(
+            pluginId = healthyId,
+            fields = listOf(PluginSettingField.BoolField("plg.$healthyId.flag", "Flag", false))
+        )
+        val healthyBytes = buildDeclarativeSignedBilp(
+            pluginId = healthyId,
+            versionCode = 1,
+            signer = signer.signer,
+            privateKey = signer.privateKey,
+            permissions = setOf(PluginPermission.L0_DATA_ONLY),
+            schema = schemaHealthy
+        )
+        repo.install(healthyBytes, HOST_VERSION, enableOnInstall = true).getOrThrow()
+
+        val oldSchemaJson = JSONObject()
+            .put("pluginId", oldId)
+            .put("schemaVersion", 1)
+            .put(
+                "fields",
+                JSONArray().put(
+                    JSONObject()
+                        .put("key", "plg.$oldId.legacy_flag")
+                        .put("type", "bool")
+                        .put("title", "Legacy")
+                        .put("defaultValue", false)
+                )
+            )
+            .toString()
+        val oldManifest = JSONObject()
+            .put("id", oldId)
+            .put("versionCode", 1)
+            .put("versionName", "1.0.0")
+            .put("displayName", "Old MaxHost Plugin")
+            .put("tier", PluginTier.DECLARATIVE_BUNDLE.name)
+            .put("minApiLevel", 1)
+            .put("maxApiLevel", 2)
+            .put("minHostVersionCode", 9_000_000L)
+            .put("maxHostVersionCode", HOST_VERSION - 1L)
+            .put("permissions", JSONArray(listOf(PluginPermission.L0_DATA_ONLY.name)))
+            .put("publicKeySha256", signer.signer.publicKeySha256)
+        val oldUnsigned = linkedMapOf(
+            com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPackageVerifier.ENTRY_MANIFEST to
+                oldManifest.toString().toByteArray(Charsets.UTF_8),
+            com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPackageVerifier.ENTRY_SETTINGS_SCHEMA to
+                oldSchemaJson.toByteArray(Charsets.UTF_8)
+        )
+        val oldDigest = com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPackageVerifier.computeSignableDigest(oldUnsigned)
+        val oldSig = com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.PluginSignatureVerifier.signPayloadSha256(
+            payloadSha256 = oldDigest,
+            keyId = signer.signer.keyId,
+            algorithm = signer.signer.algorithm,
+            privateKey = signer.privateKey,
+            publicKeySha256 = signer.signer.publicKeySha256
+        ).toByteArray(Charsets.UTF_8)
+        val oldBytes = TestZipBuilder.buildZipBytes(
+            LinkedHashMap(oldUnsigned).apply {
+                put(com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPackageVerifier.ENTRY_SIGNATURE, oldSig)
+            }
+        )
+        repo.install(oldBytes, HOST_VERSION - 1L, enableOnInstall = true).getOrThrow()
+        val store = PluginSettingsStore(
+            InMemoryPluginPreferenceBackend(
+                mapOf(
+                    "plg.$healthyId.flag" to true,
+                    "plg.$oldId.legacy_flag" to true
+                )
+            )
+        )
+
+        val bakFile = tempFolder.newFile("partial-schema-backup.bilbak")
+        val exportResult = PluginBackupManager.exportBackupArchive(
+            repo = repo,
+            settingsStore = store,
+            destFile = bakFile,
+            hostVersionCode = HOST_VERSION
+        )
+        assertTrue(exportResult.isSuccess)
+        val zipEntries = java.util.zip.ZipFile(bakFile).use { zip ->
+            zip.entries().asSequence().map { it.name }.toSet()
+        }
+        assertTrue("Healthy plugin settings must still be backed up", "settings/$healthyId.json" in zipEntries)
+        assertEquals(
+            "Incompatible plugin schema must be skipped rather than aborting backup",
+            false,
+            "settings/$oldId.json" in zipEntries
+        )
+    }
+
+    @Test
+    fun restoreRawSnapshotRejectsUnverifiedChildPrefixKeysAndLegacyMigrationSkipsMalformedKeys() {
+        val pluginId = "com.bilab"
+        val rawSchemaFilterKey = "plg.$pluginId.filter.enabled"
+        val expectedFilterKey = com.bilab.core.settings.PluginSettingKeySpace.keyFor(pluginId, "filter.enabled")
+        val schema = PluginSettingSchema(
+            pluginId = pluginId,
+            fields = listOf(PluginSettingField.BoolField(rawSchemaFilterKey, "Filter", false))
+        )
+        val store = PluginSettingsStore(InMemoryPluginPreferenceBackend())
+        val crafted = com.Bilibili_Innocent_Lab.xposedmodule.plugin.settings.PluginSettingsRawSnapshot(
+            pluginId = pluginId,
+            entries = mapOf(
+                rawSchemaFilterKey to true,
+                "plg.$pluginId.sub.secret" to "spoofed",
+                "com.bilab.child.foreign" to "foreign"
+            )
+        )
+        val report = store.restoreRawSnapshot(pluginId, crafted, schema)
+        assertTrue(expectedFilterKey in report.restoredKeys)
+        assertTrue("plg.$pluginId.sub.secret" in report.rejectedForeignKeys)
+        assertTrue("com.bilab.child.foreign" in report.rejectedForeignKeys)
+        assertEquals(true, store.getBoolean(pluginId, expectedFilterKey, false))
+
+        val bools = LinkedHashMap<String, Boolean>()
+        val ints = LinkedHashMap<String, Int>()
+        val strings = LinkedHashMap<String, String>()
+        val existingAlphaKey = com.bilab.core.settings.PluginSettingKeySpace.keyFor("com.bilab", "already")
+        com.Bilibili_Innocent_Lab.xposedmodule.plugin.settings.migrateLegacyPluginSettingsEntries(
+            legacyEntries = linkedMapOf(
+                "plg.com.bilab.alpha.enabled" to true,
+                "plg.com.bilab.already" to false,
+                "plg.com.bilab.sub.ambiguous" to 42,
+                "plg.com.bilab.bad key with spaces" to "bad",
+                "plg.com.bilab.gamma" to "ok"
+            ),
+            owners = listOf("com.bilab", "com.bilab.sub"),
+            existingKeys = setOf(existingAlphaKey),
+            putBoolean = { k, v -> bools[k] = v },
+            putInt = { k, v -> ints[k] = v },
+            putString = { k, v -> strings[k] = v }
+        )
+        assertEquals(
+            mapOf(com.bilab.core.settings.PluginSettingKeySpace.keyFor("com.bilab", "alpha.enabled") to true),
+            bools
+        )
+        assertTrue("Ambiguous child-prefix legacy setting must be skipped", ints.isEmpty())
+        assertEquals(
+            mapOf(com.bilab.core.settings.PluginSettingKeySpace.keyFor("com.bilab", "gamma") to "ok"),
+            strings
+        )
     }
 
     private fun buildDeclarativeSignedBilp(

@@ -2,9 +2,11 @@ package com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.specs
 
 import com.Bilibili_Innocent_Lab.xposedmodule.R
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.HookEntry
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.BuiltInCommentRule
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.CommentFilterFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FeaturePreferences
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FishScorePolicy
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.OjinjinEngineMode
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.ImportEffect
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.SettingSpec
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.SettingsCatalog
@@ -80,6 +82,22 @@ internal object CommentCatalogSpecs {
             default = FishScorePolicy.Sensitivity.DEFAULT.id,
             allowed = FishScorePolicy.Sensitivity.IDS,
             introducedCatalogVersion = 76
+        ),
+        textSpec(
+            SettingsCatalog.ID_COMMENT_FISH_ENGINE_MODE,
+            FeaturePreferences.COMMENT_FISH_ENGINE_MODE,
+            R.string.comment_fish_engine_mode,
+            default = OjinjinEngineMode.DEFAULT.id,
+            maxStringLength = 96,
+            introducedCatalogVersion = 87
+        ),
+        textSpec(
+            SettingsCatalog.ID_COMMENT_FISH_BUILT_IN_RULE,
+            FeaturePreferences.COMMENT_FISH_BUILT_IN_RULE,
+            R.string.comment_fish_built_in_rule,
+            default = BuiltInCommentRule.LEGACY.id,
+            allowed = BuiltInCommentRule.entries.mapTo(linkedSetOf()) { it.id },
+            introducedCatalogVersion = 88
         ),
         textSpec(
             "comments.fish_filter.nickname_words",

@@ -202,7 +202,7 @@ internal class TierBPluginRuntime(
             if (!manifest.isCompatibleWith(hostVersionCode, PluginApiVersion.CURRENT_API_LEVEL)) {
                 return null
             }
-        } else if (PluginApiVersion.CURRENT_API_LEVEL !in manifest.minApiLevel..manifest.maxApiLevel) {
+        } else if (!PluginApiVersion.isCompatible(manifest.minApiLevel, manifest.maxApiLevel)) {
             return null
         }
 

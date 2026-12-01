@@ -40,6 +40,9 @@ import com.bilab.plugin.api.spi.PluginAgentToolResult
 import com.bilab.plugin.api.spi.PluginAhbWindowRequest
 import com.bilab.plugin.api.spi.PluginAudioSpeechFactory
 import com.bilab.plugin.api.spi.PluginCapabilityClient
+import com.bilab.plugin.api.spi.PluginCommentBatchScore
+import com.bilab.plugin.api.spi.PluginCommentClassifier
+import com.bilab.plugin.api.spi.PluginCommentClassifierFactory
 import com.bilab.plugin.api.spi.PluginFrameQcomFactory
 import com.bilab.plugin.api.spi.PluginFrameReceipt
 import com.bilab.plugin.api.spi.PluginFrameRifeEngine
@@ -68,9 +71,11 @@ class PluginApiModelAndSpiTest {
 
     @Test
     fun `api version and enums satisfy baseline contract`() {
-        assertEquals(1, PluginApiVersion.CURRENT_API_LEVEL)
+        assertEquals(2, PluginApiVersion.CURRENT_API_LEVEL)
         assertTrue(PluginApiVersion.isCompatible(1, 1))
-        assertFalse(PluginApiVersion.isCompatible(2, 3))
+        assertTrue(PluginApiVersion.isCompatible(2, 2))
+        assertFalse(PluginApiVersion.supportsRange(2, 2, hostApiLevel = 1))
+        assertFalse(PluginApiVersion.isCompatible(3, 3))
         assertFalse(PluginApiVersion.isCompatible(2, 1))
 
         assertEquals(0, PluginPermission.L0_DATA_ONLY.level)
@@ -437,5 +442,21 @@ class PluginApiModelAndSpiTest {
         assertTrue(speechFactoryType.isInterface && speechModelType.isInterface)
         assertTrue(windowBackendType.isInterface && qcomFactoryType.isInterface)
         assertTrue(rifeEngineType.isInterface && rifeFactoryType.isInterface)
+        assertTrue(PluginCommentClassifier::class.java.isInterface && PluginCommentClassifierFactory::class.java.isInterface)
+
+        val scoreA = PluginCommentBatchScore(
+            floatArrayOf(1.2f, -0.5f),
+            arrayOf("nano", "pro"),
+            escalatedCount = 1,
+            calibratedProbs = floatArrayOf(0.88f, 0.31f)
+        )
+        val scoreB = PluginCommentBatchScore(
+            floatArrayOf(1.2f, -0.5f),
+            arrayOf("nano", "pro"),
+            escalatedCount = 1,
+            calibratedProbs = floatArrayOf(0.88f, 0.31f)
+        )
+        assertEquals(scoreA, scoreB)
+        assertEquals(scoreA.hashCode(), scoreB.hashCode())
     }
 }

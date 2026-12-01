@@ -522,9 +522,15 @@ internal class PluginSettingsStore(
         val rejectedForeignKeys = LinkedHashSet<String>()
         val rejectedInvalidKeys = LinkedHashSet<String>()
 
-        for ((key, rawValue) in snapshot.entries) {
-            if (!PluginSettingKeySpace.belongsToPlugin(key, pluginId)) {
-                rejectedForeignKeys += key
+        for ((sourceKey, rawValue) in snapshot.entries) {
+            val key = when {
+                PluginSettingKeySpace.belongsToPlugin(sourceKey, pluginId) -> sourceKey
+                else -> runCatching { PluginSettingKeySpace.requireIsolatedKey(pluginId, sourceKey) }
+                    .getOrNull()
+                    ?.takeIf { it in fieldByKey }
+            }
+            if (key == null) {
+                rejectedForeignKeys += sourceKey
                 continue
             }
             val field = fieldByKey[key]

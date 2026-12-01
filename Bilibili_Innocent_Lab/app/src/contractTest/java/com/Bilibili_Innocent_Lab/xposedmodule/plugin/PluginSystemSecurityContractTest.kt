@@ -416,4 +416,143 @@ class PluginSystemSecurityContractTest {
                 verifyWindow.contains("entry.sha256")
         )
     }
+
+    @Test
+    fun pluginUiMustNotUseRawPlatformAlertDialog() {
+        val uiSources = com.Bilibili_Innocent_Lab.xposedmodule.contract.SourceContract.mainSourcesUnder("plugin/ui")
+        assertTrue("plugin/ui must contain Kotlin UI sources", uiSources.isNotEmpty())
+        for ((relPath, raw) in uiSources) {
+            val code = com.Bilibili_Innocent_Lab.xposedmodule.contract.KotlinSourceScanner.code(raw)
+            assertFalse(
+                "$relPath must use PluginModalHost / Lumen dialog styles instead of raw AlertDialog",
+                code.contains("AlertDialog")
+            )
+        }
+    }
+
+    @Test
+    fun pluginCacheCleanMustRunInGuardedDaemonThreadOffCallerThread() {
+        val raw = com.Bilibili_Innocent_Lab.xposedmodule.contract.SourceContract.read(
+            "plugin/runtime/HostPluginPackageCache.kt"
+        )
+        val code = com.Bilibili_Innocent_Lab.xposedmodule.contract.KotlinSourceScanner.code(raw)
+        val fnIdx = code.indexOf("fun cleanIfUnused(")
+        assertTrue("HostPluginPackageCache.cleanIfUnused missing", fnIdx >= 0)
+        val fnTail = code.substring(fnIdx)
+        val guardAnchor = "HostThreadGuard.run(\"plugin.cache.clean\")"
+        val guardIdx = fnTail.indexOf(guardAnchor)
+        assertTrue("HostPluginPackageCache.cleanIfUnused must use HostThreadGuard.run(\"plugin.cache.clean\")", guardIdx >= 0)
+        val beforeGuard = fnTail.substring(0, guardIdx)
+        val afterGuard = fnTail.substring(guardIdx)
+        assertFalse(
+            "HostPluginPackageCache.cleanIfUnused must not probe noBackupFilesDir synchronously before worker dispatch",
+            beforeGuard.contains("noBackupFilesDir") || beforeGuard.contains(".isDirectory")
+        )
+        assertTrue(
+            "HostPluginPackageCache.cleanIfUnused worker must use daemon thread and probe cache inside HostThreadGuard",
+            fnTail.contains("isDaemon = true") && afterGuard.contains("noBackupFilesDir")
+        )
+    }
+
+    @Test
+    fun pluginBootstrapPrepareCacheMustUseHostThreadGuard() {
+        val raw = com.Bilibili_Innocent_Lab.xposedmodule.contract.SourceContract.read(
+            "plugin/runtime/PluginBootstrap.kt"
+        )
+        val code = com.Bilibili_Innocent_Lab.xposedmodule.contract.KotlinSourceScanner.code(raw)
+        val guardAnchor = "HostThreadGuard.run(\"plugin.bootstrap.prepare_cache\")"
+        val guardIdx = code.indexOf(guardAnchor)
+        assertTrue("PluginBootstrap must wrap prepareCache in HostThreadGuard.run(\"plugin.bootstrap.prepare_cache\")", guardIdx >= 0)
+        val callAnchor = "source.prepareCache("
+        val firstCallIdx = code.indexOf(callAnchor)
+        assertTrue("PluginBootstrap must call source.prepareCache", firstCallIdx >= 0)
+        org.junit.Assert.assertEquals(
+            "PluginBootstrap must only call source.prepareCache once inside HostThreadGuard",
+            firstCallIdx,
+            code.lastIndexOf(callAnchor)
+        )
+        assertTrue(
+            "source.prepareCache must execute inside HostThreadGuard.run(\"plugin.bootstrap.prepare_cache\")",
+            firstCallIdx > guardIdx && firstCallIdx - guardIdx < 300
+        )
+    }
+
+    @Test
+    fun defaultApplicationMustNotMigratePluginSettingsBeforeTermsAuthorization() {
+        val raw = com.Bilibili_Innocent_Lab.xposedmodule.contract.SourceContract.read(
+            "application/DefaultApplication.kt"
+        )
+        val code = com.Bilibili_Innocent_Lab.xposedmodule.contract.KotlinSourceScanner.code(raw)
+        assertFalse(
+            "DefaultApplication must not run synchronous migrateLegacyPluginSettings on startup",
+            code.contains("migrateLegacyPluginSettings(")
+        )
+        val termsAnchor = "if (!termsDecision.isAuthorized"
+        val termsIdx = code.indexOf(termsAnchor)
+        assertTrue("DefaultApplication terms authorization gate missing", termsIdx >= 0)
+        val returnIdx = code.indexOf("return", termsIdx)
+        assertTrue("DefaultApplication terms gate must return early", returnIdx > termsIdx)
+        val scheduleAnchor = "scheduleLegacyPluginSettingsMigration("
+        val scheduleIdx = code.indexOf(scheduleAnchor)
+        assertTrue("DefaultApplication must schedule plugin settings migration", scheduleIdx >= 0)
+        assertTrue(
+            "DefaultApplication must only schedule legacy plugin settings migration after authorized terms gate",
+            scheduleIdx > returnIdx
+        )
+    }
+
+    @Test
+    fun sharedLibraryClassLoaderAndNativeDedupStoreEnforceIsolationAndNoSymlinkContracts() {
+        val sharedClPath = "plugin/sandbox/SharedPluginLibraryClassLoader.kt"
+        val sharedClRaw = SourceContract.read(sharedClPath)
+        val sharedClCode = KotlinSourceScanner.code(sharedClRaw)
+        assertTrue(
+            "SharedPluginLibraryClassLoader must extend ClassLoader(bridgeParent)",
+            Regex("""class\s+SharedPluginLibraryClassLoader\b[\s\S]*?:\s*ClassLoader\s*\(\s*bridgeParent\s*\)""")
+                .containsMatchIn(sharedClCode)
+        )
+        assertTrue(
+            "SharedPluginLibraryClassLoader.loadClass must check PluginApiBridgeClassLoader.isBlockedClass before delegation",
+            sharedClCode.contains("PluginApiBridgeClassLoader.isBlockedClass(")
+        )
+        assertTrue(
+            "SharedPluginLibraryClassLoader must check matchesAnyPrefix before runtimeDelegateLoader delegation",
+            sharedClCode.contains("if (matchesAnyPrefix(unwrapped, allowedClassPrefixes))")
+        )
+        assertTrue(
+            "SharedPluginLibraryClassLoader must forbid overlapping bridge/boot prefixes in allowed shared prefixes",
+            sharedClCode.contains("isReservedOrBlockedPrefix(")
+        )
+
+        val registryCode = KotlinSourceScanner.code(
+            SourceContract.read("plugin/sandbox/SharedPluginRuntimeRegistry.kt")
+        )
+        assertTrue(
+            "SharedPluginRuntimeRegistry must reject UNSIGNED_DECLARATIVE plugins",
+            registryCode.contains("PluginTrustOrigin.UNSIGNED_DECLARATIVE")
+        )
+        assertTrue(
+            "SharedPluginRuntimeRegistry must bind CacheKey/groupKey with trustOrigin and verifiedSignerSha256",
+            registryCode.contains("trustOrigin.name") &&
+                registryCode.contains("normalizedSigner") &&
+                registryCode.contains("supportsSharedProtocol")
+        )
+
+        val storeCode = KotlinSourceScanner.code(
+            SourceContract.read("plugin/sandbox/SharedNativeLibraryStore.kt")
+        )
+        assertTrue(
+            "SharedNativeLibraryStore must use SecurePayloadStore and NOFOLLOW_LINKS",
+            storeCode.contains("SecurePayloadStore.installVerified(") &&
+                storeCode.contains("NOFOLLOW_LINKS")
+        )
+        assertFalse(
+            "SharedNativeLibraryStore must never create symbolic links",
+            storeCode.contains("createSymbolicLink")
+        )
+        assertTrue(
+            "SharedNativeLibraryStore must fail closed with RESTART_REQUIRED on native version conflicts",
+            storeCode.contains("MaterializeStatus.RESTART_REQUIRED")
+        )
+    }
 }

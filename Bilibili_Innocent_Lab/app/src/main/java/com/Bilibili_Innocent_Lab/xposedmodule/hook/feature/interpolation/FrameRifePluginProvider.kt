@@ -7,6 +7,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.MaterializeResult
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.MaterializeStatus
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginApiBridgeClassLoader
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginClassLoaderFactory
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.SharedNativeLibraryStore
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginTrustOrigin
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ModuleNativeLoader
@@ -275,7 +276,11 @@ internal class BilpRifePluginProvider(
 
     private val lock = Any()
     private val qcomLock = Any()
-    private val materializer = LazyPayloadMaterializer(File(pluginCacheRoot, "rife_frame_plugin"))
+    private val sharedNativeStore = SharedNativeLibraryStore(File(pluginCacheRoot, "shared_native"))
+    private val materializer = LazyPayloadMaterializer(
+        rootDir = File(pluginCacheRoot, "rife_frame_plugin"),
+        sharedNativeStore = sharedNativeStore
+    )
     private val prepareCounter = AtomicInteger(0)
     private val qcomPrepareCounter = AtomicInteger(0)
 
@@ -374,6 +379,7 @@ internal class BilpRifePluginProvider(
                     materializer.markNativeLoaded(
                         pluginId = bundle.manifest.id,
                         capabilityId = CAPABILITY_FRAME_QCOM,
+                        runtimeAbi = runtimeAbi,
                         soName = lib.path.substringAfterLast('/'),
                         sha256 = lib.sha256
                     )
@@ -492,6 +498,7 @@ internal class BilpRifePluginProvider(
                     materializer.markNativeLoaded(
                         pluginId = bundle.manifest.id,
                         capabilityId = CAPABILITY_FRAME_INTERPOLATION,
+                        runtimeAbi = runtimeAbi,
                         soName = lib.path.substringAfterLast('/'),
                         sha256 = lib.sha256
                     )

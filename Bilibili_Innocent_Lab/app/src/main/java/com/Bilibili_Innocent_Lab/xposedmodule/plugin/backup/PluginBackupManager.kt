@@ -16,7 +16,6 @@ import com.Bilibili_Innocent_Lab.xposedmodule.runtime.payload.ZipLimits
 import com.bilab.plugin.api.model.PluginApiVersion
 import com.bilab.plugin.api.model.PluginManifest
 import com.bilab.plugin.api.model.PluginQuarantineReason
-import com.bilab.plugin.api.model.PluginSettingSchema
 import com.bilab.plugin.api.model.PluginTier
 import org.json.JSONArray
 import org.json.JSONObject
@@ -157,7 +156,7 @@ internal object PluginBackupManager {
         settingsStore: PluginSettingsStore,
         destFile: File,
         pluginIds: Set<String>? = null,
-        schemasByPlugin: Map<String, PluginSettingSchema> = emptyMap(),
+        hostVersionCode: Long,
         nowMs: Long = System.currentTimeMillis()
     ): Result<PluginBackupManifest> = runCatching {
         val parentDir = destFile.parentFile ?: throw IllegalArgumentException("Invalid destination path")
@@ -184,13 +183,11 @@ internal object PluginBackupManager {
                         "Package digest changed while backing up '${verifiedEntry.pluginId}'"
                     }
 
-                    val snapshot = settingsStore.exportRawSnapshot(
-                        pluginId = verifiedEntry.pluginId,
-                        schema = schemasByPlugin[verifiedEntry.pluginId]
-                    )
+                    val schema = repo.verifiedSettingsSchema(verifiedEntry.pluginId, pkgSha, hostVersionCode)
+                    val snapshot = schema?.let { settingsStore.exportRawSnapshot(verifiedEntry.pluginId, it) }
                     val settingsEntryName: String?
                     val settingsSha: String?
-                    if (snapshot.entries.isNotEmpty()) {
+                    if (snapshot != null && snapshot.entries.isNotEmpty()) {
                         val rawSettingsBytes = PluginSettingsStore
                             .encodeRawSnapshotJson(snapshot)
                             .toByteArray(Charsets.UTF_8)
@@ -215,7 +212,7 @@ internal object PluginBackupManager {
                         signerSha256 = verifiedEntry.publicKeySha256,
                         settingsEntryName = settingsEntryName,
                         settingsSha256 = settingsSha,
-                        settingsSchemaVersion = snapshot.schemaVersion
+                        settingsSchemaVersion = snapshot?.schemaVersion ?: 1
                     )
                 }
 
@@ -262,7 +259,6 @@ internal object PluginBackupManager {
         repo: PluginRepository,
         settingsStore: PluginSettingsStore,
         hostVersionCode: Long,
-        schemasByPlugin: Map<String, PluginSettingSchema> = emptyMap(),
         apiLevel: Int = PluginApiVersion.CURRENT_API_LEVEL
     ): Result<PluginBackupRestoreReport> = runCatching {
         val inspection = inspectBackupArchive(archiveFile).getOrThrow()
@@ -329,11 +325,6 @@ internal object PluginBackupManager {
                     continue
                 }
 
-                // 若该条目在同仓库原先已存在但未授权（例如重恢复），确保新安装插件一律禁用启动且不自动授新权。
-                if (outcome.action == PluginInstallAction.INSTALLED && outcome.enabledAfterAction) {
-                    repo.setEnabled(spec.pluginId, false)
-                }
-
                 var settingsReport: PluginSettingsRestoreReport? = null
                 if (spec.settingsEntryName != null && spec.settingsSha256 != null) {
                     val settingsMeta = entryByName[spec.settingsEntryName]
@@ -364,11 +355,10 @@ internal object PluginBackupManager {
                     val parsedSnapshot = PluginSettingsStore.decodeRawSnapshotJson(
                         String(rawSettingsBytes, Charsets.UTF_8)
                     )
-                    settingsReport = settingsStore.restoreRawSnapshot(
-                        pluginId = spec.pluginId,
-                        snapshot = parsedSnapshot,
-                        schema = schemasByPlugin[spec.pluginId]
-                    )
+                    val schema = repo.verifiedSettingsSchema(spec.pluginId, outcome.packageSha256, hostVersionCode, apiLevel)
+                    if (schema != null) {
+                        settingsReport = settingsStore.restoreRawSnapshot(spec.pluginId, parsedSnapshot, schema)
+                    }
                 }
 
                 val status = if (outcome.action == PluginInstallAction.IDEMPOTENT_NOOP) {
@@ -380,10 +370,13 @@ internal object PluginBackupManager {
                     pluginId = spec.pluginId,
                     status = status,
                     settingsReport = settingsReport,
-                    detail = if (status == BackupRestorePluginStatus.RESTORED_DISABLED) {
-                        "Restored disabled (grants omitted)"
-                    } else {
-                        "Kept existing package and restored settings"
+                    detail = when {
+                        status == BackupRestorePluginStatus.RESTORED_DISABLED ->
+                            "Restored disabled (grants omitted)"
+                        !outcome.enabledAfterAction ->
+                            "Kept existing package (disabled until re-authorized) and restored settings"
+                        else ->
+                            "Kept existing package and restored settings"
                     }
                 )
             }
