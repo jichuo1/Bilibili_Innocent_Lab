@@ -17,6 +17,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -44,6 +45,56 @@ class VerifiedPayloadDeliveryTest {
     fun elf32AndAudioAssetStorePageAlignmentEnforcement() {
         verifyElf32EnforcesAlignmentCongruenceOverlapAndNoTextrel()
         verifyAudioAssetStoreRejects4KbArm64ElfAndAccepts16KbElf()
+    }
+
+    @Test
+    fun elfStreamChecksLateDynamicMetadataAndFallsBackBeforeDroppingBytes() {
+        val compact = buildElf64WithDynamic(dTag = 30L, dVal = 0x8L)
+        val full = compact.copyOf(3 * 1024 * 1024)
+        val dynamicOffset = 2 * 1024 * 1024 + 7
+        val fields = ByteBuffer.wrap(full).order(ByteOrder.LITTLE_ENDIAN)
+        fields.putLong(64 + 32, full.size.toLong())
+        fields.putLong(64 + 40, full.size.toLong())
+        fields.putLong(64 + 56 + 8, dynamicOffset.toLong())
+        compact.copyInto(full, dynamicOffset, 64 + 2 * 56)
+
+        fun capture(bytes: ByteArray, is64Bit: Boolean, chunkSize: Int): Elf16KbVerifier.StreamMetadata {
+            val metadata = Elf16KbVerifier.StreamMetadata(is64Bit)
+            val buffer = ByteArray(chunkSize)
+            bytes.indices.step(chunkSize).forEach { offset ->
+                val end = minOf(bytes.size, offset + chunkSize)
+                bytes.copyInto(buffer, 0, offset, end)
+                assertNull("Common layout must retain bounded metadata without staging", metadata.append(buffer, end - offset))
+            }
+            assertArrayEquals(bytes.copyOf(20), metadata.machineHeader())
+            return metadata
+        }
+
+        assertTrue(capture(full, is64Bit = true, chunkSize = 65536).verify("large-elf64").isSuccess)
+        fields.putLong(dynamicOffset + 8, 0x4L)
+        val streamFailure = capture(full, is64Bit = true, chunkSize = 65536).verify("large-elf64").exceptionOrNull()
+        val byteFailure = Elf16KbVerifier.verifyElf64PageAlignment(full, "large-elf64").exceptionOrNull()
+        assertTrue(streamFailure?.message.orEmpty().contains("TEXTREL"))
+        assertEquals(byteFailure?.message, streamFailure?.message)
+
+        val arm32 = buildElf32WithDynamic(dTag = 30, dVal = 0x8L)
+        assertTrue(capture(arm32, is64Bit = false, chunkSize = 13).verify("split-elf32").isSuccess)
+
+        val distantTable = compact.copyOf(310 * 1024)
+        val tableOffset = 300 * 1024
+        compact.copyInto(distantTable, tableOffset, 64, 64 + 2 * 56)
+        ByteBuffer.wrap(distantTable).order(ByteOrder.LITTLE_ENDIAN).putLong(32, tableOffset.toLong())
+        val metadata = Elf16KbVerifier.StreamMetadata(is64Bit = true)
+        val split = 13
+        assertNull(metadata.append(distantTable.copyOf(split), split))
+        val remainder = distantTable.copyOfRange(split, distantTable.size)
+        val fallbackOffset = checkNotNull(metadata.append(remainder, remainder.size))
+        val reconstructed = ByteArrayOutputStream().apply {
+            metadata.writePrefixTo(this)
+            write(remainder, fallbackOffset, remainder.size - fallbackOffset)
+        }.toByteArray()
+        assertArrayEquals(distantTable, reconstructed)
+        assertTrue(Elf16KbVerifier.verifyElf64PageAlignment(reconstructed, "distant-table").isSuccess)
     }
 
     @Test

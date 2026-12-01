@@ -10,6 +10,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginClassLoaderFa
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginTrustOrigin
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ModuleNativeLoader
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.StartupTrace
 import com.bilab.plugin.api.spi.PluginFrameQcomFactory
 import com.bilab.plugin.api.spi.PluginFrameRifeFactory
 import java.io.File
@@ -320,7 +321,10 @@ internal class BilpRifePluginProvider(
 
     override fun preparedRifeNativeDir(): File? = cachedRifeNativeDir
 
-    override fun prepareQcom(runtimeAbi: String?): PluginFrameQcomFactory? {
+    override fun prepareQcom(runtimeAbi: String?): PluginFrameQcomFactory? =
+        StartupTrace.measure("plugin.prewarm.qcom") { prepareQcomBackend(runtimeAbi) }
+
+    private fun prepareQcomBackend(runtimeAbi: String?): PluginFrameQcomFactory? {
         if (!enabled || qcomRestartLocked) return null
         cachedQcomFactory?.let { return it }
         synchronized(qcomLock) {
@@ -395,7 +399,10 @@ internal class BilpRifePluginProvider(
         return cachedRifeFactory
     }
 
-    override fun prepare(runtimeAbi: String?): FrameRifeProviderState {
+    override fun prepare(runtimeAbi: String?): FrameRifeProviderState =
+        StartupTrace.measure("plugin.prewarm.rife") { prepareRifeBackend(runtimeAbi) }
+
+    private fun prepareRifeBackend(runtimeAbi: String?): FrameRifeProviderState {
         if (!enabled) {
             currentState = FrameRifeProviderState.DISABLED
             return currentState

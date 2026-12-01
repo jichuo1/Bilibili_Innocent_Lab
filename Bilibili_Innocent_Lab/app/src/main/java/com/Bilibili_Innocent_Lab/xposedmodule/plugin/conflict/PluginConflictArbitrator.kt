@@ -12,7 +12,6 @@ import com.bilab.plugin.api.model.PermissionRequestOutcome
 import com.bilab.plugin.api.model.PluginPermission
 import java.util.Collections
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Bounded lease representing hot suppression of a HOT_GATE core feature by an active plugin.
@@ -32,7 +31,8 @@ internal data class FeatureSuppressionLease(
 internal class FeatureSuppressionRegistry {
     private val lock = Any()
     private val leasesByFeature = HashMap<String, LinkedHashMap<String, FeatureSuppressionLease>>()
-    private val leaseToFeature = ConcurrentHashMap<String, String>()
+    private val leaseToFeature = HashMap<String, String>()
+    @Volatile private var suppressedFeatures: Set<String> = emptySet()
 
     fun suppress(
         featureId: String,
@@ -51,22 +51,24 @@ internal class FeatureSuppressionRegistry {
             reason = reason
         )
         synchronized(lock) {
-            leasesByFeature.getOrPut(featureId) { LinkedHashMap() }[lease.leaseId] = lease
+            val leases = leasesByFeature.getOrPut(featureId) { LinkedHashMap() }
+            val firstLease = leases.isEmpty()
+            leases[lease.leaseId] = lease
             leaseToFeature[lease.leaseId] = featureId
+            if (firstLease) suppressedFeatures = suppressedFeatures + featureId
         }
         return lease
     }
 
-    fun releaseLease(leaseId: String): Boolean {
-        val featureId = leaseToFeature.remove(leaseId) ?: return false
-        synchronized(lock) {
-            val map = leasesByFeature[featureId] ?: return false
-            val removed = map.remove(leaseId) != null
-            if (map.isEmpty()) {
-                leasesByFeature.remove(featureId)
-            }
-            return removed
+    fun releaseLease(leaseId: String): Boolean = synchronized(lock) {
+        val featureId = leaseToFeature.remove(leaseId) ?: return@synchronized false
+        val map = leasesByFeature[featureId] ?: return@synchronized false
+        val removed = map.remove(leaseId) != null
+        if (map.isEmpty()) {
+            leasesByFeature.remove(featureId)
+            suppressedFeatures = suppressedFeatures - featureId
         }
+        removed
     }
 
     fun releaseAllForPlugin(ownerPluginId: String): Int {
@@ -89,13 +91,12 @@ internal class FeatureSuppressionRegistry {
                     featureIter.remove()
                 }
             }
+            if (removedCount != 0) suppressedFeatures = leasesByFeature.keys.toSet()
         }
         return removedCount
     }
 
-    fun isSuppressed(featureId: String): Boolean = synchronized(lock) {
-        !leasesByFeature[featureId].isNullOrEmpty()
-    }
+    fun isSuppressed(featureId: String): Boolean = featureId in suppressedFeatures
 
     fun activeOwners(featureId: String): Set<String> = synchronized(lock) {
         val map = leasesByFeature[featureId] ?: return emptySet()
@@ -110,6 +111,7 @@ internal class FeatureSuppressionRegistry {
         synchronized(lock) {
             leasesByFeature.clear()
             leaseToFeature.clear()
+            suppressedFeatures = emptySet()
         }
     }
 }

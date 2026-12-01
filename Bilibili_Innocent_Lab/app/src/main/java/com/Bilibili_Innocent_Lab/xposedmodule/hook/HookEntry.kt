@@ -44,6 +44,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.config.SnapshotHookConfigSour
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.HookExceptionPolicy
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ModernHookLog
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ModernHookRuntime
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.HostPluginCoordinator
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ModernMemberHookCreator
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.BlockUpdateFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.BlockComponentLibraryFeatureInstaller
@@ -187,21 +188,6 @@ import com.Bilibili_Innocent_Lab.xposedmodule.settings.remote.RemoteHookConfigSn
  *    且每次 key 只打印一次（logOnce 思路），降低频繁磁盘 I/O。
  *  - 重复的 hook 模板抽取为局部 hookMethod helper，减少样板代码、降低出错面。
  */
-internal object PluginRuntimeHolder {
-    val pipelineRef = java.util.concurrent.atomic.AtomicReference<
-        com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.ContentFilterPipeline?>(null)
-    val runtimeRef = java.util.concurrent.atomic.AtomicReference<
-        com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.TierCPluginRuntime?>(null)
-    val suppressionRegistry =
-        com.Bilibili_Innocent_Lab.xposedmodule.plugin.conflict.FeatureSuppressionRegistry()
-
-    fun currentPipeline(): com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.ContentFilterPipeline? =
-        pipelineRef.get()
-
-    fun currentAgentTools(): com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.SandboxedPluginAgentTools? =
-        runtimeRef.get()?.agentTools
-}
-
 class HookEntry : XposedModule() {
 
     private val modernRuntime = ModernHookRuntime(this)
@@ -520,204 +506,6 @@ class HookEntry : XposedModule() {
         StartupTrace.measure("entry") { installTargetHooks(param.classLoader, loadedProcessName) }
     }
 
-    private fun maybeBootstrapPlugins(
-        appContext: Context,
-        hookConfig: HookConfigSource,
-        biliClassLoader: ClassLoader,
-        processName: String,
-        pipelineRef: java.util.concurrent.atomic.AtomicReference<com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.ContentFilterPipeline?>,
-        bootstrapStarted: java.util.concurrent.atomic.AtomicBoolean
-    ) {
-        val pluginIndexDigest = hookConfig.getString(
-            RemoteHookConfigContract.KEY_PLUGIN_INDEX_DIGEST,
-            ""
-        ).orEmpty()
-        if (pluginIndexDigest.isEmpty() || pluginIndexDigest.isBlank()) return
-        if (!bootstrapStarted.compareAndSet(false, true)) return
-
-        val thread = Thread({
-            HostThreadGuard.run("plugin.bootstrap") {
-                val activePipeline = pipelineRef.get()
-                    ?: com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.ContentFilterPipeline()
-                        .also { created -> pipelineRef.compareAndSet(null, created) }
-                        .let { pipelineRef.get()!! }
-                val tierBRuntime = com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.TierBPluginRuntime(
-                    activePipeline
-                )
-                val ledgerFile = java.io.File(
-                    appContext.noBackupFilesDir,
-                    "bil_plugins/${
-                        com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginBootLedger.ledgerFileNameForProcess(
-                            processName,
-                            TARGET_PACKAGE
-                        )
-                    }"
-                )
-                val ledgerStore = runCatching {
-                    com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.FileBootLedgerStore(ledgerFile)
-                }.getOrElse {
-                    com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.InMemoryBootLedgerStore()
-                }
-                val securityGateway = com.Bilibili_Innocent_Lab.xposedmodule.plugin.security.PluginSecurityGateway()
-                val revocationCoordinator = com.Bilibili_Innocent_Lab.xposedmodule.plugin.security.RuntimeRevocationCoordinator(
-                    securityGateway = securityGateway
-                )
-                val sharedDispatcher = com.Bilibili_Innocent_Lab.xposedmodule.plugin.dispatch.SharedHookDispatcher { executable, onBeforeFrame, onAfterFrame ->
-                    val hookKey = "plugin.shared:${executable.declaringClass.name}#${executable.name}"
-                    val extraKey = "bil.shd.frame"
-                    val paramCount = executable.parameterCount
-                    val modernHandle = modernRuntime.install(
-                        hookKey,
-                        executable,
-                        HookExceptionPolicy.PROTECT_HOST
-                    ) {
-                        before {
-                            val param = this
-                            val locals = java.util.HashMap<String, Any?>()
-                            param.setObjectExtra(extraKey, locals)
-                            val frame = object : com.Bilibili_Innocent_Lab.xposedmodule.plugin.dispatch.PhysicalHookFrame {
-                                override val thisObject: Any? = param.thisObject
-                                override val argCount: Int = paramCount
-                                override fun argOrNull(index: Int): Any? = param.argOrNull(index)
-                                override fun setArg(index: Int, value: Any?) {
-                                    if (index in 0 until paramCount) {
-                                        param.args[index] = value
-                                    }
-                                }
-                                override fun hasResult(): Boolean = param.wasResultAssignedByHook()
-                                override fun resultOrNull(): Any? = param.result
-                                override fun setResult(value: Any?) {
-                                    param.result = value
-                                }
-                                override val hasFailure: Boolean = param.hasThrowable
-                                override fun getExtra(key: String): Any? = locals[key]
-                                override fun setExtra(key: String, value: Any?) {
-                                    locals[key] = value
-                                }
-                            }
-                            onBeforeFrame(frame)
-                        }
-                        after {
-                            val param = this
-                            @Suppress("UNCHECKED_CAST")
-                            val locals = (param.getObjectExtra(extraKey) as? MutableMap<String, Any?>)
-                                ?: java.util.HashMap()
-                            val frame = object : com.Bilibili_Innocent_Lab.xposedmodule.plugin.dispatch.PhysicalHookFrame {
-                                override val thisObject: Any? = param.thisObject
-                                override val argCount: Int = paramCount
-                                override fun argOrNull(index: Int): Any? = param.argOrNull(index)
-                                override fun setArg(index: Int, value: Any?) = Unit
-                                override fun hasResult(): Boolean = param.wasResultAssignedByHook()
-                                override fun resultOrNull(): Any? = param.result
-                                override fun setResult(value: Any?) {
-                                    param.result = value
-                                }
-                                override val hasFailure: Boolean = param.hasThrowable
-                                override fun getExtra(key: String): Any? = locals[key]
-                                override fun setExtra(key: String, value: Any?) {
-                                    locals[key] = value
-                                }
-                            }
-                            onAfterFrame(frame)
-                        }
-                    }
-                    object : com.Bilibili_Innocent_Lab.xposedmodule.plugin.dispatch.PhysicalHookHandle {
-                        override fun unhook() {
-                            modernHandle.unhook()
-                        }
-                    }
-                }
-                val circuitBreaker = com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginFaultCircuitBreaker()
-                val agentTools = com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.SandboxedPluginAgentTools(
-                    onFault = { pluginId -> circuitBreaker.recordFault(pluginId) }
-                )
-                val tierCRuntime = com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.TierCPluginRuntime(
-                    bootLedger = com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginBootLedger(ledgerStore),
-                    circuitBreaker = circuitBreaker,
-                    agentTools = agentTools,
-                    securityGateway = securityGateway,
-                    revocationCoordinator = revocationCoordinator,
-                    sharedHookDispatcher = sharedDispatcher,
-                    suppressionRegistry = PluginRuntimeHolder.suppressionRegistry
-                )
-                com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.freecopy.FreeCopyRuntimeConfig.coreSuppressionChecker =
-                    PluginRuntimeHolder.suppressionRegistry::isSuppressed
-                PluginRuntimeHolder.pipelineRef.compareAndSet(null, activePipeline)
-                PluginRuntimeHolder.runtimeRef.set(tierCRuntime)
-                @Suppress("DEPRECATION")
-                val pkgInfo = runCatching {
-                    appContext.packageManager.getPackageInfo(TARGET_PACKAGE, 0)
-                }.getOrNull()
-                val hostVersionCode = pkgInfo?.versionCodeCompat ?: 0L
-                val hostVersionName = pkgInfo?.versionName.orEmpty()
-                val hostAppInfo = com.bilab.plugin.api.model.HostAppInfo(
-                    packageName = TARGET_PACKAGE,
-                    versionCode = hostVersionCode,
-                    versionName = hostVersionName,
-                    processName = processName,
-                    abi = android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"
-                )
-                val res = appContext.resources
-                val isDark = (res.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
-                    android.content.res.Configuration.UI_MODE_NIGHT_YES
-                val themeSnapshot = com.bilab.plugin.api.model.HostThemeSnapshot(
-                    isDark = isDark,
-                    surfaceColor = if (isDark) 0xFF18191C.toInt() else 0xFFFFFFFF.toInt(),
-                    accentColor = 0xFFFB7299.toInt(),
-                    textPrimaryColor = if (isDark) 0xFFE3E5E7.toInt() else 0xFF18191C.toInt(),
-                    textSecondaryColor = if (isDark) 0xFF9499A0.toInt() else 0xFF61666D.toInt(),
-                    density = res.displayMetrics.density
-                )
-                val apkPaths = runCatching {
-                    val info = appContext.applicationInfo
-                    buildList {
-                        info.sourceDir?.let { add(java.io.File(it)) }
-                        info.splitSourceDirs?.forEach { add(java.io.File(it)) }
-                    }
-                }.getOrDefault(emptyList())
-                val hookBridge = com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginHookBridge.fromSharedDispatcher(
-                    dispatcher = sharedDispatcher,
-                    securityGateProvider = { member ->
-                        val pluginId = member.pluginId
-                        { pluginId == null || !revocationCoordinator.isRevoked(pluginId) }
-                    }
-                )
-                val diagnosticsSink = com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginDiagnosticSink { id, tier, status, reason, faults, hooks ->
-                    com.Bilibili_Innocent_Lab.xposedmodule.plugin.diagnostics.PluginRuntimeDiagnostics.record(
-                        id, tier, status, reason, faults, hooks
-                    )
-                    if (status == com.Bilibili_Innocent_Lab.xposedmodule.plugin.diagnostics.PluginRuntimeStatus.QUARANTINED ||
-                        status == com.Bilibili_Innocent_Lab.xposedmodule.plugin.diagnostics.PluginRuntimeStatus.UNLOADED
-                    ) {
-                        com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostReceiptHost.publishPluginDiagnostics()
-                    }
-                }
-                val source = com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.ProviderPluginPackageSource(appContext)
-                com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.PluginBootstrap.bootstrap(
-                    pluginIndexDigest = pluginIndexDigest,
-                    hostVersionCode = hostVersionCode,
-                    hostAppInfo = hostAppInfo,
-                    themeSnapshot = themeSnapshot,
-                    hostClassLoader = biliClassLoader,
-                    source = source,
-                    tierBRuntime = tierBRuntime,
-                    tierCRuntime = tierCRuntime,
-                    hookBridge = hookBridge,
-                    diagnosticsSink = diagnosticsSink,
-                    apkPaths = apkPaths,
-                    revocationCoordinator = revocationCoordinator,
-                    securityGateway = securityGateway,
-                    cacheDir = java.io.File(appContext.noBackupFilesDir, "bil_plugins"),
-                    allowExternalSelfSigned = true,
-                    moduleVersionCode = BuildConfig.VERSION_CODE.toLong()
-                )
-                com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostReceiptHost.publishPluginDiagnostics()
-            }
-        }, "bil-plugin-bootstrap")
-        thread.isDaemon = true
-        thread.start()
-    }
-
     private fun installTargetHooks(biliClassLoader: ClassLoader, processName: String) {
             // Hook 环境把进程与宿主类加载器当作身份固定下来，必须早于任何一次安装登记。
             modernRuntime.attachHost(processName, biliClassLoader)
@@ -879,8 +667,7 @@ class HookEntry : XposedModule() {
                 java.util.concurrent.atomic.AtomicReference<FrameInterpolationFeatureInstaller?>(null)
             val freeCopyInstallerRef =
                 java.util.concurrent.atomic.AtomicReference<FreeCopyFeatureInstaller?>(null)
-            val pluginPipelineRef = PluginRuntimeHolder.pipelineRef
-            val pluginBootstrapStarted = java.util.concurrent.atomic.AtomicBoolean(false)
+            val hostPlugins = HostPluginCoordinator.process
             val memoryPressureInstalled = java.util.concurrent.atomic.AtomicBoolean(false)
             lateinit var scheduleAuthorizationRetry: (Context, android.app.Application?) -> Unit
 
@@ -1027,20 +814,7 @@ class HookEntry : XposedModule() {
                                     buildFrameInterpolationInstaller(prefs).also(frameInterpolationInstallerRef::set)
                                 )
                             )
-                            val subprocessDigest = activeHookConfig.get()?.getString(
-                                RemoteHookConfigContract.KEY_PLUGIN_INDEX_DIGEST,
-                                ""
-                            ).orEmpty()
-                            if (subprocessDigest.isNotBlank()) {
-                                maybeBootstrapPlugins(
-                                    attachedContext,
-                                    hookConfig,
-                                    biliClassLoader,
-                                    processName,
-                                    pluginPipelineRef,
-                                    pluginBootstrapStarted
-                                )
-                            }
+                            hostPlugins.onMediaCoreInstalled(attachedContext)
                         }
                     }
                 }
@@ -1695,18 +1469,7 @@ class HookEntry : XposedModule() {
                 )
             )
 
-            val sharedPluginIndexDigest = prefs.getString(
-                RemoteHookConfigContract.KEY_PLUGIN_INDEX_DIGEST,
-                ""
-            ).orEmpty()
-            val sharedPluginPipeline: com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.ContentFilterPipeline? =
-                if (sharedPluginIndexDigest.isNotBlank()) {
-                    val created = com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.ContentFilterPipeline()
-                    pluginPipelineRef.compareAndSet(null, created)
-                    pluginPipelineRef.get()
-                } else {
-                    null
-                }
+            val sharedPluginPipeline = hostPlugins.prepareContentPipeline()
 
             featureInstallCoordinator.installAll(
                 listOf(
@@ -2549,7 +2312,7 @@ class HookEntry : XposedModule() {
                         pluginBatchFilters = pluginDanmakuFiltersProvider,
                         pluginFiltersEnabled = pluginDanmakuEnabled,
                         pluginPipeline = sharedPluginPipeline,
-                        coreSuppressionChecker = PluginRuntimeHolder.suppressionRegistry::isSuppressed
+                        coreSuppressionChecker = hostPlugins.suppressionChecker()
                     ),
                     LiveRoomWidgetFeatureInstaller(
                         blockRoomSwitch = prefs.getBoolean(
@@ -3054,7 +2817,8 @@ class HookEntry : XposedModule() {
                 val live = if (liveConfigChannel.get() != com.Bilibili_Innocent_Lab.xposedmodule.runtime.noroot.HostConfigChannel.STANDARD &&
                     processName == TARGET_PACKAGE && identity != null)
                     com.Bilibili_Innocent_Lab.xposedmodule.hook.config.LiveHookConfigState(config, identity, liveConfigChannel.get()) else null
-                activeHookConfig.set(live ?: SnapshotHookConfigSource(config.values, config.generation))
+                val hookConfig = live ?: SnapshotHookConfigSource(config.values, config.generation)
+                activeHookConfig.set(hookConfig)
                 if (!authorizedInstallStarted.compareAndSet(false, true)) {
                     authorizedInstallerRef.set(null)
                     return
@@ -3065,6 +2829,9 @@ class HookEntry : XposedModule() {
                 }
                 val installStartedAtMs = android.os.SystemClock.elapsedRealtime()
                 runCatching {
+                    if (processProfile.isMainProcess || processProfile.installPlayerAvAndCodecs) {
+                        hostPlugins.acceptAuthorizedConfig(hookConfig, TARGET_PACKAGE, processName, biliClassLoader, modernRuntime)
+                    }
                     installer(appContext)
                 }.onSuccess {
                     authorizedHooksInstalled.set(true)
@@ -3106,20 +2873,7 @@ class HookEntry : XposedModule() {
                     }
                     reportScanResultIfReady(appContext)
                     reportNoRootHeartbeatIfSynced(appContext, config)
-                    if (processName == TARGET_PACKAGE && applicationOnCreateCompleted.get() &&
-                        !activeHookConfig.get()?.getString(RemoteHookConfigContract.KEY_PLUGIN_INDEX_DIGEST, "").isNullOrBlank()
-                    ) {
-                        activeHookConfig.get()?.let { activeCfg ->
-                            maybeBootstrapPlugins(
-                                appContext,
-                                activeCfg,
-                                biliClassLoader,
-                                processName,
-                                pluginPipelineRef,
-                                pluginBootstrapStarted
-                            )
-                        }
-                    }
+                    if (applicationOnCreateCompleted.get()) hostPlugins.onMainStartupReady(appContext)
                 }.onFailure { throwable ->
                     NPatchProcessDiagnostics.recordInstallation(android.os.SystemClock.elapsedRealtime() - installStartedAtMs)
                     NPatchProcessDiagnostics.record(NPatchProcessState.FAILED)
@@ -3135,7 +2889,6 @@ class HookEntry : XposedModule() {
             }
 
             fun requestAdmission(appContext: Context): com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostAdmissionClient.Result {
-                StartupTrace.attempt()
                 val bootstrapStartedAtMs = android.os.SystemClock.elapsedRealtime()
                 val runtimeMode = com.Bilibili_Innocent_Lab.xposedmodule.runtime.noroot.NoRootRuntimeDetector.detect(
                     appContext, XposedModule::class.java.classLoader, HookEntry::class.java.classLoader)
@@ -3162,7 +2915,7 @@ class HookEntry : XposedModule() {
                 val remoteConfigStartedAtMs = android.os.SystemClock.elapsedRealtime()
                 // 补丁框架以当前直达端点为准：NPatch 镜像可能过时，LSPatch 集成库不能由设置 App 写入。
                 val outcome = if (nPatchRuntime || lspatchRuntime) RemoteHookConfigQueryOutcome.Rejected("remote_group_unavailable")
-                    else queryRemoteHookConfig()
+                    else StartupTrace.measure("authorization.config") { queryRemoteHookConfig() }
                 val remoteConfigElapsedMs =
                     android.os.SystemClock.elapsedRealtime() - remoteConfigStartedAtMs
                 val normal = (outcome as? RemoteHookConfigQueryOutcome.Ready)?.snapshot
@@ -3209,6 +2962,11 @@ class HookEntry : XposedModule() {
                 return admission
             }
 
+            fun requestMeasuredAdmission(appContext: Context): com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostAdmissionClient.Result {
+                StartupTrace.attempt()
+                return StartupTrace.measure("authorization") { requestAdmission(appContext) }
+            }
+
             fun applyAdmission(appContext: Context, admission: com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostAdmissionClient.Result): Boolean {
                 val grant = admission.grant
                 if (grant == null) {
@@ -3244,7 +3002,9 @@ class HookEntry : XposedModule() {
                         identity?.fingerprint ?: "")
                 }
                 frameworkLog("[BIL] 已获得新鲜启动许可(source=${grant.source}, generation=${config.generation})")
-                performAuthorizationAndInstall(appContext, config, grant.identity)
+                StartupTrace.measure("install.authorized") {
+                    performAuthorizationAndInstall(appContext, config, grant.identity)
+                }
                 return authorizedHooksInstalled.get()
             }
 
@@ -3276,7 +3036,7 @@ class HookEntry : XposedModule() {
                         )
                     }
                 }
-                val admission = StartupTrace.measure("authorization") { requestAdmission(appContext) }
+                val admission = requestMeasuredAdmission(appContext)
                 if (!applyAdmission(appContext, admission) && admission.grant == null && authorizedInstallerRef.get() != null) {
                     if (processName == TARGET_PACKAGE) {
                         authorizationRetryPending.set(true)
@@ -3302,7 +3062,7 @@ class HookEntry : XposedModule() {
                 runCatching {
                     com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostAdmissionRecovery(
                         application = application,
-                        admit = { StartupTrace.measure("authorization") { requestAdmission(application) } },
+                        admit = { requestMeasuredAdmission(application) },
                         accept = { result, activity ->
                             val installed = applyAdmission(application, result)
                             if (installed) {
@@ -3391,35 +3151,28 @@ class HookEntry : XposedModule() {
                         }
                     }
                     after {
-                        applicationOnCreateCompleted.set(true)
-                        (args.firstOrNull() as? android.app.Application)?.let { application ->
-                            runCatching { StartupTrace.measure("application.ready") { NPatchProcessDiagnostics.onApplicationReady(application) } }
-                            runCatching { installHostMemoryPressure(application) }
-                        }
-                        if (processName == TARGET_PACKAGE && authorizedHooksInstalled.get() &&
-                            activeHookConfig.get()?.getBoolean(com.Bilibili_Innocent_Lab.xposedmodule.agent.AgentPreferences.ENABLED, false) == true) {
+                        StartupTrace.measure("application.ready") {
+                            applicationOnCreateCompleted.set(true)
                             (args.firstOrNull() as? android.app.Application)?.let { application ->
                                 runCatching {
-                                    com.Bilibili_Innocent_Lab.xposedmodule.agent.host.HostAgentRuntime.initialize(application, biliClassLoader,
-                                        activeHookConfig.get()?.getBoolean(FeaturePreferences.BILI_ACCESS_KEY_AUTHORIZED, false) == true)
-                                }.onFailure { frameworkLog("[BIL] Agent 工具桥初始化失败，保持不可用") }
+                                    StartupTrace.measure("application.diagnostics") {
+                                        NPatchProcessDiagnostics.onApplicationReady(application)
+                                    }
+                                }
+                                runCatching { installHostMemoryPressure(application) }
                             }
-                        }
-                        reportScanResultIfReady(args.firstOrNull() as? Context)
-                        if (processName == TARGET_PACKAGE && authorizedHooksInstalled.get() &&
-                            !activeHookConfig.get()?.getString(RemoteHookConfigContract.KEY_PLUGIN_INDEX_DIGEST, "").isNullOrBlank()
-                        ) {
-                            val hookCfg = activeHookConfig.get()
-                            val app = args.firstOrNull() as? android.app.Application
-                            if (hookCfg != null && app != null) {
-                                maybeBootstrapPlugins(
-                                    app,
-                                    hookCfg,
-                                    biliClassLoader,
-                                    processName,
-                                    pluginPipelineRef,
-                                    pluginBootstrapStarted
-                                )
+                            if (processName == TARGET_PACKAGE && authorizedHooksInstalled.get() &&
+                                activeHookConfig.get()?.getBoolean(com.Bilibili_Innocent_Lab.xposedmodule.agent.AgentPreferences.ENABLED, false) == true) {
+                                (args.firstOrNull() as? android.app.Application)?.let { application ->
+                                    runCatching {
+                                        com.Bilibili_Innocent_Lab.xposedmodule.agent.host.HostAgentRuntime.initialize(application, biliClassLoader,
+                                            activeHookConfig.get()?.getBoolean(FeaturePreferences.BILI_ACCESS_KEY_AUTHORIZED, false) == true)
+                                    }.onFailure { frameworkLog("[BIL] Agent 工具桥初始化失败，保持不可用") }
+                                }
+                            }
+                            reportScanResultIfReady(args.firstOrNull() as? Context)
+                            if (authorizedHooksInstalled.get()) {
+                                (args.firstOrNull() as? android.app.Application)?.let(hostPlugins::onMainStartupReady)
                             }
                         }
                     }

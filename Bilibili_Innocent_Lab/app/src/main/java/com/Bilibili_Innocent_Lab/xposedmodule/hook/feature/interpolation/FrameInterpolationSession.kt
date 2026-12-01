@@ -1,6 +1,7 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation
 
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameBufferLedger.Holder
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.StartupTrace
 import java.nio.ByteBuffer
 
 /**
@@ -384,7 +385,12 @@ internal class FrameInterpolationSession(
         val report = when (outcome) {
             is Outcome.Presented -> {
                 presentedCount++
-                if (wasInterpolated) interpolatedCount++
+                if (wasInterpolated) {
+                    interpolatedCount++
+                    if (interpolatedCount == 1L && StartupTrace.enabled) {
+                        StartupTrace.mark("plugin.effect.frame_submit")
+                    }
+                }
                 if (outcome.presentedNs - dueNs > lateBudgetNs) lateCount++
                 recovery.onPresented(dueNs, outcome.presentedNs, lateBudgetNs)
             }

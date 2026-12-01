@@ -11,6 +11,7 @@ import android.view.SurfaceHolder
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FeatureInstallResult
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HookEnvironment
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.MediaPreparationQueue
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ReflectAccess
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.InjectedUiLocale
@@ -66,6 +67,9 @@ internal class FrameInterpolationFeatureInstaller(
     private val activationScheduled = java.util.concurrent.atomic.AtomicBoolean()
     private val pendingDrainScheduled = java.util.concurrent.atomic.AtomicBoolean()
     private val activationExecutor = HostReceiptWire.executor("bil-frame-activation")
+    private val providerRefresh = MediaPreparationQueue<FrameRifePluginProvider?>(activationExecutor) {
+        log("plugin.refresh.skip", "queue")
+    }
     private val mediaRetryHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
     private val writingSilence = ThreadLocal<Boolean>()
     private val playerClocks = FramePlayerClockProbe(::log, ::clockProbeEnabled)
@@ -73,7 +77,11 @@ internal class FrameInterpolationFeatureInstaller(
     @Volatile private var active: Boolean? = null
     @Volatile private var nativeOnly = false
     @Volatile private var gpuDiagnostics = false
-    @Volatile private var routes: FramePlaybackRoutes? = null
+    private data class ProviderRoutes(val provider: FrameRifePluginProvider?, val value: FramePlaybackRoutes)
+
+    @Volatile private var providerRoutes: ProviderRoutes? = null
+    private val routes: FramePlaybackRoutes?
+        get() = providerRoutes?.takeIf { it.provider === FrameInterpolationProviderBridge.activeProvider() }?.value
     private var playerProcess = false
     private lateinit var environment: HookEnvironment
     private val displayRequests = WeakHashMap<Activity, Triple<Int, Float, Float?>>()
@@ -824,34 +832,41 @@ internal class FrameInterpolationFeatureInstaller(
                 val sizes = listOf(1280 to 720, 1920 to 1080, 2560 to 1440) +
                     (if (panelLong >= 3840) listOf(3840 to 2160) else emptyList())
                 val modePolicy = FrameInterpolationModePolicy(forceMode, forcedMode)
-                val capabilities = runCatching { FrameGpuCapabilityProbe.probe() }.getOrNull()
-                val routeStrategy = resolveRouteStrategy(modePolicy, capabilities)
-                val holder = FrameInterpolationEngineHolder(apk, host.codeCacheDir, modelSource,
-                    log = { event, detail -> log(event, detail) }, capabilitySizes = sizes,
-                    dumpDir = if (verifying) File(external, "$VERIFY_DIR/dump").apply { mkdirs() } else null,
-                    bypassFrameBudget = modePolicy.bypassFrameBudget)
-                holder.onReady = ::schedulePendingTakeover
-                holder.onPreparationChanged = ::schedulePendingTakeover
-                routes = FramePlaybackRoutes(holder, routeStrategy)
-                if (pluginListenerRegistered.compareAndSet(false, true)) {
-                    FrameInterpolationProviderBridge.addListener { _ ->
-                        runCatching {
-                            activationExecutor.execute(HostThreadGuard.runnable("frame_interp.plugin_refresh") {
-                                FrameGpuCapabilityProbe.resetCache()
-                                val refreshedCaps = runCatching { FrameGpuCapabilityProbe.probe() }.getOrNull()
-                                val refreshedStrategy = resolveRouteStrategy(modePolicy, refreshedCaps)
-                                routes = FramePlaybackRoutes(holder, refreshedStrategy)
-                                log(
-                                    "plugin.updated",
-                                    "state=${FrameInterpolationProviderBridge.status()} strategy=${refreshedStrategy.logName}"
-                                )
-                                schedulePendingTakeover()
-                            })
-                        }
+                val dumpDir = if (verifying) File(external, "$VERIFY_DIR/dump").apply { mkdirs() } else null
+
+                fun publishRoutes(provider: FrameRifePluginProvider?, logEvent: String) {
+                    val previous = providerRoutes
+                    if ((previous != null && previous.provider === provider) ||
+                        provider !== FrameInterpolationProviderBridge.activeProvider()
+                    ) return
+                    val capabilities = runCatching { FrameGpuCapabilityProbe.probe() }.getOrNull()
+                    if (provider !== FrameInterpolationProviderBridge.activeProvider()) return
+                    val routeStrategy = resolveRouteStrategy(modePolicy, capabilities)
+                    val holder = FrameInterpolationEngineHolder(apk, host.codeCacheDir, modelSource,
+                        log = { event, detail -> log(event, detail) }, capabilitySizes = sizes,
+                        dumpDir = dumpDir, bypassFrameBudget = modePolicy.bypassFrameBudget)
+                    holder.onReady = ::schedulePendingTakeover
+                    holder.onPreparationChanged = ::schedulePendingTakeover
+                    val routes = FramePlaybackRoutes(holder, routeStrategy)
+                    providerRoutes = ProviderRoutes(provider, routes)
+                    previous?.value?.rife?.retire()
+                    log(logEvent, "force=$forceMode configured=$forcedMode strategy=${routeStrategy.logName}")
+                    schedulePendingTakeover()
+                }
+
+                fun scheduleProviderRefresh(provider: FrameRifePluginProvider?) {
+                    if (provider !== FrameInterpolationProviderBridge.activeProvider()) return
+                    providerRefresh.submit(provider, demanded = true) {
+                        HostThreadGuard.run("frame_interp.plugin_refresh") { publishRoutes(provider, "plugin.updated") }
                     }
                 }
-                log("mode.policy", "force=$forceMode configured=$forcedMode strategy=${routeStrategy.logName}")
-                schedulePendingTakeover()
+
+                publishRoutes(FrameInterpolationProviderBridge.activeProvider(), "mode.policy")
+                if (pluginListenerRegistered.compareAndSet(false, true)) {
+                    FrameInterpolationProviderBridge.addListener(::scheduleProviderRefresh)
+                }
+                // Provider publication can race initial probing before the listener is attached.
+                if (routes == null) scheduleProviderRefresh(FrameInterpolationProviderBridge.activeProvider())
             }
             log("activate", "enabled=$enabled verifying=$verifying decided=$decided")
             active = decided
@@ -1028,7 +1043,7 @@ internal class FrameInterpolationFeatureInstaller(
     }
 
     /** Releases the idle RIFE engine when no interpolation session is active. */
-    internal fun releaseIfIdle(): Boolean = routes?.rife?.releaseIfIdle() == true
+    internal fun releaseIfIdle(): Boolean = providerRoutes?.value?.rife?.releaseIfIdle() == true
 
     internal data class DisplayModeCandidate(
         val modeId: Int,

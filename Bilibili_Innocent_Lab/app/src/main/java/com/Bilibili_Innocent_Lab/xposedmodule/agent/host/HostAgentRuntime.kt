@@ -14,7 +14,7 @@ import android.os.SystemClock
 import com.Bilibili_Innocent_Lab.xposedmodule.BuildConfig
 import com.Bilibili_Innocent_Lab.xposedmodule.agent.AgentWire
 import com.Bilibili_Innocent_Lab.xposedmodule.agent.AgentTaskCache
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.PluginRuntimeHolder
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.HostPluginCoordinator
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.SandboxedPluginAgentTools
 import com.bilab.core.agent.protocol.UntrustedPluginOutputCodec
 import java.util.Collections
@@ -242,12 +242,12 @@ internal object HostAgentRuntime {
                     }
                     "inspect_screen" -> windows.capture(lease)
                     "list_plugin_tools" -> HostAgentPluginToolBridge.listToolsJson(
-                        PluginRuntimeHolder.currentAgentTools()
+                        HostPluginCoordinator.process.currentAgentTools()
                     ).also { stamp(it) }
                     "invoke_plugin_tool" -> {
                         onMain(lease) { windows.requireTaskContext(lease) }
                         val invoked = HostAgentPluginToolBridge.invokeToolJson(
-                            PluginRuntimeHolder.currentAgentTools(),
+                            HostPluginCoordinator.process.currentAgentTools(),
                             args
                         )
                         if (!invoked.optBoolean("ok")) {

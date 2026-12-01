@@ -501,7 +501,7 @@ class PluginWave3SecurityAndRevocationTest {
         assertFalse(disabledOut.enabledAfterAction)
         assertNull(repo.grantStore().grantFor(pluginId))
 
-        // Upgrade inspect surfaces added permission, unknown capability, and conflict feature ids
+        // 暂未授权的旧权限和升级新增权限都应出现在待授权范围。
         val v2Requires = JSONArray()
             .put(JSONObject().put("capabilityId", "host.comment.observe").put("accessMode", "OBSERVE"))
             .put(JSONObject().put("capabilityId", "host.unknown.cap").put("optional", true))
@@ -525,7 +525,13 @@ class PluginWave3SecurityAndRevocationTest {
         assertEquals(1, preview2.existingVersionCode)
         assertEquals(listOf("host.unknown.cap"), preview2.unknownRequiredCapabilities)
         assertTrue("free_copy.comment" in preview2.conflictFeatureIds)
-        assertEquals(setOf(PluginPermission.L2_ADAPT_AND_HOOK), preview2.permissionDiff?.addedPermissions)
+        val permissionDiff = requireNotNull(preview2.permissionDiff)
+        assertEquals(
+            setOf(PluginPermission.L0_DATA_ONLY, PluginPermission.L1_CONTENT_FILTER, PluginPermission.L2_ADAPT_AND_HOOK),
+            permissionDiff.addedPermissions
+        )
+        assertTrue(permissionDiff.retainedPermissions.isEmpty())
+        assertTrue(permissionDiff.requiresReauthorization)
         assertEquals(1, repo.exportIndexDocument().entries.single().versionCode)
 
         // Commit upgrade with INSTALL_AND_AUTHORIZE grants permissions and enables plugin

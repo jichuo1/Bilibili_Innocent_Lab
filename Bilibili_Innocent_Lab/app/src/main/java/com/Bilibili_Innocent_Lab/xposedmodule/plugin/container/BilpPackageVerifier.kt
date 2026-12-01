@@ -1,6 +1,7 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.plugin.container
 
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginTrustOrigin
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.StartupTrace
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.payload.ArchiveVerifier
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.payload.Elf16KbVerifier
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.payload.SecurePayloadStore
@@ -36,8 +37,8 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 import java.io.File
-import java.io.FileInputStream
 import java.io.InputStream
+import java.io.PushbackInputStream
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
@@ -72,11 +73,18 @@ internal data class VerifiedBilpBundle(
 /**
  * `.bilp` 容器验证异常，携带着明确的隔离原因 [reason]。
  */
-internal class BilpVerifyException(
+internal open class BilpVerifyException(
     val reason: PluginQuarantineReason,
     message: String,
     cause: Throwable? = null
 ) : RuntimeException(message, cause)
+
+/** Reading the expected archive failed before container semantics could be verified. */
+internal class BilpPackageReadException(
+    reason: PluginQuarantineReason,
+    message: String,
+    cause: Throwable? = null
+) : BilpVerifyException(reason, message, cause)
 
 /**
  * `.bilp` 归档整包校验器：
@@ -141,16 +149,23 @@ internal object BilpPackageVerifier {
         signerRegistry: TrustedSignerRegistry = TrustedSignerRegistry(),
         apiLevel: Int = PluginApiVersion.CURRENT_API_LEVEL,
         allowExternalSelfSigned: Boolean = false,
-        revokedSignerSha256: Set<String> = emptySet()
+        revokedSignerSha256: Set<String> = emptySet(),
+        expectedPackageSha256: String? = null
     ): VerifiedBilpBundle {
         if (packageBytes.isEmpty() || packageBytes.size.toLong() > MAX_PACKAGE_FILE_BYTES) {
-            throw BilpVerifyException(
+            throw BilpPackageReadException(
                 PluginQuarantineReason.INVALID_PACKAGE,
                 "Invalid .bilp package size: ${packageBytes.size}"
             )
         }
-        verifyZipHeaderBytes(packageBytes)
-        val packageSha256 = sha256Hex(MessageDigest.getInstance("SHA-256").digest(packageBytes))
+        if (expectedPackageSha256 == null) verifyZipHeaderBytes(packageBytes)
+        val packageSha256 = StartupTrace.measure("plugin.package.sha") {
+            sha256Hex(MessageDigest.getInstance("SHA-256").digest(packageBytes))
+        }
+        if (expectedPackageSha256 != null) {
+            verifyExpectedPackageDigest(packageSha256, expectedPackageSha256)
+            verifyZipHeaderBytes(packageBytes)
+        }
         val (verifiedEntries, capturedBytes) = scanZipWithSha256(
             archiveLength = packageBytes.size.toLong(),
             maxTotalBytes = MAX_PACKAGE_FILE_BYTES,
@@ -175,42 +190,51 @@ internal object BilpPackageVerifier {
         signerRegistry: TrustedSignerRegistry = TrustedSignerRegistry(),
         apiLevel: Int = PluginApiVersion.CURRENT_API_LEVEL,
         allowExternalSelfSigned: Boolean = false,
-        revokedSignerSha256: Set<String> = emptySet()
+        revokedSignerSha256: Set<String> = emptySet(),
+        expectedPackageSha256: String? = null
     ): VerifiedBilpBundle {
         if (!SecurePayloadStore.isSafeRegularFile(packageFile)) {
-            throw BilpVerifyException(
+            throw BilpPackageReadException(
                 PluginQuarantineReason.INVALID_PACKAGE,
                 "Package is missing or not a regular non-symlink file: ${packageFile.name}"
             )
         }
         val headerBytes = ByteArray(4)
-        val headerRead = runCatching {
-            FileInputStream(packageFile).use { it.read(headerBytes) }
-        }.getOrElse { err ->
-            throw BilpVerifyException(
-                PluginQuarantineReason.INVALID_PACKAGE,
-                "Failed to read package header: ${err.message}",
-                err
-            )
-        }
-        if (headerRead < 4) {
-            throw BilpVerifyException(PluginQuarantineReason.INVALID_PACKAGE, "Package file is truncated")
-        }
-        verifyZipHeaderBytes(headerBytes)
-
-        val streamDigest = runCatching {
-            Files.newInputStream(packageFile.toPath(), NOFOLLOW_LINKS).use { input ->
-                SecurePayloadStore.digestStream(input, maxBytes = BilpPackageBudgets.MAX_V2_PACKAGE_BYTES)
+        var headerRead = 0
+        fun verifyHeader() {
+            if (headerRead < headerBytes.size) {
+                throw BilpVerifyException(PluginQuarantineReason.INVALID_PACKAGE, "Package file is truncated")
             }
-        }.getOrElse { err ->
-            throw BilpVerifyException(
-                PluginQuarantineReason.INVALID_PACKAGE,
-                "Failed to read package stream: ${err.message}",
-                err
-            )
+            verifyZipHeaderBytes(headerBytes)
+        }
+        val streamDigest = StartupTrace.measure("plugin.package.sha") {
+            runCatching {
+                val stream = Files.newInputStream(packageFile.toPath(), NOFOLLOW_LINKS)
+                PushbackInputStream(stream, headerBytes.size).use { input ->
+                    while (headerRead < headerBytes.size) {
+                        val count = input.read(headerBytes, headerRead, headerBytes.size - headerRead)
+                        if (count < 0) break
+                        headerRead += count
+                    }
+                    if (expectedPackageSha256 == null) verifyHeader()
+                    input.unread(headerBytes, 0, headerRead)
+                    SecurePayloadStore.digestStream(input, maxBytes = BilpPackageBudgets.MAX_V2_PACKAGE_BYTES)
+                }
+            }.getOrElse { err ->
+                if (err is BilpVerifyException) throw err
+                throw BilpPackageReadException(
+                    PluginQuarantineReason.INVALID_PACKAGE,
+                    "Failed to read package stream: ${err.message}",
+                    err
+                )
+            }
         }
         if (streamDigest.size <= 0L) {
-            throw BilpVerifyException(PluginQuarantineReason.INVALID_PACKAGE, "Package file is empty")
+            throw BilpPackageReadException(PluginQuarantineReason.INVALID_PACKAGE, "Package file is empty")
+        }
+        if (expectedPackageSha256 != null) {
+            verifyExpectedPackageDigest(streamDigest.sha256, expectedPackageSha256)
+            verifyHeader()
         }
 
         val (verifiedEntries, capturedBytes) = scanZipFileWithSha256(
@@ -229,6 +253,15 @@ internal object BilpPackageVerifier {
             revokedSignerSha256 = revokedSignerSha256
         ) { meta, maxBytes ->
             readCapturedEntryBytes(capturedBytes, meta, maxBytes)
+        }
+    }
+
+    private fun verifyExpectedPackageDigest(actual: String, expected: String) {
+        if (!MessageDigest.isEqual(
+                actual.toByteArray(Charsets.US_ASCII), expected.lowercase(Locale.ROOT).toByteArray(Charsets.US_ASCII)
+            )
+        ) {
+            throw BilpPackageReadException(PluginQuarantineReason.SIGNATURE_MISMATCH, "Package SHA-256 does not match the index")
         }
     }
 
@@ -555,9 +588,29 @@ internal object BilpPackageVerifier {
         val captureLimit = captureMaxBytesForEntry(name)
         val captureOut = if (captureLimit > 0) ByteArrayOutputStream() else null
         val isV2PayloadSo = isV2PayloadSoEntry(name)
-        val elfMemOut = if (isV2PayloadSo) ByteArrayOutputStream() else null
+        val elfAbi = if (isV2PayloadSo) extractV2NativeAbi(name) else null
+        var elfMetadata = elfAbi?.let { Elf16KbVerifier.StreamMetadata(is64Bit = it == "arm64-v8a") }
+        var elfMemOut: ByteArrayOutputStream? = null
         var elfTempFile: Path? = null
         var elfTempOut: BufferedOutputStream? = null
+
+        fun appendStagedElf(offset: Int, count: Int) {
+            val memory = checkNotNull(elfMemOut)
+            if (elfTempOut == null && memory.size() + count <= V2_IN_MEMORY_ELF_VERIFY_THRESHOLD) {
+                memory.write(buffer, offset, count)
+                return
+            }
+            val staged = elfTempOut ?: run {
+                val tempPath = Files.createTempFile("bilp-v2-so-", ".tmp")
+                elfTempFile = tempPath
+                val output = BufferedOutputStream(Files.newOutputStream(tempPath))
+                elfTempOut = output
+                memory.writeTo(output)
+                memory.reset()
+                output
+            }
+            staged.write(buffer, offset, count)
+        }
 
         digest.reset()
         var entryBytes = 0L
@@ -586,22 +639,16 @@ internal object BilpPackageVerifier {
                     }
                     captureOut.write(buffer, 0, count)
                 }
-                if (isV2PayloadSo) {
-                    if (elfTempOut == null && elfMemOut != null && elfMemOut.size() + count <= V2_IN_MEMORY_ELF_VERIFY_THRESHOLD) {
-                        elfMemOut.write(buffer, 0, count)
-                    } else {
-                        if (elfTempOut == null) {
-                            val tempPath = Files.createTempFile("bilp-v2-so-", ".tmp")
-                            elfTempFile = tempPath
-                            val out = BufferedOutputStream(Files.newOutputStream(tempPath))
-                            if (elfMemOut != null && elfMemOut.size() > 0) {
-                                out.write(elfMemOut.toByteArray())
-                                elfMemOut.reset()
-                            }
-                            elfTempOut = out
-                        }
-                        elfTempOut.write(buffer, 0, count)
+                val metadata = elfMetadata
+                if (metadata != null) {
+                    val uncollected = metadata.append(buffer, count)
+                    if (uncollected != null) {
+                        elfMemOut = ByteArrayOutputStream().also(metadata::writePrefixTo)
+                        elfMetadata = null
+                        appendStagedElf(uncollected, count - uncollected)
                     }
+                } else if (elfMemOut != null) {
+                    appendStagedElf(0, count)
                 }
             }
             elfTempOut?.close()
@@ -629,7 +676,9 @@ internal object BilpPackageVerifier {
                 }
             }
             if (isV2PayloadSo) {
-                verifyV2PayloadSoElf(name, elfMemOut, elfTempFile)
+                StartupTrace.measure("plugin.package.elf") {
+                    verifyV2PayloadSoElf(name, elfAbi, elfMetadata, elfMemOut, elfTempFile)
+                }
             }
         } finally {
             runCatching { elfTempOut?.close() }
@@ -1122,17 +1171,22 @@ internal object BilpPackageVerifier {
 
     private fun verifyV2PayloadSoElf(
         entryName: String,
+        abi: String?,
+        metadata: Elf16KbVerifier.StreamMetadata?,
         memOut: ByteArrayOutputStream?,
         tempFile: Path?
     ) {
-        val abi = extractV2NativeAbi(entryName)
-            ?: throw BilpVerifyException(
+        if (abi == null) {
+            throw BilpVerifyException(
                 PluginQuarantineReason.INVALID_PACKAGE,
                 "Unsupported v2 native library path '$entryName'; expected $PAYLOADS_PREFIX<capability>/(arm64-v8a|armeabi-v7a)/<name>.so"
             )
+        }
         val fileObj = tempFile?.toFile()
-        val memBytes = if (fileObj == null) memOut?.toByteArray() ?: ByteArray(0) else null
-        val head20 = if (fileObj != null) {
+        val memBytes = memOut?.takeIf { fileObj == null }?.toByteArray()
+        val head20 = if (metadata != null) {
+            metadata.machineHeader()
+        } else if (fileObj != null) {
             ByteArray(20).also { buf ->
                 Files.newInputStream(tempFile, NOFOLLOW_LINKS).use { input ->
                     var offset = 0
@@ -1153,33 +1207,25 @@ internal object BilpPackageVerifier {
             memBytes!!
         }
 
-        if (abi == "arm64-v8a") {
-            val alignResult = if (fileObj != null) {
-                Elf16KbVerifier.verifyElf64FilePageAlignment(fileObj, entryName, BilpPackageBudgets.MAX_NATIVE_ENTRY_BYTES)
-            } else {
-                Elf16KbVerifier.verifyElf64PageAlignment(memBytes!!, entryName)
-            }
-            alignResult.getOrElse { err ->
-                throw BilpVerifyException(
-                    PluginQuarantineReason.ELF_ALIGNMENT_INVALID,
-                    "Native library '$entryName' failed 16KB ELF64 alignment check: ${err.message}",
-                    err
-                )
-            }
+        val is64Bit = abi == "arm64-v8a"
+        val alignResult = metadata?.verify(entryName) ?: if (is64Bit) {
+            if (fileObj != null) Elf16KbVerifier.verifyElf64FilePageAlignment(fileObj, entryName, BilpPackageBudgets.MAX_NATIVE_ENTRY_BYTES)
+            else Elf16KbVerifier.verifyElf64PageAlignment(memBytes!!, entryName)
+        } else {
+            if (fileObj != null) Elf16KbVerifier.verifyElf32FilePageAlignment(fileObj, entryName, BilpPackageBudgets.MAX_NATIVE_ENTRY_BYTES)
+            else Elf16KbVerifier.verifyElf32PageAlignment(memBytes!!, entryName)
+        }
+        alignResult.getOrElse { err ->
+            val alignment = if (is64Bit) "16KB ELF64" else "4KB ELF32"
+            throw BilpVerifyException(
+                PluginQuarantineReason.ELF_ALIGNMENT_INVALID,
+                "Native library '$entryName' failed $alignment alignment check: ${err.message}",
+                err
+            )
+        }
+        if (is64Bit) {
             verifyElfClassAndMachine(head20, ELF_CLASS_64, ELF_MACHINE_AARCH64, entryName)
         } else {
-            val alignResult = if (fileObj != null) {
-                Elf16KbVerifier.verifyElf32FilePageAlignment(fileObj, entryName, BilpPackageBudgets.MAX_NATIVE_ENTRY_BYTES)
-            } else {
-                Elf16KbVerifier.verifyElf32PageAlignment(memBytes!!, entryName)
-            }
-            alignResult.getOrElse { err ->
-                throw BilpVerifyException(
-                    PluginQuarantineReason.ELF_ALIGNMENT_INVALID,
-                    "Native library '$entryName' failed 4KB ELF32 alignment check: ${err.message}",
-                    err
-                )
-            }
             verifyElfClassAndMachine(head20, ELF_CLASS_32, ELF_MACHINE_ARM, entryName)
         }
     }

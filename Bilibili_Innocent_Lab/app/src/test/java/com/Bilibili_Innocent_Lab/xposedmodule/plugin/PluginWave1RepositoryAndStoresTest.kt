@@ -1,6 +1,7 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.plugin
 
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPackageVerifier
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpVerifyException
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.PluginGenerationStore
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.PluginIndexCodec
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.PluginIndexCorruptException
@@ -24,6 +25,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginGenerationState
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginGrantStore
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginInstallAction
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginInstallOptions
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginInstallPreviewCoordinator
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginInstallRejectReason
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginMaliciousEvidenceCode
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginRevocationAction
@@ -64,6 +66,162 @@ class PluginWave1RepositoryAndStoresTest {
 
     @get:Rule
     val tempFolder = TemporaryFolder()
+
+    @Test
+    fun installOnlyCanBeEnabledAfterExplicitPackageBoundAuthorization() {
+        val repo = PluginRepository(tempFolder.newFolder("install-only"), enforcePosixPermissions = false)
+        val pluginId = "com.example.wave1.installonly"
+        fun buildPackage(version: Int) = buildDeclarativeBilp(
+            pluginId = pluginId,
+            versionCode = version,
+            displayName = "Install only",
+            permissions = setOf(PluginPermission.L1_CONTENT_FILTER)
+        )
+        val installOnly = PluginInstallOptions(enableOnInstall = false)
+        val firstPackage = buildPackage(1)
+        val first = repo.installWithPolicy(firstPackage, HOST_VERSION, installOnly).getOrThrow()
+        assertFalse(first.enabledAfterAction)
+        assertNull(repo.exportIndexDocument().entries.single().quarantineReason)
+        assertNull(repo.grantStore().grantFor(pluginId))
+        assertEquals(
+            PluginRepository.ToggleResult.AUTHORIZATION_REQUIRED,
+            repo.setEnabledWithResult(pluginId, true, first.packageSha256)
+        )
+        assertNull(repo.verifiedPackageFile(pluginId))
+        assertTrue(repo.authorizeAndEnable(
+            pluginId, HOST_VERSION, expectedPackageSha256 = first.packageSha256
+        ).getOrThrow().enabled)
+        val reinstalled = repo.installWithPolicy(firstPackage, HOST_VERSION, installOnly).getOrThrow()
+        assertEquals(PluginInstallAction.IDEMPOTENT_NOOP, reinstalled.action)
+        assertFalse(reinstalled.enabledAfterAction)
+        assertFalse(repo.exportIndexDocument().entries.single().enabled)
+        assertTrue(repo.setEnabled(pluginId, true))
+
+        val second = repo.installWithPolicy(buildPackage(2), HOST_VERSION, installOnly).getOrThrow()
+        assertFalse(second.enabledAfterAction)
+        assertEquals(
+            PluginRepository.ToggleResult.REJECTED,
+            repo.setEnabledWithResult(pluginId, true, first.packageSha256)
+        )
+        assertTrue(repo.authorizeAndEnable(
+            pluginId, HOST_VERSION, expectedPackageSha256 = first.packageSha256
+        ).isFailure)
+        assertNull(repo.verifiedPackageFile(pluginId))
+        assertTrue(repo.authorizeAndEnable(
+            pluginId, HOST_VERSION, expectedPackageSha256 = second.packageSha256
+        ).getOrThrow().enabled)
+    }
+
+    @Test
+    fun faultRecoveryClearsQuarantineWithoutGrantingPermissionOrOverridingSecurity() {
+        val repo = PluginRepository(tempFolder.newFolder("quarantine-grant"), enforcePosixPermissions = false)
+        val pluginId = "com.example.wave1.quarantinegrant"
+        val pack = buildDeclarativeBilp(
+            pluginId = pluginId,
+            versionCode = 1,
+            displayName = "Quarantine grant",
+            permissions = setOf(PluginPermission.L1_CONTENT_FILTER)
+        )
+        val installed = repo.installWithPolicy(
+            pack, HOST_VERSION, PluginInstallOptions(enableOnInstall = false)
+        ).getOrThrow()
+        assertTrue(repo.markQuarantined(pluginId, PluginQuarantineReason.CALLBACK_FAULT_STORM))
+        assertEquals(PluginRepository.ToggleResult.QUARANTINED, repo.setEnabledWithResult(pluginId, true))
+        assertTrue(repo.clearFaultQuarantine(
+            pluginId, HOST_VERSION, expectedPackageSha256 = "0".repeat(64)
+        ).isFailure)
+        val cleared = repo.clearFaultQuarantine(
+            pluginId, HOST_VERSION, expectedPackageSha256 = installed.packageSha256
+        ).getOrThrow()
+        assertNull(cleared.quarantineReason)
+        assertFalse(cleared.enabled)
+        assertNull(repo.grantStore().grantFor(pluginId))
+        assertEquals(PluginRepository.ToggleResult.AUTHORIZATION_REQUIRED, repo.setEnabledWithResult(pluginId, true))
+
+        assertTrue(repo.markQuarantined(pluginId, PluginQuarantineReason.SIGNATURE_MISMATCH))
+        assertTrue(repo.clearFaultQuarantine(pluginId, HOST_VERSION).isFailure)
+        assertEquals(PluginQuarantineReason.SIGNATURE_MISMATCH, repo.exportIndexDocument().entries.single().quarantineReason)
+    }
+
+    @Test
+    fun permissionCenterAuthorizesWithoutEnablingAndRevocationSurvivesReopenAndUpgrade() {
+        val repoRoot = tempFolder.newFolder("permission-center")
+        val repo = PluginRepository(repoRoot, enforcePosixPermissions = false)
+        val pluginId = "com.example.wave1.permissioncenter"
+        val declared = setOf(PluginPermission.L1_CONTENT_FILTER)
+        val closure = setOf(PluginPermission.L0_DATA_ONLY, PluginPermission.L1_CONTENT_FILTER)
+        fun buildPackage(version: Int) = buildDeclarativeBilp(pluginId, version, "Permission center", declared)
+
+        val installOnly = PluginInstallOptions(enableOnInstall = false)
+        val v1 = repo.installWithPolicy(buildPackage(1), HOST_VERSION, installOnly).getOrThrow()
+        val current = repo.permissionStates().single()
+        assertEquals(closure, current.requestedPermissions)
+        assertTrue(current.grantedPermissions.isEmpty())
+        assertTrue(current.canAuthorize)
+        assertFalse(current.canRevoke)
+        assertTrue(repo.authorizeInstalledPermissions(pluginId, HOST_VERSION, "0".repeat(64)).isFailure)
+        assertNull(repo.grantStore().grantFor(pluginId))
+
+        val revision = repo.exportIndexDocument().revision
+        val authorized = repo.authorizeInstalledPermissions(pluginId, HOST_VERSION, v1.packageSha256).getOrThrow()
+        assertFalse(authorized.enabled)
+        assertEquals(revision, repo.exportIndexDocument().revision)
+        assertEquals("", repo.currentRemoteDigest())
+        val allowed = repo.permissionStates().single()
+        assertEquals(closure, allowed.grantedPermissions)
+        assertFalse(allowed.canAuthorize)
+        assertTrue(allowed.canRevoke)
+        assertTrue(repo.setEnabled(pluginId, true))
+        assertNotNull(repo.verifiedPackageFile(pluginId))
+
+        assertTrue(repo.revokeAuthorization(pluginId, "0".repeat(64)).isFailure)
+        assertTrue(repo.exportIndexDocument().entries.single().enabled)
+        assertFalse(repo.revokeAuthorization(pluginId, v1.packageSha256).getOrThrow().enabled)
+        assertNull(repo.verifiedPackageFile(pluginId))
+        assertNotNull(repo.installedPackageFile(pluginId))
+        assertEquals("", repo.currentRemoteDigest())
+        val reopened = PluginRepository(repoRoot, enforcePosixPermissions = false)
+        assertNull(reopened.grantStore().grantFor(pluginId))
+        assertTrue(reopened.permissionStates().single().canAuthorize)
+        assertEquals(PluginRepository.ToggleResult.AUTHORIZATION_REQUIRED, reopened.setEnabledWithResult(pluginId, true))
+
+        val nextPackage = buildPackage(2)
+        val preview = PluginInstallPreviewCoordinator.inspectPackageBytes(nextPackage, HOST_VERSION, reopened).getOrThrow()
+        assertEquals(closure, preview.permissionDiff?.addedPermissions)
+        assertTrue(preview.permissionDiff?.requiresReauthorization == true)
+        val v2 = reopened.installWithPolicy(nextPackage, HOST_VERSION, installOnly).getOrThrow()
+        assertFalse(v2.enabledAfterAction)
+        assertTrue(v2.requiresReauthorization)
+        assertTrue(reopened.authorizeInstalledPermissions(pluginId, HOST_VERSION, v1.packageSha256).isFailure)
+        assertTrue(reopened.revokeAuthorization(pluginId, v1.packageSha256).isFailure)
+        assertTrue(reopened.permissionStates().single().grantedPermissions.isEmpty())
+    }
+
+    @Test
+    fun permissionCenterRejectsAReviewWhenTheIndexMisstatesManifestPermissions() {
+        val repoRoot = tempFolder.newFolder("permission-center-index")
+        val repo = PluginRepository(repoRoot, enforcePosixPermissions = false)
+        val pluginId = "com.example.wave1.permissioncenterindex"
+        val pack = buildDeclarativeBilp(
+            pluginId = pluginId,
+            versionCode = 1,
+            displayName = "Permission center index",
+            permissions = setOf(PluginPermission.L1_CONTENT_FILTER)
+        )
+        val installed = repo.installWithPolicy(
+            pack, HOST_VERSION, PluginInstallOptions(enableOnInstall = false)
+        ).getOrThrow()
+        val document = repo.exportIndexDocument()
+        val understated = document.entries.single().copy(permissions = setOf(PluginPermission.L0_DATA_ONLY))
+        File(repoRoot, "store/plugin_index.json").writeText(
+            PluginIndexCodec.encodeJson(document.copy(entries = listOf(understated))),
+            Charsets.UTF_8
+        )
+        val rejected = repo.authorizeInstalledPermissions(pluginId, HOST_VERSION, installed.packageSha256)
+        assertEquals(PluginQuarantineReason.INVALID_PACKAGE, (rejected.exceptionOrNull() as BilpVerifyException).reason)
+        assertNull(repo.grantStore().grantFor(pluginId))
+        assertFalse(repo.exportIndexDocument().entries.single().enabled)
+    }
 
     @Test
     fun corruptIndexAndStoresFailClosedAndPreserveExistingArtifacts() {

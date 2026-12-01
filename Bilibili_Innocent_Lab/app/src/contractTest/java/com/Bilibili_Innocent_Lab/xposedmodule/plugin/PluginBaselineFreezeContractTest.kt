@@ -161,7 +161,8 @@ class PluginBaselineFreezeContractTest {
         val directRuntimeInstallAllowlist = setOf(
             "hook/HookEntry.kt",
             "hook/RoamingCompatHook.kt",
-            "hook/roaming/NPatchRoamingCache.kt"
+            "hook/roaming/NPatchRoamingCache.kt",
+            "plugin/runtime/HostPluginCoordinator.kt"
         )
         val runtimeInstallFiles = allSources.filter { (_, raw) ->
             val code = KotlinSourceScanner.code(raw)

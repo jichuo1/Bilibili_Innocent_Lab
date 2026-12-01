@@ -1,5 +1,6 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox
 
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.StartupTrace
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -55,6 +56,7 @@ internal class PluginFaultCircuitBreaker @JvmOverloads constructor(
         }
         if (justTripped) {
             notifyTripListeners(pluginId)
+            StartupTrace.mark("plugin.risk.circuit_open")
         }
         return justTripped
     }

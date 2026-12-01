@@ -4,6 +4,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPackageBudget
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPayloadEntry
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPayloadKind
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.VerifiedBilpBundle
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.StartupTrace
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.payload.Elf16KbVerifier
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.payload.SecurePayloadStore
 import java.io.File
@@ -68,6 +69,23 @@ internal class LazyPayloadMaterializer(
         capabilityId: String,
         runtimeAbi: String?,
         enforcePosixPermissions: Boolean = true
+    ): MaterializeResult = StartupTrace.measure("plugin.prewarm.payload") {
+        prepareDeclaredCapability(packageFile, bundle, capabilityId, runtimeAbi, enforcePosixPermissions)
+            .also { result ->
+                when (result.status) {
+                    MaterializeStatus.HASH_MISMATCH -> StartupTrace.mark("plugin.risk.payload_integrity")
+                    MaterializeStatus.NOT_DECLARED -> StartupTrace.mark("plugin.risk.capability_missing")
+                    else -> Unit
+                }
+            }
+    }
+
+    private fun prepareDeclaredCapability(
+        packageFile: File,
+        bundle: VerifiedBilpBundle,
+        capabilityId: String,
+        runtimeAbi: String?,
+        enforcePosixPermissions: Boolean
     ): MaterializeResult {
         if (!SecurePayloadStore.isSafeRegularFile(packageFile)) {
             return MaterializeResult(

@@ -14,7 +14,7 @@ import org.junit.Test
  * 2. `PluginApiBridgeClassLoader` 阻断宿主、LSPosed、Meguviz 与 VMDebug 等敏感包前缀及 Xposed 资源；
  * 3. `KavaMemberLookup` 将 `PluginApiBridgeClassLoader` 及其子加载器标记为不可缓存，避免泄漏进持久化 `loaderCaches`；
  * 4. `RemoteHookConfigContract.KEY_PLUGIN_INDEX_DIGEST` 受远端摘要保护、不进 `SettingsCatalog`、禁止 `LiveHookConfigState` 热更新；
- * 5. `HookEntry` 在 `pluginIndexDigest` 为空时短路，不构造或触发 `PluginBootstrap`；
+ * 5. 宿主协调器在 `pluginIndexDigest` 为空时不建立运行会话，也不触发 `PluginBootstrap`；
  * 6. `HostReceiptHost` 保留 `AgentSessionAndUiWiringContractTest` 锚点并独立支持 `HostReceiptWire.PLUGIN_DIAGNOSTICS`，不改核心诊断 schema v3；
  * 7. `PluginSettingsStore` / `DeclarativePluginSettingsRenderer` / `PluginRuntimeDiagnostics` 保持命名空间、UI 与遥测隔离。
  */
@@ -225,40 +225,28 @@ class PluginSystemSecurityContractTest {
                 .containsMatchIn(liveApplyCode)
         )
 
-        val hookPath = "hook/HookEntry.kt"
-        val hookRaw = SourceContract.read(hookPath)
-        val hookCode = KotlinSourceScanner.code(hookRaw)
-        assertTrue("HookEntry must read KEY_PLUGIN_INDEX_DIGEST", hookCode.contains("KEY_PLUGIN_INDEX_DIGEST"))
-        assertTrue(
-            "HookEntry must reference PluginBootstrap for active plugin configurations",
-            hookCode.contains("PluginBootstrap")
-        )
+        val hook = SourceContract.read("hook/HookEntry.kt")
+        val coordinator = SourceContract.read("plugin/runtime/HostPluginCoordinator.kt")
+        val authorized = KotlinSourceScanner.functions(hook, "performAuthorizationAndInstall").single()
+        assertTrue(authorized.indexOf("if (!config.authorized)") in 0 until authorized.indexOf("hostPlugins.acceptAuthorizedConfig("))
+        assertTrue(authorized.indexOf("hostPlugins.acceptAuthorizedConfig(hookConfig,") in 0 until authorized.indexOf("installer(appContext)"))
+        assertFalse(KotlinSourceScanner.code(hook).contains("PluginBootstrap.bootstrap("))
 
-        val bootstrapCallers = KotlinSourceScanner.nonNestedFunctions(hookRaw)
-            .filter { (_, body) -> KotlinSourceScanner.code(body).contains("PluginBootstrap") }
-        assertTrue("Expected at least one HookEntry function invoking PluginBootstrap", bootstrapCallers.isNotEmpty())
+        val accept = KotlinSourceScanner.functions(coordinator, "acceptAuthorizedConfig").single()
+        assertTrue(accept.contains("RemoteHookConfigContract.KEY_PLUGIN_INDEX_DIGEST"))
+        assertTrue(accept.indexOf("pluginIndexDigest.isBlank()") in 0 until accept.indexOf("Session("))
 
-        val emptyGuardPattern = Regex("""isEmpty\(\)|isBlank\(\)|isNotEmpty\(\)|isNotBlank\(\)""")
-        val guarded = bootstrapCallers.all { (_, body) ->
-            val bodyCode = KotlinSourceScanner.code(body)
-            val bootstrapIdx = bodyCode.indexOf("PluginBootstrap")
-            val digestIdx = bodyCode.indexOf("KEY_PLUGIN_INDEX_DIGEST")
-            if (digestIdx >= 0) {
-                val guardMatch = emptyGuardPattern.find(bodyCode, startIndex = digestIdx)
-                bootstrapIdx > digestIdx &&
-                    guardMatch != null &&
-                    guardMatch.range.first < bootstrapIdx
-            } else {
-                val guardMatch = emptyGuardPattern.find(bodyCode)
-                guardMatch != null &&
-                    guardMatch.range.first < bootstrapIdx &&
-                    hookCode.contains("KEY_PLUGIN_INDEX_DIGEST")
-            }
-        }
-        assertTrue(
-            "HookEntry must guard every PluginBootstrap path behind an empty/blank check on KEY_PLUGIN_INDEX_DIGEST",
-            guarded
-        )
+        val start = KotlinSourceScanner.functions(coordinator, "start").single()
+        assertTrue(start.indexOf("!started.compareAndSet(false, true)") in 0 until start.indexOf("Thread("))
+        assertTrue(start.contains("StartupTrace.measure(\"plugin.bootstrap\") { activate(context) }"))
+        assertTrue(KotlinSourceScanner.functions(coordinator, "activate").single().contains("PluginBootstrap.bootstrap("))
+
+        val media = KotlinSourceScanner.functions(hook, "installSubprocessAuthorizedHooks").single()
+        assertTrue(media.indexOf("buildFrameInterpolationInstaller(") in 0 until media.indexOf("hostPlugins.onMediaCoreInstalled("))
+        assertTrue(authorized.contains("if (applicationOnCreateCompleted.get()) hostPlugins.onMainStartupReady(appContext)"))
+        assertTrue(hook.contains("(args.firstOrNull() as? android.app.Application)?.let(hostPlugins::onMainStartupReady)"))
+        assertTrue(KotlinSourceScanner.functions(coordinator, "onMainStartupReady").single().contains("takeIf { it.isMainProcess }"))
+        assertTrue(KotlinSourceScanner.functions(coordinator, "onMediaCoreInstalled").single().contains("takeUnless { it.isMainProcess }"))
     }
 
     @Test
@@ -369,31 +357,33 @@ class PluginSystemSecurityContractTest {
             downloaderCode.contains("openSafeRedirectedConnection(")
         )
 
-        val catalogPath = "plugin/store/OfficialPluginCatalog.kt"
-        val catalogRaw = SourceContract.read(catalogPath)
+        val transportPath = "runtime/GitHubTransport.kt"
+        val transportRaw = SourceContract.read(transportPath)
         val redirectFn = KotlinSourceScanner.function(
-            listOf(catalogPath to catalogRaw),
+            listOf(transportPath to transportRaw),
             "openSafeRedirectedConnection",
-            "OfficialPluginCatalog.openSafeRedirectedConnection"
+            "GitHubTransport.openSafeRedirectedConnection"
         )
         val redirectCode = KotlinSourceScanner.code(redirectFn)
         val allowCheckWindow = redirectCode.before("open(currentUrl)")
         assertTrue(
-            "openSafeRedirectedConnection must validate isAllowedRedirectUrl before opening connection",
-            allowCheckWindow.contains("isAllowedRedirectUrl(currentUrl)")
+            "Shared redirects must enforce HTTPS and the caller's route before opening a connection",
+            allowCheckWindow.contains("isAllowedHttpsUrl(currentUrl)") &&
+                allowCheckWindow.contains("isAllowedRouteUrl(currentUrl)") &&
+                downloaderCode.contains("isAllowedRouteUrl = OfficialPluginCatalogConfig::isAllowedRedirectUrl")
         )
         assertTrue(
             "openSafeRedirectedConnection must disable implicit redirect following",
             redirectCode.contains("instanceFollowRedirects = false")
         )
         val allowedCheckFn = KotlinSourceScanner.function(
-            listOf(catalogPath to catalogRaw),
-            "isAllowedRedirectUrl",
-            "OfficialPluginCatalog.isAllowedRedirectUrl"
+            listOf(transportPath to transportRaw),
+            "isAllowedHttpsUrl",
+            "GitHubTransport.isAllowedHttpsUrl"
         )
         val allowedCheckCode = KotlinSourceScanner.code(allowedCheckFn)
         assertTrue(
-            "isAllowedRedirectUrl must strictly enforce HTTPS",
+            "isAllowedHttpsUrl must strictly enforce HTTPS",
             allowedCheckCode.contains("\"https\"") && allowedCheckCode.contains("url.protocol.equals")
         )
 

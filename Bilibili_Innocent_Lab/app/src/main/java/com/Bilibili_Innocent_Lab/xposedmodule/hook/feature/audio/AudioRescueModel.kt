@@ -1,42 +1,61 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.audio
 
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.MediaPreparationQueue
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostReceiptWire
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ModuleNativeLoader
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.StartupTrace
 import java.io.File
 import java.io.InputStream
 import java.nio.ByteBuffer
-import java.util.concurrent.ScheduledThreadPoolExecutor
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.WeakHashMap
 
 /**
  * Neural speech model lifecycle owner in host process.
  * Strictly delegates to [AudioSpeechProviderBridge]; core APK bundles zero ORT code or weights.
  */
 internal object AudioRescueModel {
-    private val started = AtomicBoolean()
-    @Volatile
-    private var state = "not_installed"
+    private val worker = HostReceiptWire.executor("bil-audio-model")
+    private val preparation = MediaPreparationQueue<AudioSpeechPluginProvider>(worker)
+    private val holders = WeakHashMap<Any, AudioSpeechPluginProvider>()
 
     fun current(): AudioSpeechModel? =
         AudioSpeechProviderBridge.activeProvider()?.currentModel()
 
     fun status(): String =
-        AudioSpeechProviderBridge.status(state)
+        AudioSpeechProviderBridge.status("not_installed")
 
-    fun acquire(holder: Any): AudioSpeechModel? =
-        AudioSpeechProviderBridge.activeProvider()?.acquire(holder)
+    fun acquire(holder: Any): AudioSpeechModel? {
+        val provider = AudioSpeechProviderBridge.activeProvider()
+        val model = provider?.acquire(holder)
+        val current = provider != null && provider === AudioSpeechProviderBridge.activeProvider()
+        val retained = if (model != null && current) provider else null
+        val previous = synchronized(holders) {
+            if (retained == null) holders.remove(holder) else holders.put(holder, retained)
+        }
+        if (previous !== retained) previous?.let { releaseFrom(it, holder) }
+        if (model != null && provider !== retained && provider !== previous) releaseFrom(checkNotNull(provider), holder)
+        return model.takeIf { retained != null }
+    }
 
     fun release(holder: Any) {
-        AudioSpeechProviderBridge.activeProvider()?.release(holder)
+        val owner = synchronized(holders) { holders.remove(holder) } ?: return
+        releaseFrom(owner, holder)
+    }
+
+    private fun releaseFrom(provider: AudioSpeechPluginProvider, holder: Any) {
+        provider.release(holder)
+        if (provider !== AudioSpeechProviderBridge.activeProvider()) {
+            runCatching { worker.execute(HostThreadGuard.runnable("audio.model.release") {
+                if (provider !== AudioSpeechProviderBridge.activeProvider()) provider.releaseIfIdle()
+            }) }
+        }
     }
 
     /** Closes and drops the idle plugin ORT session when no active track holder retains it. */
     fun releaseIfIdle(): Boolean {
-        val released = AudioSpeechProviderBridge.activeProvider()?.releaseIfIdle() ?: false
-        if (released) {
-            started.set(false)
-            state = AudioSpeechProviderBridge.status("not_installed")
-        }
-        return released
+        preparation.cancelOptional()
+        return AudioSpeechProviderBridge.activeProvider()?.releaseIfIdle() ?: false
     }
 
     internal fun selectModelAbi(runtimeAbi: String?): String? = when (runtimeAbi) {
@@ -60,31 +79,22 @@ internal object AudioRescueModel {
 
     fun prepare(
         hostCodeCache: File,
-        log: (String, String) -> Unit
+        log: (String, String) -> Unit,
+        playbackDemand: Boolean = true
     ) {
-        val pluginProvider = AudioSpeechProviderBridge.activeProvider()
-        if (pluginProvider == null) {
-            state = "not_installed"
-            return
-        }
-        if (pluginProvider.currentModel() != null &&
-            pluginProvider.state == AudioOrtProviderState.READY
-        ) {
-            state = "ready"
-            return
-        }
-        if (!started.compareAndSet(false, true)) return
-        val worker = ScheduledThreadPoolExecutor(1) { Thread(it, "bil-audio-model").apply { isDaemon = true } }
-            .apply { removeOnCancelPolicy = true }
-        worker.execute {
-            try {
-                pluginProvider.prepare(hostCodeCache, ModuleNativeLoader.runtimeAbi(), log)
-                state = AudioSpeechProviderBridge.status(state)
-            } finally {
-                if (state != "ready" && state != "restart_required") {
-                    started.set(false)
+        val pluginProvider = AudioSpeechProviderBridge.activeProvider() ?: return
+        if (pluginProvider.currentModel() != null || pluginProvider.state == AudioOrtProviderState.RESTART_REQUIRED) return
+        preparation.submit(pluginProvider, playbackDemand) { shouldKeep ->
+            fun current() = pluginProvider === AudioSpeechProviderBridge.activeProvider() && shouldKeep()
+            if (!current()) return@submit
+            HostThreadGuard.run("audio.model.prepare") {
+                try {
+                    StartupTrace.measure("plugin.prewarm.audio") {
+                        pluginProvider.prepare(hostCodeCache, ModuleNativeLoader.runtimeAbi(), log)
+                    }
+                } finally {
+                    if (!current()) pluginProvider.releaseIfIdle()
                 }
-                worker.shutdown()
             }
         }
     }

@@ -85,14 +85,16 @@ internal class FrameInterpolationEngineHolder(
     @Volatile var state = State.IDLE
         private set
     @Volatile private var backend: FrameInterpolationBackend? = null
+    @Volatile private var retired = false
     private var modelOnly = false
     private val activeUsers = java.util.WeakHashMap<Any, Boolean>()
-    fun ahbCandidateLoaded(): Boolean = backend != null && state != State.PREPARING
+    fun ahbCandidateLoaded(): Boolean = !retired && backend != null && state != State.PREPARING
     internal fun windowEngine() = backend.takeIf { ahbCandidateLoaded() }
     @Synchronized internal fun retainUser(token: Any): FrameInterpolationBackend? =
         windowEngine()?.also { activeUsers[token] = true }
     @Synchronized internal fun releaseUser(token: Any) {
         activeUsers.remove(token)
+        if (retired) finishRetirementIfIdle()
     }
     internal fun windowPixelBudgets(): List<Long> =
         capabilitySizes.map { (w, h) -> w.toLong() * h }.distinct().sortedDescending()
@@ -124,8 +126,8 @@ internal class FrameInterpolationEngineHolder(
     }.apply { removeOnCancelPolicy = true }
     private var recoveryTask: java.util.concurrent.ScheduledFuture<*>? = null
 
-    fun ready(): Boolean = state == State.READY
-    fun recoveryPending(): Boolean = state == State.FAILED && preparationRetry.canSchedule()
+    fun ready(): Boolean = !retired && state == State.READY
+    fun recoveryPending(): Boolean = !retired && state == State.FAILED && preparationRetry.canSchedule()
 
     /**
      * 在当前条件下重新测定能力（在 worker 上执行，与推理串行），等待完成。宿主只在播放进程启动时测一次；
@@ -152,7 +154,7 @@ internal class FrameInterpolationEngineHolder(
 
     /** No I/O here: enqueue one due recovery on the existing bounded inference worker. */
     @Synchronized fun retryIfDue(nowNs: Long = System.nanoTime(), newPlayback: Boolean = true): Boolean {
-        if (state != State.FAILED) return false
+        if (retired || state != State.FAILED) return false
         val work = preparationRetry.take(nowNs, newPlayback) ?: return false
         state = State.PREPARING
         val accepted = runCatching { executor.execute { prepareOnWorker(work) } }.isSuccess
@@ -162,6 +164,7 @@ internal class FrameInterpolationEngineHolder(
     }
 
     @Synchronized fun warmUp(windowOnly: Boolean = false) {
+        if (retired) return
         val measureLoaded = state == State.MODEL_READY && !windowOnly
         if (state != State.IDLE && !measureLoaded) return
         modelOnly = windowOnly
@@ -173,6 +176,7 @@ internal class FrameInterpolationEngineHolder(
 
     private fun prepareOnWorker(work: FramePreparationRetry.Work) {
         try {
+            if (retired) return
             if (work == FramePreparationRetry.Work.CAPABILITY && backend != null) measureCapability(backend!!)
             else {
                 backend?.close()
@@ -184,6 +188,11 @@ internal class FrameInterpolationEngineHolder(
             runCatching { backend?.close() }
             backend = null
             fail("prepare:${failure.javaClass.simpleName}")
+        } finally {
+            if (retired) synchronized(this) {
+                if (state == State.PREPARING) state = State.IDLE
+                finishRetirementIfIdle()
+            }
         }
     }
 
@@ -217,6 +226,10 @@ internal class FrameInterpolationEngineHolder(
             val terminal = opened.status in setOf(FrameInterpolationBackend.Status.UNSUPPORTED_BACKEND,
                 FrameInterpolationBackend.Status.INVALID_ARGUMENT, FrameInterpolationBackend.Status.MODEL_TOO_LARGE)
             fail("model:${opened.status}", if (terminal) null else FramePreparationRetry.Work.LOAD); return
+        }
+        if (retired) {
+            engine.close()
+            return
         }
         backend = engine
         modelName = modelDirectory?.name ?: OFFICIAL_RIFE_PLUGIN_ID
@@ -382,7 +395,7 @@ internal class FrameInterpolationEngineHolder(
         log("engine.failed", reason)
         runCatching { onPreparationChanged?.invoke() }
         recoveryTask?.cancel(false)
-        if (work != null && preparationRetry.canSchedule()) recoveryTask = recoveryExecutor.schedule(
+        if (!retired && work != null && preparationRetry.canSchedule()) recoveryTask = recoveryExecutor.schedule(
             { retryIfDue(newPlayback = false) }, preparationRetry.delayFor(work), TimeUnit.NANOSECONDS)
     }
 
@@ -544,6 +557,23 @@ internal class FrameInterpolationEngineHolder(
 
     @Synchronized private fun retainReadyEngine(token: Any): FrameInterpolationBackend? =
         backend.takeIf { ready() }?.also { activeUsers[token] = true }
+
+    /** Stops new preparation and retires the old engine after any existing playback lease ends. */
+    @Synchronized fun retire() {
+        retired = true
+        onReady = null
+        onPreparationChanged = null
+        recoveryTask?.cancel(false)
+        recoveryTask = null
+        finishRetirementIfIdle()
+    }
+
+    private fun finishRetirementIfIdle() {
+        if (activeUsers.isNotEmpty() || state == State.PREPARING) return
+        releaseIfIdle()
+        executor.shutdown()
+        recoveryExecutor.shutdown()
+    }
 
     /** Releases the idle RIFE engine when no session or preparation is active. */
     @Synchronized fun releaseIfIdle(): Boolean {

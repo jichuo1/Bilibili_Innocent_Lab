@@ -9,7 +9,6 @@ import com.bilab.plugin.api.spi.DynamicItemView
 import com.bilab.plugin.api.spi.FeedCardView
 import com.bilab.plugin.api.spi.FilterDecision
 import java.util.Collections
-import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -34,18 +33,20 @@ internal class ContentFilterPipeline(
         val onFault: ((Throwable) -> Unit)?
     )
 
+    private class DanmakuSnapshot(
+        val entries: Array<DanmakuFilterEntry>,
+        val filters: List<DanmakuBatchFilter>
+    )
+
     private val snapshotLock = Any()
-    private val contentEntries = CopyOnWriteArrayList<ContentFilterEntry>()
-    private val danmakuEntries = CopyOnWriteArrayList<DanmakuFilterEntry>()
+    private val contentEntries = ArrayList<ContentFilterEntry>()
+    private val danmakuEntries = ArrayList<DanmakuFilterEntry>()
 
     @Volatile
     private var contentSnapshot: Array<ContentFilterEntry> = EMPTY_CONTENT_ENTRIES
 
     @Volatile
-    private var danmakuSnapshot: Array<DanmakuFilterEntry> = EMPTY_DANMAKU_ENTRIES
-
-    @Volatile
-    private var danmakuFiltersCache: List<DanmakuBatchFilter> = emptyList()
+    private var danmakuSnapshot = EMPTY_DANMAKU_SNAPSHOT
 
     fun setFaultRecorder(recorder: ((pluginId: String, Throwable) -> Unit)?) {
         faultRecorder = recorder
@@ -106,21 +107,8 @@ internal class ContentFilterPipeline(
     fun unregisterPlugin(pluginId: String) {
         if (pluginId.isBlank()) return
         synchronized(snapshotLock) {
-            var changedContent = false
-            for (entry in contentEntries) {
-                if (entry.pluginId == pluginId && contentEntries.remove(entry)) {
-                    changedContent = true
-                }
-            }
-            if (changedContent) refreshContentSnapshotLocked()
-
-            var changedDanmaku = false
-            for (entry in danmakuEntries) {
-                if (entry.pluginId == pluginId && danmakuEntries.remove(entry)) {
-                    changedDanmaku = true
-                }
-            }
-            if (changedDanmaku) refreshDanmakuSnapshotLocked()
+            if (contentEntries.removeAll { it.pluginId == pluginId }) refreshContentSnapshotLocked()
+            if (danmakuEntries.removeAll { it.pluginId == pluginId }) refreshDanmakuSnapshotLocked()
         }
     }
 
@@ -129,20 +117,19 @@ internal class ContentFilterPipeline(
             contentEntries.clear()
             danmakuEntries.clear()
             contentSnapshot = EMPTY_CONTENT_ENTRIES
-            danmakuSnapshot = EMPTY_DANMAKU_ENTRIES
-            danmakuFiltersCache = emptyList()
+            danmakuSnapshot = EMPTY_DANMAKU_SNAPSHOT
         }
     }
 
     fun hasContentFilters(): Boolean = contentSnapshot.isNotEmpty()
 
-    fun hasDanmakuFilters(): Boolean = danmakuSnapshot.isNotEmpty()
+    fun hasDanmakuFilters(): Boolean = danmakuSnapshot.entries.isNotEmpty()
 
     fun contentFilterCount(): Int = contentSnapshot.size
 
-    fun danmakuFilterCount(): Int = danmakuSnapshot.size
+    fun danmakuFilterCount(): Int = danmakuSnapshot.entries.size
 
-    fun danmakuFiltersSnapshot(): List<DanmakuBatchFilter> = danmakuFiltersCache
+    fun danmakuFiltersSnapshot(): List<DanmakuBatchFilter> = danmakuSnapshot.filters
 
     fun shouldDropFeedCard(card: FeedCardView): Boolean {
         val entries = contentSnapshot
@@ -194,7 +181,7 @@ internal class ContentFilterPipeline(
         actionsOut: ByteArray,
         colorsOut: IntArray
     ): Boolean {
-        val entries = danmakuSnapshot
+        val entries = danmakuSnapshot.entries
         if (entries.isEmpty()) return false
         val count = view.count
         if (count <= 0 || actionsOut.size < count || colorsOut.size < count) return false
@@ -260,13 +247,11 @@ internal class ContentFilterPipeline(
     }
 
     private fun refreshDanmakuSnapshotLocked() {
-        if (danmakuEntries.isEmpty()) {
-            danmakuSnapshot = EMPTY_DANMAKU_ENTRIES
-            danmakuFiltersCache = emptyList()
+        danmakuSnapshot = if (danmakuEntries.isEmpty()) {
+            EMPTY_DANMAKU_SNAPSHOT
         } else {
-            val arr = danmakuEntries.toTypedArray()
-            danmakuSnapshot = arr
-            danmakuFiltersCache = Collections.unmodifiableList(arr.map { it.filter })
+            val entries = danmakuEntries.toTypedArray()
+            DanmakuSnapshot(entries, Collections.unmodifiableList(entries.map { it.filter }))
         }
     }
 
@@ -314,6 +299,6 @@ internal class ContentFilterPipeline(
         private const val SURFACE_DANMAKU = "danmaku"
 
         private val EMPTY_CONTENT_ENTRIES = emptyArray<ContentFilterEntry>()
-        private val EMPTY_DANMAKU_ENTRIES = emptyArray<DanmakuFilterEntry>()
+        private val EMPTY_DANMAKU_SNAPSHOT = DanmakuSnapshot(emptyArray(), emptyList())
     }
 }

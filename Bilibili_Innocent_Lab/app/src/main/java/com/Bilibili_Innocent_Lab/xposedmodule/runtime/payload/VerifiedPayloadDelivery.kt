@@ -48,6 +48,8 @@ internal object Elf16KbVerifier {
     private const val DT_FLAGS = 30L
     private const val DF_TEXTREL = 0x4L
     private const val MAX_PHDR_BULK_READ_BYTES = 256L * 1024L
+    private const val MAX_STREAM_PREFIX_BYTES = 256L * 1024L
+    private const val MAX_STREAM_DYNAMIC_BYTES = 256L * 1024L
 
     private data class LoadSegmentRange(
         val firstPage: Long,
@@ -59,6 +61,118 @@ internal object Elf16KbVerifier {
     private interface ElfSource {
         val size: Long
         fun bufferAt(offset: Long, length: Int): ByteBuffer
+    }
+
+    private data class ProgramHeaders(val offset: Long, val entrySize: Int, val count: Int) {
+        val size: Long get() = count.toLong() * entrySize
+    }
+
+    private data class DynamicRange(val offset: Long, val size: Long)
+
+    /**
+     * Collects the file ranges the same verifier reads for the usual ELF layout: a bounded
+     * program table near the start, followed by at most one small dynamic table. The caller
+     * can stage the full entry when the layout needs random access; we decide before losing
+     * any prefix bytes. PT_LOAD and PT_DYNAMIC are still checked by the same ELF verifier.
+     */
+    internal class StreamMetadata(private val is64Bit: Boolean) {
+        private val headerSize = if (is64Bit) ELF_HEADER_64_MIN_BYTES else ELF_HEADER_32_MIN_BYTES
+        private val programEntryMinSize = if (is64Bit) PHDR_64_MIN_BYTES else PHDR_32_MIN_BYTES
+        private var prefix = ByteArray(headerSize)
+        private var prefixCount = 0
+        private var programHeaders: ProgramHeaders? = null
+        private var layoutReady = false
+        private var position = 0L
+        private var dynamicOffset = 0L
+        private var dynamic = ByteArray(0)
+
+        /** Returns the offset of the first unread byte in this chunk if full staging is needed. */
+        fun append(bytes: ByteArray, count: Int): Int? {
+            val start = position
+            position += count
+            var inputOffset = 0
+            while (!layoutReady) {
+                val copied = minOf(prefix.size - prefixCount, count - inputOffset)
+                bytes.copyInto(prefix, prefixCount, inputOffset, inputOffset + copied)
+                prefixCount += copied
+                inputOffset += copied
+                if (prefixCount < prefix.size) return null
+                val headers = programHeaders
+                if (headers == null) {
+                    val plannedHeaders = readProgramHeaders(littleEndian(prefix), is64Bit)
+                    if (plannedHeaders.entrySize < programEntryMinSize || plannedHeaders.count == 0 ||
+                        plannedHeaders.offset < headerSize ||
+                        plannedHeaders.offset > MAX_STREAM_PREFIX_BYTES - plannedHeaders.size
+                    ) return inputOffset
+                    programHeaders = plannedHeaders
+                    prefix = prefix.copyOf((plannedHeaders.offset + plannedHeaders.size).toInt())
+                } else {
+                    if (!planDynamicCapture(headers)) return inputOffset
+                    layoutReady = true
+                }
+            }
+            val copyStart = maxOf(start, dynamicOffset)
+            val copyEnd = minOf(position, dynamicOffset + dynamic.size)
+            if (copyStart < copyEnd) {
+                bytes.copyInto(dynamic, (copyStart - dynamicOffset).toInt(),
+                    (copyStart - start).toInt(), (copyEnd - start).toInt())
+            }
+            return null
+        }
+
+        fun writePrefixTo(output: OutputStream) = output.write(prefix, 0, prefixCount)
+
+        fun machineHeader(): ByteArray = prefix.copyOf(minOf(prefixCount, 20))
+
+        fun verify(label: String): Result<Unit> = runCatching {
+            val source = object : ElfSource {
+                override val size = position
+
+                override fun bufferAt(offset: Long, length: Int): ByteBuffer {
+                    if (offset <= prefixCount.toLong() - length) {
+                        return ByteBuffer.wrap(prefix, offset.toInt(), length).slice().order(ByteOrder.LITTLE_ENDIAN)
+                    }
+                    val relativeOffset = offset - dynamicOffset
+                    check(relativeOffset in 0L..(dynamic.size.toLong() - length)) {
+                        "ELF metadata range was not captured (offset=$offset, length=$length)"
+                    }
+                    return ByteBuffer.wrap(dynamic, relativeOffset.toInt(), length).slice().order(ByteOrder.LITTLE_ENDIAN)
+                }
+            }
+            if (is64Bit) verifyElf64Source(source, label) else verifyElf32Source(source, label)
+        }
+
+        private fun planDynamicCapture(headers: ProgramHeaders): Boolean {
+            val table = littleEndian(prefix)
+            for (index in 0 until headers.count) {
+                val offset = headers.offset.toInt() + index * headers.entrySize
+                if (table.getInt(offset).toLong() != PT_DYNAMIC) continue
+                val range = readDynamicRange(table, offset, is64Bit)
+                if (range.size < if (is64Bit) 16L else 8L) continue
+                if (dynamic.isNotEmpty() || range.size > MAX_STREAM_DYNAMIC_BYTES || range.offset < prefix.size ||
+                    range.offset > Long.MAX_VALUE - range.size
+                ) return false
+                dynamicOffset = range.offset
+                dynamic = ByteArray(range.size.toInt())
+            }
+            return true
+        }
+    }
+
+    private fun littleEndian(bytes: ByteArray): ByteBuffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+
+    private fun readProgramHeaders(header: ByteBuffer, is64Bit: Boolean): ProgramHeaders = if (is64Bit) {
+        ProgramHeaders(header.getLong(32), header.getShort(54).toInt() and 0xFFFF, header.getShort(56).toInt() and 0xFFFF)
+    } else {
+        ProgramHeaders(header.getInt(28).toLong() and 0xFFFF_FFFFL,
+            header.getShort(42).toInt() and 0xFFFF, header.getShort(44).toInt() and 0xFFFF)
+    }
+
+    private fun readDynamicRange(header: ByteBuffer, offset: Int, is64Bit: Boolean): DynamicRange = if (is64Bit) {
+        DynamicRange(header.getLong(offset + 8), header.getLong(offset + 32))
+    } else {
+        DynamicRange(header.getInt(offset + 4).toLong() and 0xFFFF_FFFFL,
+            header.getInt(offset + 16).toLong() and 0xFFFF_FFFFL)
     }
 
     private class ByteArrayElfSource(private val bytes: ByteArray) : ElfSource {
@@ -223,13 +337,12 @@ internal object Elf16KbVerifier {
 
     private fun verifyElf64Source(source: ElfSource, label: String) {
         val ehdr = verifyElfHeader(source, label, ELF_HEADER_64_MIN_BYTES, ELF_CLASS_64, "ELF64")
-        val phoff = ehdr.getLong(32)
-        val phentsize = ehdr.getShort(54).toInt() and 0xFFFF
-        val phnum = ehdr.getShort(56).toInt() and 0xFFFF
+        val headers = readProgramHeaders(ehdr, is64Bit = true)
+        val (phoff, phentsize, phnum) = headers
         require(phentsize >= PHDR_64_MIN_BYTES && phnum > 0) {
             "$label has invalid ELF64 program header dimensions (phentsize=$phentsize, phnum=$phnum)"
         }
-        val tableBytes = phnum.toLong() * phentsize.toLong()
+        val tableBytes = headers.size
         val totalBytes = source.size
         require(phoff >= ELF_HEADER_64_MIN_BYTES.toLong() && tableBytes <= totalBytes && phoff <= totalBytes - tableBytes) {
             "$label has invalid ELF64 program headers (phoff=$phoff, table=$tableBytes, size=$totalBytes)"
@@ -268,8 +381,7 @@ internal object Elf16KbVerifier {
                     loadRanges += LoadSegmentRange(firstPage, lastPage, pFlags, i)
                 }
             } else if (pType == PT_DYNAMIC) {
-                val dynOffset = phdr.getLong(off + 8)
-                val dynFilesz = phdr.getLong(off + 32)
+                val (dynOffset, dynFilesz) = readDynamicRange(phdr, off, is64Bit = true)
                 scanDynamicTable(source, label, dynOffset, dynFilesz, entrySize = 16, is64Bit = true)
             }
         }
@@ -279,13 +391,12 @@ internal object Elf16KbVerifier {
 
     private fun verifyElf32Source(source: ElfSource, label: String) {
         val ehdr = verifyElfHeader(source, label, ELF_HEADER_32_MIN_BYTES, ELF_CLASS_32, "ELF32")
-        val phoff = ehdr.getInt(28).toLong() and 0xFFFF_FFFFL
-        val phentsize = ehdr.getShort(42).toInt() and 0xFFFF
-        val phnum = ehdr.getShort(44).toInt() and 0xFFFF
+        val headers = readProgramHeaders(ehdr, is64Bit = false)
+        val (phoff, phentsize, phnum) = headers
         require(phentsize >= PHDR_32_MIN_BYTES && phnum > 0) {
             "$label has invalid ELF32 program header dimensions (phentsize=$phentsize, phnum=$phnum)"
         }
-        val tableBytes = phnum.toLong() * phentsize.toLong()
+        val tableBytes = headers.size
         val totalBytes = source.size
         require(phoff >= ELF_HEADER_32_MIN_BYTES.toLong() && tableBytes <= totalBytes && phoff <= totalBytes - tableBytes) {
             "$label has invalid ELF32 program headers (phoff=$phoff, table=$tableBytes, size=$totalBytes)"
@@ -324,8 +435,7 @@ internal object Elf16KbVerifier {
                     loadRanges += LoadSegmentRange(firstPage, lastPage, pFlags, i)
                 }
             } else if (pType == PT_DYNAMIC) {
-                val dynOffset = phdr.getInt(off + 4).toLong() and 0xFFFF_FFFFL
-                val dynFilesz = phdr.getInt(off + 16).toLong() and 0xFFFF_FFFFL
+                val (dynOffset, dynFilesz) = readDynamicRange(phdr, off, is64Bit = false)
                 scanDynamicTable(source, label, dynOffset, dynFilesz, entrySize = 8, is64Bit = false)
             }
         }

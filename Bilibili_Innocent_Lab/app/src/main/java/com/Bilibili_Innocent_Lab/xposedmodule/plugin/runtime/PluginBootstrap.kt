@@ -11,6 +11,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.BilpRif
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameInterpolationProviderBridge
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.OFFICIAL_RIFE_PLUGIN_ID
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPackageBudgets
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPackageReadException
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPackageVerifier
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpVerifyException
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.PluginIndexCodec
@@ -31,6 +32,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.plugin.security.PluginSecurityGate
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.security.RuntimeRevocationCoordinator
 import com.Bilibili_Innocent_Lab.xposedmodule.provider.PluginPayloadProvider
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.StartupTrace
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.payload.DualChannelFdOpener
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.payload.SecurePayloadStore
 import com.bilab.core.settings.PluginSettingKeySpace
@@ -44,10 +46,8 @@ import com.bilab.plugin.api.model.PluginTier
 import com.bilab.plugin.api.spi.ContentFilterExtension
 import com.bilab.plugin.api.spi.DanmakuBatchFilter
 import org.json.JSONObject
-import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.FileOutputStream
 import java.io.FilterInputStream
 import java.io.InputStream
 import java.lang.reflect.Executable
@@ -64,6 +64,80 @@ internal interface PluginPackageSource {
     fun fetchPackageBytes(entry: PluginIndexEntry): ByteArray?
     fun fetchPackageFile(entry: PluginIndexEntry, cacheDir: File): File? = null
     fun fetchSettingsJson(): String? = null
+}
+
+internal data class VerifiedPluginPackageFile(val file: File, val bundle: VerifiedBilpBundle)
+
+internal object HostPluginPackageFiles {
+    private val invalidFileNameChars = Regex("[^a-zA-Z0-9._-]")
+
+    fun prepareDirectory(cacheDir: File): File? =
+        SecurePayloadStore.prepareDirectory(cacheDir, "packages").getOrNull()
+
+    fun targetFile(packagesDir: File, entry: PluginIndexEntry): File {
+        val safeId = entry.pluginId.replace(invalidFileNameChars, "_")
+        val shaPrefix = entry.packageSha256.lowercase(Locale.ROOT).take(16)
+        return File(packagesDir, "$safeId-$shaPrefix.bilp")
+    }
+
+    fun load(
+        entry: PluginIndexEntry,
+        cacheDir: File,
+        openTrustedSource: () -> InputStream?,
+        verify: (File) -> VerifiedBilpBundle
+    ): VerifiedPluginPackageFile? {
+        val packagesDir = prepareDirectory(cacheDir) ?: return null
+        val target = targetFile(packagesDir, entry)
+        if (SecurePayloadStore.isSafeRegularFile(target)) {
+            try {
+                return VerifiedPluginPackageFile(target, verify(target))
+            } catch (_: BilpPackageReadException) {
+                // 原始文件缺损只回源一次。摘要匹配后的容器/验签失败保留原原因。
+            }
+        }
+
+        // 在打开 Provider 文件描述符前准备私有暂存，失败时允许调用方使用有界内存路径。
+        val staged = runCatching { File.createTempFile("bilp-stream-", ".tmp", packagesDir) }.getOrNull()
+            ?: return null
+        try {
+            try {
+                StartupTrace.measure("plugin.package.fetch") {
+                    val stream = openTrustedSource() ?: return null
+                    stream.use { input ->
+                        staged.outputStream().buffered().use { out ->
+                            val scratch = ByteArray(64 * 1024)
+                            var total = 0L
+                            while (true) {
+                                val count = input.read(scratch)
+                                if (count < 0) break
+                                if (count == 0) continue
+                                total += count
+                                if (total > BilpPackageBudgets.MAX_V2_PACKAGE_BYTES) {
+                                    throw BilpVerifyException(PluginQuarantineReason.INVALID_PACKAGE, "Plugin package exceeds size limit")
+                                }
+                                out.write(scratch, 0, count)
+                            }
+                        }
+                    }
+                }
+                SecurePayloadStore.enforcePosixMode(staged.toPath(), SecurePayloadStore.MODE_FILE_READONLY)
+            } catch (ex: BilpVerifyException) {
+                throw ex
+            } catch (_: Exception) {
+                return null
+            }
+            val bundle = verify(staged)
+            // 仅发布已验的同一私有制品。读者不会看到复制或验证中的临时文件。
+            try {
+                Files.move(staged.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } catch (_: Exception) {
+                return null
+            }
+            return VerifiedPluginPackageFile(target, bundle)
+        } finally {
+            runCatching { Files.deleteIfExists(staged.toPath()) }
+        }
+    }
 }
 
 /**
@@ -156,72 +230,12 @@ internal class ProviderPluginPackageSource(
         }
     }
 
-    override fun fetchPackageFile(entry: PluginIndexEntry, cacheDir: File): File? {
-        val expectedSha = entry.packageSha256.lowercase(Locale.ROOT)
-        val safeId = entry.pluginId.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-        val packagesDir = File(cacheDir, "packages").apply { mkdirs() }
-        val target = File(packagesDir, "$safeId-${expectedSha.take(16)}.bilp")
-        if (SecurePayloadStore.isSafeRegularFile(target)) {
-            val cachedDigest = runCatching {
-                target.inputStream().buffered().use { input ->
-                    SecurePayloadStore.digestStream(input, maxBytes = BilpPackageBudgets.MAX_V2_PACKAGE_BYTES)
-                }
-            }.getOrNull()
-            if (cachedDigest != null &&
-                MessageDigest.isEqual(
-                    cachedDigest.sha256.lowercase(Locale.ROOT).toByteArray(Charsets.US_ASCII),
-                    expectedSha.toByteArray(Charsets.US_ASCII)
-                )
-            ) {
-                return target
-            }
-            runCatching { Files.deleteIfExists(target.toPath()) }
-        }
-        val stream = openPackageStream(entry) ?: return null
-        val tempFile = File.createTempFile("bilp-stream-", ".tmp", packagesDir)
-        return try {
-            val digest = MessageDigest.getInstance("SHA-256")
-            var total = 0L
-            val buffer = ByteArray(16 * 1024)
-            stream.use { input ->
-                BufferedOutputStream(FileOutputStream(tempFile)).use { out ->
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        if (read == 0) continue
-                        total += read.toLong()
-                        if (total > BilpPackageBudgets.MAX_V2_PACKAGE_BYTES) {
-                            return null
-                        }
-                        digest.update(buffer, 0, read)
-                        out.write(buffer, 0, read)
-                    }
-                }
-            }
-            val actualSha = PluginBootstrap.sha256HexFromDigest(digest.digest())
-            if (!MessageDigest.isEqual(
-                    actualSha.toByteArray(Charsets.US_ASCII),
-                    expectedSha.toByteArray(Charsets.US_ASCII)
-                )
-            ) {
-                return null
-            }
-            tempFile.setReadOnly()
-            Files.move(
-                tempFile.toPath(),
-                target.toPath(),
-                StandardCopyOption.REPLACE_EXISTING
-            )
-            target.setReadOnly()
-            target
-        } catch (_: Throwable) {
-            null
-        } finally {
-            if (tempFile.exists()) {
-                runCatching { tempFile.delete() }
-            }
-        }
-    }
+    internal fun fetchVerifiedPackageFile(
+        entry: PluginIndexEntry,
+        cacheDir: File,
+        verify: (File) -> VerifiedBilpBundle
+    ): VerifiedPluginPackageFile? =
+        HostPluginPackageFiles.load(entry, cacheDir, { openPackageStream(entry) }, verify)
 
     private fun querySingleStringColumn(uri: Uri, columnName: String): String? {
         val resolver = context.contentResolver ?: return null
@@ -281,11 +295,6 @@ internal data class PluginBootstrapResult(
  */
 internal object PluginBootstrap {
 
-    private val HEX_DIGITS = charArrayOf(
-        '0', '1', '2', '3', '4', '5', '6', '7',
-        '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'
-    )
-
     private val DEFAULT_DIAGNOSTIC_SINK = PluginDiagnosticSink { id, tier, status, reason, faults, hooks ->
         PluginRuntimeDiagnostics.record(id, tier, status, reason, faults, hooks)
     }
@@ -331,8 +340,8 @@ internal object PluginBootstrap {
     private class PendingTierCPlugin(
         val entry: PluginIndexEntry,
         val bundle: VerifiedBilpBundle,
-        val packageBytes: ByteArray = ByteArray(0),
-        val packageFile: File? = null
+        val packageBytes: ByteArray?,
+        val packageFile: File?
     )
 
     fun bootstrap(
@@ -359,8 +368,8 @@ internal object PluginBootstrap {
     ): PluginBootstrapResult {
         if (pluginIndexDigest.isBlank()) return PluginBootstrapResult.EMPTY
 
-        val indexJson = HostThreadGuard.call("plugin.bootstrap.fetch_index", null) {
-            source.fetchIndexJson()
+        val indexJson = StartupTrace.measure("plugin.index.fetch") {
+            HostThreadGuard.call("plugin.bootstrap.fetch_index", null) { source.fetchIndexJson() }
         }
         if (indexJson.isNullOrBlank()) {
             return PluginBootstrapResult(
@@ -369,9 +378,13 @@ internal object PluginBootstrap {
             )
         }
 
-        val indexDoc = PluginIndexCodec.decodeJson(indexJson)
-        if (indexDoc == null || !PluginIndexCodec.verifyIndexDigest(indexJson, pluginIndexDigest)) {
+        val (indexDoc, indexVerified) = StartupTrace.measure("plugin.index.verify") {
+            val decoded = PluginIndexCodec.decodeJson(indexJson)
+            decoded to (decoded != null && PluginIndexCodec.verifyDigest(decoded, pluginIndexDigest))
+        }
+        if (indexDoc == null || !indexVerified) {
             if (indexDoc != null) {
+                StartupTrace.mark("plugin.risk.payload_integrity")
                 for (entry in indexDoc.entries) {
                     if (entry.enabled) {
                         recordDiagnostic(
@@ -390,17 +403,19 @@ internal object PluginBootstrap {
             )
         }
 
-        val settingsJson = HostThreadGuard.call("plugin.bootstrap.fetch_settings", null) {
-            source.fetchSettingsJson()
+        val settingsSnapshot = StartupTrace.measure("plugin.settings.fetch") {
+            val settingsJson = HostThreadGuard.call("plugin.bootstrap.fetch_settings", null) {
+                source.fetchSettingsJson()
+            }
+            decodePluginSettingsSnapshot(settingsJson)
         }
-        val settingsSnapshot = decodePluginSettingsSnapshot(settingsJson)
 
         val activeTierB = ArrayList<String>()
         val activeTierC = ArrayList<String>()
         val quarantined = LinkedHashMap<String, PluginQuarantineReason>()
         val activeQueryMap = LinkedHashMap<String, List<DexQuerySpec>>()
-        val activePatchEntries = ArrayList<AdaptPatchEntry>()
-        val pendingTierC = ArrayList<PendingTierCPlugin>()
+        val activePatchesByPlugin = LinkedHashMap<String, List<AdaptPatchEntry>>()
+        val pendingTierC = ArrayDeque<PendingTierCPlugin>()
 
         for (entry in indexDoc.entries) {
             if (entry.quarantineReason != null) {
@@ -431,6 +446,7 @@ internal object PluginBootstrap {
                     signerSha256 = entry.publicKeySha256
                 ) == true
             ) {
+                StartupTrace.mark("plugin.risk.revoked")
                 quarantineEntry(
                     entry,
                     PluginQuarantineReason.PERMISSION_DENIED,
@@ -442,84 +458,49 @@ internal object PluginBootstrap {
 
             try {
                 val expectedSha = entry.packageSha256.lowercase(Locale.ROOT)
-                var resolvedFile: File? = if (cacheDir != null) {
-                    source.fetchPackageFile(entry, cacheDir)
-                } else {
-                    null
+                fun verifyFile(file: File): VerifiedBilpBundle = StartupTrace.measure("plugin.package.verify") {
+                    BilpPackageVerifier.verify(
+                        packageFile = file,
+                        hostVersionCode = hostVersionCode,
+                        signerRegistry = signerRegistry,
+                        apiLevel = apiLevel,
+                        allowExternalSelfSigned = allowExternalSelfSigned,
+                        expectedPackageSha256 = expectedSha
+                    ).also { requireMatchingIndexEntry(entry, it) }
                 }
-                var resolvedBytes = ByteArray(0)
-                val bundle: VerifiedBilpBundle = if (resolvedFile != null) {
-                    val verified = BilpPackageVerifier.verify(
-                        packageFile = resolvedFile,
-                        hostVersionCode = hostVersionCode,
-                        signerRegistry = signerRegistry,
-                        apiLevel = apiLevel,
-                        allowExternalSelfSigned = allowExternalSelfSigned
-                    )
-                    if (!MessageDigest.isEqual(
-                            verified.packageSha256.lowercase(Locale.ROOT).toByteArray(Charsets.US_ASCII),
-                            expectedSha.toByteArray(Charsets.US_ASCII)
-                        )
-                    ) {
-                        quarantineEntry(
-                            entry,
-                            PluginQuarantineReason.SIGNATURE_MISMATCH,
-                            quarantined,
-                            diagnosticsSink
-                        )
-                        continue
+                val verifiedFile = when {
+                    cacheDir == null -> null
+                    source is ProviderPluginPackageSource -> source.fetchVerifiedPackageFile(entry, cacheDir, ::verifyFile)
+                    else -> StartupTrace.measure("plugin.package.fetch") {
+                        source.fetchPackageFile(entry, cacheDir)
+                    }?.let { VerifiedPluginPackageFile(it, verifyFile(it)) }
+                }
+                var resolvedFile = verifiedFile?.file
+                var resolvedBytes: ByteArray? = null
+                val bundle = verifiedFile?.bundle ?: run {
+                    val packageBytes = StartupTrace.measure("plugin.package.fetch") {
+                        source.fetchPackageBytes(entry)
+                    } ?: throw BilpVerifyException(PluginQuarantineReason.INVALID_PACKAGE, "Plugin package unavailable")
+                    val verified = StartupTrace.measure("plugin.package.verify") {
+                        BilpPackageVerifier.verify(
+                            packageBytes = packageBytes,
+                            hostVersionCode = hostVersionCode,
+                            signerRegistry = signerRegistry,
+                            apiLevel = apiLevel,
+                            allowExternalSelfSigned = allowExternalSelfSigned,
+                            expectedPackageSha256 = expectedSha
+                        ).also { requireMatchingIndexEntry(entry, it) }
                     }
-                    verified
-                } else {
-                    val packageBytes = source.fetchPackageBytes(entry)
-                    if (packageBytes == null || packageBytes.isEmpty()) {
-                        quarantineEntry(
-                            entry,
-                            PluginQuarantineReason.INVALID_PACKAGE,
-                            quarantined,
-                            diagnosticsSink
-                        )
-                        continue
-                    }
-                    val actualSha = sha256Hex(packageBytes)
-                    if (!MessageDigest.isEqual(
-                            actualSha.toByteArray(Charsets.US_ASCII),
-                            expectedSha.toByteArray(Charsets.US_ASCII)
-                        )
-                    ) {
-                        quarantineEntry(
-                            entry,
-                            PluginQuarantineReason.SIGNATURE_MISMATCH,
-                            quarantined,
-                            diagnosticsSink
-                        )
-                        continue
-                    }
-
-                    val verified = BilpPackageVerifier.verify(
-                        packageBytes = packageBytes,
-                        hostVersionCode = hostVersionCode,
-                        signerRegistry = signerRegistry,
-                        apiLevel = apiLevel,
-                        allowExternalSelfSigned = allowExternalSelfSigned
-                    )
                     if (cacheDir != null &&
                         verified.formatVersion == 2 &&
                         entry.tier == PluginTier.SIGNED_CODE
                     ) {
-                        resolvedFile = persistVerifiedPackageBytes(cacheDir, entry.pluginId, expectedSha, packageBytes)
+                        resolvedFile = persistVerifiedPackageBytes(cacheDir, entry, packageBytes)
                     }
-                    resolvedBytes = packageBytes
+                    if (entry.tier == PluginTier.SIGNED_CODE && resolvedFile == null) {
+                        resolvedBytes = packageBytes
+                    }
                     verified
-                }
-                if (!matchesIndexEntry(entry, bundle)) {
-                    quarantineEntry(
-                        entry,
-                        PluginQuarantineReason.SIGNATURE_MISMATCH,
-                        quarantined,
-                        diagnosticsSink
-                    )
-                    continue
                 }
                 if (revocationCoordinator?.isRevoked(
                         pluginId = entry.pluginId,
@@ -528,6 +509,7 @@ internal object PluginBootstrap {
                         signerSha256 = bundle.verifiedPublicKeySha256
                     ) == true
                 ) {
+                    StartupTrace.mark("plugin.risk.revoked")
                     quarantineEntry(
                         entry,
                         PluginQuarantineReason.PERMISSION_DENIED,
@@ -543,7 +525,9 @@ internal object PluginBootstrap {
                 when (bundle.manifest.tier) {
                     PluginTier.DECLARATIVE_BUNDLE -> {
                         val loaded = HostThreadGuard.call("plugin.tierb.${entry.pluginId}", null) {
-                            tierBRuntime.activate(bundle, hostVersionCode)
+                            StartupTrace.measure("plugin.activate.tierb") {
+                                tierBRuntime.activate(bundle, hostVersionCode)
+                            }
                         }
                         if (loaded == null) {
                             quarantineEntry(
@@ -557,10 +541,8 @@ internal object PluginBootstrap {
                             if (loaded.dexQueries.isNotEmpty()) {
                                 activeQueryMap[entry.pluginId] = loaded.dexQueries
                             }
-                            for (patch in loaded.adaptPatches) {
-                                if (PluginAdaptIntegration.isEntryActiveForHost(patch, hostVersionCode)) {
-                                    activePatchEntries += patch
-                                }
+                            if (loaded.adaptPatches.isNotEmpty()) {
+                                activePatchesByPlugin[entry.pluginId] = loaded.adaptPatches
                             }
                             recordDiagnostic(
                                 diagnosticsSink,
@@ -586,10 +568,8 @@ internal object PluginBootstrap {
                             activeQueryMap[entry.pluginId] = bundle.dexQueries
                         }
                         val patches = bundle.adaptPatches?.entries.orEmpty()
-                        for (patch in patches) {
-                            if (PluginAdaptIntegration.isEntryActiveForHost(patch, hostVersionCode)) {
-                                activePatchEntries += patch
-                            }
+                        if (patches.isNotEmpty()) {
+                            activePatchesByPlugin[entry.pluginId] = patches
                         }
                         pendingTierC += PendingTierCPlugin(
                             entry = entry,
@@ -600,6 +580,9 @@ internal object PluginBootstrap {
                     }
                 }
             } catch (ex: BilpVerifyException) {
+                if (ex.reason == PluginQuarantineReason.SIGNATURE_MISMATCH) {
+                    StartupTrace.mark("plugin.risk.payload_integrity")
+                }
                 quarantineEntry(entry, ex.reason, quarantined, diagnosticsSink)
             } catch (throwable: Throwable) {
                 HostThreadGuard.report("plugin.bootstrap.${entry.pluginId}", throwable)
@@ -607,23 +590,20 @@ internal object PluginBootstrap {
             }
         }
 
-        val adaptResolution = PluginAdaptIntegration.resolveAll(
-            apkPaths = apkPaths,
-            hostVersionCode = hostVersionCode,
-            hostClassLoader = hostClassLoader,
-            pluginQueries = activeQueryMap,
-            adaptPatches = activePatchEntries
-        )
+        val adaptResolution = StartupTrace.measure("plugin.adapt.resolve") {
+            PluginAdaptIntegration.resolveAll(
+                apkPaths = apkPaths,
+                hostVersionCode = hostVersionCode,
+                hostClassLoader = hostClassLoader,
+                pluginQueries = activeQueryMap,
+                adaptPatchesByPlugin = activePatchesByPlugin
+            )
+        }
+        activePatchesByPlugin.clear()
 
-        if (tierCRuntime != null && pendingTierC.isNotEmpty()) {
-            val acceptedQueryIdsByPlugin = LinkedHashMap<String, MutableSet<String>>()
-            for (qualified in adaptResolution.plan.accepted) {
-                acceptedQueryIdsByPlugin
-                    .getOrPut(qualified.pluginId) { LinkedHashSet() }
-                    .add(qualified.spec.queryId)
-            }
-
-            for (pending in pendingTierC) {
+        if (tierCRuntime != null) {
+            while (pendingTierC.isNotEmpty()) {
+                val pending = pendingTierC.removeFirst()
                 val entry = pending.entry
                 try {
                     val pluginId = entry.pluginId
@@ -634,34 +614,14 @@ internal object PluginBootstrap {
                             signerSha256 = pending.bundle.verifiedPublicKeySha256
                         ) == true
                     ) {
+                        StartupTrace.mark("plugin.risk.revoked")
                         quarantineEntry(entry, PluginQuarantineReason.PERMISSION_DENIED, quarantined, diagnosticsSink)
                         continue
                     }
-                    val resolvedMembers = LinkedHashMap<String, Member>()
-                    val pluginQueryIds = acceptedQueryIdsByPlugin[pluginId].orEmpty()
-                    for (queryId in pluginQueryIds) {
-                        adaptResolution.resolvedMethods[queryId]?.let { member ->
-                            resolvedMembers[queryId] = member
-                        }
-                    }
-                    val pluginPatches = pending.bundle.adaptPatches?.entries.orEmpty()
-                    if (pluginPatches.isNotEmpty()) {
-                        val patchResolved = PluginAdaptIntegration.resolveAdaptPatchEntries(
-                            entries = pluginPatches,
-                            hostVersionCode = hostVersionCode,
-                            hostClassLoader = hostClassLoader
-                        )
-                        for ((key, member) in patchResolved) {
-                            if (member != null) {
-                                resolvedMembers[key] = member
-                            }
-                        }
-                    }
-
                     val extensionSink = BootstrapTierCExtensionSink(
                         pipeline = tierBRuntime.contentFilterPipeline,
                         circuitBreaker = tierCRuntime.circuitBreaker,
-                        resolvedMembersByPlugin = mapOf(pluginId to resolvedMembers)
+                        resolvedMembersByPlugin = mapOf(pluginId to adaptResolution.resolvedMembersByPlugin[pluginId].orEmpty())
                     )
                     val pluginSettingsReader = buildPluginSettingsReader(
                         pluginId = pluginId,
@@ -669,34 +629,36 @@ internal object PluginBootstrap {
                         fallback = settingsReader
                     )
                     val loaded = HostThreadGuard.call("plugin.tierc.$pluginId", null) {
-                        if (pending.packageFile != null) {
-                            tierCRuntime.activate(
-                                bundle = pending.bundle,
-                                packageFile = pending.packageFile,
-                                hostAppInfo = hostAppInfo,
-                                themeSnapshot = themeSnapshot,
-                                hostClassLoader = hostClassLoader,
-                                hookBridge = hookBridge,
-                                settingsReader = pluginSettingsReader,
-                                diagnosticsSink = diagnosticsSink,
-                                extensionSink = extensionSink,
-                                moduleVersionCode = moduleVersionCode,
-                                quarantineResetEpoch = entry.quarantineResetEpoch
-                            )
-                        } else {
-                            tierCRuntime.activate(
-                                bundle = pending.bundle,
-                                packageBytes = pending.packageBytes,
-                                hostAppInfo = hostAppInfo,
-                                themeSnapshot = themeSnapshot,
-                                hostClassLoader = hostClassLoader,
-                                hookBridge = hookBridge,
-                                settingsReader = pluginSettingsReader,
-                                diagnosticsSink = diagnosticsSink,
-                                extensionSink = extensionSink,
-                                moduleVersionCode = moduleVersionCode,
-                                quarantineResetEpoch = entry.quarantineResetEpoch
-                            )
+                        StartupTrace.measure("plugin.activate.tierc") {
+                            if (pending.packageFile != null) {
+                                tierCRuntime.activate(
+                                    bundle = pending.bundle,
+                                    packageFile = pending.packageFile,
+                                    hostAppInfo = hostAppInfo,
+                                    themeSnapshot = themeSnapshot,
+                                    hostClassLoader = hostClassLoader,
+                                    hookBridge = hookBridge,
+                                    settingsReader = pluginSettingsReader,
+                                    diagnosticsSink = diagnosticsSink,
+                                    extensionSink = extensionSink,
+                                    moduleVersionCode = moduleVersionCode,
+                                    quarantineResetEpoch = entry.quarantineResetEpoch
+                                )
+                            } else {
+                                tierCRuntime.activate(
+                                    bundle = pending.bundle,
+                                    packageBytes = requireNotNull(pending.packageBytes),
+                                    hostAppInfo = hostAppInfo,
+                                    themeSnapshot = themeSnapshot,
+                                    hostClassLoader = hostClassLoader,
+                                    hookBridge = hookBridge,
+                                    settingsReader = pluginSettingsReader,
+                                    diagnosticsSink = diagnosticsSink,
+                                    extensionSink = extensionSink,
+                                    moduleVersionCode = moduleVersionCode,
+                                    quarantineResetEpoch = entry.quarantineResetEpoch
+                                )
+                            }
                         }
                     }
                     if (loaded == null) {
@@ -708,7 +670,9 @@ internal object PluginBootstrap {
                         activeTierC += pluginId
                         if (pending.packageFile != null && cacheDir != null && mediaPluginBinder != null) {
                             runCatching {
-                                mediaPluginBinder(pending.bundle, pending.packageFile, cacheDir)
+                                StartupTrace.measure("plugin.media.bind") {
+                                    mediaPluginBinder(pending.bundle, pending.packageFile, cacheDir)
+                                }
                             }.onFailure { err ->
                                 HostThreadGuard.report("plugin.media_bind.$pluginId", err)
                             }.getOrNull()?.let { handle ->
@@ -806,6 +770,12 @@ internal object PluginBootstrap {
         return true
     }
 
+    private fun requireMatchingIndexEntry(entry: PluginIndexEntry, bundle: VerifiedBilpBundle) {
+        if (!matchesIndexEntry(entry, bundle)) {
+            throw BilpVerifyException(PluginQuarantineReason.SIGNATURE_MISMATCH, "Verified package identity changed")
+        }
+    }
+
     private fun quarantineEntry(
         entry: PluginIndexEntry,
         reason: PluginQuarantineReason,
@@ -837,13 +807,12 @@ internal object PluginBootstrap {
 
     private fun persistVerifiedPackageBytes(
         cacheDir: File,
-        pluginId: String,
-        expectedSha: String,
+        entry: PluginIndexEntry,
         packageBytes: ByteArray
     ): File? = runCatching {
-        val safeId = pluginId.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-        val packagesDir = File(cacheDir, "packages").apply { mkdirs() }
-        val target = File(packagesDir, "$safeId-${expectedSha.take(16)}.bilp")
+        val packagesDir = HostPluginPackageFiles.prepareDirectory(cacheDir) ?: return@runCatching null
+        val target = HostPluginPackageFiles.targetFile(packagesDir, entry)
+        val expectedSha = entry.packageSha256.lowercase(Locale.ROOT)
         if (SecurePayloadStore.isSafeRegularFile(target)) {
             val cachedDigest = runCatching {
                 target.inputStream().buffered().use { input ->
@@ -862,9 +831,8 @@ internal object PluginBootstrap {
         val tempFile = File.createTempFile("bilp-bytes-", ".tmp", packagesDir)
         try {
             tempFile.writeBytes(packageBytes)
-            tempFile.setReadOnly()
-            Files.move(tempFile.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
-            target.setReadOnly()
+            SecurePayloadStore.enforcePosixMode(tempFile.toPath(), SecurePayloadStore.MODE_FILE_READONLY)
+            Files.move(tempFile.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
             target
         } finally {
             if (tempFile.exists()) {
@@ -872,19 +840,6 @@ internal object PluginBootstrap {
             }
         }
     }.getOrNull()
-
-    internal fun sha256HexFromDigest(digest: ByteArray): String {
-        val chars = CharArray(digest.size * 2)
-        for (i in digest.indices) {
-            val v = digest[i].toInt() and 0xFF
-            chars[i * 2] = HEX_DIGITS[v ushr 4]
-            chars[i * 2 + 1] = HEX_DIGITS[v and 0x0F]
-        }
-        return String(chars)
-    }
-
-    private fun sha256Hex(bytes: ByteArray): String =
-        sha256HexFromDigest(MessageDigest.getInstance("SHA-256").digest(bytes))
 
     private class BootstrapTierCExtensionSink(
         private val pipeline: ContentFilterPipeline,

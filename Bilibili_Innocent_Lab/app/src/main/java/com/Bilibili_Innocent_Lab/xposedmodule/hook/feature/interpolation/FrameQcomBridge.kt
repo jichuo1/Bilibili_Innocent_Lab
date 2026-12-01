@@ -6,6 +6,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.view.Surface
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ModuleNativeLoader
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.StartupTrace
 import com.bilab.plugin.api.spi.PluginFrameWindowBackend
 import com.bilab.plugin.api.spi.PluginWindowBackpressureException
 import java.lang.ref.WeakReference
@@ -435,7 +436,10 @@ internal class FrameQcomBridge private constructor(
         egl.swap(dueNs)
         val submitted = System.nanoTime()
         if (midpoint) {
-            if (++midpoints == 1L) host.onStatus(FrameStatus.Active(sourceFps, targetFps, mode))
+            if (++midpoints == 1L) {
+                StartupTrace.mark("plugin.effect.frame_submit")
+                host.onStatus(FrameStatus.Active(sourceFps, targetFps, mode))
+            }
         } else originals++
         host.onFrameSubmitted(dueNs, submitted)
         if (host.diagnostics()) host.log("$logName.submit", "kind=${if (midpoint) "midpoint" else "original"} dueNs=$dueNs swapNs=$submitted ptsUs=${ptsNs / 1000L}")

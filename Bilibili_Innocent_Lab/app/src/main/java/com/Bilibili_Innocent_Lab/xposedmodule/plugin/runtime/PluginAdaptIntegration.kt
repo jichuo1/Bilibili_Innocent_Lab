@@ -34,8 +34,7 @@ internal data class MergedDexQueryPlan(
 
 internal data class PluginAdaptResolution(
     val plan: MergedDexQueryPlan = MergedDexQueryPlan.EMPTY,
-    val resolvedMethods: Map<String, Method?> = emptyMap(),
-    val resolvedAdaptMembers: Map<String, Member?> = emptyMap()
+    val resolvedMembersByPlugin: Map<String, Map<String, Member>> = emptyMap()
 ) {
     companion object {
         val EMPTY = PluginAdaptResolution()
@@ -120,7 +119,7 @@ internal object PluginAdaptIntegration {
         return hostVersionCode in entry.minHostVersionCode..entry.maxHostVersionCode
     }
 
-    fun resolveAdaptPatchEntries(
+    private fun resolveAdaptPatchEntries(
         entries: List<AdaptPatchEntry>,
         hostVersionCode: Long,
         hostClassLoader: ClassLoader?
@@ -139,10 +138,12 @@ internal object PluginAdaptIntegration {
         hostVersionCode: Long,
         hostClassLoader: ClassLoader?,
         pluginQueries: Map<String, List<DexQuerySpec>>,
-        adaptPatches: List<AdaptPatchEntry> = emptyList()
+        adaptPatchesByPlugin: Map<String, List<AdaptPatchEntry>> = emptyMap()
     ): PluginAdaptResolution {
         val plan = mergeDexQueries(pluginQueries)
-        val hasPatches = adaptPatches.any { isEntryActiveForHost(it, hostVersionCode) }
+        val hasPatches = adaptPatchesByPlugin.values.any { entries ->
+            entries.any { isEntryActiveForHost(it, hostVersionCode) }
+        }
         if (plan.isEmpty && !hasPatches) return PluginAdaptResolution.EMPTY
 
         val resolvedMethods = if (plan.isEmpty || apkPaths.isEmpty() || hostClassLoader == null) {
@@ -150,11 +151,25 @@ internal object PluginAdaptIntegration {
         } else {
             DexMeguvizAssistEngine.resolvePluginDexQueries(apkPaths, plan.specs, hostClassLoader)
         }
-        val resolvedPatches = resolveAdaptPatchEntries(adaptPatches, hostVersionCode, hostClassLoader)
+        val membersByPlugin = LinkedHashMap<String, MutableMap<String, Member>>()
+        for ((pluginId, spec) in plan.accepted) {
+            val method = resolvedMethods[spec.queryId] ?: continue
+            membersByPlugin.getOrPut(pluginId) { LinkedHashMap() }[spec.queryId] = method
+        }
+        if (hasPatches && hostClassLoader != null) {
+            KavaMemberLookup.withLookupBatch(hostClassLoader) {
+                for ((pluginId, entries) in adaptPatchesByPlugin) {
+                    val patches = resolveAdaptPatchEntries(entries, hostVersionCode, hostClassLoader)
+                    for ((key, member) in patches) {
+                        // 补丁覆盖该插件的同名查询。末项未解析时仍保留已解析的查询。
+                        if (member != null) membersByPlugin.getOrPut(pluginId) { LinkedHashMap() }[key] = member
+                    }
+                }
+            }
+        }
         return PluginAdaptResolution(
             plan = plan,
-            resolvedMethods = resolvedMethods,
-            resolvedAdaptMembers = resolvedPatches
+            resolvedMembersByPlugin = membersByPlugin
         )
     }
 

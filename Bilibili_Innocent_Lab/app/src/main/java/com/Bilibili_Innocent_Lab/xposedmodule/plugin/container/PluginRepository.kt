@@ -22,6 +22,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.RevocationCheckResult
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.payload.SecurePayloadStore
 import com.bilab.plugin.api.model.PluginApiVersion
 import com.bilab.plugin.api.model.PluginManifest
+import com.bilab.plugin.api.model.PluginPermission
 import com.bilab.plugin.api.model.PluginQuarantineReason
 import java.io.ByteArrayInputStream
 import java.io.File
@@ -148,7 +149,8 @@ internal class PluginRepository(
         packageFile: File,
         hostVersionCode: Long,
         options: PluginInstallOptions = PluginInstallOptions(),
-        apiLevel: Int = PluginApiVersion.CURRENT_API_LEVEL
+        apiLevel: Int = PluginApiVersion.CURRENT_API_LEVEL,
+        expectedPackageSha256: String? = null
     ): Result<PluginInstallOutcome> = runCatching {
         val bundle = BilpPackageVerifier.verify(
             packageFile = packageFile,
@@ -156,7 +158,8 @@ internal class PluginRepository(
             signerRegistry = signerRegistry,
             apiLevel = apiLevel,
             allowExternalSelfSigned = allowExternalSelfSigned,
-            revokedSignerSha256 = currentRevokedSigners()
+            revokedSignerSha256 = currentRevokedSigners(),
+            expectedPackageSha256 = expectedPackageSha256
         )
         installWithPolicy(bundle, options) { Files.newInputStream(packageFile.toPath(), NOFOLLOW_LINKS) }
     }
@@ -531,7 +534,7 @@ internal class PluginRepository(
             if (existing.versionCode == bundle.manifest.versionCode &&
                 existing.packageSha256 == bundle.packageSha256
             ) {
-                // 幂等重装：若磁盘尚未迁移至多代目录，则仅补写不可变副本，绝不改变 enabled / quarantine / index revision。
+                // 幂等重装可补写不可变副本，显式选择仅安装时也要保存禁用状态。
                 val packagesDir = ensurePackagesDir()
                 val targetImmutable = resolveImmutablePackageFileLocked(
                     packagesDir = packagesDir,
@@ -547,6 +550,9 @@ internal class PluginRepository(
                         streamOpener = streamOpener
                     )
                 }
+                if (existing.enabled && !options.enableOnInstall) {
+                    check(setEnabled(pluginId, false))
+                }
                 return PluginInstallOutcome(
                     pluginId = pluginId,
                     manifest = bundle.manifest,
@@ -555,7 +561,7 @@ internal class PluginRepository(
                     verifiedSignerSha256 = verifiedSigner,
                     generation = slot.active?.generation ?: 1L,
                     action = PluginInstallAction.IDEMPOTENT_NOOP,
-                    enabledAfterAction = existing.enabled,
+                    enabledAfterAction = existing.enabled && options.enableOnInstall,
                     requiresReauthorization = false,
                     permissionDiff = null
                 )
@@ -707,11 +713,13 @@ internal class PluginRepository(
         )
     }
 
-    fun uninstall(pluginId: String): Boolean = withRepoLock(createLockDir = true) {
+    fun uninstall(pluginId: String, expectedPackageSha256: String? = null): Boolean = withRepoLock(createLockDir = true) {
         if (!isValidPluginId(pluginId)) return@withRepoLock false
         recoverPendingJournalLocked()
         val current = readIndexDocumentStrictLocked()
-        val removedFromIndex = current.entries.any { it.pluginId == pluginId }
+        val indexed = current.entries.firstOrNull { it.pluginId == pluginId }
+        if (expectedPackageSha256 != null && indexed?.packageSha256 != expectedPackageSha256) return@withRepoLock false
+        val removedFromIndex = indexed != null
 
         val packagesDir = ensurePackagesDir()
         var deletedFiles = false
@@ -758,49 +766,113 @@ internal class PluginRepository(
         removedFromIndex || deletedFiles
     }
 
-    fun setEnabled(pluginId: String, enabled: Boolean): Boolean = withRepoLock(createLockDir = true) {
-        if (!isValidPluginId(pluginId)) return@withRepoLock false
+    enum class ToggleResult { APPLIED, AUTHORIZATION_REQUIRED, QUARANTINED, REJECTED }
+
+    data class PermissionState(
+        val entry: PluginIndexEntry,
+        val requestedPermissions: Set<PluginPermission>,
+        val grantedPermissions: Set<PluginPermission>,
+        val canAuthorize: Boolean,
+        val canRevoke: Boolean
+    )
+
+    fun permissionStates(): List<PermissionState> = withRepoLock(createLockDir = false) {
+        val entries = readIndexDocumentStrictLocked().entries
+        val grants = grantStore.readDocument().records
+        entries.map { entry ->
+            val requested = PluginGrantStore.expandPermissionClosure(entry.permissions)
+            val grant = grants[entry.pluginId] ?: legacyGrantFor(entry)
+            val granted = grant?.takeIf { it.matches(entry) }?.grantedPermissions
+                ?.intersect(requested).orEmpty()
+            PermissionState(
+                entry = entry,
+                requestedPermissions = requested,
+                grantedPermissions = granted,
+                canAuthorize = entry.quarantineReason == null && !granted.containsAll(requested) &&
+                    !isAdmissionBlockedLocked(entry),
+                canRevoke = granted.isNotEmpty()
+            )
+        }
+    }
+
+    fun setEnabled(pluginId: String, enabled: Boolean): Boolean =
+        setEnabledWithResult(pluginId, enabled) == ToggleResult.APPLIED
+
+    fun setEnabledWithResult(
+        pluginId: String,
+        enabled: Boolean,
+        expectedPackageSha256: String? = null
+    ): ToggleResult = withRepoLock(createLockDir = true) {
+        if (!isValidPluginId(pluginId)) return@withRepoLock ToggleResult.REJECTED
         recoverPendingJournalLocked()
         val current = readIndexDocumentStrictLocked()
-        val target = current.entries.firstOrNull { it.pluginId == pluginId } ?: return@withRepoLock false
+        val target = current.entries.firstOrNull { it.pluginId == pluginId }
+            ?: return@withRepoLock ToggleResult.REJECTED
+        if (expectedPackageSha256 != null && expectedPackageSha256 != target.packageSha256) {
+            return@withRepoLock ToggleResult.REJECTED
+        }
         if (enabled) {
-            if (target.quarantineReason != null) return@withRepoLock false
-            val admission = revocationStore.evaluateAdmission(
-                pluginId = target.pluginId,
-                versionCode = target.versionCode,
-                packageSha256 = target.packageSha256,
-                verifiedSignerSha256 = target.publicKeySha256
-            )
-            if (admission is RevocationCheckResult.Blocked) return@withRepoLock false
-            val requiredClosure = PluginGrantStore.expandPermissionClosure(target.permissions)
-            if (requiredClosure.isNotEmpty()) {
-                val grant = grantStore.grantFor(pluginId) ?: return@withRepoLock false
-                if (grant.verifiedSignerSha256 != target.publicKeySha256?.lowercase(Locale.ROOT) ||
-                    grant.tier != target.tier ||
-                    !requiredClosure.all { it in grant.grantedPermissions }
-                ) {
-                    return@withRepoLock false
-                }
+            if (target.quarantineReason != null) return@withRepoLock ToggleResult.QUARANTINED
+            if (isAdmissionBlockedLocked(target)) return@withRepoLock ToggleResult.REJECTED
+            if (!hasRequiredGrantLocked(target)) {
+                return@withRepoLock ToggleResult.AUTHORIZATION_REQUIRED
             }
         }
-        if (target.enabled == enabled) return@withRepoLock true
-        val updated = current.entries.map { entry ->
-            if (entry.pluginId == pluginId) entry.copy(enabled = enabled) else entry
-        }
+        if (target.enabled == enabled) return@withRepoLock ToggleResult.APPLIED
+        writeChangedEntryLocked(current, target.copy(enabled = enabled))
+        ToggleResult.APPLIED
+    }
+
+    private fun writeChangedEntryLocked(current: PluginIndexDocument, updated: PluginIndexEntry) {
         writeIndexDocumentLocked(
             PluginIndexDocument(
                 schemaVersion = PluginIndexCodec.CURRENT_SCHEMA_VERSION,
                 revision = nextRevision(current.revision),
-                entries = updated
+                entries = current.entries.map { if (it.pluginId == updated.pluginId) updated else it }
             )
         )
-        true
     }
+
+    private fun isAdmissionBlockedLocked(entry: PluginIndexEntry): Boolean =
+        revocationStore.evaluateAdmission(
+            pluginId = entry.pluginId,
+            versionCode = entry.versionCode,
+            packageSha256 = entry.packageSha256,
+            verifiedSignerSha256 = entry.publicKeySha256
+        ) is RevocationCheckResult.Blocked
+
+    private fun hasRequiredGrantLocked(entry: PluginIndexEntry): Boolean {
+        val required = PluginGrantStore.expandPermissionClosure(entry.permissions)
+        if (required.isEmpty()) return true
+        val grant = grantStore.grantFor(entry.pluginId) ?: return false
+        return grant.matches(entry) && grant.grantedPermissions.containsAll(required)
+    }
+
+    private fun PluginPermissionGrantRecord.matches(entry: PluginIndexEntry): Boolean =
+        verifiedSignerSha256 == entry.publicKeySha256?.lowercase(Locale.ROOT) && tier == entry.tier
 
     fun authorizeAndEnable(
         pluginId: String,
         hostVersionCode: Long,
-        apiLevel: Int = PluginApiVersion.CURRENT_API_LEVEL
+        apiLevel: Int = PluginApiVersion.CURRENT_API_LEVEL,
+        expectedPackageSha256: String? = null
+    ): Result<PluginIndexEntry> =
+        authorizeInstalled(pluginId, hostVersionCode, apiLevel, expectedPackageSha256, enable = true)
+
+    fun authorizeInstalledPermissions(
+        pluginId: String,
+        hostVersionCode: Long,
+        expectedPackageSha256: String
+    ): Result<PluginIndexEntry> = authorizeInstalled(
+        pluginId, hostVersionCode, PluginApiVersion.CURRENT_API_LEVEL, expectedPackageSha256, enable = false
+    )
+
+    private fun authorizeInstalled(
+        pluginId: String,
+        hostVersionCode: Long,
+        apiLevel: Int,
+        expectedPackageSha256: String?,
+        enable: Boolean
     ): Result<PluginIndexEntry> = runCatching {
         withRepoLock(createLockDir = true) {
             require(isValidPluginId(pluginId)) { "Invalid pluginId '$pluginId'" }
@@ -808,10 +880,13 @@ internal class PluginRepository(
             val current = readIndexDocumentStrictLocked()
             val entry = current.entries.firstOrNull { it.pluginId == pluginId }
                 ?: throw IllegalStateException("Plugin '$pluginId' is not installed")
+            require(expectedPackageSha256 == null || expectedPackageSha256 == entry.packageSha256) {
+                "Package changed since review"
+            }
             if (entry.quarantineReason != null) {
                 throw PluginInstallRejectedException(
                     PluginInstallRejectReason.REVOKED_PLUGIN,
-                    "Quarantined plugin '$pluginId' cannot be enabled without clearing quarantine"
+                    "Quarantined plugin '$pluginId' cannot be authorized without clearing quarantine"
                 )
             }
             enforceRevocationAdmissionLocked(
@@ -846,26 +921,50 @@ internal class PluginRepository(
                     "Verified signer mismatch while authorizing '$pluginId'"
                 )
             }
-            grantStore.recordGrant(
-                pluginId = pluginId,
-                versionCode = verified.manifest.versionCode,
-                packageSha256 = verified.packageSha256,
-                tier = verified.manifest.tier,
-                verifiedSignerSha256 = verifiedSigner,
-                permissions = verified.manifest.permissions
-            )
-            val nextEntry = if (entry.enabled) entry else entry.copy(enabled = true)
-            if (!entry.enabled) {
-                val updated = current.entries.map { if (it.pluginId == pluginId) nextEntry else it }
-                writeIndexDocumentLocked(
-                    PluginIndexDocument(
-                        schemaVersion = PluginIndexCodec.CURRENT_SCHEMA_VERSION,
-                        revision = nextRevision(current.revision),
-                        entries = updated
-                    )
+            val manifest = verified.manifest
+            if (manifest.id != entry.pluginId || manifest.versionCode != entry.versionCode ||
+                manifest.versionName != entry.versionName || manifest.tier != entry.tier ||
+                manifest.permissions != entry.permissions
+            ) {
+                throw BilpVerifyException(
+                    PluginQuarantineReason.INVALID_PACKAGE,
+                    "Verified manifest does not match the recorded review for '$pluginId'"
                 )
             }
-            nextEntry
+            grantStore.recordGrant(
+                pluginId = pluginId,
+                versionCode = manifest.versionCode,
+                packageSha256 = verified.packageSha256,
+                tier = manifest.tier,
+                verifiedSignerSha256 = verifiedSigner,
+                permissions = manifest.permissions
+            )
+            if (!enable || entry.enabled) return@withRepoLock entry
+            entry.copy(enabled = true).also { writeChangedEntryLocked(current, it) }
+        }
+    }
+
+    fun revokeAuthorization(
+        pluginId: String,
+        expectedPackageSha256: String
+    ): Result<PluginIndexEntry> = runCatching {
+        withRepoLock(createLockDir = true) {
+            require(isValidPluginId(pluginId)) { "Invalid pluginId '$pluginId'" }
+            recoverPendingJournalLocked()
+            val current = readIndexDocumentStrictLocked()
+            val entry = current.entries.firstOrNull { it.pluginId == pluginId }
+                ?: throw IllegalStateException("Plugin '$pluginId' is not installed")
+            require(expectedPackageSha256 == entry.packageSha256) { "Package changed since review" }
+
+            val hasStoredGrant = grantStore.grantFor(pluginId) != null
+            // 先禁用启动索引，授予记录删除失败或中断时宿主也不会重新加载该插件。
+            val disabled = if (entry.enabled) {
+                entry.copy(enabled = false).also { writeChangedEntryLocked(current, it) }
+            } else {
+                entry
+            }
+            if (hasStoredGrant) grantStore.revokeGrant(pluginId)
+            disabled
         }
     }
 
@@ -895,7 +994,8 @@ internal class PluginRepository(
         pluginId: String,
         hostVersionCode: Long,
         enableAfterClear: Boolean = true,
-        apiLevel: Int = PluginApiVersion.CURRENT_API_LEVEL
+        apiLevel: Int = PluginApiVersion.CURRENT_API_LEVEL,
+        expectedPackageSha256: String? = null
     ): Result<PluginIndexEntry> = runCatching {
         withRepoLock(createLockDir = true) {
             require(isValidPluginId(pluginId)) { "Invalid pluginId '$pluginId'" }
@@ -903,7 +1003,10 @@ internal class PluginRepository(
             val current = readIndexDocumentStrictLocked()
             val entry = current.entries.firstOrNull { it.pluginId == pluginId }
                 ?: throw IllegalStateException("Plugin '$pluginId' is not installed")
-            if (entry.quarantineReason != null && entry.quarantineReason !in RECOVERABLE_FAULT_REASONS) {
+            require(expectedPackageSha256 == null || expectedPackageSha256 == entry.packageSha256) {
+                "Package changed since review"
+            }
+            if (entry.quarantineReason != null && !isRecoverableFaultReason(entry.quarantineReason)) {
                 throw PluginInstallRejectedException(
                     PluginInstallRejectReason.REVOKED_PLUGIN,
                     "Security quarantine '${entry.quarantineReason}' cannot be cleared as fault"
@@ -932,7 +1035,7 @@ internal class PluginRepository(
                 )
             }
             val nextEntry = entry.copy(
-                enabled = enableAfterClear,
+                enabled = enableAfterClear && hasRequiredGrantLocked(entry),
                 quarantineReason = null,
                 quarantineResetEpoch = entry.quarantineResetEpoch + 1L
             )
@@ -1171,21 +1274,10 @@ internal class PluginRepository(
     private fun resolveExistingGrantBaseline(
         pluginId: String,
         existing: PluginIndexEntry?
-    ): PluginPermissionGrantRecord? {
-        grantStore.grantFor(pluginId)?.let { return it }
-        val legacy = existing ?: return null
-        return PluginPermissionGrantRecord(
-            pluginId = pluginId,
-            versionCode = legacy.versionCode,
-            packageSha256 = legacy.packageSha256,
-            tier = legacy.tier,
-            verifiedSignerSha256 = legacy.publicKeySha256?.lowercase(Locale.ROOT),
-            grantedPermissions = PluginGrantStore.expandPermissionClosure(legacy.permissions)
-        )
-    }
+    ): PluginPermissionGrantRecord? = grantStore.grantFor(pluginId) ?: legacyGrantFor(existing)
 
     private fun preserveSecurityQuarantineOnly(reason: PluginQuarantineReason?): PluginQuarantineReason? =
-        reason?.takeIf { it !in RECOVERABLE_FAULT_REASONS }
+        reason?.takeUnless(::isRecoverableFaultReason)
 
     private fun computeEnabledAfterChange(
         existing: PluginIndexEntry?,
@@ -1195,7 +1287,7 @@ internal class PluginRepository(
         nextQuarantineReason: PluginQuarantineReason?
     ): Boolean {
         if (nextQuarantineReason != null) return false
-        val baseEnabled = existing?.enabled ?: defaultEnable
+        val baseEnabled = defaultEnable && existing?.enabled != false
         if (!baseEnabled) return false
         if (diff.requiresReauthorization && !autoGrantUpgradePermissions) return false
         return true
@@ -1546,6 +1638,21 @@ internal class PluginRepository(
             PluginQuarantineReason.CALLBACK_FAULT_STORM
         )
         private val LOCKS_BY_CANONICAL_ROOT = ConcurrentHashMap<String, ReentrantLock>()
+
+        fun isRecoverableFaultReason(reason: PluginQuarantineReason): Boolean =
+            reason in RECOVERABLE_FAULT_REASONS
+
+        fun legacyGrantFor(entry: PluginIndexEntry?): PluginPermissionGrantRecord? {
+            val enabled = entry?.takeIf { it.enabled && it.quarantineReason == null } ?: return null
+            return PluginPermissionGrantRecord(
+                pluginId = enabled.pluginId,
+                versionCode = enabled.versionCode,
+                packageSha256 = enabled.packageSha256,
+                tier = enabled.tier,
+                verifiedSignerSha256 = enabled.publicKeySha256?.lowercase(Locale.ROOT),
+                grantedPermissions = PluginGrantStore.expandPermissionClosure(enabled.permissions)
+            )
+        }
 
         private fun resolveCanonicalPath(file: File): Path = runCatching {
             file.canonicalFile.toPath()

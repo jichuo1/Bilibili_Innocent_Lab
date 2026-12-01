@@ -425,15 +425,16 @@ private class StartupTraceCases {
     fun repeatedCallsAggregateAndCapacityIsBoundedPerAttempt() {
         var tick = 0L
         val recorder = StartupTraceRecorder(clock = { tick++ }, mainThread = { false })
+        val capacity = StartupTraceRecorder.MAX_ROWS
         repeat(400) { recorder.measure("registration") {} }
-        repeat(128) { recorder.measure("phase.$it") {} }
+        repeat(capacity) { recorder.measure("phase.$it") {} }
         val root = StartupTraceRecorder.validate(recorder.json())
-        assertEquals(128, root.getJSONArray("rows").length())
+        assertEquals(capacity, root.getJSONArray("rows").length())
         assertEquals(1, root.getInt("dropped"))
         assertEquals(400, root.getJSONArray("rows").getJSONObject(0).getInt("calls"))
         repeat(4) { recorder.attempt() }
         recorder.measure("install") {}
-        assertEquals(2, StartupTraceRecorder.validate(recorder.json()).getJSONArray("rows").getJSONObject(128).getInt("attempt"))
+        assertEquals(2, StartupTraceRecorder.validate(recorder.json()).getJSONArray("rows").getJSONObject(capacity).getInt("attempt"))
     }
 
     fun codecRejectsExtraFieldsTypesAndInvalidTotals() {
@@ -467,6 +468,62 @@ private class StartupTraceCases {
         assertEquals("entry", lookup.getJSONArray("parents").getString(0))
     }
 
+    fun currentRootsRecordInstallSeparatelyFromAuthorizationAndAttributePluginWorkToItsWorker() {
+        var time = 0L
+        var main = true
+        val recorder = StartupTraceRecorder(clock = { time++ }, mainThread = { main }, roots = StartupTrace.roots)
+        recorder.attempt()
+        recorder.measure("authorization") { recorder.measure("admission") {} }
+        recorder.measure("install.authorized") {
+            recorder.measure("install") { recorder.measure("adapter.quick") {} }
+        }
+        recorder.measure("lookup.value") {}
+        main = false
+        recorder.measure("plugin.package.elf") {}
+        recorder.measure("plugin.bootstrap") {
+            recorder.measure("plugin.package.verify") { recorder.measure("plugin.package.elf") {} }
+        }
+        val rows = StartupTraceRecorder.validate(recorder.json()).getJSONArray("rows")
+        val byId = (0 until rows.length()).map(rows::getJSONObject).associateBy { it.getString("id") }
+        assertEquals("root", byId.getValue("authorization").getJSONArray("parents").getString(0))
+        assertEquals("root", byId.getValue("install.authorized").getJSONArray("parents").getString(0))
+        assertEquals("install.authorized", byId.getValue("install").getJSONArray("parents").getString(0))
+        assertEquals("install", byId.getValue("adapter.quick").getJSONArray("parents").getString(0))
+        assertFalse(byId.getValue("plugin.bootstrap").getBoolean("main"))
+        assertEquals("root", byId.getValue("plugin.bootstrap").getJSONArray("parents").getString(0))
+        assertEquals("plugin.package.verify", byId.getValue("plugin.package.elf").getJSONArray("parents").getString(0))
+        assertEquals(1, byId.getValue("plugin.package.elf").getInt("calls"))
+        assertTrue(byId.values.all { it.getInt("attempt") == 1 })
+        assertFalse(byId.containsKey("lookup.value"))
+    }
+
+    fun platformTraceOnlyNamesSelectedCodeOwnedPhases() {
+        assertEquals("bil.startup.install.authorized", StartupTrace.platformSectionName("install.authorized"))
+        assertEquals("bil.startup.plugin.package.elf", StartupTrace.platformSectionName("plugin.package.elf"))
+        assertEquals("bil.startup.plugin.prewarm.rife", StartupTrace.platformSectionName("plugin.prewarm.rife"))
+        assertNull(StartupTrace.platformSectionName("registration"))
+        assertNull(StartupTrace.platformSectionName("feature.free_copy"))
+        assertNull(StartupTrace.platformSectionName("plugin.custom.plugin-id"))
+    }
+
+    fun firstEffectMarkerKeepsAZeroDurationRowWhenRegularRowsAreFull() {
+        val marker = "plugin.effect.frame_submit"
+        var time = 0L
+        val recorder = StartupTraceRecorder(clock = { time++ }, mainThread = { false }, reservedIds = setOf(marker))
+        repeat(StartupTraceRecorder.MAX_ROWS) { recorder.measure("phase.$it") {} }
+        recorder.mark(marker)
+        val result = StartupTraceRecorder.validate(recorder.json())
+        val rows = result.getJSONArray("rows")
+        assertEquals(1, result.getInt("dropped"))
+        assertEquals(StartupTraceRecorder.MAX_ROWS, rows.length())
+        val effect = rows.getJSONObject(rows.length() - 1)
+        assertEquals(marker, effect.getString("id"))
+        assertEquals(1, effect.getInt("calls"))
+        assertEquals(0L, effect.getLong("ns"))
+        assertEquals(0L, effect.getLong("ownNs"))
+        assertFalse(effect.getBoolean("main"))
+    }
+
     fun verifyAllCases() {
         fun runIsolated(block: (StartupTraceCases) -> Unit) {
             val s = StartupTraceCases()
@@ -476,6 +533,9 @@ private class StartupTraceCases {
         runIsolated { s -> s.repeatedCallsAggregateAndCapacityIsBoundedPerAttempt() }
         runIsolated { s -> s.codecRejectsExtraFieldsTypesAndInvalidTotals() }
         runIsolated { s -> s.explicitRootsExcludeBusinessLookupsAndRestoreScopeAfterFailure() }
+        runIsolated { s -> s.currentRootsRecordInstallSeparatelyFromAuthorizationAndAttributePluginWorkToItsWorker() }
+        runIsolated { s -> s.platformTraceOnlyNamesSelectedCodeOwnedPhases() }
+        runIsolated { s -> s.firstEffectMarkerKeepsAZeroDurationRowWhenRegularRowsAreFull() }
     }
 }
 

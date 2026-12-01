@@ -386,12 +386,12 @@ internal class BilpAudioOrtPluginProvider(
                     val warm = AudioSpeechEnhancer(48000, 2, created)
                     repeat(12000) { warm.process(0.0, 0.0) }
                 }
-                readyModel = created
-                currentState = AudioOrtProviderState.READY
                 log(
                     "audio_ort_plugin.ready",
                     "abi=$runtimeAbi extracted=${materialized.extractedEntryCount} reused=${materialized.reusedEntryCount}"
                 )
+                currentState = AudioOrtProviderState.READY
+                readyModel = created
                 currentState
             } catch (failure: Throwable) {
                 runCatching { loaded?.close() }
@@ -454,6 +454,7 @@ internal class BilpAudioOrtPluginProvider(
     }
 
     override fun releaseIfIdle(): Boolean {
+        if (readyModel == null) return false
         val toClose = synchronized(lock) {
             if (activeHolders.isNotEmpty()) return false
             val current = readyModel ?: return false

@@ -8,6 +8,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FeatureInstallResult
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HookEnvironment
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ModuleNativeLoader
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.StartupTrace
 import java.nio.ByteBuffer
 import java.util.Collections
 import java.util.WeakHashMap
@@ -54,6 +55,8 @@ internal class AudioRescueFeatureInstaller(
     // Overloads may delegate to each other; nested writes must not process the buffer twice.
     private val inWrite = ThreadLocal<Boolean>()
     private val ready = AtomicBoolean(false)
+    private val modelListenerRegistered = AtomicBoolean(false)
+    private val firstNeuralPcm = AtomicBoolean(false)
     @Volatile private var infoLogger: ((String, String) -> Unit)? = null
 
     override fun install(environment: HookEnvironment): FeatureInstallResult {
@@ -62,16 +65,19 @@ internal class AudioRescueFeatureInstaller(
             return FeatureInstallResult.Skipped("non-main-process")
         infoLogger = environment.logInfo
         ModuleNativeLoader.registerModuleApk(moduleApk?.path)
-        if (config.noiseReduction || config.voiceFocus) {
+        if ((config.noiseReduction || config.voiceFocus) && modelListenerRegistered.compareAndSet(false, true)) {
             AudioSpeechProviderBridge.addListener { provider ->
                 val cache = hostCodeCache
                 val log = infoLogger
-                if (provider != null && cache != null && log != null) {
-                    AudioRescueModel.prepare(cache, log)
+                if (provider != null && provider === AudioSpeechProviderBridge.activeProvider() && cache != null && log != null) {
+                    val playbackDemand = synchronized(tracks) {
+                        tracks.values.any { it.rate >= 16_000 && !it.released && !it.faulted }
+                    }
+                    AudioRescueModel.prepare(cache, log, playbackDemand = playbackDemand)
                 }
             }
             if (hostCodeCache != null) {
-                AudioRescueModel.prepare(hostCodeCache, environment.logInfo)
+                AudioRescueModel.prepare(hostCodeCache, environment.logInfo, playbackDemand = false)
             }
         }
         val int = Int::class.javaPrimitiveType!!
@@ -137,6 +143,15 @@ internal class AudioRescueFeatureInstaller(
                             val evidence = if (debugTrace && !transaction.session.evidenceCaptured)
                                 runCatching { transaction.writer.metrics(transaction.pending, accepted) }.getOrNull() else null
                             transaction.writer.finish(transaction.pending, accepted)
+                            if (StartupTrace.enabled && !firstNeuralPcm.get() &&
+                                transaction.session.speechReady && !transaction.session.released &&
+                                transaction.session.generation.get() == transaction.generation &&
+                                accepted in 1..transaction.pending.count &&
+                                accepted * transaction.pending.samplesPerUnit >= transaction.session.channels &&
+                                firstNeuralPcm.compareAndSet(false, true)
+                            ) {
+                                StartupTrace.mark("plugin.effect.audio_neural_pcm")
+                            }
                             if (evidence != null && evidence.inputPeak >= .01 && evidence.outputPeak >= .01) {
                                 transaction.session.evidenceCaptured = true
                                 // One aggregate per process via logInfo's existing once-key; no waveform,

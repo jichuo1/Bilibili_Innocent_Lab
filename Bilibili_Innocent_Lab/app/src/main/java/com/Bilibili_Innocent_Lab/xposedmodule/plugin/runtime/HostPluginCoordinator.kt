@@ -1,0 +1,268 @@
+package com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime
+
+import android.content.Context
+import android.content.res.Configuration
+import android.os.Build
+import com.Bilibili_Innocent_Lab.xposedmodule.BuildConfig
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.config.HookConfigSource
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.freecopy.FreeCopyRuntimeConfig
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.HookExceptionPolicy
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ModernHookRuntime
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.conflict.FeatureSuppressionRegistry
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.diagnostics.PluginRuntimeDiagnostics
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.diagnostics.PluginRuntimeStatus
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.dispatch.PhysicalHookFrame
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.dispatch.PhysicalHookHandle
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.dispatch.SharedHookDispatcher
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.FileBootLedgerStore
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.InMemoryBootLedgerStore
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginBootLedger
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginDiagnosticSink
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginFaultCircuitBreaker
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginHookBridge
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.SandboxedPluginAgentTools
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.TierCPluginRuntime
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.security.PluginSecurityGateway
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.security.RuntimeRevocationCoordinator
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostReceiptHost
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.StartupTrace
+import com.Bilibili_Innocent_Lab.xposedmodule.settings.remote.RemoteHookConfigContract
+import com.bilab.plugin.api.model.HostAppInfo
+import com.bilab.plugin.api.model.HostThemeSnapshot
+import io.github.jichuo1.meguviz.android.extensions.versionCodeCompat
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+
+/** Owns the admitted plugin set, runtime, and core filter projection for one host process. */
+internal class HostPluginCoordinator {
+    private val session = AtomicReference<Session?>(null)
+
+    fun acceptAuthorizedConfig(
+        config: HookConfigSource,
+        targetPackage: String,
+        processName: String,
+        hostClassLoader: ClassLoader,
+        modernRuntime: ModernHookRuntime
+    ) {
+        val pluginIndexDigest = config.getString(RemoteHookConfigContract.KEY_PLUGIN_INDEX_DIGEST, "").orEmpty()
+        if (pluginIndexDigest.isBlank() || session.get() != null) return
+        session.compareAndSet(null, Session(pluginIndexDigest, targetPackage, processName, hostClassLoader, modernRuntime))
+    }
+
+    fun prepareContentPipeline(): ContentFilterPipeline? = session.get()?.takeIf { it.isMainProcess }?.pipeline
+
+    fun suppressionChecker(): (String) -> Boolean = session.get()?.suppressionRegistry?.let { it::isSuppressed }
+        ?: KEEP_CORE_ACTIVE
+
+    fun currentAgentTools(): SandboxedPluginAgentTools? = session.get()?.runtime?.agentTools
+
+    fun onMainStartupReady(context: Context) {
+        session.get()?.takeIf { it.isMainProcess }?.start(context)
+    }
+
+    fun onMediaCoreInstalled(context: Context) {
+        session.get()?.takeUnless { it.isMainProcess }?.start(context)
+    }
+
+    private class Session(
+        private val pluginIndexDigest: String,
+        private val targetPackage: String,
+        private val processName: String,
+        private val hostClassLoader: ClassLoader,
+        private val modernRuntime: ModernHookRuntime
+    ) {
+        val isMainProcess = processName == targetPackage
+        val pipeline by lazy { ContentFilterPipeline() }
+        val suppressionRegistry = FeatureSuppressionRegistry()
+        @Volatile var runtime: TierCPluginRuntime? = null
+            private set
+        private val started = AtomicBoolean(false)
+
+        fun start(context: Context) {
+            if (!started.compareAndSet(false, true)) return
+            HostThreadGuard.run("plugin.bootstrap.start") {
+                Thread(HostThreadGuard.runnable("plugin.bootstrap") {
+                    StartupTrace.measure("plugin.bootstrap") { activate(context) }
+                }, "bil-plugin-bootstrap").apply { isDaemon = true }.start()
+            }
+        }
+
+        private fun activate(appContext: Context) {
+            val tierBRuntime = TierBPluginRuntime(pipeline)
+            val ledgerFile = File(
+                appContext.noBackupFilesDir,
+                "bil_plugins/${
+                    PluginBootLedger.ledgerFileNameForProcess(
+                        processName,
+                        targetPackage
+                    )
+                }"
+            )
+            val ledgerStore = runCatching {
+                FileBootLedgerStore(ledgerFile)
+            }.getOrElse {
+                InMemoryBootLedgerStore()
+            }
+            val securityGateway = PluginSecurityGateway()
+            val revocationCoordinator = RuntimeRevocationCoordinator(
+                securityGateway = securityGateway
+            )
+            val sharedDispatcher = SharedHookDispatcher { executable, onBeforeFrame, onAfterFrame ->
+                val hookKey = "plugin.shared:${executable.declaringClass.name}#${executable.name}"
+                val extraKey = "bil.shd.frame"
+                val paramCount = executable.parameterCount
+                val modernHandle = modernRuntime.install(
+                    hookKey,
+                    executable,
+                    HookExceptionPolicy.PROTECT_HOST
+                ) {
+                    before {
+                        val param = this
+                        val locals = java.util.HashMap<String, Any?>()
+                        param.setObjectExtra(extraKey, locals)
+                        val frame = object : PhysicalHookFrame {
+                            override val thisObject: Any? = param.thisObject
+                            override val argCount: Int = paramCount
+                            override fun argOrNull(index: Int): Any? = param.argOrNull(index)
+                            override fun setArg(index: Int, value: Any?) {
+                                if (index in 0 until paramCount) {
+                                    param.args[index] = value
+                                }
+                            }
+                            override fun hasResult(): Boolean = param.wasResultAssignedByHook()
+                            override fun resultOrNull(): Any? = param.result
+                            override fun setResult(value: Any?) {
+                                param.result = value
+                            }
+                            override val hasFailure: Boolean = param.hasThrowable
+                            override fun getExtra(key: String): Any? = locals[key]
+                            override fun setExtra(key: String, value: Any?) {
+                                locals[key] = value
+                            }
+                        }
+                        onBeforeFrame(frame)
+                    }
+                    after {
+                        val param = this
+                        @Suppress("UNCHECKED_CAST")
+                        val locals = (param.getObjectExtra(extraKey) as? MutableMap<String, Any?>)
+                            ?: java.util.HashMap()
+                        val frame = object : PhysicalHookFrame {
+                            override val thisObject: Any? = param.thisObject
+                            override val argCount: Int = paramCount
+                            override fun argOrNull(index: Int): Any? = param.argOrNull(index)
+                            override fun setArg(index: Int, value: Any?) = Unit
+                            override fun hasResult(): Boolean = param.wasResultAssignedByHook()
+                            override fun resultOrNull(): Any? = param.result
+                            override fun setResult(value: Any?) {
+                                param.result = value
+                            }
+                            override val hasFailure: Boolean = param.hasThrowable
+                            override fun getExtra(key: String): Any? = locals[key]
+                            override fun setExtra(key: String, value: Any?) {
+                                locals[key] = value
+                            }
+                        }
+                        onAfterFrame(frame)
+                    }
+                }
+                object : PhysicalHookHandle {
+                    override fun unhook() {
+                        modernHandle.unhook()
+                    }
+                }
+            }
+            val circuitBreaker = PluginFaultCircuitBreaker()
+            val agentTools = SandboxedPluginAgentTools(
+                onFault = { pluginId -> circuitBreaker.recordFault(pluginId) }
+            )
+            val tierCRuntime = TierCPluginRuntime(
+                bootLedger = PluginBootLedger(ledgerStore),
+                circuitBreaker = circuitBreaker,
+                agentTools = agentTools,
+                securityGateway = securityGateway,
+                revocationCoordinator = revocationCoordinator,
+                sharedHookDispatcher = sharedDispatcher,
+                suppressionRegistry = suppressionRegistry
+            )
+            FreeCopyRuntimeConfig.coreSuppressionChecker =
+                suppressionRegistry::isSuppressed
+            runtime = tierCRuntime
+            @Suppress("DEPRECATION")
+            val pkgInfo = runCatching {
+                appContext.packageManager.getPackageInfo(targetPackage, 0)
+            }.getOrNull()
+            val hostVersionCode = pkgInfo?.versionCodeCompat ?: 0L
+            val hostVersionName = pkgInfo?.versionName.orEmpty()
+            val hostAppInfo = HostAppInfo(
+                packageName = targetPackage,
+                versionCode = hostVersionCode,
+                versionName = hostVersionName,
+                processName = processName,
+                abi = Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"
+            )
+            val res = appContext.resources
+            val isDark = (res.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                Configuration.UI_MODE_NIGHT_YES
+            val themeSnapshot = HostThemeSnapshot(
+                isDark = isDark,
+                surfaceColor = if (isDark) 0xFF18191C.toInt() else 0xFFFFFFFF.toInt(),
+                accentColor = 0xFFFB7299.toInt(),
+                textPrimaryColor = if (isDark) 0xFFE3E5E7.toInt() else 0xFF18191C.toInt(),
+                textSecondaryColor = if (isDark) 0xFF9499A0.toInt() else 0xFF61666D.toInt(),
+                density = res.displayMetrics.density
+            )
+            val apkPaths = runCatching {
+                val info = appContext.applicationInfo
+                buildList {
+                    info.sourceDir?.let { add(File(it)) }
+                    info.splitSourceDirs?.forEach { add(File(it)) }
+                }
+            }.getOrDefault(emptyList())
+            val hookBridge = PluginHookBridge.fromSharedDispatcher(
+                dispatcher = sharedDispatcher,
+                securityGateProvider = { member ->
+                    val pluginId = member.pluginId
+                    { pluginId == null || !revocationCoordinator.isRevoked(pluginId) }
+                }
+            )
+            val diagnosticsSink = PluginDiagnosticSink { id, tier, status, reason, faults, hooks ->
+                PluginRuntimeDiagnostics.record(
+                    id, tier, status, reason, faults, hooks
+                )
+                if (status == PluginRuntimeStatus.QUARANTINED ||
+                    status == PluginRuntimeStatus.UNLOADED
+                ) {
+                    HostReceiptHost.publishPluginDiagnostics()
+                }
+            }
+            val source = ProviderPluginPackageSource(appContext)
+            PluginBootstrap.bootstrap(
+                pluginIndexDigest = pluginIndexDigest,
+                hostVersionCode = hostVersionCode,
+                hostAppInfo = hostAppInfo,
+                themeSnapshot = themeSnapshot,
+                hostClassLoader = hostClassLoader,
+                source = source,
+                tierBRuntime = tierBRuntime,
+                tierCRuntime = tierCRuntime,
+                hookBridge = hookBridge,
+                diagnosticsSink = diagnosticsSink,
+                apkPaths = apkPaths,
+                revocationCoordinator = revocationCoordinator,
+                securityGateway = securityGateway,
+                cacheDir = File(appContext.noBackupFilesDir, "bil_plugins"),
+                allowExternalSelfSigned = true,
+                moduleVersionCode = BuildConfig.VERSION_CODE.toLong()
+            )
+            HostReceiptHost.publishPluginDiagnostics()
+        }
+    }
+
+    companion object {
+        val process = HostPluginCoordinator()
+        private val KEEP_CORE_ACTIVE: (String) -> Boolean = { false }
+    }
+}

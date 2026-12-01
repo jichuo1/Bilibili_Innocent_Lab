@@ -2,6 +2,7 @@ package com.Bilibili_Innocent_Lab.xposedmodule.plugin
 
 import com.Bilibili_Innocent_Lab.xposedmodule.agent.host.HostAgentPluginToolBridge
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FeaturePreferences
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPackageReadException
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPackageVerifier
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpVerifyException
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.Ed25519PureVerifier
@@ -18,6 +19,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.plugin.diagnostics.PluginRuntimeDi
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.diagnostics.PluginRuntimeDiagnosticsSnapshot
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.diagnostics.PluginRuntimeStatus
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.ContentFilterPipeline
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.HostPluginPackageFiles
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.PluginAdaptIntegration
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.PluginBootstrap
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.PluginPackageSource
@@ -48,6 +50,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ReceiptQueryFailure
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.remote.RemoteHookConfigContract
 import com.bilab.core.agent.protocol.AgentToolSpec
 import com.bilab.core.settings.PluginSettingKeySpace
+import com.bilab.plugin.api.model.AdaptPatchEntry
 import com.bilab.plugin.api.model.DexQuerySpec
 import com.bilab.plugin.api.model.HostAppInfo
 import com.bilab.plugin.api.model.HostThemeSnapshot
@@ -89,7 +92,10 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.IOException
+import java.io.InputStream
 import java.lang.ref.ReferenceQueue
 import java.lang.ref.WeakReference
 import java.security.KeyPairGenerator
@@ -320,6 +326,149 @@ class PluginSystemEndToEndTest {
     @Test
     fun emptyPluginIndexDigestFastPathTest() =
         runIsolated { emptyPluginIndexDigestShortCircuitsWithZeroOverhead() }
+
+    @Test
+    fun adaptationPatchesKeepIdenticalKeysIsolatedAndUseTheLastActiveEntry() {
+        val owner = String::class.java.name
+        val key = "host.shared_key"
+        val unresolved = "host.unresolved"
+        val pluginA = "com.example.patch.a"
+        val pluginB = "com.example.patch.b"
+        val resolution = PluginAdaptIntegration.resolveAll(
+            apkPaths = emptyList(),
+            hostVersionCode = 9_210_000L,
+            hostClassLoader = javaClass.classLoader,
+            pluginQueries = emptyMap(),
+            adaptPatchesByPlugin = linkedMapOf(
+                pluginA to listOf(
+                    AdaptPatchEntry(key, owner, "length", "()I"),
+                    AdaptPatchEntry(key, owner, "charAt", "(I)C"),
+                    AdaptPatchEntry(key, owner, "length", "()I", maxHostVersionCode = 9_000_000L),
+                    AdaptPatchEntry(unresolved, owner, "length", "()I"),
+                    AdaptPatchEntry(unresolved, owner, "indexOf")
+                ),
+                pluginB to listOf(AdaptPatchEntry(key, owner, "isEmpty", "()Z"))
+            )
+        )
+
+        val membersA = resolution.resolvedMembersByPlugin.getValue(pluginA)
+        val membersB = resolution.resolvedMembersByPlugin.getValue(pluginB)
+        assertEquals(setOf(key), membersA.keys)
+        assertEquals(String::class.java.getDeclaredMethod("charAt", Int::class.javaPrimitiveType), membersA[key])
+        assertEquals(String::class.java.getDeclaredMethod("isEmpty"), membersB[key])
+    }
+
+    @Test
+    fun hostPackageCacheVerifiesPublishedGenerationAndRepairsCorruptionOnce() {
+        val pluginId = "com.example.tierb.cache"
+        val hostVersion = 9_210_000L
+        val bytes = buildTierBDeclarativeBilp(pluginId)
+        val verified = BilpPackageVerifier.verify(bytes, hostVersion)
+        val entry = PluginIndexEntry(
+            pluginId, 1, "1.0.0", PluginTier.DECLARATIVE_BUNDLE, true, verified.packageSha256,
+            permissions = verified.manifest.permissions
+        )
+        val cache = tempFolder.newFolder("host-verified-cache")
+        val directory = requireNotNull(HostPluginPackageFiles.prepareDirectory(cache))
+        val target = HostPluginPackageFiles.targetFile(directory, entry)
+        var sourceOpens = 0
+        val verificationTargets = mutableListOf<File>()
+        fun load(sourceBytes: ByteArray) = HostPluginPackageFiles.load(entry, cache, {
+            sourceOpens++
+            ByteArrayInputStream(sourceBytes)
+        }) { candidate ->
+            verificationTargets += candidate
+            BilpPackageVerifier.verify(candidate, hostVersion, expectedPackageSha256 = entry.packageSha256)
+        }
+
+        val first = requireNotNull(load(bytes))
+        assertEquals(1, sourceOpens)
+        assertEquals(target, first.file)
+        assertTrue(bytes.contentEquals(target.readBytes()))
+        assertEquals(1, verificationTargets.size)
+        assertFalse(verificationTargets.single().exists())
+
+        val warm = requireNotNull(load(byteArrayOf()))
+        assertEquals(target, warm.file)
+        assertEquals(1, sourceOpens)
+        assertEquals(2, verificationTargets.size)
+        assertEquals(target, verificationTargets.last())
+
+        assertTrue(target.setWritable(true))
+        target.writeBytes(byteArrayOf(1, 2, 3, 4))
+        val repaired = requireNotNull(load(bytes))
+        assertEquals(target, repaired.file)
+        assertEquals(entry.packageSha256, repaired.bundle.packageSha256)
+        assertEquals(2, sourceOpens)
+        assertEquals(target, verificationTargets[2])
+        assertFalse(verificationTargets[3].exists())
+        assertTrue(bytes.contentEquals(target.readBytes()))
+
+        assertTrue(target.setWritable(true))
+        target.writeBytes(byteArrayOf(1, 2, 3, 4))
+        val rejected = assertThrows(BilpPackageReadException::class.java) { load(byteArrayOf(5, 6, 7, 8)) }
+        assertEquals(PluginQuarantineReason.SIGNATURE_MISMATCH, rejected.reason)
+        assertEquals(3, sourceOpens)
+        assertTrue(byteArrayOf(1, 2, 3, 4).contentEquals(target.readBytes()))
+        assertEquals(listOf(target), directory.listFiles()?.toList())
+    }
+
+    @Test
+    fun hostPackageCacheDoesNotRetryMatchingDigestWithInvalidArchive() {
+        val bytes = byteArrayOf(1, 2, 3, 4)
+        val sha256 = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        val entry = PluginIndexEntry(
+            "com.example.tierb.invalid", 1, "1.0.0", PluginTier.DECLARATIVE_BUNDLE, true, sha256
+        )
+        val cache = tempFolder.newFolder("host-unloadable-cache")
+        val directory = requireNotNull(HostPluginPackageFiles.prepareDirectory(cache))
+        val target = HostPluginPackageFiles.targetFile(directory, entry)
+        var sourceOpens = 0
+        fun load() = HostPluginPackageFiles.load(entry, cache, {
+            sourceOpens++
+            ByteArrayInputStream(bytes)
+        }) { candidate ->
+            BilpPackageVerifier.verify(candidate, 9_210_000L, expectedPackageSha256 = entry.packageSha256)
+        }
+
+        val fresh = assertThrows(BilpVerifyException::class.java) { load() }
+        assertEquals(PluginQuarantineReason.INVALID_PACKAGE, fresh.reason)
+        assertFalse(fresh is BilpPackageReadException)
+        assertFalse(target.exists())
+        assertTrue(directory.listFiles()?.isEmpty() == true)
+        assertEquals(1, sourceOpens)
+
+        target.writeBytes(bytes)
+        val cached = assertThrows(BilpVerifyException::class.java) { load() }
+        assertEquals(PluginQuarantineReason.INVALID_PACKAGE, cached.reason)
+        assertFalse(cached is BilpPackageReadException)
+        assertEquals(1, sourceOpens)
+    }
+
+    @Test
+    fun hostPackageCachePreservesBoundedFallbackWhenTransportFails() {
+        val entry = PluginIndexEntry(
+            "com.example.tierb.unavailable", 1, "1.0.0", PluginTier.DECLARATIVE_BUNDLE, true, "0".repeat(64)
+        )
+        val cache = tempFolder.newFolder("host-unavailable-cache")
+        val directory = requireNotNull(HostPluginPackageFiles.prepareDirectory(cache))
+        fun tryFile(open: () -> InputStream?) = HostPluginPackageFiles.load(entry, cache, open) {
+            error("An incomplete transport must not reach package verification")
+        }
+
+        assertNull(tryFile { null })
+        var closed = false
+        assertNull(tryFile {
+            object : InputStream() {
+                override fun read(): Int = throw IOException("transport closed")
+                override fun close() {
+                    closed = true
+                }
+            }
+        })
+        assertTrue(closed)
+        assertTrue(directory.listFiles()?.isEmpty() == true)
+    }
 
     @Test
     fun bilpContainerVerificationTest() =

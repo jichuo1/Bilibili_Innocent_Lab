@@ -68,6 +68,7 @@ import java.security.spec.ECGenParameterSpec
 import java.util.Base64
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.random.Random
 
 class PluginWave4StreamingAndNativeTest {
 
@@ -245,6 +246,34 @@ class PluginWave4StreamingAndNativeTest {
             BilpPackageVerifier.verify(noPermFile, HOST_VERSION, registry)
         }
         assertEquals(PluginQuarantineReason.PERMISSION_DENIED, noPermEx.reason)
+    }
+
+    @Test
+    fun largeV2NativeEntriesVerifyWithCompactAndDistantProgramTables() {
+        val signer = createEcdsaSigner("official-v2-large")
+        val compact = TestElf16KbBuilder.buildElf64(16384L)
+        val common = Random(5).nextBytes(2 * 1024 * 1024 + 65536)
+        compact.copyInto(common)
+        val distant = common.copyOf()
+        val tableOffset = 300 * 1024
+        compact.copyInto(distant, tableOffset, 64, 64 + 56)
+        ByteBuffer.wrap(distant).order(ByteOrder.LITTLE_ENDIAN).putLong(32, tableOffset.toLong())
+        val capability = "host.media.audio_ort"
+        val target = tempFolder.newFile("large-native-v2.bilp")
+        writeV2BilpFile(
+            target = target,
+            pluginId = "com.bilab.plugin.largev2",
+            signer = signer.signer,
+            privateKey = signer.privateKey,
+            permissions = setOf(PluginPermission.L3_NATIVE_OR_PRIVILEGED),
+            payloadSpecs = listOf(
+                "payloads/$capability/arm64-v8a/libcommon.so" to Triple(capability, "arm64-v8a" to BilpPayloadKind.NATIVE_LIB, common),
+                "payloads/$capability/arm64-v8a/libdistant.so" to Triple(capability, "arm64-v8a" to BilpPayloadKind.NATIVE_LIB, distant)
+            )
+        )
+        val verified = BilpPackageVerifier.verify(target, HOST_VERSION, TrustedSignerRegistry(listOf(signer.signer)))
+        assertEquals(listOf(common.size.toLong(), distant.size.toLong()), verified.payloadIndex!!.entries.map { it.size })
+        assertTrue(verified.verifiedNativeLibs.isEmpty())
     }
 
     @Test
