@@ -107,8 +107,10 @@ internal interface TierCExtensionSink {
     fun registerDanmakuBatchFilter(pluginId: String, filter: DanmakuBatchFilter): AutoCloseable =
         AutoCloseable { }
 
+    val supportsWireExtensions: Boolean get() = false
+
     fun registerWireExtension(pluginId: String, extension: WireExtension): AutoCloseable =
-        AutoCloseable { }
+        throw UnsupportedOperationException("Host wire dispatch is unavailable")
 
     fun registerAgentToolExtension(pluginId: String, extension: AgentToolExtension): AutoCloseable =
         AutoCloseable { }
@@ -764,6 +766,7 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
             packageSha256 = packageSha256.orEmpty(),
             sessionGeneration = sessionGeneration,
             resourceScope = resourceScope,
+            supportsWireExtensions = extensionSink.supportsWireExtensions,
             hookRegistrar = hookRegistrar,
             sessionSecurityGate = sessionSecurityGate
         )
@@ -1184,6 +1187,7 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
         packageSha256: String,
         sessionGeneration: Long,
         resourceScope: TierCPluginResourceScope,
+        supportsWireExtensions: Boolean,
         hookRegistrar: SandboxedPluginHookRegistrar?,
         sessionSecurityGate: () -> Boolean
     ): PluginCapabilityClient {
@@ -1214,6 +1218,9 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
                 if (scope == null) return CapabilityPrepareResult.Failed(PluginCapabilityFailureReason.DISABLED, "Unknown process")
                 val rejection = PluginPreflight.validateRequirement(req, manifest.tier, permissions, scope)
                 if (rejection != null) return CapabilityPrepareResult.Failed(rejection, "Requirement unavailable in current host")
+                if (capabilityId == "host.wire.grpc" && !supportsWireExtensions) {
+                    return CapabilityPrepareResult.Failed(PluginCapabilityFailureReason.HOST_POINT_MISSING, "Host wire dispatch is unavailable")
+                }
                 val readiness = hostPoints.evaluateCapabilityReadiness(capabilityId, scope)
                 if (!readiness.ready) return CapabilityPrepareResult.Failed(
                     readiness.failureReason ?: PluginCapabilityFailureReason.HOST_POINT_MISSING, readiness.detail
