@@ -325,11 +325,6 @@ internal object PluginBackupManager {
                     continue
                 }
 
-                // 若该条目在同仓库原先已存在但未授权（例如重恢复），确保新安装插件一律禁用启动且不自动授新权。
-                if (outcome.action == PluginInstallAction.INSTALLED && outcome.enabledAfterAction) {
-                    repo.setEnabled(spec.pluginId, false)
-                }
-
                 var settingsReport: PluginSettingsRestoreReport? = null
                 if (spec.settingsEntryName != null && spec.settingsSha256 != null) {
                     val settingsMeta = entryByName[spec.settingsEntryName]

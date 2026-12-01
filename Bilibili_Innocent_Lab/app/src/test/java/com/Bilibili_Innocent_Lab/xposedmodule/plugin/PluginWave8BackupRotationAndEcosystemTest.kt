@@ -329,6 +329,10 @@ class PluginWave8BackupRotationAndEcosystemTest {
         assertEquals(true, dstSettings.getBoolean(idA, "plg.$idA.clean", false))
         assertEquals("", dstSettings.getString(idA, "plg.$idA.secret", ""))
 
+        assertTrue(dstRepo.authorizeAndEnable(idA, HOST_VERSION).isSuccess)
+        PluginBackupManager.restoreBackupArchive(bakFile, dstRepo, dstSettings, HOST_VERSION).getOrThrow()
+        assertFalse(dstRepo.exportIndexDocument().entries.single { it.pluginId == idA }.enabled)
+
         // 4. Attempting to restore an older backup onto a repo with newer version v5 is blocked as DOWNGRADE_REJECTED
         val newerRepo = PluginRepository(
             rootDir = tempFolder.newFolder("newer-repo"),

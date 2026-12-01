@@ -531,7 +531,7 @@ internal class PluginRepository(
             if (existing.versionCode == bundle.manifest.versionCode &&
                 existing.packageSha256 == bundle.packageSha256
             ) {
-                // 幂等重装：若磁盘尚未迁移至多代目录，则仅补写不可变副本，绝不改变 enabled / quarantine / index revision。
+                // 幂等重装：若磁盘尚未迁移至多代目录，则补写不可变副本；显式禁用仍须生效。
                 val packagesDir = ensurePackagesDir()
                 val targetImmutable = resolveImmutablePackageFileLocked(
                     packagesDir = packagesDir,
@@ -547,6 +547,9 @@ internal class PluginRepository(
                         streamOpener = streamOpener
                     )
                 }
+                if (existing.enabled && !options.enableOnInstall) {
+                    check(setEnabled(pluginId, false))
+                }
                 return PluginInstallOutcome(
                     pluginId = pluginId,
                     manifest = bundle.manifest,
@@ -555,7 +558,7 @@ internal class PluginRepository(
                     verifiedSignerSha256 = verifiedSigner,
                     generation = slot.active?.generation ?: 1L,
                     action = PluginInstallAction.IDEMPOTENT_NOOP,
-                    enabledAfterAction = existing.enabled,
+                    enabledAfterAction = existing.enabled && options.enableOnInstall,
                     requiresReauthorization = false,
                     permissionDiff = null
                 )
@@ -1201,7 +1204,7 @@ internal class PluginRepository(
         nextQuarantineReason: PluginQuarantineReason?
     ): Boolean {
         if (nextQuarantineReason != null) return false
-        val baseEnabled = existing?.enabled ?: defaultEnable
+        val baseEnabled = defaultEnable && existing?.enabled != false
         if (!baseEnabled) return false
         if (diff.requiresReauthorization && !autoGrantUpgradePermissions) return false
         return true
