@@ -14,6 +14,7 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ActivityScenario
@@ -93,6 +94,20 @@ class PluginGroupLayoutInstrumentedTest {
                 val entry = root.findViewById<View>(R.id.plugin_groups_entry)?.takeIf { it.isShown }
                     ?: return@step false
                 assertFits(root, entry)
+                val permissions = root.findViewById<View>(R.id.plugin_permission_center_entry)
+                    ?: return@step false
+                val groupImages = descendants(entry).filterIsInstance<ImageView>().toList()
+                val permissionImages = descendants(permissions).filterIsInstance<ImageView>().toList()
+                assertEquals(2, groupImages.size)
+                assertEquals(groupImages.size, permissionImages.size)
+                groupImages.zip(permissionImages).forEach { (groupImage, permissionImage) ->
+                    assertTrue(groupImage.drawable != null)
+                    assertEquals(permissionImage.width, groupImage.width)
+                    assertEquals(permissionImage.height, groupImage.height)
+                    assertEquals(IntArray(2).also(permissionImage::getLocationOnScreen)[0],
+                        IntArray(2).also(groupImage::getLocationOnScreen)[0])
+                    assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO, groupImage.importantForAccessibility)
+                }
                 click(entry)
                 true
             }
@@ -147,18 +162,27 @@ class PluginGroupLayoutInstrumentedTest {
             waitFor("The plugin did not move out of the group") {
                 groups.readGroups().all { ids.first() !in it.pluginIds }
             }
+            step(scenario, "The group manager did not finish refreshing after the move") { root ->
+                val content = root.findViewById<View>(R.id.plugin_groups_content) ?: return@step false
+                visibleText(content, root.context.getString(R.string.plugin_groups_working)) == null
+            }
             scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
             var opening = false
             step(scenario, "The installed group did not expose its uninstall action") { root ->
                 if (root.findViewById<View>(R.id.plugin_groups_content)?.isShown == true) return@step false
-                val uninstall = root.findViewById<View>(R.id.plugin_groups_folder_uninstall)?.takeIf { it.isShown }
+                val heading = visibleText(root, groupName) ?: return@step false
+                val folder = generateSequence<View>(heading) { it.parent as? View }.drop(3).firstOrNull()
+                    ?: return@step false
+                val uninstall = folder.findViewById<View>(R.id.plugin_groups_folder_uninstall)?.takeIf { it.isShown }
                 if (uninstall == null) {
                     if (opening) return@step false
-                    val heading = visibleText(root, groupName) ?: return@step false
                     click(heading)
                     opening = true
                     return@step false
                 }
+                if (visibleText(folder, fixtures.last().second) == null ||
+                    visibleText(folder, fixtures.first().second) != null
+                ) return@step false
                 assertFits(root, uninstall)
                 click(uninstall)
                 true

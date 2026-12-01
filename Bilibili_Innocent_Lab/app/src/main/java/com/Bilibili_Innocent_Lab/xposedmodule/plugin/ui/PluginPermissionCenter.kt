@@ -12,6 +12,7 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
+import androidx.annotation.DrawableRes
 import androidx.core.view.ViewCompat
 import com.Bilibili_Innocent_Lab.xposedmodule.R
 import com.bilab.plugin.api.model.PluginPermission
@@ -269,7 +270,7 @@ internal class PluginPermissionCenter(
     }
 
     private fun addRow(title: String, detail: String, onClick: (() -> Unit)? = null) {
-        content.addView(centerRow(host, title, detail, onClick), matchWrap(dp(8)))
+        content.addView(pluginManagerNavigationRow(host, title, detail, onClick), matchWrap(dp(8)))
     }
 
     private fun addAction(label: String, filled: Boolean, onClick: () -> Unit) {
@@ -297,65 +298,65 @@ internal class PluginPermissionCenter(
         private const val KEY_PERMISSION = "permission"
         private const val KEY_PLUGIN = "plugin"
 
-        fun entry(host: PluginModalHost, open: () -> Unit): View = centerRow(
+        fun entry(host: PluginModalHost, open: () -> Unit): View = pluginManagerNavigationRow(
             host,
             host.activity.getString(R.string.plugin_permission_center_title),
             host.activity.getString(R.string.plugin_permission_center_entry_summary),
             open,
-            showShield = true
+            iconRes = R.drawable.ic_plugin_permissions
         ).apply { id = R.id.plugin_permission_center_entry }
-
-        private fun centerRow(
-            host: PluginModalHost,
-            title: String,
-            detail: String,
-            onClick: (() -> Unit)?,
-            showShield: Boolean = false
-        ): View {
-            val activity = host.activity
-            val density = activity.resources.displayMetrics.density
-            fun dp(value: Int) = (value * density).toInt()
-            return LinearLayout(activity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                minimumHeight = dp(60)
-                setPaddingRelative(dp(14), dp(10), dp(14), dp(10))
-                background = host.skinCardBackground(host.monetColors.surfaceVariant, 15f)
-                if (showShield) {
-                    addView(ImageView(activity).apply {
-                        setImageResource(R.drawable.ic_plugin_permissions)
-                        imageTintList = ColorStateList.valueOf(host.monetColors.primary)
-                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                    }, LinearLayout.LayoutParams(dp(24), dp(24)).apply { marginEnd = dp(12) })
-                }
-                addView(LinearLayout(activity).apply {
-                    orientation = LinearLayout.VERTICAL
-                    addView(TextView(activity).apply {
-                        text = title
-                        textSize = 15f
-                        typeface = Typeface.DEFAULT_BOLD
-                        setTextColor(activity.getColor(R.color.colorTextGray))
-                    }, matchWrap())
-                    addView(TextView(activity).apply {
-                        text = detail
-                        textSize = 13f
-                        setTextColor(activity.getColor(R.color.colorTextDark))
-                    }, matchWrap(dp(3)))
-                }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-                if (onClick != null) {
-                    foreground = activity.skinSelfRippleBackground(15f)
-                    isFocusable = true
-                    ViewCompat.setScreenReaderFocusable(this, true)
-                    setOnClickListener { onClick() }
-                    addView(ImageView(activity).apply {
-                        setImageResource(R.drawable.ic_plugin_permission_forward)
-                        imageTintList = ColorStateList.valueOf(activity.getColor(R.color.colorTextDark))
-                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                    }, LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginStart = dp(10) })
-                }
-            }
-        }
-
-        private fun matchWrap(top: Int = 0) = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = top }
     }
 }
+
+internal fun pluginManagerNavigationRow(
+    host: PluginModalHost,
+    title: String,
+    detail: String,
+    onClick: (() -> Unit)?,
+    @DrawableRes iconRes: Int? = null
+): View {
+    val activity = host.activity
+    val density = activity.resources.displayMetrics.density
+    fun dp(value: Int) = (value * density).toInt()
+    return LinearLayout(activity).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        minimumHeight = dp(60)
+        setPaddingRelative(dp(14), dp(10), dp(14), dp(10))
+        background = host.skinCardBackground(host.monetColors.surfaceVariant, 15f)
+        if (iconRes != null) {
+            addView(ImageView(activity).apply {
+                setImageResource(iconRes)
+                imageTintList = ColorStateList.valueOf(host.monetColors.primary)
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, LinearLayout.LayoutParams(dp(24), dp(24)).apply { marginEnd = dp(12) })
+        }
+        addView(LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(TextView(activity).apply {
+                text = title
+                textSize = 15f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(activity.getColor(R.color.colorTextGray))
+            }, matchWrap())
+            addView(TextView(activity).apply {
+                text = detail
+                textSize = 13f
+                setTextColor(activity.getColor(R.color.colorTextDark))
+            }, matchWrap(dp(3)))
+        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        if (onClick != null) {
+            foreground = activity.skinSelfRippleBackground(15f)
+            isFocusable = true
+            ViewCompat.setScreenReaderFocusable(this, true)
+            setOnClickListener { onClick() }
+            addView(ImageView(activity).apply {
+                setImageResource(R.drawable.ic_plugin_permission_forward)
+                imageTintList = ColorStateList.valueOf(activity.getColor(R.color.colorTextDark))
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginStart = dp(10) })
+        }
+    }
+}
+
+private fun matchWrap(top: Int = 0) = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = top }

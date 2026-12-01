@@ -12,12 +12,12 @@ import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.SectionExpansionContro
 
 /** The header owns disclosure and remains visible while detail views are detached. */
 internal object PluginGroupManagerRows {
-    fun entry(host: PluginModalHost, onClick: () -> Unit): View = row(
+    fun entry(host: PluginModalHost, onClick: () -> Unit): View = pluginManagerNavigationRow(
         host,
         host.activity.getString(R.string.plugin_groups_title),
         host.activity.getString(R.string.plugin_groups_entry_summary),
-        "›",
-        onClick
+        onClick,
+        iconRes = R.drawable.ic_plugin_group_folder
     ).apply { id = R.id.plugin_groups_entry }
 
     fun accordion(
