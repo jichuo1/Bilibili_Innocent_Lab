@@ -57,7 +57,7 @@ if (providers.gradleProperty("innocentLab.includeMediaPlugins").orNull == "true"
 providers.gradleProperty("lumen.sourceDir").orNull?.let { sourceDir ->
     includeBuild(file(sourceDir)) {
         dependencySubstitution {
-            for (artifact in listOf("lumen-engine", "lumen-motion")) {
+            for (artifact in listOf("lumen-engine", "lumen-motion", "lumen-controls")) {
                 substitute(module("io.github.jichuo1:$artifact"))
                     .using(project(":$artifact"))
             }

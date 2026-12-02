@@ -72,6 +72,7 @@ androidx-viewpager2 = { group = "androidx.viewpager2", name = "viewpager2", vers
 androidx-viewpager = { group = "androidx.viewpager", name = "viewpager", version.ref = "androidx-viewpager" }
 lumen-engine = { group = "io.github.jichuo1", name = "lumen-engine", version.ref = "lumen-engine" }
 lumen-motion = { group = "io.github.jichuo1", name = "lumen-motion", version.ref = "lumen-engine" }
+lumen-controls = { group = "io.github.jichuo1", name = "lumen-controls", version.ref = "lumen-engine" }
 markwon-core = { group = "io.noties.markwon", name = "core", version.ref = "markwon" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 androidx-test-ext-junit = { group = "androidx.test.ext", name = "junit", version.ref = "androidx-test-junit" }

@@ -697,6 +697,7 @@ dependencies {
     implementation(libs.androidx.recyclerview)
     implementation(libs.lumen.engine)
     implementation(libs.lumen.motion)
+    implementation(libs.lumen.controls)
 
     implementation(libs.material)
     // GitHub Release body is Markdown; render it as bounded native Spannable content.

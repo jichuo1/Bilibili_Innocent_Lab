@@ -18,6 +18,8 @@ internal class WindowElasticTouchInput(root: View, private val controller: Elast
     private var downEventTime = 0L
     private var downX = 0f
     private var downY = 0f
+    private var lastX = 0f
+    private var lastY = 0f
 
     fun dispatch(event: MotionEvent, original: (MotionEvent) -> Boolean): Boolean {
         when (event.actionMasked) {
@@ -30,12 +32,36 @@ internal class WindowElasticTouchInput(root: View, private val controller: Elast
                 downEventTime = event.eventTime
                 downX = event.rawX
                 downY = event.rawY
+                lastX = downX
+                lastY = downY
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN ->
+            MotionEvent.ACTION_UP -> {
+                if (event.pointerCount == 1 && event.downTime == downTime &&
+                    event.getPointerId(0) == fingerPointerId && event.eventTime - downEventTime >= ElasticMotionPolicy.HOLD_MILLIS &&
+                    (event.rawX != lastX || event.rawY != lastY) &&
+                    outsideElasticSlop(event.rawX - downX, event.rawY - downY, slop)
+                ) {
+                    // UP can carry the first out-of-slop position. Offer that real sample to
+                    // Lumen before release; Android only receives CANCEL if Lumen takes the drag.
+                    val finalMove = MotionEvent.obtainNoHistory(event)
+                    try {
+                        finalMove.action = MotionEvent.ACTION_MOVE
+                        controller.dispatch(finalMove) { forwarded ->
+                            if (forwarded.actionMasked == MotionEvent.ACTION_CANCEL) original(forwarded) else false
+                        }
+                    } finally {
+                        finalMove.recycle()
+                    }
+                }
+                fingerPointerId = MotionEvent.INVALID_POINTER_ID
+            }
+            MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN ->
                 fingerPointerId = MotionEvent.INVALID_POINTER_ID
             MotionEvent.ACTION_MOVE -> if (event.pointerCount == 1 && event.downTime == downTime &&
                 event.getPointerId(0) == fingerPointerId
             ) {
+                lastX = event.rawX
+                lastY = event.rawY
                 val deadline = downEventTime + ElasticMotionPolicy.HOLD_MILLIS
                 val current = event.historySize
                 val earliest = if (current == 0) event.eventTime else event.getHistoricalEventTime(0)
@@ -118,6 +144,9 @@ internal class WindowElasticTouchInput(root: View, private val controller: Elast
         }
     }
 }
+
+private fun outsideElasticSlop(dx: Float, dy: Float, slop: Float): Boolean =
+    dx.isFinite() && dy.isFinite() && dx.toDouble() * dx + dy.toDouble() * dy > slop.toDouble() * slop
 
 /** Returns the first sample for Lumen, or sampleCount to forward this early MOVE only to Android. */
 internal inline fun firstElasticMoveSample(

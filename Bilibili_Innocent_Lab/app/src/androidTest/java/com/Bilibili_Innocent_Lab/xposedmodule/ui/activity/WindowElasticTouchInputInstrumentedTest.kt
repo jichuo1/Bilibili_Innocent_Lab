@@ -26,6 +26,39 @@ import kotlin.math.roundToInt
 
 @RunWith(AndroidJUnit4::class)
 class WindowElasticTouchInputInstrumentedTest {
+    @Test fun heldFingerCrossingSlopAtReleaseCancelsTheNativeClick() {
+        assumeTrue("Lumen requires platform animations", ValueAnimator.areAnimatorsEnabled())
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var fixture: DialogFixture
+            scenario.onActivity { fixture = DialogFixture(it) }
+            try {
+                assertTrue(fixture.focused.await(5, TimeUnit.SECONDS))
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                scenario.onActivity {
+                    val down = SystemClock.uptimeMillis() - ElasticMotionPolicy.HOLD_MILLIS - 48L
+                    val held = down + ElasticMotionPolicy.HOLD_MILLIS
+                    fixture.begin(down)
+                    fixture.send(MotionEvent.ACTION_MOVE, Sample(held, .5f, 0f))
+                    fixture.send(MotionEvent.ACTION_UP, Sample(held + 16, 2f, 0f))
+                    assertEquals(listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE, MotionEvent.ACTION_CANCEL),
+                        fixture.nativeActions)
+                }
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                scenario.onActivity {
+                    assertEquals(0, fixture.clicks)
+                    val down = SystemClock.uptimeMillis() - ElasticMotionPolicy.HOLD_MILLIS - 24L
+                    fixture.begin(down)
+                    fixture.send(MotionEvent.ACTION_UP, Sample(down + ElasticMotionPolicy.HOLD_MILLIS + 16, 0f, 0f))
+                    assertEquals(listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP), fixture.nativeActions)
+                }
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                scenario.onActivity { assertEquals(1, fixture.clicks) }
+            } finally {
+                scenario.onActivity { fixture.close() }
+            }
+        }
+    }
+
     @Test fun diagonalJitterPreservesTapAndBatchedHoldCapturesDrag() {
         assumeTrue("Lumen requires platform animations", ValueAnimator.areAnimatorsEnabled())
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->

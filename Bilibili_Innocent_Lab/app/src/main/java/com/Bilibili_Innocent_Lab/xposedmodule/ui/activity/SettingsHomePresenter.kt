@@ -128,6 +128,7 @@ internal class SettingsHomePresenter(
     private var prewarmDrawListener: ViewTreeObserver.OnDrawListener? = null
     private val prewarmQueuedPages = BooleanArray(pageCount)
     private var prewarmAllowed = activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+    private var prewarmTouchActive = false
     private val idleQueue = Looper.getMainLooper().queue
     private val onPrewarmIdle = MessageQueue.IdleHandler {
         prewarmIdleQueued = false
@@ -444,7 +445,19 @@ internal class SettingsHomePresenter(
         }
     }
 
-    private fun canPrewarm() = !disposed && prewarmAllowed && shell.isAttachedToWindow
+    private fun canPrewarm() = !disposed && prewarmAllowed && !prewarmTouchActive &&
+        shell.isAttachedToWindow && shell.hasWindowFocus()
+
+    fun setPrewarmTouchActive(active: Boolean) {
+        if (prewarmTouchActive == active) return
+        prewarmTouchActive = active
+        if (active) pausePrewarm() else schedulePrewarm()
+    }
+
+    fun onPrewarmWindowFocusChanged(focused: Boolean) {
+        prewarmTouchActive = false
+        if (focused) schedulePrewarm() else pausePrewarm()
+    }
 
     private fun cancelPrewarmAdmission() {
         clearFirstDrawListener()
@@ -517,10 +530,11 @@ internal class SettingsHomePresenter(
 
     /** 用户开始交互：放弃尚未执行的预建单元，交互结束后的下一次空闲再续。 */
     private fun pausePrewarm() {
-        val queue = prewarmer ?: return
-        if (queue.pendingCount == 0) return
-        prewarmQueuedPages.fill(false)
-        queue.cancel()
+        cancelPrewarmAdmission()
+        prewarmer?.takeIf { it.pendingCount > 0 }?.let { queue ->
+            prewarmQueuedPages.fill(false)
+            queue.cancel()
+        }
         schedulePrewarm()
     }
 

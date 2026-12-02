@@ -43,6 +43,7 @@ import android.text.style.StyleSpan
 import android.text.util.Linkify
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup.MarginLayoutParams
 import com.lumen.coacervation.engine.motion.LumenEasing
@@ -2027,8 +2028,17 @@ class MainActivity : SkinnedActivity() {
         }
     }
 
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> settingsHome?.setPrewarmTouchActive(true)
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> settingsHome?.setPrewarmTouchActive(false)
+        }
+        return super.dispatchTouchEvent(event)
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        settingsHome?.onPrewarmWindowFocusChanged(hasFocus)
         if (hasFocus) {
             scheduleNoRootRelaunch()
             scheduleNPatchSetup()
