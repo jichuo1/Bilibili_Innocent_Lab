@@ -289,6 +289,15 @@ internal object HostFeaturePlanAudit {
     internal fun recordEndPageAdPlan(loader: ClassLoader): JSONObject =
         recordCase(loader, Case("PlayerEndPageAdFeatureInstaller") { PlayerEndPageAdFeatureInstaller(true) })
 
+    internal fun recordDynamicAvatarPlan(apk: File, loader: ClassLoader): JSONObject {
+        val session = DexAssistSession(DexMeguvizAssistEngine, listOf(apk.path), loader, setOf(KmpGrpcWireAdapter.query))
+        val point = KmpGrpcWireAdapter.locate(loader, session, true, null, true)
+        val wire = KmpGrpcWireAdapter.resolve(loader, point)
+        return recordCase(loader, Case("DynamicPurifyFeatureInstaller") {
+            DynamicPurifyFeatureInstaller(false, "", false, "", false, false, false, true, kmpGrpcWireEngine = point)
+        }).put("wire_entry", wire?.engineEntry?.toGenericString())
+    }
+
     private fun recordCase(loader: ClassLoader, case: Case): JSONObject {
         val registry = HookPointRegistry(loader)
         val registrar = RecordingRegistrar(registry)

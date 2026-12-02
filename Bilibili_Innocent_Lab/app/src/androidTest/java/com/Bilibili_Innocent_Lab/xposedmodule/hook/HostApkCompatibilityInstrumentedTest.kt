@@ -23,6 +23,10 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerEndPageAdLocato
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.LiveRoomElement
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.LiveRoomControlTargets
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.LiveRoomElementsViewFilter
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.DynamicAvatarHeaderEdit
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.DynamicAvatarPage
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.KotlinMossBridgeMembers
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.ProtobufBuilderPlan
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerEndPageRecommendLocator
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.cards.HostOgvCardAdapter
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.PgcAutoActivityPopupLocator
@@ -167,6 +171,76 @@ class HostApkCompatibilityInstrumentedTest {
             report.put("synthetic_card_is_ad", classifications)
         }
         file.writeText(report.put("passed", true).toString(2))
+    }
+
+    /** Use real registration targets and host protobufs, without fetching any user's avatar list. */
+    @Test fun dynamicAvatarSupplementFiltersOnlySelectedRows() {
+        val (_, apk, version, versionName, sha, loader) = readHostFixture()
+        val report = JSONObject().put("version_code", version).put("version_name", versionName).put("sha256", sha)
+        val file = File(apk.parentFile, "$version-dynamic-avatar.json")
+        fun checkRole(name: String, ok: Boolean) {
+            report.put(name, ok)
+            file.writeText(report.toString())
+            assertTrue(name, ok)
+        }
+        val plan = HostFeaturePlanAudit.recordDynamicAvatarPlan(apk, loader)
+        val methods = plan.getJSONArray("members").let { rows -> (0 until rows.length()).map(rows::getString) }
+        val pkg = "com.bapis.bilibili.app.dynamic.v2."
+        checkRole("java_sync", methods.any { it.contains("${pkg}DynamicMoss.executeQuickConsumeMoreAvatarList(") })
+        checkRole("java_async", methods.any { it.contains("${pkg}DynamicMoss.${DynamicAvatarPage.RPC}(") })
+        val kmoss = loader.loadClass(pkg + "KDynamicMoss")
+        val callback = KotlinMossBridgeMembers.callbackEntry(kmoss, DynamicAvatarPage.RPC)
+        val reply = loader.loadClass(DynamicAvatarPage.REPLY)
+        val codec = requireNotNull(KotlinMossBridgeMembers.JavaReplyCodec.resolve(reply))
+        val wireEntry = plan.optString("wire_entry")
+        checkRole("kotlin_entry", callback != null && (callback.toGenericString() in methods ||
+            (wireEntry.isNotEmpty() && wireEntry in methods)))
+        val item = loader.loadClass(pkg + "UpListItem")
+        val default = requireNotNull(reply.getMethod("getDefaultInstance").invoke(null))
+        val replyBuilder = requireNotNull(ProtobufBuilderPlan.resolve(reply))
+        val page = requireNotNull(DynamicAvatarPage.resolve(reply, replyBuilder))
+        val itemBuilder = requireNotNull(ProtobufBuilderPlan.resolve(item))
+        val state = requireNotNull(itemBuilder.method("setLiveStateValue", Integer.TYPE))
+        val position = requireNotNull(itemBuilder.method("setPos", java.lang.Long.TYPE))
+        val itemDefault = requireNotNull(item.getMethod("getDefaultInstance").invoke(null))
+        fun row(live: Int, pos: Long) = itemBuilder.edit(itemDefault) {
+            state.invoke(it, live)
+            position.invoke(it, pos)
+        }
+        val upList = requireNotNull(replyBuilder.method("addAllUpList", Iterable::class.java))
+        val offset = requireNotNull(replyBuilder.method("setOffset", String::class.java))
+        val more = requireNotNull(replyBuilder.method("setHasMore", java.lang.Boolean.TYPE))
+        fun pageOf(items: List<Any>): Any = replyBuilder.edit(default) {
+            upList.invoke(it, items)
+            offset.invoke(it, "fixture-offset")
+            more.invoke(it, true)
+        }
+        fun rows(value: Any) = reply.getMethod("getUpListList").invoke(value) as List<*>
+        val ordinary = row(0, 31)
+        val unknown = row(127, 32)
+        val payload = codec.parse(codec.serialize(pageOf(listOf(row(1, 30), ordinary, unknown, row(2, 33)))))
+        val original = rows(payload)
+        val filtered = page.filter(payload, false)
+        val whole = page.filter(payload, true)
+        val visible = rows(filtered)
+        checkRole("whole_empty", rows(whole).isEmpty() && original.size == 4)
+        checkRole("live_only", visible == listOf(original[1], original[2]) && rows(payload).size == 4)
+        checkRole("ordinary_identity", visible[0] === original[1] && visible[1] === original[2])
+        checkRole("pagination", listOf(filtered, whole).all {
+            reply.getMethod("getOffset").invoke(it) == "fixture-offset" && reply.getMethod("getHasMore").invoke(it) == true
+        })
+        val plain = pageOf(listOf(ordinary, unknown))
+        checkRole("unchanged_no_live", page.filter(plain, false) === plain)
+        checkRole("default_untouched", page.filter(default, true) === default && page.filter(default, false) === default)
+        val header = loader.loadClass(pkg + "CardVideoUpList")
+        val headerPlan = requireNotNull(ProtobufBuilderPlan.resolve(header))
+        val advertised = headerPlan.edit(requireNotNull(header.getMethod("getDefaultInstance").invoke(null))) {
+            requireNotNull(headerPlan.method("setShowLiveNum", Integer.TYPE)).invoke(it, 2)
+        }
+        val cleaned = requireNotNull(DynamicAvatarHeaderEdit(header, headerPlan).edit(advertised))
+        val getCount = header.getMethod("getShowLiveNum")
+        checkRole("initial_count", getCount.invoke(advertised) == 2 && getCount.invoke(cleaned) == 0)
+        file.writeText(report.put("passed", true).toString())
     }
 
     /** Inspect the captured room registration and the compiled host layouts without running a stream. */

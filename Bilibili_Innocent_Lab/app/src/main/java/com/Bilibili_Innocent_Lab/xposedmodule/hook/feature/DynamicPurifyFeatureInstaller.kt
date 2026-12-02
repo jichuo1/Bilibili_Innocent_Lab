@@ -148,7 +148,9 @@ internal class DynamicPurifyFeatureInstaller(
         val rootApplicable = itemFilteringRequested && ROOT_FEED_METHODS.any { spec ->
             KavaMemberLookup.classOrNull(loader, spec.replyClassName) != null || spec.asyncName in kotlinNames
         }
-        val specs = mainSpecs + if (rootApplicable) ROOT_FEED_METHODS else emptyList()
+        val avatarApplicable = (hideFrequentVisits || removeLiveUpEntries) && KavaMemberLookup.hasClass(loader, DynamicAvatarPage.REPLY)
+        val itemSpecs = mainSpecs + if (rootApplicable) ROOT_FEED_METHODS else emptyList()
+        val specs = if (avatarApplicable) itemSpecs + AVATAR_PAGE else itemSpecs
         val kotlinExpected = if (wireSurface != null) specs.map { it.asyncName }.toSet()
             else specs.filter { it.asyncName in kotlinNames }.map { it.asyncName }.toSet()
         val feeds = specs.mapNotNull { spec ->
@@ -156,7 +158,7 @@ internal class DynamicPurifyFeatureInstaller(
         }.filter { feed ->
             (itemFilteringRequested && feed.listBuilder != null) ||
                 (hideTopicList && feed.clearTopicList != null) || (removeLiveUpEntries && feed.upList != null) ||
-                (hideFrequentVisits && feed.wholeUpList != null)
+                (hideFrequentVisits && feed.wholeUpList != null) || feed.avatarPage != null
         }
         if (feeds.isEmpty()) return missing(environment, "no-dynamic-hook-point")
 
@@ -191,16 +193,18 @@ internal class DynamicPurifyFeatureInstaller(
         if (installed == 0) return missing(environment, "registration-failed")
         val javaRoutesPerSpec = if (mossClass != null) 2 else 0
         val sharedExpected = specs.size * javaRoutesPerSpec + kotlinExpected.size
-        val mainFeeds = feeds.filterNot { it.rootList }
-        val mainExpected = FEED_METHODS.size * javaRoutesPerSpec + FEED_METHODS.count { it.asyncName in kotlinExpected }
+        val mainFeeds = feeds.filter { !it.rootList && it.avatarPage == null }
+        val avatarExpected = if (avatarApplicable) javaRoutesPerSpec + (if (AVATAR_PAGE.asyncName in kotlinExpected) 1 else 0) else 0
+        val mainExpected = FEED_METHODS.size * javaRoutesPerSpec + FEED_METHODS.count { it.asyncName in kotlinExpected } + avatarExpected
+        val avatarComplete = !avatarApplicable || feeds.any { it.avatarPage != null }
         val topicReplyClasses = topicSpecs.mapTo(hashSetOf()) { it.replyClassName }
         val topicFeeds = mainFeeds.filter { it.replyClass.name in topicReplyClasses && it.clearTopicList != null }
         val topicDataComplete = topicFeeds.size == topicSpecs.size
         val topicExpected = topicSpecs.size * javaRoutesPerSpec + topicSpecs.count { it.asyncName in kotlinExpected }
         for (capability in capabilityIds) {
             val compatibleFeeds = if (capability == "dynamic_topic_list_hidden") topicFeeds else feeds.filter { feed -> when (capability) {
-                "dynamic_frequent_visits_hidden" -> feed.wholeUpList != null
-                "dynamic_up_list_live_removed" -> feed.upList != null
+                "dynamic_frequent_visits_hidden" -> feed.wholeUpList != null || feed.avatarPage != null
+                "dynamic_up_list_live_removed" -> feed.upList != null || feed.avatarPage != null
                 else -> feed.listBuilder != null
             } }
             val usable = when (capability) {
@@ -215,16 +219,16 @@ internal class DynamicPurifyFeatureInstaller(
                 else -> false
             }
             val completeData = when (capability) {
-                "dynamic_frequent_visits_hidden" -> mainFeeds.size == FEED_METHODS.size && mainFeeds.all { it.wholeUpList != null }
+                "dynamic_frequent_visits_hidden" -> avatarComplete && mainFeeds.size == FEED_METHODS.size && mainFeeds.all { it.wholeUpList != null }
                 "dynamic_topic_list_hidden" -> topicDataComplete
-                "dynamic_up_list_live_removed" -> mainFeeds.size == FEED_METHODS.size && mainFeeds.all { it.upList != null }
-                else -> feeds.size == specs.size && feeds.all { it.listBuilder != null } &&
+                "dynamic_up_list_live_removed" -> avatarComplete && mainFeeds.size == FEED_METHODS.size && mainFeeds.all { it.upList != null }
+                else -> feeds.count { it.listBuilder != null } == itemSpecs.size &&
                     (capability != "dynamic_author_filter_enabled" || plan.authorRules == authorRules)
             }
             val capabilityExpected = when (capability) {
                 "dynamic_topic_list_hidden" -> topicExpected
                 in TOP_CAPABILITIES -> mainExpected
-                else -> sharedExpected
+                else -> sharedExpected - avatarExpected
             }
             environment.reportCapabilityCoverage(capability, usable && compatibleFeeds.isNotEmpty(), compatibleFeeds.sumOf { pathsByFeed[it] ?: 0 },
                 capabilityExpected + if (completeData) 0 else 1)
@@ -233,7 +237,7 @@ internal class DynamicPurifyFeatureInstaller(
 
         // 用户开了但读不到的判据必须留在分母里。
         val degraded = ArrayList<String>(4)
-        if (plan.hasAnyItemJudgement && feeds.any { it.listBuilder == null }) {
+        if (plan.hasAnyItemJudgement && feeds.any { it.avatarPage == null && it.listBuilder == null }) {
             expected++; degraded += "item-carrier"
         }
         fun account(requested: Boolean, usable: Boolean, label: String) {
@@ -526,6 +530,11 @@ internal class DynamicPurifyFeatureInstaller(
         if (fromJava && !javaPathObserved.get()) javaPathObserved.set(true)
         var removingWhole = false
         return runCatching {
+            feed.avatarPage?.let { page ->
+                val result = page.filter(reply, hideFrequentVisits)
+                if (result !== reply) applied(if (hideFrequentVisits) "dynamic_frequent_visits_hidden" else "dynamic_up_list_live_removed")
+                return@runCatching result
+            }
             val items = purifyItems(reply, feed, itemMembers, plan)
             if (feed.rootList) {
                 if (items != null) applied(ID)
@@ -595,16 +604,14 @@ internal class DynamicPurifyFeatureInstaller(
         // 两个列表必须都读到才动手：只读到一个就写回，会把读不到的那个直接清空。
         val first = invoke(up.listGetter, container) as? List<*> ?: return null
         val second = invoke(up.listSecondGetter, container) as? List<*> ?: return null
-        if (first.isEmpty() && second.isEmpty()) return null
-
         val keep: (Any) -> Boolean = { item ->
             // 读不出直播状态时保留：只删明确在直播的条目。
             val state = (invoke(up.liveStateValue, item) as? Number)?.toInt()
-            state == null || state <= 0
+            !DynamicAvatarPage.isBroadcast(state)
         }
         val retainedFirst = ProtobufListRetention.retainOrNull(first, keep)
         val retainedSecond = ProtobufListRetention.retainOrNull(second, keep)
-        if (retainedFirst == null && retainedSecond == null) return null
+        if (retainedFirst == null && retainedSecond == null) return up.header.edit(container)
 
         val newFirst = retainedFirst ?: first.filterNotNull()
         val newSecond = retainedSecond ?: second.filterNotNull()
@@ -617,7 +624,7 @@ internal class DynamicPurifyFeatureInstaller(
         }
         val positionedFirst = positioned(newFirst)
         val positionedSecond = positioned(newSecond)
-        return up.builder.edit(container) { builder ->
+        return up.header.edit(container) { builder ->
             up.clearList.invoke(builder)
             up.addAllList.invoke(builder, positionedFirst)
             up.clearListSecond.invoke(builder)
@@ -805,6 +812,7 @@ internal class DynamicPurifyFeatureInstaller(
     ): FeedMembers? {
         val replyClass = KavaMemberLookup.classOrNull(loader, spec.replyClassName) ?: return null
         val builder = ProtobufBuilderPlan.resolve(replyClass) ?: return null
+        val avatarPage = if (spec === AVATAR_PAGE) DynamicAvatarPage.resolve(replyClass, builder) ?: return null else null
         val dynamicListGetter = if (spec.rootList) null else objectGetter(replyClass, "getDynamicList")
         // 容器类名两个页签不同（综合 DynamicList / 视频 CardVideoDynList），所以按返回类型取，
         // 不写死类名。但**必须验证元素类型确实是 DynamicItem**：否则条目判据会因为
@@ -855,6 +863,7 @@ internal class DynamicPurifyFeatureInstaller(
             clearTopicList = clearTopic?.takeIf { hasTopic != null },
             upList = upList,
             wholeUpList = wholeUpList,
+            avatarPage = avatarPage,
             syncMethod = syncMethod,
             asyncMethod = asyncMethod
         )
@@ -895,7 +904,7 @@ internal class DynamicPurifyFeatureInstaller(
         return UpListMembers(
             getter = containerGetter,
             setter = setter,
-            builder = builder,
+            header = DynamicAvatarHeaderEdit(container, builder),
             itemBuilder = itemBuilder,
             listGetter = primaryList,
             listSecondGetter = secondaryList,
@@ -1080,6 +1089,7 @@ internal class DynamicPurifyFeatureInstaller(
         val clearTopicList: Method?,
         val upList: UpListMembers?,
         val wholeUpList: WholeUpListMembers?,
+        val avatarPage: DynamicAvatarPage?,
         val syncMethod: Method?,
         val asyncMethod: Method?
     )
@@ -1087,7 +1097,7 @@ internal class DynamicPurifyFeatureInstaller(
     private class UpListMembers(
         val getter: Method,
         val setter: Method,
-        val builder: ProtobufBuilderPlan,
+        val header: DynamicAvatarHeaderEdit,
         val itemBuilder: ProtobufBuilderPlan,
         val listGetter: Method,
         val listSecondGetter: Method,
@@ -1189,6 +1199,7 @@ internal class DynamicPurifyFeatureInstaller(
 
         /** 顶部 UP 栏容器的 getter 名：综合页与视频页不同名，返回类型一致。 */
         private val UP_LIST_GETTERS = listOf("getUpList", "getVideoUpList")
+        private val AVATAR_PAGE = FeedSpec(DynamicAvatarPage.REPLY, "executeQuickConsumeMoreAvatarList", DynamicAvatarPage.RPC)
 
         /** 综合页明确承载话题栏；视频页只有实际声明话题字段时才计入该判据。 */
         private const val TOPIC_REPLY_CLASS = "$DYNAMIC_PACKAGE.DynAllReply"
