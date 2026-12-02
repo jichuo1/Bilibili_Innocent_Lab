@@ -1,13 +1,25 @@
 package com.bapis.bilibili.app.dynamic.v2
 
 // From DynamicCopyFixtures.kt
-data class DynamicItem(val text: String = "") {
-    private val modules = listOf(Module(ModuleDesc(text)))
-    fun getModulesList() = modules
+data class DynamicItem(val text: String = "", private val privilege: Boolean? = null, private val promotion: Int? = null) {
+    private val modules = listOf(Module(ModuleDesc(text), promotion))
+    private val extendModel = FixtureDynamicExtend(privilege)
+    var moduleReads = 0
+        private set
+    fun getModulesList(): List<Module> { moduleReads++; return modules }
+    fun getExtend() = extendModel
 }
-class Module(private val description: ModuleDesc) {
+class FixtureDynamicExtend(private val privilege: Boolean?) {
+    fun hasOnlyFansProperty() = privilege != null
+    fun getOnlyFansProperty() = FixtureOnlyFansProperty(privilege == true)
+}
+class FixtureOnlyFansProperty(private val granted: Boolean) { fun getHasPrivilege() = granted }
+class FixtureAdditional(private val value: Int) { fun getTypeValue() = value }
+class Module(private val description: ModuleDesc, private val promotion: Int? = null) {
     fun hasModuleDesc() = true
     fun getModuleDesc() = description
+    fun hasModuleAdditional() = promotion != null
+    fun getModuleAdditional() = FixtureAdditional(promotion ?: 0)
 }
 class ModuleDesc(private val text: String) { fun getText() = text }
 data class DynamicList(val items: List<DynamicItem> = emptyList()) {

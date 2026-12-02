@@ -997,6 +997,7 @@ class HookEntry : XposedModule() {
 
             val hookEnvironment = HookEnvironment(
                 processName = processName,
+                traceDynamicRefresh = logEnabled && logVerbose,
                 classLoader = biliClassLoader,
                 hookPoints = hookPointRegistry,
                 registrar = featureHookRegistrar,

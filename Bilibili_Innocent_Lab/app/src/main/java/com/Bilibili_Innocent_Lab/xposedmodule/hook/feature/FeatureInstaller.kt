@@ -187,7 +187,8 @@ internal data class HookEnvironment(
     val installationEvidence: ((FeatureInstallRecord) -> Unit)? = null,
     val capabilityEvidence: ((String, FeatureInstallResult) -> Unit)? = null,
     val runtimePhase: (() -> Boolean)? = null,
-    val rootLogError: ((String, String) -> Unit)? = null
+    val rootLogError: ((String, String) -> Unit)? = null,
+    val traceDynamicRefresh: Boolean = false
 )
 
 internal sealed interface FeatureInstallResult {

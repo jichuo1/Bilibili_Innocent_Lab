@@ -63,7 +63,10 @@ internal object KmpGrpcWireChannel {
         val readbackVerifySamplePending: AtomicBoolean = AtomicBoolean(true)
     )
 
-    private class Dispatcher(val surface: KmpGrpcWireAdapter.WireSurface) {
+    private class Dispatcher(
+        val surface: KmpGrpcWireAdapter.WireSurface,
+        private val refreshLog: ((String, String) -> Unit)?
+    ) {
         val registrations = ConcurrentHashMap<String, CopyOnWriteArrayList<Registration>>()
         private val handlerType = surface.engineEntry.parameterTypes[surface.handlerIndex]
 
@@ -73,6 +76,9 @@ internal object KmpGrpcWireChannel {
             val rpc = parseDescriptorName(descriptor) ?: return
             val steps = registrations[rpc]
             if (steps == null || steps.isEmpty()) return
+            val timing = if (refreshLog != null && rpc in DYNAMIC_LIST_RPCS) {
+                RefreshTiming(rpc.substringAfterLast('/'), refreshLog)
+            } else null
             for (index in steps.indices) {
                 steps[index].onCall()
             }
@@ -143,17 +149,55 @@ internal object KmpGrpcWireChannel {
                     Proxy.newProxyInstance(
                         loader,
                         arrayOf(handlerType),
-                        WireHandler(delegate, snapshot, capturedRequests)
+                        WireHandler(delegate, snapshot, capturedRequests, timing)
                     )
                 )
             }
         }
     }
 
+    private val DYNAMIC_LIST_RPCS = setOf("bilibili.app.dynamic.v2.Dynamic/DynAll", "bilibili.app.dynamic.v2.Dynamic/DynVideo")
+
+    /** Report only durations for the first reply (or a terminal callback without one) of this call. */
+    internal class RefreshTiming(
+        private val rpc: String,
+        private val log: (String, String) -> Unit,
+        private val clock: () -> Long = System::nanoTime
+    ) {
+        private val started = clock()
+        private val waiting = AtomicBoolean(true)
+
+        fun receive(event: String): Long? = when (event) {
+            "onNext", "onError", "onCompleted" -> if (waiting.compareAndSet(true, false)) clock() else null
+            else -> null
+        }
+
+        fun forwarding() = clock()
+
+        fun finish(event: String, received: Long, forwarded: Long, delivered: Boolean) {
+            val finished = clock()
+            val waitMs = (received - started) / 1_000_000L
+            val filterMs = (forwarded - received) / 1_000_000L
+            val hostMs = (finished - forwarded) / 1_000_000L
+            // The host logger emits once per key. Keep an ordinary sample and separate slow stages.
+            val peak = maxOf(waitMs, filterMs, hostMs)
+            val stage = when {
+                peak < 1_000 -> "normal"
+                peak == waitMs -> "response"
+                peak == filterMs -> "filter"
+                else -> "delegate"
+            }
+            val severity = if (peak >= 10_000) "long" else "sample"
+            log("dynamic_refresh_${rpc}_${event}_${delivered}_${stage}_$severity",
+                "[BIL] 动态刷新 $rpc $event 等待回调=${waitMs}ms 模块处理=${filterMs}ms 宿主回调=${hostMs}ms 正常返回=$delivered")
+        }
+    }
+
     private class WireHandler(
         private val delegate: Any,
         private val steps: Array<Registration>,
-        private val capturedRequests: Array<Any?>?
+        private val capturedRequests: Array<Any?>?,
+        private val timing: RefreshTiming?
     ) : InvocationHandler {
         override fun invoke(proxy: Any, method: Method, args: Array<out Any?>?): Any? {
             if (method.declaringClass == Any::class.java) {
@@ -164,6 +208,7 @@ internal object KmpGrpcWireChannel {
                 }
             }
             var arguments = args ?: EMPTY_ARGS
+            val received = timing?.receive(method.name)
             var receipts: MutableList<() -> Unit>? = null
             if (method.name == "onNext" && arguments.size == 1) {
                 val originalBytes = arguments[0] as? ByteArray
@@ -233,10 +278,14 @@ internal object KmpGrpcWireChannel {
                     }
                 }
             }
+            val forwarded = if (received != null) timing!!.forwarding() else 0L
+            var delivered = false
             val returned = try {
-                method.invoke(delegate, *arguments)
+                method.invoke(delegate, *arguments).also { delivered = true }
             } catch (invocation: InvocationTargetException) {
                 throw invocation.targetException ?: invocation
+            } finally {
+                if (received != null) runCatching { timing!!.finish(method.name, received, forwarded, delivered) }
             }
             receipts?.forEach { receipt -> HostThreadGuard.run("kmp.grpc.wire.receipt", receipt) }
             return returned
@@ -579,7 +628,7 @@ internal object KmpGrpcWireChannel {
         val key = environment.registrar.rootRegistrar
         val byEntry = dispatchers.getOrPut(key) { HashMap() }
         byEntry[surface.engineEntry]?.let { return it }
-        val created = Dispatcher(surface)
+        val created = Dispatcher(surface, environment.logInfo.takeIf { environment.traceDynamicRefresh })
         val registered = runCatching {
             val entry = surface.engineEntry
             key.exact(HOOK_ID, surface.engine, entry.name, *entry.parameterTypes) {

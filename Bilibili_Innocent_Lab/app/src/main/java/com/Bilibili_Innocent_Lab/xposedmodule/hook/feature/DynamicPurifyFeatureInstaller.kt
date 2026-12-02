@@ -497,14 +497,14 @@ internal class DynamicPurifyFeatureInstaller(
         feed: FeedMembers,
         itemMembers: ItemMembers?,
         plan: DynamicPurifyPolicy.Plan
-    ): Any = purifyDeferred(environment, reply, feed, itemMembers, plan) { capability ->
+    ): Any = purifyDeferred(environment, reply, feed, itemMembers, plan, fromJava = true) { capability ->
         environment.reportRuntimeEvidence(capability, FeatureRuntimeStage.APPLIED)
     }
 
     private fun confirmedReply(environment: HookEnvironment, reply: Any, feed: FeedMembers,
         itemMembers: ItemMembers?, plan: DynamicPurifyPolicy.Plan): KotlinMossResponseHandlerProxy.ConfirmedReply {
         val pending = ArrayList<String>(2)
-        val updated = purifyDeferred(environment, reply, feed, itemMembers, plan) { pending += it }
+        val updated = purifyDeferred(environment, reply, feed, itemMembers, plan, fromJava = false) { pending += it }
         return KotlinMossResponseHandlerProxy.ConfirmedReply(updated) {
             pending.forEach { environment.reportRuntimeEvidence(it, FeatureRuntimeStage.APPLIED) }
         }
@@ -516,13 +516,14 @@ internal class DynamicPurifyFeatureInstaller(
         feed: FeedMembers,
         itemMembers: ItemMembers?,
         plan: DynamicPurifyPolicy.Plan,
+        fromJava: Boolean,
         applied: (String) -> Unit
     ): Any {
         if (!feed.replyClass.isInstance(reply)) return reply
         // 字段未设置时宿主拿到的是进程级单例，改它会污染整个进程。
         if (feed.defaultReply != null && reply === feed.defaultReply) return reply
         environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.OBSERVED)
-        javaPathObserved.set(true)
+        if (fromJava && !javaPathObserved.get()) javaPathObserved.set(true)
         var removingWhole = false
         return runCatching {
             val items = purifyItems(reply, feed, itemMembers, plan)
@@ -703,11 +704,18 @@ internal class DynamicPurifyFeatureInstaller(
         } else {
             null
         }
+        // All criteria are ORed. An explicitly locked card never needs its module list.
+        if (plan.removeLockedChargeOnly && extend != null &&
+            members.chargeOnly?.let { isLockedChargeOnly(extend, it) } == true) return LOCKED_CHARGE
         val modules = if (needsKeywordText || plan.removePromotion) {
             members.modulesGetter?.let { invoke(it, item) as? List<*> }
         } else {
             null
         }
+
+        if (plan.removePromotion && modules != null &&
+            members.promotion?.let { promo -> modules.any { isPromotionModule(it, promo) } } == true) return PROMOTION
+        if (!needsKeywordText && !plan.needsAuthor && !semanticBlocked) return NO_ITEM_MATCH
 
         var authorName: String? = null
         var authorMid: Long? = null
@@ -718,17 +726,9 @@ internal class DynamicPurifyFeatureInstaller(
                 ?.takeIf { it > 0L }
         }
 
-        val promotion = plan.removePromotion && modules != null &&
-            members.promotion?.let { promo -> modules.any { isPromotionModule(it, promo) } } == true
-
-        val lockedChargeOnly = plan.removeLockedChargeOnly && extend != null &&
-            members.chargeOnly?.let { isLockedChargeOnly(extend, it) } == true
-
         return DynamicPurifyPolicy.Signals(
             authorName = authorName,
             authorMid = authorMid,
-            promotion = promotion,
-            lockedChargeOnly = lockedChargeOnly,
             semanticBlocked = semanticBlocked,
             textFragments = { matches -> streamText(members, extend, modules, matches) }
         )
@@ -1172,6 +1172,9 @@ internal class DynamicPurifyFeatureInstaller(
 
     companion object {
         const val ID = "dynamic_purify"
+        private val LOCKED_CHARGE = DynamicPurifyPolicy.Signals(lockedChargeOnly = true)
+        private val PROMOTION = DynamicPurifyPolicy.Signals(promotion = true)
+        private val NO_ITEM_MATCH = DynamicPurifyPolicy.Signals()
         private const val TARGET_PACKAGE = "tv.danmaku.bili"
         private const val CHANNEL_STATUS = "dynamic_purify_status"
         private const val MAX_KEYWORDS = 64

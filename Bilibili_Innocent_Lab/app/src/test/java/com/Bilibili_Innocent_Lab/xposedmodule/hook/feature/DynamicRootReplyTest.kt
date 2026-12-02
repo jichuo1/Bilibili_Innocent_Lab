@@ -198,6 +198,8 @@ class DynamicRootReplyTest {
         for (failDecode in listOf(false, true)) {
             val h = Harness()
             val installer = DynamicPurifyFeatureInstaller(false, "", false, "", false, false, false, false, true)
+            val javaObserved = installer.javaClass.getDeclaredField("javaPathObserved").apply { isAccessible = true }
+                .get(installer) as java.util.concurrent.atomic.AtomicBoolean
             val specType = installer.javaClass.declaredClasses.single { it.simpleName == "FeedSpec" }
             val spec = specType.declaredConstructors.single().apply { isAccessible = true }
                 .newInstance(DynAllReply::class.java.name, "executeDynAll", "dynAll")
@@ -227,6 +229,7 @@ class DynamicRootReplyTest {
                     confirm.invoke(installer, h.env, source, feed, null, plan) as KotlinMossResponseHandlerProxy.ConfirmedReply
                 }) as KotlinHandler
             proxy.onNext(original)
+            assertFalse("Kotlin/wire delivery is not a Java Moss observation", javaObserved.get())
             if (failDecode) {
                 assertSame(original, delivered)
                 assertFalse(FeatureRuntimeStage.APPLIED in h.stages)

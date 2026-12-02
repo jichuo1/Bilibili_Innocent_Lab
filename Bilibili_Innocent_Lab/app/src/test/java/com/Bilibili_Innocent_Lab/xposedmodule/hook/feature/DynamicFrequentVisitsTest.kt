@@ -8,14 +8,14 @@ import org.junit.Test
 
 class DynamicFrequentVisitsTest {
     private class Harness(hide: Boolean = true, live: Boolean = false, topic: Boolean = false,
-        loader: ClassLoader = DynamicFrequentVisitsTest::class.java.classLoader!!) {
+        loader: ClassLoader = DynamicFrequentVisitsTest::class.java.classLoader!!, filterItems: Boolean = false) {
         val registrar = PlayerPortTestRegistrar()
         val stages = mutableListOf<Pair<String, FeatureRuntimeStage>>()
         val records = mutableListOf<FeatureInstallRecord>()
         val env = HookEnvironment("tv.danmaku.bili", loader, HookPointRegistry(loader), registrar,
             { _, _ -> }, { _, _ -> }, { _, _ -> },
             runtimeEvidence = { id, stage, _ -> stages += id to stage }, installationEvidence = { records += it })
-        val installer = DynamicPurifyFeatureInstaller(false, "", false, "", false, false, topic, live, hide)
+        val installer = DynamicPurifyFeatureInstaller(false, "", false, "", filterItems, filterItems, topic, live, hide)
         init { FeatureInstallCoordinator(env).installAll(listOf(installer)) }
         fun all(reply: DynAllReply) = registrar.invoke("dynamic.purify.sync.executeDynAll") { reply } as DynAllReply
         fun video(reply: DynVideoReply) = registrar.invoke("dynamic.purify.sync.executeDynVideo") { reply } as DynVideoReply
@@ -48,6 +48,26 @@ class DynamicFrequentVisitsTest {
         assertSame(DynAllReply.getDefaultInstance(),h.all(DynAllReply.getDefaultInstance()))
         val once = h.all(DynAllReply())
         assertSame(once,h.all(once))
+    }
+
+    fun lockedCardsSkipModuleReadsAndFilterPromotionsWithoutTouchingSource() {
+        val h = Harness(hide = true, filterItems = true)
+        val locked = DynamicItem("locked", false, 2)
+        val promoted = DynamicItem("promoted", true, 6)
+        val ordinary = DynamicItem("ordinary")
+        val unlocked = DynamicItem("unlocked", true, 3)
+        val all = listOf(locked, promoted, ordinary, unlocked)
+        val source = DynAllReply(items = DynamicList(all))
+        val observed = h.installer.javaClass.getDeclaredField("javaPathObserved").apply { isAccessible = true }
+            .get(h.installer) as java.util.concurrent.atomic.AtomicBoolean
+        assertFalse(observed.get())
+        val delivered = h.all(source)
+        assertTrue(observed.get())
+        assertEquals(listOf(ordinary, unlocked), delivered.items.items)
+        assertFalse(delivered.hasUpList())
+        assertEquals(all, source.items.items)
+        assertTrue(source.hasUpList())
+        assertEquals(listOf(0, 1, 1, 1), all.map { it.moduleReads })
     }
 
     fun failedBuildOrNoOpClearNeverPublishesPartialChanges() {
@@ -131,6 +151,7 @@ class DynamicFrequentVisitsTest {
         }
         runIsolated { s -> s.bothTabsDropWholeContainerWithoutChangingDynamicOrTopicData() }
         runIsolated { s -> s.absentDefaultAndAlreadyFilteredRepliesKeepIdentity() }
+        runIsolated { s -> s.lockedCardsSkipModuleReadsAndFilterPromotionsWithoutTouchingSource() }
         runIsolated { s -> s.failedBuildOrNoOpClearNeverPublishesPartialChanges() }
         runIsolated { s -> s.wholeRemovalDoesNotReadLiveItemOrPositionDependencies() }
         runIsolated { s -> s.disablingWholeRemovalRestoresExistingLiveFilterAndTopicRemainsIndependent() }

@@ -307,6 +307,51 @@ class KmpGrpcWireChannelTest {
     }
 
     @Test
+    fun dynamicTimingSeparatesTheThreeStagesOfOneCall() {
+        var nanos = 0L
+        val logs = mutableListOf<Pair<String, String>>()
+        val timing = KmpGrpcWireChannel.RefreshTiming("DynAll", { key, msg -> logs += key to msg }, { nanos })
+        nanos = 600_000_000L
+        assertNull(timing.receive("toString"))
+        val incoming = requireNotNull(timing.receive("onNext"))
+        nanos += 24_000_000L
+        val forwarding = timing.forwarding()
+        nanos += 11_000_000_000L
+        timing.finish("onNext", incoming, forwarding, true)
+        assertNull(timing.receive("onCompleted"))
+        assertEquals("dynamic_refresh_DynAll_onNext_true_delegate_long", logs.single().first)
+        assertTrue(logs.single().second.contains("等待回调=600ms 模块处理=24ms 宿主回调=11000ms"))
+    }
+
+    @Test
+    fun verboseDynamicTimingRunsAfterDeliveryAndLoggingFailuresCannotInterruptRefresh() {
+        val surface = requireNotNull(KmpGrpcWireAdapter.inspectEntry(GrpcEngine::class.java.declaredMethods.single { it.name == "a" }))
+        val registrar = PlayerPortTestRegistrar()
+        var delivered = false
+        var reportedAfterDelivery = false
+        val environment = env(registrar = registrar).copy(traceDynamicRefresh = true, logInfo = { key, _ ->
+            if (key.startsWith("dynamic_refresh_")) {
+                reportedAfterDelivery = delivered
+                error("diagnostic sink unavailable")
+            }
+        })
+        assertTrue(KmpGrpcWireChannel.install(environment, surface, "com.bapis.bilibili.app.dynamic.v2.DynamicMoss",
+            "dynAll", WireJavaMessage::class.java, "动态页", "dynamic") { it })
+        val bytes = "fixture".toByteArray()
+        val sink = object : Handler {
+            override fun onNext(value: ByteArray?) { assertSame(bytes, value); delivered = true }
+            override fun onCompleted() = Unit
+            override fun onError(error: KMossException) = Unit
+        }
+        val descriptor = Descriptor("bilibili.app.dynamic.v2", "Dynamic", "DynAll", WireDescriptor::class, DummyStrategy)
+        registrar.invoke("kmp.grpc.wire.channel", receiver = GrpcEngine(emptyList()),
+            args = arrayOf(Service("grpc.biliapi.net"), descriptor, bytes, sink, null)) { args ->
+            (args[3] as Handler).onNext(bytes)
+        }
+        assertTrue(reportedAfterDelivery)
+    }
+
+    @Test
     fun wireChannelSingleParseConfirmedReadbackRequestTransformAndMossObservation() {
         val surface = KmpGrpcWireAdapter.inspectEntry(GrpcEngine::class.java.declaredMethods.single { it.name == "a" })!!
 
