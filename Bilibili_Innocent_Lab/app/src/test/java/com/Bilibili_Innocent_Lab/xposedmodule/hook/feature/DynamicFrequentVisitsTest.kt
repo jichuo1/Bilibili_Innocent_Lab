@@ -95,8 +95,14 @@ class DynamicFrequentVisitsTest {
 
     fun disablingWholeRemovalRestoresExistingLiveFilterAndTopicRemainsIndependent() {
         val up = CardVideoUpList(listOf(UpListItem(0,1),UpListItem(1,2)))
-        val liveOnly = Harness(hide = false,live = true).all(DynAllReply(ups = up))
+        val liveHarness = Harness(hide = false,live = true)
+        val liveOnly = liveHarness.all(DynAllReply(ups = up))
         assertTrue(liveOnly.hasUpList()); assertEquals(1,liveOnly.ups.first.size)
+        assertTrue("dynamic_up_list_live_removed" to FeatureRuntimeStage.APPLIED in liveHarness.stages)
+        val noLive = Harness(hide = false, live = true)
+        val original = DynAllReply(ups = CardVideoUpList(listOf(UpListItem(0, 0))))
+        assertSame(original, noLive.all(original))
+        assertFalse("dynamic_up_list_live_removed" to FeatureRuntimeStage.APPLIED in noLive.stages)
         val both = Harness(topic = true).all(DynAllReply(ups = up))
         assertFalse(both.topic); assertFalse(both.hasUpList())
         assertTrue(Harness(hide = false).registrar.hooks.isEmpty())

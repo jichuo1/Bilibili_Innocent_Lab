@@ -532,7 +532,10 @@ internal class DynamicPurifyFeatureInstaller(
         return runCatching {
             feed.avatarPage?.let { page ->
                 val result = page.filter(reply, hideFrequentVisits)
-                if (result !== reply) applied(if (hideFrequentVisits) "dynamic_frequent_visits_hidden" else "dynamic_up_list_live_removed")
+                if (result !== reply) {
+                    applied(if (hideFrequentVisits) "dynamic_frequent_visits_hidden" else "dynamic_up_list_live_removed")
+                    applied(ID)
+                }
                 return@runCatching result
             }
             val items = purifyItems(reply, feed, itemMembers, plan)
@@ -557,6 +560,8 @@ internal class DynamicPurifyFeatureInstaller(
             if (clearWhole) {
                 check(invoke(whole.has, updated) == false) { "UP container clear verification failed" }
                 applied("dynamic_frequent_visits_hidden")
+            } else if (upList != null) {
+                applied("dynamic_up_list_live_removed")
             }
             applied(ID)
             updated
