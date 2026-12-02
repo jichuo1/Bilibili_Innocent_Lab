@@ -553,6 +553,58 @@ class TelegramDeliveryStateTest(unittest.TestCase):
         self.assertEqual(["gh", "run", "view", "9", "--repo", REPOSITORY, "--job", "7", "--log"],
                          process.call_args.args[0])
 
+    def test_github_accepts_multi_megabyte_json_within_budget_and_rejects_oversized_responses(self):
+        import json
+        import subprocess
+        import telegram_delivery_state as state
+        payload = json.dumps({"workflow_runs": [], "pad": "x" * (1200 * 1024)}).encode("utf-8")
+        self.assertGreater(len(payload), 1024 * 1024)
+        self.assertLessEqual(len(payload), state.MAX_JSON_BYTES)
+        with patch("telegram_delivery_state.subprocess.run",
+                   return_value=subprocess.CompletedProcess([], 0, stdout=payload, stderr=b"")):
+            parsed = github("actions/workflows/canary-telegram.yml/runs")
+        self.assertEqual([], parsed["workflow_runs"])
+        for raw, limit in [(False, state.MAX_JSON_BYTES), (True, state.MAX_RAW_LOG_BYTES)]:
+            oversized = subprocess.CompletedProcess([], 0, stdout=b"x" * (limit + 1), stderr=b"")
+            with self.subTest(raw=raw, limit=limit), \
+                    patch("telegram_delivery_state.subprocess.run", return_value=oversized), \
+                    self.assertRaisesRegex(ValueError, "Telegram delivery history exceeds the inspection budget"):
+                github("actions/jobs/7/logs" if raw else "actions/workflows/canary-telegram.yml/runs",
+                       raw=raw, run_id=9 if raw else 0)
+
+    def test_delivery_history_paginates_completed_runs_within_budget_and_rejects_overflow(self):
+        import telegram_delivery_state as state
+        page_one = [{"id": i, "path": ".github/workflows/canary-telegram.yml", "head_branch": "next"}
+                    for i in range(1, state.RUNS_PER_PAGE + 1)]
+        target_log = self.step_log("SOURCE_COMMIT: " + "b" * 40
+                                   + "\nTELEGRAM_CHAT_ID: @Bilibili_Innocent_LabRelease\n"
+                                   + "Telegram delivered Canary APK, message ID 49\n")
+        paths = []
+
+        def api(path, *args, **kwargs):
+            paths.append(path)
+            if path.startswith("deployments?"):
+                return []
+            if path.endswith(f"per_page={state.RUNS_PER_PAGE}&page=1"):
+                return {"workflow_runs": page_one}
+            if path.endswith(f"per_page={state.RUNS_PER_PAGE}&page=2"):
+                return {"workflow_runs": [self.history_run(identity=99)]}
+            if path == "actions/runs/99/jobs?filter=all&per_page=100":
+                return {"jobs": [{"id": 7, "name": "Verify selected Canary and send its APK"}]}
+            if path == "actions/jobs/7/logs":
+                return target_log
+            raise AssertionError(f"Unexpected API request: {path}")
+
+        with patch("telegram_delivery_state.github", side_effect=api):
+            self.assertEqual("b" * 40, previous_commit("@Bilibili_Innocent_LabRelease"))
+        self.assertIn(f"actions/workflows/canary-telegram.yml/runs?status=completed&per_page={state.RUNS_PER_PAGE}&page=1", paths)
+        self.assertIn(f"actions/workflows/canary-telegram.yml/runs?status=completed&per_page={state.RUNS_PER_PAGE}&page=2", paths)
+
+        overflow_pages = [[] if page == 0 else {"workflow_runs": page_one} for page in range(state.MAX_RUN_PAGES + 1)]
+        with patch("telegram_delivery_state.github", side_effect=overflow_pages), \
+                self.assertRaisesRegex(ValueError, "Legacy Telegram history exceeds the inspection budget"):
+            previous_commit("@Bilibili_Innocent_LabRelease")
+
     def test_workflow_generates_delivery_range_and_only_records_after_real_send(self):
         from pathlib import Path
         workflow = (Path(__file__).resolve().parents[1] / "workflows/canary-telegram.yml").read_text(encoding="utf-8")

@@ -119,3 +119,19 @@ class CanarySelectionTest(unittest.TestCase):
             with self.subTest(mutation=mutation), self.assertRaises(ValueError):
                 inspect_archive(archive, artifact, run, root / "delivery")
             self.assertFalse((root / "delivery").exists())
+
+    def test_api_json_accepts_large_metadata_within_budget_and_rejects_overflow(self):
+        import json
+        from unittest.mock import patch
+        import prepare_canary_delivery as delivery
+
+        payload = json.dumps({"workflow_runs": [], "pad": "x" * (600 * 1024)}).encode("utf-8")
+        self.assertGreater(len(payload), 512 * 1024)
+        self.assertLessEqual(len(payload), delivery.MAX_METADATA_BYTES)
+        with patch("prepare_canary_delivery.subprocess.check_output", return_value=payload):
+            parsed = delivery.api_json("repos/" + REPOSITORY + "/actions/workflows/embedded-build.yml/runs")
+        self.assertEqual([], parsed["workflow_runs"])
+        with patch("prepare_canary_delivery.subprocess.check_output",
+                   return_value=b"x" * (delivery.MAX_METADATA_BYTES + 1)), \
+                self.assertRaisesRegex(ValueError, "GitHub metadata exceeds the inspection budget"):
+            delivery.api_json("repos/" + REPOSITORY + "/actions/workflows/embedded-build.yml/runs")

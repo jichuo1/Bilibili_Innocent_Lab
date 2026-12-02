@@ -27,6 +27,10 @@ SEND_STEP = f"Send the selected {PROFILE.capitalize()} APK to Telegram"
 SHA = re.compile(r"[0-9a-f]{40}")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 MAX_PAGES = 20
+RUNS_PER_PAGE = 50
+MAX_RUN_PAGES = 40
+MAX_JSON_BYTES = 4 * 1024 * 1024
+MAX_RAW_LOG_BYTES = 8 * 1024 * 1024
 SEND_JOB = f"Verify selected {PROFILE.capitalize()} and send its APK"
 
 
@@ -187,7 +191,7 @@ def github(path: str, payload: dict | None = None, *, raw: bool = False, run_id:
                             capture_output=True, timeout=60)
     if result.returncode:
         raise ValueError("Cannot read or record Telegram delivery history: " + path.split("?")[0])
-    if len(result.stdout) > (8 * 1024 * 1024 if raw else 1024 * 1024):
+    if len(result.stdout) > (MAX_RAW_LOG_BYTES if raw else MAX_JSON_BYTES):
         raise ValueError("Telegram delivery history exceeds the inspection budget")
     return result.stdout.decode("utf-8") if raw else json.loads(result.stdout)
 
@@ -475,14 +479,14 @@ def delivery_history(channel: str, checkpoints: list[dict], *, strict: bool = Fa
     if active_run is not None:
         inspect(active_run, active=True)
         seen.add(active_run["id"])
-    for page in range(1, MAX_PAGES + 1) if include_completed else []:
-        result = github(f"actions/workflows/{PROFILE}-telegram.yml/runs?status=completed&per_page=100&page={page}")
+    for page in range(1, MAX_RUN_PAGES + 1) if include_completed else []:
+        result = github(f"actions/workflows/{PROFILE}-telegram.yml/runs?status=completed&per_page={RUNS_PER_PAGE}&page={page}")
         runs = result["workflow_runs"]
         for run in runs:
             if run["id"] not in seen:
                 inspect(run)
                 seen.add(run["id"])
-        if len(runs) < 100:
+        if len(runs) < RUNS_PER_PAGE:
             break
     else:
         if include_completed:

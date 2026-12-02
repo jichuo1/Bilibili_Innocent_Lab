@@ -20,6 +20,7 @@ SHA = re.compile(r"[0-9a-f]{40}")
 DIGEST = re.compile(r"sha256:([0-9a-f]{64})")
 MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
 MAX_TEXT_BYTES = 256 * 1024
+MAX_METADATA_BYTES = 4 * 1024 * 1024
 
 
 def parse_run_url(value: str) -> tuple[int, str]:
@@ -120,7 +121,7 @@ def inspect_archive(archive: Path, artifact: dict, run: dict, destination: Path)
 
 def api_json(path: str) -> dict:
     payload = subprocess.check_output(["gh", "api", path], timeout=60)
-    if len(payload) > 512 * 1024:
+    if len(payload) > MAX_METADATA_BYTES:
         raise ValueError("GitHub metadata exceeds the inspection budget")
     return json.loads(payload)
 
