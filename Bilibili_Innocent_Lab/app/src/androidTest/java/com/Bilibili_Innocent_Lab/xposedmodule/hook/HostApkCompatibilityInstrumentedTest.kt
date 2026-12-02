@@ -270,6 +270,7 @@ class HostApkCompatibilityInstrumentedTest {
             com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.AdaptPlan.full(), hostVersionCode = expectedVersion))
         val elapsed = SystemClock.elapsedRealtime() - started
         val refreshStarted = SystemClock.elapsedRealtime()
+        var mineEvidence: JSONObject? = null
         val result = if (archiveRefresh) {
             val source = requireNotNull(DexSourceFingerprint.inspectCodePaths(listOf(apk.path)))
             val fixtureCache = java.nio.file.Files.createTempDirectory(directory.toPath(), "$expectedVersion-cold-").toFile()
@@ -278,7 +279,10 @@ class HostApkCompatibilityInstrumentedTest {
             }
             requireNotNull(VersionAdapter.locateArchiveContracts(fixtureContext, loader, source, expectedVersion,
                 VersionAdapter.buildHostFingerprint(expectedVersion.toLong(), versionName.orEmpty(), apk.length(), apk.lastModified()),
-                archiveFeatureFlags()))
+                archiveFeatureFlags()) { planned, query ->
+                mineEvidence = runCatching { archiveMineEvidence(loader, planned, query) }
+                    .getOrElse { JSONObject().put("query_planned", planned).put("query_state", "UNREADABLE_MEMBERS") }
+            })
         } else quick
         val refreshElapsed = SystemClock.elapsedRealtime() - refreshStarted
         val snapshot = result.toJson()
@@ -297,6 +301,8 @@ class HostApkCompatibilityInstrumentedTest {
         if (archiveRefresh) {
             val registry = HookPointRegistry(loader)
             report.put("direct_adaptation", quick.toJson())
+                .put("archive_mine_entry", requireNotNull(mineEvidence).put("cached_model", result.mineAccountMine != null)
+                    .put("cached_builder_count", result.mineAccountMine?.buildMethods?.size ?: 0))
                 .put("archive_refresh_ms", refreshElapsed)
                 .put("archive_anchor_descriptors", JSONObject()
                     .put("update_network", archiveAnchorDescriptor(registry, "update", result.blockUpdate))
@@ -368,6 +374,9 @@ class HostApkCompatibilityInstrumentedTest {
                 !(it.id == "comment.low" && result.commentHigh != null) &&
                 !(it.id == "mine.entry" && moduleOnlyMineEntry != null)
         }
+        report.put("unresolved_contract_ids", JSONArray(missing.map { it.id }))
+            .put("module_only_mine_entry_resolved", moduleOnlyMineEntry != null)
+        reportFile.writeText(report.toString(2))
         assertTrue("Unresolved host contracts: $missing", missing.isEmpty())
         assertNotNull("Home component Fragment boundary", result.homeComponents)
         assertNotNull("AccountMine.sectionListV2 data boundary", result.mineAccountMine)
@@ -408,6 +417,40 @@ class HostApkCompatibilityInstrumentedTest {
             report.getJSONObject("quality_refresh_plan").getBoolean("verified"))
         report.put("passed", true)
         reportFile.writeText(report.toString(2))
+    }
+
+    private fun archiveMineEvidence(loader: ClassLoader, planned: Boolean, query: DexAssistResult?): JSONObject {
+        val fragmentName = "tv.danmaku.bili.ui.main2.mine.HomeUserCenterFragment"
+        val fragment = KavaMemberLookup.classOrNull(loader, fragmentName)
+        val item = KavaMemberLookup.classOrNull(loader, "com.bilibili.lib.homepage.mine.MenuGroup\$Item")
+        val account = KavaMemberLookup.classOrNull(loader, "tv.danmaku.bili.ui.main2.api.AccountMine")
+        val fields = fragment?.let { KavaMemberLookup.declaredFields(it) }.orEmpty()
+        val members = fragment?.let { KavaMemberLookup.declaredMethods(it) }.orEmpty()
+        val clickOwners = (fragment?.declaredClasses.orEmpty().map { it.name } +
+            listOf("$fragmentName\$e", "$fragmentName\$i")).distinct().mapNotNull { KavaMemberLookup.classOrNull(loader, it) }
+        val candidates = (query as? DexAssistResult.Candidates)?.methods.orEmpty().map {
+            VersionAdapter.HookPoint(it.declaringClass.name, it.name, it.parameterTypes.map { type -> type.name })
+        }
+        fun candidateCount(params: List<Class<*>?>) = members.count {
+            java.lang.reflect.Modifier.isPublic(it.modifiers) && java.lang.reflect.Modifier.isFinal(it.modifiers) &&
+                !java.lang.reflect.Modifier.isStatic(it.modifiers) && !it.isSynthetic && it.returnType == Void.TYPE &&
+                it.parameterTypes.toList() == params
+        }
+        return JSONObject().put("query_planned", planned).put("query_state", when (query) {
+            is DexAssistResult.Candidates -> "CANDIDATES"
+            is DexAssistResult.Unavailable -> query.reason.name
+            null -> if (planned) "NO_DEX_SOURCE" else "NOT_REQUESTED"
+        }).put("candidate_count", candidates.size)
+            .put("fragment_present", fragment != null).put("model_types_present", item != null && account != null)
+            .put("one_argument_builders", candidateCount(listOf(account)))
+            .put("two_argument_builders", candidateCount(listOf(account, Boolean::class.javaPrimitiveType)))
+            .put("group_list_fields", fields.count { !java.lang.reflect.Modifier.isStatic(it.modifiers) && List::class.java.isAssignableFrom(it.type) })
+            .put("click_owners", clickOwners.count { owner -> KavaMemberLookup.declaredMethods(owner) { method ->
+                java.lang.reflect.Modifier.isPublic(method.modifiers) && java.lang.reflect.Modifier.isFinal(method.modifiers) &&
+                    !java.lang.reflect.Modifier.isStatic(method.modifiers) && !method.isSynthetic &&
+                    method.returnType == Void.TYPE && method.parameterTypes.toList() == listOf(item)
+            }.size == 1 })
+            .put("bound_module_entries", candidates.count { VersionAdapter.locateMineEntry(loader, true, it) != null })
     }
 
     private fun archiveAnchorDescriptor(

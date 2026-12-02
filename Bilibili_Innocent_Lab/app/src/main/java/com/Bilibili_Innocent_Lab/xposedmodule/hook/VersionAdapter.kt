@@ -2873,8 +2873,10 @@ object VersionAdapter {
     /** Resolve a cold plan against a fingerprinted archive without publishing a host cache. */
     internal fun locateArchiveContracts(
         context: Context, loader: ClassLoader, source: DexSourceFingerprint.Result,
-        versionCode: Int, fingerprint: String, flags: DexFeatureFlags
-    ): AdaptResult? = adapt(context, loader, flags, dexSource = source, vc = versionCode, hostFingerprint = fingerprint)
+        versionCode: Int, fingerprint: String, flags: DexFeatureFlags,
+        observeMineQuery: ((Boolean, DexAssistResult?) -> Unit)? = null
+    ): AdaptResult? = adapt(context, loader, flags, dexSource = source, vc = versionCode, hostFingerprint = fingerprint,
+        observeMineQuery = observeMineQuery)
 
     /** 智能定位核心：对内置候选类做存在性验证 + 方法签名特征匹配。
      * 成员定位在内存中完成；NPatch 的原版 APK 来源只在后台工作线程准备只读快照。
@@ -2892,7 +2894,8 @@ object VersionAdapter {
         previous: AdaptResult? = null,
         dexSource: DexSourceFingerprint.Result? = null,
         vc: Int = 0,
-        hostFingerprint: String? = null
+        hostFingerprint: String? = null,
+        observeMineQuery: ((Boolean, DexAssistResult?) -> Unit)? = null
     ): AdaptResult? = KavaMemberLookup.withLookupBatch(loader) {
         val kotlinDefaultWordsEnabled = flags.kotlinDefaultWordsEnabled
         val sponsorBlockEnabled = flags.sponsorBlockEnabled
@@ -3686,6 +3689,8 @@ object VersionAdapter {
         val mineAccountMine = sync(PointFamily.MINE_ACCOUNT_MINE, previous?.mineAccountMine) {
             locateMineAccountMinePoints(loader, directMineAccount, dexAssist.takeIf { mineMenuPlanned })
         }
+        observeMineQuery?.invoke(mineMenuPlanned,
+            if (mineMenuPlanned) dexAssist?.result(DexAssistQuery.MINE_MODULE_MENU_BUILDER) else null)
         val storyFeed = sync(PointFamily.STORY_FEED, previous?.storyFeed) { locateStoryFeed(loader) }
         val bottomBar = sync(PointFamily.BOTTOM_BAR, previous?.bottomBar) { locateBottomBar(loader) }
         val playerQualityAssist = when {
