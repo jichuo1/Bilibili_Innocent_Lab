@@ -291,8 +291,9 @@ internal object PlayerSpeedLocator {
     fun longPressSpeed(loader: ClassLoader): LongPressSpeedPoint? {
         val owner = KavaMemberLookup.classOrNull(loader, LONG_PRESS_COROUTINE) ?: return null
         val continuation = KavaMemberLookup.classOrNull(loader, "kotlin.coroutines.Continuation") ?: return null
-        val speed = KavaMemberLookup.fieldOrNull(owner, "\$speed")
-            ?.takeIf { !it.isStatic && it.type == classOf<Float>() } ?: return null
+        val speed = KavaMemberLookup.declaredFields(owner, makeAccessible = true) {
+            !it.isStatic && Modifier.isFinal(it.modifiers) && it.type == classOf<Float>()
+        }.singleOrNull() ?: return null
         val constructor = KavaMemberLookup.declaredConstructors(owner, makeAccessible = true) {
             it.parameterTypes.count { type -> type == classOf<Float>() } == 1 &&
                 it.parameterTypes.lastOrNull() == continuation

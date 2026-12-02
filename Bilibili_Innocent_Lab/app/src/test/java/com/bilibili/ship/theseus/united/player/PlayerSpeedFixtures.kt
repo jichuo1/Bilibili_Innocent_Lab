@@ -10,5 +10,5 @@ class `TripleSpeedService$runOldTripleSpeed$1$listener$1` {
 }
 @Suppress("UNUSED_PARAMETER", "ClassName")
 class `TripleSpeedService$runOldTripleSpeed$1$listener$1$onLongPress$1`(
-    service: Any, @JvmField val `$speed`: Float, continuation: Continuation<*>?
+    service: Any, @JvmField val capturedValue: Float, continuation: Continuation<*>?
 )

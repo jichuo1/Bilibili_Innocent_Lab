@@ -295,8 +295,12 @@ class HostApkCompatibilityInstrumentedTest {
             .put("pgc_runtime_descriptor_valid", pgcRuntime != null)
             .put("adaptation", snapshot)
         if (archiveRefresh) {
+            val registry = HookPointRegistry(loader)
             report.put("direct_adaptation", quick.toJson())
                 .put("archive_refresh_ms", refreshElapsed)
+                .put("archive_anchor_descriptors", JSONObject()
+                    .put("update_network", archiveAnchorDescriptor(registry, "update", result.blockUpdate))
+                    .put("default_quality", archiveAnchorDescriptor(registry, "quality", result.playerQuality?.defaultQualityMethod)))
                 .put("anchor_expectations", JSONObject()
                     .put("update_owner_supplied", expectedUpdateOwner != null)
                     .put("quality_owner_supplied", expectedQualityOwner != null))
@@ -396,6 +400,20 @@ class HostApkCompatibilityInstrumentedTest {
         }
         report.put("passed", true)
         reportFile.writeText(report.toString(2))
+    }
+
+    private fun archiveAnchorDescriptor(
+        registry: HookPointRegistry, id: String, point: VersionAdapter.HookPoint?
+    ): JSONObject {
+        if (point == null) return JSONObject().put("status", "missing_point")
+        val member = registry.resolveAdapted("audit.anchor.$id", point.className, point.methodName, point.paramClassNames)
+            ?: return JSONObject().put("status", "unresolved_member")
+        val prototype = java.lang.invoke.MethodType.methodType(member.returnType, member.parameterTypes.toList())
+            .toMethodDescriptorString()
+        val descriptor = "L${member.declaringClass.name.replace('.', '/')};->${member.name}$prototype"
+        val digest = MessageDigest.getInstance("SHA-256").digest(descriptor.toByteArray(Charsets.UTF_8))
+        return JSONObject().put("status", "resolved").put("modifiers", member.modifiers)
+            .put("sha256", digest.joinToString("") { "%02x".format(it.toInt() and 0xff) })
     }
 
     // Process-, account- and separate-module contracts retain their own environment requirements.
