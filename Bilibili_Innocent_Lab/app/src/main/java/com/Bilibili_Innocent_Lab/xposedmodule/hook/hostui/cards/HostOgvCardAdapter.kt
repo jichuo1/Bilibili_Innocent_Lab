@@ -86,7 +86,7 @@ internal object HostOgvCardAdapter {
     fun resolve(loader: ClassLoader, cached: Map<String, HookPoint>): Resolution = resolve(
         { KavaMemberLookup.classOrNull(loader, it) }, cached.mapNotNull { (family, point) ->
             HostCardSemanticAdapter.resolve(loader, family, point)?.let { method ->
-                semanticPoint(loader, method)?.let { family to it }
+                semanticPoint(loader, family, method)?.let { family to it }
             }
         }.toMap())
 
@@ -129,7 +129,7 @@ internal object HostOgvCardAdapter {
             val helper = type(if (id == "upcoming") "com.bilibili.ogv.operation3.module.followable.i"
                 else "com.bilibili.ogv.operation3.module.feedback.v")
             val direct = if (owner != null && card != null && helper != null) {
-                following(owner, card, helper, modifier, composer)
+                following(owner, card, helper, modifier, composer, doubleFeed = id == "double")
             } else null
             val point = listOfNotNull(direct, assisted[id]).distinctBy { it.method }.singleOrNull()
             // 9.15 完整 raw：这三族已变为 LazyItemScope / BoxWithConstraintsScope，均无传入 Modifier。
@@ -147,13 +147,14 @@ internal object HostOgvCardAdapter {
         return Resolution(families)
     }
 
-    internal fun semanticPoint(loader: ClassLoader, method: Method): Point? {
+    internal fun semanticPoint(loader: ClassLoader, family: String, method: Method): Point? {
         val modifier = KavaMemberLookup.classOrNull(loader, MODIFIER) ?: return null
         val composer = KavaMemberLookup.classOrNull(loader, COMPOSER) ?: return null
         val params = method.parameterTypes
         if (params.size !in 5..6 || params[0].isPrimitive ||
             params[0] in setOf(classOf<Any>(), classOf<String>(), classOf<List<*>>(), modifier, composer)) return null
-        return following(method.declaringClass, params[0], null, modifier, composer)?.takeIf { it.method == method }
+        return following(method.declaringClass, params[0], null, modifier, composer, doubleFeed = family == "double")
+            ?.takeIf { it.method == method }
     }
 
     internal fun captured(owner: Class<*>, model: Class<*>, follow: Class<*>?, modifier: Class<*>, composer: Class<*>): Point? {
@@ -168,18 +169,27 @@ internal object HostOgvCardAdapter {
         return Point(entry, 0, 1, 2, modifier = modifier, composer = composer, model = field)
     }
 
-    internal fun following(owner: Class<*>, item: Class<*>, helper: Class<*>?, modifier: Class<*>, composer: Class<*>): Point? {
-        val matches = methods(owner) { method ->
+    internal fun following(owner: Class<*>, item: Class<*>, helper: Class<*>?, modifier: Class<*>, composer: Class<*>,
+                           doubleFeed: Boolean = false): Point? {
+        return methods(owner) { method ->
             val params = method.parameterTypes
             Modifier.isStatic(method.modifiers) && !method.isBridge && !method.isSynthetic && method.returnType == Void.TYPE && params.size in 5..6 &&
-                params[0] == item && params[2] == modifier && params[3] == composer &&
-                params[4] == Int::class.javaPrimitiveType && (params.size == 5 || params[5] == Int::class.javaPrimitiveType) &&
+                params[0] == item &&
                 (if (helper != null) params[1] == helper else !params[1].isPrimitive &&
                     params[1] !in setOf(classOf<Any>(), classOf<String>(), classOf<List<*>>(), modifier, composer))
-        }
-        val method = matches.singleOrNull() ?: return null
-        return Point(method, 2, 3, 4, if (method.parameterCount == 6) 5 else null,
-            modifier = modifier, composer = composer)
+        }.mapNotNull { method ->
+            val params = method.parameterTypes
+            val intType = Int::class.javaPrimitiveType
+            when {
+                params[2] == modifier && params[3] == composer && params[4] == intType &&
+                    (params.size == 5 || params[5] == intType) ->
+                    Point(method, 2, 3, 4, if (params.size == 6) 5 else null, modifier = modifier, composer = composer)
+                doubleFeed && params.size == 6 && params[2] == Boolean::class.javaPrimitiveType &&
+                    params[3] == modifier && params[4] == composer && params[5] == intType ->
+                    Point(method, 3, 4, 5, modifier = modifier, composer = composer)
+                else -> null
+            }
+        }.singleOrNull()
     }
 
     private fun legacy(owner: Class<*>, modifier: Class<*>, composer: Class<*>): Point? {

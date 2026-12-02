@@ -116,8 +116,8 @@ internal object VersionAdapterContract {
         "home_feed" to 2,
         "home_chrome" to 0,
         "detail_relate" to 1,
-        // 重新发现由主页和个人页持有的绘制器，并验证旧缓存缺少的分隔器。
-        "follow_page" to 2,
+        // 重新发现页面持有的关注流绘制器和带独立布尔参数的 OGV 双列单卡。
+        "follow_page" to 3,
         "mine" to 1,
         "splash" to 1,
         "kmp_wire" to 0,

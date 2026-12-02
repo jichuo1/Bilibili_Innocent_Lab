@@ -80,6 +80,29 @@ class HostCardHookAdapterTest {
             null, CardModifier::class.java, CardComposer::class.java))
     }
 
+    @Test fun flaggedDoubleCardChangesOnlyItsActualModifierSlot() {
+        val owner = FlaggedDoubleUi::class.java
+        val item = CardItem::class.java
+        val helper = Helper::class.java
+        val modifier = CardModifier::class.java
+        val composer = CardComposer::class.java
+        assertNull(HostOgvCardAdapter.following(owner, item, helper, modifier, composer))
+        val point = requireNotNull(HostOgvCardAdapter.following(owner, item, helper, modifier, composer, doubleFeed = true))
+        assertEquals(3, point.modifierIndex)
+        assertEquals(4, point.composerIndex)
+        assertEquals(5, point.changedIndex)
+        assertNull(point.defaultsIndex)
+        for (flag in listOf(false, true)) {
+            val args = arrayOf<Any?>(CardItem(), Helper(), flag, CardModifier(), CardComposer(), -1)
+            val replacement = CardModifier()
+            assertTrue(point.accepts(null, args))
+            point.rewrite(args, replacement, 12f)
+            assertEquals(flag, args[2])
+            assertSame(replacement, args[3])
+            assertEquals((0b111 shl 10).inv(), args[5])
+        }
+    }
+
     fun `legacy defaults clear only card modifier bits and allow a default null modifier`() {
         val point = requireNotNull(HostOgvCardAdapter.following(LegacyFollowing::class.java, CardItem::class.java,
             Helper::class.java, CardModifier::class.java, CardComposer::class.java))
@@ -152,6 +175,11 @@ class HostCardHookAdapterTest {
         companion object {
             @JvmStatic fun card(item: CardItem, helper: Helper, modifier: CardModifier, composer: CardComposer, flags: Int) {}
             @JvmStatic fun page(items: List<CardItem>, helper: Helper, modifier: CardModifier, composer: CardComposer, flags: Int) {}
+        }
+    }
+    class FlaggedDoubleUi {
+        companion object {
+            @JvmStatic fun card(item: CardItem, helper: Helper, flag: Boolean, modifier: CardModifier, composer: CardComposer, flags: Int) {}
         }
     }
     class LegacyFollowing {

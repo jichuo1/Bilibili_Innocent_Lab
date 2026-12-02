@@ -533,6 +533,10 @@ class HostApkCompatibilityInstrumentedTest {
         if (point == null) return JSONObject().put("status", "missing_point")
         val member = registry.resolveAdapted("audit.anchor.$id", point.className, point.methodName, point.paramClassNames)
             ?: return JSONObject().put("status", "unresolved_member")
+        return methodFingerprint(member)
+    }
+
+    private fun methodFingerprint(member: java.lang.reflect.Method): JSONObject {
         val prototype = java.lang.invoke.MethodType.methodType(member.returnType, member.parameterTypes.toList())
             .toMethodDescriptorString()
         val descriptor = "L${member.declaringClass.name.replace('.', '/')};->${member.name}$prototype"
@@ -669,6 +673,11 @@ class HostApkCompatibilityInstrumentedTest {
         }
         check("appearance.ogv_cards") {
             val resolution = HostOgvCardAdapter.resolve(loader, pagePoints?.cardSurfaces.orEmpty())
+            resolution.families.singleOrNull { it.id == "double" }?.points?.singleOrNull()?.let { card ->
+                report.put("ogv_double_binding", methodFingerprint(card.method)
+                    .put("modifier_index", card.modifierIndex).put("composer_index", card.composerIndex)
+                    .put("changed_index", card.changedIndex).put("has_defaults", card.defaultsIndex != null))
+            }
             report.put("ogv_families", JSONArray(resolution.families.map { family ->
                 JSONObject().put("id", family.id).put("applicable", family.applicable)
                     .put("points", family.points.size).put("reason", family.reason)

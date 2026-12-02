@@ -39,7 +39,7 @@ internal object HostCardSemanticAdapter {
 
     fun verified(loader: ClassLoader, family: String, method: Method): Boolean =
         if (family == "pegasus_divider") HostVideoCardDividerHooks.verifiedPegasus(loader, method)
-        else family in families.values && HostOgvCardAdapter.semanticPoint(loader, method) != null
+        else family in families.values && HostOgvCardAdapter.semanticPoint(loader, family, method) != null
 
     fun resolve(loader: ClassLoader, family: String, point: HookPoint?): Method? {
         point ?: return null
