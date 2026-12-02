@@ -42,8 +42,11 @@ class DexAssistWiringContractTest {
         assertFalse(SourceContract.read("hook/feature/BrandSplashBitmapDecoder.kt").contains("DexRefHookBridge"))
 
         // FollowFeed
-        assertTrue(adapter.contains("add(DexAssistQuery.FOLLOW_FEED_STYLE)"))
-        assertTrue(adapter.contains("add(DexAssistQuery.FOLLOW_FEED_DECORATION_CONSTRUCTORS)"))
+        assertTrue(adapter.contains("if (followPlanned) addAll(FollowFeedAdapter.queries)"))
+        assertTrue(FollowFeedAdapter.queries == setOf(
+            com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex.DexAssistQuery.FOLLOW_FEED_STYLE,
+            com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex.DexAssistQuery.FOLLOW_FEED_DECORATION_CONSTRUCTORS
+        ))
         assertTrue(adapter.contains("FollowFeedAdapter.locate(loader, dexAssist, followFeedStyleEnabled, previousFollow, followPlanned)"))
         val followQuery = queries.after("DexAssistQuery.FOLLOW_FEED_STYLE ->")
             .before("DexAssistQuery.BRAND_SPLASH_DECODER ->")

@@ -3219,10 +3219,7 @@ object VersionAdapter {
                     if (detailSpecialTagPlanned) add(DetailSpecialTagAdapter.query)
                     if (commentReplyButtonPlanned) add(CommentReplyButtonAdapter.query)
                     if (homeEarlyLoadPlanned) add(HomeRecommendEarlyLoadAdapter.query)
-                    if (followPlanned) {
-                        add(DexAssistQuery.FOLLOW_FEED_STYLE)
-                        add(DexAssistQuery.FOLLOW_FEED_DECORATION_CONSTRUCTORS)
-                    }
+                    if (followPlanned) addAll(FollowFeedAdapter.queries)
                     if (speedMenuPlanned) add(PlayerSpeedMenuAdapter.query)
                     systemEnvPlanned.forEach { add(it.query) }
                     if (composeMenuPlanned) add(CommentComposeMenuAdapter.query)

@@ -36,6 +36,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.classOf
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isStatic
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isSubclassOf
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.replytopology.ReplyTopologyClipboardWrite
+import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -745,25 +746,7 @@ internal class FreeCopyFeatureInstaller(
                 }
             }
             runCatching {
-                val headlineService = KavaMemberLookup.classOrNull(
-                    loader,
-                    "com.bilibili.ship.theseus.ugc.intro.ugcheadline.UgcHeadlineService"
-                )
-                val innerOwners = (headlineService?.declaredClasses.orEmpty().map { it.name } + listOf(
-                    "com.bilibili.ship.theseus.ugc.intro.ugcheadline.UgcHeadlineService\$b",
-                    "com.bilibili.ship.theseus.ugc.intro.ugcheadline.UgcHeadlineService\$c"
-                )).distinct().mapNotNull { KavaMemberLookup.classOrNull(loader, it) }
-                val clipboardHooks = innerOwners.flatMap { owner ->
-                    KavaMemberLookup.declaredMethods(owner, makeAccessible = true) { method ->
-                        !Modifier.isStatic(method.modifiers) &&
-                            !method.isSynthetic && !method.isBridge &&
-                            method.returnType == Void.TYPE && (
-                            method.parameterTypes.contentEquals(arrayOf(classOf<String>(), classOf<Boolean>())) ||
-                                method.parameterTypes.contentEquals(arrayOf(classOf<Boolean>(), classOf<String>()))
-                            )
-                    }.takeIf { it.size in 1..2 }.orEmpty()
-                }.distinctBy { it.toGenericString() }
-                clipboardHooks.forEach { method ->
+                descriptionCopyMethods(loader).forEach { method ->
                     descEnv.registrar.exact(
                         "free-copy:headline:${method.toGenericString()}",
                         method.declaringClass,
@@ -981,6 +964,35 @@ internal class FreeCopyFeatureInstaller(
         if (loader == null) false else KavaMemberLookup.hasClass(loader, name)
 
     companion object {
+        private const val HEADLINE = "com.bilibili.ship.theseus.ugc.intro.ugcheadline.UgcHeadlineService"
+        private const val INTRODUCTION = "com.bilibili.ship.theseus.ugc.intro.ugcheadline.UgcIntroductionComponent"
+
+        /** The introduction holds its copy callback even when ART has no InnerClasses metadata. */
+        internal fun descriptionCopyMethods(loader: ClassLoader): List<Method> {
+            fun copyCallbacks(owner: Class<*>) = KavaMemberLookup.declaredMethods(owner, makeAccessible = true) {
+                !Modifier.isStatic(it.modifiers) && !Modifier.isAbstract(it.modifiers) && !it.isBridge &&
+                    !it.isSynthetic && it.returnType == Void.TYPE && it.parameterCount == 2 &&
+                    it.parameterTypes.toSet() == setOf(String::class.java, java.lang.Boolean.TYPE)
+            }.takeIf { it.size in 1..2 }.orEmpty()
+
+            val component = KavaMemberLookup.classOrNull(loader, INTRODUCTION)
+            val holders = component?.let { owner ->
+                KavaMemberLookup.declaredFields(owner) { field ->
+                    !Modifier.isStatic(field.modifiers) && field.type.name.startsWith("${HEADLINE}\$")
+                }.map { it.type }.distinct()
+            }.orEmpty()
+            if (holders.isNotEmpty()) {
+                val holder = holders.singleOrNull() ?: return emptyList()
+                return listOfNotNull(copyCallbacks(holder).singleOrNull())
+            }
+
+            // Older hosts predate the typed introduction binding.
+            val nested = runCatching { KavaMemberLookup.classOrNull(loader, HEADLINE)?.declaredClasses.orEmpty().toList() }
+                .getOrDefault(emptyList())
+            val legacy = listOf("${HEADLINE}\$b", "${HEADLINE}\$c").mapNotNull { KavaMemberLookup.classOrNull(loader, it) }
+            return (nested + legacy).distinct().flatMap(::copyCallbacks)
+        }
+
         const val ID = "free_copy"
         const val CAPABILITY_COMMENT = "free_copy_comment_enabled"
         const val CAPABILITY_DESCRIPTION = "free_copy_description_enabled"

@@ -7,6 +7,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.PlayerSpeedSessionLoc
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex.DexMeguvizAssistEngine
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex.DexMeguvizQueries
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PegasusLoadMoreShape
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.freecopy.FreeCopyFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.matchesDetailPromotionRenderMethod
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.matchesDetailRelateAdRenderMethod
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup as Lookup
@@ -101,16 +102,8 @@ internal object HostDirectFeatureAudit {
         checkMembers("free_copy_description_enabled", "direct-hook-members") {
             val view = requireNotNull(Lookup.classOrNull(loader,
                 "tv.danmaku.bili.videopage.common.widget.view.ExpandableTextView"))
-            val headline = requireNotNull(Lookup.classOrNull(loader,
-                "com.bilibili.ship.theseus.ugc.intro.ugcheadline.UgcHeadlineService"))
-            val copies = headline.declaredClasses.flatMap { owner ->
-                Lookup.declaredMethods(owner) { method ->
-                    !Modifier.isStatic(method.modifiers) && !method.isBridge && method.returnType == Void.TYPE &&
-                        method.parameterTypes.toSet() == setOf(String::class.java, Boolean::class.javaPrimitiveType) &&
-                        method.parameterCount == 2
-                }.takeIf { it.size in 1..2 }.orEmpty()
-            }
-            check(copies.isNotEmpty())
+            val copies = FreeCopyFeatureInstaller.descriptionCopyMethods(loader)
+            check(copies.isNotEmpty()) { "missing-introduction-copy-callback" }
             (listOf(requireNotNull(registry.resolveExact("audit.free_copy.description.text", view, "setText",
                 CharSequence::class.java, TextView.BufferType::class.java))) + copies).map { method ->
                 check(method.returnType == Void.TYPE && !Modifier.isStatic(method.modifiers))
@@ -125,6 +118,8 @@ internal object HostDirectFeatureAudit {
             val attach = requireNotNull(Lookup.classOrNull(loader, "$RECYCLER\$OnChildAttachStateChangeListener"))
             val function = requireNotNull(Lookup.classOrNull(loader, "kotlin.jvm.functions.Function0"))
             val relocated = PegasusLoadMoreShape.resolveRelocatedListener(loader, scroll, attach, function)
+                ?: watcher.takeIf { it.name == direct.homeRecommendEarlyLoadListener &&
+                    HomeRecommendEarlyLoadAdapter.verify(loader, it) }
             val shape = requireNotNull(PegasusLoadMoreShape.of(watcher, scroll, attach, function, relocated))
             listOf(shape.callback.toGenericString(), shape.enabled.toGenericString())
         }
@@ -162,6 +157,13 @@ internal object HostDirectFeatureAudit {
                 else listOf(requireNotNull(Lookup.classOrNull(loader, profile.detailProvider)))
             candidates.single { contract.isAssignableFrom(it) && !Modifier.isAbstract(it.modifiers) }
         }
+        fun rendererFor(api: Class<*>): Class<*> {
+            val types = Lookup.declaredFields(provider) {
+                !Modifier.isStatic(it.modifiers) && api.isAssignableFrom(it.type) && !Modifier.isAbstract(it.type.modifiers)
+            }.map { it.type }.distinct()
+            if (types.isNotEmpty()) return types.single()
+            return provider.declaredClasses.single { api.isAssignableFrom(it) && !Modifier.isAbstract(it.modifiers) }
+        }
         val promotionMembers by lazy {
             val api = requireNotNull(Lookup.classOrNull(loader, AD_UNDER + "IAdUnderPlayer"))
             val callback = requireNotNull(Lookup.classOrNull(loader, AD_UNDER + "IAdUnderPlayerCallback"))
@@ -169,7 +171,7 @@ internal object HostDirectFeatureAudit {
             val config = requireNotNull(Lookup.classOrNull(loader, AD_UNDER + "AdUpperConfig"))
             val getter = requireNotNull(Lookup.methodOrNull(provider, "getUnderPlayer"))
             check(getter.returnType == api && !Modifier.isStatic(getter.modifiers))
-            val renderer = provider.declaredClasses.single { api.isAssignableFrom(it) && !Modifier.isAbstract(it.modifiers) }
+            val renderer = rendererFor(api)
             getter to Lookup.declaredMethods(renderer) {
                 !Modifier.isAbstract(it.modifiers) && !Modifier.isStatic(it.modifiers) &&
                     matchesDetailPromotionRenderMethod(it, callback, bridge, config)
@@ -190,7 +192,7 @@ internal object HostDirectFeatureAudit {
             val api = requireNotNull(Lookup.classOrNull(loader, AD_DETAIL + "relate.IAdVideoRelate"))
             val getter = requireNotNull(Lookup.methodOrNull(provider, "getRelate"))
             check(getter.returnType == api && !Modifier.isStatic(getter.modifiers))
-            val renderer = provider.declaredClasses.single { api.isAssignableFrom(it) && !Modifier.isAbstract(it.modifiers) }
+            val renderer = rendererFor(api)
             val method = Lookup.declaredMethods(renderer, predicate = ::matchesDetailRelateAdRenderMethod).single()
             listOf(getter.toGenericString(), method.toGenericString())
         }

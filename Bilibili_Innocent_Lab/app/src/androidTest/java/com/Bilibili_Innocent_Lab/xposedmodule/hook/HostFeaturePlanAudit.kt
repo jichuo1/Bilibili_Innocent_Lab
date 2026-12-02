@@ -249,6 +249,34 @@ internal object HostFeaturePlanAudit {
             LiveRoomElementsFeatureInstaller(true, LiveRoomElement.entries.toSet(), resources)
         })
 
+    /** Use the same installer instance across the real quick and archive points. Never execute hook bodies. */
+    internal fun qualityRefreshPlan(loader: ClassLoader, quick: VersionAdapter.AdaptResult, full: VersionAdapter.AdaptResult): JSONObject {
+        val registry = HookPointRegistry(loader)
+        val base = RecordingRegistrar(registry)
+        val registrations = mutableListOf<java.lang.reflect.Method>()
+        fun bind(point: VersionAdapter.HookPoint) = requireNotNull(
+            registry.resolveAdapted("audit.quality.refresh", point.className, point.methodName, point.paramClassNames))
+        val registrar = object : HookRegistrar by base {
+            override fun adapted(id: String, point: VersionAdapter.HookPoint, exceptionPolicy: HookExceptionPolicy,
+                                 block: ModernMemberHookCreator.() -> Unit) {
+                base.adapted(id, point, exceptionPolicy, block)
+                if (id == "player.default_quality") registrations += bind(point)
+            }
+        }
+        val env = HookEnvironment("tv.danmaku.bili", loader, registry, registrar, { _, _ -> }, { _, _ -> }, { _, _ -> })
+        val installer = PlayerQualityFeatureInstaller(80, quick.playerQuality)
+        installer.install(env)
+        val cold = registrations.toList()
+        val expectedCold = listOfNotNull(quick.playerQuality?.defaultQualityMethod?.let(::bind))
+        val expectedFinal = (expectedCold + bind(requireNotNull(full.playerQuality?.defaultQualityMethod))).distinct()
+        if (installer.prepareAdaptedRetry(full)) installer.install(env)
+        val warm = registrations.toList()
+        if (installer.prepareAdaptedRetry(full)) installer.install(env)
+        return JSONObject().put("cold_registrations", cold.size).put("after_refresh", warm.size)
+            .put("after_repeat", registrations.size)
+            .put("verified", cold == expectedCold && warm == expectedFinal && registrations == expectedFinal)
+    }
+
     internal fun recordEndPageAdPlan(loader: ClassLoader): JSONObject =
         recordCase(loader, Case("PlayerEndPageAdFeatureInstaller") { PlayerEndPageAdFeatureInstaller(true) })
 

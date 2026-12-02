@@ -350,7 +350,7 @@ class AdaptPlanAndLifecycleContractTest {
         val installChain = entry.after("val featureInstallCoordinator = FeatureInstallCoordinator(hookEnvironment)")
             .before("val commentTopologyEnabled =")
         for (field in listOf(
-            "playerQuality", "playerPopupPromotion", "commentClassicStyle", "sponsorPlayer",
+            "playerPopupPromotion", "commentClassicStyle", "sponsorPlayer",
             "pageBoundaries", "homeChrome", "homeChromeSemantics",
             "blockUpdate", "weChatShare", "playerSpeedCalculator", "homeRecommendEarlyLoadListener",
             "cloudKeyFreezeContract", "homeTabs", "commentPurify",
@@ -369,9 +369,11 @@ class AdaptPlanAndLifecycleContractTest {
         val registrations = retryBlock
             .split("featureInstallCoordinator.registerRetryable(")
             .drop(1)
-        assertTrue(registrations.size >= 16)
+        assertTrue(installChain.contains("featureInstallCoordinator.installAll(listOf(qualityInstaller))"))
+        assertTrue(featureInstaller.contains("if (installer is AdaptRetryableInstaller)"))
+        assertTrue(registrations.size >= 15)
         for (installer in listOf(
-            "qualityInstaller", "popupInstaller", "classicInstaller", "sponsorInstaller",
+            "popupInstaller", "classicInstaller", "sponsorInstaller",
             "pausedAdInstaller", "blockUpdateInstaller", "weChatShareInstaller", "playerSpeedInstaller",
             "homeRecommendEarlyLoadInstaller", "cloudKeyFreezeInstaller", "homeTabFilterInstaller",
             "commentPurifyInstaller", "aiDeclaredVideoInstaller", "followUpRecommendInstaller",

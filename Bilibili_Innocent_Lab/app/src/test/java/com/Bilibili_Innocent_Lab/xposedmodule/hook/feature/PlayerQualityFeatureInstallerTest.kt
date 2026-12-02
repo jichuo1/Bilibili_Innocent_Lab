@@ -2,6 +2,9 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
 
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.HookPointRegistry
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.VersionAdapter
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.VersionAdapterTest
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.HookExceptionPolicy
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ModernMemberHookCreator
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -61,6 +64,38 @@ class PlayerQualityFeatureInstallerTest {
         assertEquals(listOf("player_quality_status" to "disabled"), statuses)
     }
 
+    fun `a complete legacy wrapper can gain a distinct verified implementation`() {
+        val wrapper = VersionAdapter.HookPoint("com.bilibili.playerbizcommon.utils.PlayerSettingHelper", "getDefaultQuality")
+        val leaf = VersionAdapter.HookPoint("fixture.QualityPolicy", "get", emptyList())
+        val initial = VersionAdapter.PlayerQualityPoints(wrapper)
+        val installer = PlayerQualityFeatureInstaller(80, initial)
+        val attempts = mutableListOf<String>()
+        var failNext = true
+        val env = environment.copy(classLoader = object : ClassLoader(null) {}, registrar = object : HookRegistrar by TestHookRegistrar {
+            override fun adapted(id: String, point: VersionAdapter.HookPoint, exceptionPolicy: HookExceptionPolicy,
+                                 block: ModernMemberHookCreator.() -> Unit) {
+                attempts += point.className
+                if (point == leaf && failNext) {
+                    failNext = false
+                    error("simulated registrar failure")
+                }
+            }
+        })
+        val baseline = VersionAdapterTest().result()
+        val sameWrapper = baseline.copy(playerQuality = VersionAdapter.PlayerQualityPoints(wrapper.copy(paramClassNames = emptyList())))
+        val discovered = baseline.copy(playerQuality = VersionAdapter.PlayerQualityPoints(leaf))
+        assertEquals(FeatureInstallResult.Installed(1), installer.install(env))
+        assertEquals(false, installer.prepareAdaptedRetry(sameWrapper))
+        assertEquals(true, installer.prepareAdaptedRetry(discovered))
+        assertEquals(FeatureInstallResult.Installed(1, complete = false), installer.install(env))
+        assertEquals(true, installer.prepareAdaptedRetry(discovered))
+        assertEquals(FeatureInstallResult.Installed(2), installer.install(env))
+        assertEquals(false, installer.prepareAdaptedRetry(discovered))
+        assertEquals(false, installer.prepareAdaptedRetry(sameWrapper))
+        assertEquals(FeatureInstallResult.Installed(2), installer.install(env))
+        assertEquals(listOf(wrapper.className, leaf.className, leaf.className), attempts)
+    }
+
     @org.junit.Test
     fun verifyAllCases() {
         fun runIsolated(block: (PlayerQualityFeatureInstallerTest) -> Unit) {
@@ -71,5 +106,6 @@ class PlayerQualityFeatureInstallerTest {
         runIsolated { s -> s.`installs verified normal policy without claiming missing Story coverage`() }
         runIsolated { s -> s.`host without Story does not add a missing family to coverage`() }
         runIsolated { s -> s.`keeps follow host configuration hook free`() }
+        runIsolated { s -> s.`a complete legacy wrapper can gain a distinct verified implementation`() }
     }
 }

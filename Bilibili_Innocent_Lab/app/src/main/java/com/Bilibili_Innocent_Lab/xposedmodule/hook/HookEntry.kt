@@ -2121,17 +2121,9 @@ class HookEntry : XposedModule() {
                 )
             )
 
-            val qualityPointsSlot = AdaptValueSlot(hostAdaptResult?.playerQuality)
             val qualityInstaller = PlayerQualityFeatureInstaller(
                 qualityQn = prefs.getInt(FeaturePreferences.PLAYER_DEFAULT_QUALITY_QN, 0),
-                points = hostAdaptResult?.playerQuality,
-                pointsProvider = qualityPointsSlot::read
-            )
-            featureInstallCoordinator.registerRetryable(
-                qualityInstaller.asAdaptRetryable(
-                    requiresRetry = { requiresAdaptationRetry },
-                    onUpdate = { adapted -> qualityPointsSlot.value = adapted?.playerQuality }
-                )
+                points = hostAdaptResult?.playerQuality
             )
             featureInstallCoordinator.installAll(listOf(qualityInstaller))
 

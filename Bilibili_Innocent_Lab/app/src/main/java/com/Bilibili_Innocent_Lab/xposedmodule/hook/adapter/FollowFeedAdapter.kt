@@ -2,6 +2,7 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter
 
 import android.graphics.Canvas
 import android.view.View
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex.DexAssistQuery
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.follow.FollowFeedHostAccess
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup as Lookup
 import org.json.JSONObject
@@ -45,6 +46,8 @@ data class FollowFeedPoints(
 
 /** 常规定位只读取已核对家族，DEX 后备只接收由方法体语义查询得到的唯一 owner。 */
 internal object FollowFeedAdapter {
+    val queries = setOf(DexAssistQuery.FOLLOW_FEED_STYLE, DexAssistQuery.FOLLOW_FEED_DECORATION_CONSTRUCTORS)
+
     fun needsQuery(loader: ClassLoader, cached: FollowFeedPoints?, enabled: Boolean, attempted: Boolean): Boolean =
         enabled && !attempted && direct(loader) == null && resolve(loader, cached) == null
 
@@ -54,9 +57,9 @@ internal object FollowFeedAdapter {
         direct(loader)?.let { return it }
         resolve(loader, cached)?.let { return it.points }
         if (!planned) return null
-        val style = session?.result(com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex.DexAssistQuery.FOLLOW_FEED_STYLE)
+        val style = session?.result(DexAssistQuery.FOLLOW_FEED_STYLE)
             as? com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex.DexAssistResult.Candidates
-        val constructors = session?.result(com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex.DexAssistQuery.FOLLOW_FEED_DECORATION_CONSTRUCTORS)
+        val constructors = session?.result(DexAssistQuery.FOLLOW_FEED_DECORATION_CONSTRUCTORS)
             as? com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex.DexAssistResult.Candidates
         return assisted(loader, style?.methods.orEmpty(), discovered(constructors))
     }

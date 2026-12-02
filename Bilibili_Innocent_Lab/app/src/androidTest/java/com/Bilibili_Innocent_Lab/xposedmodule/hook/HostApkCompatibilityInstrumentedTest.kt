@@ -312,6 +312,11 @@ class HostApkCompatibilityInstrumentedTest {
         }
         val reportFile = File(directory, "$expectedVersion-$suffix${label?.let { "-$it" }.orEmpty()}.json")
         reportFile.writeText(report.toString(2))
+        if (archiveRefresh) {
+            report.put("quality_refresh_plan", runCatching { HostFeaturePlanAudit.qualityRefreshPlan(loader, quick, result) }
+                .getOrElse { JSONObject().put("verified", false).put("error", it.javaClass.simpleName) })
+            reportFile.writeText(report.toString(2))
+        }
 
         assertTrue("Invalid adaptation cache contract", result.isUsableWith(result.hostFingerprint))
         assertEquals(result, VersionAdapter.AdaptResult.fromJson(snapshot))
@@ -398,6 +403,8 @@ class HostApkCompatibilityInstrumentedTest {
             val unresolved = checks.keys().asSequence().filterNot { checks.getJSONObject(it).getBoolean("resolved") }.toList()
             assertTrue("Unresolved direct or deferred member contracts: $unresolved", unresolved.isEmpty())
         }
+        if (archiveRefresh) assertTrue("Quality refresh registration mismatch",
+            report.getJSONObject("quality_refresh_plan").getBoolean("verified"))
         report.put("passed", true)
         reportFile.writeText(report.toString(2))
     }
@@ -448,7 +455,7 @@ class HostApkCompatibilityInstrumentedTest {
             addAll(classicPlan.map { it.query })
             if (brandPlanned) add(BrandSplashDecoderAdapter.query)
             if (speedPlanned) add(PlayerSpeedMenuAdapter.query)
-            if (followPlanned) add(DexAssistQuery.FOLLOW_FEED_STYLE)
+            if (followPlanned) addAll(FollowFeedAdapter.queries)
             if (words == null && KotlinDefaultWordsLocator.applicable(loader)) add(DexAssistQuery.SEARCH_DEFAULT_WORDS_KOTLIN)
             if (sponsor == null && SponsorPlayerLocator.applicable(loader)) addAll(SponsorPlayerLocator.queries)
         }
@@ -487,9 +494,20 @@ class HostApkCompatibilityInstrumentedTest {
         check("dynamic.follow_feed") {
             val point = FollowFeedAdapter.locate(loader, session, true, null, followPlanned)
             val access = FollowFeedAdapter.resolve(loader, point)
+            report.put("follow_feed_core", access != null)
+                .put("follow_feed_personal", access?.personalDecoration != null)
+                .put("follow_feed_separator", access?.separator != null)
             access != null && access.personalDecoration != null && access.separator != null
         }
         check("player.story_quality") {
+            report.put("story_query_states", JSONObject().apply {
+                for (query in storyPlan) {
+                    when (val result = session.result(query)) {
+                        is DexAssistResult.Candidates -> put(query.name, "CANDIDATES")
+                        is DexAssistResult.Unavailable -> put(query.name, result.reason.name)
+                    }
+                }
+            })
             val points = StoryQualityLocator.locate(loader, session, null, storyPlan)
             report.put("story_points", points?.toJson())
             val preference = points?.preferenceClassName?.let { KavaMemberLookup.classOrNull(loader, it) }

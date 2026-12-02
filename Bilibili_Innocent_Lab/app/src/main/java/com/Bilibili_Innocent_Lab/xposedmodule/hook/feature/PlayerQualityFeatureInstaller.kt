@@ -8,24 +8,36 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.StoryQualityLocator
 /** 普通默认入口与 Story 会话各自安装；部分家族失败保留在覆盖分母中。 */
 internal class PlayerQualityFeatureInstaller(
     qualityQn: Int,
-    private val points: VersionAdapter.PlayerQualityPoints?,
-    private val pointsProvider: () -> VersionAdapter.PlayerQualityPoints? = { points }
-) : FeatureInstaller {
+    points: VersionAdapter.PlayerQualityPoints?
+) : AdaptRetryableInstaller {
 
     override val id: String = ID
     private val normalizedQn = PlayerQualityConfig.normalize(qualityQn)
     private val runtime = StoryQualityRuntime(normalizedQn)
     private val story = StoryQualityFeatureHooks(runtime)
     private val normal = NormalQualityFeatureHooks { story.globalTarget(normalizedQn) }
-    private var globalInstalled = false
+    private var currentPoints = points
+    private val installedGlobalPoints = mutableSetOf<VersionAdapter.HookPoint>()
+    // Older caches can omit the parameter list. The default quality entry always has signature ()I.
+    private fun globalPoint() = currentPoints?.defaultQualityMethod?.let { point ->
+        if (point.paramClassNames == null) point.copy(paramClassNames = emptyList()) else point
+    }
     private var storyApplicable = true
     private var legacyNormalApplicable = false
     private var modernNormalApplicable = false
     private val normalApplicable: Boolean get() = legacyNormalApplicable || modernNormalApplicable
-    val requiresAdaptationRetry: Boolean get() = normalizedQn != 0 &&
-        (!globalInstalled || storyApplicable && !story.complete || normalApplicable && !normal.complete)
+    @get:Synchronized val requiresAdaptationRetry: Boolean get() = normalizedQn != 0 &&
+        (globalPoint() !in installedGlobalPoints || storyApplicable && !story.complete || normalApplicable && !normal.complete)
+    override val isAdaptationRetryPending: Boolean get() = requiresAdaptationRetry
 
-    override fun install(environment: HookEnvironment): FeatureInstallResult {
+    @Synchronized override fun prepareAdaptedRetry(adapted: VersionAdapter.AdaptResult?): Boolean {
+        if (normalizedQn == 0) return false
+        // Even an already-working wrapper may gain a separately called implementation after cold DEX discovery.
+        currentPoints = VersionAdapter.mergePlayerQuality(adapted?.playerQuality, currentPoints)
+        return requiresAdaptationRetry
+    }
+
+    @Synchronized override fun install(environment: HookEnvironment): FeatureInstallResult {
         if (normalizedQn == 0) {
             environment.reportStatus(CHANNEL_STATUS, "disabled")
             return FeatureInstallResult.Skipped("disabled")
@@ -33,7 +45,7 @@ internal class PlayerQualityFeatureInstaller(
         if (environment.processName != TARGET_PACKAGE) {
             return FeatureInstallResult.Skipped("non-main-process")
         }
-        val current = pointsProvider()
+        val current = currentPoints
         val loader = environment.classLoader
         legacyNormalApplicable = NormalQualityLocator.applicable(current?.defaultQualityMethod)
         modernNormalApplicable = !legacyNormalApplicable &&
@@ -50,8 +62,9 @@ internal class PlayerQualityFeatureInstaller(
             val access = roles?.let { StoryQualityHostAccess.resolve(loader, it) }
             if (access != null) story.install(environment, access)
         }
-        if (!globalInstalled) current?.defaultQualityMethod?.let { point ->
-            globalInstalled = runCatching {
+        val point = globalPoint()
+        if (point != null && point !in installedGlobalPoints) {
+            runCatching {
                 environment.registrar.adapted("player.default_quality", point) {
                     before {
                         story.globalTarget(normalizedQn)?.let { qn ->
@@ -61,26 +74,26 @@ internal class PlayerQualityFeatureInstaller(
                         }
                     }
                 }
-                true
-            }.getOrElse {
+                installedGlobalPoints.add(point)
+            }.onFailure {
                 environment.logError("player_quality_registration", "[BIL] 播放器默认画质入口注册失败")
-                false
             }
         }
+        val globalInstalled = point in installedGlobalPoints
         val installed = (if (globalInstalled) 1 else 0) + (if (story.complete) 1 else 0) +
             (if (normal.complete) 1 else 0)
         val expected = 1 + (if (storyApplicable) 1 else 0) + (if (normalApplicable) 1 else 0)
+        val hookCount = installedGlobalPoints.size + story.hookCount + normal.hookCount
         val status = when {
             installed == expected -> "success"
-            installed > 0 -> "partial:$installed/$expected"
+            hookCount > 0 -> "partial:$installed/$expected"
             else -> "missing-adapter-point"
         }
         environment.reportStatus(CHANNEL_STATUS, status)
-        if (installed == 0) return FeatureInstallResult.Skipped("missing-adapter-point")
+        if (hookCount == 0) return FeatureInstallResult.Skipped("missing-adapter-point")
         environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.ADAPTED)
         environment.logInfo("player_quality_ok", "[BIL] 默认画质家族安装: $installed/$expected")
-        return FeatureInstallResult.Installed((if (globalInstalled) 1 else 0) + story.hookCount + normal.hookCount,
-            installed == expected)
+        return FeatureInstallResult.Installed(hookCount, installed == expected)
     }
 
     companion object {
