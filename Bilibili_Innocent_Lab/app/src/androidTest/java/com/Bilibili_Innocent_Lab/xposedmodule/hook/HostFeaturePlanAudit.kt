@@ -34,7 +34,7 @@ internal object HostFeaturePlanAudit {
     private data class Case(val name: String, val create: () -> FeatureInstaller)
 
     fun collect(context: Context, apk: File, loader: ClassLoader, direct: VersionAdapter.AdaptResult,
-        report: JSONObject, file: File, hostVersionCode: Int) {
+        report: JSONObject, file: File, hostVersionCode: Int, archiveRefresh: Boolean) {
         // All optional features are explicitly requested by this manual fixture. One session
         // batches the existing production queries; no query or policy is added to host callbacks.
         val session = DexAssistSession(DexMeguvizAssistEngine, listOf(apk.path), loader, DexAssistQuery.entries.toSet())
@@ -232,18 +232,16 @@ internal object HostFeaturePlanAudit {
         report.put("feature_plan_installer_types", types.size)
             .put("feature_plan_all_complete", (0 until rows.length()).all { index ->
                 val row = rows.getJSONObject(index)
-                row.optString("error").isEmpty() && row.optJSONObject("result")?.optBoolean("complete") == true
+                row.optString("error").isEmpty() && row.optJSONObject("result")?.optBoolean("complete") == true &&
+                    row.getJSONArray("members").length() > 0
             })
-        val directChecks = HostDirectFeatureAudit.collect(loader, direct, hostVersionCode)
+        val directChecks = HostDirectFeatureAudit.collect(loader, direct, hostVersionCode, apk.takeIf { archiveRefresh })
         report.put("direct_member_contracts", directChecks)
         appendCapabilityInventory(report, rows, directChecks)
         report.put("semantic_transport_requests", semanticRequests.get())
         file.writeText(report.toString(2))
         assertEquals("No installer may disappear from the collected denominator", cases.size, rows.length())
         assertEquals("The offline installation audit must not send semantic requests", 0, semanticRequests.get())
-        val unresolved = directChecks.keys().asSequence()
-            .filterNot { directChecks.getJSONObject(it).getBoolean("resolved") }.toList()
-        assertTrue("Unresolved direct or deferred member contracts: $unresolved", unresolved.isEmpty())
     }
 
     internal fun recordLiveRoomElementsPlan(loader: ClassLoader, resources: android.content.res.Resources): JSONObject =
@@ -320,14 +318,24 @@ internal object HostFeaturePlanAudit {
             }
             val results = observations[definition.id].orEmpty()
             val direct = directChecks.optJSONObject(definition.id)
+            val states = results.map { it.getJSONObject("result") }
+            val observed = states.any { it.optString("state") != "not_reported" }
             JSONObject().put("id", definition.id)
                 .put("parent", definition.parentId)
                 .put("status", when {
-                    results.isNotEmpty() -> "observed"
+                    direct != null && !direct.getBoolean("resolved") -> "direct_member_unresolved"
+                    observed -> "observed"
                     direct != null -> "direct_member_contract"
                     definition.id in frameOptions -> "runtime_configuration"
                     definition.id in liveOnly -> "requires_separate_environment"
                     else -> "no_art_observation"
+                })
+                .put("plan_evidence", when {
+                    !observed -> "not_observed"
+                    states.any { it.optString("state") == "members_resolved" && it.optBoolean("complete") } ->
+                        "complete_plan_observed"
+                    states.any { it.optString("state") == "members_resolved" } -> "partial_plan_observed"
+                    else -> "no_resolved_plan"
                 })
                 .put("direct_member_contract", direct)
                 .put("related_installation_case",

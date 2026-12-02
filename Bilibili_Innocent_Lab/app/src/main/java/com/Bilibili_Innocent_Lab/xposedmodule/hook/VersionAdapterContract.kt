@@ -111,7 +111,8 @@ internal object VersionAdapterContract {
         "player_quality" to 1,
         "player_speed" to 1,
         "player_ui" to 1,
-        "comment" to 1,
+        // DEX 兜底只缓存经过调用关系确认的方法；旧 owner 扩展得到的成员需要重新定位。
+        "comment" to 2,
         "home_feed" to 1,
         "home_chrome" to 0,
         "detail_relate" to 1,

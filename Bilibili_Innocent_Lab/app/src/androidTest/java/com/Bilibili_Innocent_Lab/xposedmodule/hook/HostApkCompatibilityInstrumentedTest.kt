@@ -10,6 +10,8 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.DexFeatureFlags
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex.DexSourceFingerprint
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.PageBoundaryAdapter
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HostVideoCardDividerHooks
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.StoryQualityHostAccess
@@ -256,12 +258,29 @@ class HostApkCompatibilityInstrumentedTest {
         val (context, apk, expectedVersion, versionName, sha, loader) = readHostFixture()
         val directory = requireNotNull(apk.parentFile)
         val arguments = InstrumentationRegistry.getArguments()
-        val expectedUpdateOwner = requireNotNull(arguments.getString("updateOwner"))
-        val expectedQualityOwner = requireNotNull(arguments.getString("qualityOwner"))
+        val archiveRefresh = fullContracts && arguments.getString("archiveRefresh") == "true"
+        val expectedUpdateOwner = arguments.getString("updateOwner")
+        val expectedQualityOwner = arguments.getString("qualityOwner")
+        if (!archiveRefresh) {
+            requireNotNull(expectedUpdateOwner)
+            requireNotNull(expectedQualityOwner)
+        }
         val started = SystemClock.elapsedRealtime()
-        val result = requireNotNull(VersionAdapter.quickLocate(loader,
+        val quick = requireNotNull(VersionAdapter.quickLocate(loader,
             com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.AdaptPlan.full(), hostVersionCode = expectedVersion))
         val elapsed = SystemClock.elapsedRealtime() - started
+        val refreshStarted = SystemClock.elapsedRealtime()
+        val result = if (archiveRefresh) {
+            val source = requireNotNull(DexSourceFingerprint.inspectCodePaths(listOf(apk.path)))
+            val fixtureCache = java.nio.file.Files.createTempDirectory(directory.toPath(), "$expectedVersion-cold-").toFile()
+            val fixtureContext = object : ContextWrapper(context) {
+                override fun getCacheDir() = fixtureCache
+            }
+            requireNotNull(VersionAdapter.locateArchiveContracts(fixtureContext, loader, source, expectedVersion,
+                VersionAdapter.buildHostFingerprint(expectedVersion.toLong(), versionName.orEmpty(), apk.length(), apk.lastModified()),
+                archiveFeatureFlags()))
+        } else quick
+        val refreshElapsed = SystemClock.elapsedRealtime() - refreshStarted
         val snapshot = result.toJson()
         val pgcRuntime = result.pgcAutoActivityPopup?.let {
             PgcAutoActivityPopupLocator.resolveRuntime(loader, it)
@@ -275,6 +294,13 @@ class HostApkCompatibilityInstrumentedTest {
             .put("cold_locate_ms", elapsed)
             .put("pgc_runtime_descriptor_valid", pgcRuntime != null)
             .put("adaptation", snapshot)
+        if (archiveRefresh) {
+            report.put("direct_adaptation", quick.toJson())
+                .put("archive_refresh_ms", refreshElapsed)
+                .put("anchor_expectations", JSONObject()
+                    .put("update_owner_supplied", expectedUpdateOwner != null)
+                    .put("quality_owner_supplied", expectedQualityOwner != null))
+        }
         // 先留完整快照，即使后续断言失败也能定位到实际缺失的载体/字段。
         val suffix = if (fullContracts) "contracts" else "anchors"
         val label = arguments.getString("reportLabel")?.also {
@@ -285,8 +311,10 @@ class HostApkCompatibilityInstrumentedTest {
 
         assertTrue("Invalid adaptation cache contract", result.isUsableWith(result.hostFingerprint))
         assertEquals(result, VersionAdapter.AdaptResult.fromJson(snapshot))
-        assertEquals(expectedUpdateOwner, result.blockUpdate?.className)
-        assertEquals(expectedQualityOwner, result.playerQuality?.defaultQualityMethod?.className)
+        val update = requireNotNull(result.blockUpdate) { "Update entry unresolved" }
+        val quality = requireNotNull(result.playerQuality?.defaultQualityMethod) { "Quality entry unresolved" }
+        expectedUpdateOwner?.let { assertEquals(it, update.className) }
+        expectedQualityOwner?.let { assertEquals(it, quality.className) }
         if (!fullContracts) {
             // 该报告只验新旧入口选择，不可当成旧宿主全功能或页面验收。
             report.put("passed", true)
@@ -306,9 +334,17 @@ class HostApkCompatibilityInstrumentedTest {
                 report.put("npatch_module_only_mine_entry", entry.toJson())
                 reportFile.writeText(report.toString(2))
             }
+        } else if (archiveRefresh && result.mineEntry == null) {
+            VersionAdapter.locateMineEntry(loader, allowModuleInstance = true)?.also { entry ->
+                report.put("npatch_module_only_mine_entry", entry.toJson())
+                reportFile.writeText(report.toString(2))
+            }
         } else null
         if (arguments.getString("featurePlans") == "true") {
-            HostFeaturePlanAudit.collect(context, apk, loader, result, report, reportFile, expectedVersion)
+            HostFeaturePlanAudit.collect(context, apk, loader, result, report, reportFile, expectedVersion, archiveRefresh)
+        }
+        if (arguments.getString("optionalAdapters") == "true") {
+            verifyOptionalAdapters(apk, loader, report, reportFile)
         }
         assertEquals(
             setOf("stream_quality", "vip_entitlement", "codec"),
@@ -354,12 +390,27 @@ class HostApkCompatibilityInstrumentedTest {
         val resolvedMembers = verifyMembers(snapshot, loader)
         assertTrue("Empty member coverage", resolvedMembers > 0)
         report.put("resolved_members", resolvedMembers)
-        if (arguments.getString("optionalAdapters") == "true") {
-            verifyOptionalAdapters(apk, loader, report, reportFile)
+        report.optJSONObject("direct_member_contracts")?.let { checks ->
+            val unresolved = checks.keys().asSequence().filterNot { checks.getJSONObject(it).getBoolean("resolved") }.toList()
+            assertTrue("Unresolved direct or deferred member contracts: $unresolved", unresolved.isEmpty())
         }
         report.put("passed", true)
         reportFile.writeText(report.toString(2))
     }
+
+    // Process-, account- and separate-module contracts retain their own environment requirements.
+    private fun archiveFeatureFlags() = DexFeatureFlags(
+        kotlinDefaultWordsEnabled = true, sponsorBlockEnabled = true, commentClassicStyleEnabled = true,
+        playerPopupPromotionEnabled = true, brandSplashCustomEnabled = true, followFeedStyleEnabled = true,
+        playerQualityEnabled = true, playerSpeedMenuEnabled = true, playerSpeedSessionEnabled = true,
+        playerSpeedCalculatorEnabled = true, searchHomeRecommendEnabled = true, playerEndPageRecommendEnabled = true,
+        homeChromeEnabled = true, homeChromeIconOnly = true, homeTopTabCenteringEnabled = true,
+        blockUpdateEnabled = true, commentTopologyEnabled = true, kmpGrpcWireEnabled = true,
+        detailSpecialTagEnabled = true, commentReplyButtonEnabled = true, homeRecommendEarlyLoadEnabled = true,
+        commentQuickReplyEnabled = true, pausedAdEnabled = true, brandSplashSkipEnabled = true,
+        aiDeclaredVideoEnabled = true, followUpRecommendEnabled = true, detailRelateGameEnabled = true,
+        storyDanmakuToggleHidden = true, playerSpeedLongPressEnabled = true, splashAutoNightEnabled = true
+    )
 
     /** 显式 opt-in：关闭中的功能也复核其真实成员，全部查询共享一次原生 DEX 会话。 */
     private fun verifyOptionalAdapters(apk: File, loader: ClassLoader, report: JSONObject, file: File) {

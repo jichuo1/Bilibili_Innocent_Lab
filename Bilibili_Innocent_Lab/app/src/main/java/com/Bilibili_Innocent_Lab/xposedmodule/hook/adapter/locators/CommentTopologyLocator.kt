@@ -16,6 +16,20 @@ import java.lang.reflect.Method
  */
 internal object CommentTopologyLocator {
 
+    internal fun isReplyMapper(method: Method, replyInfo: Class<*>, commentItem: Class<*>): Boolean =
+        method.isStatic && !method.isAbstract && !method.isSynthetic &&
+            method.returnType == commentItem && method.parameterTypes.firstOrNull() == replyInfo
+
+    internal fun selectMapperMethods(
+        replyInfo: Class<*>, commentItem: Class<*>, direct: Sequence<Method>, assisted: List<Method>
+    ): List<Method> {
+        val candidates = if (assisted.isEmpty()) direct else assisted.asSequence().filter {
+            isReplyMapper(it, replyInfo, commentItem)
+        }
+        return candidates.distinctBy(Method::toGenericString).sortedBy(Method::toGenericString)
+            .take(CommentTopologyPoints.MAX_MAPPER_METHODS + 1).toList()
+    }
+
     internal data class CommentTopologyLocateOutcome(
         val points: CommentTopologyPoints?,
         val failureDetail: String
@@ -70,12 +84,11 @@ internal object CommentTopologyLocator {
         locateWithDiagnostic(loader, hostVersionCode = hostVersionCode).points
 
     /**
-     * @param extraMapperOwners DEX 兜底补充的 mapper owner。它只扩大候选 owner 集合，不放宽
-     *   任何结构判定——所有候选仍走下面同一段过滤，避免兜底路径出现第二份判定规则。
+     * @param assistedMethods 经 DEX 调用关系确认的映射方法。只接受这些具体成员，避免将同类的其他重载加入缓存。
      */
     internal fun locateWithDiagnostic(
         loader: ClassLoader,
-        extraMapperOwners: List<Class<*>> = emptyList(),
+        assistedMethods: List<Method> = emptyList(),
         hostVersionCode: Int = 0
     ): CommentTopologyLocateOutcome {
         var stage = "reply-info-class"
@@ -93,7 +106,7 @@ internal object CommentTopologyLocator {
                 hostVersionCode > 0 -> listOfNotNull(VERIFIED_COMMENT_REPLY_MAPPERS[hostVersionCode])
                 else -> VERIFIED_COMMENT_REPLY_MAPPERS.values.distinct()
             }
-            val relocatedMappers = relocatedSpecs.mapNotNull { spec ->
+            val relocatedMappers = relocatedSpecs.asSequence().mapNotNull { spec ->
                 KavaMemberLookup.classOrNull(loader, spec.ownerClassName)?.let { owner ->
                     val parameters = listOf(
                         replyInfo.name,
@@ -111,24 +124,15 @@ internal object CommentTopologyLocator {
                     }.singleOrNull()
                 }
             }
-            val packageMappers = (
-                COMMENT_REPLY_MAPPER_CLASS_CANDIDATES.asSequence()
-                    .mapNotNull { KavaMemberLookup.classOrNull(loader, it) } +
-                    extraMapperOwners.asSequence()
-                )
+            val packageMappers = COMMENT_REPLY_MAPPER_CLASS_CANDIDATES.asSequence()
+                .mapNotNull { KavaMemberLookup.classOrNull(loader, it) }
                 .distinct()
                 .flatMap { mapperOwner ->
                     KavaMemberLookup.declaredMethods(mapperOwner, makeAccessible = true) { method ->
-                        method.isStatic && !method.isAbstract && !method.isSynthetic &&
-                            method.returnType == commentItem && method.parameterCount >= 1 &&
-                            method.parameterTypes.firstOrNull() == replyInfo
+                        isReplyMapper(method, replyInfo, commentItem)
                     }.asSequence()
                 }
-            val mapperMethods = (packageMappers + relocatedMappers)
-                .distinctBy(Method::toGenericString)
-                .sortedBy(Method::toGenericString)
-                .take(CommentTopologyPoints.MAX_MAPPER_METHODS + 1)
-                .toList()
+            val mapperMethods = selectMapperMethods(replyInfo, commentItem, packageMappers + relocatedMappers, assistedMethods)
             if (mapperMethods.isEmpty()) return@runCatching null
             if (mapperMethods.size > CommentTopologyPoints.MAX_MAPPER_METHODS) {
                 error("too-many-reply-mappers:${mapperMethods.size}")

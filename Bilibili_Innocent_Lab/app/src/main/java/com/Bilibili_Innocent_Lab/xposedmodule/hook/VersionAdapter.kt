@@ -2870,6 +2870,12 @@ object VersionAdapter {
 
     private val EMPTY_PAUSE_POINTS = MediaQualityAndPlayerLocator.EMPTY_PAUSE_POINTS
 
+    /** Resolve a cold plan against a fingerprinted archive without publishing a host cache. */
+    internal fun locateArchiveContracts(
+        context: Context, loader: ClassLoader, source: DexSourceFingerprint.Result,
+        versionCode: Int, fingerprint: String, flags: DexFeatureFlags
+    ): AdaptResult? = adapt(context, loader, flags, dexSource = source, vc = versionCode, hostFingerprint = fingerprint)
+
     /** 智能定位核心：对内置候选类做存在性验证 + 方法签名特征匹配。
      * 成员定位在内存中完成；NPatch 的原版 APK 来源只在后台工作线程准备只读快照。
      * 成功标准放宽：任一候选类存在即算成功——运行期注册有 classExists 双路径回退，
@@ -3843,23 +3849,23 @@ object VersionAdapter {
         val topologyAssist = when {
             topologyPlanned -> locateCommentTopologyMapperByDex(loader, dexAssist)
             directTopologyOutcome.points != null -> CommentTopologyDexAssist(
-                mapperOwners = emptyList(),
+                mapperMethods = emptyList(),
                 diagnostic = commentTopologyAssistDiagnostic(
                     AdaptState.NOT_APPLICABLE,
                     "not-required"
                 )
             )
             else -> CommentTopologyDexAssist(
-                mapperOwners = emptyList(),
+                mapperMethods = emptyList(),
                 diagnostic = AdaptAssistGate.skippedDiagnostic(AdaptAssistGate.Family.COMMENT_TOPOLOGY, commentTopologyEnabled,
                     assistHistory.diagnostic(AdaptAssistGate.Family.COMMENT_TOPOLOGY),
                     assistHistory.attempt(AdaptAssistGate.Family.COMMENT_TOPOLOGY))
             )
         }
-        val commentTopologyOutcome = if (topologyAssist.mapperOwners.isEmpty()) {
+        val commentTopologyOutcome = if (topologyAssist.mapperMethods.isEmpty()) {
             directTopologyOutcome
         } else {
-            locateCommentTopologyWithDiagnostic(loader, topologyAssist.mapperOwners, hostVersionCode = vc)
+            locateCommentTopologyWithDiagnostic(loader, topologyAssist.mapperMethods, hostVersionCode = vc)
         }
         val commentTopology = commentTopologyOutcome.points
             ?: if (topologyPlanned) null else assistHistory.commentTopology
@@ -4455,9 +4461,7 @@ object VersionAdapter {
         }
         val commentTopologyCandidateExists by lazy {
             commentFilterCandidateExists &&
-                KavaMemberLookup.hasClass(loader, CommentTopologyLocator.COMMENT_ITEM_CLASS) &&
-                (CommentTopologyLocator.COMMENT_REPLY_MAPPER_CLASS_CANDIDATES.any { KavaMemberLookup.hasClass(loader, it) } ||
-                    (hostVersionCode != null && CommentTopologyLocator.VERIFIED_COMMENT_REPLY_MAPPERS.containsKey(hostVersionCode)))
+                KavaMemberLookup.hasClass(loader, CommentTopologyLocator.COMMENT_ITEM_CLASS)
         }
         val commentSectionCandidateExists by lazy {
             CommentLocator.THESEUS_TAB_PAGER_SERVICE_CLASS_CANDIDATES.any { KavaMemberLookup.hasClass(loader, it) }
@@ -5106,7 +5110,7 @@ object VersionAdapter {
     }
 
     private data class CommentTopologyDexAssist(
-        val mapperOwners: List<Class<*>>,
+        val mapperMethods: List<Method>,
         val diagnostic: AdaptDiagnostic
     )
 
@@ -5132,18 +5136,18 @@ object VersionAdapter {
         dexAssist: DexAssistSession?
     ): CommentTopologyDexAssist {
         val session = dexAssist ?: return CommentTopologyDexAssist(
-            mapperOwners = emptyList(),
+            mapperMethods = emptyList(),
             diagnostic = commentTopologyAssistDiagnostic(AdaptState.MISSING, "no-dex-source")
         )
         val replyInfo = CommentLocator.COMMENT_REPLY_INFO_CLASS_CANDIDATES.asSequence()
             .mapNotNull { KavaMemberLookup.classOrNull(loader, it) }
             .firstOrNull() ?: return CommentTopologyDexAssist(
-            mapperOwners = emptyList(),
+            mapperMethods = emptyList(),
             diagnostic = commentTopologyAssistDiagnostic(AdaptState.MISSING, "reply-info-missing")
         )
         val commentItem = KavaMemberLookup.classOrNull(loader, CommentTopologyLocator.COMMENT_ITEM_CLASS)
             ?: return CommentTopologyDexAssist(
-                mapperOwners = emptyList(),
+                mapperMethods = emptyList(),
                 diagnostic = commentTopologyAssistDiagnostic(
                     AdaptState.MISSING,
                     "comment-item-missing"
@@ -5151,15 +5155,11 @@ object VersionAdapter {
             )
         return when (val result = session.result(DexAssistQuery.COMMENT_REPLY_MAPPER)) {
             is DexAssistResult.Candidates -> {
-                val verified = result.methods.filter { method ->
-                    method.isStatic && !method.isAbstract && !method.isSynthetic &&
-                        method.returnType == commentItem &&
-                        method.parameterTypes.firstOrNull() == replyInfo
-                }
+                val verified = result.methods.filter { CommentTopologyLocator.isReplyMapper(it, replyInfo, commentItem) }
                 val grouped = DexAssistCandidateSelector.selectSingleOwnerGroup(verified)
                 val owner = grouped.firstOrNull()?.declaringClass
                 CommentTopologyDexAssist(
-                    mapperOwners = listOfNotNull(owner),
+                    mapperMethods = grouped,
                     diagnostic = commentTopologyAssistDiagnostic(
                         state = if (owner != null) AdaptState.FOUND else AdaptState.MISSING,
                         detail = if (owner != null) {
@@ -5172,7 +5172,7 @@ object VersionAdapter {
             }
 
             is DexAssistResult.Unavailable -> CommentTopologyDexAssist(
-                mapperOwners = emptyList(),
+                mapperMethods = emptyList(),
                 diagnostic = commentTopologyAssistDiagnostic(
                     AdaptState.MISSING,
                     result.reason.name.lowercase()
@@ -5345,16 +5345,12 @@ object VersionAdapter {
     ): CommentTopologyPoints? =
         CommentTopologyLocator.locate(loader, hostVersionCode)
 
-    /**
-     * @param extraMapperOwners DEX 兜底补充的 mapper owner。它只扩大候选 owner 集合，不放宽
-     *   任何结构判定——所有候选仍走下面同一段过滤，避免兜底路径出现第二份判定规则。
-     */
     private fun locateCommentTopologyWithDiagnostic(
         loader: ClassLoader,
-        extraMapperOwners: List<Class<*>> = emptyList(),
+        assistedMethods: List<Method> = emptyList(),
         hostVersionCode: Int = 0
     ): CommentTopologyLocateOutcome =
-        CommentTopologyLocator.locateWithDiagnostic(loader, extraMapperOwners, hostVersionCode)
+        CommentTopologyLocator.locateWithDiagnostic(loader, assistedMethods, hostVersionCode)
 
     /**
      * 定位评论内容的公开 URL Map getter。8.90.2、9.1.0 与 9.9.0 均保留 getUrls/

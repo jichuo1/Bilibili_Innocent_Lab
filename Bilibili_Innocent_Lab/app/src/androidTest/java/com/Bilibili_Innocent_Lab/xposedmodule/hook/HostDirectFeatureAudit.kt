@@ -1,12 +1,17 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook
 
 import android.widget.TextView
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.HomeRecommendEarlyLoadAdapter
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.PlayerBufferLocator
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.PlayerSpeedSessionLocator
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex.DexMeguvizAssistEngine
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex.DexMeguvizQueries
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PegasusLoadMoreShape
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.matchesDetailPromotionRenderMethod
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.matchesDetailRelateAdRenderMethod
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup as Lookup
+import io.github.jichuo1.dexmeguviz.RuntimeMemberBinder
+import java.io.File
 import java.lang.reflect.Modifier
 import org.json.JSONArray
 import org.json.JSONObject
@@ -35,8 +40,48 @@ internal object HostDirectFeatureAudit {
         9190400 to Profile("rwq1", "mwq1", "d571", "dgt0")
     )
 
-    fun collect(loader: ClassLoader, direct: VersionAdapter.AdaptResult, version: Int): JSONObject {
-        val profile = profiles[version] ?: return JSONObject()
+    /** Bind every candidate from a complete DEX query before narrowing it by its ART roles. */
+    private fun discoverOwners(apk: File, loader: ClassLoader): Map<String, Result<List<Class<*>>>> =
+        DexMeguvizAssistEngine.withArchiveSnapshot(apk.path) { snapshot ->
+            val generation = Any()
+            val identity = snapshot.info().snapshotId
+            mapOf(
+                "onPrepared" to "(Ltv/danmaku/ijk/media/player/IMediaPlayer;)V",
+                "getUnderPlayer" to "()Lcom/bilibili/gripper/api/ad/biz/videodetail/underplayer/IAdUnderPlayer;"
+            ).mapValues { (name, prototype) -> runCatching {
+                // Offline owner inventory can exceed the narrower production per-feature candidate budget.
+                val rule = JSONObject(String(DexMeguvizQueries.methodByNameAndPrototype(name, prototype), Charsets.UTF_8))
+                    .put("max_results", 129)
+                val rows = snapshot.queryMethods(rule.toString().toByteArray(Charsets.UTF_8))
+                check(rows.snapshotId == identity && rows.executionStatus == 0 && rows.reason != 4 &&
+                    rows.unknownRows == 0L && rows.visitedMethods == rows.totalMethods && rows.candidateCount() <= 128) {
+                    "incomplete candidate query: $name"
+                }
+                (0 until rows.candidateCount()).map { rows.candidate(it).owner }.distinct().map { owner ->
+                    val bound = RuntimeMemberBinder.bindOwnerDescriptor(loader, generation, owner)
+                    check(bound.status == RuntimeMemberBinder.Status.OWNER_ONLY) { "unbound candidate: $name" }
+                    requireNotNull(bound.declaringClass)
+                }
+            } }
+        }
+
+    fun collect(loader: ClassLoader, direct: VersionAdapter.AdaptResult, version: Int, archive: File?): JSONObject {
+        val profile = profiles[version]
+        if (profile == null && archive == null) return JSONObject()
+        val owners by lazy { discoverOwners(requireNotNull(archive), loader) }
+        val prepared by lazy {
+            val point = requireNotNull(PlayerSpeedSessionLocator.prepared(loader))
+            val candidates = if (profile == null) owners.getValue("onPrepared").getOrThrow()
+                else listOf(requireNotNull(Lookup.classOrNull(loader, profile.preparedListener)))
+            candidates.filter { point.listener.isAssignableFrom(it) && !Modifier.isAbstract(it.modifiers) }
+                .mapNotNull { listener ->
+                    val field = Lookup.declaredFields(listener) {
+                        !Modifier.isStatic(it.modifiers) && point.core.isAssignableFrom(it.type) &&
+                            !Modifier.isAbstract(it.type.modifiers)
+                    }.singleOrNull() ?: return@mapNotNull null
+                    listener to field.type
+                }.single().also { (_, core) -> if (profile != null) check(core.name == profile.core) }
+        }
         val results = JSONObject()
         val registry = HookPointRegistry(loader)
         fun checkMembers(id: String, scope: String, resolve: () -> List<String>) {
@@ -56,20 +101,26 @@ internal object HostDirectFeatureAudit {
         checkMembers("free_copy_description_enabled", "direct-hook-members") {
             val view = requireNotNull(Lookup.classOrNull(loader,
                 "tv.danmaku.bili.videopage.common.widget.view.ExpandableTextView"))
-            val service = requireNotNull(Lookup.classOrNull(loader,
-                "com.bilibili.ship.theseus.ugc.intro.ugcheadline.UgcHeadlineService\$b"))
-            listOf(
-                requireNotNull(registry.resolveExact("audit.free_copy.description.text", view, "setText",
-                    CharSequence::class.java, TextView.BufferType::class.java)),
-                requireNotNull(registry.resolveExact("audit.free_copy.description.copy", service, "c",
-                    String::class.java, Boolean::class.javaPrimitiveType!!))
-            ).map { method ->
+            val headline = requireNotNull(Lookup.classOrNull(loader,
+                "com.bilibili.ship.theseus.ugc.intro.ugcheadline.UgcHeadlineService"))
+            val copies = headline.declaredClasses.flatMap { owner ->
+                Lookup.declaredMethods(owner) { method ->
+                    !Modifier.isStatic(method.modifiers) && !method.isBridge && method.returnType == Void.TYPE &&
+                        method.parameterTypes.toSet() == setOf(String::class.java, Boolean::class.javaPrimitiveType) &&
+                        method.parameterCount == 2
+                }.takeIf { it.size in 1..2 }.orEmpty()
+            }
+            check(copies.isNotEmpty())
+            (listOf(requireNotNull(registry.resolveExact("audit.free_copy.description.text", view, "setText",
+                CharSequence::class.java, TextView.BufferType::class.java))) + copies).map { method ->
                 check(method.returnType == Void.TYPE && !Modifier.isStatic(method.modifiers))
                 method.toGenericString()
             }
         }
         checkMembers("home_recommend_early_load", "actual-pegasus-watcher-shape") {
-            val watcher = requireNotNull(Lookup.classOrNull(loader, profile.earlyLoadListener))
+            val watcher = requireNotNull(if (profile == null)
+                HomeRecommendEarlyLoadAdapter.resolve(loader, direct.homeRecommendEarlyLoadListener)
+                else Lookup.classOrNull(loader, profile.earlyLoadListener))
             val scroll = requireNotNull(Lookup.classOrNull(loader, "$RECYCLER\$OnScrollListener"))
             val attach = requireNotNull(Lookup.classOrNull(loader, "$RECYCLER\$OnChildAttachStateChangeListener"))
             val function = requireNotNull(Lookup.classOrNull(loader, "kotlin.jvm.functions.Function0"))
@@ -79,8 +130,7 @@ internal object HostDirectFeatureAudit {
         }
         checkMembers("player_default_speed_percent", "deferred-prepared-members") {
             val point = requireNotNull(PlayerSpeedSessionLocator.prepared(loader))
-            val listener = requireNotNull(Lookup.classOrNull(loader, profile.preparedListener))
-            val core = requireNotNull(Lookup.classOrNull(loader, profile.core))
+            val (listener, core) = prepared
             check(point.listener.isAssignableFrom(listener) && point.core.isAssignableFrom(core))
             val field = Lookup.declaredFields(listener) {
                 !Modifier.isStatic(it.modifiers) && point.core.isAssignableFrom(it.type)
@@ -98,10 +148,9 @@ internal object HostDirectFeatureAudit {
         checkMembers("player_buffer_strategy", "deferred-default-and-decorated-creator-members") {
             val point = requireNotNull(PlayerBufferLocator.resolve(loader))
             check(point.creatorCount == 3)
-            listOf(profile.core, DECORATED_CORE).flatMap { name ->
-                val core = requireNotNull(Lookup.classOrNull(loader, name))
+            listOf(prepared.second, requireNotNull(Lookup.classOrNull(loader, DECORATED_CORE))).flatMap { core ->
                 val methods = PlayerBufferLocator.currentCreationMethods(core, point)
-                check(methods.map { it.autoStartIndex } == listOf(null, 1, 2)) { "unresolved creator: $name" }
+                check(methods.map { it.autoStartIndex } == listOf(null, 1, 2)) { "unresolved creator: ${core.name}" }
                 methods.map { it.method.toGenericString() }
             }
         }
@@ -109,9 +158,9 @@ internal object HostDirectFeatureAudit {
 
         val provider by lazy {
             val contract = requireNotNull(Lookup.classOrNull(loader, "com.bilibili.gripper.api.ad.biz.GAdVideoDetail"))
-            requireNotNull(Lookup.classOrNull(loader, profile.detailProvider)).also {
-                check(contract.isAssignableFrom(it))
-            }
+            val candidates = if (profile == null) owners.getValue("getUnderPlayer").getOrThrow()
+                else listOf(requireNotNull(Lookup.classOrNull(loader, profile.detailProvider)))
+            candidates.single { contract.isAssignableFrom(it) && !Modifier.isAbstract(it.modifiers) }
         }
         val promotionMembers by lazy {
             val api = requireNotNull(Lookup.classOrNull(loader, AD_UNDER + "IAdUnderPlayer"))
@@ -120,8 +169,7 @@ internal object HostDirectFeatureAudit {
             val config = requireNotNull(Lookup.classOrNull(loader, AD_UNDER + "AdUpperConfig"))
             val getter = requireNotNull(Lookup.methodOrNull(provider, "getUnderPlayer"))
             check(getter.returnType == api && !Modifier.isStatic(getter.modifiers))
-            val renderer = requireNotNull(Lookup.classOrNull(loader, profile.detailProvider + "\$e"))
-            check(api.isAssignableFrom(renderer))
+            val renderer = provider.declaredClasses.single { api.isAssignableFrom(it) && !Modifier.isAbstract(it.modifiers) }
             getter to Lookup.declaredMethods(renderer) {
                 !Modifier.isAbstract(it.modifiers) && !Modifier.isStatic(it.modifiers) &&
                     matchesDetailPromotionRenderMethod(it, callback, bridge, config)
@@ -142,8 +190,7 @@ internal object HostDirectFeatureAudit {
             val api = requireNotNull(Lookup.classOrNull(loader, AD_DETAIL + "relate.IAdVideoRelate"))
             val getter = requireNotNull(Lookup.methodOrNull(provider, "getRelate"))
             check(getter.returnType == api && !Modifier.isStatic(getter.modifiers))
-            val renderer = requireNotNull(Lookup.classOrNull(loader, profile.detailProvider + "\$d"))
-            check(api.isAssignableFrom(renderer))
+            val renderer = provider.declaredClasses.single { api.isAssignableFrom(it) && !Modifier.isAbstract(it.modifiers) }
             val method = Lookup.declaredMethods(renderer, predicate = ::matchesDetailRelateAdRenderMethod).single()
             listOf(getter.toGenericString(), method.toGenericString())
         }

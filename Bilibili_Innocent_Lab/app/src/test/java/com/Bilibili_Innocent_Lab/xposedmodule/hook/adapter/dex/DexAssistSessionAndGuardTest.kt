@@ -1,5 +1,6 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex
 
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.locators.CommentTopologyLocator
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -9,6 +10,27 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 class DexAssistSessionAndGuardTest {
+
+    @Test
+    fun graphEvidenceKeepsOnlyTheProvenReplyMapper() {
+        val type = String::class.java
+        val owner = RelocatedMapper::class.java
+        val mapper = owner.getDeclaredMethod("convert", type)
+        val unrelated = owner.getDeclaredMethod("preview", type)
+        val wrongType = owner.getDeclaredMethod("count", type)
+        assertEquals(setOf(mapper, unrelated), CommentTopologyLocator.selectMapperMethods(
+            type, type, sequenceOf(mapper, unrelated), emptyList()
+        ).toSet())
+        assertEquals(listOf(mapper), CommentTopologyLocator.selectMapperMethods(
+            type, type, sequence { error("Graph evidence must not rescan its owner") }, listOf(mapper, wrongType, mapper)
+        ))
+    }
+
+    private object RelocatedMapper {
+        @JvmStatic fun convert(reply: String): String = reply
+        @JvmStatic fun preview(reply: String): String = reply
+        @JvmStatic fun count(reply: String): Int = reply.length
+    }
 
     @Rule
     @JvmField
