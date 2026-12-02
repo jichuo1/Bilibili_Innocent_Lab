@@ -19,6 +19,8 @@ import android.widget.ImageView
 import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ActivityScenario
+import androidx.test.espresso.UiController
+import androidx.test.espresso.ViewAction
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.Espresso.pressBack
 import androidx.test.espresso.action.ViewActions.click as espressoClick
@@ -360,15 +362,16 @@ class PluginGroupLayoutInstrumentedTest {
             step(scenario, "Ungrouped or installed member unavailable") { root ->
                 val page = root.findViewById<View>(R.id.plugin_groups_content)?.takeIf { it.isShown } ?: return@step false
                 val member = visibleText(page, firstName) ?: return@step false
+                if (!acceptsPanelTouch(member)) return@step false
                 click(member)
                 true
             }
         }
         ActivityScenario.launch(PluginManagerActivity::class.java).use { scenario ->
             openMemberMenu(scenario)
-            onView(allOf(withText(R.string.plugin_groups_create), isClickable())).inRoot(isDialog()).perform(espressoClick())
+            onView(allOf(withText(R.string.plugin_groups_create), isClickable())).inRoot(isDialog()).perform(settledPanelClick)
             onView(withHint(R.string.plugin_groups_name)).inRoot(isDialog()).perform(replaceText(groupName), closeSoftKeyboard())
-            onView(allOf(withText(R.string.plugin_groups_save), isClickable())).inRoot(isDialog()).perform(espressoClick())
+            onView(allOf(withText(R.string.plugin_groups_save), isClickable())).inRoot(isDialog()).perform(settledPanelClick)
             waitFor("Creating a destination did not move the member") {
                 groups.readGroups().singleOrNull()?.let { it.name == groupName && it.pluginIds == listOf(firstId) } == true
             }
@@ -379,10 +382,31 @@ class PluginGroupLayoutInstrumentedTest {
         assertTrue(groups.movePlugin(secondId, group.id))
         ActivityScenario.launch(PluginManagerActivity::class.java).use { scenario ->
             openMemberMenu(scenario)
-            onView(allOf(withText(R.string.plugin_groups_move_down), isClickable())).inRoot(isDialog()).perform(espressoClick())
-            waitFor("Moving down did not reach the next visible member") {
-                groups.readGroups().single().pluginIds == listOf(missingId, secondId, firstId)
+            onView(allOf(withText(R.string.plugin_groups_move_down), isClickable())).inRoot(isDialog()).perform(settledPanelClick)
+            step(scenario, "The move menu did not close after clicking Move down") { it.hasWindowFocus() }
+            waitFor("The dismissed move action did not update the stored group") {
+                groups.readGroups().single().pluginIds != listOf(firstId, missingId, secondId)
             }
+            assertEquals(listOf(missingId, secondId, firstId), groups.readGroups().single().pluginIds)
+        }
+    }
+
+    private fun acceptsPanelTouch(view: View): Boolean = view.hasWindowFocus() && view.isLaidOut &&
+        generateSequence(view) { it.parent as? View }.none { it is IconAnchoredMotionLayer && it.blockInteraction }
+
+    private val settledPanelClick = object : ViewAction {
+        private val tap = espressoClick()
+        override fun getConstraints() = tap.constraints
+        override fun getDescription() = "Tap once after the anchored panel accepts touch"
+        override fun perform(uiController: UiController, view: View) {
+            val deadline = SystemClock.elapsedRealtime() + 12_000L
+            while (!acceptsPanelTouch(view)) {
+                check(view.isAttachedToWindow && SystemClock.elapsedRealtime() < deadline) {
+                    "The control did not settle into an interactive panel"
+                }
+                uiController.loopMainThreadForAtLeast(16L)
+            }
+            tap.perform(uiController, view)
         }
     }
 
