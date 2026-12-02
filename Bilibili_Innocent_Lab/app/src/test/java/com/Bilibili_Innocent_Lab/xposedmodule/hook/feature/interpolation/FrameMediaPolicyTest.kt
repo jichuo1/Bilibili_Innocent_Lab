@@ -282,7 +282,7 @@ class FrameMediaPolicyTest {
             audio = Audio("audio/mp4a-latm", AudioOutput.PCM, Evidence.NO, Evidence.NO),
             outputWidth = 1920,
             outputHeight = 1080,
-            initialStandard = Standard.BT709
+            initialColorStandard = 1
         )
         assertEquals(FrameQcomBridge.RuntimeEligibility.MediaRejected(Reason.UNSUPPORTED_BIT_DEPTH), elig)
     }
@@ -313,19 +313,19 @@ class FrameMediaPolicyTest {
 
         val audio = Audio("audio/mp4a-latm", AudioOutput.PCM, Evidence.NO, Evidence.NO)
         val sec = FrameQcomBridge.evaluateRuntimeEligibility(
-            FrameStatus.Backend.QCOM, 1920, 1080, base, null, base, audio, 1920, 1080, Standard.BT709,
+            FrameStatus.Backend.QCOM, 1920, 1080, base, null, base, audio, 1920, 1080, 1,
             secureDecoder = true
         )
         assertEquals(FrameQcomBridge.RuntimeEligibility.MediaRejected(Reason.SECURE_DECODER), sec)
 
         val tun = FrameQcomBridge.evaluateRuntimeEligibility(
-            FrameStatus.Backend.RIFE, 1920, 1080, base, null, base, audio, 1920, 1080, Standard.BT709,
+            FrameStatus.Backend.RIFE, 1920, 1080, base, null, base, audio, 1920, 1080, 1,
             tunneled = true
         )
         assertEquals(FrameQcomBridge.RuntimeEligibility.MediaRejected(Reason.VIDEO_TUNNELED), tun)
 
         val prot = FrameQcomBridge.evaluateRuntimeEligibility(
-            FrameStatus.Backend.QCOM, 1920, 1080, base, null, base, audio, 1920, 1080, Standard.BT709,
+            FrameStatus.Backend.QCOM, 1920, 1080, base, null, base, audio, 1920, 1080, 1,
             protectedContent = true
         )
         assertEquals(FrameQcomBridge.RuntimeEligibility.MediaRejected(Reason.PROTECTED_CONTENT), prot)

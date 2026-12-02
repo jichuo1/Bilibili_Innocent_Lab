@@ -50,7 +50,7 @@ class FrameInterpolationEntryAndPolicyContractTest {
         assertTrue(ahb > qcom && rgb > ahb)
         assertTrue(open.before("FrameQcomBridge.createRife(").contains("attempt.claimRifeAhb(rife.ahbCandidateLoaded())"))
         assertTrue(open.before("rife.warmUp(").contains("return Result.Attached(qcom, \"qcom\")"))
-        assertTrue(open.contains("rife.warmUp(windowOnly = !attempt.rifeAhbTried && target != null && windowColor)"))
+        assertTrue(open.contains("rife.warmUp(windowOnly = !attempt.rifeAhbTried && target != null && windowColor != null)"))
         assertFalse(open.before("FrameQcomBridge.create(").contains("FrameInterpolationNative.prepare("))
 
         val forbidden = listOf(
@@ -245,11 +245,14 @@ class FrameInterpolationEntryAndPolicyContractTest {
         assertFalse(rifeArgs.contains("merged"))
 
         val createFn = qcom.after("fun create(").before("fun createRife(")
-        assertTrue(createFn.contains("!supportsQcomColorStandard(initialColorStandard)"))
+        assertTrue(createFn.contains("!supportsSdrWindowColorStandard(initialColorStandard)"))
         assertFalse(createFn.contains("COLOR_STANDARD_BT709"))
 
         val captureFn = qcom.after("private fun capture(").before("private val pollTask")
-        assertTrue(captureFn.contains("is RuntimeEligibility.MediaRejected -> { fail(\"media:\${check.reason}\", FrameStatus.Reason.MEDIA)"))
+        assertTrue(qcom.after("override fun onPublished()").before("private fun openBackend(")
+            .contains("fail(\"window_size\")"))
+        assertTrue(captureFn.contains("fail(\"window_size\")"))
+        assertTrue(captureFn.contains("is RuntimeEligibility.MediaRejected -> { fail(\"media:\${check.reason}\", FrameStatus.forMediaReason(check.reason))"))
         assertTrue(captureFn.contains("RuntimeEligibility.ColorChanged -> { fail(\"color_changed\"); return }"))
         assertTrue(captureFn.contains("RuntimeEligibility.SourceSizeChanged -> { fail(\"source_size\"); return }"))
     }

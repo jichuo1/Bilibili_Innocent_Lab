@@ -17,14 +17,17 @@ internal sealed interface FrameStatus {
         LOADING,
         /** 引擎不可用（模型缺失、原生库或能力测定失败）。 */
         ENGINE,
-        /** 加密、尺寸超出范围等不接管的视频。 */
+        /** 尺寸超出范围，或播放路径不适合插帧。 */
         FORMAT,
         /** 本机能力不足以处理此分辨率。 */
         CAPABILITY,
         /** 源帧率已达上限，或节奏不适合插帧。 */
         RATE,
-        /** HDR、受保护或色彩格式不受支持。 */
+        SPEED,
+        /** 已确认 HDR 或受保护内容。 */
         MEDIA,
+        /** 色彩信息不足，或色域、位深不受支持。 */
+        COLOR,
         /** 设备温度过高。 */
         THERMAL,
         /** 播放中为保证流畅回到原生播放。 */
@@ -32,6 +35,16 @@ internal sealed interface FrameStatus {
     }
 
     companion object {
+        fun forMediaReason(reason: FrameMediaPolicy.Reason): Reason = when (reason) {
+            FrameMediaPolicy.Reason.PROTECTED_CONTENT, FrameMediaPolicy.Reason.SECURE_DECODER,
+            FrameMediaPolicy.Reason.DOLBY_VISION, FrameMediaPolicy.Reason.HDR_DYNAMIC, FrameMediaPolicy.Reason.HDR_PQ,
+            FrameMediaPolicy.Reason.HDR_HLG, FrameMediaPolicy.Reason.HDR_METADATA -> Reason.MEDIA
+            FrameMediaPolicy.Reason.UNKNOWN_COLOR, FrameMediaPolicy.Reason.WIDE_COLOR,
+            FrameMediaPolicy.Reason.UNSUPPORTED_COLOR, FrameMediaPolicy.Reason.UNKNOWN_BIT_DEPTH,
+            FrameMediaPolicy.Reason.UNSUPPORTED_BIT_DEPTH -> Reason.COLOR
+            else -> Reason.FORMAT
+        }
+
         fun text(status: FrameStatus, messages: InjectedUiMessages): String = when (status) {
             is Active -> {
                 val rate = status.sourceFps?.let { messages.frameStatusActive.format(Locale.ROOT, fps(it), status.targetFps) }
@@ -44,6 +57,8 @@ internal sealed interface FrameStatus {
                 Reason.FORMAT -> messages.frameReasonFormat
                 Reason.CAPABILITY -> messages.frameReasonCapability
                 Reason.RATE -> messages.frameReasonRate
+                Reason.SPEED -> messages.frameReasonSpeed
+                Reason.COLOR -> messages.frameReasonColor
                 Reason.MEDIA -> messages.frameReasonMedia
                 Reason.THERMAL -> messages.frameReasonThermal
                 Reason.FALLBACK -> messages.frameReasonFallback

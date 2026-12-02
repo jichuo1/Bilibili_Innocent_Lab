@@ -29,7 +29,7 @@ internal class FrameQcomBridge private constructor(
     private val source: FrameHostMediaSignals.Values,
     private val mode: FrameStatus.Backend,
     private val bypassFrameBudget: Boolean,
-    private val initialStandard: FrameMediaPolicy.Standard,
+    private val initialColorStandard: Int?,
     private val protectedContent: Boolean,
     private val secureDecoder: Boolean,
     private val tunneled: Boolean,
@@ -165,7 +165,7 @@ internal class FrameQcomBridge private constructor(
                 if (egl.connected) return@guarded
                 egl.connect(display, targetFps)
                 if (egl.width != preparedWidth || egl.height != preparedHeight) {
-                    if (mode == FrameStatus.Backend.RIFE) { fail("window_size_changed"); return@guarded }
+                    if (mode == FrameStatus.Backend.RIFE) { fail("window_size"); return@guarded }
                     // The public window backend draws at its configured extent. Sample OES directly
                     // into that extent so a smaller playback surface gets the complete image.
                     check(validExtent(egl.width, egl.height))
@@ -251,7 +251,7 @@ internal class FrameQcomBridge private constructor(
             nextPolicyCheck = now + 1_000_000_000L
             when (val check = checkRuntimeEligibility()) {
                 RuntimeEligibility.Eligible -> Unit
-                is RuntimeEligibility.MediaRejected -> { fail("media:${check.reason}", FrameStatus.Reason.MEDIA); return }
+                is RuntimeEligibility.MediaRejected -> { fail("media:${check.reason}", FrameStatus.forMediaReason(check.reason)); return }
                 RuntimeEligibility.ColorChanged -> { fail("color_changed"); return }
                 RuntimeEligibility.SourceSizeChanged -> { fail("source_size"); return }
                 RuntimeEligibility.DecoderUnavailable -> { fail("decoder_gone"); return }
@@ -468,7 +468,7 @@ internal class FrameQcomBridge private constructor(
             audio = host.audio(),
             outputWidth = extent(MediaFormat.KEY_WIDTH, "crop-left", "crop-right", sourceWidth),
             outputHeight = extent(MediaFormat.KEY_HEIGHT, "crop-top", "crop-bottom", sourceHeight),
-            initialStandard = initialStandard,
+            initialColorStandard = initialColorStandard,
             protectedContent = protectedContent,
             secureDecoder = secureDecoder,
             tunneled = tunneled,
@@ -657,10 +657,8 @@ internal class FrameQcomBridge private constructor(
             return invoke(true, false) to false
         }
 
-        internal fun supportsQcomColorStandard(colorStandard: Int?): Boolean =
-            colorStandard == MediaFormat.COLOR_STANDARD_BT709 ||
-                colorStandard == MediaFormat.COLOR_STANDARD_BT601_PAL ||
-                colorStandard == MediaFormat.COLOR_STANDARD_BT601_NTSC
+        internal fun supportsSdrWindowColorStandard(colorStandard: Int?): Boolean =
+            FrameHostMediaSignals.windowColorCode(colorStandard) != null
 
         internal fun evaluateRuntimeEligibility(
             mode: FrameStatus.Backend,
@@ -672,7 +670,7 @@ internal class FrameQcomBridge private constructor(
             audio: FrameMediaPolicy.Audio,
             outputWidth: Int,
             outputHeight: Int,
-            initialStandard: FrameMediaPolicy.Standard,
+            initialColorStandard: Int?,
             protectedContent: Boolean = false,
             secureDecoder: Boolean = false,
             tunneled: Boolean = false,
@@ -694,7 +692,7 @@ internal class FrameQcomBridge private constructor(
             val decision = FrameMediaPolicy.evaluate(FrameMediaPolicy.Snapshot(
                 sourceWidth, sourceHeight, signal, decoded,
                 FrameMediaPolicy.Capture.VERIFIED_SDR_RGB8, evidence(isProtected),
-                evidence(isSecure), evidence(isTunneled), audio
+                evidence(isSecure), evidence(isTunneled), audio, codecInput = input?.let { FrameHostMediaSignals.signal(it) }
             ))
             if (!decision.eligible) return RuntimeEligibility.MediaRejected(decision.reason)
             if (mode == FrameStatus.Backend.QCOM) {
@@ -702,7 +700,7 @@ internal class FrameQcomBridge private constructor(
                     FrameHostMediaSignals.converterStandard(decoded.standard) == null) {
                     return RuntimeEligibility.MediaRejected(FrameMediaPolicy.Reason.UNSUPPORTED_COLOR)
                 }
-            } else if (decoded.standard != signal.standard || decoded.standard != initialStandard) {
+            } else if (!supportsSdrWindowColorStandard(actual.colorStandard) || actual.colorStandard != initialColorStandard) {
                 return RuntimeEligibility.ColorChanged
             }
             if (outputWidth != sourceWidth || outputHeight != sourceHeight) {
@@ -739,9 +737,6 @@ internal class FrameQcomBridge private constructor(
                    targetFps: Int, source: FrameHostMediaSignals.Values, host: FrameCaptureBridge.Host,
                    isCurrent: () -> Boolean, attach: (Surface) -> Boolean,
                    initialColorStandard: Int? = source.colorStandard,
-                   initialStandard: FrameMediaPolicy.Standard = FrameHostMediaSignals.signal(
-                       FrameHostMediaSignals.Values(colorStandard = initialColorStandard)
-                   ).standard,
                    bypassFrameBudget: Boolean = false,
                    protectedContent: Boolean = false,
                    secureDecoder: Boolean = false,
@@ -753,10 +748,10 @@ internal class FrameQcomBridge private constructor(
             val isTunneled = tunneled || FrameHostMediaSignals.hasTunneledSignal(source)
             if (qcomUnavailable.get() || isProtected || isSecure || isTunneled || !validExtent(width, height) ||
                 !display.isValid || !sourceFps.isFinite() || targetFps !in 24..240 ||
-                abs(sourceFps * 2 - targetFps) > 2.1 || !supportsQcomColorStandard(initialColorStandard) ||
+                abs(sourceFps * 2 - targetFps) > 2.1 || !supportsSdrWindowColorStandard(initialColorStandard) ||
                 !ownersReady()) return null
             val bridge = FrameQcomBridge(codec, width, height, sourceFps, targetFps, source, FrameStatus.Backend.QCOM,
-                bypassFrameBudget, initialStandard, isProtected, isSecure, isTunneled, null,
+                bypassFrameBudget, initialColorStandard, isProtected, isSecure, isTunneled, null,
                 Playback(display, host, isCurrent, attach, onBackendFailed))
             return if (bridge.start()) bridge else null
         }
@@ -765,7 +760,7 @@ internal class FrameQcomBridge private constructor(
                        targetFps: Int, source: FrameHostMediaSignals.Values, host: FrameCaptureBridge.Host,
                        isCurrent: () -> Boolean, attach: (Surface) -> Boolean,
                        openBackend: (Int, Int) -> PluginFrameWindowBackend?,
-                       initialStandard: FrameMediaPolicy.Standard = FrameHostMediaSignals.signal(source).standard,
+                       initialColorStandard: Int? = source.colorStandard,
                        bypassFrameBudget: Boolean = false,
                        protectedContent: Boolean = false,
                        secureDecoder: Boolean = false,
@@ -779,7 +774,7 @@ internal class FrameQcomBridge private constructor(
                 !sourceFps.isFinite() || targetFps !in 24..240 ||
                 abs(sourceFps * 2 - targetFps) > 2.1 || !ownersReady()) return null
             val bridge = FrameQcomBridge(codec, width, height, sourceFps, targetFps, source, FrameStatus.Backend.RIFE,
-                bypassFrameBudget, initialStandard, isProtected, isSecure, isTunneled, openBackend,
+                bypassFrameBudget, initialColorStandard, isProtected, isSecure, isTunneled, openBackend,
                 Playback(display, host, isCurrent, attach, onBackendFailed))
             return if (bridge.start()) bridge else null
         }

@@ -1,5 +1,6 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation
 
+import android.media.MediaFormat
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameMediaPolicy.Evidence
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameMediaPolicy.Range
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameMediaPolicy.Signal
@@ -37,17 +38,20 @@ internal object FrameHostMediaSignals {
         val tunneledPlayback: Boolean = false,
         val cryptoAsync: Boolean = false
     ) {
+        // Android uses zero for unspecified color aspects and for an unsupported transfer request.
+        private fun Int?.orColor(other: Int?) = this?.takeUnless { it == 0 } ?: other?.takeUnless { it == 0 }
+
         fun fillFrom(other: Values) = Values(
             mime = mime ?: other.mime,
-            colorStandard = colorStandard ?: other.colorStandard,
-            colorTransfer = colorTransfer ?: other.colorTransfer,
-            colorRange = colorRange ?: other.colorRange,
+            colorStandard = colorStandard.orColor(other.colorStandard),
+            colorTransfer = colorTransfer.orColor(other.colorTransfer),
+            colorRange = colorRange.orColor(other.colorRange),
             hdrStaticInfo = hdrStaticInfo || other.hdrStaticInfo,
             hdr10PlusInfo = hdr10PlusInfo || other.hdr10PlusInfo,
             profile = profile ?: other.profile,
             codecs = codecs ?: other.codecs,
             colorFormat = colorFormat ?: other.colorFormat,
-            colorTransferRequest = colorTransferRequest ?: other.colorTransferRequest,
+            colorTransferRequest = colorTransferRequest.orColor(other.colorTransferRequest),
             securePlayback = securePlayback || other.securePlayback,
             tunneledPlayback = tunneledPlayback || other.tunneledPlayback,
             cryptoAsync = cryptoAsync || other.cryptoAsync
@@ -55,11 +59,15 @@ internal object FrameHostMediaSignals {
     }
 
     fun signal(values: Values, decodedBitDepth: Int? = null): Signal {
-        val effectiveTransfer = if (values.colorTransferRequest != null && values.colorTransferRequest != 3) {
-            values.colorTransferRequest
-        } else {
-            values.colorTransfer
+        val effectiveTransfer = when {
+            values.colorTransfer == 6 || values.colorTransfer == 7 -> values.colorTransfer
+            values.colorTransferRequest != null && values.colorTransferRequest != 0 && values.colorTransferRequest != 3 ->
+                values.colorTransferRequest
+            else -> values.colorTransfer
         }
+        // A decoded RGB8 surface does not cancel a positive high-bit-depth source/profile.
+        val depth = maxOf(decodedBitDepth ?: 0, colorFormatBitDepth(values.colorFormat) ?: 0,
+            bitDepth(values.mime, values.profile) ?: 0).takeIf { it > 0 }
         return Signal(
             mime = values.mime,
             codecs = values.codecs,
@@ -75,7 +83,7 @@ internal object FrameHostMediaSignals {
                 1 -> Standard.BT709
                 2, 4 -> Standard.BT601
                 6 -> Standard.BT2020
-                null -> Standard.UNKNOWN
+                null, 0 -> Standard.UNKNOWN
                 else -> Standard.OTHER
             },
             range = when (values.colorRange) {
@@ -83,10 +91,18 @@ internal object FrameHostMediaSignals {
                 2 -> Range.LIMITED
                 else -> Range.UNKNOWN
             },
-            bitDepth = decodedBitDepth ?: colorFormatBitDepth(values.colorFormat) ?: bitDepth(values.mime, values.profile),
+            bitDepth = depth,
             hdrStatic = if (values.hdrStaticInfo) Evidence.YES else Evidence.NO,
             hdrDynamic = if (values.hdr10PlusInfo) Evidence.YES else Evidence.NO
         )
+    }
+
+    /** Android color standard to the H.273 primaries and matrix used by an SDR window. */
+    fun windowColorCode(colorStandard: Int?): Int? = when (colorStandard) {
+        MediaFormat.COLOR_STANDARD_BT709 -> 1
+        MediaFormat.COLOR_STANDARD_BT601_PAL -> 5
+        MediaFormat.COLOR_STANDARD_BT601_NTSC -> 6
+        else -> null
     }
 
     fun colorFormatBitDepth(colorFormat: Int?): Int? = when (colorFormat) {
@@ -103,12 +119,9 @@ internal object FrameHostMediaSignals {
      * 解码层本身为 10-bit 时，绝不能再硬编码为 8 bit 掩盖真实位深。
      */
     fun decodedBitDepth(decoded: Values, source: Values = Values()): Int {
-        colorFormatBitDepth(decoded.colorFormat)?.let { return it }
-        colorFormatBitDepth(source.colorFormat)?.let { return it }
-        val mime = decoded.mime ?: source.mime
-        val explicitDecoded = bitDepth(mime, decoded.profile)
-        if (explicitDecoded != null && explicitDecoded != 8) return explicitDecoded
-        return 8
+        val encodedMime = decoded.mime?.takeUnless { it == "video/raw" } ?: source.mime
+        return maxOf(8, colorFormatBitDepth(decoded.colorFormat) ?: 0,
+            colorFormatBitDepth(source.colorFormat) ?: 0, bitDepth(encodedMime, decoded.profile) ?: 0)
     }
 
     fun isCryptoAsyncFlag(configureFlags: Int): Boolean = (configureFlags and CRYPTO_ASYNC_FLAG) != 0

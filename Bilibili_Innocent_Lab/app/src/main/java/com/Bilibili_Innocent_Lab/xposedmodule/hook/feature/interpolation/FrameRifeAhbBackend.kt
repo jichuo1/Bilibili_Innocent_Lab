@@ -1,7 +1,6 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation
 
 import android.content.Context
-import android.media.MediaFormat
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ReflectAccess
 import com.bilab.plugin.api.spi.PluginAhbWindowRequest
 import com.bilab.plugin.api.spi.PluginFrameWindowBackend
@@ -43,22 +42,13 @@ internal object FrameRifeAhbBackend {
         outputHeight: Int,
         sourceFps: Float,
         targetFps: Int,
-        standard: FrameMediaPolicy.Standard,
+        androidColorStandard: Int,
         isCurrent: () -> Boolean = { true },
-        androidColorStandard: Int? = null,
         bypassFrameBudget: Boolean = false,
         context: Context? = null
     ): PluginFrameWindowBackend? {
         val engine = holder.windowEngine() ?: return null
-        val color = when (standard) {
-            FrameMediaPolicy.Standard.BT709 -> 1
-            FrameMediaPolicy.Standard.BT601 -> when (androidColorStandard) {
-                MediaFormat.COLOR_STANDARD_BT601_PAL -> 5
-                MediaFormat.COLOR_STANDARD_BT601_NTSC -> 6
-                else -> return null
-            }
-            else -> return null
-        }
+        val color = FrameHostMediaSignals.windowColorCode(androidColorStandard) ?: return null
         if (!sourceFps.isFinite() || sourceFps <= 0f || targetFps <= 0 || !isCurrent()) return null
         val sizes = holder.windowPixelBudgets().mapNotNull { pixels ->
             FrameProcessingSize.fit(

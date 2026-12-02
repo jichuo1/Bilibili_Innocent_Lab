@@ -54,6 +54,7 @@ internal class FramePlaybackRoutes(
             private set
         @Volatile var displayLimitHz: Float? = null
             internal set
+        private var consecutiveRifeReopens = 0
         private var consecutiveQcomResizes = 0
         private var mediaWaitAttempts = 0
         @Volatile var mediaRetryDelayMs = 0L
@@ -88,6 +89,13 @@ internal class FramePlaybackRoutes(
             }
             if (allowRifeFallback) rifeOnly = true
             return false
+        }
+
+        /** A window replacement or a new SDR matrix needs a fresh AHB session on the same decoder. */
+        @Synchronized fun retireRifeWindow(reason: String, hadMidpoint: Boolean) {
+            if (reason != "window_size" && reason != "color_changed") return
+            consecutiveRifeReopens = if (hadMidpoint) 0 else consecutiveRifeReopens + 1
+            if (consecutiveRifeReopens <= MAX_ZERO_MIDPOINT_RESIZES) rifeAhbTried = false
         }
 
         /** The attach worker is the sole claimant. A restored codec keeps this attempt on retarget. */
@@ -125,7 +133,7 @@ internal class FramePlaybackRoutes(
         val isTunneled = FrameHostMediaSignals.hasTunneledSignal(merged)
         if (isProtected || isSecureDecoder || isTunneled) {
             host.log("route.native", "media=protected=$isProtected:secure=$isSecureDecoder:tunneled=$isTunneled")
-            host.onStatus(FrameStatus.Inactive(FrameStatus.Reason.MEDIA))
+            host.onStatus(FrameStatus.Inactive(if (isProtected || isSecureDecoder) FrameStatus.Reason.MEDIA else FrameStatus.Reason.FORMAT))
             return Result.Original
         }
         fun evidence(value: Boolean) = if (value) FrameMediaPolicy.Evidence.YES else FrameMediaPolicy.Evidence.NO
@@ -136,11 +144,11 @@ internal class FramePlaybackRoutes(
         )
         val decision = FrameMediaPolicy.evaluate(FrameMediaPolicy.Snapshot(width, height, signal, decodedSignal,
             FrameMediaPolicy.Capture.VERIFIED_SDR_RGB8, evidence(isProtected), evidence(isSecureDecoder),
-            evidence(isTunneled), host.audio()))
+            evidence(isTunneled), host.audio(), codecInput = input?.let { FrameHostMediaSignals.signal(it) }))
         if (!decision.eligible) {
             if (attempt.waitForMedia(decision.reason)) return Result.WaitForMedia
             host.log("route.native", "media=${decision.reason}")
-            host.onStatus(FrameStatus.Inactive(FrameStatus.Reason.MEDIA))
+            host.onStatus(FrameStatus.Inactive(FrameStatus.forMediaReason(decision.reason)))
             return Result.Original
         }
 
@@ -157,7 +165,7 @@ internal class FramePlaybackRoutes(
             val qcomColor = qcomColorEligible(signal, decodedSignal)
             if (target != null && qcomColor && isCurrent()) {
                 val qcom = FrameQcomBridge.create(codec, display, width, height, fps, target, source, host, isCurrent,
-                    attach, initialColorStandard = merged.colorStandard, initialStandard = signal.standard,
+                    attach, initialColorStandard = merged.colorStandard,
                     bypassFrameBudget = strategy.bypassFrameBudget,
                     protectedContent = isProtected, secureDecoder = isSecureDecoder, tunneled = isTunneled) { reason, hadMidpoint ->
                     val retryQcom = attempt.retireQcom(reason, hadMidpoint, allowRifeFallback = strategy.allowsRife)
@@ -185,30 +193,32 @@ internal class FramePlaybackRoutes(
         if (!isCurrent() || !strategy.allowsRife) return Result.Original
         // A model can be ready before RGB capability measurement finishes. AHB proves its own
         // Vulkan interop, pixel extent and pair-to-draw budget on the actual EGL owner.
-        val windowColor = signal.standard == decodedSignal.standard && signal.standard in SDR_WINDOW_STANDARDS
-        if (attempt.claimRifeAhb(rife.ahbCandidateLoaded())) {
-            if (target != null && windowColor) {
-                val window = FrameQcomBridge.createRife(codec, display, width, height, fps, target, source,
-                    host, isCurrent, attach, { outputWidth, outputHeight ->
-                        FrameRifeAhbBackend.open(rife, width, height, outputWidth, outputHeight, fps, target, signal.standard,
-                            isCurrent, androidColorStandard = merged.colorStandard ?: decoded.colorStandard,
-                            bypassFrameBudget = strategy.bypassFrameBudget)
-                    }, initialStandard = signal.standard, bypassFrameBudget = strategy.bypassFrameBudget,
-                    protectedContent = isProtected, secureDecoder = isSecureDecoder, tunneled = isTunneled) { _, _ -> onWindowFailed("rife-ahb") }
-                if (window != null) {
-                    if (window.awaitingRetirement) {
-                        host.log("route.retiring", "rife-ahb")
-                        return Result.Attached(window, "rife-ahb-retiring")
-                    }
-                    host.log("route.selected", "rife-ahb ${width}x${height} target=$target")
-                    return Result.Attached(window, "rife-ahb")
+        // The OES capture is decoder output. The compressed stream may use a different SDR matrix.
+        val windowColor = decoded.colorStandard?.takeIf(FrameQcomBridge::supportsSdrWindowColorStandard)
+        if (target != null && windowColor != null && attempt.claimRifeAhb(rife.ahbCandidateLoaded())) {
+            val window = FrameQcomBridge.createRife(codec, display, width, height, fps, target, source,
+                host, isCurrent, attach, { outputWidth, outputHeight ->
+                    FrameRifeAhbBackend.open(rife, width, height, outputWidth, outputHeight, fps, target,
+                        androidColorStandard = windowColor, isCurrent = isCurrent,
+                        bypassFrameBudget = strategy.bypassFrameBudget)
+                }, initialColorStandard = windowColor, bypassFrameBudget = strategy.bypassFrameBudget,
+                protectedContent = isProtected, secureDecoder = isSecureDecoder, tunneled = isTunneled) { reason, hadMidpoint ->
+                attempt.retireRifeWindow(reason, hadMidpoint)
+                onWindowFailed("rife-ahb")
+            }
+            if (window != null) {
+                if (window.awaitingRetirement) {
+                    host.log("route.retiring", "rife-ahb")
+                    return Result.Attached(window, "rife-ahb-retiring")
                 }
+                host.log("route.selected", "rife-ahb ${width}x${height} target=$target")
+                return Result.Attached(window, "rife-ahb")
             }
             host.log("route.fallback", "rife-rgb ${width}x${height}")
         }
         if (!isCurrent()) return Result.Original
         if (!rife.ready()) {
-            rife.warmUp(windowOnly = !attempt.rifeAhbTried && target != null && windowColor)
+            rife.warmUp(windowOnly = !attempt.rifeAhbTried && target != null && windowColor != null)
             rife.retryIfDue()
             return if (rife.state == FrameInterpolationEngineHolder.State.FAILED && !rife.recoveryPending()) {
                 host.onStatus(FrameStatus.Inactive(FrameStatus.Reason.ENGINE))
@@ -241,12 +251,13 @@ internal class FramePlaybackRoutes(
 
         internal fun forcedQcomRejectReason(target: Int?, qcomColor: Boolean): FrameStatus.Reason = when {
             target == null -> FrameStatus.Reason.RATE
-            !qcomColor -> FrameStatus.Reason.MEDIA
+            !qcomColor -> FrameStatus.Reason.COLOR
             else -> FrameStatus.Reason.ENGINE
         }
 
         internal fun forcedQcomFailureReason(reason: String): FrameStatus.Reason = when (reason) {
-            "speed", "cadence" -> FrameStatus.Reason.RATE
+            "speed" -> FrameStatus.Reason.SPEED
+            "cadence" -> FrameStatus.Reason.RATE
             "source_size" -> FrameStatus.Reason.FORMAT
             else -> FrameStatus.Reason.ENGINE
         }

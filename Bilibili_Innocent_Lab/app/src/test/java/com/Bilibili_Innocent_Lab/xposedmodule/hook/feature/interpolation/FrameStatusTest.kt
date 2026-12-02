@@ -24,7 +24,8 @@ class FrameStatusTest {
     }
 
     fun `inactive status names a user facing reason`() {
-        assertEquals("插帧未生效：视频帧率已达上限", FrameStatus.text(FrameStatus.Inactive(FrameStatus.Reason.RATE), chinese))
+        assertEquals("插帧未生效：当前视频帧率或帧间隔不适合插帧", FrameStatus.text(FrameStatus.Inactive(FrameStatus.Reason.RATE), chinese))
+        assertEquals("插帧未生效：此模式需要以原速播放", FrameStatus.text(FrameStatus.Inactive(FrameStatus.Reason.SPEED), chinese))
         assertEquals("Frame interpolation not active: the model is still loading",
             FrameStatus.text(FrameStatus.Inactive(FrameStatus.Reason.LOADING), english))
         // 每个原因都有文案（格式化不会因缺少占位而抛出）。
@@ -32,7 +33,9 @@ class FrameStatusTest {
     }
 
     fun `native hand back reasons map to status reasons`() {
-        assertEquals(FrameStatus.Reason.MEDIA, FrameCaptureBridge.nativeStatusReason("media:HDR"))
+        assertEquals(FrameStatus.Reason.MEDIA, FrameCaptureBridge.nativeStatusReason("media:HDR_PQ"))
+        assertEquals(FrameStatus.Reason.COLOR, FrameCaptureBridge.nativeStatusReason("media:UNKNOWN_COLOR"))
+        assertEquals(FrameStatus.Reason.FORMAT, FrameCaptureBridge.nativeStatusReason("media:AUDIO_OFFLOAD"))
         assertEquals(FrameStatus.Reason.RATE, FrameCaptureBridge.nativeStatusReason("cadence:24.0fps"))
         assertEquals(FrameStatus.Reason.THERMAL, FrameCaptureBridge.nativeStatusReason("thermal:0.90"))
         assertEquals(FrameStatus.Reason.FALLBACK, FrameCaptureBridge.nativeStatusReason("drive:IllegalStateException"))

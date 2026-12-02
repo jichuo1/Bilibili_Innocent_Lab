@@ -66,6 +66,68 @@ class FrameCaptureBridgeDeviceTest {
 
     @Test fun realDecoder25FpsIsInterpolatedTo50() = run(sourceFps = 25, expectedFps = 50)
 
+    /** Exercise the RIFE window admission with a real AVC decoder and Android MediaFormat buffers. */
+    @Test fun rifeAcceptsDecodedSdrWithZeroTransferRequestAndRejectsHdrOrSecureOutput() {
+        width = 320
+        height = 180
+        val clip = File.createTempFile("rife-sdr-", ".mp4", context.cacheDir)
+        val extractor = MediaExtractor()
+        try {
+            encodeClip(clip, 6, 30)
+            extractor.setDataSource(clip.path)
+            extractor.selectTrack(0)
+            val source = extractor.getTrackFormat(0)
+            val decoder = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            try {
+                decoder.configure(source, null, null, 0)
+                decoder.start()
+                val info = MediaCodec.BufferInfo()
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+                var ended = false
+                var output: MediaFormat? = null
+                while (output == null && System.nanoTime() < deadline) {
+                    val input = if (ended) -1 else decoder.dequeueInputBuffer(10_000)
+                    if (input >= 0) {
+                        val size = extractor.readSampleData(requireNotNull(decoder.getInputBuffer(input)), 0)
+                        ended = size < 0
+                        decoder.queueInputBuffer(input, 0, size.coerceAtLeast(0), extractor.sampleTime.coerceAtLeast(0),
+                            if (ended) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0)
+                        if (!ended) extractor.advance()
+                    }
+                    val index = decoder.dequeueOutputBuffer(info, 10_000)
+                    if (index >= 0) {
+                        if (info.size > 0) output = decoder.getOutputFormat(index)
+                        decoder.releaseOutputBuffer(index, false)
+                    }
+                }
+                val frame = requireNotNull(output) { "AVC decoder produced no frames" }
+                val standard = frame.getInteger(MediaFormat.KEY_COLOR_STANDARD)
+                assertTrue(FrameQcomBridge.supportsSdrWindowColorStandard(standard))
+                // Some codecs report this optional key as zero after declining a transfer request.
+                frame.setInteger("color-transfer-request", 0)
+                val recordedInput = FrameCaptureBridge.values(decoder.inputFormat)
+                val declaredStandard = if (standard == MediaFormat.COLOR_STANDARD_BT709) MediaFormat.COLOR_STANDARD_BT601_PAL
+                    else MediaFormat.COLOR_STANDARD_BT709
+                val configured = FrameCaptureBridge.values(source).copy(colorStandard = declaredStandard)
+                fun decision() = FrameQcomBridge.evaluateRuntimeEligibility(
+                    FrameStatus.Backend.RIFE, width, height, configured, recordedInput, FrameCaptureBridge.values(frame),
+                    FrameMediaPolicy.Audio(output = FrameMediaPolicy.AudioOutput.NONE), width, height, standard
+                )
+                assertEquals(FrameQcomBridge.RuntimeEligibility.Eligible, decision())
+                frame.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_ST2084)
+                assertEquals(FrameQcomBridge.RuntimeEligibility.MediaRejected(FrameMediaPolicy.Reason.HDR_PQ), decision())
+                frame.setFeatureEnabled(MediaCodecInfo.CodecCapabilities.FEATURE_SecurePlayback, true)
+                assertEquals(FrameQcomBridge.RuntimeEligibility.MediaRejected(FrameMediaPolicy.Reason.SECURE_DECODER), decision())
+                sendStatus("rifeSdrAdmission", "codec=${decoder.name} source=$declaredStandard output=$standard request=0")
+            } finally {
+                decoder.release()
+            }
+        } finally {
+            extractor.release()
+            clip.delete()
+        }
+    }
+
     /**
      * 源重复帧去重：24 fps 动画以下拉嵌在 30 fps 流中。去重前每 5 个源帧出现一次 3 帧（50 ms）停顿；
      * 去重后重复画面不进时间线，呈现帧里不应再有连续重复。

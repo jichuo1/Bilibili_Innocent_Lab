@@ -60,7 +60,9 @@ internal data class InjectedUiMessages(
     val frameReasonEngine: String = "the engine is unavailable",
     val frameReasonFormat: String = "this video is not supported",
     val frameReasonCapability: String = "this phone cannot keep up at this resolution",
-    val frameReasonRate: String = "the video frame rate is already at the limit",
+    val frameReasonRate: String = "the current frame rate or pacing is unsuitable for interpolation",
+    val frameReasonSpeed: String = "this mode requires normal playback speed",
+    val frameReasonColor: String = "unknown or unsupported video color format",
     val frameReasonMedia: String = "HDR or protected video",
     val frameReasonThermal: String = "the phone is too hot",
     val frameReasonFallback: String = "switched back to normal playback to keep it smooth"
@@ -352,7 +354,9 @@ internal object InjectedUiLocale {
         frameReasonEngine = "插帧引擎不可用",
         frameReasonFormat = "不支持此视频",
         frameReasonCapability = "本机性能不足以处理此分辨率",
-        frameReasonRate = "视频帧率已达上限",
+        frameReasonRate = "当前视频帧率或帧间隔不适合插帧",
+        frameReasonSpeed = "此模式需要以原速播放",
+        frameReasonColor = "视频色彩格式未知或不受支持",
         frameReasonMedia = "HDR 或受保护的视频",
         frameReasonThermal = "设备温度过高",
         frameReasonFallback = "为保证流畅已切回原生播放"
@@ -386,7 +390,9 @@ internal object InjectedUiLocale {
         frameReasonEngine = "插幀引擎無法使用",
         frameReasonFormat = "不支援此影片",
         frameReasonCapability = "本機效能不足以處理此解析度",
-        frameReasonRate = "影片幀率已達上限",
+        frameReasonRate = "目前影片的幀率或幀間隔不適合插幀",
+        frameReasonSpeed = "此模式需要以原速播放",
+        frameReasonColor = "影片色彩格式未知或不受支援",
         frameReasonMedia = "HDR 或受保護的影片",
         frameReasonThermal = "裝置溫度過高",
         frameReasonFallback = "為保持流暢已切回原生播放"

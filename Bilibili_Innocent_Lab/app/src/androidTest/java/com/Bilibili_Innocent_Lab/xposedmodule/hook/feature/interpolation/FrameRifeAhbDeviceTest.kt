@@ -22,7 +22,6 @@ class FrameRifeAhbDeviceTest {
     @Test fun windowAhbProducesMidpointAndRetiresCancelledWork() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
-        val model = File(context.filesDir, "rife-v4.6")
         assumeTrue(
             "supply the fixed RIFE model and official plugin for this GPU test",
             InstrumentationRegistry.getArguments().getString("fallbackModel") == "true"
@@ -31,6 +30,7 @@ class FrameRifeAhbDeviceTest {
             "official frame plugin must be installed",
             MediaPluginUiStatus.ensureLocalFramePluginBoundForProbe(context)
         )
+        val model = File(context.filesDir, "rife-v4.6")
         assertEquals(FrameInterpolationNative.Status.READY, FrameInterpolationNative.prepare())
         val opened = FrameInterpolationBackend.openFromPlugin(
             backend = FrameInterpolationBackend.Backend.VULKAN,
@@ -47,10 +47,13 @@ class FrameRifeAhbDeviceTest {
                 egl.prepare(WIDTH, HEIGHT)
                 FrameAhbProbeSurface().use { fixture ->
                     fixture.prepare(WIDTH, HEIGHT, WIDTH, HEIGHT)
-                    val out = midpoint(engine, fixture, context)
-                    instrumentation.sendStatus(0, android.os.Bundle().apply {
-                        putString("rifeAhbPixels", "${WIDTH}x$HEIGHT bytes=${out.size} cancelledJobsRetired=1")
-                    })
+                    for (standard in listOf(1, 2, 4)) {
+                        val matrix = requireNotNull(FrameHostMediaSignals.windowColorCode(standard))
+                        val out = midpoint(engine, fixture, context, matrix)
+                        instrumentation.sendStatus(0, android.os.Bundle().apply {
+                            putString("rifeAhbPixels", "${WIDTH}x$HEIGHT matrix=$matrix bytes=${out.size}")
+                        })
+                    }
                 }
             } finally {
                 FrameInterpolationProviderBridge.discardPreparedAhbAsync()
@@ -62,7 +65,8 @@ class FrameRifeAhbDeviceTest {
     private fun midpoint(
         engine: FrameInterpolationBackend,
         fixture: FrameAhbProbeSurface,
-        context: Context
+        context: Context,
+        matrix: Int
     ): ByteArray {
         val request = PluginAhbWindowRequest(
             sourceWidth = WIDTH,
@@ -71,8 +75,8 @@ class FrameRifeAhbDeviceTest {
             outputHeight = HEIGHT,
             sourceFps = 30f,
             targetFps = 60,
-            primaries = 1,
-            matrix = 1,
+            primaries = matrix,
+            matrix = matrix,
             pixelBudgets = longArrayOf(WIDTH.toLong() * HEIGHT),
             flowTiers = intArrayOf(4),
             capabilityLimitMs = 24.0,

@@ -47,7 +47,8 @@ internal object FrameMediaPolicy {
         val protectedContent: Evidence = Evidence.UNKNOWN,
         val secureDecoder: Evidence = Evidence.UNKNOWN,
         val videoTunneled: Evidence = Evidence.UNKNOWN,
-        val audio: Audio = Audio()
+        val audio: Audio = Audio(),
+        val codecInput: Signal? = null
     )
 
     data class Decision(val reason: Reason, val audioKind: AudioKind) {
@@ -69,19 +70,22 @@ internal object FrameMediaPolicy {
 
         // Positive special-format evidence in either layer wins over an SDR decoder/tone-map result.
         val signals = listOf(media.source, media.decoded)
-        if (signals.any(::dolbyVision)) return result(Reason.DOLBY_VISION)
-        if (signals.any { it.hdrDynamic == Evidence.YES }) return result(Reason.HDR_DYNAMIC)
-        if (signals.any { it.transfer == Transfer.PQ }) return result(Reason.HDR_PQ)
-        if (signals.any { it.transfer == Transfer.HLG }) return result(Reason.HDR_HLG)
-        if (signals.any { it.hdrStatic == Evidence.YES }) return result(Reason.HDR_METADATA)
-        if (signals.any { it.standard == Standard.BT2020 }) return result(Reason.WIDE_COLOR)
-        if (signals.any { it.transfer == Transfer.LINEAR || it.standard == Standard.OTHER })
+        // The decoder may discover HDR or a high-bit-depth profile absent from, or contradicting,
+        // the container. A partial input format can veto capture but need not repeat every field.
+        val evidence = media.codecInput?.let { signals + it } ?: signals
+        if (evidence.any(::dolbyVision)) return result(Reason.DOLBY_VISION)
+        if (evidence.any { it.hdrDynamic == Evidence.YES }) return result(Reason.HDR_DYNAMIC)
+        if (evidence.any { it.transfer == Transfer.PQ }) return result(Reason.HDR_PQ)
+        if (evidence.any { it.transfer == Transfer.HLG }) return result(Reason.HDR_HLG)
+        if (evidence.any { it.hdrStatic == Evidence.YES }) return result(Reason.HDR_METADATA)
+        if (evidence.any { it.standard == Standard.BT2020 }) return result(Reason.WIDE_COLOR)
+        if (evidence.any { it.transfer == Transfer.LINEAR || it.standard == Standard.OTHER })
             return result(Reason.UNSUPPORTED_COLOR)
         if (signals.any { it.transfer != Transfer.SDR || it.standard == Standard.UNKNOWN ||
                 it.range == Range.UNKNOWN || it.hdrStatic != Evidence.NO || it.hdrDynamic != Evidence.NO ||
                 normalize(it.mime)?.let(VIDEO_MIME::matches) != true || !validCodecs(it.codecs) })
             return result(Reason.UNKNOWN_COLOR)
-        if (signals.any { it.bitDepth != null && it.bitDepth != 8 })
+        if (evidence.any { it.bitDepth != null && it.bitDepth != 8 })
             return result(Reason.UNSUPPORTED_BIT_DEPTH)
         if (signals.any { it.bitDepth == null }) return result(Reason.UNKNOWN_BIT_DEPTH)
         if (media.capture != Capture.VERIFIED_SDR_RGB8) return result(Reason.CAPTURE_NOT_VERIFIED)

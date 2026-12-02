@@ -218,10 +218,10 @@ class FrameInterpolationModeTest {
 
             assertEquals(FrameStatus.Reason.RATE, FramePlaybackRoutes.forcedQcomRejectReason(target = null, qcomColor = true))
             assertEquals(FrameStatus.Reason.RATE, FramePlaybackRoutes.forcedQcomRejectReason(target = null, qcomColor = false))
-            assertEquals(FrameStatus.Reason.MEDIA, FramePlaybackRoutes.forcedQcomRejectReason(target = 60, qcomColor = false))
+            assertEquals(FrameStatus.Reason.COLOR, FramePlaybackRoutes.forcedQcomRejectReason(target = 60, qcomColor = false))
             assertEquals(FrameStatus.Reason.ENGINE, FramePlaybackRoutes.forcedQcomRejectReason(target = 60, qcomColor = true))
 
-            assertEquals(FrameStatus.Reason.RATE, FramePlaybackRoutes.forcedQcomFailureReason("speed"))
+            assertEquals(FrameStatus.Reason.SPEED, FramePlaybackRoutes.forcedQcomFailureReason("speed"))
             assertEquals(FrameStatus.Reason.RATE, FramePlaybackRoutes.forcedQcomFailureReason("cadence"))
             assertEquals(FrameStatus.Reason.FORMAT, FramePlaybackRoutes.forcedQcomFailureReason("source_size"))
             assertEquals(FrameStatus.Reason.ENGINE, FramePlaybackRoutes.forcedQcomFailureReason("color_changed"))
@@ -235,13 +235,14 @@ class FrameInterpolationModeTest {
 
         // qcom runtime eligibility supports bt601 transitions, rejects hdr, and separates resize from media
         run {
-            assertTrue(FrameQcomBridge.supportsQcomColorStandard(1))
-            assertTrue(FrameQcomBridge.supportsQcomColorStandard(2))
-            assertTrue(FrameQcomBridge.supportsQcomColorStandard(4))
-            assertFalse(FrameQcomBridge.supportsQcomColorStandard(6))
-            assertFalse(FrameQcomBridge.supportsQcomColorStandard(null))
-            assertFalse(FrameQcomBridge.supportsQcomColorStandard(0))
-            assertFalse(FrameQcomBridge.supportsQcomColorStandard(99))
+            assertTrue(FrameQcomBridge.supportsSdrWindowColorStandard(1))
+            assertEquals(listOf(1, 5, 6), listOf(1, 2, 4).map(FrameHostMediaSignals::windowColorCode))
+            assertTrue(FrameQcomBridge.supportsSdrWindowColorStandard(2))
+            assertTrue(FrameQcomBridge.supportsSdrWindowColorStandard(4))
+            assertFalse(FrameQcomBridge.supportsSdrWindowColorStandard(6))
+            assertFalse(FrameQcomBridge.supportsSdrWindowColorStandard(null))
+            assertFalse(FrameQcomBridge.supportsSdrWindowColorStandard(0))
+            assertFalse(FrameQcomBridge.supportsSdrWindowColorStandard(99))
 
             val pcmAudio = FrameMediaPolicy.Audio(
                 output = FrameMediaPolicy.AudioOutput.PCM,
@@ -260,7 +261,7 @@ class FrameInterpolationModeTest {
                 ),
                 outputWidth: Int = 1920,
                 outputHeight: Int = 1080,
-                initialStandard: FrameMediaPolicy.Standard = FrameMediaPolicy.Standard.BT709
+                initialColorStandard: Int = 1
             ) = FrameQcomBridge.evaluateRuntimeEligibility(
                 mode = mode,
                 sourceWidth = 1920,
@@ -271,32 +272,32 @@ class FrameInterpolationModeTest {
                 audio = pcmAudio,
                 outputWidth = outputWidth,
                 outputHeight = outputHeight,
-                initialStandard = initialStandard
+                initialColorStandard = initialColorStandard
             )
 
             assertEquals(
                 FrameQcomBridge.RuntimeEligibility.Eligible,
                 eval(
                     output = FrameHostMediaSignals.Values("video/raw", colorStandard = 2, colorTransfer = 3, colorRange = 2),
-                    initialStandard = FrameMediaPolicy.Standard.BT601
+                    initialColorStandard = 2
                 )
             )
             assertEquals(
                 FrameQcomBridge.RuntimeEligibility.Eligible,
                 eval(
                     output = FrameHostMediaSignals.Values("video/raw", colorStandard = 4, colorTransfer = 3, colorRange = 2),
-                    initialStandard = FrameMediaPolicy.Standard.BT601
+                    initialColorStandard = 2
                 )
             )
 
             val updatedOutput = FrameHostMediaSignals.Values("video/raw", colorStandard = 1, colorTransfer = 3, colorRange = 2)
             assertEquals(
                 FrameQcomBridge.RuntimeEligibility.Eligible,
-                eval(mode = FrameStatus.Backend.QCOM, output = updatedOutput, initialStandard = FrameMediaPolicy.Standard.BT601)
+                eval(mode = FrameStatus.Backend.QCOM, output = updatedOutput, initialColorStandard = 2)
             )
             assertEquals(
                 FrameQcomBridge.RuntimeEligibility.ColorChanged,
-                eval(mode = FrameStatus.Backend.RIFE, output = updatedOutput, initialStandard = FrameMediaPolicy.Standard.BT601)
+                eval(mode = FrameStatus.Backend.RIFE, output = updatedOutput, initialColorStandard = 2)
             )
 
             assertEquals(
@@ -305,9 +306,49 @@ class FrameInterpolationModeTest {
                     mode = FrameStatus.Backend.QCOM,
                     configuredSource = FrameHostMediaSignals.Values("video/avc", colorStandard = 1),
                     output = FrameHostMediaSignals.Values("video/raw", colorStandard = 4, colorTransfer = 3, colorRange = 2),
-                    initialStandard = FrameMediaPolicy.Standard.BT709
+                    initialColorStandard = 1
                 )
             )
+
+            for (rawStandard in listOf(1, 2, 4)) {
+                val inputSdr = FrameHostMediaSignals.Values("video/avc", 1, 3, 2)
+                val out = FrameHostMediaSignals.Values("video/raw", rawStandard, 3, 2, colorTransferRequest = 0)
+                assertEquals(FrameQcomBridge.RuntimeEligibility.Eligible,
+                    eval(FrameStatus.Backend.RIFE, configuredSource = inputSdr, output = out, initialColorStandard = rawStandard))
+            }
+            assertEquals(FrameQcomBridge.RuntimeEligibility.ColorChanged,
+                eval(FrameStatus.Backend.RIFE, output = updatedOutput.copy(colorStandard = 4), initialColorStandard = 2))
+            val eightBitOutput = updatedOutput.copy(colorFormat = 19)
+            assertEquals(FrameQcomBridge.RuntimeEligibility.MediaRejected(FrameMediaPolicy.Reason.UNSUPPORTED_BIT_DEPTH),
+                eval(FrameStatus.Backend.RIFE, configuredSource = FrameHostMediaSignals.Values("video/hevc", profile = 2),
+                    output = eightBitOutput))
+            assertEquals(FrameQcomBridge.RuntimeEligibility.MediaRejected(FrameMediaPolicy.Reason.UNSUPPORTED_BIT_DEPTH),
+                eval(FrameStatus.Backend.RIFE, configuredSource = FrameHostMediaSignals.Values("video/hevc", profile = 1),
+                    output = eightBitOutput.copy(mime = "video/raw", profile = 2)))
+            val unspecified = FrameHostMediaSignals.Values("video/avc", 0, 0, 0, colorTransferRequest = 0)
+            assertEquals(FrameQcomBridge.RuntimeEligibility.Eligible,
+                eval(FrameStatus.Backend.RIFE, configuredSource = unspecified, output = updatedOutput))
+            assertTrue(eval(FrameStatus.Backend.RIFE, configuredSource = unspecified, output = unspecified)
+                is FrameQcomBridge.RuntimeEligibility.MediaRejected)
+            val source709 = FrameHostMediaSignals.Values("video/avc", 1, 3, 2)
+            for (special in listOf(source709.copy(colorTransfer = 6), source709.copy(colorTransfer = 7),
+                source709.copy(colorStandard = 6), source709.copy(colorFormat = 54))) {
+                assertTrue(eval(FrameStatus.Backend.RIFE, configuredSource = source709, input = special, output = updatedOutput)
+                    is FrameQcomBridge.RuntimeEligibility.MediaRejected)
+            }
+
+            val attempt = FramePlaybackRoutes.Attempt()
+            assertTrue(attempt.claimRifeAhb(true))
+            for (recoverable in listOf("window_size", "color_changed")) {
+                attempt.retireRifeWindow(recoverable, hadMidpoint = false)
+                assertTrue(attempt.claimRifeAhb(true))
+            }
+            attempt.retireRifeWindow("window_size", hadMidpoint = false)
+            assertFalse(attempt.claimRifeAhb(true))
+            attempt.retireRifeWindow("color_changed", hadMidpoint = true)
+            assertTrue(attempt.claimRifeAhb(true))
+            attempt.retireRifeWindow("throughput", hadMidpoint = true)
+            assertFalse(attempt.claimRifeAhb(true))
 
             val hdrCases = listOf(
                 FrameHostMediaSignals.Values("video/hevc") to FrameHostMediaSignals.Values("video/raw", 1, 6, 2),

@@ -123,6 +123,7 @@ internal class FrameCaptureBridge private constructor(
             FrameInterpolationProviderBridge.isDuplicate(previous, current, format.width, format.height, format.stride) })
     // 捕获线程写、驱动线程读：admitted、lastArrivalNs、discontinuity；后者两线程都会递增。
     @Volatile private var admitted = false
+    private var nextMediaCheckNs = 0L
     private val discontinuityCount = java.util.concurrent.atomic.AtomicLong()
     private val discontinuity: Long get() = discontinuityCount.get()
     private var epochCount = 0L
@@ -199,6 +200,7 @@ internal class FrameCaptureBridge private constructor(
             discontinuityCount.incrementAndGet()
             lastArrivalNs = Long.MIN_VALUE
             previousPtsUs = Long.MIN_VALUE
+            nextMediaCheckNs = 0L
             if (admitted && !native.get()) beginEpoch("flush")
         }
     }
@@ -222,7 +224,10 @@ internal class FrameCaptureBridge private constructor(
     private fun onFrame(timestampNs: Long, arrivalNs: Long, read: (ByteBuffer, FrameBufferLedger.Format) -> Boolean) {
         if (native.get() || closed.get()) return
         if (!isCurrent()) { close(); return }
-        if (!admitted && !admit()) return
+        if (!admitted || arrivalNs >= nextMediaCheckNs) {
+            if (!admit()) return
+            nextMediaCheckNs = arrivalNs + 1_000_000_000L
+        }
         val pts = timestampNs / 1_000L
         if (clock.feed(pts, arrivalNs, playbackSpeed()) == FrameHostClock.Update.DISCONTINUITY) {
             discontinuityCount.incrementAndGet()
@@ -261,7 +266,12 @@ internal class FrameCaptureBridge private constructor(
         // profile 填进其输入格式（AV1 profile 1 = Main8）。缺失项依次由输入格式、输出格式补齐。
         val input = runCatching { codecReference.get()?.inputFormat }.getOrNull()?.let(::values)
         val source = input?.let(this.source::fillFrom) ?: this.source
-        val decoded = runCatching { codecReference.get()?.outputFormat }.getOrNull()?.let(::values) ?: FrameHostMediaSignals.Values(source.mime)
+        val outputFormat = runCatching { codecReference.get()?.outputFormat }.getOrNull()
+        if (admitted && outputFormat == null) {
+            returnToNative("media:${FrameMediaPolicy.Reason.UNKNOWN_COLOR}")
+            return false
+        }
+        val decoded = outputFormat?.let(::values) ?: FrameHostMediaSignals.Values(source.mime)
         val actualDecoded = decoded.fillFrom(source)
         // GPU 采样 OES 时由驱动按流色彩空间完成 YUV→RGB；若显式上报 P010/10-bit 则保留真实位深，只对已知 8-bit SDR BT.601/709 声称捕获已验证。
         val decodedSignal = FrameHostMediaSignals.signal(
@@ -280,14 +290,17 @@ internal class FrameCaptureBridge private constructor(
         val lease = gate.begin(epoch()).lease
         val resolution = gate.resolve(lease, FrameMediaPolicy.Snapshot(sourceWidth, sourceHeight,
             FrameHostMediaSignals.signal(mergedSource), decodedSignal, capture,
-            evidence(isProtected), evidence(isSecure), evidence(isTunneled), host.audio()))
-        host.log("bridge.admit", resolution.decision.reason.name)
+            evidence(isProtected), evidence(isSecure), evidence(isTunneled), host.audio(),
+            codecInput = input?.let { FrameHostMediaSignals.signal(it) }))
+        if (!admitted || resolution.permit == null) host.log("bridge.admit", resolution.decision.reason.name)
         if (resolution.permit == null) {
             returnToNative("media:${resolution.decision.reason}")
             return false
         }
-        admitted = true
-        beginEpoch("admit")
+        if (!admitted) {
+            admitted = true
+            beginEpoch("admit")
+        }
         return true
     }
 
@@ -430,7 +443,9 @@ internal class FrameCaptureBridge private constructor(
         /** 回原生原因（returnToNative 的前缀）→ 面向用户的状态原因；会话恢复闭环触发的回退没有前缀。 */
         internal fun nativeStatusReason(reason: String?): FrameStatus.Reason = when {
             reason == null -> FrameStatus.Reason.FALLBACK
-            reason.startsWith("media:") -> FrameStatus.Reason.MEDIA
+            reason.startsWith("media:") -> FrameMediaPolicy.Reason.entries
+                .firstOrNull { it.name == reason.substringAfter("media:") }?.let(FrameStatus::forMediaReason)
+                ?: FrameStatus.Reason.FORMAT
             reason.startsWith("cadence:") -> FrameStatus.Reason.RATE
             reason.startsWith("thermal:") -> FrameStatus.Reason.THERMAL
             else -> FrameStatus.Reason.FALLBACK
@@ -497,7 +512,7 @@ internal class FrameCaptureBridge private constructor(
             val tunneled = FrameHostMediaSignals.hasTunneledSignal(configuredValues)
             if (securePlayback || tunneled) {
                 host.log("bridge.skip", "path:secure=$securePlayback:tunneled=$tunneled")
-                host.onStatus(FrameStatus.Inactive(FrameStatus.Reason.MEDIA))
+                host.onStatus(FrameStatus.Inactive(if (securePlayback) FrameStatus.Reason.MEDIA else FrameStatus.Reason.FORMAT))
                 return null
             }
             // 25 fps 源按 2 倍插到 50 fps（30/29.97 → 60）；目标随后由实测节奏复核，不符即回原生。
