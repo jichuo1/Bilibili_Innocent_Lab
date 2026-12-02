@@ -72,7 +72,7 @@ It keeps the official layout and navigation habits intact while clearing out ads
 | **Android version** | Android 8.1 (API 27) or later |
 | **Environment** | Root + LSPosed recommended; [root-free loading](#root-free-support) is also supported |
 | **Target app** | Official Android Bilibili client (`tv.danmaku.bili`) |
-| **Adapted builds** | Verified across official releases **8.84.0 – 9.21.0**; minor client updates usually adapt automatically, while major refactors may require a module update |
+| **Adapted builds** | Verified across official releases **8.84.0 – 9.22.0** (9.22.0 builds `9220200` and `9220300`); minor client updates usually adapt automatically, while major refactors may require a module update |
 | **Cloning / twins** | Supported only for system multi-user / app twin / work profiles that keep the package name `tv.danmaku.bili`; see [Cloning and multi-user](#cloning-and-multi-user) |
 | **BiliRoaming extension** | Requires a compatible BiliRoaming APK installed and enabled separately |
 
@@ -231,7 +231,7 @@ Rules apply to both the All and Videos tabs at once.
 | Hide "City" / "Campus" tabs | Removes each tab from Dynamics separately |
 | Land on "Videos" tab by default | Selects the Video feed tab automatically when opening Dynamics |
 | Hide topic bar / frequently visited | Removes the top topic bar or the frequently-visited strip cleanly |
-| Hide live uploaders from the top strip | Drops currently live avatars and compacts the remaining row |
+| Hide live uploaders from the top strip | Filters live uploaders from the initial avatar strip and subsequent pages, preserving the order of the remaining avatars |
 | Filter dynamics by keyword / author | Matches post body, reposted text or uploader UID/exact name (cards without readable author info are kept) |
 | Hide shopping / recommendation cards | Removes attached commerce/product cards |
 | Hide locked fan-charge dynamics | Hides unsubscribed charge-only posts while keeping unlocked or unreadable ones |
