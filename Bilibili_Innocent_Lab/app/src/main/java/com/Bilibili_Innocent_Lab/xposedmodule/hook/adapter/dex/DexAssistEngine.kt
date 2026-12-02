@@ -159,7 +159,9 @@ internal enum class DexAssistQuery {
     /** StoryAbsController#bind(player, Int) method disambiguated via mDanmakuToggle field/accessor facts. */
     LEGACY_STORY_DANMAKU_BIND,
     /** theseus2 TripleSpeedService$beginTemporarySpeed$1 launch + float start port pair. */
-    PLAYER_SPEED_THESEUS2_LONG_PRESS
+    PLAYER_SPEED_THESEUS2_LONG_PRESS,
+    /** Resolve ambiguous mutable AccountMine menu builders from their list and adapter update calls. */
+    MINE_MODULE_MENU_BUILDER
 }
 
 internal sealed interface DexAssistResult {

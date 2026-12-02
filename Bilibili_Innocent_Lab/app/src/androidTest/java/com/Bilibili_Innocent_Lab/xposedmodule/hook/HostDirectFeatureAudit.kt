@@ -1,5 +1,6 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook
 
+import android.content.res.Resources
 import android.widget.TextView
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.HomeRecommendEarlyLoadAdapter
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.PlayerBufferLocator
@@ -7,6 +8,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.PlayerSpeedSessionLoc
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex.DexMeguvizAssistEngine
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex.DexMeguvizQueries
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PegasusLoadMoreShape
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.TitleFreeCopyPolicy
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.freecopy.FreeCopyFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.matchesDetailPromotionRenderMethod
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.matchesDetailRelateAdRenderMethod
@@ -16,6 +18,7 @@ import java.io.File
 import java.lang.reflect.Modifier
 import org.json.JSONArray
 import org.json.JSONObject
+import org.xmlpull.v1.XmlPullParser
 
 /** Host members outside the initial registrar plan. This fixture never creates a player or executes a callback. */
 internal object HostDirectFeatureAudit {
@@ -66,7 +69,8 @@ internal object HostDirectFeatureAudit {
             } }
         }
 
-    fun collect(loader: ClassLoader, direct: VersionAdapter.AdaptResult, version: Int, archive: File?): JSONObject {
+    fun collect(loader: ClassLoader, direct: VersionAdapter.AdaptResult, version: Int, archive: File?,
+        hostResources: () -> Resources): JSONObject {
         val profile = profiles[version]
         if (profile == null && archive == null) return JSONObject()
         val owners by lazy { discoverOwners(requireNotNull(archive), loader) }
@@ -98,6 +102,38 @@ internal object HostDirectFeatureAudit {
                 registry.resolveAdapted("audit.free_copy.comment", point.className, point.methodName,
                     point.paramClassNames)?.toGenericString()
             }
+        }
+        checkMembers("free_copy_title_enabled", "archived-title-layout-and-text-member") {
+            val resources = hostResources()
+            val pkg = "tv.danmaku.bili"
+            val layout = resources.getIdentifier("theseus_module_ugc_headline_layout", "layout", pkg)
+            val title = resources.getIdentifier(TitleFreeCopyPolicy.VIEW_ID_NAME, "id", pkg)
+            val arrow = resources.getIdentifier(TitleFreeCopyPolicy.ARROW_ID_NAME, "id", pkg)
+            check(layout != 0 && title != 0 && arrow != 0)
+            val parents = mutableMapOf<Int, Int>()
+            val arrows = mutableSetOf<Int>()
+            val titles = mutableListOf<Pair<Int, String>>()
+            resources.getLayout(layout).use { xml ->
+                var sequence = 0
+                while (xml.next() != XmlPullParser.END_DOCUMENT) {
+                    if (xml.eventType != XmlPullParser.START_TAG) continue
+                    val parent = parents[xml.depth - 1] ?: 0
+                    parents[xml.depth] = ++sequence
+                    when (xml.getIdAttributeResourceValue(0)) {
+                        title -> titles += parent to (xml.getAttributeValue(null, "class") ?: xml.name)
+                        arrow -> arrows += parent
+                    }
+                }
+            }
+            val (parent, widgetName) = titles.single()
+            val widget = requireNotNull(Lookup.classOrNull(loader, widgetName))
+            val chain = generateSequence(widget) { it.superclass }.toList()
+            check(TitleFreeCopyPolicy.isTitleWidget(true, chain.map { it.name }, parent in arrows))
+            val owner = chain.first { it.name in TitleFreeCopyPolicy.WIDGET_CLASS_NAMES }
+            val setter = requireNotNull(registry.resolveExact("audit.free_copy.title.text", owner, "setText",
+                CharSequence::class.java, TextView.BufferType::class.java))
+            check(setter.returnType == Void.TYPE && !Modifier.isStatic(setter.modifiers))
+            listOf(setter.toGenericString())
         }
         checkMembers("free_copy_description_enabled", "direct-hook-members") {
             val view = requireNotNull(Lookup.classOrNull(loader,

@@ -113,11 +113,12 @@ internal object VersionAdapterContract {
         "player_ui" to 1,
         // DEX 兜底只缓存经过调用关系确认的方法；旧 owner 扩展得到的成员需要重新定位。
         "comment" to 2,
-        "home_feed" to 1,
+        "home_feed" to 2,
         "home_chrome" to 0,
         "detail_relate" to 1,
-        "follow_page" to 1,
-        "mine" to 0,
+        // 重新发现由主页和个人页持有的绘制器，并验证旧缓存缺少的分隔器。
+        "follow_page" to 2,
+        "mine" to 1,
         "splash" to 1,
         "kmp_wire" to 0,
         "privacy_compat" to 0

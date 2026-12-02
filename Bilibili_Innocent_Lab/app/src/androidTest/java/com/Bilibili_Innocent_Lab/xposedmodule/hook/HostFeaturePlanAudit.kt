@@ -7,6 +7,8 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex.DexAssistQuery
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex.DexAssistSession
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex.DexMeguvizAssistEngine
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.*
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.audio.AudioRescueConfig
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.audio.AudioRescueFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameInterpolationFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.insight.AiInsightFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.background.HostBackgroundConfig
@@ -114,7 +116,9 @@ internal object HostFeaturePlanAudit {
         add("DetailAppPromotionFeatureInstaller") { DetailAppPromotionFeatureInstaller(true) }
         add("DetailModulePurifyFeatureInstaller") { DetailModulePurifyFeatureInstaller(detailKeys) }
         add("DetailUnitedModulePurifyFeatureInstaller") { DetailUnitedModulePurifyFeatureInstaller(detailKeys, true, true) }
-        add("DetailUnitedPresentationPurifyFeatureInstaller") { DetailUnitedPresentationPurifyFeatureInstaller(true, true) }
+        add("DetailUnitedPresentationPurifyFeatureInstaller") {
+            DetailUnitedPresentationPurifyFeatureInstaller(true, true) { points.detailSpecialTagMapper }
+        }
         add("DetailViewPurifyFeatureInstaller") { DetailViewPurifyFeatureInstaller(detailKeys) }
         add("DynamicPurifyFeatureInstaller") {
             DynamicPurifyFeatureInstaller(true, "fixture", true, "1", true, true, true, true,
@@ -127,6 +131,9 @@ internal object HostFeaturePlanAudit {
         add("DynamicTabsFeatureInstaller") { DynamicTabsFeatureInstaller(true, true, true, points.dynamicTabs) }
         add("ExternalBrowserFeatureInstaller") { ExternalBrowserFeatureInstaller(true) }
         add("FollowFeedFeatureInstaller") { FollowFeedFeatureInstaller(true, points.followFeedStyle) }
+        add("FollowUpRecommendFeatureInstaller") { FollowUpRecommendFeatureInstaller(true, points.followUpRecommendBodies) }
+        add("HostPredictiveBackFeatureInstaller") { HostPredictiveBackFeatureInstaller(true) }
+        add("AudioRescueFeatureInstaller") { AudioRescueFeatureInstaller(AudioRescueConfig(peakGuard = true)) }
         add("FrameInterpolationFeatureInstaller") {
             FrameInterpolationFeatureInstaller(true, false, moduleApk, maxFps = 90, statusToast = true)
         }
@@ -155,13 +162,14 @@ internal object HostFeaturePlanAudit {
         add("HostVideoCardStyleFeatureInstaller") { sharedCards[0] }
         add("HostVideoCardStyleFeatureInstaller:background") { sharedCards[1] }
         add("LiveHomePromotionFeatureInstaller") { LiveHomePromotionFeatureInstaller(true) }
-        add("LiveRoomElementsFeatureInstaller") {
+        val hostResources by lazy {
             @Suppress("DEPRECATION")
             val info = requireNotNull(context.packageManager.getPackageArchiveInfo(apk.path, 0)?.applicationInfo)
             info.sourceDir = apk.path
             info.publicSourceDir = apk.path
-            LiveRoomElementsFeatureInstaller(true, LiveRoomElement.entries.toSet(), context.packageManager.getResourcesForApplication(info))
+            context.packageManager.getResourcesForApplication(info)
         }
+        add("LiveRoomElementsFeatureInstaller") { LiveRoomElementsFeatureInstaller(true, LiveRoomElement.entries.toSet(), hostResources) }
         add("LiveRoomWidgetFeatureInstaller") { LiveRoomWidgetFeatureInstaller(true, true) }
         add("MerchandiseFeatureInstaller") { MerchandiseFeatureInstaller(true) }
         add("MineComponentFilterFeatureInstaller") { MineComponentFilterFeatureInstaller("大会员", listOf("1"), "", points.mineComponents, points.mineAccountMine) }
@@ -221,7 +229,7 @@ internal object HostFeaturePlanAudit {
         val rows = JSONArray()
         report.put("feature_plans", rows).put("feature_plan_scope", "actual-apk-members-only-no-hooks-installed")
         val types = cases.map { it.name.substringBefore(':') }.toSet()
-        assertEquals("Update the explicit inventory when production gains an installer", 74, types.size)
+        assertEquals("Update the explicit inventory when production gains an installer", 77, types.size)
         for (case in cases) {
             val row = recordCase(loader, case)
             rows.put(row)
@@ -235,7 +243,7 @@ internal object HostFeaturePlanAudit {
                 row.optString("error").isEmpty() && row.optJSONObject("result")?.optBoolean("complete") == true &&
                     row.getJSONArray("members").length() > 0
             })
-        val directChecks = HostDirectFeatureAudit.collect(loader, direct, hostVersionCode, apk.takeIf { archiveRefresh })
+        val directChecks = HostDirectFeatureAudit.collect(loader, direct, hostVersionCode, apk.takeIf { archiveRefresh }) { hostResources }
         report.put("direct_member_contracts", directChecks)
         appendCapabilityInventory(report, rows, directChecks)
         report.put("semantic_transport_requests", semanticRequests.get())
@@ -334,6 +342,8 @@ internal object HostFeaturePlanAudit {
         val bySetting = mutableMapOf<String, MutableList<String>>()
         val frameOptions = setOf("player_frame_interpolation_max_fps", "player_frame_interpolation_status_toast",
             "player_frame_interpolation_thermal_control", "player_frame_interpolation_mode")
+        val configurationOwners = frameOptions.associateWith { "FrameInterpolationFeatureInstaller" } +
+            ("comments_fish_engine_config" to "CommentFilterFeatureInstaller")
         val liveOnly = mapOf(
             "guest_browsing" to "live host admission and guest state",
             "incognito_privacy" to "live host admission and privacy state",
@@ -354,7 +364,7 @@ internal object HostFeaturePlanAudit {
                     direct != null && !direct.getBoolean("resolved") -> "direct_member_unresolved"
                     observed -> "observed"
                     direct != null -> "direct_member_contract"
-                    definition.id in frameOptions -> "runtime_configuration"
+                    definition.id in configurationOwners -> "runtime_configuration"
                     definition.id in liveOnly -> "requires_separate_environment"
                     else -> "no_art_observation"
                 })
@@ -366,8 +376,7 @@ internal object HostFeaturePlanAudit {
                     else -> "no_resolved_plan"
                 })
                 .put("direct_member_contract", direct)
-                .put("related_installation_case",
-                    "FrameInterpolationFeatureInstaller".takeIf { definition.id in frameOptions })
+                .put("related_installation_case", configurationOwners[definition.id])
                 .put("environment_requirement", liveOnly[definition.id])
                 .put("observations", JSONArray(results))
         }

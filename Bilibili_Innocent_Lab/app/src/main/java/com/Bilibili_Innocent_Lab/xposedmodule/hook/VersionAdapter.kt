@@ -3131,6 +3131,11 @@ object VersionAdapter {
             homeChromeEnabled, semanticsAttempted, homeChromeIconOnly)
         // 这三类带 DEX 兜底：计划外时不直接定位，缓存里已有的点由 AssistHistory 原样带入。
         val directBlockUpdate = locators.locate(PointFamily.BLOCK_UPDATE) { locateBlockUpdate(loader, vc) }
+        val directMineAccount by lazy(LazyThreadSafetyMode.NONE) {
+            MineAndHomeUiLocator.locateMineAccountMinePoints(loader, previous?.mineAccountMine?.buildMethods?.singleOrNull())
+        }
+        val mineMenuPlanned = plan.needs(PointFamily.MINE_ACCOUNT_MINE) && directMineAccount == null &&
+            MineAndHomeUiLocator.ambiguousModuleMenu(loader)
         val directPlayerQuality = locators.locate(PointFamily.PLAYER_QUALITY) {
             locateDefaultVideoQuality(loader, hostVersionCode = vc)
         }
@@ -3196,6 +3201,7 @@ object VersionAdapter {
                 classLoader = loader,
                 planned = buildSet {
                     if (blockUpdatePlanned) add(DexAssistQuery.BLOCK_UPDATE)
+                    if (mineMenuPlanned) add(DexAssistQuery.MINE_MODULE_MENU_BUILDER)
                     if (playerQualityPlanned) add(DexAssistQuery.PLAYER_DEFAULT_QUALITY)
                     addAll(storyQualityPlanned)
                     addAll(pagePlanned)
@@ -3678,7 +3684,12 @@ object VersionAdapter {
         val homeComponents = sync(PointFamily.HOME_COMPONENTS, previous?.homeComponents) { locateHomeComponents(loader) }
         val mineComponents = sync(PointFamily.MINE_COMPONENTS, previous?.mineComponents) { locateMineComponents(loader, mine) }
         val mineAccountMine = sync(PointFamily.MINE_ACCOUNT_MINE, previous?.mineAccountMine) {
-            locateMineAccountMinePoints(loader)
+            directMineAccount ?: if (mineMenuPlanned) {
+                val matches = dexAssist?.result(DexAssistQuery.MINE_MODULE_MENU_BUILDER) as? DexAssistResult.Candidates
+                matches?.methods?.mapNotNull { candidate ->
+                    MineAndHomeUiLocator.locateMineAccountMinePoints(loader, candidate.toHookPoint())
+                }?.distinct()?.singleOrNull()
+            } else null
         }
         val storyFeed = sync(PointFamily.STORY_FEED, previous?.storyFeed) { locateStoryFeed(loader) }
         val bottomBar = sync(PointFamily.BOTTOM_BAR, previous?.bottomBar) { locateBottomBar(loader) }
@@ -4735,8 +4746,8 @@ object VersionAdapter {
      * 8.90.2/9.8.0 由运行时结构匹配；9.1.1=of+n1/m1、9.2.0=pf+m1/l1、
      * 9.3.0=nf+u0/t0。只依赖方法参数、List 和 RecyclerView.Adapter 类型。
      */
-    fun locateMineEntry(loader: ClassLoader, allowModuleInstance: Boolean = false): MineEntryPoint? =
-        MineAndHomeUiLocator.locateMineEntry(loader, allowModuleInstance)
+    fun locateMineEntry(loader: ClassLoader, allowModuleInstance: Boolean = false, verifiedModuleBuild: HookPoint? = null): MineEntryPoint? =
+        MineAndHomeUiLocator.locateMineEntry(loader, allowModuleInstance, verifiedModuleBuild)
 
     /**
      * 结构化定位“我的”页 VIP 卡片。8.90.2、9.1.0 与 9.9.0 的混淆字段名不同，

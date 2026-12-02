@@ -780,6 +780,15 @@ private class DetailUnitedPresentationPurifyPolicyCases {
     }
 
     fun `model cleaners fail closed when future models gain an unaccounted field`() {
+        data class HeadlineWithList(val content: String, val label: FakeHeadlineLabel?, val items: List<Any>)
+        val cleaner = requireNotNull(HeadlineBadgeModelCleaner.resolve(HeadlineWithList::class.java))
+        val items = listOf(Any())
+        val input = HeadlineWithList("title", FakeHeadlineLabel(uri = "bilibili://search?keyword=topic"), items)
+        val result = cleaner.removeHotSearchBadge(input) as HeadlineWithList
+        assertEquals("title", result.content)
+        assertSame(items, result.items)
+        assertNull(result.label)
+        assertNull(cleaner.removeHotSearchBadge(input.copy(label = FakeHeadlineLabel(uri = "bilibili://video/1"))))
         assertNull(HeadlineBadgeModelCleaner.resolve(ExpandedFakeHeadline::class.java))
         assertNull(HeadlineBadgeModelCleaner.resolve(HeadlineWithExpandedFakeLabel::class.java))
         assertNull(SpecialTopicTagsModelCleaner.resolve(ExpandedFakeTagsData::class.java))

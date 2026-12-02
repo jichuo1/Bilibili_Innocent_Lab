@@ -143,7 +143,7 @@ internal object AdaptDomainCatalog {
             DexAssistQuery.OGV_UPCOMING_CARD,
             DexAssistQuery.PEGASUS_DIVIDER
         ),
-        AdaptDomain.MINE to emptySet(),
+        AdaptDomain.MINE to setOf(DexAssistQuery.MINE_MODULE_MENU_BUILDER),
         AdaptDomain.SPLASH to setOf(
             DexAssistQuery.BRAND_SPLASH_DECODER,
             DexAssistQuery.BRAND_SPLASH_KNTR_DRAW,

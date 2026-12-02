@@ -15,6 +15,23 @@ import java.lang.reflect.Modifier
 
 /** 成员选择/缓存/调度与 9.16–9.19 代际归属契约；原生查询需单独的真包证据。 */
 class FollowFeedAdapterTest {
+    private open class Painter
+    private class HomePainter : Painter()
+    private class OtherPainter : Painter()
+    private open class ParentPage { val inherited = OtherPainter() }
+    private class HomePage : ParentPage() {
+        val renamed = HomePainter()
+        val plain = Painter()
+        companion object { @JvmField val shared = OtherPainter() }
+    }
+    private class AmbiguousPage { val first = HomePainter(); val second = OtherPainter() }
+
+    @Test fun pageHeldDecorationRequiresAnUnambiguousInstanceLeaf() {
+        assertEquals(listOf(HomePainter::class.java), FollowFeedAdapter.heldPainterTypes(HomePage::class.java, Painter::class.java))
+        assertNull(FollowFeedAdapter.heldPainterTypes(AmbiguousPage::class.java, Painter::class.java).singleOrNull())
+        assertTrue(FollowFeedAdapter.heldPainterTypes(null, Painter::class.java).isEmpty())
+    }
+
     private class CountingLoader(parent: ClassLoader, private val hideDirect: Boolean = false) : ClassLoader(parent) {
         var calls = 0
         override fun loadClass(name: String, resolve: Boolean): Class<*> {

@@ -49,19 +49,26 @@ internal object FollowFeedAdapter {
     val queries = setOf(DexAssistQuery.FOLLOW_FEED_STYLE, DexAssistQuery.FOLLOW_FEED_DECORATION_CONSTRUCTORS)
 
     fun needsQuery(loader: ClassLoader, cached: FollowFeedPoints?, enabled: Boolean, attempted: Boolean): Boolean =
-        enabled && !attempted && direct(loader) == null && resolve(loader, cached) == null
+        enabled && !attempted && !ready(loader, direct(loader)) && !ready(loader, resolve(loader, cached)?.points)
+
+    private fun ready(loader: ClassLoader, points: FollowFeedPoints?): Boolean = points != null &&
+        (points.personalDecorationClass != null && points.personalSeparatorClass != null ||
+            Lookup.classOrNull(loader, PERSONAL_PAGE) == null)
 
     fun locate(loader: ClassLoader, session: com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex.DexAssistSession?,
                enabled: Boolean, cached: FollowFeedPoints?, planned: Boolean): FollowFeedPoints? {
         if (!enabled) return cached
-        direct(loader)?.let { return it }
-        resolve(loader, cached)?.let { return it.points }
-        if (!planned) return null
+        val direct = direct(loader)
+        if (ready(loader, direct)) return direct
+        val restored = resolve(loader, cached)?.points
+        if (ready(loader, restored)) return restored
+        val fallback = direct ?: restored
+        if (!planned) return fallback
         val style = session?.result(DexAssistQuery.FOLLOW_FEED_STYLE)
             as? com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex.DexAssistResult.Candidates
         val constructors = session?.result(DexAssistQuery.FOLLOW_FEED_DECORATION_CONSTRUCTORS)
             as? com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex.DexAssistResult.Candidates
-        return assisted(loader, style?.methods.orEmpty(), discovered(constructors))
+        return assisted(loader, style?.methods.orEmpty(), discovered(constructors)) ?: fallback
     }
 
     /** DEX 构造边发现的装饰类，按构造来源 Fragment 分组；角色最终由 fromOwner 的形状验真决定。 */
@@ -88,6 +95,7 @@ internal object FollowFeedAdapter {
     private const val DECORATION = "$RECYCLER\$ItemDecoration"
     private const val STATE = "$RECYCLER\$State"
     private const val HOME = "com.bilibili.bplus.followinglist.home."
+    private const val HOME_PAGE = HOME + "DynamicHomeTabFragment"
     private const val PERSONAL = "com.bilibili.bplus.followinglist.quick.consume."
     private const val OPUS = "com.bilibili.bplus.followinglist.opus."
     private const val PERSONAL_PAGE = PERSONAL + "VideoQuickConsumeFragment"
@@ -177,13 +185,14 @@ internal object FollowFeedAdapter {
             ?.takeIf { it.superclass == owner ||
                 it == owner && legacyPersonal(loader, owner) != null }
             ?: personal(loader, owner, personalNames)
+            ?: heldPainterTypes(Lookup.classOrNull(loader, PERSONAL_PAGE), owner).singleOrNull()
         val separatorNames = separatorCandidates(owner.name, profile)
         val separator = cached.personalSeparatorClass?.let { separator(loader, it) }
             ?: separatorNames.mapNotNull { separator(loader, it) }.singleOrNull()
         val header = cached.headerMethod?.let { name -> header(loader)?.takeIf { it.name == name } }
         // 旧缓存的首页入口有效，不代表当时缺失的 UP 主页描述可以永久跳过。
-        val refreshed = cached.copy(personalDecorationClass = personal?.name ?: cached.personalDecorationClass,
-            personalSeparatorClass = separator?.declaringClass?.name ?: cached.personalSeparatorClass)
+        val refreshed = cached.copy(personalDecorationClass = personal?.name,
+            personalSeparatorClass = separator?.declaringClass?.name)
         Resolved(refreshed, host, paint, home, personal, separator, header)
     }.getOrNull() }
 
@@ -218,12 +227,14 @@ internal object FollowFeedAdapter {
         val (paint, item, family) = paints.singleOrNull() ?: return@runCatching null
         val homeNames = homeCandidates(owner.name)
         val home = (homeNames.mapNotNull { Lookup.classOrNull(loader, it) } + discovered.home)
-            .distinct().filter { it.superclass == owner }.singleOrNull() ?: return@runCatching null
+            .distinct().filter { it.superclass == owner }
+            .ifEmpty { heldPainterTypes(Lookup.classOrNull(loader, HOME_PAGE), owner) }
+            .singleOrNull() ?: return@runCatching null
         val profile = profile(owner.name, home.name)
         // DEX 构造边发现的个人页装饰与名表候选合并后仍须全局唯一，不跨来源拼接。
         val discoveredPersonal = discovered.personalPage.filter { it.superclass == owner }
         val personal = (listOfNotNull(personal(loader, owner, personalCandidates(profile))) + discoveredPersonal)
-            .distinct().singleOrNull()
+            .distinct().ifEmpty { heldPainterTypes(Lookup.classOrNull(loader, PERSONAL_PAGE), owner) }.singleOrNull()
         // T also names an older decoration. Admit the new role only for
         // the exact painter generation verified with its actual personal-page consumer.
         val separatorNames = separatorCandidates(owner.name, profile)
@@ -233,6 +244,15 @@ internal object FollowFeedAdapter {
         FollowFeedPoints(owner.name, paint.name, paint.parameterTypes[3].name, item.name, home.name, family,
             personal?.name, separator?.declaringClass?.name, header(loader)?.name)
     }.getOrNull()
+
+    // Newer pages create the decoration in their constructor and keep it until onViewCreated.
+    // Limit discovery to fields declared on that page and children of the verified painter.
+    internal fun heldPainterTypes(page: Class<*>?, painter: Class<*>): List<Class<*>> {
+        if (page == null) return emptyList()
+        return Lookup.declaredFields(page) {
+            !it.isSynthetic && !Modifier.isStatic(it.modifiers) && it.type.superclass == painter
+        }.map { it.type }.distinct()
+    }
 
     private fun personal(loader: ClassLoader, owner: Class<*>, candidates: List<String>): Class<*>? =
         (candidates.mapNotNull { Lookup.classOrNull(loader, it) }.filter { it.superclass == owner } +

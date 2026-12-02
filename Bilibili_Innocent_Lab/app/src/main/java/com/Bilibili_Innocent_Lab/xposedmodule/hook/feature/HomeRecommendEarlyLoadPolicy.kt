@@ -75,10 +75,11 @@ internal class PegasusLoadMoreShape private constructor(val callback: Field, val
             if (fields.count { it.type == Int::class.javaPrimitiveType } != 1) return null
             val enabled = fields.singleOrNull { it.type == Boolean::class.javaPrimitiveType } ?: return null
             val accessible = KavaMemberLookup.declaredFields(type, makeAccessible = true) {
-                it === callback || it === enabled
+                it == callback || it == enabled
             }
-            if (accessible.size != 2) return null
-            return PegasusLoadMoreShape(callback, enabled)
+            val accessibleCallback = accessible.singleOrNull { it == callback } ?: return null
+            val accessibleEnabled = accessible.singleOrNull { it == enabled } ?: return null
+            return PegasusLoadMoreShape(accessibleCallback, accessibleEnabled)
         }
     }
 }

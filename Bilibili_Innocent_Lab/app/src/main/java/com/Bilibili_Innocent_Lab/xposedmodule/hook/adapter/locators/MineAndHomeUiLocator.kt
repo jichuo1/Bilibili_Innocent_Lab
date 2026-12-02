@@ -116,7 +116,8 @@ internal object MineAndHomeUiLocator {
      * 8.90.2/9.8.0 由运行时结构匹配；9.1.1=of+n1/m1、9.2.0=pf+m1/l1、
      * 9.3.0=nf+u0/t0。只依赖方法参数、List 和 RecyclerView.Adapter 类型。
      */
-    internal fun locateMineEntry(loader: ClassLoader, allowModuleInstance: Boolean = false): MineEntryPoint? = runCatching {
+    internal fun locateMineEntry(loader: ClassLoader, allowModuleInstance: Boolean = false,
+                                 verifiedModuleBuild: HookPoint? = null): MineEntryPoint? = runCatching {
         val fragmentName = MINE_FRAGMENT_CLASS
         val accountMineName = "tv.danmaku.bili.ui.main2.api.AccountMine"
         val itemName = "com.bilibili.lib.homepage.mine.MenuGroup\$Item"
@@ -134,15 +135,12 @@ internal object MineAndHomeUiLocator {
         val moduleInstance = staticBuilds.isEmpty()
         val builds = if (moduleInstance) {
             if (!allowModuleInstance) return@runCatching null
-            // 9.15/9.19/9.20: 先找唯一的非 static (AccountMine)->void 公开终局方法；不唯一或缺失时再匹配唯一的 (AccountMine, boolean)->void。
-            val instanceOneArg = KavaMemberLookup.declaredMethods(fragment, makeAccessible = true) {
-                it.isPublic && it.isFinal && !it.isStatic && !it.isSynthetic && it.returnType == Void.TYPE &&
-                    it.parameterTypes.contentEquals(arrayOf(accountMine))
-            }.singleOrNull()
-            val build = instanceOneArg ?: KavaMemberLookup.declaredMethods(fragment, makeAccessible = true) {
-                it.isPublic && it.isFinal && !it.isStatic && !it.isSynthetic && it.returnType == Void.TYPE &&
-                    it.parameterTypes.contentEquals(arrayOf(accountMine, classOf<Boolean>()))
-            }.singleOrNull() ?: return@runCatching null
+            val (instanceOneArg, instanceTwoArg) = moduleMenuBuilders(fragment, accountMine).partition { it.parameterCount == 1 }
+            val build = when {
+                instanceOneArg.size == 1 -> instanceOneArg.single()
+                instanceOneArg.isEmpty() && instanceTwoArg.size == 1 -> instanceTwoArg.single()
+                else -> (instanceOneArg + instanceTwoArg).singleOrNull { it.toHookPoint() == verifiedModuleBuild }
+            } ?: return@runCatching null
             listOf(build)
         } else staticBuilds
 
@@ -171,6 +169,21 @@ internal object MineAndHomeUiLocator {
 
         MineEntryPoint(builds.map { it.toHookPoint() }, groups.name, adapter?.name, click.toHookPoint())
     }.getOrNull()
+
+    private fun moduleMenuBuilders(fragment: Class<*>, accountMine: Class<*>): List<Method> =
+        KavaMemberLookup.declaredMethods(fragment, makeAccessible = true) {
+            it.isPublic && it.isFinal && !it.isStatic && !it.isSynthetic && it.returnType == Void.TYPE &&
+                (it.parameterTypes.contentEquals(arrayOf(accountMine)) ||
+                    it.parameterTypes.contentEquals(arrayOf(accountMine, classOf<Boolean>())))
+        }
+
+    internal fun ambiguousModuleMenu(loader: ClassLoader): Boolean {
+        val fragment = KavaMemberLookup.classOrNull(loader, MINE_FRAGMENT_CLASS) ?: return false
+        val account = KavaMemberLookup.classOrNull(loader, "tv.danmaku.bili.ui.main2.api.AccountMine") ?: return false
+        val builders = moduleMenuBuilders(fragment, account)
+        val singleArg = builders.count { it.parameterCount == 1 }
+        return singleArg > 1 || (singleArg == 0 && builders.size > 1)
+    }
 
     /**
      * 结构化定位“我的”页 VIP 卡片。8.90.2、9.1.0 与 9.9.0 的混淆字段名不同，
@@ -214,7 +227,7 @@ internal object MineAndHomeUiLocator {
      * 实例形状复用 locateMineEntry 的菜单结构复核，这里另采集数据剪枝所需的字段名。
      * 只有 sections、group.itemList 和 item.title 是剪枝必需字段；附件字段缺失时保留对应组件。
      */
-    internal fun locateMineAccountMinePoints(loader: ClassLoader): MineAccountMinePoints? = runCatching {
+    internal fun locateMineAccountMinePoints(loader: ClassLoader, verifiedModuleBuild: HookPoint? = null): MineAccountMinePoints? = runCatching {
         val fragmentName = MINE_FRAGMENT_CLASS
         val accountMineName = "tv.danmaku.bili.ui.main2.api.AccountMine"
         val groupName = "com.bilibili.lib.homepage.mine.MenuGroup"
@@ -232,7 +245,7 @@ internal object MineAndHomeUiLocator {
             it.isStatic && it.returnType == Void.TYPE &&
                 it.parameterTypes.contentEquals(arrayOf(fragment, accountMine))
         }.map { it.toHookPoint() }.ifEmpty {
-            locateMineEntry(loader, allowModuleInstance = true)?.buildMethods.orEmpty()
+            locateMineEntry(loader, allowModuleInstance = true, verifiedModuleBuild = verifiedModuleBuild)?.buildMethods.orEmpty()
         }
         if (builds.isEmpty()) return@runCatching null
 

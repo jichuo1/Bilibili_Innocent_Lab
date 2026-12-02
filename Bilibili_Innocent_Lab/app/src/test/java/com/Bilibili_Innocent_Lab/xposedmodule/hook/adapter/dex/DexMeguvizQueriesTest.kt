@@ -53,10 +53,15 @@ class DexMeguvizQueriesTest {
                 }
             }
         }
-        assertEquals("catalog size is pinned so additions update this guard deliberately", 60, DexAssistQuery.entries.size)
+        assertEquals("catalog size is pinned so additions update this guard deliberately", 61, DexAssistQuery.entries.size)
     }
 
     private fun multiRuleAndDescriptorQueries() {
+        val menu = DexMeguvizQueries.rules(DexAssistQuery.MINE_MODULE_MENU_BUILDER).single().toString(Charsets.UTF_8)
+        val menuWhere = JSONObject(menu).getJSONObject("where")
+        assertTrue(menuWhere.getString("owner").contains("HomeUserCenterFragment"))
+        assertTrue(menuWhere.getJSONObject("invokes").getJSONArray("all").length() == 2)
+        assertTrue(menu.contains("notifyDataSetChanged") && menu.contains("Ljava/util/List;"))
         assertTrue(DexMeguvizQueries.rules(DexAssistQuery.PLAYER_SPEED_MENU).size > 1)
         assertTrue(DexMeguvizQueries.rules(DexAssistQuery.STORY_QUALITY_DEFAULT).size > 1)
         assertTrue(DexMeguvizQueries.rules(DexAssistQuery.COMMENT_REPLY_MAPPER).size > 1)

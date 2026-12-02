@@ -244,6 +244,13 @@ internal object DexMeguvizQueries {
                 params("android.content.Context")
                 strings("Do sync http request.")
             }
+            DexAssistQuery.MINE_MODULE_MENU_BUILDER -> {
+                owner = "tv.danmaku.bili.ui.main2.mine.HomeUserCenterFragment"
+                returnType = "void"
+                paramCount(1..2)
+                addInvoke("androidx.recyclerview.widget.RecyclerView\$Adapter", "notifyDataSetChanged", "void") { paramCount(0) }
+                addInvoke("java.util.List", "add", "boolean") { params("java.lang.Object") }
+            }
             DexAssistQuery.PLAYER_DEFAULT_QUALITY -> {
                 returnType = "int"
                 paramCount(0)

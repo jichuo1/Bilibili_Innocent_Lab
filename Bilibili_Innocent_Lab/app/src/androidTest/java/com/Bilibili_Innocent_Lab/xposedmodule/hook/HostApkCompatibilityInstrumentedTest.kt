@@ -344,7 +344,8 @@ class HostApkCompatibilityInstrumentedTest {
                 reportFile.writeText(report.toString(2))
             }
         } else if (archiveRefresh && result.mineEntry == null) {
-            VersionAdapter.locateMineEntry(loader, allowModuleInstance = true)?.also { entry ->
+            VersionAdapter.locateMineEntry(loader, allowModuleInstance = true,
+                verifiedModuleBuild = result.mineAccountMine?.buildMethods?.singleOrNull())?.also { entry ->
                 report.put("npatch_module_only_mine_entry", entry.toJson())
                 reportFile.writeText(report.toString(2))
             }

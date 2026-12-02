@@ -266,11 +266,13 @@ internal class HeadlineBadgeModelCleaner private constructor(
             val fields = KavaMemberLookup.declaredFields(modelClass, makeAccessible = true) {
                 !it.isStatic
             }
-            // 只接受已核实的 HeadlineData = String + label 两字段形状；允许字段重排与混淆改名。
-            if (fields.size != 2) return null
+            // The newer headline also carries a List. Preserve its original instance in the copy.
+            if (fields.size !in 2..3 || fields.count { it.type == List::class.java } != fields.size - 2) return null
             if (fields.count { it.type == classOf<String>() } != 1) return null
             val (constructor, mappedFields) = matchDataModelConstructor(modelClass, fields) ?: return null
-            val label = fields.singleOrNull { !it.type.isPrimitive && it.type != classOf<String>() }
+            val label = fields.singleOrNull {
+                !it.type.isPrimitive && it.type != classOf<String>() && it.type != List::class.java
+            }
                 ?: return null
             val nested = KavaMemberLookup.declaredFields(label.type, makeAccessible = true) {
                 !it.isStatic

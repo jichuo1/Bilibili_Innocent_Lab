@@ -468,13 +468,15 @@ object RoamingCompatHook {
      * @param appClassLoader B 站 ClassLoader
      * @return true=已注册（本进程），false=注册失败（类/方法缺失时静默回退）
      */
-    fun patchMineEntry(appClassLoader: ClassLoader?, includeRoaming: Boolean = true): Boolean {
+    @Synchronized fun patchMineEntry(appClassLoader: ClassLoader?, includeRoaming: Boolean = true,
+                                     verifiedModuleBuild: VersionAdapter.HookPoint? = null): Boolean {
         if (includeRoaming) roamingEntryRequested = true else moduleEntryRequested = true
         if (mineEntryPatched) return !includeRoaming || mineEntryAllowsRoaming
         if (appClassLoader == null) return false
         return runCatching {
             val runtime = hookRuntime ?: throw IllegalStateException("Modern hook runtime unavailable")
-            val point = VersionAdapter.locateMineEntry(appClassLoader, allowModuleInstance = !includeRoaming)
+            val point = VersionAdapter.locateMineEntry(appClassLoader, allowModuleInstance = !includeRoaming,
+                verifiedModuleBuild = verifiedModuleBuild.takeUnless { includeRoaming })
                 ?: throw NoSuchMethodException("HomeUserCenterFragment menu structure")
             val firstBuild = point.buildMethods.firstOrNull()
                 ?: throw NoSuchMethodException("HomeUserCenterFragment menu callbacks")

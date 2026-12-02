@@ -945,7 +945,8 @@ class HookEntry : XposedModule() {
             RoamingCompatHook.configure(logEnabled, logVerbose, modernRuntime)
             // NPatch 设置入口复用菜单边界，独立于漫游分析/兼容开关；不影响其它进程。
             if (nPatchStartup.get() && processName == TARGET_PACKAGE) {
-                RoamingCompatHook.patchMineEntry(biliClassLoader, includeRoaming = false)
+                RoamingCompatHook.patchMineEntry(biliClassLoader, includeRoaming = false,
+                    verifiedModuleBuild = hostAdaptResult?.mineAccountMine?.buildMethods?.singleOrNull())
             }
 
             // 读取自由复制亮色模式与各表面启动开关（标题只在启动时读取一次，不参与 NPatch 热应用）。
@@ -2625,6 +2626,11 @@ class HookEntry : XposedModule() {
                                 if (ok) {
                                     // 成功回调只读一次缓存，各 installer 共用同一份不可变结果。
                                     val adapted = VersionAdapter.loadCached(attachedContext, versionAdapterResetTimestamp)
+                                    if (nPatchStartup.get()) adapted?.mineAccountMine?.buildMethods?.singleOrNull()?.let { builder ->
+                                        hookEnvironment.postToMain?.invoke {
+                                            RoamingCompatHook.patchMineEntry(biliClassLoader, includeRoaming = false, verifiedModuleBuild = builder)
+                                        }
+                                    }
                                     featureInstallCoordinator.retryAdapted(adapted, ok = true)
                                     if (showToast) {
                                         VersionAdapter.showAdaptToast(
