@@ -547,7 +547,7 @@ class PluginManagerActivity : SkinnedActivity(),
         root.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
 
         val toolbar = buildToolbar(titleText)
-        root.addView(toolbar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(60)))
+        root.addView(toolbar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -608,7 +608,6 @@ class PluginManagerActivity : SkinnedActivity(),
             if (w <= 0 || h <= 0) return@addOnLayoutChangeListener
             val density = resources.displayMetrics.density
             val metrics = AdaptiveWindowLayout.classifyPx(w, h, density)
-            updateToolbarWidth(w < dp(360))
             val maxW = AdaptiveWindowLayout.contentMaxWidthPx(metrics, density)
             val sidePad = AdaptiveWindowLayout.horizontalContentPaddingPx(w, maxW, dp(15))
             if (scrollBody.paddingStart != sidePad || scrollBody.paddingEnd != sidePad) {
@@ -653,9 +652,29 @@ class PluginManagerActivity : SkinnedActivity(),
         return root
     }
 
-    private fun buildToolbar(titleText: String): View = LinearLayout(this).apply {
+    private fun buildToolbar(titleText: String): View = object : LinearLayout(this) {
+        private var regularContentWidth = 0
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            // Measure the unabridged title and action labels once, before either can be ellipsized.
+            if (regularContentWidth == 0) {
+                val unconstrained = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+                for (index in 0 until childCount) {
+                    val child = getChildAt(index)
+                    val params = child.layoutParams as LinearLayout.LayoutParams
+                    child.measure(unconstrained, unconstrained)
+                    val width = if (params.width > 0) params.width else child.measuredWidth
+                    regularContentWidth += width + params.marginStart + params.marginEnd
+                }
+            }
+            val width = MeasureSpec.getSize(widthMeasureSpec)
+            updateToolbarWidth(width < dp(360) || width - paddingLeft - paddingRight < regularContentWidth)
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        }
+    }.apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
+        minimumHeight = dp(60)
         setPadding(dp(4), dp(4), dp(12), dp(4))
 
         addView(TextView(this@PluginManagerActivity).apply {
@@ -694,7 +713,7 @@ class PluginManagerActivity : SkinnedActivity(),
         refresh.contentDescription = refresh.text
         addView(refresh, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
-            dp(36)
+            ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply {
             marginEnd = dp(6)
         })
@@ -707,7 +726,7 @@ class PluginManagerActivity : SkinnedActivity(),
         }
         addView(importButton, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
-            dp(36)
+            ViewGroup.LayoutParams.WRAP_CONTENT
         ))
         toolbarActions = listOf(refresh, importButton)
     }
@@ -718,7 +737,7 @@ class PluginManagerActivity : SkinnedActivity(),
         compactToolbar = compact
         toolbarTitleView?.apply {
             isSingleLine = !compact
-            maxLines = if (compact) 2 else 1
+            maxLines = if (compact) 3 else 1
             textSize = if (compact) 16f else 17f
         }
         val refreshIcon = if (compact) getDrawable(R.drawable.ic_cached)?.mutate()?.apply {
@@ -729,7 +748,7 @@ class PluginManagerActivity : SkinnedActivity(),
         refresh.setPaddingRelative(dp(12), 0, dp(12), 0)
         refresh.layoutParams = refresh.layoutParams.apply {
             width = if (compact) dp(48) else ViewGroup.LayoutParams.WRAP_CONTENT
-            height = if (compact) dp(48) else dp(36)
+            height = if (compact) dp(48) else ViewGroup.LayoutParams.WRAP_CONTENT
         }
     }
 
