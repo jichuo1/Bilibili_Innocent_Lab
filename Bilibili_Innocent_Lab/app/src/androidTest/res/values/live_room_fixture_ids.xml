@@ -1,0 +1,24 @@
+<resources>
+    <item name="shopping_card_motion_layout" type="id" />
+    <item name="shopping_type_container" type="id" />
+    <item name="shopping_close_hotzone" type="id" />
+    <item name="container_top" type="id" />
+    <item name="container_hot_sale" type="id" />
+    <item name="num_flipper_view" type="id" />
+    <item name="card_container" type="id" />
+    <item name="card_close_container" type="id" />
+    <item name="live_game_card_top" type="id" />
+    <item name="live_game_card_root_view" type="id" />
+    <item name="live_game_card_auth" type="id" />
+    <item name="live_game_card_policy" type="id" />
+    <item name="live_game_card_btn" type="id" />
+    <item name="ff_orientation_lock" type="id" />
+    <item name="orientation_lock" type="id" />
+    <item name="watched_like_switcher" type="id" />
+    <item name="double_click_number" type="id" />
+    <item name="bottom_controllers_group" type="id" />
+    <item name="send_gift_layout" type="id" />
+    <item name="live_audio_to_text_btn" type="id" />
+    <item name="live_send_danmaku" type="id" />
+    <item name="live_room_landscape_input_view" type="id" />
+</resources>

@@ -95,6 +95,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.VersionAdapter
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.DetailModulePurifyPolicy
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.ComponentLibraryPoolMatcher
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FeaturePreferences
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.LiveRoomElement
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.BuiltInCommentRule
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FishScorePolicy
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.CommentFilterFeatureInstaller
@@ -543,6 +544,7 @@ class MainActivity : SkinnedActivity() {
     internal var hidePlayerPortraitControl = false
     internal var hidePlayerInteractiveOverlays = false
     internal var hidePlayerEndPageRecommend = false
+    internal var hidePlayerEndPageRecommendAd = false
     internal var hidePlayerPopupPromotion = false
     internal var hidePgcAutoActivityPopup = false
     internal var transparentPlayerStatusBar = false
@@ -627,6 +629,7 @@ class MainActivity : SkinnedActivity() {
     internal var danmakuWeightMinimum = DanmakuPurifyPolicy.DEFAULT_MINIMUM_WEIGHT
     internal var removeVipColorfulDanmaku = false
     internal var blockLiveRoomSwitch = false
+    internal var liveRoomElementsEnabled = false
     internal var liveRoomDoubleTapPause = false
     internal var purifyShareContent = false
     internal var shareMiniProgramDirectLink = false
@@ -3291,6 +3294,9 @@ class MainActivity : SkinnedActivity() {
         val root = settingsSearchRoot ?: return emptyList()
         val targets = mutableListOf<RuntimeSettingsSearchTarget>()
         var nextKey = 0
+        val liveRoomElementSearchDetail by lazy(LazyThreadSafetyMode.NONE) {
+            LiveRoomElement.entries.joinToString(" ") { getString(it.liveRoomLabel()) }
+        }
         val commentMethodSearchDetail by lazy(LazyThreadSafetyMode.NONE) {
             getString(R.string.comment_fish_built_in_rule) + " · " + getString(R.string.comment_fish_engine_mode)
         }
@@ -3321,6 +3327,7 @@ class MainActivity : SkinnedActivity() {
                 }
             }
             if (view.id == R.id.comment_fish_method_entry) texts += commentMethodSearchDetail
+            if (view.id == R.id.live_room_elements_entry) texts += liveRoomElementSearchDetail
             val title = texts.firstOrNull()?.lineSequence()?.firstOrNull()?.trim().orEmpty()
             if (title.isBlank()) return
             val key = "setting-${nextKey++}"
@@ -3380,7 +3387,11 @@ class MainActivity : SkinnedActivity() {
         val home = settingsHome
         if (home != null) settingStore?.descriptors?.filter { it.id !in indexedIds }?.forEach { descriptor ->
             val section = SettingsSearchSection.valueOf(descriptor.section)
-            val detail = if (descriptor.titleRes == R.string.comment_fish_method) commentMethodSearchDetail else ""
+            val detail = when (descriptor.titleRes) {
+                R.string.comment_fish_method -> commentMethodSearchDetail
+                R.string.live_room_elements_hidden -> liveRoomElementSearchDetail
+                else -> ""
+            }
             targets += RuntimeSettingsSearchTarget(
                 SettingsSearchItem("model:${descriptor.id}", getString(descriptor.titleRes), detail, settingsSearchSectionLabel(section)),
                 home.pageRoot(descriptor.page), section, setOf(descriptor.id), descriptor.id,
@@ -3965,6 +3976,7 @@ class MainActivity : SkinnedActivity() {
         hidePlayerPortraitControl = uiSettings.bool(FeaturePreferences.HIDE_PLAYER_PORTRAIT_CONTROL)
         hidePlayerInteractiveOverlays = uiSettings.bool(FeaturePreferences.HIDE_PLAYER_INTERACTIVE_OVERLAYS)
         hidePlayerEndPageRecommend = uiSettings.bool(FeaturePreferences.HIDE_PLAYER_END_PAGE_RECOMMEND)
+        hidePlayerEndPageRecommendAd = uiSettings.bool(FeaturePreferences.HIDE_PLAYER_END_PAGE_RECOMMEND_AD)
         hidePlayerPopupPromotion = uiSettings.bool(FeaturePreferences.HIDE_PLAYER_POPUP_PROMOTION)
         hidePgcAutoActivityPopup = uiSettings.bool(FeaturePreferences.HIDE_PGC_AUTO_ACTIVITY_POPUP)
         transparentPlayerStatusBar = uiSettings.bool(FeaturePreferences.TRANSPARENT_PLAYER_STATUS_BAR)
@@ -4066,6 +4078,7 @@ class MainActivity : SkinnedActivity() {
         )
         removeVipColorfulDanmaku = uiSettings.bool(FeaturePreferences.REMOVE_VIP_COLORFUL_DANMAKU)
         blockLiveRoomSwitch = uiSettings.bool(FeaturePreferences.BLOCK_LIVE_ROOM_SWITCH)
+        liveRoomElementsEnabled = uiSettings.bool(FeaturePreferences.LIVE_ROOM_ELEMENTS_ENABLED)
         liveRoomDoubleTapPause = uiSettings.bool(FeaturePreferences.LIVE_ROOM_DOUBLE_TAP_PAUSE)
         purifyShareContent = uiSettings.bool(FeaturePreferences.PURIFY_SHARE_CONTENT)
         shareMiniProgramDirectLink = uiSettings.bool(FeaturePreferences.SHARE_MINI_PROGRAM_DIRECT_LINK)

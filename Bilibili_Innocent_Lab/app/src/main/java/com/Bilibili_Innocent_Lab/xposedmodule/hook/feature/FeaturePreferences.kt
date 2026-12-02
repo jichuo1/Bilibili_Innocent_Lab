@@ -145,6 +145,7 @@ internal object FeaturePreferences {
     const val HIDE_PGC_AUTO_ACTIVITY_POPUP = "hide_pgc_auto_activity_popup"
     const val HIDE_PLAYER_INTERACTIVE_OVERLAYS = "hide_player_interactive_overlays"
     const val HIDE_PLAYER_END_PAGE_RECOMMEND = "hide_player_end_page_recommend"
+    const val HIDE_PLAYER_END_PAGE_RECOMMEND_AD = "hide_player_end_page_recommend_ad"
     const val HIDE_PLAYER_POPUP_PROMOTION = "hide_player_popup_promotion"
     const val TRANSPARENT_PLAYER_STATUS_BAR = "transparent_player_status_bar"
     // 详情页模块净化（UGC 详情页 view.v1 协议面的顶层字段），四项各自独立、默认全关。
@@ -350,6 +351,8 @@ internal object FeaturePreferences {
     const val BRAND_SPLASH_CUSTOM = "brand_splash_custom"
 
     /** 直播间上下滑动切换房间。 */
+    const val LIVE_ROOM_ELEMENTS_ENABLED = "live_room_elements_enabled"
+    const val LIVE_ROOM_ELEMENTS_HIDDEN = "live_room_elements_hidden"
     const val BLOCK_LIVE_ROOM_SWITCH = "block_live_room_switch"
 
     /** 直播间双击由点赞改为暂停/继续播放。 */

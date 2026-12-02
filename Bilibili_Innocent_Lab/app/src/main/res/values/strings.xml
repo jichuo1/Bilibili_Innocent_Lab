@@ -1341,6 +1341,8 @@
     <string name="communication_compatibility_disable_tip">Keep normal communication and stop new direct configuration grants.</string>
     <string name="hide_player_end_page_recommend">Hide player recommended video component</string>
     <string name="hide_player_end_page_recommend_tip">Hides recommendation cards shown in the player after a regular video ends. Restart Bilibili to apply.</string>
+    <string name="hide_player_end_page_recommend_ad">Hide ads disguised as end-screen recommendations</string>
+    <string name="hide_player_end_page_recommend_ad_tip">Hides only ad cards in recommendations shown after a regular video ends. This option is unavailable while the entire recommendation row is hidden. Restart Bilibili to apply.</string>
     <string name="dynamic_semantic_filter">Smart dynamic filter (AI)</string>
     <string name="dynamic_semantic_filter_tip">Uses AI to hide selected types of posts alongside the keyword and author rules. Only the rules apply if no provider is configured or a check fails. Set up a provider under Experimental features → Compatibility first. Restart Bilibili to apply.</string>
     <string name="semantic_jev_settings">AI semantic judging</string>

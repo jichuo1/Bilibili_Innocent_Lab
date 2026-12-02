@@ -1341,6 +1341,8 @@
     <string name="communication_compatibility_disable_tip">保留一般通訊能力，停止新的設定直達授權。</string>
     <string name="hide_player_end_page_recommend">封鎖播放器推薦影片元件</string>
     <string name="hide_player_end_page_recommend_tip">開啟後，隱藏一般影片播完後在播放器內出現的推薦卡片。重新啟動嗶哩嗶哩後生效。</string>
+    <string name="hide_player_end_page_recommend_ad">封鎖影片播畢推薦中的偽裝廣告</string>
+    <string name="hide_player_end_page_recommend_ad_tip">開啟後，僅隱藏一般影片播畢推薦中的廣告卡片。已封鎖整欄推薦時，此選項無法使用。重新啟動嗶哩嗶哩後生效。</string>
     <string name="dynamic_semantic_filter">智慧過濾動態（AI）</string>
     <string name="dynamic_semantic_filter_tip">開啟後，使用 AI 隱藏所選類型的動態，關鍵字和發布者規則仍然生效。判定來源未設定或判定失敗時，只依規則過濾。請先在「實驗性功能 → 相容」設定判定來源。重新啟動嗶哩嗶哩後生效。</string>
     <string name="semantic_jev_settings">AI 語意判定</string>

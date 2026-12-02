@@ -236,8 +236,11 @@ class DiagnosticCapabilityCatalogTest {
     }
 
     fun allLeafCapabilitiesFitOneBoundedReportWithoutDroppingTheTail() {
+        val failedId = "live_room_element_game_promotion"
         val features = DiagnosticCapabilityCatalog.definitions.map {
-            DiagnosticHostFeature(it.id, DiagnosticEvidence.APPLIED, DiagnosticFeatureInstallState.PARTIAL,
+            if (it.id == failedId) DiagnosticHostFeature(it.id, DiagnosticEvidence.NOT_AVAILABLE,
+                DiagnosticFeatureInstallState.FAILED, 0, "INSTALLER_EXCEPTION", true, runtimeError = true)
+            else DiagnosticHostFeature(it.id, DiagnosticEvidence.APPLIED, DiagnosticFeatureInstallState.PARTIAL,
                 256, "PARTIAL_COVERAGE", true, runtimeError = true)
         }
         val parents = DiagnosticCapabilityCatalog.splitParents.map {
@@ -254,6 +257,13 @@ class DiagnosticCapabilityCatalogTest {
         assertTrue(bytes.size <= TelemetryPayloadCodec.MAX_PAYLOAD_BYTES)
         val root = JSONObject(String(bytes, Charsets.UTF_8))
         assertEquals(features.size, root.getJSONArray("features").length())
+        val leaf = root.getJSONArray("features").getJSONObject(0)
+        assertEquals("partial", leaf.getString("state"))
+        assertEquals(256, leaf.getInt("hook_count"))
+        assertTrue(leaf.getBoolean("runtime_error"))
+        val rows = root.getJSONArray("features")
+        val failed = (0 until rows.length()).map(rows::getJSONObject).single { it.getString("id") == failedId }
+        assertEquals("INSTALLER_EXCEPTION", failed.getString("reason_code"))
         assertTrue(root.getBoolean("snapshot_complete"))
         assertEquals(parents.size, root.getJSONArray("feature_groups").length())
         assertFalse(String(bytes, Charsets.UTF_8).contains("clearAttention"))

@@ -2,6 +2,7 @@ package com.Bilibili_Innocent_Lab.xposedmodule.ui.activity
 
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.HookEntry
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FeaturePreferences
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.LiveRoomElement
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.ModuleUiSettings
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.SettingValue
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.SettingsCatalog
@@ -156,6 +157,18 @@ class SettingsDependenciesTest {
         }
     }
 
+    fun `hiding the entire end screen preserves the separate ad filter choice`() {
+        val key = FeaturePreferences.HIDE_PLAYER_END_PAGE_RECOMMEND_AD
+        val id = SettingsCatalog.byStorageKey.getValue(key).id
+        assertFalse(ModuleUiSettings.EMPTY.bool(key))
+        val adFilter = ModuleUiSettings.EMPTY.with(key, true)
+        assertTrue(SettingsDependencies.available(id, adFilter))
+        val allHidden = adFilter.with(FeaturePreferences.HIDE_PLAYER_END_PAGE_RECOMMEND, true)
+        assertFalse(SettingsDependencies.available(id, allHidden))
+        assertTrue(allHidden.bool(key))
+        assertTrue(SettingsDependencies.available(id, allHidden.with(FeaturePreferences.HIDE_PLAYER_END_PAGE_RECOMMEND, false)))
+    }
+
     fun `guest onboarding skip follows either browsing mode and keeps its saved choice`() {
         val id = "browsing.guest.skip_onboarding"
         val saved = ModuleUiSettings.EMPTY.with(FeaturePreferences.SKIP_GUEST_ONBOARDING, true)
@@ -191,12 +204,28 @@ class SettingsDependenciesTest {
         assertFalse(SettingsDependencies.available("player.frame_interpolation.max_fps", wrong))
     }
 
+    fun `live room element choices require the master switch and retain their selection`() {
+        val key = FeaturePreferences.LIVE_ROOM_ELEMENTS_ENABLED
+        val selection = FeaturePreferences.LIVE_ROOM_ELEMENTS_HIDDEN
+        val id = SettingsCatalog.ID_LIVE_ROOM_ELEMENTS_HIDDEN
+        val off = ModuleUiSettings.EMPTY.with(selection, "shopping_cart")
+        assertFalse(off.bool(key))
+        assertFalse(SettingsDependencies.available(id, off))
+        assertTrue(SettingsDependencies.available(id, off.with(key, true)))
+        assertEquals("shopping_cart", off.with(key, true).with(key, false).string(selection))
+        val parsed = LiveRoomElement.parse("GIFT, unknown, gift,like_count")
+        assertEquals(setOf(LiveRoomElement.GIFT, LiveRoomElement.LIKE_COUNT), parsed)
+        assertEquals("like_count,gift", LiveRoomElement.encode(parsed))
+        assertTrue(LiveRoomElement.parse("").isEmpty())
+    }
+
     @org.junit.Test
     fun verifyAllCases() {
         fun runIsolated(block: (SettingsDependenciesTest) -> Unit) {
             val s = SettingsDependenciesTest()
             block(s)
         }
+        runIsolated { s -> s.`live room element choices require the master switch and retain their selection`() }
         runIsolated { s -> s.`mine dimming follows the capsule without discarding a disabled choice`() }
         runIsolated { s -> s.`every preference dependency uses real catalog identities and boolean parents`() }
         runIsolated { s -> s.`frame options lock while off and restore without discarding saved values`() }
@@ -205,6 +234,7 @@ class SettingsDependenciesTest {
         runIsolated { s -> s.`ai comment filter options follow only its own switch and keep saved choices`() }
         runIsolated { s -> s.`semantic rules custom types and routes follow only the corresponding surface`() }
         runIsolated { s -> s.`dependent settings require their own main feature`() }
+        runIsolated { s -> s.`hiding the entire end screen preserves the separate ad filter choice`() }
         runIsolated { s -> s.`guest onboarding skip follows either browsing mode and keeps its saved choice`() }
         runIsolated { s -> s.`disabling long press locks its speed while default speed remains independent`() }
         runIsolated { s -> s.`logging uses catalog default and does not clear retained detail level`() }

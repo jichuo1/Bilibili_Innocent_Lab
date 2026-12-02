@@ -1,6 +1,13 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook
 
+import android.content.Context
+import android.content.ContextWrapper
 import android.os.SystemClock
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.PageBoundaryAdapter
@@ -10,6 +17,10 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.StoryQualityResourceA
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.PlayerBufferLocator
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.PlayerSpeedLocator
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.SearchHomeRecommendLocator
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerEndPageAdLocator
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.LiveRoomElement
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.LiveRoomControlTargets
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.LiveRoomElementsViewFilter
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerEndPageRecommendLocator
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.cards.HostOgvCardAdapter
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.PgcAutoActivityPopupLocator
@@ -31,6 +42,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
 import dalvik.system.DexClassLoader
 import org.json.JSONArray
 import org.json.JSONObject
+import org.xmlpull.v1.XmlPullParser
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -61,7 +73,16 @@ class HostApkCompatibilityInstrumentedTest {
     @Test
     fun verifyVersionAnchors() = verifyHostApk(fullContracts = false)
 
-    private fun verifyHostApk(fullContracts: Boolean) {
+    private data class HostFixture(
+        val context: Context,
+        val apk: File,
+        val versionCode: Int,
+        val versionName: String?,
+        val sha: String,
+        val loader: ClassLoader
+    )
+
+    private fun readHostFixture(): HostFixture {
         val arguments = InstrumentationRegistry.getArguments()
         val apkPath = arguments.getString("hostApk")
         assumeTrue("Requires an explicitly supplied host APK fixture", !apkPath.isNullOrBlank())
@@ -72,8 +93,6 @@ class HostApkCompatibilityInstrumentedTest {
         assertTrue("Host fixture is missing", apk.isFile)
         assertFalse("ART requires read-only dynamically loaded code", apk.canWrite())
         val expectedVersion = requireNotNull(arguments.getString("hostVersionCode")).toInt()
-        val expectedUpdateOwner = requireNotNull(arguments.getString("updateOwner"))
-        val expectedQualityOwner = requireNotNull(arguments.getString("qualityOwner"))
         val expectedSha = requireNotNull(arguments.getString("hostSha256")).lowercase()
         val digest = MessageDigest.getInstance("SHA-256")
         apk.inputStream().use { stream ->
@@ -95,6 +114,150 @@ class HostApkCompatibilityInstrumentedTest {
         val loader = DexClassLoader(
             apk.path, context.codeCacheDir.path, null, ClassLoader.getSystemClassLoader()
         )
+        return HostFixture(context, apk, expectedVersion, identity.versionName, sha, loader)
+    }
+
+    /** Verify this single install registration against a hash-pinned APK, without launching its player. */
+    @Test fun verifyEndPageAdContracts() {
+        val (_, apk, version, versionName, sha, loader) = readHostFixture()
+        val expected = requireNotNull(InstrumentationRegistry.getArguments().getString("endPageAdExpected"))
+            .toBooleanStrict()
+        val access = PlayerEndPageAdLocator.access(loader)
+        val plan = HostFeaturePlanAudit.recordEndPageAdPlan(loader)
+        val report = JSONObject()
+            .put("evidence", "android-end-page-ad-members-and-synthetic-models")
+            .put("version_code", version).put("version_name", versionName).put("sha256", sha)
+            .put("expected_predicate", expected).put("plan", plan)
+        val file = File(apk.parentFile, "$version-end-page-ad.json")
+        file.writeText(report.toString(2))
+        assertTrue("Installation plan failed: $plan", plan.optString("error").isEmpty())
+        val result = plan.getJSONObject("result")
+        val members = plan.getJSONArray("members")
+        assertEquals("CM transformer presence differs from the audited sample", expected, access != null)
+        if (access == null) {
+            assertEquals("skipped", result.getString("state"))
+            assertEquals("missing-end-page-ad-predicate", result.getString("reason"))
+            assertEquals(0, members.length())
+        } else {
+            val gate = access.predicate
+            assertEquals("members_resolved", result.getString("state"))
+            assertTrue(result.getBoolean("complete"))
+            assertEquals(1, result.getInt("planned_hooks"))
+            assertEquals(1, members.length())
+            assertEquals(gate.toGenericString(), members.getString(0))
+            assertTrue("End-page predicate must implement a transformer interface method", gate.declaringClass.interfaces.any { contract ->
+                contract.methods.any { method -> method.name == gate.name && method.returnType == gate.returnType &&
+                    method.parameterTypes.contentEquals(gate.parameterTypes) }
+            })
+            val card = gate.parameterTypes.first()
+            val getter = card.getMethod("getRelateCardType")
+            val types = getter.returnType.enumConstants.associateBy { (it as Enum<*>).name }
+            val classifications = JSONObject()
+            for (name in listOf("AV", "CM")) {
+                val builder = card.getMethod("newBuilder").invoke(null)!!
+                builder.javaClass.getMethod("setRelateCardType", getter.returnType).invoke(builder, types.getValue(name))
+                val instance = builder.javaClass.getMethod("build").invoke(builder)
+                assertSame(types.getValue(name), getter.invoke(instance))
+                val classifiedAsAd = access.isAd(instance)
+                assertEquals("Unexpected production filter decision for $name", name == "CM", classifiedAsAd)
+                classifications.put(name, classifiedAsAd)
+            }
+            report.put("synthetic_card_is_ad", classifications)
+        }
+        file.writeText(report.put("passed", true).toString(2))
+    }
+
+    /** Inspect the captured room registration and the compiled host layouts without running a stream. */
+    @Test fun verifyLiveRoomElementsContracts() {
+        val (context, apk, version, versionName, sha, loader) = readHostFixture()
+        @Suppress("DEPRECATION")
+        val info = requireNotNull(context.packageManager.getPackageArchiveInfo(apk.path, 0)?.applicationInfo)
+        info.sourceDir = apk.path
+        info.publicSourceDir = apk.path
+        val resources = context.packageManager.getResourcesForApplication(info)
+        val plan = HostFeaturePlanAudit.recordLiveRoomElementsPlan(loader, resources)
+        assertTrue("Live room registration failed: $plan", plan.optString("error").isEmpty())
+        val members = plan.getJSONArray("members")
+        assertTrue("The room Activity must own the hook: $members", (0 until members.length()).any {
+            members.getString(it).contains("com.bilibili.bililive.room.ui.roomv3.LiveRoomActivityV3.onCreate(android.os.Bundle)")
+        })
+        val layouts = mapOf(
+            "bili_ad_live_room_game_big_card_view" to listOf("live_game_card_top", "live_game_card_root_view",
+                "live_game_card_auth", "live_game_card_policy", "live_game_card_btn"),
+            "live_room_landscape_input_danmu" to listOf("live_audio_to_text_btn", "live_send_danmaku"),
+            "live_room_landscape_lock_orientation" to listOf("orientation_lock")
+        )
+        val checked = JSONObject()
+        for ((layout, anchors) in layouts) {
+            val id = resources.getIdentifier(layout, "layout", info.packageName)
+            assertTrue("Missing host layout $layout", id != 0)
+            val children = mutableSetOf<String>()
+            resources.getLayout(id).use { xml ->
+                while (xml.next() != XmlPullParser.END_DOCUMENT) {
+                    if (xml.eventType != XmlPullParser.START_TAG) continue
+                    val child = xml.getAttributeResourceValue("http://schemas.android.com/apk/res/android", "id", 0)
+                    if (child != 0) children.add(resources.getResourceEntryName(child))
+                }
+            }
+            assertTrue("$layout missing ${anchors - children}", children.containsAll(anchors))
+            checked.put(layout, JSONArray(anchors))
+        }
+        // Replay the host layout's actual IDs and parent-child relationships with inert Views.
+        // Host image loaders, WebViews and room services are deliberately never instantiated.
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            val archiveResources = resources
+            val archiveContext = object : ContextWrapper(context) {
+                private val archiveTheme = archiveResources.newTheme()
+                override fun getResources() = archiveResources
+                override fun getTheme() = archiveTheme
+            }
+            val shareIcon = resources.getIdentifier("ic_live_menu_share", "drawable", info.packageName)
+            assertTrue(shareIcon != 0)
+            val share = LiveRoomControlTargets.landscape.single { it.element == LiveRoomElement.SHARE }
+            val image = ImageView(archiveContext)
+            image.setImageResource(shareIcon)
+            assertTrue("Host share drawable is recognized after setImageResource", share.mayHide(image))
+            image.setImageDrawable(null)
+            assertFalse(share.mayHide(image))
+            val screen = FrameLayout(context)
+            val chat = View(context)
+            screen.addView(chat)
+            val stack = ArrayDeque<ViewGroup>().apply { addLast(screen) }
+            val layout = resources.getIdentifier("bili_ad_live_room_game_big_card_view", "layout", info.packageName)
+            resources.getLayout(layout).use { xml ->
+                while (xml.next() != XmlPullParser.END_DOCUMENT) {
+                    when (xml.eventType) {
+                        XmlPullParser.START_TAG -> {
+                            val node = if (xml.name == "LinearLayout") LinearLayout(context) else FrameLayout(context)
+                            node.id = xml.getAttributeResourceValue("http://schemas.android.com/apk/res/android", "id", View.NO_ID)
+                            stack.last().addView(node)
+                            stack.addLast(node)
+                        }
+                        XmlPullParser.END_TAG -> stack.removeLast()
+                    }
+                }
+            }
+            val filter = LiveRoomElementsViewFilter(setOf(LiveRoomElement.GAME_PROMOTION),
+                { resources.getIdentifier(it, "id", info.packageName) }, emptyList(), emptyList(), emptyList(),
+                emptySet()) { assertEquals(LiveRoomElement.GAME_PROMOTION, it) }
+            filter.apply(screen, landscape = false)
+            assertEquals("Game promo layout must collapse as a unit", View.GONE, screen.getChildAt(1).visibility)
+            assertEquals("Unselected room content remains visible", View.VISIBLE, chat.visibility)
+            filter.release()
+            assertEquals(View.VISIBLE, screen.getChildAt(1).visibility)
+        }
+        File(apk.parentFile, "$version-live-room.json").writeText(JSONObject()
+            .put("version_code", version).put("version_name", versionName).put("sha256", sha)
+            .put("plan", plan).put("verified_layouts", checked).put("portrait_game_layout_replay", true)
+            .put("passed", true).toString(2))
+    }
+
+    private fun verifyHostApk(fullContracts: Boolean) {
+        val (context, apk, expectedVersion, versionName, sha, loader) = readHostFixture()
+        val directory = requireNotNull(apk.parentFile)
+        val arguments = InstrumentationRegistry.getArguments()
+        val expectedUpdateOwner = requireNotNull(arguments.getString("updateOwner"))
+        val expectedQualityOwner = requireNotNull(arguments.getString("qualityOwner"))
         val started = SystemClock.elapsedRealtime()
         val result = requireNotNull(VersionAdapter.quickLocate(loader,
             com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.AdaptPlan.full(), hostVersionCode = expectedVersion))
@@ -106,7 +269,7 @@ class HostApkCompatibilityInstrumentedTest {
         val evidence = if (fullContracts) "android-apk-contracts-only" else "android-version-anchors-only"
         val report = JSONObject()
             .put("evidence", evidence)
-            .put("version_name", identity.versionName)
+            .put("version_name", versionName)
             .put("version_code", expectedVersion)
             .put("sha256", sha)
             .put("cold_locate_ms", elapsed)

@@ -20,8 +20,34 @@ internal object DiagnosticCapabilityCatalog {
      * 客户端是按 "比我已知的版本更新" 做增量的，
      * VERSION 涨了却没有任何条目标在新版本上，增量就是空集（有测试钉住）。
      */
-    const val VERSION = 45
+    const val VERSION = 47
     val definitions = listOf(
+        DiagnosticCapabilityDefinition("live_room_element_like_count", "live_room_elements", R.string.live_room_element_like_count,
+            setOf("live.room_elements.enabled", "live.room_elements.hidden"), introducedCatalogVersion = 47),
+        DiagnosticCapabilityDefinition("live_room_element_popularity", "live_room_elements", R.string.live_room_element_popularity,
+            setOf("live.room_elements.enabled", "live.room_elements.hidden"), introducedCatalogVersion = 47),
+        DiagnosticCapabilityDefinition("live_room_element_share", "live_room_elements", R.string.live_room_element_share,
+            setOf("live.room_elements.enabled", "live.room_elements.hidden"), introducedCatalogVersion = 47),
+        DiagnosticCapabilityDefinition("live_room_element_battery", "live_room_elements", R.string.live_room_element_battery,
+            setOf("live.room_elements.enabled", "live.room_elements.hidden"), introducedCatalogVersion = 47),
+        DiagnosticCapabilityDefinition("live_room_element_more_live", "live_room_elements", R.string.live_room_element_more_live,
+            setOf("live.room_elements.enabled", "live.room_elements.hidden"), introducedCatalogVersion = 47),
+        DiagnosticCapabilityDefinition("live_room_element_screen_lock", "live_room_elements", R.string.live_room_element_screen_lock,
+            setOf("live.room_elements.enabled", "live.room_elements.hidden"), introducedCatalogVersion = 47),
+        DiagnosticCapabilityDefinition("live_room_element_audio_to_text", "live_room_elements", R.string.live_room_element_audio_to_text,
+            setOf("live.room_elements.enabled", "live.room_elements.hidden"), introducedCatalogVersion = 47),
+        DiagnosticCapabilityDefinition("live_room_element_danmaku_input", "live_room_elements", R.string.live_room_element_danmaku_input,
+            setOf("live.room_elements.enabled", "live.room_elements.hidden"), introducedCatalogVersion = 47),
+        DiagnosticCapabilityDefinition("live_room_element_shopping_card", "live_room_elements", R.string.live_room_element_shopping_card,
+            setOf("live.room_elements.enabled", "live.room_elements.hidden"), introducedCatalogVersion = 47),
+        DiagnosticCapabilityDefinition("live_room_element_shopping_cart", "live_room_elements", R.string.live_room_element_shopping_cart,
+            setOf("live.room_elements.enabled", "live.room_elements.hidden"), introducedCatalogVersion = 47),
+        DiagnosticCapabilityDefinition("live_room_element_gift", "live_room_elements", R.string.live_room_element_gift,
+            setOf("live.room_elements.enabled", "live.room_elements.hidden"), introducedCatalogVersion = 47),
+        DiagnosticCapabilityDefinition("live_room_element_game_promotion", "live_room_elements", R.string.live_room_element_game_promotion,
+            setOf("live.room_elements.enabled", "live.room_elements.hidden"), introducedCatalogVersion = 47),
+        DiagnosticCapabilityDefinition("player_end_page_ad", "player_end_page_ad", R.string.hide_player_end_page_recommend_ad,
+            setOf("player.end_page_recommend.ads_hidden"), introducedCatalogVersion = 46),
         DiagnosticCapabilityDefinition("comments_fish_engine_config", "comment_filter", R.string.comment_fish_engine_mode,
             setOf("comments.fish_filter.engine_mode", "comments.fish_filter.built_in_rule"), introducedCatalogVersion = 45),
         DiagnosticCapabilityDefinition("host_predictive_back", "host_predictive_back",
@@ -297,6 +323,7 @@ internal object DiagnosticCapabilityCatalog {
         "free_copy.auto_light.enabled" to "LOCAL_APPEARANCE",
         "module_ui.predictive_back.enabled" to "MODULE_UI",
         "module_ui.material_color_spec" to "MODULE_UI",
+        "module_ui.material_color_source" to "MODULE_UI",
         // 只影响模块界面自己的弹窗动画，不进宿主，没有可诊断的宿主能力。
         "module_ui.appearance.panel_window_blur" to "MODULE_UI",
         "diagnostics.logging.enabled" to "LOCAL_DIAGNOSTICS",
@@ -318,6 +345,18 @@ internal object DiagnosticCapabilityCatalog {
     val splitParents = definitions.filter { it.id != it.parentId }.mapTo(linkedSetOf()) { it.parentId }
     val leafIds = byId.keys
     private val verifiedRuntimeIds = setOf(
+        "live_room_element_like_count",
+        "live_room_element_popularity",
+        "live_room_element_share",
+        "live_room_element_battery",
+        "live_room_element_more_live",
+        "live_room_element_screen_lock",
+        "live_room_element_audio_to_text",
+        "live_room_element_danmaku_input",
+        "live_room_element_shopping_card",
+        "live_room_element_shopping_cart",
+        "live_room_element_gift",
+        "live_room_element_game_promotion",
         "live_home_promotion",
         "search_home_recommend_hidden",
         "dynamic_frequent_visits_hidden",

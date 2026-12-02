@@ -63,6 +63,7 @@ internal object SettingsActionCatalog {
         }
 
         listOf(
+            FeaturePreferences.LIVE_ROOM_ELEMENTS_HIDDEN,
             FeaturePreferences.PLAYER_LONG_PRESS_SPEED_PERCENT,
             FeaturePreferences.PLAYER_DEFAULT_SPEED_PERCENT,
             FeaturePreferences.PLAYER_BUFFER_MODE,

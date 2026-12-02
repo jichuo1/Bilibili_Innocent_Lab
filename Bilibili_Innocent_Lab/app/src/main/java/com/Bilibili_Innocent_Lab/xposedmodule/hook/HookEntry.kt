@@ -98,6 +98,8 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HookEnvironment
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HookRegistrar
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.LiveHomePromotionFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.LiveRoomWidgetFeatureInstaller
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.LiveRoomElement
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.LiveRoomElementsFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.MerchandiseFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.MineVipFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.MineComponentFilterFeatureInstaller
@@ -114,6 +116,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.AiDeclaredVideoFeatur
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.DetailUnitedPresentationPurifyFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerInteractiveOverlayFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerEndPageRecommendFeatureInstaller
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerEndPageAdFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerPopupPromotionFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerStatusBarFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.SearchPurifyFeatureInstaller
@@ -1918,7 +1921,10 @@ class HookEntry : XposedModule() {
                         kmpGrpcWireEngine = hostAdaptResult?.kmpGrpcWireEngine
                     ),
                     endPageInstaller,
-                    popupInstaller
+                    popupInstaller,
+                    PlayerEndPageAdFeatureInstaller(
+                        enabled = hookConfig.getBoolean(FeaturePreferences.HIDE_PLAYER_END_PAGE_RECOMMEND_AD, false)
+                    )
                 )
             )
             featureInstallCoordinator.registerRetryable(
@@ -2325,6 +2331,11 @@ class HookEntry : XposedModule() {
                         pluginFiltersEnabled = pluginDanmakuEnabled,
                         pluginPipeline = sharedPluginPipeline,
                         coreSuppressionChecker = hostPlugins.suppressionChecker()
+                    ),
+                    LiveRoomElementsFeatureInstaller(
+                        enabled = hookConfig.getBoolean(FeaturePreferences.LIVE_ROOM_ELEMENTS_ENABLED, false),
+                        selected = LiveRoomElement.parse(hookConfig.getString(FeaturePreferences.LIVE_ROOM_ELEMENTS_HIDDEN, "")),
+                        resources = authorizationContext.resources
                     ),
                     LiveRoomWidgetFeatureInstaller(
                         blockRoomSwitch = prefs.getBoolean(

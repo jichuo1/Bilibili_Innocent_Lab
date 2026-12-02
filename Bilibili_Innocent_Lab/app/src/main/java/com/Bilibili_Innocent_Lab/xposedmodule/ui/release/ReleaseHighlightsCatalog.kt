@@ -432,6 +432,12 @@ internal object ReleaseHighlightsCatalog {
     ), automatic = false), ReleaseHighlightsBatch(50, listOf(
         ReleaseHighlight("material-color-source", HighlightKind.NEW, R.string.material_color_source_tip,
             HighlightDestination(SettingsCatalog.ID_MATERIAL_COLOR_SOURCE))
+    ), automatic = false), ReleaseHighlightsBatch(51, listOf(
+        ReleaseHighlight("player-end-page-recommend-ad", HighlightKind.NEW, R.string.hide_player_end_page_recommend_ad_tip,
+            HighlightDestination("player.end_page_recommend.ads_hidden"))
+    ), automatic = false), ReleaseHighlightsBatch(52, listOf(
+        ReleaseHighlight("live-room-elements", HighlightKind.NEW, R.string.live_room_elements_tip,
+            HighlightDestination(SettingsCatalog.ID_LIVE_ROOM_ELEMENTS_ENABLED, alsoCovers = setOf(SettingsCatalog.ID_LIVE_ROOM_ELEMENTS_HIDDEN)))
     ), automatic = false))
     val currentRevision: Int get() = batches.maxOf { it.revision }
     val destinations get() = batches.sortedByDescending { it.revision }.flatMap { it.entries }

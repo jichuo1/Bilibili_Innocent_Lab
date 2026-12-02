@@ -155,6 +155,13 @@ internal object HostFeaturePlanAudit {
         add("HostVideoCardStyleFeatureInstaller") { sharedCards[0] }
         add("HostVideoCardStyleFeatureInstaller:background") { sharedCards[1] }
         add("LiveHomePromotionFeatureInstaller") { LiveHomePromotionFeatureInstaller(true) }
+        add("LiveRoomElementsFeatureInstaller") {
+            @Suppress("DEPRECATION")
+            val info = requireNotNull(context.packageManager.getPackageArchiveInfo(apk.path, 0)?.applicationInfo)
+            info.sourceDir = apk.path
+            info.publicSourceDir = apk.path
+            LiveRoomElementsFeatureInstaller(true, LiveRoomElement.entries.toSet(), context.packageManager.getResourcesForApplication(info))
+        }
         add("LiveRoomWidgetFeatureInstaller") { LiveRoomWidgetFeatureInstaller(true, true) }
         add("MerchandiseFeatureInstaller") { MerchandiseFeatureInstaller(true) }
         add("MineComponentFilterFeatureInstaller") { MineComponentFilterFeatureInstaller("大会员", listOf("1"), "", points.mineComponents, points.mineAccountMine) }
@@ -167,6 +174,7 @@ internal object HostFeaturePlanAudit {
         add("PlayerBufferFeatureInstaller:whole") { PlayerBufferFeatureInstaller(3, 60, 256, 512, false) { buffer } }
         add("PlayerCapabilityFeatureInstaller") { PlayerCapabilityFeatureInstaller(PlayerCapabilityOptions(true, true, true)) }
         add("PlayerCodecForceFeatureInstaller") { PlayerCodecForceFeatureInstaller(1, 1) }
+        add("PlayerEndPageAdFeatureInstaller") { PlayerEndPageAdFeatureInstaller(true) }
         add("PlayerEndPageRecommendFeatureInstaller") { PlayerEndPageRecommendFeatureInstaller(true, { pages?.endPageMerger }) { PlayerEndPageRecommendLocator.resolve(it, pages?.endPageMerger) } }
         add("PlayerInteractiveOverlayFeatureInstaller") { PlayerInteractiveOverlayFeatureInstaller(true, points.playerInteractiveOverlays) }
         add("PlayerPopupPromotionFeatureInstaller") { PlayerPopupPromotionFeatureInstaller(true) { points.playerPopupPromotion } }
@@ -213,28 +221,9 @@ internal object HostFeaturePlanAudit {
         val rows = JSONArray()
         report.put("feature_plans", rows).put("feature_plan_scope", "actual-apk-members-only-no-hooks-installed")
         val types = cases.map { it.name.substringBefore(':') }.toSet()
-        assertEquals("Update the explicit inventory when production gains an installer", 72, types.size)
+        assertEquals("Update the explicit inventory when production gains an installer", 74, types.size)
         for (case in cases) {
-            val registry = HookPointRegistry(loader)
-            val registrar = RecordingRegistrar(registry)
-            val leaves = JSONArray()
-            val logs = JSONArray()
-            val environment = HookEnvironment("tv.danmaku.bili", loader, registry, registrar,
-                logInfo = { key, _ -> logs.put(key) }, logError = { key, _ -> logs.put(key) },
-                reportStatus = { key, value -> logs.put("$key=$value") },
-                // An explicit in-memory sink models the production bridge without touching
-                // the user's snapshots or using IPC. Hook callback bodies still never run.
-                writeScanSnapshot = { _, _ -> true },
-                installationEvidence = { record -> leaves.put(JSONObject().put("id", record.id)
-                    .put("result", outcome(record.result)).put("error", record.failure?.javaClass?.name)) })
-            val row = JSONObject().put("case", case.name)
-            runCatching {
-                val installer = case.create()
-                row.put("id", installer.id).put("requested_capabilities", JSONArray(installer.capabilityIds))
-                val record = FeatureInstallCoordinator(environment).installAll(listOf(installer)).single()
-                row.put("result", outcome(record.result)).put("error", record.failure?.javaClass?.name)
-            }.onFailure { row.put("error", it.javaClass.name) }
-            row.put("members", JSONArray(registrar.members)).put("leaves", leaves).put("logs", logs)
+            val row = recordCase(loader, case)
             rows.put(row)
             file.writeText(report.toString(2))
         }
@@ -255,6 +244,38 @@ internal object HostFeaturePlanAudit {
         val unresolved = directChecks.keys().asSequence()
             .filterNot { directChecks.getJSONObject(it).getBoolean("resolved") }.toList()
         assertTrue("Unresolved direct or deferred member contracts: $unresolved", unresolved.isEmpty())
+    }
+
+    internal fun recordLiveRoomElementsPlan(loader: ClassLoader, resources: android.content.res.Resources): JSONObject =
+        recordCase(loader, Case("LiveRoomElementsFeatureInstaller") {
+            LiveRoomElementsFeatureInstaller(true, LiveRoomElement.entries.toSet(), resources)
+        })
+
+    internal fun recordEndPageAdPlan(loader: ClassLoader): JSONObject =
+        recordCase(loader, Case("PlayerEndPageAdFeatureInstaller") { PlayerEndPageAdFeatureInstaller(true) })
+
+    private fun recordCase(loader: ClassLoader, case: Case): JSONObject {
+        val registry = HookPointRegistry(loader)
+        val registrar = RecordingRegistrar(registry)
+        val leaves = JSONArray()
+        val logs = JSONArray()
+        val environment = HookEnvironment("tv.danmaku.bili", loader, registry, registrar,
+            logInfo = { key, _ -> logs.put(key) }, logError = { key, _ -> logs.put(key) },
+            reportStatus = { key, value -> logs.put("$key=$value") },
+            // An explicit in-memory sink models the production bridge without touching
+            // the user's snapshots or using IPC. Hook callback bodies still never run.
+            writeScanSnapshot = { _, _ -> true },
+            installationEvidence = { record -> leaves.put(JSONObject().put("id", record.id)
+                .put("result", outcome(record.result)).put("error", record.failure?.javaClass?.name)) })
+        val row = JSONObject().put("case", case.name)
+        runCatching {
+            val installer = case.create()
+            row.put("id", installer.id).put("requested_capabilities", JSONArray(installer.capabilityIds))
+            val record = FeatureInstallCoordinator(environment).installAll(listOf(installer)).single()
+            row.put("result", outcome(record.result)).put("error", record.failure?.javaClass?.name)
+        }.onFailure { row.put("error", it.javaClass.name) }
+        row.put("members", JSONArray(registrar.members)).put("leaves", leaves).put("logs", logs)
+        return row
     }
 
     private fun appendCapabilityInventory(report: JSONObject, rows: JSONArray, directChecks: JSONObject) {

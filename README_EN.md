@@ -255,6 +255,7 @@ Rules apply to both the All and Videos tabs at once.
 | Hide topic promotions | Removes promotional topic banners below the player |
 | Hide "You may be interested" after following | Blocks follow-triggered uploader suggestion cards before they appear |
 | Hide post-playback recommendations | Hides end-of-video suggestion overlays inside the player |
+| Hide ads in end-screen recommendations | Removes ad cards from the end screen of regular videos and keeps the other recommendations |
 | Hide detail page clutter | Independently hide rankings, live reserve cards, collection entries, VIP badges, topic pills, co-creator follow buttons and trending search strips |
 | Filter related recommendations | Hide commercial, game, live, course or reason-matched cards; **Strong mode** also drops unknown/trending recommendation cards |
 | Block AI-declared videos `Experimental` | Auto-skips videos carrying the "Contains AI-generated content" disclosure; optional strong mode with `access_key` pre-checks related cards in-memory only |
@@ -307,6 +308,7 @@ Smooths standard videos up to 4K (e.g., 30 fps → 60 fps target), with both **A
 | --- | --- |
 | Danmaku weight filter / hide gradient danmaku | Drop danmaku below a 1–10 server weight threshold or strip gradient effects while keeping text visible |
 | Live rooms | Disable vertical room-swiping, or remap double-tap to pause/resume instead of liking |
+| Hide live room elements | Choose which live controls, product promotions and game promo cards to hide. Turning the switch off keeps your selection. |
 | Portrait feed filters | Independently hide ads, live, game promos, anime/film, courses, short dramas, shopping, movies, documentaries, TV series, variety or music cards, plus side action/danmaku icons |
 
 ### 💭 Comments

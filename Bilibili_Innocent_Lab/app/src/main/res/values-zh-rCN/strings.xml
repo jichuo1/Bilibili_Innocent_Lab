@@ -1341,6 +1341,8 @@
     <string name="communication_compatibility_disable_tip">保留普通通信能力，停止新的配置直达授权。</string>
     <string name="hide_player_end_page_recommend">屏蔽播放器推荐视频组件</string>
     <string name="hide_player_end_page_recommend_tip">开启后，隐藏普通视频播完后在播放器内出现的推荐卡片。重启哔哩哔哩后生效。</string>
+    <string name="hide_player_end_page_recommend_ad">屏蔽视频完播推荐伪装广告</string>
+    <string name="hide_player_end_page_recommend_ad_tip">开启后，仅隐藏普通视频完播推荐中的广告卡片。已屏蔽整栏推荐时，此项不可用。重启哔哩哔哩后生效。</string>
     <string name="dynamic_semantic_filter">智能过滤动态（AI）</string>
     <string name="dynamic_semantic_filter_tip">开启后，用 AI 隐藏所选类型的动态，关键词和发布者规则仍然生效。判定来源未配置或判定失败时，仅按规则过滤。请先在「实验性功能 → 兼容」配置判定来源。重启哔哩哔哩后生效。</string>
     <string name="semantic_jev_settings">AI 语义判定</string>

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="live_room_elements_enabled">隱藏直播間元件</string>
+    <string name="live_room_elements_tip">開啟後，直播間會隱藏勾選的控制項和推廣卡片。重新啟動嗶哩嗶哩後生效。</string>
+    <string name="live_room_elements_hidden">選擇要隱藏的直播間元件</string>
+    <string name="live_room_elements_dialog_tip">勾選要隱藏的元件。鎖定畫面時仍可使用解鎖按鈕。儲存後，重新啟動嗶哩嗶哩即可生效。</string>
+    <string name="live_room_elements_none">尚未勾選元件</string>
+    <string name="live_room_elements_selected">已勾選 %1$d / %2$d 項</string>
+    <string name="live_room_elements_save">儲存</string>
+    <string name="live_room_elements_save_failed">元件選擇儲存失敗，請重試。</string>
+    <string name="live_room_element_like_count">按讚數</string>
+    <string name="live_room_element_popularity">人氣數</string>
+    <string name="live_room_element_share">分享按鈕（橫向）</string>
+    <string name="live_room_element_battery">播放器電量顯示（橫向）</string>
+    <string name="live_room_element_more_live">「更多直播」入口</string>
+    <string name="live_room_element_screen_lock">鎖定畫面按鈕（橫向）</string>
+    <string name="live_room_element_audio_to_text">語音轉文字入口（橫向）</string>
+    <string name="live_room_element_danmaku_input">彈幕輸入提示</string>
+    <string name="live_room_element_shopping_card">懸浮商品推廣卡</string>
+    <string name="live_room_element_shopping_cart">購物車入口</string>
+    <string name="live_room_element_gift">禮物入口</string>
+    <string name="live_room_element_game_promotion">遊戲推廣彈卡（直向）</string>
+</resources>

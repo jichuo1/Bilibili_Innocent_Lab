@@ -3,6 +3,8 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.ui.activity
 
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.meguviz.LinearSettingsScope
+import com.Bilibili_Innocent_Lab.xposedmodule.ui.meguviz.summaryRow
+import com.Bilibili_Innocent_Lab.xposedmodule.ui.meguviz.switchRow
 
 import android.graphics.Typeface
 import android.text.TextUtils
@@ -462,6 +464,30 @@ internal fun MainActivity.enhanceLiveCategory(scope: LinearSettingsScope) = with
         text = stringResource(R.string.live_room_double_tap_pause_tip)
         textColor = colorResource(R.color.colorTextDark)
         textSize = 12f
+    }
+    switchRow(key = "EnhanceSettingsSections:liveRoomElements",
+        title = stringResource(R.string.live_room_elements_enabled),
+        summary = stringResource(R.string.live_room_elements_tip)
+    ) {
+        isSingleLine = false
+        maxLines = 2
+        bindFavoriteSwitch(this, FeaturePreferences.LIVE_ROOM_ELEMENTS_ENABLED)
+        isChecked = liveRoomElementsEnabled
+        setOnCheckedChangeListener { button, checked ->
+            applyModeledToggle(FeaturePreferences.LIVE_ROOM_ELEMENTS_ENABLED, checked, button)
+        }
+    }
+    val title = stringResource(R.string.live_room_elements_hidden)
+    lateinit var entry: android.widget.TextView
+    entry = summaryRow(key = "EnhanceSettingsSections:liveRoomElementsPicker", title = title,
+        summary = liveRoomElementsSummary(selectedLiveRoomElements().size),
+        backgroundDrawable = selfRippleBackground(10f),
+        init = {
+            id = R.id.live_room_elements_entry
+            bindSettingDestination(this, FeaturePreferences.LIVE_ROOM_ELEMENTS_HIDDEN)
+        }
+    ) { anchor ->
+        showLiveRoomElementsDialog(anchor) { count -> entry.text = "$title\n${liveRoomElementsSummary(count)}" }
     }
 }
 

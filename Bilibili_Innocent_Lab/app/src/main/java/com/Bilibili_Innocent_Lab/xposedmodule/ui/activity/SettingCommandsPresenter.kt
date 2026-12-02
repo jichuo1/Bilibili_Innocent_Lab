@@ -29,6 +29,7 @@ internal fun MainActivity.bindSettingsStateMirrors() {
     mirror(FeaturePreferences.REPLY_TOPOLOGY_ENABLED, "write reply topology prefs failed", { replyTopologyEnabled }, { replyTopologyEnabled = it })
     mirror(FeaturePreferences.BLOCK_COMMENT_QUICK_REPLY, "write comment quick reply prefs failed", { blockCommentQuickReply }, { blockCommentQuickReply = it })
     mirror(FeaturePreferences.BLOCK_LIVE_ROOM_SWITCH, "write live room switch prefs failed", { blockLiveRoomSwitch }, { blockLiveRoomSwitch = it })
+    mirror(FeaturePreferences.LIVE_ROOM_ELEMENTS_ENABLED, "write live room element filter prefs failed", { liveRoomElementsEnabled }, { liveRoomElementsEnabled = it })
     mirror(FeaturePreferences.LIVE_ROOM_DOUBLE_TAP_PAUSE, "write live room double tap prefs failed", { liveRoomDoubleTapPause }, { liveRoomDoubleTapPause = it })
     mirror(FeaturePreferences.PLAYER_DISABLE_LONG_PRESS, "write player long press prefs failed", { playerDisableLongPress }, { playerDisableLongPress = it })
     mirror(FeaturePreferences.HOME_RECOMMEND_SECTION_PICK_ENABLED, "write home recommend section pick prefs failed", { homeRecommendSectionPickEnabled }, { homeRecommendSectionPickEnabled = it })
@@ -73,6 +74,7 @@ internal fun MainActivity.bindSettingsStateMirrors() {
     mirror(FeaturePreferences.HIDE_PLAYER_INTERACTIVE_OVERLAYS, "write hide player interactive overlays prefs failed", { hidePlayerInteractiveOverlays }, { hidePlayerInteractiveOverlays = it })
     mirror(FeaturePreferences.HIDE_PLAYER_POPUP_PROMOTION, "write hide player popup promotion prefs failed", { hidePlayerPopupPromotion }, { hidePlayerPopupPromotion = it })
     mirror(FeaturePreferences.HIDE_PLAYER_END_PAGE_RECOMMEND, "write hide player end page recommend prefs failed", { hidePlayerEndPageRecommend }, { hidePlayerEndPageRecommend = it })
+    mirror(FeaturePreferences.HIDE_PLAYER_END_PAGE_RECOMMEND_AD, "write hide player end page recommend ad prefs failed", { hidePlayerEndPageRecommendAd }, { hidePlayerEndPageRecommendAd = it })
     mirror(FeaturePreferences.HIDE_PGC_AUTO_ACTIVITY_POPUP, "write hide pgc auto activity popup prefs failed", { hidePgcAutoActivityPopup }, { hidePgcAutoActivityPopup = it })
     mirror(FeaturePreferences.REMOVE_STORY_ADS, "write remove story ads prefs failed", { removeStoryAds }, { removeStoryAds = it })
     mirror(FeaturePreferences.REMOVE_STORY_LIVE, "write remove story live prefs failed", { removeStoryLive }, { removeStoryLive = it })
@@ -329,6 +331,7 @@ internal val modeledToggleKeys = setOf(
     FeaturePreferences.REPLY_TOPOLOGY_ENABLED,
     FeaturePreferences.BLOCK_COMMENT_QUICK_REPLY,
     FeaturePreferences.BLOCK_LIVE_ROOM_SWITCH,
+    FeaturePreferences.LIVE_ROOM_ELEMENTS_ENABLED,
     FeaturePreferences.LIVE_ROOM_DOUBLE_TAP_PAUSE,
     FeaturePreferences.PLAYER_DISABLE_LONG_PRESS,
     FeaturePreferences.HOME_RECOMMEND_SECTION_PICK_ENABLED,
@@ -370,6 +373,7 @@ internal val modeledToggleKeys = setOf(
     FeaturePreferences.HIDE_PLAYER_INTERACTIVE_OVERLAYS,
     FeaturePreferences.HIDE_PLAYER_POPUP_PROMOTION,
     FeaturePreferences.HIDE_PLAYER_END_PAGE_RECOMMEND,
+    FeaturePreferences.HIDE_PLAYER_END_PAGE_RECOMMEND_AD,
     FeaturePreferences.HIDE_PGC_AUTO_ACTIVITY_POPUP,
     FeaturePreferences.REMOVE_STORY_ADS,
     FeaturePreferences.REMOVE_STORY_LIVE,

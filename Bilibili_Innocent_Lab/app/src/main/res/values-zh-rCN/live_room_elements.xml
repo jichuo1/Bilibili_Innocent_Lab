@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="live_room_elements_enabled">隐藏直播间组件</string>
+    <string name="live_room_elements_tip">开启后，直播间会隐藏勾选的控件和推广卡片。重启哔哩哔哩后生效。</string>
+    <string name="live_room_elements_hidden">选择要隐藏的直播间组件</string>
+    <string name="live_room_elements_dialog_tip">勾选要隐藏的组件。锁屏期间仍可使用解锁按钮。保存后，重启哔哩哔哩生效。</string>
+    <string name="live_room_elements_none">尚未勾选组件</string>
+    <string name="live_room_elements_selected">已勾选 %1$d / %2$d 项</string>
+    <string name="live_room_elements_save">保存</string>
+    <string name="live_room_elements_save_failed">组件选择保存失败，请重试。</string>
+    <string name="live_room_element_like_count">点赞数</string>
+    <string name="live_room_element_popularity">人气数</string>
+    <string name="live_room_element_share">分享按钮（横屏）</string>
+    <string name="live_room_element_battery">播放器电量显示（横屏）</string>
+    <string name="live_room_element_more_live">「更多直播」入口</string>
+    <string name="live_room_element_screen_lock">锁屏按钮（横屏）</string>
+    <string name="live_room_element_audio_to_text">语音转文字入口（横屏）</string>
+    <string name="live_room_element_danmaku_input">弹幕输入提示</string>
+    <string name="live_room_element_shopping_card">悬浮商品推广卡</string>
+    <string name="live_room_element_shopping_cart">购物车入口</string>
+    <string name="live_room_element_gift">礼物入口</string>
+    <string name="live_room_element_game_promotion">游戏推广弹卡（竖屏）</string>
+</resources>

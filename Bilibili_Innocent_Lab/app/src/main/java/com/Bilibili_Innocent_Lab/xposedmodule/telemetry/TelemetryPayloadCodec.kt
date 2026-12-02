@@ -154,8 +154,18 @@ internal object TelemetryPayloadCodec {
             .put("features", JSONArray().apply { features.forEach(::put) })
 
         val bytes = root.toString().toByteArray(StandardCharsets.UTF_8)
-        require(bytes.size <= MAX_PAYLOAD_BYTES) { "payload_too_large" }
-        return bytes
+        if (bytes.size <= MAX_PAYLOAD_BYTES) return bytes
+
+        // The host derives PARTIAL_COVERAGE from the partial state. The v2 schema makes
+        // reason_code optional. Omit only that duplicate when a complete snapshot is too large.
+        for (row in features.asSequence() + groups.asSequence()) {
+            if (row.getString("state") == "partial" && row.optString("reason_code") == "PARTIAL_COVERAGE") {
+                row.remove("reason_code")
+            }
+        }
+        val compact = root.toString().toByteArray(StandardCharsets.UTF_8)
+        require(compact.size <= MAX_PAYLOAD_BYTES) { "payload_too_large" }
+        return compact
     }
 
     fun prettyPrint(bytes: ByteArray): String =

@@ -831,6 +831,32 @@ internal fun MainActivity.purifyPlaybackCategory(scope: LinearSettingsScope) = w
         textColor = colorResource(R.color.colorTextDark)
         textSize = 12f
     }
+    materialSwitch(key = "PurifySettingsSections:EndPageRecommendAd",
+        lparams = params(widthMatchParent = true) {
+            topMargin = 12.dp
+            bottomMargin = 5.dp
+        }
+    ) {
+        bindFavoriteSwitch(this, FeaturePreferences.HIDE_PLAYER_END_PAGE_RECOMMEND_AD, directToggle = true)
+        text = stringResource(R.string.hide_player_end_page_recommend_ad)
+        settingsDestinations.bind("player.end_page_recommend.ads_hidden", this)
+        isAllCaps = false
+        textColor = colorResource(R.color.colorTextGray)
+        textSize = 15f
+        isChecked = hidePlayerEndPageRecommendAd
+        setOnCheckedChangeListener { button, checked ->
+            applyModeledToggle(FeaturePreferences.HIDE_PLAYER_END_PAGE_RECOMMEND_AD, checked, button)
+        }
+    }
+    textView(key = "PurifySettingsSections:EndPageRecommendAdTip",
+        lparams = params(widthMatchParent = true)
+    ) {
+        alpha = 0.6f
+        setLineSpacing(6f, 1f)
+        text = stringResource(R.string.hide_player_end_page_recommend_ad_tip)
+        textColor = colorResource(R.color.colorTextDark)
+        textSize = 12f
+    }
     materialSwitch(key = "PurifySettingsSections:1136",
         lparams = params(widthMatchParent = true) {
             topMargin = 12.dp

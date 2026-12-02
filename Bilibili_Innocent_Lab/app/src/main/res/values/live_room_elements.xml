@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item type="id" name="live_room_elements_entry" />
+    <string name="live_room_elements_enabled">Hide live room elements</string>
+    <string name="live_room_elements_tip">When enabled, live rooms hide the controls and promotions you select. Restart Bilibili to apply.</string>
+    <string name="live_room_elements_hidden">Choose live room elements to hide</string>
+    <string name="live_room_elements_dialog_tip">Select the elements to hide. The unlock button remains available while the screen is locked. Save and restart Bilibili to apply.</string>
+    <string name="live_room_elements_none">No elements selected</string>
+    <string name="live_room_elements_selected">%1$d of %2$d selected</string>
+    <string name="live_room_elements_save">Save</string>
+    <string name="live_room_elements_save_failed">Could not save the selected elements. Please try again.</string>
+    <string name="live_room_element_like_count">Like count</string>
+    <string name="live_room_element_popularity">Popularity badge</string>
+    <string name="live_room_element_share">Share button (landscape)</string>
+    <string name="live_room_element_battery">Player battery indicator (landscape)</string>
+    <string name="live_room_element_more_live">More live streams</string>
+    <string name="live_room_element_screen_lock">Screen lock button (landscape)</string>
+    <string name="live_room_element_audio_to_text">Speech-to-text button (landscape)</string>
+    <string name="live_room_element_danmaku_input">Danmaku input prompt</string>
+    <string name="live_room_element_shopping_card">Floating product card</string>
+    <string name="live_room_element_shopping_cart">Shopping cart</string>
+    <string name="live_room_element_gift">Gift button</string>
+    <string name="live_room_element_game_promotion">Game promotion card (portrait)</string>
+</resources>

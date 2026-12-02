@@ -12,6 +12,31 @@ import com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.SettingsCatalog
 
 internal object PlayerCatalogSpecs {
 
+    val liveRoomElementSpecs = listOf(
+        boolSpec(
+            SettingsCatalog.ID_LIVE_ROOM_ELEMENTS_ENABLED,
+            FeaturePreferences.LIVE_ROOM_ELEMENTS_ENABLED,
+            R.string.live_room_elements_enabled,
+            introducedCatalogVersion = 91
+        ),
+        textSpec(
+            SettingsCatalog.ID_LIVE_ROOM_ELEMENTS_HIDDEN,
+            FeaturePreferences.LIVE_ROOM_ELEMENTS_HIDDEN,
+            R.string.live_room_elements_hidden,
+            maxStringLength = 256,
+            introducedCatalogVersion = 91
+        )
+    )
+
+    val endPageAdSpecs = listOf(
+        boolSpec(
+            SettingsCatalog.ID_PLAYER_END_PAGE_RECOMMEND_AD,
+            FeaturePreferences.HIDE_PLAYER_END_PAGE_RECOMMEND_AD,
+            R.string.hide_player_end_page_recommend_ad,
+            introducedCatalogVersion = 90
+        )
+    )
+
     val endPageRecommendSpecs: List<SettingSpec> = listOf(
         boolSpec(
             "player.end_page_recommend.hidden",

@@ -18,8 +18,11 @@ import com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.specs.SystemAndAge
 internal object SettingsCatalog {
     const val PRODUCT_ID = "bilibili-innocent-lab.settings"
     const val SCOPE_ID = "core-user-settings"
-    const val CATALOG_VERSION = 89
+    const val CATALOG_VERSION = 91
     private val LOGICAL_ID_PATTERN = Regex("[a-z0-9][a-z0-9._-]{0,127}")
+    const val ID_LIVE_ROOM_ELEMENTS_ENABLED = "live.room_elements.enabled"
+    const val ID_LIVE_ROOM_ELEMENTS_HIDDEN = "live.room_elements.hidden"
+    const val ID_PLAYER_END_PAGE_RECOMMEND_AD = "player.end_page_recommend.ads_hidden"
     const val ID_PLAYER_DEFAULT_SPEED = "player.default_speed.percent"
     const val ID_PLAYER_LONG_PRESS_SPEED = "player.long_press_speed.percent"
     const val ID_PLAYER_SPEED_MENU = "player.speed_menu.percents"
@@ -131,7 +134,9 @@ internal object SettingsCatalog {
             CommentCatalogSpecs.freeCopyTitleSpecs +
             SystemAndAgentCatalogSpecs.systemEnvDetectionSpecs +
             PrivacyAndCompatCatalogSpecs.hostPredictiveBackSpecs +
-            HostUiCatalogSpecs.materialColorSourceSpecs
+            HostUiCatalogSpecs.materialColorSourceSpecs +
+            PlayerCatalogSpecs.endPageAdSpecs +
+            PlayerCatalogSpecs.liveRoomElementSpecs
 
     val byId: Map<String, SettingSpec> = specs.associateBy(SettingSpec::id)
 
@@ -145,7 +150,7 @@ internal object SettingsCatalog {
     val byStorageKey: Map<String, SettingSpec> = specs.associateBy(SettingSpec::storageKey)
 
     init {
-        check(specs.size == 284) { "Expected 284 catalog settings, found ${specs.size}" }
+        check(specs.size == 287) { "Expected 287 catalog settings, found ${specs.size}" }
         check(byId.size == specs.size) { "Duplicate logical setting id" }
         check(byStorageKey.size == specs.size) {
             "Duplicate settings storage key"
