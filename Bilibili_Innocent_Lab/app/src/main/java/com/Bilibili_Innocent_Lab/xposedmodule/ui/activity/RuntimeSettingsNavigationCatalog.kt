@@ -6,6 +6,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.SettingsCatalog
 /** Navigation only: these controllers retain their own persistence, capability and consent authority. */
 internal object RuntimeSettingsNavigationCatalog {
     const val ADVANCED_MATERIAL = "runtime.ui.advanced_material"
+    const val MATERIAL_COLOR_SOURCE = SettingsCatalog.ID_MATERIAL_COLOR_SOURCE
     const val MATERIAL_COLOR_SPEC = SettingsCatalog.ID_MATERIAL_COLOR_SPEC
     const val MODAL_BACKDROP_BLUR = "runtime.ui.modal_backdrop_blur"
     const val LAUNCHER_ICON = "runtime.ui.launcher_icon"
@@ -15,6 +16,7 @@ internal object RuntimeSettingsNavigationCatalog {
 
     fun descriptors(): List<SettingDescriptor> = listOf(
         entry(ADVANCED_MATERIAL, R.string.advanced_material_title, "APPEARANCE"),
+        entry(MATERIAL_COLOR_SOURCE, R.string.material_color_source_title, "APPEARANCE"),
         entry(MATERIAL_COLOR_SPEC, R.string.material_color_spec_title, "APPEARANCE"),
         entry(MODAL_BACKDROP_BLUR, R.string.panel_window_blur_title, "APPEARANCE"),
         entry(LAUNCHER_ICON, R.string.hide_app_icon_on_launcher, "APPEARANCE"),

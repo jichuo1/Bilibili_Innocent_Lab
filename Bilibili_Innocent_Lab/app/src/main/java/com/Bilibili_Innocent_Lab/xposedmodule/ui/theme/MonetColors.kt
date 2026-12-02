@@ -8,6 +8,7 @@ import android.os.Build
 import androidx.annotation.DoNotInline
 import androidx.annotation.RequiresApi
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.appearance.MaterialColorSpec
+import com.Bilibili_Innocent_Lab.xposedmodule.settings.appearance.MaterialColorSource
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.appearance.MaterialColorSpecStore
 import io.github.jichuo1.meguviz.android.extensions.AndroidVersion
 import com.kyant.m3color.dynamiccolor.ColorSpec
@@ -44,8 +45,15 @@ class MonetColors(
         private const val FALLBACK_SEED = 0xFF656565.toInt()
 
         /** 从系统壁纸提取种子色并生成 Monet 调色板 */
-        fun fromWallpaper(context: Context): MonetColors {
-            val isDark = context.isSystemInDarkMode()
+        fun fromWallpaper(context: Context): MonetColors =
+            fromModuleSource(context, ModulePaletteSource(MaterialColorSource.SYSTEM))
+
+        internal fun fromModuleSource(context: Context, source: ModulePaletteSource): MonetColors {
+            val seed = MonetSeedPolicy.forSource(source.mode, source.imageSeed) { systemSeed(context) } ?: FALLBACK_SEED
+            return fromSeed(seed, context.isSystemInDarkMode(), MaterialColorSpecStore.read(context), readSystemContrast(context))
+        }
+
+        private fun systemSeed(context: Context): Int? {
             // 来源链见 MonetSeedPolicy：壁纸取色 → 平台强调色 → 上次成功值 → 中性灰。
             // 旧实现只有"壁纸取色 ?: 中性灰"，而壁纸取色对动态壁纸/部分 OEM ROM 会返回
             // null——灰种子 chroma≈0，推导出的整套调色板完全去饱和，现场就是"全界面没有颜色"。
@@ -57,9 +65,7 @@ class MonetColors(
             if (live != null && MonetSeedPolicy.shouldRemember(live, cached)) {
                 MonetSeedCache.remember(context, live)
             }
-            val seed = MonetSeedPolicy.resolve(wallpaper, systemAccent, cached, FALLBACK_SEED)
-            val contrast = readSystemContrast(context)
-            return fromSeed(seed, isDark, MaterialColorSpecStore.read(context), contrast)
+            return MonetSeedPolicy.resolve(wallpaper, systemAccent, cached)
         }
 
         /** 从指定种子色生成 Monet 调色板 */

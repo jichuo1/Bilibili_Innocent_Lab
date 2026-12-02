@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Source: Meguvizarchic/MeguvizHook, docs/brand/MeguvizHook.svg -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="35dp"
+    android:height="35dp"
+    android:viewportWidth="72"
+    android:viewportHeight="72">
+    <group
+        android:translateX="-0.63360"
+        android:translateY="-0.63360"
+        android:scaleX="1.14480"
+        android:scaleY="1.14480">
+        <path
+            android:fillColor="#4B3F63"
+            android:pathData="M47.9484642311 47.1540914828A22 22 0 0 1 11.3882462437 24.3087317634A2 2 0 0 1 14.3218805682 23.3118417744L19.9168409881 26.8079610659A2 2 0 0 1 20.7897962156 29.018166485A11.6 11.6 0 0 0 39.5942840991 40.7685146417A2 2 0 0 1 41.963481955 40.5842313187L47.5584423749 44.0803506103A2 2 0 0 1 47.9484642311 47.1540914828Z" />
+        <path
+            android:fillColor="#EF927A"
+            android:pathData="M16.0515357689 16.8459085172A22 22 0 0 1 52.6117537563 39.6912682366A2 2 0 0 1 49.6781194318 40.6881582256L44.0831590119 37.1920389341A2 2 0 0 1 43.2102037844 34.981833515A11.6 11.6 0 0 0 24.4057159009 23.2314853583A2 2 0 0 1 22.036518045 23.4157686813L16.4415576251 19.9196493897A2 2 0 0 1 16.0515357689 16.8459085172Z" />
+    </group>
+</vector>

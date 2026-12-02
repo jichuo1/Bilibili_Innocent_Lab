@@ -189,7 +189,7 @@ class SettingsExpansionAndCategoryContractTest {
     private fun contributions(block: String): Layout {
         val builders = builderMarkers()
         val widget = Regex(
-            """^\s*(?:textView|linearLayout|frameLayout|imageView|space|materialSwitch|""" +
+            """^\s*(?:textView|linearLayout|expandingCard|frameLayout|imageView|space|materialSwitch|""" +
                 """nestedScrollView|View|EditText|CheckBox|component)\s*\("""
         )
         val lines = block.split("\n")

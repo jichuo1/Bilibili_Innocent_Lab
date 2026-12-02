@@ -215,7 +215,7 @@ internal fun MainActivity.pluginManagerEntryCard(scope: LinearSettingsScope) = w
 
 /** 净化设置卡片；进阶子分区的分类标题在此注册 marker，顺序必须与 AdvancedSettingsCategory 一致。 */
 internal fun MainActivity.purifySettingsCard(scope: LinearSettingsScope) = with(scope) {
-    linearLayout(key = "SettingsCardSections:138",
+    expandingCard(key = "SettingsCardSections:138",
         lparams = params(widthMatchParent = true) {
             updateMargins(horizontal = 15.dp)
         },
@@ -223,7 +223,7 @@ internal fun MainActivity.purifySettingsCard(scope: LinearSettingsScope) = with(
             purificationSettingsRoot = this
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER or Gravity.START
-            background = skinCardBackground(monetColors.surfaceVariant)
+            setCardSurface(this@purifySettingsCard, monetColors.surfaceVariant)
             updatePadding(left = 15.dp, top = 15.dp, right = 15.dp, bottom = 15.dp)
         }
     ) {
@@ -447,14 +447,14 @@ internal fun MainActivity.purifySettingsCard(scope: LinearSettingsScope) = with(
             textColor = colorResource(R.color.colorTextDark)
             textSize = 12f
         }
-        linearLayout(key = "SettingsCardSections:378",
+        expandingCard(key = "SettingsCardSections:378",
             lparams = params(widthMatchParent = true) {
                 topMargin = 14.dp
             },
             init = {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER or Gravity.START
-                background = skinCardBackground(monetColors.surface, 12f)
+                setCardSurface(this@purifySettingsCard, monetColors.surface, 12f)
                 updatePadding(
                     left = SettingsMenuSpacing.ADVANCED_SHELL_DP.dp,
                     top = 5.dp,
@@ -534,7 +534,7 @@ internal fun MainActivity.enhancementSettingsCard(
     scope: LinearSettingsScope,
     uiSettings: () -> ModuleUiSettings
 ) = with(scope) {
-    linearLayout(key = "SettingsCardSections:462",
+    expandingCard(key = "SettingsCardSections:462",
         lparams = params(widthMatchParent = true) {
             updateMargins(horizontal = 15.dp)
         },
@@ -542,7 +542,7 @@ internal fun MainActivity.enhancementSettingsCard(
             enhancementSettingsRoot = this
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER or Gravity.START
-            background = skinCardBackground(monetColors.surfaceVariant)
+            setCardSurface(this@enhancementSettingsCard, monetColors.surfaceVariant)
             updatePadding(left = 15.dp, top = 15.dp, right = 15.dp, bottom = 15.dp)
         }
     ) {
@@ -666,14 +666,14 @@ internal fun MainActivity.enhancementSettingsCard(
             textColor = colorResource(R.color.colorTextDark)
             textSize = 12f
         }
-        linearLayout(key = "SettingsCardSections:594",
+        expandingCard(key = "SettingsCardSections:594",
             lparams = params(widthMatchParent = true) {
                 topMargin = 14.dp
             },
             init = {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER or Gravity.START
-                background = skinCardBackground(monetColors.surface, 12f)
+                setCardSurface(this@enhancementSettingsCard, monetColors.surface, 12f)
                 updatePadding(
                     left = SettingsMenuSpacing.ADVANCED_SHELL_DP.dp,
                     top = 5.dp,
@@ -1018,13 +1018,13 @@ internal fun MainActivity.experimentalFeaturesCard(
                 textSize = 12f
             }
         }
-        linearLayout(key = "SettingsCardSections:972",
+        expandingCard(key = "SettingsCardSections:972",
             lparams = params(widthMatchParent = true) {
                 topMargin = 10.dp
             },
             init = {
                 orientation = LinearLayout.VERTICAL
-                background = skinCardBackground(monetColors.surface, 12f)
+                setCardSurface(this@experimentalFeaturesCard, monetColors.surface, 12f)
                 updatePadding(horizontal = SettingsMenuSpacing.EXPERIMENTAL_SHELL_DP.dp, vertical = 4.dp)
             }
         ) {
@@ -1186,6 +1186,31 @@ internal fun MainActivity.experimentalFeaturesCard(
                             textSize = 12f
                         }
                     }
+                    linearLayout(key = "SettingsCardSections:MaterialColorSource",
+                        lparams = params(widthMatchParent = true) { bottomMargin = 10.dp },
+                        init = {
+                            orientation = LinearLayout.VERTICAL
+                            background = selfRippleBackground(10f)
+                            updatePadding(horizontal = 0.dp, vertical = 9.dp)
+                            isFocusable = true
+                            settingsDestinations.bind(RuntimeSettingsNavigationCatalog.MATERIAL_COLOR_SOURCE, this)
+                            setOnClickListener { showMaterialColorSourceDialog(it) }
+                        }
+                    ) {
+                        textView(key = "SettingsCardSections:MaterialColorSourceTitle", lparams = params(widthMatchParent = true)) {
+                            text = stringResource(R.string.material_color_source_title)
+                            textColor = colorResource(R.color.colorTextGray)
+                            textSize = 15f
+                        }
+                        textView(key = "SettingsCardSections:MaterialColorSourceSummary",
+                            lparams = params(widthMatchParent = true) { topMargin = 4.dp }
+                        ) {
+                            text = currentMaterialColorSourceSummary()
+                            textColor = colorResource(R.color.colorTextDark)
+                            textSize = 12f
+                            alpha = 0.72f
+                        }
+                    }
                     materialSwitch(key = "SettingsCardSections:1131",
                         lparams = params(widthMatchParent = true) {
                             bottomMargin = 5.dp
@@ -1231,6 +1256,9 @@ internal fun MainActivity.experimentalFeaturesCard(
                         textColor = colorResource(R.color.colorTextDark)
                         textSize = 12f
                     }
+                }
+                // 步骤：外观 · 显示（面板模糊、语言与启动器图标）
+                deferStep {
                     materialSwitch(key = "SettingsCardSections:1175",
                         lparams = params(widthMatchParent = true) {
                             bottomMargin = 5.dp
@@ -1261,9 +1289,6 @@ internal fun MainActivity.experimentalFeaturesCard(
                         textColor = colorResource(R.color.colorTextDark)
                         textSize = 12f
                     }
-                }
-                // 步骤：外观 · 显示（语言与启动器图标）
-                deferStep {
                     textView(key = "SettingsCardSections:1204",
                         lparams = params(widthMatchParent = true) {
                             topMargin = 10.dp
@@ -1359,13 +1384,13 @@ internal fun MainActivity.experimentalFeaturesCard(
         }
         // 步骤：兼容性子卡；在外观内容之后创建，保持原构建顺序
         deferStep {
-            linearLayout(key = "SettingsCardSections:1295",
+            expandingCard(key = "SettingsCardSections:1295",
                 lparams = params(widthMatchParent = true) {
                     topMargin = 10.dp
                 },
                 init = {
                     orientation = LinearLayout.VERTICAL
-                    background = skinCardBackground(monetColors.surface, 12f)
+                    setCardSurface(this@experimentalFeaturesCard, monetColors.surface, 12f)
                     updatePadding(horizontal = SettingsMenuSpacing.EXPERIMENTAL_SHELL_DP.dp, vertical = 4.dp)
                 }
             ) {

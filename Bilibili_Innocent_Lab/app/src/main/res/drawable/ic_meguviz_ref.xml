@@ -1,13 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Source: Meguvizarchic/MeguvizRef, docs/brand/MeguvizRef.svg -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="48dp"
-    android:height="48dp"
-    android:viewportWidth="512"
-    android:viewportHeight="512">
-    <!-- 上游未提供 logo，这里是关于页使用的中性字母标识。 -->
-    <path
-        android:fillColor="#4A4E9C"
-        android:pathData="M128,0H384A128,128 0,0 1,512,128V384A128,128 0,0 1,384,512H128A128,128 0,0 1,0,384V128A128,128 0,0 1,128,0Z" />
-    <path
-        android:fillColor="#F4F7FC"
-        android:pathData="M136,368V144H184L256,256L328,144H376V368H328V224L256,332L184,224V368Z" />
+    android:width="35dp"
+    android:height="35dp"
+    android:viewportWidth="72"
+    android:viewportHeight="72">
+    <group
+        android:translateX="3.00416"
+        android:translateY="3.00416"
+        android:scaleX="1.03112"
+        android:scaleY="1.03112">
+        <path
+            android:fillColor="#4B3F63"
+            android:pathData="M52.78461 30.937822L41.75 24.566987A7.5 7.5 0 0 0 34.25 24.566987L28.5 27.886751A7.5 7.5 0 0 0 24.75 34.381942L24.75 39.968911A3 3 0 0 1 23.25 42.566987L15.99167 46.757586L12.71539 44.866025A3 3 0 0 1 11.21539 42.267949L11.21539 21.732051A3 3 0 0 1 12.71539 19.133975L30.5 8.866025A3 3 0 0 1 33.5 8.866025L51.28461 19.133975A3 3 0 0 1 52.78461 21.732051L52.78461 30.937822Z" />
+        <path
+            android:fillColor="#EF927A"
+            android:pathData="M52.78461 36.133975L52.78461 42.267949A3 3 0 0 1 51.28461 44.866025L33.5 55.133975A3 3 0 0 1 30.5 55.133975L20.49167 49.355662L25.5 46.464102A7.5 7.5 0 0 0 29.25 39.968911L29.25 34.381942A3 3 0 0 1 30.75 31.783866L36.5 28.464102A3 3 0 0 1 39.5 28.464102L52.78461 36.133975Z" />
+    </group>
 </vector>

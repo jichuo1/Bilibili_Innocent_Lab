@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="material_color_source_title">Material You color source</string>
+    <string name="material_color_source_system">System colors</string>
+    <string name="material_color_source_image">Background image</string>
+    <string name="material_color_source_mixed">System and image</string>
+    <string name="material_color_source_tip">Choose colors for the module interface from the system, the module background image, or an equal blend of both.</string>
+    <string name="material_color_source_system_tip">Follow the system wallpaper and theme.</string>
+    <string name="material_color_source_image_tip">Use colors from the module background image.</string>
+    <string name="material_color_source_mixed_tip">Blend the system and background image colors in equal parts.</string>
+    <string name="material_color_source_no_image">System colors are used until you set a module background image.</string>
+    <string name="material_color_source_save_failed">Could not save the color source.</string>
+</resources>

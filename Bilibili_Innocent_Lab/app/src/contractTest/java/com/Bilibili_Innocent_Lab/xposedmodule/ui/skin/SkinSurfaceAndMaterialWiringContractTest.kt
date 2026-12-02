@@ -68,7 +68,8 @@ class SkinSurfaceAndMaterialWiringContractTest {
         assertTrue(centered.indexOf("dialog.setOnDismissListener") > install)
         assertTrue(centered.contains("disposeElasticInteraction()"))
 
-        assertTrue(activity.contains("ModernPalette.resolve(this)"))
+        assertTrue(activity.contains("val source = ModuleBackgroundSeed.selection(this)"))
+        assertTrue(activity.contains("ModernPalette.resolve(this, source)"))
         assertFalse(SourceContract.read("ui/theme/MonetColors.kt").contains("ModernPalette"))
         val neutral = KotlinSourceScanner.functions(activity, "neutralWindowBackground").single()
         assertTrue(neutral.contains("lumen.neutralWindowBackground()"))
@@ -99,7 +100,7 @@ class SkinSurfaceAndMaterialWiringContractTest {
                 }
             }
         }
-        assertEquals(62, dialogs)
+        assertEquals(63, dialogs)
 
         assertTrue(
             SettingsUiSource.function("showSettingsFavoritesDialog")

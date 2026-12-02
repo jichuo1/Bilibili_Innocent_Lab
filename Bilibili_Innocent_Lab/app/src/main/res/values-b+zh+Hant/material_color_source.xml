@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="material_color_source_title">Material You 取色來源</string>
+    <string name="material_color_source_system">系統取色</string>
+    <string name="material_color_source_image">背景圖片取色</string>
+    <string name="material_color_source_mixed">系統與圖片混色</string>
+    <string name="material_color_source_tip">模組介面可使用系統配色、背景圖片配色，或將兩者等量混合。</string>
+    <string name="material_color_source_system_tip">跟隨系統桌布和主題配色。</string>
+    <string name="material_color_source_image_tip">從模組設定的背景圖片中取色。</string>
+    <string name="material_color_source_mixed_tip">等量混合系統顏色和模組背景圖片的顏色。</string>
+    <string name="material_color_source_no_image">未設定模組背景圖片時，使用系統配色。</string>
+    <string name="material_color_source_save_failed">取色來源儲存失敗。</string>
+</resources>

@@ -1,5 +1,8 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.ui.theme
 
+import com.Bilibili_Innocent_Lab.xposedmodule.settings.appearance.MaterialColorSource
+import com.kyant.m3color.blend.Blend
+
 /**
  * 取色种子的来源优先级（纯函数，可在 JVM 单测里直接跑）。
  *
@@ -27,8 +30,21 @@ internal object MonetSeedPolicy {
         wallpaper: Int?,
         systemAccent: Int?,
         cached: Int?,
-        fallback: Int
-    ): Int = wallpaper ?: systemAccent ?: cached ?: fallback
+        fallback: Int? = null
+    ): Int? = wallpaper ?: systemAccent ?: cached ?: fallback
+
+    fun forSource(mode: MaterialColorSource, image: Int?, system: () -> Int?): Int? = when (mode) {
+        MaterialColorSource.SYSTEM -> system()
+        MaterialColorSource.IMAGE -> image ?: system()
+        MaterialColorSource.MIXED -> {
+            val systemSeed = system()
+            when {
+                image == null -> systemSeed
+                systemSeed == null || systemSeed == image -> image
+                else -> Blend.cam16Ucs(systemSeed, image, 0.5)
+            }
+        }
+    }
 
     /**
      * 是否值得写回缓存。

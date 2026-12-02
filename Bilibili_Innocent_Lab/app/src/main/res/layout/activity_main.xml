@@ -232,15 +232,13 @@
                     android:layout_width="35dp"
                     android:layout_height="35dp"
                     android:layout_marginEnd="10dp"
-                    android:src="@mipmap/ic_yukihookapi" />
+                    android:src="@drawable/ic_meguviz_hook" />
 
                 <TextView
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:autoLink="web"
-                    android:ellipsize="end"
                     android:lineSpacingExtra="6dp"
-                    android:maxLines="2"
                     android:text="@string/about_module"
                     android:textColor="@color/colorTextGray"
                     android:textSize="11sp" />
@@ -267,9 +265,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:autoLink="web"
-                    android:ellipsize="end"
                     android:lineSpacingExtra="6dp"
-                    android:maxLines="2"
                     android:text="@string/about_module_extension"
                     android:textColor="@color/colorTextGray"
                     android:textSize="11sp" />

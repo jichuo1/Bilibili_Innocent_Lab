@@ -7,6 +7,8 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.background.HostBackgro
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.appearance.HostCardMaterial
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.appearance.HostGlassMaterial
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.appearance.HostGlassRenderer
+import com.Bilibili_Innocent_Lab.xposedmodule.settings.appearance.MaterialColorSource
+import com.Bilibili_Innocent_Lab.xposedmodule.settings.appearance.MaterialColorSourceStore
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.appearance.MaterialColorSpec
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.appearance.MaterialColorSpecStore
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.appearance.ModalBackdropBlurStore
@@ -241,6 +243,18 @@ internal object HostUiCatalogSpecs {
             R.string.host_bottom_bar_badge_accent,
             default = false,
             introducedCatalogVersion = 79
+        )
+    )
+
+    val materialColorSourceSpecs: List<SettingSpec> = listOf(
+        textSpec(
+            SettingsCatalog.ID_MATERIAL_COLOR_SOURCE,
+            MaterialColorSourceStore.PREF_KEY,
+            R.string.material_color_source_title,
+            default = MaterialColorSource.SYSTEM.storageValue,
+            allowed = MaterialColorSource.entries.map { it.storageValue }.toSet(),
+            introducedCatalogVersion = 89,
+            effects = setOf(ImportEffect.RECREATE_MODULE_UI)
         )
     )
 }

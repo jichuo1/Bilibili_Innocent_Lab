@@ -3,10 +3,10 @@ package com.Bilibili_Innocent_Lab.xposedmodule.ui.theme
 import android.content.Context
 import android.content.res.Configuration
 
-/** Module windows keep wallpaper accents while large surfaces remain neutral and readable. */
+/** Module windows use the selected accents and keep large surfaces neutral and readable. */
 internal object ModernPalette {
-    fun resolve(context: Context): MonetColors = from(
-        MonetColors.fromWallpaper(context),
+    fun resolve(context: Context, source: ModulePaletteSource = ModuleBackgroundSeed.selection(context)): MonetColors = from(
+        MonetColors.fromModuleSource(context, source),
         context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
     )
 

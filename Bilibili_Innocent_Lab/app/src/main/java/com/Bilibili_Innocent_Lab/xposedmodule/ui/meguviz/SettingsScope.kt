@@ -17,6 +17,7 @@ import androidx.core.widget.NestedScrollView
 import com.Bilibili_Innocent_Lab.xposedmodule.R
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.interaction.ElasticInteractionController
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.skin.activity.SkinnedActivity
+import com.Bilibili_Innocent_Lab.xposedmodule.ui.view.ExpandingSkinCard
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.view.MaterialSwitch
 import com.lumen.coacervation.engine.widget.LumenSegmentScrubBar
 import io.github.jichuo1.meguviz.android.extensions.textColor
@@ -46,6 +47,7 @@ private val switchWidget = SettingsWidget(MaterialSwitch::class.java) { Material
 private val scrubWidget = SettingsWidget(LumenSegmentScrubBar::class.java) { LumenSegmentScrubBar(it.context, null) }
 private val seekBarWidget = SettingsWidget(SeekBar::class.java) { SeekBar(it.context) }
 private val linearWidget = SettingsWidget(LinearLayout::class.java) { LinearLayout(it.context) }
+private val expandingCardWidget = SettingsWidget(ExpandingSkinCard::class.java) { ExpandingSkinCard(it.context) }
 private val frameWidget = SettingsWidget(FrameLayout::class.java) { FrameLayout(it.context) }
 private val scrollWidget = SettingsWidget(NestedScrollView::class.java) { NestedScrollView(it.context) }
 
@@ -129,9 +131,14 @@ internal class SettingsScope<P : ViewGroup, LP : ViewGroup.LayoutParams>(
     fun seekBar(key: String, lparams: LP = params(), init: SeekBar.() -> Unit = {}): SeekBar =
         create(key, lparams, seekBarWidget, init)
 
-    fun linearLayout(key: String, lparams: LP = params(), init: LinearLayout.() -> Unit = {}, content: LinearSettingsScope.() -> Unit = {}): LinearLayout {
-        val ref = createRef(key, lparams, linearWidget, init)
-        val view = ref.get()
+    fun linearLayout(key: String, lparams: LP = params(), init: LinearLayout.() -> Unit = {}, content: LinearSettingsScope.() -> Unit = {}): LinearLayout =
+        linearContent(createRef(key, lparams, linearWidget, init), content)
+
+    fun expandingCard(key: String, lparams: LP, init: ExpandingSkinCard.() -> Unit, content: LinearSettingsScope.() -> Unit): LinearLayout =
+        linearContent(createRef(key, lparams, expandingCardWidget, init), content)
+
+    private fun <V : LinearLayout> linearContent(ref: ViewRef<V>, content: LinearSettingsScope.() -> Unit): LinearLayout {
+        val view: LinearLayout = ref.get()
         try {
             SettingsScope(session, view, LinearPolicy) { width, height -> LinearLayout.LayoutParams(width, height) }.content()
         } catch (failure: Throwable) { releaseFailed(ref, failure) }

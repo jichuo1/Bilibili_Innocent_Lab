@@ -18,7 +18,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.specs.SystemAndAge
 internal object SettingsCatalog {
     const val PRODUCT_ID = "bilibili-innocent-lab.settings"
     const val SCOPE_ID = "core-user-settings"
-    const val CATALOG_VERSION = 88
+    const val CATALOG_VERSION = 89
     private val LOGICAL_ID_PATTERN = Regex("[a-z0-9][a-z0-9._-]{0,127}")
     const val ID_PLAYER_DEFAULT_SPEED = "player.default_speed.percent"
     const val ID_PLAYER_LONG_PRESS_SPEED = "player.long_press_speed.percent"
@@ -37,6 +37,7 @@ internal object SettingsCatalog {
     const val ID_RECOMMEND_VIDEO_PUBLISH_TIME_RULE =
         "recommend.video_publish_time.rule"
     const val ID_DANMAKU_WEIGHT_MINIMUM = "player.danmaku.weight_filter.minimum"
+    const val ID_MATERIAL_COLOR_SOURCE = "module_ui.material_color_source"
     const val ID_MATERIAL_COLOR_SPEC = "module_ui.material_color_spec"
     const val ID_AI_DECLARED_VIDEOS_BLOCKED = "video.ai_declared.blocked"
     const val ID_AI_DECLARED_VIDEOS_STRONG_MODE = "video.ai_declared.strong_mode"
@@ -129,7 +130,8 @@ internal object SettingsCatalog {
             HostUiCatalogSpecs.hostBottomBarBadgeAccentSpecs +
             CommentCatalogSpecs.freeCopyTitleSpecs +
             SystemAndAgentCatalogSpecs.systemEnvDetectionSpecs +
-            PrivacyAndCompatCatalogSpecs.hostPredictiveBackSpecs
+            PrivacyAndCompatCatalogSpecs.hostPredictiveBackSpecs +
+            HostUiCatalogSpecs.materialColorSourceSpecs
 
     val byId: Map<String, SettingSpec> = specs.associateBy(SettingSpec::id)
 
@@ -143,7 +145,7 @@ internal object SettingsCatalog {
     val byStorageKey: Map<String, SettingSpec> = specs.associateBy(SettingSpec::storageKey)
 
     init {
-        check(specs.size == 283) { "Expected 283 catalog settings, found ${specs.size}" }
+        check(specs.size == 284) { "Expected 284 catalog settings, found ${specs.size}" }
         check(byId.size == specs.size) { "Duplicate logical setting id" }
         check(byStorageKey.size == specs.size) {
             "Duplicate settings storage key"

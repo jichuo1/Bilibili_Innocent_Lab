@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="material_color_source_title">Material You 取色来源</string>
+    <string name="material_color_source_system">系统取色</string>
+    <string name="material_color_source_image">背景图片取色</string>
+    <string name="material_color_source_mixed">系统与图片混色</string>
+    <string name="material_color_source_tip">模块界面可使用系统配色、背景图片配色，或将两者等量混合。</string>
+    <string name="material_color_source_system_tip">跟随系统壁纸和主题配色。</string>
+    <string name="material_color_source_image_tip">从模块设置的背景图片中取色。</string>
+    <string name="material_color_source_mixed_tip">等量混合系统颜色和模块背景图片的颜色。</string>
+    <string name="material_color_source_no_image">未设置模块背景图片时，使用系统配色。</string>
+    <string name="material_color_source_save_failed">取色来源保存失败。</string>
+</resources>

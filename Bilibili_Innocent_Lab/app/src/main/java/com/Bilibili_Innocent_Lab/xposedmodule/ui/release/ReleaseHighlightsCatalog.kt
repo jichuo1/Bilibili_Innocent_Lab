@@ -429,6 +429,9 @@ internal object ReleaseHighlightsCatalog {
             R.string.highlights_host_predictive_back,
             HighlightDestination(SettingsCatalog.ID_HOST_PREDICTIVE_BACK)
         )
+    ), automatic = false), ReleaseHighlightsBatch(50, listOf(
+        ReleaseHighlight("material-color-source", HighlightKind.NEW, R.string.material_color_source_tip,
+            HighlightDestination(SettingsCatalog.ID_MATERIAL_COLOR_SOURCE))
     ), automatic = false))
     val currentRevision: Int get() = batches.maxOf { it.revision }
     val destinations get() = batches.sortedByDescending { it.revision }.flatMap { it.entries }

@@ -171,6 +171,9 @@ import com.Bilibili_Innocent_Lab.xposedmodule.plugin.ui.PluginManagementDialogCo
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.ui.PluginModalHost
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostReceiptClient
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.theme.MonetColors
+import com.Bilibili_Innocent_Lab.xposedmodule.settings.appearance.MaterialColorSource
+import com.Bilibili_Innocent_Lab.xposedmodule.settings.appearance.MaterialColorSourceStore
+import com.Bilibili_Innocent_Lab.xposedmodule.ui.theme.ModuleBackgroundSeed
 import android.widget.FrameLayout as NativeFrameLayout
 import android.widget.EditText as NativeEditText
 import android.widget.LinearLayout as NativeLinearLayout
@@ -1959,6 +1962,11 @@ class MainActivity : SkinnedActivity() {
         toast(getString(R.string.liquid_background_processing))
         liquidBackgroundTask = liquidBackgroundWorker.submit {
             val result = LiquidBackgroundStore.importFromUri(applicationContext, uri)
+            if (result is LiquidBackgroundImportResult.Success &&
+                MaterialColorSourceStore.read(this) != MaterialColorSource.SYSTEM
+            ) {
+                ModuleBackgroundSeed.prepare(applicationContext)
+            }
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 liquidBackgroundImportInProgress = false
@@ -3003,11 +3011,11 @@ class MainActivity : SkinnedActivity() {
                 lateinit var header: NativeLinearLayout
                 lateinit var chevron: android.widget.ImageView
                 lateinit var content: NativeLinearLayout
-                linearLayout(key = "category:${category.name}:card", lparams = params(widthMatchParent = true) {
+                expandingCard(key = "category:${category.name}:card", lparams = params(widthMatchParent = true) {
                     topMargin = ((if (index == 0) 4f else 8f) * density).toInt()
                 }, init = {
                     orientation = NativeLinearLayout.VERTICAL
-                    background = skinCardBackground(monetColors.surface, 12f)
+                    setCardSurface(this@MainActivity, monetColors.surface, 12f)
                 }) {
                     header = linearLayout(key = "category:${category.name}:header", lparams = params(widthMatchParent = true), init = {
                         orientation = NativeLinearLayout.HORIZONTAL
@@ -4646,7 +4654,7 @@ class MainActivity : SkinnedActivity() {
                 },
                 {
                     with(page()) {
-                        component(createPromotionItem("about-module", R.string.about_module, R.mipmap.ic_yukihookapi))
+                        component(createPromotionItem("about-module", R.string.about_module, R.drawable.ic_meguviz_hook))
                         space(key = "module:about-gap", lparams = params(height = 10.dp))
                         component(createPromotionItem("about-module-extension", R.string.about_module_extension, R.drawable.ic_meguviz_ref))
                     }
@@ -4775,8 +4783,6 @@ class MainActivity : SkinnedActivity() {
                 lparams = params(widthMatchParent = true)
             ) {
                 autoLinkMask = Linkify.WEB_URLS
-                ellipsize = TextUtils.TruncateAt.END
-                maxLines = 2
                 setLineSpacing(6f, 1f)
                 text = stringResource(stringResource)
                 textColor = colorResource(R.color.colorTextGray)

@@ -17,9 +17,12 @@ import androidx.core.graphics.ColorUtils
 import androidx.core.view.ViewCompat
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
 import com.Bilibili_Innocent_Lab.xposedmodule.R
+import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.ShutdownSafeExecutor
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.interaction.ElasticInteractionController
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.interaction.WindowElasticTouchInput
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.theme.ModernPalette
+import com.Bilibili_Innocent_Lab.xposedmodule.ui.theme.ModuleBackgroundSeed
+import com.Bilibili_Innocent_Lab.xposedmodule.ui.theme.ModulePaletteSource
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.theme.MonetColors
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.widget.GithubUpdateBadgeDrawable
 import com.lumen.coacervation.engine.glow.GlowEngine
@@ -50,6 +53,9 @@ abstract class SkinnedActivity : AppCompatActivity() {
         LumenActivityDelegate(this, ::toLumenPalette)
     }
     private var materialPaletteOrNull: MonetColors? = null
+    private var paletteSource: ModulePaletteSource? = null
+    private var paletteRecreationRequested = false
+    private var seedWorker: ShutdownSafeExecutor? = null
     private var elasticInteraction: WindowElasticTouchInput? = null
 
     private class DialogWindowHost(
@@ -209,13 +215,39 @@ abstract class SkinnedActivity : AppCompatActivity() {
     }
 
     /**
-     * Module-only palette: wallpaper accents with neutral modern window and surface colors.
+     * Module-only palette with neutral modern window and surface colors.
      *
      * Does not start a renderer; consent and fallback windows use the same palette.
      */
     internal val monetColors: MonetColors
-        get() = materialPaletteOrNull
-            ?: ModernPalette.resolve(this).also { materialPaletteOrNull = it }
+        get() {
+            materialPaletteOrNull?.let { return it }
+            val source = ModuleBackgroundSeed.selection(this)
+            paletteSource = source
+            val palette = ModernPalette.resolve(this, source)
+            materialPaletteOrNull = palette
+            // Imported images normally have a swatch already. Backfill older assets or a restored setting.
+            if (source.imageHash != null && source.imageSeed == null) {
+                seedWorker = ShutdownSafeExecutor("module-background-seed").apply {
+                    submit {
+                        val seed = ModuleBackgroundSeed.prepare(applicationContext)
+                        if (seed != null) runOnUiThread {
+                            refreshPaletteIfChanged(source.copy(imageSeed = seed))
+                        }
+                    }
+                }
+            }
+            return palette
+        }
+
+    private fun refreshPaletteIfChanged(expected: ModulePaletteSource? = null) {
+        val applied = paletteSource ?: return
+        if (!windowStarted || isFinishing || isDestroyed || paletteRecreationRequested) return
+        val current = ModuleBackgroundSeed.selection(this)
+        if (current == applied || (expected != null && expected != current)) return
+        paletteRecreationRequested = true
+        recreate()
+    }
 
     internal fun toLumenPalette(): LumenPalette = monetColors.let { c ->
         LumenPalette(
@@ -402,6 +434,8 @@ abstract class SkinnedActivity : AppCompatActivity() {
         windowStarted = true
         windowSession?.setStarted(true)
         lumen.onStart()
+        // The background worker may have finished before the first start or while stopped.
+        refreshPaletteIfChanged()
     }
 
     override fun onStop() {
@@ -431,6 +465,8 @@ abstract class SkinnedActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         lifecycleEnded = true
+        seedWorker?.shutdownNow()
+        seedWorker = null
         elasticInteraction?.dispose()
         elasticInteraction = null
         dialogWindows.values.toList().forEach(::releaseDialogHost)

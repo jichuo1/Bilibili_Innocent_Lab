@@ -47,7 +47,7 @@ class SetupAndActivationUiPolicyTest {
         PublishTimeDateDraftCases().verifyAllCases()
         RecommendationBlocklistDraftCases().verifyAllCases()
         RestartEntryPolicyCases().verifyAllCases()
-        RuntimeSettingsNavigationCatalogCases().allSevenRuntimeControllersAreNavigationOnlyAndNeverGainBooleanAuthority()
+        RuntimeSettingsNavigationCatalogCases().runtimeControllersAreNavigationOnlyAndNeverGainBooleanAuthority()
     }
 }
 
@@ -1867,10 +1867,10 @@ private class RestartEntryPolicyCases {
 }
 
 private class RuntimeSettingsNavigationCatalogCases {
-    fun allSevenRuntimeControllersAreNavigationOnlyAndNeverGainBooleanAuthority() {
+    fun runtimeControllersAreNavigationOnlyAndNeverGainBooleanAuthority() {
         val descriptors = RuntimeSettingsNavigationCatalog.descriptors()
-        assertEquals(7, descriptors.size)
-        assertEquals(7, descriptors.map { it.id }.distinct().size)
+        assertEquals(8, descriptors.size)
+        assertEquals(8, descriptors.map { it.id }.distinct().size)
         assertTrue(descriptors.all { !it.favoriteEligible && !it.directToggle && it.page == 4 })
         assertTrue(SettingStore(descriptors, emptyMap()).snapshot().isEmpty())
         assertEquals(setOf("APPEARANCE", "COMPATIBILITY"), descriptors.map { it.section }.toSet())

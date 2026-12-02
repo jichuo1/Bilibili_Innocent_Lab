@@ -1,0 +1,29 @@
+package com.Bilibili_Innocent_Lab.xposedmodule.ui.view
+
+import android.content.Context
+import android.graphics.Color
+import android.graphics.RectF
+import android.widget.LinearLayout
+import com.Bilibili_Innocent_Lab.xposedmodule.ui.skin.activity.SkinnedActivity
+import com.lumen.coacervation.engine.liquid.LiquidMotionSurfaceFrameProvider
+
+/** SectionExpansionController animates the drawable bounds independently of the measured card. */
+internal class ExpandingSkinCard(context: Context) : LinearLayout(context), LiquidMotionSurfaceFrameProvider {
+    private var radiusPx = 0f
+    private var fallbackColor = Color.TRANSPARENT
+
+    fun setCardSurface(activity: SkinnedActivity, color: Int, radiusDp: Float = 15f) {
+        radiusPx = radiusDp * resources.displayMetrics.density
+        fallbackColor = color
+        background = activity.skinCardBackground(color, radiusDp)
+    }
+
+    override fun copyLiquidMotionBounds(outBounds: RectF) {
+        val surface = background
+        if (surface == null) outBounds.setEmpty() else outBounds.set(surface.bounds)
+    }
+
+    override fun liquidMotionCornerRadiusPx(): Float = radiusPx
+
+    override fun liquidMotionFallbackColor(): Int = fallbackColor
+}
