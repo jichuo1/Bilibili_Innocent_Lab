@@ -284,22 +284,22 @@ Rules apply to both the All and Videos tabs at once.
 
 #### Video frame interpolation `Experimental`
 
-Smooths standard videos up to 4K (e.g., 30 fps → 60 fps target), with both **Automatic** selection and **Forced interpolation mode** control (enable interpolation status prompts to inspect the active backend live):
+Install and enable the official QCOM & RIFE plugin in **Plugin management** to interpolate ordinary videos up to 4K (e.g., 30 fps → 60 fps). Enable interpolation status prompts to see which backend is active.
 
-- **Automatic mode (default)**: Snapdragon devices with QCOM hardware motion estimation use model-free QCOM interpolation first; other Vulkan GPUs or unsupported streams fall back automatically to the RIFE v4.6 model downloaded in settings, dynamically scaling resolution tier to frame budget.
+- **Automatic mode (default)**: Devices with QCOM hardware motion estimation try model-free QCOM interpolation first. Other eligible Vulkan paths use RIFE v4.6 and adjust processing resolution to the frame budget.
 - **Force interpolation mode**: Enable **"Force interpolation mode"** to unlock the **"Interpolation mode"** picker:
   - The module probes your device's GPU architecture and acceleration features (e.g., Adreno / Mali·Immortalis / Xclipse·RDNA / PowerVR, FP16, Subgroup, AHB zero-copy);
   - **On QCOM-capable devices**, both `QCOM` and `RIFE` appear as selectable backends;
-  - **Without QCOM hardware support**, `QCOM` is hidden and only `RIFE` is displayed with an inline prompt and one-tap button to download the RIFE v4.6 model;
+  - **Without QCOM hardware support**, the picker shows only `RIFE`. The official plugin includes the v4.6 model.
   - Locking a mode keeps it selected without dropping back across backends or frame-time thresholds.
-- **Limits & controls**: HDR, protected streams and non-1.0x speeds keep native playback; you can configure the FPS ceiling, toggle live status prompts and optionally bypass thermal throttling after confirmation (higher resolution adds slight A/V-synced latency and power draw).
+- **Limits & controls**: RIFE reads the decoder output to identify 8-bit SDR video in BT.601 or BT.709. HDR and protected streams use native playback. You can set an FPS ceiling or disable thermal throttling after confirmation. Higher resolutions increase latency and power draw.
 
 #### Subtitles, Audio rescue & SponsorBlock
 
 | Feature | Description |
 | --- | --- |
 | Enhanced subtitle styling & AI subtitle flag | Adjust subtitle font, size, backdrop and outline locally; toggle client AI multilingual subtitle rollout flag |
-| Audio rescue `Experimental` | Sudden peak guard (−6 dBFS ceiling), stereo/mono/one-sided channel repair, plus optional ~56 MB speech denoising and voice clarity (~33 ms latency) |
+| Audio rescue `Experimental` | Peak guard (−6 dBFS ceiling), channel repair and basic denoising work out of the box. Install and enable the official Audio ORT plugin for local AI voice enhancement |
 | SponsorBlock integration | Queries `www.bsbsb.top` by video hash prefix (no account data sent) to prompt or auto-skip sponsor segments with a 6-second undo button; optional short-video support |
 
 ### 💬 Danmaku, live rooms and the portrait feed
@@ -317,7 +317,8 @@ Smooths standard videos up to 4K (e.g., 30 fps → 60 fps target), with both **A
 | --- | --- |
 | Interface cleanup | Remove keyword search links, empty-comment send prompts, poll/vote cards, inline follow buttons, QoE prompts, promotions, reply buttons, tap-to-quick-reply or the entire comment tab |
 | Rule filtering | Filter root, pinned and nested replies by keyword (up to 64 rules), minimum user level, mention-only text or author UID/username |
-| Hide AI spam comments | Scores nickname, level, phrasing and public profile cues locally on device (three sensitivity tiers, Lv5+ protection, custom lists; rules ported from MIT-licensed `dafeiyu-cleaner`) |
+| Hide AI spam comments | Scores nickname, level, phrasing and public profile cues locally by default (three sensitivity tiers, Lv5+ protection, custom lists and rules ported from MIT-licensed `dafeiyu-cleaner`) |
+| AI comment detection method | With the classifier plugin enabled, switch between built-in rules and downloaded models in the picker. Choose “Get more detection methods” to download models. Strong mode applies only to rules |
 | Reply context map & classic layout | "Trace" button visualizes full thread trees with pan/zoom and author/keyword search; optionally restore the classic nested reply preview layout |
 
 ### 📋 Free copy
@@ -346,7 +347,7 @@ Materials and motion are powered by [Lumen Coacervation Engine](https://github.c
 
 - **Floating top / bottom bars**: Real-time sampled glass capsules (`Soft light`, `Clear glass`, `Liquid glass`), theme artwork blending, compact/icon-only bottom bar, touch glow bloom, accent badges and profile theme dimming (`On by default`).
 - **Page backgrounds & floating cards**: Built-in gradient presets or local custom images for native pages (images stay on device), plus configurable `0–40dp` card corner radius, spacing, card materials and `Interface power saving` (`On by default`).
-- **Splash & module UI**: Remove splash ads, skip brand splash, pick downloaded official splash assets, match splash background to dark mode and optionally enable liquid glass inside module settings.
+- **Splash & module UI**: Remove splash ads, skip brand splash, pick downloaded official splash assets, match splash background to dark mode and optionally enable liquid glass inside module settings. Under **Experimental features → Appearance**, Material You can use the system palette, the module background image, or an equal blend of both.
 
 ### 🔒 Privacy and browsing
 
@@ -365,9 +366,11 @@ Works alongside an enabled **BiliRoaming** module (provides no accounts, keys, p
 
 View live Xposed/LSPosed framework status, restart Bilibili via Root / Shizuku / guided manual stop, export and preview-validate local settings backups (secrets & consent stay excluded), inspect read-only Diagnostics & concise/full logs, check Stable / Preview (Alpha) / Canary updates, hide launcher icon, switch app language (`Follow system / 简体中文 / 繁體中文 / English`) and toggle Predictive Back (Android 14–15; system-managed on Android 16+).
 
+**Plugin management** installs plugins from the official repository or imports local plugins and groups. When installing a group, you can review each plugin's permissions and choose which to enable. Search and drag installed plugins to regroup or reorder them, or open the permission and quarantine pages. Update checks and the plugin repository try GitHub first, then use preset mirrors if needed.
+
 #### Re-adapting after a Bilibili update
 
-If an update changes obfuscated class names and causes features to stop responding: open **Experimental features → Compatibility**, tap **"Re-adapt to the current version"**, confirm and restart Bilibili.
+If an update changes obfuscated class names and a feature stops responding, open **Experimental features → Compatibility** or **Save and restart**, choose **"Re-adapt to the current version"**, confirm and restart Bilibili.
 
 ---
 
