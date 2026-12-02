@@ -2557,43 +2557,13 @@ class VersionAdapterTest {
         hostFingerprint: String,
         splashAutoNightEnabled: Boolean
     ): AdaptResult {
-        val adaptMethod = VersionAdapter::class.java.declaredMethods.single { it.name == "adapt" }
-            .apply { isAccessible = true }
-        val types = adaptMethod.parameterTypes
-        assertEquals(10, types.size)
-        val historyClass = types[3]
-        val emptyHistorySnapshot = runCatching {
-            historyClass.getDeclaredField("EMPTY").apply { isAccessible = true }.get(null)
-        }.getOrElse {
-            val comp = historyClass.getDeclaredField("Companion").apply { isAccessible = true }.get(null)
-            comp.javaClass.getMethod("getEMPTY").apply { isAccessible = true }.invoke(comp)
-        }
-        val assistHistoryClass = types[4]
-        val emptyAssistHistory = runCatching {
-            assistHistoryClass.getDeclaredField("EMPTY").apply { isAccessible = true }.get(null)
-        }.getOrElse {
-            val comp = assistHistoryClass.getDeclaredField("Companion").apply { isAccessible = true }.get(null)
-            comp.javaClass.getMethod("getEMPTY").apply { isAccessible = true }.invoke(comp)
-        }
         val flags = DexFeatureFlags(
             followFeedStyleEnabled = followFeedStyleEnabled,
             playerSpeedSessionEnabled = playerSpeedSessionEnabled,
             guestBrowsingEnabled = guestBrowsingEnabled,
             splashAutoNightEnabled = splashAutoNightEnabled
         )
-        return adaptMethod.invoke(
-            VersionAdapter,
-            context,
-            loader,
-            flags,
-            emptyHistorySnapshot,
-            emptyAssistHistory,
-            AdaptPlan.full(),
-            null,
-            dexSource,
-            vc,
-            hostFingerprint
-        ) as AdaptResult
+        return requireNotNull(VersionAdapter.locateArchiveContracts(context, loader, dexSource, vc, hostFingerprint, flags))
     }
 
     private inline fun suspendOrAwaitAdapt(

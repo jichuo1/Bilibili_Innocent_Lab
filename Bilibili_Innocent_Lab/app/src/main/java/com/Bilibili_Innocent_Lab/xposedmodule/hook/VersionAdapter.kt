@@ -2870,9 +2870,9 @@ object VersionAdapter {
 
     private val EMPTY_PAUSE_POINTS = MediaQualityAndPlayerLocator.EMPTY_PAUSE_POINTS
 
-    /** Resolve a cold plan against a fingerprinted archive without publishing a host cache. */
+    /** Resolve a cold plan without publishing a host cache; a missing DEX source exercises the reflection-only path. */
     internal fun locateArchiveContracts(
-        context: Context, loader: ClassLoader, source: DexSourceFingerprint.Result,
+        context: Context, loader: ClassLoader, source: DexSourceFingerprint.Result?,
         versionCode: Int, fingerprint: String, flags: DexFeatureFlags,
         observeMineQuery: ((Boolean, DexAssistResult?) -> Unit)? = null
     ): AdaptResult? = adapt(context, loader, flags, dexSource = source, vc = versionCode, hostFingerprint = fingerprint,
