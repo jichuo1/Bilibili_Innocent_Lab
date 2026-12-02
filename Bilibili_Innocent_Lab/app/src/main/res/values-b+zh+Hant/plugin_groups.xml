@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="plugin_groups_title">外掛程式群組管理</string>
-    <string name="plugin_groups_entry_summary">為已安裝的外掛程式分組與排序</string>
+    <string name="plugin_groups_entry_summary">為已安裝的外掛程式分組並調整順序。</string>
     <string name="plugin_groups_create">新增群組</string>
     <string name="plugin_groups_import">匯入群組</string>
     <string name="plugin_groups_export">匯出群組</string>
@@ -12,7 +12,7 @@
     <string name="plugin_groups_working">正在儲存變更…</string>
     <string name="plugin_groups_no_matches">沒有相符的外掛程式或群組</string>
     <string name="plugin_groups_clear_search_to_drag">清除搜尋後即可拖曳。</string>
-    <string name="plugin_groups_drag_hint">長按把手排序，將外掛程式拖到群組名稱上可變更歸屬。</string>
+    <string name="plugin_groups_drag_hint">長按拖曳控制項可調整順序。將外掛程式拖到另一個群組名稱上可移入該群組。</string>
     <string name="plugin_groups_drag_handle">≡</string>
     <string name="plugin_groups_edit_failed">無法儲存群組變更。</string>
     <string name="plugin_groups_empty">此群組沒有已安裝的外掛程式。</string>

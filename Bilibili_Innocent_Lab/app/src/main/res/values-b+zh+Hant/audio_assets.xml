@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="player_audio_assets_description">AI 人聲增強由官方獨立 .bilp 外掛（Audio ORT）提供；防爆音、聲道修復與基礎降噪已內建，未安裝外掛亦可正常運作。</string>
+    <string name="player_audio_assets_description">使用 AI 人聲增強需安裝官方 Audio ORT 外掛程式（.bilp）。防爆音、聲道修復和基礎降噪可直接使用。</string>
     <string name="player_audio_plugin_open_manager">開啟外掛管理安裝 / 管理 (.bilp)</string>
     <string name="player_audio_plugin_open_failed">無法開啟外掛管理頁面。</string>
     <string name="player_audio_plugin_refresh">重新整理外掛狀態</string>

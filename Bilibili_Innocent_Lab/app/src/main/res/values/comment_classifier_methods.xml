@@ -10,8 +10,8 @@
     <string name="comment_fish_method_preferred">Selected · %1$s</string>
     <string name="comment_fish_method_summary_fallback">Fallback rule · %1$s</string>
     <string name="comment_fish_method_loading">Checking downloaded models…</string>
-    <string name="comment_fish_method_single">Choose one method. Restart Bilibili after changing the selection.</string>
-    <string name="comment_fish_method_model_fallback">When the selected model is unavailable, the last selected built-in rule is used. Restart Bilibili after changing the selection.</string>
+    <string name="comment_fish_method_single">Choose one detection method. Restart Bilibili to apply.</string>
+    <string name="comment_fish_method_model_fallback">Uses the last selected built-in rule if the model is unavailable. Restart Bilibili to apply.</string>
     <string name="comment_fish_method_missing_fallback">The previously selected model is unavailable. The highlighted built-in rule is the fallback. You can select it to use it on its own.</string>
     <string name="comment_fish_method_ojinjin_rule_tip">Uses OjinjinRules for local, rule-based detection.</string>
     <string name="comment_fish_method_cascade_ready">Nano screens comments first. Pro checks harder cases. Both models are downloaded.</string>

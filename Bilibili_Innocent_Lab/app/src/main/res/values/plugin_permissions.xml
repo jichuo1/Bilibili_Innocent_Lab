@@ -4,8 +4,8 @@
     <item name="plugin_permission_center_entry" type="id" />
     <item name="plugin_permission_center_content" type="id" />
     <string name="plugin_permission_center_title">Plugin permissions</string>
-    <string name="plugin_permission_center_entry_summary">Review requests and manage authorization</string>
-    <string name="plugin_permission_center_summary">See which installed plugins request each permission and which requests you have authorized.</string>
+    <string name="plugin_permission_center_entry_summary">Review permission requests and manage plugin access.</string>
+    <string name="plugin_permission_center_summary">Review requests and grants by permission or by plugin.</string>
     <string name="plugin_permission_browse_type">By permission</string>
     <string name="plugin_permission_browse_plugin">By plugin</string>
     <string name="plugin_permission_type_count">Authorized %1$d of %2$d</string>
@@ -21,7 +21,7 @@
     <string name="plugin_permission_plugin_enabled">Plugin enabled</string>
     <string name="plugin_permission_plugin_disabled">Plugin disabled</string>
     <string name="plugin_permission_quarantined">This plugin is quarantined. Check Quarantine Management before authorizing it.</string>
-    <string name="plugin_permission_package_scope">Authorization covers all permissions declared by this package. Granting authorization leaves the plugin on or off as it is.</string>
+    <string name="plugin_permission_package_scope">Granting access covers all permissions declared by this package. The plugin keeps its current enabled or disabled state.</string>
     <string name="plugin_permission_authorize">Authorize</string>
     <string name="plugin_permission_revoke">Revoke authorization</string>
     <string name="plugin_permission_revoke_message">Revoke all granted permissions and disable %1$s? The change takes effect after restarting Bilibili.</string>

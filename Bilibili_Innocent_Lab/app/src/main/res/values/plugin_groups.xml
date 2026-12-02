@@ -4,7 +4,7 @@
     <item name="plugin_groups_content" type="id" />
     <item name="plugin_groups_search" type="id" />
     <string name="plugin_groups_title">Plugin group management</string>
-    <string name="plugin_groups_entry_summary">Organize installed plugins into folders</string>
+    <string name="plugin_groups_entry_summary">Group and reorder installed plugins.</string>
     <string name="plugin_groups_create">New group</string>
     <string name="plugin_groups_import">Import group</string>
     <string name="plugin_groups_export">Export group</string>
@@ -15,7 +15,7 @@
     <string name="plugin_groups_working">Saving changes…</string>
     <string name="plugin_groups_no_matches">No matching plugins or groups</string>
     <string name="plugin_groups_clear_search_to_drag">Clear search to drag rows.</string>
-    <string name="plugin_groups_drag_hint">Hold the handle to reorder. Drag a plugin onto a group name to move it.</string>
+    <string name="plugin_groups_drag_hint">Touch and hold the handle to reorder. Drop a plugin onto another group’s name to move it there.</string>
     <string name="plugin_groups_drag_handle">≡</string>
     <string name="plugin_groups_edit_failed">Could not save the group change.</string>
     <string name="plugin_groups_empty">This group has no installed plugins.</string>

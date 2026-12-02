@@ -2,7 +2,7 @@
 <resources>
     <string name="player_subtitle_title">字幕</string>
     <string name="player_subtitle_style">增强字幕样式设置</string>
-    <string name="player_subtitle_style_tip">重启哔哩哔哩后，在播放器的字幕设置中调整字体、字号、文字、遮罩与描边。样式保存在哔哩哔哩本地。</string>
+    <string name="player_subtitle_style_tip">开启后，可在播放器的字幕设置中调整字体、字号、文字、遮罩和描边。样式保存在本机。重启哔哩哔哩后生效。</string>
     <string name="player_ai_subtitle">尝试强制启用 AI 多语言字幕</string>
-    <string name="player_ai_subtitle_tip">开启客户端 AI 字幕灰度开关并请求视频字幕。可选语言仍取决于官方服务端提供的轨道，无法让所有视频生成翻译。重启哔哩哔哩后生效。</string>
+    <string name="player_ai_subtitle_tip">开启后，播放器可请求哔哩哔哩提供的 AI 字幕。可用语言以服务端提供的字幕为准。重启哔哩哔哩后生效。</string>
 </resources>

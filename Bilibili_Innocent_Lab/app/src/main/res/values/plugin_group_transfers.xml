@@ -12,7 +12,7 @@
     <string name="plugin_group_review_name">Group name</string>
     <string name="plugin_group_review_invalid_name">Enter a valid group name</string>
     <string name="plugin_group_review_summary">Available to install: %2$d of %1$d. Scroll to review each plugin.</string>
-    <string name="plugin_group_review_disclosure">Enabling a plugin grants its listed permissions. It takes effect after restarting Bilibili.</string>
+    <string name="plugin_group_review_disclosure">Choosing to enable a plugin on install grants its listed permissions. Restart Bilibili to apply.</string>
     <string name="plugin_group_review_existing">Existing plugins in this import move to the new group and use the enable settings below.</string>
     <string name="plugin_group_review_enable_all">Enable all</string>
     <string name="plugin_group_review_disable_all">Disable all</string>

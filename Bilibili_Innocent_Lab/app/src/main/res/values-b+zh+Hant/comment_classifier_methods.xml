@@ -3,8 +3,8 @@
     <string name="comment_fish_method_preferred">已選 · %1$s</string>
     <string name="comment_fish_method_summary_fallback">備用規則 · %1$s</string>
     <string name="comment_fish_method_loading">正在檢查已下載的模型…</string>
-    <string name="comment_fish_method_single">請選擇一種判定方式。變更後重新啟動嗶哩嗶哩生效。</string>
-    <string name="comment_fish_method_model_fallback">模型無法使用時，會使用最近選取的內建規則。變更判定方式後重新啟動嗶哩嗶哩生效。</string>
+    <string name="comment_fish_method_single">選擇一種判定方式。重新啟動嗶哩嗶哩後生效。</string>
+    <string name="comment_fish_method_model_fallback">模型無法使用時，會使用最近選擇的內建規則。重新啟動嗶哩嗶哩後生效。</string>
     <string name="comment_fish_method_missing_fallback">先前選擇的模型無法使用，標示的內建規則會作為備用。點選該規則即可切換為僅使用規則。</string>
     <string name="comment_fish_method_ojinjin_rule_tip">透過 OjinjinRules 在本機依規則判定。</string>
     <string name="comment_fish_method_cascade_ready">先用 Nano 篩查，較難判定的留言交由 Pro 複查。兩個模型皆已下載。</string>

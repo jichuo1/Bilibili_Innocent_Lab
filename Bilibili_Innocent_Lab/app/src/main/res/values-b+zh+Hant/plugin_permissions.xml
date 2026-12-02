@@ -2,8 +2,8 @@
 <resources>
     <string name="plugin_permission_quarantine_sync_failed">已在模組內解除隔離，但未能同步到嗶哩嗶哩。</string>
     <string name="plugin_permission_center_title">外掛程式權限中心</string>
-    <string name="plugin_permission_center_entry_summary">查看權限請求和管理授權</string>
-    <string name="plugin_permission_center_summary">查看已安裝的外掛程式請求了哪些權限，以及你已授權哪些請求。</string>
+    <string name="plugin_permission_center_entry_summary">查看權限要求，管理外掛程式授權。</string>
+    <string name="plugin_permission_center_summary">依權限或外掛程式查看要求和授權狀態。</string>
     <string name="plugin_permission_browse_type">依權限</string>
     <string name="plugin_permission_browse_plugin">依外掛程式</string>
     <string name="plugin_permission_type_count">已授權 %1$d / %2$d</string>
@@ -19,7 +19,7 @@
     <string name="plugin_permission_plugin_enabled">外掛程式已啟用</string>
     <string name="plugin_permission_plugin_disabled">外掛程式已停用</string>
     <string name="plugin_permission_quarantined">此外掛程式已隔離，請前往「隔離管理」查看後再處理授權。</string>
-    <string name="plugin_permission_package_scope">授權涵蓋此安裝套件宣告的全部外掛程式權限。授權後會保留原本的啟用狀態。</string>
+    <string name="plugin_permission_package_scope">一次授權涵蓋此安裝套件宣告的全部外掛程式權限。授權後，外掛程式維持原有的啟用或停用狀態。</string>
     <string name="plugin_permission_authorize">授權</string>
     <string name="plugin_permission_revoke">撤銷授權</string>
     <string name="plugin_permission_revoke_message">撤銷 %1$s 的全部授權並停用此外掛程式？變更會在重新啟動嗶哩嗶哩後生效。</string>

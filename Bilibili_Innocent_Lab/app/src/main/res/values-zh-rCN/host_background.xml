@@ -2,7 +2,7 @@
 <resources>
     <string name="host_background_title">宿主页面背景</string>
     <string name="host_background_current">宿主页面背景：%1$s</string>
-    <string name="host_background_tip">为首页、动态、评论、详情、个人空间、历史、收藏、搜索、消息和设置等原生页面铺上背景，可独立于卡片美化启用，重启哔哩哔哩后生效。图片仅保存在本机，设置备份只恢复预设和效果参数；图片不可用时使用极光柔色。</string>
+    <string name="host_background_tip">为首页、动态、评论、详情和其他受支持的哔哩哔哩页面设置背景，无需开启卡片美化。图片仅保存在本机，备份只恢复预设和效果参数。图片不可用时使用极光柔色。重启哔哩哔哩后生效。</string>
     <string name="host_background_off">跟随哔哩哔哩</string>
     <string name="host_background_aurora">极光柔色</string>
     <string name="host_background_sakura">樱花薄雾</string>
@@ -19,7 +19,7 @@
     <string name="host_background_saturation">图片饱和度</string>
     <string name="host_background_veil">可读性遮罩</string>
     <string name="host_background_preview_card">视频卡片预览</string>
-    <string name="host_background_night_theme_tip">星空、星云和流星自动使用哔哩哔哩深色主题；换回其他背景或关闭背景后，重启哔哩哔哩会恢复原主题。</string>
+    <string name="host_background_night_theme_tip">使用星空、星云或流星时，哔哩哔哩会自动切换到深色主题。改用其他背景或关闭背景后，重启哔哩哔哩即可恢复原主题。</string>
     <string name="host_background_missing">图片不可用，请重新选择；宿主暂用极光柔色。</string>
     <string name="host_background_import_failed">图片导入失败，请选择 64 MB 以内的受支持图片。</string>
     <string name="host_background_saved">背景已保存，重启哔哩哔哩后生效。</string>

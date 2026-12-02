@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="player_audio_assets_description">AI 人声增强由官方独立 .bilp 插件（Audio ORT）提供；防爆音、声道修复与基础降噪已内置，未安装插件也可正常工作。</string>
+    <string name="player_audio_assets_description">使用 AI 人声增强需安装官方 Audio ORT 插件（.bilp）。防爆音、声道修复和基础降噪可直接使用。</string>
     <string name="player_audio_plugin_open_manager">打开插件管理安装 / 管理 (.bilp)</string>
     <string name="player_audio_plugin_open_failed">无法打开插件管理页面。</string>
     <string name="player_audio_plugin_refresh">刷新插件状态</string>

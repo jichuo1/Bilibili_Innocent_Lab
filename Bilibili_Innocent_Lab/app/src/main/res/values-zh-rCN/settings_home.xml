@@ -10,7 +10,7 @@
     <string name="settings_favorites_manage">管理常用</string>
     <string name="settings_favorites_search">查找开关</string>
     <string name="settings_favorites_loading">正在读取常用开关…</string>
-    <string name="settings_favorites_empty">点击“管理常用”，把经常使用的开关钉在这里。</string>
+    <string name="settings_favorites_empty">点击「管理常用」，选择要添加的开关。</string>
     <string name="settings_favorites_unavailable">暂时无法读取常用列表，已保留原有记录。</string>
     <string name="settings_favorites_save_failed">常用列表保存失败，请重试。</string>
     <string name="settings_favorites_missing">暂不可用 · %1$s</string>

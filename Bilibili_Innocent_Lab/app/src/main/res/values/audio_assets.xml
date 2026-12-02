@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="player_audio_assets_description">AI speech enhancement requires installing the official .bilp plugin package (Audio ORT). Peak protection and stereo channel repair continue to work built-in without plugins.</string>
+    <string name="player_audio_assets_description">AI voice enhancement requires the official Audio ORT plugin (.bilp). Peak protection, channel repair and basic noise reduction are built in.</string>
     <string name="player_audio_plugin_open_manager">Open Plugin Management (.bilp)</string>
     <string name="player_audio_plugin_open_failed">Unable to open Plugin Management.</string>
     <string name="player_audio_plugin_refresh">Refresh plugin status</string>

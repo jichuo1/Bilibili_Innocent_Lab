@@ -2,7 +2,7 @@
 <resources>
     <string name="player_subtitle_title">字幕</string>
     <string name="player_subtitle_style">增強字幕樣式設定</string>
-    <string name="player_subtitle_style_tip">重新啟動 Bilibili 後，在播放器的字幕設定中調整字體、字級、文字、遮罩與描邊。樣式儲存在 Bilibili 本機。</string>
+    <string name="player_subtitle_style_tip">開啟後，可在播放器的字幕設定中調整字體、字級、文字、遮罩和描邊。樣式儲存在本機。重新啟動嗶哩嗶哩後生效。</string>
     <string name="player_ai_subtitle">嘗試強制啟用 AI 多語言字幕</string>
-    <string name="player_ai_subtitle_tip">開啟用戶端 AI 字幕灰度開關並請求影片字幕。可選語言仍取決於官方伺服器提供的軌道，無法讓所有影片生成翻譯。重新啟動嗶哩嗶哩後生效。</string>
+    <string name="player_ai_subtitle_tip">開啟後，播放器可要求嗶哩嗶哩提供的 AI 字幕。可用語言依伺服器提供的字幕而定。重新啟動嗶哩嗶哩後生效。</string>
 </resources>

@@ -10,7 +10,7 @@
     <string name="settings_favorites_manage">Manage favorites</string>
     <string name="settings_favorites_search">Find a switch</string>
     <string name="settings_favorites_loading">Loading favorites…</string>
-    <string name="settings_favorites_empty">Pin your frequently used switches here with Manage favorites.</string>
+    <string name="settings_favorites_empty">Tap Manage favorites to choose which switches to add.</string>
     <string name="settings_favorites_unavailable">Favorites could not be read. Your saved arrangement has been kept.</string>
     <string name="settings_favorites_save_failed">Could not save favorites. Try again.</string>
     <string name="settings_favorites_missing">Currently unavailable · %1$s</string>

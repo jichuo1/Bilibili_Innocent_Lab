@@ -3,8 +3,8 @@
     <string name="comment_fish_method_preferred">已选 · %1$s</string>
     <string name="comment_fish_method_summary_fallback">备用规则 · %1$s</string>
     <string name="comment_fish_method_loading">正在检查已下载的模型…</string>
-    <string name="comment_fish_method_single">请选择一种判定方式。更改后重启哔哩哔哩生效。</string>
-    <string name="comment_fish_method_model_fallback">模型不可用时，使用最近选择的内置规则。更改判定方式后重启哔哩哔哩生效。</string>
+    <string name="comment_fish_method_single">选择一种判定方式。重启哔哩哔哩后生效。</string>
+    <string name="comment_fish_method_model_fallback">模型不可用时，使用最近选择的内置规则。重启哔哩哔哩后生效。</string>
     <string name="comment_fish_method_missing_fallback">之前选择的模型不可用，已标出的内置规则会作为备用。点选该规则可切换为仅使用规则。</string>
     <string name="comment_fish_method_ojinjin_rule_tip">使用 OjinjinRules 在本地按规则判定。</string>
     <string name="comment_fish_method_cascade_ready">先用 Nano 筛查，疑难评论交给 Pro 复核。两个模型均已下载。</string>

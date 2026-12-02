@@ -6,7 +6,7 @@
     <string name="plugin_group_review_name">群組名稱</string>
     <string name="plugin_group_review_invalid_name">請輸入有效的群組名稱</string>
     <string name="plugin_group_review_summary">共 %1$d 個外掛程式，可安裝 %2$d 個。向下捲動可逐一核對。</string>
-    <string name="plugin_group_review_disclosure">啟用即授予該外掛程式列出的權限，重新啟動嗶哩嗶哩後生效。</string>
+    <string name="plugin_group_review_disclosure">選擇在安裝後啟用，會授予該外掛程式列出的權限。重新啟動嗶哩嗶哩後生效。</string>
     <string name="plugin_group_review_existing">此次匯入的已安裝外掛程式會移至新群組，並套用下方的啟用選擇。</string>
     <string name="plugin_group_review_enable_all">全部啟用</string>
     <string name="plugin_group_review_disable_all">全部關閉</string>

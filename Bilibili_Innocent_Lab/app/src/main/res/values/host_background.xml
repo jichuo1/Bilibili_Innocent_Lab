@@ -2,7 +2,7 @@
 <resources>
     <string name="host_background_title">Host page background</string>
     <string name="host_background_current">Host page background: %1$s</string>
-    <string name="host_background_tip">Backgrounds for native pages including home, dynamic feeds, comments, details, profiles, history, favorites, search, messages and settings, including when floating cards are disabled. Restart Bilibili to apply. Images stay on this device; settings backups include effects only. Missing images use Aurora.</string>
+    <string name="host_background_tip">Set a background for the home feed, activity, comments, details and other supported Bilibili pages. Card styling is optional. Images stay on this device, and backups restore only the preset and effect settings. If the image is unavailable, Aurora is used. Restart Bilibili to apply.</string>
     <string name="host_background_off">Follow Bilibili</string>
     <string name="host_background_aurora">Aurora</string>
     <string name="host_background_sakura">Sakura haze</string>
@@ -19,7 +19,7 @@
     <string name="host_background_saturation">Image saturation</string>
     <string name="host_background_veil">Readability veil</string>
     <string name="host_background_preview_card">Video card preview</string>
-    <string name="host_background_night_theme_tip">Starry Sky, Nebula, and Meteor Shower automatically use Bilibili’s dark theme. Other backgrounds restore your theme preference after restarting Bilibili.</string>
+    <string name="host_background_night_theme_tip">Starfield, Nebula and Meteors switch Bilibili to its dark theme. Change or turn off the background and restart Bilibili to restore the original theme.</string>
     <string name="host_background_missing">Image unavailable. Choose an image; Bilibili will use Aurora meanwhile.</string>
     <string name="host_background_import_failed">Could not import the image. Choose a supported image under 64 MB.</string>
     <string name="host_background_saved">Background saved. Restart Bilibili to apply.</string>

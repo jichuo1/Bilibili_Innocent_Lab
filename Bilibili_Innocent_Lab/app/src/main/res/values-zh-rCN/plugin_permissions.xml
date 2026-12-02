@@ -2,8 +2,8 @@
 <resources>
     <string name="plugin_permission_quarantine_sync_failed">已在模块内解除隔离，但未能同步到哔哩哔哩。</string>
     <string name="plugin_permission_center_title">插件权限中心</string>
-    <string name="plugin_permission_center_entry_summary">查看权限请求和管理授权</string>
-    <string name="plugin_permission_center_summary">查看已安装插件请求了哪些权限，以及你已授权哪些请求。</string>
+    <string name="plugin_permission_center_entry_summary">查看权限请求，管理插件授权。</string>
+    <string name="plugin_permission_center_summary">按权限或插件查看请求和授权状态。</string>
     <string name="plugin_permission_browse_type">按权限</string>
     <string name="plugin_permission_browse_plugin">按插件</string>
     <string name="plugin_permission_type_count">已授权 %1$d / %2$d</string>
@@ -19,7 +19,7 @@
     <string name="plugin_permission_plugin_enabled">插件已启用</string>
     <string name="plugin_permission_plugin_disabled">插件已停用</string>
     <string name="plugin_permission_quarantined">此插件已隔离，请前往「隔离管理」查看后再处理授权。</string>
-    <string name="plugin_permission_package_scope">授权涵盖此安装包声明的全部插件权限。授权后，原有启停状态保持不变。</string>
+    <string name="plugin_permission_package_scope">一次授权涵盖此安装包声明的全部插件权限。授权后，插件原有启停状态保持不变。</string>
     <string name="plugin_permission_authorize">授权</string>
     <string name="plugin_permission_revoke">撤销授权</string>
     <string name="plugin_permission_revoke_message">撤销 %1$s 的全部授权并停用该插件？变更在重启哔哩哔哩后生效。</string>

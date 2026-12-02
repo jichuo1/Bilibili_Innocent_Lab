@@ -2,7 +2,7 @@
 <resources>
     <string name="host_background_title">宿主頁面背景</string>
     <string name="host_background_current">宿主頁面背景：%1$s</string>
-    <string name="host_background_tip">為首頁、動態、評論、詳情、個人空間、歷史、收藏、搜尋、訊息和設定等原生頁面鋪上背景，可獨立於卡片美化啟用，重新啟動嗶哩嗶哩後生效。圖片僅儲存在本機，設定備份只還原預設和效果參數；圖片無法使用時套用極光柔色。</string>
+    <string name="host_background_tip">為首頁、動態、評論、詳情和其他受支援的嗶哩嗶哩頁面設定背景，無須開啟卡片美化。圖片只儲存在本機，備份只會還原預設和效果參數。圖片無法使用時改用極光柔色。重新啟動嗶哩嗶哩後生效。</string>
     <string name="host_background_off">跟隨嗶哩嗶哩</string>
     <string name="host_background_aurora">極光柔色</string>
     <string name="host_background_sakura">櫻花薄霧</string>
@@ -19,7 +19,7 @@
     <string name="host_background_saturation">圖片飽和度</string>
     <string name="host_background_veil">可讀性遮罩</string>
     <string name="host_background_preview_card">影片卡片預覽</string>
-    <string name="host_background_night_theme_tip">星空、星雲和流星自動使用嗶哩嗶哩深色主題；換回其他背景或關閉背景後，重新啟動嗶哩嗶哩會恢復原主題。</string>
+    <string name="host_background_night_theme_tip">使用星空、星雲或流星時，嗶哩嗶哩會自動切換至深色主題。改用其他背景或關閉背景後，重新啟動嗶哩嗶哩即可恢復原主題。</string>
     <string name="host_background_missing">圖片無法使用，請重新選擇；宿主暫用極光柔色。</string>
     <string name="host_background_import_failed">圖片匯入失敗，請選擇 64 MB 以內的受支援圖片。</string>
     <string name="host_background_saved">背景已儲存，重新啟動嗶哩嗶哩後生效。</string>
