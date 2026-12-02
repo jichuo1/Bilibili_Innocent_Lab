@@ -108,7 +108,7 @@ internal object VersionAdapterContract {
      */
     val DOMAIN_RULE_VERSIONS: Map<String, Int> = mapOf(
         "update" to 0,
-        "player_quality" to 1,
+        "player_quality" to 2,
         "player_speed" to 1,
         "player_ui" to 1,
         // DEX 兜底只缓存经过调用关系确认的方法；旧 owner 扩展得到的成员需要重新定位。

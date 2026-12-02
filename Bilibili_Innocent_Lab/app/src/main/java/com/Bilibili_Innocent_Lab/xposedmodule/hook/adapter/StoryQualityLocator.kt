@@ -41,8 +41,7 @@ internal object StoryQualityLocator {
         val manual = Lookup.declaredMethods(service, true) { method ->
             val p = method.parameterTypes
             instance(method) && Modifier.isPublic(method.modifiers) && method.returnType == Any::class.java &&
-                p.size == 2 && (p[0].name.startsWith("$PREFERENCE_PACKAGE.") || flattenedQualityOwner(p[0].name)) &&
-                Modifier.isAbstract(p[0].modifiers) && p[1].name == CONTINUATION
+                p.size == 2 && preferenceType(p[0]) && p[1].name == CONTINUATION
         }.singleOrNull() ?: return null
         val field = Lookup.declaredFields(owner, true) { !Modifier.isStatic(it.modifiers) && it.type == service }
             .singleOrNull() ?: return null
@@ -183,9 +182,11 @@ internal object StoryQualityLocator {
                 (allowFlattened && flattenedQualityOwner(method.declaringClass.name)))
     internal fun integerAbi(method: Method) = staticQuality(method, allowFlattened = true) &&
         method.parameterCount == 0 && method.returnType == Int::class.javaPrimitiveType
+    private fun preferenceType(type: Class<*>) = !type.isPrimitive && !type.isArray &&
+        Modifier.isAbstract(type.modifiers) &&
+        (type.name.startsWith("$PREFERENCE_PACKAGE.") || flattenedQualityOwner(type.name))
     internal fun policyAbi(method: Method, preference: String) = staticQuality(method, allowFlattened = true) && method.parameterCount == 0 &&
-        method.returnType.name == preference &&
-        (method.returnType.name.startsWith("$PREFERENCE_PACKAGE.") || flattenedQualityOwner(method.returnType.name))
+        method.returnType.name == preference && preferenceType(method.returnType)
     internal fun resourceAbi(method: Method) = staticQuality(method, allowFlattened = true) && method.returnType == Void.TYPE &&
         method.parameterTypes.map(Class<*>::getName) == listOf(MEDIA_RESOURCE)
     internal fun matchAbi(method: Method) = instance(method) && method.declaringClass.name == SERVICE &&

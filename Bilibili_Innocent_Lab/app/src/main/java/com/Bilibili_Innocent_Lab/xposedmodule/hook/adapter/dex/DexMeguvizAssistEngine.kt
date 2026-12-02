@@ -1041,9 +1041,10 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
 
         private fun collectStoryMatch(data: NativeEngine.MethodCandidate, match: Method, outcome: Outcome): Boolean {
             if (!StoryQualityLocator.matchAbi(match)) return false
+            val preference = StoryQualityLocator.direct(loader)?.preferenceClassName ?: return false
             val policies = invokes(data).mapNotNull { call ->
                 val method = resolveInvoke(call) ?: return@mapNotNull null
-                if (StoryQualityLocator.policyAbi(method, method.returnType.name)) call to method else null
+                if (StoryQualityLocator.policyAbi(method, preference)) call to method else null
             }.distinctBy { (_, method) -> method }
             val owner = policies.map { (_, method) -> method.declaringClass }.distinct().singleOrNull() ?: return false
             if (StoryQualityLocator.flattenedQualityOwner(owner.name)) {

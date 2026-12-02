@@ -127,6 +127,8 @@ class StoryQualityAdapterAndAccessTest {
         val flatWithIntOwner = FlatStoryQualityWithInteger::class.java
         val flatInt = flatWithIntOwner.getDeclaredMethod("integerDefault")
         val flatIntPolicy = flatWithIntOwner.getDeclaredMethod("policy")
+        assertFalse(StoryQualityLocator.policyAbi(flatInt, flatInt.returnType.name))
+        assertTrue(StoryQualityLocator.policyAbi(flatIntPolicy, directPoints.preferenceClassName))
         val flatIntResource = flatWithIntOwner.getDeclaredMethod("resource", MediaResource::class.java)
         val combined = complete().copy(
             integerDefaultMethod = point(flatInt),
