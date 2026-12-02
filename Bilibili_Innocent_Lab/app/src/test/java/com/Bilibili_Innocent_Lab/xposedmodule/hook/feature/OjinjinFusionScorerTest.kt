@@ -101,7 +101,7 @@ class OjinjinFusionScorerTest {
         assertEquals(18, FishScorePolicy.score(standardPlan, "小蓝的大肥鱼", 2, "这个工具确实不错", neural = cacHumanOnFishNick))
         assertFalse(FishScorePolicy.shouldRemove(standardPlan, "小蓝的大肥鱼", 10L, 2, "这个工具确实不错", neural = cacHumanOnFishNick))
 
-        // Calibrated AI score maps across Strict (>=45), Standard (>=60), Loose (>=75) and respects lv5 / whitelist / strongMode.
+        // Calibrated AI scores use the selected threshold without applying the saved rule multiplier.
         val cacBorderline = OjinjinNeuralScore(logit = 0.6f, tier = "cac_v03_2x4_e192", calibratedProb = 0.64f)
         assertEquals(64, FishScorePolicy.score(standardPlan, "路人", 2, "普通文本", neural = cacBorderline))
         assertTrue(FishScorePolicy.shouldRemove(standardPlan, "路人", 10L, 2, "普通文本", neural = cacBorderline))
@@ -111,7 +111,10 @@ class OjinjinFusionScorerTest {
         assertFalse(FishScorePolicy.shouldRemove(loosePlan, "路人", 10L, 2, "普通文本", neural = cacBorderline))
 
         val strongPlan = requireNotNull(FishScorePolicy.Config(enabled = true, sensitivityId = "loose", strongMode = true, engineModeId = "cac_v03_1x5_e128").plan())
-        assertEquals(80, FishScorePolicy.score(strongPlan, "路人", 2, "普通文本", neural = OjinjinNeuralScore(0f, "cac_v03_1x5_e128", 0.40f)))
+        assertEquals(40, FishScorePolicy.score(strongPlan, "路人", 2, "普通文本", neural = OjinjinNeuralScore(0f, "cac_v03_1x5_e128", 0.40f)))
+        val fallback = FishScorePolicy.score(loosePlan, "深海大鱼君", 2, "这真是太精彩了")
+        assertTrue(fallback > 0)
+        assertEquals(fallback * 2, FishScorePolicy.score(strongPlan, "深海大鱼君", 2, "这真是太精彩了"))
     }
 
     @Test

@@ -62,7 +62,7 @@ class SkinSurfaceAndMaterialWiringContractTest {
         val configure = KotlinSourceScanner.functions(modalPresenter, "configureFullscreenWindow").single()
         assertTrue(configure.contains("dialog.setContentView(contentRoot)"))
         val centered = KotlinSourceScanner.functions(modalPresenter, "presentCenteredDialog").single()
-        val setContent = centered.indexOf("configureFullscreenWindow(dialog, activity.window, root)")
+        val setContent = centered.indexOf("configureFullscreenWindow(dialog, activity.window, windowFrame)")
         val install = centered.indexOf("val disposeElasticInteraction = activity.installDialogElasticInteraction(dialog)")
         assertTrue(setContent >= 0 && install > setContent)
         assertTrue(centered.indexOf("dialog.setOnDismissListener") > install)

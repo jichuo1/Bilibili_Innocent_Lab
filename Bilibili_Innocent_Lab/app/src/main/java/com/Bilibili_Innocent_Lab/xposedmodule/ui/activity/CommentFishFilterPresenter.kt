@@ -33,6 +33,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.plugin.store.CommentModelDeviceBen
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.store.CommentModelDownloadControl
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.store.CommentModelLocalBenchmark
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.prefs
+import com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.SettingsCatalog
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.meguviz.LinearSettingsScope
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.widget.MaxHeightScrollView
 import io.github.jichuo1.meguviz.android.extensions.textColor
@@ -125,6 +126,7 @@ internal fun MainActivity.commentFishFilterSettingsRows(performer: LinearSetting
             }
         }
         textView(key = "CommentFishFilterPresenter:strong-mode-tip", lparams = params(widthMatchParent = true)) {
+            bindSettingDependency(this, SettingsCatalog.ID_COMMENT_FISH_STRONG_MODE)
             alpha = 0.6f
             setLineSpacing(6f, 1f)
             text = stringResource(R.string.comment_fish_strong_mode_tip)
@@ -276,21 +278,28 @@ private fun readFishModelInventory(store: CommentClassifierModelStore) = FishMod
     store.loadCachedCatalog()
 )
 
-private fun MainActivity.refreshFishMethodEntry(row: NativeTextView) {
+internal fun MainActivity.refreshFishMethodEntry(row: NativeTextView? = null) {
     val mode = OjinjinEngineMode.fromId(commentFishEngineMode)
     val rule = BuiltInCommentRule.fromId(commentFishBuiltInRule)
     val title = getString(R.string.comment_fish_method)
     fun summary(label: String) = title + "\n" + getString(R.string.comment_fish_method_preferred, label)
-    row.text = if (mode == OjinjinEngineMode.RULES_ONLY) summary(commentFishBuiltInRuleLabel(rule)) else title
-    if (mode == OjinjinEngineMode.RULES_ONLY || !row.isAttachedToWindow) return
+    if (mode == OjinjinEngineMode.RULES_ONLY) {
+        row?.text = summary(commentFishBuiltInRuleLabel(rule))
+        if (settingDependencies.updateUnavailableFishMode(null)) refreshSettingAvailability()
+        return
+    }
+    if (row != null && !row.isAttachedToWindow) {
+        row.text = title
+        return
+    }
     val store = CommentClassifierModelStore.fromContext(applicationContext)
     fishMethodUiExecutor.submit {
         val inventory = readFishModelInventory(store)
         runOnUiThread {
-            if (isDestroyed || !row.isAttachedToWindow ||
-                commentFishEngineMode != mode.id || commentFishBuiltInRule != rule.id
-            ) return@runOnUiThread
+            if (isDestroyed || commentFishEngineMode != mode.id || commentFishBuiltInRule != rule.id) return@runOnUiThread
             val plan = inventory.resolve(mode.id)
+            if (settingDependencies.updateUnavailableFishMode(if (plan.isReady) null else mode.id)) refreshSettingAvailability()
+            if (row == null || !row.isAttachedToWindow) return@runOnUiThread
             val label = when {
                 !plan.isReady -> commentFishBuiltInRuleLabel(rule)
                 mode == OjinjinEngineMode.CASCADE -> getString(R.string.comment_fish_engine_mode_cascade)
@@ -360,10 +369,29 @@ internal fun MainActivity.showCommentFishDetectionMethodDialog(
     anchor: View? = null,
     onMethodChanged: () -> Unit = {}
 ) {
+    val previousDialog = activeConfirmDialog
+    val store = CommentClassifierModelStore.fromContext(applicationContext)
+    fishMethodUiExecutor.submit {
+        val inventory = readFishModelInventory(store)
+        runOnUiThread {
+            if (isFinishing || isDestroyed || !updateUiResumed ||
+                (anchor != null && (!anchor.isAttachedToWindow || !anchor.isShown)) ||
+                (activeConfirmDialog != null && activeConfirmDialog !== previousDialog)
+            ) return@runOnUiThread
+            presentFishDetectionMethods(anchor, onMethodChanged, store, inventory)
+        }
+    }
+}
+
+private fun MainActivity.presentFishDetectionMethods(
+    anchor: View?,
+    onMethodChanged: () -> Unit,
+    store: CommentClassifierModelStore,
+    initialInventory: FishModelInventory
+) {
     val density = resources.displayMetrics.density
     val dialog = Dialog(this).also { installDialogElasticInteraction(it) }
     val container = createModalContainer().apply { id = R.id.comment_fish_method_panel }
-    val store = CommentClassifierModelStore.fromContext(applicationContext)
 
     fun rowParams(topDp: Int = 0) = NativeLinearLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -394,6 +422,8 @@ internal fun MainActivity.showCommentFishDetectionMethodDialog(
         val mode = OjinjinEngineMode.fromId(commentFishEngineMode)
         val fallback = BuiltInCommentRule.fromId(commentFishBuiltInRule)
         val selection = inventory.resolve(mode.id)
+        val fallbackMode = mode.id.takeIf { mode != OjinjinEngineMode.RULES_ONLY && !selection.isReady }
+        if (settingDependencies.updateUnavailableFishMode(fallbackMode)) refreshSettingAvailability()
         val selected: FishDetectionMethod = if (selection.isReady) {
             FishDetectionMethod.Model(
                 if (mode == OjinjinEngineMode.CASCADE) mode.id
@@ -418,8 +448,7 @@ internal fun MainActivity.showCommentFishDetectionMethodDialog(
             val row = createGitHubMenuRow(label, detail, checked) {
                 if (!dialog.isShowing || alreadyConfigured) return@createGitHubMenuRow
                 if (saveFishDetectionMethod(method)) {
-                    onMethodChanged()
-                    dismissWithAnimation(dialog, container) {}
+                    dismissWithAnimation(dialog, container, onMethodChanged)
                 }
             }.apply {
                 id = R.id.comment_fish_method_option
@@ -444,8 +473,10 @@ internal fun MainActivity.showCommentFishDetectionMethodDialog(
                 getString(R.string.comment_fish_engine_mode_cascade),
                 getString(R.string.comment_fish_method_cascade_ready))
         }
-        styleModalSkinControls(options)
-        notifyModalSkinPositionChanged()
+        if (dialog.isShowing) {
+            styleModalSkinControls(options)
+            notifyModalSkinPositionChanged()
+        }
     }
 
     fun refresh() {
@@ -472,8 +503,10 @@ internal fun MainActivity.showCommentFishDetectionMethodDialog(
     container.addView(createTermsActionButton(getString(R.string.dialog_close), filled = false) {
         dismissWithAnimation(dialog, container) {}
     }, rowParams(6))
+    // Lumen captures the destination title baseline before the first frame. Populate the
+    // centered wrap-content panel before it is measured, just as on subsequent close.
+    render(initialInventory)
     presentModalDialog(dialog, container, anchor)
-    refresh()
 }
 
 /** 按需下载 OjinjinNet / MeguvizCAC 全版本官方模型与导入本地 `.zip` 的管理面板。 */

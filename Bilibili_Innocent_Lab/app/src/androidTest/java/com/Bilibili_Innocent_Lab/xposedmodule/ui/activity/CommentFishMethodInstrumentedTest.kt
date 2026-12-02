@@ -1,6 +1,7 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.ui.activity
 
 import android.content.Context
+import android.app.Dialog
 import android.graphics.Bitmap
 import android.os.Build
 import android.os.SystemClock
@@ -28,6 +29,8 @@ import com.Bilibili_Innocent_Lab.xposedmodule.settings.modulePreferences
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.terms.UserTermsConsentStore
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.terms.UserTermsDecision
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -51,6 +54,9 @@ class CommentFishMethodInstrumentedTest {
         val rule = FeaturePreferences.COMMENT_FISH_BUILT_IN_RULE
         val preferences = context.modulePreferences()
         val originals = listOf(mode, rule).associateWith { preferences.getString(it, null) }
+        val filter = FeaturePreferences.COMMENT_FISH_FILTER_ENABLED
+        val strong = FeaturePreferences.COMMENT_FISH_STRONG_MODE
+        val originalFlags = listOf(filter, strong).associateWith { preferences.all[it] as? Boolean }
         val consent = context.getSharedPreferences(UserTermsConsentStore.PREF_FILE, Context.MODE_PRIVATE)
         val consentKeys = with(UserTermsConsentStore) {
             listOf(KEY_DECISION, KEY_TERMS_VERSION, KEY_CONSENT_REVISION, KEY_PENDING_ACCEPTANCE,
@@ -64,7 +70,8 @@ class CommentFishMethodInstrumentedTest {
             if (!UserTermsConsentStore.readOrInitialize(context).isAuthorized) {
                 assertTrue(UserTermsConsentStore.writeDecision(context, UserTermsDecision.ACCEPTED))
             }
-            assertTrue(preferences.edit().putString(mode, "rules").putString(rule, BuiltInCommentRule.LEGACY.id).commit())
+            assertTrue(preferences.edit().putString(mode, "rules").putString(rule, BuiltInCommentRule.LEGACY.id)
+                .putBoolean(filter, true).putBoolean(strong, true).commit())
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 fun checkSearch() = await {
                     scenario.onActivity { activity ->
@@ -82,10 +89,21 @@ class CommentFishMethodInstrumentedTest {
 
                 lateinit var legacy: String
                 lateinit var ojinjin: String
+                lateinit var methodEntry: View
+                val revealed = java.util.concurrent.CountDownLatch(1)
+                scenario.onActivity { activity ->
+                    legacy = activity.getString(R.string.comment_fish_built_in_legacy)
+                    ojinjin = activity.getString(R.string.comment_fish_built_in_ojinjin)
+                    val target = activity.collectSettingsSearchTargets().single {
+                        SettingsCatalog.ID_COMMENT_FISH_ENGINE_MODE in it.settingIds
+                    }
+                    methodEntry = target.view
+                    activity.revealSettingsSearchTarget(target) { revealed.countDown() }
+                }
+                assertTrue("Method entry must be visible before opening the anchored panel",
+                    revealed.await(12, java.util.concurrent.TimeUnit.SECONDS))
                 fun open() = scenario.onActivity {
-                    legacy = it.getString(R.string.comment_fish_built_in_legacy)
-                    ojinjin = it.getString(R.string.comment_fish_built_in_ojinjin)
-                    it.showCommentFishDetectionMethodDialog()
+                    assertTrue(methodEntry.isShown && methodEntry.performClick())
                 }
 
                 open()
@@ -98,7 +116,16 @@ class CommentFishMethodInstrumentedTest {
                 open()
                 val installedChoices = listOf(legacy, ojinjin, fixtureName)
                 awaitChoices(installedChoices, legacy)
+                fun checkStrong(enabled: Boolean) = await {
+                    scenario.onActivity { activity ->
+                        val state = requireNotNull(activity.settingStore).state(SettingsCatalog.ID_COMMENT_FISH_STRONG_MODE)
+                        assertEquals(enabled, state.enabled)
+                        assertTrue(state.checked)
+                    }
+                }
+                checkStrong(true)
                 choose(fixtureName)
+                checkStrong(false)
                 assertEquals(record.id, preferences.getString(mode, null))
                 assertEquals(BuiltInCommentRule.LEGACY.id, preferences.getString(rule, null))
 
@@ -106,6 +133,7 @@ class CommentFishMethodInstrumentedTest {
                 awaitChoices(installedChoices, fixtureName)
                 capture("comment-method-model-selected.png")
                 choose(ojinjin)
+                checkStrong(true)
                 assertEquals("rules", preferences.getString(mode, null))
                 assertEquals(BuiltInCommentRule.OJINJIN.id, preferences.getString(rule, null))
 
@@ -116,11 +144,27 @@ class CommentFishMethodInstrumentedTest {
                 capture("comment-method-download.png")
                 pressBack()
                 awaitChoices(installedChoices, ojinjin)
+
+                lateinit var chooser: Dialog
+                scenario.onActivity { chooser = requireNotNull(it.activeConfirmDialog) }
+                onView(withId(R.id.comment_fish_method_more)).inRoot(isDialog()).perform(activate { it })
+                await { onView(withId(R.id.comment_fish_model_download_panel)).inRoot(isDialog()).check(matches(isDisplayed())) }
+                scenario.onActivity { activity ->
+                    val download = requireNotNull(activity.activeConfirmDialog)
+                    assertTrue(download !== chooser && chooser.isShowing && download.isShowing)
+                    activity.showAppLanguageDialog()
+                    assertFalse("Covered chooser and its scrim survived replacement", chooser.isShowing)
+                    assertFalse("Download panel survived replacement", download.isShowing)
+                    assertTrue(requireNotNull(activity.activeConfirmDialog).isShowing)
+                }
+                pressBack()
+                await { scenario.onActivity { assertNull(it.activeConfirmDialog) } }
             }
         } finally {
             fixtureId?.let(store::deleteModel)
             val restore = preferences.edit()
             originals.forEach { (key, value) -> restore.putString(key, value) }
+            originalFlags.forEach { (key, value) -> if (value == null) restore.remove(key) else restore.putBoolean(key, value) }
             assertTrue(restore.commit())
             val restoreConsent = consent.edit()
             for (key in consentKeys) when (val value = consentBefore[key]) {

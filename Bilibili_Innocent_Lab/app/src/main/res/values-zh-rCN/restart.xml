@@ -14,4 +14,5 @@
     <string name="restart_root_first_message">先保存当前配置，再强停并重新打开哔哩哔哩。推荐使用 Root。</string>
     <string name="restart_shizuku_fallback_message">先保存当前配置，再强停并重新打开哔哩哔哩。</string>
     <string name="restart_change_method">更换重启方式</string>
+    <string name="adapt_clear_confirm_summary">确认后会清除适配缓存。下次启动哔哩哔哩时，模块会自动重新适配当前版本。</string>
 </resources>

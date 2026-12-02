@@ -1,10 +1,14 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.ui.activity
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.content.SharedPreferences
+import android.graphics.Rect
 import android.os.Build
 import android.os.SystemClock
 import android.view.View
+import android.view.ViewGroup
+import androidx.core.widget.NestedScrollView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.Espresso.pressBack
@@ -34,6 +38,8 @@ import com.Bilibili_Innocent_Lab.xposedmodule.settings.remote.RemoteHookConfigCo
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.terms.UserTermsConsentStore
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.terms.UserTermsDecision
 import com.bilab.plugin.api.model.PluginPermission
+import com.lumen.coacervation.engine.motion.modal.IconAnchoredMotionLayer
+import com.lumen.coacervation.engine.motion.pager.LumenPagePager
 import org.hamcrest.Matcher
 import org.hamcrest.Matchers.allOf
 import org.junit.Assert.assertEquals
@@ -81,11 +87,25 @@ class PluginPermissionCenterInstrumentedTest {
                     filterPermission = PluginInstallPreviewDialog.permissionLabel(activity, PluginPermission.L1_CONTENT_FILTER)
                 }
                 val entry = awaitVisible(withId(R.id.plugin_permission_center_entry))
+                var managerScrollY = 0
+                scenario.onActivity { activity ->
+                    val view = activity.findViewById<View>(R.id.plugin_permission_center_entry)
+                    view.requestRectangleOnScreen(Rect(0, 0, view.width, view.height), true)
+                    assertTrue("The source row must be on screen for the return animation", view.getGlobalVisibleRect(Rect()))
+                    managerScrollY = managerScroll(view).scrollY
+                }
                 entry.perform(activateControl)
 
                 val inCenter = isDescendantOfA(withId(R.id.plugin_permission_center_content))
                 awaitVisible(allOf(inCenter, withText(R.string.plugin_permission_browse_type))).perform(activateControl)
                 awaitVisible(allOf(inCenter, withText(filterPermission))).perform(activateControl)
+                awaitVisible(allOf(inCenter, withText(R.string.plugin_permission_not_granted)))
+                awaitVisible(allOf(inCenter, withText(fixtureName))).perform(activateControl)
+                awaitVisible(allOf(inCenter, withText(R.string.plugin_permission_authorize)))
+                scenario.recreate()
+                awaitVisible(allOf(inCenter, withText(R.string.plugin_permission_authorize)))
+                awaitVisible(withContentDescription(R.string.plugin_manager_back)).perform(activateControl)
+                awaitPageSettled(scenario)
                 awaitVisible(allOf(inCenter, withText(R.string.plugin_permission_not_granted)))
                 awaitVisible(allOf(inCenter, withText(fixtureName)))
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.BAKLAVA) {
@@ -116,7 +136,38 @@ class PluginPermissionCenterInstrumentedTest {
                 assertEquals("", repo.currentRemoteDigest())
 
                 awaitVisible(withContentDescription(R.string.plugin_manager_back)).perform(activateControl)
+                awaitPageSettled(scenario)
                 awaitVisible(allOf(inCenter, withText(R.string.plugin_permission_browse_plugin)))
+                lateinit var exiting: PluginManagerActivity
+                scenario.onActivity { activity ->
+                    exiting = activity
+                    val center = activity.findViewById<View>(R.id.plugin_permission_center_content)
+                    val layer = generateSequence<View>(center) { it.parent as? View }
+                        .filterIsInstance<IconAnchoredMotionLayer>().first()
+                    assertTrue(layer.isShown)
+                    activity.onBackPressedDispatcher.onBackPressed()
+                    if (ValueAnimator.areAnimatorsEnabled()) {
+                        assertTrue("The section must own its exit frame before recreation", layer.isShown && layer.blockInteraction)
+                    }
+                    // Request both operations on the same main-thread turn, before the next animation frame.
+                    activity.recreate()
+                }
+                await("The exiting activity did not finish recreating") {
+                    var destroyed = false
+                    InstrumentationRegistry.getInstrumentation().runOnMainSync { destroyed = exiting.isDestroyed }
+                    destroyed
+                }
+                awaitVisible(withId(R.id.plugin_permission_center_entry))
+                await("Recreation during exit did not restore the manager viewport") {
+                    var restored = false
+                    scenario.onActivity { activity ->
+                        val row = activity.findViewById<View>(R.id.plugin_permission_center_entry)
+                        restored = activity !== exiting && row != null && row.isShown && row.getGlobalVisibleRect(Rect()) &&
+                            managerScroll(row).scrollY == managerScrollY &&
+                            !activity.findViewById<View>(R.id.plugin_permission_center_content).isShown
+                    }
+                    restored
+                }
             }
         } finally {
             try {
@@ -127,6 +178,20 @@ class PluginPermissionCenterInstrumentedTest {
                 restoreConsent(preferences, before)
                 assertTrue(bridge.edit().putString(digestKey, digestBefore).commit())
             }
+        }
+    }
+
+    private fun managerScroll(entry: View): NestedScrollView =
+        generateSequence(entry) { it.parent as? View }.filterIsInstance<NestedScrollView>().first()
+
+    private fun awaitPageSettled(scenario: ActivityScenario<PluginManagerActivity>) {
+        await("The permission page transition did not settle") {
+            var settled = false
+            scenario.onActivity { activity ->
+                val center = activity.findViewById<ViewGroup>(R.id.plugin_permission_center_content)
+                settled = (center.getChildAt(0) as? LumenPagePager)?.isSettled == true
+            }
+            settled
         }
     }
 

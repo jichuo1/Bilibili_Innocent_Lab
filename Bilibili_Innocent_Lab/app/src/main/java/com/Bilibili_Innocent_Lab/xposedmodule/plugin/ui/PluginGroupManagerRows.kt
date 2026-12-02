@@ -12,7 +12,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.SectionExpansionContro
 
 /** The header owns disclosure and remains visible while detail views are detached. */
 internal object PluginGroupManagerRows {
-    fun entry(host: PluginModalHost, onClick: () -> Unit): View = pluginManagerNavigationRow(
+    fun entry(host: PluginModalHost, onClick: (View) -> Unit): View = pluginManagerNavigationRow(
         host,
         host.activity.getString(R.string.plugin_groups_title),
         host.activity.getString(R.string.plugin_groups_entry_summary),

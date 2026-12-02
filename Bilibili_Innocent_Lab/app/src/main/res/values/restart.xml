@@ -14,4 +14,5 @@
     <string name="restart_root_first_message">Saves your settings, then force stops and reopens Bilibili. Root is recommended.</string>
     <string name="restart_shizuku_fallback_message">Saves your settings, then force stops and reopens Bilibili.</string>
     <string name="restart_change_method">Change restart method</string>
+    <string name="adapt_clear_confirm_summary">Confirm to clear the cached adaptation. Bilibili will adapt to the current version the next time it starts.</string>
 </resources>

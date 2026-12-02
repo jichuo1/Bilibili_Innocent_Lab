@@ -23,6 +23,17 @@ internal class SettingsDependencyBindings {
     private var preferences: SharedPreferences? = null
     private var disposed = false
     private var started = false
+    private var unavailableFishMode: String? = null
+
+    fun available(id: String, settings: ModuleUiSettings): Boolean =
+        SettingsDependencies.available(id, settings, unavailableFishMode)
+
+    fun updateUnavailableFishMode(mode: String?): Boolean {
+        if (unavailableFishMode == mode || disposed) return false
+        unavailableFishMode = mode
+        if (started) refresh.run()
+        return true
+    }
     private val refresh = Runnable { if (!disposed) apply(ModuleUiSettings.read(preferences)) }
     private val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == null || key in SettingsDependencies.parentKeys) {
@@ -64,7 +75,7 @@ internal class SettingsDependencyBindings {
 
     private fun apply(settings: ModuleUiSettings) {
         rows.values.forEach { row ->
-            val available = row.ids.all { SettingsDependencies.available(it, settings) }
+            val available = row.ids.all { available(it, settings) }
             if (row.available == available) return@forEach
             row.available = available
             row.view.alpha = row.normalAlpha * if (available) 1f else .45f

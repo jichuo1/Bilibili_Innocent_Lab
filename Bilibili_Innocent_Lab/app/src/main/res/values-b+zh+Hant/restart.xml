@@ -14,4 +14,5 @@
     <string name="restart_root_first_message">先儲存目前設定，再強制停止並重新開啟嗶哩嗶哩。建議使用 Root。</string>
     <string name="restart_shizuku_fallback_message">先儲存目前設定，再強制停止並重新開啟嗶哩嗶哩。</string>
     <string name="restart_change_method">更換重新啟動方式</string>
+    <string name="adapt_clear_confirm_summary">確認後會清除適配快取。下次啟動嗶哩嗶哩時，模組會自動重新適配目前版本。</string>
 </resources>

@@ -2,6 +2,8 @@ package com.Bilibili_Innocent_Lab.xposedmodule.ui.activity
 
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.HookEntry
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FeaturePreferences
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.OjinjinEngineMode
+import com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.SettingsCatalog
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.ModuleUiSettings
 
 /** UI availability only: saved child values and host configuration stay intact. */
@@ -65,10 +67,17 @@ internal object SettingsDependencies {
         }
     }
 
-    val parentKeys: Set<String> = requirements.values.flatMap { it.keys }.toSet()
+    val parentKeys: Set<String> = requirements.values.flatMap { it.keys }.toSet() +
+        FeaturePreferences.COMMENT_FISH_ENGINE_MODE
 
-    fun available(id: String, settings: ModuleUiSettings): Boolean = requirements[id]?.let {
-        it.primaryKeys.any { key -> settings.bool(key) == it.enabled } &&
-            it.requiredWith.all { key -> settings.bool(key) }
-    } ?: true
+    fun available(id: String, settings: ModuleUiSettings, unavailableFishMode: String? = null): Boolean {
+        if (id == SettingsCatalog.ID_COMMENT_FISH_STRONG_MODE) {
+            val mode = OjinjinEngineMode.fromId(settings.string(FeaturePreferences.COMMENT_FISH_ENGINE_MODE))
+            if (mode != OjinjinEngineMode.RULES_ONLY && mode.id != unavailableFishMode) return false
+        }
+        return requirements[id]?.let {
+            it.primaryKeys.any { key -> settings.bool(key) == it.enabled } &&
+                it.requiredWith.all { key -> settings.bool(key) }
+        } ?: true
+    }
 }

@@ -225,7 +225,7 @@ internal object FishScorePolicy {
     internal data class Evidence(val peerPoints: Int = 0, val accountPoints: Int = 0)
 
     /**
-     * 普通总分限制在 0..99；强力模式在同样的评分完成后将总分乘二。
+     * 普通总分限制在 0..99；强力模式仅将内置规则（含回退）的总分乘二。
      *
      * - 离线路径使用用户所选的独立判据，原版规则在临界区间读取账号和复述证据；
      * - OjinjinNet 路径运行 10 维逻辑回归融合（需主评论与视频回溯特征），融合后账号与跨账号复述按需延迟加分；
@@ -254,7 +254,7 @@ internal object FishScorePolicy {
             val probability = normalizedMessage?.let {
                 OjinjinRulesEngine.scoreReply(message, name, level, isSub = root != null)
             } ?: return 0
-            return finishScore(
+            return finishRuleScore(
                 plan,
                 probabilityToScore(probability, STRICT_RULES_PROB, STANDARD_RULES_PROB, LOOSE_RULES_PROB) + customBoost
             )
@@ -286,10 +286,10 @@ internal object FishScorePolicy {
         ) extra() else null
         val accountPoints = evidence?.accountPoints?.coerceIn(0, MAX_ACCOUNT_POINTS) ?: 0
         val peerPoints = evidence?.peerPoints?.coerceIn(0, FishPeerEcho.MAX_POINTS) ?: 0
-        return finishScore(plan, base + accountPoints + peerPoints)
+        return (base + accountPoints + peerPoints).coerceIn(0, 99)
     }
 
-    private fun finishScore(plan: Plan, total: Int): Int {
+    private fun finishRuleScore(plan: Plan, total: Int): Int {
         val score = total.coerceIn(0, 99)
         return if (plan.strongMode) score * 2 else score
     }
@@ -320,7 +320,7 @@ internal object FishScorePolicy {
             val peerPoints = evidence?.peerPoints?.coerceIn(0, FishPeerEcho.MAX_POINTS) ?: 0
             total += maxOf(rootPoints, videoPoints, peerPoints)
         }
-        return finishScore(plan, total)
+        return finishRuleScore(plan, total)
     }
 
     private fun computeRootEcho(

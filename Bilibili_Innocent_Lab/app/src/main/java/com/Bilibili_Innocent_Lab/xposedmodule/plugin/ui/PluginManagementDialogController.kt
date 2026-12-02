@@ -33,6 +33,7 @@ import android.widget.Toast
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.ViewCompat
 import com.Bilibili_Innocent_Lab.xposedmodule.R
+import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.SectionExpansionController
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.backup.PluginBackupInspection
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.backup.PluginBackupManager
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.backup.PluginBackupManifest
@@ -129,8 +130,8 @@ internal interface PluginModalHost {
     fun onActiveDialogChanged(dialog: Dialog?)
     fun launchImportPluginPicker()
     fun openFullPluginManager(highlightPluginId: String? = null) {}
-    fun openPluginPermissionCenter() {}
-    fun openPluginGroupManagement() {}
+    fun openPluginPermissionCenter(anchor: View) {}
+    fun openPluginGroupManagement(anchor: View) {}
     fun installModalScrollStretch(scrollTarget: View, isStretchAllowed: () -> Boolean): View? = null
 
     fun presentModal(
@@ -152,7 +153,8 @@ internal interface PluginModalHost {
             onDismissCleanup = onDismissCleanup,
             onRequestDismiss = { onRequestDismiss() },
             morphAnchor = anchor,
-            coversVisibleDialog = coverBounds?.isValid == true,
+            morphAnchorBounds = morphAnchorBounds,
+            coverBounds = coverBounds,
             installScrollStretch = { target ->
                 installModalScrollStretch(target) {
                     dialog.isShowing && !activity.isFinishing && !activity.isDestroyed
@@ -529,7 +531,7 @@ internal object PluginManagementDialogController {
             val success = runCatching {
                 val store = PluginGroupStore.fromContext(context)
                 when (edit) {
-                    is PluginGroupEdit.Create -> { store.create(edit.name); true }
+                    is PluginGroupEdit.Create -> { store.importGroup(edit.name, listOfNotNull(edit.firstMemberId)); true }
                     is PluginGroupEdit.Rename -> { store.rename(edit.id, edit.name); true }
                     is PluginGroupEdit.Dissolve -> store.remove(edit.id)
                     is PluginGroupEdit.ReorderGroup -> store.moveGroup(edit.id, edit.delta)
@@ -559,6 +561,9 @@ internal object PluginManagementDialogController {
         group: PluginGroup,
         members: List<PluginGroupMember>,
         action: PluginGroupBulkAction,
+        anchor: View? = null,
+        parentDialog: Dialog? = null,
+        coverBounds: SettingsBackupMotionRect? = null,
         beforeApply: () -> Boolean = { true },
         onFinished: () -> Unit = {}
     ) {
@@ -568,6 +573,9 @@ internal object PluginManagementDialogController {
             host = host,
             title = label,
             message = activity.getString(action.message, group.name, members.size),
+            anchor = anchor,
+            parentDialog = parentDialog,
+            coverBounds = coverBounds,
             confirmLabel = label,
             cancelLabel = activity.getString(android.R.string.cancel),
             onConfirm = {
@@ -825,6 +833,10 @@ internal object PluginManagementDialogController {
             windowFraction = 0.60f,
             minFloorDp = 160
         )
+        // Keep the destination bounds stable while the loading row is replaced by the plugin list.
+        if (activeCover == null && (anchor != null || morphAnchorBounds != null)) {
+            bodyContainer.minimumHeight = scrollMaxH
+        }
         val scroll = MaxHeightScrollView(activity, scrollMaxH).apply {
             overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
             clipToPadding = false
@@ -1205,7 +1217,7 @@ internal object PluginManagementDialogController {
                             DiagnosticStatusTone.ACTION_REQUIRED, darkTheme, density
                         ) { button ->
                             confirmPluginGroupAction(
-                                host, group, batch, PluginGroupBulkAction.UNINSTALL,
+                                host, group, batch, PluginGroupBulkAction.UNINSTALL, anchor = button,
                                 beforeApply = {
                                     button.isEnabled = false
                                     true
@@ -1248,28 +1260,50 @@ internal object PluginManagementDialogController {
             }
         }
         val title = lang.quarantineManagement(count)
-        fun renderVisibility(button: TextView) {
-            val expanded = session.quarantineExpanded == true
-            rows.visibility = if (expanded) View.VISIBLE else View.GONE
-            button.text = "$title  ${if (expanded) "▾" else "▸"}"
-            ViewCompat.setStateDescription(button, if (expanded) lang.quarantineExpanded else lang.quarantineCollapsed)
+        val expanded = session.quarantineExpanded == true
+        val section = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
         }
+        lateinit var expansion: SectionExpansionController
         val toggle = inlineActionButton(
             host, title,
             if (count > 0) DiagnosticStatusTone.ATTENTION else DiagnosticStatusTone.INFO,
             darkTheme, density
         ) {
-            session.quarantineExpanded = session.quarantineExpanded != true
-            renderVisibility(it)
-            host.notifyPreparedSkinPositionChanged()
+            val next = session.quarantineExpanded != true
+            session.quarantineExpanded = next
+            ViewCompat.setStateDescription(it, if (next) lang.quarantineExpanded else lang.quarantineCollapsed)
+            expansion.setExpanded(next, true)
         }.apply {
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
             minimumHeight = (48 * density).toInt()
             contentDescription = title
+            ViewCompat.setStateDescription(this, if (expanded) lang.quarantineExpanded else lang.quarantineCollapsed)
         }
-        renderVisibility(toggle)
-        body.addView(toggle, matchWrap().apply { topMargin = (8 * density).toInt() })
-        body.addView(rows, matchWrap())
+        val chevron = TextView(activity).apply {
+            text = "⌄"
+            setTextColor(toggle.currentTextColor)
+            gravity = Gravity.CENTER
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        val header = FrameLayout(activity).apply {
+            addView(toggle, FrameLayout.LayoutParams(-1, -2))
+            addView(chevron, FrameLayout.LayoutParams((40 * density).toInt(), -1, Gravity.END))
+        }
+        section.addView(header, matchWrap())
+        section.addView(rows, matchWrap())
+        body.addView(section, matchWrap().apply { topMargin = (8 * density).toInt() })
+        expansion = SectionExpansionController(
+            card = section, content = rows, chevron = chevron, density = density,
+            cornerRadiusDp = 15f, notifyPositionChanged = host::notifyPreparedSkinPositionChanged
+        )
+        expansion.setExpanded(expanded, false)
+        section.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(view: View) = Unit
+            override fun onViewDetachedFromWindow(view: View) = expansion.cancel()
+        })
         return rows
     }
 
@@ -1346,6 +1380,7 @@ internal object PluginManagementDialogController {
                         generation = generation,
                         item = item,
                         desiredEnabled = isChecked,
+                        anchor = buttonView,
                         diagnosticsSnapshot = snapshot,
                         onRollback = {
                             updatingToggle = true
@@ -1485,6 +1520,7 @@ internal object PluginManagementDialogController {
                             dialog = dialog,
                             outerContainer = outerContainer,
                             item = item,
+                            anchor = it,
                             snapshot = snapshot
                         )
                     },
@@ -1505,6 +1541,7 @@ internal object PluginManagementDialogController {
                         dialog = dialog,
                         outerContainer = outerContainer,
                         item = item,
+                        anchor = it,
                         snapshot = snapshot
                     )
                 },
@@ -1573,6 +1610,7 @@ internal object PluginManagementDialogController {
         generation: Long,
         item: PluginDisplayItem,
         desiredEnabled: Boolean,
+        anchor: View,
         diagnosticsSnapshot: PluginRuntimeDiagnosticsSnapshot?,
         onRollback: () -> Unit
     ) {
@@ -1666,6 +1704,7 @@ internal object PluginManagementDialogController {
                     host = host,
                     displayName = item.displayName,
                     entry = entry,
+                    anchor = anchor.takeIf { isEmbedded },
                     onCancel = {
                         if (isEmbedded) {
                             if (isSessionLive(generation, host)) onRollback()
@@ -2111,6 +2150,7 @@ internal object PluginManagementDialogController {
         dialog: Dialog?,
         outerContainer: View?,
         item: PluginDisplayItem,
+        anchor: View,
         snapshot: PluginRuntimeDiagnosticsSnapshot?
     ) {
         val activity = host.activity
@@ -2147,6 +2187,7 @@ internal object PluginManagementDialogController {
                 host = host,
                 title = lang.uninstallConfirmTitle,
                 message = lang.uninstallConfirmMessage(item.displayName, item.entry.pluginId),
+                anchor = anchor.takeIf { isEmbedded },
                 confirmLabel = lang.uninstallAction,
                 cancelLabel = lang.cancelAction,
                 onConfirm = {
@@ -2184,6 +2225,7 @@ internal object PluginManagementDialogController {
         dialog: Dialog?,
         outerContainer: View?,
         item: PluginDisplayItem,
+        anchor: View,
         snapshot: PluginRuntimeDiagnosticsSnapshot?
     ) {
         val activity = host.activity
@@ -2220,6 +2262,7 @@ internal object PluginManagementDialogController {
                 host = host,
                 title = lang.rollbackConfirmTitle,
                 message = lang.rollbackConfirmMessage(item.displayName, item.entry.pluginId),
+                anchor = anchor.takeIf { isEmbedded },
                 confirmLabel = lang.rollbackAction,
                 cancelLabel = lang.cancelAction,
                 onConfirm = {
@@ -3816,11 +3859,11 @@ internal object PluginManagementDialogController {
             override val managerTitle = "插件管理"
             override val managePluginsAction = "管理插件"
             override val loadingPlugins = "正在读取已安装插件与沙盒状态…"
-            override val restartPolicyNotice = "启用、停用或解除隔离会在宿主（哔哩哔哩）下次冷启动后生效；插件设置保存后立即写入存储。"
-            override val restartPendingNotice = "已保存插件启用/隔离变更，请重启哔哩哔哩以使宿主侧重新加载。"
+            override val restartPolicyNotice = "启用、停用或解除隔离后，完全退出并重新打开哔哩哔哩即可生效。插件设置会立即保存。"
+            override val restartPendingNotice = "插件启用或隔离状态已保存。完全退出并重新打开哔哩哔哩后生效。"
             override val liveDisconnected = "实时宿主未连接，当前展示本地已安装索引与模块侧记录。"
             override val emptyTitle = "暂无已安装插件"
-            override val emptyBody = "尚未检测到 .bilp 插件包。可直接从下方官方插件仓库一键下载安装，或点击左下角「导入 .bilp」手动安装。"
+            override val emptyBody = "尚未安装插件。可从官方插件仓库安装，或通过「导入 .bilp」安装本地插件。"
             override val closeAction = "关闭"
             override val openFullManagerAction = "完整界面"
             override val backAction = "返回"
@@ -3869,7 +3912,7 @@ internal object PluginManagementDialogController {
             override val catalogSectionTitle = "官方插件仓库"
             override val refreshCatalogAction = "刷新"
             override val catalogLoading = "正在获取官方插件目录…"
-            override val catalogFetchFailedBody = "暂时无法拉取官方插件目录（请检查网络，或确认独立插件仓库已发布 catalog.json；你也可以手动下载 .bilp 后点击下方「导入 .bilp」）。"
+            override val catalogFetchFailedBody = "暂时无法读取官方插件列表。请检查网络后重试，也可以通过「导入 .bilp」安装本地插件。"
             override val retryAction = "重试"
             override val catalogEmpty = "官方插件目录暂无可用条目"
             override val catalogIncompatibleHost = "宿主版本不兼容"
@@ -3978,11 +4021,11 @@ internal object PluginManagementDialogController {
             override val managerTitle = "外掛程式管理"
             override val managePluginsAction = "管理外掛程式"
             override val loadingPlugins = "正在讀取已安裝外掛程式與沙盒狀態…"
-            override val restartPolicyNotice = "啟用、停用或解除隔離將於宿主（嗶哩嗶哩）下次冷啟動後生效；外掛程式設定儲存後立即寫入。"
-            override val restartPendingNotice = "已儲存外掛程式啟用／隔離變更，請重啟嗶哩嗶哩以套用。"
+            override val restartPolicyNotice = "啟用、停用或解除隔離後，完全結束並重新開啟嗶哩嗶哩即可生效。外掛程式設定會立即儲存。"
+            override val restartPendingNotice = "外掛程式啟用或隔離狀態已儲存。完全結束並重新開啟嗶哩嗶哩後生效。"
             override val liveDisconnected = "即時宿主未連線，目前僅顯示本機已安裝清單與模組記錄。"
             override val emptyTitle = "尚無已安裝外掛程式"
-            override val emptyBody = "尚未偵測到 .bilp 外掛程式套件。可於下方官方外掛程式倉庫一鍵下載安裝，或點擊「匯入 .bilp」手動安裝。"
+            override val emptyBody = "尚未安裝外掛程式。可從官方外掛程式倉庫安裝，或透過「匯入 .bilp」安裝本機外掛程式。"
             override val closeAction = "關閉"
             override val openFullManagerAction = "完整介面"
             override val backAction = "返回"
@@ -4031,7 +4074,7 @@ internal object PluginManagementDialogController {
             override val catalogSectionTitle = "官方外掛程式倉庫"
             override val refreshCatalogAction = "重新整理"
             override val catalogLoading = "正在取得官方外掛程式目錄…"
-            override val catalogFetchFailedBody = "暫時無法取得官方外掛程式目錄（請檢查網路連線，或手動下載 .bilp 後點擊「匯入 .bilp」）。"
+            override val catalogFetchFailedBody = "暫時無法讀取官方外掛程式清單。請檢查網路後重試，也可透過「匯入 .bilp」安裝本機外掛程式。"
             override val retryAction = "重試"
             override val catalogEmpty = "官方目錄尚無可用外掛程式"
             override val catalogIncompatibleHost = "宿主版本不相容"
@@ -4140,11 +4183,11 @@ internal object PluginManagementDialogController {
             override val managerTitle = "Plugin Manager"
             override val managePluginsAction = "Manage Plugins"
             override val loadingPlugins = "Loading installed plugins and sandbox status..."
-            override val restartPolicyNotice = "Enabling, disabling, or clearing quarantine takes effect after cold-restarting Bilibili; plugin settings are saved immediately."
-            override val restartPendingNotice = "Plugin activation changes saved. Restart Bilibili for the host to reload plugins."
+            override val restartPolicyNotice = "Fully close and reopen Bilibili after enabling, disabling or clearing quarantine for a plugin. Plugin settings are saved immediately."
+            override val restartPendingNotice = "Plugin activation or quarantine changes saved. Fully close and reopen Bilibili to apply."
             override val liveDisconnected = "Live host is offline. Showing locally installed manifests and module records."
             override val emptyTitle = "No plugins installed"
-            override val emptyBody = "No .bilp packages are installed yet. Download official plugins below or tap \"Import .bilp\" to install a local package."
+            override val emptyBody = "No plugins are installed. Install one from the official catalog or use \"Import .bilp\" to install a local package."
             override val closeAction = "Close"
             override val openFullManagerAction = "Full view"
             override val backAction = "Back"
@@ -4193,7 +4236,7 @@ internal object PluginManagementDialogController {
             override val catalogSectionTitle = "Official Plugin Repository"
             override val refreshCatalogAction = "Refresh"
             override val catalogLoading = "Fetching official plugin catalog..."
-            override val catalogFetchFailedBody = "Unable to load official plugin catalog (check network or confirm catalog.json is published; you can still import a .bilp manually)."
+            override val catalogFetchFailedBody = "Unable to load the official plugin catalog. Check your connection and try again, or use \"Import .bilp\" to install a local package."
             override val retryAction = "Retry"
             override val catalogEmpty = "No plugins available in official catalog yet"
             override val catalogIncompatibleHost = "Host version incompatible"

@@ -116,6 +116,13 @@ class SettingsDependenciesTest {
         assertTrue(on.with(FeaturePreferences.COMMENT_FISH_STRONG_MODE, true)
             .with(FeaturePreferences.COMMENT_FISH_FILTER_ENABLED, false)
             .bool(FeaturePreferences.COMMENT_FISH_STRONG_MODE))
+        val model = on.with(FeaturePreferences.COMMENT_FISH_ENGINE_MODE, "cascade")
+        val strong = SettingsCatalog.ID_COMMENT_FISH_STRONG_MODE
+        assertFalse(SettingsDependencies.available(strong, model))
+        assertTrue(SettingsDependencies.available(strong, model, unavailableFishMode = "cascade"))
+        assertFalse(SettingsDependencies.available(strong, model, unavailableFishMode = "custom_local"))
+        assertFalse(SettingsDependencies.available(strong, model.with(FeaturePreferences.COMMENT_FISH_FILTER_ENABLED, false),
+            unavailableFishMode = "cascade"))
     }
 
     fun `semantic rules custom types and routes follow only the corresponding surface`() {

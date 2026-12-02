@@ -962,7 +962,7 @@ class MainActivity : SkinnedActivity() {
 
     /** 当前活动的确认弹窗：Activity 销毁时主动 dismiss，避免 WindowLeaked */
     internal var activeConfirmDialog: Dialog? = null
-    private val settingDependencies = SettingsDependencyBindings()
+    internal val settingDependencies = SettingsDependencyBindings()
     internal val settingsDestinations = SettingsDestinationRegistry<View>()
     internal var pendingHighlightsFrom: Int? = null
     private var pendingHighlightsAutomatic = true
@@ -3696,7 +3696,7 @@ class MainActivity : SkinnedActivity() {
         settingsSearchRoot = null
         settingsSearchScrollView = null
         // Activity 销毁时主动关闭弹窗，避免 WindowLeaked（Activity has leaked window）
-        activeConfirmDialog?.dismiss()
+        ModalPresenter.dismissModalStack(activeConfirmDialog)
         activeConfirmDialog = null
         hostBackgroundEditor?.close(animate = false)
         hostBackgroundEditor = null
@@ -4146,6 +4146,8 @@ class MainActivity : SkinnedActivity() {
         settingModelPreferences = modulePrefs
         modulePrefs?.registerOnSharedPreferenceChangeListener(settingModelListener)
         refreshSettingAvailability()
+        // Favorites may be built before the purification page or its method entry.
+        refreshFishMethodEntry()
 
         // Direct typed View factories; Lumen retains visual and motion ownership.
         // Don't like it or want to switch back to XML writing? Can refer to res/layout/activity_main.xml

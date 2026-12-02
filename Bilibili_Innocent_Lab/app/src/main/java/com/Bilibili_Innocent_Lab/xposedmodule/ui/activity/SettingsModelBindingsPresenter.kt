@@ -120,7 +120,7 @@ internal fun MainActivity.refreshSettingAvailability() {
                 modelBoolean(HookEntry.PREF_FREE_COPY_ENABLED) || modelBoolean(HookEntry.PREF_FREE_COPY_DESC_ENABLED) ||
                     modelBoolean(FeaturePreferences.FREE_COPY_TITLE_ENABLED)
             else -> if (descriptor.id in SettingsDependencies.requirements)
-                SettingsDependencies.available(descriptor.id, snapshot) else old.enabled
+                settingDependencies.available(descriptor.id, snapshot) else old.enabled
         }
         store.confirm(descriptor.id, old.copy(enabled = available))
     }

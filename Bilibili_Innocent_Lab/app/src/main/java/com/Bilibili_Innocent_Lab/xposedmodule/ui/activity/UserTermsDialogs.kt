@@ -312,7 +312,7 @@ internal fun MainActivity.showUserTermsDeclinedPage() {
 /** 条款正文可滚动，操作按钮固定在模态容器底部；触外、系统取消均不关闭。 */
 internal fun MainActivity.showUserTermsDialog() {
     val activity = this
-    activeConfirmDialog?.dismiss()
+    ModalPresenter.dismissModalStack(activeConfirmDialog)
     termsDecisionActionInProgress = false
     val density = resources.displayMetrics.density
     val dialog = Dialog(this).also { installDialogElasticInteraction(it) }

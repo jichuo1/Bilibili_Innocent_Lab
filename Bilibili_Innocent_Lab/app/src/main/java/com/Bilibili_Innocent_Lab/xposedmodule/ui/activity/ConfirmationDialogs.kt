@@ -35,6 +35,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.runtime.restart.RootRestartAccess
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.prefs
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.MainActivity.AnchorStyle
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.MainActivity.Companion.openBilibiliAppDetails
+import com.Bilibili_Innocent_Lab.xposedmodule.ui.widget.MaxHeightScrollView
 import io.github.jichuo1.meguviz.android.extensions.textColor
 import io.github.jichuo1.meguviz.android.extensions.toast
 import java.io.File
@@ -82,21 +83,22 @@ internal fun MainActivity.showRestartConfirmDialog(
         setLineSpacing(4 * density, 1f)
     }
     container.addView(title, NativeLinearLayout.LayoutParams(-1, -2))
+    val body = NativeLinearLayout(this).apply { orientation = NativeLinearLayout.VERTICAL }
+    container.addView(MaxHeightScrollView(this, modalScrollMaxHeight(520, 0.55f)).apply {
+        addView(body, NativeFrameLayout.LayoutParams(-1, -2))
+    }, NativeLinearLayout.LayoutParams(-1, -2))
     val message = NativeTextView(this).apply {
         textColor = getColor(R.color.colorTextGray)
         textSize = 13f
         setLineSpacing(4 * density, 1f)
     }
-    container.addView(message, NativeLinearLayout.LayoutParams(-1, -2).apply { topMargin = (12 * density).toInt() })
+    body.addView(message, NativeLinearLayout.LayoutParams(-1, -2).apply { topMargin = (12 * density).toInt() })
     val hint = NativeTextView(this).apply {
         textColor = getColor(R.color.colorTextGray)
         textSize = 12f
         setLineSpacing(3 * density, 1f)
     }
-    container.addView(hint, NativeLinearLayout.LayoutParams(-1, -2).apply { topMargin = (10 * density).toInt() })
-    // 盖在更高的面板上时卡片会被撑到那张面板的高度：空档放在说明与按钮之间，按钮落在底部。
-    if (cover != null) container.addView(android.widget.Space(this), NativeLinearLayout.LayoutParams(-1, 0, 1f))
-    // 每种重启方式独占一整行（Root 在上、Shizuku 在下），底部一行左右均分「打开应用详情」与「取消」。
+    body.addView(hint, NativeLinearLayout.LayoutParams(-1, -2).apply { topMargin = (10 * density).toInt() })
     var checking = true
     var rootPath: String? = null
     // 被三级面板盖住时不重排：覆盖矩形是点击那一刻取的，底下的面板变高变矮会从覆盖层边缘露出来。
@@ -104,31 +106,34 @@ internal fun MainActivity.showRestartConfirmDialog(
     var covered = false
     var pending: RestartProbeState.Snapshot? = null
     lateinit var render: (RestartProbeState.Snapshot) -> Unit
-    // 三级面板从被点的那一行长出来、盖住本面板而不关闭它，收起时再露出本面板（同 GitHub 面板的更新渠道）。
-    // 两张矩形都必须在点击那一刻取。
+    fun openChild(source: View, show: (SettingsBackupMotionRect, SettingsBackupMotionRect) -> Unit) {
+        if (covered || activeConfirmDialog !== dialog) return
+        val entry = modalAnchorBounds(source) ?: return
+        val parent = modalSurfaceBounds(dialog, container) ?: return
+        covered = true
+        show(entry, parent)
+    }
+    fun childClosed() {
+        covered = false
+        pending?.let { latest ->
+            pending = null
+            if (dialog.isShowing) render(latest)
+        }
+    }
     fun open(route: RestartRoute, source: View) {
         if (checking) return
         if (route == RestartRoute.ROOT && rootPath == null) {
             RestartCapabilities.warm(applicationContext, force = true)
             return
         }
-        val origin = modalAnchorBounds(source)
-        val cover = modalSurfaceBounds(dialog, container)
-        covered = true
-        showPrivilegedRestartDialog(
-            usesNoRootConfig(), route,
-            origin = origin,
-            cover = cover,
-            parentDialog = dialog,
-            parentContainer = container,
-            onClosed = {
-                covered = false
-                pending?.let { latest ->
-                    pending = null
-                    if (dialog.isShowing) render(latest)
-                }
-            }
-        )
+        openChild(source) { origin, cover ->
+            showPrivilegedRestartDialog(
+                usesNoRootConfig(), route,
+                origin = origin, cover = cover,
+                parentDialog = dialog, parentContainer = container,
+                onClosed = ::childClosed
+            )
+        }
     }
     val routes = NativeLinearLayout(this).apply { orientation = NativeLinearLayout.VERTICAL }
     val rootAction = createRestartActionButton(R.string.restart_capabilities_checking_short).apply {
@@ -137,13 +142,23 @@ internal fun MainActivity.showRestartConfirmDialog(
     val shizukuAction = createRestartActionButton(R.string.shizuku_restart_button).apply {
         setOnClickListener { open(RestartRoute.SHIZUKU, it) }
     }
+    val adaptAction = createRestartActionButton(R.string.adapt_manual).apply {
+        styleRestartActionButton(this, false)
+        setOnClickListener { source ->
+            openChild(source) { origin, cover ->
+                showAdaptConfirmDialog(origin = origin, cover = cover, onClosed = ::childClosed)
+            }
+        }
+    }
     val retry = createRestartActionButton(R.string.restart_capabilities_retry).apply {
         setOnClickListener { RestartCapabilities.warm(applicationContext, force = true) }
     }
     routes.addView(rootAction, NativeLinearLayout.LayoutParams(-1, -2))
     routes.addView(shizukuAction, NativeLinearLayout.LayoutParams(-1, -2).apply { topMargin = (8 * density).toInt() })
+    routes.addView(adaptAction, NativeLinearLayout.LayoutParams(-1, -2))
     routes.addView(retry, NativeLinearLayout.LayoutParams(-1, -2).apply { topMargin = (8 * density).toInt() })
-    container.addView(routes, NativeLinearLayout.LayoutParams(-1, -2).apply { topMargin = (20 * density).toInt() })
+    body.addView(routes, NativeLinearLayout.LayoutParams(-1, -2).apply { topMargin = (20 * density).toInt() })
+    if (cover != null) container.addView(android.widget.Space(this), NativeLinearLayout.LayoutParams(-1, 0, 1f))
     // 两个按钮等高：某一个折行时另一个跟着变高，底边对齐。
     val row = NativeLinearLayout(this).apply {
         orientation = NativeLinearLayout.HORIZONTAL
@@ -165,7 +180,7 @@ internal fun MainActivity.showRestartConfirmDialog(
     }
     row.addView(manual, NativeLinearLayout.LayoutParams(0, -1, 1f))
     row.addView(cancel, NativeLinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = (8 * density).toInt() })
-    container.addView(row, NativeLinearLayout.LayoutParams(-1, -2).apply { topMargin = (20 * density).toInt() })
+    container.addView(row, NativeLinearLayout.LayoutParams(-1, -2).apply { topMargin = (10 * density).toInt() })
 
     var observing = true
     render = { snapshot ->
@@ -226,13 +241,11 @@ internal fun MainActivity.showRestartConfirmDialog(
         retry.visibility = if (!checking && root?.status != RootRestartAccess.Status.UNKNOWN &&
             snapshot.preferred != RestartRoute.ROOT && shizuku?.status == ShizukuAvailability.Status.DISCONNECTED) View.VISIBLE else View.GONE
         styleRestartActionButton(retry, false)
-        // 没有可用的特权方式时整组收起，底部一行直接接在说明下面。
-        val anyRoute = rootAction.isVisible || shizukuAction.isVisible || retry.isVisible
-        routes.isVisible = anyRoute
         (shizukuAction.layoutParams as NativeLinearLayout.LayoutParams).topMargin =
             if (rootAction.isVisible) (8 * density).toInt() else 0
-        (row.layoutParams as NativeLinearLayout.LayoutParams).topMargin = ((if (anyRoute) 10 else 20) * density).toInt()
-        row.requestLayout()
+        (adaptAction.layoutParams as NativeLinearLayout.LayoutParams).topMargin =
+            if (rootAction.isVisible || shizukuAction.isVisible) (8 * density).toInt() else 0
+        routes.requestLayout()
     }
     val subscription = RestartCapabilities.observe(applicationContext) { snapshot ->
         if (!observing || isFinishing || isDestroyed) return@observe
@@ -360,7 +373,12 @@ internal fun MainActivity.showAutoLightConfirmDialog(
  * 比复述行标题更重要。按 AGENTS.md 的约定，不同名时自动退化成只做容器形变——
  * 这里要的正是容器形变，文字平移是主动放弃的。
  */
-internal fun MainActivity.showAdaptConfirmDialog(anchor: View? = null) {
+internal fun MainActivity.showAdaptConfirmDialog(
+    anchor: View? = null,
+    origin: SettingsBackupMotionRect? = null,
+    cover: SettingsBackupMotionRect? = null,
+    onClosed: (() -> Unit)? = null
+) {
     val activity = this
     val density = resources.displayMetrics.density
     val dialog = Dialog(this).also { installDialogElasticInteraction(it) }
@@ -376,6 +394,9 @@ internal fun MainActivity.showAdaptConfirmDialog(anchor: View? = null) {
         NativeLinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
     )
 
+    container.addView(createModalTip(getString(R.string.adapt_clear_confirm_summary)),
+        NativeLinearLayout.LayoutParams(-1, -2).apply { topMargin = (8 * density).toInt() })
+    if (cover != null) container.addView(android.widget.Space(this), NativeLinearLayout.LayoutParams(-1, 0, 1f))
     val buttonRow = NativeLinearLayout(this).apply {
         orientation = NativeLinearLayout.HORIZONTAL
         gravity = Gravity.END or Gravity.CENTER_VERTICAL
@@ -439,7 +460,7 @@ internal fun MainActivity.showAdaptConfirmDialog(anchor: View? = null) {
         }
     )
 
-    presentModalDialog(dialog, container, anchor)
+    presentModalDialog(dialog, container, anchor, morphAnchorBounds = origin, coverBounds = cover, onDismissed = onClosed)
 }
 
 /** 界面初始化异常时提供原生可退出页面，并保留全部用户状态。 */

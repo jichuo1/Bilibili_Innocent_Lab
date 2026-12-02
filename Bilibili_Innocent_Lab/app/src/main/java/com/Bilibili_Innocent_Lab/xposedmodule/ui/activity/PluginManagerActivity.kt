@@ -28,6 +28,7 @@ import androidx.core.graphics.ColorUtils
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.doOnNextLayout
+import androidx.core.view.doOnPreDraw
 import androidx.core.widget.NestedScrollView
 import com.Bilibili_Innocent_Lab.xposedmodule.R
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.HookEntry
@@ -48,6 +49,9 @@ import com.Bilibili_Innocent_Lab.xposedmodule.ui.skin.activity.SkinnedActivity
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.theme.MonetColors
 import com.lumen.coacervation.engine.liquid.LiquidStaticBackdropHost
 import com.lumen.coacervation.engine.motion.morph.ContainerMorphController
+import com.lumen.coacervation.engine.motion.modal.IconAnchoredMotionController
+import com.lumen.coacervation.engine.motion.modal.IconAnchoredMotionLayer
+import com.lumen.coacervation.engine.motion.modal.IconAnchoredMotionSpec
 import io.github.jichuo1.meguviz.android.runtime.core.Registration
 
 /** 独立「插件管理」全屏二级页面：承接容器形变、滚动视口拉伸、折叠屏自适应布局与离线/联机双态目录。 */
@@ -59,6 +63,7 @@ class PluginManagerActivity : SkinnedActivity(),
         private const val KEY_SCROLL_Y = "plugin_manager_scroll_y"
         private const val KEY_PERMISSION_CENTER = "plugin_permission_center"
         private const val KEY_GROUP_PAGE = "plugin_group_page"
+        private const val KEY_GROUP_QUERY = "plugin_group_query"
         private const val KEY_GROUP_EXPORT_ID = "plugin_group_export_id"
         private const val CONTENT_TRAVEL_DP = 24f
 
@@ -80,6 +85,9 @@ class PluginManagerActivity : SkinnedActivity(),
     private lateinit var content: LinearLayout
     private lateinit var permissionContent: LinearLayout
     private lateinit var managerViewport: FrameLayout
+    private lateinit var sectionLayer: IconAnchoredMotionLayer
+    private var sectionMotion: IconAnchoredMotionController? = null
+    private var stretchTarget: View? = null
     private lateinit var groupContent: LinearLayout
 
     private var launchOrigin: PluginManagerTransitionOrigin? = null
@@ -100,7 +108,7 @@ class PluginManagerActivity : SkinnedActivity(),
     private var permissionCenter: PluginPermissionCenter? = null
     private var pendingPermissionCenter: Bundle? = null
     private var groupPage: PluginGroupManagementPage? = null
-    private var pendingGroupPage = false
+    private var pendingGroupQuery: String? = null
     private var pendingGroupExportId: String? = null
     private var managerScrollY = 0
 
@@ -167,12 +175,12 @@ class PluginManagerActivity : SkinnedActivity(),
             activeDialog = dialog
         }
 
-        override fun openPluginPermissionCenter() {
-            showPermissionCenter()
+        override fun openPluginPermissionCenter(anchor: View) {
+            showPermissionCenter(anchor = anchor)
         }
 
-        override fun openPluginGroupManagement() {
-            showGroupManagement()
+        override fun openPluginGroupManagement(anchor: View) {
+            showGroupManagement(anchor = anchor)
         }
 
         override fun installModalScrollStretch(scrollTarget: View, isStretchAllowed: () -> Boolean): View? =
@@ -208,7 +216,9 @@ class PluginManagerActivity : SkinnedActivity(),
         allowLaunchOriginForExit = savedInstanceState == null
         pendingRestoreScrollY = savedInstanceState?.getInt(KEY_SCROLL_Y, 0)?.coerceAtLeast(0) ?: 0
         pendingPermissionCenter = savedInstanceState?.getBundle(KEY_PERMISSION_CENTER)
-        pendingGroupPage = savedInstanceState?.getBoolean(KEY_GROUP_PAGE) == true
+        if (savedInstanceState?.getBoolean(KEY_GROUP_PAGE) == true) {
+            pendingGroupQuery = savedInstanceState.getString(KEY_GROUP_QUERY).orEmpty()
+        }
         pendingGroupExportId = savedInstanceState?.getString(KEY_GROUP_EXPORT_ID)
         highlightPluginId = intent?.getStringExtra(EXTRA_HIGHLIGHT_PLUGIN_ID)
 
@@ -274,8 +284,13 @@ class PluginManagerActivity : SkinnedActivity(),
         val currentPermission = permissionCenter
         outState.putInt(KEY_SCROLL_Y, if (currentPermission != null || groupPage != null) managerScrollY
             else scrollView?.scrollY ?: pendingRestoreScrollY)
-        (currentPermission?.saveState() ?: pendingPermissionCenter)?.let { outState.putBundle(KEY_PERMISSION_CENTER, it) }
-        outState.putBoolean(KEY_GROUP_PAGE, groupPage != null || pendingGroupPage)
+        if (sectionMotion?.isClosing != true) {
+            (currentPermission?.saveState() ?: pendingPermissionCenter)?.let { outState.putBundle(KEY_PERMISSION_CENTER, it) }
+            (groupPage?.searchQuery ?: pendingGroupQuery)?.let {
+                outState.putBoolean(KEY_GROUP_PAGE, true)
+                outState.putString(KEY_GROUP_QUERY, it)
+            }
+        }
         outState.putString(KEY_GROUP_EXPORT_ID, pendingGroupExportId)
     }
 
@@ -283,6 +298,8 @@ class PluginManagerActivity : SkinnedActivity(),
         diagnosticsQueryGen++
         insetsRegistration?.close()
         insetsRegistration = null
+        sectionMotion?.cancelMotion()
+        sectionMotion = null
         permissionCenter?.close()
         permissionCenter = null
         groupPage?.close()
@@ -307,7 +324,7 @@ class PluginManagerActivity : SkinnedActivity(),
 
     internal fun handleGroupImport(uri: Uri) {
         if (isFinishing || isDestroyed) return
-        PluginGroupTransfers.importGroup(pluginModalHost, uri) { changed ->
+        PluginGroupTransfers.importGroup(pluginModalHost, uri, groupPage?.importAnchor) { changed ->
             if (changed && !isFinishing && !isDestroyed) {
                 PluginManagementDialogController.refreshEmbedded(pluginModalHost, pendingRestartNotice = true)
                 groupPage?.refresh()
@@ -336,75 +353,111 @@ class PluginManagerActivity : SkinnedActivity(),
         }
     }
 
-    private fun showGroupManagement(restoring: Boolean = false) {
+    private fun showGroupManagement(restoredQuery: String? = null, anchor: View? = null) {
         if (groupPage != null || permissionCenter != null || activeDialog != null || !motionController.isSettledExpanded) return
-        managerScrollY = if (restoring) pendingRestoreScrollY else scrollView?.scrollY ?: 0
+        managerScrollY = if (restoredQuery != null) pendingRestoreScrollY else scrollView?.scrollY ?: 0
         pendingRestoreScrollY = 0
         clearPreparedElasticInteractions()
         finishPageStretch()
-        managerViewport.visibility = View.GONE
         groupContent.visibility = View.VISIBLE
         toolbarActions.forEach { it.visibility = View.GONE }
         toolbarTitleView?.setText(R.string.plugin_groups_title)
         groupPage = PluginGroupManagementPage(
-            pluginModalHost, groupContent, ::launchGroupImport, ::launchGroupExport, ::notifyPreparedSkinScrollPositionChanged
+            pluginModalHost, groupContent, ::launchGroupImport, ::launchGroupExport,
+            ::notifyPreparedSkinScrollPositionChanged, initialQuery = restoredQuery.orEmpty()
         )
         installPageStretch()
         groupPage?.refresh()
+        openSection(groupContent, R.id.plugin_groups_entry, anchor)
     }
 
     private fun hideGroupManagement() {
-        val current = groupPage ?: return
-        clearPreparedElasticInteractions()
-        finishPageStretch()
-        current.close()
-        groupPage = null
-        groupContent.removeAllViews()
-        groupContent.visibility = View.GONE
-        managerViewport.visibility = View.VISIBLE
-        toolbarActions.forEach { it.visibility = View.VISIBLE }
-        toolbarTitleView?.setText(R.string.plugin_manager_title)
-        val restoreY = managerScrollY
-        scrollView?.doOnNextLayout { if (groupPage == null && permissionCenter == null) it.scrollTo(0, restoreY) }
-        installPageStretch()
-        notifyPreparedSkinPositionChanged()
+        if (groupPage != null) closeSection()
     }
 
-    private fun showPermissionCenter(savedState: Bundle? = null) {
+    private fun showPermissionCenter(savedState: Bundle? = null, anchor: View? = null) {
         if (permissionCenter != null || groupPage != null || activeDialog != null || !motionController.isSettledExpanded) return
         managerScrollY = if (savedState == null) scrollView?.scrollY ?: 0 else pendingRestoreScrollY
         pendingRestoreScrollY = 0
         clearPreparedElasticInteractions()
-        content.visibility = View.GONE
+        finishPageStretch()
         permissionContent.visibility = View.VISIBLE
         toolbarActions.forEach { it.visibility = View.GONE }
-        scrollView?.scrollTo(0, 0)
         permissionCenter = PluginPermissionCenter(
             host = pluginModalHost,
             content = permissionContent,
-            onPage = { title ->
-                val toolbar = toolbarTitleView
-                if (toolbar != null && toolbar.text != title) {
-                    clearPreparedElasticInteractions()
-                    toolbar.text = title
-                    scrollView?.scrollTo(0, 0)
-                }
+            onPage = { title, scroll ->
+                if (toolbarTitleView?.text != title) clearPreparedElasticInteractions()
+                toolbarTitleView?.text = title
+                bindPreparedSkinScrollHost(scroll)
+                installPageStretch()
             },
-            onClose = ::hidePermissionCenter,
+            onClose = ::closeSection,
             savedState = savedState
-        ).also(PluginPermissionCenter::refresh)
+        )
+        permissionCenter?.refresh()
+        openSection(permissionContent, R.id.plugin_permission_center_entry, anchor)
     }
 
-    private fun hidePermissionCenter() {
-        permissionCenter = null
+    private fun openSection(page: View, entryId: Int, anchor: View?) {
+        val density = resources.displayMetrics.density
+        val sourceBounds = anchor?.let(::modalViewBounds)
+        managerViewport.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        sectionLayer.visibility = View.VISIBLE
+        sectionLayer.blockInteraction = true
+        val controller = IconAnchoredMotionController(
+            layer = sectionLayer,
+            content = page,
+            surfaceDrawable = skinMotionSurfaceBackground(monetColors.surfaceVariant, 15f),
+            resolveGeometry = {
+                val bounds = content.findViewById<View>(entryId)?.let(::modalViewBounds) ?: sourceBounds
+                bounds?.let { resolveIconAnchoredGeometry(sectionLayer, page, it, density) }
+                    ?.copy(collapsedRadiusPx = dp(15).toFloat(), expandedRadiusPx = 0f)
+            },
+            onFrame = { managerViewport.alpha = IconAnchoredMotionSpec.coveredParentAlpha(it) },
+            onContentMoved = ::notifyPreparedSkinPositionChanged,
+            onExpanded = { managerViewport.visibility = View.INVISIBLE },
+            onClosed = ::finishSection
+        )
+        sectionMotion = controller
+        if (anchor == null) scrollView?.scrollTo(0, managerScrollY)
+        sectionLayer.doOnPreDraw {
+            if (sectionMotion === controller && !controller.isClosing) {
+                if (anchor != null && controller.prepareFirstFrame()) controller.startEntry()
+                else controller.snapToExpanded()
+            }
+        }
+    }
+
+    private fun closeSection() {
+        val controller = sectionMotion ?: return
+        if (controller.isClosing) return
         clearPreparedElasticInteractions()
+        managerViewport.visibility = View.VISIBLE
+        scrollView?.scrollTo(0, managerScrollY)
+        if (!controller.requestClose(interactiveCommit = false)) finishSection()
+    }
+
+    private fun finishSection() {
+        sectionMotion?.cancelMotion()
+        sectionMotion = null
+        finishPageStretch()
+        groupPage?.close()
+        groupPage = null
+        permissionCenter?.close()
+        permissionCenter = null
         permissionContent.removeAllViews()
+        groupContent.removeAllViews()
+        groupContent.visibility = View.GONE
         permissionContent.visibility = View.GONE
-        content.visibility = View.VISIBLE
+        sectionLayer.visibility = View.GONE
+        managerViewport.alpha = 1f
+        managerViewport.visibility = View.VISIBLE
+        managerViewport.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
         toolbarActions.forEach { it.visibility = View.VISIBLE }
-        toolbarTitleView?.text = getString(R.string.plugin_manager_title)
-        val restoreY = managerScrollY
-        scrollView?.doOnNextLayout { if (permissionCenter == null) it.scrollTo(0, restoreY) }
+        toolbarTitleView?.setText(R.string.plugin_manager_title)
+        scrollView?.scrollTo(0, managerScrollY)
+        installPageStretch()
         notifyPreparedSkinPositionChanged()
     }
 
@@ -426,11 +479,10 @@ class PluginManagerActivity : SkinnedActivity(),
             )
             val permissionState = pendingPermissionCenter
             pendingPermissionCenter = null
+            val groupQuery = pendingGroupQuery
+            pendingGroupQuery = null
             when {
-                pendingGroupPage -> {
-                    pendingGroupPage = false
-                    showGroupManagement(restoring = true)
-                }
+                groupQuery != null -> showGroupManagement(restoredQuery = groupQuery)
                 permissionState != null -> showPermissionCenter(permissionState)
                 else -> applyPendingScrollRestore()
             }
@@ -440,7 +492,10 @@ class PluginManagerActivity : SkinnedActivity(),
     }
 
     private fun installPageStretch() {
-        morphDelegate.installStretch(groupPage?.scrollTarget ?: scrollView) { target ->
+        val next = groupPage?.scrollTarget ?: permissionCenter?.scrollTarget ?: scrollView
+        if (next !== stretchTarget) finishPageStretch()
+        stretchTarget = next
+        morphDelegate.installStretch(next) { target ->
             installPreparedLiquidStretch(target) {
                 motionController.isSettledExpanded
             }
@@ -448,6 +503,7 @@ class PluginManagerActivity : SkinnedActivity(),
     }
 
     private fun finishPageStretch() {
+        stretchTarget = null
         morphDelegate.finishStretch(::finishPreparedLiquidStretch)
     }
 
@@ -515,7 +571,6 @@ class PluginManagerActivity : SkinnedActivity(),
             orientation = LinearLayout.VERTICAL
             clipChildren = false
             clipToPadding = false
-            visibility = View.GONE
         }
         val scrollBody = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -523,7 +578,6 @@ class PluginManagerActivity : SkinnedActivity(),
             clipToPadding = false
             setPaddingRelative(dp(15), dp(12), dp(15), dp(28))
             addView(content, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-            addView(permissionContent, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
         val scroll = NestedScrollView(this).apply {
             isFillViewport = true
@@ -539,6 +593,7 @@ class PluginManagerActivity : SkinnedActivity(),
         }
         scrollView = scroll
         bindPreparedSkinScrollHost(scroll)
+        permissionContent.visibility = View.GONE
         groupContent = LinearLayout(this).apply {
             id = R.id.plugin_groups_content
             orientation = LinearLayout.VERTICAL
@@ -558,6 +613,9 @@ class PluginManagerActivity : SkinnedActivity(),
             val sidePad = AdaptiveWindowLayout.horizontalContentPaddingPx(w, maxW, dp(15))
             if (scrollBody.paddingStart != sidePad || scrollBody.paddingEnd != sidePad) {
                 scrollBody.setPaddingRelative(sidePad, dp(12), sidePad, dp(28))
+            }
+            if (permissionContent.paddingStart != sidePad || permissionContent.paddingEnd != sidePad) {
+                permissionContent.setPaddingRelative(sidePad, dp(12), sidePad, dp(28))
             }
             if (groupContent.paddingStart != sidePad || groupContent.paddingEnd != sidePad) {
                 groupContent.setPaddingRelative(sidePad, dp(12), sidePad, dp(18))
@@ -579,7 +637,17 @@ class PluginManagerActivity : SkinnedActivity(),
                 addView(scroll, FrameLayout.LayoutParams(matchParent, matchParent))
             }
             addView(managerViewport, FrameLayout.LayoutParams(matchParent, matchParent))
-            addView(groupContent, FrameLayout.LayoutParams(matchParent, matchParent))
+            sectionLayer = IconAnchoredMotionLayer(this@PluginManagerActivity).apply {
+                visibility = View.GONE
+                addView(permissionContent, FrameLayout.LayoutParams(matchParent, matchParent))
+                addView(groupContent, FrameLayout.LayoutParams(matchParent, matchParent))
+                addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
+                    if (or > ol && ob > ot && (r - l != or - ol || b - t != ob - ot)) {
+                        sectionMotion?.takeUnless { it.isExpanded }?.handleWindowSizeChange()
+                    }
+                }
+            }
+            addView(sectionLayer, FrameLayout.LayoutParams(matchParent, matchParent))
         }
         root.addView(viewport, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         return root

@@ -8,6 +8,7 @@ import android.graphics.Rect
 import android.os.Build
 import android.os.SystemClock
 import android.provider.MediaStore
+import android.util.TypedValue
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
@@ -19,7 +20,10 @@ import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.Espresso.onView
+import androidx.test.espresso.Espresso.pressBack
 import androidx.test.espresso.action.ViewActions.click as espressoClick
+import androidx.test.espresso.action.ViewActions.closeSoftKeyboard
+import androidx.test.espresso.action.ViewActions.replaceText
 import androidx.test.espresso.action.ViewActions.scrollTo
 import androidx.test.espresso.assertion.ViewAssertions.matches
 import androidx.test.espresso.matcher.RootMatchers.isDialog
@@ -27,6 +31,7 @@ import androidx.test.espresso.matcher.ViewMatchers.isChecked
 import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
 import androidx.test.espresso.matcher.ViewMatchers.isClickable
 import androidx.test.espresso.matcher.ViewMatchers.withId
+import androidx.test.espresso.matcher.ViewMatchers.withHint
 import androidx.test.espresso.matcher.ViewMatchers.withTagValue
 import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.filters.SdkSuppress
@@ -121,6 +126,8 @@ class PluginGroupLayoutInstrumentedTest {
                 assertTrue("Group page must begin below the toolbar",
                     top - windowTop in 0..(140 * root.resources.displayMetrics.density).toInt())
                 assertFits(root, search)
+                assertEquals(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 14f,
+                    search.resources.displayMetrics), search.textSize, 0.5f)
                 search.setText("Adapter")
                 true
             }
@@ -128,15 +135,43 @@ class PluginGroupLayoutInstrumentedTest {
                 val content = root.findViewById<View>(R.id.plugin_groups_content) ?: return@step false
                 val match = visibleText(content, fixtures.last().second) ?: return@step false
                 assertFits(root, match)
-                assertFalse(visibleText(content, fixtures.first().second) != null)
-                true
+                visibleText(content, fixtures.first().second) == null
             }
             capture(context, "plugin-group-search.png")
+            scenario.recreate()
+            step(scenario, "Recreating the group page lost its search or filter") { root ->
+                val page = root.findViewById<View>(R.id.plugin_groups_content)?.takeIf { it.isShown } ?: return@step false
+                val search = page.findViewById<EditText>(R.id.plugin_groups_search) ?: return@step false
+                search.text.toString() == "Adapter" && visibleText(page, fixtures.last().second) != null &&
+                    visibleText(page, fixtures.first().second) == null
+            }
             step(scenario, "Group search did not clear") { root ->
                 val search = root.findViewById<EditText>(R.id.plugin_groups_search) ?: return@step false
                 search.setText("")
                 true
             }
+            dragPlugin(scenario, alternateGroupName, groupName)
+            waitFor("Dragging a folder did not move the group as a unit") {
+                val saved = groups.readGroups()
+                saved.map { it.id } == listOf(alternateGroup.id, group.id) &&
+                    saved.last().pluginIds == group.pluginIds
+            }
+            dragPlugin(scenario, alternateGroupName, groupName)
+            waitFor("The original folder order was not restored") {
+                groups.readGroups().map { it.id } == listOf(group.id, alternateGroup.id)
+            }
+            dragPlugin(scenario, fixtures.first().second, fixtures.last().second, cancel = true)
+            step(scenario, "A cancelled drag did not restore the original rows") { root ->
+                val content = root.findViewById<View>(R.id.plugin_groups_content) ?: return@step false
+                val first = visibleText(content, fixtures.first().second) ?: return@step false
+                val last = visibleText(content, fixtures.last().second) ?: return@step false
+                val list = generateSequence<View>(first) { it.parent as? View }
+                    .filterIsInstance<RecyclerView>().firstOrNull() ?: return@step false
+                val firstIndex = list.findContainingViewHolder(first)?.bindingAdapterPosition ?: return@step false
+                val lastIndex = list.findContainingViewHolder(last)?.bindingAdapterPosition ?: return@step false
+                firstIndex >= 0 && firstIndex < lastIndex && list.itemAnimator?.isRunning != true
+            }
+            assertEquals(group.pluginIds, groups.readGroups().first { it.id == group.id }.pluginIds)
             dragPlugin(scenario, fixtures.first().second, fixtures.last().second)
             val ids = fixtures.map { it.first }
             waitFor("The two plugins did not reorder") {
@@ -272,6 +307,85 @@ class PluginGroupLayoutInstrumentedTest {
         }
     }
 
+    @Test
+    fun closingRenameRestoresTheGroupMenuAndAllowsAnotherEdit() = withEmptyStore { _, _, groups ->
+        val group = groups.create(groupName)
+        ActivityScenario.launch(PluginManagerActivity::class.java).use { scenario ->
+            step(scenario, "Group management entry did not appear") { root ->
+                val entry = root.findViewById<View>(R.id.plugin_groups_entry)?.takeIf { it.isShown }
+                    ?: return@step false
+                click(entry)
+                true
+            }
+            step(scenario, "The group to edit did not appear") { root ->
+                val page = root.findViewById<View>(R.id.plugin_groups_content) ?: return@step false
+                val row = visibleText(page, groupName) ?: return@step false
+                click(row)
+                true
+            }
+            fun renameButton() = onView(allOf(withText(R.string.plugin_groups_rename), isClickable())).inRoot(isDialog())
+            fun nameField() = onView(withHint(R.string.plugin_groups_name)).inRoot(isDialog())
+            renameButton().perform(espressoClick())
+            nameField().check(matches(withText(groupName))).perform(closeSoftKeyboard())
+            pressBack()
+            waitFor("Back did not restore the underlying group menu") {
+                runCatching { renameButton().check(matches(isDisplayed())) }.isSuccess
+            }
+            assertEquals(groupName, groups.readGroups().single { it.id == group.id }.name)
+            renameButton().perform(espressoClick())
+            nameField().perform(replaceText(alternateGroupName), closeSoftKeyboard())
+            onView(allOf(withText(R.string.plugin_groups_save), isClickable())).inRoot(isDialog()).perform(espressoClick())
+            step(scenario, "The group list did not reflect the saved edit") { root ->
+                val page = root.findViewById<View>(R.id.plugin_groups_content) ?: return@step false
+                root.hasWindowFocus() && visibleText(page, alternateGroupName) != null
+            }
+            assertEquals(alternateGroupName, groups.readGroups().single { it.id == group.id }.name)
+        }
+    }
+
+    @Test
+    fun moveMenuCanCreateTheFirstGroupAndReorderVisibleMembers() = withEmptyStore { _, repo, groups ->
+        for ((id, name) in fixtures) {
+            repo.installWithPolicy(bundle(id, name), hostVersionCode = 0L,
+                options = PluginInstallOptions(enableOnInstall = false)).getOrThrow()
+        }
+        val (firstId, firstName) = fixtures.first()
+        val secondId = fixtures.last().first
+        fun openMemberMenu(scenario: ActivityScenario<PluginManagerActivity>) {
+            step(scenario, "Group management entry unavailable") { root ->
+                val entry = root.findViewById<View>(R.id.plugin_groups_entry)?.takeIf { it.isShown } ?: return@step false
+                click(entry)
+                true
+            }
+            step(scenario, "Ungrouped or installed member unavailable") { root ->
+                val page = root.findViewById<View>(R.id.plugin_groups_content)?.takeIf { it.isShown } ?: return@step false
+                val member = visibleText(page, firstName) ?: return@step false
+                click(member)
+                true
+            }
+        }
+        ActivityScenario.launch(PluginManagerActivity::class.java).use { scenario ->
+            openMemberMenu(scenario)
+            onView(allOf(withText(R.string.plugin_groups_create), isClickable())).inRoot(isDialog()).perform(espressoClick())
+            onView(withHint(R.string.plugin_groups_name)).inRoot(isDialog()).perform(replaceText(groupName), closeSoftKeyboard())
+            onView(allOf(withText(R.string.plugin_groups_save), isClickable())).inRoot(isDialog()).perform(espressoClick())
+            waitFor("Creating a destination did not move the member") {
+                groups.readGroups().singleOrNull()?.let { it.name == groupName && it.pluginIds == listOf(firstId) } == true
+            }
+        }
+        val group = groups.readGroups().single()
+        val missingId = "com.bilab.test.groups.uninstalled"
+        assertTrue(groups.movePlugin(missingId, group.id))
+        assertTrue(groups.movePlugin(secondId, group.id))
+        ActivityScenario.launch(PluginManagerActivity::class.java).use { scenario ->
+            openMemberMenu(scenario)
+            onView(allOf(withText(R.string.plugin_groups_move_down), isClickable())).inRoot(isDialog()).perform(espressoClick())
+            waitFor("Moving down did not reach the next visible member") {
+                groups.readGroups().single().pluginIds == listOf(missingId, secondId, firstId)
+            }
+        }
+    }
+
     private fun memberSwitch(id: String) = onView(
         allOf(withId(R.id.plugin_group_member_enabled), withTagValue(equalTo<Any>(id)))
     ).inRoot(isDialog())
@@ -330,7 +444,8 @@ class PluginGroupLayoutInstrumentedTest {
         throw AssertionError(message)
     }
 
-    private fun dragPlugin(scenario: ActivityScenario<PluginManagerActivity>, plugin: String, destination: String) {
+    private fun dragPlugin(scenario: ActivityScenario<PluginManagerActivity>, plugin: String,
+        destination: String, cancel: Boolean = false) {
         lateinit var start: PointF
         var endY = 0f
         step(scenario, "Drag handles did not lay out for $plugin and $destination") { root ->
@@ -371,7 +486,7 @@ class PluginGroupLayoutInstrumentedTest {
             send(MotionEvent.ACTION_MOVE, start.y + (endY - start.y) * move / 16f)
             SystemClock.sleep(25L)
         }
-        send(MotionEvent.ACTION_UP, endY)
+        send(if (cancel) MotionEvent.ACTION_CANCEL else MotionEvent.ACTION_UP, endY)
     }
 
     private fun visibleText(root: View, value: String): TextView? = descendants(root)

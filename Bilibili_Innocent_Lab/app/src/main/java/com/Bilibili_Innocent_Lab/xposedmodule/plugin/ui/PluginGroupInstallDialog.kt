@@ -66,8 +66,11 @@ internal class PluginGroupInstallDialog(
     val active: Boolean get() = !closing && !activity.isFinishing && !activity.isDestroyed &&
         dialog.isShowing && host.currentActiveDialog() === dialog
 
-    fun show(): Boolean {
+    fun show(anchor: View? = null): Boolean {
         if (activity.isFinishing || activity.isDestroyed || host.currentActiveDialog() != null) return false
+        root.alpha = 0f
+        root.scaleX = 0.85f
+        root.scaleY = 0.85f
         root.addView(title, matchWrap())
         root.addView(scroll, matchWrap(top = 10))
         root.addView(actions, matchWrap(top = 12))
@@ -76,6 +79,7 @@ internal class PluginGroupInstallDialog(
         host.presentModal(
             dialog = dialog,
             container = root,
+            anchor = anchor,
             onDismissCleanup = {
                 closing = true
                 if (host.currentActiveDialog() === dialog) host.onActiveDialogChanged(null)
@@ -197,6 +201,7 @@ internal class PluginGroupInstallDialog(
                     else PluginInstallUserDecision.INSTALL_DISABLED
                 }
                 committing = true
+                root.isEnabled = false
                 showProgress(R.string.plugin_group_review_installing)
                 onConfirm(groupName, decisions)
             }, weighted(gap = 8))
@@ -244,6 +249,7 @@ internal class PluginGroupInstallDialog(
 
     private fun showMessage(titleRes: Int) {
         committing = false
+        root.isEnabled = true
         title.text = activity.getString(titleRes)
         body.removeAllViews()
         actions.removeAllViews()

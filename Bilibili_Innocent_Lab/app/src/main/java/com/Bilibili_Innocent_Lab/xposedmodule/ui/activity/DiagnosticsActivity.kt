@@ -605,7 +605,7 @@ class DiagnosticsActivity : SkinnedActivity(),
         addView(exportButton, LinearLayout.LayoutParams(wrapContent, 44.dp))
     }
 
-    private fun actionButton(label: String, description: String, action: () -> Unit) =
+    private fun actionButton(label: String, description: String, action: (View) -> Unit) =
         TextView(this).apply {
             text = label
             textSize = if (label == "‹") 34f else 14f
@@ -615,7 +615,7 @@ class DiagnosticsActivity : SkinnedActivity(),
             contentDescription = description
             background = rippleBackground(14f)
             outlineProvider = roundedButtonOutlineProvider(14f)
-            setOnClickListener { action() }
+            setOnClickListener { action(it) }
         }
 
     private fun observeState() {
@@ -707,7 +707,7 @@ class DiagnosticsActivity : SkinnedActivity(),
             addView(actionButtonRow(actionButton(
                 getString(R.string.diagnostics_refresh),
                 getString(R.string.diagnostics_refresh),
-                ::beginManualRefresh
+                { beginManualRefresh() }
             )), linearMatch().apply { topMargin = 12.dp })
         }, cardParams())
         content.addView(pluginManagementCard(), cardParams())
@@ -723,8 +723,8 @@ class DiagnosticsActivity : SkinnedActivity(),
         pluginSummaryView = summaryView
         addView(summaryView, linearMatch().apply { topMargin = 6.dp })
         val buttonLabel = PluginManagementDialogController.entryCardButtonLabel(this@DiagnosticsActivity)
-        addView(actionButtonRow(actionButton(buttonLabel, buttonLabel) {
-            openPluginManager()
+        addView(actionButtonRow(actionButton(buttonLabel, buttonLabel) { button ->
+            openPluginManager(anchor = button)
         }), linearMatch().apply { topMargin = 10.dp })
     }
 
@@ -736,12 +736,14 @@ class DiagnosticsActivity : SkinnedActivity(),
         }
     }
 
-    private fun openPluginManager(targetPluginId: String? = null) {
+    private fun openPluginManager(targetPluginId: String? = null, anchor: View? = null) {
         if (pickerOpen || exportRunning || isFinishing || isDestroyed) return
         PluginManagementDialogController.show(
             host = pluginModalHost,
             diagnosticsSnapshot = latestPluginDiagnostics,
-            highlightPluginId = targetPluginId
+            highlightPluginId = targetPluginId,
+            anchor = anchor,
+            morphAnchorBounds = anchor?.let(::modalViewBounds)
         )
     }
 

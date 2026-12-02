@@ -5,6 +5,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.view.View
 import android.widget.Toast
 import com.Bilibili_Innocent_Lab.xposedmodule.R
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.PluginRepository
@@ -27,7 +28,7 @@ internal object PluginGroupTransfers {
     private val worker = HostReceiptWire.executor("bil-plugin-group")
     private val main = Handler(Looper.getMainLooper())
 
-    fun importGroup(host: PluginModalHost, uri: Uri, onFinished: (changed: Boolean) -> Unit = {}) {
+    fun importGroup(host: PluginModalHost, uri: Uri, anchor: View? = null, onFinished: (changed: Boolean) -> Unit = {}) {
         val activity = host.activity
         val context = activity.applicationContext
         val cancelled = AtomicBoolean(false)
@@ -45,7 +46,7 @@ internal object PluginGroupTransfers {
             heldPreview = null
             if (!committing) finish(false)
         }
-        if (!review.show()) {
+        if (!review.show(anchor)) {
             finish(false)
             return
         }

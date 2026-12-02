@@ -62,6 +62,7 @@ internal object PluginInstallPreviewDialog {
         coverBounds: SettingsBackupMotionRect? = null,
         parentDialog: Dialog? = null,
         actionLabel: String? = null,
+        anchor: View? = null,
         actionDescription: String? = null
     ) {
         val lang = strings(host.activity)
@@ -87,7 +88,8 @@ internal object PluginInstallPreviewDialog {
             onConfirm = onConfirm,
             onCancel = onCancel,
             coverBounds = coverBounds,
-            parentDialog = parentDialog
+            parentDialog = parentDialog,
+            anchor = anchor
         )
     }
 
@@ -474,7 +476,8 @@ internal object PluginInstallPreviewDialog {
         onConfirm: () -> Unit,
         onCancel: () -> Unit,
         coverBounds: SettingsBackupMotionRect? = null,
-        parentDialog: Dialog? = null
+        parentDialog: Dialog? = null,
+        anchor: View? = null
     ) {
         val activity = host.activity
         if (activity.isFinishing || activity.isDestroyed) {
@@ -533,6 +536,7 @@ internal object PluginInstallPreviewDialog {
         host.presentModal(
             dialog = dialog,
             container = container,
+            anchor = anchor,
             coverBounds = coverBounds,
             onDismissCleanup = {
                 if (host.currentActiveDialog() === dialog) {
