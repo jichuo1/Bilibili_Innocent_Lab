@@ -29,6 +29,9 @@ import androidx.test.espresso.action.ViewActions.replaceText
 import androidx.test.espresso.action.ViewActions.scrollTo
 import androidx.test.espresso.assertion.ViewAssertions.matches
 import androidx.test.espresso.matcher.RootMatchers.isDialog
+import androidx.test.espresso.matcher.RootMatchers.withDecorView
+import androidx.test.espresso.matcher.ViewMatchers.hasDescendant
+import androidx.test.espresso.matcher.ViewMatchers.isEnabled
 import androidx.test.espresso.matcher.ViewMatchers.isChecked
 import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
 import androidx.test.espresso.matcher.ViewMatchers.isClickable
@@ -52,6 +55,9 @@ import com.Bilibili_Innocent_Lab.xposedmodule.settings.remote.RemoteHookConfigCo
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.terms.UserTermsConsentStore
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.terms.UserTermsDecision
 import com.bilab.plugin.api.model.PluginPermission
+import org.hamcrest.Description
+import org.hamcrest.Matcher
+import org.hamcrest.TypeSafeMatcher
 import org.hamcrest.Matchers.allOf
 import org.hamcrest.Matchers.equalTo
 import org.hamcrest.Matchers.not
@@ -224,8 +230,7 @@ class PluginGroupLayoutInstrumentedTest {
                 click(uninstall)
                 true
             }
-            onView(allOf(withText(uninstallLabel), isClickable())).inRoot(isDialog())
-                .perform(espressoClick())
+            dialogView(allOf(withText(uninstallLabel), isClickable())).perform(settledPanelClick)
             waitFor("Group uninstall did not remove only its current member") {
                 repo.exportIndexDocument().entries.map { it.pluginId } == listOf(ids.first()) &&
                     groups.readGroups().all { it.pluginIds.isEmpty() }
@@ -270,31 +275,31 @@ class PluginGroupLayoutInstrumentedTest {
                     waitFor("The group installation review did not finish loading") {
                         runCatching { memberSwitch(ids.first()).check(matches(not(isChecked()))) }.isSuccess
                     }
-                    onView(withText(memberCount)).inRoot(isDialog()).check(matches(isDisplayed()))
+                    dialogView(withText(memberCount)).check(matches(isDisplayed()))
                     val grantedLabels = ArrayList<View>()
-                    onView(withId(R.id.plugin_group_review)).inRoot(isDialog()).check { view, _ ->
+                    dialogView(withId(R.id.plugin_group_review)).check { view, _ ->
                         grantedLabels += descendants(checkNotNull(view)).filter(withText(permission)::matches).toList()
                     }
                     assertEquals(2, grantedLabels.size)
-                    onView(withId(R.id.plugin_group_enable_all)).inRoot(isDialog()).perform(espressoClick())
+                    dialogView(withId(R.id.plugin_group_enable_all)).perform(settledPanelClick)
                     ids.forEach { memberSwitch(it).check(matches(isChecked())) }
-                    onView(withId(R.id.plugin_group_disable_all)).inRoot(isDialog()).perform(espressoClick())
+                    dialogView(withId(R.id.plugin_group_disable_all)).perform(settledPanelClick)
                     ids.forEach { memberSwitch(it).check(matches(not(isChecked()))) }
-                    memberSwitch(ids.first()).perform(scrollTo(), espressoClick())
-                    onView(withText(memberCount)).inRoot(isDialog()).perform(scrollTo())
+                    memberSwitch(ids.first()).perform(scrollTo(), settledPanelClick)
+                    dialogView(withText(memberCount)).perform(scrollTo())
                     capture(context, "plugin-group-install.png")
-                    onView(withId(R.id.plugin_group_confirm_install)).inRoot(isDialog()).perform(espressoClick())
+                    dialogView(withId(R.id.plugin_group_confirm_install)).perform(settledPanelClick)
 
                     waitFor("The installed group was not committed") {
                         groups.readGroups().singleOrNull()?.pluginIds == ids
                     }
                     waitFor("The group installation report did not appear") {
                         runCatching {
-                            onView(withText(resultTitle)).inRoot(isDialog()).check(matches(isDisplayed()))
+                            dialogView(withText(resultTitle)).check(matches(isDisplayed()))
                         }.isSuccess
                     }
                     fixtures.forEach { (_, name) ->
-                        onView(withText(name)).inRoot(isDialog()).check(matches(isDisplayed()))
+                        dialogView(withText(name)).check(matches(isDisplayed()))
                     }
                     val byId = repo.exportIndexDocument().entries.associateBy { it.pluginId }
                     assertEquals(ids.toSet(), byId.keys)
@@ -322,21 +327,22 @@ class PluginGroupLayoutInstrumentedTest {
             step(scenario, "The group to edit did not appear") { root ->
                 val page = root.findViewById<View>(R.id.plugin_groups_content) ?: return@step false
                 val row = visibleText(page, groupName) ?: return@step false
+                if (!acceptsPanelTouch(row)) return@step false
                 click(row)
                 true
             }
-            fun renameButton() = onView(allOf(withText(R.string.plugin_groups_rename), isClickable())).inRoot(isDialog())
-            fun nameField() = onView(withHint(R.string.plugin_groups_name)).inRoot(isDialog())
-            renameButton().perform(espressoClick())
+            fun renameButton() = dialogView(allOf(withText(R.string.plugin_groups_rename), isClickable()))
+            fun nameField() = dialogView(withHint(R.string.plugin_groups_name)).perform(awaitSettledPanel)
+            renameButton().perform(settledPanelClick)
             nameField().check(matches(withText(groupName))).perform(closeSoftKeyboard())
             pressBack()
             waitFor("Back did not restore the underlying group menu") {
                 runCatching { renameButton().check(matches(isDisplayed())) }.isSuccess
             }
             assertEquals(groupName, groups.readGroups().single { it.id == group.id }.name)
-            renameButton().perform(espressoClick())
+            renameButton().perform(settledPanelClick)
             nameField().perform(replaceText(alternateGroupName), closeSoftKeyboard())
-            onView(allOf(withText(R.string.plugin_groups_save), isClickable())).inRoot(isDialog()).perform(espressoClick())
+            dialogView(allOf(withText(R.string.plugin_groups_save), isClickable())).perform(settledPanelClick)
             step(scenario, "The group list did not reflect the saved edit") { root ->
                 val page = root.findViewById<View>(R.id.plugin_groups_content) ?: return@step false
                 root.hasWindowFocus() && visibleText(page, alternateGroupName) != null
@@ -369,9 +375,9 @@ class PluginGroupLayoutInstrumentedTest {
         }
         ActivityScenario.launch(PluginManagerActivity::class.java).use { scenario ->
             openMemberMenu(scenario)
-            onView(allOf(withText(R.string.plugin_groups_create), isClickable())).inRoot(isDialog()).perform(settledPanelClick)
-            onView(withHint(R.string.plugin_groups_name)).inRoot(isDialog()).perform(replaceText(groupName), closeSoftKeyboard())
-            onView(allOf(withText(R.string.plugin_groups_save), isClickable())).inRoot(isDialog()).perform(settledPanelClick)
+            dialogView(allOf(withText(R.string.plugin_groups_create), isClickable())).perform(settledPanelClick)
+            dialogView(withHint(R.string.plugin_groups_name)).perform(awaitSettledPanel, replaceText(groupName), closeSoftKeyboard())
+            dialogView(allOf(withText(R.string.plugin_groups_save), isClickable())).perform(settledPanelClick)
             waitFor("Creating a destination did not move the member") {
                 groups.readGroups().singleOrNull()?.let { it.name == groupName && it.pluginIds == listOf(firstId) } == true
             }
@@ -382,7 +388,7 @@ class PluginGroupLayoutInstrumentedTest {
         assertTrue(groups.movePlugin(secondId, group.id))
         ActivityScenario.launch(PluginManagerActivity::class.java).use { scenario ->
             openMemberMenu(scenario)
-            onView(allOf(withText(R.string.plugin_groups_move_down), isClickable())).inRoot(isDialog()).perform(settledPanelClick)
+            dialogView(allOf(withText(R.string.plugin_groups_move_down), isClickable())).perform(settledPanelClick)
             step(scenario, "The move menu did not close after clicking Move down") { it.hasWindowFocus() }
             waitFor("The dismissed move action did not update the stored group") {
                 groups.readGroups().single().pluginIds != listOf(firstId, missingId, secondId)
@@ -392,12 +398,14 @@ class PluginGroupLayoutInstrumentedTest {
     }
 
     private fun acceptsPanelTouch(view: View): Boolean = view.hasWindowFocus() && view.isLaidOut &&
-        generateSequence(view) { it.parent as? View }.none { it is IconAnchoredMotionLayer && it.blockInteraction }
+        generateSequence(view) { it.parent as? View }.none {
+            (it is IconAnchoredMotionLayer && it.blockInteraction) ||
+                (it is BoundedModalContainer && (it.alpha != 1f || it.scaleX != 1f || it.scaleY != 1f))
+        }
 
-    private val settledPanelClick = object : ViewAction {
-        private val tap = espressoClick()
-        override fun getConstraints() = tap.constraints
-        override fun getDescription() = "Tap once after the anchored panel accepts touch"
+    private val awaitSettledPanel = object : ViewAction {
+        override fun getConstraints() = isEnabled()
+        override fun getDescription() = "Wait until the foreground panel accepts input"
         override fun perform(uiController: UiController, view: View) {
             val deadline = SystemClock.elapsedRealtime() + 12_000L
             while (!acceptsPanelTouch(view)) {
@@ -406,13 +414,32 @@ class PluginGroupLayoutInstrumentedTest {
                 }
                 uiController.loopMainThreadForAtLeast(16L)
             }
+        }
+    }
+
+    private val settledPanelClick = object : ViewAction {
+        private val tap = espressoClick()
+        override fun getConstraints() = isEnabled()
+        override fun getDescription() = "Tap once after the anchored panel accepts touch"
+        override fun perform(uiController: UiController, view: View) {
+            awaitSettledPanel.perform(uiController, view)
+            check(tap.constraints.matches(view)) { "The settled control is outside the tappable viewport" }
             tap.perform(uiController, view)
         }
     }
 
-    private fun memberSwitch(id: String) = onView(
+    private val focusedWindow = object : TypeSafeMatcher<View>() {
+        override fun matchesSafely(view: View) = view.hasWindowFocus()
+        override fun describeTo(description: Description) { description.appendText("window with input focus") }
+    }
+
+    private fun dialogView(target: Matcher<View>) = onView(target).inRoot(
+        allOf(isDialog(), withDecorView(allOf(focusedWindow, hasDescendant(target))))
+    )
+
+    private fun memberSwitch(id: String) = dialogView(
         allOf(withId(R.id.plugin_group_member_enabled), withTagValue(equalTo<Any>(id)))
-    ).inRoot(isDialog())
+    )
 
     private fun withEmptyStore(action: (Context, PluginRepository, PluginGroupStore) -> Unit) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
