@@ -245,6 +245,7 @@ internal object HostFeaturePlanAudit {
             })
         val directChecks = HostDirectFeatureAudit.collect(loader, direct, hostVersionCode, apk.takeIf { archiveRefresh }) { hostResources }
         report.put("direct_member_contracts", directChecks)
+        report.put("free_copy_title_proof", directChecks.getJSONObject("free_copy_title_enabled").getJSONObject("proof"))
         appendCapabilityInventory(report, rows, directChecks)
         report.put("semantic_transport_requests", semanticRequests.get())
         file.writeText(report.toString(2))

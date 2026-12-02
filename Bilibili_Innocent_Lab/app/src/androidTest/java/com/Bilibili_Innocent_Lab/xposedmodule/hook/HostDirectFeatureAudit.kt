@@ -103,12 +103,17 @@ internal object HostDirectFeatureAudit {
                     point.paramClassNames)?.toGenericString()
             }
         }
+        val titleProof = JSONObject().apply {
+            for (step in listOf("layout", "title_id", "arrow_id", "title_node", "arrow_node",
+                "same_parent", "widget_class", "text_setter")) put(step, false)
+        }
         checkMembers("free_copy_title_enabled", "archived-title-layout-and-text-member") {
             val resources = hostResources()
             val pkg = "tv.danmaku.bili"
             val layout = resources.getIdentifier("theseus_module_ugc_headline_layout", "layout", pkg)
             val title = resources.getIdentifier(TitleFreeCopyPolicy.VIEW_ID_NAME, "id", pkg)
             val arrow = resources.getIdentifier(TitleFreeCopyPolicy.ARROW_ID_NAME, "id", pkg)
+            titleProof.put("layout", layout != 0).put("title_id", title != 0).put("arrow_id", arrow != 0)
             check(layout != 0 && title != 0 && arrow != 0)
             val parents = mutableMapOf<Int, Int>()
             val arrows = mutableSetOf<Int>()
@@ -119,22 +124,28 @@ internal object HostDirectFeatureAudit {
                     if (xml.eventType != XmlPullParser.START_TAG) continue
                     val parent = parents[xml.depth - 1] ?: 0
                     parents[xml.depth] = ++sequence
-                    when (xml.getIdAttributeResourceValue(0)) {
+                    when (xml.getAttributeResourceValue("http://schemas.android.com/apk/res/android", "id", 0)) {
                         title -> titles += parent to (xml.getAttributeValue(null, "class") ?: xml.name)
                         arrow -> arrows += parent
                     }
                 }
             }
+            titleProof.put("title_node", titles.size == 1).put("arrow_node", arrows.isNotEmpty())
             val (parent, widgetName) = titles.single()
+            titleProof.put("same_parent", parent in arrows)
             val widget = requireNotNull(Lookup.classOrNull(loader, widgetName))
             val chain = generateSequence(widget) { it.superclass }.toList()
+            titleProof.put("widget_class", TextView::class.java.isAssignableFrom(widget) &&
+                chain.any { it.name in TitleFreeCopyPolicy.WIDGET_CLASS_NAMES })
             check(TitleFreeCopyPolicy.isTitleWidget(true, chain.map { it.name }, parent in arrows))
             val owner = chain.first { it.name in TitleFreeCopyPolicy.WIDGET_CLASS_NAMES }
             val setter = requireNotNull(registry.resolveExact("audit.free_copy.title.text", owner, "setText",
                 CharSequence::class.java, TextView.BufferType::class.java))
             check(setter.returnType == Void.TYPE && !Modifier.isStatic(setter.modifiers))
+            titleProof.put("text_setter", true)
             listOf(setter.toGenericString())
         }
+        results.getJSONObject("free_copy_title_enabled").put("proof", titleProof)
         checkMembers("free_copy_description_enabled", "direct-hook-members") {
             val view = requireNotNull(Lookup.classOrNull(loader,
                 "tv.danmaku.bili.videopage.common.widget.view.ExpandableTextView"))
