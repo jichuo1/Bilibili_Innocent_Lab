@@ -3684,12 +3684,7 @@ object VersionAdapter {
         val homeComponents = sync(PointFamily.HOME_COMPONENTS, previous?.homeComponents) { locateHomeComponents(loader) }
         val mineComponents = sync(PointFamily.MINE_COMPONENTS, previous?.mineComponents) { locateMineComponents(loader, mine) }
         val mineAccountMine = sync(PointFamily.MINE_ACCOUNT_MINE, previous?.mineAccountMine) {
-            directMineAccount ?: if (mineMenuPlanned) {
-                val matches = dexAssist?.result(DexAssistQuery.MINE_MODULE_MENU_BUILDER) as? DexAssistResult.Candidates
-                matches?.methods?.mapNotNull { candidate ->
-                    MineAndHomeUiLocator.locateMineAccountMinePoints(loader, candidate.toHookPoint())
-                }?.distinct()?.singleOrNull()
-            } else null
+            locateMineAccountMinePoints(loader, directMineAccount, dexAssist.takeIf { mineMenuPlanned })
         }
         val storyFeed = sync(PointFamily.STORY_FEED, previous?.storyFeed) { locateStoryFeed(loader) }
         val bottomBar = sync(PointFamily.BOTTOM_BAR, previous?.bottomBar) { locateBottomBar(loader) }
@@ -5272,6 +5267,16 @@ object VersionAdapter {
      */
     fun locateMineAccountMinePoints(loader: ClassLoader): MineAccountMinePoints? =
         MineAndHomeUiLocator.locateMineAccountMinePoints(loader)
+
+    private fun locateMineAccountMinePoints(
+        loader: ClassLoader, direct: MineAccountMinePoints?, session: DexAssistSession?
+    ): MineAccountMinePoints? {
+        if (direct != null) return direct
+        val matches = session?.result(DexAssistQuery.MINE_MODULE_MENU_BUILDER) as? DexAssistResult.Candidates ?: return null
+        return matches.methods.mapNotNull { candidate ->
+            MineAndHomeUiLocator.locateMineAccountMinePoints(loader, candidate.toHookPoint())
+        }.distinct().singleOrNull()
+    }
 
     /**
      * “我的”页保留 MenuGroup(V2) 公开 getter 边界，同时保留可验证的旧菜单构建字段链。

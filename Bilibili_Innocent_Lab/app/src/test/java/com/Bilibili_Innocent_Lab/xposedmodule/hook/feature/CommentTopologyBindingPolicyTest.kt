@@ -779,16 +779,18 @@ private class DetailUnitedPresentationPurifyPolicyCases {
         assertSame(input, cleaner.removeSpecialTopicCells(input))
     }
 
-    fun `model cleaners fail closed when future models gain an unaccounted field`() {
-        data class HeadlineWithList(val content: String, val label: FakeHeadlineLabel?, val items: List<Any>)
-        val cleaner = requireNotNull(HeadlineBadgeModelCleaner.resolve(HeadlineWithList::class.java))
+    fun `headline cleaner preserves additional items and ordinary badges`() {
+        val cleaner = requireNotNull(HeadlineBadgeModelCleaner.resolve(FakeHeadlineWithList::class.java))
         val items = listOf(Any())
-        val input = HeadlineWithList("title", FakeHeadlineLabel(uri = "bilibili://search?keyword=topic"), items)
-        val result = cleaner.removeHotSearchBadge(input) as HeadlineWithList
+        val input = FakeHeadlineWithList("title", FakeHeadlineLabel(uri = "bilibili://search?keyword=topic"), items)
+        val result = cleaner.removeHotSearchBadge(input) as FakeHeadlineWithList
         assertEquals("title", result.content)
         assertSame(items, result.items)
         assertNull(result.label)
         assertNull(cleaner.removeHotSearchBadge(input.copy(label = FakeHeadlineLabel(uri = "bilibili://video/1"))))
+    }
+
+    fun `model cleaners fail closed when future models gain an unaccounted field`() {
         assertNull(HeadlineBadgeModelCleaner.resolve(ExpandedFakeHeadline::class.java))
         assertNull(HeadlineBadgeModelCleaner.resolve(HeadlineWithExpandedFakeLabel::class.java))
         assertNull(SpecialTopicTagsModelCleaner.resolve(ExpandedFakeTagsData::class.java))
@@ -806,6 +808,7 @@ private class DetailUnitedPresentationPurifyPolicyCases {
         val reportMap: Map<String, String> = emptyMap()
     )
     private data class FakeHeadline(val content: String, val label: FakeHeadlineLabel?)
+    private data class FakeHeadlineWithList(val content: String, val label: FakeHeadlineLabel?, val items: List<Any>)
     private data class ExpandedFakeHeadline(
         val content: String,
         val label: FakeHeadlineLabel?,
@@ -853,6 +856,7 @@ private class DetailUnitedPresentationPurifyPolicyCases {
         runIsolated { s -> s.`all topic cells disable refresh so TagsService creates no empty component`() }
         runIsolated { s -> s.`special topic cleaner returns the original instance when nothing matches`() }
         runIsolated { s -> s.`model cleaners fail closed when future models gain an unaccounted field`() }
+        runIsolated { s -> s.`headline cleaner preserves additional items and ordinary badges`() }
     }
 }
 

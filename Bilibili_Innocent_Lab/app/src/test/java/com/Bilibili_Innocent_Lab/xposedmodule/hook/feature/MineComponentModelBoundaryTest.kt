@@ -283,10 +283,13 @@ class MineComponentModelBoundaryTest {
 
     class TemplateAccountMine(@JvmField val sectionListV2: List<Any> = emptyList())
     class TemplateMenuItem
-    open class TemplateRecyclerAdapter
+    open class TemplateRecyclerAdapter {
+        @JvmField var refreshCount = 0
+        fun notifyDataSetChanged() { refreshCount++ }
+    }
     class TemplateQ3Adapter : TemplateRecyclerAdapter()
     class TemplateMineFragment(
-        @JvmField val z9List: List<Any> = emptyList(),
+        @JvmField val z9List: MutableList<Any> = mutableListOf(),
         @JvmField val q3Adapter: TemplateQ3Adapter = TemplateQ3Adapter()
     ) {
         fun m1(a: TemplateAccountMine) = Unit
@@ -294,7 +297,13 @@ class MineComponentModelBoundaryTest {
         fun m3(a: TemplateAccountMine) = Unit
         fun m4(a: TemplateAccountMine) = Unit
         fun m5(a: TemplateAccountMine) = Unit
-        fun wg(a: TemplateAccountMine, refresh: Boolean) = Unit
+        fun wg(a: TemplateAccountMine, refresh: Boolean) {
+            if (refresh) {
+                for (item in a.sectionListV2) z9List.add(item)
+                val adapter: TemplateRecyclerAdapter = q3Adapter
+                adapter.notifyDataSetChanged()
+            }
+        }
         class InnerClick {
             fun customClick(item: TemplateMenuItem) = Unit
         }
@@ -313,7 +322,8 @@ class MineComponentModelBoundaryTest {
                 clickName to TemplateMineFragment.InnerClick::class.java,
                 accountName to TemplateAccountMine::class.java,
                 itemName to TemplateMenuItem::class.java,
-                adapterName to TemplateQ3Adapter::class.java
+                adapterName to TemplateQ3Adapter::class.java,
+                "androidx.recyclerview.widget.RecyclerView\$Adapter" to TemplateRecyclerAdapter::class.java
             ),
             replacements = mapOf(
                 TemplateMineFragment.InnerClick::class.java.name.replace('.', '/') to clickName.replace('.', '/'),
@@ -324,7 +334,23 @@ class MineComponentModelBoundaryTest {
                 TemplateRecyclerAdapter::class.java.name.replace('.', '/') to "androidx/recyclerview/widget/RecyclerView\$Adapter"
             )
         )
-        val entry = requireNotNull(VersionAdapter.locateMineEntry(loader, allowModuleInstance = true))
+        assertNull(VersionAdapter.locateMineEntry(loader, allowModuleInstance = true))
+        val fragment = loader.loadClass(fragName)
+        val account = loader.loadClass(accountName)
+        val menu = listOf("fixture menu")
+        val input = account.getConstructor(List::class.java).newInstance(menu)
+        // Only test-fixture methods are executed. The APK audit checks the same two effects in DEX.
+        val builder = fragment.declaredMethods.filter { method ->
+            method.returnType == Void.TYPE && (method.parameterTypes.contentEquals(arrayOf(account)) ||
+                method.parameterTypes.contentEquals(arrayOf(account, Boolean::class.javaPrimitiveType)))
+        }.single { method ->
+            val target = fragment.getConstructor().newInstance()
+            if (method.parameterCount == 1) method.invoke(target, input) else method.invoke(target, input, true)
+            val adapter = fragment.getField("q3Adapter").get(target)
+            fragment.getField("z9List").get(target) == menu && adapter.javaClass.getField("refreshCount").getInt(adapter) == 1
+        }
+        val verified = VersionAdapter.HookPoint(fragName, builder.name, builder.parameterTypes.map { it.name })
+        val entry = requireNotNull(VersionAdapter.locateMineEntry(loader, allowModuleInstance = true, verifiedModuleBuild = verified))
         val build = entry.buildMethods.single()
         assertEquals("wg", build.methodName)
         assertEquals(listOf(accountName, "boolean"), build.paramClassNames)
