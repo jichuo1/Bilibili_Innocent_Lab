@@ -20,11 +20,6 @@
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
 
--assumenosideeffects class kotlin.jvm.internal.Intrinsics {
-    public static *** throwUninitializedProperty(...);
-    public static *** throwUninitializedPropertyAccessException(...);
-}
-
 -dontwarn io.github.libxposed.annotation.**
 # 弹幕 wire 内核的 JNI 导出同样依赖精确类名/方法名拼写（漏 keep 的失败是运行期静默回退）。
 -keep class com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.danmakuwire.DanmakuWireNative { *; }
