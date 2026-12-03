@@ -1,6 +1,7 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.diagnostics
 
 import com.Bilibili_Innocent_Lab.xposedmodule.R
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerLandscapeElement
 
 /** Build-time capability directory. Setting IDs are metadata, never setting values. */
 internal data class DiagnosticCapabilityDefinition(
@@ -420,7 +421,7 @@ internal object DiagnosticCapabilityCatalog {
         "free_copy_comment_enabled",
         "free_copy_description_enabled",
         "free_copy_title_enabled"
-    )
+    ) + PlayerLandscapeElement.entries.map { it.capabilityId }
     fun explicitRuntimeSupport(id: String): Int = when {
         id in verifiedRuntimeIds -> 2
         id.startsWith("player_interactive_") -> 1

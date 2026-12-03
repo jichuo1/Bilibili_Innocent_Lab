@@ -290,6 +290,9 @@ class DiagnosticCapabilityCatalogTest {
             val s = DiagnosticCapabilityCatalogTest()
             block(s)
         }
+        val landscape = DiagnosticCapabilityCatalog.childrenOf("player_landscape_elements")
+        assertEquals(10, landscape.size)
+        landscape.forEach { assertEquals(2, DiagnosticCapabilityCatalog.runtimeSupport(it.id)) }
         runIsolated { s -> s.`host predictive back is an independent v44 compatibility capability`() }
         runIsolated { s -> s.`system environment leaves are independent v43 compatibility capabilities under system_environment_detection`() }
         runIsolated { s -> s.`frame forced mode option has an independent catalog leaf covering both settings`() }
