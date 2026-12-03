@@ -21,7 +21,6 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.VersionAdapter.StoryFeedPoint
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.HomeTabResourceAdapter
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.KotlinDefaultWordsLocator
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.locators.LocatorReflectUtils.hasSuperclassNamed
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.locators.LocatorReflectUtils.implementsInterfaceNamed
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.locators.LocatorReflectUtils.rawClassOrNull
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.locators.LocatorReflectUtils.toHookPoint
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
@@ -188,13 +187,15 @@ internal object MineAndHomeUiLocator {
     /**
      * 结构化定位“我的”页 VIP 卡片。8.90.2、9.1.0 与 9.9.0 的混淆字段名不同，
      * 但 Fragment 持有唯一 MineVipModuleManager、管理器持有唯一 ViewBinding，且
-     * ViewBinding 暴露无参 getRoot。只在适配期扫描并缓存精确成员描述。
+     * 保留绑定类的具体 getRoot 供插件观察，兼容 R8 仅保留 getRoot 桥接名的宿主。
      */
     internal fun locateMineVip(loader: ClassLoader): MineVipPoint? = runCatching {
         val fragment = KavaMemberLookup.classOrNull(loader, MINE_FRAGMENT_CLASS)
             ?: return@runCatching null
         val manager = KavaMemberLookup.classOrNull(loader, MINE_VIP_MANAGER_CLASS)
             ?: return@runCatching null
+        val viewBinding = KavaMemberLookup.classOrNull(loader, "androidx.viewbinding.ViewBinding")
+            ?.takeIf { it.isInterface } ?: return@runCatching null
         val onResume = KavaMemberLookup.declaredMethods(fragment, makeAccessible = true) {
             !it.isStatic && it.name == "onResume" && it.parameterCount == 0 &&
                 it.returnType == Void.TYPE
@@ -203,16 +204,14 @@ internal object MineAndHomeUiLocator {
             !it.isStatic && it.type isSubclassOf manager
         }.singleOrNull() ?: return@runCatching null
         val bindingField = KavaMemberLookup.declaredFields(manager, makeAccessible = true) {
-            !it.isStatic &&
-                it.type.implementsInterfaceNamed("androidx.viewbinding.ViewBinding")
+            !it.isStatic && viewBinding.isAssignableFrom(it.type)
         }.singleOrNull() ?: return@runCatching null
-        val rootGetter = KavaMemberLookup.declaredMethods(
-            bindingField.type,
-            makeAccessible = true
-        ) {
-            !it.isStatic && !it.isBridge && it.name == "getRoot" &&
-                it.parameterCount == 0 && it.returnType isSubclassOf classOf<View>()
-        }.singleOrNull() ?: return@runCatching null
+        val rootGetters = KavaMemberLookup.declaredMethods(bindingField.type, makeAccessible = true) {
+            !it.isStatic && !it.isAbstract && it.name == "getRoot" && it.parameterCount == 0 &&
+                it.returnType isSubclassOf classOf<View>()
+        }
+        val rootGetter = rootGetters.filterNot(Method::isBridge).ifEmpty { rootGetters }
+            .singleOrNull() ?: return@runCatching null
 
         MineVipPoint(
             onResume = onResume.toHookPoint().copy(viewField = managerField.name),

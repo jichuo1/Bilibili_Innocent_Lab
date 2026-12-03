@@ -2,6 +2,7 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
 
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostComposeHiddenLayout
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup as Lookup
+import io.github.jichuo1.meguviz.hook.api.ParameterAccess
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 import java.util.concurrent.atomic.AtomicBoolean
@@ -37,9 +38,10 @@ internal object MineVipComposeHooks {
         }
         val layout = if (keepSpace) HostComposeHiddenLayout.resolve(loader, ::applied) ?: return false else null
         val modifierIndex = method.parameterTypes.indexOfFirst { it.name == MODIFIER }
-        return runCatching {
+        val access = if (keepSpace) ParameterAccess.MUTABLE_ARGS else ParameterAccess.NO_ARGS
+        val installed = runCatching {
             environment.registrar.exact("mine.vip.compose", method.declaringClass, method.name, *method.parameterTypes) {
-                before {
+                before(access) {
                     if (observed.compareAndSet(false, true)) environment.reportRuntimeEvidence(
                         MineVipFeatureInstaller.ID, FeatureRuntimeStage.OBSERVED)
                     if (layout == null) { result = null; applied() }
@@ -60,5 +62,11 @@ internal object MineVipComposeHooks {
                 }
             }
         }.onFailure { environment.logError("mine_vip_compose_error", "[BIL] 我的页会员 Compose 边界注册失败: $it") }.isSuccess
+        if (installed) {
+            val data = !keepSpace && MineVipDataHooks.installCompose(environment, method)
+            val exposure = MineVipExposureHooks.installCompose(environment, method)
+            environment.reportStatus("mine_vip_compose_boundaries", "data=$data,exposure=$exposure")
+        }
+        return installed
     }
 }

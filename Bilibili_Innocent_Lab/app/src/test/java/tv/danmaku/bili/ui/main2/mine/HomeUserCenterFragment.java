@@ -1,11 +1,20 @@
 package tv.danmaku.bili.ui.main2.mine;
 
+import android.os.Bundle;
+import android.view.View;
 import tv.danmaku.bili.ui.main2.mine.modularvip.MineVipModuleManager;
 import tv.danmaku.bili.ui.main2.api.AccountMine;
 
 public final class HomeUserCenterFragment {
     @SuppressWarnings("unused")
-    private MineVipModuleManager vipManager;
+    private final MineVipModuleManager vipManager = new MineVipModuleManager();
+
+    public MineVipModuleManager vipManager() {
+        return vipManager;
+    }
+
+    public void onViewCreated(View view, Bundle state) {
+    }
 
     public void onResume() {
     }

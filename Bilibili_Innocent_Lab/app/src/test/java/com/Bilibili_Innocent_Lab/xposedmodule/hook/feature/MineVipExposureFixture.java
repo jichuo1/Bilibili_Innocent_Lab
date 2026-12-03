@@ -1,0 +1,50 @@
+package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature;
+
+import kotlin.coroutines.Continuation;
+import kotlin.coroutines.jvm.internal.SuspendLambda;
+
+public final class MineVipExposureFixture {
+    public static final class reportLatencyExposure$1 extends SuspendLambda {
+        public int label;
+
+        public reportLatencyExposure$1(MineVipExposureFixture owner, Continuation<?> continuation) {
+            super(2, null);
+        }
+
+        @Override public Object invokeSuspend(Object value) { return value; }
+    }
+
+    public static final class reportExposure$1 extends SuspendLambda {
+        public int label;
+
+        public reportExposure$1(Object owner, Continuation<?> continuation) {
+            super(2, null);
+        }
+
+        @Override public Object invokeSuspend(Object value) { return value; }
+    }
+
+    public static final class CardModel {}
+
+    public static final class renderEnums$2 {
+        private final MineVipExposureFixture this$0;
+        private final CardModel $model;
+
+        public renderEnums$2(MineVipExposureFixture owner, CardModel model) {
+            this$0 = owner;
+            $model = model;
+        }
+    }
+
+    public static final class renderEnums$2$3$1 extends SuspendLambda {
+        private final CardModel $model;
+        public int label;
+
+        public renderEnums$2$3$1(CardModel model, Continuation<?> continuation) {
+            super(2, null);
+            $model = model;
+        }
+
+        @Override public Object invokeSuspend(Object value) { return value; }
+    }
+}

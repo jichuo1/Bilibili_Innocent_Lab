@@ -1359,11 +1359,14 @@ class VersionAdapterTest {
     }
 
     fun `locates mine vip through manager and view binding structure`() {
+        val binding = Class.forName("tv.danmaku.bili.ui.main2.mine.modularvip.TestVipBinding")
+        assertTrue(binding.declaredMethods.single { it.name == "getRoot" }.isBridge)
         val point = VersionAdapter.locateMineVip(requireNotNull(javaClass.classLoader))
 
         assertEquals("onResume", point?.onResume?.methodName)
         assertEquals("vipManager", point?.onResume?.viewField)
         assertEquals("stableBinding", point?.bindingField)
+        assertEquals(binding.name, point?.rootGetter?.className)
         assertEquals("getRoot", point?.rootGetter?.methodName)
         assertEquals(emptyList<String>(), point?.rootGetter?.paramClassNames)
     }

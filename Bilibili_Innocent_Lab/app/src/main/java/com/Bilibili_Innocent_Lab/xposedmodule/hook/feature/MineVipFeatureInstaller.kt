@@ -1,8 +1,10 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
 
+import android.os.Bundle
 import android.view.View
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.VersionAdapter
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
+import io.github.jichuo1.meguviz.hook.api.ParameterAccess
 
 /** “我的”页净化：原生卡片与 V2/V3 Compose 卡片分别处理。 */
 internal class MineVipFeatureInstaller(
@@ -63,25 +65,32 @@ internal class MineVipFeatureInstaller(
         ) ?: return missing(environment, "missing-root-getter")
 
         val visibility = MineVipVisibility(environment, keepSpace)
+        fun hideCard(fragment: Any?) {
+            runCatching {
+                val manager = managerField.get(fragment) ?: return@runCatching
+                val binding = bindingField.get(manager) ?: return@runCatching
+                val root = rootGetter.invoke(binding) as? View ?: return@runCatching
+                visibility.hide(root)
+            }.onFailure { throwable ->
+                environment.logError("mine_vip_hide_err", "[BIL] 隐藏“我的”页会员卡片失败: $throwable")
+            }
+        }
+
         return runCatching {
             environment.registrar.adapted("mine.vip.on_resume", adapted.onResume) {
-                after {
-                    if (hasThrowable) return@after
-                    runCatching {
-                        val fragment = instance
-                        val manager = managerField.get(fragment) ?: return@runCatching
-                        val binding = bindingField.get(manager) ?: return@runCatching
-                        val root = rootGetter.invoke(binding) as? View ?: return@runCatching
-                        visibility.hide(root)
-                    }.onFailure { throwable ->
-                        environment.logError(
-                            "mine_vip_hide_err",
-                            "[BIL] 隐藏“我的”页会员卡片失败: $throwable"
-                        )
-                    }
-                }
+                after { if (!hasThrowable) hideCard(instance) }
             }
-            environment.reportStatus(CHANNEL_STATUS, "success")
+            val viewCreated = runCatching {
+                environment.registrar.exact(
+                    "mine.vip.on_view_created", managerField.declaringClass, "onViewCreated",
+                    View::class.java, Bundle::class.java
+                ) {
+                    after(ParameterAccess.NO_ARGS) { if (!hasThrowable) hideCard(instance) }
+                }
+            }.isSuccess
+            val data = !keepSpace && MineVipDataHooks.installLegacy(environment, managerField.type)
+            val exposure = MineVipExposureHooks.installLegacy(environment, managerField.type)
+            environment.reportStatus("mine_vip_legacy_boundaries", "view-created=$viewCreated,data=$data,exposure=$exposure")
             environment.logInfo(
                 "mine_vip_ok",
                 "[BIL] “我的”页会员卡片净化已安装，keepSpace=$keepSpace"

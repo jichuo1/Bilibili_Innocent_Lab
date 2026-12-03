@@ -4752,7 +4752,7 @@ object VersionAdapter {
     /**
      * 结构化定位“我的”页 VIP 卡片。8.90.2、9.1.0 与 9.9.0 的混淆字段名不同，
      * 但 Fragment 持有唯一 MineVipModuleManager、管理器持有唯一 ViewBinding，且
-     * ViewBinding 暴露无参 getRoot。只在适配期扫描并缓存精确成员描述。
+     * 根视图通过宿主 ViewBinding 的具体 getRoot 获取，兼容混淆后的协变返回值桥接。
      */
     fun locateMineVip(loader: ClassLoader): MineVipPoint? =
         MineAndHomeUiLocator.locateMineVip(loader)

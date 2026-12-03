@@ -118,7 +118,8 @@ internal object VersionAdapterContract {
         "detail_relate" to 1,
         // 重新发现页面持有的关注流绘制器和带独立布尔参数的 OGV 双列单卡。
         "follow_page" to 3,
-        "mine" to 1,
+        // 旧版会员卡根视图兼容仅有 getRoot 桥接方法的 ViewBinding，重查缓存中的缺失点。
+        "mine" to 2,
         "splash" to 1,
         "kmp_wire" to 0,
         "privacy_compat" to 0
