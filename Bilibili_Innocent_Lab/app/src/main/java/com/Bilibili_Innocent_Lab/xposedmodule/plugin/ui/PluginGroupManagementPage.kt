@@ -826,7 +826,7 @@ internal class PluginGroupManagementPage(
             .filter { it.group != null }.indexOfFirst { it.group?.id == id }
         override fun getItemCount() = rows.size
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = Holder()
-        override fun onBindViewHolder(holder: Holder, position: Int) = holder.bind(rows[position])
+        override fun onBindViewHolder(holder: Holder, position: Int) = holder.bind(rows[position], position)
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -912,7 +912,7 @@ internal class PluginGroupManagementPage(
             return adapter.row(bindingAdapterPosition)?.key
         }
 
-        fun bind(row: Row) {
+        fun bind(row: Row, position: Int) {
             val group = row as? Row.Group
             val member = (row as? Row.Member)?.member
             val isGroup = group != null
@@ -933,7 +933,7 @@ internal class PluginGroupManagementPage(
             ViewCompat.setScreenReaderFocusable(rowView, true)
             val params = (rowView.layoutParams as RecyclerView.LayoutParams).apply {
                 marginStart = if (isGroup) 0 else dp(12)
-                topMargin = if (isGroup && bindingAdapterPosition > 0) dp(10) else dp(6)
+                topMargin = if (isGroup && position > 0) dp(10) else dp(6)
             }
             rowView.layoutParams = params
             rowView.setPaddingRelative(dp(14), dp(8), dp(6), dp(8))
