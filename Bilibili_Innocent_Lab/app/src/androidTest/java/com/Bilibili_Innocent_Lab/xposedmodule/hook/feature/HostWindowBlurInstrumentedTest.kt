@@ -2,8 +2,12 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
 
 import android.app.Dialog
 import android.os.Bundle
+import android.view.Gravity
+import android.view.View
 import android.view.WindowManager.LayoutParams
+import android.widget.PopupWindow
 import android.widget.TextView
+import androidx.annotation.RequiresApi
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
@@ -15,8 +19,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.function.Consumer
 
 @SdkSuppress(minSdkVersion = 31)
+@RequiresApi(31)
 @RunWith(AndroidJUnit4::class)
 class HostWindowBlurInstrumentedTest {
     @Test fun restoresOnlyItsOwnWindowAttributes() {
@@ -50,7 +56,7 @@ class HostWindowBlurInstrumentedTest {
             lateinit var windows: HostWindowBlur
             val hits = mutableListOf<FeatureRuntimeStage>()
             scenario.onActivity { activity ->
-                windows = HostWindowBlur(activity.packageName, hits::add)
+                windows = HostWindowBlur(activity.packageName) { hits.add(it) }
                 dialog = Dialog(activity).apply {
                     setContentView(TextView(activity).apply { text = "Dialog" })
                     val window = requireNotNull(this.window)
@@ -81,6 +87,59 @@ class HostWindowBlurInstrumentedTest {
                 assertFalse(window.attributes.flags and LayoutParams.FLAG_SECURE == 0)
                 assertEquals(1, hits.count { it == FeatureRuntimeStage.OBSERVED })
                 dialog.dismiss()
+            }
+        }
+    }
+
+    @Test fun popupTracksChangesAndIgnoresQueuedSignalsFromPreviousShow() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var popup: PopupWindow
+            lateinit var windows: HostWindowBlur
+            lateinit var anchor: View
+            val callbacks = mutableListOf<Consumer<Boolean>>()
+            var removed = 0
+            val stages = mutableListOf<FeatureRuntimeStage>()
+            fun params() = requireNotNull(popup.contentView).rootView.layoutParams as LayoutParams
+            scenario.onActivity { activity ->
+                anchor = activity.window.decorView
+                windows = HostWindowBlur(activity.packageName, { _, _, callback ->
+                    callbacks.add(callback)
+                    val unregister: () -> Unit = { removed++ }
+                    unregister
+                }) { stages.add(it) }
+                popup = PopupWindow(TextView(activity), 80, 80, true).apply {
+                    animationStyle = 0
+                    showAsDropDown(anchor)
+                }
+                windows.popup(popup, anchor)
+                windows.popup(popup, anchor)
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity {
+                val listener = callbacks.single()
+                val original = params()
+                listener.accept(true)
+                assertTrue(params().blurBehindRadius > 0)
+                assertTrue(params().flags and LayoutParams.FLAG_BLUR_BEHIND != 0)
+                assertEquals(1, stages.count { it == FeatureRuntimeStage.APPLIED })
+                listener.accept(false)
+                assertEquals(original.flags, params().flags)
+                assertEquals(original.blurBehindRadius, params().blurBehindRadius)
+                popup.dismiss()
+                assertEquals(1, removed)
+                popup.showAtLocation(anchor, Gravity.CENTER, 0, 0)
+                windows.popup(popup, anchor)
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity {
+                assertEquals(2, callbacks.size)
+                callbacks.first().accept(true)
+                assertEquals(0, params().flags and LayoutParams.FLAG_BLUR_BEHIND)
+                callbacks.last().accept(true)
+                assertEquals(2, stages.count { it == FeatureRuntimeStage.APPLIED })
+                popup.dismiss()
+                assertEquals(2, removed)
             }
         }
     }

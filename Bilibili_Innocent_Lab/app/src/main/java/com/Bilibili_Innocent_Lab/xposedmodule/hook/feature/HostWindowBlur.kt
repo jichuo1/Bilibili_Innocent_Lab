@@ -16,6 +16,12 @@ import java.util.function.Consumer
 @RequiresApi(31)
 internal class HostWindowBlur(
     private val packageName: String,
+    private val observeSystemBlur: (View, WindowManager, Consumer<Boolean>) -> (() -> Unit) =
+        { view, manager, listener ->
+            manager.addCrossWindowBlurEnabledListener(view.context.mainExecutor, listener)
+            val unregister = { manager.removeCrossWindowBlurEnabledListener(listener) }
+            unregister
+        },
     private val report: (FeatureRuntimeStage) -> Unit
 ) {
     private val watched = WeakHashMap<View, Boolean>()
@@ -24,7 +30,8 @@ internal class HostWindowBlur(
         if (window.context.packageName != packageName || Looper.myLooper() != Looper.getMainLooper()) return
         val p = window.attributes
         if (!window.isFloating && p.flags and LayoutParams.FLAG_DIM_BEHIND == 0) return
-        bind(window.decorView, window.windowManager, { window.attributes }) { params, detaching ->
+        val manager = window.windowManager ?: return
+        bind(window.decorView, manager, { window.attributes }) { params, detaching ->
             // Keep a reusable Dialog's attributes clean without relayout during removeView.
             if (detaching) window.attributes.copyFrom(params) else window.attributes = params
         }
@@ -60,6 +67,7 @@ internal class HostWindowBlur(
         report(FeatureRuntimeStage.OBSERVED)
         val binding = object : View.OnAttachStateChangeListener, Consumer<Boolean> {
             private var listening = false
+            private var unregister: (() -> Unit)? = null
 
             private fun update(enabled: Boolean, detaching: Boolean = false) {
                 val current = read() ?: return
@@ -78,7 +86,7 @@ internal class HostWindowBlur(
                 if (!listening) {
                     listening = true
                     // The platform delivers the current state upon registration, then each system change.
-                    manager.addCrossWindowBlurEnabledListener(v.context.mainExecutor, this)
+                    unregister = observeSystemBlur(v, manager, this)
                 }
             }
 
@@ -88,8 +96,9 @@ internal class HostWindowBlur(
                 if (listening) {
                     listening = false
                     HostThreadGuard.run("host_window_blur.unregister") {
-                        manager.removeCrossWindowBlurEnabledListener(this)
+                        unregister?.invoke()
                     }
+                    unregister = null
                 }
                 HostThreadGuard.run("host_window_blur.detach") { update(false, detaching = true) }
             }
