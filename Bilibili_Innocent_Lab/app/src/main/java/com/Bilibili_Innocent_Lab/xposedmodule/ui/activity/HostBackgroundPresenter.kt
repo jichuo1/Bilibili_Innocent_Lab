@@ -156,7 +156,12 @@ internal class HostBackgroundEditor(private val activity: MainActivity, private 
         content.addView(selection)
         content.addView(activity.createGitHubMenuRow(activity.getString(R.string.host_background_custom),
             activity.getString(R.string.host_background_choose), false) {
-            if (!importing) activity.hostBackgroundPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            if (!importing) {
+                val opened = tryLaunchPicker {
+                    activity.hostBackgroundPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                }
+                if (!opened) Toast.makeText(activity, R.string.liquid_background_picker_unavailable, Toast.LENGTH_SHORT).show()
+            }
         })
         useSaved = activity.createGitHubMenuRow(
             activity.getString(R.string.host_background_use_saved), "", false) {

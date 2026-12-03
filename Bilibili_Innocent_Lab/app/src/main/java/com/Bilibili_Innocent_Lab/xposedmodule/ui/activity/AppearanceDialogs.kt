@@ -101,7 +101,7 @@ internal fun MainActivity.launchLiquidBackgroundDocumentPicker() {
 }
 
 /** 只吞"没有应用能处理 / 被系统拒绝启动"两类；其余异常照常抛出。 */
-private inline fun tryLaunchPicker(launch: () -> Unit): Boolean = try {
+internal inline fun tryLaunchPicker(launch: () -> Unit): Boolean = try {
     launch()
     true
 } catch (_: ActivityNotFoundException) {

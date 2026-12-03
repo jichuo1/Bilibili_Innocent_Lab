@@ -322,7 +322,13 @@ class MainActivity : SkinnedActivity() {
 
     internal fun launchCommentClassifierModelZipPicker(onPicked: (android.net.Uri) -> Unit) {
         onCommentClassifierModelPicked = onPicked
-        commentClassifierModelPicker.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream", "*/*"))
+        val opened = tryLaunchPicker {
+            commentClassifierModelPicker.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream", "*/*"))
+        }
+        if (!opened) {
+            onCommentClassifierModelPicked = null
+            toast(getString(R.string.plugin_groups_picker_failed))
+        }
     }
 
     private val openPluginDocumentLauncher = registerForActivityResult(
