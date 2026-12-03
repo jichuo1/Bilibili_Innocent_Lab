@@ -15,7 +15,7 @@ internal class NativeFeedbackPanel(
     private val groupItems: Method,
     private val groupStyle: Method,
     private val groupTitle: Method,
-    private val groupCopy: Method,
+    private val groupCopy: FeedbackGroupCopy,
     private val itemClick: Method,
     private val cardMatches: (Any) -> Boolean,
     private val entries: (Any) -> List<Any>,
@@ -62,8 +62,8 @@ internal class NativeFeedbackPanel(
         }
         val targetIndex = itemLists.indexOfLast { it.isNotEmpty() }
         if (targetIndex < 0) return null
-        val target = groups[targetIndex]
-        val copied = groupCopy.invoke(target, groupStyle.invoke(target), groupTitle.invoke(target),
+        val target = groups[targetIndex] ?: return null
+        val copied = groupCopy.withItems(target, groupStyle.invoke(target), groupTitle.invoke(target),
             itemLists[targetIndex] + extra) ?: return null
         val result = groups.toMutableList().also { it[targetIndex] = copied }
         original = WeakReference(groups)
@@ -107,10 +107,7 @@ internal class NativeFeedbackPanel(
             val itemsGetter = checkNotNull(getter(group, "getItems"))
             val styleGetter = checkNotNull(getter(group, "getStyle"))
             val titleGetter = checkNotNull(getter(group, "getTitle"))
-            val copy = KavaMemberLookup.declaredMethods(group, makeAccessible = true) {
-                it.name == "copy" && !Modifier.isStatic(it.modifiers) && it.returnType == group &&
-                    it.parameterTypes.contentEquals(arrayOf(styleGetter.returnType, String::class.java, List::class.java))
-            }.single()
+            val copy = checkNotNull(FeedbackGroupCopy.resolve(group, styleGetter.returnType))
 
             val homeCard = KavaMemberLookup.classOrNull(loader, HOME_CARD)
             val cardArgs = home?.argsGetter?.let { point ->

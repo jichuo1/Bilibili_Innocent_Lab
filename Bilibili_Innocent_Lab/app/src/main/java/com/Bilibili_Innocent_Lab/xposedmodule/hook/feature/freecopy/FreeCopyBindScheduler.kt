@@ -9,6 +9,7 @@ import android.widget.TextView
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.CommentBindBudget
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.CommentBindProbe
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.CommentBindQueue
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CommentBindingViews
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ModernHookParam
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
@@ -80,15 +81,9 @@ internal object FreeCopyBindScheduler {
     @Volatile
     private var getListenerInfoMethod: Method? = null
 
-    @Volatile
-    private var cHolderItemViewField: Field? = null
-
-    val cHandlerViewFieldByClass = ConcurrentHashMap<Class<*>, Field>()
     private val cCommentItemArgIndexByMethod = ConcurrentHashMap<Member, Int>()
     private val cHandlerCommentItemFieldByClass = ConcurrentHashMap<Class<*>, Field>()
-    private val cViewBindingArgIndexByMethod = ConcurrentHashMap<Member, Int>()
-    private val cBindingGetRootMethodByClass = ConcurrentHashMap<Class<*>, Method>()
-    private val cBindingRootFieldByClass = ConcurrentHashMap<Class<*>, Field>()
+    private val bindingSlots = ConcurrentHashMap<Member, List<Int>>()
 
     fun updateRecyclerViewScrolling(view: View, scrolling: Boolean): Boolean {
         synchronized(scrollingRecyclerViewsLock) {
@@ -441,78 +436,16 @@ internal object FreeCopyBindScheduler {
         }
     }
 
-    fun holderItemView(holder: Any): View? {
-        val f = cHolderItemViewField
-            ?: KavaMemberLookup.fieldOrNull(
-                holder.javaClass, "itemView", includeSuperclasses = true
-            )?.also { cHolderItemViewField = it }
-            ?: return null
-        return f.get(holder) as? View
-    }
-
-    fun extractBindingRoot(binding: Any): View? {
-        if (binding is View) return binding
-        val bindingClass = binding.javaClass
-        cBindingGetRootMethodByClass[bindingClass]?.let { cached ->
-            runCatching { cached.invoke(binding) as? View }.getOrNull()?.let { return it }
-        }
-        KavaMemberLookup.inheritedMethodOrNull(bindingClass, "getRoot")
-            ?.takeIf { it.returnType isSubclassOf classOf<View>() }
-            ?.let { method ->
-                cBindingGetRootMethodByClass[bindingClass] = method
-                runCatching { method.invoke(binding) as? View }.getOrNull()?.let { return it }
-            }
-        cBindingRootFieldByClass[bindingClass]?.let { cached ->
-            runCatching { cached.get(binding) as? View }.getOrNull()?.let { return it }
-        }
-        runCatching {
-            val f = KavaMemberLookup.fieldOrNull(
-                bindingClass, "a", includeSuperclasses = true
-            ) ?: return@runCatching
-            val v = f.get(binding) as? View
-            if (v != null) {
-                cBindingRootFieldByClass[bindingClass] = f
-                return v
-            }
-        }
-        for (fld in KavaMemberLookup.declaredFields(bindingClass, makeAccessible = true)) {
-            val x = runCatching { fld.get(binding) }.getOrNull()
-            if (x is View) {
-                cBindingRootFieldByClass[bindingClass] = fld
-                return x
-            }
-        }
-        return null
-    }
+    fun holderItemView(holder: Any): View? = CommentBindingViews.holderItemView(holder)
 
     fun extractBindingRootFromArgs(param: ModernHookParam): View? {
         val method = param.method
-        cViewBindingArgIndexByMethod[method]?.let { cachedIndex ->
-            val cachedRoot = param.argOrNull(cachedIndex)?.let { binding ->
-                runCatching { extractBindingRoot(binding) }.getOrNull()
-            }
-            if (cachedRoot != null) return cachedRoot
-            cViewBindingArgIndexByMethod.remove(method, cachedIndex)
+        val slots = bindingSlots.computeIfAbsent(method) {
+            val types = method.parameterTypes
+            types.indices.filter { i -> CommentBindingViews.isBindingType(types[i]) }
         }
-        val parameterTypes = (method as? Method)?.parameterTypes
-        val paramCount = method.parameterCount
-        for (i in 0 until paramCount) {
-            val binding = param.argOrNull(i) ?: continue
-            val type = parameterTypes?.getOrNull(i) ?: binding.javaClass
-            if (type.isPrimitive || type.isArray) continue
-            val looksLikeBinding =
-                KavaMemberLookup.methods(type, includeSuperclasses = true) {
-                    it.name == "getRoot" && it.parameterCount == 0 &&
-                        it.returnType isSubclassOf classOf<View>()
-                }.isNotEmpty() || KavaMemberLookup.declaredFields(type) {
-                    it.type isSubclassOf classOf<View>()
-                }.isNotEmpty()
-            if (!looksLikeBinding) continue
-            val root = runCatching { extractBindingRoot(binding) }.getOrNull() ?: continue
-            cViewBindingArgIndexByMethod[method] = i
-            return root
-        }
-        return null
+        if (slots.size == 1) return CommentBindingViews.root(param.argOrNull(slots.single()))
+        return CommentBindingViews.commonRoot(slots.mapNotNull { CommentBindingViews.root(param.argOrNull(it)) })
     }
 
     fun extractCommentItemForBinding(param: ModernHookParam, handler: Any): BoundCommentItem? {

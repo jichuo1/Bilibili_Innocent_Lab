@@ -5,7 +5,6 @@ import android.os.Looper
 import android.os.Message
 import android.text.style.ReplacementSpan
 import android.view.View
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.CommentNativeBindingCatalog
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FeatureRuntimeStage
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ModernHookLog
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
@@ -13,17 +12,7 @@ import java.util.Collections
 
 internal const val FREE_COPY_TARGET_PACKAGE = "tv.danmaku.bili"
 internal const val FREE_COPY_DETAIL_ACTIVITY_CLASS = "com.bilibili.ship.theseus.detail.UnitedBizDetailsActivity"
-internal const val CLASS_COMMENT_HANDLER_V2 = CommentNativeBindingCatalog.EXP3
-internal const val METHOD_COMMENT_BIND_V2 = "b"
-internal const val CLASS_COMMENT_HANDLER_NEXT = CommentNativeBindingCatalog.NEXT
-internal const val CLASS_COMMENT_HANDLER_LEGACY = CommentNativeBindingCatalog.LEGACY
 internal const val COMMENT_BIND_SNAPSHOT_KEY = "Bilibili_Innocent_Lab.free_copy.comment_binding_snapshot"
-
-internal val COMMENT_HIGH_HANDLER_CLASSES = listOf(
-    CLASS_COMMENT_HANDLER_V2,
-    CLASS_COMMENT_HANDLER_NEXT,
-    CLASS_COMMENT_HANDLER_LEGACY
-)
 
 /** 当前气泡的显示文本，以及每个绘制 Span 已确认的剪贴板语义文本。 */
 internal data class EmojiCopyValue(

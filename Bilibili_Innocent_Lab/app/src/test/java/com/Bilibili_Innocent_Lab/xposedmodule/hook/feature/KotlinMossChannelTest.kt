@@ -782,6 +782,10 @@ private class NativeFeedbackPanelCases {
     enum class Style { LIST }
     data class Item(val title: String, val type: Type, val onClick: (Any?) -> Any?)
     data class Group(val style: Style, val title: String, val items: List<Item>)
+    data class ReorderedGroup(val items: List<Item>, val title: String, val style: Style)
+    data class AmbiguousGroup(val style: Style, val title: String, val items: List<Item>) {
+        fun copy(items: List<Item>, style: Style, title: String) = AmbiguousGroup(style, title, items)
+    }
     class Card(val tag: String)
     class Click(val card: Card, val body: () -> Unit) : (Any?) -> Any? {
         override fun invoke(value: Any?): Any? { body(); return null }
@@ -813,7 +817,7 @@ private class NativeFeedbackPanelCases {
         val inject = injector()
         assertTrue(inject.isUsable)
         return NativeFeedbackPanel(inject, group.getMethod("getItems"), group.getMethod("getStyle"),
-            group.getMethod("getTitle"), group.getMethod("copy", Style::class.java, String::class.java, List::class.java),
+            group.getMethod("getTitle"), checkNotNull(FeedbackGroupCopy.resolve(group, Style::class.java)),
             Item::class.java.getMethod("getOnClick"), { it is Card }, { card ->
                 listOf(checkNotNull(inject.newEntry((card as Card).tag) { onPicked(card) }))
             })
@@ -879,6 +883,11 @@ private class NativeFeedbackPanelCases {
         }
         runIsolated { s -> s.legacyItemsResolveTheirOwnCallbackCardWithoutRunningOfficialActions() }
         runIsolated { s -> s.itemCallbackBindsTheVideoAndOfficialCallbackIsUntouched() }
+        val original = ReorderedGroup(emptyList(), "native", Style.LIST)
+        val replacement = listOf(Item("entry", Type.DEFAULT) { null })
+        val copy = checkNotNull(FeedbackGroupCopy.resolve(original.javaClass, Style::class.java))
+        assertEquals(original.copy(items = replacement), copy.withItems(original, original.style, original.title, replacement))
+        assertNull(FeedbackGroupCopy.resolve(AmbiguousGroup::class.java, Style::class.java))
         runIsolated { s -> s.recompositionDoesNotDuplicateEntriesAndANewPanelBindsItsOwnCard() }
         runIsolated { s -> s.ambiguousCardsStaticFieldsCyclesAndExcessiveDepthFailClosed() }
         runIsolated { s -> s.mixedListsAndMissingCardPreserveNativePanel() }

@@ -5,9 +5,8 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.VersionAdapter
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.ReplyTopologyAnchorBinder
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.ReplyTopologySeedBridge
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
-import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.classOf
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CommentBindingViews
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isStatic
-import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isSubclassOf
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
@@ -71,22 +70,7 @@ internal fun collectReplyTopologyHighBindPoints(
             method.parameterTypes.map { it.name } == cachedParams
     } ?: return listOf(cachedPoint)
 
-    fun looksLikeViewBinding(parameterType: Class<*>): Boolean {
-        if (parameterType.isPrimitive || parameterType.isArray || parameterType.isInterface) {
-            return false
-        }
-        return KavaMemberLookup.methods(
-            parameterType,
-            includeSuperclasses = true
-        ) { candidate ->
-            candidate.name == "getRoot" && candidate.parameterCount == 0 &&
-                candidate.returnType isSubclassOf classOf<View>()
-        }.isNotEmpty() || KavaMemberLookup.declaredFields(parameterType) { candidate ->
-            candidate.type isSubclassOf classOf<View>()
-        }.isNotEmpty()
-    }
-
-    val bindingTypes = cachedMethod.parameterTypes.filter(::looksLikeViewBinding)
+    val bindingTypes = cachedMethod.parameterTypes.filter(CommentBindingViews::isBindingType)
     if (bindingTypes.size != 1) return listOf(cachedPoint)
     val bindingType = bindingTypes.single()
 

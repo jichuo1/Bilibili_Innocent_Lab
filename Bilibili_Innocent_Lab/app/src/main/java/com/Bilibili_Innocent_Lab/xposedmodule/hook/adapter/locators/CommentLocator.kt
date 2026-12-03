@@ -12,6 +12,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.locators.LocatorRefle
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.locators.LocatorReflectUtils.label
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.locators.LocatorReflectUtils.rawClassOrNull
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.locators.LocatorReflectUtils.toHookPoint
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.CommentNativeBindingCatalog
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.classOf
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isPublic
@@ -34,17 +35,7 @@ internal object CommentLocator {
         "com.bilibili.app.comment3.ui.holder.h0"
     )
 
-    internal val COMMENT_HIGH_CANDIDATES = listOf(
-        "com.bilibili.app.comment3.ui.nextholderexp3.handle.CommentNextExperiment3ContentRichTextHandler",
-        // nextholder 管线（9.13.0 实测生效族）：DeviceDecision 开关
-        // `comment.next_appearance` 命中时 adapter.a.onCreateViewHolder 选 il.* 族；
-        // 绑定方法 b(Zk.Q)/c(Zk.Q)，字段 h 存 CommentItem——与 exp3 结构同构，
-        // 特征定位可覆盖。
-        "com.bilibili.app.comment3.ui.nextholder.handle.CommentNextContentRichTextHandler",
-        // 8.63.0 及同类早期版本：非混淆 handler（绑定方法 G(CommentItem, jv.u, v0, r, int)，
-        // 字段 h 存 CommentItem——特征定位自动覆盖，候选仅提供类名入口）
-        "com.bilibili.app.comment3.ui.holder.handle.CommentContentRichTextHandler"
-    )
+    internal val COMMENT_HIGH_CANDIDATES = CommentNativeBindingCatalog.mainHandlers
 
     internal val COMMENT_CONTENT_CLASS_CANDIDATES = listOf(
         "com.bapis.bilibili.main.community.reply.v1.Content"
@@ -131,33 +122,7 @@ internal object CommentLocator {
     internal fun locateCommentHigh(loader: ClassLoader): HookPoint? {
         for (cn in COMMENT_HIGH_CANDIDATES) {
             val c = KavaMemberLookup.classOrNull(loader, cn) ?: continue
-            // 特征 1：任一字段声明 CommentItem（字段名不限；8.63.0 为 h、9.x 为 i）
-            val hasCommentItemField = KavaMemberLookup.declaredFields(c) {
-                it.type.name.endsWith(".CommentItem")
-            }.isNotEmpty()
-            if (!hasCommentItemField) continue
-            // 特征 2：绑定方法 = 非 static + 参数含 ViewBinding（View 字段）+ 参数 1-5。
-            // 9.8.0 的 static h(al.J) 只设置字号/颜色，旧定位器会误把它缓存成绑定入口。
-            // 候选中优先带 CommentItem 实参的方法（可避免 Handler 可变字段串项），否则
-            // 选参数更多的主绑定方法（9.8.0 为 d(al.J, boolean)，而 e(al.J) 是分支布局）。
-            val bindingCandidates = ArrayList<Method>()
-            for (m in KavaMemberLookup.declaredMethods(c)) {
-                if (m.parameterCount < 1 || m.parameterCount > 5) continue
-                if (m.isStatic) continue
-                var hasViewBinding = false
-                for (pt in m.parameterTypes) {
-                    if (pt.isPrimitive || pt.isArray || pt.isInterface) continue
-                    val hasViewField = KavaMemberLookup.declaredFields(pt) {
-                        it.type isSubclassOf classOf<android.view.View>()
-                    }.isNotEmpty()
-                    if (hasViewField) {
-                        hasViewBinding = true
-                        break
-                    }
-                }
-                if (!hasViewBinding) continue
-                bindingCandidates.add(m)
-            }
+            val bindingCandidates = CommentNativeBindingCatalog.bindingMethods(c)
             val best = bindingCandidates.maxWithOrNull(
                 compareBy<Method> {
                     if (it.parameterTypes.any { pt -> pt.name.endsWith(".CommentItem") }) 1 else 0

@@ -66,7 +66,7 @@ internal object PlayerEndPageRecommendLocator {
                 !Modifier.isStatic(it.modifiers) && !Modifier.isAbstract(it.modifiers) &&
                 !it.isBridge && !it.isSynthetic
         }
-        return candidates.firstOrNull { it.parameterTypes.contentEquals(arrayOf(List::class.java)) }
+        return candidates.singleOrNull { it.parameterCount == 1 }
             ?: candidates.singleOrNull()
     }
 
@@ -117,8 +117,9 @@ internal object PlayerEndPageRecommendLocator {
         if (owner.name.startsWith(PACKAGE)) return true
         if (Modifier.isStatic(method.modifiers) || '.' in owner.name) return false
         val service = KavaMemberLookup.classOrNull(loader, SERVICE) ?: return false
-        return serviceFieldMergers(service).contains(method) ||
-            (serviceFieldMergers(service).isEmpty() && KavaMemberLookup.declaredFields(service, true).any {
+        val fieldMergers = serviceFieldMergers(service)
+        return method in fieldMergers ||
+            (fieldMergers.isEmpty() && KavaMemberLookup.declaredFields(service, true).any {
                 !Modifier.isStatic(it.modifiers) && it.type != Any::class.java && !it.type.isPrimitive &&
                     ('.' !in it.type.name || it.type.name.startsWith(PACKAGE)) && it.type.isAssignableFrom(owner)
             })

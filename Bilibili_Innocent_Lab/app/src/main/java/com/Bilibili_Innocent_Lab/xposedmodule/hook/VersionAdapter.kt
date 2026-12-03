@@ -719,7 +719,7 @@ object VersionAdapter {
         val feedbackGroupStyleGetter: HookPoint? = null,
         /** `Feedback.getTitle()`；同上。 */
         val feedbackGroupTitleGetter: HookPoint? = null,
-        /** `Feedback.copy(style, title, items)`——用它把我们的行并进现有分组。 */
+        /** `Feedback.copy` 的三个参数由样式、标题和列表类型定位。 */
         val feedbackGroupCopy: HookPoint? = null,
         /**
          * `FeedbackItem` 的主构造器（`methodName` 固定为 `<init>`，只用 className 与参数表）。

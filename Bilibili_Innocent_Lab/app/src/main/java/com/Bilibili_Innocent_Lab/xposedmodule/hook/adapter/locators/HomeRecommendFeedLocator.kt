@@ -3,6 +3,7 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.locators
 import android.os.Bundle
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.VersionAdapter.HomeRecommendFeedPoints
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.VersionAdapter.HookPoint
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FeedbackGroupCopy
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.locators.LocatorReflectUtils.hasSuperclassNamed
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.locators.LocatorReflectUtils.toHookPoint
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
@@ -233,11 +234,11 @@ internal object HomeRecommendFeedLocator {
             }
         // 分组模型：getItems / getStyle / getTitle / copy 全未混淆，只按签名收敛。
         val feedbackGroupClass = KavaMemberLookup.classOrNull(loader, HOME_FEEDBACK_GROUP_CLASS)
-        fun groupMember(name: String, accept: (Method) -> Boolean): HookPoint? =
+        fun groupMember(name: String, accept: (Method) -> Boolean): Method? =
             feedbackGroupClass?.let { owner ->
                 KavaMemberLookup.declaredMethods(owner, makeAccessible = true) { method ->
                     method.name == name && !method.isStatic && accept(method)
-                }.distinctBy(Method::toGenericString).singleOrNull()?.toHookPoint()
+                }.distinctBy(Method::toGenericString).singleOrNull()
             }
         val feedbackGroupItemsGetter = groupMember("getItems") { method ->
             method.parameterCount == 0 && (method.returnType isSubclassOf classOf<List<*>>())
@@ -248,12 +249,8 @@ internal object HomeRecommendFeedLocator {
         val feedbackGroupStyleGetter = groupMember("getStyle") {
             it.parameterCount == 0 && it.returnType.isEnum
         }
-        // copy 的参数表跟着 data class 走；认"三参数且返回自身类型"这一位就够唯一，
-        // 排掉 copy$default（它带 mask 与 Object 兜底位）。
-        val feedbackGroupCopy = groupMember("copy") { method ->
-            method.parameterCount == 3 &&
-                method.returnType.name == HOME_FEEDBACK_GROUP_CLASS &&
-                (method.parameterTypes[2] isSubclassOf classOf<List<*>>())
+        val feedbackGroupCopy = feedbackGroupStyleGetter?.let { getter ->
+            FeedbackGroupCopy.resolve(getter.declaringClass, getter.returnType)?.method
         }
         val argsUpIdGetter = argsLeaf("getUpId") { method ->
             method.returnType in setOf(
@@ -334,10 +331,10 @@ internal object HomeRecommendFeedLocator {
             feedbackItemExtendGetter = feedbackItemExtendGetter,
             feedbackItemIdGetter = feedbackItemIdGetter,
             feedbackDialogFragmentCreate = feedbackDialogFragmentCreate,
-            feedbackGroupItemsGetter = feedbackGroupItemsGetter,
-            feedbackGroupStyleGetter = feedbackGroupStyleGetter,
-            feedbackGroupTitleGetter = feedbackGroupTitleGetter,
-            feedbackGroupCopy = feedbackGroupCopy,
+            feedbackGroupItemsGetter = feedbackGroupItemsGetter?.toHookPoint(),
+            feedbackGroupStyleGetter = feedbackGroupStyleGetter?.toHookPoint(),
+            feedbackGroupTitleGetter = feedbackGroupTitleGetter?.toHookPoint(),
+            feedbackGroupCopy = feedbackGroupCopy?.toHookPoint(),
             feedbackItemConstructor = feedbackItemConstructor,
             feedbackItemTitleGetter = feedbackItemTitleGetter,
             feedbackItemTypeGetter = feedbackItemTypeGetter,

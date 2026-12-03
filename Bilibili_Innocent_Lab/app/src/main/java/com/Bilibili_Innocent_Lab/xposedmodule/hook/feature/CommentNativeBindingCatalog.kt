@@ -1,10 +1,8 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
 
-import android.view.View
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CommentBindingViews
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isStatic
-import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.classOf
-import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isSubclassOf
 import java.lang.reflect.Method
 
 /** 三个外观实验可在同一个 APK 中共存；只在安装时解析，不进入逐条绑定热路径。 */
@@ -15,22 +13,15 @@ internal object CommentNativeBindingCatalog {
     val mainHandlers = listOf(EXP3, NEXT, LEGACY)
 
     fun bindingMethods(owner: Class<*>): List<Method> {
-        if (KavaMemberLookup.declaredFields(owner).none { it.type.name.endsWith(".CommentItem") }) {
-            return emptyList()
+        val hasItemField = KavaMemberLookup.fields(owner, includeSuperclasses = true).any {
+            !it.isStatic && it.type.name.endsWith(".CommentItem")
         }
         return KavaMemberLookup.declaredMethods(owner).filter { method ->
             !method.isStatic && !method.isBridge && !method.isSynthetic &&
                 method.returnType == Void.TYPE && method.parameterCount in 1..5 &&
-                method.parameterTypes.any(::isBinding)
+                (hasItemField || method.parameterTypes.any { it.name.endsWith(".CommentItem") }) &&
+                method.parameterTypes.any(CommentBindingViews::isBindingType)
         }
-    }
-
-    private fun isBinding(type: Class<*>): Boolean {
-        if (type.isPrimitive || type.isArray || type.isInterface) return false
-        return KavaMemberLookup.declaredFields(type).any { it.type isSubclassOf classOf<View>() } ||
-            KavaMemberLookup.methods(type, includeSuperclasses = true).any {
-                it.name == "getRoot" && it.parameterCount == 0 && it.returnType isSubclassOf classOf<View>()
-            }
     }
 }
 

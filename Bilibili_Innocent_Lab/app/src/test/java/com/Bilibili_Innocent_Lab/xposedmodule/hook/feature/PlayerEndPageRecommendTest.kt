@@ -32,6 +32,10 @@ class PlayerEndPageRecommendTest {
     class RenderService {
         fun render(cards: List<String>, container: Any, tag: String): List<String> = cards
     }
+    class AmbiguousService {
+        fun one(cards: List<String>): List<String> = cards
+        fun two(cards: List<String>): List<String> = cards
+    }
     class Reply(val cards: List<String>, val other: String = "keep") {
         fun getRelatesList(): List<String> = if (mask?.invoke() == true) emptyList() else cards
         fun getRelatesCount(): Int = if (mask?.invoke() == true) 0 else cards.size
@@ -299,6 +303,10 @@ class PlayerEndPageRecommendTest {
         runIsolated { s -> s.`nested and failed reads always restore the original-read guard`() }
         runIsolated { s -> s.`actual sync callback replaces only successful populated responses`() }
         runIsolated { s -> s.`merged service output is cleared after detail and endpoint lists are combined`() }
+        val ambiguous = PlayerEndPageRecommendLocator.resolve(Reply::class.java, Moss::class.java,
+            Request::class.java, Handler::class.java, AmbiguousService::class.java)
+        assertNull(ambiguous.mergedList)
+        assertNotNull(ambiguous.sync)
         runIsolated { s -> s.`912 plus merger in the service package is the merged list unit`() }
         runIsolated { s -> s.`old rendered service output is treated as the merged list coverage unit`() }
         runIsolated { s -> s.`async proxy transforms onNext and preserves host completion and exceptions`() }

@@ -19,6 +19,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.CommentComposeCopyBri
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.CommentFamilyCoverage
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.CommentLegacyCopyBridge
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.CommentNativeBindingCatalog
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CommentBindingViews
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.CommentNativeSupplementBridge
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FeatureInstallCoordinator
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FeatureInstallResult
@@ -382,7 +383,7 @@ internal class FreeCopyFeatureInstaller(
 
             val highClassNames = LinkedHashSet<String>()
             highPoint?.className?.let(highClassNames::add)
-            COMMENT_HIGH_HANDLER_CLASSES.forEach(highClassNames::add)
+            CommentNativeBindingCatalog.mainHandlers.forEach(highClassNames::add)
             val highHandlerExists = highClassNames.any { classExists(it, loader) }
             if (highHandlerExists) {
                 val bindBlock: ModernMemberHookCreator.() -> Unit = {
@@ -409,27 +410,8 @@ internal class FreeCopyFeatureInstaller(
                         }
                         val rawText = captured?.rawText
                             ?: FreeCopyTextExtractor.extractRawCommentTextV2(boundItem.value)
-                        val itemView: View = run {
-                            val fromArgs = FreeCopyBindScheduler.extractBindingRootFromArgs(this)
-                            fromArgs ?: run {
-                                val handlerClassNow = handler.javaClass
-                                val cachedField = FreeCopyBindScheduler.cHandlerViewFieldByClass[handlerClassNow]
-                                if (cachedField != null) {
-                                    runCatching { cachedField.get(handler) as? View }.getOrNull()
-                                } else {
-                                    var found: View? = null
-                                    for (fld in KavaMemberLookup.declaredFields(handlerClassNow, makeAccessible = true)) {
-                                        val v = runCatching { fld.get(handler) }.getOrNull()
-                                        if (v is View) {
-                                            found = v
-                                            FreeCopyBindScheduler.cHandlerViewFieldByClass[handlerClassNow] = fld
-                                            break
-                                        }
-                                    }
-                                    found
-                                }
-                            }
-                        } ?: return@after
+                        val itemView = FreeCopyBindScheduler.extractBindingRootFromArgs(this)
+                            ?: CommentBindingViews.root(handler) ?: return@after
                         FreeCopyBindScheduler.scheduleCommentBind(
                             itemView,
                             rawText,
@@ -442,52 +424,13 @@ internal class FreeCopyFeatureInstaller(
                 for (highCls in highClassNames) {
                     if (!classExists(highCls, loader)) continue
                     if (isInitialAttempt) commentFamilies.record(highCls, false)
-                    val highMethod = highPoint?.methodName ?: METHOD_COMMENT_BIND_V2
                     runCatching {
                         val handlerClass = KavaMemberLookup.classOrNull(loader, highCls)
                             ?: throw ClassNotFoundException(highCls)
                         val registered = HashSet<String>()
-                        val useCachedSignature =
-                            highCls == highPoint?.className ||
-                                (highPoint == null && highCls == CLASS_COMMENT_HANDLER_V2)
-                        if (useCachedSignature) runCatching {
-                            val cachedNames = highPoint?.paramClassNames ?: listOf("Pj.J", "boolean")
-                            val cacheParams = commentEnv.hookPoints.resolveParameterClasses(cachedNames)
-                                ?: throw ClassNotFoundException(cachedNames.joinToString(","))
-                            val sig = "$highMethod${cacheParams.joinToString(",") { it.name }}"
-                            val methodKey = "$highCls#$sig"
-                            if (methodKey !in installedHighHookKeys) {
-                                commentEnv.registrar.exact(
-                                    "free-copy:comment-high:$methodKey",
-                                    handlerClass,
-                                    highMethod,
-                                    *cacheParams,
-                                    block = bindBlock
-                                )
-                                installedHighHookKeys += methodKey
-                                commentFreeCopyBindingVerified.set(true)
-                            }
-                            registered.add(sig)
-                        }.onFailure { t ->
-                            commentEnv.logError("free_copy_v2_err:$highCls", "[BIL] 9.x 评论 hook 注册失败(缓存签名): $t")
-                        }
-                        for (m in KavaMemberLookup.declaredMethods(handlerClass)) {
-                            if (m.parameterCount < 1 || m.parameterCount > 5) continue
-                            if (m.isStatic) continue
+                        val bindingMethods = CommentNativeBindingCatalog.bindingMethods(handlerClass)
+                        for (m in bindingMethods) {
                             val sig = "${m.name}${m.parameterTypes.joinToString(",") { it.name }}"
-                            if (registered.contains(sig)) continue
-                            var isBinding = false
-                            for (pt in m.parameterTypes) {
-                                if (pt.isPrimitive || pt.isArray || pt.isInterface) continue
-                                val hasViewField = KavaMemberLookup.declaredFields(pt) {
-                                    it.type isSubclassOf classOf<View>()
-                                }.isNotEmpty()
-                                if (hasViewField) {
-                                    isBinding = true
-                                    break
-                                }
-                            }
-                            if (!isBinding) continue
                             val methodKey = "$highCls#$sig"
                             if (methodKey in installedHighHookKeys) {
                                 registered.add(sig)
@@ -512,14 +455,11 @@ internal class FreeCopyFeatureInstaller(
                                 "[BIL] 9.x 评论 handler 无可用绑定方法: $highCls"
                             )
                         } else {
-                            val required = CommentNativeBindingCatalog.bindingMethods(handlerClass).map {
-                                "${it.name}${it.parameterTypes.joinToString(",") { type -> type.name }}"
-                            }.toSet()
                             commentFamilies.record(
                                 highCls,
                                 FeatureInstallResult.Installed(
                                     registered.size,
-                                    complete = required.isNotEmpty() && registered.containsAll(required)
+                                    complete = registered.size == bindingMethods.size
                                 )
                             )
                             commentEnv.logInfo(

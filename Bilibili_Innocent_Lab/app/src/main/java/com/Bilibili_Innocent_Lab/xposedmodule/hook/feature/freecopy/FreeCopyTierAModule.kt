@@ -3,6 +3,7 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.freecopy
 import android.view.View
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.VersionAdapter
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.AdaptPlan
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CommentBindingViews
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostResourceRegistry
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostTrimSeverity
@@ -277,7 +278,7 @@ internal object FreeCopyTierAModule : TierAFeatureModule {
 
     private fun trimCaches(severityLevel: Int) {
         if (severityLevel >= PluginResourceScope.TRIM_MODERATE) {
-            FreeCopyBindScheduler.cHandlerViewFieldByClass.clear()
+            CommentBindingViews.clearCache()
         }
         if (severityLevel >= PluginResourceScope.TRIM_CRITICAL) {
             FreeCopyRuntimeConfig.freeCopyLightCache = null

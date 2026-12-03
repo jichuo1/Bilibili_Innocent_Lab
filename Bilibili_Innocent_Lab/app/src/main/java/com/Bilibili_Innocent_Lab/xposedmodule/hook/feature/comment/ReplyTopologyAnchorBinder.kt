@@ -24,12 +24,12 @@ import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.InjectedUiLocale
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.classOf
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isStatic
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isSubclassOf
 import io.github.jichuo1.meguviz.android.extensions.childOrNull
 import java.lang.ref.WeakReference
 import java.lang.reflect.Constructor
 import java.lang.reflect.Field
-import java.lang.reflect.Method
 import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
 
@@ -50,17 +50,18 @@ internal class ReplyTopologyAnchorBinder {
         instance: Any?,
         args: Array<out Any?>
     ): Any? {
-        args.firstOrNull(commentItemClass::isInstance)?.let { return it }
+        val items = args.filter(commentItemClass::isInstance)
+        if (items.isNotEmpty()) return items.first().takeIf { first -> items.all { it === first } }
         val owner = instance ?: return null
         commentItemFields[owner.javaClass]?.let { field ->
             return runCatching { field.get(owner) }.getOrNull()
         }
         if (owner.javaClass in noCommentItemFieldClasses) return null
-        val field = KavaMemberLookup.firstFieldOrNull(
+        val field = KavaMemberLookup.fields(
             owner.javaClass,
             includeSuperclasses = true,
             makeAccessible = true
-        ) { candidate -> candidate.type isSubclassOf commentItemClass }
+        ) { candidate -> !candidate.isStatic && candidate.type isSubclassOf commentItemClass }.singleOrNull()
         if (field == null) {
             noCommentItemFieldClasses += owner.javaClass
             return null
@@ -70,74 +71,9 @@ internal class ReplyTopologyAnchorBinder {
     }
 
     fun findBindingRoot(instance: Any?, args: Array<out Any?>): View? {
-        val owner = instance
-        if (owner != null) {
-            holderItemViewFields[owner.javaClass]?.let { field ->
-                (runCatching { field.get(owner) }.getOrNull() as? View)?.let { return it }
-            }
-            if (owner.javaClass !in noHolderItemViewClasses) {
-                val field = KavaMemberLookup.fieldOrNull(
-                    owner.javaClass,
-                    "itemView",
-                    includeSuperclasses = true
-                )
-                if (field != null && field.type isSubclassOf classOf<View>()) {
-                    holderItemViewFields[owner.javaClass] = field
-                    (runCatching { field.get(owner) }.getOrNull() as? View)?.let { return it }
-                } else {
-                    noHolderItemViewClasses += owner.javaClass
-                }
-            }
-        }
-        args.filterIsInstance<View>().firstOrNull()?.let { return it }
-        args.forEach { argument ->
-            findViewFieldValue(argument)?.let { return it }
-        }
-        return findViewFieldValue(owner)
-    }
-
-    private fun findViewFieldValue(owner: Any?): View? {
-        if (owner == null) return null
-        if (owner is View) return owner
-        bindingRootMethods[owner.javaClass]?.let { method ->
-            (runCatching { method.invoke(owner) }.getOrNull() as? View)?.let { return it }
-        }
-        if (owner.javaClass !in noBindingRootMethodClasses) {
-            val method = KavaMemberLookup.inheritedMethodOrNull(owner.javaClass, "getRoot")
-                ?.takeIf { candidate ->
-                    candidate.parameterCount == 0 &&
-                        candidate.returnType isSubclassOf classOf<View>()
-                }
-            if (method != null) {
-                bindingRootMethods[owner.javaClass] = method
-                (runCatching { method.invoke(owner) }.getOrNull() as? View)?.let { return it }
-            } else {
-                noBindingRootMethodClasses += owner.javaClass
-            }
-        }
-        bindingRootFields[owner.javaClass]?.let { field ->
-            (runCatching { field.get(owner) }.getOrNull() as? View)?.let { return it }
-        }
-        if (owner.javaClass in noBindingRootFieldClasses) return null
-        val conventional = KavaMemberLookup.fieldOrNull(
-            owner.javaClass,
-            "a",
-            includeSuperclasses = true
-        )?.takeIf { candidate -> candidate.type isSubclassOf classOf<View>() }
-        val field = conventional ?: KavaMemberLookup.fields(
-            declaringClass = owner.javaClass,
-            includeSuperclasses = true,
-            makeAccessible = true
-        ) { candidate -> candidate.type isSubclassOf classOf<View>() }
-            .firstOrNull { candidate ->
-                runCatching { candidate.get(owner) is View }.getOrDefault(false)
-            }
-        if (field == null) {
-            noBindingRootFieldClasses += owner.javaClass
-            return null
-        }
-        bindingRootFields[owner.javaClass] = field
-        return runCatching { field.get(owner) }.getOrNull() as? View
+        instance?.let { CommentBindingViews.holderItemView(it) }?.let { return it }
+        val roots = args.mapNotNull(CommentBindingViews::root)
+        return if (roots.isEmpty()) CommentBindingViews.root(instance) else CommentBindingViews.commonRoot(roots)
     }
 
     fun bindAnchor(
@@ -752,12 +688,6 @@ internal class ReplyTopologyAnchorBinder {
         private val hostViewIds = ConcurrentHashMap<String, Int>()
         private val commentItemFields = ConcurrentHashMap<Class<*>, Field>()
         private val noCommentItemFieldClasses = ConcurrentHashMap.newKeySet<Class<*>>()
-        private val holderItemViewFields = ConcurrentHashMap<Class<*>, Field>()
-        private val noHolderItemViewClasses = ConcurrentHashMap.newKeySet<Class<*>>()
-        private val bindingRootMethods = ConcurrentHashMap<Class<*>, Method>()
-        private val noBindingRootMethodClasses = ConcurrentHashMap.newKeySet<Class<*>>()
-        private val bindingRootFields = ConcurrentHashMap<Class<*>, Field>()
-        private val noBindingRootFieldClasses = ConcurrentHashMap.newKeySet<Class<*>>()
         private val constraintLayoutParamsAccess =
             ConcurrentHashMap<Class<*>, ConstraintLayoutParamsAccess>()
         private val noConstraintLayoutParamsAccess = ConcurrentHashMap.newKeySet<Class<*>>()

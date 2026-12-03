@@ -111,9 +111,9 @@ internal object VersionAdapterContract {
         "player_quality" to 2,
         "player_speed" to 1,
         "player_ui" to 1,
-        // DEX 兜底只缓存经过调用关系确认的方法；旧 owner 扩展得到的成员需要重新定位。
-        "comment" to 2,
-        "home_feed" to 2,
+        // 重新按评论模型与绑定结构识别处理器，并按 getter 类型匹配反馈分组的 copy。
+        "comment" to 3,
+        "home_feed" to 3,
         "home_chrome" to 0,
         "detail_relate" to 1,
         // 重新发现页面持有的关注流绘制器和带独立布尔参数的 OGV 双列单卡。
