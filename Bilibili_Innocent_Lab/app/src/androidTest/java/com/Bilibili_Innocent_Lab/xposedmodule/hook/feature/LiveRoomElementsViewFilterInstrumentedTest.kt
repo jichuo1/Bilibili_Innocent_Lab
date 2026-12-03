@@ -42,6 +42,29 @@ class LiveRoomElementsViewFilterInstrumentedTest {
         instrumentation.runOnMainSync { Room(instrumentation.context).test() }
     }
 
+    @Test fun incompletePromotionLayoutsDoNotScanTheRoom() = inRoom {
+        var childReads = 0
+        val measuredRoot = object : FrameLayout(context) {
+            override fun getChildAt(index: Int): View? {
+                childReads++
+                return super.getChildAt(index)
+            }
+        }
+        val child = View(context).also(measuredRoot::addView)
+        childReads = 0
+        val filter = LiveRoomElementsViewFilter(
+            setOf(LiveRoomElement.SHOPPING_CARD, LiveRoomElement.GAME_PROMOTION),
+            { name -> if (name == "root_container" || name == "live_game_card_top") id(name) else 0 },
+            emptyList(), emptyList(), emptyList(), emptySet()
+        ) {}
+
+        assertTrue(filter.supported.isEmpty())
+        filter.apply(measuredRoot, landscape = false)
+        filter.apply(measuredRoot, landscape = true)
+        assertEquals(0, childReads)
+        assertEquals(View.VISIBLE, child.visibility)
+    }
+
     @Test fun collapsedGameCardLosesItsTapTargetAndReboundContentIsCheckedAgain() = inRoom {
         var playbackTouches = 0
         val player = View(context).apply {

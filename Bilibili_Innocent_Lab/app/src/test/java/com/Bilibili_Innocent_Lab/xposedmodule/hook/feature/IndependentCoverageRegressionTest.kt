@@ -153,6 +153,7 @@ class IndependentCoverageRegressionTest {
 
     fun `search purify filters SearchAll payload over Wire-First`() {
         val searchReg = PlayerPortTestRegistrar()
+        val stages = mutableListOf<FeatureRuntimeStage>()
         val wireMethod = GrpcEngine::class.java.getDeclaredMethod(
             "a",
             Service::class.java,
@@ -168,10 +169,13 @@ class IndependentCoverageRegressionTest {
             authorFilterEnabled = false,
             rawAuthorRules = "",
             kmpGrpcWireEngine = KmpGrpcWireAdapter.point(wireMethod)
-        ).install(env.copy(registrar = searchReg))
+        ).install(env.copy(registrar = searchReg, runtimeEvidence = { _, stage, _ -> stages += stage }))
         var searchOut: ByteArray? = null
         val handler = object : Handler {
-            override fun onNext(bytes: ByteArray?) { searchOut = bytes }
+            override fun onNext(bytes: ByteArray?) {
+                check(FeatureRuntimeStage.APPLIED !in stages)
+                searchOut = bytes
+            }
             override fun onCompleted() = Unit
             override fun onError(error: KMossException) = Unit
         }
@@ -188,6 +192,7 @@ class IndependentCoverageRegressionTest {
         }
         val cleanedSearch = SearchAllResponse.parseFrom(requireNotNull(searchOut))
         assertEquals(listOf("normal"), cleanedSearch.getItemList().map { it.getAv().getTitle() })
+        assertEquals(1, stages.count { it == FeatureRuntimeStage.APPLIED })
     }
 
     @org.junit.Test

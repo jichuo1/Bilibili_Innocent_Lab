@@ -23,6 +23,7 @@ class NativeHookCoordinatorContractTest {
         assertTrue(hookEntry.contains("nativeHookCoordinator.install(id, constructor, block = block)"))
         assertTrue(hookEntry.contains("pluginPhysicalInstaller = nativeHookCoordinator.asPluginPhysicalInstaller()"))
         assertTrue(hookEntry.contains("hostPlugins.onHostAdaptation(adapted)"))
+        assertTrue(hookEntry.contains("RoamingCompatHook.configure(logEnabled, logVerbose, modernRuntime, nativeHookCoordinator)"))
 
         val dispatcher = SourceContract.read("plugin/dispatch/SharedHookDispatcher.kt")
         val beforeBody = KotlinSourceScanner.functions(dispatcher, "dispatchBefore").single()

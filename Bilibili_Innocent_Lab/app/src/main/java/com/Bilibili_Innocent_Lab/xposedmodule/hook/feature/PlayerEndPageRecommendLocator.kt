@@ -19,7 +19,8 @@ internal object PlayerEndPageRecommendLocator {
 
     data class Access(val reply: Class<*>, val sync: Method?, val async: Method?, val handler: Class<*>?,
         val list: Method?, val count: Method?, val defaultInstance: Method?,
-        val plan: ProtobufBuilderPlan?, val clear: Method?, val mergedList: Method?) {
+        val plan: ProtobufBuilderPlan?, val clear: Method?, val mergedList: Method?,
+        val javaTransportPresent: Boolean) {
         val canCopy: Boolean get() = list != null && count != null && defaultInstance != null && plan != null && clear != null
     }
 
@@ -31,6 +32,12 @@ internal object PlayerEndPageRecommendLocator {
             KavaMemberLookup.classOrNull(loader, REQUEST), KavaMemberLookup.classOrNull(loader, HANDLER),
             KavaMemberLookup.classOrNull(loader, SERVICE))
         return if (direct.mergedList != null) direct else direct.copy(mergedList = cachedMerger(loader, cached))
+    }
+
+    fun resolveResponse(loader: ClassLoader): Access? {
+        val reply = KavaMemberLookup.classOrNull(loader, REPLY) ?: return null
+        return resolve(reply, KavaMemberLookup.classOrNull(loader, MOSS),
+            KavaMemberLookup.classOrNull(loader, REQUEST), handler = null)
     }
 
     internal fun resolve(reply: Class<*>, moss: Class<*>?, request: Class<*>?, handler: Class<*>?,
@@ -47,7 +54,7 @@ internal object PlayerEndPageRecommendLocator {
             if (moss != null && request != null) exact(moss, "executeViewEndPage", reply, request) else null,
             if (moss != null && request != null && handler?.isInterface == true)
                 exact(moss, "viewEndPage", Void.TYPE, request, handler) else null,
-            handler, list, count, default, plan, clear, mergedList)
+            handler, list, count, default, plan, clear, mergedList, moss != null && request != null)
     }
 
     /**

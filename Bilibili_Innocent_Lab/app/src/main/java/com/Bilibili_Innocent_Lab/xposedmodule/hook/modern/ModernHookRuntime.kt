@@ -404,6 +404,8 @@ internal class ModernHookParam private constructor(
 
     private var argumentCopy: Array<Any?>? = initialArgs
     private var initialArgumentSnapshot: Array<Any?>? = initialArgs?.clone()
+    private var guardArguments = false
+    private var argumentCheckpoint: ArgumentCheckpoint? = null
     internal var argsMutated: Boolean = false
         private set
     private var extras: HashMap<String, Any?>? = null
@@ -414,7 +416,58 @@ internal class ModernHookParam private constructor(
 
     /** 兼容既有数组读写；第一次访问才取私有副本，同次 before/after 共享它。 */
     val args: Array<Any?>
-        get() = argumentCopy ?: copyArguments().also { argumentCopy = it }
+        get() {
+            val current = argumentCopy
+            if (guardArguments) {
+                val checkpoint = argumentCheckpoint ?: ArgumentCheckpoint().also { argumentCheckpoint = it }
+                checkpoint.capture(current, argsMutated)
+            }
+            return current ?: copyArguments().also { argumentCopy = it }
+        }
+
+    /** 同一物理槽中，只有逻辑回调借出可变参数时才为该回调保存检查点。 */
+    internal fun beginArgumentGuard() {
+        guardArguments = true
+    }
+
+    internal fun finishArgumentGuard(committed: Boolean) {
+        guardArguments = false
+        val checkpoint = argumentCheckpoint ?: return
+        if (!checkpoint.captured) return
+        if (!committed) {
+            argumentCopy = checkpoint.restore()
+            argsMutated = checkpoint.wasMutated
+        }
+        checkpoint.release()
+    }
+
+    private class ArgumentCheckpoint {
+        var captured = false
+            private set
+        var wasMutated = false
+            private set
+        private var previous: Array<Any?>? = null
+        private var buffer: Array<Any?>? = null
+
+        fun capture(current: Array<Any?>?, mutated: Boolean) {
+            if (captured) return
+            if (current != null) {
+                val saved = buffer?.takeIf { it.size == current.size }
+                    ?: arrayOfNulls<Any?>(current.size).also { buffer = it }
+                current.copyInto(saved)
+            }
+            previous = current
+            wasMutated = mutated
+            captured = true
+        }
+
+        fun restore(): Array<Any?>? = previous?.also { buffer?.copyInto(it) }
+
+        fun release() {
+            captured = false
+            previous = null
+        }
+    }
 
     fun setArg(index: Int, value: Any?) {
         val target = args

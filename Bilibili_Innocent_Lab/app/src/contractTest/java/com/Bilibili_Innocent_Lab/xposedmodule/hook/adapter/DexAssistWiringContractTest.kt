@@ -384,7 +384,6 @@ class DexAssistWiringContractTest {
             "hook/feature/insight/InsightRpc.kt",
             "hook/feature/DanmakuPurifyFeatureInstaller.kt",
             "hook/feature/PlayerCapabilityFeatureInstaller.kt",
-            "hook/feature/PlayerEndPageRecommendFeatureInstaller.kt",
             "hook/feature/DetailModulePurifyFeatureInstaller.kt",
             "hook/feature/DetailUnitedModulePurifyFeatureInstaller.kt",
             "hook/feature/AiDeclaredVideoFeatureInstaller.kt",
@@ -392,6 +391,13 @@ class DexAssistWiringContractTest {
             "hook/feature/PlayerInteractiveOverlayFeatureInstaller.kt",
             "hook/feature/PauseResponseAdapter.kt"
         )
+        val endPageHooks = SourceContract.read("hook/feature/PlayerEndPageResponseHooks.kt")
+        assertTrue(endPageHooks.contains("MossRpcChannel.mountKmpWireOrKotlin("))
+        for (file in listOf("PlayerEndPageRecommendFeatureInstaller", "PlayerEndPageAdFeatureInstaller")) {
+            val source = SourceContract.read("hook/feature/$file.kt")
+            assertTrue("$file should use the shared end-page response entry", source.contains("PlayerEndPageResponseHooks"))
+            assertFalse("$file should leave wire registration to the shared entry", source.contains("KmpGrpcWireChannel.install("))
+        }
         for (file in wireFirstFiles) {
             val source = SourceContract.read(file)
             assertFalse(file, source.contains("DexRefHookBridge"))

@@ -8,15 +8,15 @@ import java.lang.reflect.Modifier
 internal object PlayerEndPageAdLocator {
     private const val TRANSFORMER =
         "com.bilibili.ship.theseus.ugc.endpage.relatedrecommand.cm.UGCEndPageCMRelatedComponentsTransformer"
-    internal const val CARD = "com.bapis.bilibili.app.viewunite.common.RelateCard"
+    private const val CARD = "com.bapis.bilibili.app.viewunite.common.RelateCard"
     private const val CARD_TYPE = "com.bapis.bilibili.app.viewunite.common.RelateCardType"
 
     class CardType(val card: Class<*>, private val getType: Method, private val cm: Any) {
         fun isAd(value: Any?): Boolean = value != null && getType.invoke(value) === cm
     }
 
-    class Access(val predicate: Method, private val type: CardType) {
-        fun isAd(card: Any?): Boolean = type.isAd(card)
+    class Access(val predicate: Method, val cardType: CardType) {
+        fun isAd(card: Any?): Boolean = cardType.isAd(card)
     }
 
     fun access(loader: ClassLoader?): Access? {
@@ -61,15 +61,15 @@ internal class PlayerEndPageAdFeatureInstaller(
 ) : FeatureInstaller {
     override val id = ID
     override val capabilityIds: List<String> get() = if (enabled) listOf(ID) else emptyList()
+    private val response = PlayerEndPageResponseHooks(PlayerEndPageResponseHooks.Mode.ADS)
 
     override fun install(environment: HookEnvironment): FeatureInstallResult {
         if (!enabled) return FeatureInstallResult.Skipped("disabled")
         if (environment.processName != "tv.danmaku.bili") return FeatureInstallResult.Skipped("non-main-process")
-        val viewInstalled = runCatching {
-            resolve(environment.classLoader)?.let { installRenderer(environment, it) } == true
-        }.getOrDefault(false)
+        val access = runCatching { resolve(environment.classLoader) }.getOrNull()
+        val viewInstalled = access != null && runCatching { installRenderer(environment, access) }.isSuccess
         val reply = if (responseEnabled) runCatching {
-            PlayerEndPageAdResponse.install(environment, kmpGrpcWireEngineProvider())
+            PlayerEndPageAdResponse.install(environment, kmpGrpcWireEngineProvider(), response, access?.cardType)
         }.getOrNull() else null
         val installedCount = (if (viewInstalled) 1 else 0) + (reply?.installed ?: 0)
         val expected = 1 + (reply?.expected ?: 0)
@@ -83,7 +83,7 @@ internal class PlayerEndPageAdFeatureInstaller(
         return installed
     }
 
-    private fun installRenderer(environment: HookEnvironment, access: PlayerEndPageAdLocator.Access): Boolean {
+    private fun installRenderer(environment: HookEnvironment, access: PlayerEndPageAdLocator.Access) {
         val acceptsAd = access.predicate
         environment.registrar.exact(ID, acceptsAd.declaringClass, acceptsAd.name, *acceptsAd.parameterTypes) {
             after {
@@ -99,7 +99,6 @@ internal class PlayerEndPageAdFeatureInstaller(
                 }
             }
         }
-        return true
     }
 
     companion object {

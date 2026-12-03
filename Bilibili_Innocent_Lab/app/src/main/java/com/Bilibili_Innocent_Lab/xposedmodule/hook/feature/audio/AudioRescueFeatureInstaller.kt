@@ -17,10 +17,10 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.locks.ReentrantLock
 import java.io.File
 
-/** Older ijk backends render in ijkservice; Bilibili 9.13.0 also renders video PCM in main.
- * Scope follows these two media-producing processes and STREAM_MUSIC, never system audio.
- * Android's PCM write contract needs sample access; BetterAndroid offers no equivalent DSP API.
- * No AudioTrack/Activity/player instance is retained by the session values.
+/** The main process and :ijkservice each process eligible AudioTrack PCM locally.
+ * Android 10+ uses audio usage and offload eligibility; older releases use STREAM_MUSIC.
+ * The native hook coordinator runs interpolation clock compensation before rescue on shared writes.
+ * Session values keep DSP state without retaining their weak AudioTrack keys.
  */
 internal class AudioRescueFeatureInstaller(
     private val config: AudioRescueConfig,

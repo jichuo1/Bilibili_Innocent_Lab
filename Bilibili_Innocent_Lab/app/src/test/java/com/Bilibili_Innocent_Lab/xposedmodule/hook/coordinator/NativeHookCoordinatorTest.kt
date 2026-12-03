@@ -1,5 +1,7 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.coordinator
 
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.HookPointRegistry
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.RoamingCompatHook
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.FakeXposedFramework
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.HookExceptionPolicy
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ModernHookRuntime
@@ -176,7 +178,9 @@ class NativeHookCoordinatorTest {
     @Test
     fun shortCircuitInBeforeSkipsInnerSubscribersAndHostWhileUnwindingOuterAfter() {
         val (framework, _, coordinator) = newCoordinator()
-        val m = method("checkFlag", String::class.java, Boolean::class.javaPrimitiveType!!)
+        val types = requireNotNull(HookPointRegistry(javaClass.classLoader)
+            .resolveParameterClasses(listOf(String::class.java.name, "boolean")))
+        val m = method("checkFlag", *types)
         val trace = mutableListOf<String>()
         var hostCalled = false
 
@@ -218,6 +222,7 @@ class NativeHookCoordinatorTest {
             faultOwner = "broken_owner"
             before {
                 trace += "broken.before"
+                args[1] = 90
                 result = "corrupted"
                 error("boom in before")
             }
@@ -233,6 +238,7 @@ class NativeHookCoordinatorTest {
             }
             after {
                 trace += "healthy.after($result)"
+                assertEquals("clean", argOrNull(0))
                 result = "${result}!"
             }
         }
@@ -240,6 +246,7 @@ class NativeHookCoordinatorTest {
             faultOwner = "broken_after_owner"
             after {
                 trace += "broken.after"
+                setArg(0, "corrupted-after")
                 result = "bad"
                 error("boom in after")
             }
@@ -260,6 +267,56 @@ class NativeHookCoordinatorTest {
         val drained = mutableListOf<String>()
         runtime.drainFaults { drained += it }
         assertEquals(setOf("broken_owner", "broken_after_owner"), drained.toSet())
+    }
+
+    @Test
+    fun mineMenuFilterAndEntryInjectionShareOneSlotWithInjectionLast() {
+        val (framework, _, coordinator) = newCoordinator()
+        val build = method("compute", String::class.java, Int::class.javaPrimitiveType!!)
+        val menu = mutableListOf("Settings", "Promotion")
+        coordinator.install(
+            "roaming:mine-build:${build.toGenericString()}", build,
+            priority = RoamingCompatHook.MINE_ENTRY_BUILD_PRIORITY
+        ) {
+            after { menu += "Module settings" }
+        }
+        coordinator.install("mine.components.legacy.0", build) {
+            after {
+                assertEquals(listOf("Settings", "Promotion"), menu)
+                menu.remove("Promotion")
+            }
+        }
+
+        assertEquals(1, coordinator.diagnostics().physicalHookCount)
+        assertEquals(2, coordinator.diagnostics().logicalSubscriptionCount)
+        framework.handles.single().hooker.intercept(chain(build, HostTarget(), arrayOf("menu", 0)) { "built" })
+        assertEquals(listOf("Settings", "Module settings"), menu)
+    }
+
+    @Test
+    fun mineEntryClickShortCircuitsOnlyTheInjectedUri() {
+        val (framework, _, coordinator) = newCoordinator()
+        val click = method("applyModifier", String::class.java)
+        val order = mutableListOf<String>()
+        coordinator.install("plugin", click, priority = NativeHookPriority.PLUGIN_BRIDGE) {
+            before { order += "plugin" }
+        }
+        coordinator.install("roaming:mine-click:${click.toGenericString()}", click) {
+            before {
+                if (argOrNull(0) != "bilibili://bilab/settings") return@before
+                order += "module settings"
+                result = null
+            }
+        }
+        val hook = framework.handles.single().hooker
+        fun clickUri(uri: String) = hook.intercept(chain(click, HostTarget(), arrayOf(uri)) {
+            order += "host"
+            "opened"
+        })
+
+        assertEquals(null, clickUri("bilibili://bilab/settings"))
+        assertEquals("opened", clickUri("activity://main/preference"))
+        assertEquals(listOf("module settings", "plugin", "host"), order)
     }
 
     @Test
@@ -360,6 +417,12 @@ class NativeHookCoordinatorTest {
                 result = "${result}:native"
             }
         }
+        val failedNative = coordinator.install("native.failed", m) {
+            before {
+                setArg(0, "failed-value")
+                error("mutation must not reach the plugin bridge")
+            }
+        }
 
         val observeSub = dispatcher.subscribe(
             HookSubscriptionRequest(
@@ -429,6 +492,7 @@ class NativeHookCoordinatorTest {
             chain(m, HostTarget(), arrayOf("v2", 3)) { args -> "${args[0]}:${args[1]}" }
         )
         assertEquals("native:v2:3:native", out2)
+        failedNative.unhook()
 
         // 原生也卸载后，物理 Hook 干净释放。
         nativeHandle.unhook()

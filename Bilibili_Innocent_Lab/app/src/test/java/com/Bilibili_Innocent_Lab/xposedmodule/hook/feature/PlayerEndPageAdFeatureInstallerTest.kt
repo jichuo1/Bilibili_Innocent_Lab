@@ -1,8 +1,14 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
 
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.HookPointRegistry
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.coordinator.NativeHookCoordinator
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.FakeXposedFramework
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ModernHookRuntime
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ModernMemberHookCreator
+import io.github.libxposed.api.XposedInterface
 import org.junit.Assert.*
 import org.junit.Test
+import java.lang.reflect.Executable
 
 class PlayerEndPageAdFeatureInstallerTest {
     private enum class Kind { VIDEO, CM, UNKNOWN }
@@ -48,6 +54,13 @@ class PlayerEndPageAdFeatureInstallerTest {
             @JvmStatic fun getDefaultInstance(): Reply = EMPTY
             @JvmStatic fun newBuilder(original: Reply): Builder = Builder(original)
         }
+    }
+
+    private class Request
+    private interface Handler { fun onNext(reply: Reply) }
+    private class Moss {
+        fun executeViewEndPage(request: Request): Reply = Reply(emptyList(), 0)
+        fun viewEndPage(request: Request, handler: Handler) = Unit
     }
 
     private val loader = javaClass.classLoader!!
@@ -134,6 +147,76 @@ class PlayerEndPageAdFeatureInstallerTest {
         assertNull(policy.clean(Reply.getDefaultInstance()))
         assertThrows(ReflectiveOperationException::class.java) {
             policy.clean(Reply(listOf(ad, IndexedCard(17, Card(Kind.CM, unreadable = true))), 99))
+        }
+    }
+
+    @Test fun eachPreferenceCombinationUsesOneLogicalResponseSubscriptionOnTheNativeSlot() {
+        val bindings = mapOf(
+            PlayerEndPageRecommendLocator.REPLY to Reply::class.java,
+            PlayerEndPageRecommendLocator.MOSS to Moss::class.java,
+            PlayerEndPageRecommendLocator.REQUEST to Request::class.java,
+            PlayerEndPageRecommendLocator.HANDLER to Handler::class.java,
+            "com.bapis.bilibili.app.viewunite.v1.ViewEndPageCard" to IndexedCard::class.java,
+            "com.bapis.bilibili.app.viewunite.common.RelateCard" to Card::class.java,
+            "com.bapis.bilibili.app.viewunite.common.RelateCardType" to Kind::class.java
+        )
+        val host = object : ClassLoader(loader) {
+            override fun loadClass(name: String, resolve: Boolean): Class<*> =
+                bindings[name] ?: super.loadClass(name, resolve)
+        }
+        val sync = Moss::class.java.getDeclaredMethod("executeViewEndPage", Request::class.java)
+        val ui = requireNotNull(PlayerEndPageAdLocator.access(AdTransformer::class.java, Card::class.java, Kind::class.java))
+        val video = IndexedCard(2, Card(Kind.VIDEO))
+        val ad = IndexedCard(5, Card(Kind.CM))
+        val original = Reply(listOf(video, ad), 7)
+        for (hideAll in listOf(false, true)) {
+            val physical = mutableListOf<Executable>()
+            val logical = mutableListOf<Pair<String, Executable>>()
+            val framework = FakeXposedFramework()
+            val runtime = ModernHookRuntime(framework.xposed).also { it.attachHost("tv.danmaku.bili", host) }
+            val coordinator = NativeHookCoordinator({ slot, method, policy, configure ->
+                physical += method
+                runtime.install(slot, method, policy, configure)
+            })
+            val registry = HookPointRegistry(host)
+            val registrar = object : HookRegistrar by TestHookRegistrar {
+                override fun exact(id: String, owner: Class<*>, methodName: String, vararg parameterTypes: Class<*>,
+                                   block: ModernMemberHookCreator.() -> Unit) {
+                    val member = requireNotNull(registry.resolveExact(id, owner, methodName, *parameterTypes))
+                    if (!registry.claim(id, member)) return
+                    coordinator.install(id, member, block = block)
+                    registry.markInstalled(id, member)
+                    logical += id to member
+                }
+            }
+            val environment = HookEnvironment("tv.danmaku.bili", host, registry, registrar, { _, _ -> }, { _, _ -> }, { _, _ -> })
+            val all = PlayerEndPageRecommendFeatureInstaller(enabled = hideAll)
+            val ads = PlayerEndPageAdFeatureInstaller(enabled = true, responseEnabled = !hideAll) { ui }
+            all.install(environment)
+            ads.install(environment)
+            all.install(environment)
+            ads.install(environment)
+            val responseId = if (hideAll) "player_end_page_recommend.sync" else "$id.response.sync.executeViewEndPage"
+            assertEquals(listOf(responseId to sync), logical.filter { it.second == sync })
+            assertEquals(1, physical.count { it == sync })
+            assertEquals(physical.size, coordinator.diagnostics().logicalSubscriptionCount)
+            assertEquals(hideAll, logical.any { it.first == "player_end_page_recommend.async" })
+            assertTrue(logical.any { it.first == id })
+
+            val callback = framework.handles[physical.indexOf(sync)].hooker
+            val actual = callback.intercept(object : XposedInterface.Chain {
+                override fun getExecutable() = sync
+                override fun getThisObject() = Moss()
+                override fun getArgs(): List<Any?> = error("sync reply needs no arguments")
+                override fun getArg(index: Int): Any? = error("sync reply needs no arguments")
+                override fun proceed() = original
+                override fun proceed(args: Array<Any?>) = original
+                override fun proceedWith(thisObject: Any) = original
+                override fun proceedWith(thisObject: Any, args: Array<Any?>) = original
+            }) as Reply
+            assertEquals(if (hideAll) emptyList() else listOf(video), actual.getRelatesList())
+            assertEquals(7, actual.extra)
+            assertEquals(listOf(video, ad), original.getRelatesList())
         }
     }
 }

@@ -3,32 +3,9 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
 import java.lang.reflect.Method
 
 /**
- * 详细页组件净化的字段白名单与运行期兜底。
- *
- * ### 为什么可以硬编码类名
- *
- * 目标全部是 `view.v1.ViewReply` 的**顶层** protobuf 字段。本地 24+2 个宿主样本里抽了
- * 最老（8.84.0）与最新（9.11.0）两端逐字核对：`ViewReply` 都是 695 个方法 / 146 个字段，
- * `honor` / `ugcSeason` / `liveOrderInfo` / `label` 四项的 `_FIELD_NUMBER`、`get*`、`has*`、
- * `clear*` **全部存在且未混淆**。protobuf 生成类不参与混淆，项目已有先例
- * （`VideoGuide`、`DmResource` 等同样硬编码），所以这里不进候选表、不用 DexKit、
- * **不新增 `VersionAdapter` 定位点**（避免为一个不需要定位的功能抬 `SCHEMA_VERSION`
- * 而让所有宿主全量重跑适配）。
- *
- * ### 已核对掉的两个坑
- *
- * - **`viewunite` 侧不能复用这套逻辑**：`viewunite.v1.ViewReply` 是完全不同的形状
- *   （只有 91 个方法：`arc` / `cm` / `owner` / `supplement` / `tab` / `viewBase`），
- *   四个字段**不在顶层**。所以本功能只覆盖 `view.v1` 这一条协议面（UGC 详情页），
- *   PGC/viewunite 需要另做，且必须另开一份字段契约。
- * - **`CacheViewReply` 也没有这些字段**（130 个方法，字段集完全不同），
- *   所以不存在"缓存路径漏改"的问题——不需要再挂 `cacheView`。
- *
- * ### 剩下的不确定性
- *
- * 9.11.0 上 `getLiveOrderInfo` 只出现在定义所在的 dex。若该字段实际没有消费端，
- * 协议层清它就不会有可见效果——**这一项要靠真机逐项验收**，不能拿"invoke 没抛"当证据。
- * 其余三项在多个 dex 都有 getter 调用点。
+ * 旧版 `view.v1.ViewReply` 的顶层字段白名单。安装时验证生成的 `has*` 与 `clear*` 方法。
+ * United 使用独立的切片契约，`CacheViewReply` 也有独立响应形状。
+ * 字段清除回执只证明响应改写，页面是否消费该字段由真实宿主验证。
  */
 internal object DetailModulePurifyPolicy {
 

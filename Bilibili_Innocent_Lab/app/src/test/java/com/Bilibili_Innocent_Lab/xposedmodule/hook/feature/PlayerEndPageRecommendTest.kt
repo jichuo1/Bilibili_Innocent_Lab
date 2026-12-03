@@ -84,8 +84,10 @@ class PlayerEndPageRecommendTest {
         assertEquals(0,Reply.factoryCalls)
     }
     fun `getter fallback cannot hide cards or fake successful raw readback inside the primary cleaner`() {
+        val getterPolicy=PlayerEndPageRecommendPolicy(access())
         val policy=PlayerEndPageRecommendPolicy(access())
-        Reply.mask={ !policy.transformingResponse }
+        // 已安装 getter 与后来补装的 wire 不能各持一套原始读取标记。
+        Reply.mask={ !getterPolicy.transformingResponse }
         val original=Reply(listOf("card"));assertEquals(0,original.getRelatesCount())
         assertEquals(1,policy.clean(original)!!.removed)
         Reply.broken=true
@@ -186,8 +188,15 @@ class PlayerEndPageRecommendTest {
     }
     fun `one failed registration remains in the five-path denominator`() {
         val registrar=PlayerPortTestRegistrar("$id.async")
-        assertEquals(FeatureInstallResult.Installed(4,false),PlayerEndPageRecommendFeatureInstaller(true){access()}.install(environment(registrar)))
+        var resolutions = 0
+        val installer = PlayerEndPageRecommendFeatureInstaller(true) { resolutions++; access() }
+        assertEquals(FeatureInstallResult.Installed(4,false),installer.install(environment(registrar)))
         assertEquals(4,registrar.hooks.size)
+        registrar.failId = null
+        assertEquals(FeatureInstallResult.Installed(5), installer.install(environment(registrar)))
+        assertEquals(1, resolutions)
+        assertEquals(2, registrar.registrationAttempts.count { it.first == "$id.async" })
+        assertEquals(1, registrar.registrationAttempts.count { it.first == "$id.sync" })
     }
     fun `disabled other process absent and incorrect structures install no unsafe hook`() {
         val registrar=PlayerPortTestRegistrar();val environment=environment(registrar)
@@ -230,7 +239,7 @@ class PlayerEndPageRecommendTest {
         override fun toString(): String = "kmp.Descriptor@${Integer.toHexString(System.identityHashCode(this))}"
     }
 
-    class WireEndPageReply(val cards: List<String>) {
+    data class WireEndPageReply(val cards: List<String>) {
         fun getRelatesList(): List<String> = cards
         fun getRelatesCount(): Int = cards.size
         fun toByteArray(): ByteArray = ByteArrayOutputStream().also { out ->
@@ -255,7 +264,7 @@ class PlayerEndPageRecommendTest {
         }
     }
 
-    fun `wire-first cleans end page relates in KMP-only mode`() {
+    fun `wire-first cleans end page relates in KMP-only mode`(deferred: Boolean) {
         val endReg = PlayerPortTestRegistrar()
         val endAccess = PlayerEndPageRecommendLocator.resolve(WireEndPageReply::class.java, null, null, null)
         val wireMethod = GrpcEngine::class.java.getDeclaredMethod(
@@ -266,15 +275,32 @@ class PlayerEndPageRecommendTest {
             KmpWireHandler::class.java,
             Any::class.java
         )
-        val endResult = PlayerEndPageRecommendFeatureInstaller(
+        val wirePoint = KmpGrpcWireAdapter.point(wireMethod)
+        var engine = wirePoint.takeUnless { deferred }
+        val endInstaller = PlayerEndPageRecommendFeatureInstaller(
             enabled = true,
-            kmpGrpcWireEngine = KmpGrpcWireAdapter.point(wireMethod),
+            kmpGrpcWireEngineProvider = { engine },
             resolve = { endAccess }
-        ).install(environment(endReg))
+        )
+        val events = mutableListOf<FeatureRuntimeStage>()
+        val env = environment(endReg, events)
+        val endResult = endInstaller.install(env)
         assertTrue(endResult is FeatureInstallResult.Installed)
+        if (deferred) {
+            assertEquals(0, endReg.registrationAttempts.count { it.first == "kmp.grpc.wire.channel" })
+            engine = wirePoint
+            val surface = requireNotNull(KmpGrpcWireAdapter.resolve(loader, engine))
+            assertEquals(1, KmpGrpcWireChannel.bindDeferred(env, surface))
+            assertTrue(endInstaller.install(env) is FeatureInstallResult.Installed)
+            assertEquals(0, KmpGrpcWireChannel.bindDeferred(env, surface))
+        }
+        assertEquals(1, endReg.registrationAttempts.count { it.first == "kmp.grpc.wire.channel" })
         var endOut: ByteArray? = null
         val handler = object : KmpWireHandler {
-            override fun onNext(bytes: ByteArray?) { endOut = bytes }
+            override fun onNext(bytes: ByteArray?) {
+                assertFalse(FeatureRuntimeStage.APPLIED in events)
+                endOut = bytes
+            }
             override fun onCompleted() = Unit
             override fun onError(error: KMossException) = Unit
         }
@@ -288,6 +314,7 @@ class PlayerEndPageRecommendTest {
             null
         }
         assertTrue(WireEndPageReply.parseFrom(requireNotNull(endOut)).getRelatesList().isEmpty())
+        assertEquals(1, events.count { it == FeatureRuntimeStage.APPLIED })
     }
 
     @org.junit.Test
@@ -315,6 +342,7 @@ class PlayerEndPageRecommendTest {
         runIsolated { s -> s.`one failed registration remains in the five-path denominator`() }
         runIsolated { s -> s.`disabled other process absent and incorrect structures install no unsafe hook`() }
         runIsolated { s -> s.`flattened root merger resolves from arbitrary service field without fixed class or method names`() }
-        runIsolated { s -> s.`wire-first cleans end page relates in KMP-only mode`() }
+        runIsolated { s -> s.`wire-first cleans end page relates in KMP-only mode`(deferred = false) }
+        runIsolated { s -> s.`wire-first cleans end page relates in KMP-only mode`(deferred = true) }
     }
 }

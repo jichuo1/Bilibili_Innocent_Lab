@@ -240,7 +240,7 @@ internal data class FeatureInstallRecord(
     val failure: Throwable?
 )
 
-/** 保持安装顺序并隔离单功能失败，为 HookEntry 逐步拆分提供稳定骨架。 */
+/** 按授权安装顺序隔离功能失败，并为已登记的功能分发适配补装和覆盖回执。 */
 internal class FeatureInstallCoordinator(
     private val environment: HookEnvironment
 ) {

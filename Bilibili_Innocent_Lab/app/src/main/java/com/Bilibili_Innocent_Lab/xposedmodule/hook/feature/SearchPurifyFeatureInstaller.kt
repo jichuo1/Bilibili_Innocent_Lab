@@ -1,13 +1,15 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
 
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.KmpGrpcWireAdapter
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.classOf
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isStatic
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isSubclassOf
+import io.github.jichuo1.meguviz.hook.api.ParameterAccess
 import java.lang.reflect.Method
 
 /**
- * 在综合搜索结果的 protobuf 读边界过滤广告卡与指定内容。
+ * 在综合和分类搜索结果中过滤广告卡与指定内容。
  *
  * 这里可以用 getter 边界（而不是像弹幕、动态那样改写消息本身）：9.11.0 里
  * `SearchAllResponse#getItemList` 被业务侧 `classes14.dex` 跨 dex 引用，确实由宿主调用。
@@ -81,43 +83,23 @@ internal class SearchPurifyFeatureInstaller(
         val members = resolved.takeIf { plan.hasAnyJudgement }
             ?: return missing(environment, "missing-judgement-getter")
 
-        val installed = runCatching {
-            environment.registrar.exact(
-                "search.purify.item_list",
-                itemListGetter.declaringClass,
-                itemListGetter.name
-            ) {
-                after {
-                    if (hasThrowable || KotlinMossChannel.isRaw()) return@after
-                    val source = result as? List<*> ?: return@after
-                    if (source.isEmpty()) return@after
-                    environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.OBSERVED)
-                    val filtered = ProtobufListRetention.filterOrSame(source) { item ->
-                        shouldRemove(item, members, plan)
-                    }
-                    if (filtered !== source) {
-                        result = filtered
-                        environment.reportRuntimeEvidence(
-                            ID,
-                            FeatureRuntimeStage.APPLIED,
-                            source.size - filtered.size
-                        )
-                    }
-                }
-            }
-            1
-        }.getOrElse { throwable ->
+        val javaAll = runCatching {
+            registerJavaList(environment, "search.purify.item_list", itemListGetter, members, plan)
+        }.onFailure { throwable ->
             environment.logError(
                 "search_purify_register",
                 "[BIL] 搜索结果过滤 Hook 注册失败: $throwable"
             )
-            0
-        }
-        if (installed == 0) return missing(environment, "registration-failed")
-        // 9.12.0 起新版搜索（kntr.app.search）走 Kotlin KSearchMoss.searchAll，Java getter 碰不到；兜底通道不计入覆盖单位。
-        val kotlinAll = installKotlinChannel(environment, loader, responseClass, itemListGetter, members, plan)
-        val category = installCategory(environment, loader, members, plan)
-        val boundaryInstalled = installed + (if (kotlinAll == true) 1 else 0) + category.first
+        }.isSuccess
+        if (!javaAll) return missing(environment, "registration-failed")
+        // 综合与分类共用传输层。每个适用的 Kotlin RPC 独立计入覆盖。
+        val kotlinChannels = KotlinChannels(
+            KmpGrpcWireAdapter.resolve(loader, kmpGrpcWireEngine),
+            KavaMemberLookup.classOrNull(loader, "$SEARCH_PACKAGE.KSearchMoss") != null
+        )
+        val kotlinAll = installKotlinChannel(environment, loader, kotlinChannels, responseClass, itemListGetter, members, plan)
+        val category = installCategory(environment, loader, kotlinChannels, members, plan)
+        val boundaryInstalled = 1 + (if (kotlinAll == true) 1 else 0) + category.first
         val boundaryExpected = 1 + (if (kotlinAll != null) 1 else 0) + category.second
         val commercialComplete = resolved?.commercial?.hasCm != null && resolved.commercial.hasSpecial != null
         if (removeCommercial) environment.reportCapabilityCoverage("search_commercial_removed", plan.removeCommercial,
@@ -162,13 +144,29 @@ internal class SearchPurifyFeatureInstaller(
         return FeatureInstallResult.Installed(total, complete = total == expected)
     }
 
-    /**
-     * 新版搜索的 Kotlin 通道：经 [KotlinMossChannel] 往返到同一 proto 的 Java `SearchAllResponse`，
-     * 用与 getter 层相同的判据删卡片，再以 builder 的 `clearItem` / `addAllItem` 重建。
-     */
+    private fun registerJavaList(
+        environment: HookEnvironment, hookId: String, getter: Method, members: Members, plan: Plan
+    ) {
+        environment.registrar.exact(hookId, getter.declaringClass, getter.name) {
+            after(ParameterAccess.NO_ARGS) {
+                if (hasThrowable || KotlinMossChannel.isRaw()) return@after
+                val source = result as? List<*> ?: return@after
+                if (source.isEmpty()) return@after
+                environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.OBSERVED)
+                val filtered = ProtobufListRetention.filterOrSame(source) { shouldRemove(it, members, plan) }
+                if (filtered !== source) {
+                    result = filtered
+                    environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.APPLIED, source.size - filtered.size)
+                }
+            }
+        }
+    }
+
+    /** wire 与 Kotlin 回调共用同一条目规则，宿主收到新响应后才记录改写。 */
     private fun installKotlinChannel(
         environment: HookEnvironment,
         loader: ClassLoader,
+        channels: KotlinChannels,
         responseClass: Class<*>,
         itemListGetter: Method,
         members: Members,
@@ -176,9 +174,7 @@ internal class SearchPurifyFeatureInstaller(
         rpc: String = "searchAll",
         stem: String = "Item"
     ): Boolean? {
-        val wireSurface = com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.KmpGrpcWireAdapter.resolve(loader, kmpGrpcWireEngine)
-        val kotlinMossName = SEARCH_MOSS_CLASS.replace(".SearchMoss", ".KSearchMoss")
-        val hasKotlinMoss = KavaMemberLookup.classOrNull(loader, kotlinMossName) != null
+        val (wireSurface, hasKotlinMoss) = channels
         if (wireSurface == null && !hasKotlinMoss) return null
         // 装不上要留下原因，否则诊断输出与"压根没尝试接入"完全无法区分（有界：三条）。
         fun skip(reason: String): Boolean {
@@ -188,16 +184,19 @@ internal class SearchPurifyFeatureInstaller(
         val builder = ProtobufBuilderPlan.resolve(responseClass) ?: return skip("no-response-builder")
         val clearItem = builder.method("clear$stem") ?: return skip("no-clear-item")
         val addAllItem = builder.method("addAll$stem", classOf<Iterable<*>>()) ?: return skip("no-add-all-item")
-        val transformJava: (Any) -> Any = transform@{ javaReply ->
+        val transform: (Any) -> KotlinMossResponseHandlerProxy.ConfirmedReply = transform@{ javaReply ->
             val source = KotlinMossChannel.raw { itemListGetter.invoke(javaReply) as? List<*> }
-            if (source.isNullOrEmpty()) return@transform javaReply
+            if (source.isNullOrEmpty()) return@transform KotlinMossResponseHandlerProxy.ConfirmedReply(javaReply) {}
             environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.OBSERVED)
             val filtered = ProtobufListRetention.filterOrSame(source) { item -> shouldRemove(item, members, plan) }
-            if (filtered === source) return@transform javaReply
-            environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.APPLIED, source.size - filtered.size)
-            builder.edit(javaReply) { target ->
+            if (filtered === source) return@transform KotlinMossResponseHandlerProxy.ConfirmedReply(javaReply) {}
+            val removed = source.size - filtered.size
+            val copy = builder.edit(javaReply) { target ->
                 clearItem.invoke(target)
                 addAllItem.invoke(target, filtered)
+            }
+            KotlinMossResponseHandlerProxy.ConfirmedReply(copy) {
+                environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.APPLIED, removed)
             }
         }
         val wireActive = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -211,8 +210,8 @@ internal class SearchPurifyFeatureInstaller(
                 what = "搜索结果过滤",
                 logKey = KMOSS_LOG_KEY,
                 wireActive = wireActive,
-                transformJava = transformJava
-            )
+                confirmedTransform = transform
+            ) { it }
         } else {
             KmpGrpcWireChannel.installOrDefer(
                 environment = environment,
@@ -223,8 +222,8 @@ internal class SearchPurifyFeatureInstaller(
                 what = "搜索结果过滤",
                 logKey = KMOSS_LOG_KEY,
                 wireActive = wireActive,
-                transformJava = transformJava
-            )
+                confirmedTransform = transform
+            ) { it }
         }
         if (wireInstalled) {
             environment.logInfo("search_purify_kmoss_$rpc", "[BIL] 搜索结果过滤 $rpc：线格式新通道已接入")
@@ -241,14 +240,16 @@ internal class SearchPurifyFeatureInstaller(
             what = "搜索结果过滤",
             logKey = KMOSS_LOG_KEY,
             supersededBy = wireActive,
-            transformJava = transformJava
-        )
+            confirmedTransform = transform
+        ) { it }
         environment.logInfo("search_purify_kmoss_$rpc", "[BIL] 搜索结果过滤 $rpc：Kotlin 新通道${if (installed) "已接入" else "未接入"}")
         return installed
     }
 
     /** 分类结果复用同一 Item 判据；不把番剧／直播等不同模型当作视频读取。 */
-    private fun installCategory(environment: HookEnvironment, loader: ClassLoader, members: Members, plan: Plan): Pair<Int, Int> {
+    private fun installCategory(
+        environment: HookEnvironment, loader: ClassLoader, channels: KotlinChannels, members: Members, plan: Plan
+    ): Pair<Int, Int> {
         val response = KavaMemberLookup.classOrNull(loader, "$SEARCH_PACKAGE.SearchByTypeResponse")
             ?: return 0 to 0
         val getter = KavaMemberLookup.methodOrNull(response, "getItemsList")
@@ -259,27 +260,17 @@ internal class SearchPurifyFeatureInstaller(
         }
         var installed = 0
         runCatching {
-            environment.registrar.exact("search.purify.category.items", response, getter.name) {
-                after {
-                    if (hasThrowable || KotlinMossChannel.isRaw()) return@after
-                    val source = result as? List<*> ?: return@after
-                    if (source.isEmpty()) return@after
-                    environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.OBSERVED)
-                    val filtered = ProtobufListRetention.filterOrSame(source) { shouldRemove(it, members, plan) }
-                    if (filtered !== source) {
-                        result = filtered
-                        environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.APPLIED, source.size - filtered.size)
-                    }
-                }
-            }
+            registerJavaList(environment, "search.purify.category.items", getter, members, plan)
             installed++
         }.onFailure { environment.logError("search_category_registration", "[BIL] 分类搜索过滤注册失败") }
-        val kotlin = installKotlinChannel(environment, loader, response, getter, members, plan, "searchByType", "Items")
+        val kotlin = installKotlinChannel(environment, loader, channels, response, getter, members, plan, "searchByType", "Items")
         val expected = 1 + if (kotlin != null) 1 else 0
         if (kotlin == true) installed++
         environment.reportStatus("search_category_layers", "$installed/$expected")
         return installed to expected
     }
+
+    private data class KotlinChannels(val wireSurface: KmpGrpcWireAdapter.WireSurface?, val hasKotlinMoss: Boolean)
 
     private fun shouldRemove(item: Any, members: Members, plan: Plan): Boolean {
         if (plan.removeCommercial && members.commercial != null) {

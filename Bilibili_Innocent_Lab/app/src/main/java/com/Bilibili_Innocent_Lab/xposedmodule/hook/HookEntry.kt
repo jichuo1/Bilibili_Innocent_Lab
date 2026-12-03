@@ -791,7 +791,7 @@ class HookEntry : XposedModule() {
                         val prefs: HookConfigSource = hookConfig
                         logEnabled = hookConfig.getBoolean(PREF_LOG_ENABLED, true)
                         logVerbose = hookConfig.getString(PREF_LOG_LEVEL, LOG_LEVEL_COMPLETE) != LOG_LEVEL_MINIMAL
-                        RoamingCompatHook.configure(logEnabled, logVerbose, modernRuntime)
+                        RoamingCompatHook.configure(logEnabled, logVerbose, modernRuntime, nativeHookCoordinator)
                         val attachedContext = authorizationContext.applicationContext ?: authorizationContext
                         if (prefs.getString(RemoteHookConfigContract.KEY_PLUGIN_INDEX_DIGEST, "").isNullOrBlank()) {
                             HostPluginPackageCache.cleanIfUnused(attachedContext)
@@ -904,11 +904,8 @@ class HookEntry : XposedModule() {
                 0L
             )
 
-            // 每个宿主进程只做一次实时结构探测。实时结果始终优先；实时存在的每个缺口
-            // （不限更新拦截，还包括画质/回复脉络的 DexKit 兜底点）都由同一宿主指纹且
-            // 通过结构校验的缓存补位，使后台 DEX 适配结果在下次冷启动生效。
-            // 不能用"更新拦截已定位"当整份合并的开关：那会让实时候选表命中的宿主永远
-            // 拿不到缓存里的画质/脉络兜底实现（DexKit 自 ecc63f5 起兜底三个点）。
+            // 启动按需做结构定位。缺点由同一宿主指纹且通过校验的缓存逐家族补位。
+            // DexMeguviz 在后台补查；已登记重试的安装器可补装，其余结果用于下次冷启动。
             // 同步定位计划：由本次安装链已接受的配置快照（hookConfig）生成，只让当前启用的功能需要的
             // 定位器执行；定位阶段不再另读一份可能不同步的 prefs。入口、扫描面和运行期可翻转的
             // 常驻能力在 AdaptPlanCatalog 里标为始终需要，永远不裁剪。
@@ -951,7 +948,7 @@ class HookEntry : XposedModule() {
             // 读取日志开关 + 详细度档位（默认：开启 + 完整）
             logEnabled = hookConfig.getBoolean(PREF_LOG_ENABLED, true)
             logVerbose = hookConfig.getString(PREF_LOG_LEVEL, LOG_LEVEL_COMPLETE) != LOG_LEVEL_MINIMAL
-            RoamingCompatHook.configure(logEnabled, logVerbose, modernRuntime)
+            RoamingCompatHook.configure(logEnabled, logVerbose, modernRuntime, nativeHookCoordinator)
             // NPatch 设置入口复用菜单边界，独立于漫游分析/兼容开关；不影响其它进程。
             if (nPatchStartup.get() && processName == TARGET_PACKAGE) {
                 RoamingCompatHook.patchMineEntry(biliClassLoader, includeRoaming = false,
@@ -1997,8 +1994,7 @@ class HookEntry : XposedModule() {
                 ),
                 cachedSpecialTagMapperProvider = detailSpecialTagMapperSlot::read
             )
-            // 与上面的 United 模块净化挂同一对 ViewMoss 方法，但只改 ecode/ecode_config
-            // 与相关推荐卡，两者互不依赖、各自降级；强力模式只在总开关开着时有意义。
+            // United 展示净化在标题与话题模型映射层运行。AI 判定独立处理协议标签及已确认的相关推荐卡。
             val aiDeclaredVideoInstaller = AiDeclaredVideoFeatureInstaller(
                 enabled = prefs.getBoolean(FeaturePreferences.BLOCK_AI_DECLARED_VIDEOS, false),
                 strongMode = prefs.getBoolean(

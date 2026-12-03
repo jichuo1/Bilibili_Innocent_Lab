@@ -35,8 +35,8 @@ internal class LiveRoomElementsViewFilter(
     private val locks = WeakHashMap<View, LiveRoomTarget>()
     val hasHiddenLock: Boolean get() = locks.isNotEmpty()
     private var generation = 0
-    private val shopping = LiveRoomElement.SHOPPING_CARD in selected
-    private val game = LiveRoomElement.GAME_PROMOTION in selected
+    private val shopping: Boolean
+    private val game: Boolean
     private val ids = HashMap<String, Int>()
     private fun id(name: String) = ids[name] ?: 0
     val supported = mutableSetOf<LiveRoomElement>()
@@ -65,19 +65,18 @@ internal class LiveRoomElementsViewFilter(
         add(horizontal, LiveRoomTarget(LiveRoomElement.GIFT, "send_gift_layout", "android.widget.RelativeLayout"), true)
         add(vertical, LiveRoomTarget(LiveRoomElement.GIFT, "send_gift_layout", "android.widget.FrameLayout",
             ancestorId = "bottom_controllers_group"), false)
-        if (shopping) {
+        // A selected option without a complete host layout contributes no traversal rule.
+        shopping = if (LiveRoomElement.SHOPPING_CARD in selected) {
             listOf("root_container", "shopping_card_motion_layout", "shopping_type_container", "shopping_close_hotzone", "iv_triangle", "space",
                 "container_top", "container_hot_sale", "num_flipper_view", "card_container", "card_close_container").forEach(::resolve)
-            if (listOf("root_container", "shopping_card_motion_layout", "shopping_type_container", "shopping_close_hotzone").all { id(it) != 0 } ||
-                listOf("container_top", "container_hot_sale", "num_flipper_view", "card_container", "card_close_container").all { id(it) != 0 })
-                supported += LiveRoomElement.SHOPPING_CARD
-        }
-        if (game) {
+            listOf("root_container", "shopping_card_motion_layout", "shopping_type_container", "shopping_close_hotzone").all { id(it) != 0 } ||
+                listOf("container_top", "container_hot_sale", "num_flipper_view", "card_container", "card_close_container").all { id(it) != 0 }
+        } else false
+        if (shopping) supported += LiveRoomElement.SHOPPING_CARD
+        game = LiveRoomElement.GAME_PROMOTION in selected &&
             listOf("live_game_card_top", "live_game_card_root_view", "live_game_card_auth", "live_game_card_policy",
-                "live_game_card_btn").forEach(::resolve)
-            if (listOf("live_game_card_top", "live_game_card_root_view", "live_game_card_auth", "live_game_card_policy",
-                    "live_game_card_btn").all { id(it) != 0 }) supported += LiveRoomElement.GAME_PROMOTION
-        }
+                "live_game_card_btn").all { resolve(it) != 0 }
+        if (game) supported += LiveRoomElement.GAME_PROMOTION
     }
 
     fun apply(root: View, landscape: Boolean) {

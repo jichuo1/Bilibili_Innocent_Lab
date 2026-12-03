@@ -18,7 +18,10 @@ import com.Bilibili_Innocent_Lab.xposedmodule.runtime.RoamingSettingsLauncher
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.TargetAppStorage
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.TargetProcess
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.config.HookConfigSource
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.coordinator.NativeHookCoordinator
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.coordinator.NativeHookPriority
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.roaming.NPatchRoamingCache
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ModernHookHandle
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ModernHookLog
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ModernHookParam
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ModernHookRuntime
@@ -29,6 +32,7 @@ import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.util.ArrayList
 import java.util.Collections
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 漫游版本支持扩展（BiliRoaming 兼容底座）。
@@ -135,6 +139,8 @@ object RoamingCompatHook {
     private const val MODULE_ENTRY_ID = 114515L
     private const val ROAMING_ENTRY_ID = 114514L
     private const val ROAMING_ENTRY_ICON = "https://i0.hdslb.com/bfs/album/276769577d2a5db1d9f914364abad7c5253086f6.png"
+    // The outer hook's after callback inserts entries after the native menu filter has run.
+    internal const val MINE_ENTRY_BUILD_PRIORITY = NativeHookPriority.DEFAULT_NATIVE + 1
 
     /** 日志前缀（与 HookEntry 其他 hook 的 [BIL] 前缀区分） */
     private const val LOG_PREFIX = "[BIL-RoamingCompat]"
@@ -149,6 +155,8 @@ object RoamingCompatHook {
 
     @Volatile
     private var hookRuntime: ModernHookRuntime? = null
+    @Volatile
+    private var mineHookCoordinator: NativeHookCoordinator? = null
 
     /** 本进程是否已成功 hook DexHelper.findMethodInvoked（分析缺陷修补，见文件头注释） */
     @Volatile
@@ -254,11 +262,13 @@ object RoamingCompatHook {
     internal fun configure(
         logEnabled: Boolean,
         logVerbose: Boolean,
-        runtime: ModernHookRuntime
+        runtime: ModernHookRuntime,
+        coordinator: NativeHookCoordinator
     ) {
         this.logEnabled = logEnabled
         this.logVerbose = logVerbose
         this.hookRuntime = runtime
+        this.mineHookCoordinator = coordinator
     }
 
     /**
@@ -473,8 +483,11 @@ object RoamingCompatHook {
         if (includeRoaming) roamingEntryRequested = true else moduleEntryRequested = true
         if (mineEntryPatched) return !includeRoaming || mineEntryAllowsRoaming
         if (appClassLoader == null) return false
+        val registrations = ArrayList<ModernHookHandle>()
+        val active = AtomicBoolean(false)
         return runCatching {
-            val runtime = hookRuntime ?: throw IllegalStateException("Modern hook runtime unavailable")
+            val coordinator = mineHookCoordinator ?: throw IllegalStateException("Native hook coordinator unavailable")
+            val resolver = HookPointRegistry(appClassLoader)
             val point = VersionAdapter.locateMineEntry(appClassLoader, allowModuleInstance = !includeRoaming,
                 verifiedModuleBuild = verifiedModuleBuild.takeUnless { includeRoaming })
                 ?: throw NoSuchMethodException("HomeUserCenterFragment menu structure")
@@ -493,20 +506,22 @@ object RoamingCompatHook {
                 KavaMemberLookup.fieldOrNull(fragmentClass, it)
             }
             point.buildMethods.forEach { buildPoint ->
-                val buildParams = buildPoint.paramClassNames.orEmpty().map {
-                    KavaMemberLookup.classOrNull(appClassLoader, it)
-                        ?: throw ClassNotFoundException(it)
-                }.toTypedArray()
+                val buildParams = resolver.resolveParameterClasses(buildPoint.paramClassNames.orEmpty())
+                    ?: throw NoSuchMethodException(buildPoint.methodName)
                 val buildMethod = KavaMemberLookup.methodOrNull(
                     fragmentClass,
                     buildPoint.methodName,
                     *buildParams
                 ) ?: throw NoSuchMethodException(buildPoint.methodName)
-                runtime.install("roaming:mine-build:${buildMethod.toGenericString()}", buildMethod) {
+                registrations += coordinator.install(
+                    "roaming:mine-build:${buildMethod.toGenericString()}",
+                    buildMethod,
+                    priority = MINE_ENTRY_BUILD_PRIORITY
+                ) {
                     after {
-                        if (moduleInstance && (!mineEntryPatched || throwable != null)) return@after
+                        if (!active.get() || throwable != null) return@after
                         runCatching {
-                            val fragment = if (moduleInstance) thisObject else args.getOrNull(0)
+                            val fragment = if (moduleInstance) thisObject else argOrNull(0)
                             if (!moduleInstance && roamingEntryRequested) injectMineEntry(
                                 fragment,
                                 appClassLoader,
@@ -525,17 +540,16 @@ object RoamingCompatHook {
                 appClassLoader,
                 point.clickMethod.className
             ) ?: throw ClassNotFoundException(point.clickMethod.className)
-            val clickParams = point.clickMethod.paramClassNames.orEmpty().map {
-                KavaMemberLookup.classOrNull(appClassLoader, it)
-                    ?: throw ClassNotFoundException(it)
-            }.toTypedArray()
+            val clickParams = resolver.resolveParameterClasses(point.clickMethod.paramClassNames.orEmpty())
+                ?: throw NoSuchMethodException(point.clickMethod.methodName)
             val clickMethod = KavaMemberLookup.methodOrNull(
                 clickClass,
                 point.clickMethod.methodName,
                 *clickParams
             ) ?: throw NoSuchMethodException(point.clickMethod.methodName)
-            runtime.install("roaming:mine-click:${clickMethod.toGenericString()}", clickMethod) {
+            registrations += coordinator.install("roaming:mine-click:${clickMethod.toGenericString()}", clickMethod) {
                 before {
+                    if (!active.get()) return@before
                     val item = argOrNull(0)
                     val uri = item?.let {
                         val fields = mineMenuFields(appClassLoader)
@@ -557,15 +571,20 @@ object RoamingCompatHook {
                 }
             }
             mineEntryAllowsRoaming = !moduleInstance
-            mineEntryPatched = true
             logInfo(
                 "br_mine_patched",
                 "$LOG_PREFIX 已注册「我的」页入口注入钩子 " +
                     "(${point.buildMethods.joinToString("+") { it.methodName }}/" +
                     "${point.groupListField}/${point.adapterField})"
             )
+            mineEntryPatched = true
+            active.set(true)
             true
         }.onFailure { t ->
+            active.set(false)
+            mineEntryPatched = false
+            mineEntryAllowsRoaming = false
+            registrations.asReversed().forEach { handle -> runCatching { handle.unhook() } }
             logError("br_mine_patch_err", "$LOG_PREFIX 「我的」页入口注入钩子注册失败: $t")
         }.getOrDefault(false)
     }

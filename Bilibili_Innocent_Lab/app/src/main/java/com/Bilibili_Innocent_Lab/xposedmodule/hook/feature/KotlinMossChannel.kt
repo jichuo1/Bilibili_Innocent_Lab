@@ -1,23 +1,16 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
 
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
+import io.github.jichuo1.meguviz.hook.api.ParameterAccess
 import java.lang.reflect.Method
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * 把一条 Java moss RPC 的过滤"搬"到它的 Kotlin 孪生通道上（`…Moss` → `…KMoss`）的通用安装器。
+ * KMP 字节入口尚未激活时，按 RPC 复用 Kotlin Moss 回调入口。这里通过 [KotlinMossReplyBridge]
+ * 将 Kotlin 模型转换为等价的 Java protobuf，实际修改后再转换回宿主模型。
  *
- * 宿主正把页面逐个迁到 KMP（`kntr.*`），迁过去的页面直接调 `K*Moss`、拿 Kotlin 序列化数据类，
- * 挂在 Java 响应 getter 上的过滤对它无声失效（2026-10-01 研判：9.14.0 的 KMP 评论页、新版搜索都是这样）。
- * 这里沿用 [KotlinMossReplyBridge] 的线格式往返：Kotlin 响应 → 同一 proto 的 Java 响应 → 调用方给的
- * [install] `transformJava` → 有改动才回写成新的 Kotlin 响应。Kotlin 版 suspend / 回调两种调用最终都汇入
- * 回调形态泛型入口（[KotlinMossBridgeMembers.callbackEntry]），挂一处即可。
- *
- * **原始读取**：同一进程里 Java getter 上通常还挂着本功能的 getter 过滤，`transformJava` 里读列表若经过它，
- * 读到的是已过滤结果，就判断不出"有没有删东西"。所以 `transformJava` 要在 [raw] 里读，getter 过滤开头用
- * [isRaw] 放行。
- *
- * 任何一步装不上返回 false（调用方照常走 Java 链路）；运行期任何异常都放行原响应。
+ * Java getter 可用 [isRaw] 识别 [raw] 作用域，让协议改写能读到完整字段。无法安装、无法转换或
+ * 变换失败时，继续使用宿主原请求或响应。
  */
 internal object KotlinMossChannel {
 
@@ -104,19 +97,19 @@ internal object KotlinMossChannel {
         val requestFailedLogged = AtomicBoolean(false)
         return runCatching {
             environment.registrar.exact(hookId, entry.declaringClass, entry.name, *entry.parameterTypes) {
-                before {
+                before(ParameterAccess.MUTABLE_ARGS) {
                     if (supersededBy?.get() == true) return@before
                     if (called.compareAndSet(false, true)) {
                         environment.logInfo("${logKey}_call", "[BIL] $what 新通道请求已进入 ${kotlinMoss.simpleName}#${entry.name}")
                     }
-                    val protoBuf = if (hasProtoBufParam) args.getOrNull(4) else fallbackProtoBuf
+                    val protoBuf = if (hasProtoBufParam) argOrNull(4) else fallbackProtoBuf
                     if (requestCodec != null && transformRequest != null) {
-                        val request = args.getOrNull(0)
+                        val request = argOrNull(0)
                         // 请求的生成 `$serializer` 同时是序列化与反序列化策略，可以原样往返。
-                        val requestBridge = members.bridgeFor(protoBuf, args.getOrNull(1), requestCodec)
+                        val requestBridge = members.bridgeFor(protoBuf, argOrNull(1), requestCodec)
                         if (request != null && requestBridge != null) {
                             runCatching { requestBridge.transform(request, transformRequest) }
-                                .onSuccess { updated -> if (updated !== request) args[0] = updated }
+                                .onSuccess { updated -> if (updated !== request) setArg(0, updated) }
                                 .onFailure { throwable ->
                                     if (requestFailedLogged.compareAndSet(false, true)) {
                                         environment.logError(
@@ -127,8 +120,8 @@ internal object KotlinMossChannel {
                                 }
                         }
                     }
-                    val delegate = args.getOrNull(3) ?: return@before
-                    val serializer = args.getOrNull(2) ?: return@before
+                    val delegate = argOrNull(3) ?: return@before
+                    val serializer = argOrNull(2) ?: return@before
                     val bridge = members.bridgeFor(protoBuf, serializer, codec) ?: return@before
                     val failed: (Throwable) -> Unit = { throwable ->
                         if (failedLogged.compareAndSet(false, true)) {
@@ -146,7 +139,7 @@ internal object KotlinMossChannel {
                             reply
                         }
                     } ?: return@before
-                    args[3] = proxy
+                    if (proxy !== delegate) setArg(3, proxy)
                 }
             }
             true

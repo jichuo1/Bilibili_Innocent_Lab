@@ -15,12 +15,8 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Shared KMP gRPC wire-byte channel built on [KmpGrpcWireAdapter.WireSurface] (`GrpcEngine`).
- *
- * Reads and rewrites raw protobuf `byte[]` directly at `GrpcEngine`'s reply handler boundary
- * (`onNext(ByteArray)`), before `kotlinx.serialization.protobuf.ProtoBuf` decodes or re-encodes
- * KMP data classes. This completely avoids kotlinx.serialization protobuf re-encoding failures on host models
- * that combine `NullableSerializer` map values with `ProtobufTaggedEncoder` (`9.1.0–9.20.0+`).
+ * Shares one coordinator registration per KMP engine entry. RPCs keep an ordered snapshot of their transforms.
+ * Compatible typed steps share a Java protobuf mirror until the next raw step or the end of the batch.
  */
 internal object KmpGrpcWireChannel {
     private const val HOOK_ID = "kmp.grpc.wire.channel"
@@ -89,8 +85,8 @@ internal object KmpGrpcWireChannel {
                 steps[index].onCall()
             }
             val capturedRequests = if (slot.capturesRequest) arrayOfNulls<Any?>(steps.size) else null
-            val rawRequest = param.argOrNull(surface.requestBytesIndex) as? ByteArray
-            if (rawRequest != null && slot.needsRequestHandle) {
+            val rawRequest = if (slot.needsRequestHandle) param.argOrNull(surface.requestBytesIndex) as? ByteArray else null
+            if (rawRequest != null) {
                 var currentBytes: ByteArray = rawRequest
                 var parsedRequest: Any? = null
                 var parsedRequestClass: Class<*>? = null

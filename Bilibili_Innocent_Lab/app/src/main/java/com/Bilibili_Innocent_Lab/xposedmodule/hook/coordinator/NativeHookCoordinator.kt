@@ -75,7 +75,7 @@ internal object NativeHookPriority {
  *    仅在出现第 2 个订阅者（原生或插件）时原地原子升级为多路复用形态；
  * 3. **无锁热路径分发**：所有槽位使用 `@Volatile` 不可变 [DispatchPlan] 快照，热路径零锁、零列表拷贝；
  * 4. **严格语义与故障隔离**：保留外→内 `before`（含参数链式传递与短路）、单次 `proceed`、内→外 LIFO `after`、
- *    按订阅者隔离的惰性 `setObjectExtra`、以及 `PROTECT_HOST` 下单订阅异常不连累同点其他功能/宿主并准确归因。
+ *    按订阅者隔离的惰性 `setObjectExtra`。`PROTECT_HOST` 捕获单订阅异常时回滚该回调的参数引用与结果，保留故障归属。
  */
 internal class NativeHookCoordinator(
     private val physicalBridge: NativePhysicalHookBridge,
@@ -99,6 +99,13 @@ internal class NativeHookCoordinator(
         MULTI_BEFORE_ONLY,
         MULTI_AFTER_ONLY,
         MULTI_AROUND
+    }
+
+    private enum class BeforeAction(val stopsDispatch: Boolean) {
+        CONTINUE(false),
+        FAILED(false),
+        STOP(true),
+        REPLACED(true)
     }
 
     private class Entry(
@@ -391,7 +398,7 @@ internal class NativeHookCoordinator(
                 val entry = entries[index]
                 if (!entry.hasBeforePhase) continue
                 param.setActiveExtraScope(index, count)
-                if (runBeforeEntry(entry, param)) {
+                if (runBeforeEntry(entry, param).stopsDispatch) {
                     break
                 }
             }
@@ -422,59 +429,19 @@ internal class NativeHookCoordinator(
         val count = entries.size
         if (count == 0) return
         var enteredMask = 0L
-        var enteredOverflow: BooleanArray? = if (count > 64) BooleanArray(count - 64) else null
+        val enteredOverflow = if (count > 64) BooleanArray(count - 64) else null
         var lastEntered = -1
         try {
             for (index in 0 until count) {
                 val entry = entries[index]
                 param.setActiveExtraScope(index, count)
-                if (entry.isConstantReplacement) {
-                    param.result = entry.constantResult
-                    lastEntered = index
-                    break
-                }
-                val replace = entry.replace
-                if (replace != null) {
-                    val prevResult = param.result
-                    val prevAssigned = param.wasResultAssignedByHook()
-                    val prevThrowable = param.throwable
-                    val succeeded = runGuarded(entry, param, prevResult, prevAssigned, prevThrowable) {
-                        param.result = entry.normalizer(replace(param))
-                    }
-                    if (succeeded) {
-                        lastEntered = index
-                        break
-                    }
-                    continue
-                }
-                val before = entry.before
-                if (before != null) {
-                    val prevResult = param.result
-                    val prevAssigned = param.wasResultAssignedByHook()
-                    val prevThrowable = param.throwable
-                    val succeeded = runGuarded(entry, param, prevResult, prevAssigned, prevThrowable) {
-                        before(param)
-                    }
-                    if (!succeeded) {
-                        continue
-                    }
-                    if (index < 64) {
-                        enteredMask = enteredMask or (1L shl index)
-                    } else {
-                        enteredOverflow!![index - 64] = true
-                    }
-                    lastEntered = index
-                    if (param.wasResultAssignedByHook() || param.hasThrowable) {
-                        break
-                    }
-                } else {
-                    if (index < 64) {
-                        enteredMask = enteredMask or (1L shl index)
-                    } else {
-                        enteredOverflow!![index - 64] = true
-                    }
-                    lastEntered = index
-                }
+                val action = runBeforeEntry(entry, param)
+                if (action == BeforeAction.FAILED) continue
+                if (action == BeforeAction.REPLACED) break
+                if (index < 64) enteredMask = enteredMask or (1L shl index)
+                else enteredOverflow!![index - 64] = true
+                lastEntered = index
+                if (action.stopsDispatch) break
             }
         } finally {
             param.clearActiveExtraScope()
@@ -502,29 +469,22 @@ internal class NativeHookCoordinator(
         }
     }
 
-    /** @return true 表示该订阅者已短路（replace/before 写入结果或异常），应立即终止后续 `before`。 */
-    private fun runBeforeEntry(entry: Entry, param: ModernHookParam): Boolean {
+    private fun runBeforeEntry(entry: Entry, param: ModernHookParam): BeforeAction {
         if (entry.isConstantReplacement) {
             param.result = entry.constantResult
-            return true
+            return BeforeAction.REPLACED
         }
         val replace = entry.replace
         if (replace != null) {
-            val prevResult = param.result
-            val prevAssigned = param.wasResultAssignedByHook()
-            val prevThrowable = param.throwable
-            return runGuarded(entry, param, prevResult, prevAssigned, prevThrowable) {
+            val succeeded = runGuarded(entry, param) {
                 param.result = entry.normalizer(replace(param))
             }
+            return if (succeeded) BeforeAction.REPLACED else BeforeAction.FAILED
         }
-        val before = entry.before ?: return false
-        val prevResult = param.result
-        val prevAssigned = param.wasResultAssignedByHook()
-        val prevThrowable = param.throwable
-        val succeeded = runGuarded(entry, param, prevResult, prevAssigned, prevThrowable) {
-            before(param)
-        }
-        return succeeded && (param.wasResultAssignedByHook() || param.hasThrowable)
+        val before = entry.before ?: return BeforeAction.CONTINUE
+        if (!runGuarded(entry, param) { before(param) }) return BeforeAction.FAILED
+        return if (param.wasResultAssignedByHook() || param.hasThrowable) BeforeAction.STOP
+        else BeforeAction.CONTINUE
     }
 
     private fun runAfterEntry(entry: Entry, param: ModernHookParam) {
@@ -535,31 +495,34 @@ internal class NativeHookCoordinator(
             return
         }
         val after = entry.after ?: return
-        val prevResult = param.result
-        val prevAssigned = param.wasResultAssignedByHook()
-        val prevThrowable = param.throwable
-        runGuarded(entry, param, prevResult, prevAssigned, prevThrowable) {
-            after(param)
-        }
+        runGuarded(entry, param) { after(param) }
     }
 
     private inline fun runGuarded(
         entry: Entry,
         param: ModernHookParam,
-        prevResult: Any?,
-        prevAssigned: Boolean,
-        prevThrowable: Throwable?,
         body: () -> Unit
     ): Boolean {
+        if (entry.policy == HookExceptionPolicy.DELIVER_TO_HOST) {
+            body()
+            return true
+        }
+        val prevResult = param.result
+        val prevAssigned = param.wasResultAssignedByHook()
+        val prevThrowable = param.throwable
+        var committed = false
+        param.beginArgumentGuard()
         return try {
             body()
+            committed = true
             true
         } catch (failure: Throwable) {
             if (failure is VirtualMachineError) throw failure
-            if (entry.policy == HookExceptionPolicy.DELIVER_TO_HOST) throw failure
             entry.faultOwner?.let { owner -> runCatching { onFaultOwner(owner) } }
             param.restoreOutcome(prevResult, prevAssigned, prevThrowable)
             false
+        } finally {
+            param.finishArgumentGuard(committed)
         }
     }
 
