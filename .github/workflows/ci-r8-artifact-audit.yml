@@ -1,0 +1,121 @@
+name: R8 artifact ART audit
+on:
+  push:
+    branches: ["codex/ci-r8-audit-*"]
+
+permissions:
+  contents: read
+
+env:
+  CI_COMPILE_SDK: '37'
+  CI_BUILD_TOOLS: '37.0.0'
+  CI_GRADLE_JVMARGS: '-Xmx6144m -Dfile.encoding=UTF-8'
+  JDK_JAVA_OPTIONS: '-XX:MaxMetaspaceSize=1024m -XX:ReservedCodeCacheSize=512m -XX:+UseCodeCacheFlushing'
+  ANDROID_SERIAL: emulator-5554
+  RUSTUP_TOOLCHAIN: '1.99.0'
+
+jobs:
+  device:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Bind the check to the exact candidate
+        run: |
+          set -euo pipefail
+          test -z "$(git diff --name-only HEAD^ HEAD -- Bilibili_Innocent_Lab)"
+          echo "Candidate: $(git rev-parse HEAD^)" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/setup-java@v6.1.0
+        with:
+          distribution: temurin
+          java-version: '27'
+      - name: Restore project Gradle cache
+        uses: ./.github/actions/gradle-cache
+      - uses: android-actions/setup-android@v4.0.4
+        with:
+          cmdline-tools-version: '16111833'
+          packages: platform-tools
+      - name: Prepare Android and Rust toolchains
+        run: |
+          set -euo pipefail
+          sdkmanager 'platforms;android-37.2' 'build-tools;37.0.0' 'ndk;30.0.16248370' 'cmake;4.1.2' 'emulator' 'system-images;android-34;google_apis;x86_64'
+          rustup toolchain install 1.99.0 --profile minimal --target aarch64-linux-android,armv7-linux-androideabi
+      - name: Produce release R8 bytecode and independently compiled plugin
+        run: |
+          set -euo pipefail
+          install -D .github/r8-probe/R8ArtifactsTest.java Bilibili_Innocent_Lab/app/src/androidTest/java/r8audit/R8ArtifactsTest.java
+          cd Bilibili_Innocent_Lab
+          bash gradlew :app:assembleDebug :app:assembleDebugAndroidTest :app:minifyReleaseWithR8 :app:stripReleaseDebugSymbols :plugins:comment-classifier:compileReleaseKotlin -PinnocentLab.includeMediaPlugins=true --no-daemon --console=plain --max-workers=2 "-Dorg.gradle.jvmargs=$CI_GRADLE_JVMARGS"
+      - name: Bind ART inputs to production shrinker outputs
+        run: |
+          set -euo pipefail
+          python3 .github/r8-probe/gather.py
+          d8="$ANDROID_HOME/build-tools/$CI_BUILD_TOOLS/d8"
+          "$d8" --min-api 27 --lib "$ANDROID_HOME/platforms/android-37.2/android.jar" --output r8-evidence/classifier.jar r8-evidence/classifier-classes.jar
+      - name: Start a dedicated Android 14 emulator
+        run: |
+          set -euo pipefail
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules >/dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          avdmanager create avd --name blur34 --package 'system-images;android-34;google_apis;x86_64' <<< no
+          "$ANDROID_HOME/emulator/emulator" -avd blur34 -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -memory 3072 > "$RUNNER_TEMP/blur-emulator.log" 2>&1 &
+          timeout 300 adb wait-for-device
+          timeout 300 bash -c 'until [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 2; done'
+          adb shell wm dismiss-keyguard
+          adb shell getprop ro.product.cpu.abilist | grep -qw arm64-v8a
+      - name: Execute D8 and exact release R8 entry, plugin and native contracts on ART
+        run: |
+          set -euo pipefail
+          app=com.Bilibili_Innocent_Lab.xposedmodule
+          adb install -r -t --abi arm64-v8a Bilibili_Innocent_Lab/app/build/outputs/apk/debug/app-debug.apk
+          adb install -r -t --abi arm64-v8a Bilibili_Innocent_Lab/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          adb shell run-as "$app" mkdir -p files/r8-audit/d8 files/r8-audit/r8
+          for p in d8.jar r8.jar classifier.jar d8/libinnocent_danmaku_wire.so r8/libinnocent_danmaku_wire.so; do
+            adb push "r8-evidence/$p" "/data/local/tmp/$(basename "$p")"
+            adb shell run-as "$app" cp "/data/local/tmp/$(basename "$p")" "files/r8-audit/$p"
+            adb shell run-as "$app" chmod 444 "files/r8-audit/$p"
+          done
+          status=0
+          for v in d8 r8; do
+            report="r8-evidence/$v.txt"
+            adb shell am instrument -w -r -e class r8audit.R8ArtifactsTest -e variant "$v" "$app.test/androidx.test.runner.AndroidJUnitRunner" | tee "$report"
+            grep -Eq 'OK [(]1 test[)]' "$report" || status=1
+            for check in xposed_entry_and_callbacks danmaku_jni official_classifier_lifecycle; do
+              grep -Fq "r8audit=$v $check" "$report" || status=1
+            done
+          done
+          exit "$status"
+      - name: Launch the resource-shrunk minified app
+        if: always() && !cancelled()
+        run: |
+          set -euo pipefail
+          cd Bilibili_Innocent_Lab
+          bash gradlew :app:assembleBenchmarkRelease -PinnocentLab.baselineProfile=true --no-daemon --console=plain --max-workers=2 "-Dorg.gradle.jvmargs=$CI_GRADLE_JVMARGS"
+          apk="$(find app/build/outputs/apk -ipath '*benchmark*' -name '*.apk' | head -1)"
+          test -s "$apk"
+          app="$("$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" manifest application-id "$apk")"
+          test -n "$app"
+          adb install -r -t --abi arm64-v8a "$apk"
+          adb shell am force-stop "$app"
+          output="$(adb shell am start -W -n "$app/com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.MainActivity")"
+          echo "$output"
+          grep -q 'Status: ok' <<< "$output"
+          sleep 2
+          adb shell pidof "$app"
+          adb shell dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity' | grep -F "$app"
+      - name: Save bounded evidence
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: r8-artifact-receipt
+          path: |
+            r8-evidence/*.txt
+            r8-evidence/*.json
+          if-no-files-found: warn
+          retention-days: 7
+      - if: always()
+        run: adb emu kill || true
