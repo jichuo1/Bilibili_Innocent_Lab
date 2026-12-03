@@ -2,10 +2,15 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
 
 import android.content.Context
 import android.view.View
+import android.view.ViewGroup
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ModernMemberHookCreator
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.classOf
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isAbstract
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isStatic
 import java.lang.reflect.Constructor
+import java.lang.reflect.Method
+import java.lang.reflect.ParameterizedType
 import java.util.Collections
 
 /** 视频详情页“视频提及”游戏推广的数据层与渲染层安装器。 */
@@ -26,113 +31,49 @@ internal class GamePromotionFeatureInstaller(
         }
 
         val results = LinkedHashMap<String, Boolean>()
-        fun hookMethod(
+        fun hookGetter(
             key: String,
             className: String,
             methodName: String,
+            accepts: (Class<*>) -> Boolean,
             block: ModernMemberHookCreator.() -> Unit
         ) {
-            runCatching {
-                environment.registrar.first("game_mentioned.$key", className, methodName, block)
-            }.fold(
-                onSuccess = { results[key] = true },
-                onFailure = { results[key] = false }
-            )
+            results[key] = runCatching {
+                val owner = checkNotNull(KavaMemberLookup.classOrNull(environment.classLoader, className))
+                val method = checkNotNull(KavaMemberLookup.methodOrNull(owner, methodName))
+                check(!method.isStatic && !method.isAbstract && accepts(method.returnType))
+                environment.registrar.exact("game_mentioned.$key", owner, methodName, block = block)
+            }.isSuccess
         }
 
-        hookMethod("video_mentions_title", VIDEO_MENTIONS_CLASS, GET_TITLE) { replaceTo("") }
-        hookMethod("mention_title", MENTION_CLASS, GET_TITLE) { replaceTo("") }
-        hookMethod("mention_cards", MENTION_CLASS, GET_CARDS_LIST) {
-            replaceTo(Collections.emptyList<Any>())
-        }
+        val title: (Class<*>) -> Boolean = { it == classOf<String>() }
+        val cards: (Class<*>) -> Boolean = { it == List::class.java }
+        val integer: (Class<*>) -> Boolean = { it == classOf<Int>() || it == classOf<Int>(primitiveType = false) }
+        val boolean: (Class<*>) -> Boolean = { it == classOf<Boolean>() || it == classOf<Boolean>(primitiveType = false) }
+        hookGetter("video_mentions_title", VIDEO_MENTIONS_CLASS, GET_TITLE, title) { replaceTo("") }
+        hookGetter("mention_title", MENTION_CLASS, GET_TITLE, title) { replaceTo("") }
+        hookGetter("mention_cards", MENTION_CLASS, GET_CARDS_LIST, cards) { replaceTo(Collections.emptyList<Any>()) }
+        hookGetter("hidden", GAME_CARD_DATA_CLASS, "hidden", boolean) { replaceToTrue() }
+        hookGetter("benefit_group", GAME_FEED_ITEM_CLASS, "getBottomBenefitTipGroup", integer) { replaceTo(0) }
+        hookGetter("show_benefit_widget", GAME_FEED_ITEM_CLASS, "getShowBenefitWidget", boolean) { replaceToFalse() }
 
-        hookMethod("hidden", GAME_CARD_DATA_CLASS, "hidden") { replaceToTrue() }
-        hookMethod("benefit_group", GAME_FEED_ITEM_CLASS, "getBottomBenefitTipGroup") {
-            replaceTo(0)
-        }
-        hookMethod("show_benefit_widget", GAME_FEED_ITEM_CLASS, "getShowBenefitWidget") {
-            replaceToFalse()
-        }
-
-        runCatching {
-            environment.registrar.first(
-                "game_mentioned.component_view_entry",
-                MENTIONED_COMPONENT_CLASS,
-                CREATE_VIEW_ENTRY
-            ) {
-                before {
-                    val context = args.firstOrNull() as? Context ?: return@before
-                    try {
-                        result = uiComponentConstructor(context).newInstance(View(context))
-                        environment.logInfo(
-                            "createViewEntry",
-                            "[BIL] 已拦截视频提及游戏卡 createViewEntry"
-                        )
-                    } catch (throwable: Throwable) {
-                        result = null
-                        environment.logError(
-                            "createViewEntry_err",
-                            "[BIL] createViewEntry 拦截失败: $throwable"
-                        )
-                    }
-                }
+        val body = KavaMemberLookup.classOrNull(environment.classLoader, MENTIONED_COMPONENT_CLASS)
+        val header = KavaMemberLookup.classOrNull(environment.classLoader, MENTIONED_HEADER_COMPONENT_CLASS)
+        val bodyEntry = body?.let(MentionViewEntry::resolve)
+        val headerEntry = header?.let(MentionViewEntry::resolve)
+        results["createViewEntry"] = installEntry(environment, "component_view_entry", bodyEntry, headerEntry)
+        results["headerViewEntry"] = installEntry(environment, "header_view_entry", headerEntry, bodyEntry)
+        results["headerTitle"] = runCatching {
+            val constructor = checkNotNull(header?.let { KavaMemberLookup.constructorOrNull(it, classOf<String>()) })
+            environment.registrar.constructor("game_mentioned.header_constructor", constructor) {
+                before { args[0] = "" }
             }
-            results["createViewEntry"] = true
-        }.onFailure {
-            results["createViewEntry"] = false
-        }
+        }.isSuccess
 
-        runCatching {
-            val headerClass = KavaMemberLookup.classOrNull(
-                environment.classLoader,
-                MENTIONED_HEADER_COMPONENT_CLASS
-            ) ?: throw ClassNotFoundException(MENTIONED_HEADER_COMPONENT_CLASS)
-            val headerConstructor = KavaMemberLookup.declaredConstructors(
-                headerClass,
-                makeAccessible = true
-            ) { it.parameterCount == 1 }.firstOrNull()
-                ?: throw NoSuchMethodException("$MENTIONED_HEADER_COMPONENT_CLASS#<init>(1)")
-            environment.registrar.constructor(
-                "game_mentioned.header_constructor",
-                headerConstructor
-            ) {
-                before {
-                    args[0] = ""
-                    environment.logInfo("header_ctor", "[BIL] 已清空视频提及 header 标题")
-                }
-            }
-            environment.registrar.all(
-                "game_mentioned.header_view_entry",
-                MENTIONED_HEADER_COMPONENT_CLASS,
-                CREATE_VIEW_ENTRY
-            ) {
-                before {
-                    val context = args.firstOrNull() as? Context ?: return@before
-                    try {
-                        result = uiComponentConstructor(context).newInstance(View(context))
-                        environment.logInfo(
-                            "header_cve",
-                            "[BIL] 已拦截视频提及 header createViewEntry"
-                        )
-                    } catch (throwable: Throwable) {
-                        result = null
-                        environment.logError(
-                            "header_cve_err",
-                            "[BIL] header createViewEntry 拦截失败: $throwable"
-                        )
-                    }
-                }
-            }
-            results["headerComponent"] = true
-        }.onFailure { throwable ->
-            results["headerComponent"] = false
-            environment.logError("header_err", "[BIL] header 组件 hook 失败: $throwable")
-        }
-
-        hookMethod("section_cards", MENTIONED_SECTION_CLASS, "getCards") { intercept() }
-        hookMethod("section_height", MENTIONED_SECTION_CLASS, "getHeight") { intercept() }
-        hookMethod("section_header", MENTIONED_SECTION_CLASS, "getHeader") { intercept() }
-        hookMethod("section_fold_count", MENTIONED_SECTION_CLASS, "getFoldCount") { intercept() }
+        hookGetter("section_cards", MENTIONED_SECTION_CLASS, "getCards", cards) { replaceTo(Collections.emptyList<Any>()) }
+        hookGetter("section_height", MENTIONED_SECTION_CLASS, "getHeight", integer) { replaceTo(0) }
+        hookGetter("section_header", MENTIONED_SECTION_CLASS, "getHeader", { !it.isPrimitive }) { intercept() }
+        hookGetter("section_fold_count", MENTIONED_SECTION_CLASS, "getFoldCount", integer) { replaceTo(0) }
 
         val bodyBlocked = listOf(
             "mention_cards",
@@ -143,7 +84,8 @@ internal class GamePromotionFeatureInstaller(
         val headerBlocked = listOf(
             "video_mentions_title",
             "mention_title",
-            "headerComponent",
+            "headerViewEntry",
+            "headerTitle",
             "section_header"
         ).any { results[it] == true }
         val ready = bodyBlocked && headerBlocked
@@ -168,16 +110,73 @@ internal class GamePromotionFeatureInstaller(
         else FeatureInstallResult.Skipped(summary)
     }
 
-    private fun uiComponentConstructor(context: Context): Constructor<*> =
-        uiComponentConstructor ?: synchronized(classOf<GamePromotionFeatureInstaller>()) {
-            uiComponentConstructor ?: run {
-                val owner = KavaMemberLookup.classOrNull(context.classLoader, UI_COMPONENT_CLASS)
-                    ?: throw ClassNotFoundException(UI_COMPONENT_CLASS)
-                KavaMemberLookup.constructorOrNull(owner, classOf<View>())
-                    ?.also { uiComponentConstructor = it }
-                    ?: throw NoSuchMethodException("$UI_COMPONENT_CLASS(android.view.View)")
+    private fun installEntry(
+        environment: HookEnvironment,
+        key: String,
+        entry: MentionViewEntry?,
+        sibling: MentionViewEntry?
+    ): Boolean = runCatching {
+        entry ?: return false
+        val constructor = entry.emptyViewConstructor(sibling) ?: return false
+        val rootConstructor = entry.rootConstructor() ?: return false
+        val id = "game_mentioned.$key"
+        val callback: ModernMemberHookCreator.() -> Unit = {
+            before {
+                if (method !in entry.methods) return@before
+                val context = argOrNull(0) as? Context ?: return@before
+                val empty = runCatching { constructor.newInstance(rootConstructor.newInstance(context)) }.getOrNull()
+                if (empty == null) {
+                    environment.logError("${id}_create", "[BIL] 游戏推广空视图构造失败，已放行宿主入口")
+                    return@before
+                }
+                result = empty
             }
         }
+        val method = entry.implementation
+        if (entry.methods.size == 1) {
+            environment.registrar.exact(id, method.declaringClass, method.name, *method.parameterTypes, block = callback)
+        } else {
+            // 头部实现可同时由具体类型和擦除后的协议调用。其它重载由回调按已验证成员放行。
+            environment.registrar.all(id, method.declaringClass.name, method.name, callback)
+        }
+        true
+    }.getOrDefault(false)
+
+    internal class MentionViewEntry private constructor(val implementation: Method, val methods: Set<Method>) {
+        fun rootConstructor(): Constructor<*>? {
+            // 头部的具体返回值可为 ViewEntry<ComposeView>，后续绑定可能把根转回该类型。
+            val generic = implementation.genericReturnType as? ParameterizedType
+            val root = if (generic == null) classOf<View>() else {
+                val type = generic.actualTypeArguments.singleOrNull() as? Class<*> ?: return null
+                type.takeIf { classOf<View>().isAssignableFrom(it) && !it.isAbstract } ?: return null
+            }
+            return KavaMemberLookup.constructorOrNull(root, classOf<Context>())
+        }
+
+        fun emptyViewConstructor(sibling: MentionViewEntry?): Constructor<*>? {
+            val entryType = implementation.returnType
+            fun simple(type: Class<*>) = if (type.isAbstract || type.isInterface || !entryType.isAssignableFrom(type)) null
+                else KavaMemberLookup.constructorOrNull(type, classOf<View>())
+
+            simple(entryType)?.let { return it }
+            // 正文可只声明协议，而同一宿主的头部实现保留具体返回类型。
+            sibling?.implementation?.returnType?.let(::simple)?.let { return it }
+            return entryType.declaringClass?.declaredClasses.orEmpty().mapNotNull(::simple).singleOrNull()
+        }
+
+        companion object {
+            fun resolve(owner: Class<*>): MentionViewEntry? {
+                val methods = KavaMemberLookup.declaredMethods(owner) {
+                    it.name == CREATE_VIEW_ENTRY && !it.isStatic && !it.isAbstract &&
+                        it.parameterTypes.contentEquals(arrayOf(classOf<Context>(), classOf<ViewGroup>())) &&
+                        !it.returnType.isPrimitive && it.returnType != Any::class.java
+                }
+                val implementation = methods.singleOrNull { !it.isBridge && !it.isSynthetic } ?: return null
+                if (methods.any { !it.returnType.isAssignableFrom(implementation.returnType) }) return null
+                return MentionViewEntry(implementation, methods.toSet())
+            }
+        }
+    }
 
     companion object {
         const val ID = "game_mentioned_promotion"
@@ -185,7 +184,6 @@ internal class GamePromotionFeatureInstaller(
         private const val CHANNEL_STATUS = "gamecard_ad_status"
         private const val MENTIONED_COMPONENT_CLASS =
             "com.bilibili.biligame.videocard.GameVideoMentionedComponent"
-        private const val UI_COMPONENT_CLASS = "com.bilibili.app.gemini.ui.UIComponent\$b"
         private const val MENTIONED_HEADER_COMPONENT_CLASS =
             "com.bilibili.biligame.videocard.GameVideoMentionedHeaderComponent"
         private const val MENTION_CLASS = "com.bapis.bilibili.app.viewunite.common.Mention"
@@ -200,8 +198,5 @@ internal class GamePromotionFeatureInstaller(
         private const val MENTIONED_SECTION_CLASS =
             "com.bilibili.playerbizcommonv2.videomentioned.MentionedSectionItem"
         private const val CREATE_VIEW_ENTRY = "createViewEntry"
-
-        @Volatile
-        private var uiComponentConstructor: Constructor<*>? = null
     }
 }

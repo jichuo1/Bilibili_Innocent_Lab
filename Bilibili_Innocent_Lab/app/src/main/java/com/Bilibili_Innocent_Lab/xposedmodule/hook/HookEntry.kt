@@ -190,8 +190,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.settings.remote.RemoteHookConfigSn
  * 每个 hook 单独 try-catch 保护，单点失败不影响其他点。
  *
  * 性能/功耗优化：
- *  - 反射构造器（UIComponent.b / MentionedSectionItem）缓存到伴生对象，同一进程内
- *    目标类不会卸载，避免高频 hook 回调里重复 loadClass + getDeclaredConstructor。
+ *  - 安装时从宿主方法返回类型解析空视图构造器，回调直接使用已解析的成员。
  *  - 日志分级：logError（精简档也输出显著错误）+ logInfo（仅完整档输出详情），
  *    且每次 key 只打印一次（logOnce 思路），降低频繁磁盘 I/O。
  *  - 重复的 hook 模板抽取为局部 hookMethod helper，减少样板代码、降低出错面。

@@ -14,7 +14,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ModernHookParam
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.classOf
-import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isSubclassOf
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isStatic
 import io.github.jichuo1.meguviz.android.extensions.childOrNull
 import io.github.jichuo1.meguviz.android.extensions.textToString
 import java.lang.reflect.Field
@@ -81,8 +81,7 @@ internal object FreeCopyBindScheduler {
     @Volatile
     private var getListenerInfoMethod: Method? = null
 
-    private val cCommentItemArgIndexByMethod = ConcurrentHashMap<Member, Int>()
-    private val cHandlerCommentItemFieldByClass = ConcurrentHashMap<Class<*>, Field>()
+    private val commentFields = ConcurrentHashMap<Class<*>, List<Field>>()
     private val bindingSlots = ConcurrentHashMap<Member, List<Int>>()
 
     fun updateRecyclerViewScrolling(view: View, scrolling: Boolean): Boolean {
@@ -449,35 +448,21 @@ internal object FreeCopyBindScheduler {
     }
 
     fun extractCommentItemForBinding(param: ModernHookParam, handler: Any): BoundCommentItem? {
-        val method = param.method
-        cCommentItemArgIndexByMethod[method]?.let { cachedIndex ->
-            val cached = param.argOrNull(cachedIndex)
-            if (cached != null && cached.javaClass.name.endsWith(".CommentItem")) {
-                return BoundCommentItem(cached, true)
-            }
-            cCommentItemArgIndexByMethod.remove(method, cachedIndex)
-        }
-        val paramCount = method.parameterCount
-        for (i in 0 until paramCount) {
+        var item: Any? = null
+        for (i in 0 until param.method.parameterCount) {
             val candidate = param.argOrNull(i) ?: continue
             if (candidate.javaClass.name.endsWith(".CommentItem")) {
-                cCommentItemArgIndexByMethod[method] = i
-                return BoundCommentItem(candidate, true)
+                if (item != null && item !== candidate) return null
+                item = candidate
             }
         }
-        val handlerClass = handler.javaClass
-        cHandlerCommentItemFieldByClass[handlerClass]?.let { cachedField ->
-            runCatching { cachedField.get(handler) }.getOrNull()?.let {
-                return BoundCommentItem(it, false)
+        item?.let { return BoundCommentItem(it, true) }
+        val field = commentFields.computeIfAbsent(handler.javaClass) { owner ->
+            KavaMemberLookup.fields(owner, includeSuperclasses = true, makeAccessible = true) {
+                !it.isStatic && it.type.name.endsWith(".CommentItem")
             }
-        }
-        for (field in KavaMemberLookup.declaredFields(
-            handlerClass, makeAccessible = true
-        ) { it.type.name.endsWith(".CommentItem") }) {
-            val value = runCatching { field.get(handler) }.getOrNull() ?: continue
-            cHandlerCommentItemFieldByClass[handlerClass] = field
-            return BoundCommentItem(value, false)
-        }
-        return null
+        }.singleOrNull() ?: return null
+        val value = runCatching { field.get(handler) }.getOrNull() ?: return null
+        return BoundCommentItem(value, false)
     }
 }
