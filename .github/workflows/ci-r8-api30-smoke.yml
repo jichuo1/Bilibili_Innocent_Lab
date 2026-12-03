@@ -1,0 +1,98 @@
+name: API 30 shrunk modal smoke
+on:
+  push:
+    branches: ["codex/ci-r8-api30-*"]
+
+permissions:
+  contents: read
+
+env:
+  CI_COMPILE_SDK: '37'
+  CI_BUILD_TOOLS: '37.0.0'
+  CI_GRADLE_JVMARGS: '-Xmx6144m -Dfile.encoding=UTF-8'
+  JDK_JAVA_OPTIONS: '-XX:MaxMetaspaceSize=1024m -XX:ReservedCodeCacheSize=512m -XX:+UseCodeCacheFlushing'
+  ANDROID_SERIAL: emulator-5554
+  RUSTUP_TOOLCHAIN: '1.99.0'
+
+jobs:
+  device:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Bind the check to the exact candidate
+        run: |
+          set -euo pipefail
+          test -z "$(git diff --name-only HEAD^ HEAD -- Bilibili_Innocent_Lab)"
+          echo "Candidate: $(git rev-parse HEAD^)" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/setup-java@v6.1.0
+        with:
+          distribution: temurin
+          java-version: '27'
+      - name: Restore project Gradle cache
+        uses: ./.github/actions/gradle-cache
+      - uses: android-actions/setup-android@v4.0.4
+        with:
+          cmdline-tools-version: '16111833'
+          packages: platform-tools
+      - name: Prepare Android and Rust toolchains
+        run: |
+          set -euo pipefail
+          sdkmanager 'platforms;android-37.2' 'build-tools;37.0.0' 'ndk;30.0.16248370' 'cmake;4.1.2' 'emulator' 'system-images;android-30;google_apis;x86_64'
+          rustup toolchain install 1.99.0 --profile minimal --target aarch64-linux-android,armv7-linux-androideabi
+      - name: Build debug instrumentation and the ordinary release-equivalent target
+        run: |
+          set -euo pipefail
+          install -D .github/r8-probe/UiSmoke.java Bilibili_Innocent_Lab/app/src/androidTest/java/r8audit/api30/UiSmoke.java
+          cd Bilibili_Innocent_Lab
+          bash gradlew :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleBenchmarkRelease -PinnocentLab.baselineProfile=true --no-daemon --console=plain --max-workers=2 "-Dorg.gradle.jvmargs=$CI_GRADLE_JVMARGS"
+      - name: Start a dedicated Android 11 emulator
+        run: |
+          set -euo pipefail
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules >/dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          avdmanager create avd --name r8api30 --package 'system-images;android-30;google_apis;x86_64' <<< no
+          "$ANDROID_HOME/emulator/emulator" -avd r8api30 -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -memory 3072 > "$RUNNER_TEMP/blur-emulator.log" 2>&1 &
+          timeout 300 adb wait-for-device
+          timeout 300 bash -c 'until [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 2; done'
+          adb shell wm dismiss-keyguard
+          adb shell getprop ro.product.cpu.abilist | grep -qw arm64-v8a
+      - name: Compare D8 and R8 modal paths on Android 11
+        run: |
+          set -euo pipefail
+          root=Bilibili_Innocent_Lab/app/build/outputs
+          debug="$root/apk/debug/app-debug.apk"
+          release="$(find "$root/apk" -ipath '*benchmark*' -name '*.apk' | head -1)"
+          map="$root/mapping/benchmarkRelease/mapping.txt"
+          test -s "$release"; test -s "$map"
+          mkdir -p r8-ui-evidence
+          grep -E '^com\.Bilibili_Innocent_Lab\.xposedmodule\.ui\..* -> ' "$map" | awk '{if($1":"!=$3) n++} END{print "renamed UI classes: " n; if(n<1)exit 1}' > r8-ui-evidence/identity.txt
+          sha256sum "$debug" "$release" >> r8-ui-evidence/identity.txt
+          git rev-parse HEAD^ >> r8-ui-evidence/identity.txt
+          adb shell getprop ro.build.version.sdk | tr -d '\r' | grep -x 30
+          adb install -r -t --abi arm64-v8a "$debug"
+          adb install -r -t --abi arm64-v8a "$root/apk/androidTest/debug/app-debug-androidTest.apk"
+          app=com.Bilibili_Innocent_Lab.xposedmodule
+          status=0
+          for variant in debug r8; do
+            if [[ "$variant" == r8 ]]; then adb install -r -t --abi arm64-v8a "$release"; fi
+            adb shell am force-stop "$app"
+            timeout 180 adb shell am instrument -w -r -e class 'r8audit.api30.UiSmoke#roundTrip' -e variant "$variant" "$app.test/androidx.test.runner.AndroidJUnitRunner" | tee "r8-ui-evidence/$variant.txt" || status=1
+            grep -Fq "ui=$variant sdk30 main_and_group_modal_twice" "r8-ui-evidence/$variant.txt" || status=1
+            grep -Fq 'OK (1 test)' "r8-ui-evidence/$variant.txt" || status=1
+          done
+          exit "$status"
+      - name: Save API 30 modal receipts
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: r8-api30-modal
+          path: r8-ui-evidence/
+          if-no-files-found: warn
+          retention-days: 7
+      - if: always()
+        run: adb emu kill || true
