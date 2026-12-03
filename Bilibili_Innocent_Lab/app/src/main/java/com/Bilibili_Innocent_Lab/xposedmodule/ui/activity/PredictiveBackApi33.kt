@@ -2,6 +2,7 @@ package com.Bilibili_Innocent_Lab.xposedmodule.ui.activity
 
 import android.app.Dialog
 import android.content.Context
+import androidx.annotation.DoNotInline
 import androidx.annotation.RequiresApi
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
 import java.lang.reflect.Modifier
@@ -30,6 +31,7 @@ import java.lang.reflect.Modifier
 @RequiresApi(33)
 internal object PredictiveBackApi33 {
     /** API 33 的普通回调：没有进度事件，只有松手提交。 */
+    @DoNotInline
     fun plainCallback(onInvoked: () -> Unit): Any =
         android.window.OnBackInvokedCallback { onInvoked() }
 
@@ -39,6 +41,7 @@ internal object PredictiveBackApi33 {
      * 进度以 `Float` 出口，`android.window.BackEvent` 不外泄给调用方。
      */
     @RequiresApi(34)
+    @DoNotInline
     fun animationCallback(
         onStarted: () -> Unit,
         onProgressed: (Float) -> Unit,
@@ -62,6 +65,7 @@ internal object PredictiveBackApi33 {
      * `PRIORITY_DEFAULT` 才能压在 `Dialog.show()` 自己注册的 system 级默认回调之上
      * （system 低于 default）。失败让调用方拿异常去记日志，这里不吞。
      */
+    @DoNotInline
     fun register(dialog: Dialog, callback: Any): Any {
         val dispatcher = dialog.onBackInvokedDispatcher
         dispatcher.registerOnBackInvokedCallback(
@@ -71,12 +75,14 @@ internal object PredictiveBackApi33 {
         return dispatcher
     }
 
+    @DoNotInline
     fun unregister(dispatcher: Any, callback: Any) {
         (dispatcher as android.window.OnBackInvokedDispatcher)
             .unregisterOnBackInvokedCallback(callback as android.window.OnBackInvokedCallback)
     }
 
     /** 宿主同窗口覆盖层使用该 View 所在的 dispatcher，兼容评论的独立 Dialog 窗口。 */
+    @DoNotInline
     fun registerView(view: android.view.View, callback: Any): Any? {
         val dispatcher = view.findOnBackInvokedDispatcher() ?: return null
         dispatcher.registerOnBackInvokedCallback(

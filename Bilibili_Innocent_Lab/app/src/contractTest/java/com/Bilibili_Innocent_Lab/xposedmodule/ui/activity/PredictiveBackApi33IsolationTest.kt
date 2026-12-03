@@ -9,12 +9,21 @@ import org.junit.Test
 /**
  * 守住"API 33 专属类型只许出现在隔离层里"这条线。
  *
- * 只要源码里平台 `android.window.` 不跑出隔离层，调用方的字节码里就不会有 API 33 的类型引用。
+ * 源码和 R8 方法边界一起保护旧系统调用方，避免优化器把平台类型重新内联进来。
  */
 class PredictiveBackApi33IsolationTest {
     private val isolationFile = "PredictiveBackApi33.kt"
     private val isolationPath = "ui/activity/$isolationFile"
     private val platformWindowReference = Regex("""(?<![\p{L}\p{N}_$.])android\.window\.""")
+
+    @Test
+    fun releaseOptimizerKeepsPlatformAccessInsideTheApiBoundary() {
+        val source = SourceContract.read(isolationPath)
+        val protectedMethods = Regex("""@DoNotInline\s+fun\s+(\w+)\(""")
+            .findAll(source).map { it.groupValues[1] }.toSet()
+        val entryPoints = setOf("plainCallback", "animationCallback", "register", "unregister", "registerView")
+        assertTrue("Missing R8 boundaries: ${entryPoints - protectedMethods}", protectedMethods.containsAll(entryPoints))
+    }
 
     @Test
     fun sourceScanCoversAllMainKotlinSourcesAndKeepsAndroidWindowInsideIsolationFile() {
