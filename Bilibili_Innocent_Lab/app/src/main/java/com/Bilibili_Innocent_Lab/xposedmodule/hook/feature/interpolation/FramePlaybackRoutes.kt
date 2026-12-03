@@ -230,6 +230,10 @@ internal class FramePlaybackRoutes(
         }
         val fallback = FrameCaptureBridge.create(FrameCaptureBridge.Config(bypassFrameBudget = strategy.bypassFrameBudget),
             codec, format, display, crypto, rife, host, requestedTargetFps, attach, isCurrent, configureFlags) ?: return Result.Original
+        if (fallback.restoringNative) {
+            host.log("route.retiring", "rife-rgb")
+            return Result.Attached(fallback, "rife-rgb-retiring")
+        }
         host.log("route.selected", "rife")
         return Result.Attached(fallback, "rife")
     }

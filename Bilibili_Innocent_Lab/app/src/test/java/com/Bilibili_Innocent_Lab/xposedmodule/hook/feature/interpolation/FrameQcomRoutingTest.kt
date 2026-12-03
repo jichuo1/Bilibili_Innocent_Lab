@@ -41,6 +41,48 @@ class FrameQcomRoutingTest {
         assertEquals(1, releases)
     }
 
+    @Test fun rgbPresenterTimeoutKeepsCaptureUntilTheOwnerDisconnectsAndRestores() {
+        val events = mutableListOf<String>()
+        var allowRestore = true
+        var current = true
+        val handoff = FrameRgbOutputHandoff({ current }, { events += "queue-disconnect" }, { events += "close" })
+        fun ownerFinished() = handoff.restore(Unit) { events += "switch-output"; allowRestore }
+
+        assertTrue(handoff.presenterUnavailable(redirected = true))
+        assertEquals(listOf("queue-disconnect"), events)
+        assertTrue(ownerFinished())
+        assertEquals(listOf("queue-disconnect", "switch-output", "close"), events)
+
+        events.clear()
+        allowRestore = false
+        assertTrue(handoff.presenterUnavailable(redirected = true))
+        assertFalse(ownerFinished())
+        assertEquals(listOf("queue-disconnect", "switch-output"), events)
+        events.clear()
+        assertTrue(handoff.presenterUnavailable(redirected = true))
+        current = false  // stop or a new configure wins before the owner callback
+        assertFalse(ownerFinished())
+        assertEquals(listOf("queue-disconnect", "close"), events)
+
+        events.clear()
+        current = true
+        assertFalse(handoff.presenterUnavailable(redirected = false))
+        assertTrue(events.isEmpty())
+        assertFalse(handoff.restore<Any>(null) { error("released decoder") })
+        assertEquals(listOf("close"), events)
+    }
+
+    @Test fun interruptedRgbSetupUsesTheSameRollbackAsATimeout() {
+        val latch = java.util.concurrent.CountDownLatch(1)
+        try {
+            Thread.currentThread().interrupt()
+            assertFalse(latch.awaitFrameSetup(10_000))
+            assertTrue(Thread.currentThread().isInterrupted)
+        } finally {
+            Thread.interrupted()
+        }
+    }
+
     @Test
     fun verifyGpuArchitectureAndAutoRouteStrategies() {
         // huawei maleoon vendor id maps cleanly and auto routes non-qcom gpus to rife without qcom bridge

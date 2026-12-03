@@ -11,7 +11,6 @@ import android.view.Surface
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 
 /**
  * 捕获线程：解码器渲染到自有 SurfaceTexture（OES）。驱动处理厂商压缩布局（如高通 UBWC）与流色彩空间的
@@ -71,7 +70,7 @@ internal class FrameGlCapture(
             if (result == null) tearDown()
             latch.countDown()
         }
-        if (!latch.await(timeoutMs, TimeUnit.MILLISECONDS)) return null
+        if (!latch.awaitFrameSetup(timeoutMs)) return null
         return result
     }
 

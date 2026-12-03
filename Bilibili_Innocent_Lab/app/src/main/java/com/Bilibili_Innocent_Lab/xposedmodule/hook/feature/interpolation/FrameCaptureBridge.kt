@@ -103,6 +103,7 @@ internal class FrameCaptureBridge private constructor(
         onSubmitted = host::onFrameSubmitted
         measureGpu = host.diagnostics()
     }
+    private val handoff = FrameRgbOutputHandoff(isCurrent, { returnToNative("presenter") }, ::close)
     private val capture = FrameGlCapture(width, height, sourceWidth, sourceHeight)
     private val playbackSpeed = host.playbackRateReader(display)
     private val clock = FrameHostClock()
@@ -141,6 +142,7 @@ internal class FrameCaptureBridge private constructor(
     private val cadence = FrameSourceCadence(config.targetFps, interpolationRequired = config.interpolationRequired)
     private val native = AtomicBoolean(false)
     private val restoring = AtomicBoolean(false)
+    internal val restoringNative: Boolean get() = restoring.get()
     /** 实测 vsync（帧率上限自适应）：显式验证档位不测。 */
     private val vsync = FrameVsyncMeter()
     @Volatile private var limitedHz: Float? = null
@@ -176,10 +178,7 @@ internal class FrameCaptureBridge private constructor(
         if (!isCurrent()) return false
         if (attach != null && !attach(surface)) return false
         if (!isCurrent()) return false
-        if (!presenter.start()) {
-            if (attach != null && isCurrent()) attach(display)
-            return false
-        }
+        if (!presenter.start()) return handoff.presenterUnavailable(redirected = attach != null)
         driveHandler.post {
             if (!closed.get() && !native.get() && !restoring.get()) {
                 Choreographer.getInstance().postFrameCallback(frameCallback)
@@ -201,7 +200,7 @@ internal class FrameCaptureBridge private constructor(
             lastArrivalNs = Long.MIN_VALUE
             previousPtsUs = Long.MIN_VALUE
             nextMediaCheckNs = 0L
-            if (admitted && !native.get()) beginEpoch("flush")
+            if (admitted && !native.get() && !restoring.get() && !closed.get()) beginEpoch("flush")
         }
     }
 
@@ -222,7 +221,7 @@ internal class FrameCaptureBridge private constructor(
     }
 
     private fun onFrame(timestampNs: Long, arrivalNs: Long, read: (ByteBuffer, FrameBufferLedger.Format) -> Boolean) {
-        if (native.get() || closed.get()) return
+        if (native.get() || closed.get() || restoring.get()) return
         if (!isCurrent()) { close(); return }
         if (!admitted || arrivalNs >= nextMediaCheckNs) {
             if (!admit()) return
@@ -423,10 +422,10 @@ internal class FrameCaptureBridge private constructor(
         audioDelayUs = 0L
         host.setAudioDelayUs(0L)
         val decoder: android.media.MediaCodec? = codecReference.get()
-        val switched = decoder != null && (changeOutput?.invoke(display) ?: runCatching { decoder.setOutputSurface(display) }.isSuccess)
+        val switched = handoff.restore(decoder) { decoder ->
+            changeOutput?.invoke(display) ?: runCatching { decoder.setOutputSurface(display) }.isSuccess
+        }
         host.log("bridge.restored", "${report.state}:${report.cause}:switched=$switched")
-        // 温控/准入回退后本实例不会再恢复插帧；归还 RGB 账本、GL 线程与读回内存，避免闲置资源常驻。
-        if (switched || decoder == null) close()
         // 系统实际刷新低于目标：解码器已回到显示 Surface，交给宿主按实测上限重新接管。
         val limit = limitedHz
         if (!isCurrent()) return

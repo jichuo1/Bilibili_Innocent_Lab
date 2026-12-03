@@ -7,7 +7,6 @@ import android.opengl.GLES20
 import android.view.Surface
 import java.nio.ByteBuffer
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 
 /**
  * 呈现线程：RGB8 帧经 glTexSubImage2D 上传后画到宿主显示 Surface，在槽位前精确定时交付并附呈现时刻；
@@ -69,7 +68,7 @@ internal class FrameGlPresenter(
             if (!ok) tearDown()
             latch.countDown()
         }
-        return latch.await(timeoutMs, TimeUnit.MILLISECONDS) && ok
+        return latch.awaitFrameSetup(timeoutMs) && ok
     }
 
     /**
