@@ -222,6 +222,18 @@
             android:exported="false"
             android:theme="@style/Theme.PluginManagerTransition" />
 
+        <activity
+            android:name=".ui.activity.PluginGroupManagementActivity"
+            android:enableOnBackInvokedCallback="true"
+            android:exported="false"
+            android:theme="@style/Theme.PluginManagerTransition" />
+
+        <activity
+            android:name=".ui.activity.PluginPermissionCenterActivity"
+            android:enableOnBackInvokedCallback="true"
+            android:exported="false"
+            android:theme="@style/Theme.PluginManagerTransition" />
+
         <activity-alias
             android:name=".Home"
             android:exported="true"

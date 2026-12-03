@@ -23,17 +23,26 @@ import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.RadioButton
 import android.widget.RadioGroup
-import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.ViewCompat
+import androidx.core.view.isEmpty
 import com.Bilibili_Innocent_Lab.xposedmodule.R
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.SectionExpansionController
+import com.Bilibili_Innocent_Lab.xposedmodule.ui.view.ExpandingSkinCard
+import com.lumen.coacervation.engine.widget.LumenSlider
+import com.lumen.coacervation.engine.widget.LumenSliderOptions
+import com.lumen.coacervation.engine.widget.LumenSliderRange
+import com.lumen.coacervation.engine.widget.LumenSliderSlideListener
+import com.lumen.coacervation.engine.widget.LumenSliderValueListener
+import com.lumen.coacervation.engine.widget.LumenSlidingSelection
+import kotlin.math.roundToInt
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.backup.PluginBackupInspection
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.backup.PluginBackupManager
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.backup.PluginBackupManifest
@@ -133,6 +142,14 @@ internal interface PluginModalHost {
     fun openPluginPermissionCenter(anchor: View) {}
     fun openPluginGroupManagement(anchor: View) {}
     fun installModalScrollStretch(scrollTarget: View, isStretchAllowed: () -> Boolean): View? = null
+    fun createSkinSlidingSelection(radiusDp: Float = 14f): LumenSlidingSelection =
+        activity.createPreparedSlidingSelection(radiusDp)
+    fun configureSkinSlider(
+        slider: LumenSlider,
+        range: LumenSliderRange,
+        value: Float,
+        options: LumenSliderOptions = LumenSliderOptions()
+    ) = activity.configurePreparedSkinSlider(slider, range, value, options)
 
     fun presentModal(
         dialog: Dialog,
@@ -282,6 +299,9 @@ internal object PluginManagementDialogController {
     @Volatile
     private var activeListSession: ActiveListSession? = null
 
+    @Volatile
+    private var latestRuntimeDiagnostics: PluginRuntimeDiagnosticsSnapshot? = null
+
     private data class InspectedPackage(
         val displayName: String,
         val settingsSchema: PluginSettingSchema?,
@@ -391,7 +411,21 @@ internal object PluginManagementDialogController {
         return session.isEmbedded || session.dialogRef?.get()?.isShowing == true
     }
 
+    private fun isHostLive(host: PluginModalHost): Boolean =
+        !host.activity.isFinishing && !host.activity.isDestroyed
+
+    fun recordDiagnostics(snapshot: PluginRuntimeDiagnosticsSnapshot?) {
+        if (snapshot != null) latestRuntimeDiagnostics = snapshot
+    }
+
+    fun notifyEmbeddedChanged(pendingRestartNotice: Boolean? = null) {
+        val session = activeListSession?.takeIf { it.isEmbedded } ?: return
+        val host = session.hostRef.get() ?: return
+        refreshEmbedded(host, pendingRestartNotice = pendingRestartNotice)
+    }
+
     fun updateDiagnostics(snapshot: PluginRuntimeDiagnosticsSnapshot?) {
+        latestRuntimeDiagnostics = snapshot
         val session = activeListSession ?: return
         session.latestDiagnostics = snapshot
         if (snapshot != null && session.requestedQuarantineResets.isNotEmpty()) {
@@ -423,6 +457,7 @@ internal object PluginManagementDialogController {
     ) {
         val activity = host.activity
         if (activity.isFinishing || activity.isDestroyed) return
+        if (diagnosticsSnapshot != null) latestRuntimeDiagnostics = diagnosticsSnapshot
         cancelActiveDownload()
 
         val generation = sessionGeneration.incrementAndGet()
@@ -483,35 +518,59 @@ internal object PluginManagementDialogController {
         clearIfHostDestroyed(activity)
     }
 
+    private fun resolveDisplayName(
+        repo: PluginRepository,
+        entry: PluginIndexEntry,
+        hostVersionCode: Long,
+        cachedNames: Map<String, Pair<String, String>>
+    ): String {
+        val cached = cachedNames[entry.pluginId]
+        if (cached != null && cached.first == entry.packageSha256) return cached.second
+        val packageFile = runCatching { repo.installedPackageFile(entry.pluginId) }.getOrNull()
+        return inspectInstalledPackage(packageFile, entry, hostVersionCode).displayName
+    }
+
+    private fun cachedDisplayNames(): Map<String, Pair<String, String>> =
+        activeListSession?.lastCatalogLoadedState?.items.orEmpty()
+            .associate { it.entry.pluginId to (it.entry.packageSha256 to it.displayName) }
+
+    private fun currentRuntimeDiagnostics(): PluginRuntimeDiagnosticsSnapshot? =
+        activeListSession?.latestDiagnostics ?: latestRuntimeDiagnostics
+
     fun loadGroupManagement(
         host: PluginModalHost,
         onLoaded: (Result<PluginGroupManagementState>) -> Unit
     ) {
-        val session = activeListSession?.takeIf { it.isEmbedded && isSessionLive(it.generation, host) }
-        if (session == null) {
-            onLoaded(Result.failure(IllegalStateException("Plugin manager session unavailable")))
+        if (!isHostLive(host)) {
+            onLoaded(Result.failure(IllegalStateException("Plugin manager host unavailable")))
             return
         }
         val context = host.activity.applicationContext
+        val cachedNames = cachedDisplayNames()
         ioWorker.execute {
             val loaded = runCatching {
                 val repo = PluginRepository.fromContext(context, allowExternalSelfSigned = true)
                 val entries = repo.exportIndexDocument().entries
                 val ledger = createModuleBootLedger(context)
+                val hostVersionCode = resolveHostVersionCode(context)
                 PluginGroupStore.fromContext(context).readGroups() to entries.map { entry ->
-                    entry to (ledger.quarantineReason(entry.pluginId) != null)
+                    Triple(
+                        entry,
+                        resolveDisplayName(repo, entry, hostVersionCode, cachedNames),
+                        ledger.quarantineReason(entry.pluginId) != null
+                    )
                 }
             }
             mainHandler.post {
-                if (!isSessionLive(session.generation, host)) return@post
-                val known = session.lastCatalogLoadedState?.items.orEmpty().associateBy { it.entry.pluginId }
-                val quarantined = session.latestDiagnostics?.plugins.orEmpty().filter { it.isQuarantined }
+                if (!isHostLive(host)) return@post
+                val quarantined = currentRuntimeDiagnostics()?.plugins.orEmpty()
+                    .filter { it.isQuarantined }
                     .mapTo(HashSet()) { it.pluginId }
                 onLoaded(loaded.map { (groups, entries) ->
-                    PluginGroupManagementState(groups, entries.map { (entry, localQuarantine) ->
+                    PluginGroupManagementState(groups, entries.map { (entry, displayName, localQuarantine) ->
                         PluginGroupMember(
                             entry,
-                            known[entry.pluginId]?.takeIf { it.entry.packageSha256 == entry.packageSha256 }?.displayName ?: entry.pluginId,
+                            displayName,
                             entry.quarantineReason != null || localQuarantine || entry.pluginId in quarantined
                         )
                     })
@@ -521,8 +580,7 @@ internal object PluginManagementDialogController {
     }
 
     fun editPluginGroups(host: PluginModalHost, edit: PluginGroupEdit, onFinished: (Boolean) -> Unit) {
-        val session = activeListSession?.takeIf { it.isEmbedded && isSessionLive(it.generation, host) }
-        if (session == null) {
+        if (!isHostLive(host)) {
             onFinished(false)
             return
         }
@@ -542,8 +600,8 @@ internal object PluginManagementDialogController {
                 }
             }.getOrDefault(false)
             mainHandler.post {
-                if (!isSessionLive(session.generation, host)) return@post
-                if (success) refreshEmbedded(host)
+                if (success) notifyEmbeddedChanged()
+                if (!isHostLive(host)) return@post
                 onFinished(success)
             }
         }
@@ -605,13 +663,13 @@ internal object PluginManagementDialogController {
         action: PluginGroupBulkAction,
         onFinished: (GroupBatchResult?) -> Unit
     ) {
-        val session = activeListSession?.takeIf { it.isEmbedded && isSessionLive(it.generation, host) }
-        if (session == null) {
+        if (!isHostLive(host)) {
             onFinished(null)
             return
         }
         val context = host.activity.applicationContext
-        val runtimeQuarantine = session.latestDiagnostics?.plugins.orEmpty().filter { it.isQuarantined }
+        val runtimeQuarantine = currentRuntimeDiagnostics()?.plugins.orEmpty()
+            .filter { it.isQuarantined }
             .mapTo(HashSet()) { it.pluginId }
         ioWorker.execute {
             val result = runCatching {
@@ -650,8 +708,8 @@ internal object PluginManagementDialogController {
                 GroupBatchResult(appliedIds.size, confirmedMembers.size - appliedIds.size, synced, membershipSaved)
             }.getOrNull()
             mainHandler.post {
-                if (!isSessionLive(session.generation, host)) return@post
-                refreshEmbedded(host, pendingRestartNotice = true.takeIf { result != null && result.applied > 0 })
+                notifyEmbeddedChanged(pendingRestartNotice = true.takeIf { result != null && result.applied > 0 })
+                if (!isHostLive(host)) return@post
                 onFinished(result)
             }
         }
@@ -661,32 +719,36 @@ internal object PluginManagementDialogController {
         host: PluginModalHost,
         onLoaded: (Result<List<PluginPermissionItem>>) -> Unit
     ) {
-        val session = activeListSession?.takeIf { it.isEmbedded && isSessionLive(it.generation, host) }
-        if (session == null) {
-            onLoaded(Result.failure(IllegalStateException("Plugin manager session unavailable")))
+        if (!isHostLive(host)) {
+            onLoaded(Result.failure(IllegalStateException("Plugin manager host unavailable")))
             return
         }
         val appContext = host.activity.applicationContext
+        val cachedNames = cachedDisplayNames()
         ioWorker.execute {
             val loaded = runCatching {
                 val repo = PluginRepository.fromContext(appContext, allowExternalSelfSigned = true)
                 val ledger = createModuleBootLedger(appContext)
+                val hostVersionCode = resolveHostVersionCode(appContext)
                 repo.permissionStates().map { state ->
-                    state to (ledger.quarantineReason(state.entry.pluginId) != null)
+                    Triple(
+                        state,
+                        resolveDisplayName(repo, state.entry, hostVersionCode, cachedNames),
+                        ledger.quarantineReason(state.entry.pluginId) != null
+                    )
                 }
             }
             mainHandler.post {
-                if (!isSessionLive(session.generation, host)) return@post
-                val knownItems = session.lastCatalogLoadedState?.items.orEmpty().associateBy { it.entry.pluginId }
-                val runtimeQuarantined = session.latestDiagnostics?.plugins.orEmpty()
-                    .filter { it.isQuarantined }.mapTo(HashSet()) { it.pluginId }
+                if (!isHostLive(host)) return@post
+                val runtimeQuarantined = currentRuntimeDiagnostics()?.plugins.orEmpty()
+                    .filter { it.isQuarantined }
+                    .mapTo(HashSet()) { it.pluginId }
                 onLoaded(loaded.map { states ->
-                    states.map { (state, localQuarantine) ->
+                    states.map { (state, displayName, localQuarantine) ->
                         val entry = state.entry
-                        val known = knownItems[entry.pluginId]?.takeIf { it.entry.packageSha256 == entry.packageSha256 }
                         PluginPermissionItem(
                             state = state,
-                            displayName = known?.displayName ?: entry.pluginId,
+                            displayName = displayName,
                             isQuarantined = entry.quarantineReason != null || localQuarantine || entry.pluginId in runtimeQuarantined
                         )
                     }
@@ -701,8 +763,7 @@ internal object PluginManagementDialogController {
         authorize: Boolean,
         onFinished: (Boolean) -> Unit
     ) {
-        val session = activeListSession?.takeIf { it.isEmbedded && isSessionLive(it.generation, host) }
-        if (session == null || (authorize && session.latestDiagnostics?.plugins.orEmpty()
+        if (!isHostLive(host) || (authorize && currentRuntimeDiagnostics()?.plugins.orEmpty()
                 .any { it.pluginId == entry.pluginId && it.isQuarantined }
         )) {
             onFinished(false)
@@ -732,8 +793,8 @@ internal object PluginManagementDialogController {
                 (saved && synced) to (!authorize && (saved || previousDigest != digest))
             }.getOrDefault(false to false)
             mainHandler.post {
-                if (!isSessionLive(session.generation, host)) return@post
-                refreshEmbedded(host, pendingRestartNotice = if (restartPending) true else null)
+                notifyEmbeddedChanged(pendingRestartNotice = if (restartPending) true else null)
+                if (!isHostLive(host)) return@post
                 onFinished(changed)
             }
         }
@@ -1094,24 +1155,47 @@ internal object PluginManagementDialogController {
                 compareByDescending<PluginDisplayItem> { it.entry.pluginId == highlightId }
                     .thenByDescending { quarantineRows != null && it.canClearFault }
             )
-            fun pluginCard(item: PluginDisplayItem, nameInHeader: Boolean = false): View =
+            fun pluginCard(
+                item: PluginDisplayItem,
+                nameInHeader: Boolean = false,
+                cardSurfaceColor: Int = host.monetColors.surfaceVariant,
+                cardRadiusDp: Float = 15f,
+                embeddedInAccordion: Boolean = false
+            ): View =
                 buildPluginCard(
-                        host = host,
-                        dialog = dialog,
-                        outerContainer = outerContainer,
-                        bodyContainer = bodyContainer,
-                        generation = generation,
-                        item = item,
-                        snapshot = state.snapshot,
-                        lang = lang,
-                        density = density,
-                        darkTheme = darkTheme,
-                        nameInHeader = nameInHeader
+                    host = host,
+                    dialog = dialog,
+                    outerContainer = outerContainer,
+                    bodyContainer = bodyContainer,
+                    generation = generation,
+                    item = item,
+                    snapshot = state.snapshot,
+                    lang = lang,
+                    density = density,
+                    darkTheme = darkTheme,
+                    nameInHeader = nameInHeader,
+                    cardSurfaceColor = cardSurfaceColor,
+                    cardRadiusDp = cardRadiusDp,
+                    embeddedInAccordion = embeddedInAccordion
                 )
-            if (quarantineRows != null && session != null) {
-                renderGroupedInstalled(host, bodyContainer, session, state.groups, sortedItems, ::pluginCard)
+            if (quarantineRows != null) {
+                renderGroupedInstalled(host, bodyContainer, requireNotNull(session), state.groups, sortedItems) { item, inHeader ->
+                    pluginCard(
+                        item = item,
+                        nameInHeader = inHeader,
+                        embeddedInAccordion = inHeader
+                    )
+                }
                 sortedItems.filter { it.isQuarantined }.forEach { item ->
-                    quarantineRows.addView(pluginCard(item), matchWrap().apply { topMargin = (10 * density).toInt() })
+                    val top = if (quarantineRows.isEmpty()) 0 else (8 * density).toInt()
+                    quarantineRows.addView(
+                        pluginCard(
+                            item = item,
+                            cardSurfaceColor = host.monetColors.surface,
+                            cardRadiusDp = 12f
+                        ),
+                        matchWrap().apply { topMargin = top }
+                    )
                 }
             } else {
                 sortedItems.forEach { item ->
@@ -1119,16 +1203,20 @@ internal object PluginManagementDialogController {
                 }
             }
             state.orphanRuntimeEntries.forEach { runtime ->
-                val destination = quarantineRows?.takeIf { runtime.isQuarantined } ?: bodyContainer
+                val inQuarantine = quarantineRows != null && runtime.isQuarantined
+                val destination = if (inQuarantine) requireNotNull(quarantineRows) else bodyContainer
+                val top = if (inQuarantine && destination.isEmpty()) 0 else (if (inQuarantine) 8 else 10).let { (it * density).toInt() }
                 destination.addView(
                     buildOrphanRuntimeCard(
                         host = host,
                         runtime = runtime,
                         lang = lang,
                         density = density,
-                        darkTheme = darkTheme
+                        darkTheme = darkTheme,
+                        cardSurfaceColor = if (inQuarantine) host.monetColors.surface else host.monetColors.surfaceVariant,
+                        cardRadiusDp = if (inQuarantine) 12f else 15f
                     ),
-                    matchWrap().apply { topMargin = (10 * density).toInt() }
+                    matchWrap().apply { topMargin = top }
                 )
             }
         }
@@ -1187,44 +1275,65 @@ internal object PluginManagementDialogController {
                 else -> R.string.plugin_permission_plugin_disabled
             })
             return PluginGroupManagerRows.accordion(
-                host, item.displayName, summary, id in session.expandedPluginIds,
-                rememberExpanded = { if (it) session.expandedPluginIds.add(id) else session.expandedPluginIds.remove(id) }
+                host = host,
+                title = item.displayName,
+                subtitle = summary,
+                initiallyExpanded = id in session.expandedPluginIds,
+                rememberExpanded = { if (it) session.expandedPluginIds.add(id) else session.expandedPluginIds.remove(id) },
+                surfaceColor = host.monetColors.surface,
+                cornerRadiusDp = 12f
             ) { createDetails(item, true) }
         }
         fun addFolder(id: String, name: String, members: List<PluginDisplayItem>, group: PluginGroup? = null) {
             val count = activity.resources.getQuantityString(R.plurals.plugin_groups_count, members.size, members.size)
             container.addView(PluginGroupManagerRows.accordion(
-                host, name, count, id in session.expandedGroupIds,
-                rememberExpanded = { if (it) session.expandedGroupIds.add(id) else session.expandedGroupIds.remove(id) }
+                host = host,
+                title = name,
+                subtitle = count,
+                initiallyExpanded = id in session.expandedGroupIds,
+                rememberExpanded = { if (it) session.expandedGroupIds.add(id) else session.expandedGroupIds.remove(id) },
+                iconRes = R.drawable.ic_plugin_group_folder,
+                surfaceColor = host.monetColors.surfaceVariant,
+                cornerRadiusDp = 15f
             ) {
                 LinearLayout(activity).apply {
                     orientation = LinearLayout.VERTICAL
                     clipChildren = false
                     clipToPadding = false
-                    setPaddingRelative(spacing, 0, 0, 0)
                     if (members.isEmpty()) {
                         addView(TextView(activity).apply {
                             text = activity.getString(R.string.plugin_groups_empty)
+                            textSize = 13f
+                            alpha = 0.72f
                             setTextColor(activity.getColor(R.color.colorTextDark))
                             setPadding(spacing, spacing, spacing, spacing)
                         }, matchWrap())
                     }
-                    members.forEach { addView(pluginRow(it), matchWrap().apply { topMargin = spacing }) }
+                    members.forEachIndexed { index, item ->
+                        addView(pluginRow(item), matchWrap().apply { if (index > 0) topMargin = spacing })
+                    }
                     if (group != null && members.isNotEmpty()) {
                         val batch = members.map { PluginGroupMember(it.entry, it.displayName, it.isQuarantined) }
-                        addView(inlineActionButton(
-                            host, activity.getString(R.string.plugin_groups_uninstall_folder),
-                            DiagnosticStatusTone.ACTION_REQUIRED, darkTheme, density
-                        ) { button ->
-                            confirmPluginGroupAction(
-                                host, group, batch, PluginGroupBulkAction.UNINSTALL, anchor = button,
-                                beforeApply = {
-                                    button.isEnabled = false
-                                    true
-                                },
-                                onFinished = { button.isEnabled = true }
-                            )
-                        }.apply { this.id = R.id.plugin_groups_folder_uninstall }, matchWrap().apply { topMargin = spacing })
+                        val footer = LinearLayout(activity).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            gravity = Gravity.END
+                            clipChildren = false
+                            clipToPadding = false
+                            addView(inlineActionButton(
+                                host, activity.getString(R.string.plugin_groups_uninstall_folder),
+                                DiagnosticStatusTone.ACTION_REQUIRED, darkTheme, density
+                            ) { button ->
+                                confirmPluginGroupAction(
+                                    host, group, batch, PluginGroupBulkAction.UNINSTALL, anchor = button,
+                                    beforeApply = {
+                                        button.isEnabled = false
+                                        true
+                                    },
+                                    onFinished = { button.isEnabled = true }
+                                )
+                            }.apply { this.id = R.id.plugin_groups_folder_uninstall }, wrapWrap())
+                        }
+                        addView(footer, matchWrap().apply { topMargin = (10 * density).toInt() })
                     }
                 }
             }, matchWrap().apply { topMargin = spacing })
@@ -1247,9 +1356,16 @@ internal object PluginManagementDialogController {
         darkTheme: Boolean
     ): LinearLayout {
         val activity = host.activity
+        fun dp(value: Int) = (value * density).toInt()
         val count = state.items.count { it.isQuarantined } + state.orphanRuntimeEntries.count { it.isQuarantined }
+        val tone = if (count > 0) DiagnosticStatusTone.ATTENTION else DiagnosticStatusTone.INFO
+        val accent = DiagnosticStatusPalette.color(tone, darkTheme)
         val rows = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+            visibility = View.GONE
+            setPaddingRelative(dp(12), dp(2), dp(12), dp(12))
             if (count == 0) {
                 addView(buildNoticeBanner(activity, lang.quarantineEmpty, DiagnosticStatusTone.INFO, darkTheme, density), matchWrap())
             }
@@ -1261,43 +1377,74 @@ internal object PluginManagementDialogController {
         }
         val title = lang.quarantineManagement(count)
         val expanded = session.quarantineExpanded == true
-        val section = LinearLayout(activity).apply {
+        val section = ExpandingSkinCard(activity).apply {
             orientation = LinearLayout.VERTICAL
             clipChildren = false
             clipToPadding = false
+            background = host.skinCardBackground(host.monetColors.surfaceVariant, 15f)
         }
         lateinit var expansion: SectionExpansionController
-        val toggle = inlineActionButton(
-            host, title,
-            if (count > 0) DiagnosticStatusTone.ATTENTION else DiagnosticStatusTone.INFO,
-            darkTheme, density
-        ) {
-            val next = session.quarantineExpanded != true
-            session.quarantineExpanded = next
-            ViewCompat.setStateDescription(it, if (next) lang.quarantineExpanded else lang.quarantineCollapsed)
-            expansion.setExpanded(next, true)
-        }.apply {
-            gravity = Gravity.START or Gravity.CENTER_VERTICAL
-            minimumHeight = (48 * density).toInt()
-            contentDescription = title
-            ViewCompat.setStateDescription(this, if (expanded) lang.quarantineExpanded else lang.quarantineCollapsed)
-        }
-        val chevron = TextView(activity).apply {
-            text = "⌄"
-            setTextColor(toggle.currentTextColor)
-            gravity = Gravity.CENTER
+        val chevron = ImageView(activity).apply {
+            setImageResource(R.drawable.ic_chevron_down)
+            imageTintList = ColorStateList.valueOf(
+                if (count > 0) accent else activity.getColor(R.color.colorTextGray)
+            )
+            alpha = 0.84f
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
-        val header = FrameLayout(activity).apply {
-            addView(toggle, FrameLayout.LayoutParams(-1, -2))
-            addView(chevron, FrameLayout.LayoutParams((40 * density).toInt(), -1, Gravity.END))
+        val header = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(54)
+            setPaddingRelative(dp(16), dp(12), dp(16), dp(12))
+            foreground = activity.skinSelfRippleBackground(15f)
+            isClickable = true
+            isFocusable = true
+            isActivated = expanded
+            contentDescription = title
+            ViewCompat.setScreenReaderFocusable(this, true)
+            ViewCompat.setStateDescription(this, if (expanded) lang.quarantineExpanded else lang.quarantineCollapsed)
+            addView(View(activity).apply {
+                background = RecipeDrawable.forView(
+                    this,
+                    DrawingRecipe.of(ShapeSpec.ellipse(), FillSpec.solid(accent))
+                )
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, LinearLayout.LayoutParams(dp(8), dp(8)).apply { marginEnd = dp(10) })
+            addView(TextView(activity).apply {
+                text = title
+                textSize = 15f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                setTextColor(if (count > 0) accent else activity.getColor(R.color.colorTextGray))
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+            }, LinearLayout.LayoutParams(0, wrapContent, 1f))
+            if (count > 0) {
+                addView(
+                    statusChip(host, count.toString(), DiagnosticStatusTone.ATTENTION, darkTheme, density),
+                    wrapWrap().apply { marginStart = dp(8) }
+                )
+            }
+            addView(chevron, LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginStart = dp(10) })
+            setOnClickListener { view ->
+                val next = session.quarantineExpanded != true
+                session.quarantineExpanded = next
+                view.isActivated = next
+                ViewCompat.setStateDescription(view, if (next) lang.quarantineExpanded else lang.quarantineCollapsed)
+                expansion.setExpanded(next, true)
+                host.notifyPreparedSkinPositionChanged()
+            }
         }
         section.addView(header, matchWrap())
         section.addView(rows, matchWrap())
-        body.addView(section, matchWrap().apply { topMargin = (8 * density).toInt() })
+        body.addView(section, matchWrap().apply { topMargin = dp(10) })
         expansion = SectionExpansionController(
-            card = section, content = rows, chevron = chevron, density = density,
-            cornerRadiusDp = 15f, notifyPositionChanged = host::notifyPreparedSkinPositionChanged
+            card = section,
+            content = rows,
+            chevron = chevron,
+            density = density,
+            cornerRadiusDp = 15f,
+            notifyPositionChanged = host::notifyPreparedSkinPositionChanged
         )
         expansion.setExpanded(expanded, false)
         section.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
@@ -1318,7 +1465,10 @@ internal object PluginManagementDialogController {
         lang: PluginUiStrings,
         density: Float,
         darkTheme: Boolean,
-        nameInHeader: Boolean = false
+        nameInHeader: Boolean = false,
+        cardSurfaceColor: Int = host.monetColors.surfaceVariant,
+        cardRadiusDp: Float = 15f,
+        embeddedInAccordion: Boolean = false
     ): View {
         val activity = host.activity
         val entry = item.entry
@@ -1334,10 +1484,17 @@ internal object PluginManagementDialogController {
 
         return LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            val p = (14 * density).toInt()
-            setPadding(p, p, p, p)
-            background = host.skinCardBackground(host.monetColors.surfaceVariant, 15f)
-            activity.enablePassiveElasticCard(this, 15f)
+            clipChildren = false
+            clipToPadding = false
+            if (embeddedInAccordion) {
+                val h = (4 * density).toInt()
+                setPadding(h, (4 * density).toInt(), h, (2 * density).toInt())
+            } else {
+                val p = (14 * density).toInt()
+                setPadding(p, p, p, p)
+                background = host.skinCardBackground(cardSurfaceColor, cardRadiusDp)
+                activity.enablePassiveElasticCard(this, cardRadiusDp)
+            }
 
             val headerRow = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -1556,15 +1713,19 @@ internal object PluginManagementDialogController {
         runtime: PluginDiagnosticEntry,
         lang: PluginUiStrings,
         density: Float,
-        darkTheme: Boolean
+        darkTheme: Boolean,
+        cardSurfaceColor: Int = host.monetColors.surfaceVariant,
+        cardRadiusDp: Float = 15f
     ): View {
         val activity = host.activity
         return LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
             val p = (14 * density).toInt()
             setPadding(p, p, p, p)
-            background = host.skinCardBackground(host.monetColors.surfaceVariant, 15f)
-            activity.enablePassiveElasticCard(this, 15f)
+            background = host.skinCardBackground(cardSurfaceColor, cardRadiusDp)
+            activity.enablePassiveElasticCard(this, cardRadiusDp)
             addView(TextView(activity).apply {
                 text = runtime.pluginId
                 setTextColor(activity.getColor(R.color.colorTextGray))
@@ -3020,6 +3181,8 @@ internal object PluginManagementDialogController {
 
         return LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
             val p = (14 * density).toInt()
             setPadding(p, p, p, p)
             background = host.skinCardBackground(host.monetColors.surfaceVariant, 14f)
@@ -3122,8 +3285,8 @@ internal object PluginManagementDialogController {
                     addView(headerRow, matchWrap())
 
                     val span = control.max.toLong() - control.min.toLong()
-                    val useSeekBar = span in 1L..1000L
-                    var seekBarRef: SeekBar? = null
+                    val useSlider = span in 1L..1000L
+                    var sliderRef: LumenSlider? = null
 
                     val editText = EditText(activity).apply {
                         setText(currentValue.toString())
@@ -3142,14 +3305,14 @@ internal object PluginManagementDialogController {
                                 currentValue = candidate
                                 valueBadge.text = candidate.toString()
                                 programmatic = true
-                                seekBarRef?.progress = (candidate - control.min).coerceIn(0, span.toInt())
+                                sliderRef?.setValue(candidate.toFloat(), animate = false)
                                 if (syncInput) editText.setText(candidate.toString())
                                 programmatic = false
                                 showSaved()
                             }
                             is SettingUpdateResult.Rejected -> {
                                 programmatic = true
-                                seekBarRef?.progress = (currentValue - control.min).coerceIn(0, span.toInt())
+                                sliderRef?.setValue(currentValue.toFloat(), animate = false)
                                 programmatic = false
                                 valueBadge.text = currentValue.toString()
                                 showRejected(result.reason)
@@ -3157,36 +3320,42 @@ internal object PluginManagementDialogController {
                         }
                     }
 
-                    if (useSeekBar) {
-                        val bar = SeekBar(activity).apply {
+                    if (useSlider) {
+                        clipChildren = false
+                        clipToPadding = false
+                        val bar = LumenSlider(activity).apply {
                             contentDescription = control.title
-                            max = span.toInt()
-                            progress = (currentValue - control.min).coerceIn(0, span.toInt())
-                            progressTintList = ColorStateList.valueOf(host.monetColors.primary)
-                            thumbTintList = ColorStateList.valueOf(host.monetColors.primary)
-                            progressBackgroundTintList = ColorStateList.valueOf(
-                                ColorUtils.setAlphaComponent(activity.getColor(R.color.colorTextGray), 0x33)
+                            host.configureSkinSlider(
+                                slider = this,
+                                range = LumenSliderRange(
+                                    from = control.min.toFloat(),
+                                    to = control.max.toFloat(),
+                                    step = 1f
+                                ),
+                                value = currentValue.toFloat(),
+                                options = LumenSliderOptions(showTicks = span <= 20L)
                             )
-                            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                                override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                                    if (!fromUser || programmatic) return
-                                    val candidate = control.min + progress
-                                    valueBadge.text = candidate.toString()
-                                    programmatic = true
-                                    editText.setText(candidate.toString())
-                                    programmatic = false
-                                }
-
-                                override fun onStartTrackingTouch(seekBar: SeekBar) = Unit
-
-                                override fun onStopTrackingTouch(seekBar: SeekBar) {
-                                    val candidate = control.min + seekBar.progress
+                            setOnValueChangeListener(LumenSliderValueListener { _, value, fromUser ->
+                                if (!fromUser || programmatic) return@LumenSliderValueListener
+                                val candidate = value.roundToInt().coerceIn(control.min, control.max)
+                                valueBadge.text = candidate.toString()
+                                programmatic = true
+                                editText.setText(candidate.toString())
+                                programmatic = false
+                            })
+                            setOnSlideListener(object : LumenSliderSlideListener {
+                                override fun onSlideFinished(slider: LumenSlider, value: Float) {
+                                    val candidate = value.roundToInt().coerceIn(control.min, control.max)
                                     submitInt(candidate, syncInput = true)
                                 }
                             })
+                            addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                                override fun onViewAttachedToWindow(view: View) = Unit
+                                override fun onViewDetachedFromWindow(view: View) = dispose()
+                            })
                         }
-                        seekBarRef = bar
-                        addView(bar, matchWrap().apply { topMargin = (8 * density).toInt() })
+                        sliderRef = bar
+                        addView(bar, matchWrap().apply { topMargin = (10 * density).toInt() })
                     }
 
                     val inputRow = LinearLayout(activity).apply {

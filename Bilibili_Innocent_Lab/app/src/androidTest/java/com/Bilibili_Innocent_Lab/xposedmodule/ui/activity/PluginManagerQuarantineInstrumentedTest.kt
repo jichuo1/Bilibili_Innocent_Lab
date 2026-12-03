@@ -36,8 +36,9 @@ class PluginManagerQuarantineInstrumentedTest {
                     scenario.onActivity { activity ->
                         val root = activity.window.decorView
                         val texts = descendants(root).filterIsInstance<TextView>().toList()
-                        val entry = texts.firstOrNull { view ->
-                            view.isShown && PanelCopy.entries.any { it.title == view.contentDescription?.toString() }
+                        val entry = descendants(root).firstOrNull { view ->
+                            view.isShown && view.isClickable &&
+                                PanelCopy.entries.any { it.title == view.contentDescription?.toString() }
                         } ?: return@onActivity
                         val copy = PanelCopy.entries.single { it.title == entry.contentDescription.toString() }
                         val empty = texts.single { it.text.toString() == copy.empty }

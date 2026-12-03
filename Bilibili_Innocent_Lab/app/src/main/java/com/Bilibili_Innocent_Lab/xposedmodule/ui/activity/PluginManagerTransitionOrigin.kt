@@ -144,11 +144,44 @@ internal data class PluginManagerTransitionOrigin(
                     origin.sourceWindowHeight > 0
             }
         }
+        fun capture(
+            entry: View,
+            title: TextView,
+            sourceWindow: View,
+            allowHidden: Boolean = false
+        ): PluginManagerTransitionOrigin? {
+            if (!entry.isAttachedToWindow || !title.isAttachedToWindow || !sourceWindow.isAttachedToWindow) {
+                return null
+            }
+            if (!allowHidden && (!entry.isShown || !title.isShown)) return null
+            if (entry.width <= 0 || entry.height <= 0) return null
+            if (title.width <= 0 || title.height <= 0 || sourceWindow.width <= 0 || sourceWindow.height <= 0) {
+                return null
+            }
+            val sourceWindowGroup = sourceWindow as? ViewGroup ?: return null
+            val entryBoundsInSourceWindow = entry.boundsWithin(sourceWindowGroup) ?: return null
+            val titleBoundsInSourceWindow = title.boundsWithin(sourceWindowGroup) ?: return null
+            val display = entry.display ?: return null
+            return PluginManagerTransitionOrigin(
+                entryBoundsOnScreen = ContainerMorphActivityDelegate.boundsOnScreen(entry),
+                titleBoundsOnScreen = ContainerMorphActivityDelegate.boundsOnScreen(title),
+                entryBoundsInSourceWindow = entryBoundsInSourceWindow,
+                titleBoundsInSourceWindow = titleBoundsInSourceWindow,
+                sourceWindowBoundsOnScreen = ContainerMorphActivityDelegate.boundsOnScreen(sourceWindow),
+                titleTextSizePx = title.textSize,
+                titleLineCount = title.lineCount.coerceAtLeast(1),
+                titleLayoutDirection = title.layoutDirection,
+                sourceWindowWidth = sourceWindow.width,
+                sourceWindowHeight = sourceWindow.height,
+                displayId = display.displayId,
+                displayRotation = display.rotation
+            )
+        }
     }
 }
 
-/** 仅弱持有主界面「插件管理」入口，退出形变时优先读取当前实时坐标。 */
-internal object PluginManagerTransitionOriginRegistry {
+/** 仅弱持有入口卡片与标题，供二级/三级插件页退出形变时读取最新坐标。 */
+internal open class PluginEntryTransitionOriginRegistry {
     private var entryReference = WeakReference<View>(null)
     private var titleReference = WeakReference<TextView>(null)
     private var windowReference = WeakReference<View>(null)
@@ -170,34 +203,18 @@ internal object PluginManagerTransitionOriginRegistry {
         val entry = entryReference.get() ?: return null
         val title = titleReference.get() ?: return null
         val sourceWindow = windowReference.get() ?: return null
-        if (!entry.isAttachedToWindow || !title.isAttachedToWindow || !sourceWindow.isAttachedToWindow) {
-            return null
-        }
-        if (!allowHidden && (!entry.isShown || !title.isShown)) return null
-        if (entry.width <= 0 || entry.height <= 0) return null
-        if (title.width <= 0 || title.height <= 0 || sourceWindow.width <= 0 || sourceWindow.height <= 0) {
-            return null
-        }
-        val sourceWindowGroup = sourceWindow as? ViewGroup ?: return null
-        val entryBoundsInSourceWindow = entry.boundsWithin(sourceWindowGroup) ?: return null
-        val titleBoundsInSourceWindow = title.boundsWithin(sourceWindowGroup) ?: return null
-        val display = entry.display ?: return null
-        return PluginManagerTransitionOrigin(
-            entryBoundsOnScreen = ContainerMorphActivityDelegate.boundsOnScreen(entry),
-            titleBoundsOnScreen = ContainerMorphActivityDelegate.boundsOnScreen(title),
-            entryBoundsInSourceWindow = entryBoundsInSourceWindow,
-            titleBoundsInSourceWindow = titleBoundsInSourceWindow,
-            sourceWindowBoundsOnScreen = ContainerMorphActivityDelegate.boundsOnScreen(sourceWindow),
-            titleTextSizePx = title.textSize,
-            titleLineCount = title.lineCount,
-            titleLayoutDirection = title.layoutDirection,
-            sourceWindowWidth = sourceWindow.width,
-            sourceWindowHeight = sourceWindow.height,
-            displayId = display.displayId,
-            displayRotation = display.rotation
-        )
+        return PluginManagerTransitionOrigin.capture(entry, title, sourceWindow, allowHidden)
     }
 }
+
+/** 仅弱持有主界面「插件管理」入口，退出形变时优先读取当前实时坐标。 */
+internal object PluginManagerTransitionOriginRegistry : PluginEntryTransitionOriginRegistry()
+
+/** 仅弱持有插件管理页「插件组管理」入口，供三级页退出形变回落。 */
+internal object PluginGroupTransitionOriginRegistry : PluginEntryTransitionOriginRegistry()
+
+/** 仅弱持有插件管理页「插件权限中心」入口，供三级页退出形变回落。 */
+internal object PluginPermissionCenterTransitionOriginRegistry : PluginEntryTransitionOriginRegistry()
 
 internal data class PluginManagerMappedTransitionOrigin(
     val entryBounds: SettingsBackupMotionRect,

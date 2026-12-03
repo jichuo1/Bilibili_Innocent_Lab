@@ -29,7 +29,13 @@ class SecondaryActivityWiringContractTest {
 
     @Test
     fun secondaryActivityMotionHostsWireControllerSkinNotifyGuardsAndCleanup() {
-        for (page in listOf("SettingsBackupActivity", "DiagnosticsActivity", "PluginManagerActivity")) {
+        for (page in listOf(
+            "SettingsBackupActivity",
+            "DiagnosticsActivity",
+            "PluginManagerActivity",
+            "PluginGroupManagementActivity",
+            "PluginPermissionCenterActivity"
+        )) {
             val code = SourceContract.read("ui/activity/$page.kt")
             assertTrue(page, code.contains("motionController = ContainerMorphController("))
             assertTrue(page, code.contains("motionController.start(savedInstanceState == null)"))
@@ -49,23 +55,48 @@ class SecondaryActivityWiringContractTest {
         val pluginManager = SourceContract.read("ui/activity/PluginManagerActivity.kt")
         assertTrue(pluginManager.contains("pickerOpen || activeDialog != null"))
         assertTrue(pluginManager.contains("motionHost.registerNavigationBack(this)"))
+
+        val pluginGroups = SourceContract.read("ui/activity/PluginGroupManagementActivity.kt")
+        assertTrue(pluginGroups.contains("pickerOpen || activeDialog != null"))
+        assertTrue(pluginGroups.contains("motionHost.registerNavigationBack(this)"))
+
+        val pluginPermissions = SourceContract.read("ui/activity/PluginPermissionCenterActivity.kt")
+        assertTrue(pluginPermissions.contains("activeDialog != null"))
+        assertTrue(pluginPermissions.contains("motionHost.registerNavigationBack(this)"))
     }
 
     @Test
-    fun pluginManagerKeepsBackRoutingEnabledWhenPredictiveMotionIsOff() {
+    fun pluginManagerAndThirdLevelActivitiesKeepBackRoutingAndContainerMorphs() {
         val manifest = SourceContract.read("src/main/AndroidManifest.xml")
-        val pluginActivity = manifest.after("android:name=\".ui.activity.PluginManagerActivity\"").before("/>")
-        assertTrue(pluginActivity.contains("android:enableOnBackInvokedCallback=\"true\""))
+        for (activityName in listOf(
+            "PluginManagerActivity",
+            "PluginGroupManagementActivity",
+            "PluginPermissionCenterActivity"
+        )) {
+            val block = manifest.after("android:name=\".ui.activity.$activityName\"").before("/>")
+            assertTrue(activityName, block.contains("android:enableOnBackInvokedCallback=\"true\""))
+            assertTrue(activityName, block.contains("android:exported=\"false\""))
+            assertTrue(activityName, block.contains("android:theme=\"@style/Theme.PluginManagerTransition\""))
+        }
 
         val pluginManager = SourceContract.read("ui/activity/PluginManagerActivity.kt")
         assertFalse(pluginManager.contains("applyPredictiveBack("))
-        assertTrue(pluginManager.contains("shouldFinishOnBack = { permissionCenter == null && groupPage == null }"))
-        assertTrue(pluginManager.contains("onInternalBack = ::popInternalPage"))
-        val internalBack = pluginManager.after("private fun popInternalPage()").before("internal fun handleGroupImport(")
-        assertTrue(internalBack.contains("if (groupPage != null) hideGroupManagement() else permissionCenter?.back()"))
+        assertFalse("PluginManagerActivity must not misuse modal IconAnchoredMotionLayer for full-screen subpages",
+            pluginManager.contains("IconAnchoredMotionLayer"))
+        assertFalse(pluginManager.contains("IconAnchoredMotionController"))
+        assertTrue(pluginManager.contains("PluginGroupManagementActivity.openIntent("))
+        assertTrue(pluginManager.contains("PluginPermissionCenterActivity.openIntent("))
         val registration = pluginManager.after("morphDelegate.attachPredictiveBack(").before("motionController.start(")
         assertTrue(registration.contains("animateProgress = PredictiveBack.isSystemEnforced"))
         assertTrue(registration.contains("HookEntry.PREF_PREDICTIVE_BACK_ENABLED"))
+
+        val pluginPermissions = SourceContract.read("ui/activity/PluginPermissionCenterActivity.kt")
+        assertTrue(pluginPermissions.contains("shouldFinishOnBack = { permissionCenter?.isAtRoot != false }"))
+        assertTrue(pluginPermissions.contains("onInternalBack = { permissionCenter?.back() }"))
+        assertTrue(pluginPermissions.contains("animateProgress = PredictiveBack.isSystemEnforced"))
+
+        val pluginGroups = SourceContract.read("ui/activity/PluginGroupManagementActivity.kt")
+        assertTrue(pluginGroups.contains("animateProgress = PredictiveBack.isSystemEnforced"))
 
         val delegate = SourceContract.read("ui/activity/ContainerMorphActivityDelegate.kt")
         val attach = delegate.after("fun attachPredictiveBack(").before("fun installStretch(")

@@ -45,7 +45,13 @@ class SkinSurfaceAndMaterialWiringContractTest {
         for (dark in listOf(false, true)) {
             assertTrue(DiagnosticsEntryVisualSpec.scrimAlpha(dark) in 1..255)
         }
-        for (name in listOf("SettingsBackupActivity", "DiagnosticsActivity", "PluginManagerActivity")) {
+        for (name in listOf(
+            "SettingsBackupActivity",
+            "DiagnosticsActivity",
+            "PluginManagerActivity",
+            "PluginGroupManagementActivity",
+            "PluginPermissionCenterActivity"
+        )) {
             val hostActivity = SourceContract.read("ui/activity/$name.kt")
             assertTrue(name, hostActivity.contains("motionHost.setMotionSurfaceBackground("))
             assertTrue(name, hostActivity.contains("skinMotionSurfaceBackground("))

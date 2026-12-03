@@ -121,9 +121,12 @@ class PluginGroupLayoutInstrumentedTest {
                         IntArray(2).also(groupImage::getLocationOnScreen)[0])
                     assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO, groupImage.importantForAccessibility)
                 }
-                click(entry)
                 true
             }
+        }
+        val ids = fixtures.map { it.first }
+        lateinit var uninstallLabel: String
+        ActivityScenario.launch(PluginGroupManagementActivity::class.java).use { scenario ->
             step(scenario, "Group search did not lay out") { root ->
                 val group = root.findViewById<View>(R.id.plugin_groups_content)?.takeIf { it.height > 0 }
                     ?: return@step false
@@ -181,7 +184,6 @@ class PluginGroupLayoutInstrumentedTest {
             }
             assertEquals(group.pluginIds, groups.readGroups().first { it.id == group.id }.pluginIds)
             dragPlugin(scenario, fixtures.first().second, fixtures.last().second)
-            val ids = fixtures.map { it.first }
             waitFor("The two plugins did not reorder") {
                 groups.readGroups().first { it.id == group.id }.pluginIds == ids.reversed()
             }
@@ -196,7 +198,6 @@ class PluginGroupLayoutInstrumentedTest {
                     saved.first { it.id == alternateGroup.id }.pluginIds.isEmpty()
             }
             lateinit var ungroupedLabel: String
-            lateinit var uninstallLabel: String
             scenario.onActivity {
                 ungroupedLabel = it.getString(R.string.plugin_groups_ungrouped)
                 uninstallLabel = it.getString(R.string.plugin_groups_uninstall_all)
@@ -209,10 +210,10 @@ class PluginGroupLayoutInstrumentedTest {
                 val content = root.findViewById<View>(R.id.plugin_groups_content) ?: return@step false
                 visibleText(content, root.context.getString(R.string.plugin_groups_working)) == null
             }
-            scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        }
+        ActivityScenario.launch(PluginManagerActivity::class.java).use { scenario ->
             var opening = false
             step(scenario, "The installed group did not expose its uninstall action") { root ->
-                if (root.findViewById<View>(R.id.plugin_groups_content)?.isShown == true) return@step false
                 val heading = visibleText(root, groupName) ?: return@step false
                 val folder = generateSequence<View>(heading) { it.parent as? View }.drop(3).firstOrNull()
                     ?: return@step false
@@ -262,7 +263,7 @@ class PluginGroupLayoutInstrumentedTest {
                 checkNotNull(resolver.openOutputStream(archive)).use {
                     PluginGroupArchive.export(PluginGroup("fixture", groupName, ids), source, it)
                 }
-                ActivityScenario.launch(PluginManagerActivity::class.java).use { scenario ->
+                ActivityScenario.launch(PluginGroupManagementActivity::class.java).use { scenario ->
                     lateinit var permission: String
                     lateinit var memberCount: String
                     lateinit var resultTitle: String
@@ -317,13 +318,7 @@ class PluginGroupLayoutInstrumentedTest {
     @Test
     fun closingRenameRestoresTheGroupMenuAndAllowsAnotherEdit() = withEmptyStore { _, _, groups ->
         val group = groups.create(groupName)
-        ActivityScenario.launch(PluginManagerActivity::class.java).use { scenario ->
-            step(scenario, "Group management entry did not appear") { root ->
-                val entry = root.findViewById<View>(R.id.plugin_groups_entry)?.takeIf { it.isShown }
-                    ?: return@step false
-                click(entry)
-                true
-            }
+        ActivityScenario.launch(PluginGroupManagementActivity::class.java).use { scenario ->
             step(scenario, "The group to edit did not appear") { root ->
                 val page = root.findViewById<View>(R.id.plugin_groups_content) ?: return@step false
                 val row = visibleText(page, groupName) ?: return@step false
@@ -359,12 +354,7 @@ class PluginGroupLayoutInstrumentedTest {
         }
         val (firstId, firstName) = fixtures.first()
         val secondId = fixtures.last().first
-        fun openMemberMenu(scenario: ActivityScenario<PluginManagerActivity>) {
-            step(scenario, "Group management entry unavailable") { root ->
-                val entry = root.findViewById<View>(R.id.plugin_groups_entry)?.takeIf { it.isShown } ?: return@step false
-                click(entry)
-                true
-            }
+        fun openMemberMenu(scenario: ActivityScenario<PluginGroupManagementActivity>) {
             step(scenario, "Ungrouped or installed member unavailable") { root ->
                 val page = root.findViewById<View>(R.id.plugin_groups_content)?.takeIf { it.isShown } ?: return@step false
                 val member = visibleText(page, firstName) ?: return@step false
@@ -373,7 +363,7 @@ class PluginGroupLayoutInstrumentedTest {
                 true
             }
         }
-        ActivityScenario.launch(PluginManagerActivity::class.java).use { scenario ->
+        ActivityScenario.launch(PluginGroupManagementActivity::class.java).use { scenario ->
             openMemberMenu(scenario)
             dialogView(allOf(withText(R.string.plugin_groups_create), isClickable())).perform(settledPanelClick)
             dialogView(withHint(R.string.plugin_groups_name)).perform(awaitSettledPanel, replaceText(groupName), closeSoftKeyboard())
@@ -386,7 +376,7 @@ class PluginGroupLayoutInstrumentedTest {
         val missingId = "com.bilab.test.groups.uninstalled"
         assertTrue(groups.movePlugin(missingId, group.id))
         assertTrue(groups.movePlugin(secondId, group.id))
-        ActivityScenario.launch(PluginManagerActivity::class.java).use { scenario ->
+        ActivityScenario.launch(PluginGroupManagementActivity::class.java).use { scenario ->
             openMemberMenu(scenario)
             dialogView(allOf(withText(R.string.plugin_groups_move_down), isClickable())).perform(settledPanelClick)
             step(scenario, "The move menu did not close after clicking Move down") { it.hasWindowFocus() }
@@ -478,7 +468,7 @@ class PluginGroupLayoutInstrumentedTest {
         }
     }
 
-    private fun step(scenario: ActivityScenario<PluginManagerActivity>, message: String, action: (View) -> Boolean) {
+    private fun <A : android.app.Activity> step(scenario: ActivityScenario<A>, message: String, action: (View) -> Boolean) {
         waitFor(message) {
             var complete = false
             scenario.onActivity { complete = action(it.window.decorView) }
@@ -495,7 +485,7 @@ class PluginGroupLayoutInstrumentedTest {
         throw AssertionError(message)
     }
 
-    private fun dragPlugin(scenario: ActivityScenario<PluginManagerActivity>, plugin: String,
+    private fun dragPlugin(scenario: ActivityScenario<PluginGroupManagementActivity>, plugin: String,
         destination: String, cancel: Boolean = false) {
         lateinit var start: PointF
         var endY = 0f

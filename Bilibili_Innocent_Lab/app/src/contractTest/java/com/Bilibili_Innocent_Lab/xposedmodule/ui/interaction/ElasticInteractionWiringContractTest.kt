@@ -177,7 +177,13 @@ class ElasticInteractionWiringContractTest {
         assertTrue(passiveHelper.contains("view.foreground = skinSelfRippleBackground(radiusDp)"))
         assertTrue(passiveHelper.contains("view.isClickable = true"))
 
-        for (page in listOf("DiagnosticsActivity", "SettingsBackupActivity", "PluginManagerActivity")) {
+        for (page in listOf(
+            "DiagnosticsActivity",
+            "SettingsBackupActivity",
+            "PluginManagerActivity",
+            "PluginGroupManagementActivity",
+            "PluginPermissionCenterActivity"
+        )) {
             val code = SourceContract.read("ui/activity/$page.kt")
             assertTrue(
                 "$page must clear followScreenCorners once settled expanded",
@@ -211,5 +217,24 @@ class ElasticInteractionWiringContractTest {
             assertTrue("$path misses enablePassiveElasticCard", code.contains("enablePassiveElasticCard("))
             assertTrue("$path misses rounded RippleDrawable outline", code.contains("override fun getOutline(outline: Outline)"))
         }
+
+        val pluginUi = SourceContract.read("plugin/ui/PluginManagementDialogController.kt")
+        val quarantine = KotlinSourceScanner.functions(pluginUi, "buildQuarantineSection").single()
+        assertTrue("Quarantine accordion must use ExpandingSkinCard", quarantine.contains("ExpandingSkinCard(activity)"))
+        assertTrue("Quarantine accordion must use ic_chevron_down vector", quarantine.contains("R.drawable.ic_chevron_down"))
+        val declarative = KotlinSourceScanner.functions(pluginUi, "renderDeclarativeControl").single()
+        assertTrue("Plugin settings slider must use LumenSlider", declarative.contains("LumenSlider(activity)"))
+        assertFalse("Plugin settings slider must not regress to raw SeekBar", declarative.contains("SeekBar(activity)"))
+
+        val groupRows = SourceContract.read("plugin/ui/PluginGroupManagerRows.kt")
+        assertTrue("Group accordion must use ExpandingSkinCard", groupRows.contains("ExpandingSkinCard(activity)"))
+        assertTrue("Group accordion must use ic_chevron_down vector", groupRows.contains("R.drawable.ic_chevron_down"))
+
+        val permCenter = SourceContract.read("plugin/ui/PluginPermissionCenter.kt")
+        assertTrue("Permission center overview must use LumenSlidingSelection", permCenter.contains("createSkinSlidingSelection("))
+
+        val groupPage = SourceContract.read("plugin/ui/PluginGroupManagementPage.kt")
+        assertTrue("Group reorder must use LumenReorderCallback", groupPage.contains("LumenReorderCallback("))
+        assertTrue("Group reorder handle must support direct drag start", groupPage.contains("dragHelper.startDrag(this)"))
     }
 }

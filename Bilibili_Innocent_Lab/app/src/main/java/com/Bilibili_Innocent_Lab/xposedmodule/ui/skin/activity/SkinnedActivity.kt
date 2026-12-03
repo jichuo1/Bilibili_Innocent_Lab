@@ -14,6 +14,7 @@ import androidx.annotation.MainThread
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
 import androidx.core.graphics.ColorUtils
+import androidx.core.graphics.drawable.toDrawable
 import androidx.core.view.ViewCompat
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
 import com.Bilibili_Innocent_Lab.xposedmodule.R
@@ -32,6 +33,11 @@ import com.lumen.coacervation.engine.model.LumenPalette
 import com.lumen.coacervation.engine.model.SurfaceRole
 import com.lumen.coacervation.engine.runtime.SkinSessionDiagnostics
 import com.lumen.coacervation.engine.widget.CoverableRippleDrawable
+import com.lumen.coacervation.engine.widget.LumenSlider
+import com.lumen.coacervation.engine.widget.LumenSliderAppearance
+import com.lumen.coacervation.engine.widget.LumenSliderOptions
+import com.lumen.coacervation.engine.widget.LumenSliderRange
+import com.lumen.coacervation.engine.widget.LumenSlidingSelection
 import io.github.jichuo1.meguviz.android.runtime.core.Registration
 import io.github.jichuo1.meguviz.android.window.InsetsSnapshot
 import io.github.jichuo1.meguviz.android.window.WindowCallbackLease
@@ -334,8 +340,32 @@ abstract class SkinnedActivity : AppCompatActivity() {
     protected val skinEmphasisTextColor: Int
         get() = getColor(R.color.colorTextDark)
 
-    protected fun skinSelectionControl(view: View, radiusDp: Float, selected: Boolean) =
+    internal fun skinSelectionControl(view: View, radiusDp: Float, selected: Boolean) =
         lumen.styleSelectionControl(view, radiusDp, selected)
+
+    internal fun createPreparedSlidingSelection(radiusDp: Float = 14f): LumenSlidingSelection {
+        val appearance = View(this).also { skinSelectionControl(it, radiusDp, selected = true) }
+        return LumenSlidingSelection(
+            this,
+            appearance.background ?: android.graphics.Color.TRANSPARENT.toDrawable(),
+            notifyPositionChanged = { notifyPreparedSkinPositionChanged() }
+        ).apply { indicator.foreground = appearance.foreground }
+    }
+
+    internal fun configurePreparedSkinSlider(
+        slider: LumenSlider,
+        range: LumenSliderRange,
+        value: Float,
+        options: LumenSliderOptions = LumenSliderOptions()
+    ) {
+        slider.configure(
+            range = range,
+            palette = toLumenPalette(),
+            appearance = LumenSliderAppearance.Skin(lumen.takeIf { it.isPrepared && !lifecycleEnded }),
+            options = options,
+            value = value
+        )
+    }
 
     protected fun skinUpdateBadge(view: TextView) {
         if (!lumen.isPrepared || lifecycleEnded) return

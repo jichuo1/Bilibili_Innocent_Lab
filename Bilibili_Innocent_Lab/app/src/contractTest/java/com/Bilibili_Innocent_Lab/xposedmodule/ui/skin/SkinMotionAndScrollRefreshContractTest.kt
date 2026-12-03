@@ -124,7 +124,13 @@ class SkinMotionAndScrollRefreshContractTest {
             .before("protected fun clearElasticInteractions()")
         assertTrue(dispatch.contains("lumen.onDispatchTouchEvent(event)"))
 
-        for (name in listOf("SettingsBackupActivity", "DiagnosticsActivity", "PluginManagerActivity")) {
+        for (name in listOf(
+            "SettingsBackupActivity",
+            "DiagnosticsActivity",
+            "PluginManagerActivity",
+            "PluginGroupManagementActivity",
+            "PluginPermissionCenterActivity"
+        )) {
             val activity = SourceContract.read("ui/activity/$name.kt")
             assertTrue(name, activity.contains("LiquidStaticBackdropHost {"))
         }

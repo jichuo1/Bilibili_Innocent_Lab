@@ -12,8 +12,7 @@
     <string name="plugin_groups_working">正在保存更改…</string>
     <string name="plugin_groups_no_matches">没有匹配的插件或分组</string>
     <string name="plugin_groups_clear_search_to_drag">清空搜索后可拖动。</string>
-    <string name="plugin_groups_drag_hint">长按拖动手柄可调整顺序。将插件拖到另一分组名称上可移入该组。</string>
-    <string name="plugin_groups_drag_handle">≡</string>
+    <string name="plugin_groups_drag_hint">拖动右侧手柄可调整顺序，拖到其他分组下方可移入该组。</string>
     <string name="plugin_groups_edit_failed">无法保存分组更改。</string>
     <string name="plugin_groups_empty">此分组暂无已安装插件。</string>
     <string name="plugin_groups_rename">重命名分组</string>

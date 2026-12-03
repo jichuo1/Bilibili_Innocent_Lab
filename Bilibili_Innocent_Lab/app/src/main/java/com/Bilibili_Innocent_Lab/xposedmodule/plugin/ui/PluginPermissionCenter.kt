@@ -4,12 +4,13 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.os.Bundle
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.MotionEvent
-import android.view.accessibility.AccessibilityNodeInfo
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -17,13 +18,25 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.annotation.DrawableRes
+import androidx.core.graphics.ColorUtils
 import androidx.core.view.ViewCompat
 import androidx.core.widget.NestedScrollView
 import com.Bilibili_Innocent_Lab.xposedmodule.R
+import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.DiagnosticStatusPalette
+import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.DiagnosticStatusTone
+import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.PluginEntryTransitionOriginRegistry
+import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.PluginPermissionCenterTransitionOriginRegistry
 import com.bilab.plugin.api.model.PluginPermission
 import com.lumen.coacervation.engine.motion.pager.LumenPagePager
+import com.lumen.coacervation.engine.widget.LumenSlidingSelection
+import io.github.jichuo1.meguviz.android.extensions.isUiInNightMode
+import io.github.jichuo1.meguviz.drawable.android.RecipeDrawable
+import io.github.jichuo1.meguviz.drawable.model.DrawingRecipe
+import io.github.jichuo1.meguviz.drawable.model.FillSpec
+import io.github.jichuo1.meguviz.drawable.model.Length
+import io.github.jichuo1.meguviz.drawable.model.ShapeSpec
 
-/** Embedded browsing and package-level permission decisions for the plugin manager Activity. */
+/** Embedded browsing and package-level permission decisions for the 3rd-level permission Activity. */
 internal class PluginPermissionCenter(
     private val host: PluginModalHost,
     content: LinearLayout,
@@ -43,7 +56,9 @@ internal class PluginPermissionCenter(
     private var request = 0L
     private var closed = false
 
-    private data class Destination(val byPlugin: Boolean, val permission: PluginPermission?, val pluginId: String?)
+    val isAtRoot: Boolean get() = pluginId == null && permission == null
+
+    private data class Destination(val permission: PluginPermission?, val pluginId: String?)
 
     private data class Page(val destination: Destination, val content: LinearLayout, val scroll: NestedScrollView)
 
@@ -52,11 +67,14 @@ internal class PluginPermissionCenter(
     private val page: LinearLayout get() = history[pages.selectedPage].content
     val scrollTarget: NestedScrollView get() = history[pages.selectedPage].scroll
 
+    private var overviewSegmented: LumenSlidingSelection? = null
+    private var overviewListHost: LinearLayout? = null
+
     init {
         content.addView(pages, LinearLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-        addPage(Destination(byPlugin, null, null))
-        if (permission != null) addPage(Destination(byPlugin, permission, null))
-        if (pluginId != null) addPage(Destination(byPlugin, permission, pluginId))
+        addPage(Destination(null, null))
+        if (permission != null) addPage(Destination(permission, null))
+        if (pluginId != null) addPage(Destination(permission, pluginId))
         pages.selectPage(history.lastIndex, animate = false)
         pages.onPositionChanged = host::notifyPreparedSkinPositionChanged
     }
@@ -76,12 +94,14 @@ internal class PluginPermissionCenter(
         // The stretch viewport may wrap the scroll view. Keep that change inside the page so
         // the pager retains both pages, their scroll offsets and its measured size mid-transition.
         pages.addView(FrameLayout(activity).apply {
+            clipChildren = false
+            clipToPadding = false
             addView(scroll, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         }, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
     }
 
     private fun selectPage(animate: Boolean) {
-        val target = Destination(byPlugin, permission, pluginId)
+        val target = Destination(permission, pluginId)
         var index = history.indexOfFirst { it.destination == target }
         if (index < 0) {
             while (history.lastIndex > pages.selectedPage) {
@@ -129,6 +149,8 @@ internal class PluginPermissionCenter(
 
     fun close() {
         pages.onPositionChanged = {}
+        overviewSegmented = null
+        overviewListHost = null
         closed = true
         request++
     }
@@ -145,20 +167,36 @@ internal class PluginPermissionCenter(
         val selectedPlugin = snapshot?.firstOrNull { it.state.entry.pluginId == pluginId }
         if (snapshot != null && selectedPlugin == null) pluginId = null
         selectPage(animate = navigated && items != null)
-        page.removeAllViews()
         val selectedPermission = permission
         val pageTitle = selectedPlugin?.displayName ?: selectedPermission?.let(::permissionLabel) ?: title
         ViewCompat.setAccessibilityPaneTitle(page, pageTitle)
         if (navigated || snapshot != null) onPage(pageTitle, scrollTarget)
+
+        val isOverviewReady = !loadFailed && snapshot != null && selectedPlugin == null && selectedPermission == null
+        if (isOverviewReady && overviewSegmented != null && overviewListHost?.parent === page) {
+            // Preserve the LumenSlidingSelection pill across tab toggles so its sliding indicator animates smoothly.
+            val targetIdx = if (byPlugin) 1 else 0
+            overviewSegmented?.let { seg -> if (seg.selectedIndex != targetIdx) seg.select(targetIdx, animate = true) }
+            populateOverviewList(requireNotNull(overviewListHost), snapshot)
+            host.stylePreparedSkinControls(requireNotNull(overviewListHost))
+            host.notifyPreparedSkinPositionChanged()
+            return
+        }
+
+        if (pages.selectedPage == 0) {
+            overviewSegmented = null
+            overviewListHost = null
+        }
+        page.removeAllViews()
         when {
             loadFailed -> {
-                addText(activity.getString(R.string.plugin_permission_load_failed), heading = true)
+                addNoticeBanner(page, activity.getString(R.string.plugin_permission_load_failed), DiagnosticStatusTone.ATTENTION)
                 addAction(activity.getString(R.string.plugin_permission_retry), filled = false, onClick = { refresh() })
             }
             snapshot == null -> {
                 page.addView(ProgressBar(activity), LinearLayout.LayoutParams(dp(36), dp(36)).apply {
                     gravity = Gravity.CENTER_HORIZONTAL
-                    topMargin = dp(20)
+                    topMargin = dp(24)
                 })
             }
             selectedPlugin != null -> renderPlugin(selectedPlugin)
@@ -171,34 +209,81 @@ internal class PluginPermissionCenter(
 
     private fun renderOverview(snapshot: List<PluginPermissionItem>) {
         addText(activity.getString(R.string.plugin_permission_center_summary))
-        val tabs = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
+
+        val normalColor = activity.getColor(R.color.colorTextGray)
+        val selectedColor = host.monetColors.primary
+        val segmented = host.createSkinSlidingSelection(12f).apply {
+            clipChildren = false
+            clipToPadding = false
+            options.orientation = LinearLayout.HORIZONTAL
+            listOf(R.string.plugin_permission_browse_type, R.string.plugin_permission_browse_plugin)
+                .forEachIndexed { index, label ->
+                    val option = TextView(activity).apply {
+                        text = activity.getString(label)
+                        textSize = 13.5f
+                        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                        gravity = Gravity.CENTER
+                        minimumHeight = dp(42)
+                        setPadding(dp(12), dp(8), dp(12), dp(8))
+                        background = activity.skinSelfRippleBackground(12f)
+                        isClickable = true
+                        isFocusable = true
+                    }
+                    addOption(
+                        option,
+                        LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply {
+                            if (index > 0) marginStart = dp(4)
+                        }
+                    )
+                }
+            setOnHighlightListener { index, weight ->
+                val option = options.getChildAt(index) as? TextView
+                option?.setTextColor(ColorUtils.blendARGB(normalColor, selectedColor, weight))
+            }
+            select(if (byPlugin) 1 else 0, animate = false)
+            onSelect = { index ->
+                val selectPlugin = index == 1
+                if (byPlugin != selectPlugin) {
+                    byPlugin = selectPlugin
+                    render(navigated = false)
+                }
+            }
+        }
+        val tabBar = FrameLayout(activity).apply {
+            clipChildren = false
+            clipToPadding = false
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            background = host.skinCardBackground(host.monetColors.surfaceVariant, 16f)
+            addView(segmented, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }
+        overviewSegmented = segmented
+        page.addView(tabBar, matchWrap(dp(12)))
+
+        val listHost = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
             clipChildren = false
             clipToPadding = false
         }
-        listOf(R.string.plugin_permission_browse_type, R.string.plugin_permission_browse_plugin)
-            .forEachIndexed { index, label ->
-                val selectPlugin = index == 1
-                tabs.addView(action(activity.getString(label), filled = byPlugin == selectPlugin) {
-                    if (byPlugin != selectPlugin) {
-                        byPlugin = selectPlugin
-                        render(navigated = true)
-                    }
-                }.apply { isSelected = byPlugin == selectPlugin }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply {
-                    if (selectPlugin) marginStart = dp(8)
-                })
-            }
-        page.addView(tabs, matchWrap(dp(12)))
+        overviewListHost = listHost
+        page.addView(listHost, matchWrap(dp(4)))
+        populateOverviewList(listHost, snapshot)
+    }
+
+    private fun populateOverviewList(container: LinearLayout, snapshot: List<PluginPermissionItem>) {
+        container.removeAllViews()
         if (byPlugin) {
-            if (snapshot.isEmpty()) addText(activity.getString(R.string.plugin_permission_no_plugins))
-            snapshot.forEach { addPluginRow(it) }
+            if (snapshot.isEmpty()) {
+                addNoticeBanner(container, activity.getString(R.string.plugin_permission_no_plugins), DiagnosticStatusTone.INFO)
+            }
+            snapshot.forEach { addPluginRow(container, it) }
         } else {
             PluginPermission.entries.forEach { type ->
                 val requested = snapshot.filter { type in it.state.requestedPermissions }
                 val granted = requested.count { type in it.state.grantedPermissions }
                 addRow(
-                    permissionLabel(type),
-                    activity.getString(R.string.plugin_permission_type_count, granted, requested.size)
+                    container = container,
+                    title = permissionLabel(type),
+                    detail = activity.getString(R.string.plugin_permission_type_count, granted, requested.size)
                 ) {
                     permission = type
                     render(navigated = true)
@@ -213,14 +298,20 @@ internal class PluginPermissionCenter(
         listOf(
             R.string.plugin_permission_granted to granted,
             R.string.plugin_permission_not_granted to notGranted
-        ).forEach { (heading, plugins) ->
-            addText(activity.getString(heading), heading = true)
-            if (plugins.isEmpty()) addText(activity.getString(R.string.plugin_permission_group_empty))
-            plugins.forEach { addPluginRow(it) }
+        ).forEachIndexed { sectionIndex, (heading, plugins) ->
+            addText(
+                "${activity.getString(heading)} (${plugins.size})",
+                heading = true,
+                topMarginDp = if (sectionIndex == 0) 6 else 18
+            )
+            if (plugins.isEmpty()) {
+                addNoticeBanner(page, activity.getString(R.string.plugin_permission_group_empty), DiagnosticStatusTone.INFO)
+            }
+            plugins.forEach { addPluginRow(page, it) }
         }
     }
 
-    private fun addPluginRow(item: PluginPermissionItem) {
+    private fun addPluginRow(container: LinearLayout, item: PluginPermissionItem) {
         val state = item.state
         val summary = if (state.requestedPermissions.isEmpty()) {
             activity.getString(R.string.plugin_permission_no_requests)
@@ -231,7 +322,7 @@ internal class PluginPermissionCenter(
                 state.requestedPermissions.size
             )
         }
-        addRow(item.displayName, summary) {
+        addRow(container, item.displayName, summary) {
             pluginId = state.entry.pluginId
             render(navigated = true)
         }
@@ -240,20 +331,78 @@ internal class PluginPermissionCenter(
     private fun renderPlugin(item: PluginPermissionItem) {
         val state = item.state
         val entry = state.entry
-        addText(activity.getString(R.string.plugin_permission_plugin_identity, entry.pluginId, entry.versionName))
-        addText(activity.getString(if (entry.enabled) R.string.plugin_permission_plugin_enabled
-            else R.string.plugin_permission_plugin_disabled))
+        val darkTheme = activity.resources.configuration.isUiInNightMode
 
-        if (state.requestedPermissions.isEmpty()) addText(activity.getString(R.string.plugin_permission_no_requests))
-        state.requestedPermissions.sortedBy { it.level }.forEach { type ->
-            val status = activity.getString(if (type in state.grantedPermissions) R.string.plugin_permission_granted
-                else R.string.plugin_permission_not_granted)
-            val subtitle = if (type in entry.permissions) status else activity.getString(R.string.plugin_permission_inherited, status)
-            addRow(permissionLabel(type), subtitle)
+        val infoCard = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            background = host.skinCardBackground(host.monetColors.surfaceVariant, 15f)
+            activity.enablePassiveElasticCard(this, 15f)
+            addView(TextView(activity).apply {
+                text = activity.getString(R.string.plugin_permission_plugin_identity, entry.pluginId, entry.versionName)
+                textSize = 13f
+                alpha = 0.78f
+                setTextColor(activity.getColor(R.color.colorTextDark))
+            }, matchWrap())
+            val chips = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                addView(
+                    statusChip(
+                        text = activity.getString(
+                            if (entry.enabled) R.string.plugin_permission_plugin_enabled
+                            else R.string.plugin_permission_plugin_disabled
+                        ),
+                        tone = if (entry.enabled) DiagnosticStatusTone.OK else DiagnosticStatusTone.INFO,
+                        darkTheme = darkTheme
+                    ),
+                    LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT)
+                )
+                if (item.isQuarantined) {
+                    addView(
+                        statusChip(
+                            text = activity.getString(R.string.plugin_groups_member_quarantined),
+                            tone = DiagnosticStatusTone.ACTION_REQUIRED,
+                            darkTheme = darkTheme
+                        ),
+                        LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(6) }
+                    )
+                }
+            }
+            addView(chips, matchWrap(dp(8)))
         }
-        if (item.isQuarantined) addText(activity.getString(R.string.plugin_permission_quarantined))
+        page.addView(infoCard, matchWrap(dp(4)))
+
+        if (state.requestedPermissions.isEmpty()) {
+            addNoticeBanner(page, activity.getString(R.string.plugin_permission_no_requests), DiagnosticStatusTone.INFO)
+        }
+        state.requestedPermissions.sortedBy { it.level }.forEach { type ->
+            val granted = type in state.grantedPermissions
+            val status = activity.getString(if (granted) R.string.plugin_permission_granted else R.string.plugin_permission_not_granted)
+            val subtitle = if (type in entry.permissions) status else activity.getString(R.string.plugin_permission_inherited, status)
+            val chip = statusChip(
+                text = status,
+                tone = if (granted) DiagnosticStatusTone.OK else DiagnosticStatusTone.ATTENTION,
+                darkTheme = darkTheme
+            )
+            page.addView(
+                pluginManagerNavigationRow(
+                    host = host,
+                    title = permissionLabel(type),
+                    detail = subtitle,
+                    onClick = null,
+                    trailingView = chip
+                ),
+                matchWrap(dp(8))
+            )
+        }
+        if (item.isQuarantined) {
+            addNoticeBanner(page, activity.getString(R.string.plugin_permission_quarantined), DiagnosticStatusTone.ACTION_REQUIRED)
+        }
         if (state.canAuthorize || state.canRevoke) {
-            addText(activity.getString(R.string.plugin_permission_package_scope))
+            addNoticeBanner(page, activity.getString(R.string.plugin_permission_package_scope), DiagnosticStatusTone.INFO)
         }
         if (state.canAuthorize && !item.isQuarantined) {
             addAction(activity.getString(R.string.plugin_permission_authorize), filled = true) {
@@ -317,24 +466,58 @@ internal class PluginPermissionCenter(
 
     private fun permissionLabel(type: PluginPermission): String = PluginInstallPreviewDialog.permissionLabel(activity, type)
 
-    private fun addText(value: String, heading: Boolean = false) {
+    private fun addText(value: String, heading: Boolean = false, topMarginDp: Int = if (heading) 16 else 4) {
         page.addView(TextView(activity).apply {
             text = value
-            textSize = if (heading) 16f else 14f
+            textSize = if (heading) 15f else 13f
+            if (!heading) alpha = 0.78f
             setTextColor(activity.getColor(if (heading) R.color.colorTextGray else R.color.colorTextDark))
             if (heading) {
-                typeface = Typeface.DEFAULT_BOLD
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
                 ViewCompat.setAccessibilityHeading(this, true)
             }
-        }, matchWrap(dp(if (heading) 18 else 6)))
+        }, matchWrap(dp(topMarginDp)))
     }
 
-    private fun addRow(title: String, detail: String, onClick: ((View) -> Unit)? = null) {
-        page.addView(pluginManagerNavigationRow(host, title, detail, onClick), matchWrap(dp(8)))
+    private fun addNoticeBanner(container: LinearLayout, text: String, tone: DiagnosticStatusTone) {
+        val darkTheme = activity.resources.configuration.isUiInNightMode
+        val accent = DiagnosticStatusPalette.color(tone, darkTheme)
+        container.addView(TextView(activity).apply {
+            this.text = text
+            setTextColor(accent)
+            textSize = 12.5f
+            setLineSpacing(dp(2).toFloat(), 1f)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            val recipe = DrawingRecipe.of(
+                ShapeSpec.roundRect(Length.dp(12f)),
+                FillSpec.solid(ColorUtils.setAlphaComponent(accent, 0x1E))
+            )
+            background = RecipeDrawable.forView(this, recipe)
+        }, matchWrap(dp(10)))
+    }
+
+    private fun statusChip(text: String, tone: DiagnosticStatusTone, darkTheme: Boolean): TextView {
+        val accent = DiagnosticStatusPalette.color(tone, darkTheme)
+        return TextView(activity).apply {
+            this.text = text
+            textSize = 11f
+            setTextColor(activity.getColor(R.color.colorTextGray))
+            setPadding(dp(8), dp(3), dp(8), dp(3))
+            val recipe = DrawingRecipe.of(
+                ShapeSpec.roundRect(Length.dp(9f)),
+                FillSpec.solid(ColorUtils.setAlphaComponent(accent, 0x28))
+            )
+            background = RecipeDrawable.forView(this, recipe)
+            host.skinStatusChip(this, accent)
+        }
+    }
+
+    private fun addRow(container: LinearLayout, title: String, detail: String, onClick: ((View) -> Unit)? = null) {
+        container.addView(pluginManagerNavigationRow(host, title, detail, onClick), matchWrap(dp(8)))
     }
 
     private fun addAction(label: String, filled: Boolean, onClick: (View) -> Unit) {
-        page.addView(action(label, filled, onClick).apply { isEnabled = !changing }, matchWrap(dp(10)))
+        page.addView(action(label, filled, onClick).apply { isEnabled = !changing }, matchWrap(dp(12)))
     }
 
     private fun action(label: String, filled: Boolean, onClick: (View) -> Unit): TextView = TextView(activity).apply {
@@ -342,11 +525,12 @@ internal class PluginPermissionCenter(
         textSize = 14f
         gravity = Gravity.CENTER
         minHeight = dp(48)
-        setPadding(dp(12), dp(8), dp(12), dp(8))
+        setPadding(dp(14), dp(10), dp(14), dp(10))
         setTextColor(if (filled) host.monetColors.onPrimary else activity.getColor(R.color.colorTextGray))
-        background = host.skinCardBackground(if (filled) host.monetColors.primary else host.monetColors.surfaceVariant, 14f)
+        if (filled) typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         foreground = activity.skinSelfRippleBackground(14f)
         host.skinActionButton(this, filled, 14f)
+        isClickable = true
         isFocusable = true
         setOnClickListener { onClick(it) }
     }
@@ -359,11 +543,12 @@ internal class PluginPermissionCenter(
         private const val KEY_PLUGIN = "plugin"
 
         fun entry(host: PluginModalHost, open: (View) -> Unit): View = pluginManagerNavigationRow(
-            host,
-            host.activity.getString(R.string.plugin_permission_center_title),
-            host.activity.getString(R.string.plugin_permission_center_entry_summary),
-            open,
-            iconRes = R.drawable.ic_plugin_permissions
+            host = host,
+            title = host.activity.getString(R.string.plugin_permission_center_title),
+            detail = host.activity.getString(R.string.plugin_permission_center_entry_summary),
+            onClick = open,
+            iconRes = R.drawable.ic_plugin_permissions,
+            originRegistry = PluginPermissionCenterTransitionOriginRegistry
         ).apply { id = R.id.plugin_permission_center_entry }
     }
 }
@@ -373,16 +558,21 @@ internal fun pluginManagerNavigationRow(
     title: String,
     detail: String,
     onClick: ((View) -> Unit)?,
-    @DrawableRes iconRes: Int? = null
+    @DrawableRes iconRes: Int? = null,
+    originRegistry: PluginEntryTransitionOriginRegistry? = null,
+    trailingView: View? = null
 ): View {
     val activity = host.activity
     val density = activity.resources.displayMetrics.density
     fun dp(value: Int) = (value * density).toInt()
+    lateinit var titleView: TextView
     return LinearLayout(activity).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         minimumHeight = dp(60)
-        setPaddingRelative(dp(14), dp(10), dp(14), dp(10))
+        clipChildren = false
+        clipToPadding = false
+        setPaddingRelative(dp(15), dp(12), dp(14), dp(12))
         background = host.skinCardBackground(host.monetColors.surfaceVariant, 15f)
         if (iconRes != null) {
             addView(ImageView(activity).apply {
@@ -393,28 +583,54 @@ internal fun pluginManagerNavigationRow(
         }
         addView(LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            addView(TextView(activity).apply {
+            titleView = TextView(activity).apply {
+                id = R.id.plugin_nav_row_title
                 text = title
                 textSize = 15f
-                typeface = Typeface.DEFAULT_BOLD
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
                 setTextColor(activity.getColor(R.color.colorTextGray))
-            }, matchWrap())
+            }
+            addView(titleView, matchWrap())
             addView(TextView(activity).apply {
                 text = detail
-                textSize = 13f
+                textSize = 12.5f
+                alpha = 0.74f
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
                 setTextColor(activity.getColor(R.color.colorTextDark))
             }, matchWrap(dp(3)))
         }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        if (trailingView != null) {
+            addView(trailingView, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(10) })
+        }
         if (onClick != null) {
             foreground = activity.skinSelfRippleBackground(15f)
+            isClickable = true
             isFocusable = true
             ViewCompat.setScreenReaderFocusable(this, true)
             setOnClickListener { onClick(it) }
             addView(ImageView(activity).apply {
                 setImageResource(R.drawable.ic_plugin_permission_forward)
                 imageTintList = ColorStateList.valueOf(activity.getColor(R.color.colorTextDark))
+                alpha = 0.72f
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }, LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginStart = dp(10) })
+        } else {
+            activity.enablePassiveElasticCard(this, 15f)
+        }
+        if (originRegistry != null) {
+            addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(view: View) {
+                    val sourceWindow = activity.findViewById<View>(android.R.id.content) ?: return
+                    originRegistry.register(view, titleView, sourceWindow)
+                }
+
+                override fun onViewDetachedFromWindow(view: View) {
+                    originRegistry.clear(view)
+                }
+            })
         }
     }
 }

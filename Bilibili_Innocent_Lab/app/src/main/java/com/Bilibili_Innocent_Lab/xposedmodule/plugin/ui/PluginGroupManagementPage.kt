@@ -1,39 +1,48 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.plugin.ui
 
+import android.annotation.SuppressLint
 import android.app.Dialog
+import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.text.InputFilter
+import android.text.InputType
 import android.text.TextUtils
 import android.view.Gravity
-import android.view.inputmethod.EditorInfo
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.annotation.StringRes
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.ViewCompat
+import androidx.core.view.isVisible
 import androidx.core.widget.doAfterTextChanged
+import androidx.recyclerview.widget.DefaultItemAnimator
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.recyclerview.widget.SimpleItemAnimator
 import com.Bilibili_Innocent_Lab.xposedmodule.R
-import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.ModalPresenter
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.PluginIndexEntry
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.group.PluginGroup
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.group.PluginGroupStore
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.AdaptiveWindowLayout
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.BoundedModalContainer
+import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.DiagnosticStatusPalette
+import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.DiagnosticStatusTone
+import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.ModalPresenter
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.SettingsSearchItem
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.SettingsSearchMatcher
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.usableWindowSizePx
+import com.Bilibili_Innocent_Lab.xposedmodule.ui.interaction.ElasticInteractionController
 import com.lumen.coacervation.engine.controls.LumenReorderCallback
+import io.github.jichuo1.meguviz.android.extensions.isUiInNightMode
 
 internal data class PluginGroupMember(val entry: PluginIndexEntry, val name: String, val quarantined: Boolean)
 internal data class PluginGroupManagementState(val groups: List<PluginGroup>, val installed: List<PluginGroupMember>)
@@ -76,8 +85,10 @@ internal class PluginGroupManagementPage(
     var searchQuery = initialQuery
         private set
     private var handleKey: String? = null
-    private val inDrag: Boolean get() = reorder.isDragging || dropEdit != null
-    private var dropEdit: PluginGroupEdit? = null
+    private var draggedRow: Row? = null
+    private var dragMoved = false
+    private var dragCancelled = false
+    private val inDrag: Boolean get() = reorder.isDragging || draggedRow != null
     private var installedIds: Set<String> = emptySet()
     private val adapter = RowsAdapter()
     private val list = object : RecyclerView(activity) {
@@ -89,13 +100,17 @@ internal class PluginGroupManagementPage(
                     // Do not start another edit while the previous drop is settling or being saved.
                     ignoreUntilUp = inDrag || working
                     if (!ignoreUntilUp) {
+                        dragCancelled = false
+                        dragMoved = false
                         handleKey = findChildViewUnder(event.x, event.y)?.let { child ->
                             val holder = getChildViewHolder(child) as? Holder
                             holder?.dragKeyAt(event.x - child.x, event.y - child.y)
                         }
                     }
                 }
-                MotionEvent.ACTION_CANCEL -> if (!ignoreUntilUp) dropEdit = null
+                MotionEvent.ACTION_CANCEL -> if (!ignoreUntilUp) {
+                    dragCancelled = true
+                }
             }
             return ignoreUntilUp || super.dispatchTouchEvent(event)
         }
@@ -105,19 +120,21 @@ internal class PluginGroupManagementPage(
         clipChildren = false
         clipToPadding = false
         (itemAnimator as? SimpleItemAnimator)?.supportsChangeAnimations = false
+        (itemAnimator as? DefaultItemAnimator)?.moveDuration = 220
         addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
                 if (dx != 0 || dy != 0) onScrollChanged(recyclerView)
             }
         })
     }
-    private val create = button(R.string.plugin_groups_create, filled = true) { promptName(null, it) }
-    private val importButton = button(R.string.plugin_groups_import) { if (!working) onImport() }
+    private val create = toolbarActionButton(R.string.plugin_groups_create, filled = true) { promptName(null, it) }
+    private val importButton = toolbarActionButton(R.string.plugin_groups_import, filled = false) { if (!working) onImport() }
     private val feedback = TextView(activity).apply {
         setTextColor(activity.getColor(R.color.colorTextDark))
-        textSize = 13f
+        textSize = 12.5f
+        alpha = 0.78f
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-        setPadding(dp(4), dp(8), dp(4), dp(4))
+        setPadding(dp(4), dp(8), dp(4), dp(6))
     }
     private val reorder: LumenReorderCallback = LumenReorderCallback(
         canDrag = { position ->
@@ -126,11 +143,18 @@ internal class PluginGroupManagementPage(
         },
         onMove = ::previewMove,
         onDrop = { position ->
-            val edit = dropEdit
-            dropEdit = null
+            val dragged = draggedRow
+            val moved = dragMoved
+            val cancelled = dragCancelled
+            draggedRow = null
+            dragMoved = false
+            dragCancelled = false
             handleKey = null
             if (!closed) {
-                if (position >= 0 && edit != null) submit(edit, retainDraggedOrder = true) else render()
+                val edit = if (!cancelled && moved && position >= 0 && dragged != null) {
+                    resolveEditAfterDrop(dragged)
+                } else null
+                if (edit != null) submit(edit, retainDraggedOrder = true) else render()
             }
         }
     )
@@ -147,7 +171,10 @@ internal class PluginGroupManagementPage(
             clipChildren = false
             clipToPadding = false
             addView(create, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            addView(importButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(8) })
+            addView(
+                importButton,
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(8) }
+            )
         }
         root.addView(actions, matchWrap())
         root.addView(EditText(activity).apply {
@@ -156,16 +183,16 @@ internal class PluginGroupManagementPage(
             setSingleLine(true)
             textSize = 14f
             imeOptions = EditorInfo.IME_ACTION_SEARCH
-            setPaddingRelative(dp(14), dp(10), dp(14), dp(10))
+            setPaddingRelative(dp(14), dp(11), dp(14), dp(11))
             setTextColor(activity.getColor(R.color.colorTextDark))
-            setHintTextColor(ColorUtils.setAlphaComponent(activity.getColor(R.color.colorTextGray), 0x99))
+            setHintTextColor(ColorUtils.setAlphaComponent(activity.getColor(R.color.colorTextGray), 0x88))
             setText(initialQuery)
             setSelection(text.length)
             doAfterTextChanged {
                 searchQuery = it?.toString().orEmpty()
                 if (!inDrag && !working) render()
             }
-        }, matchWrap(dp(8)))
+        }, matchWrap(dp(10)))
         root.addView(feedback, matchWrap())
         root.addView(list, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         dragHelper.attachToRecyclerView(list)
@@ -200,6 +227,8 @@ internal class PluginGroupManagementPage(
         menus.toList().asReversed().forEach { it.dismiss() }
         menus.clear()
         loadToken++
+        draggedRow = null
+        handleKey = null
         dragHelper.attachToRecyclerView(null)
         list.adapter = null
     }
@@ -261,51 +290,65 @@ internal class PluginGroupManagementPage(
         val target = adapter.row(to) ?: return false
         if (from == to) return false
         if (source is Row.Group) {
-            if (target !is Row.Group || target.group == null) return false
-            adapter.moveGroupBlock(from, to)
-        } else {
-            source as Row.Member
-            if (target is Row.Member && target.groupId == null && source.groupId == null) return false
-            if (target is Row.Group) {
-                // Dropping on a folder name appends the plugin, just like the Move to action.
-                val last = adapter.lastGroupPosition(to)
-                val landing = if (from <= last) last else last + 1
-                if (landing != from) adapter.move(from, landing)
-            } else {
-                adapter.move(from, to)
-            }
+            if (source.group == null) return false
+            val targetHeaderPos = adapter.groupHeaderFor(to)
+            val targetHeader = adapter.row(targetHeaderPos) as? Row.Group ?: return false
+            if (targetHeader.group == null || targetHeaderPos == from) return false
+            draggedRow = draggedRow ?: source
+            adapter.moveGroupBlock(from, targetHeaderPos)
+            dragMoved = true
+            return true
         }
-        dropEdit = editForFinalPosition(source, target, placeAfterAnchor = from < to)
+        source as Row.Member
+        // Never allow dropping a plugin above the very first group header.
+        if (to == 0) return false
+        val sourceHeaderPos = adapter.groupHeaderFor(from)
+        val targetHeaderPos = adapter.groupHeaderFor(to)
+        val sourceGroupNow = (adapter.row(sourceHeaderPos) as? Row.Group)?.group?.id
+        val targetGroupNow = (adapter.row(targetHeaderPos) as? Row.Group)?.group?.id
+        if (target is Row.Member && sourceGroupNow == null && targetGroupNow == null) return false
+        draggedRow = draggedRow ?: source
+        adapter.move(from, to)
+        dragMoved = true
         return true
     }
 
-    private fun editForFinalPosition(source: Row, destination: Row, placeAfterAnchor: Boolean): PluginGroupEdit? {
+    /** Computes the exact storage edit from the final visual row order at drop time. */
+    private fun resolveEditAfterDrop(dragged: Row): PluginGroupEdit? {
         val groups = state?.groups.orEmpty()
-        if (source is Row.Group) {
-            val group = source.group ?: return null
-            val start = groups.indexOf(group)
+        if (dragged is Row.Group) {
+            val group = dragged.group ?: return null
+            val start = groups.indexOfFirst { it.id == group.id }
             val end = adapter.positionAmongGroups(group.id)
             return if (start >= 0 && end >= 0 && start != end) PluginGroupEdit.ReorderGroup(group.id, end - start) else null
         }
-        source as Row.Member
-        val id = source.member.entry.pluginId
-        val destinationGroup = when (destination) {
-            is Row.Group -> destination.group?.id
-            is Row.Member -> destination.groupId
+        dragged as Row.Member
+        val id = dragged.member.entry.pluginId
+        val finalPos = adapter.indexOfKey(dragged.key)
+        if (finalPos <= 0) return null
+        val headerPos = adapter.groupHeaderFor(finalPos)
+        val destinationGroup = (adapter.row(headerPos) as? Row.Group)?.group?.id
+        val sectionMembers = adapter.membersUnderHeader(headerPos)
+        if (destinationGroup != dragged.groupId) {
+            if (destinationGroup == null) return PluginGroupEdit.MovePlugin(id, null)
+            val idxInGroup = sectionMembers.indexOfFirst { it.member.entry.pluginId == id }
+            val prev = sectionMembers.getOrNull(idxInGroup - 1)?.member?.entry?.pluginId
+            val next = sectionMembers.getOrNull(idxInGroup + 1)?.member?.entry?.pluginId
+            return when {
+                prev != null -> PluginGroupEdit.MovePlugin(id, destinationGroup, anchorPluginId = prev, placeAfterAnchor = true)
+                next != null -> PluginGroupEdit.MovePlugin(id, destinationGroup, anchorPluginId = next, placeAfterAnchor = false)
+                else -> PluginGroupEdit.MovePlugin(id, destinationGroup)
+            }
         }
-        if (destinationGroup != source.groupId) {
-            val anchor = (destination as? Row.Member)?.member?.entry?.pluginId
-            return PluginGroupEdit.MovePlugin(id, destinationGroup, anchor?.takeIf { destinationGroup != null }, placeAfterAnchor)
-        }
-        if (source.groupId == null) return null
-        val members = groups.firstOrNull { it.id == source.groupId }?.pluginIds.orEmpty()
-        val visibleBefore = members.filter { it in installedIds }
-        val end = adapter.positionAmongMembers(id, source.groupId)
-        val anchor = visibleBefore.getOrNull(end) ?: return null
-        val start = members.indexOf(id)
-        val delta = members.indexOf(anchor) - start
+        if (dragged.groupId == null) return null
+        val storedMembers = groups.firstOrNull { it.id == dragged.groupId }?.pluginIds.orEmpty()
+        val visibleBefore = storedMembers.filter { it in installedIds }
+        val newVisibleIdx = sectionMembers.indexOfFirst { it.member.entry.pluginId == id }
+        val anchorId = visibleBefore.getOrNull(newVisibleIdx) ?: return null
+        val start = storedMembers.indexOf(id)
+        val delta = storedMembers.indexOf(anchorId) - start
         return if (start >= 0 && delta != 0) {
-            PluginGroupEdit.ReorderMember(source.groupId, id, delta)
+            PluginGroupEdit.ReorderMember(dragged.groupId, id, delta)
         } else null
     }
 
@@ -334,17 +377,24 @@ internal class PluginGroupManagementPage(
     private fun showMemberMenu(row: Row.Member, anchor: View) {
         if (working || closed) return
         val groups = state?.groups.orEmpty()
-        val content = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        showDialog(activity.getString(R.string.plugin_groups_move_to, row.member.name), content, anchor) { panel ->
+        showActionSheetModal(
+            title = activity.getString(R.string.plugin_groups_move_to, row.member.name),
+            subtitle = row.member.entry.pluginId,
+            anchor = anchor
+        ) { content, panel ->
             val id = row.member.entry.pluginId
-            content.addView(button(R.string.plugin_groups_create) { promptName(null, it, panel, firstMemberId = id) }, matchWrap(dp(6)))
+            content.addView(menuActionRow(activity.getString(R.string.plugin_groups_create), accent = host.monetColors.primary) {
+                promptName(null, it, panel, firstMemberId = id)
+            }, matchWrap())
             groups.filter { it.id != row.groupId }.forEach { target ->
-                content.addView(button(target.name) { panel.close { submit(PluginGroupEdit.MovePlugin(id, target.id)) } }, matchWrap(dp(6)))
+                content.addView(menuActionRow(target.name) {
+                    panel.close { submit(PluginGroupEdit.MovePlugin(id, target.id)) }
+                }, matchWrap(dp(2)))
             }
             if (row.groupId != null) {
-                content.addView(button(R.string.plugin_groups_ungrouped) {
+                content.addView(menuActionRow(activity.getString(R.string.plugin_groups_ungrouped)) {
                     panel.close { submit(PluginGroupEdit.MovePlugin(id, null)) }
-                }, matchWrap(dp(6)))
+                }, matchWrap(dp(2)))
                 val members = groups.firstOrNull { it.id == row.groupId }?.pluginIds.orEmpty()
                 val visible = members.filter { it in installedIds }
                 val position = visible.indexOf(id)
@@ -359,18 +409,22 @@ internal class PluginGroupManagementPage(
     private fun showGroupMenu(group: PluginGroup, anchor: View) {
         if (working || closed) return
         val current = state ?: return
+        val darkTheme = activity.resources.configuration.isUiInNightMode
+        val dangerColor = DiagnosticStatusPalette.color(DiagnosticStatusTone.ACTION_REQUIRED, darkTheme)
         val membersById = current.installed.associateBy { it.entry.pluginId }
         val members = group.pluginIds.mapNotNull(membersById::get)
-        val content = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        showDialog(group.name, content, anchor) { panel ->
-            content.addView(button(R.string.plugin_groups_rename) { promptName(group, it, panel) }, matchWrap(dp(6)))
+        val countText = activity.resources.getQuantityString(R.plurals.plugin_groups_count, members.size, members.size)
+        showActionSheetModal(title = group.name, subtitle = countText, anchor = anchor) { content, panel ->
+            content.addView(menuActionRow(activity.getString(R.string.plugin_groups_rename)) {
+                promptName(group, it, panel)
+            }, matchWrap())
             val position = current.groups.indexOf(group)
             addReorderActions(content, position, current.groups.size) { delta ->
                 panel.close { submit(PluginGroupEdit.ReorderGroup(group.id, delta)) }
             }
-            content.addView(button(R.string.plugin_groups_export) { panel.close { onExport(group) } }.apply {
-                isEnabled = members.isNotEmpty()
-            }, matchWrap(dp(6)))
+            content.addView(menuActionRow(activity.getString(R.string.plugin_groups_export), enabled = members.isNotEmpty()) {
+                panel.close { onExport(group) }
+            }, matchWrap(dp(2)))
             for (action in PluginGroupBulkAction.entries) {
                 val available = when (action) {
                     PluginGroupBulkAction.ENABLE -> members.any { !it.entry.enabled && !it.quarantined }
@@ -378,20 +432,27 @@ internal class PluginGroupManagementPage(
                     PluginGroupBulkAction.UNINSTALL -> members.isNotEmpty()
                 }
                 if (available) {
-                    content.addView(button(action.label) { confirmBulk(group, members, action, it, panel) }, matchWrap(dp(6)))
+                    val accent = if (action == PluginGroupBulkAction.UNINSTALL) dangerColor else null
+                    content.addView(menuActionRow(activity.getString(action.label), accent = accent) {
+                        confirmBulk(group, members, action, it, panel)
+                    }, matchWrap(dp(2)))
                 }
             }
-            content.addView(button(R.string.plugin_groups_dissolve) {
+            content.addView(menuActionRow(activity.getString(R.string.plugin_groups_dissolve), accent = dangerColor) {
                 confirm(R.string.plugin_groups_dissolve, activity.getString(R.string.plugin_groups_dissolve_confirm, group.name), it, panel) {
                     panel.close { submit(PluginGroupEdit.Dissolve(group.id)) }
                 }
-            }, matchWrap(dp(6)))
+            }, matchWrap(dp(2)))
         }
     }
 
     private fun addReorderActions(content: LinearLayout, position: Int, size: Int, move: (Int) -> Unit) {
-        if (position > 0) content.addView(button(R.string.plugin_groups_move_up) { move(-1) }, matchWrap(dp(6)))
-        if (position in 0 until size - 1) content.addView(button(R.string.plugin_groups_move_down) { move(1) }, matchWrap(dp(6)))
+        if (position > 0) {
+            content.addView(menuActionRow(activity.getString(R.string.plugin_groups_move_up)) { move(-1) }, matchWrap(dp(2)))
+        }
+        if (position in 0 until size - 1) {
+            content.addView(menuActionRow(activity.getString(R.string.plugin_groups_move_down)) { move(1) }, matchWrap(dp(2)))
+        }
     }
 
     private fun confirmBulk(group: PluginGroup, members: List<PluginGroupMember>, action: PluginGroupBulkAction, anchor: View, panel: MenuPanel) {
@@ -421,50 +482,11 @@ internal class PluginGroupManagementPage(
 
     private fun promptName(group: PluginGroup?, anchor: View, parent: MenuPanel? = null, firstMemberId: String? = null) {
         if (working || closed) return
-        val title = if (group == null) R.string.plugin_groups_create else R.string.plugin_groups_rename
-        val content = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        showDialog(activity.getString(title), content, anchor, parent) { panel ->
-            val input = EditText(activity).apply {
-                hint = activity.getString(R.string.plugin_groups_name)
-                setSingleLine(true)
-                filters = arrayOf(InputFilter.LengthFilter(PluginGroupStore.MAX_NAME_LENGTH))
-                setText(group?.name)
-            }
-            content.addView(input, matchWrap(dp(8)))
-            content.addView(button(R.string.plugin_groups_save, filled = true) {
-                val name = input.text.toString().trim()
-                if (name.isBlank()) input.error = activity.getString(R.string.plugin_groups_name_required)
-                else panel.close {
-                    val edit = if (group == null) PluginGroupEdit.Create(name, firstMemberId) else PluginGroupEdit.Rename(group.id, name)
-                    if (parent == null) submit(edit) else parent.close { submit(edit) }
-                }
-            }, matchWrap(dp(8)))
-        }
-    }
-
-    private class MenuPanel(val dialog: Dialog, val container: BoundedModalContainer, val close: (() -> Unit) -> Unit) {
-        fun bounds() = ModalPresenter.surfaceBounds(dialog, container)
-    }
-
-    private fun showDialog(
-        title: String,
-        content: LinearLayout,
-        anchor: View,
-        parent: MenuPanel? = null,
-        build: (MenuPanel) -> Unit
-    ) {
-        if (closed || host.currentActiveDialog() !== parent?.dialog || activity.isFinishing || activity.isDestroyed) return
+        if (host.currentActiveDialog() !== parent?.dialog || activity.isFinishing || activity.isDestroyed) return
+        val darkTheme = activity.resources.configuration.isUiInNightMode
+        val titleRes = if (group == null) R.string.plugin_groups_create else R.string.plugin_groups_rename
         val dialog = Dialog(activity)
-        val (width, height) = activity.usableWindowSizePx()
-        val density = activity.resources.displayMetrics.density
-        val container = BoundedModalContainer(activity, AdaptiveWindowLayout.modalMaxWidthPx(width, density)).apply {
-            orientation = LinearLayout.VERTICAL
-            background = host.skinModalBackground(host.monetColors.surface)
-            setPadding(dp(18), dp(18), dp(18), dp(14))
-            scaleX = .88f
-            scaleY = .88f
-            alpha = 0f
-        }
+        val container = createStandardModalContainer()
         var closing = false
         fun close(after: () -> Unit = {}) {
             if (closing) return
@@ -474,43 +496,244 @@ internal class PluginGroupManagementPage(
                 if (!closed) after()
             }
         }
-        build(MenuPanel(dialog, container, ::close))
+        val panel = MenuPanel(dialog, container, ::close)
+
         container.addView(TextView(activity).apply {
-            text = title
-            textSize = 18f
-            typeface = Typeface.DEFAULT_BOLD
+            text = activity.getString(titleRes)
+            textSize = 19f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             setTextColor(activity.getColor(R.color.colorTextGray))
             ViewCompat.setAccessibilityHeading(this, true)
         }, matchWrap())
+
+        val errorView = TextView(activity).apply {
+            textSize = 12f
+            setTextColor(DiagnosticStatusPalette.color(DiagnosticStatusTone.ACTION_REQUIRED, darkTheme))
+            visibility = View.GONE
+            setPaddingRelative(dp(4), dp(6), dp(4), 0)
+        }
+
+        lateinit var submitAction: () -> Unit
+        val input = EditText(activity).apply {
+            hint = activity.getString(R.string.plugin_groups_name)
+            contentDescription = activity.getString(R.string.plugin_groups_name)
+            setSingleLine(true)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            imeOptions = EditorInfo.IME_ACTION_DONE
+            textSize = 15f
+            minimumHeight = dp(48)
+            setPaddingRelative(dp(14), dp(12), dp(14), dp(12))
+            setTextColor(activity.getColor(R.color.colorTextDark))
+            setHintTextColor(ColorUtils.setAlphaComponent(activity.getColor(R.color.colorTextGray), 0x88))
+            filters = arrayOf(InputFilter.LengthFilter(PluginGroupStore.MAX_NAME_LENGTH))
+            if (group != null) {
+                setText(group.name)
+                setSelection(text.length)
+            }
+            doAfterTextChanged {
+                if (errorView.visibility == View.VISIBLE && !it.isNullOrBlank()) {
+                    errorView.visibility = View.GONE
+                }
+            }
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_DONE) {
+                    submitAction()
+                    true
+                } else false
+            }
+        }
+        submitAction = {
+            val name = input.text.toString().trim()
+            if (name.isBlank()) {
+                errorView.setText(R.string.plugin_groups_name_required)
+                errorView.visibility = View.VISIBLE
+            } else {
+                errorView.visibility = View.GONE
+                panel.close {
+                    val edit = if (group == null) PluginGroupEdit.Create(name, firstMemberId) else PluginGroupEdit.Rename(group.id, name)
+                    if (parent == null) submit(edit) else parent.close { submit(edit) }
+                }
+            }
+        }
+
+        container.addView(input, matchWrap(dp(16)))
+        container.addView(errorView, matchWrap())
+
+        val buttonRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            clipChildren = false
+            clipToPadding = false
+            addView(modalActionButton(activity.getString(android.R.string.cancel), filled = false) { close() })
+            addView(
+                modalActionButton(activity.getString(R.string.plugin_groups_save), filled = true) { submitAction() },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    marginStart = dp(8)
+                }
+            )
+        }
+        container.addView(buttonRow, matchWrap(dp(20)))
+
+        menus.add(dialog)
+        host.onActiveDialogChanged(dialog)
+        host.presentModal(
+            dialog = dialog,
+            container = container,
+            anchor = anchor,
+            coverBounds = parent?.bounds(),
+            onDismissCleanup = {
+                menus.remove(dialog)
+                if (host.currentActiveDialog() === dialog) host.onActiveDialogChanged(parent?.dialog?.takeIf { it.isShowing })
+            },
+            onRequestDismiss = { close() }
+        )
+    }
+
+    private class MenuPanel(val dialog: Dialog, val container: BoundedModalContainer, val close: (() -> Unit) -> Unit) {
+        fun bounds() = ModalPresenter.surfaceBounds(dialog, container)
+    }
+
+    private fun showActionSheetModal(
+        title: String,
+        subtitle: String?,
+        anchor: View,
+        parent: MenuPanel? = null,
+        build: (LinearLayout, MenuPanel) -> Unit
+    ) {
+        if (closed || host.currentActiveDialog() !== parent?.dialog || activity.isFinishing || activity.isDestroyed) return
+        val dialog = Dialog(activity)
+        val (_, height) = activity.usableWindowSizePx()
+        val density = activity.resources.displayMetrics.density
+        val container = createStandardModalContainer()
+        var closing = false
+        fun close(after: () -> Unit = {}) {
+            if (closing) return
+            closing = true
+            host.dismissModal(dialog, container) {
+                if (host.currentActiveDialog() === dialog) host.onActiveDialogChanged(parent?.dialog?.takeIf { it.isShowing })
+                if (!closed) after()
+            }
+        }
+        val content = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+        }
+        build(content, MenuPanel(dialog, container, ::close))
+
+        container.addView(TextView(activity).apply {
+            text = title
+            textSize = 19f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setTextColor(activity.getColor(R.color.colorTextGray))
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            ViewCompat.setAccessibilityHeading(this, true)
+        }, matchWrap())
+        if (!subtitle.isNullOrBlank()) {
+            container.addView(TextView(activity).apply {
+                text = subtitle
+                textSize = 12.5f
+                alpha = 0.72f
+                setTextColor(activity.getColor(R.color.colorTextDark))
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+            }, matchWrap(dp(4)))
+        }
         val scroll = com.Bilibili_Innocent_Lab.xposedmodule.ui.widget.MaxHeightScrollView(
-            activity, AdaptiveWindowLayout.modalScrollMaxHeightPx(height, density, 450, .56f)
+            activity, AdaptiveWindowLayout.modalScrollMaxHeightPx(height, density, 440, .54f)
         ).apply {
             clipToPadding = false
             addView(content, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
-        container.addView(scroll, matchWrap(dp(8)))
-        container.addView(button(android.R.string.cancel) { close() }, matchWrap(dp(8)))
+        container.addView(scroll, matchWrap(dp(12)))
+
+        val buttonRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            addView(modalActionButton(activity.getString(android.R.string.cancel), filled = false) { close() })
+        }
+        container.addView(buttonRow, matchWrap(dp(12)))
+
         menus.add(dialog)
         host.onActiveDialogChanged(dialog)
-        host.presentModal(dialog, container, anchor = anchor, coverBounds = parent?.bounds(), onDismissCleanup = {
-            menus.remove(dialog)
-            if (host.currentActiveDialog() === dialog) host.onActiveDialogChanged(parent?.dialog?.takeIf { it.isShowing })
-        }, onRequestDismiss = { close() })
+        host.presentModal(
+            dialog = dialog,
+            container = container,
+            anchor = anchor,
+            coverBounds = parent?.bounds(),
+            onDismissCleanup = {
+                menus.remove(dialog)
+                if (host.currentActiveDialog() === dialog) host.onActiveDialogChanged(parent?.dialog?.takeIf { it.isShowing })
+            },
+            onRequestDismiss = { close() }
+        )
     }
 
-    private fun button(@StringRes label: Int, filled: Boolean = false, onClick: (View) -> Unit) =
-        button(activity.getString(label), filled, onClick)
+    private fun createStandardModalContainer(): BoundedModalContainer {
+        val (width, _) = activity.usableWindowSizePx()
+        val density = activity.resources.displayMetrics.density
+        return BoundedModalContainer(activity, AdaptiveWindowLayout.modalMaxWidthPx(width, density)).apply {
+            orientation = LinearLayout.VERTICAL
+            minimumWidth = dp(300)
+            clipChildren = false
+            clipToPadding = false
+            setPadding(dp(22), dp(24), dp(22), dp(18))
+            background = host.skinModalBackground(host.monetColors.surface)
+            elevation = if (host.isLiquidSkinEffective || host.isMaterialYouSkinEffective) 0f else 12 * density
+            scaleX = 0.85f
+            scaleY = 0.85f
+            alpha = 0f
+        }
+    }
 
-    private fun button(label: String, filled: Boolean = false, onClick: (View) -> Unit) = TextView(activity).apply {
+    private fun menuActionRow(
+        label: String,
+        accent: Int? = null,
+        enabled: Boolean = true,
+        onClick: (View) -> Unit
+    ): TextView = TextView(activity).apply {
+        text = label
+        textSize = 15f
+        gravity = Gravity.START or Gravity.CENTER_VERTICAL
+        minimumHeight = dp(48)
+        setPaddingRelative(dp(14), dp(12), dp(14), dp(12))
+        setTextColor(accent ?: activity.getColor(R.color.colorTextDark))
+        if (accent != null) typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        background = activity.skinSelfRippleBackground(14f)
+        isEnabled = enabled
+        alpha = if (enabled) 1f else 0.42f
+        isClickable = enabled
+        isFocusable = enabled
+        setOnClickListener { if (isEnabled) onClick(it) }
+    }
+
+    private fun modalActionButton(label: String, filled: Boolean, onClick: (View) -> Unit): TextView = TextView(activity).apply {
         text = label
         textSize = 14f
         gravity = Gravity.CENTER
-        minHeight = dp(48)
-        setPadding(dp(10), dp(6), dp(10), dp(6))
+        minHeight = dp(44)
+        setPadding(dp(18), dp(10), dp(18), dp(10))
         setTextColor(if (filled) host.monetColors.onPrimary else activity.getColor(R.color.colorTextGray))
-        background = host.skinCardBackground(if (filled) host.monetColors.primary else host.monetColors.surfaceVariant, 14f)
+        if (filled) typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        foreground = activity.skinSelfRippleBackground(20f)
+        host.skinActionButton(this, filled, 20f)
+        isClickable = true
+        isFocusable = true
+        setOnClickListener { onClick(it) }
+    }
+
+    private fun toolbarActionButton(@StringRes label: Int, filled: Boolean = false, onClick: (View) -> Unit) = TextView(activity).apply {
+        text = activity.getString(label)
+        textSize = 14f
+        gravity = Gravity.CENTER
+        minHeight = dp(44)
+        setPadding(dp(12), dp(8), dp(12), dp(8))
+        setTextColor(if (filled) host.monetColors.onPrimary else activity.getColor(R.color.colorTextGray))
+        if (filled) typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         foreground = activity.skinSelfRippleBackground(14f)
         host.skinActionButton(this, filled, 14f)
+        isClickable = true
         isFocusable = true
         setOnClickListener { onClick(it) }
     }
@@ -528,6 +751,7 @@ internal class PluginGroupManagementPage(
     private inner class RowsAdapter : RecyclerView.Adapter<Holder>() {
         private val rows = ArrayList<Row>()
         fun row(position: Int): Row? = rows.getOrNull(position)
+        fun indexOfKey(key: String): Int = rows.indexOfFirst { it.key == key }
         fun submit(next: List<Row>) {
             if (rows == next) return
             val updates = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
@@ -544,32 +768,51 @@ internal class PluginGroupManagementPage(
             rows.add(to, rows.removeAt(from))
             notifyItemMoved(from, to)
         }
+        fun groupHeaderFor(position: Int): Int {
+            for (index in position downTo 0) {
+                if (rows.getOrNull(index) is Row.Group) return index
+            }
+            return -1
+        }
         fun lastGroupPosition(header: Int): Int {
             var end = header
             while (row(end + 1) is Row.Member) end++
             return end
         }
-        fun moveGroupBlock(from: Int, to: Int) {
+        fun membersUnderHeader(header: Int): List<Row.Member> {
+            val result = ArrayList<Row.Member>()
+            var idx = header + 1
+            while (idx < rows.size) {
+                val item = rows[idx]
+                if (item is Row.Member) result.add(item) else break
+                idx++
+            }
+            return result
+        }
+        fun moveGroupBlock(from: Int, toHeader: Int) {
             // Keep each header together with its children as the other folders move out of the way.
             val count = lastGroupPosition(from) - from + 1
-            if (from < to) {
-                val lastTarget = lastGroupPosition(to)
+            if (from < toHeader) {
+                val lastTarget = lastGroupPosition(toHeader)
                 repeat(count) { move(from, lastTarget) }
             } else {
-                repeat(count) { offset -> move(from + offset, to + offset) }
+                repeat(count) { offset -> move(from + offset, toHeader + offset) }
             }
         }
         fun positionAmongGroups(id: String): Int = rows.asSequence().filterIsInstance<Row.Group>()
             .filter { it.group != null }.indexOfFirst { it.group?.id == id }
-        fun positionAmongMembers(id: String, groupId: String): Int = rows.asSequence().filterIsInstance<Row.Member>()
-            .filter { it.groupId == groupId }.indexOfFirst { it.member.entry.pluginId == id }
         override fun getItemCount() = rows.size
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = Holder()
         override fun onBindViewHolder(holder: Holder, position: Int) = holder.bind(rows[position])
     }
 
+    @SuppressLint("ClickableViewAccessibility")
     private inner class Holder : RecyclerView.ViewHolder(LinearLayout(activity)) {
         private val rowView = itemView as LinearLayout
+        private val folderIcon = ImageView(activity).apply {
+            setImageResource(R.drawable.ic_plugin_group_folder)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
         private val title = TextView(activity).apply {
             textSize = 15f
             typeface = Typeface.DEFAULT_BOLD
@@ -579,23 +822,28 @@ internal class PluginGroupManagementPage(
         }
         private val subtitle = TextView(activity).apply {
             textSize = 12f
+            alpha = 0.72f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
             setTextColor(activity.getColor(R.color.colorTextDark))
         }
-        private val handle = TextView(activity).apply {
+        private val handle = ImageView(activity).apply {
             id = R.id.plugin_groups_drag_handle
-            setText(R.string.plugin_groups_drag_handle)
-            textSize = 22f
-            gravity = Gravity.CENTER
-            setTextColor(host.monetColors.primary)
-            tag = com.Bilibili_Innocent_Lab.xposedmodule.ui.interaction.ElasticInteractionController.EXCLUDED_TAG
+            setImageResource(R.drawable.ic_drag_handle)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            imageTintList = ColorStateList.valueOf(activity.getColor(R.color.colorTextGray))
+            alpha = 0.72f
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            tag = ElasticInteractionController.EXCLUDED_TAG
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
         private val action = TextView(activity).apply {
             id = R.id.plugin_groups_row_action
             gravity = Gravity.CENTER
             textSize = 13f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             minWidth = dp(48)
-            setPadding(dp(6), 0, dp(6), 0)
+            setPadding(dp(10), 0, dp(10), 0)
             setTextColor(host.monetColors.primary)
             background = activity.skinSelfRippleBackground(12f)
         }
@@ -603,17 +851,37 @@ internal class PluginGroupManagementPage(
             rowView.orientation = LinearLayout.HORIZONTAL
             rowView.gravity = Gravity.CENTER_VERTICAL
             rowView.minimumHeight = dp(58)
+            rowView.clipChildren = false
+            rowView.clipToPadding = false
             rowView.layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = dp(6)
             }
+            rowView.addView(folderIcon, LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(10) })
             rowView.addView(LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
                 addView(title, matchWrap())
                 addView(subtitle, matchWrap(dp(2)))
             }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            rowView.addView(action, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)))
+            rowView.addView(action, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44)))
             rowView.addView(handle, LinearLayout.LayoutParams(dp(48), dp(48)))
             rowView.foreground = activity.skinSelfRippleBackground(14f)
+
+            // Instant drag when touching the handle — no long-press lag or spurious row ripple.
+            handle.setOnTouchListener { _, event ->
+                if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                    val pos = bindingAdapterPosition
+                    val row = adapter.row(pos)
+                    if (row != null && canDrag(row) && !inDrag && !working) {
+                        dragCancelled = false
+                        dragMoved = false
+                        draggedRow = row
+                        handleKey = row.key
+                        dragHelper.startDrag(this)
+                        return@setOnTouchListener true
+                    }
+                }
+                false
+            }
         }
         fun dragKeyAt(x: Float, y: Float): String? {
             if (handle.visibility != View.VISIBLE || x < handle.left || x >= handle.right ||
@@ -624,18 +892,37 @@ internal class PluginGroupManagementPage(
         fun bind(row: Row) {
             val group = row as? Row.Group
             val member = (row as? Row.Member)?.member
+            val isGroup = group != null
+            folderIcon.isVisible = isGroup
+            if (isGroup) {
+                folderIcon.imageTintList = ColorStateList.valueOf(
+                    if (group.group != null) host.monetColors.primary
+                    else ColorUtils.setAlphaComponent(activity.getColor(R.color.colorTextGray), 0xA8)
+                )
+            }
             title.text = group?.name ?: member?.name.orEmpty()
-            subtitle.text = if (group != null) activity.resources.getQuantityString(R.plurals.plugin_groups_count, group.count, group.count)
-                else member?.entry?.pluginId.orEmpty()
-            ViewCompat.setAccessibilityHeading(rowView, group != null)
+            subtitle.text = if (isGroup) {
+                activity.resources.getQuantityString(R.plurals.plugin_groups_count, group.count, group.count)
+            } else {
+                member?.entry?.pluginId.orEmpty()
+            }
+            ViewCompat.setAccessibilityHeading(rowView, isGroup)
             ViewCompat.setScreenReaderFocusable(rowView, true)
-            rowView.setPaddingRelative(dp(if (group != null) 14 else 26), dp(5), dp(6), dp(5))
+            val params = (rowView.layoutParams as RecyclerView.LayoutParams).apply {
+                marginStart = if (isGroup) 0 else dp(12)
+                topMargin = if (isGroup && bindingAdapterPosition > 0) dp(10) else dp(6)
+            }
+            rowView.layoutParams = params
+            rowView.setPaddingRelative(dp(14), dp(8), dp(6), dp(8))
+            val radius = if (isGroup) 15f else 13f
             rowView.background = host.skinCardBackground(
-                if (group != null) host.monetColors.surfaceVariant else host.monetColors.surface, 14f
+                if (isGroup) host.monetColors.surfaceVariant else host.monetColors.surface,
+                radius
             )
-            action.setText(if (group != null) R.string.plugin_groups_manage_row else R.string.plugin_groups_move_row)
+            rowView.foreground = activity.skinSelfRippleBackground(radius)
+            action.setText(if (isGroup) R.string.plugin_groups_manage_row else R.string.plugin_groups_move_row)
             action.contentDescription = activity.getString(
-                if (group != null) R.string.plugin_groups_manage_named else R.string.plugin_groups_move_named,
+                if (isGroup) R.string.plugin_groups_manage_named else R.string.plugin_groups_move_named,
                 title.text
             )
             val open = View.OnClickListener { source ->

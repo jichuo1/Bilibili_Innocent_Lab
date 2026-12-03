@@ -45,7 +45,9 @@ class FoldableAdaptiveLayoutContractTest {
             "DiagnosticsActivity.kt",
             "SettingsBackupActivity.kt",
             "FreeCopyActivity.kt",
-            "PluginManagerActivity.kt"
+            "PluginManagerActivity.kt",
+            "PluginGroupManagementActivity.kt",
+            "PluginPermissionCenterActivity.kt"
         )) {
             val code = SourceContract.read("ui/activity/$fileName")
             assertTrue("$fileName 应接入 AdaptiveWindowLayout 居中与断点策略", code.contains("AdaptiveWindowLayout."))
