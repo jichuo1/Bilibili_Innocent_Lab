@@ -105,7 +105,7 @@ internal class LiveRoomElementsFeatureInstaller(
 
     /** Only real room layouts scan the hierarchy. While a lock icon is hidden a draw also
      * checks that one icon so an external lock-state change can immediately return the unlock action. */
-    private class RoomWindow(private val root: View, private val filter: LiveRoomElementsViewFilter) :
+    internal class RoomWindow(private val root: View, private val filter: LiveRoomElementsViewFilter) :
         View.OnAttachStateChangeListener, ViewTreeObserver.OnGlobalLayoutListener, ViewTreeObserver.OnPreDrawListener {
         private var observer: ViewTreeObserver? = null
         private var watchingLock = false
@@ -126,15 +126,17 @@ internal class LiveRoomElementsFeatureInstaller(
             filter.release()
         }
         override fun onGlobalLayout() = HostThreadGuard.run("live_elements.layout") {
+            if (observer == null) return@run
             when (root.resources.configuration.orientation) {
                 Configuration.ORIENTATION_LANDSCAPE -> filter.apply(root, landscape = true)
                 Configuration.ORIENTATION_PORTRAIT -> filter.apply(root, landscape = false)
             }
-            updateLockWatch()
+            if (observer == null) filter.release() else updateLockWatch()
         }
 
         override fun onPreDraw(): Boolean {
             HostThreadGuard.run("live_elements.unlock") {
+                if (observer == null) return@run
                 filter.restoreUnlockButtons(root.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE)
                 updateLockWatch()
             }

@@ -45,6 +45,19 @@ class HomeFrameTabLocatorTest {
         assertFalse(model.item.isDefaultSelected(tab("2", "动态", "bilibili://following/home")))
     }
 
+    @Test fun isolatedLoadersResolveWithoutKeepingTheirModelInTheProcessCache() {
+        val processModel = HomeFrameTabLocator.resolve(loader)
+        assertTrue(processModel is HomeFrameTabLocator.Resolution.Found)
+        assertSame(processModel, HomeFrameTabLocator.resolve(loader))
+        java.net.URLClassLoader(emptyArray(), loader).use { isolated ->
+            val first = HomeFrameTabLocator.resolve(isolated)
+            val second = HomeFrameTabLocator.resolve(isolated)
+            assertTrue(first is HomeFrameTabLocator.Resolution.Found)
+            assertTrue(second is HomeFrameTabLocator.Resolution.Found)
+            assertNotSame(first, second)
+        }
+    }
+
     fun `hosts without the new frame are absent rather than failed`() {
         val withoutFrame = object : ClassLoader(loader) {
             override fun loadClass(name: String, resolve: Boolean): Class<*> {

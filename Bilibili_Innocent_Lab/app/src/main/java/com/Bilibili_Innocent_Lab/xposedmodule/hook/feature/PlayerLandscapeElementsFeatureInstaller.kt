@@ -134,7 +134,7 @@ internal class PlayerLandscapeElementsFeatureInstaller(
     }
 
     /** 绑定在单个控制器根视图上的轻量观察器；离窗时主动清理所有监听并归还视图所有权。 */
-    private class ControllerWindow(
+    internal class ControllerWindow(
         private val root: View,
         private val filter: PlayerLandscapeElementsViewFilter
     ) : View.OnAttachStateChangeListener,
@@ -171,6 +171,7 @@ internal class PlayerLandscapeElementsFeatureInstaller(
 
         override fun onPreDraw(): Boolean {
             HostThreadGuard.run("player_landscape_elements.predraw") {
+                if (observer == null) return@run
                 filter.reapplyInvisible(isLandscape())
                 updateInvisibleWatch()
             }
@@ -178,8 +179,10 @@ internal class PlayerLandscapeElementsFeatureInstaller(
         }
 
         private fun applyCurrent() {
+            // A dispatch already in progress keeps its listener snapshot after detach.
+            if (observer == null) return
             filter.apply(root, landscape = isLandscape())
-            updateInvisibleWatch()
+            if (observer == null) filter.release() else updateInvisibleWatch()
         }
 
         private fun isLandscape(): Boolean =

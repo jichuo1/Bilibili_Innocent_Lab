@@ -5,6 +5,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.classOf
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isStatic
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isSubclassOf
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.makeAccessible
+import java.lang.ref.WeakReference
 import java.lang.reflect.Constructor
 import java.lang.reflect.Field
 import java.lang.reflect.GenericArrayType
@@ -76,14 +77,19 @@ internal object HomeFrameTabLocator {
         class Found(val model: Model) : Resolution
     }
 
-    private val cache = WeakHashMap<ClassLoader, Resolution>()
+    // Found owns reflected classes and members, which in turn own their defining loader.
+    private val cache = WeakHashMap<ClassLoader, WeakReference<Resolution>>()
 
     fun resolve(loader: ClassLoader?): Resolution {
         if (loader == null) return Resolution.Failed("no-class-loader")
-        synchronized(cache) { cache[loader]?.let { return it } }
+        val cacheable = KavaMemberLookup.isCacheableLoader(loader)
+        if (cacheable) synchronized(cache) { cache[loader]?.get()?.let { return it } }
         val resolved = runCatching { resolveUncached(loader) }
             .getOrElse { Resolution.Failed("error:${it.javaClass.simpleName}") }
-        synchronized(cache) { cache[loader] = resolved }
+        if (cacheable) synchronized(cache) {
+            cache[loader]?.get()?.let { return it }
+            cache[loader] = WeakReference(resolved)
+        }
         return resolved
     }
 

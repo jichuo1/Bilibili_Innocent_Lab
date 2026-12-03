@@ -91,6 +91,48 @@ class HostWindowBlurInstrumentedTest {
         }
     }
 
+    @Test fun dismissDuringInitialBlurDeliveryReleasesRegistrationAndAllowsReuse() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var dialog: Dialog
+            lateinit var windows: HostWindowBlur
+            val callbacks = mutableListOf<Consumer<Boolean>>()
+            var removed = 0
+            scenario.onActivity { activity ->
+                dialog = Dialog(activity).apply {
+                    setContentView(TextView(activity))
+                    requireNotNull(window).clearFlags(LayoutParams.FLAG_BLUR_BEHIND or LayoutParams.FLAG_SECURE)
+                    show()
+                }
+                windows = HostWindowBlur(activity.packageName, { _, _, callback ->
+                    callbacks.add(callback)
+                    callback.accept(true)
+                    if (callbacks.size == 1) dialog.dismiss()
+                    val unregister: () -> Unit = { removed++ }
+                    unregister
+                }) { }
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity {
+                val window = requireNotNull(dialog.window)
+                windows.window(window)
+                assertEquals(1, removed)
+                assertEquals(0, window.attributes.flags and LayoutParams.FLAG_BLUR_BEHIND)
+                dialog.show()
+                windows.window(window)
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity {
+                val window = requireNotNull(dialog.window)
+                callbacks.first().accept(false)
+                assertEquals(2, callbacks.size)
+                assertTrue(window.attributes.flags and LayoutParams.FLAG_BLUR_BEHIND != 0)
+                dialog.dismiss()
+                assertEquals(2, removed)
+            }
+        }
+    }
+
     @Test fun popupTracksChangesAndIgnoresQueuedSignalsFromPreviousShow() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->

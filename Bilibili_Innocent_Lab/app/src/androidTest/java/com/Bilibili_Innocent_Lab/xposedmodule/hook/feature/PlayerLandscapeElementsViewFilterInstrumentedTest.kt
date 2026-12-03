@@ -1,13 +1,18 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
 
+import android.app.Dialog
 import android.content.Context
+import android.content.res.Configuration
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.MainActivity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -60,6 +65,57 @@ class PlayerLandscapeElementsViewFilterInstrumentedTest {
     private fun runOnMain(block: Harness.() -> Unit) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         instrumentation.runOnMainSync { Harness(instrumentation.context).block() }
+    }
+
+    @Test fun removingControlsDuringLayoutRestoresThemUntilReattached() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var dialog: Dialog
+            lateinit var parent: FrameLayout
+            scenario.onActivity { activity ->
+                val landscape = Configuration(activity.resources.configuration).apply {
+                    orientation = Configuration.ORIENTATION_LANDSCAPE
+                }
+                parent = FrameLayout(activity.createConfigurationContext(landscape))
+                dialog = Dialog(activity).apply { setContentView(parent); show() }
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity {
+                try {
+                    val player = Harness(parent.context)
+                    val like = player.addView(player.root, "bbplayer_fullscreen_like")
+                    val live = FrameLayout(parent.context)
+                    val popularity = View(parent.context).apply { id = View.generateViewId() }
+                    live.addView(popularity)
+                    parent.addView(player.root)
+                    parent.addView(live)
+                    val tree = parent.viewTreeObserver
+                    val detach = ViewTreeObserver.OnGlobalLayoutListener { parent.removeAllViews() }
+                    tree.addOnGlobalLayoutListener(detach)
+                    PlayerLandscapeElementsFeatureInstaller.ControllerWindow(player.root,
+                        player.filter(PlayerLandscapeElement.LIKE)).install()
+                    val liveFilter = LiveRoomElementsViewFilter(setOf(LiveRoomElement.POPULARITY),
+                        { if (it == "popularity") popularity.id else 0 }, emptyList(), emptyList(),
+                        listOf(LiveRoomTarget(LiveRoomElement.POPULARITY, "popularity")), emptySet()) { }
+                    LiveRoomElementsFeatureInstaller.RoomWindow(live, liveFilter).install()
+
+                    tree.dispatchOnGlobalLayout()
+                    tree.removeOnGlobalLayoutListener(detach)
+                    assertFalse(player.root.isAttachedToWindow)
+                    assertFalse(live.isAttachedToWindow)
+                    assertEquals(View.VISIBLE, like.visibility)
+                    assertEquals(View.VISIBLE, popularity.visibility)
+
+                    parent.addView(player.root)
+                    parent.addView(live)
+                    tree.dispatchOnGlobalLayout()
+                    assertEquals(View.GONE, like.visibility)
+                    assertEquals(View.GONE, popularity.visibility)
+                } finally {
+                    dialog.dismiss()
+                }
+            }
+        }
     }
 
     @Test

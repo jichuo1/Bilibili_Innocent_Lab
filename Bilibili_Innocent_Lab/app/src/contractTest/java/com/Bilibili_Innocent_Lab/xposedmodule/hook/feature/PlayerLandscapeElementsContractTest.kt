@@ -30,7 +30,7 @@ class PlayerLandscapeElementsContractTest {
         assertFalse(installBody.contains("Activity::class"))
 
         // ControllerWindow 的全部回调经 HostThreadGuard 保护，离窗撤销双监听并释放归属。
-        val windowBody = installer.after("private class ControllerWindow(").before("companion object")
+        val windowBody = installer.after("class ControllerWindow(").before("companion object")
         listOf(
             "HostThreadGuard.run(\"player_landscape_elements.attach\")",
             "HostThreadGuard.run(\"player_landscape_elements.detach\")",

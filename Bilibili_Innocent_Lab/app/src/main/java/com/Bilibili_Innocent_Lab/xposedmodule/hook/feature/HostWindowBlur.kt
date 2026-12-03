@@ -86,11 +86,20 @@ internal class HostWindowBlur(
                 if (!listening) {
                     listening = true
                     // The platform delivers the current state upon registration, then each system change.
-                    unregister = observeSystemBlur(v, manager, this)
+                    try {
+                        val release = observeSystemBlur(v, manager, this)
+                        // Applying the initial state may synchronously dismiss the window.
+                        if (listening) unregister = release else release()
+                    } catch (failure: Throwable) {
+                        if (listening) releaseBinding(v, detaching = false)
+                        throw failure
+                    }
                 }
             }
 
-            override fun onViewDetachedFromWindow(v: View) {
+            override fun onViewDetachedFromWindow(v: View) = releaseBinding(v, detaching = true)
+
+            private fun releaseBinding(v: View, detaching: Boolean) {
                 watched.remove(v)
                 v.removeOnAttachStateChangeListener(this)
                 if (listening) {
@@ -100,7 +109,7 @@ internal class HostWindowBlur(
                     }
                     unregister = null
                 }
-                HostThreadGuard.run("host_window_blur.detach") { update(false, detaching = true) }
+                HostThreadGuard.run("host_window_blur.detach") { update(false, detaching) }
             }
         }
         root.addOnAttachStateChangeListener(binding)
