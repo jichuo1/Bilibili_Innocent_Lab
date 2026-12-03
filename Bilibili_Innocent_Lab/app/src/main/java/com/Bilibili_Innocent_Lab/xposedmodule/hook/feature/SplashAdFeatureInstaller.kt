@@ -5,7 +5,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.classOf
 
 /**
- * 开屏广告净化：两道**互不知情**的防线。
+ * 开屏广告净化独立安装实时请求、列表与决策边界。
  *
  * ```
  * 第一道（数据层）：清空宿主开屏响应里的广告/策略列表
@@ -58,21 +58,27 @@ internal class SplashAdFeatureInstaller(
 
         val listInstalled = installListLayer(environment)
         val decisionInstalled = installDecisionLayer(environment)
+        val requestInstalled = SplashAdRequestHooks.install(environment)
+        environment.reportStatus("splash_request_status", "show=$requestInstalled")
 
-        if (listInstalled == 0 && !decisionInstalled) {
+        if (listInstalled == 0 && !decisionInstalled && requestInstalled == 0) {
             return missing(environment, if (points == null) "missing-adapter-point" else "registration-failed")
         }
         environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.ADAPTED)
         // 第一道的状态语义保持原样（历史诊断与遥测按它对齐），第二道单独一条通道。
         environment.reportStatus(
             CHANNEL_STATUS,
-            if (listInstalled > 0) "success" else "decision-only"
+            when {
+                listInstalled > 0 -> "success"
+                decisionInstalled -> "decision-only"
+                else -> "request-only"
+            }
         )
         environment.logInfo(
             "splash_purify_ok",
             "[BIL] 开屏广告净化已安装，列表层 hooks=$listInstalled，决策层=$decisionInstalled"
         )
-        return FeatureInstallResult.Installed(listInstalled + if (decisionInstalled) 1 else 0)
+        return FeatureInstallResult.Installed(listInstalled + requestInstalled + if (decisionInstalled) 1 else 0)
     }
 
     /** 第一道：清列表。@return 实际装上的 hook 数。 */

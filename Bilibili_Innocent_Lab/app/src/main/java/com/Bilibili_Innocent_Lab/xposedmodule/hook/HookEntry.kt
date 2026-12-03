@@ -1934,7 +1934,9 @@ class HookEntry : XposedModule() {
                     endPageInstaller,
                     popupInstaller,
                     PlayerEndPageAdFeatureInstaller(
-                        enabled = hookConfig.getBoolean(FeaturePreferences.HIDE_PLAYER_END_PAGE_RECOMMEND_AD, false)
+                        enabled = hookConfig.getBoolean(FeaturePreferences.HIDE_PLAYER_END_PAGE_RECOMMEND_AD, false),
+                        responseEnabled = !hookConfig.getBoolean(FeaturePreferences.HIDE_PLAYER_END_PAGE_RECOMMEND, false),
+                        kmpGrpcWireEngineProvider = pausedKmpWireSlot::read
                     )
                 )
             )
@@ -2736,6 +2738,7 @@ class HookEntry : XposedModule() {
                             prefs.getBoolean(FeaturePreferences.PLAYER_UNLOCK_CAST, false) ||
                             prefs.getBoolean(FeaturePreferences.HIDE_PLAYER_INTERACTIVE_OVERLAYS, false) ||
                             prefs.getBoolean(FeaturePreferences.HIDE_PLAYER_END_PAGE_RECOMMEND, false) ||
+                            prefs.getBoolean(FeaturePreferences.HIDE_PLAYER_END_PAGE_RECOMMEND_AD, false) ||
                             DetailModulePurifyPolicy.preferenceKeys.any { prefs.getBoolean(it, false) } ||
                             DetailUnitedModulePurifyPolicy.preferenceKeys.any { prefs.getBoolean(it, false) } ||
                             prefs.getBoolean(PREF_GAMECARD_ENABLED, true) ||

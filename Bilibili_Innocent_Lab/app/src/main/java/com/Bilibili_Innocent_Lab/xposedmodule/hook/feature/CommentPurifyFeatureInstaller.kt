@@ -10,6 +10,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.classOf
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isStatic
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isSubclassOf
+import io.github.jichuo1.meguviz.hook.api.ParameterAccess
 import java.lang.reflect.Field
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
@@ -48,6 +49,9 @@ internal class CommentPurifyFeatureInstaller(
     private var kmpWireInstalled = false
     private var kmpKotlinInstalled = false
     private var kmpDeferredQueued = false
+    private var searchRequestOptOut: CommentSearchRequestOptOut? = null
+    private var searchViewModelInstalled = false
+    private var searchJavaRequestInstalled = false
 
     override val capabilityIds: List<String> get() = buildList {
         if (removeSearchLinks) add("comments_search_links_removed")
@@ -137,6 +141,14 @@ internal class CommentPurifyFeatureInstaller(
             updateRetryState(environment.classLoader)
             return FeatureInstallResult.Installed(baseInstalledCount, complete = complete)
         }
+        if (removeSearchLinks) {
+            if (!searchViewModelInstalled) searchViewModelInstalled = installRequestSideOptOut(environment)
+            if (searchRequestOptOut == null) searchRequestOptOut = CommentSearchRequestOptOut.resolve(environment.classLoader)
+            if (!searchJavaRequestInstalled) {
+                searchJavaRequestInstalled = searchRequestOptOut?.installJava(environment) == true
+            }
+        }
+        val searchRequestHooks = listOf(searchViewModelInstalled, searchJavaRequestInstalled).count { it }
         val compose = if (composeInstalled) {
             composeResults
         } else {
@@ -158,11 +170,15 @@ internal class CommentPurifyFeatureInstaller(
                 recordedCapabilities[id] = result
                 baseEnvironment.capabilityEvidence?.invoke(id, result)
             }
+            if (searchRequestHooks > 0) {
+                baseEnvironment.reportCapabilityCoverage("comments_search_links_removed", true, searchRequestHooks, 3)
+            }
             installKotlinChannel(environment)
             updateRetryState(environment.classLoader, adaptedPointsMissing = true)
-            val active = compose.values.filterIsInstance<FeatureInstallResult.Installed>()
-            return if (active.isEmpty()) missing(environment, "missing-adapter-point")
-            else FeatureInstallResult.Installed(active.sumOf { it.hookCount }, complete = false)
+            val installed = compose.values.filterIsInstance<FeatureInstallResult.Installed>().sumOf { it.hookCount } + searchRequestHooks
+            if (installed == 0) return missing(environment, "missing-adapter-point")
+            environment.reportStatus(CHANNEL_STATUS, "partial:missing-adapter-point")
+            return FeatureInstallResult.Installed(installed, complete = false)
         }
 
         var installedCount = compose.values.filterIsInstance<FeatureInstallResult.Installed>().sumOf { it.hookCount }
@@ -173,9 +189,10 @@ internal class CommentPurifyFeatureInstaller(
             val beforeInstalled = installedCount
             val beforeExpected = expectedCount
             val beforeMissing = missingGroups.size
-            expectedCount += 1
-            if (installRequestSideOptOut(environment)) installedCount += 1
-            else missingGroups += "search-request"
+            expectedCount += 2
+            installedCount += searchRequestHooks
+            if (!searchViewModelInstalled) missingGroups += "search-view-model"
+            if (!searchJavaRequestInstalled) missingGroups += "search-java-request"
             val urlPoints = adapted.urlMapGetters
             if (urlPoints.isEmpty()) missingGroups += "search"
             expectedCount += urlPoints.size
@@ -670,23 +687,10 @@ internal class CommentPurifyFeatureInstaller(
             if (stage == FeatureRuntimeStage.APPLIED && sink != null) sink += capability to count
             else environment.reportRuntimeEvidence(capability, stage, count)
         }
-        val mainListReq = KavaMemberLookup.classOrNull(loader, "$REPLY_PACKAGE.MainListReq")
+        val mainListReq = searchRequestOptOut?.requestClass
         // 请求侧那道防线读不到也要说一声，否则"搜索跳转已关"看上去是生效了的。
         if (mainListReq == null && removeSearchLinks) skip("no-main-list-request")
-        val requestPlan = mainListReq?.takeIf { removeSearchLinks }?.let(ProtobufBuilderPlan::resolve)
-        val getExtra = mainListReq?.let { KavaMemberLookup.methodOrNull(it, "getExtra") }
-            ?.takeIf { it.returnType == classOf<String>() }
-        val setExtra = requestPlan?.method("setExtra", classOf<String>())
-        val requestTransform: ((Any) -> Any)? =
-            if (requestPlan != null && getExtra != null && setExtra != null) {
-                fun(request: Any): Any {
-                    val extra = KotlinMossChannel.raw { getExtra.invoke(request) as? String }
-                    val updated = CommentKotlinPurifier.withDisableUnderline(extra) ?: return request
-                    return requestPlan.edit(request) { builder -> setExtra.invoke(builder, updated) }
-                }
-            } else {
-                null
-            }
+        val requestTransform = searchRequestOptOut?.let { it::rewrite }
         val confirmedTransform: (Any) -> KotlinMossResponseHandlerProxy.ConfirmedReply = { javaReply ->
             val pending = ArrayList<Pair<String, Int>>(4)
             val previous = appliedSink.get()
@@ -878,8 +882,8 @@ internal class CommentPurifyFeatureInstaller(
             it.parameterTypes.contentEquals(arrayOf(classOf<android.os.Bundle>()))
         }.singleOrNull() ?: error("ambiguous-or-missing-bundle-constructor")
         environment.registrar.constructor("comment.purify.search.request", constructor) {
-            before {
-                val bundle = args.firstOrNull() as? android.os.Bundle ?: return@before
+            before(ParameterAccess.READ_ARGS_VIEW) {
+                val bundle = argOrNull(0) as? android.os.Bundle ?: return@before
                 environment.reportRuntimeEvidence("comments_search_links_removed", FeatureRuntimeStage.OBSERVED)
                 if (bundle.containsKey(SEARCH_WORD_DISABLED_KEY)) return@before
                 bundle.putString(SEARCH_WORD_DISABLED_KEY, "true")
@@ -921,7 +925,7 @@ internal class CommentPurifyFeatureInstaller(
 
         /** 宿主自己的启动参数键；同上，31 版零缺失。值按 `toBooleanStrictOrNull` 解析。 */
         internal const val SEARCH_WORD_DISABLED_KEY = "search_word_disabled"
-        private const val REPLY_PACKAGE = "com.bapis.bilibili.main.community.reply.v1"
+        private const val REPLY_PACKAGE = CommentSearchRequestOptOut.REPLY_PACKAGE
         private const val KMOSS_LOG_KEY = "comment_purify_kmoss"
         /** Kotlin 新通道：RPC → 同一 proto 的 Java 响应类简单名（与 `ReplyMoss` 同包）。 */
         private val KMOSS_RPCS = listOf(

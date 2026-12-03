@@ -4,6 +4,8 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.HookPointRegistry
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.VersionAdapter
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.HookExceptionPolicy
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ModernMemberHookCreator
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -126,6 +128,47 @@ class SplashAdFeatureInstallerTest {
         assertFalse(ids.any { it.contains("isAd") && !it.contains("isEmptyAd") })
     }
 
+    fun `only the verified show request returns a fresh empty strategy response`() {
+        val registrar = PlayerPortTestRegistrar()
+        val environment = environment().copy(registrar = registrar)
+        val id = "splash.request.show.fixture"
+        assertTrue(SplashAdRequestHooks.installShow(environment, "fixture", ShowHelper::class.java, ShowData::class.java))
+        assertEquals(setOf(id), registrar.hooks.keys)
+        assertEquals("request", registrar.hooks.getValue(id).member.name)
+
+        fun invoke() = registrar.invoke(id, args = arrayOf("cold")) { error("splash request ran") } as ShowData
+        val first = invoke()
+        assertTrue(first.getStrategyList().isEmpty())
+        assertNotSame(first, invoke())
+    }
+
+    class ShowData {
+        @JvmField val strategyList = emptyList<Any>()
+        fun getStrategyList(): List<Any> = strategyList
+    }
+
+    class NonEmptyShowData {
+        @JvmField val strategyList = listOf(Any())
+        fun getStrategyList(): List<Any> = emptyList()
+    }
+
+    class ShowHelper {
+        companion object {
+            @JvmStatic fun request(source: String): ShowData = error(source)
+            @JvmStatic fun preload(source: String, cursor: String, config: String): ShowData = error(source + cursor + config)
+            @JvmStatic fun changed(source: String): NonEmptyShowData = error(source)
+        }
+    }
+
+    fun `nonempty host defaults do not suppress the request even when the getter reports empty`() {
+        val registrar = PlayerPortTestRegistrar()
+        val environment = environment().copy(registrar = registrar)
+        val original = NonEmptyShowData()
+        val id = "splash.request.show.changed"
+        assertTrue(SplashAdRequestHooks.installShow(environment, "changed", ShowHelper::class.java, NonEmptyShowData::class.java))
+        assertSame(original, registrar.invoke(id, args = arrayOf("cold")) { original })
+    }
+
     @org.junit.Test
     fun verifyAllCases() {
         fun runIsolated(block: (SplashAdFeatureInstallerTest) -> Unit) {
@@ -138,6 +181,8 @@ class SplashAdFeatureInstallerTest {
         runIsolated { s -> s.`skips entirely when both layers are unavailable`() }
         runIsolated { s -> s.`skips without touching the host when disabled or off process`() }
         runIsolated { s -> s.`the decision layer never rewrites the is-ad predicates`() }
+        runIsolated { s -> s.`only the verified show request returns a fresh empty strategy response`() }
+        runIsolated { s -> s.`nonempty host defaults do not suppress the request even when the getter reports empty`() }
     }
 }
 

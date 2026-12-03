@@ -22,16 +22,32 @@ class Module(private val description: ModuleDesc, private val promotion: Int? = 
     fun getModuleAdditional() = FixtureAdditional(promotion ?: 0)
 }
 class ModuleDesc(private val text: String) { fun getText() = text }
-data class DynamicList(val items: List<DynamicItem> = emptyList()) {
+data class DynamicList(val items: List<DynamicItem> = emptyList(), val historyOffset: String = "next") {
     fun getListList() = items
     fun getList(index: Int) = items[index]
-    class Builder(original: DynamicList) {
+    class Builder(private val original: DynamicList) {
         private var items = original.items
         fun clearList() = apply { items = emptyList() }
         fun addAllList(values: Iterable<DynamicItem>) = apply { items = values.toList() }
-        fun build() = DynamicList(items)
+        fun build() = original.copy(items = items)
     }
     companion object { @JvmStatic fun newBuilder(original: DynamicList) = Builder(original) }
+}
+
+data class DynRcmdReply(val items: DynamicList = DynamicList(), val regionRcmd: Any = Any()) {
+    fun getDynamicList() = items
+
+    class Builder(private val original: DynRcmdReply) {
+        private var items = original.items
+        fun setDynamicList(value: DynamicList) = apply { items = value }
+        fun build() = original.copy(items = items)
+    }
+
+    companion object {
+        private val DEFAULT = DynRcmdReply()
+        @JvmStatic fun getDefaultInstance() = DEFAULT
+        @JvmStatic fun newBuilder(original: DynRcmdReply) = Builder(original)
+    }
 }
 data class UpListItem(val live: Int, val position: Long, val fail: Boolean = false) {
     fun getLiveStateValue() = live
@@ -123,6 +139,8 @@ class DynamicMoss {
     fun feedFilter(request: Any, handler: com.bilibili.lib.moss.api.MossResponseHandler) = Unit
     fun executeDynFriend(request: Any): DynFriendReply = DynFriendReply()
     fun dynFriend(request: Any, handler: com.bilibili.lib.moss.api.MossResponseHandler) = Unit
+    fun executeDynUnLoginRcmd(request: Any): DynRcmdReply = DynRcmdReply()
+    fun dynUnLoginRcmd(request: Any, handler: com.bilibili.lib.moss.api.MossResponseHandler) = Unit
 }
 
 // From DynamicRootReplyFixtures.kt

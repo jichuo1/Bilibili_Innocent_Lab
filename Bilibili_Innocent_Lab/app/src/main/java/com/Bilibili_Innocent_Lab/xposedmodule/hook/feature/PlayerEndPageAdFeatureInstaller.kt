@@ -1,5 +1,6 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
 
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.VersionAdapter
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
@@ -7,11 +8,15 @@ import java.lang.reflect.Modifier
 internal object PlayerEndPageAdLocator {
     private const val TRANSFORMER =
         "com.bilibili.ship.theseus.ugc.endpage.relatedrecommand.cm.UGCEndPageCMRelatedComponentsTransformer"
-    private const val CARD = "com.bapis.bilibili.app.viewunite.common.RelateCard"
+    internal const val CARD = "com.bapis.bilibili.app.viewunite.common.RelateCard"
     private const val CARD_TYPE = "com.bapis.bilibili.app.viewunite.common.RelateCardType"
 
-    class Access(val predicate: Method, private val getType: Method, private val cm: Any) {
-        fun isAd(card: Any?): Boolean = card != null && getType.invoke(card) === cm
+    class CardType(val card: Class<*>, private val getType: Method, private val cm: Any) {
+        fun isAd(value: Any?): Boolean = value != null && getType.invoke(value) === cm
+    }
+
+    class Access(val predicate: Method, private val type: CardType) {
+        fun isAd(card: Any?): Boolean = type.isAd(card)
     }
 
     fun access(loader: ClassLoader?): Access? {
@@ -28,18 +33,30 @@ internal object PlayerEndPageAdLocator {
                 !Modifier.isStatic(it.modifiers) && !Modifier.isAbstract(it.modifiers) &&
                 !it.isBridge && !it.isSynthetic
         }.singleOrNull() ?: return null
+        return Access(predicate, cardType(card, type) ?: return null)
+    }
+
+    fun cardType(loader: ClassLoader): CardType? {
+        val card = KavaMemberLookup.classOrNull(loader, CARD) ?: return null
+        val type = KavaMemberLookup.classOrNull(loader, CARD_TYPE) ?: return null
+        return cardType(card, type)
+    }
+
+    internal fun cardType(card: Class<*>, type: Class<*>): CardType? {
         val getter = KavaMemberLookup.declaredMethods(card, makeAccessible = true) {
             it.name == "getRelateCardType" && it.parameterCount == 0 && it.returnType == type &&
                 !Modifier.isStatic(it.modifiers) && !Modifier.isAbstract(it.modifiers)
         }.singleOrNull() ?: return null
         val cm = type.enumConstants?.singleOrNull { (it as Enum<*>).name == "CM" } ?: return null
-        return Access(predicate, getter, cm)
+        return CardType(card, getter, cm)
     }
 }
 
-/** The UGC end-page renderer appends a component only when its own transformer accepts the card. */
+/** 在专属完播响应中清理 CM，并保留用于处理合并卡片的原生渲染兜底。 */
 internal class PlayerEndPageAdFeatureInstaller(
     private val enabled: Boolean,
+    private val responseEnabled: Boolean = true,
+    private val kmpGrpcWireEngineProvider: () -> VersionAdapter.HookPoint? = { null },
     private val resolve: (ClassLoader?) -> PlayerEndPageAdLocator.Access? = PlayerEndPageAdLocator::access
 ) : FeatureInstaller {
     override val id = ID
@@ -48,7 +65,25 @@ internal class PlayerEndPageAdFeatureInstaller(
     override fun install(environment: HookEnvironment): FeatureInstallResult {
         if (!enabled) return FeatureInstallResult.Skipped("disabled")
         if (environment.processName != "tv.danmaku.bili") return FeatureInstallResult.Skipped("non-main-process")
-        val access = resolve(environment.classLoader) ?: return FeatureInstallResult.Skipped("missing-end-page-ad-predicate")
+        val viewInstalled = runCatching {
+            resolve(environment.classLoader)?.let { installRenderer(environment, it) } == true
+        }.getOrDefault(false)
+        val reply = if (responseEnabled) runCatching {
+            PlayerEndPageAdResponse.install(environment, kmpGrpcWireEngineProvider())
+        }.getOrNull() else null
+        val installedCount = (if (viewInstalled) 1 else 0) + (reply?.installed ?: 0)
+        val expected = 1 + (reply?.expected ?: 0)
+        val installed = if (installedCount > 0) {
+            FeatureInstallResult.Installed(installedCount, complete = installedCount == expected)
+        } else {
+            FeatureInstallResult.Skipped("missing-end-page-ad-boundaries")
+        }
+        environment.reportCapability(ID, installed)
+        if (installedCount > 0) environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.ADAPTED)
+        return installed
+    }
+
+    private fun installRenderer(environment: HookEnvironment, access: PlayerEndPageAdLocator.Access): Boolean {
         val acceptsAd = access.predicate
         environment.registrar.exact(ID, acceptsAd.declaringClass, acceptsAd.name, *acceptsAd.parameterTypes) {
             after {
@@ -64,10 +99,7 @@ internal class PlayerEndPageAdFeatureInstaller(
                 }
             }
         }
-        val installed = FeatureInstallResult.Installed(1)
-        environment.reportCapability(ID, installed)
-        environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.ADAPTED)
-        return installed
+        return true
     }
 
     companion object {

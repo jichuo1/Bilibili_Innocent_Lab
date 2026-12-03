@@ -65,6 +65,7 @@ internal class LiveRoomElementsFeatureInstaller(
             if (ready.isNotEmpty()) {
                 hooks++
                 installed += ready
+                if (LiveRoomElement.SHOPPING_CARD in ready && LiveRoomShoppingPrefetch.install(environment)) hooks++
             }
         }
         if (LiveRoomElement.SHOPPING_CART in selected) {

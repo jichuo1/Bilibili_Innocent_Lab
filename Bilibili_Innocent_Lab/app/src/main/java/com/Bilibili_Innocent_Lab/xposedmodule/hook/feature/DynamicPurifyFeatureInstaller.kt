@@ -148,8 +148,14 @@ internal class DynamicPurifyFeatureInstaller(
         val rootApplicable = itemFilteringRequested && ROOT_FEED_METHODS.any { spec ->
             KavaMemberLookup.classOrNull(loader, spec.replyClassName) != null || spec.asyncName in kotlinNames
         }
+        val guestApplicable = itemFilteringRequested &&
+            KavaMemberLookup.classOrNull(loader, GUEST_FEED.replyClassName) != null
         val avatarApplicable = (hideFrequentVisits || removeLiveUpEntries) && KavaMemberLookup.hasClass(loader, DynamicAvatarPage.REPLY)
-        val itemSpecs = mainSpecs + if (rootApplicable) ROOT_FEED_METHODS else emptyList()
+        val itemSpecs = buildList {
+            addAll(mainSpecs)
+            if (rootApplicable) addAll(ROOT_FEED_METHODS)
+            if (guestApplicable) add(GUEST_FEED)
+        }
         val specs = if (avatarApplicable) itemSpecs + AVATAR_PAGE else itemSpecs
         val kotlinExpected = if (wireSurface != null) specs.map { it.asyncName }.toSet()
             else specs.filter { it.asyncName in kotlinNames }.map { it.asyncName }.toSet()
@@ -193,7 +199,7 @@ internal class DynamicPurifyFeatureInstaller(
         if (installed == 0) return missing(environment, "registration-failed")
         val javaRoutesPerSpec = if (mossClass != null) 2 else 0
         val sharedExpected = specs.size * javaRoutesPerSpec + kotlinExpected.size
-        val mainFeeds = feeds.filter { !it.rootList && it.avatarPage == null }
+        val mainFeeds = feeds.filter { !it.rootList && it.avatarPage == null && it.replyClass.name != GUEST_FEED.replyClassName }
         val avatarExpected = if (avatarApplicable) javaRoutesPerSpec + (if (AVATAR_PAGE.asyncName in kotlinExpected) 1 else 0) else 0
         val mainExpected = FEED_METHODS.size * javaRoutesPerSpec + FEED_METHODS.count { it.asyncName in kotlinExpected } + avatarExpected
         val avatarComplete = !avatarApplicable || feeds.any { it.avatarPage != null }
@@ -1256,6 +1262,7 @@ internal class DynamicPurifyFeatureInstaller(
             FeedSpec("$DYNAMIC_PACKAGE.FeedFilterReply", "executeFeedFilter", "feedFilter"),
             FeedSpec("$DYNAMIC_PACKAGE.DynFriendReply", "executeDynFriend", "dynFriend")
         )
+        private val GUEST_FEED = FeedSpec("$DYNAMIC_PACKAGE.DynRcmdReply", "executeDynUnLoginRcmd", "dynUnLoginRcmd")
         private val TOP_CAPABILITIES = setOf("dynamic_frequent_visits_hidden", "dynamic_up_list_live_removed")
     }
 }

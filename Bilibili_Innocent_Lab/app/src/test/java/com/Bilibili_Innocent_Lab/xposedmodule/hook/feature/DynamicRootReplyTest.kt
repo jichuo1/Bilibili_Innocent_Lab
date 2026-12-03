@@ -35,6 +35,20 @@ class DynamicRootReplyTest {
         fun friends(reply: DynFriendReply) = registrar.invoke("dynamic.purify.sync.executeDynFriend") { reply } as DynFriendReply
     }
 
+    @Test
+    fun `guest dynamic keeps pagination and regional recommendations when all cards are removed`() {
+        val h = Harness()
+        val source = DynRcmdReply(DynamicList(listOf(DynamicItem("blocked")), historyOffset = "guest-next"))
+        val filtered = h.registrar.invoke("dynamic.purify.sync.executeDynUnLoginRcmd") { source } as DynRcmdReply
+
+        assertTrue(filtered.items.items.isEmpty())
+        assertEquals("guest-next", filtered.items.historyOffset)
+        assertSame(source.regionRcmd, filtered.regionRcmd)
+        assertEquals(1, source.items.items.size)
+        assertSame(filtered, h.registrar.invoke("dynamic.purify.sync.executeDynUnLoginRcmd") { filtered })
+        assertTrue("dynamic.purify.async.dynUnLoginRcmd" in h.registrar.hooks)
+    }
+
     fun `both personal lists filter root items and retain pagination relation title and source`() {
         val h = Harness()
         val kept = DynamicItem("keep")

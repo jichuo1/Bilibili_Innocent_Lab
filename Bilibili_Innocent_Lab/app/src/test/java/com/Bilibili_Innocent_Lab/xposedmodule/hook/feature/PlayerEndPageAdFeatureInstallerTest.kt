@@ -26,6 +26,30 @@ class PlayerEndPageAdFeatureInstallerTest {
         fun accepts(card: Any, flag: Boolean) = card is Card && !flag
     }
 
+    private class IndexedCard(val index: Long, private val card: Card?) {
+        fun getRelate(): Card? = card
+    }
+
+    private class Reply(private val cards: List<IndexedCard>, val extra: Int) {
+        fun getRelates(index: Int): IndexedCard = cards[index]
+        fun getRelatesList(): List<IndexedCard> = cards
+        fun getRelatesCount(): Int = cards.size
+
+        class Builder(original: Reply) {
+            private val cards = original.cards.toMutableList()
+            private val extra = original.extra
+            fun clearRelates(): Builder = apply { cards.clear() }
+            fun addAllRelates(value: Iterable<IndexedCard>): Builder = apply { cards.addAll(value) }
+            fun build(): Reply = Reply(cards.toList(), extra)
+        }
+
+        companion object {
+            private val EMPTY = Reply(emptyList(), 0)
+            @JvmStatic fun getDefaultInstance(): Reply = EMPTY
+            @JvmStatic fun newBuilder(original: Reply): Builder = Builder(original)
+        }
+    }
+
     private val loader = javaClass.classLoader!!
     private val id = PlayerEndPageAdFeatureInstaller.ID
 
@@ -87,5 +111,29 @@ class PlayerEndPageAdFeatureInstallerTest {
             .install(environment.copy(processName = "tv.danmaku.bili:download")) is FeatureInstallResult.Skipped)
         assertTrue(PlayerEndPageAdFeatureInstaller(true) { null }.install(environment) is FeatureInstallResult.Skipped)
         assertTrue(registrar.hooks.isEmpty())
+    }
+
+    @Test fun wirePolicyRemovesOnlyCmAndRetainsOriginalWrapperPositionsAndOtherFields() {
+        val access = PlayerEndPageRecommendLocator.resolve(Reply::class.java, null, null, null)
+        val type = requireNotNull(PlayerEndPageAdLocator.cardType(Card::class.java, Kind::class.java))
+        val policy = requireNotNull(PlayerEndPageAdResponse.resolve(access, IndexedCard::class.java, type))
+        val video = IndexedCard(2, Card(Kind.VIDEO))
+        val ad = IndexedCard(5, Card(Kind.CM))
+        val unknown = IndexedCard(8, Card(Kind.UNKNOWN))
+        val missing = IndexedCard(12, null)
+        val cards = listOf(video, ad, unknown, missing, IndexedCard(14, Card(Kind.CM)))
+        val original = Reply(cards, 7)
+        val clean = requireNotNull(policy.clean(original))
+        val copy = clean.reply as Reply
+        assertEquals(2, clean.removed)
+        assertEquals(7, copy.extra)
+        assertEquals(listOf(video, unknown, missing), copy.getRelatesList())
+        assertEquals(listOf(2L, 8L, 12L), copy.getRelatesList().map(IndexedCard::index))
+        assertSame(cards, original.getRelatesList())
+        assertNull(policy.clean(copy))
+        assertNull(policy.clean(Reply.getDefaultInstance()))
+        assertThrows(ReflectiveOperationException::class.java) {
+            policy.clean(Reply(listOf(ad, IndexedCard(17, Card(Kind.CM, unreadable = true))), 99))
+        }
     }
 }
