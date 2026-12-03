@@ -1,0 +1,87 @@
+name: Host hook device regressions
+on:
+  push:
+    branches: ["codex/ci-host-window-blur*"]
+
+permissions:
+  contents: read
+
+env:
+  CI_COMPILE_SDK: '37'
+  CI_BUILD_TOOLS: '37.0.0'
+  CI_GRADLE_JVMARGS: '-Xmx6144m -Dfile.encoding=UTF-8'
+  JDK_JAVA_OPTIONS: '-XX:MaxMetaspaceSize=1024m -XX:ReservedCodeCacheSize=512m -XX:+UseCodeCacheFlushing'
+  ANDROID_SERIAL: emulator-5554
+
+jobs:
+  device:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Bind the check to the exact candidate
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/ci-host-window-blur.yml"
+          echo "Candidate: $(git rev-parse HEAD^)" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/setup-java@v6.1.0
+        with:
+          distribution: temurin
+          java-version: '27'
+      - name: Restore project Gradle cache
+        uses: ./.github/actions/gradle-cache
+      - uses: android-actions/setup-android@v4.0.4
+        with:
+          cmdline-tools-version: '16111833'
+          packages: platform-tools
+      - name: Prepare Android and Rust toolchains
+        run: |
+          set -euo pipefail
+          sdkmanager 'platforms;android-37.2' 'build-tools;37.0.0' 'ndk;30.0.16248370' 'cmake;4.1.2' 'emulator' 'system-images;android-34;google_apis;x86_64'
+          rustup toolchain install 1.99.0 --profile minimal --target aarch64-linux-android,armv7-linux-androideabi
+      - name: Assemble module and instrumentation APKs
+        working-directory: Bilibili_Innocent_Lab
+        run: |
+          set -euo pipefail
+          bash gradlew :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon --console=plain --max-workers=2 "-Dorg.gradle.jvmargs=$CI_GRADLE_JVMARGS"
+      - name: Start a dedicated Android 14 emulator
+        run: |
+          set -euo pipefail
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules >/dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          avdmanager create avd --name blur34 --package 'system-images;android-34;google_apis;x86_64' <<< no
+          "$ANDROID_HOME/emulator/emulator" -avd blur34 -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -memory 3072 > "$RUNNER_TEMP/blur-emulator.log" 2>&1 &
+          timeout 300 adb wait-for-device
+          timeout 300 bash -c 'until [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 2; done'
+          adb shell wm dismiss-keyguard
+          adb shell getprop ro.product.cpu.abilist | grep -qw arm64-v8a
+      - name: Run window, comment binding and landscape regressions
+        run: |
+          set -euo pipefail
+          adb install -r -t --abi arm64-v8a Bilibili_Innocent_Lab/app/build/outputs/apk/debug/app-debug.apk
+          adb install -r -t --abi arm64-v8a Bilibili_Innocent_Lab/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          suite=com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
+          runner=com.Bilibili_Innocent_Lab.xposedmodule.test/androidx.test.runner.AndroidJUnitRunner
+          run_suite() {
+            local name=$1 selector=$2 output="$RUNNER_TEMP/$1.txt"
+            timeout 180 adb shell am instrument -w -r -e class "$selector" "$runner" | tee "$output"
+            grep -Eq 'OK \([1-9][0-9]* tests?\)' "$output"
+            if grep -Eq 'INSTRUMENTATION_STATUS_CODE: -|FAILURES!!!|INSTRUMENTATION_FAILED' "$output"; then return 1; fi
+            echo "### $name" >> "$GITHUB_STEP_SUMMARY"
+            grep -E 'OK \([1-9][0-9]* tests?\)|INSTRUMENTATION_STATUS: hostWindowBlur' "$output" >> "$GITHUB_STEP_SUMMARY"
+          }
+          # The emulator is private to this job. The system may decline to enable blur on its renderer.
+          adb shell wm disable-blur 0
+          run_suite Window "$suite.HostWindowBlurInstrumentedTest"
+          adb shell wm disable-blur 1
+          run_suite Disabled "$suite.HostWindowBlurInstrumentedTest#dialogFollowsDeviceCapabilityAndCanBeReusedAfterDismiss"
+          grep -Fq 'hostWindowBlur=systemEnabled=false' "$RUNNER_TEMP/Disabled.txt"
+          run_suite Comments "$suite.CommentBindingViewsInstrumentedTest"
+          run_suite Landscape "$suite.PlayerLandscapeElementsViewFilterInstrumentedTest"
+        shell: bash
+      - if: always()
+        run: adb emu kill || true
