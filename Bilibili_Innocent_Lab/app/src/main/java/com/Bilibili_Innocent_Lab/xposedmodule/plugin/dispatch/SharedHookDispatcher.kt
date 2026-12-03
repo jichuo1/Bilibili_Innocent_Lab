@@ -9,7 +9,7 @@ import com.bilab.plugin.api.spi.HookHandle
 import com.bilab.plugin.api.spi.ResolvedMemberRef
 import java.lang.reflect.Constructor
 import java.lang.reflect.Executable
-import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
@@ -85,32 +85,36 @@ internal class SharedHookDispatcher(
     )
 
     private class MemberSlot(
-        val memberKey: String,
+        val member: Executable,
         val subscribers: ArrayList<Subscriber> = ArrayList(),
         var physicalHandle: PhysicalHookHandle? = null
     ) {
+        // An empty in-flight slot stays indexed until installation ends: an owner may be
+        // revoked while a new owner is subscribing to this same Executable.
+        var installingThread: Thread? = Thread.currentThread()
+        val installation = CompletableFuture<Throwable?>()
+
         @Volatile
         var snapshot: Array<Subscriber> = EMPTY_SUBSCRIBERS
 
         fun refreshSnapshotLocked() {
-            snapshot = if (subscribers.isEmpty()) EMPTY_SUBSCRIBERS else subscribers.toTypedArray()
+            snapshot = if (physicalHandle == null || subscribers.isEmpty()) EMPTY_SUBSCRIBERS else subscribers.toTypedArray()
         }
     }
 
     private val lock = Any()
     private val nextSequence = AtomicLong(1L)
-    private val slotsByMemberKey = ConcurrentHashMap<String, MemberSlot>()
+    private val slots = HashMap<Executable, MemberSlot>()
 
-    fun physicalHookCount(): Int = synchronized(lock) { slotsByMemberKey.size }
+    fun physicalHookCount(): Int = synchronized(lock) { slots.size }
 
     fun subscriberCount(member: Executable): Int = synchronized(lock) {
-        slotsByMemberKey[memberKeyOf(member)]?.subscribers?.size ?: 0
+        slots[member]?.subscribers?.size ?: 0
     }
 
     fun subscribe(request: HookSubscriptionRequest): SharedHookSubscribeResult {
         require(request.subscriptionId.isNotBlank()) { "subscriptionId must not be blank" }
         require(request.ownerId.isNotBlank()) { "ownerId must not be blank" }
-        val key = memberKeyOf(request.member)
         val memberRef = publicMemberRef(request.member)
         val sub = Subscriber(
             sequence = nextSequence.getAndIncrement(),
@@ -118,82 +122,79 @@ internal class SharedHookDispatcher(
             memberRef = memberRef
         )
 
-        var handleToInstallSlot: MemberSlot? = null
-        synchronized(lock) {
-            val slot = slotsByMemberKey.getOrPut(key) { MemberSlot(key) }
-            val conflictReason = checkWriteConflictLocked(slot, request)
-            if (conflictReason != null) {
-                if (slot.subscribers.isEmpty() && slot.physicalHandle == null) {
-                    slotsByMemberKey.remove(key)
-                }
-                return SharedHookSubscribeResult.Rejected(
-                    reason = PluginCapabilityFailureReason.POINT_BUSY,
-                    detail = conflictReason
-                )
+        var installer = false
+        val slot = synchronized(lock) {
+            val current = slots.getOrPut(request.member) {
+                installer = true
+                MemberSlot(request.member)
             }
-            slot.subscribers += sub
-            slot.subscribers.sortWith(compareByDescending<Subscriber> { it.request.priority }.thenBy { it.sequence })
-            slot.refreshSnapshotLocked()
-            if (slot.physicalHandle == null) {
-                handleToInstallSlot = slot
+            if (!installer && current.installingThread === Thread.currentThread()) {
+                return SharedHookSubscribeResult.Rejected(PluginCapabilityFailureReason.POINT_BUSY,
+                    "Reentrant subscription during physical installation")
             }
+            val conflict = checkWriteConflictLocked(current, request)
+            if (conflict != null) {
+                return SharedHookSubscribeResult.Rejected(PluginCapabilityFailureReason.POINT_BUSY, conflict)
+            }
+            current.subscribers += sub
+            current.subscribers.sortWith(compareByDescending<Subscriber> { it.request.priority }.thenBy { it.sequence })
+            current.refreshSnapshotLocked()
+            current
         }
 
-        val slotNeedingHook = handleToInstallSlot
-        if (slotNeedingHook != null) {
-            val installedHandle = runCatching {
-                physicalInstaller.install(
-                    member = request.member,
-                    onBefore = { frame -> dispatchBefore(slotNeedingHook, key, frame) },
-                    onAfter = { frame -> dispatchAfter(slotNeedingHook, key, frame) }
-                )
-            }.getOrElse { err ->
-                synchronized(lock) {
-                    slotNeedingHook.subscribers.remove(sub)
-                    slotNeedingHook.refreshSnapshotLocked()
-                    if (slotNeedingHook.subscribers.isEmpty() && slotNeedingHook.physicalHandle == null) {
-                        slotsByMemberKey.remove(key)
-                    }
-                }
-                throw err
-            }
-            synchronized(lock) {
-                if (slotNeedingHook.subscribers.isEmpty()) {
-                    slotsByMemberKey.remove(key)
-                    runCatching { installedHandle.unhook() }
-                    return SharedHookSubscribeResult.Rejected(
-                        reason = PluginCapabilityFailureReason.DISABLED,
-                        detail = "Subscription closed during installation"
-                    )
-                }
-                if (slotNeedingHook.physicalHandle == null) {
-                    slotNeedingHook.physicalHandle = installedHandle
-                } else {
-                    runCatching { installedHandle.unhook() }
-                }
-            }
+        if (installer) installPhysical(slot)
+        slot.installation.join()?.let { throw it }
+        if (sub.closed.get()) {
+            return SharedHookSubscribeResult.Rejected(PluginCapabilityFailureReason.DISABLED,
+                "Subscription closed during installation")
         }
-
         val handle = object : HookHandle {
             override val hookId: String = request.subscriptionId
             override val isActive: Boolean
                 get() = !sub.closed.get() && (request.securityGate?.invoke() ?: true)
 
             override fun close() {
-                removeSubscriber(key, sub)
+                removeSubscriber(sub)
             }
         }
         return SharedHookSubscribeResult.Subscribed(handle)
+    }
+
+    private fun installPhysical(slot: MemberSlot) {
+        val installed = try {
+            physicalInstaller.install(slot.member, { dispatchBefore(slot, it) }, { dispatchAfter(slot, it) })
+        } catch (failure: Throwable) {
+            synchronized(lock) {
+                slot.installingThread = null
+                slot.subscribers.forEach { it.closed.set(true) }
+                slot.subscribers.clear()
+                slots.remove(slot.member, slot)
+            }
+            slot.installation.complete(failure)
+            throw failure
+        }
+        val unused = synchronized(lock) {
+            slot.installingThread = null
+            if (slot.subscribers.isEmpty()) {
+                slots.remove(slot.member, slot)
+                true
+            } else {
+                slot.physicalHandle = installed
+                slot.refreshSnapshotLocked()
+                false
+            }
+        }
+        slot.installation.complete(null)
+        if (unused) runCatching { installed.unhook() }
     }
 
     fun unsubscribeOwner(ownerId: String): Int {
         val toUnhook = ArrayList<PhysicalHookHandle>()
         var removedCount = 0
         synchronized(lock) {
-            val slotIter = slotsByMemberKey.entries.iterator()
+            val slotIter = slots.values.iterator()
             while (slotIter.hasNext()) {
-                val entry = slotIter.next()
-                val slot = entry.value
+                val slot = slotIter.next()
                 val subIter = slot.subscribers.iterator()
                 while (subIter.hasNext()) {
                     val sub = subIter.next()
@@ -207,7 +208,7 @@ internal class SharedHookDispatcher(
                     slot.refreshSnapshotLocked()
                     slot.physicalHandle?.let(toUnhook::add)
                     slot.physicalHandle = null
-                    slotIter.remove()
+                    if (slot.installingThread == null) slotIter.remove()
                 } else {
                     slot.refreshSnapshotLocked()
                 }
@@ -225,10 +226,10 @@ internal class SharedHookDispatcher(
             it.request.accessMode == PluginCapabilityAccessMode.EXCLUSIVE
         }
         if (existingExclusive != null) {
-            return "Exclusive subscriber '${existingExclusive.request.ownerId}' already owns ${slot.memberKey}"
+            return "Exclusive subscriber '${existingExclusive.request.ownerId}' already owns ${memberKeyOf(slot.member)}"
         }
         if (incoming.accessMode == PluginCapabilityAccessMode.EXCLUSIVE) {
-            return "Cannot grant EXCLUSIVE access while ${slot.subscribers.size} subscriber(s) are active on ${slot.memberKey}"
+            return "Cannot grant EXCLUSIVE access while ${slot.subscribers.size} subscriber(s) are active on ${memberKeyOf(slot.member)}"
         }
         if (incoming.accessMode == PluginCapabilityAccessMode.OBSERVE) {
             return null
@@ -236,12 +237,12 @@ internal class SharedHookDispatcher(
         val existingWriters = slot.subscribers.filter { it.request.accessMode == PluginCapabilityAccessMode.WRITE }
         if (existingWriters.isEmpty()) return null
         if (!incoming.allowOrderedWriteChain || existingWriters.any { !it.request.allowOrderedWriteChain }) {
-            return "Single-writer conflict with existing writer '${existingWriters.first().request.ownerId}' on ${slot.memberKey}"
+            return "Single-writer conflict with existing writer '${existingWriters.first().request.ownerId}' on ${memberKeyOf(slot.member)}"
         }
         return null
     }
 
-    private fun dispatchBefore(slot: MemberSlot, memberKey: String, frame: PhysicalHookFrame) {
+    private fun dispatchBefore(slot: MemberSlot, frame: PhysicalHookFrame) {
         val snapshot = slot.snapshot
         if (snapshot.isEmpty()) return
         for (sub in snapshot) {
@@ -263,7 +264,7 @@ internal class SharedHookDispatcher(
             } catch (err: Throwable) {
                 if (err is VirtualMachineError) throw err
                 callbackOk = false
-                handleSubscriberFault(memberKey, sub, err)
+                handleSubscriberFault(sub, err)
             }
             if (!callbackOk || !isSubPermitted(sub)) {
                 // 已异常隔离或中途触发撤销：严禁写入任何参数或返回值篡改。
@@ -282,34 +283,21 @@ internal class SharedHookDispatcher(
         }
     }
 
-    private fun dispatchAfter(slot: MemberSlot, memberKey: String, frame: PhysicalHookFrame) {
+    private fun dispatchAfter(slot: MemberSlot, frame: PhysicalHookFrame) {
         val snapshot = slot.snapshot
         if (snapshot.isEmpty()) return
         for (sub in snapshot) {
+            // Only subscribers admitted in this invocation's before phase own an after context.
+            val ctx = frame.getExtra(sub.extraKey) as? HostHookCallbackContext ?: continue
             if (!isSubPermitted(sub)) continue
-            val existingCtx = frame.getExtra(sub.extraKey) as? HostHookCallbackContext
-            val ctx = if (existingCtx != null) {
-                existingCtx.syncAfter(frame.resultOrNull(), hasThrowable = frame.hasFailure)
-                existingCtx
-            } else {
-                val argCount = frame.argCount
-                val argArr = if (argCount == 0) EMPTY_ARGS else Array(argCount) { idx -> frame.argOrNull(idx) }
-                HostHookCallbackContext(
-                    member = sub.memberRef,
-                    thisObject = frame.thisObject,
-                    args = argArr,
-                    initialResult = if (frame.hasResult()) frame.resultOrNull() else null,
-                    initialHasResult = frame.hasResult(),
-                    hasFailure = frame.hasFailure
-                )
-            }
+            ctx.syncAfter(frame.resultOrNull(), hasThrowable = frame.hasFailure)
             var callbackOk = true
             try {
                 sub.request.onAfter(ctx)
             } catch (err: Throwable) {
                 if (err is VirtualMachineError) throw err
                 callbackOk = false
-                handleSubscriberFault(memberKey, sub, err)
+                handleSubscriberFault(sub, err)
             }
             if (!callbackOk || !isSubPermitted(sub)) {
                 continue
@@ -320,24 +308,24 @@ internal class SharedHookDispatcher(
         }
     }
 
-    private fun handleSubscriberFault(memberKey: String, sub: Subscriber, err: Throwable) {
+    private fun handleSubscriberFault(sub: Subscriber, err: Throwable) {
         if (sub.request.kind == HookSubscriberKind.PLUGIN) {
-            removeSubscriber(memberKey, sub)
+            removeSubscriber(sub)
         }
         runCatching { sub.request.onFault?.invoke(err) }
     }
 
-    private fun removeSubscriber(memberKey: String, sub: Subscriber) {
+    private fun removeSubscriber(sub: Subscriber) {
         if (!sub.closed.compareAndSet(false, true)) return
         var handleToUnhook: PhysicalHookHandle? = null
         synchronized(lock) {
-            val slot = slotsByMemberKey[memberKey] ?: return
-            slot.subscribers.remove(sub)
+            val slot = slots[sub.request.member] ?: return
+            if (!slot.subscribers.remove(sub)) return
             slot.refreshSnapshotLocked()
             if (slot.subscribers.isEmpty()) {
                 handleToUnhook = slot.physicalHandle
                 slot.physicalHandle = null
-                slotsByMemberKey.remove(memberKey)
+                if (slot.installingThread == null) slots.remove(slot.member, slot)
             }
         }
         handleToUnhook?.let { runCatching { it.unhook() } }

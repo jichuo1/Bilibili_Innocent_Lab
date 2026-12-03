@@ -66,6 +66,7 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 
@@ -476,7 +477,7 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
     private val revocationCoordinator: RuntimeRevocationCoordinator? = null,
     private val sharedHookDispatcher: SharedHookDispatcher? = null,
     private val suppressionRegistry: FeatureSuppressionRegistry? = null,
-    private val hostPoints: HostPointSnapshot = HostPointSnapshot()
+    private val hostPointSnapshots: AtomicReference<HostPointSnapshot> = AtomicReference(HostPointSnapshot())
 ) {
     private class ActiveRecord(
         val pluginId: String,
@@ -1353,7 +1354,10 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
                 return manifest.requires.mapNotNull { HostCapabilityCatalog.spec(it.capabilityId)?.descriptor }
             }
 
-            override fun prepare(capabilityId: String): CapabilityPrepareResult {
+            override fun prepare(capabilityId: String): CapabilityPrepareResult =
+                prepare(capabilityId, hostPointSnapshots.get())
+
+            private fun prepare(capabilityId: String, hostPoints: HostPointSnapshot): CapabilityPrepareResult {
                 if (!sessionSecurityGate()) {
                     return CapabilityPrepareResult.Failed(PluginCapabilityFailureReason.QUARANTINED, "Session inactive or revoked")
                 }
@@ -1388,7 +1392,9 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
                 capabilityId: String,
                 accessMode: PluginCapabilityAccessMode
             ): CapabilityAcquireResult {
-                val prepared = prepare(capabilityId)
+                // Validate and issue all references for one lease against the same adaptation.
+                val hostPoints = hostPointSnapshots.get()
+                val prepared = prepare(capabilityId, hostPoints)
                 if (prepared is CapabilityPrepareResult.Failed) return CapabilityAcquireResult.Failed(prepared.reason, prepared.detail)
                 if (prepared !is CapabilityPrepareResult.Ready) return CapabilityAcquireResult.Failed(
                     PluginCapabilityFailureReason.PREPARING, "Capability is being prepared"

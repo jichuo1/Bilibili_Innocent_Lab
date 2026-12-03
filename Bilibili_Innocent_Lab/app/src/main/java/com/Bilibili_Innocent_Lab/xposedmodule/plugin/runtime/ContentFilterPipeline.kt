@@ -33,9 +33,14 @@ internal class ContentFilterPipeline(
         val onFault: ((Throwable) -> Unit)?
     )
 
+    // Only the detached identity escapes into host list memoization. A stale memo must never
+    // pin a filter, its callback captures, or its plugin ClassLoader.
+    private class ContentSnapshot(val entries: Array<ContentFilterEntry>, val revision: Any = Any())
+
     private class DanmakuSnapshot(
         val entries: Array<DanmakuFilterEntry>,
-        val filters: List<DanmakuBatchFilter>
+        val filters: List<DanmakuBatchFilter>,
+        val revision: Any = Any()
     )
 
     private val snapshotLock = Any()
@@ -43,7 +48,7 @@ internal class ContentFilterPipeline(
     private val danmakuEntries = ArrayList<DanmakuFilterEntry>()
 
     @Volatile
-    private var contentSnapshot: Array<ContentFilterEntry> = EMPTY_CONTENT_ENTRIES
+    private var contentSnapshot = EMPTY_CONTENT_SNAPSHOT
 
     @Volatile
     private var danmakuSnapshot = EMPTY_DANMAKU_SNAPSHOT
@@ -116,33 +121,33 @@ internal class ContentFilterPipeline(
         synchronized(snapshotLock) {
             contentEntries.clear()
             danmakuEntries.clear()
-            contentSnapshot = EMPTY_CONTENT_ENTRIES
+            contentSnapshot = EMPTY_CONTENT_SNAPSHOT
             danmakuSnapshot = EMPTY_DANMAKU_SNAPSHOT
         }
     }
 
-    fun hasContentFilters(): Boolean = contentSnapshot.isNotEmpty()
+    fun hasContentFilters(): Boolean = contentSnapshot.entries.isNotEmpty()
 
     fun hasDanmakuFilters(): Boolean = danmakuSnapshot.entries.isNotEmpty()
 
-    fun contentFilterCount(): Int = contentSnapshot.size
+    fun contentFilterCount(): Int = contentSnapshot.entries.size
 
     /**
-     * 不可变内容过滤快照引用令牌：每次增删/替换插件过滤器都会生成新数组实例，
+     * 不可变内容过滤快照引用令牌：每次增删/替换插件过滤器都会发布新的快照身份，
      * 供原生列表记忆缓存（[com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FilteredListMemo] 等）
      * 以零装箱引用判等精准失效，避免“总数未变但过滤器已替换”时的陈旧命中。
      */
-    fun contentRevisionToken(): Any = contentSnapshot
+    fun contentRevisionToken(): Any = contentSnapshot.revision
 
     fun danmakuFilterCount(): Int = danmakuSnapshot.entries.size
 
     /** 不可变弹幕过滤快照引用令牌：变更即更换新实例。 */
-    fun danmakuRevisionToken(): Any = danmakuSnapshot
+    fun danmakuRevisionToken(): Any = danmakuSnapshot.revision
 
     fun danmakuFiltersSnapshot(): List<DanmakuBatchFilter> = danmakuSnapshot.filters
 
     fun shouldDropFeedCard(card: FeedCardView): Boolean {
-        val entries = contentSnapshot
+        val entries = contentSnapshot.entries
         if (entries.isEmpty()) return false
         for (entry in entries) {
             val decision = runCatching {
@@ -157,7 +162,7 @@ internal class ContentFilterPipeline(
     }
 
     fun shouldDropComment(comment: CommentView): Boolean {
-        val entries = contentSnapshot
+        val entries = contentSnapshot.entries
         if (entries.isEmpty()) return false
         for (entry in entries) {
             val decision = runCatching {
@@ -172,7 +177,7 @@ internal class ContentFilterPipeline(
     }
 
     fun shouldDropDynamic(item: DynamicItemView): Boolean {
-        val entries = contentSnapshot
+        val entries = contentSnapshot.entries
         if (entries.isEmpty()) return false
         for (entry in entries) {
             val decision = runCatching {
@@ -250,9 +255,9 @@ internal class ContentFilterPipeline(
 
     private fun refreshContentSnapshotLocked() {
         contentSnapshot = if (contentEntries.isEmpty()) {
-            EMPTY_CONTENT_ENTRIES
+            EMPTY_CONTENT_SNAPSHOT
         } else {
-            contentEntries.toTypedArray()
+            ContentSnapshot(contentEntries.toTypedArray())
         }
     }
 
@@ -308,7 +313,7 @@ internal class ContentFilterPipeline(
         private const val SURFACE_DYNAMIC = "dynamic"
         private const val SURFACE_DANMAKU = "danmaku"
 
-        private val EMPTY_CONTENT_ENTRIES = emptyArray<ContentFilterEntry>()
+        private val EMPTY_CONTENT_SNAPSHOT = ContentSnapshot(emptyArray())
         private val EMPTY_DANMAKU_SNAPSHOT = DanmakuSnapshot(emptyArray(), emptyList())
     }
 }

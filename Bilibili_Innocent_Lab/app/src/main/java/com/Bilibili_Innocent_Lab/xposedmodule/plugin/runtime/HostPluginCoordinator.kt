@@ -70,7 +70,7 @@ internal class HostPluginCoordinator {
     fun prepareContentPipeline(): ContentFilterPipeline? = session.get()?.takeIf { it.isMainProcess }?.pipeline
 
     fun onHostAdaptation(result: VersionAdapter.AdaptResult?) {
-        session.get()?.adaptation = result
+        session.get()?.publishHostPoints(result)
     }
 
     fun featureSuppressionRegistry(): FeatureSuppressionRegistry? = session.get()?.suppressionRegistry
@@ -99,10 +99,14 @@ internal class HostPluginCoordinator {
         val isMainProcess = processName == targetPackage
         val pipeline by lazy { ContentFilterPipeline() }
         val suppressionRegistry = FeatureSuppressionRegistry()
-        @Volatile var adaptation: VersionAdapter.AdaptResult? = null
+        private val hostPointSnapshots = AtomicReference(HostPointSnapshot())
         @Volatile var runtime: TierCPluginRuntime? = null
             private set
         private val started = AtomicBoolean(false)
+
+        fun publishHostPoints(result: VersionAdapter.AdaptResult?) {
+            hostPointSnapshots.set(HostPointSnapshot.fromAdaptation(result, hostClassLoader))
+        }
 
         fun start(context: Context) {
             if (!started.compareAndSet(false, true)) return
@@ -211,7 +215,7 @@ internal class HostPluginCoordinator {
                 revocationCoordinator = revocationCoordinator,
                 sharedHookDispatcher = sharedDispatcher,
                 suppressionRegistry = suppressionRegistry,
-                hostPoints = HostPointSnapshot.fromAdaptation(adaptation, hostClassLoader)
+                hostPointSnapshots = hostPointSnapshots
             )
             FreeCopyRuntimeConfig.coreSuppressionChecker =
                 suppressionRegistry::isSuppressed

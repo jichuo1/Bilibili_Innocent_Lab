@@ -62,6 +62,26 @@ class PluginCapabilitySnapshotTest {
         assertTrue(pipeline.danmakuFiltersSnapshot().isEmpty())
     }
 
+    @Test
+    fun cachedRevisionIdentitiesDoNotOwnPluginCallbacks() {
+        val pipeline = ContentFilterPipeline()
+        val extension = object : com.bilab.plugin.api.spi.ContentFilterExtension {}
+        pipeline.registerContentFilter("first", extension)
+        pipeline.registerDanmakuBatchFilter("first", recolor(1))
+        val contentToken = pipeline.contentRevisionToken()
+        val danmakuToken = pipeline.danmakuRevisionToken()
+        // The memo owner can retain these exact tokens indefinitely without pinning a removed plugin.
+        assertEquals(Any::class.java, contentToken.javaClass)
+        assertEquals(Any::class.java, danmakuToken.javaClass)
+        assertTrue(contentToken === pipeline.contentRevisionToken())
+        assertTrue(danmakuToken === pipeline.danmakuRevisionToken())
+        pipeline.unregisterPlugin("first")
+        pipeline.registerContentFilter("second", extension)
+        pipeline.registerDanmakuBatchFilter("second", recolor(2))
+        assertFalse(contentToken === pipeline.contentRevisionToken())
+        assertFalse(danmakuToken === pipeline.danmakuRevisionToken())
+    }
+
     private fun recolor(color: Int) = object : DanmakuBatchFilter {
         override fun filterBatch(view: DanmakuBatchView, actionsOut: ByteArray, colorsOut: IntArray): Boolean {
             actionsOut[0] = DanmakuBatchFilter.ACTION_RECOLOR

@@ -38,8 +38,12 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.lang.reflect.Executable
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 class PluginWave2CapabilityAndDispatcherTest {
 
@@ -487,12 +491,13 @@ class PluginWave2CapabilityAndDispatcherTest {
                 "detail.relate.item" to observeMethod
             )
         )
+        val published = AtomicReference(HostPointSnapshot())
         val runtime = com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.TierCPluginRuntime(
             bootLedger = com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginBootLedger(
                 com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.InMemoryBootLedgerStore()
             ),
             sharedHookDispatcher = dispatcher,
-            hostPoints = snapshot,
+            hostPointSnapshots = published,
             classLoaderFactory = { manifest, _, parent -> Wave2IsolatedLoader(manifest.entryClass!!, parent) }
         )
         val manifest = com.bilab.plugin.api.model.PluginManifest(
@@ -523,6 +528,11 @@ class PluginWave2CapabilityAndDispatcherTest {
         )
         assertNotNull(loaded)
         val registrar = loaded!!.hostContext.hookRegistrar!!
+
+        val client = loaded.hostContext.capabilityClient
+        assertTrue(client.prepare("host.detail.relate.observe") is com.bilab.plugin.api.model.CapabilityPrepareResult.Failed)
+        published.set(snapshot)
+        assertTrue(client.prepare("host.detail.relate.observe") is com.bilab.plugin.api.model.CapabilityPrepareResult.Ready)
 
         val writeAcquire = loaded.hostContext.capabilityClient.acquire(
             "host.danmaku.batch",
@@ -574,6 +584,8 @@ class PluginWave2CapabilityAndDispatcherTest {
             "host.detail.relate.observe",
             PluginCapabilityAccessMode.OBSERVE
         ) as com.bilab.plugin.api.model.CapabilityAcquireResult.Acquired
+        published.set(HostPointSnapshot())
+        assertTrue(client.prepare("host.detail.relate.observe") is com.bilab.plugin.api.model.CapabilityPrepareResult.Failed)
         val obsRef = obsAcquire.handle.resolvedPoint("detail.relate.item")!!
         assertFalse(registrar.registerReplaceConstant("r1", obsRef, 99).isActive)
         assertThrows(IllegalArgumentException::class.java) {
@@ -663,6 +675,91 @@ class PluginWave2CapabilityAndDispatcherTest {
             }
             return super.loadClass(name, resolve)
         }
+    }
+
+    @Test
+    fun revokedFirstSubscriberAndItsReplacementShareOnePendingInstall() {
+        val installing = CountDownLatch(1)
+        val finish = CountDownLatch(1)
+        val installs = AtomicInteger()
+        val releases = AtomicInteger()
+        val target = DispatcherSampleTarget::class.java.getDeclaredMethod("handleItem", String::class.java)
+        val dispatcher = SharedHookDispatcher(PhysicalHookInstaller { _, _, _ ->
+            installs.incrementAndGet()
+            installing.countDown()
+            check(finish.await(10, TimeUnit.SECONDS))
+            object : PhysicalHookHandle { override fun unhook() { releases.incrementAndGet() } }
+        })
+        fun request(id: String) = HookSubscriptionRequest(id, id, HookSubscriberKind.PLUGIN, "point", target)
+        val workers = Executors.newFixedThreadPool(2)
+        try {
+            val first = workers.submit<SharedHookSubscribeResult> { dispatcher.subscribe(request("first")) }
+            assertTrue(installing.await(10, TimeUnit.SECONDS))
+            assertEquals(1, dispatcher.unsubscribeOwner("first"))
+            val second = workers.submit<SharedHookSubscribeResult> { dispatcher.subscribe(request("next")) }
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+            while (dispatcher.subscriberCount(target) == 0 && System.nanoTime() < deadline) Thread.yield()
+            assertEquals(1, dispatcher.subscriberCount(target))
+            finish.countDown()
+            assertTrue(first.get(10, TimeUnit.SECONDS) is SharedHookSubscribeResult.Rejected)
+            val active = (second.get(10, TimeUnit.SECONDS) as SharedHookSubscribeResult.Subscribed).handle
+            assertEquals(1, installs.get())
+            assertTrue(active.isActive)
+            assertEquals(1, dispatcher.subscriberCount(target))
+            active.close()
+            assertEquals(1, releases.get())
+            assertEquals(0, dispatcher.physicalHookCount())
+        } finally {
+            finish.countDown()
+            workers.shutdownNow()
+        }
+    }
+
+    @Test
+    fun failedPhysicalInstallationLeavesNoSlotAndCanBeRetried() {
+        val target = DispatcherSampleTarget::class.java.getDeclaredMethod("observeMine", Int::class.javaPrimitiveType)
+        val request = HookSubscriptionRequest("plugin.id", "plugin.id", HookSubscriberKind.PLUGIN, "point", target)
+        val attempts = AtomicInteger()
+        lateinit var dispatcher: SharedHookDispatcher
+        dispatcher = SharedHookDispatcher(PhysicalHookInstaller { _, _, _ ->
+            if (attempts.incrementAndGet() == 1) {
+                val reentrant = dispatcher.subscribe(request) as SharedHookSubscribeResult.Rejected
+                assertEquals(PluginCapabilityFailureReason.POINT_BUSY, reentrant.reason)
+                error("installation failed")
+            }
+            object : PhysicalHookHandle { override fun unhook() = Unit }
+        })
+        assertThrows(IllegalStateException::class.java) { dispatcher.subscribe(request) }
+        assertEquals(0, dispatcher.physicalHookCount())
+        val handle = (dispatcher.subscribe(request) as SharedHookSubscribeResult.Subscribed).handle
+        assertTrue(handle.isActive)
+        handle.close()
+        assertEquals(2, attempts.get())
+    }
+
+    @Test
+    fun aNewSubscriberDoesNotReceiveTheAfterPhaseOfAnOlderCall() {
+        lateinit var before: (PhysicalHookFrame) -> Unit
+        lateinit var after: (PhysicalHookFrame) -> Unit
+        val dispatcher = SharedHookDispatcher(PhysicalHookInstaller { _, b, a ->
+            before = b
+            after = a
+            object : PhysicalHookHandle { override fun unhook() = Unit }
+        })
+        val target = DispatcherSampleTarget::class.java.getDeclaredMethod("observeMine", Int::class.javaPrimitiveType)
+        val received = mutableListOf<String>()
+        fun subscribe(id: String) = dispatcher.subscribe(HookSubscriptionRequest(id, id, HookSubscriberKind.PLUGIN,
+            "point", target, onAfter = { received += id }))
+        subscribe("first")
+        val inFlight = FakePhysicalFrame(arrayOf(1))
+        before(inFlight)
+        subscribe("late")
+        after(inFlight)
+        assertEquals(listOf("first"), received)
+        val next = FakePhysicalFrame(arrayOf(2))
+        before(next)
+        after(next)
+        assertEquals(listOf("first", "first", "late"), received)
     }
 
     private class FakePhysicalFrame(
