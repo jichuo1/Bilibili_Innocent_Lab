@@ -182,7 +182,9 @@ class ElasticInteractionWiringContractTest {
             "SettingsBackupActivity",
             "PluginManagerActivity",
             "PluginGroupManagementActivity",
-            "PluginPermissionCenterActivity"
+            "PluginPermissionCenterActivity",
+            "PluginPermissionCategoryActivity",
+            "PluginPermissionDetailActivity"
         )) {
             val code = SourceContract.read("ui/activity/$page.kt")
             assertTrue(
@@ -218,23 +220,57 @@ class ElasticInteractionWiringContractTest {
             assertTrue("$path misses rounded RippleDrawable outline", code.contains("override fun getOutline(outline: Outline)"))
         }
 
+        for (page in listOf(
+            "PluginManagerActivity",
+            "PluginGroupManagementActivity",
+            "PluginPermissionCenterActivity",
+            "PluginPermissionCategoryActivity",
+            "PluginPermissionDetailActivity"
+        )) {
+            val code = SourceContract.read("ui/activity/$page.kt")
+            val toolbar = KotlinSourceScanner.functions(code, "buildToolbar").single()
+            assertTrue("$page toolbar must disable clipChildren for elastic back/action buttons", toolbar.contains("clipChildren = false"))
+            assertTrue("$page toolbar must disable clipToPadding for elastic back/action buttons", toolbar.contains("clipToPadding = false"))
+        }
+
         val pluginUi = SourceContract.read("plugin/ui/PluginManagementDialogController.kt")
         val quarantine = KotlinSourceScanner.functions(pluginUi, "buildQuarantineSection").single()
         assertTrue("Quarantine accordion must use ExpandingSkinCard", quarantine.contains("ExpandingSkinCard(activity)"))
+        assertTrue("Quarantine accordion must configure ExpandingSkinCard via setCardSurface", quarantine.contains("setCardSurface(activity, host.monetColors.surfaceVariant, 15f)"))
+        assertTrue("Quarantine accordion must support passive elastic drag and glow", quarantine.contains("enablePassiveElasticCard(this, 15f)"))
         assertTrue("Quarantine accordion must use ic_chevron_down vector", quarantine.contains("R.drawable.ic_chevron_down"))
+        val noticeBanner = KotlinSourceScanner.functions(pluginUi, "buildNoticeBanner").single()
+        assertTrue("Plugin manager notice banners must support passive elastic drag and glow", noticeBanner.contains("enablePassiveElasticCard(this, 12f)"))
         val declarative = KotlinSourceScanner.functions(pluginUi, "renderDeclarativeControl").single()
         assertTrue("Plugin settings slider must use LumenSlider", declarative.contains("LumenSlider(activity)"))
         assertFalse("Plugin settings slider must not regress to raw SeekBar", declarative.contains("SeekBar(activity)"))
 
         val groupRows = SourceContract.read("plugin/ui/PluginGroupManagerRows.kt")
         assertTrue("Group accordion must use ExpandingSkinCard", groupRows.contains("ExpandingSkinCard(activity)"))
+        assertTrue("Group accordion must configure ExpandingSkinCard via setCardSurface", groupRows.contains("setCardSurface(activity, surfaceColor, cornerRadiusDp)"))
+        assertTrue("Group accordion must support passive elastic drag and glow", groupRows.contains("enablePassiveElasticCard(this, cornerRadiusDp)"))
         assertTrue("Group accordion must use ic_chevron_down vector", groupRows.contains("R.drawable.ic_chevron_down"))
+
+        val groupInstall = SourceContract.read("plugin/ui/PluginGroupInstallDialog.kt")
+        assertTrue("Group install review cards must disable clipToPadding", groupInstall.contains("clipToPadding = false"))
+        assertTrue("Group install review cards must support passive elastic drag and glow", groupInstall.contains("enablePassiveElasticCard(this, 15f)"))
+
+        val previewNotice = KotlinSourceScanner.functions(
+            SourceContract.read("plugin/ui/PluginInstallPreviewDialog.kt"),
+            "noticeBanner"
+        ).single()
+        assertTrue("Plugin install preview notice banners must support passive elastic drag and glow", previewNotice.contains("enablePassiveElasticCard(this, 12f)"))
 
         val permCenter = SourceContract.read("plugin/ui/PluginPermissionCenter.kt")
         assertTrue("Permission center overview must use LumenSlidingSelection", permCenter.contains("createSkinSlidingSelection("))
+        val permNotice = KotlinSourceScanner.functions(permCenter, "addNoticeBanner").single()
+        assertTrue("Permission center notice banners must support passive elastic drag and glow", permNotice.contains("enablePassiveElasticCard(this, 12f)"))
 
         val groupPage = SourceContract.read("plugin/ui/PluginGroupManagementPage.kt")
         assertTrue("Group reorder must use LumenReorderCallback", groupPage.contains("LumenReorderCallback("))
         assertTrue("Group reorder handle must support direct drag start", groupPage.contains("dragHelper.startDrag(this)"))
+        assertTrue("Group reorder must fold own members for smooth neighbor yielding", groupPage.contains("foldMembersUnder("))
+        assertTrue("Group reorder must align moveDuration with favorites dialog", groupPage.contains("moveDuration = 240"))
+        assertTrue("Group page ungrouped header must support passive elastic drag and glow", groupPage.contains("enablePassiveElasticCard(rowView, radius)"))
     }
 }

@@ -36,7 +36,6 @@ import com.Bilibili_Innocent_Lab.xposedmodule.settings.remote.RemoteHookConfigCo
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.terms.UserTermsConsentStore
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.terms.UserTermsDecision
 import com.bilab.plugin.api.model.PluginPermission
-import com.lumen.coacervation.engine.motion.pager.LumenPagePager
 import org.hamcrest.Matcher
 import org.hamcrest.Matchers.allOf
 import org.junit.Assert.assertEquals
@@ -100,17 +99,10 @@ class PluginPermissionCenterInstrumentedTest {
                 awaitVisible(allOf(inCenter, withText(R.string.plugin_permission_not_granted)))
                 awaitVisible(allOf(inCenter, withText(fixtureName))).perform(activateControl)
                 awaitVisible(allOf(inCenter, withText(R.string.plugin_permission_authorize)))
-                scenario.recreate()
-                awaitVisible(allOf(inCenter, withText(R.string.plugin_permission_authorize)))
                 awaitVisible(withContentDescription(R.string.plugin_manager_back)).perform(activateControl)
-                awaitPageSettled(scenario)
                 awaitVisible(allOf(inCenter, withText(R.string.plugin_permission_not_granted)))
                 awaitVisible(allOf(inCenter, withText(fixtureName)))
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.BAKLAVA) {
-                    pressBack()
-                } else {
-                    scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
-                }
+                pressBack()
                 awaitVisible(allOf(inCenter, withText(R.string.plugin_permission_browse_plugin))).perform(activateControl)
                 awaitVisible(allOf(inCenter, withText(fixtureName))).perform(activateControl)
 
@@ -134,7 +126,6 @@ class PluginPermissionCenterInstrumentedTest {
                 assertEquals("", repo.currentRemoteDigest())
 
                 awaitVisible(withContentDescription(R.string.plugin_manager_back)).perform(activateControl)
-                awaitPageSettled(scenario)
                 awaitVisible(allOf(inCenter, withText(R.string.plugin_permission_browse_plugin)))
                 scenario.onActivity { activity ->
                     activity.onBackPressedDispatcher.onBackPressed()
@@ -142,6 +133,15 @@ class PluginPermissionCenterInstrumentedTest {
                 await("Permission center 3rd-level activity did not finish on back") {
                     scenario.state == androidx.lifecycle.Lifecycle.State.DESTROYED
                 }
+            }
+
+            ActivityScenario.launch<PluginPermissionDetailActivity>(
+                PluginPermissionDetailActivity.openIntent(context, fixtureId, fixtureName)
+            ).use { detailScenario ->
+                val inCenter = isDescendantOfA(withId(R.id.plugin_permission_center_content))
+                awaitVisible(allOf(inCenter, withText(R.string.plugin_permission_authorize)))
+                detailScenario.recreate()
+                awaitVisible(allOf(inCenter, withText(R.string.plugin_permission_authorize)))
             }
         } finally {
             try {
@@ -152,17 +152,6 @@ class PluginPermissionCenterInstrumentedTest {
                 restoreConsent(preferences, before)
                 assertTrue(bridge.edit().putString(digestKey, digestBefore).commit())
             }
-        }
-    }
-
-    private fun awaitPageSettled(scenario: ActivityScenario<PluginPermissionCenterActivity>) {
-        await("The permission page transition did not settle") {
-            var settled = false
-            scenario.onActivity { activity ->
-                val center = activity.findViewById<ViewGroup>(R.id.plugin_permission_center_content)
-                settled = (center.getChildAt(0) as? LumenPagePager)?.isSettled == true
-            }
-            settled
         }
     }
 

@@ -50,7 +50,9 @@ class SkinSurfaceAndMaterialWiringContractTest {
             "DiagnosticsActivity",
             "PluginManagerActivity",
             "PluginGroupManagementActivity",
-            "PluginPermissionCenterActivity"
+            "PluginPermissionCenterActivity",
+            "PluginPermissionCategoryActivity",
+            "PluginPermissionDetailActivity"
         )) {
             val hostActivity = SourceContract.read("ui/activity/$name.kt")
             assertTrue(name, hostActivity.contains("motionHost.setMotionSurfaceBackground("))

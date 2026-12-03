@@ -129,7 +129,8 @@ internal class PluginGroupInstallDialog(
             val card = column().apply {
                 val padding = dp(11)
                 setPadding(padding, padding, padding, padding)
-                background = host.skinCardBackground(host.monetColors.surfaceVariant)
+                background = host.skinCardBackground(host.monetColors.surfaceVariant, 15f)
+                activity.enablePassiveElasticCard(this, 15f)
                 addView(label(displayName, heading = true), matchWrap())
                 val details = item.preview
                 addView(label(if (details == null) activity.getString(
@@ -324,13 +325,23 @@ internal class PluginGroupInstallDialog(
         gravity = Gravity.CENTER
         minHeight = dp(48)
         setPadding(dp(8), dp(8), dp(8), dp(8))
-        isFocusable = true
+        foreground = activity.skinSelfRippleBackground(20f)
         host.skinActionButton(this, filled)
+        isClickable = true
+        isFocusable = true
         setOnClickListener { onClick() }
     }
 
-    private fun column() = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; clipChildren = false }
-    private fun row() = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; clipChildren = false }
+    private fun column() = LinearLayout(activity).apply {
+        orientation = LinearLayout.VERTICAL
+        clipChildren = false
+        clipToPadding = false
+    }
+    private fun row() = LinearLayout(activity).apply {
+        orientation = LinearLayout.HORIZONTAL
+        clipChildren = false
+        clipToPadding = false
+    }
     private fun dp(value: Int): Int = (value * density).roundToInt()
     private fun matchWrap(top: Int = 0) = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(top) }
     private fun weighted(gap: Int = 0) = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = dp(gap) }

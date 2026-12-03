@@ -4,6 +4,7 @@ import android.content.Intent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
+import com.lumen.coacervation.engine.motion.morph.toTextBounds
 import java.lang.ref.WeakReference
 import kotlin.math.abs
 
@@ -160,11 +161,11 @@ internal data class PluginManagerTransitionOrigin(
             }
             val sourceWindowGroup = sourceWindow as? ViewGroup ?: return null
             val entryBoundsInSourceWindow = entry.boundsWithin(sourceWindowGroup) ?: return null
-            val titleBoundsInSourceWindow = title.boundsWithin(sourceWindowGroup) ?: return null
+            val titleBoundsInSourceWindow = title.boundsWithin(sourceWindowGroup)?.toTextBounds(title) ?: return null
             val display = entry.display ?: return null
             return PluginManagerTransitionOrigin(
                 entryBoundsOnScreen = ContainerMorphActivityDelegate.boundsOnScreen(entry),
-                titleBoundsOnScreen = ContainerMorphActivityDelegate.boundsOnScreen(title),
+                titleBoundsOnScreen = ContainerMorphActivityDelegate.boundsOnScreen(title).toTextBounds(title),
                 entryBoundsInSourceWindow = entryBoundsInSourceWindow,
                 titleBoundsInSourceWindow = titleBoundsInSourceWindow,
                 sourceWindowBoundsOnScreen = ContainerMorphActivityDelegate.boundsOnScreen(sourceWindow),

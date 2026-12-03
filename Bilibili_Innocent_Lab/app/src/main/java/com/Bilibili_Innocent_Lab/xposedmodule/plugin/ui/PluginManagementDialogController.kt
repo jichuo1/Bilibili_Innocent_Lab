@@ -1112,6 +1112,8 @@ internal object PluginManagementDialogController {
         val headerRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            clipChildren = false
+            clipToPadding = false
         }
         val titleView = TextView(activity).apply {
             text = lang.managerTitle
@@ -1149,6 +1151,8 @@ internal object PluginManagementDialogController {
 
         val bodyContainer = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
         }
 
         val scrollMaxH = AdaptiveWindowLayout.modalScrollMaxHeightPx(
@@ -1176,6 +1180,8 @@ internal object PluginManagementDialogController {
         val buttonRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            clipChildren = false
+            clipToPadding = false
         }
         buttonRow.addView(
             modalButton(host, lang.importPackageAction, filled = false) {
@@ -1509,6 +1515,8 @@ internal object PluginManagementDialogController {
         if (state.items.isEmpty() && state.orphanRuntimeEntries.isEmpty() && (quarantineRows == null || state.groups.isEmpty())) {
             val emptyCard = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
+                clipChildren = false
+                clipToPadding = false
                 val p = (16 * density).toInt()
                 setPadding(p, p, p, p)
                 background = host.skinCardBackground(host.monetColors.surfaceVariant, 15f)
@@ -1602,6 +1610,8 @@ internal object PluginManagementDialogController {
 
         val catalogContainer = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
         }
         if (session != null && session.generation == generation) {
             session.catalogContainerRef = WeakReference(catalogContainer)
@@ -1760,7 +1770,8 @@ internal object PluginManagementDialogController {
             orientation = LinearLayout.VERTICAL
             clipChildren = false
             clipToPadding = false
-            background = host.skinCardBackground(host.monetColors.surfaceVariant, 15f)
+            setCardSurface(activity, host.monetColors.surfaceVariant, 15f)
+            activity.enablePassiveElasticCard(this, 15f)
         }
         lateinit var expansion: SectionExpansionController
         val chevron = ImageView(activity).apply {
@@ -1775,6 +1786,8 @@ internal object PluginManagementDialogController {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = dp(54)
+            clipChildren = false
+            clipToPadding = false
             setPaddingRelative(dp(16), dp(12), dp(16), dp(12))
             foreground = activity.skinSelfRippleBackground(15f)
             isClickable = true
@@ -1878,9 +1891,13 @@ internal object PluginManagementDialogController {
             val headerRow = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
+                clipChildren = false
+                clipToPadding = false
             }
             val titleCol = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
+                clipChildren = false
+                clipToPadding = false
             }
             if (!nameInHeader) titleCol.addView(TextView(activity).apply {
                 text = item.displayName
@@ -1933,6 +1950,8 @@ internal object PluginManagementDialogController {
             val badgesRow = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
+                clipChildren = false
+                clipToPadding = false
             }
             badgesRow.addView(
                 statusChip(
@@ -1999,6 +2018,8 @@ internal object PluginManagementDialogController {
             val actionRow = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                clipChildren = false
+                clipToPadding = false
             }
             if (item.schemaRejected && !hasSettings) {
                 actionRow.addView(TextView(activity).apply {
@@ -2883,9 +2904,13 @@ internal object PluginManagementDialogController {
         val headerRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            clipChildren = false
+            clipToPadding = false
         }
         val headerTitleCol = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
         }
         headerTitleCol.addView(TextView(activity).apply {
             text = lang.catalogSectionTitle
@@ -2972,6 +2997,8 @@ internal object PluginManagementDialogController {
             is CatalogUiState.Failed -> {
                 val errCard = LinearLayout(activity).apply {
                     orientation = LinearLayout.VERTICAL
+                    clipChildren = false
+                    clipToPadding = false
                     val p = (14 * density).toInt()
                     setPadding(p, p, p, p)
                     background = host.skinCardBackground(host.monetColors.surfaceVariant, 15f)
@@ -2986,6 +3013,8 @@ internal object PluginManagementDialogController {
                     val retryRow = LinearLayout(activity).apply {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.END
+                        clipChildren = false
+                        clipToPadding = false
                     }
                     retryRow.addView(
                         inlineActionButton(host, lang.retryAction, DiagnosticStatusTone.INFO, darkTheme, density) {
@@ -3066,6 +3095,8 @@ internal object PluginManagementDialogController {
         catalogContainer.addView(LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            clipChildren = false
+            clipToPadding = false
             val p = (14 * density).toInt()
             setPadding(p, p, p, p)
             background = host.skinCardBackground(host.monetColors.surfaceVariant, 15f)
@@ -3106,6 +3137,8 @@ internal object PluginManagementDialogController {
 
         return LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
             val p = (14 * density).toInt()
             setPadding(p, p, p, p)
             background = host.skinCardBackground(host.monetColors.surfaceVariant, 15f)
@@ -3141,6 +3174,8 @@ internal object PluginManagementDialogController {
             val badges = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
+                clipChildren = false
+                clipToPadding = false
             }
             val abiLabel = if (entry.supportedAbis.isEmpty()) "Universal" else entry.supportedAbis.joinToString("/")
             badges.addView(
@@ -3180,6 +3215,8 @@ internal object PluginManagementDialogController {
                 val progRow = LinearLayout(activity).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
+                    clipChildren = false
+                    clipToPadding = false
                 }
                 progRow.addView(TextView(activity).apply {
                     text = "${formatBytes(received)} / ${formatBytes(total)} ($pct%)"
@@ -3204,6 +3241,8 @@ internal object PluginManagementDialogController {
                 val actionRow = LinearLayout(activity).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.END
+                    clipChildren = false
+                    clipToPadding = false
                 }
                 actionRow.addView(
                     inlineActionButton(host, actionLabel, DiagnosticStatusTone.INFO, darkTheme, density) { btn ->
@@ -3658,6 +3697,8 @@ internal object PluginManagementDialogController {
         val buttonRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            clipChildren = false
+            clipToPadding = false
             addView(modalButton(host, lang.doneAction, filled = true, onClick = closeSettings), wrapWrap())
         }
         container.addView(buttonRow, matchWrap().apply { topMargin = (16 * density).toInt() })
@@ -3726,9 +3767,13 @@ internal object PluginManagementDialogController {
                     val row = LinearLayout(activity).apply {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.CENTER_VERTICAL
+                        clipChildren = false
+                        clipToPadding = false
                     }
                     val labelCol = LinearLayout(activity).apply {
                         orientation = LinearLayout.VERTICAL
+                        clipChildren = false
+                        clipToPadding = false
                     }
                     addFieldHeader(activity, labelCol, control.title, control.description, density)
                     row.addView(labelCol, LinearLayout.LayoutParams(0, wrapContent, 1f).apply {
@@ -3766,9 +3811,13 @@ internal object PluginManagementDialogController {
                     val headerRow = LinearLayout(activity).apply {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.CENTER_VERTICAL
+                        clipChildren = false
+                        clipToPadding = false
                     }
                     val labelCol = LinearLayout(activity).apply {
                         orientation = LinearLayout.VERTICAL
+                        clipChildren = false
+                        clipToPadding = false
                     }
                     val rangeHint = if (control.min != Int.MIN_VALUE || control.max != Int.MAX_VALUE) {
                         val low = if (control.min == Int.MIN_VALUE) "−∞" else control.min.toString()
@@ -3871,6 +3920,8 @@ internal object PluginManagementDialogController {
                     val inputRow = LinearLayout(activity).apply {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.CENTER_VERTICAL
+                        clipChildren = false
+                        clipToPadding = false
                     }
                     fun commitEditText() {
                         val parsed = editText.text?.toString()?.trim()?.toIntOrNull()
@@ -3953,6 +4004,8 @@ internal object PluginManagementDialogController {
                     val btnRow = LinearLayout(activity).apply {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.END
+                        clipChildren = false
+                        clipToPadding = false
                     }
                     btnRow.addView(
                         inlineActionButton(host, lang.applyAction, DiagnosticStatusTone.INFO, darkTheme, density) {
@@ -3973,6 +4026,8 @@ internal object PluginManagementDialogController {
 
                     val radioGroup = RadioGroup(activity).apply {
                         orientation = RadioGroup.VERTICAL
+                        clipChildren = false
+                        clipToPadding = false
                     }
                     control.options.forEach { option ->
                         val id = View.generateViewId()
@@ -4243,6 +4298,8 @@ internal object PluginManagementDialogController {
         ).apply {
             orientation = LinearLayout.VERTICAL
             minimumWidth = (300 * density).toInt()
+            clipChildren = false
+            clipToPadding = false
             setPadding(
                 (22 * density).toInt(),
                 (24 * density).toInt(),
@@ -4298,6 +4355,7 @@ internal object PluginManagementDialogController {
                 FillSpec.solid(ColorUtils.setAlphaComponent(accent, 0x1E))
             )
             background = RecipeDrawable.forView(this, recipe)
+            activity.enablePassiveElasticCard(this, 12f)
         }
     }
 

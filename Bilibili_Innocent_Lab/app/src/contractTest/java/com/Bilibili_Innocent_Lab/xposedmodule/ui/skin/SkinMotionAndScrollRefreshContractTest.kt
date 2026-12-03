@@ -129,7 +129,9 @@ class SkinMotionAndScrollRefreshContractTest {
             "DiagnosticsActivity",
             "PluginManagerActivity",
             "PluginGroupManagementActivity",
-            "PluginPermissionCenterActivity"
+            "PluginPermissionCenterActivity",
+            "PluginPermissionCategoryActivity",
+            "PluginPermissionDetailActivity"
         )) {
             val activity = SourceContract.read("ui/activity/$name.kt")
             assertTrue(name, activity.contains("LiquidStaticBackdropHost {"))

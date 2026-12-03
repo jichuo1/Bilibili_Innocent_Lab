@@ -34,7 +34,9 @@ class SecondaryActivityWiringContractTest {
             "DiagnosticsActivity",
             "PluginManagerActivity",
             "PluginGroupManagementActivity",
-            "PluginPermissionCenterActivity"
+            "PluginPermissionCenterActivity",
+            "PluginPermissionCategoryActivity",
+            "PluginPermissionDetailActivity"
         )) {
             val code = SourceContract.read("ui/activity/$page.kt")
             assertTrue(page, code.contains("motionController = ContainerMorphController("))
@@ -60,9 +62,15 @@ class SecondaryActivityWiringContractTest {
         assertTrue(pluginGroups.contains("pickerOpen || activeDialog != null"))
         assertTrue(pluginGroups.contains("motionHost.registerNavigationBack(this)"))
 
-        val pluginPermissions = SourceContract.read("ui/activity/PluginPermissionCenterActivity.kt")
-        assertTrue(pluginPermissions.contains("activeDialog != null"))
-        assertTrue(pluginPermissions.contains("motionHost.registerNavigationBack(this)"))
+        for (permPage in listOf(
+            "PluginPermissionCenterActivity",
+            "PluginPermissionCategoryActivity",
+            "PluginPermissionDetailActivity"
+        )) {
+            val code = SourceContract.read("ui/activity/$permPage.kt")
+            assertTrue(permPage, code.contains("activeDialog != null"))
+            assertTrue(permPage, code.contains("motionHost.registerNavigationBack(this)"))
+        }
     }
 
     @Test
@@ -71,7 +79,9 @@ class SecondaryActivityWiringContractTest {
         for (activityName in listOf(
             "PluginManagerActivity",
             "PluginGroupManagementActivity",
-            "PluginPermissionCenterActivity"
+            "PluginPermissionCenterActivity",
+            "PluginPermissionCategoryActivity",
+            "PluginPermissionDetailActivity"
         )) {
             val block = manifest.after("android:name=\".ui.activity.$activityName\"").before("/>")
             assertTrue(activityName, block.contains("android:enableOnBackInvokedCallback=\"true\""))
@@ -86,14 +96,30 @@ class SecondaryActivityWiringContractTest {
         assertFalse(pluginManager.contains("IconAnchoredMotionController"))
         assertTrue(pluginManager.contains("PluginGroupManagementActivity.openIntent("))
         assertTrue(pluginManager.contains("PluginPermissionCenterActivity.openIntent("))
+        assertTrue(pluginManager.contains("suppressLegacyActivityTransition()"))
         val registration = pluginManager.after("morphDelegate.attachPredictiveBack(").before("motionController.start(")
         assertTrue(registration.contains("animateProgress = PredictiveBack.isSystemEnforced"))
         assertTrue(registration.contains("HookEntry.PREF_PREDICTIVE_BACK_ENABLED"))
 
         val pluginPermissions = SourceContract.read("ui/activity/PluginPermissionCenterActivity.kt")
-        assertTrue(pluginPermissions.contains("shouldFinishOnBack = { permissionCenter?.isAtRoot != false }"))
-        assertTrue(pluginPermissions.contains("onInternalBack = { permissionCenter?.back() }"))
+        assertTrue(pluginPermissions.contains("ContainerMorphLauncher.launch("))
+        assertTrue(pluginPermissions.contains("PluginPermissionCategoryActivity::class.java"))
+        assertTrue(pluginPermissions.contains("PluginPermissionDetailActivity::class.java"))
         assertTrue(pluginPermissions.contains("animateProgress = PredictiveBack.isSystemEnforced"))
+
+        val pluginCategory = SourceContract.read("ui/activity/PluginPermissionCategoryActivity.kt")
+        assertTrue(pluginCategory.contains("ContainerMorphOrigin.from(intent)"))
+        assertTrue(pluginCategory.contains("ContainerMorphLauncher.launch("))
+        assertTrue(pluginCategory.contains("PluginPermissionDetailActivity::class.java"))
+        assertTrue(pluginCategory.contains("animateProgress = PredictiveBack.isSystemEnforced"))
+
+        val pluginDetail = SourceContract.read("ui/activity/PluginPermissionDetailActivity.kt")
+        assertTrue(pluginDetail.contains("ContainerMorphOrigin.from(intent)"))
+        assertTrue(pluginDetail.contains("animateProgress = PredictiveBack.isSystemEnforced"))
+
+        val pluginPermissionUi = SourceContract.read("plugin/ui/PluginPermissionCenter.kt")
+        assertFalse("Permission center drill-down must use continuous Activity ContainerMorph instead of LumenPagePager",
+            pluginPermissionUi.contains("LumenPagePager"))
 
         val pluginGroups = SourceContract.read("ui/activity/PluginGroupManagementActivity.kt")
         assertTrue(pluginGroups.contains("animateProgress = PredictiveBack.isSystemEnforced"))

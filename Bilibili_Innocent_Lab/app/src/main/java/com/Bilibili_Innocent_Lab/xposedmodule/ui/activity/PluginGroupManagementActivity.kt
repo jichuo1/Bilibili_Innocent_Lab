@@ -40,6 +40,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.ui.skin.activity.SkinnedActivity
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.theme.MonetColors
 import com.lumen.coacervation.engine.liquid.LiquidStaticBackdropHost
 import com.lumen.coacervation.engine.motion.morph.ContainerMorphController
+import com.lumen.coacervation.engine.motion.morph.toTextBounds
 import io.github.jichuo1.meguviz.android.runtime.core.Registration
 
 /** 独立「插件组管理」三级页面：经容器形变展开与回落，承接分组排序、跨组拖拽与导入导出。 */
@@ -381,6 +382,8 @@ class PluginGroupManagementActivity : SkinnedActivity(),
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         minimumHeight = dp(60)
+        clipChildren = false
+        clipToPadding = false
         setPadding(dp(4), dp(4), dp(12), dp(4))
 
         addView(TextView(this@PluginGroupManagementActivity).apply {
@@ -436,7 +439,7 @@ class PluginGroupManagementActivity : SkinnedActivity(),
         ) ?: return null
         val destinationTitle = toolbarTitleView ?: return null
         if (destinationTitle.width <= 0 || destinationTitle.height <= 0) return null
-        val expandedTitleBounds = destinationTitle.boundsWithin(motionHost) ?: return null
+        val expandedTitleBounds = destinationTitle.boundsWithin(motionHost)?.toTextBounds(destinationTitle) ?: return null
         return morphDelegate.buildGeometry(
             motionHost = motionHost,
             collapsedBounds = mappedOrigin.entryBounds,

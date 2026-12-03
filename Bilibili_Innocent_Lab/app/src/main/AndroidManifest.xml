@@ -234,6 +234,18 @@
             android:exported="false"
             android:theme="@style/Theme.PluginManagerTransition" />
 
+        <activity
+            android:name=".ui.activity.PluginPermissionCategoryActivity"
+            android:enableOnBackInvokedCallback="true"
+            android:exported="false"
+            android:theme="@style/Theme.PluginManagerTransition" />
+
+        <activity
+            android:name=".ui.activity.PluginPermissionDetailActivity"
+            android:enableOnBackInvokedCallback="true"
+            android:exported="false"
+            android:theme="@style/Theme.PluginManagerTransition" />
+
         <activity-alias
             android:name=".Home"
             android:exported="true"

@@ -3,11 +3,13 @@ package com.Bilibili_Innocent_Lab.xposedmodule.plugin.ui
 import android.annotation.SuppressLint
 import android.app.Dialog
 import android.content.res.ColorStateList
+import android.graphics.Canvas
 import android.graphics.Typeface
 import android.text.InputFilter
 import android.text.InputType
 import android.text.TextUtils
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -67,6 +69,68 @@ internal enum class PluginGroupBulkAction(@StringRes val label: Int, @StringRes 
     UNINSTALL(R.string.plugin_groups_uninstall_all, R.string.plugin_groups_uninstall_confirm)
 }
 
+internal object PluginGroupReorderRules {
+    data class GroupSwapState(
+        val targetKey: String? = null,
+        val direction: Int = 0,
+        val pointerY: Float = 0f
+    )
+
+    data class GroupMoveDecision(
+        val landingIndex: Int,
+        val nextState: GroupSwapState
+    )
+
+    fun canDragRow(isCustomGroup: Boolean, isMember: Boolean, customGroupCount: Int): Boolean = when {
+        isCustomGroup -> customGroupCount > 1
+        isMember -> customGroupCount > 0
+        else -> false
+    }
+
+    /**
+     * Allows every plugin row to yield smoothly across both grouped and ungrouped neighbors
+     * as long as it never crosses above the top group header at index 0.
+     */
+    fun resolveMemberMove(from: Int, to: Int): Int? =
+        if (from <= 0 || to <= 0 || from == to) null else to
+
+    /**
+     * Computes a single atomic landing index for a folded custom group header while blocking
+     * immediate opposite-direction bounce-back until the pointer moves back past [reversalThresholdPx].
+     */
+    fun resolveGroupMove(
+        from: Int,
+        to: Int,
+        pointerY: Float,
+        reversalThresholdPx: Float,
+        previousSwap: GroupSwapState,
+        isCustomGroupAt: (Int) -> Boolean,
+        keyAt: (Int) -> String?,
+        groupHeaderFor: (Int) -> Int,
+        lastGroupPosition: (Int) -> Int
+    ): GroupMoveDecision? {
+        if (from < 0 || to < 0 || from == to || !isCustomGroupAt(from)) return null
+        val targetHeaderPos = groupHeaderFor(to)
+        if (targetHeaderPos < 0 || targetHeaderPos == from || !isCustomGroupAt(targetHeaderPos)) return null
+        val targetKey = keyAt(targetHeaderPos) ?: return null
+        val direction = if (from < targetHeaderPos) 1 else -1
+        if (previousSwap.targetKey == targetKey && previousSwap.direction == -direction) {
+            val movedTowardNewDirection = (pointerY - previousSwap.pointerY) * direction
+            if (movedTowardNewDirection < reversalThresholdPx) return null
+        }
+        val landing = if (direction > 0) lastGroupPosition(targetHeaderPos) else targetHeaderPos
+        if (landing == from) return null
+        return GroupMoveDecision(
+            landingIndex = landing,
+            nextState = GroupSwapState(
+                targetKey = targetKey,
+                direction = direction,
+                pointerY = pointerY
+            )
+        )
+    }
+}
+
 /** Management uses one vertically recycling list for group headers and installed members. */
 internal class PluginGroupManagementPage(
     private val host: PluginModalHost,
@@ -89,6 +153,10 @@ internal class PluginGroupManagementPage(
     private var draggedRow: Row? = null
     private var dragMoved = false
     private var dragCancelled = false
+    private var lastTouchY = 0f
+    private var foldedGroupKey: String? = null
+    private var foldedGroupMembers: List<Row.Member> = emptyList()
+    private var groupSwapState = PluginGroupReorderRules.GroupSwapState()
     private val inDrag: Boolean get() = reorder.isDragging || draggedRow != null
     private var installedIds: Set<String> = emptySet()
     private val adapter = RowsAdapter()
@@ -100,14 +168,19 @@ internal class PluginGroupManagementPage(
                 MotionEvent.ACTION_DOWN -> {
                     // Do not start another edit while the previous drop is settling or being saved.
                     ignoreUntilUp = inDrag || working
+                    lastTouchY = event.y
                     if (!ignoreUntilUp) {
                         dragCancelled = false
                         dragMoved = false
+                        groupSwapState = PluginGroupReorderRules.GroupSwapState()
                         handleKey = findChildViewUnder(event.x, event.y)?.let { child ->
                             val holder = getChildViewHolder(child) as? Holder
                             holder?.dragKeyAt(event.x - child.x, event.y - child.y)
                         }
                     }
+                }
+                MotionEvent.ACTION_MOVE -> if (!ignoreUntilUp) {
+                    lastTouchY = event.y
                 }
                 MotionEvent.ACTION_CANCEL -> if (!ignoreUntilUp) {
                     dragCancelled = true
@@ -121,7 +194,14 @@ internal class PluginGroupManagementPage(
         clipChildren = false
         clipToPadding = false
         (itemAnimator as? SimpleItemAnimator)?.supportsChangeAnimations = false
-        (itemAnimator as? DefaultItemAnimator)?.moveDuration = 220
+        (itemAnimator as? DefaultItemAnimator)?.moveDuration = 240
+        addItemDecoration(object : RecyclerView.ItemDecoration() {
+            override fun onDrawOver(canvas: Canvas, parent: RecyclerView, state: RecyclerView.State) {
+                if (inDrag || parent.itemAnimator?.isRunning == true) {
+                    host.notifyPreparedSkinPositionChanged()
+                }
+            }
+        })
         addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
                 if (dx != 0 || dy != 0) onScrollChanged(recyclerView)
@@ -140,22 +220,36 @@ internal class PluginGroupManagementPage(
     private val reorder: LumenReorderCallback = LumenReorderCallback(
         canDrag = { position ->
             val row = adapter.row(position)
-            row != null && row.key == handleKey && canDrag(row)
+            !reorder.isDragging && row != null && row.key == handleKey && canDrag(row)
         },
         onMove = ::previewMove,
         onDrop = { position ->
             val dragged = draggedRow
             val moved = dragMoved
             val cancelled = dragCancelled
+            val foldedKey = foldedGroupKey
+            val foldedMembers = foldedGroupMembers
             draggedRow = null
             dragMoved = false
             dragCancelled = false
             handleKey = null
+            foldedGroupKey = null
+            foldedGroupMembers = emptyList()
+            groupSwapState = PluginGroupReorderRules.GroupSwapState()
             if (!closed) {
                 val edit = if (!cancelled && moved && position >= 0 && dragged != null) {
                     resolveEditAfterDrop(dragged)
                 } else null
-                if (edit != null) submit(edit, retainDraggedOrder = true) else render()
+                if (!cancelled && foldedKey != null && foldedMembers.isNotEmpty()) {
+                    adapter.insertMembersAfterGroup(foldedKey, foldedMembers)
+                }
+                if (edit != null) {
+                    submit(edit, retainDraggedOrder = true)
+                } else if (cancelled || moved) {
+                    render()
+                } else {
+                    host.notifyPreparedSkinPositionChanged()
+                }
             }
         }
     )
@@ -252,6 +346,9 @@ internal class PluginGroupManagementPage(
         loadToken++
         draggedRow = null
         handleKey = null
+        foldedGroupKey = null
+        foldedGroupMembers = emptyList()
+        groupSwapState = PluginGroupReorderRules.GroupSwapState()
         dragHelper.attachToRecyclerView(null)
         list.adapter = null
     }
@@ -298,8 +395,15 @@ internal class PluginGroupManagementPage(
         host.notifyPreparedSkinPositionChanged()
     }
 
-    private fun canDrag(row: Row?): Boolean = !closed && !working && searchQuery.isBlank() &&
-        (row is Row.Member || row is Row.Group && row.group != null)
+    private fun canDrag(row: Row?): Boolean {
+        if (closed || working || searchQuery.isNotBlank() || row == null) return false
+        val customGroupCount = state?.groups?.size ?: 0
+        return PluginGroupReorderRules.canDragRow(
+            isCustomGroup = row is Row.Group && row.group != null,
+            isMember = row is Row.Member,
+            customGroupCount = customGroupCount
+        )
+    }
 
     private fun refreshVisibleControls() {
         for (i in 0 until list.childCount) {
@@ -310,29 +414,34 @@ internal class PluginGroupManagementPage(
 
     private fun previewMove(from: Int, to: Int): Boolean {
         val source = adapter.row(from) ?: return false
-        val target = adapter.row(to) ?: return false
-        if (from == to) return false
+        if (adapter.row(to) == null || from == to) return false
         if (source is Row.Group) {
-            if (source.group == null) return false
-            val targetHeaderPos = adapter.groupHeaderFor(to)
-            val targetHeader = adapter.row(targetHeaderPos) as? Row.Group ?: return false
-            if (targetHeader.group == null || targetHeaderPos == from) return false
+            val decision = PluginGroupReorderRules.resolveGroupMove(
+                from = from,
+                to = to,
+                pointerY = lastTouchY,
+                reversalThresholdPx = dp(24).toFloat(),
+                previousSwap = groupSwapState,
+                isCustomGroupAt = { idx -> (adapter.row(idx) as? Row.Group)?.group != null },
+                keyAt = { idx -> adapter.row(idx)?.key },
+                groupHeaderFor = adapter::groupHeaderFor,
+                lastGroupPosition = adapter::lastGroupPosition
+            ) ?: return false
             draggedRow = draggedRow ?: source
-            adapter.moveGroupBlock(from, targetHeaderPos)
+            groupSwapState = decision.nextState
+            adapter.move(from, decision.landingIndex)
             dragMoved = true
+            list.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            host.notifyPreparedSkinPositionChanged()
             return true
         }
         source as Row.Member
-        // Never allow dropping a plugin above the very first group header.
-        if (to == 0) return false
-        val sourceHeaderPos = adapter.groupHeaderFor(from)
-        val targetHeaderPos = adapter.groupHeaderFor(to)
-        val sourceGroupNow = (adapter.row(sourceHeaderPos) as? Row.Group)?.group?.id
-        val targetGroupNow = (adapter.row(targetHeaderPos) as? Row.Group)?.group?.id
-        if (target is Row.Member && sourceGroupNow == null && targetGroupNow == null) return false
+        val landing = PluginGroupReorderRules.resolveMemberMove(from, to) ?: return false
         draggedRow = draggedRow ?: source
-        adapter.move(from, to)
+        adapter.move(from, landing)
         dragMoved = true
+        list.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        host.notifyPreparedSkinPositionChanged()
         return true
     }
 
@@ -674,6 +783,8 @@ internal class PluginGroupManagementPage(
         val buttonRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            clipChildren = false
+            clipToPadding = false
             addView(modalActionButton(activity.getString(android.R.string.cancel), filled = false) { close() })
         }
         container.addView(buttonRow, matchWrap(dp(12)))
@@ -812,15 +923,23 @@ internal class PluginGroupManagementPage(
             }
             return result
         }
-        fun moveGroupBlock(from: Int, toHeader: Int) {
-            // Keep each header together with its children as the other folders move out of the way.
-            val count = lastGroupPosition(from) - from + 1
-            if (from < toHeader) {
-                val lastTarget = lastGroupPosition(toHeader)
-                repeat(count) { move(from, lastTarget) }
-            } else {
-                repeat(count) { offset -> move(from + offset, toHeader + offset) }
+        fun foldMembersUnder(headerPos: Int): List<Row.Member> {
+            val end = lastGroupPosition(headerPos)
+            val count = end - headerPos
+            if (count <= 0) return emptyList()
+            val removed = ArrayList<Row.Member>(count)
+            repeat(count) {
+                removed.add(rows.removeAt(headerPos + 1) as Row.Member)
             }
+            notifyItemRangeRemoved(headerPos + 1, count)
+            return removed
+        }
+        fun insertMembersAfterGroup(groupKey: String, members: List<Row.Member>) {
+            if (members.isEmpty()) return
+            val headerPos = indexOfKey(groupKey)
+            if (headerPos < 0) return
+            rows.addAll(headerPos + 1, members)
+            notifyItemRangeInserted(headerPos + 1, members.size)
         }
         fun positionAmongGroups(id: String): Int = rows.asSequence().filterIsInstance<Row.Group>()
             .filter { it.group != null }.indexOfFirst { it.group?.id == id }
@@ -882,6 +1001,8 @@ internal class PluginGroupManagementPage(
             rowView.addView(folderIcon, LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(10) })
             rowView.addView(LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
+                clipChildren = false
+                clipToPadding = false
                 addView(title, matchWrap())
                 addView(subtitle, matchWrap(dp(2)))
             }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -889,17 +1010,38 @@ internal class PluginGroupManagementPage(
             rowView.addView(handle, LinearLayout.LayoutParams(dp(48), dp(48)))
             rowView.foreground = activity.skinSelfRippleBackground(14f)
 
-            // Instant drag when touching the handle — no long-press lag or spurious row ripple.
+            // Instant drag when touching the handle — fold own group members so neighbors yield smoothly on every swap.
             handle.setOnTouchListener { _, event ->
                 if (event.actionMasked == MotionEvent.ACTION_DOWN) {
                     val pos = bindingAdapterPosition
                     val row = adapter.row(pos)
-                    if (row != null && canDrag(row) && !inDrag && !working) {
+                    if (pos >= 0 && row != null && canDrag(row) && !inDrag && !working) {
+                        activity.clearPreparedElasticInteractions()
                         dragCancelled = false
                         dragMoved = false
                         draggedRow = row
                         handleKey = row.key
+                        groupSwapState = PluginGroupReorderRules.GroupSwapState()
+                        if (row is Row.Group) {
+                            foldedGroupKey = row.key
+                            foldedGroupMembers = adapter.foldMembersUnder(pos)
+                        } else {
+                            foldedGroupKey = null
+                            foldedGroupMembers = emptyList()
+                        }
                         dragHelper.startDrag(this)
+                        if (!reorder.isDragging) {
+                            val keyToRestore = foldedGroupKey
+                            val membersToRestore = foldedGroupMembers
+                            foldedGroupKey = null
+                            foldedGroupMembers = emptyList()
+                            draggedRow = null
+                            handleKey = null
+                            if (keyToRestore != null && membersToRestore.isNotEmpty()) {
+                                adapter.insertMembersAfterGroup(keyToRestore, membersToRestore)
+                            }
+                            return@setOnTouchListener false
+                        }
                         return@setOnTouchListener true
                     }
                 }
@@ -942,23 +1084,31 @@ internal class PluginGroupManagementPage(
                 if (isGroup) host.monetColors.surfaceVariant else host.monetColors.surface,
                 radius
             )
-            rowView.foreground = activity.skinSelfRippleBackground(radius)
             action.setText(if (isGroup) R.string.plugin_groups_manage_row else R.string.plugin_groups_move_row)
             action.contentDescription = activity.getString(
                 if (isGroup) R.string.plugin_groups_manage_named else R.string.plugin_groups_move_named,
                 title.text
             )
-            val open = View.OnClickListener { source ->
-                // A disappearing holder can remain attached until RecyclerView finishes its remove animation.
-                val current = adapter.row(bindingAdapterPosition) ?: return@OnClickListener
-                if (current.key != row.key || closed || working) return@OnClickListener
-                when (current) {
-                    is Row.Group -> current.group?.let { showGroupMenu(it, source) }
-                    is Row.Member -> showMemberMenu(current, source)
+            val hasMenu = row is Row.Member || row is Row.Group && row.group != null
+            if (hasMenu) {
+                ViewCompat.setAccessibilityDelegate(rowView, null)
+                rowView.foreground = activity.skinSelfRippleBackground(radius)
+                val open = View.OnClickListener { source ->
+                    // A disappearing holder can remain attached until RecyclerView finishes its remove animation.
+                    val current = adapter.row(bindingAdapterPosition) ?: return@OnClickListener
+                    if (current.key != row.key || closed || working) return@OnClickListener
+                    when (current) {
+                        is Row.Group -> current.group?.let { showGroupMenu(it, source) }
+                        is Row.Member -> showMemberMenu(current, source)
+                    }
                 }
+                action.setOnClickListener(open)
+                rowView.setOnClickListener(open)
+            } else {
+                action.setOnClickListener(null)
+                rowView.setOnClickListener(null)
+                activity.enablePassiveElasticCard(rowView, radius)
             }
-            action.setOnClickListener(open)
-            rowView.setOnClickListener(open)
             updateAvailability(row)
         }
 
@@ -968,8 +1118,13 @@ internal class PluginGroupManagementPage(
             action.visibility = if (hasMenu) View.VISIBLE else View.INVISIBLE
             action.isClickable = hasMenu && !closed && !working
             action.isFocusable = action.isClickable
-            rowView.isClickable = action.isClickable
-            rowView.isFocusable = rowView.isClickable
+            if (hasMenu) {
+                rowView.isClickable = action.isClickable
+                rowView.isFocusable = action.isClickable
+            } else {
+                rowView.isClickable = true
+                rowView.isFocusable = false
+            }
         }
     }
 

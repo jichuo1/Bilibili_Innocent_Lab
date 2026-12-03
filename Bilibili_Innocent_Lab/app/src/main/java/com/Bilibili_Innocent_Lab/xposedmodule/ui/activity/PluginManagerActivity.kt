@@ -37,6 +37,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.ui.skin.activity.SkinnedActivity
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.theme.MonetColors
 import com.lumen.coacervation.engine.liquid.LiquidStaticBackdropHost
 import com.lumen.coacervation.engine.motion.morph.ContainerMorphController
+import com.lumen.coacervation.engine.motion.morph.toTextBounds
 import io.github.jichuo1.meguviz.android.runtime.core.Registration
 
 /** 独立「插件管理」全屏二级页面：承接容器形变、滚动视口拉伸、折叠屏自适应布局与离线/联机双态目录。 */
@@ -71,6 +72,7 @@ class PluginManagerActivity : SkinnedActivity(),
     private var activeDialog: Dialog? = null
     private var embeddedAttached = false
     private var hasStoppedSinceAttach = false
+    private var hasPausedSinceResume = false
     private var latestDiagnostics: PluginRuntimeDiagnosticsSnapshot? = null
     private var diagnosticsQueryGen = 0L
     private var scrollView: NestedScrollView? = null
@@ -234,6 +236,21 @@ class PluginManagerActivity : SkinnedActivity(),
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (hasPausedSinceResume && embeddedAttached && !isFinishing &&
+            ::motionController.isInitialized && motionController.isExpanded && !motionController.isClosingOrFinished
+        ) {
+            hasPausedSinceResume = false
+            PluginManagementDialogController.refreshEmbedded(pluginModalHost)
+        }
+    }
+
+    override fun onPause() {
+        hasPausedSinceResume = true
+        super.onPause()
+    }
+
     override fun onStop() {
         hasStoppedSinceAttach = true
         super.onStop()
@@ -266,6 +283,7 @@ class PluginManagerActivity : SkinnedActivity(),
         clearPreparedElasticInteractions()
         val origin = PluginGroupTransitionOriginRegistry.snapshot() ?: captureEntryOrigin(anchor)
         startActivity(PluginGroupManagementActivity.openIntent(this, origin))
+        suppressLegacyActivityTransition()
     }
 
     private fun launchPermissionCenter(anchor: View) {
@@ -276,6 +294,14 @@ class PluginManagerActivity : SkinnedActivity(),
         }
         val origin = PluginPermissionCenterTransitionOriginRegistry.snapshot() ?: captureEntryOrigin(anchor)
         startActivity(PluginPermissionCenterActivity.openIntent(this, origin))
+        suppressLegacyActivityTransition()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun suppressLegacyActivityTransition() {
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.TIRAMISU) {
+            overridePendingTransition(0, 0)
+        }
     }
 
     private fun captureEntryOrigin(anchor: View): PluginManagerTransitionOrigin? {
@@ -436,6 +462,8 @@ class PluginManagerActivity : SkinnedActivity(),
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         minimumHeight = dp(60)
+        clipChildren = false
+        clipToPadding = false
         setPadding(dp(4), dp(4), dp(12), dp(4))
 
         addView(TextView(this@PluginManagerActivity).apply {
@@ -574,7 +602,7 @@ class PluginManagerActivity : SkinnedActivity(),
         ) ?: return null
         val destinationTitle = toolbarTitleView ?: return null
         if (destinationTitle.width <= 0 || destinationTitle.height <= 0) return null
-        val expandedTitleBounds = destinationTitle.boundsWithin(motionHost) ?: return null
+        val expandedTitleBounds = destinationTitle.boundsWithin(motionHost)?.toTextBounds(destinationTitle) ?: return null
         return morphDelegate.buildGeometry(
             motionHost = motionHost,
             collapsedBounds = mappedOrigin.entryBounds,

@@ -45,7 +45,8 @@ internal object PluginGroupManagerRows {
             orientation = LinearLayout.VERTICAL
             clipChildren = false
             clipToPadding = false
-            background = host.skinCardBackground(surfaceColor, cornerRadiusDp)
+            setCardSurface(activity, surfaceColor, cornerRadiusDp)
+            activity.enablePassiveElasticCard(this, cornerRadiusDp)
 
             var expanded = initiallyExpanded
             var populated = false
@@ -85,6 +86,8 @@ internal object PluginGroupManagerRows {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 minimumHeight = dp(56)
+                clipChildren = false
+                clipToPadding = false
                 setPaddingRelative(dp(16), dp(12), dp(16), dp(12))
                 foreground = activity.skinSelfRippleBackground(cornerRadiusDp)
                 isClickable = true
@@ -99,6 +102,8 @@ internal object PluginGroupManagerRows {
                 }
                 addView(LinearLayout(activity).apply {
                     orientation = LinearLayout.VERTICAL
+                    clipChildren = false
+                    clipToPadding = false
                     addView(TextView(activity).apply {
                         text = title
                         textSize = 15f

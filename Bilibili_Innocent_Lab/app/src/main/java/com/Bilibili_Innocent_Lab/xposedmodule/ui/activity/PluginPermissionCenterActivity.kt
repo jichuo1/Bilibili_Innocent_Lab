@@ -25,6 +25,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.plugin.ui.PluginManagementDialogCo
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.ui.PluginManagerSnapshotCache
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.ui.PluginModalHost
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.ui.PluginPermissionCenter
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.ui.PluginPermissionItem
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostReceiptClient
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.classOf
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.prefs
@@ -32,11 +33,15 @@ import com.Bilibili_Innocent_Lab.xposedmodule.settings.terms.UserTermsConsentSto
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.PredictiveBack
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.skin.activity.SkinnedActivity
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.theme.MonetColors
+import com.bilab.plugin.api.model.PluginPermission
 import com.lumen.coacervation.engine.liquid.LiquidStaticBackdropHost
 import com.lumen.coacervation.engine.motion.morph.ContainerMorphController
+import com.lumen.coacervation.engine.motion.morph.ContainerMorphLauncher
+import com.lumen.coacervation.engine.motion.morph.toTextBounds
 import io.github.jichuo1.meguviz.android.runtime.core.Registration
+import java.lang.ref.WeakReference
 
-/** 独立「插件权限中心」三级页面：经容器形变展开与回落，内页钻取走 LumenPagePager。 */
+/** 独立「插件权限中心」三级页面：经容器形变展开与回落，各分类权限与插件详情页按标准连贯 Activity 容器形变展开。 */
 class PluginPermissionCenterActivity : SkinnedActivity(),
     LiquidStaticBackdropHost {
 
@@ -61,7 +66,6 @@ class PluginPermissionCenterActivity : SkinnedActivity(),
     private lateinit var motionController: ContainerMorphController
     private lateinit var permissionContent: LinearLayout
     private var permissionCenter: PluginPermissionCenter? = null
-    private var stretchTarget: View? = null
     private var toolbarTitleView: TextView? = null
     private var insetsRegistration: Registration? = null
 
@@ -70,6 +74,10 @@ class PluginPermissionCenterActivity : SkinnedActivity(),
     private var activeDialog: Dialog? = null
     private var diagnosticsQueryGen = 0L
     private var initialRefreshDispatched = false
+    private var isResumedState = false
+    private var hasPausedSinceResume = false
+    private var lastLaunchedCategoryEntry: WeakReference<View>? = null
+    private var lastLaunchedDetailEntry: WeakReference<View>? = null
 
     private val pluginModalHost: PluginModalHost = object : PluginModalHost {
         override val activity: SkinnedActivity
@@ -153,15 +161,6 @@ class PluginPermissionCenterActivity : SkinnedActivity(),
             onMotionStarted = ::onMotionStarted,
             onExpanded = ::onMotionExpanded,
             resolveGeometry = { resolveMotionGeometry(it) },
-            exitTitleMode = { geometry ->
-                when {
-                    geometry?.titleMotionEnabled != true -> SettingsBackupTransitionTitleMode.HIDDEN
-                    toolbarTitleView?.text?.toString() == rootTitle -> SettingsBackupTransitionTitleMode.SOURCE_TITLE
-                    else -> SettingsBackupTransitionTitleMode.CROSSFADE_FROM_PAGE_TITLE
-                }
-            },
-            shouldFinishOnBack = { permissionCenter?.isAtRoot != false },
-            onInternalBack = { permissionCenter?.back() },
             hasLaunchOrigin = {
                 launchOrigin != null || PluginPermissionCenterTransitionOriginRegistry.snapshot() != null
             }
@@ -189,6 +188,23 @@ class PluginPermissionCenterActivity : SkinnedActivity(),
         permissionCenter?.refresh()
     }
 
+    override fun onResume() {
+        super.onResume()
+        isResumedState = true
+        if (hasPausedSinceResume && !isFinishing &&
+            ::motionController.isInitialized && !motionController.isClosingOrFinished
+        ) {
+            hasPausedSinceResume = false
+            permissionCenter?.refresh()
+        }
+    }
+
+    override fun onPause() {
+        isResumedState = false
+        hasPausedSinceResume = true
+        super.onPause()
+    }
+
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         permissionCenter?.saveState()?.let { outState.putBundle(KEY_PERMISSION_CENTER, it) }
@@ -198,11 +214,14 @@ class PluginPermissionCenterActivity : SkinnedActivity(),
         diagnosticsQueryGen++
         insetsRegistration?.close()
         insetsRegistration = null
+        lastLaunchedCategoryEntry?.get()?.let { ContainerMorphLauncher.clear(PluginPermissionCategoryActivity::class.java, it) }
+        lastLaunchedCategoryEntry = null
+        lastLaunchedDetailEntry?.get()?.let { ContainerMorphLauncher.clear(PluginPermissionDetailActivity::class.java, it) }
+        lastLaunchedDetailEntry = null
         permissionCenter?.close()
         permissionCenter = null
         activeDialog?.dismiss()
         activeDialog = null
-        stretchTarget = null
         toolbarTitleView = null
         if (::motionController.isInitialized) motionController.onDestroy()
         morphDelegate.onDestroy(null, ::finishPreparedLiquidStretch)
@@ -211,6 +230,34 @@ class PluginPermissionCenterActivity : SkinnedActivity(),
 
     private fun handleBack() = motionController.commitBack()
 
+    private fun launchCategory(permission: PluginPermission, entry: View, titleView: TextView) {
+        if (isFinishing || isDestroyed || activeDialog != null || !motionController.isSettledExpanded) return
+        clearPreparedElasticInteractions()
+        lastLaunchedCategoryEntry = WeakReference(entry)
+        ContainerMorphLauncher.launch(
+            source = this,
+            destination = PluginPermissionCategoryActivity::class.java,
+            entry = entry,
+            title = titleView,
+            configure = { intent -> PluginPermissionCategoryActivity.populateIntent(intent, permission) }
+        )
+    }
+
+    private fun launchPluginDetail(item: PluginPermissionItem, entry: View, titleView: TextView) {
+        if (isFinishing || isDestroyed || activeDialog != null || !motionController.isSettledExpanded) return
+        clearPreparedElasticInteractions()
+        lastLaunchedDetailEntry = WeakReference(entry)
+        ContainerMorphLauncher.launch(
+            source = this,
+            destination = PluginPermissionDetailActivity::class.java,
+            entry = entry,
+            title = titleView,
+            configure = { intent ->
+                PluginPermissionDetailActivity.populateIntent(intent, item.state.entry.pluginId, item.displayName)
+            }
+        )
+    }
+
     private fun queryLiveDiagnosticsAsync() {
         val token = ++diagnosticsQueryGen
         val baseline = PluginManagementDialogController.peekRuntimeDiagnostics()
@@ -218,7 +265,7 @@ class PluginPermissionCenterActivity : SkinnedActivity(),
             mainHandler.post {
                 if (isFinishing || isDestroyed || token != diagnosticsQueryGen) return@post
                 PluginManagementDialogController.recordDiagnostics(snapshot)
-                if (!PluginManagerSnapshotCache.areDiagnosticsVisuallyEquivalent(baseline, snapshot)) {
+                if (isResumedState && !PluginManagerSnapshotCache.areDiagnosticsVisuallyEquivalent(baseline, snapshot)) {
                     permissionCenter?.refresh()
                 }
             }
@@ -240,18 +287,15 @@ class PluginPermissionCenterActivity : SkinnedActivity(),
     }
 
     private fun installPageStretch() {
-        val next = permissionCenter?.scrollTarget ?: return
-        if (next !== stretchTarget) finishPageStretch()
-        stretchTarget = next
-        morphDelegate.installStretch(next) { target ->
-            installPreparedLiquidStretch(target) {
+        val target = permissionCenter?.scrollTarget ?: return
+        morphDelegate.installStretch(target) { scroll ->
+            installPreparedLiquidStretch(scroll) {
                 motionController.isSettledExpanded
             }
         }
     }
 
     private fun finishPageStretch() {
-        stretchTarget = null
         morphDelegate.finishStretch(::finishPreparedLiquidStretch)
     }
 
@@ -297,20 +341,16 @@ class PluginPermissionCenterActivity : SkinnedActivity(),
             clipToPadding = false
             setPaddingRelative(dp(15), dp(10), dp(15), dp(24))
         }
-        permissionCenter = PluginPermissionCenter(
+        val center = PluginPermissionCenter(
             host = pluginModalHost,
             content = permissionContent,
-            onPage = { title, scroll ->
-                if (toolbarTitleView?.text != title) clearPreparedElasticInteractions()
-                toolbarTitleView?.text = title
-                bindPreparedSkinScrollHost(scroll)
-                if (::motionController.isInitialized && motionController.isExpanded) {
-                    installPageStretch()
-                }
-            },
-            onClose = ::handleBack,
+            route = PluginPermissionCenter.Route.Overview,
+            onOpenPermission = ::launchCategory,
+            onOpenPlugin = ::launchPluginDetail,
             savedState = savedState
         )
+        permissionCenter = center
+        bindPreparedSkinScrollHost(center.scrollTarget)
         root.addView(permissionContent, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
         root.addOnLayoutChangeListener { _, left, _, right, _, _, _, _, _ ->
@@ -337,6 +377,8 @@ class PluginPermissionCenterActivity : SkinnedActivity(),
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         minimumHeight = dp(60)
+        clipChildren = false
+        clipToPadding = false
         setPadding(dp(4), dp(4), dp(12), dp(4))
 
         addView(TextView(this@PluginPermissionCenterActivity).apply {
@@ -392,7 +434,7 @@ class PluginPermissionCenterActivity : SkinnedActivity(),
         ) ?: return null
         val destinationTitle = toolbarTitleView ?: return null
         if (destinationTitle.width <= 0 || destinationTitle.height <= 0) return null
-        val expandedTitleBounds = destinationTitle.boundsWithin(motionHost) ?: return null
+        val expandedTitleBounds = destinationTitle.boundsWithin(motionHost)?.toTextBounds(destinationTitle) ?: return null
         return morphDelegate.buildGeometry(
             motionHost = motionHost,
             collapsedBounds = mappedOrigin.entryBounds,

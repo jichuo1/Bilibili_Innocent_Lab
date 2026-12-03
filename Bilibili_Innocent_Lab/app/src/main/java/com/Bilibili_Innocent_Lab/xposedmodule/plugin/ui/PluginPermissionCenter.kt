@@ -1,16 +1,13 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.plugin.ui
 
-import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.os.Bundle
 import android.text.TextUtils
 import android.view.Gravity
-import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
-import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -27,7 +24,6 @@ import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.DiagnosticStatusTone
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.PluginEntryTransitionOriginRegistry
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.PluginPermissionCenterTransitionOriginRegistry
 import com.bilab.plugin.api.model.PluginPermission
-import com.lumen.coacervation.engine.motion.pager.LumenPagePager
 import com.lumen.coacervation.engine.widget.LumenSlidingSelection
 import io.github.jichuo1.meguviz.android.extensions.isUiInNightMode
 import io.github.jichuo1.meguviz.drawable.android.RecipeDrawable
@@ -36,20 +32,25 @@ import io.github.jichuo1.meguviz.drawable.model.FillSpec
 import io.github.jichuo1.meguviz.drawable.model.Length
 import io.github.jichuo1.meguviz.drawable.model.ShapeSpec
 
-/** Embedded browsing and package-level permission decisions for the 3rd-level permission Activity. */
+/** Embedded permission views shared by the permission center, category and plugin detail Activities. */
 internal class PluginPermissionCenter(
     private val host: PluginModalHost,
     content: LinearLayout,
-    private val onPage: (String, NestedScrollView) -> Unit,
-    private val onClose: () -> Unit,
-    savedState: Bundle?
+    private val route: Route = Route.Overview,
+    private val onTitleResolved: (String) -> Unit = {},
+    private val onOpenPermission: (PluginPermission, View, TextView) -> Unit = { _, _, _ -> },
+    private val onOpenPlugin: (PluginPermissionItem, View, TextView) -> Unit = { _, _, _ -> },
+    savedState: Bundle? = null
 ) {
+    sealed interface Route {
+        data object Overview : Route
+        data class Category(val permission: PluginPermission) : Route
+        data class PluginDetail(val pluginId: String) : Route
+    }
+
     private val activity = host.activity
     private var byPlugin = savedState?.getBoolean(KEY_BY_PLUGIN) == true
-    private var permission = savedState?.getString(KEY_PERMISSION)?.let { name ->
-        PluginPermission.entries.firstOrNull { it.name == name }
-    }
-    private var pluginId = savedState?.getString(KEY_PLUGIN)
+    private var pendingScrollY = savedState?.getInt(KEY_SCROLL_Y, 0)?.coerceAtLeast(0) ?: 0
     private var items: List<PluginPermissionItem>? = null
     private var loadFailed = false
     private var changing = false
@@ -57,68 +58,30 @@ internal class PluginPermissionCenter(
     private var closed = false
     private var loadingSpinnerRunnable: Runnable? = null
 
-    val isAtRoot: Boolean get() = pluginId == null && permission == null
-
-    private data class Destination(val permission: PluginPermission?, val pluginId: String?)
-
-    private data class Page(val destination: Destination, val content: LinearLayout, val scroll: NestedScrollView)
-
-    private val pages = PermissionPages(activity)
-    private val history = mutableListOf<Page>()
-    private val page: LinearLayout get() = history[pages.selectedPage].content
-    val scrollTarget: NestedScrollView get() = history[pages.selectedPage].scroll
+    private val page = LinearLayout(activity).apply {
+        orientation = LinearLayout.VERTICAL
+        clipChildren = false
+        clipToPadding = false
+    }
+    val scrollTarget: NestedScrollView = NestedScrollView(activity).apply {
+        isFillViewport = true
+        isVerticalFadingEdgeEnabled = false
+        clipToPadding = false
+        addView(page, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+    }
 
     private var overviewSegmented: LumenSlidingSelection? = null
     private var overviewListHost: LinearLayout? = null
 
     init {
-        content.addView(pages, LinearLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-        addPage(Destination(null, null))
-        if (permission != null) addPage(Destination(permission, null))
-        if (pluginId != null) addPage(Destination(permission, pluginId))
-        pages.selectPage(history.lastIndex, animate = false)
-        pages.onPositionChanged = host::notifyPreparedSkinPositionChanged
+        content.addView(scrollTarget, LinearLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         PluginManagementDialogController.peekPermissionCenterItems()
             ?.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.displayName })
             ?.let { warm ->
                 items = warm
-                render(navigated = false)
+                render()
+                applyPendingScrollRestore()
             }
-    }
-
-    private fun addPage(destination: Destination) {
-        val body = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            clipChildren = false
-            clipToPadding = false
-        }
-        val scroll = NestedScrollView(activity).apply {
-            isFillViewport = true
-            clipToPadding = false
-            addView(body, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        }
-        history.add(Page(destination, body, scroll))
-        // The stretch viewport may wrap the scroll view. Keep that change inside the page so
-        // the pager retains both pages, their scroll offsets and its measured size mid-transition.
-        pages.addView(FrameLayout(activity).apply {
-            clipChildren = false
-            clipToPadding = false
-            addView(scroll, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-        }, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-    }
-
-    private fun selectPage(animate: Boolean) {
-        val target = Destination(permission, pluginId)
-        var index = history.indexOfFirst { it.destination == target }
-        if (index < 0) {
-            while (history.lastIndex > pages.selectedPage) {
-                pages.removeViewAt(history.lastIndex)
-                history.removeAt(history.lastIndex)
-            }
-            addPage(target)
-            index = history.lastIndex
-        }
-        if (pages.selectedPage != index) pages.selectPage(index, animate)
     }
 
     fun refresh() {
@@ -126,7 +89,7 @@ internal class PluginPermissionCenter(
     }
 
     private fun cancelLoadingSpinner() {
-        loadingSpinnerRunnable?.let(pages::removeCallbacks)
+        loadingSpinnerRunnable?.let(page::removeCallbacks)
         loadingSpinnerRunnable = null
     }
 
@@ -138,11 +101,11 @@ internal class PluginPermissionCenter(
             val showSpinner = Runnable {
                 loadingSpinnerRunnable = null
                 if (!closed && request == token && items == null && !loadFailed) {
-                    render(navigated = true)
+                    render()
                 }
             }
             loadingSpinnerRunnable = showSpinner
-            pages.postDelayed(showSpinner, 140L)
+            page.postDelayed(showSpinner, 140L)
         }
         PluginManagementDialogController.loadPermissionCenter(host) { result ->
             if (closed || request != token) return@loadPermissionCenter
@@ -152,25 +115,15 @@ internal class PluginPermissionCenter(
             if (afterChange) changing = false
             items = loaded
             loadFailed = result.isFailure
-            if (needsRender) render()
-        }
-    }
-
-    fun back() {
-        when {
-            pluginId != null -> pluginId = null
-            permission != null -> permission = null
-            else -> {
-                onClose()
-                return
+            if (needsRender) {
+                render()
+                applyPendingScrollRestore()
             }
         }
-        render(navigated = true)
     }
 
     fun close() {
         cancelLoadingSpinner()
-        pages.onPositionChanged = {}
         overviewSegmented = null
         overviewListHost = null
         closed = true
@@ -179,22 +132,32 @@ internal class PluginPermissionCenter(
 
     fun saveState(): Bundle = Bundle().apply {
         putBoolean(KEY_BY_PLUGIN, byPlugin)
-        putString(KEY_PERMISSION, permission?.name)
-        putString(KEY_PLUGIN, pluginId)
+        putInt(KEY_SCROLL_Y, scrollTarget.scrollY.coerceAtLeast(0))
     }
 
-    private fun render(navigated: Boolean = false) {
-        val title = activity.getString(R.string.plugin_permission_center_title)
-        val snapshot = items
-        val selectedPlugin = snapshot?.firstOrNull { it.state.entry.pluginId == pluginId }
-        if (snapshot != null && selectedPlugin == null) pluginId = null
-        selectPage(animate = navigated && items != null)
-        val selectedPermission = permission
-        val pageTitle = selectedPlugin?.displayName ?: selectedPermission?.let(::permissionLabel) ?: title
-        ViewCompat.setAccessibilityPaneTitle(page, pageTitle)
-        if (navigated || snapshot != null) onPage(pageTitle, scrollTarget)
+    private fun applyPendingScrollRestore() {
+        val restoreY = pendingScrollY
+        if (restoreY <= 0) return
+        pendingScrollY = 0
+        scrollTarget.post {
+            if (!closed) scrollTarget.scrollTo(0, restoreY)
+        }
+    }
 
-        val isOverviewReady = !loadFailed && snapshot != null && selectedPlugin == null && selectedPermission == null
+    private fun render() {
+        val snapshot = items
+        val selectedPlugin = (route as? Route.PluginDetail)?.let { detail ->
+            snapshot?.firstOrNull { it.state.entry.pluginId == detail.pluginId }
+        }
+        val pageTitle = when (route) {
+            Route.Overview -> activity.getString(R.string.plugin_permission_center_title)
+            is Route.Category -> permissionLabel(route.permission)
+            is Route.PluginDetail -> selectedPlugin?.displayName ?: route.pluginId
+        }
+        ViewCompat.setAccessibilityPaneTitle(page, pageTitle)
+        if (selectedPlugin != null) onTitleResolved(selectedPlugin.displayName)
+
+        val isOverviewReady = route is Route.Overview && !loadFailed && snapshot != null
         if (isOverviewReady && overviewSegmented != null && overviewListHost?.parent === page) {
             // Preserve the LumenSlidingSelection pill across tab toggles so its sliding indicator animates smoothly.
             val targetIdx = if (byPlugin) 1 else 0
@@ -205,10 +168,8 @@ internal class PluginPermissionCenter(
             return
         }
 
-        if (pages.selectedPage == 0) {
-            overviewSegmented = null
-            overviewListHost = null
-        }
+        overviewSegmented = null
+        overviewListHost = null
         page.removeAllViews()
         when {
             loadFailed -> {
@@ -221,9 +182,15 @@ internal class PluginPermissionCenter(
                     topMargin = dp(24)
                 })
             }
-            selectedPlugin != null -> renderPlugin(selectedPlugin)
-            selectedPermission != null -> renderPermission(selectedPermission, snapshot)
-            else -> renderOverview(snapshot)
+            route is Route.Overview -> renderOverview(snapshot)
+            route is Route.Category -> renderPermission(route.permission, snapshot)
+            route is Route.PluginDetail -> {
+                if (selectedPlugin != null) {
+                    renderPlugin(selectedPlugin)
+                } else {
+                    addNoticeBanner(page, activity.getString(R.string.plugin_permission_no_plugins), DiagnosticStatusTone.INFO)
+                }
+            }
         }
         host.stylePreparedSkinControls(page)
         host.notifyPreparedSkinPositionChanged()
@@ -238,6 +205,8 @@ internal class PluginPermissionCenter(
             clipChildren = false
             clipToPadding = false
             options.orientation = LinearLayout.HORIZONTAL
+            options.clipChildren = false
+            options.clipToPadding = false
             listOf(R.string.plugin_permission_browse_type, R.string.plugin_permission_browse_plugin)
                 .forEachIndexed { index, label ->
                     val option = TextView(activity).apply {
@@ -267,7 +236,7 @@ internal class PluginPermissionCenter(
                 val selectPlugin = index == 1
                 if (byPlugin != selectPlugin) {
                     byPlugin = selectPlugin
-                    render(navigated = false)
+                    render()
                 }
             }
         }
@@ -306,9 +275,9 @@ internal class PluginPermissionCenter(
                     container = container,
                     title = permissionLabel(type),
                     detail = activity.getString(R.string.plugin_permission_type_count, granted, requested.size)
-                ) {
-                    permission = type
-                    render(navigated = true)
+                ) { row ->
+                    val titleView = row.findViewById<TextView>(R.id.plugin_nav_row_title) ?: return@addRow
+                    onOpenPermission(type, row, titleView)
                 }
             }
         }
@@ -344,9 +313,9 @@ internal class PluginPermissionCenter(
                 state.requestedPermissions.size
             )
         }
-        addRow(container, item.displayName, summary) {
-            pluginId = state.entry.pluginId
-            render(navigated = true)
+        addRow(container, item.displayName, summary) { row ->
+            val titleView = row.findViewById<TextView>(R.id.plugin_nav_row_title) ?: return@addRow
+            onOpenPlugin(item, row, titleView)
         }
     }
 
@@ -371,6 +340,8 @@ internal class PluginPermissionCenter(
             val chips = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
+                clipChildren = false
+                clipToPadding = false
                 addView(
                     statusChip(
                         text = activity.getString(
@@ -515,6 +486,7 @@ internal class PluginPermissionCenter(
                 FillSpec.solid(ColorUtils.setAlphaComponent(accent, 0x1E))
             )
             background = RecipeDrawable.forView(this, recipe)
+            activity.enablePassiveElasticCard(this, 12f)
         }, matchWrap(dp(10)))
     }
 
@@ -561,8 +533,7 @@ internal class PluginPermissionCenter(
 
     companion object {
         private const val KEY_BY_PLUGIN = "by_plugin"
-        private const val KEY_PERMISSION = "permission"
-        private const val KEY_PLUGIN = "plugin"
+        private const val KEY_SCROLL_Y = "scroll_y"
 
         fun entry(host: PluginModalHost, open: (View) -> Unit): View = pluginManagerNavigationRow(
             host = host,
@@ -605,6 +576,8 @@ internal fun pluginManagerNavigationRow(
         }
         addView(LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
             titleView = TextView(activity).apply {
                 id = R.id.plugin_nav_row_title
                 text = title
@@ -658,23 +631,3 @@ internal fun pluginManagerNavigationRow(
 }
 
 private fun matchWrap(top: Int = 0) = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = top }
-
-/** Only explicit permission routes and Back may change the hierarchy. Each page owns its
- * vertical scrolling, while LCE handles motion, accessibility isolation and interrupted travel. */
-private class PermissionPages(context: Context) : LumenPagePager(context) {
-    init {
-        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-        isFocusable = false
-    }
-
-    override fun onInterceptTouchEvent(event: MotionEvent): Boolean = !isSettled
-    override fun onTouchEvent(event: MotionEvent): Boolean = !isSettled
-    override fun canScrollHorizontally(direction: Int): Boolean = false
-
-    override fun performAccessibilityAction(action: Int, arguments: Bundle?): Boolean = when (action) {
-        AccessibilityNodeInfo.ACTION_SCROLL_FORWARD, AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD,
-        AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_LEFT.id,
-        AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT.id -> false
-        else -> super.performAccessibilityAction(action, arguments)
-    }
-}

@@ -28,6 +28,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.DiagnosticStatusPalett
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.DiagnosticStatusTone
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.SettingsBackupMotionRect
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.usableWindowSizePx
+import com.Bilibili_Innocent_Lab.xposedmodule.ui.skin.activity.SkinnedActivity
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.view.MaterialSwitch
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.widget.MaxHeightScrollView
 import com.bilab.plugin.api.model.PluginPermission
@@ -125,11 +126,15 @@ internal object PluginInstallPreviewDialog {
 
         val body = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
         }
 
         // 1. Identity card
         val headerCard = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
             val p = (14 * density).toInt()
             setPadding(p, p, p, p)
             background = host.skinCardBackground(host.monetColors.surfaceVariant, 15f)
@@ -154,6 +159,8 @@ internal object PluginInstallPreviewDialog {
             val badges = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
+                clipChildren = false
+                clipToPadding = false
             }
             badges.addView(
                 statusChip(
@@ -188,6 +195,8 @@ internal object PluginInstallPreviewDialog {
         // 2. Signature & digest verification
         val digestCard = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
             val p = (14 * density).toInt()
             setPadding(p, p, p, p)
             background = host.skinCardBackground(host.monetColors.surfaceVariant, 15f)
@@ -239,6 +248,8 @@ internal object PluginInstallPreviewDialog {
         // 3. Declared permissions & capabilities
         val permsCard = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
             val p = (14 * density).toInt()
             setPadding(p, p, p, p)
             background = host.skinCardBackground(host.monetColors.surfaceVariant, 15f)
@@ -354,6 +365,8 @@ internal object PluginInstallPreviewDialog {
             val migrationCard = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
+                clipChildren = false
+                clipToPadding = false
                 val p = (12 * density).toInt()
                 setPadding(p, p, p, p)
                 background = host.skinCardBackground(host.monetColors.surfaceVariant, 14f)
@@ -405,6 +418,8 @@ internal object PluginInstallPreviewDialog {
         val buttonRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            clipChildren = false
+            clipToPadding = false
         }
         buttonRow.addView(
             modalButton(host, lang.cancelAction, filled = false) {
@@ -511,6 +526,8 @@ internal object PluginInstallPreviewDialog {
         val buttonRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            clipChildren = false
+            clipToPadding = false
         }
         buttonRow.addView(modalButton(host, cancelLabel, filled = false) {
             if (!handled) {
@@ -564,6 +581,8 @@ internal object PluginInstallPreviewDialog {
         ).apply {
             orientation = LinearLayout.VERTICAL
             minimumWidth = (300 * density).toInt()
+            clipChildren = false
+            clipToPadding = false
             setPadding(
                 (22 * density).toInt(),
                 (24 * density).toInt(),
@@ -594,7 +613,7 @@ internal object PluginInstallPreviewDialog {
     }
 
     private fun noticeBanner(
-        activity: Context,
+        activity: SkinnedActivity,
         text: String,
         tone: DiagnosticStatusTone,
         darkTheme: Boolean,
@@ -612,6 +631,7 @@ internal object PluginInstallPreviewDialog {
                 FillSpec.solid(ColorUtils.setAlphaComponent(accent, 0x1E))
             )
             background = RecipeDrawable.forView(this, recipe)
+            activity.enablePassiveElasticCard(this, 12f)
         }
     }
 
