@@ -132,6 +132,7 @@ internal fun MainActivity.bindSettingsStateMirrors() {
     mirror(HookEntry.PREF_PREDICTIVE_BACK_ENABLED, "write predictive back prefs failed", { predictiveBackEnabled }, { predictiveBackEnabled = it })
     mirror(HookEntry.PREF_LOG_ENABLED, "write log enabled failed", { logEnabled }, { logEnabled = it })
     mirror(FeaturePreferences.REMOVE_COMMENT_REPLY_BUTTON, "write comment reply button prefs failed", { removeCommentReplyButton }, { removeCommentReplyButton = it })
+    mirror(FeaturePreferences.HOST_WINDOW_BLUR, "write host window blur prefs failed", { hostWindowBlur }, { hostWindowBlur = it })
     mirror(FeaturePreferences.HOST_UI_POWER_SAVING, "write host ui power saving prefs failed", { hostUiPowerSaving }, { hostUiPowerSaving = it })
 }
 
@@ -300,7 +301,6 @@ internal fun MainActivity.executeModeledToggle(storageKey: String, requested: Bo
         FeaturePreferences.AI_INSIGHT_ENABLED,
         FeaturePreferences.AI_INSIGHT_AUTO_CHAPTERS,
         FeaturePreferences.BLOCK_SYSTEM_ENV_DETECTION,
-        FeaturePreferences.HOST_WINDOW_BLUR,
         FeaturePreferences.HOST_PREDICTIVE_BACK_ENABLED,
         FeaturePreferences.HOST_UI_POWER_SAVING -> {
             val store = checkNotNull(settingStore)

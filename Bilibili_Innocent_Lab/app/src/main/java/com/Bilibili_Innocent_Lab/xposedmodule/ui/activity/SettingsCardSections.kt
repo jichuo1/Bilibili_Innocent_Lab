@@ -774,6 +774,8 @@ internal fun MainActivity.beautificationSettingsCard(scope: LinearSettingsScope)
             hostAppearanceHeading(this, R.string.host_appearance_video_cards)
             hostVideoCardAppearanceRows(this)
             hostBackgroundAppearanceRows(this)
+        }
+        deferStep {
             hostAppearanceHeading(this, R.string.host_appearance_windows)
             materialSwitch(key = "HostWindowBlur", lparams = params(widthMatchParent = true) {
                 topMargin = 12.dp
@@ -784,7 +786,7 @@ internal fun MainActivity.beautificationSettingsCard(scope: LinearSettingsScope)
                 isAllCaps = false
                 textColor = colorResource(R.color.colorTextGray)
                 textSize = 15f
-                isChecked = prefs().getBoolean(FeaturePreferences.HOST_WINDOW_BLUR, false)
+                isChecked = hostWindowBlur
                 isEnabled = AndroidVersion.isAtLeast(AndroidVersion.S)
                 setOnCheckedChangeListener { button, checked ->
                     applyModeledToggle(FeaturePreferences.HOST_WINDOW_BLUR, checked, button)
