@@ -41,6 +41,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.AdaptPlanner
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.LocateTimings
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.config.HookConfigSource
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.config.SnapshotHookConfigSource
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.coordinator.NativeHookCoordinator
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.HookExceptionPolicy
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ModernHookLog
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ModernHookRuntime
@@ -100,6 +101,8 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.LiveHomePromotionFeat
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.LiveRoomWidgetFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.LiveRoomElement
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.LiveRoomElementsFeatureInstaller
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerLandscapeElement
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerLandscapeElementsFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.MerchandiseFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.MineVipFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.MineComponentFilterFeatureInstaller
@@ -517,6 +520,12 @@ class HookEntry : XposedModule() {
             // 目标 app（B 站）的 ClassLoader，用于加载其私有类构造空 section。
             // 注意：不能用 replaceAny 回调里的 instance（static 工厂方法的 instance 为 null，会 NPE）。
             val hookPointRegistry = HookPointRegistry(biliClassLoader)
+            val nativeHookCoordinator = NativeHookCoordinator(
+                physicalBridge = { slotId, executable, policy, configure ->
+                    modernRuntime.install(slotId, executable, policy, configure)
+                },
+                onFaultOwner = modernRuntime::noteFeatureFault
+            )
 
             fun installResolvedHook(
                 id: String,
@@ -525,9 +534,9 @@ class HookEntry : XposedModule() {
                 block: ModernMemberHookCreator.() -> Unit
             ) {
                 try {
-                    // 存量 Hook 暂不启用去重：保持评论自由复制的多层兜底语义不变。
-                    // 新功能安装器会在调用此边界前显式 claim 逻辑 Hook 点。
-                    modernRuntime.install(id, method, exceptionPolicy, block)
+                    // 存量与新功能通过进程级原生协调器按 (Executable, policy) 合并物理 Hook，
+                    // 单订阅保持零额外开销，多订阅共用同一底层拦截器与参数帧并按优先级隔离故障。
+                    nativeHookCoordinator.install(id, method, exceptionPolicy, block = block)
                     hookPointRegistry.markInstalled(id, method)
                 } catch (throwable: Throwable) {
                     hookPointRegistry.markFailed(id, method, throwable)
@@ -552,7 +561,7 @@ class HookEntry : XposedModule() {
             ) {
                 if (!hookPointRegistry.claim(id, constructor)) return
                 try {
-                    modernRuntime.install(id, constructor, block = block)
+                    nativeHookCoordinator.install(id, constructor, block = block)
                     hookPointRegistry.markInstalled(id, constructor)
                 } catch (throwable: Throwable) {
                     hookPointRegistry.markFailed(id, constructor, throwable)
@@ -2331,6 +2340,13 @@ class HookEntry : XposedModule() {
                         selected = LiveRoomElement.parse(hookConfig.getString(FeaturePreferences.LIVE_ROOM_ELEMENTS_HIDDEN, "")),
                         resources = authorizationContext.resources
                     ),
+                    PlayerLandscapeElementsFeatureInstaller(
+                        enabled = hookConfig.getBoolean(FeaturePreferences.PLAYER_LANDSCAPE_ELEMENTS_ENABLED, false),
+                        selected = PlayerLandscapeElement.parse(
+                            hookConfig.getString(FeaturePreferences.PLAYER_LANDSCAPE_ELEMENTS_HIDDEN, "")
+                        ),
+                        resources = authorizationContext.resources
+                    ),
                     LiveRoomWidgetFeatureInstaller(
                         blockRoomSwitch = prefs.getBoolean(
                             FeaturePreferences.BLOCK_LIVE_ROOM_SWITCH,
@@ -2627,6 +2643,7 @@ class HookEntry : XposedModule() {
                                 if (ok) {
                                     // 成功回调只读一次缓存，各 installer 共用同一份不可变结果。
                                     val adapted = VersionAdapter.loadCached(attachedContext, versionAdapterResetTimestamp)
+                                    hostPlugins.onHostAdaptation(adapted)
                                     if (nPatchStartup.get()) adapted?.mineAccountMine?.buildMethods?.singleOrNull()?.let { builder ->
                                         hookEnvironment.postToMain?.invoke {
                                             RoamingCompatHook.patchMineEntry(biliClassLoader, includeRoaming = false, verifiedModuleBuild = builder)
@@ -2766,6 +2783,7 @@ class HookEntry : XposedModule() {
             logInfo(
                 "hook_registry_summary",
                 "[BIL] Hook 点诊断: ${hookPointRegistry.summary()}; " +
+                    "Coordinator=${nativeHookCoordinator.summary()}; " +
                     "Adapter=${hostAdaptResult?.diagnosticSummary() ?: "unavailable"}, plan=$adaptPlan, " +
                     "cache=${VersionAdapter.cacheStatus()}; " +
                     "Kava cache hit=${kavaDiagnostics.cacheHits}, " +
@@ -2852,7 +2870,8 @@ class HookEntry : XposedModule() {
                 val installStartedAtMs = android.os.SystemClock.elapsedRealtime()
                 runCatching {
                     if (processProfile.isMainProcess || processProfile.installPlayerAvAndCodecs) {
-                        hostPlugins.acceptAuthorizedConfig(hookConfig, TARGET_PACKAGE, processName, biliClassLoader, modernRuntime)
+                        hostPlugins.acceptAuthorizedConfig(hookConfig, TARGET_PACKAGE, processName, biliClassLoader, modernRuntime,
+                            pluginPhysicalInstaller = nativeHookCoordinator.asPluginPhysicalInstaller())
                     }
                     installer(appContext)
                 }.onSuccess {

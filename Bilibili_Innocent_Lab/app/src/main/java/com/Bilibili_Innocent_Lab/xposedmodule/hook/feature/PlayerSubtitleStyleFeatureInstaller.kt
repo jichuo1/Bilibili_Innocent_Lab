@@ -95,13 +95,20 @@ internal class PlayerSubtitleStyleFeatureInstaller(
                 }
             }
         }
+        val tagGetters = java.util.concurrent.ConcurrentHashMap<Class<*>, Any>()
         environment.registrar.exact("player.subtitle.settings", widget, getView.name) {
             after {
                 if (hasThrowable) return@after
                 val owner = instance ?: return@after
-                val tag = KavaMemberLookup.methods(owner.javaClass, includeSuperclasses = true, makeAccessible = true) {
-                    it.name == "getTag" && it.parameterCount == 0 && it.returnType == classOf<String>()
-                }.singleOrNull()?.invoke(owner) as? String
+                val ownerClass = owner.javaClass
+                val cached = tagGetters[ownerClass] ?: run {
+                    val resolved: Any = KavaMemberLookup.methods(ownerClass, includeSuperclasses = true, makeAccessible = true) {
+                        it.name == "getTag" && it.parameterCount == 0 && it.returnType == classOf<String>()
+                    }.singleOrNull() ?: MISSING_GET_TAG
+                    if (tagGetters.size < MAX_TAG_CLASS_CACHE) tagGetters.putIfAbsent(ownerClass, resolved)
+                    resolved
+                }
+                val tag = (cached as? java.lang.reflect.Method)?.invoke(owner) as? String
                 if (tag != "PlayerSubtitleSettingWidget") return@after
                 val root = result as? View ?: return@after
                 val parent = root.parent
@@ -160,5 +167,7 @@ internal class PlayerSubtitleStyleFeatureInstaller(
         const val ID = "player_subtitle_style"
         private const val ORIGINAL = "subtitle.original-package"
         private const val ENTRY_TAG = "innocent-lab-subtitle-style"
+        private const val MAX_TAG_CLASS_CACHE = 128
+        private val MISSING_GET_TAG = Any()
     }
 }

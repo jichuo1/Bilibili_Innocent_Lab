@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <item type="id" name="player_landscape_elements_entry" />
+    <string name="player_landscape_elements_enabled">Hide landscape player elements</string>
+    <string name="player_landscape_elements_tip">When enabled, landscape fullscreen video players hide the selected controls and side recommendations. Restart Bilibili to apply.</string>
+    <string name="player_landscape_elements_hidden">Choose landscape player elements to hide</string>
+    <string name="player_landscape_elements_dialog_tip">Select the landscape video player elements to hide. The more menu, danmaku switch/settings, and lock-screen unlock buttons remain available. Save and restart Bilibili to apply.</string>
+    <string name="player_landscape_elements_none">No elements selected</string>
+    <string name="player_landscape_elements_selected" tools:ignore="PluralsCandidate">%1$d of %2$d selected</string>
+    <string name="player_landscape_elements_save">Save</string>
+    <string name="player_landscape_elements_save_failed">Could not save the selected elements. Please try again.</string>
+    <string name="player_landscape_element_up_follow">Uploader avatar &amp; follow (top-left)</string>
+    <string name="player_landscape_element_like">Like button (top-right)</string>
+    <string name="player_landscape_element_dislike">Dislike button (top-right)</string>
+    <string name="player_landscape_element_coin">Coin button (top-right)</string>
+    <string name="player_landscape_element_charge">Charge button (top-right)</string>
+    <string name="player_landscape_element_share">Share button (top-right)</string>
+    <string name="player_landscape_element_screenshot">Screenshot button (right)</string>
+    <string name="player_landscape_element_screen_lock">Screen lock button (right)</string>
+    <string name="player_landscape_element_side_recommend">Side recommendation drawer (bottom-right)</string>
+    <string name="player_landscape_element_danmaku_input">Danmaku input bar (bottom)</string>
+</resources>

@@ -82,6 +82,7 @@ internal class PluginGroupManagementPage(
     private var working = false
     private var loadToken = 0L
     private var state: PluginGroupManagementState? = null
+    private var loadingTextRunnable: Runnable? = null
     var searchQuery = initialQuery
         private set
     private var handleKey: String? = null
@@ -197,16 +198,36 @@ internal class PluginGroupManagementPage(
         root.addView(list, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         dragHelper.attachToRecyclerView(list)
         host.stylePreparedSkinControls(root)
+        PluginManagementDialogController.peekGroupManagementState()?.let { warm ->
+            state = warm
+            render()
+        }
     }
 
     fun refresh() = loadGroupState()
 
+    private fun cancelLoadingTextTimer() {
+        loadingTextRunnable?.let(root::removeCallbacks)
+        loadingTextRunnable = null
+    }
+
     private fun loadGroupState(afterEdit: Boolean = false) {
         if (closed || inDrag || (working && !afterEdit)) return
         val token = ++loadToken
-        if (state == null) feedback.setText(R.string.plugin_groups_loading)
+        cancelLoadingTextTimer()
+        if (state == null) {
+            val showLoading = Runnable {
+                loadingTextRunnable = null
+                if (!closed && state == null && loadToken == token) {
+                    feedback.setText(R.string.plugin_groups_loading)
+                }
+            }
+            loadingTextRunnable = showLoading
+            root.postDelayed(showLoading, 140L)
+        }
         PluginManagementDialogController.loadGroupManagement(host) { result ->
             if (closed || loadToken != token || inDrag) return@loadGroupManagement
+            cancelLoadingTextTimer()
             if (afterEdit) working = false
             val loaded = result.getOrNull()
             if (loaded == null) {
@@ -216,14 +237,16 @@ internal class PluginGroupManagementPage(
                 importButton.isEnabled = true
                 feedback.setText(R.string.plugin_groups_load_failed)
             } else {
+                val changed = afterEdit || state != loaded
                 state = loaded
-                render()
+                if (changed) render()
             }
         }
     }
 
     fun close() {
         closed = true
+        cancelLoadingTextTimer()
         menus.toList().asReversed().forEach { it.dismiss() }
         menus.clear()
         loadToken++

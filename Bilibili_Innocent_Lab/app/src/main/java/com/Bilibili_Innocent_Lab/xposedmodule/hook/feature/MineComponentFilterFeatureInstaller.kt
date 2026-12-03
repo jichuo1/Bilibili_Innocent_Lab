@@ -137,33 +137,38 @@ internal class MineComponentFilterFeatureInstaller(
                             environment.logInfo("mine_getter_observed",
                                 "[BIL] mine_components path=getter stage=OBSERVED count=${source.size}")
                         }
-                        val scanned = ArrayList<MineComponentScanEntry>()
+                        val canScan = environment.writeScanSnapshot != null
+                        val scanned = if (canScan) ArrayList<MineComponentScanEntry>(source.size + 1) else null
                         val filtered = CopyOnFilter.list(source) { item ->
                             val title = invokeString(item, titleMethods)
                             val id = invokeValue(item, idMethods) ?: readNamedValue(item, "id")
                             val uri = invokeString(item, uriMethods) ?: readNamedString(item, "uri")
                             val protected = MineSettingsEntryGuard.isSettingsEntry(uri)
                             val hidden = !protected && matchesHidden("item", title, id, uri)
-                            MineComponentScanEntry.create(
-                                "item",
-                                title,
-                                id,
-                                uri,
-                                showing = !hidden,
-                                selectable = !protected
-                            )?.let(scanned::add)
+                            if (scanned != null) {
+                                MineComponentScanEntry.create(
+                                    "item",
+                                    title,
+                                    id,
+                                    uri,
+                                    showing = !hidden,
+                                    selectable = !protected
+                                )?.let(scanned::add)
+                            }
                             hidden
                         }
-                        val groupTitle = instance?.let { invokeString(it, groupTitleMethods) }
-                        MineComponentScanEntry.create(
-                            "group",
-                            groupTitle,
-                            null,
-                            null,
-                            showing = true,
-                            selectable = false
-                        )?.let(scanned::add)
-                        snapshots.merge(setOf("item_filter"), scanned)
+                        if (scanned != null) {
+                            val groupTitle = instance?.let { invokeString(it, groupTitleMethods) }
+                            MineComponentScanEntry.create(
+                                "group",
+                                groupTitle,
+                                null,
+                                null,
+                                showing = true,
+                                selectable = false
+                            )?.let(scanned::add)
+                            snapshots.merge(setOf("item_filter"), scanned)
+                        }
                         if (filtered !== source) {
                             result = filtered
                             environment.reportRuntimeEvidence(
@@ -319,7 +324,32 @@ internal class MineComponentFilterFeatureInstaller(
 
         @Synchronized
         fun merge(capabilities: Set<String>, newEntries: Collection<MineComponentScanEntry>) {
-            if (newEntries.isEmpty()) return
+            if (newEntries.isEmpty() || environment.writeScanSnapshot == null) return
+            var changed = false
+            for (capability in capabilities) {
+                if (capability !in this.capabilities) {
+                    changed = true
+                    break
+                }
+            }
+            if (!changed) {
+                for (entry in newEntries) {
+                    val previous = entries[entry.key]
+                    val resolved = if (entry.kind == "group" && !entry.selectable &&
+                        previous?.selectable == true
+                    ) previous else entry
+                    if (previous == null) {
+                        if (entries.size < MineComponentSnapshotCodec.MAX_ENTRY_COUNT) {
+                            changed = true
+                            break
+                        }
+                    } else if (previous != resolved) {
+                        changed = true
+                        break
+                    }
+                }
+            }
+            if (!changed) return
             val mergedEntries = LinkedHashMap(entries)
             newEntries.forEach { entry ->
                 val previous = mergedEntries[entry.key]
@@ -335,10 +365,18 @@ internal class MineComponentFilterFeatureInstaller(
             newCapabilities: Set<String>,
             newEntries: Map<String, MineComponentScanEntry>
         ) {
-            entries.clear()
-            newEntries.entries.take(MineComponentSnapshotCodec.MAX_ENTRY_COUNT).forEach {
-                entries[it.key] = it.value
+            val capped = LinkedHashMap<String, MineComponentScanEntry>(
+                minOf(newEntries.size, MineComponentSnapshotCodec.MAX_ENTRY_COUNT)
+            )
+            var count = 0
+            for ((key, value) in newEntries) {
+                if (count >= MineComponentSnapshotCodec.MAX_ENTRY_COUNT) break
+                capped[key] = value
+                count++
             }
+            if (newCapabilities == capabilities && capped == entries) return
+            entries.clear()
+            entries.putAll(capped)
             capabilities.clear()
             capabilities.addAll(newCapabilities)
             environment.writeScanSnapshot?.invoke(

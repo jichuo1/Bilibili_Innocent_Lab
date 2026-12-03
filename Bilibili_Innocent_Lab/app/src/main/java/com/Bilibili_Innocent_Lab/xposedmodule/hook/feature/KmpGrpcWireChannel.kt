@@ -12,7 +12,6 @@ import java.lang.reflect.Method
 import java.lang.reflect.Proxy
 import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -63,44 +62,71 @@ internal object KmpGrpcWireChannel {
         val readbackVerifySamplePending: AtomicBoolean = AtomicBoolean(true)
     )
 
+    private class RpcSlot(
+        val steps: Array<Registration>,
+        val needsRequestHandle: Boolean,
+        val capturesRequest: Boolean
+    )
+
     private class Dispatcher(
         val surface: KmpGrpcWireAdapter.WireSurface,
         private val refreshLog: ((String, String) -> Unit)?
     ) {
-        val registrations = ConcurrentHashMap<String, CopyOnWriteArrayList<Registration>>()
+        val registrations = ConcurrentHashMap<String, RpcSlot>()
         private val handlerType = surface.engineEntry.parameterTypes[surface.handlerIndex]
 
         fun onEngineCall(param: ModernHookParam) {
             if (registrations.isEmpty()) return
             val descriptor = param.argOrNull(surface.descriptorIndex) ?: return
             val rpc = parseDescriptorName(descriptor) ?: return
-            val steps = registrations[rpc]
-            if (steps == null || steps.isEmpty()) return
+            val slot = registrations[rpc] ?: return
+            val steps = slot.steps
+            if (steps.isEmpty()) return
             val timing = if (refreshLog != null && rpc in DYNAMIC_LIST_RPCS) {
                 RefreshTiming(rpc.substringAfterLast('/'), refreshLog)
             } else null
             for (index in steps.indices) {
                 steps[index].onCall()
             }
-            val needsRequestHandle = steps.any {
-                it.transformRawRequest != null ||
-                    (it.requestCodec != null && (it.transformRequest != null || it.transformWithRequest != null))
-            }
-            val capturedRequests = if (steps.any { it.transformWithRequest != null }) arrayOfNulls<Any?>(steps.size) else null
+            val capturedRequests = if (slot.capturesRequest) arrayOfNulls<Any?>(steps.size) else null
             val rawRequest = param.argOrNull(surface.requestBytesIndex) as? ByteArray
-            if (rawRequest != null && needsRequestHandle) {
+            if (rawRequest != null && slot.needsRequestHandle) {
                 var currentBytes: ByteArray = rawRequest
                 var parsedRequest: Any? = null
                 var parsedRequestClass: Class<*>? = null
+                var parsedRequestCodec: JavaReplyCodec? = null
+                var requestDirty = false
+                var dirtyReqError: ((Throwable) -> Unit)? = null
+
+                fun flushRequestIfDirty() {
+                    if (!requestDirty) return
+                    val codec = parsedRequestCodec
+                    val message = parsedRequest
+                    if (codec != null && message != null) {
+                        try {
+                            currentBytes = codec.serialize(message)
+                        } catch (failure: Throwable) {
+                            runCatching { dirtyReqError?.invoke(failure) }
+                            parsedRequest = null
+                            parsedRequestClass = null
+                            parsedRequestCodec = null
+                        }
+                    }
+                    requestDirty = false
+                    dirtyReqError = null
+                }
+
                 for (index in steps.indices) {
                     val step = steps[index]
                     if (step.transformRawRequest != null) {
+                        flushRequestIfDirty()
                         try {
                             val updatedBytes = step.transformRawRequest.invoke(currentBytes)
                             if (updatedBytes !== currentBytes) {
                                 currentBytes = updatedBytes
                                 parsedRequest = null
                                 parsedRequestClass = null
+                                parsedRequestCodec = null
                             }
                         } catch (failure: Throwable) {
                             runCatching { step.onRequestFailed(failure) }
@@ -111,20 +137,27 @@ internal object KmpGrpcWireChannel {
                     val capturesRequest = step.transformWithRequest != null
                     if (transform == null && !capturesRequest) continue
                     try {
-                        val source = if (parsedRequest != null && parsedRequestClass === step.javaRequestClass) {
-                            parsedRequest
+                        if (parsedRequestClass !== step.javaRequestClass) {
+                            flushRequestIfDirty()
+                        }
+                        val cachedRequest = parsedRequest
+                        val source: Any = if (cachedRequest != null && parsedRequestClass === step.javaRequestClass) {
+                            cachedRequest
                         } else {
                             codec.parse(currentBytes).also {
                                 parsedRequest = it
                                 parsedRequestClass = step.javaRequestClass
+                                parsedRequestCodec = codec
                             }
                         }
                         val effective = if (transform != null) {
                             val updated = transform(source)
                             if (updated !== source) {
-                                currentBytes = codec.serialize(updated)
                                 parsedRequest = updated
                                 parsedRequestClass = step.javaRequestClass
+                                parsedRequestCodec = codec
+                                requestDirty = true
+                                dirtyReqError = step.onRequestFailed
                             }
                             updated
                         } else source
@@ -135,6 +168,7 @@ internal object KmpGrpcWireChannel {
                         runCatching { step.onRequestFailed(failure) }
                     }
                 }
+                flushRequestIfDirty()
                 if (currentBytes !== rawRequest) {
                     param.setArg(surface.requestBytesIndex, currentBytes)
                 }
@@ -142,14 +176,13 @@ internal object KmpGrpcWireChannel {
             val delegate = param.argOrNull(surface.handlerIndex) ?: return
             if (!handlerType.isInstance(delegate)) return
             val loader = handlerType.classLoader ?: return
-            val snapshot = steps.toTypedArray()
             runCatching {
                 param.setArg(
                     surface.handlerIndex,
                     Proxy.newProxyInstance(
                         loader,
                         arrayOf(handlerType),
-                        WireHandler(delegate, snapshot, capturedRequests, timing)
+                        WireHandler(delegate, steps, capturedRequests, timing)
                     )
                 )
             }
@@ -216,16 +249,59 @@ internal object KmpGrpcWireChannel {
                     var currentBytes: ByteArray = originalBytes
                     var mirror: Any? = null
                     var mirrorClass: Class<*>? = null
+                    var mirrorCodec: JavaReplyCodec? = null
+                    var mirrorDirty = false
+                    var verifyMirror = false
+                    var dirtyErrorCallback: ((Throwable) -> Unit)? = null
+                    var pendingBatchReceipts: MutableList<() -> Unit>? = null
+
+                    // 连续 Java 变换步进在内存中直传同一个 mirror，仅在遇到 raw 步进、跨消息类或链尾时统一序列化一次，
+                    // 避免 View/View、Reply/MainList 等多步 RPC 重复全量 serialize + readback parse。
+                    fun flushMirrorIfDirty() {
+                        if (!mirrorDirty) return
+                        val codec = mirrorCodec
+                        val message = mirror
+                        if (codec != null && message != null) {
+                            try {
+                                val rewritten = codec.serialize(message)
+                                val nextMirror = if (verifyMirror) {
+                                    codec.parse(rewritten).also {
+                                        check(it == message) { "Wire reply readback changed the Java message" }
+                                    }
+                                } else {
+                                    message
+                                }
+                                currentBytes = rewritten
+                                mirror = nextMirror
+                                pendingBatchReceipts?.let { batch ->
+                                    val committed = receipts ?: ArrayList<() -> Unit>(batch.size).also { receipts = it }
+                                    committed.addAll(batch)
+                                }
+                            } catch (failure: Throwable) {
+                                runCatching { dirtyErrorCallback?.invoke(failure) }
+                                mirror = null
+                                mirrorClass = null
+                                mirrorCodec = null
+                            }
+                        }
+                        mirrorDirty = false
+                        verifyMirror = false
+                        dirtyErrorCallback = null
+                        pendingBatchReceipts = null
+                    }
+
                     for (index in steps.indices) {
                         val step = steps[index]
                         val rawTransform = step.transformRawReply
                         if (rawTransform != null) {
+                            flushMirrorIfDirty()
                             try {
                                 val updatedBytes = rawTransform(currentBytes)
                                 if (updatedBytes !== currentBytes) {
                                     currentBytes = updatedBytes
                                     mirror = null
                                     mirrorClass = null
+                                    mirrorCodec = null
                                 }
                             } catch (failure: Throwable) {
                                 runCatching { step.onReplyFailed(failure) }
@@ -235,12 +311,17 @@ internal object KmpGrpcWireChannel {
                         val codec = step.replyCodec ?: continue
                         val replyClass = step.javaReplyClass ?: continue
                         try {
-                            val source = if (mirror != null && mirrorClass === replyClass) {
-                                mirror
+                            if (mirrorClass !== replyClass) {
+                                flushMirrorIfDirty()
+                            }
+                            val cachedMirror = mirror
+                            val source: Any = if (cachedMirror != null && mirrorClass === replyClass) {
+                                cachedMirror
                             } else {
                                 codec.parse(currentBytes).also {
                                     mirror = it
                                     mirrorClass = replyClass
+                                    mirrorCodec = codec
                                 }
                             }
                             val confirmed = step.confirmedTransform?.invoke(source)
@@ -249,28 +330,25 @@ internal object KmpGrpcWireChannel {
                                 ?: step.transformJava?.invoke(source)
                                 ?: source
                             if (updated !== source) {
-                                val rewritten = codec.serialize(updated)
-                                val nextMirror = if (confirmed != null &&
-                                    (BuildConfig.DEBUG || step.readbackVerifySamplePending.compareAndSet(true, false))
-                                ) {
-                                    codec.parse(rewritten).also {
-                                        check(it == updated) { "Wire reply readback changed the Java message" }
-                                    }
-                                } else {
-                                    updated
-                                }
-                                currentBytes = rewritten
-                                mirror = nextMirror
+                                mirror = updated
                                 mirrorClass = replyClass
+                                mirrorCodec = codec
+                                mirrorDirty = true
+                                dirtyErrorCallback = step.onReplyFailed
                                 if (confirmed != null) {
-                                    val pendingReceipts = receipts ?: ArrayList<() -> Unit>(2).also { receipts = it }
-                                    pendingReceipts += confirmed.onReplyTransformed
+                                    if (BuildConfig.DEBUG || step.readbackVerifySamplePending.compareAndSet(true, false)) {
+                                        verifyMirror = true
+                                    }
+                                    val batch = pendingBatchReceipts
+                                        ?: ArrayList<() -> Unit>(2).also { pendingBatchReceipts = it }
+                                    batch += confirmed.onReplyTransformed
                                 }
                             }
                         } catch (failure: Throwable) {
                             runCatching { step.onReplyFailed(failure) }
                         }
                     }
+                    flushMirrorIfDirty()
                     if (currentBytes !== originalBytes) {
                         arguments = arrayOf(currentBytes)
                     } else {
@@ -278,14 +356,14 @@ internal object KmpGrpcWireChannel {
                     }
                 }
             }
-            val forwarded = if (received != null) timing!!.forwarding() else 0L
+            val forwarded = if (received != null) timing.forwarding() else 0L
             var delivered = false
             val returned = try {
                 method.invoke(delegate, *arguments).also { delivered = true }
             } catch (invocation: InvocationTargetException) {
                 throw invocation.targetException ?: invocation
             } finally {
-                if (received != null) runCatching { timing!!.finish(method.name, received, forwarded, delivered) }
+                if (received != null) runCatching { timing?.finish(method.name, received, forwarded, delivered) }
             }
             receipts?.forEach { receipt -> HostThreadGuard.run("kmp.grpc.wire.receipt", receipt) }
             return returned
@@ -605,14 +683,28 @@ internal object KmpGrpcWireChannel {
     ): Boolean {
         val reg = pendingReg.registration
         val dispatcher = obtainDispatcher(environment, surface, pendingReg.rpc, reg.what, reg.logKey) ?: return false
-        val list = dispatcher.registrations.getOrPut(pendingReg.rpcFullName) { CopyOnWriteArrayList() }
-        synchronized(list) {
-            val duplicate = list.any { it.logKey == reg.logKey && it.rpcFullName == reg.rpcFullName }
-            if (duplicate) {
+        synchronized(dispatchersLock) {
+            val existing = dispatcher.registrations[pendingReg.rpcFullName]
+            val previousSteps = existing?.steps
+            if (previousSteps != null && previousSteps.any { it.logKey == reg.logKey && it.rpcFullName == reg.rpcFullName }) {
                 reg.wireActive?.set(true)
                 return countDeduped
             }
-            list.add(reg)
+            val updatedSteps = if (previousSteps == null) {
+                arrayOf(reg)
+            } else {
+                previousSteps + reg
+            }
+            val needsRequestHandle = updatedSteps.any {
+                it.transformRawRequest != null ||
+                    (it.requestCodec != null && (it.transformRequest != null || it.transformWithRequest != null))
+            }
+            val capturesRequest = updatedSteps.any { it.transformWithRequest != null }
+            dispatcher.registrations[pendingReg.rpcFullName] = RpcSlot(
+                steps = updatedSteps,
+                needsRequestHandle = needsRequestHandle,
+                capturesRequest = capturesRequest
+            )
         }
         reg.wireActive?.set(true)
         return true

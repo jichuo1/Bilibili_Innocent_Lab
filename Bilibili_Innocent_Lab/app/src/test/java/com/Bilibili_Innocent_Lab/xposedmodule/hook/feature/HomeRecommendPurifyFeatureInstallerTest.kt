@@ -401,7 +401,8 @@ class HomeRecommendPurifyFeatureInstallerTest {
         assertEquals(1, blocked.argsCalls)
         assertEquals(1, noArgs.argsCalls)
         assertEquals(1, throwingArgs.argsCalls)
-        assertEquals(1, titleOnly.argsCalls)
+        // 已在标题关键词维度短路淘汰，不再触发后续 args/tid/author 反射。
+        assertEquals(0, titleOnly.argsCalls)
         assertEquals(4, source.size)
     }
 

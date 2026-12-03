@@ -96,6 +96,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.DetailModulePurifyPol
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.ComponentLibraryPoolMatcher
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FeaturePreferences
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.LiveRoomElement
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerLandscapeElement
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.BuiltInCommentRule
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FishScorePolicy
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.CommentFilterFeatureInstaller
@@ -630,6 +631,7 @@ class MainActivity : SkinnedActivity() {
     internal var removeVipColorfulDanmaku = false
     internal var blockLiveRoomSwitch = false
     internal var liveRoomElementsEnabled = false
+    internal var playerLandscapeElementsEnabled = false
     internal var liveRoomDoubleTapPause = false
     internal var purifyShareContent = false
     internal var shareMiniProgramDirectLink = false
@@ -994,6 +996,16 @@ class MainActivity : SkinnedActivity() {
             pendingHighlightDestination = null
             revealHighlightDestination(destination)
         } else pendingHighlightsFrom?.let { showReleaseHighlights(it, pendingHighlightsAutomatic) }
+    }
+
+    private val prewarmPluginManagerWhenIdle = Runnable {
+        if (isFinishing || isDestroyed || !updateUiResumed || !userTermsDecision.isAuthorized) return@Runnable
+        if (!PluginManagementDialogController.hasWarmEmbeddedSnapshot()) {
+            PluginManagementDialogController.prewarmAsync(
+                context = applicationContext,
+                includeCatalogNetworkRefresh = false
+            )
+        }
     }
 
     /** Liquid 专用共享回弹层；滚动内容和根背景切片在同一 RenderNode 中形变。 */
@@ -3210,6 +3222,8 @@ class MainActivity : SkinnedActivity() {
         synchronizeNoRootSupportIfEnabled()
         scheduleNPatchSetup()
         scheduleReleaseHighlights()
+        updateUiHandler.removeCallbacks(prewarmPluginManagerWhenIdle)
+        updateUiHandler.postDelayed(prewarmPluginManagerWhenIdle, 600L)
     }
 
     override fun onStop() {
@@ -3297,6 +3311,9 @@ class MainActivity : SkinnedActivity() {
         val liveRoomElementSearchDetail by lazy(LazyThreadSafetyMode.NONE) {
             LiveRoomElement.entries.joinToString(" ") { getString(it.liveRoomLabel()) }
         }
+        val playerLandscapeElementSearchDetail by lazy(LazyThreadSafetyMode.NONE) {
+            PlayerLandscapeElement.entries.joinToString(" ") { getString(it.playerLandscapeLabel()) }
+        }
         val commentMethodSearchDetail by lazy(LazyThreadSafetyMode.NONE) {
             getString(R.string.comment_fish_built_in_rule) + " · " + getString(R.string.comment_fish_engine_mode)
         }
@@ -3328,6 +3345,7 @@ class MainActivity : SkinnedActivity() {
             }
             if (view.id == R.id.comment_fish_method_entry) texts += commentMethodSearchDetail
             if (view.id == R.id.live_room_elements_entry) texts += liveRoomElementSearchDetail
+            if (view.id == R.id.player_landscape_elements_entry) texts += playerLandscapeElementSearchDetail
             val title = texts.firstOrNull()?.lineSequence()?.firstOrNull()?.trim().orEmpty()
             if (title.isBlank()) return
             val key = "setting-${nextKey++}"
@@ -3390,6 +3408,7 @@ class MainActivity : SkinnedActivity() {
             val detail = when (descriptor.titleRes) {
                 R.string.comment_fish_method -> commentMethodSearchDetail
                 R.string.live_room_elements_hidden -> liveRoomElementSearchDetail
+                R.string.player_landscape_elements_hidden -> playerLandscapeElementSearchDetail
                 else -> ""
             }
             targets += RuntimeSettingsSearchTarget(
@@ -3627,6 +3646,14 @@ class MainActivity : SkinnedActivity() {
         if (card != null && title != null) {
             PluginManagerTransitionOriginRegistry.register(card, title, sourceWindow)
         }
+        // 在跳转动画和目标 Activity 创建之前抢先触发后台预热与非唤起宿主诊断查询。
+        PluginManagementDialogController.prewarmAsync(
+            context = applicationContext,
+            includeCatalogNetworkRefresh = true
+        )
+        HostReceiptClient.queryPluginDiagnostics(applicationContext, allowWake = false) { snapshot ->
+            PluginManagementDialogController.recordDiagnostics(snapshot)
+        }
         val launchIntent = PluginManagerActivity.openIntent(this, highlightPluginId)
         PluginManagerTransitionOriginRegistry.snapshot()?.putInto(launchIntent)
         startActivity(launchIntent)
@@ -3644,7 +3671,7 @@ class MainActivity : SkinnedActivity() {
         val token = ++pluginDiagnosticsQueryGen
         PluginManagementDialogController.show(
             host = pluginQuickPanelHost,
-            diagnosticsSnapshot = null,
+            diagnosticsSnapshot = PluginManagementDialogController.peekRuntimeDiagnostics(),
             highlightPluginId = highlightPluginId,
             anchor = anchor,
             morphAnchorBounds = morphAnchorBounds,
@@ -4079,6 +4106,7 @@ class MainActivity : SkinnedActivity() {
         removeVipColorfulDanmaku = uiSettings.bool(FeaturePreferences.REMOVE_VIP_COLORFUL_DANMAKU)
         blockLiveRoomSwitch = uiSettings.bool(FeaturePreferences.BLOCK_LIVE_ROOM_SWITCH)
         liveRoomElementsEnabled = uiSettings.bool(FeaturePreferences.LIVE_ROOM_ELEMENTS_ENABLED)
+        playerLandscapeElementsEnabled = uiSettings.bool(FeaturePreferences.PLAYER_LANDSCAPE_ELEMENTS_ENABLED)
         liveRoomDoubleTapPause = uiSettings.bool(FeaturePreferences.LIVE_ROOM_DOUBLE_TAP_PAUSE)
         purifyShareContent = uiSettings.bool(FeaturePreferences.PURIFY_SHARE_CONTENT)
         shareMiniProgramDirectLink = uiSettings.bool(FeaturePreferences.SHARE_MINI_PROGRAM_DIRECT_LINK)

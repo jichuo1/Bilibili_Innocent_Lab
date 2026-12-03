@@ -5,6 +5,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FeatureRuntimeStage
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HookEnvironment
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.reportRuntimeEvidence
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup as Lookup
+import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -39,6 +40,7 @@ internal class KmpMossBoundary private constructor(
     @Volatile private var guestCheck: () -> Boolean = { false }
     @Volatile private var reply: ((String, ByteArray) -> ByteArray?)? = null
     @Volatile private var observer: ReplyObserver? = null
+    @Volatile private var lastInjectedEngine: WeakReference<Any>? = null
     private val lock = Any()
     private val statuses = ConcurrentHashMap.newKeySet<String>()
     private val loggedRpcs = ConcurrentHashMap.newKeySet<String>()
@@ -100,7 +102,23 @@ internal class KmpMossBoundary private constructor(
             before {
                 val engine = instance ?: return@before
                 if (inject(engine)) {
-                    observe(args)
+                    // 未安装观察者时不触碰 args，避免每次 KMP RPC 都触发参数数组复制。
+                    val watch = observer ?: return@before
+                    val descriptorAt = surface.entryDescriptorIndex
+                    val handlerAt = surface.entryHandlerIndex
+                    if (descriptorAt < 0 || handlerAt < 0) return@before
+                    val descriptor = argOrNull(descriptorAt) ?: return@before
+                    runCatching {
+                        val rpc = interceptor.fullMethodName(descriptor) ?: return@before
+                        if (rpc !in watch.rpcs) return@before
+                        val original = argOrNull(handlerAt) ?: return@before
+                        setArg(
+                            handlerAt,
+                            observing(surface.engineEntry.parameterTypes[handlerAt], original) { bytes ->
+                                watch.onReply(rpc, bytes)
+                            }
+                        )
+                    }
                     return@before
                 }
                 // The interceptor could not be placed. A guest-only call goes through unchanged; an
@@ -115,31 +133,23 @@ internal class KmpMossBoundary private constructor(
         return 1
     }
 
-    /** Wrap the reply handler of an observed RPC so its serialized reply is also shown to the observer. */
-    private fun observe(args: Array<Any?>) {
-        val watch = observer ?: return
-        val descriptorAt = surface.entryDescriptorIndex
-        val handlerAt = surface.entryHandlerIndex
-        if (descriptorAt < 0 || handlerAt < 0) return
-        runCatching {
-            val rpc = interceptor.fullMethodName(args[descriptorAt] ?: return) ?: return
-            if (rpc !in watch.rpcs) return
-            val original = args[handlerAt] ?: return
-            args[handlerAt] = observing(surface.engineEntry.parameterTypes[handlerAt], original) { bytes ->
-                watch.onReply(rpc, bytes)
-            }
-        }
-    }
-
     private fun inject(engine: Any): Boolean = runCatching {
+        if (lastInjectedEngine?.get() === engine) {
+            val list = surface.engineList.get(engine) as? List<*> ?: return false
+            if (list.isNotEmpty() && list[list.size - 1] === interceptor.proxy) return true
+        }
         val list = surface.engineList.get(engine) as? List<*> ?: return false
-        if (list.any { it === interceptor.proxy }) return true
+        if (list.any { it === interceptor.proxy }) {
+            lastInjectedEngine = WeakReference(engine)
+            return true
+        }
         synchronized(lock) {
             val current = surface.engineList.get(engine) as List<*>
             // Copy-on-write: concurrent calls keep iterating the old list. Priority is MAX_VALUE, which
             // is where the host's own priority sort would have put the interceptor.
             if (current.none { it === interceptor.proxy }) surface.engineList.set(engine, current + interceptor.proxy)
         }
+        lastInjectedEngine = WeakReference(engine)
         true
     }.getOrDefault(false)
 

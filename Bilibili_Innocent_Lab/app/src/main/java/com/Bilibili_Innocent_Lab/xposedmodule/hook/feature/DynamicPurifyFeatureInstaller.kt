@@ -590,9 +590,21 @@ internal class DynamicPurifyFeatureInstaller(
         val semantic = if (plan.semanticEnabled) semanticVerdicts(items, itemMembers) else null
         val retained = ProtobufListRetention.retainOrNull(items) { item ->
             val semanticBlocked = semantic?.get(item) == SemanticVerdict.BLOCK
-            val builtInDrop = plan.hasAnyItemJudgement &&
+            if (plan.hasAnyItemJudgement &&
                 DynamicPurifyPolicy.shouldRemove(readSignals(item, itemMembers, plan, semanticBlocked), plan)
-            !(builtInDrop || (pipeline != null && pipeline.shouldDropDynamic(HostDynamicItemView(item, itemMembers, this))))
+            ) {
+                return@retainOrNull false
+            }
+            if (pipeline == null) return@retainOrNull true
+            !pipeline.shouldDropDynamic(
+                HostDynamicItemView(
+                    item = item,
+                    members = itemMembers,
+                    owner = this,
+                    knownNotPromoted = plan.removePromotion,
+                    knownNotChargeOnly = plan.removeLockedChargeOnly
+                )
+            )
         } ?: return null
         val removed = items.size - retained.size
         if (removed <= 0) return null
@@ -681,9 +693,17 @@ internal class DynamicPurifyFeatureInstaller(
     private fun semanticText(item: Any, members: ItemMembers): String {
         val extend = members.extendGetter?.let { invoke(it, item) }
         val modules = members.modulesGetter?.let { invoke(it, item) as? List<*> }
+        return semanticTextFrom(extend, modules, members)
+    }
+
+    private fun semanticTextFrom(extend: Any?, modules: List<*>?, members: ItemMembers): String {
         val parts = LinkedHashSet<String>()
-        streamText(members, extend, modules) { fragment -> parts += fragment.trim(); false }
-        return parts.filter(String::isNotEmpty).joinToString("\n")
+        streamText(members, extend, modules) { fragment ->
+            val trimmed = fragment.trim()
+            if (trimmed.isNotEmpty()) parts += trimmed
+            false
+        }
+        return if (parts.isEmpty()) "" else parts.joinToString("\n")
     }
 
     private fun logSemanticBatch(
@@ -768,13 +788,22 @@ internal class DynamicPurifyFeatureInstaller(
             }
         }
         if (extend == null || text.descOrigText == null) return false
-        listOfNotNull(text.origDescList, text.descList).forEach { getter ->
-            val descriptions = invoke(getter, extend) as? List<*> ?: return@forEach
-            descriptions.forEach { description ->
-                description ?: return@forEach
-                val value = invoke(text.descOrigText, description) as? String
-                if (!value.isNullOrEmpty() && matches(value)) return true
-            }
+        if (streamDescriptionList(text.origDescList, extend, text.descOrigText, matches)) return true
+        return streamDescriptionList(text.descList, extend, text.descOrigText, matches)
+    }
+
+    private fun streamDescriptionList(
+        getter: Method?,
+        extend: Any,
+        descOrigText: Method,
+        matches: (String) -> Boolean
+    ): Boolean {
+        if (getter == null) return false
+        val descriptions = invoke(getter, extend) as? List<*> ?: return false
+        for (index in descriptions.indices) {
+            val description = descriptions[index] ?: continue
+            val value = invoke(descOrigText, description) as? String
+            if (!value.isNullOrEmpty() && matches(value)) return true
         }
         return false
     }
@@ -1117,7 +1146,9 @@ internal class DynamicPurifyFeatureInstaller(
     private class HostDynamicItemView(
         private val item: Any,
         private val members: ItemMembers,
-        private val owner: DynamicPurifyFeatureInstaller
+        private val owner: DynamicPurifyFeatureInstaller,
+        private val knownNotPromoted: Boolean = false,
+        private val knownNotChargeOnly: Boolean = false
     ) : DynamicItemView {
         private val extend: Any? by lazy(LazyThreadSafetyMode.NONE) {
             members.extendGetter?.let { owner.invoke(it, item) }
@@ -1125,26 +1156,33 @@ internal class DynamicPurifyFeatureInstaller(
         private val modules: List<*>? by lazy(LazyThreadSafetyMode.NONE) {
             members.modulesGetter?.let { owner.invoke(it, item) as? List<*> }
         }
-        override val dynamicId: String
-            get() = extend?.let { owner.invoke(members.dynIdStrGetter, it) as? String }.orEmpty()
-        override val cardType: String
-            get() = members.cardTypeGetter?.let { owner.invoke(it, item)?.toString() }.orEmpty()
-        override val authorName: String
-            get() = extend?.let { owner.invoke(members.author?.origName, it) as? String }.orEmpty()
-        override val authorId: Long
-            get() = extend?.let {
+        override val dynamicId: String by lazy(LazyThreadSafetyMode.NONE) {
+            extend?.let { owner.invoke(members.dynIdStrGetter, it) as? String }.orEmpty()
+        }
+        override val cardType: String by lazy(LazyThreadSafetyMode.NONE) {
+            members.cardTypeGetter?.let { owner.invoke(it, item)?.toString() }.orEmpty()
+        }
+        override val authorName: String by lazy(LazyThreadSafetyMode.NONE) {
+            extend?.let { owner.invoke(members.author?.origName, it) as? String }.orEmpty()
+        }
+        override val authorId: Long by lazy(LazyThreadSafetyMode.NONE) {
+            extend?.let {
                 (owner.invoke(members.author?.uid, it) as? Number)?.toLong()?.takeIf { id -> id > 0L }
             } ?: 0L
-        override val text: String
-            get() = owner.semanticText(item, members)
-        override val isPromoted: Boolean
-            get() = modules != null && members.promotion?.let { promo ->
-                modules?.any { owner.isPromotionModule(it, promo) }
-            } == true
-        override val isChargeOnly: Boolean
-            get() = extend != null && members.chargeOnly?.let {
-                owner.isLockedChargeOnly(extend!!, it)
-            } == true
+        }
+        override val text: String by lazy(LazyThreadSafetyMode.NONE) {
+            owner.semanticTextFrom(extend, modules, members)
+        }
+        override val isPromoted: Boolean by lazy(LazyThreadSafetyMode.NONE) {
+            if (knownNotPromoted) return@lazy false
+            val promo = members.promotion ?: return@lazy false
+            modules?.any { owner.isPromotionModule(it, promo) } == true
+        }
+        override val isChargeOnly: Boolean by lazy(LazyThreadSafetyMode.NONE) {
+            if (knownNotChargeOnly) return@lazy false
+            val ext = extend ?: return@lazy false
+            members.chargeOnly?.let { owner.isLockedChargeOnly(ext, it) } == true
+        }
     }
 
     private class ItemMembers(

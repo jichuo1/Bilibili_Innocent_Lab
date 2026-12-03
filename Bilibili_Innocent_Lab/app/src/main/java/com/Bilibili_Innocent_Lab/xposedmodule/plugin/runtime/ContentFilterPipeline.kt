@@ -127,7 +127,17 @@ internal class ContentFilterPipeline(
 
     fun contentFilterCount(): Int = contentSnapshot.size
 
+    /**
+     * 不可变内容过滤快照引用令牌：每次增删/替换插件过滤器都会生成新数组实例，
+     * 供原生列表记忆缓存（[com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FilteredListMemo] 等）
+     * 以零装箱引用判等精准失效，避免“总数未变但过滤器已替换”时的陈旧命中。
+     */
+    fun contentRevisionToken(): Any = contentSnapshot
+
     fun danmakuFilterCount(): Int = danmakuSnapshot.entries.size
+
+    /** 不可变弹幕过滤快照引用令牌：变更即更换新实例。 */
+    fun danmakuRevisionToken(): Any = danmakuSnapshot
 
     fun danmakuFiltersSnapshot(): List<DanmakuBatchFilter> = danmakuSnapshot.filters
 

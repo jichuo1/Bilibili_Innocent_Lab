@@ -235,6 +235,11 @@ class DiagnosticsActivity : SkinnedActivity(),
 
         override fun openFullPluginManager(highlightPluginId: String?) {
             if (isFinishing || isDestroyed) return
+            PluginManagementDialogController.prewarmAsync(
+                context = applicationContext,
+                diagnosticsSnapshot = latestPluginDiagnostics,
+                includeCatalogNetworkRefresh = true
+            )
             startActivity(PluginManagerActivity.openIntent(this@DiagnosticsActivity, highlightPluginId))
         }
 

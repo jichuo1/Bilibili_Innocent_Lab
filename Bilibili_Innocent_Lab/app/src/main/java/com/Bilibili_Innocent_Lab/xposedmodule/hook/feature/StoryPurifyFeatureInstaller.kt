@@ -39,7 +39,8 @@ internal class StoryPurifyFeatureInstaller(
     override fun install(environment: HookEnvironment): FeatureInstallResult {
         if (!removeAds && !removeLive && !removeGames && !removeBangumi && !removeCourses &&
             !removeShortDrama && !removeShopping && !removeMovies && !removeDocumentaries &&
-            !removeTv && !removeVariety && !removeMusic) {
+            !removeTv && !removeVariety && !removeMusic
+        ) {
             environment.reportStatus(CHANNEL_STATUS, "disabled")
             return FeatureInstallResult.Skipped("disabled")
         }
@@ -59,21 +60,24 @@ internal class StoryPurifyFeatureInstaller(
             seasonInfo = resolveOptional(environment, "season_info", adapted.seasonInfoGetter),
             seasonType = resolveOptional(environment, "season_type", adapted.seasonTypeGetter)
         )
-        val readable = capabilityIds.associateWith { capability -> when (capability) {
-            "story_ads_removed" -> accessors.ad != null
-            "story_live_removed" -> accessors.live != null
-            "story_games_removed" -> accessors.game != null
-            "story_bangumi_removed" -> accessors.bangumi != null
-            "story_courses_removed" -> accessors.course != null
-            "story_short_drama_removed" -> accessors.dramaPrompt != null
-            "story_shopping_removed" -> accessors.cartInfo != null
-            "story_music_removed" -> accessors.music != null
-            else -> accessors.seasonInfo != null && accessors.seasonType != null
-        } }
+        val readable = capabilityIds.associateWith { capability ->
+            when (capability) {
+                "story_ads_removed" -> accessors.ad != null
+                "story_live_removed" -> accessors.live != null
+                "story_games_removed" -> accessors.game != null
+                "story_bangumi_removed" -> accessors.bangumi != null
+                "story_courses_removed" -> accessors.course != null
+                "story_short_drama_removed" -> accessors.dramaPrompt != null
+                "story_shopping_removed" -> accessors.cartInfo != null
+                "story_music_removed" -> accessors.music != null
+                else -> accessors.seasonInfo != null && accessors.seasonType != null
+            }
+        }
         if (readable.values.none { it }) {
             return missing(environment, "missing-enabled-type-getter")
         }
 
+        val memo = FilteredListMemo()
         var installed = 0
         adapted.responseItemGetters.forEachIndexed { index, point ->
             runCatching {
@@ -81,7 +85,7 @@ internal class StoryPurifyFeatureInstaller(
                     after {
                         if (hasThrowable) return@after
                         val source = result as? List<*> ?: return@after
-                        filter(source, accessors)?.let { filtered -> result = filtered }
+                        filter(source, accessors, memo)?.let { filtered -> result = filtered }
                     }
                 }
                 installed += 1
@@ -97,7 +101,7 @@ internal class StoryPurifyFeatureInstaller(
                 environment.registrar.adapted("story.pager.$index", point) {
                     before {
                         val source = args.firstOrNull() as? List<*> ?: return@before
-                        filter(source, accessors)?.let { filtered -> args[0] = filtered }
+                        filter(source, accessors, memo)?.let { filtered -> args[0] = filtered }
                     }
                 }
                 installed += 1
@@ -113,45 +117,49 @@ internal class StoryPurifyFeatureInstaller(
         val expected = adapted.responseItemGetters.size + adapted.pagerListMethods.size
         capabilityIds.forEach { environment.reportCapabilityCoverage(it, readable.getValue(it), installed, expected) }
         val complete = installed == expected && readable.values.all { it }
-        environment.reportStatus(CHANNEL_STATUS, if (complete) "success" else "partial:$installed/$expected;unreadable=${readable.count { !it.value }}")
+        environment.reportStatus(
+            CHANNEL_STATUS,
+            if (complete) "success" else "partial:$installed/$expected;unreadable=${readable.count { !it.value }}"
+        )
         environment.logInfo("story_purify_ok", "[BIL] Story 竖屏视频净化已安装")
         return FeatureInstallResult.Installed(installed, complete)
     }
 
-    private fun filter(source: List<*>, accessors: Accessors): List<*>? {
-        val filtered = CopyOnFilter.list(source) { item -> shouldRemove(signals(item, accessors)) }
+    private fun filter(source: List<*>, accessors: Accessors, memo: FilteredListMemo): List<*>? {
+        memo.reuse(source, EMPTY_RULES)?.let { hit ->
+            return hit.result.takeIf { it !== source }
+        }
+        val filtered = CopyOnFilter.list(source) { item -> shouldRemoveItem(item, accessors) }
+        memo.remember(source, EMPTY_RULES, filtered)
+        if (filtered !== source) {
+            // 响应 getter 过滤产出的列表马上会被送入 pagerListMethods，登记自引用命中免除第二遍全量反射。
+            memo.remember(filtered, EMPTY_RULES, filtered)
+        }
         return filtered.takeIf { it !== source }
     }
 
-    private fun signals(item: Any, accessors: Accessors): Signals = Signals(
-        ad = removeAds && invokeBoolean(accessors.ad, item),
-        live = removeLive && invokeBoolean(accessors.live, item),
-        game = removeGames && invokeBoolean(accessors.game, item),
-        bangumi = removeBangumi && invokeBoolean(accessors.bangumi, item),
-        course = removeCourses && invokeBoolean(accessors.course, item),
-        shortDrama = removeShortDrama && invokePresent(accessors.dramaPrompt, item),
-        shopping = removeShopping && invokePresent(accessors.cartInfo, item),
-        music = removeMusic && invokeBoolean(accessors.music, item),
-        seasonType = if (removeMovies || removeDocumentaries || removeTv || removeVariety) {
-            invokeInt(accessors.seasonType, invokeCompatible(accessors.seasonInfo, item))
-        } else {
-            null
+    /** 按廉价顺序短路读取启用的字段，首个命中即停且热路径零 Signals 对象分配。 */
+    private fun shouldRemoveItem(item: Any, accessors: Accessors): Boolean {
+        if (removeAds && invokeBoolean(accessors.ad, item)) return true
+        if (removeLive && invokeBoolean(accessors.live, item)) return true
+        if (removeGames && invokeBoolean(accessors.game, item)) return true
+        if (removeBangumi && invokeBoolean(accessors.bangumi, item)) return true
+        if (removeCourses && invokeBoolean(accessors.course, item)) return true
+        if (removeShortDrama && invokePresent(accessors.dramaPrompt, item)) return true
+        if (removeShopping && invokePresent(accessors.cartInfo, item)) return true
+        if (removeMusic && invokeBoolean(accessors.music, item)) return true
+        if (removeMovies || removeDocumentaries || removeTv || removeVariety) {
+            val seasonType = invokeInt(accessors.seasonType, invokeCompatible(accessors.seasonInfo, item))
+            if ((removeMovies && seasonType == SEASON_TYPE_MOVIE) ||
+                (removeDocumentaries && seasonType == SEASON_TYPE_DOCUMENTARY) ||
+                (removeTv && seasonType == SEASON_TYPE_TV) ||
+                (removeVariety && seasonType == SEASON_TYPE_VARIETY)
+            ) {
+                return true
+            }
         }
-    )
-
-    private fun shouldRemove(signals: Signals): Boolean =
-        (removeAds && signals.ad) ||
-            (removeLive && signals.live) ||
-            (removeGames && signals.game) ||
-            (removeBangumi && signals.bangumi) ||
-            (removeCourses && signals.course) ||
-            (removeShortDrama && signals.shortDrama) ||
-            (removeShopping && signals.shopping) ||
-            (removeMusic && signals.music) ||
-            (removeMovies && signals.seasonType == SEASON_TYPE_MOVIE) ||
-            (removeDocumentaries && signals.seasonType == SEASON_TYPE_DOCUMENTARY) ||
-            (removeTv && signals.seasonType == SEASON_TYPE_TV) ||
-            (removeVariety && signals.seasonType == SEASON_TYPE_VARIETY)
+        return false
+    }
 
     private fun resolveOptional(
         environment: HookEnvironment,
@@ -166,9 +174,8 @@ internal class StoryPurifyFeatureInstaller(
         )
     }
 
-    private fun invokeBoolean(method: Method?, target: Any): Boolean {
-        return (invokeCompatible(method, target) as? Boolean) == true
-    }
+    private fun invokeBoolean(method: Method?, target: Any): Boolean =
+        (invokeCompatible(method, target) as? Boolean) == true
 
     private fun invokePresent(method: Method?, target: Any): Boolean =
         invokeCompatible(method, target) != null
@@ -219,6 +226,7 @@ internal class StoryPurifyFeatureInstaller(
         const val ID = "story_purify"
         private const val TARGET_PACKAGE = "tv.danmaku.bili"
         private const val CHANNEL_STATUS = "story_purify_status"
+        private val EMPTY_RULES = emptyArray<Any?>()
         internal const val SEASON_TYPE_MOVIE = 2
         internal const val SEASON_TYPE_DOCUMENTARY = 3
         internal const val SEASON_TYPE_TV = 5

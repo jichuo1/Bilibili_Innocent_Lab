@@ -1,4 +1,4 @@
-# versions=1,2,3,4,5,6,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,42,43,44,45,46,47,51,52,53,55,57,58,59,60,61,64,65,66,67,68,69,72,73,74,75,76,77,78,79,82,83,84,85,86,87,88,89,90
+# versions=1,2,3,4,5,6,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,42,43,44,45,46,47,51,52,53,55,57,58,59,60,61,64,65,66,67,68,69,72,73,74,75,76,77,78,79,82,83,84,85,86,87,88,89,90,91
 ads.game_card.hidden	1
 ads.home_banner.hidden	1
 ads.merchandise.hidden	1
@@ -284,3 +284,5 @@ comments.fish_filter.engine_mode	87
 comments.fish_filter.built_in_rule	88
 module_ui.material_color_source	89
 player.end_page_recommend.ads_hidden	90
+live.room_elements.enabled	91
+live.room_elements.hidden	91

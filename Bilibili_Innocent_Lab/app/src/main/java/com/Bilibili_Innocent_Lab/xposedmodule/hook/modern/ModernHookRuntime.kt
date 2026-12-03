@@ -121,6 +121,7 @@ internal class ModernHookRuntime(
     private val installed = HashMap<HookId, Installed>()
     private val installedDirect = HashMap<HookId, InstalledDirect>()
     private var faultBridge: HookFaultBridge? = null
+    private val externalFaultOwners = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     /**
      * 宿主进程与类加载器必须早于第一次安装登记：SDK 的计划把它们作为身份固定下来。
@@ -139,13 +140,34 @@ internal class ModernHookRuntime(
     private fun faults(): HookFaultBridge =
         faultBridge ?: HookFaultBridge(host?.processName ?: "unknown").also { faultBridge = it }
 
+    /** 登记由协调器隔离的原生功能回调故障；只记功能 ID，不持有异常或宿主对象。 */
+    fun noteFeatureFault(featureId: String) {
+        if (featureId.isNotEmpty() && externalFaultOwners.size < MAX_EXTERNAL_FAULT_OWNERS) {
+            externalFaultOwners.add(featureId)
+        }
+    }
+
     /**
      * 取走逃出功能回调的异常并按功能回调 [report]（每个功能一次）。
      * 在诊断快照的读取线程上调用；没有任何受守护的 Hook 时是空操作。
      */
     fun drainFaults(report: (String) -> Unit): Int {
-        val bridge = synchronized(lock) { faultBridge } ?: return 0
-        return bridge.drain(report)
+        var handled = 0
+        val reported = HashSet<String>()
+        val bridge = synchronized(lock) { faultBridge }
+        if (bridge != null) {
+            handled += bridge.drain { owner ->
+                if (reported.add(owner)) report(owner)
+            }
+        }
+        val iterator = externalFaultOwners.iterator()
+        while (iterator.hasNext()) {
+            val owner = iterator.next()
+            iterator.remove()
+            handled++
+            if (reported.add(owner)) runCatching { report(owner) }
+        }
+        return handled
     }
 
     private fun environment(): HookEnvironment {
@@ -273,6 +295,7 @@ internal class ModernHookRuntime(
 
         /** 本代模块代码的代次；热重载接管后由新代使用更大的值。 */
         const val CODE_EPOCH = 1L
+        const val MAX_EXTERNAL_FAULT_OWNERS = 256
     }
 }
 
@@ -369,6 +392,10 @@ internal class ModernHookParam private constructor(
     internal var argsMutated: Boolean = false
         private set
     private var extras: HashMap<String, Any?>? = null
+    private var activeExtraSlot: Int = -1
+    private var activeExtraSlotCount: Int = 0
+    private var scopedExtras: Array<HashMap<String, Any?>?>? = null
+    internal var coordinatorState: Any? = null
 
     /** 兼容既有数组读写；第一次访问才取私有副本，同次 before/after 共享它。 */
     val args: Array<Any?>
@@ -510,12 +537,35 @@ internal class ModernHookParam private constructor(
     val hasThrowable: Boolean
         get() = throwableValue != null
 
+    internal fun setActiveExtraScope(slotIndex: Int, slotCount: Int) {
+        activeExtraSlot = slotIndex
+        activeExtraSlotCount = slotCount
+    }
+
+    internal fun clearActiveExtraScope() {
+        activeExtraSlot = -1
+        activeExtraSlotCount = 0
+    }
+
     fun setObjectExtra(key: String, value: Any?) {
-        val values = extras ?: HashMap<String, Any?>().also { extras = it }
+        val slot = activeExtraSlot
+        if (slot < 0) {
+            val values = extras ?: HashMap<String, Any?>().also { extras = it }
+            values[key] = value
+            return
+        }
+        val table = scopedExtras ?: arrayOfNulls<HashMap<String, Any?>>(maxOf(activeExtraSlotCount, slot + 1))
+            .also { scopedExtras = it }
+        val values = table[slot] ?: HashMap<String, Any?>().also { table[slot] = it }
         values[key] = value
     }
 
-    fun getObjectExtra(key: String): Any? = extras?.get(key)
+    fun getObjectExtra(key: String): Any? {
+        val slot = activeExtraSlot
+        if (slot < 0) return extras?.get(key)
+        val table = scopedExtras ?: return null
+        return if (slot in table.indices) table[slot]?.get(key) else null
+    }
 
     internal fun assignOriginal(value: Any?) {
         resultValue = value
@@ -527,6 +577,12 @@ internal class ModernHookParam private constructor(
         resultValue = null
         throwableValue = value
         resultAssignedByHook = false
+    }
+
+    internal fun restoreOutcome(value: Any?, assignedByHook: Boolean, failure: Throwable?) {
+        resultValue = value
+        resultAssignedByHook = assignedByHook
+        throwableValue = failure
     }
 
     internal fun wasResultAssignedByHook(): Boolean = resultAssignedByHook
@@ -554,6 +610,15 @@ internal class ModernMemberHookCreator(
      * 只是登记归属，不改变任何 Hook 语义。
      */
     internal var faultOwner: String? = null
+
+    internal val declaredBefore: (ModernHookParam.() -> Unit)? get() = beforeCallback
+    internal val declaredAfter: (ModernHookParam.() -> Unit)? get() = afterCallback
+    internal val declaredReplacement: (ModernHookParam.() -> Any?)? get() = replacement
+    internal val isConstantReplacement: Boolean get() = constantReplacement
+    internal val declaredConstantResult: Any? get() = constantResult
+    internal val isSuccessReplacement: Boolean get() = successReplacement
+    internal val declaredSuccessResult: Any? get() = successResult
+    internal fun normalizeResult(value: Any?): Any? = normalizeReplacement(value)
 
     fun before(callback: ModernHookParam.() -> Unit) {
         check(replacement == null && !successReplacement) { "before and replacement cannot be combined" }

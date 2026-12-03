@@ -12,6 +12,22 @@ import com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.SettingsCatalog
 
 internal object PlayerCatalogSpecs {
 
+    val playerLandscapeElementSpecs = listOf(
+        boolSpec(
+            SettingsCatalog.ID_PLAYER_LANDSCAPE_ELEMENTS_ENABLED,
+            FeaturePreferences.PLAYER_LANDSCAPE_ELEMENTS_ENABLED,
+            R.string.player_landscape_elements_enabled,
+            introducedCatalogVersion = 92
+        ),
+        textSpec(
+            SettingsCatalog.ID_PLAYER_LANDSCAPE_ELEMENTS_HIDDEN,
+            FeaturePreferences.PLAYER_LANDSCAPE_ELEMENTS_HIDDEN,
+            R.string.player_landscape_elements_hidden,
+            maxStringLength = 256,
+            introducedCatalogVersion = 92
+        )
+    )
+
     val liveRoomElementSpecs = listOf(
         boolSpec(
             SettingsCatalog.ID_LIVE_ROOM_ELEMENTS_ENABLED,

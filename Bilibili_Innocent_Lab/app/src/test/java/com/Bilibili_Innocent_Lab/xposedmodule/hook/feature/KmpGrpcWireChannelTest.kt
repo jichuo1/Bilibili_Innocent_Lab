@@ -594,7 +594,8 @@ class KmpGrpcWireChannelTest {
             }
             assertEquals("orig|step1|step2", String(requireNotNull(delivered), Charsets.UTF_8))
             assertEquals(1, CountingCodecJavaMessage.parses)
-            assertEquals(2, CountingCodecJavaMessage.serializes)
+            // 连续两个同消息类 Java 变换在内存中复用同一个 mirror，仅在链尾统一序列化一次。
+            assertEquals(1, CountingCodecJavaMessage.serializes)
         }
 
         // Raw-byte step clears stale mirror and deferred bind activates supersededBy for KotlinMoss.

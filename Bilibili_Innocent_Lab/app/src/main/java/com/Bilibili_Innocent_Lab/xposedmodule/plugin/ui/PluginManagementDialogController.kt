@@ -13,6 +13,7 @@ import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.text.Editable
 import android.text.InputType
 import android.text.TextUtils
@@ -33,6 +34,7 @@ import android.widget.Toast
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.ViewCompat
 import androidx.core.view.isEmpty
+import androidx.core.view.isNotEmpty
 import com.Bilibili_Innocent_Lab.xposedmodule.R
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.SectionExpansionController
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.view.ExpandingSkinCard
@@ -73,6 +75,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.plugin.store.CatalogFetchResult
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.store.OfficialPluginCatalogClient
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.store.OfficialPluginCatalogConfig
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.store.OfficialPluginCatalogEntry
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.store.OfficialPluginCatalogSnapshotStore
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.store.PluginDownloadControl
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.store.PluginDownloadFailure
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.store.PluginPackageDownloader
@@ -117,6 +120,7 @@ import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.ZipFile
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.group.PluginGroup
@@ -218,6 +222,7 @@ internal data class PluginPermissionItem(
 internal object PluginManagementDialogController {
 
     private const val MODULE_BOOT_LEDGER_REL = "bilab_plugins/boot_ledger.json"
+    private const val LOADING_SPINNER_DELAY_MS = 140L
 
     private val SAFE_JSON_INSPECT_LIMITS = ZipLimits(
         maxEntries = BilpPackageBudgets.MAX_ENTRIES_V2,
@@ -239,6 +244,8 @@ internal object PluginManagementDialogController {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val sessionGeneration = AtomicLong(0L)
     private val settingsDialogGeneration = AtomicLong(0L)
+    private val prewarmInFlight = AtomicBoolean(false)
+    private val catalogPrewarmInFlight = AtomicBoolean(false)
     @Volatile
     private var activeDownloadControl: PluginDownloadControl? = null
 
@@ -289,7 +296,16 @@ internal object PluginManagementDialogController {
         val requestedQuarantineResets: MutableMap<String, PluginIndexEntry> = mutableMapOf(),
         var transitioningToChild: Boolean = false,
         var catalogState: CatalogUiState = CatalogUiState.Idle,
-        var lastCatalogLoadedState: LoadedCatalogState? = null,
+        var lastCatalogLoadedState: LoadedPluginCatalogState? = null,
+        var renderedCatalogState: LoadedPluginCatalogState? = null,
+        var renderedPendingRestartNotice: Boolean? = null,
+        var deferRenderUntilExpanded: (() -> Boolean)? = null,
+        var pendingRenderState: LoadedPluginCatalogState? = null,
+        var pendingRenderRestartNotice: Boolean = false,
+        var pendingCatalogRerender: Boolean = false,
+        var pendingLoadingRunnable: Runnable? = null,
+        var catalogBackgroundRefreshInFlight: Boolean = false,
+        var catalogSpinnerRunnable: Runnable? = null,
         var catalogContainerRef: WeakReference<LinearLayout>? = null,
         var downloadingPluginId: String? = null,
         var downloadReceivedBytes: Long = 0L,
@@ -302,42 +318,8 @@ internal object PluginManagementDialogController {
     @Volatile
     private var latestRuntimeDiagnostics: PluginRuntimeDiagnosticsSnapshot? = null
 
-    private data class InspectedPackage(
-        val displayName: String,
-        val settingsSchema: PluginSettingSchema?,
-        val schemaRejected: Boolean
-    )
-
-    private data class PluginDisplayItem(
-        val entry: PluginIndexEntry,
-        val displayName: String,
-        val settingsSchema: PluginSettingSchema?,
-        val schemaRejected: Boolean,
-        val runtimeEntry: PluginDiagnosticEntry?,
-        val localBootQuarantineReason: PluginQuarantineReason?,
-        val localBootFailureCount: Int,
-        val hasPreviousGood: Boolean
-    ) {
-        private val quarantineReasons = listOfNotNull(entry.quarantineReason, localBootQuarantineReason, runtimeEntry?.quarantineReason)
-
-        val effectiveQuarantineReason: PluginQuarantineReason? =
-            quarantineReasons.firstOrNull { !PluginRepository.isRecoverableFaultReason(it) }
-                ?: quarantineReasons.firstOrNull()
-
-        val isQuarantined = effectiveQuarantineReason != null || runtimeEntry?.isQuarantined == true
-        val canClearFault = effectiveQuarantineReason?.let { PluginRepository.isRecoverableFaultReason(it) } == true
-    }
-
     private val PluginDiagnosticEntry.isQuarantined: Boolean
         get() = quarantineReason != null || status == PluginRuntimeStatus.QUARANTINED
-
-    private data class LoadedCatalogState(
-        val items: List<PluginDisplayItem>,
-        val orphanRuntimeEntries: List<PluginDiagnosticEntry>,
-        val snapshot: PluginRuntimeDiagnosticsSnapshot?,
-        val groups: List<PluginGroup>,
-        val libraryAudit: BundledLibraryAuditReport? = null
-    )
 
     fun entryCardTitle(context: Context): String = uiLang(context).managerTitle
 
@@ -352,12 +334,152 @@ internal object PluginManagementDialogController {
 
     fun refreshActionLabel(context: Context): String = uiLang(context).refreshCatalogAction
 
+    fun peekRuntimeDiagnostics(): PluginRuntimeDiagnosticsSnapshot? =
+        currentRuntimeDiagnostics()
+
+    fun hasWarmEmbeddedSnapshot(): Boolean =
+        PluginManagerSnapshotCache.peekCatalogState(
+            requireGroups = true,
+            diagnosticsSnapshot = currentRuntimeDiagnostics()
+        ) != null
+
+    fun peekGroupManagementState(): PluginGroupManagementState? =
+        PluginManagerSnapshotCache.peekGroupManagementState(currentRuntimeDiagnostics())
+
+    fun peekPermissionCenterItems(): List<PluginPermissionItem>? =
+        PluginManagerSnapshotCache.peekPermissionItems(currentRuntimeDiagnostics())
+
+    fun invalidateSnapshots(
+        clearPackageInspection: Boolean = false,
+        clearHostVersion: Boolean = false
+    ) {
+        PluginManagerSnapshotCache.invalidateUiSnapshots(
+            clearPackageInspection = clearPackageInspection,
+            clearHostVersion = clearHostVersion
+        )
+    }
+
+    /**
+     * 后台静默预热插件管理快照：
+     * - 本地仓储、`.bilp` 摘要/配置解析、分组、附带库审计、权限表与盘上官方目录快照全在后台线程完成；
+     * - 默认不触发联网请求也不唤起宿主；仅在用户显式点击进入插件管理前 (`includeCatalogNetworkRefresh = true`)
+     *   才在后台并行预拉过期/缺失的官方目录，从而让冷热进入都避免转圈等待。
+     */
+    fun prewarmAsync(
+        context: Context,
+        diagnosticsSnapshot: PluginRuntimeDiagnosticsSnapshot? = null,
+        includeCatalogNetworkRefresh: Boolean = false
+    ) {
+        val appContext = context.applicationContext ?: context
+        if (diagnosticsSnapshot != null) {
+            latestRuntimeDiagnostics = diagnosticsSnapshot
+        }
+        if (prewarmInFlight.compareAndSet(false, true)) {
+            val submitted = runCatching {
+                ioWorker.execute {
+                    try {
+                        com.Bilibili_Innocent_Lab.xposedmodule.plugin.settings.ensureLegacyPluginSettingsMigrated(appContext)
+                        val effectiveDiagnostics = diagnosticsSnapshot ?: currentRuntimeDiagnostics()
+                        val loaded = loadCatalogSync(appContext, effectiveDiagnostics, includeGroups = true)
+                        warmPermissionCacheSync(appContext, loaded, effectiveDiagnostics)
+                    } catch (_: Throwable) {
+                    } finally {
+                        prewarmInFlight.set(false)
+                    }
+                }
+            }.isSuccess
+            if (!submitted) {
+                prewarmInFlight.set(false)
+            }
+        }
+        prewarmOfficialCatalogAsync(appContext, allowNetworkRefresh = includeCatalogNetworkRefresh)
+    }
+
+    private fun prewarmOfficialCatalogAsync(
+        appContext: Context,
+        allowNetworkRefresh: Boolean
+    ) {
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val cached = OfficialPluginCatalogSnapshotStore.peekMemory()
+        if (cached != null && (!allowNetworkRefresh || OfficialPluginCatalogSnapshotStore.isMemoryFresh(cached, nowElapsed))) {
+            return
+        }
+        if (!catalogPrewarmInFlight.compareAndSet(false, true)) return
+        val submitted = runCatching {
+            catalogWorker.execute {
+                try {
+                    val cacheFile = OfficialPluginCatalogSnapshotStore.snapshotFile(appContext.cacheDir)
+                    var current = OfficialPluginCatalogSnapshotStore.peekMemory()
+                    if (current == null) {
+                        current = OfficialPluginCatalogSnapshotStore.readDiskSnapshot(
+                            cacheFile = cacheFile,
+                            nowElapsedMs = SystemClock.elapsedRealtime(),
+                            nowEpochMs = System.currentTimeMillis()
+                        )
+                    }
+                    if (allowNetworkRefresh &&
+                        !OfficialPluginCatalogSnapshotStore.isMemoryFresh(current, SystemClock.elapsedRealtime())
+                    ) {
+                        val fetched = runCatching { OfficialPluginCatalogClient().fetchCatalog() }.getOrNull()
+                        if (fetched != null) {
+                            OfficialPluginCatalogSnapshotStore.recordNetworkResult(
+                                cacheFile = cacheFile,
+                                result = fetched,
+                                nowElapsedMs = SystemClock.elapsedRealtime(),
+                                nowEpochMs = System.currentTimeMillis()
+                            )
+                        }
+                    }
+                } catch (_: Throwable) {
+                } finally {
+                    catalogPrewarmInFlight.set(false)
+                }
+            }
+        }.isSuccess
+        if (!submitted) {
+            catalogPrewarmInFlight.set(false)
+        }
+    }
+
+    private fun warmPermissionCacheSync(
+        appContext: Context,
+        loaded: LoadedPluginCatalogState,
+        diagnosticsSnapshot: PluginRuntimeDiagnosticsSnapshot?
+    ) {
+        runCatching {
+            val repo = PluginRepository.fromContext(appContext, allowExternalSelfSigned = true)
+            val bootLedger = createModuleBootLedger(appContext)
+            val hostVersionCode = resolveHostVersionCode(appContext)
+            val cachedNames = loaded.items.associate { it.entry.pluginId to (it.entry.packageSha256 to it.displayName) }
+            val runtimeQuarantined = diagnosticsSnapshot?.plugins.orEmpty()
+                .filter { it.isQuarantined }
+                .mapTo(HashSet()) { it.pluginId }
+            val localBootQuarantined = HashSet<String>()
+            val items = repo.permissionStates().map { state ->
+                val pluginId = state.entry.pluginId
+                val localQuarantine = bootLedger.quarantineReason(pluginId) != null
+                if (localQuarantine) localBootQuarantined.add(pluginId)
+                PluginPermissionItem(
+                    state = state,
+                    displayName = resolveDisplayName(repo, state.entry, hostVersionCode, cachedNames),
+                    isQuarantined = state.entry.quarantineReason != null ||
+                        localQuarantine ||
+                        pluginId in runtimeQuarantined
+                )
+            }
+            PluginManagerSnapshotCache.updatePermissionItems(items, localBootQuarantined)
+        }
+    }
+
     fun loadSummaryAsync(
         context: Context,
         diagnosticsSnapshot: PluginRuntimeDiagnosticsSnapshot?,
         callback: (PluginOverviewSummary) -> Unit
     ) {
         val appContext = context.applicationContext ?: context
+        if (diagnosticsSnapshot != null) {
+            latestRuntimeDiagnostics = diagnosticsSnapshot
+        }
         runCatching {
             ioWorker.execute {
                 com.Bilibili_Innocent_Lab.xposedmodule.plugin.settings.ensureLegacyPluginSettingsMigrated(appContext)
@@ -383,7 +505,7 @@ internal object PluginManagementDialogController {
                 val runtimeAbi = ModuleNativeLoader.runtimeAbi()
                     ?.takeIf { it == "arm64-v8a" || it == "armeabi-v7a" }
                 val libraryAudit = runCatching {
-                    PluginBundledLibraryDetector.auditRepository(repo, abiFilter = runtimeAbi)
+                    auditRepositoryCached(appContext, repo, entries, runtimeAbi, includeDisabled = false)
                 }.getOrNull()
                 val summary = PluginOverviewSummary(
                     installedCount = entries.size,
@@ -418,25 +540,39 @@ internal object PluginManagementDialogController {
         if (snapshot != null) latestRuntimeDiagnostics = snapshot
     }
 
-    fun notifyEmbeddedChanged(pendingRestartNotice: Boolean? = null) {
+    fun notifyEmbeddedChanged(
+        pendingRestartNotice: Boolean? = null,
+        clearPackageInspection: Boolean = false
+    ) {
+        invalidateSnapshots(clearPackageInspection = clearPackageInspection)
         val session = activeListSession?.takeIf { it.isEmbedded } ?: return
         val host = session.hostRef.get() ?: return
         refreshEmbedded(host, pendingRestartNotice = pendingRestartNotice)
     }
 
     fun updateDiagnostics(snapshot: PluginRuntimeDiagnosticsSnapshot?) {
+        val previousGlobal = latestRuntimeDiagnostics
         latestRuntimeDiagnostics = snapshot
         val session = activeListSession ?: return
+        val previousSessionDiag = session.latestDiagnostics ?: previousGlobal
         session.latestDiagnostics = snapshot
+        var clearedResetTracker = false
         if (snapshot != null && session.requestedQuarantineResets.isNotEmpty()) {
             val quarantinedIds = snapshot.plugins.filter { it.isQuarantined }.mapTo(HashSet()) { it.pluginId }
-            session.requestedQuarantineResets.keys.retainAll(quarantinedIds)
+            clearedResetTracker = session.requestedQuarantineResets.keys.retainAll(quarantinedIds)
         }
         val host = session.hostRef.get() ?: return
         val dialog = session.dialogRef?.get()
         val outerContainer = session.containerRef?.get()
         val bodyContainer = session.bodyContainerRef.get() ?: return
         if (!isSessionLive(session.generation, host)) return
+        // 若宿主回报的进程名与插件状态完全未变且页面已渲染，直接跳过冗余整树重载。
+        if (!clearedResetTracker &&
+            session.renderedCatalogState != null &&
+            PluginManagerSnapshotCache.areDiagnosticsVisuallyEquivalent(previousSessionDiag, snapshot)
+        ) {
+            return
+        }
         reloadListInto(
             host = host,
             dialog = dialog,
@@ -453,18 +589,20 @@ internal object PluginManagementDialogController {
         bodyContainer: LinearLayout,
         diagnosticsSnapshot: PluginRuntimeDiagnosticsSnapshot?,
         pendingRestartNotice: Boolean = false,
-        highlightPluginId: String? = null
+        highlightPluginId: String? = null,
+        deferRenderUntilExpanded: (() -> Boolean)? = null
     ) {
         val activity = host.activity
         if (activity.isFinishing || activity.isDestroyed) return
+        val effectiveDiagnostics = diagnosticsSnapshot ?: latestRuntimeDiagnostics
         if (diagnosticsSnapshot != null) latestRuntimeDiagnostics = diagnosticsSnapshot
         cancelActiveDownload()
+        cancelSessionTimers(activeListSession)
 
         val generation = sessionGeneration.incrementAndGet()
-        val lang = uiLang(activity)
-        val density = activity.resources.displayMetrics.density
-        renderLoadingBody(activity, bodyContainer, lang, density)
-        host.stylePreparedSkinControls(bodyContainer)
+        val initialCatalog = OfficialPluginCatalogSnapshotStore.peekMemory()?.let {
+            CatalogUiState.Loaded(it.result)
+        } ?: CatalogUiState.Idle
 
         val session = ActiveListSession(
             generation = generation,
@@ -473,20 +611,94 @@ internal object PluginManagementDialogController {
             dialogRef = null,
             containerRef = null,
             bodyContainerRef = WeakReference(bodyContainer),
-            latestDiagnostics = diagnosticsSnapshot,
+            latestDiagnostics = effectiveDiagnostics,
             pendingRestartNotice = pendingRestartNotice,
-            highlightPluginId = highlightPluginId
+            highlightPluginId = highlightPluginId,
+            catalogState = initialCatalog,
+            deferRenderUntilExpanded = deferRenderUntilExpanded
         )
         activeListSession = session
+
+        val warmState = PluginManagerSnapshotCache.peekCatalogState(
+            requireGroups = true,
+            diagnosticsSnapshot = effectiveDiagnostics
+        )
+        if (warmState != null) {
+            // 命中进程级快照：在形变开始前的首帧直接画出真实列表与官方目录，零转圈、零白屏。
+            renderLoadedList(
+                host = host,
+                dialog = null,
+                outerContainer = null,
+                bodyContainer = bodyContainer,
+                generation = generation,
+                state = warmState,
+                pendingRestartNotice = pendingRestartNotice,
+                allowDuringMorph = true
+            )
+        } else {
+            // 冷进入：不立刻贴转圈；若未在形变中，延迟 140ms 后仍在加载才展示提示，
+            // 并立即在后台与入场形变并行拉取本地索引及 L2 盘目录快照。
+            if (deferRenderUntilExpanded?.invoke() != true) {
+                scheduleDelayedLoadingBody(host, bodyContainer, generation)
+            }
+            prewarmOfficialCatalogAsync(activity.applicationContext ?: activity, allowNetworkRefresh = false)
+        }
+
         reloadListInto(
             host = host,
             dialog = null,
             outerContainer = null,
             bodyContainer = bodyContainer,
             generation = generation,
-            diagnosticsSnapshot = diagnosticsSnapshot,
+            diagnosticsSnapshot = effectiveDiagnostics,
             pendingRestartNotice = pendingRestartNotice
         )
+    }
+
+    /** 容器形变展开落定后调用：解除动画期视图变更门控，冲刷暂存的新鲜数据，仅在慢冷加载时补显等待态。 */
+    fun onEmbeddedMotionExpanded(host: PluginModalHost) {
+        val session = activeListSession?.takeIf { it.isEmbedded && it.hostRef.get() === host } ?: return
+        val bodyContainer = session.bodyContainerRef.get() ?: return
+        if (!isSessionLive(session.generation, host)) return
+        session.deferRenderUntilExpanded = null
+
+        val pending = session.pendingRenderState
+        if (pending != null) {
+            val pendingRestart = session.pendingRenderRestartNotice
+            session.pendingRenderState = null
+            session.pendingCatalogRerender = false
+            renderLoadedList(
+                host = host,
+                dialog = null,
+                outerContainer = null,
+                bodyContainer = bodyContainer,
+                generation = session.generation,
+                state = pending,
+                pendingRestartNotice = pendingRestart
+            )
+            return
+        }
+
+        if (session.pendingCatalogRerender) {
+            session.pendingCatalogRerender = false
+            val catalogContainer = session.catalogContainerRef?.get()
+            val loaded = session.lastCatalogLoadedState ?: session.renderedCatalogState
+            if (catalogContainer != null && loaded != null) {
+                renderCatalogSection(
+                    host = host,
+                    dialog = null,
+                    outerContainer = null,
+                    catalogContainer = catalogContainer,
+                    generation = session.generation,
+                    loadedState = loaded,
+                    forceRefresh = false
+                )
+            }
+        }
+
+        if (session.renderedCatalogState == null) {
+            scheduleDelayedLoadingBody(host, bodyContainer, session.generation)
+        }
     }
 
     fun refreshEmbedded(
@@ -497,8 +709,14 @@ internal object PluginManagementDialogController {
         val session = activeListSession?.takeIf { it.isEmbedded && it.hostRef.get() === host } ?: return
         val bodyContainer = session.bodyContainerRef.get() ?: return
         if (!isSessionLive(session.generation, host)) return
-        if (forceCatalogRefresh && activeDownloadControl == null) {
-            session.catalogState = CatalogUiState.Idle
+        if (forceCatalogRefresh) {
+            invalidateSnapshots(clearPackageInspection = true, clearHostVersion = true)
+            if (activeDownloadControl == null) {
+                OfficialPluginCatalogSnapshotStore.markMemoryStale()
+                if (session.catalogState is CatalogUiState.Failed) {
+                    session.catalogState = CatalogUiState.Idle
+                }
+            }
         }
         if (pendingRestartNotice != null) {
             session.pendingRestartNotice = pendingRestartNotice
@@ -510,7 +728,8 @@ internal object PluginManagementDialogController {
             bodyContainer = bodyContainer,
             generation = session.generation,
             diagnosticsSnapshot = session.latestDiagnostics,
-            pendingRestartNotice = session.pendingRestartNotice
+            pendingRestartNotice = session.pendingRestartNotice,
+            forceCatalogRefresh = forceCatalogRefresh && activeDownloadControl == null
         )
     }
 
@@ -530,12 +749,45 @@ internal object PluginManagementDialogController {
         return inspectInstalledPackage(packageFile, entry, hostVersionCode).displayName
     }
 
-    private fun cachedDisplayNames(): Map<String, Pair<String, String>> =
-        activeListSession?.lastCatalogLoadedState?.items.orEmpty()
-            .associate { it.entry.pluginId to (it.entry.packageSha256 to it.displayName) }
+    private fun cachedDisplayNames(): Map<String, Pair<String, String>> {
+        val fromSession = activeListSession?.lastCatalogLoadedState?.items.orEmpty()
+        if (fromSession.isNotEmpty()) {
+            return fromSession.associate { it.entry.pluginId to (it.entry.packageSha256 to it.displayName) }
+        }
+        return PluginManagerSnapshotCache.cachedDisplayNames()
+    }
 
     private fun currentRuntimeDiagnostics(): PluginRuntimeDiagnosticsSnapshot? =
         activeListSession?.latestDiagnostics ?: latestRuntimeDiagnostics
+
+    private fun cancelSessionTimers(session: ActiveListSession?) {
+        if (session == null) return
+        session.pendingLoadingRunnable?.let(mainHandler::removeCallbacks)
+        session.pendingLoadingRunnable = null
+        session.catalogSpinnerRunnable?.let(mainHandler::removeCallbacks)
+        session.catalogSpinnerRunnable = null
+    }
+
+    private fun scheduleDelayedLoadingBody(
+        host: PluginModalHost,
+        bodyContainer: LinearLayout,
+        generation: Long
+    ) {
+        val session = activeListSession?.takeIf { it.generation == generation } ?: return
+        if (session.renderedCatalogState != null || session.pendingLoadingRunnable != null) return
+        val showLoading = Runnable {
+            val active = activeListSession?.takeIf { it.generation == generation } ?: return@Runnable
+            active.pendingLoadingRunnable = null
+            if (!isSessionLive(generation, host)) return@Runnable
+            if (active.renderedCatalogState != null || active.deferRenderUntilExpanded?.invoke() == true) return@Runnable
+            val activity = host.activity
+            renderLoadingBody(activity, bodyContainer, uiLang(activity), activity.resources.displayMetrics.density)
+            host.stylePreparedSkinControls(bodyContainer)
+            host.notifyPreparedSkinPositionChanged()
+        }
+        session.pendingLoadingRunnable = showLoading
+        mainHandler.postDelayed(showLoading, LOADING_SPINNER_DELAY_MS)
+    }
 
     fun loadGroupManagement(
         host: PluginModalHost,
@@ -708,7 +960,12 @@ internal object PluginManagementDialogController {
                 GroupBatchResult(appliedIds.size, confirmedMembers.size - appliedIds.size, synced, membershipSaved)
             }.getOrNull()
             mainHandler.post {
-                notifyEmbeddedChanged(pendingRestartNotice = true.takeIf { result != null && result.applied > 0 })
+                if (result != null && result.applied > 0) {
+                    notifyEmbeddedChanged(
+                        pendingRestartNotice = true,
+                        clearPackageInspection = action == PluginGroupBulkAction.UNINSTALL
+                    )
+                }
                 if (!isHostLive(host)) return@post
                 onFinished(result)
             }
@@ -743,16 +1000,21 @@ internal object PluginManagementDialogController {
                 val runtimeQuarantined = currentRuntimeDiagnostics()?.plugins.orEmpty()
                     .filter { it.isQuarantined }
                     .mapTo(HashSet()) { it.pluginId }
-                onLoaded(loaded.map { states ->
-                    states.map { (state, displayName, localQuarantine) ->
+                val mapped = loaded.map { states ->
+                    val localBootQuarantined = HashSet<String>()
+                    val items = states.map { (state, displayName, localQuarantine) ->
                         val entry = state.entry
+                        if (localQuarantine) localBootQuarantined.add(entry.pluginId)
                         PluginPermissionItem(
                             state = state,
                             displayName = displayName,
                             isQuarantined = entry.quarantineReason != null || localQuarantine || entry.pluginId in runtimeQuarantined
                         )
                     }
-                })
+                    PluginManagerSnapshotCache.updatePermissionItems(items, localBootQuarantined)
+                    items
+                }
+                onLoaded(mapped)
             }
         }
     }
@@ -793,7 +1055,9 @@ internal object PluginManagementDialogController {
                 (saved && synced) to (!authorize && (saved || previousDigest != digest))
             }.getOrDefault(false to false)
             mainHandler.post {
-                notifyEmbeddedChanged(pendingRestartNotice = if (restartPending) true else null)
+                if (changed || restartPending) {
+                    notifyEmbeddedChanged(pendingRestartNotice = if (restartPending) true else null)
+                }
                 if (!isHostLive(host)) return@post
                 onFinished(changed)
             }
@@ -804,6 +1068,7 @@ internal object PluginManagementDialogController {
         val session = activeListSession
         if (session?.hostRef?.get()?.activity === activity) {
             cancelActiveDownload()
+            cancelSessionTimers(session)
             sessionGeneration.incrementAndGet()
             activeListSession = null
         }
@@ -885,7 +1150,6 @@ internal object PluginManagementDialogController {
         val bodyContainer = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
         }
-        renderLoadingBody(activity, bodyContainer, lang, density)
 
         val scrollMaxH = AdaptiveWindowLayout.modalScrollMaxHeightPx(
             activity.usableWindowSizePx().second,
@@ -926,6 +1190,13 @@ internal object PluginManagementDialogController {
         )
         container.addView(buttonRow, matchWrap().apply { topMargin = (16 * density).toInt() })
 
+        val effectiveDiagnostics = diagnosticsSnapshot ?: latestRuntimeDiagnostics
+        if (diagnosticsSnapshot != null) latestRuntimeDiagnostics = diagnosticsSnapshot
+        cancelSessionTimers(activeListSession)
+        val initialCatalog = OfficialPluginCatalogSnapshotStore.peekMemory()?.let {
+            CatalogUiState.Loaded(it.result)
+        } ?: CatalogUiState.Idle
+
         session = ActiveListSession(
             generation = generation,
             hostRef = WeakReference(host),
@@ -933,16 +1204,36 @@ internal object PluginManagementDialogController {
             dialogRef = WeakReference(dialog),
             containerRef = WeakReference(container),
             bodyContainerRef = WeakReference(bodyContainer),
-            latestDiagnostics = diagnosticsSnapshot,
+            latestDiagnostics = effectiveDiagnostics,
             pendingRestartNotice = pendingRestartNotice,
             highlightPluginId = highlightPluginId,
             anchorRef = anchor?.let(::WeakReference),
             morphAnchorBounds = morphAnchorBounds,
             coverBounds = activeCover,
-            onDismissed = onDismissed
+            onDismissed = onDismissed,
+            catalogState = initialCatalog
         )
         activeListSession = session
         host.onActiveDialogChanged(dialog)
+
+        val warmState = PluginManagerSnapshotCache.peekCatalogState(
+            requireGroups = false,
+            diagnosticsSnapshot = effectiveDiagnostics
+        )
+        if (warmState != null) {
+            renderLoadedList(
+                host = host,
+                dialog = dialog,
+                outerContainer = container,
+                bodyContainer = bodyContainer,
+                generation = generation,
+                state = warmState,
+                pendingRestartNotice = pendingRestartNotice,
+                allowDuringMorph = true
+            )
+        } else {
+            prewarmOfficialCatalogAsync(activity.applicationContext ?: activity, allowNetworkRefresh = false)
+        }
 
         host.presentModal(
             dialog = dialog,
@@ -953,6 +1244,7 @@ internal object PluginManagementDialogController {
             onDismissCleanup = {
                 if (activeListSession === session) {
                     cancelActiveDownload()
+                    cancelSessionTimers(session)
                     activeListSession = null
                 }
                 if (host.currentActiveDialog() === dialog) {
@@ -967,7 +1259,10 @@ internal object PluginManagementDialogController {
             }
         )
 
-        reloadListInto(host, dialog, container, bodyContainer, generation, diagnosticsSnapshot, pendingRestartNotice)
+        if (warmState == null) {
+            scheduleDelayedLoadingBody(host, bodyContainer, generation)
+        }
+        reloadListInto(host, dialog, container, bodyContainer, generation, effectiveDiagnostics, pendingRestartNotice)
     }
 
     private fun reloadListInto(
@@ -977,7 +1272,8 @@ internal object PluginManagementDialogController {
         bodyContainer: LinearLayout,
         generation: Long,
         diagnosticsSnapshot: PluginRuntimeDiagnosticsSnapshot?,
-        pendingRestartNotice: Boolean
+        pendingRestartNotice: Boolean,
+        forceCatalogRefresh: Boolean = false
     ) {
         val appContext = host.activity.applicationContext ?: host.activity
         val includeGroups = activeListSession?.let { it.generation == generation && it.isEmbedded } == true
@@ -995,10 +1291,57 @@ internal object PluginManagementDialogController {
                         bodyContainer = bodyContainer,
                         generation = generation,
                         state = loaded,
-                        pendingRestartNotice = pendingRestartNotice
+                        pendingRestartNotice = pendingRestartNotice,
+                        forceCatalogRefresh = forceCatalogRefresh
                     )
                 }
             }
+        }
+    }
+
+    private fun auditRepositoryCached(
+        appContext: Context,
+        repo: PluginRepository,
+        entries: List<PluginIndexEntry>,
+        abiFilter: String?,
+        includeDisabled: Boolean,
+        preResolvedFiles: Map<String, File?>? = null
+    ): BundledLibraryAuditReport {
+        val eligible = entries.filter { entry ->
+            entry.quarantineReason == null && (includeDisabled || entry.enabled)
+        }
+        val eligibleWithFiles = eligible.map { entry ->
+            val file = if (preResolvedFiles != null) {
+                preResolvedFiles[entry.pluginId]
+            } else {
+                runCatching { repo.installedPackageFile(entry.pluginId) }.getOrNull()
+            }
+            entry to file
+        }
+        val base = appContext.noBackupFilesDir ?: appContext.filesDir
+        val repoRootPath = File(base, "bilab_plugins").absolutePath
+        val cacheKey = PluginManagerSnapshotCache.buildLibraryAuditKey(
+            repoRootPath = repoRootPath,
+            abiFilter = abiFilter,
+            includeDisabled = includeDisabled,
+            eligibleEntriesWithFiles = eligibleWithFiles
+        )
+        return PluginManagerSnapshotCache.getOrAuditLibraries(cacheKey) {
+            val collected = ArrayList<com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.BundledNativeLibrarySpec>()
+            for ((entry, file) in eligibleWithFiles) {
+                if (file == null) continue
+                collected += PluginBundledLibraryDetector.inspectPackageFile(
+                    entry.pluginId,
+                    entry.versionCode,
+                    file,
+                    abiFilter
+                )
+            }
+            PluginBundledLibraryDetector.analyze(
+                entries = collected,
+                abiFilter = abiFilter,
+                scannedPluginCount = eligible.size
+            )
         }
     }
 
@@ -1006,16 +1349,18 @@ internal object PluginManagementDialogController {
         appContext: Context,
         diagnosticsSnapshot: PluginRuntimeDiagnosticsSnapshot?,
         includeGroups: Boolean
-    ): LoadedCatalogState {
+    ): LoadedPluginCatalogState {
         val repo = PluginRepository.fromContext(appContext, allowExternalSelfSigned = true)
         val entries = runCatching { repo.exportIndexDocument().entries }.getOrDefault(emptyList())
         val generationSlots = runCatching { repo.exportGenerationsDocument().slots }.getOrDefault(emptyMap())
         val bootLedger = createModuleBootLedger(appContext)
         val hostVersionCode = resolveHostVersionCode(appContext)
         val runtimeById = diagnosticsSnapshot?.plugins?.associateBy { it.pluginId }.orEmpty()
+        val resolvedFiles = HashMap<String, File?>(entries.size)
 
         val items = entries.map { entry ->
             val packageFile = runCatching { repo.installedPackageFile(entry.pluginId) }.getOrNull()
+            resolvedFiles[entry.pluginId] = packageFile
             val inspected = inspectInstalledPackage(packageFile, entry, hostVersionCode)
             val hasPrev = generationSlots[entry.pluginId]?.history?.any {
                 it.state == PluginGenerationState.PREVIOUS_GOOD
@@ -1039,15 +1384,25 @@ internal object PluginManagementDialogController {
         val runtimeAbi = ModuleNativeLoader.runtimeAbi()
             ?.takeIf { it == "arm64-v8a" || it == "armeabi-v7a" }
         val libraryAudit = runCatching {
-            PluginBundledLibraryDetector.auditRepository(repo, abiFilter = runtimeAbi)
+            auditRepositoryCached(
+                appContext = appContext,
+                repo = repo,
+                entries = entries,
+                abiFilter = runtimeAbi,
+                includeDisabled = false,
+                preResolvedFiles = resolvedFiles
+            )
         }.getOrNull()
-        return LoadedCatalogState(
+        val loaded = LoadedPluginCatalogState(
             items = items,
             orphanRuntimeEntries = orphans,
             snapshot = diagnosticsSnapshot,
             groups = groups,
-            libraryAudit = libraryAudit
+            libraryAudit = libraryAudit,
+            includesGroups = includeGroups
         )
+        PluginManagerSnapshotCache.updateCatalogState(loaded)
+        return loaded
     }
 
     private fun renderLoadedList(
@@ -1056,8 +1411,10 @@ internal object PluginManagementDialogController {
         outerContainer: View?,
         bodyContainer: LinearLayout,
         generation: Long,
-        state: LoadedCatalogState,
-        pendingRestartNotice: Boolean
+        state: LoadedPluginCatalogState,
+        pendingRestartNotice: Boolean,
+        allowDuringMorph: Boolean = false,
+        forceCatalogRefresh: Boolean = false
     ) {
         val activity = host.activity
         val lang = uiLang(activity)
@@ -1065,7 +1422,29 @@ internal object PluginManagementDialogController {
         val darkTheme = activity.resources.configuration.isUiInNightMode
         val session = activeListSession
         if (session != null && session.generation == generation) {
+            session.pendingLoadingRunnable?.let(mainHandler::removeCallbacks)
+            session.pendingLoadingRunnable = null
+            if (!allowDuringMorph && session.deferRenderUntilExpanded?.invoke() == true) {
+                session.pendingRenderState = state
+                session.pendingRenderRestartNotice = pendingRestartNotice
+                session.lastCatalogLoadedState = state
+                return
+            }
+            if (bodyContainer.isNotEmpty() &&
+                session.renderedPendingRestartNotice == pendingRestartNotice &&
+                state.isVisuallyEquivalentTo(session.renderedCatalogState)
+            ) {
+                session.lastCatalogLoadedState = state
+                if (forceCatalogRefresh) {
+                    session.catalogContainerRef?.get()?.let { container ->
+                        renderCatalogSection(host, dialog, outerContainer, container, generation, state, forceRefresh = true)
+                    }
+                }
+                return
+            }
             session.lastCatalogLoadedState = state
+            session.renderedCatalogState = state
+            session.renderedPendingRestartNotice = pendingRestartNotice
         }
         bodyContainer.removeAllViews()
 
@@ -1235,7 +1614,7 @@ internal object PluginManagementDialogController {
             catalogContainer = catalogContainer,
             generation = generation,
             loadedState = state,
-            forceRefresh = false
+            forceRefresh = forceCatalogRefresh
         )
 
         host.stylePreparedSkinControls(bodyContainer)
@@ -1350,7 +1729,7 @@ internal object PluginManagementDialogController {
         host: PluginModalHost,
         body: LinearLayout,
         session: ActiveListSession,
-        state: LoadedCatalogState,
+        state: LoadedPluginCatalogState,
         lang: PluginUiStrings,
         density: Float,
         darkTheme: Boolean
@@ -1798,6 +2177,7 @@ internal object PluginManagementDialogController {
                 return
             }
             activeListSession?.pendingRestartNotice = true
+            invalidateSnapshots(clearPackageInspection = false)
             showToggleResult(result, rejection)
             reloadListInto(
                 host = host,
@@ -1846,6 +2226,7 @@ internal object PluginManagementDialogController {
                                 expectedPackageSha256 = entry.packageSha256
                             ).getOrThrow()
                             syncRemotePluginDigest(appContext, repo)
+                            invalidateSnapshots(clearPackageInspection = false)
                         }
                         mainHandler.post {
                             val rejection = (authorized.exceptionOrNull() as? BilpVerifyException)
@@ -1956,6 +2337,7 @@ internal object PluginManagementDialogController {
                     val result = clearResult.getOrNull()
                     if (result != null) {
                         val (cleared, synced) = result
+                        invalidateSnapshots(clearPackageInspection = false)
                         val session = activeListSession
                         if (synced) {
                             session?.pendingRestartNotice = true
@@ -2040,6 +2422,7 @@ internal object PluginManagementDialogController {
                 )
                 if (res.getOrNull() != null) {
                     syncRemotePluginDigest(appContext, repo)
+                    invalidateSnapshots(clearPackageInspection = true)
                 }
                 mainHandler.post { callback(res) }
             }
@@ -2060,6 +2443,7 @@ internal object PluginManagementDialogController {
                 val ok = runCatching {
                     repo.revokePlugin(pluginId, PluginRevocationSource.USER_LOCAL)
                     syncRemotePluginDigest(appContext, repo)
+                    invalidateSnapshots(clearPackageInspection = true)
                 }.isSuccess
                 mainHandler.post { callback(ok) }
             }
@@ -2085,6 +2469,7 @@ internal object PluginManagementDialogController {
                 if (res.isSuccess) {
                     createModuleBootLedger(appContext).clear(pluginId)
                     syncRemotePluginDigest(appContext, repo)
+                    invalidateSnapshots(clearPackageInspection = true)
                 }
                 mainHandler.post { callback(res) }
             }
@@ -2119,6 +2504,7 @@ internal object PluginManagementDialogController {
                             PluginGroupStore.fromContext(appContext).removeMembers(setOf(pluginId))
                         }.isSuccess
                         syncRemotePluginDigest(appContext, repo)
+                        invalidateSnapshots(clearPackageInspection = true)
                         if (!membershipSaved) mainHandler.post {
                             Toast.makeText(appContext, R.string.plugin_groups_single_cleanup_failed, Toast.LENGTH_LONG).show()
                         }
@@ -2468,7 +2854,7 @@ internal object PluginManagementDialogController {
         outerContainer: View?,
         catalogContainer: LinearLayout,
         generation: Long,
-        loadedState: LoadedCatalogState,
+        loadedState: LoadedPluginCatalogState,
         forceRefresh: Boolean
     ) {
         val activity = host.activity
@@ -2478,8 +2864,18 @@ internal object PluginManagementDialogController {
         val darkTheme = activity.resources.configuration.isUiInNightMode
         val session = activeListSession
         if (session == null || !isSessionLive(generation, host)) return
+        session.catalogSpinnerRunnable?.let(mainHandler::removeCallbacks)
+        session.catalogSpinnerRunnable = null
+
         if (forceRefresh) {
-            session.catalogState = CatalogUiState.Idle
+            OfficialPluginCatalogSnapshotStore.markMemoryStale()
+            if (session.catalogState is CatalogUiState.Failed) {
+                session.catalogState = CatalogUiState.Idle
+            }
+        } else if (session.catalogState is CatalogUiState.Idle) {
+            OfficialPluginCatalogSnapshotStore.peekMemory()?.let { cached ->
+                session.catalogState = CatalogUiState.Loaded(cached.result)
+            }
         }
 
         catalogContainer.removeAllViews()
@@ -2514,20 +2910,61 @@ internal object PluginManagementDialogController {
         )
         catalogContainer.addView(headerRow, matchWrap())
 
+        fun applyCatalogUpdate(nextState: CatalogUiState, previousCatalog: com.Bilibili_Innocent_Lab.xposedmodule.plugin.store.OfficialPluginCatalog? = null) {
+            if (!isSessionLive(generation, host)) return
+            session.catalogSpinnerRunnable?.let(mainHandler::removeCallbacks)
+            session.catalogSpinnerRunnable = null
+            if (previousCatalog != null && nextState is CatalogUiState.Loaded && nextState.result.catalog == previousCatalog) {
+                session.catalogState = nextState
+                return
+            }
+            session.catalogState = nextState
+            if (session.deferRenderUntilExpanded?.invoke() == true) {
+                session.pendingCatalogRerender = true
+                return
+            }
+            val latestLoaded = session.lastCatalogLoadedState ?: loadedState
+            val targetContainer = session.catalogContainerRef?.get() ?: catalogContainer
+            renderCatalogSection(host, dialog, outerContainer, targetContainer, generation, latestLoaded, forceRefresh = false)
+        }
+
         when (val cState = session.catalogState) {
             CatalogUiState.Idle -> {
                 session.catalogState = CatalogUiState.Loading
-                renderCatalogLoadingCard(host, catalogContainer, lang, density)
-                fetchOfficialCatalogAsync(appContext, generation) { result ->
-                    if (!isSessionLive(generation, host)) {
-                        return@fetchOfficialCatalogAsync
+                val delayedSpinner = Runnable {
+                    val active = activeListSession?.takeIf { it.generation == generation } ?: return@Runnable
+                    active.catalogSpinnerRunnable = null
+                    if (!isSessionLive(generation, host) || active.catalogState !is CatalogUiState.Loading) return@Runnable
+                    val targetContainer = active.catalogContainerRef?.get() ?: catalogContainer
+                    if (targetContainer.childCount <= 1) {
+                        renderCatalogLoadingCard(host, targetContainer, lang, density)
+                        host.stylePreparedSkinControls(targetContainer)
+                        host.notifyPreparedSkinPositionChanged()
                     }
-                    session.catalogState = result.fold(
-                        onSuccess = { CatalogUiState.Loaded(it) },
-                        onFailure = { CatalogUiState.Failed(it.message ?: it.javaClass.simpleName) }
-                    )
-                    renderCatalogSection(host, dialog, outerContainer, catalogContainer, generation, loadedState, forceRefresh = false)
                 }
+                session.catalogSpinnerRunnable = delayedSpinner
+                mainHandler.postDelayed(delayedSpinner, LOADING_SPINNER_DELAY_MS)
+                loadOfficialCatalogWithSnapshotAsync(
+                    appContext = appContext,
+                    generation = generation,
+                    onDiskSnapshot = { diskResult ->
+                        applyCatalogUpdate(CatalogUiState.Loaded(diskResult))
+                    },
+                    onNetworkComplete = { result, diskBaseline ->
+                        if (!isSessionLive(generation, host)) return@loadOfficialCatalogWithSnapshotAsync
+                        result.fold(
+                            onSuccess = { fetched ->
+                                applyCatalogUpdate(CatalogUiState.Loaded(fetched), previousCatalog = diskBaseline?.catalog)
+                            },
+                            onFailure = { err ->
+                                // 已有盘快照时离线/联网失败保持静默降级，不覆盖已展示目录。
+                                if (diskBaseline == null && session.catalogState !is CatalogUiState.Loaded) {
+                                    applyCatalogUpdate(CatalogUiState.Failed(err.message ?: err.javaClass.simpleName))
+                                }
+                            }
+                        )
+                    }
+                )
             }
             CatalogUiState.Loading -> {
                 renderCatalogLoadingCard(host, catalogContainer, lang, density)
@@ -2602,6 +3039,17 @@ internal object PluginManagementDialogController {
                         )
                     }
                 }
+                val memSnapshot = OfficialPluginCatalogSnapshotStore.peekMemory()
+                val needsBackgroundRefresh = forceRefresh ||
+                    !OfficialPluginCatalogSnapshotStore.isMemoryFresh(memSnapshot, SystemClock.elapsedRealtime())
+                if (needsBackgroundRefresh && !session.catalogBackgroundRefreshInFlight) {
+                    session.catalogBackgroundRefreshInFlight = true
+                    fetchOfficialCatalogAsync(appContext, generation) { result ->
+                        session.catalogBackgroundRefreshInFlight = false
+                        val fetched = result.getOrNull() ?: return@fetchOfficialCatalogAsync
+                        applyCatalogUpdate(CatalogUiState.Loaded(fetched), previousCatalog = catalog)
+                    }
+                }
             }
         }
         host.stylePreparedSkinControls(catalogContainer)
@@ -2638,7 +3086,7 @@ internal object PluginManagementDialogController {
         outerContainer: View?,
         catalogContainer: LinearLayout,
         generation: Long,
-        loadedState: LoadedCatalogState,
+        loadedState: LoadedPluginCatalogState,
         session: ActiveListSession,
         entry: OfficialPluginCatalogEntry,
         installedItem: PluginDisplayItem?,
@@ -2782,6 +3230,57 @@ internal object PluginManagementDialogController {
         }
     }
 
+    private fun loadOfficialCatalogWithSnapshotAsync(
+        appContext: Context,
+        generation: Long,
+        onDiskSnapshot: (CatalogFetchResult) -> Unit,
+        onNetworkComplete: (Result<CatalogFetchResult>, CatalogFetchResult?) -> Unit
+    ) {
+        runCatching {
+            catalogWorker.execute {
+                val cacheFile = OfficialPluginCatalogSnapshotStore.snapshotFile(appContext.cacheDir)
+                val cached = OfficialPluginCatalogSnapshotStore.peekMemory()
+                    ?: OfficialPluginCatalogSnapshotStore.readDiskSnapshot(
+                        cacheFile = cacheFile,
+                        nowElapsedMs = SystemClock.elapsedRealtime(),
+                        nowEpochMs = System.currentTimeMillis()
+                    )
+                val baseline = cached?.result
+                if (baseline != null) {
+                    mainHandler.post {
+                        if (sessionGeneration.get() == generation) {
+                            onDiskSnapshot(baseline)
+                        }
+                    }
+                }
+                if (cached != null && OfficialPluginCatalogSnapshotStore.isMemoryFresh(cached, SystemClock.elapsedRealtime())) {
+                    return@execute
+                }
+                val result = runCatching {
+                    val fetched = OfficialPluginCatalogClient().fetchCatalog()
+                    OfficialPluginCatalogSnapshotStore.recordNetworkResult(
+                        cacheFile = cacheFile,
+                        result = fetched,
+                        nowElapsedMs = SystemClock.elapsedRealtime(),
+                        nowEpochMs = System.currentTimeMillis()
+                    )
+                    fetched
+                }
+                mainHandler.post {
+                    if (sessionGeneration.get() == generation) {
+                        onNetworkComplete(result, baseline)
+                    }
+                }
+            }
+        }.onFailure { err ->
+            mainHandler.post {
+                if (sessionGeneration.get() == generation) {
+                    onNetworkComplete(Result.failure(err), null)
+                }
+            }
+        }
+    }
+
     private fun fetchOfficialCatalogAsync(
         appContext: Context,
         generation: Long,
@@ -2789,7 +3288,17 @@ internal object PluginManagementDialogController {
     ) {
         runCatching {
             catalogWorker.execute {
-                val result = runCatching { OfficialPluginCatalogClient().fetchCatalog() }
+                val cacheFile = OfficialPluginCatalogSnapshotStore.snapshotFile(appContext.cacheDir)
+                val result = runCatching {
+                    val fetched = OfficialPluginCatalogClient().fetchCatalog()
+                    OfficialPluginCatalogSnapshotStore.recordNetworkResult(
+                        cacheFile = cacheFile,
+                        result = fetched,
+                        nowElapsedMs = SystemClock.elapsedRealtime(),
+                        nowEpochMs = System.currentTimeMillis()
+                    )
+                    fetched
+                }
                 mainHandler.post {
                     if (sessionGeneration.get() == generation) {
                         callback(result)
@@ -2807,7 +3316,7 @@ internal object PluginManagementDialogController {
         outerContainer: View?,
         catalogContainer: LinearLayout,
         generation: Long,
-        loadedState: LoadedCatalogState,
+        loadedState: LoadedPluginCatalogState,
         session: ActiveListSession,
         entry: OfficialPluginCatalogEntry
     ) {
@@ -3022,6 +3531,7 @@ internal object PluginManagementDialogController {
                 )
                 if (res.isSuccess) {
                     syncRemotePluginDigest(appContext, repo)
+                    invalidateSnapshots(clearPackageInspection = true)
                 }
                 mainHandler.post { callback(res) }
             }
@@ -3554,50 +4064,56 @@ internal object PluginManagementDialogController {
         packageFile: File?,
         entry: PluginIndexEntry,
         hostVersionCode: Long
-    ): InspectedPackage {
+    ): InspectedPluginPackage {
         if (packageFile == null || !SecurePayloadStore.isSafeRegularFile(packageFile)) {
-            return InspectedPackage(entry.pluginId, settingsSchema = null, schemaRejected = false)
+            return InspectedPluginPackage(entry.pluginId, settingsSchema = null, schemaRejected = false)
         }
-        val digestOk = runCatching {
-            Files.newInputStream(packageFile.toPath(), NOFOLLOW_LINKS).use { input ->
-                SecurePayloadStore.digestStream(input, maxBytes = BilpPackageBudgets.MAX_V2_PACKAGE_BYTES)
-                    .sha256 == entry.packageSha256
+        return PluginManagerSnapshotCache.getOrInspectPackage(
+            packageFile = packageFile,
+            packageSha256 = entry.packageSha256,
+            hostVersionCode = hostVersionCode
+        ) {
+            val digestOk = runCatching {
+                Files.newInputStream(packageFile.toPath(), NOFOLLOW_LINKS).use { input ->
+                    SecurePayloadStore.digestStream(input, maxBytes = BilpPackageBudgets.MAX_V2_PACKAGE_BYTES)
+                        .sha256 == entry.packageSha256
+                }
+            }.getOrDefault(false)
+            if (!digestOk) {
+                return@getOrInspectPackage InspectedPluginPackage(entry.pluginId, settingsSchema = null, schemaRejected = true)
             }
-        }.getOrDefault(false)
-        if (!digestOk) {
-            return InspectedPackage(entry.pluginId, settingsSchema = null, schemaRejected = true)
-        }
 
-        return try {
-            val verified = BilpPackageVerifier.verify(
-                packageFile = packageFile,
-                hostVersionCode = hostVersionCode,
-                allowExternalSelfSigned = true
-            )
-            InspectedPackage(
-                displayName = verified.manifest.displayName,
-                settingsSchema = verified.settingsSchema,
-                schemaRejected = false
-            )
-        } catch (err: BilpVerifyException) {
-            val compatMismatch = err.reason == PluginQuarantineReason.HOST_VERSION_INCOMPATIBLE ||
-                err.reason == PluginQuarantineReason.API_LEVEL_INCOMPATIBLE
-            if (!compatMismatch) {
-                InspectedPackage(entry.pluginId, settingsSchema = null, schemaRejected = true)
-            } else {
-                inspectJsonEntriesSafely(packageFile, entry.pluginId)
+            try {
+                val verified = BilpPackageVerifier.verify(
+                    packageFile = packageFile,
+                    hostVersionCode = hostVersionCode,
+                    allowExternalSelfSigned = true
+                )
+                InspectedPluginPackage(
+                    displayName = verified.manifest.displayName,
+                    settingsSchema = verified.settingsSchema,
+                    schemaRejected = false
+                )
+            } catch (err: BilpVerifyException) {
+                val compatMismatch = err.reason == PluginQuarantineReason.HOST_VERSION_INCOMPATIBLE ||
+                    err.reason == PluginQuarantineReason.API_LEVEL_INCOMPATIBLE
+                if (!compatMismatch) {
+                    InspectedPluginPackage(entry.pluginId, settingsSchema = null, schemaRejected = true)
+                } else {
+                    inspectJsonEntriesSafely(packageFile, entry.pluginId)
+                }
+            } catch (_: RuntimeException) {
+                InspectedPluginPackage(entry.pluginId, settingsSchema = null, schemaRejected = true)
             }
-        } catch (_: RuntimeException) {
-            InspectedPackage(entry.pluginId, settingsSchema = null, schemaRejected = true)
         }
     }
 
-    private fun inspectJsonEntriesSafely(packageFile: File, expectedPluginId: String): InspectedPackage {
+    private fun inspectJsonEntriesSafely(packageFile: File, expectedPluginId: String): InspectedPluginPackage {
         val verifiedEntries = ArchiveVerifier.verifyZip(packageFile, SAFE_JSON_INSPECT_LIMITS).getOrNull()
-            ?: return InspectedPackage(expectedPluginId, settingsSchema = null, schemaRejected = true)
+            ?: return InspectedPluginPackage(expectedPluginId, settingsSchema = null, schemaRejected = true)
         val byName = verifiedEntries.associateBy { it.name }
         if (BilpPackageVerifier.ENTRY_MANIFEST !in byName) {
-            return InspectedPackage(expectedPluginId, settingsSchema = null, schemaRejected = true)
+            return InspectedPluginPackage(expectedPluginId, settingsSchema = null, schemaRejected = true)
         }
         return runCatching {
             ZipFile(packageFile).use { zip ->
@@ -3614,10 +4130,10 @@ internal object PluginManagementDialogController {
                 } else {
                     null
                 }
-                InspectedPackage(displayName = displayName, settingsSchema = schema, schemaRejected = false)
+                InspectedPluginPackage(displayName = displayName, settingsSchema = schema, schemaRejected = false)
             }
         }.getOrElse {
-            InspectedPackage(expectedPluginId, settingsSchema = null, schemaRejected = true)
+            InspectedPluginPackage(expectedPluginId, settingsSchema = null, schemaRejected = true)
         }
     }
 
@@ -3697,12 +4213,15 @@ internal object PluginManagementDialogController {
         return PluginSettingSchema(pluginId = pluginId, fields = fields).also { it.requireValid() }
     }
 
-    private fun resolveHostVersionCode(context: Context): Long = runCatching {
-        context.packageManager.getPackageInfo(
-            HostRuntimeDiagnosticsQueryContract.TARGET_PACKAGE,
-            0
-        ).versionCodeCompat
-    }.getOrDefault(0L)
+    private fun resolveHostVersionCode(context: Context): Long =
+        PluginManagerSnapshotCache.getOrResolveHostVersionCode(SystemClock.elapsedRealtime()) {
+            runCatching {
+                context.packageManager.getPackageInfo(
+                    HostRuntimeDiagnosticsQueryContract.TARGET_PACKAGE,
+                    0
+                ).versionCodeCompat
+            }.getOrDefault(0L)
+        }
 
     private fun createModuleBootLedger(context: Context): PluginBootLedger =
         PluginBootLedger(FileBootLedgerStore(File(context.noBackupFilesDir, MODULE_BOOT_LEDGER_REL)))

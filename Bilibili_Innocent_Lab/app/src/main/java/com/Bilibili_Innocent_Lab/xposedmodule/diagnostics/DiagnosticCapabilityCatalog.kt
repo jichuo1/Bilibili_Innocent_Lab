@@ -20,8 +20,28 @@ internal object DiagnosticCapabilityCatalog {
      * 客户端是按 "比我已知的版本更新" 做增量的，
      * VERSION 涨了却没有任何条目标在新版本上，增量就是空集（有测试钉住）。
      */
-    const val VERSION = 47
+    const val VERSION = 48
     val definitions = listOf(
+        DiagnosticCapabilityDefinition("player_landscape_element_up_follow", "player_landscape_elements", R.string.player_landscape_element_up_follow,
+            setOf("player.landscape_elements.enabled", "player.landscape_elements.hidden"), introducedCatalogVersion = 48),
+        DiagnosticCapabilityDefinition("player_landscape_element_like", "player_landscape_elements", R.string.player_landscape_element_like,
+            setOf("player.landscape_elements.enabled", "player.landscape_elements.hidden"), introducedCatalogVersion = 48),
+        DiagnosticCapabilityDefinition("player_landscape_element_dislike", "player_landscape_elements", R.string.player_landscape_element_dislike,
+            setOf("player.landscape_elements.enabled", "player.landscape_elements.hidden"), introducedCatalogVersion = 48),
+        DiagnosticCapabilityDefinition("player_landscape_element_coin", "player_landscape_elements", R.string.player_landscape_element_coin,
+            setOf("player.landscape_elements.enabled", "player.landscape_elements.hidden"), introducedCatalogVersion = 48),
+        DiagnosticCapabilityDefinition("player_landscape_element_charge", "player_landscape_elements", R.string.player_landscape_element_charge,
+            setOf("player.landscape_elements.enabled", "player.landscape_elements.hidden"), introducedCatalogVersion = 48),
+        DiagnosticCapabilityDefinition("player_landscape_element_share", "player_landscape_elements", R.string.player_landscape_element_share,
+            setOf("player.landscape_elements.enabled", "player.landscape_elements.hidden"), introducedCatalogVersion = 48),
+        DiagnosticCapabilityDefinition("player_landscape_element_screenshot", "player_landscape_elements", R.string.player_landscape_element_screenshot,
+            setOf("player.landscape_elements.enabled", "player.landscape_elements.hidden"), introducedCatalogVersion = 48),
+        DiagnosticCapabilityDefinition("player_landscape_element_screen_lock", "player_landscape_elements", R.string.player_landscape_element_screen_lock,
+            setOf("player.landscape_elements.enabled", "player.landscape_elements.hidden"), introducedCatalogVersion = 48),
+        DiagnosticCapabilityDefinition("player_landscape_element_side_recommend", "player_landscape_elements", R.string.player_landscape_element_side_recommend,
+            setOf("player.landscape_elements.enabled", "player.landscape_elements.hidden"), introducedCatalogVersion = 48),
+        DiagnosticCapabilityDefinition("player_landscape_element_danmaku_input", "player_landscape_elements", R.string.player_landscape_element_danmaku_input,
+            setOf("player.landscape_elements.enabled", "player.landscape_elements.hidden"), introducedCatalogVersion = 48),
         DiagnosticCapabilityDefinition("live_room_element_like_count", "live_room_elements", R.string.live_room_element_like_count,
             setOf("live.room_elements.enabled", "live.room_elements.hidden"), introducedCatalogVersion = 47),
         DiagnosticCapabilityDefinition("live_room_element_popularity", "live_room_elements", R.string.live_room_element_popularity,

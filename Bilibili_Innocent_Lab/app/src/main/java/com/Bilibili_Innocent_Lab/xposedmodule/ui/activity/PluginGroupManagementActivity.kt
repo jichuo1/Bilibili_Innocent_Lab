@@ -29,6 +29,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.plugin.group.PluginGroupArchive
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.ui.PluginGroupManagementPage
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.ui.PluginGroupTransfers
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.ui.PluginManagementDialogController
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.ui.PluginManagerSnapshotCache
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.ui.PluginModalHost
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostReceiptClient
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.classOf
@@ -77,6 +78,7 @@ class PluginGroupManagementActivity : SkinnedActivity(),
     private var pendingQuery = ""
     private var pendingGroupExportId: String? = null
     private var diagnosticsQueryGen = 0L
+    private var initialRefreshDispatched = false
 
     private val openPluginGroupLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -201,6 +203,7 @@ class PluginGroupManagementActivity : SkinnedActivity(),
     override fun onStart() {
         super.onStart()
         queryLiveDiagnosticsAsync()
+        initialRefreshDispatched = true
         groupPage?.refresh()
     }
 
@@ -230,7 +233,10 @@ class PluginGroupManagementActivity : SkinnedActivity(),
         if (isFinishing || isDestroyed) return
         PluginGroupTransfers.importGroup(pluginModalHost, uri, groupPage?.importAnchor) { changed ->
             if (changed && !isFinishing && !isDestroyed) {
-                PluginManagementDialogController.notifyEmbeddedChanged(pendingRestartNotice = true)
+                PluginManagementDialogController.notifyEmbeddedChanged(
+                    pendingRestartNotice = true,
+                    clearPackageInspection = true
+                )
                 groupPage?.refresh()
             }
         }
@@ -259,11 +265,14 @@ class PluginGroupManagementActivity : SkinnedActivity(),
 
     private fun queryLiveDiagnosticsAsync() {
         val token = ++diagnosticsQueryGen
+        val baseline = PluginManagementDialogController.peekRuntimeDiagnostics()
         HostReceiptClient.queryPluginDiagnostics(applicationContext, allowWake = false) { snapshot ->
             mainHandler.post {
                 if (isFinishing || isDestroyed || token != diagnosticsQueryGen) return@post
                 PluginManagementDialogController.recordDiagnostics(snapshot)
-                groupPage?.refresh()
+                if (!PluginManagerSnapshotCache.areDiagnosticsVisuallyEquivalent(baseline, snapshot)) {
+                    groupPage?.refresh()
+                }
             }
         }
     }
@@ -276,7 +285,10 @@ class PluginGroupManagementActivity : SkinnedActivity(),
     private fun onMotionExpanded() {
         motionHost.followScreenCorners = false
         installPageStretch()
-        groupPage?.refresh()
+        if (!initialRefreshDispatched) {
+            initialRefreshDispatched = true
+            groupPage?.refresh()
+        }
     }
 
     private fun installPageStretch() {

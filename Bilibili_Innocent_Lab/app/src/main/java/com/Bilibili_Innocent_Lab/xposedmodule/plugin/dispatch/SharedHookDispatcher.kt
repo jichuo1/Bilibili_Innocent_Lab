@@ -9,6 +9,7 @@ import com.bilab.plugin.api.spi.HookHandle
 import com.bilab.plugin.api.spi.ResolvedMemberRef
 import java.lang.reflect.Constructor
 import java.lang.reflect.Executable
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
@@ -79,18 +80,26 @@ internal class SharedHookDispatcher(
         val sequence: Long,
         val request: HookSubscriptionRequest,
         val memberRef: ResolvedMemberRef,
-        val closed: AtomicBoolean = AtomicBoolean(false)
+        val closed: AtomicBoolean = AtomicBoolean(false),
+        val extraKey: String = "bil.shd.ctx.$sequence"
     )
 
     private class MemberSlot(
         val memberKey: String,
         val subscribers: ArrayList<Subscriber> = ArrayList(),
         var physicalHandle: PhysicalHookHandle? = null
-    )
+    ) {
+        @Volatile
+        var snapshot: Array<Subscriber> = EMPTY_SUBSCRIBERS
+
+        fun refreshSnapshotLocked() {
+            snapshot = if (subscribers.isEmpty()) EMPTY_SUBSCRIBERS else subscribers.toTypedArray()
+        }
+    }
 
     private val lock = Any()
     private val nextSequence = AtomicLong(1L)
-    private val slotsByMemberKey = LinkedHashMap<String, MemberSlot>()
+    private val slotsByMemberKey = ConcurrentHashMap<String, MemberSlot>()
 
     fun physicalHookCount(): Int = synchronized(lock) { slotsByMemberKey.size }
 
@@ -124,6 +133,7 @@ internal class SharedHookDispatcher(
             }
             slot.subscribers += sub
             slot.subscribers.sortWith(compareByDescending<Subscriber> { it.request.priority }.thenBy { it.sequence })
+            slot.refreshSnapshotLocked()
             if (slot.physicalHandle == null) {
                 handleToInstallSlot = slot
             }
@@ -134,12 +144,13 @@ internal class SharedHookDispatcher(
             val installedHandle = runCatching {
                 physicalInstaller.install(
                     member = request.member,
-                    onBefore = { frame -> dispatchBefore(key, frame) },
-                    onAfter = { frame -> dispatchAfter(key, frame) }
+                    onBefore = { frame -> dispatchBefore(slotNeedingHook, key, frame) },
+                    onAfter = { frame -> dispatchAfter(slotNeedingHook, key, frame) }
                 )
             }.getOrElse { err ->
                 synchronized(lock) {
                     slotNeedingHook.subscribers.remove(sub)
+                    slotNeedingHook.refreshSnapshotLocked()
                     if (slotNeedingHook.subscribers.isEmpty() && slotNeedingHook.physicalHandle == null) {
                         slotsByMemberKey.remove(key)
                     }
@@ -193,9 +204,12 @@ internal class SharedHookDispatcher(
                     }
                 }
                 if (slot.subscribers.isEmpty()) {
+                    slot.refreshSnapshotLocked()
                     slot.physicalHandle?.let(toUnhook::add)
                     slot.physicalHandle = null
                     slotIter.remove()
+                } else {
+                    slot.refreshSnapshotLocked()
                 }
             }
         }
@@ -227,13 +241,13 @@ internal class SharedHookDispatcher(
         return null
     }
 
-    private fun dispatchBefore(memberKey: String, frame: PhysicalHookFrame) {
-        val snapshot = synchronized(lock) {
-            slotsByMemberKey[memberKey]?.subscribers?.toList().orEmpty()
-        }
+    private fun dispatchBefore(slot: MemberSlot, memberKey: String, frame: PhysicalHookFrame) {
+        val snapshot = slot.snapshot
+        if (snapshot.isEmpty()) return
         for (sub in snapshot) {
             if (!isSubPermitted(sub)) continue
-            val argArr = Array(frame.argCount) { idx -> frame.argOrNull(idx) }
+            val argCount = frame.argCount
+            val argArr = if (argCount == 0) EMPTY_ARGS else Array(argCount) { idx -> frame.argOrNull(idx) }
             val ctx = HostHookCallbackContext(
                 member = sub.memberRef,
                 thisObject = frame.thisObject,
@@ -242,7 +256,7 @@ internal class SharedHookDispatcher(
                 initialHasResult = frame.hasResult(),
                 hasFailure = frame.hasFailure
             )
-            frame.setExtra(frameExtraKey(sub.sequence), ctx)
+            frame.setExtra(sub.extraKey, ctx)
             var callbackOk = true
             try {
                 sub.request.onBefore(ctx)
@@ -256,7 +270,7 @@ internal class SharedHookDispatcher(
                 continue
             }
             if (sub.request.accessMode != PluginCapabilityAccessMode.OBSERVE) {
-                for (i in 0 until frame.argCount) {
+                for (i in 0 until argCount) {
                     if (ctx.isArgModified(i)) {
                         frame.setArg(i, argArr[i])
                     }
@@ -268,19 +282,18 @@ internal class SharedHookDispatcher(
         }
     }
 
-    private fun dispatchAfter(memberKey: String, frame: PhysicalHookFrame) {
-        val snapshot = synchronized(lock) {
-            slotsByMemberKey[memberKey]?.subscribers?.toList().orEmpty()
-        }
+    private fun dispatchAfter(slot: MemberSlot, memberKey: String, frame: PhysicalHookFrame) {
+        val snapshot = slot.snapshot
+        if (snapshot.isEmpty()) return
         for (sub in snapshot) {
             if (!isSubPermitted(sub)) continue
-            val extraKey = frameExtraKey(sub.sequence)
-            val existingCtx = frame.getExtra(extraKey) as? HostHookCallbackContext
+            val existingCtx = frame.getExtra(sub.extraKey) as? HostHookCallbackContext
             val ctx = if (existingCtx != null) {
                 existingCtx.syncAfter(frame.resultOrNull(), hasThrowable = frame.hasFailure)
                 existingCtx
             } else {
-                val argArr = Array(frame.argCount) { idx -> frame.argOrNull(idx) }
+                val argCount = frame.argCount
+                val argArr = if (argCount == 0) EMPTY_ARGS else Array(argCount) { idx -> frame.argOrNull(idx) }
                 HostHookCallbackContext(
                     member = sub.memberRef,
                     thisObject = frame.thisObject,
@@ -320,6 +333,7 @@ internal class SharedHookDispatcher(
         synchronized(lock) {
             val slot = slotsByMemberKey[memberKey] ?: return
             slot.subscribers.remove(sub)
+            slot.refreshSnapshotLocked()
             if (slot.subscribers.isEmpty()) {
                 handleToUnhook = slot.physicalHandle
                 slot.physicalHandle = null
@@ -332,8 +346,6 @@ internal class SharedHookDispatcher(
     private fun isSubPermitted(sub: Subscriber): Boolean =
         !sub.closed.get() && (sub.request.securityGate?.invoke() ?: true)
 
-    private fun frameExtraKey(sequence: Long): String = "bil.shd.ctx.$sequence"
-
     private fun publicMemberRef(executable: Executable): ResolvedMemberRef = object : ResolvedMemberRef {
         override val ownerClassName: String = executable.declaringClass.name
         override val memberName: String = if (executable is Constructor<*>) "<init>" else executable.name
@@ -341,6 +353,9 @@ internal class SharedHookDispatcher(
     }
 
     companion object {
+        private val EMPTY_SUBSCRIBERS = emptyArray<Subscriber>()
+        private val EMPTY_ARGS = emptyArray<Any?>()
+
         internal fun memberKeyOf(executable: Executable): String {
             val memberName = if (executable is Constructor<*>) "<init>" else executable.name
             val desc = SandboxedPluginHookRegistrar.buildDescriptor(executable)

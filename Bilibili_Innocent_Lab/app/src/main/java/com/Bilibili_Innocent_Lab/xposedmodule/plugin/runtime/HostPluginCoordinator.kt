@@ -16,6 +16,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.plugin.diagnostics.PluginRuntimeDi
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.diagnostics.PluginRuntimeStatus
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.dispatch.PhysicalHookFrame
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.dispatch.PhysicalHookHandle
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.dispatch.PhysicalHookInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.dispatch.SharedHookDispatcher
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.FileBootLedgerStore
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.InMemoryBootLedgerStore
@@ -48,11 +49,22 @@ internal class HostPluginCoordinator {
         targetPackage: String,
         processName: String,
         hostClassLoader: ClassLoader,
-        modernRuntime: ModernHookRuntime
+        modernRuntime: ModernHookRuntime,
+        pluginPhysicalInstaller: PhysicalHookInstaller? = null
     ) {
         val pluginIndexDigest = config.getString(RemoteHookConfigContract.KEY_PLUGIN_INDEX_DIGEST, "").orEmpty()
         if (pluginIndexDigest.isBlank() || session.get() != null) return
-        session.compareAndSet(null, Session(pluginIndexDigest, targetPackage, processName, hostClassLoader, modernRuntime))
+        session.compareAndSet(
+            null,
+            Session(
+                pluginIndexDigest = pluginIndexDigest,
+                targetPackage = targetPackage,
+                processName = processName,
+                hostClassLoader = hostClassLoader,
+                modernRuntime = modernRuntime,
+                pluginPhysicalInstaller = pluginPhysicalInstaller
+            )
+        )
     }
 
     fun prepareContentPipeline(): ContentFilterPipeline? = session.get()?.takeIf { it.isMainProcess }?.pipeline
@@ -81,7 +93,8 @@ internal class HostPluginCoordinator {
         private val targetPackage: String,
         private val processName: String,
         private val hostClassLoader: ClassLoader,
-        private val modernRuntime: ModernHookRuntime
+        private val modernRuntime: ModernHookRuntime,
+        private val pluginPhysicalInstaller: PhysicalHookInstaller?
     ) {
         val isMainProcess = processName == targetPackage
         val pipeline by lazy { ContentFilterPipeline() }
@@ -116,71 +129,75 @@ internal class HostPluginCoordinator {
             val revocationCoordinator = RuntimeRevocationCoordinator(
                 securityGateway = securityGateway
             )
-            val sharedDispatcher = SharedHookDispatcher { executable, onBeforeFrame, onAfterFrame ->
-                val hookKey = "plugin.shared:${executable.declaringClass.name}#${executable.name}"
-                val extraKey = "bil.shd.frame"
-                val paramCount = executable.parameterCount
-                val modernHandle = modernRuntime.install(
-                    hookKey,
-                    executable,
-                    HookExceptionPolicy.PROTECT_HOST
-                ) {
-                    before {
-                        val param = this
-                        val locals = java.util.HashMap<String, Any?>()
-                        param.setObjectExtra(extraKey, locals)
-                        val frame = object : PhysicalHookFrame {
-                            override val thisObject: Any? = param.thisObject
-                            override val argCount: Int = paramCount
-                            override fun argOrNull(index: Int): Any? = param.argOrNull(index)
-                            override fun setArg(index: Int, value: Any?) {
-                                if (index in 0 until paramCount) {
-                                    param.args[index] = value
+            // 优先联动进程级 NativeHookCoordinator 共享物理 Hook 槽，避免原生功能与插件叠加多层跳板；
+            // 未传入协调器桥接时（如独立单测）回退直装 ModernHookRuntime。
+            val sharedDispatcher = SharedHookDispatcher(
+                pluginPhysicalInstaller ?: PhysicalHookInstaller { executable, onBeforeFrame, onAfterFrame ->
+                    val hookKey = "plugin.shared:${executable.declaringClass.name}#${executable.name}"
+                    val extraKey = "bil.shd.frame"
+                    val paramCount = executable.parameterCount
+                    val modernHandle = modernRuntime.install(
+                        hookKey,
+                        executable,
+                        HookExceptionPolicy.PROTECT_HOST
+                    ) {
+                        before {
+                            val param = this
+                            val locals = java.util.HashMap<String, Any?>()
+                            param.setObjectExtra(extraKey, locals)
+                            val frame = object : PhysicalHookFrame {
+                                override val thisObject: Any? = param.thisObject
+                                override val argCount: Int = paramCount
+                                override fun argOrNull(index: Int): Any? = param.argOrNull(index)
+                                override fun setArg(index: Int, value: Any?) {
+                                    if (index in 0 until paramCount) {
+                                        param.args[index] = value
+                                    }
+                                }
+                                override fun hasResult(): Boolean = param.wasResultAssignedByHook()
+                                override fun resultOrNull(): Any? = param.result
+                                override fun setResult(value: Any?) {
+                                    param.result = value
+                                }
+                                override val hasFailure: Boolean = param.hasThrowable
+                                override fun getExtra(key: String): Any? = locals[key]
+                                override fun setExtra(key: String, value: Any?) {
+                                    locals[key] = value
                                 }
                             }
-                            override fun hasResult(): Boolean = param.wasResultAssignedByHook()
-                            override fun resultOrNull(): Any? = param.result
-                            override fun setResult(value: Any?) {
-                                param.result = value
-                            }
-                            override val hasFailure: Boolean = param.hasThrowable
-                            override fun getExtra(key: String): Any? = locals[key]
-                            override fun setExtra(key: String, value: Any?) {
-                                locals[key] = value
-                            }
+                            onBeforeFrame(frame)
                         }
-                        onBeforeFrame(frame)
+                        after {
+                            val param = this
+                            @Suppress("UNCHECKED_CAST")
+                            val locals = (param.getObjectExtra(extraKey) as? MutableMap<String, Any?>)
+                                ?: java.util.HashMap()
+                            val frame = object : PhysicalHookFrame {
+                                override val thisObject: Any? = param.thisObject
+                                override val argCount: Int = paramCount
+                                override fun argOrNull(index: Int): Any? = param.argOrNull(index)
+                                override fun setArg(index: Int, value: Any?) = Unit
+                                override fun hasResult(): Boolean = param.wasResultAssignedByHook()
+                                override fun resultOrNull(): Any? = param.result
+                                override fun setResult(value: Any?) {
+                                    param.result = value
+                                }
+                                override val hasFailure: Boolean = param.hasThrowable
+                                override fun getExtra(key: String): Any? = locals[key]
+                                override fun setExtra(key: String, value: Any?) {
+                                    locals[key] = value
+                                }
+                            }
+                            onAfterFrame(frame)
+                        }
                     }
-                    after {
-                        val param = this
-                        @Suppress("UNCHECKED_CAST")
-                        val locals = (param.getObjectExtra(extraKey) as? MutableMap<String, Any?>)
-                            ?: java.util.HashMap()
-                        val frame = object : PhysicalHookFrame {
-                            override val thisObject: Any? = param.thisObject
-                            override val argCount: Int = paramCount
-                            override fun argOrNull(index: Int): Any? = param.argOrNull(index)
-                            override fun setArg(index: Int, value: Any?) = Unit
-                            override fun hasResult(): Boolean = param.wasResultAssignedByHook()
-                            override fun resultOrNull(): Any? = param.result
-                            override fun setResult(value: Any?) {
-                                param.result = value
-                            }
-                            override val hasFailure: Boolean = param.hasThrowable
-                            override fun getExtra(key: String): Any? = locals[key]
-                            override fun setExtra(key: String, value: Any?) {
-                                locals[key] = value
-                            }
+                    object : PhysicalHookHandle {
+                        override fun unhook() {
+                            modernHandle.unhook()
                         }
-                        onAfterFrame(frame)
                     }
                 }
-                object : PhysicalHookHandle {
-                    override fun unhook() {
-                        modernHandle.unhook()
-                    }
-                }
-            }
+            )
             val circuitBreaker = PluginFaultCircuitBreaker()
             val agentTools = SandboxedPluginAgentTools(
                 onFault = { pluginId -> circuitBreaker.recordFault(pluginId) }

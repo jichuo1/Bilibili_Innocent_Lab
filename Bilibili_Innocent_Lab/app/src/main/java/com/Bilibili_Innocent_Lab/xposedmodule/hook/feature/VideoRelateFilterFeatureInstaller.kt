@@ -1045,57 +1045,65 @@ internal class VideoRelateFilterFeatureInstaller(
         ): String? {
             types.forEach { raw -> normalizeType(raw).takeIf(normalizedHidden::contains)?.let { return it } }
             relateCardTypes.forEach { raw -> normalizeType(raw).takeIf(normalizedHidden::contains)?.let { return it } }
-            val kinds = buildSet {
-                types.forEach { type ->
-                    HostContentSemanticClassifier.classifyInto(
-                        HostContentSignals(
-                            cardCase = type,
-                            cardType = type,
-                            goTo = type,
-                            relateCardType = type
-                        ), this
-                    )
-                }
-                relateCardTypes.forEach { type ->
-                    HostContentSemanticClassifier.classifyInto(
-                        HostContentSignals(relateCardType = type), this
-                    )
-                }
-                fromSourceTypes.forEach { sourceType ->
-                    HostContentSemanticClassifier.classifyInto(
-                        HostContentSignals(fromSourceType = sourceType), this
-                    )
-                }
-                relateCardTypeValues.forEach { typeValue ->
-                    HostContentSemanticClassifier.classifyInto(
-                        HostContentSignals(relateCardTypeValue = typeValue), this
-                    )
-                }
+            val kinds = java.util.EnumSet.noneOf(HostContentKind::class.java)
+            types.forEach { type ->
+                HostContentSemanticClassifier.classifyFieldsInto(
+                    cardCase = type,
+                    cardType = type,
+                    goTo = type,
+                    relateCardType = type,
+                    destination = kinds
+                )
             }
+            relateCardTypes.forEach { type ->
+                HostContentSemanticClassifier.classifyFieldsInto(
+                    relateCardType = type,
+                    destination = kinds
+                )
+            }
+            fromSourceTypes.forEach { sourceType ->
+                HostContentSemanticClassifier.classifyFieldsInto(
+                    fromSourceType = sourceType,
+                    destination = kinds
+                )
+            }
+            relateCardTypeValues.forEach { typeValue ->
+                HostContentSemanticClassifier.classifyFieldsInto(
+                    relateCardTypeValue = typeValue,
+                    destination = kinds
+                )
+            }
+            if (kinds.isEmpty()) return null
             return normalizedHidden.firstOrNull { hidden ->
                 HostContentSemanticClassifier.hiddenKind(hidden)?.let(kinds::contains) == true
             }
         }
 
         internal fun hasRecognizedTypeEvidence(evidence: VideoRelateTypeEvidence): Boolean {
+            val kinds = java.util.EnumSet.noneOf(HostContentKind::class.java)
             fun tokenRecognized(raw: String): Boolean {
                 val token = normalizeType(raw)
-                return token in KNOWN_CARD_TYPES || HostContentSemanticClassifier.classify(
-                    HostContentSignals(
-                        cardCase = token,
-                        cardType = token,
-                        goTo = token,
-                        relateCardType = token
-                    )
-                ).isNotEmpty()
+                if (token in KNOWN_CARD_TYPES) return true
+                kinds.clear()
+                HostContentSemanticClassifier.classifyFieldsInto(
+                    cardCase = token,
+                    cardType = token,
+                    goTo = token,
+                    relateCardType = token,
+                    destination = kinds
+                )
+                return kinds.isNotEmpty()
             }
             if (evidence.types.any(::tokenRecognized) ||
                 evidence.relateCardTypes.any(::tokenRecognized)
             ) return true
             if (evidence.fromSourceTypes.any { sourceType ->
-                    HostContentSemanticClassifier.classify(
-                        HostContentSignals(fromSourceType = sourceType)
-                    ).isNotEmpty()
+                    kinds.clear()
+                    HostContentSemanticClassifier.classifyFieldsInto(
+                        fromSourceType = sourceType,
+                        destination = kinds
+                    )
+                    kinds.isNotEmpty()
                 }
             ) return true
             return evidence.relateCardTypeValues.any { it in KNOWN_RELATE_TYPE_VALUES }

@@ -90,6 +90,8 @@ internal class IncognitoBroadcastConfig(
                 // archived builds this overload's broadcast callers have one of these stack frames.
                 env.registrar.exact("incognito.broadcast.observe", engine, create.name, *create.parameterTypes) {
                     before {
+                        // 已记录过一次后直接返回，避免每次 RPC 创建都无条件分配 Throwable().stackTrace。
+                        if ("incognito_broadcast_tunnel_attempt" in evidence) return@before
                         val observed = runCatching { isBroadcastCall(stack(), names) }.getOrDefault(true)
                         if (observed && evidence.add("incognito_broadcast_tunnel_attempt")) {
                             runCatching { env.reportStatus("incognito_broadcast_tunnel_attempt", "observed") }

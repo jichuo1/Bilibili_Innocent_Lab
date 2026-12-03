@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="player_landscape_elements_enabled">隱藏影片橫向播放器元件</string>
+    <string name="player_landscape_elements_tip">開啟後，影片橫向全螢幕播放器會隱藏勾選的冗餘控制項與側邊推薦入口。重新啟動嗶哩嗶哩後生效。</string>
+    <string name="player_landscape_elements_hidden">選擇要隱藏的橫向播放器元件</string>
+    <string name="player_landscape_elements_dialog_tip">勾選要在影片橫向全螢幕時隱藏的元件。保留更多選單、彈幕開關與設定以及鎖定畫面解鎖按鈕。儲存後，重新啟動嗶哩嗶哩即可生效。</string>
+    <string name="player_landscape_elements_none">尚未勾選元件</string>
+    <string name="player_landscape_elements_selected">已勾選 %1$d / %2$d 項</string>
+    <string name="player_landscape_elements_save">儲存</string>
+    <string name="player_landscape_elements_save_failed">元件選擇儲存失敗，請重試。</string>
+    <string name="player_landscape_element_up_follow">UP主頭像與關注（左上角）</string>
+    <string name="player_landscape_element_like">按讚按鈕（右上角）</string>
+    <string name="player_landscape_element_dislike">點踩按鈕（右上角）</string>
+    <string name="player_landscape_element_coin">投幣按鈕（右上角）</string>
+    <string name="player_landscape_element_charge">充電按鈕（右上角）</string>
+    <string name="player_landscape_element_share">分享按鈕（右上角）</string>
+    <string name="player_landscape_element_screenshot">截圖按鈕（右側）</string>
+    <string name="player_landscape_element_screen_lock">鎖定畫面按鈕（右側）</string>
+    <string name="player_landscape_element_side_recommend">相關推薦側邊入口（右下角）</string>
+    <string name="player_landscape_element_danmaku_input">彈幕輸入框（底欄）</string>
+</resources>

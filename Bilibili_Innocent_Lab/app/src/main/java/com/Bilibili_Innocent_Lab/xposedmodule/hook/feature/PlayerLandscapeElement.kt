@@ -1,0 +1,28 @@
+package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
+
+internal enum class PlayerLandscapeElement(val id: String) {
+    UP_FOLLOW("up_follow"),
+    LIKE("like"),
+    DISLIKE("dislike"),
+    COIN("coin"),
+    CHARGE("charge"),
+    SHARE("share"),
+    SCREENSHOT("screenshot"),
+    SCREEN_LOCK("screen_lock"),
+    SIDE_RECOMMEND("side_recommend"),
+    DANMAKU_INPUT("danmaku_input");
+
+    val capabilityId = "player_landscape_element_$id"
+
+    companion object {
+        fun parse(raw: String): Set<PlayerLandscapeElement> {
+            val ids = ExactRuleSetCodec.parse(raw)
+            return entries.filterTo(linkedSetOf()) { it.id in ids }
+        }
+
+        fun encode(elements: Set<PlayerLandscapeElement>): String =
+            ExactRuleSetCodec.encode(entries.filter { it in elements }.map { it.id })
+
+        fun normalize(raw: String): String = encode(parse(raw))
+    }
+}

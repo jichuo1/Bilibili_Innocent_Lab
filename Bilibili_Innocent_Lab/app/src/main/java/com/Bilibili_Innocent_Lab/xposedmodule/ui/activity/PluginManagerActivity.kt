@@ -15,13 +15,13 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
-import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.isEmpty
 import androidx.core.widget.NestedScrollView
 import com.Bilibili_Innocent_Lab.xposedmodule.R
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.HookEntry
@@ -70,6 +70,7 @@ class PluginManagerActivity : SkinnedActivity(),
     private var pickerOpen = false
     private var activeDialog: Dialog? = null
     private var embeddedAttached = false
+    private var hasStoppedSinceAttach = false
     private var latestDiagnostics: PluginRuntimeDiagnosticsSnapshot? = null
     private var diagnosticsQueryGen = 0L
     private var scrollView: NestedScrollView? = null
@@ -206,6 +207,16 @@ class PluginManagerActivity : SkinnedActivity(),
         bindPreparedSkinRoot(motionHost.liquidBackdropRoot()) {
             if (!isFinishing && !isDestroyed) recreate()
         }
+        latestDiagnostics = PluginManagementDialogController.peekRuntimeDiagnostics()
+        embeddedAttached = true
+        PluginManagementDialogController.attachEmbedded(
+            host = pluginModalHost,
+            bodyContainer = content,
+            diagnosticsSnapshot = latestDiagnostics,
+            highlightPluginId = highlightPluginId,
+            deferRenderUntilExpanded = { !motionController.isExpanded }
+        )
+        applyPendingScrollRestore()
         morphDelegate.attachPredictiveBack(
             motionController,
             animateProgress = PredictiveBack.isSystemEnforced ||
@@ -217,9 +228,15 @@ class PluginManagerActivity : SkinnedActivity(),
     override fun onStart() {
         super.onStart()
         queryLiveDiagnosticsAsync()
-        if (embeddedAttached && motionController.isExpanded) {
+        if (hasStoppedSinceAttach && embeddedAttached && motionController.isExpanded) {
+            hasStoppedSinceAttach = false
             PluginManagementDialogController.refreshEmbedded(pluginModalHost)
         }
+    }
+
+    override fun onStop() {
+        hasStoppedSinceAttach = true
+        super.onStop()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -254,6 +271,9 @@ class PluginManagerActivity : SkinnedActivity(),
     private fun launchPermissionCenter(anchor: View) {
         if (isFinishing || isDestroyed || activeDialog != null || !motionController.isSettledExpanded) return
         clearPreparedElasticInteractions()
+        if (PluginManagementDialogController.peekPermissionCenterItems() == null) {
+            PluginManagementDialogController.prewarmAsync(applicationContext, latestDiagnostics)
+        }
         val origin = PluginPermissionCenterTransitionOriginRegistry.snapshot() ?: captureEntryOrigin(anchor)
         startActivity(PluginPermissionCenterActivity.openIntent(this, origin))
     }
@@ -282,7 +302,10 @@ class PluginManagerActivity : SkinnedActivity(),
             )
             applyPendingScrollRestore()
         } else {
-            PluginManagementDialogController.updateDiagnostics(latestDiagnostics)
+            PluginManagementDialogController.onEmbeddedMotionExpanded(pluginModalHost)
+            if (latestDiagnostics != null) {
+                PluginManagementDialogController.updateDiagnostics(latestDiagnostics)
+            }
         }
     }
 
@@ -304,7 +327,7 @@ class PluginManagerActivity : SkinnedActivity(),
             mainHandler.post {
                 if (isFinishing || isDestroyed || token != diagnosticsQueryGen) return@post
                 latestDiagnostics = snapshot
-                if (embeddedAttached && motionController.isExpanded) {
+                if (embeddedAttached) {
                     PluginManagementDialogController.updateDiagnostics(snapshot)
                 }
             }
@@ -345,18 +368,6 @@ class PluginManagerActivity : SkinnedActivity(),
             orientation = LinearLayout.VERTICAL
             clipChildren = false
             clipToPadding = false
-            addView(LinearLayout(this@PluginManagerActivity).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER
-                setPadding(0, dp(32), 0, dp(32))
-                addView(
-                    ProgressBar(this@PluginManagerActivity),
-                    LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT
-                    )
-                )
-            })
         }
         val scrollBody = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -524,12 +535,13 @@ class PluginManagerActivity : SkinnedActivity(),
         val targetScroll = scrollView ?: return
         val restoreY = pendingRestoreScrollY
         if (restoreY <= 0) return
-        pendingRestoreScrollY = 0
-        targetScroll.addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
+        content.addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
             override fun onLayoutChange(
                 v: View, l: Int, t: Int, r: Int, b: Int, ol: Int, ot: Int, or: Int, ob: Int
             ) {
-                targetScroll.removeOnLayoutChangeListener(this)
+                if (content.isEmpty() || b - t <= 0) return
+                content.removeOnLayoutChangeListener(this)
+                pendingRestoreScrollY = 0
                 targetScroll.post { targetScroll.scrollTo(0, restoreY) }
             }
         })

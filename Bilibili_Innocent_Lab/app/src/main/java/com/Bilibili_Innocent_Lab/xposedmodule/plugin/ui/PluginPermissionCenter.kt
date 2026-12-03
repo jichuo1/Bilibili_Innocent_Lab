@@ -55,6 +55,7 @@ internal class PluginPermissionCenter(
     private var changing = false
     private var request = 0L
     private var closed = false
+    private var loadingSpinnerRunnable: Runnable? = null
 
     val isAtRoot: Boolean get() = pluginId == null && permission == null
 
@@ -77,6 +78,12 @@ internal class PluginPermissionCenter(
         if (pluginId != null) addPage(Destination(permission, pluginId))
         pages.selectPage(history.lastIndex, animate = false)
         pages.onPositionChanged = host::notifyPreparedSkinPositionChanged
+        PluginManagementDialogController.peekPermissionCenterItems()
+            ?.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.displayName })
+            ?.let { warm ->
+                items = warm
+                render(navigated = false)
+            }
     }
 
     private fun addPage(destination: Destination) {
@@ -118,14 +125,28 @@ internal class PluginPermissionCenter(
         if (!closed && !changing) load()
     }
 
+    private fun cancelLoadingSpinner() {
+        loadingSpinnerRunnable?.let(pages::removeCallbacks)
+        loadingSpinnerRunnable = null
+    }
+
     private fun load(afterChange: Boolean = false) {
         val token = ++request
+        cancelLoadingSpinner()
         if (items == null) {
             loadFailed = false
-            render(navigated = true)
+            val showSpinner = Runnable {
+                loadingSpinnerRunnable = null
+                if (!closed && request == token && items == null && !loadFailed) {
+                    render(navigated = true)
+                }
+            }
+            loadingSpinnerRunnable = showSpinner
+            pages.postDelayed(showSpinner, 140L)
         }
         PluginManagementDialogController.loadPermissionCenter(host) { result ->
             if (closed || request != token) return@loadPermissionCenter
+            cancelLoadingSpinner()
             val loaded = result.getOrNull()?.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.displayName })
             val needsRender = afterChange || items != loaded || loadFailed != result.isFailure
             if (afterChange) changing = false
@@ -148,6 +169,7 @@ internal class PluginPermissionCenter(
     }
 
     fun close() {
+        cancelLoadingSpinner()
         pages.onPositionChanged = {}
         overviewSegmented = null
         overviewListHost = null

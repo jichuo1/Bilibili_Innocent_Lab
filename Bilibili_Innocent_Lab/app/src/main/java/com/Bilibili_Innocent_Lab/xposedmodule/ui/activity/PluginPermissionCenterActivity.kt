@@ -22,6 +22,7 @@ import androidx.core.view.WindowInsetsCompat
 import com.Bilibili_Innocent_Lab.xposedmodule.R
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.HookEntry
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.ui.PluginManagementDialogController
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.ui.PluginManagerSnapshotCache
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.ui.PluginModalHost
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.ui.PluginPermissionCenter
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostReceiptClient
@@ -68,6 +69,7 @@ class PluginPermissionCenterActivity : SkinnedActivity(),
     private var allowLaunchOriginForExit = true
     private var activeDialog: Dialog? = null
     private var diagnosticsQueryGen = 0L
+    private var initialRefreshDispatched = false
 
     private val pluginModalHost: PluginModalHost = object : PluginModalHost {
         override val activity: SkinnedActivity
@@ -183,6 +185,7 @@ class PluginPermissionCenterActivity : SkinnedActivity(),
     override fun onStart() {
         super.onStart()
         queryLiveDiagnosticsAsync()
+        initialRefreshDispatched = true
         permissionCenter?.refresh()
     }
 
@@ -210,11 +213,14 @@ class PluginPermissionCenterActivity : SkinnedActivity(),
 
     private fun queryLiveDiagnosticsAsync() {
         val token = ++diagnosticsQueryGen
+        val baseline = PluginManagementDialogController.peekRuntimeDiagnostics()
         HostReceiptClient.queryPluginDiagnostics(applicationContext, allowWake = false) { snapshot ->
             mainHandler.post {
                 if (isFinishing || isDestroyed || token != diagnosticsQueryGen) return@post
                 PluginManagementDialogController.recordDiagnostics(snapshot)
-                permissionCenter?.refresh()
+                if (!PluginManagerSnapshotCache.areDiagnosticsVisuallyEquivalent(baseline, snapshot)) {
+                    permissionCenter?.refresh()
+                }
             }
         }
     }
@@ -227,7 +233,10 @@ class PluginPermissionCenterActivity : SkinnedActivity(),
     private fun onMotionExpanded() {
         motionHost.followScreenCorners = false
         installPageStretch()
-        permissionCenter?.refresh()
+        if (!initialRefreshDispatched) {
+            initialRefreshDispatched = true
+            permissionCenter?.refresh()
+        }
     }
 
     private fun installPageStretch() {

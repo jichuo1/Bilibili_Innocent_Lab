@@ -185,6 +185,9 @@ internal object HostFeaturePlanAudit {
         add("PlayerEndPageAdFeatureInstaller") { PlayerEndPageAdFeatureInstaller(true) }
         add("PlayerEndPageRecommendFeatureInstaller") { PlayerEndPageRecommendFeatureInstaller(true, { pages?.endPageMerger }) { PlayerEndPageRecommendLocator.resolve(it, pages?.endPageMerger) } }
         add("PlayerInteractiveOverlayFeatureInstaller") { PlayerInteractiveOverlayFeatureInstaller(true, points.playerInteractiveOverlays) }
+        add("PlayerLandscapeElementsFeatureInstaller") {
+            PlayerLandscapeElementsFeatureInstaller(true, PlayerLandscapeElement.entries.toSet(), hostResources)
+        }
         add("PlayerPopupPromotionFeatureInstaller") { PlayerPopupPromotionFeatureInstaller(true) { points.playerPopupPromotion } }
         add("PlayerPortraitFeatureInstaller") { PlayerPortraitFeatureInstaller(true, points.playerPortrait) }
         add("PlayerQualityFeatureInstaller") { PlayerQualityFeatureInstaller(80, points.playerQuality) }
@@ -229,7 +232,7 @@ internal object HostFeaturePlanAudit {
         val rows = JSONArray()
         report.put("feature_plans", rows).put("feature_plan_scope", "actual-apk-members-only-no-hooks-installed")
         val types = cases.map { it.name.substringBefore(':') }.toSet()
-        assertEquals("Update the explicit inventory when production gains an installer", 77, types.size)
+        assertEquals("Update the explicit inventory when production gains an installer", 78, types.size)
         for (case in cases) {
             val row = recordCase(loader, case)
             rows.put(row)
@@ -256,6 +259,11 @@ internal object HostFeaturePlanAudit {
     internal fun recordLiveRoomElementsPlan(loader: ClassLoader, resources: android.content.res.Resources): JSONObject =
         recordCase(loader, Case("LiveRoomElementsFeatureInstaller") {
             LiveRoomElementsFeatureInstaller(true, LiveRoomElement.entries.toSet(), resources)
+        })
+
+    internal fun recordPlayerLandscapeElementsPlan(loader: ClassLoader, resources: android.content.res.Resources): JSONObject =
+        recordCase(loader, Case("PlayerLandscapeElementsFeatureInstaller") {
+            PlayerLandscapeElementsFeatureInstaller(true, PlayerLandscapeElement.entries.toSet(), resources)
         })
 
     /** Use the same installer instance across the real quick and archive points. Never execute hook bodies. */

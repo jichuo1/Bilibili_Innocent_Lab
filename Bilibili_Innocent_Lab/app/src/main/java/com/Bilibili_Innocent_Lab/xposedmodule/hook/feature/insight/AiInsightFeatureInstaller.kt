@@ -193,14 +193,16 @@ internal class AiInsightFeatureInstaller(private val enabled: Boolean, private v
         val bvid = Lookup.methodOrNull(owner, "getBvid")?.takeIf { it.returnType == String::class.java } ?: return 0
         val title = Lookup.methodOrNull(owner, "getTitle")?.takeIf { it.returnType == String::class.java } ?: return 0
         val duration = Lookup.methodOrNull(owner, "getDuration")?.takeIf { it.returnType == Long::class.javaPrimitiveType } ?: return 0
-        return InsightRpc.install(environment, "$VIEW.ViewMoss", "view", request, reply, kmpGrpcWireEngine = kmpGrpcWireEngineProvider()) { _, response ->
-            val value = arc.invoke(response) ?: return@install response
+        return InsightRpc.observe(
+            environment, "$VIEW.ViewMoss", "view", request, reply,
+            "insight.rpc", "AI Insight", kmpGrpcWireEngine = kmpGrpcWireEngineProvider()
+        ) { response ->
+            val value = arc.invoke(response) ?: return@observe
             val seconds = duration.invoke(value) as Long; val avid = aid.invoke(value) as Long; val part = cid.invoke(value) as Long
             val identifier = (bvid.invoke(value) as String).ifBlank { SponsorVideoId.bvidFromAvid(avid).orEmpty() }
             if (seconds in 1..Int.MAX_VALUE.toLong() && avid > 0 && part > 0) runCatching {
                 snapshot.metadata(InsightMetadata(InsightVideo(identifier, part), avid, (title.invoke(value) as String).take(500), seconds.toInt()))
             }
-            response
         }
     }
     private fun installComments(environment: HookEnvironment, snapshot: InsightHostSnapshot): Int {

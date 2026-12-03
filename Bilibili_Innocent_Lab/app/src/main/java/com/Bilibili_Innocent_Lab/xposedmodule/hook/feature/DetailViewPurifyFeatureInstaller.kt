@@ -200,11 +200,20 @@ internal class DetailViewRuleHider(
         val view = child as? View ?: return
         val table = ids ?: return
         var keepCollapsed = false
-        val hiddenNow = ArrayList<View>()
-        active.forEach { rule ->
-            if (applyRule(rule, view, table, hiddenNow)) keepCollapsed = true
+        var hiddenNow: ArrayList<View>? = null
+        val rulesSnapshot = active
+        for (index in rulesSnapshot.indices) {
+            val rule = rulesSnapshot[index]
+            if (applyRule(rule, view, table) { hidden ->
+                    (hiddenNow ?: ArrayList<View>(2).also { hiddenNow = it }).add(hidden)
+                }
+            ) {
+                keepCollapsed = true
+            }
         }
-        restoreManuallyHidden(view, hiddenNow)
+        if (!innerHidden.isEmpty()) {
+            restoreManuallyHidden(view, hiddenNow ?: emptyList())
+        }
         if (!keepCollapsed) restore(view)
     }
 
@@ -236,7 +245,7 @@ internal class DetailViewRuleHider(
         rule: DetailViewPurifyPolicy.Rule,
         child: View,
         table: Map<String, Int>,
-        hiddenNow: MutableCollection<View>
+        onInnerHidden: (View) -> Unit
     ): Boolean {
         // 最便宜的前置判据先走：有 itemIdName 的一次 int 比较；没有的先用 NO_ID 挡。
         val itemId = rule.itemIdName?.let { table[it] }
@@ -258,12 +267,12 @@ internal class DetailViewRuleHider(
                 // 光 GONE 不收缩那一格，要连尺寸一起归零；见 Rule.hidesItemRoot。
                 collapsed.collapse(ViewItemBox(target))
             } else if (innerHidden.hide(ViewVisibilityBox(target))) {
-                hiddenNow += target
+                onInnerHidden(target)
                 true
             } else {
                 // 规则仍命中且目标已是 GONE（可能上一轮由本规则设的）：也要报给扫除，
                 // 否则会被当成"本轮未隐藏"而在回收复用时误还原成 VISIBLE。
-                if (innerHidden.tracks(target)) hiddenNow += target
+                if (innerHidden.tracks(target)) onInnerHidden(target)
                 false
             }
             if (hidden) {
@@ -414,6 +423,8 @@ internal class InnerVisibilityBook {
 
     fun tracks(key: Any): Boolean = saved.containsKey(key)
 
+    fun isEmpty(): Boolean = saved.isEmpty()
+
     /** visibility != GONE 时记下原值并设 GONE，返回 true；已是 GONE 返回 false（不覆盖已记的原值）。 */
     fun hide(box: VisibilityBox): Boolean {
         if (box.visibility == View.GONE) return false
@@ -454,6 +465,8 @@ internal class ItemCollapseBook {
     private val saved = WeakHashMap<Any, Saved>()
 
     fun tracks(key: Any): Boolean = saved.containsKey(key)
+
+    fun isEmpty(): Boolean = saved.isEmpty()
 
     /**
      * @return 这次是否**真的**新折叠了一项。已折叠的返回 false，

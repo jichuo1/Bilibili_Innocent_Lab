@@ -172,10 +172,18 @@ internal class CommentFilterFeatureInstaller(
                         } else {
                             null
                         }
+                        val pluginRevision = pluginPipeline?.takeIf { it.hasContentFilters() }?.contentRevisionToken()
+                        val pluginVerdicts = if (pluginRevision != null) {
+                            pluginVerdictMemo.forList(source, pluginRevision)
+                        } else {
+                            null
+                        }
                         val filtered = filterComments(source) { reply ->
                             semantic?.get(reply) == SemanticVerdict.BLOCK ||
                                 (rules?.get(reply) ?: shouldRemove(readSignals(reply, accessors, plan), plan)) ||
-                                shouldDropByPlugin(reply, accessors, isPinned = false)
+                                (pluginVerdicts != null && pluginVerdicts.getOrPut(reply) {
+                                    shouldDropByPlugin(reply, accessors, isPinned = false)
+                                })
                         }
                         if (filtered !== source) {
                             result = filtered
@@ -335,6 +343,7 @@ internal class CommentFilterFeatureInstaller(
 
     private val semanticMemo = SemanticListMemo()
     private val ruleVerdictMemo = ReplyVerdictMemo()
+    private val pluginVerdictMemo = PluginCommentVerdictMemo()
     private val fishPeerEcho = fishPlan?.let { FishPeerEcho() }
     private val fishAccountMetadata = fishPlan?.let { FishAccountMetadata() }
 
@@ -418,9 +427,10 @@ internal class CommentFilterFeatureInstaller(
 
     private fun authorNameOf(reply: Any, accessors: Accessors): String? {
         val member = invokeCompatible(accessors.member, reply)
+        val primary = (invokeCompatible(accessors.memberName, member) as? String)?.takeIf(String::isNotBlank)
+        if (primary != null) return primary
         val memberV2Basic = invokeCompatible(accessors.memberV2Basic, invokeCompatible(accessors.memberV2, reply))
-        return (invokeCompatible(accessors.memberName, member) as? String)?.takeIf(String::isNotBlank)
-            ?: (invokeCompatible(accessors.memberV2Name, memberV2Basic) as? String)?.takeIf(String::isNotBlank)
+        return (invokeCompatible(accessors.memberV2Name, memberV2Basic) as? String)?.takeIf(String::isNotBlank)
     }
 
     private fun computeSemanticVerdicts(
@@ -542,8 +552,17 @@ internal class CommentFilterFeatureInstaller(
         val readers = ConcurrentHashMap<Class<*>, List<Method>>()
         fun transformFor(rpcRewriter: ProtobufReplyTreeRewriter): (Any) -> KotlinMossResponseHandlerProxy.ConfirmedReply = { javaReply ->
             observePeers(javaReply, accessors, peerSource)
-            prewarmSemantic(javaReply, replyInfoClass, accessors, plan, readers)
-            prewarmOjinjinNeural(environment, javaReply, replyInfoClass, accessors, plan, readers)
+            val needsSemanticPrewarm = semanticJudge != null && plan.semanticEnabled
+            val needsNeuralPrewarm = ojinjinCoordinator != null &&
+                plan.fish?.engineMode?.let { it != OjinjinEngineMode.RULES_ONLY } == true
+            // 语义预热与神经分类器预热同开时只遍历一次评论树，共用同一份正文列表。
+            val sharedTexts = if (needsSemanticPrewarm && needsNeuralPrewarm) {
+                KotlinMossChannel.raw { collectReplyTexts(javaReply, replyInfoClass, accessors, readers) }
+            } else {
+                null
+            }
+            if (needsSemanticPrewarm) prewarmSemantic(javaReply, replyInfoClass, accessors, plan, readers, sharedTexts)
+            if (needsNeuralPrewarm) prewarmOjinjinNeural(environment, javaReply, replyInfoClass, accessors, plan, readers, sharedTexts)
             val snapshots = plan.fish?.let { fishSnapshots(it.engineMode) }
             val result = rpcRewriter.rewrite(javaReply) { replies, owner ->
                 kotlinDecide(environment, replies, accessors, plan, owner, videoIdentity, peerSource, snapshots)
@@ -626,10 +645,12 @@ internal class CommentFilterFeatureInstaller(
         replyInfoClass: Class<*>,
         accessors: Accessors,
         plan: JudgementPlan,
-        readers: ConcurrentHashMap<Class<*>, List<Method>>
+        readers: ConcurrentHashMap<Class<*>, List<Method>>,
+        precollectedTexts: List<String>? = null
     ) {
         val judge = semanticJudge?.takeIf { plan.semanticEnabled } ?: return
-        val texts = KotlinMossChannel.raw { collectReplyTexts(javaReply, replyInfoClass, accessors, readers) }
+        val texts = precollectedTexts
+            ?: KotlinMossChannel.raw { collectReplyTexts(javaReply, replyInfoClass, accessors, readers) }
         if (texts.isEmpty()) return
         val mode = if (judge.waitFirstScreen && !isMainThread()) SemanticMode.WAIT else SemanticMode.PREFETCH
         judge.evaluate(texts, mode, onReport = reportTo("comment-kmoss"))
@@ -641,11 +662,13 @@ internal class CommentFilterFeatureInstaller(
         replyInfoClass: Class<*>,
         accessors: Accessors,
         plan: JudgementPlan,
-        readers: ConcurrentHashMap<Class<*>, List<Method>>
+        readers: ConcurrentHashMap<Class<*>, List<Method>>,
+        precollectedTexts: List<String>? = null
     ) {
         val coord = ojinjinCoordinator ?: return
         val mode = plan.fish?.engineMode?.takeIf { it != OjinjinEngineMode.RULES_ONLY } ?: return
-        val texts = KotlinMossChannel.raw { collectReplyTexts(javaReply, replyInfoClass, accessors, readers) }
+        val texts = precollectedTexts
+            ?: KotlinMossChannel.raw { collectReplyTexts(javaReply, replyInfoClass, accessors, readers) }
         if (texts.isEmpty()) return
         coord.prewarmBatch(texts, mode, hostCodeCacheDir, awaitActiveModel = !isMainThread()) { tag, msg ->
             environment.logInfo(tag, msg)
@@ -699,13 +722,17 @@ internal class CommentFilterFeatureInstaller(
                     (method.returnType == replyInfoClass || method.returnType isSubclassOf classOf<List<*>>())
             }
         }
+        // 预先过滤一次子回复列表 getter，避免递归访问每条 ReplyInfo 时重复 filter 分配列表。
+        val replyListGetters = gettersOf(replyInfoClass).filter { it.returnType isSubclassOf classOf<List<*>>() }
         val out = LinkedHashSet<String>()
         fun addReply(reply: Any?, depth: Int) {
             if (reply == null || !replyInfoClass.isInstance(reply) || out.size >= MOSS_MAX_TEXTS) return
             messageOf(reply, accessors).takeIf(String::isNotEmpty)?.let(out::add)
             if (depth > 0) return
-            gettersOf(replyInfoClass).filter { it.returnType isSubclassOf classOf<List<*>>() }.forEach { getter ->
-                (runCatching { getter.invoke(reply) }.getOrNull() as? List<*>)?.forEach { addReply(it, depth + 1) }
+            for (index in replyListGetters.indices) {
+                (runCatching { replyListGetters[index].invoke(reply) }.getOrNull() as? List<*>)?.forEach {
+                    addReply(it, depth + 1)
+                }
             }
         }
         gettersOf(response.javaClass).forEach { getter ->
@@ -757,23 +784,31 @@ internal class CommentFilterFeatureInstaller(
         val needAuthor = !plan.userRules.isEmpty() || fish != null
         if (plan.minimumLevel != null || needAuthor) {
             val member = invokeCompatible(accessors.member, reply)
-            val memberV2 = invokeCompatible(accessors.memberV2, reply)
-            val memberV2Basic = invokeCompatible(accessors.memberV2Basic, memberV2)
+            var memberV2Resolved = false
+            var memberV2Basic: Any? = null
+            fun lazyMemberV2Basic(): Any? {
+                if (!memberV2Resolved) {
+                    memberV2Resolved = true
+                    val memberV2 = invokeCompatible(accessors.memberV2, reply)
+                    memberV2Basic = invokeCompatible(accessors.memberV2Basic, memberV2)
+                }
+                return memberV2Basic
+            }
             if (plan.minimumLevel != null || fish != null) {
                 level = (invokeCompatible(accessors.level, member) as? Number)?.toInt()
-                    ?: (invokeCompatible(accessors.memberV2Level, memberV2Basic) as? Number)
+                    ?: (invokeCompatible(accessors.memberV2Level, lazyMemberV2Basic()) as? Number)
                         ?.toInt()
             }
             if (needAuthor) {
                 authorName = (invokeCompatible(accessors.memberName, member) as? String)
                     ?.takeIf(String::isNotBlank)
-                    ?: (invokeCompatible(accessors.memberV2Name, memberV2Basic) as? String)
+                    ?: (invokeCompatible(accessors.memberV2Name, lazyMemberV2Basic()) as? String)
                         ?.takeIf(String::isNotBlank)
                 // 成员 UID 仅供既有作者规则和白名单使用，账号资料从评分回调按需读取。
                 if (!plan.userRules.isEmpty() || fish?.whitelist?.mids?.isNotEmpty() == true) {
                     authorMid = (invokeCompatible(accessors.memberMid, member) as? Number)?.toLong()
                         ?.takeIf { it > 0L }
-                        ?: (invokeCompatible(accessors.memberV2Mid, memberV2Basic) as? Number)
+                        ?: (invokeCompatible(accessors.memberV2Mid, lazyMemberV2Basic()) as? Number)
                             ?.toLong()
                             ?.takeIf { it > 0L }
                 }
@@ -936,22 +971,68 @@ internal class CommentFilterFeatureInstaller(
         override val isPinned: Boolean,
         private val owner: CommentFilterFeatureInstaller
     ) : CommentView {
-        override val commentId: Long
-            get() = (owner.invokeCompatible(accessors.replyId, reply) as? Number)?.toLong() ?: 0L
-        override val authorName: String
-            get() = owner.authorNameOf(reply, accessors).orEmpty()
-        override val authorId: Long
-            get() = (owner.invokeCompatible(accessors.replyMid, reply) as? Number)?.toLong()?.takeIf { it > 0L }
-                ?: owner.memberMidOf(reply, accessors) ?: 0L
-        override val authorLevel: Int
-            get() = owner.authorLevelOf(reply, accessors) ?: 0
-        override val message: String
-            get() = owner.messageOf(reply, accessors)
-        override val hasImage: Boolean
-            get() {
-                val content = owner.invokeCompatible(accessors.content, reply) ?: return false
-                return ((owner.invokeCompatible(accessors.picturesCount, content) as? Number)?.toInt() ?: 0) > 0
-            }
+        private val content by lazy(LazyThreadSafetyMode.NONE) {
+            owner.invokeCompatible(accessors.content, reply)
+        }
+        private val member by lazy(LazyThreadSafetyMode.NONE) {
+            owner.invokeCompatible(accessors.member, reply)
+        }
+        private val memberV2Basic by lazy(LazyThreadSafetyMode.NONE) {
+            owner.invokeCompatible(accessors.memberV2Basic, owner.invokeCompatible(accessors.memberV2, reply))
+        }
+        override val commentId: Long by lazy(LazyThreadSafetyMode.NONE) {
+            (owner.invokeCompatible(accessors.replyId, reply) as? Number)?.toLong() ?: 0L
+        }
+        override val authorName: String by lazy(LazyThreadSafetyMode.NONE) {
+            (owner.invokeCompatible(accessors.memberName, member) as? String)?.takeIf(String::isNotBlank)
+                ?: (owner.invokeCompatible(accessors.memberV2Name, memberV2Basic) as? String)?.takeIf(String::isNotBlank)
+                ?: ""
+        }
+        override val authorId: Long by lazy(LazyThreadSafetyMode.NONE) {
+            (owner.invokeCompatible(accessors.replyMid, reply) as? Number)?.toLong()?.takeIf { it > 0L }
+                ?: (owner.invokeCompatible(accessors.memberMid, member) as? Number)?.toLong()?.takeIf { it > 0L }
+                ?: (owner.invokeCompatible(accessors.memberV2Mid, memberV2Basic) as? Number)?.toLong()?.takeIf { it > 0L }
+                ?: 0L
+        }
+        override val authorLevel: Int by lazy(LazyThreadSafetyMode.NONE) {
+            (owner.invokeCompatible(accessors.level, member) as? Number)?.toInt()
+                ?: (owner.invokeCompatible(accessors.memberV2Level, memberV2Basic) as? Number)?.toInt()
+                ?: 0
+        }
+        override val message: String by lazy(LazyThreadSafetyMode.NONE) {
+            owner.invokeCompatible(accessors.message, content)?.toString()?.trim().orEmpty()
+        }
+        override val hasImage: Boolean by lazy(LazyThreadSafetyMode.NONE) {
+            val container = content ?: return@lazy false
+            ((owner.invokeCompatible(accessors.picturesCount, container) as? Number)?.toInt() ?: 0) > 0
+        }
+    }
+
+    /** 按 `(列表引用, 列表长度, 插件过滤管道修订令牌)` 缓存评论插件结论，消除滚动 getter 重复跑插件过滤。 */
+    private class PluginCommentVerdictMemo {
+        private class Entry(
+            val source: List<*>,
+            val size: Int,
+            val revision: Any,
+            val verdicts: java.util.IdentityHashMap<Any, Boolean>
+        )
+
+        private val entries = ArrayDeque<Entry>(CAPACITY)
+
+        @Synchronized
+        fun forList(source: List<*>, revision: Any): java.util.IdentityHashMap<Any, Boolean> {
+            entries.firstOrNull { it.source === source && it.size == source.size && it.revision === revision }
+                ?.let { return it.verdicts }
+            entries.removeAll { it.source === source }
+            if (entries.size >= CAPACITY) entries.removeFirst()
+            val map = java.util.IdentityHashMap<Any, Boolean>(source.size)
+            entries.addLast(Entry(source, source.size, revision, map))
+            return map
+        }
+
+        private companion object {
+            const val CAPACITY = 6
+        }
     }
 
     private class VideoIdentity(private val type: Method, private val oid: Method) {

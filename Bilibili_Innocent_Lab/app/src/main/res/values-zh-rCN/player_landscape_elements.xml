@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="player_landscape_elements_enabled">隐藏视频横屏播放器组件</string>
+    <string name="player_landscape_elements_tip">开启后，视频横屏全屏播放器会隐藏勾选的冗余控件与侧边推荐入口。重启哔哩哔哩后生效。</string>
+    <string name="player_landscape_elements_hidden">选择要隐藏的横屏播放器组件</string>
+    <string name="player_landscape_elements_dialog_tip">勾选要在视频横屏全屏时隐藏的组件。保留更多菜单、弹幕开关与设置以及锁屏解锁按钮。保存后，重启哔哩哔哩生效。</string>
+    <string name="player_landscape_elements_none">尚未勾选组件</string>
+    <string name="player_landscape_elements_selected">已勾选 %1$d / %2$d 项</string>
+    <string name="player_landscape_elements_save">保存</string>
+    <string name="player_landscape_elements_save_failed">组件选择保存失败，请重试。</string>
+    <string name="player_landscape_element_up_follow">UP主头像与关注（左上角）</string>
+    <string name="player_landscape_element_like">点赞按钮（右上角）</string>
+    <string name="player_landscape_element_dislike">点踩按钮（右上角）</string>
+    <string name="player_landscape_element_coin">投币按钮（右上角）</string>
+    <string name="player_landscape_element_charge">充电按钮（右上角）</string>
+    <string name="player_landscape_element_share">分享按钮（右上角）</string>
+    <string name="player_landscape_element_screenshot">截屏按钮（右侧）</string>
+    <string name="player_landscape_element_screen_lock">锁屏按钮（右侧）</string>
+    <string name="player_landscape_element_side_recommend">相关推荐侧边入口（右下角）</string>
+    <string name="player_landscape_element_danmaku_input">弹幕输入框（底栏）</string>
+</resources>

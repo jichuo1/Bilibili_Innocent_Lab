@@ -71,6 +71,7 @@ internal fun MainActivity.bindSettingsStateMirrors() {
     mirror(FeaturePreferences.REMOVE_AT_ONLY_COMMENTS, "write remove at-only comments prefs failed", { removeAtOnlyComments }, { removeAtOnlyComments = it })
     mirror(FeaturePreferences.COMMENT_USER_FILTER_ENABLED, "write comment user filter prefs failed", { commentUserFilterEnabled }, { commentUserFilterEnabled = it })
     mirror(FeaturePreferences.HIDE_PLAYER_PORTRAIT_CONTROL, "write hide player portrait control prefs failed", { hidePlayerPortraitControl }, { hidePlayerPortraitControl = it })
+    mirror(FeaturePreferences.PLAYER_LANDSCAPE_ELEMENTS_ENABLED, "write player landscape element filter prefs failed", { playerLandscapeElementsEnabled }, { playerLandscapeElementsEnabled = it })
     mirror(FeaturePreferences.HIDE_PLAYER_INTERACTIVE_OVERLAYS, "write hide player interactive overlays prefs failed", { hidePlayerInteractiveOverlays }, { hidePlayerInteractiveOverlays = it })
     mirror(FeaturePreferences.HIDE_PLAYER_POPUP_PROMOTION, "write hide player popup promotion prefs failed", { hidePlayerPopupPromotion }, { hidePlayerPopupPromotion = it })
     mirror(FeaturePreferences.HIDE_PLAYER_END_PAGE_RECOMMEND, "write hide player end page recommend prefs failed", { hidePlayerEndPageRecommend }, { hidePlayerEndPageRecommend = it })
@@ -370,6 +371,7 @@ internal val modeledToggleKeys = setOf(
     FeaturePreferences.REMOVE_AT_ONLY_COMMENTS,
     FeaturePreferences.COMMENT_USER_FILTER_ENABLED,
     FeaturePreferences.HIDE_PLAYER_PORTRAIT_CONTROL,
+    FeaturePreferences.PLAYER_LANDSCAPE_ELEMENTS_ENABLED,
     FeaturePreferences.HIDE_PLAYER_INTERACTIVE_OVERLAYS,
     FeaturePreferences.HIDE_PLAYER_POPUP_PROMOTION,
     FeaturePreferences.HIDE_PLAYER_END_PAGE_RECOMMEND,

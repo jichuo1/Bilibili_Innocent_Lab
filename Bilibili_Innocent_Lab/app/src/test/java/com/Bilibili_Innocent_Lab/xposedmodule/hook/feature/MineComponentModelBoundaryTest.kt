@@ -360,6 +360,16 @@ class MineComponentModelBoundaryTest {
         assertEquals(clickName, entry.clickMethod.className)
     }
 
+    fun `repeated getter calls with unchanged items publish scan snapshot only once`() {
+        val h = Harness(rules = "按标题隐藏")
+        val group = group("本地菜单", item("保留", 1), item("按标题隐藏", 2))
+        repeat(8) {
+            val rendered = h.getter(group).filterIsInstance<MenuGroupV2.Item>()
+            assertEquals(listOf(1L), rendered.map { it.id })
+        }
+        assertEquals(1, h.snapshots.size)
+    }
+
     companion object {
         private fun oldItem(title: String, id: Long, uri: String = "bili://$id") =
             com.bilibili.lib.homepage.mine.MenuGroup.Item(title).also {
@@ -403,5 +413,6 @@ class MineComponentModelBoundaryTest {
         runIsolated { s -> s.`instance AccountMine consumer filters its first argument and preserves settings`() }
         runIsolated { s -> s.`failed constructor unwinds its depth without processing a partial model`() }
         runIsolated { s -> s.`locateMineEntry and MineComponentFilter handle 5 one-arg plus unique 2-arg build and renamed fields`() }
+        runIsolated { s -> s.`repeated getter calls with unchanged items publish scan snapshot only once`() }
     }
 }

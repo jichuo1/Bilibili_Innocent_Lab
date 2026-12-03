@@ -353,6 +353,8 @@ internal object FeaturePreferences {
     /** 直播间上下滑动切换房间。 */
     const val LIVE_ROOM_ELEMENTS_ENABLED = "live_room_elements_enabled"
     const val LIVE_ROOM_ELEMENTS_HIDDEN = "live_room_elements_hidden"
+    const val PLAYER_LANDSCAPE_ELEMENTS_ENABLED = "player_landscape_elements_enabled"
+    const val PLAYER_LANDSCAPE_ELEMENTS_HIDDEN = "player_landscape_elements_hidden"
     const val BLOCK_LIVE_ROOM_SWITCH = "block_live_room_switch"
 
     /** 直播间双击由点赞改为暂停/继续播放。 */

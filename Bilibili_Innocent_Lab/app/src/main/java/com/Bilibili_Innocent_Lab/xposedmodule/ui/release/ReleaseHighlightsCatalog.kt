@@ -438,6 +438,9 @@ internal object ReleaseHighlightsCatalog {
     ), automatic = false), ReleaseHighlightsBatch(52, listOf(
         ReleaseHighlight("live-room-elements", HighlightKind.NEW, R.string.live_room_elements_tip,
             HighlightDestination(SettingsCatalog.ID_LIVE_ROOM_ELEMENTS_ENABLED, alsoCovers = setOf(SettingsCatalog.ID_LIVE_ROOM_ELEMENTS_HIDDEN)))
+    ), automatic = false), ReleaseHighlightsBatch(53, listOf(
+        ReleaseHighlight("player-landscape-elements", HighlightKind.NEW, R.string.player_landscape_elements_tip,
+            HighlightDestination(SettingsCatalog.ID_PLAYER_LANDSCAPE_ELEMENTS_ENABLED, alsoCovers = setOf(SettingsCatalog.ID_PLAYER_LANDSCAPE_ELEMENTS_HIDDEN)))
     ), automatic = false))
     val currentRevision: Int get() = batches.maxOf { it.revision }
     val destinations get() = batches.sortedByDescending { it.revision }.flatMap { it.entries }

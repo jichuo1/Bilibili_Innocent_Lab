@@ -70,6 +70,7 @@ internal object SettingsUiCatalog {
         add(FeaturePreferences.COMMENT_FISH_STRONG_MODE, R.string.comment_fish_strong_mode, 1, "PURIFICATION_ADVANCED", true)
         add(FeaturePreferences.COMMENT_FISH_PROTECT_HIGH_LEVEL, R.string.comment_fish_protect_high_level, 1, "PURIFICATION_ADVANCED", true)
         add(FeaturePreferences.HIDE_PLAYER_PORTRAIT_CONTROL, R.string.hide_player_portrait_control, 1, "PURIFICATION_ADVANCED", true)
+        add(FeaturePreferences.PLAYER_LANDSCAPE_ELEMENTS_ENABLED, R.string.player_landscape_elements_enabled, 1, "PURIFICATION_ADVANCED", true)
         add(FeaturePreferences.HIDE_PLAYER_INTERACTIVE_OVERLAYS, R.string.hide_player_interactive_overlays, 1, "PURIFICATION_ADVANCED", true)
         add(FeaturePreferences.HIDE_PLAYER_POPUP_PROMOTION, R.string.hide_player_popup_promotion, 1, "PURIFICATION_ADVANCED", true)
         add(FeaturePreferences.HIDE_PLAYER_END_PAGE_RECOMMEND, R.string.hide_player_end_page_recommend, 1, "PURIFICATION_ADVANCED", true)

@@ -8,6 +8,7 @@ import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.time.Instant
 import java.time.ZoneId
+import java.util.EnumSet
 
 /** 在首页推荐响应的公开 List 边界过滤广告、图文和游戏推广。 */
 internal class HomeRecommendPurifyFeatureInstaller(
@@ -357,31 +358,66 @@ internal class HomeRecommendPurifyFeatureInstaller(
                         }
                         publishProbeEnvironment = environment
                         val pluginActive = pluginPipeline != null && pluginPipeline.hasContentFilters()
+                        // 整批响应只读取一次热规则快照，并在全批卡片间复用同一枚 EnumSet 与惰性字段游标，
+                        // 每个启用维度的反射 getter 按廉价顺序短路执行、同卡至多调用一次，并直接共享给插件管道。
+                        val live = liveRules?.invoke()
+                        val activeTitles = live?.titles ?: titleKeywords
+                        val activeDuration = live?.duration ?: durationRange
+                        val activePlayCount = live?.plays ?: playCountRange
+                        val batchKinds = EnumSet.noneOf(HostContentKind::class.java)
+                        val cursor = CardCursor(accessors, pluginExtra)
+                        val needsBuiltIn = itemRemovalEnabled || removeBanner || removePgc ||
+                            removeSpecialCards || removeComic || tagDimensionEnabled
                         val filtered = CopyOnFilter.list(source) { item ->
                             if (semanticVerdicts?.get(item) == SemanticVerdict.BLOCK) return@list true
-                            val signals = if (itemRemovalEnabled || removeBanner || removePgc || removeSpecialCards || removeComic || tagDimensionEnabled) {
-                                signals(item, accessors, advertisements, publishContext).also { probeTag(it, environment) }
-                            } else {
-                                null
+                            cursor.reset(item)
+                            if (needsBuiltIn) {
+                                // 1. 廉价精确类型优先：Banner / PGC / 精选专题 / 漫画
+                                if (removeBanner && cursor.isHomeBanner()) {
+                                    removedBanners += 1
+                                    return@list true
+                                }
+                                var matchedExtra = false
+                                if (removePgc || removeSpecialCards) {
+                                    val kind = HomeExtraCardPolicy.classify(
+                                        cursor.cardType(), cursor.cardGoto(), cursor.goTo(), cursor.uri()
+                                    )
+                                    if (removePgc && kind == HomeExtraCardPolicy.Kind.PGC) {
+                                        removedPgc++
+                                        environment.reportRuntimeEvidence("home_recommend_pgc_removed", FeatureRuntimeStage.OBSERVED)
+                                        matchedExtra = true
+                                    }
+                                    if (removeSpecialCards && kind == HomeExtraCardPolicy.Kind.SPECIAL) {
+                                        removedSpecial++
+                                        environment.reportRuntimeEvidence("home_recommend_special_cards_removed", FeatureRuntimeStage.OBSERVED)
+                                        matchedExtra = true
+                                    }
+                                }
+                                if (removeComic && HomeExtraCardPolicy.isComic(
+                                        cursor.cardType(), cursor.cardGoto(), cursor.goTo(), cursor.uri()
+                                    )
+                                ) {
+                                    removedComics += 1
+                                    matchedExtra = true
+                                }
+                                if (matchedExtra) return@list true
+                                // 2. 其余内置维度短路判定（cm_v2 / 语义分类 / 标题 / 时长 / 播放量 / 发布时间 / 标签 / UP / AI 声明）
+                                if (shouldRemoveCard(
+                                        cursor = cursor,
+                                        batchKinds = batchKinds,
+                                        advertisements = advertisements,
+                                        publishContext = publishContext,
+                                        activeTitles = activeTitles,
+                                        activeDuration = activeDuration,
+                                        activePlayCount = activePlayCount,
+                                        environment = environment
+                                    )
+                                ) {
+                                    return@list true
+                                }
                             }
-                            val isBanner = signals != null && removeBanner && isHomeBanner(signals)
-                            if (isBanner) removedBanners += 1
-                            val kind = if (signals != null && (removePgc || removeSpecialCards)) HomeExtraCardPolicy.classify(
-                                signals.cardType, signals.cardGoto, signals.goTo, signals.uri
-                            ) else HomeExtraCardPolicy.Kind.UNKNOWN
-                            val pgc = removePgc && kind == HomeExtraCardPolicy.Kind.PGC
-                            val special = removeSpecialCards && kind == HomeExtraCardPolicy.Kind.SPECIAL
-                            val comic = signals != null && removeComic && HomeExtraCardPolicy.isComic(
-                                signals.cardType, signals.cardGoto, signals.goTo, signals.uri
-                            )
-                            if (pgc) { removedPgc++; environment.reportRuntimeEvidence("home_recommend_pgc_removed", FeatureRuntimeStage.OBSERVED) }
-                            if (special) { removedSpecial++; environment.reportRuntimeEvidence("home_recommend_special_cards_removed", FeatureRuntimeStage.OBSERVED) }
-                            if (comic) removedComics += 1
-                            val builtInDrop = pgc || special || comic || isBanner || (signals != null && shouldRemove(signals, advertisements))
-                            if (builtInDrop) return@list true
-                            pluginActive && pluginPipeline!!.shouldDropFeedCard(
-                                HostFeedCardView(item, accessors, pluginExtra, signals)
-                            )
+                            if (!pluginActive) return@list false
+                            pluginPipeline.shouldDropFeedCard(cursor.asFeedCardView(batchKinds))
                         }
                         // 只有宿主已开始对这份响应凑组时才知道组大小；之前的读取为 null，不重排。
                         val groupSize = if (filtered === source) null else smallCards?.groupSizeFor(thisObject)
@@ -543,7 +579,7 @@ internal class HomeRecommendPurifyFeatureInstaller(
         if (authorDimensionEnabled) AuthorPickSession.current else null,
         if (removeAiDeclared) AiDeclaredVideoRegistry.current else null,
         liveRules?.invoke(),
-        if (pluginPipeline != null) pluginPipeline.contentFilterCount() else null
+        pluginPipeline?.contentRevisionToken()
     )
 
     private val publishTimeProbe = PublishTimeParseProbe()
@@ -582,22 +618,110 @@ internal class HomeRecommendPurifyFeatureInstaller(
      * `tname` 本来就会经观测快照通道呈现给用户（`SURFACE_SECTION_PICKS` 的条目标题），
      * 记进日志不越界。有界：只记 [MAX_PROBED_TAGS] 种，之后彻底静默。
      */
-    private fun probeTag(signals: Signals, environment: HookEnvironment) {
+    private fun probeTag(tid: Long?, tname: String?, rid: Long?, environment: HookEnvironment) {
         if (!tagDimensionEnabled || probedTags.size >= MAX_PROBED_TAGS) return
-        val tid = signals.tid ?: return
-        if (tid <= 0L) return
-        val key = "$tid:${signals.tname}"
+        if (tid == null || tid <= 0L) return
+        val key = "$tid:$tname"
         if (!probedTags.add(key)) return
         // 日志 key 必须带上这条观测的身份，宿主桥按 key 全局去重。
         environment.logInfo(
             "home_recommend_tag_seen:$key",
-            "[BIL] 首页卡片标签 tid=$tid, tname=${signals.tname}, rid=${signals.rid}"
+            "[BIL] 首页卡片标签 tid=$tid, tname=$tname, rid=$rid"
         )
     }
 
+    /**
+     * 单卡内置多维度短路判定：每个启用维度按廉价顺序执行，同卡字段由 [cursor] 惰性缓存至多读一次，
+     * 并在整批卡片间复用 [batchKinds]，避免急切反射与逐卡临时对象分配。
+     */
+    private fun shouldRemoveCard(
+        cursor: CardCursor,
+        batchKinds: EnumSet<HostContentKind>,
+        advertisements: AdvertisementCounts?,
+        publishContext: PublishTimeContext?,
+        activeTitles: Set<String>,
+        activeDuration: VideoDurationRange,
+        activePlayCount: VideoPlayCountRange,
+        environment: HookEnvironment
+    ): Boolean {
+        if (!itemRemovalEnabled) return false
+        if (semanticClassificationEnabled) {
+            batchKinds.clear()
+            val needsRoute = removeAds || removePictures || removeGamePromotions || removeLive ||
+                removeCourses || removeVertical || removeLarge
+            val hasAdInfo = (removeAds || removeGamePromotions) &&
+                cursor.hasAdInfo(advertisements.takeIf { removeAds })
+            val readGameText = removeGamePromotions && hasAdInfo
+            HostContentSemanticClassifier.classifyFieldsInto(
+                holderType = cursor.holderType(),
+                bizType = if (removeAds) cursor.bizType() else null,
+                cardType = cursor.cardType(),
+                cardGoto = if (removeAds || needsRoute) cursor.cardGoto() else null,
+                goTo = if (needsRoute) cursor.goTo() else null,
+                uri = if (needsRoute) cursor.uri() else null,
+                param = if (removeGamePromotions) cursor.param() else null,
+                title = if (readGameText) cursor.title() else null,
+                subtitle = if (readGameText) cursor.subtitle() else null,
+                desc = if (readGameText) cursor.desc() else null,
+                hasAdInfo = hasAdInfo,
+                destination = batchKinds
+            )
+            cursor.markClassified(hasAdInfo)
+            val cmV2 = removeCmV2 && HostContentSemanticClassifier.isCmV2CardType(cursor.cardType())
+            val advertisement = removeAds && HostContentKind.ADVERTISEMENT in batchKinds
+            if (cmV2 || advertisement) {
+                if (cmV2) advertisements?.let { it.cmV2 += 1 }
+                if (advertisement) advertisements?.let { it.ads += 1 }
+                return true
+            }
+            if ((removePictures && HostContentKind.PICTURE in batchKinds) ||
+                (removeGamePromotions && HostContentKind.GAME in batchKinds) ||
+                (removeLive && HostContentKind.LIVE in batchKinds) ||
+                (removeCourses && HostContentKind.COURSE in batchKinds) ||
+                (removeVertical && HostContentKind.VERTICAL in batchKinds) ||
+                (removeLarge && HostContentKind.LARGE in batchKinds)
+            ) {
+                return true
+            }
+        }
+        if (activeTitles.isNotEmpty() && RuleSetCodec.matches(activeTitles, cursor.title())) return true
+        if (activeDuration.isEnabled && activeDuration.shouldRemove(cursor.durationSeconds())) return true
+        if (activePlayCount.isEnabled && activePlayCount.shouldRemove(cursor.playCount())) return true
+        if (publishContext != null &&
+            publishTimeRule.shouldRemove(cursor.publishTime(publishContext), publishContext.now, publishContext.zone)
+        ) {
+            return true
+        }
+        if (tagDimensionEnabled) {
+            val tid = cursor.tid()
+            val tname = cursor.tname()
+            val rid = if (probedTags.size < MAX_PROBED_TAGS) cursor.rid() else null
+            probeTag(tid, tname, rid, environment)
+            // 标签是独立维度：精确相等，读不到 tid 放行。
+            // 持久名单与本场会话选择是两个来源，任一命中即删；标签名走整串相等。
+            if (TidBlocklistCodec.matches(blockedTids, tid) ||
+                SectionPickSession.contains(tid) ||
+                ExactRuleSetCodec.matches(blockedTagNames, tname)
+            ) {
+                return true
+            }
+        }
+        if (authorDimensionEnabled) {
+            val upName = cursor.upName()
+            val upId = cursor.upId()
+            if (ExactRuleSetCodec.matches(blockedAuthors, upName, upId) ||
+                AuthorPickSession.matches(upName, upId)
+            ) {
+                return true
+            }
+        }
+        return removeAiDeclared && cursor.aiDeclared()
+    }
+
+    /** 供既有单测直接验证单卡规则快照逻辑，生产热路径走 [shouldRemoveCard] 短路游标。 */
+    @Suppress("unused")
     private fun shouldRemove(signals: Signals, advertisements: AdvertisementCounts?): Boolean {
         if (!itemRemovalEnabled) return false
-        // 提取链仍按启动期完整依赖保留；同一卡片的动态判据只读取一次原子快照。
         val live = liveRules?.invoke()
         val hostSignals = signals.toHostSignals()
         val kinds = if (semanticClassificationEnabled) {
@@ -624,157 +748,51 @@ internal class HomeRecommendPurifyFeatureInstaller(
             signals.publishContext?.let { context ->
                 publishTimeRule.shouldRemove(signals.publishTime, context.now, context.zone)
             } == true ||
-            // 标签是独立维度：精确相等，读不到 tid 放行。
-            // **只比 tid**。2026-09-12 实测：宿主把 `args.tid` 写进不感兴趣请求时用的键是
-            // `tag_id`，`args.rid` 才是分区——两者不是同一个 id 空间。拿分区 id 去比这份
-            // 标签名单会误删：分区 id 都是两三位数，撞上一个小标签 id 是迟早的事。
-            // 持久名单与本场会话选择是两个来源，任一命中即删；
-            // 会话那份不落盘，见 SectionPickSession。
             TidBlocklistCodec.matches(blockedTids, signals.tid) ||
             SectionPickSession.contains(signals.tid) ||
-            // 标签名走整串相等，和详情页那档同一个 codec：contains 语义会让"科技"
-            // 命中"科技美学"，用在标签上一定误伤。
             ExactRuleSetCodec.matches(blockedTagNames, signals.tname) ||
-            // UP 是独立维度：名字与 mid 任一整串相等即删，读不到一律放行。
-            // 持久名单与本场会话选择是两个来源，见 AuthorPickSession。
             ExactRuleSetCodec.matches(blockedAuthors, signals.upName, signals.upId) ||
             AuthorPickSession.matches(signals.upName, signals.upId) ||
             signals.aiDeclared
     }
 
+    /** 供既有单测验证多维度共享 `args` 容器复用；直接委托同一套 [CardCursor] 提取逻辑。 */
+    @Suppress("unused")
     private fun signals(
         item: Any,
         accessors: Accessors,
         advertisements: AdvertisementCounts?,
         publishContext: PublishTimeContext?
     ): Signals {
-        // 播放量与发布时间共用同一道 PlayerArgs 闸门；两档都开时每张卡只走一次。
-        val playCountGate = accessors.playCountGate ?: accessors.duration?.playerArgsGetter
-        val publishTimeReadable = publishContext != null && accessors.publishTimeGate != null
-        val coverGateNeeded = (playCountRange.isEnabled && playCountGate != null) || publishTimeReadable
-        val avVod = coverGateNeeded &&
-            (playCountGate ?: accessors.publishTimeGate)
-                ?.let { gate -> VideoPlayCountReader.isHomeAvVod(item, gate) } == true
+        val cursor = CardCursor(accessors, null).apply { reset(item) }
         val needsRoute = removeAds || removePictures || removeGamePromotions || removeLive ||
             removeCourses || removeVertical || removeLarge || removePgc || removeSpecialCards || removeComic
         val needsClassification = removeAds || removeCmV2 || needsRoute
-        val tidAccessor = accessors.tid
-        val tidArgs = tidAccessor?.let { accessor ->
-            invokeCompatible(accessor.argsGetter, item)
-        }
-        val authorAccessor = accessors.author
-        val authorArgs = authorAccessor?.let { accessor ->
-            // 9.11.0 的 tid/up 链共享同一个 ArgsData getter；只有 Method 签名相同
-            // 才复用，避免把跨版本可能不同的两个容器误当成同一个对象。
-            if (tidAccessor != null && tidAccessor.argsGetter == accessor.argsGetter) {
-                tidArgs
-            } else {
-                invokeCompatible(accessor.argsGetter, item)
-            }
-        }
         return Signals(
-            holderType = if (needsClassification || removeBanner) {
-                invokeString(accessors.holderType, item)
-            } else {
-                null
-            },
-            bizType = if (removeAds || removeBanner) {
-                invokeString(accessors.bizType, item)
-            } else {
-                null
-            },
-            cardType = if (needsClassification || removeBanner) {
-                invokeString(accessors.cardType, item)
+            holderType = if (needsClassification || removeBanner) cursor.holderType() else null,
+            bizType = if (removeAds || removeBanner) cursor.bizType() else null,
+            cardType = if (needsClassification || removeBanner) cursor.cardType() else null,
+            cardGoto = if (removeAds || removeBanner || needsRoute) cursor.cardGoto() else null,
+            goTo = if (needsRoute || removeBanner) cursor.goTo() else null,
+            uri = if (needsRoute) cursor.uri() else null,
+            param = if (removeGamePromotions) cursor.param() else null,
+            aiDeclared = removeAiDeclared && cursor.aiDeclared(),
+            title = if (titleKeywords.isNotEmpty() || removeGamePromotions) cursor.title() else null,
+            subtitle = if (removeGamePromotions) cursor.subtitle() else null,
+            desc = if (removeGamePromotions) cursor.desc() else null,
+            hasAdInfo = (removeAds || removeGamePromotions) && cursor.hasAdInfo(advertisements.takeIf { removeAds }),
+            durationSeconds = if (durationRange.isEnabled) cursor.durationSeconds() else null,
+            playCount = if (playCountRange.isEnabled) cursor.playCount() else null,
+            publishTime = if (publishContext != null && accessors.publishTimeGate != null) {
+                cursor.publishTime(publishContext)
             } else null,
-            cardGoto = if (removeAds || removeBanner || needsRoute) {
-                invokeString(accessors.cardGoto, item)
-            } else {
-                null
-            },
-            goTo = if (needsRoute || removeBanner) {
-                invokeString(accessors.goTo, item)
-            } else {
-                null
-            },
-            uri = if (needsRoute) invokeString(accessors.uri, item) else null,
-            param = if (removeGamePromotions) invokeString(accessors.param, item) else null,
-            aiDeclared = removeAiDeclared && aiDeclared(item, accessors),
-            title = if (titleKeywords.isNotEmpty() || removeGamePromotions) {
-                invokeString(accessors.title, item)
-            } else {
-                null
-            },
-            subtitle = if (removeGamePromotions) invokeString(accessors.subtitle, item) else null,
-            desc = if (removeGamePromotions) invokeString(accessors.desc, item) else null,
-            hasAdInfo = (removeAds || removeGamePromotions) &&
-                readAdInfo(accessors.adInfo, item, advertisements.takeIf { removeAds }),
-            durationSeconds = if (durationRange.isEnabled) {
-                accessors.duration?.let { duration ->
-                    VideoDurationReader.fromContainer(
-                        item,
-                        duration.playerArgsGetter,
-                        duration.durationGetter,
-                        duration.durationField
-                    )
-                }
-            } else {
-                null
-            },
-            playCount = if (playCountRange.isEnabled && playCountGate != null && avVod) {
-                VideoPlayCountReader.coverPlayCount(item)
-            } else {
-                null
-            },
-            publishTime = if (publishTimeReadable && avVod) {
-                VideoPublishTimeReader.fromDesc(item, publishContext.now).also { estimate ->
-                    recordPublishTimeProbe(estimate != null)
-                }
-            } else {
-                null
-            },
             publishContext = publishContext,
-            // 名单为空且没开面板劫持时 accessors.tid/author 是 null，这里不产生反射调用。
-            // 同一张卡的 tid/tname/rid 与 upName/upId 各自共用一次 getArgs()；若两条
-            // 适配链确实指向同一个 Method，再额外跨维度复用一次容器读取。
-            tid = tidAccessor?.let { accessor ->
-                tidArgs?.let { args ->
-                    (invokeCompatible(accessor.tidGetter, args) as? Number)?.toLong()
-                }
-            },
-            tname = tidAccessor?.tnameGetter?.let { getter ->
-                tidArgs?.let { args -> invokeCompatible(getter, args) as? String }
-            },
-            // 只喂探针。探针记满就静默，之后这里的反射也随之停掉。
-            rid = tidAccessor?.ridGetter?.takeIf { probedTags.size < MAX_PROBED_TAGS }
-                ?.let { getter ->
-                    tidArgs?.let { args ->
-                        (invokeCompatible(getter, args) as? Number)?.toLong()
-                    }
-                },
-            // UP 维度关着时 authorAccessor 是 null，这里不产生任何反射调用。
-            upName = authorAccessor?.let { accessor ->
-                authorArgs?.let { args -> invokeCompatible(accessor.upNameGetter, args) as? String }
-            },
-            // mid 以十进制串参与比对，这样用户填名字或填 mid 都能命中。
-            upId = authorAccessor?.upIdGetter?.let { getter ->
-                authorArgs?.let { args ->
-                    (invokeCompatible(getter, args) as? Number)?.takeIf { it.toLong() > 0L }
-                        ?.toLong()?.toString()
-                }
-            }
+            tid = if (accessors.tid != null) cursor.tid() else null,
+            tname = if (accessors.tid?.tnameGetter != null) cursor.tname() else null,
+            rid = if (accessors.tid?.ridGetter != null && probedTags.size < MAX_PROBED_TAGS) cursor.rid() else null,
+            upName = if (accessors.author != null) cursor.upName() else null,
+            upId = if (accessors.author?.upIdGetter != null) cursor.upId() else null
         )
-    }
-
-    /**
-     * 先比已知 aid（一次 `toLongOrNull` + 集合查找），再看 uri 标签（原串预判不分配）。
-     * 标签命中的 aid 也记进 [AiDeclaredVideoRegistry]，让相关推荐与补位候选同样避开它。
-     */
-    private fun aiDeclared(item: Any, accessors: Accessors): Boolean {
-        val aid = AiDeclaredVideoPolicy.aidFromParam(invokeString(accessors.param, item))
-        if (AiDeclaredVideoRegistry.contains(aid)) return true
-        if (!AiDeclaredVideoPolicy.feedUriDeclaresAigc(invokeString(accessors.uri, item))) return false
-        AiDeclaredVideoRegistry.add(aid)
-        return true
     }
 
     /** 名单为空时**不解析**，免得在热路径上白做两次反射查找。 */
@@ -1041,88 +1059,339 @@ internal class HomeRecommendPurifyFeatureInstaller(
         val playCountGate: Method?
     )
 
-    private inner class HostFeedCardView(
-        private val item: Any,
+    /**
+     * 单批卡片复用的惰性字段游标：
+     * - 同卡每个反射 getter 按位掩码记忆，至多触发一次；
+     * - 跨维度复用 `playerArgs`/`avVod` 与 `args` 容器；
+     * - 同时直接实现 [FeedCardView]，把原生维度已读字段与分类结果零分配、零重复反射地共享给插件管道。
+     */
+    private inner class CardCursor(
         private val accessors: Accessors,
-        private val extra: PluginExtraAccessors?,
-        private val signals: Signals?
+        private val extra: PluginExtraAccessors?
     ) : FeedCardView {
+        private lateinit var currentItem: Any
+        private var currentKinds: EnumSet<HostContentKind>? = null
+        private var mask: Int = 0
+        private var classified: Boolean = false
+        private var lastHasAdInfo: Boolean = false
+
+        private var holderTypeVal: String? = null
+        private var bizTypeVal: String? = null
+        private var cardTypeVal: String? = null
+        private var cardGotoVal: String? = null
+        private var goToVal: String? = null
+        private var uriVal: String? = null
+        private var paramVal: String? = null
+        private var titleVal: String? = null
+        private var subtitleVal: String? = null
+        private var descVal: String? = null
+        private var adInfoVal: Boolean = false
+        private var avVodVal: Boolean = false
+        private var durationVal: Long? = null
+        private var playCountVal: Long? = null
+        private var tidArgsVal: Any? = null
+        private var authorArgsVal: Any? = null
+        private var tidVal: Long? = null
+        private var tnameVal: String? = null
+        private var ridVal: Long? = null
+        private var upNameVal: String? = null
+        private var upIdVal: String? = null
+        private var aiDeclaredVal: Boolean = false
+
+        fun reset(item: Any) {
+            currentItem = item
+            currentKinds = null
+            mask = 0
+            classified = false
+            lastHasAdInfo = false
+            tidArgsVal = null
+            authorArgsVal = null
+        }
+
+        fun markClassified(hasAdInfo: Boolean) {
+            classified = true
+            lastHasAdInfo = hasAdInfo
+        }
+
+        fun asFeedCardView(kinds: EnumSet<HostContentKind>): FeedCardView {
+            currentKinds = kinds
+            return this
+        }
+
+        fun isHomeBanner(): Boolean =
+            HostContentSemanticClassifier.isBannerToken(holderType()) ||
+                HostContentSemanticClassifier.isBannerToken(bizType()) ||
+                HostContentSemanticClassifier.isBannerToken(cardType()) ||
+                HostContentSemanticClassifier.isBannerToken(cardGoto()) ||
+                HostContentSemanticClassifier.isBannerToken(goTo())
+
+        fun holderType(): String? {
+            if ((mask and BIT_HOLDER) == 0) {
+                holderTypeVal = invokeString(accessors.holderType, currentItem)
+                mask = mask or BIT_HOLDER
+            }
+            return holderTypeVal
+        }
+
+        fun bizType(): String? {
+            if ((mask and BIT_BIZ) == 0) {
+                bizTypeVal = invokeString(accessors.bizType, currentItem)
+                mask = mask or BIT_BIZ
+            }
+            return bizTypeVal
+        }
+
+        fun cardType(): String? {
+            if ((mask and BIT_CARD_TYPE) == 0) {
+                cardTypeVal = invokeString(accessors.cardType, currentItem)
+                mask = mask or BIT_CARD_TYPE
+            }
+            return cardTypeVal
+        }
+
+        fun cardGoto(): String? {
+            if ((mask and BIT_CARD_GOTO) == 0) {
+                cardGotoVal = invokeString(accessors.cardGoto, currentItem)
+                mask = mask or BIT_CARD_GOTO
+            }
+            return cardGotoVal
+        }
+
+        fun goTo(): String? {
+            if ((mask and BIT_GO_TO) == 0) {
+                goToVal = invokeString(accessors.goTo, currentItem)
+                mask = mask or BIT_GO_TO
+            }
+            return goToVal
+        }
+
+        fun uri(): String? {
+            if ((mask and BIT_URI) == 0) {
+                uriVal = invokeString(accessors.uri, currentItem)
+                mask = mask or BIT_URI
+            }
+            return uriVal
+        }
+
+        fun param(): String? {
+            if ((mask and BIT_PARAM) == 0) {
+                paramVal = invokeString(accessors.param, currentItem)
+                mask = mask or BIT_PARAM
+            }
+            return paramVal
+        }
+
+        fun title(): String? {
+            if ((mask and BIT_TITLE) == 0) {
+                titleVal = invokeString(accessors.title, currentItem)
+                mask = mask or BIT_TITLE
+            }
+            return titleVal
+        }
+
+        fun subtitle(): String? {
+            if ((mask and BIT_SUBTITLE) == 0) {
+                subtitleVal = invokeString(accessors.subtitle, currentItem)
+                mask = mask or BIT_SUBTITLE
+            }
+            return subtitleVal
+        }
+
+        fun desc(): String? {
+            if ((mask and BIT_DESC) == 0) {
+                descVal = invokeString(accessors.desc, currentItem)
+                mask = mask or BIT_DESC
+            }
+            return descVal
+        }
+
+        fun hasAdInfo(counts: AdvertisementCounts?): Boolean {
+            if ((mask and BIT_AD_INFO) == 0) {
+                adInfoVal = readAdInfo(accessors.adInfo, currentItem, counts)
+                mask = mask or BIT_AD_INFO
+            }
+            return adInfoVal
+        }
+
+        private fun isAvVod(gate: Method?): Boolean {
+            if ((mask and BIT_AV_VOD) == 0) {
+                avVodVal = gate != null && VideoPlayCountReader.isHomeAvVod(currentItem, gate)
+                mask = mask or BIT_AV_VOD
+            }
+            return avVodVal
+        }
+
+        fun durationSeconds(accessor: DurationAccessor? = accessors.duration): Long? {
+            if ((mask and BIT_DURATION) == 0) {
+                durationVal = accessor?.let { duration ->
+                    VideoDurationReader.fromContainer(
+                        currentItem,
+                        duration.playerArgsGetter,
+                        duration.durationGetter,
+                        duration.durationField
+                    )
+                }
+                mask = mask or BIT_DURATION
+            }
+            return durationVal
+        }
+
+        fun playCount(gate: Method? = accessors.playCountGate ?: accessors.duration?.playerArgsGetter): Long? {
+            if ((mask and BIT_PLAY_COUNT) == 0) {
+                playCountVal = if (gate != null && isAvVod(gate)) {
+                    VideoPlayCountReader.coverPlayCount(currentItem)
+                } else {
+                    null
+                }
+                mask = mask or BIT_PLAY_COUNT
+            }
+            return playCountVal
+        }
+
+        fun publishTime(publishContext: PublishTimeContext): PublishTimeEstimate? {
+            val gate = accessors.playCountGate ?: accessors.duration?.playerArgsGetter ?: accessors.publishTimeGate
+            if (!isAvVod(gate)) return null
+            return VideoPublishTimeReader.fromDesc(currentItem, publishContext.now).also { estimate ->
+                recordPublishTimeProbe(estimate != null)
+            }
+        }
+
+        private fun tidArgs(accessor: TidAccessor): Any? {
+            if ((mask and BIT_TID_ARGS) == 0) {
+                tidArgsVal = invokeCompatible(accessor.argsGetter, currentItem)
+                mask = mask or BIT_TID_ARGS
+            }
+            return tidArgsVal
+        }
+
+        private fun authorArgs(accessor: AuthorAccessor): Any? {
+            if ((mask and BIT_AUTHOR_ARGS) == 0) {
+                val tidAccessor = accessors.tid ?: extra?.tid
+                authorArgsVal = if (tidAccessor != null && tidAccessor.argsGetter == accessor.argsGetter) {
+                    tidArgs(tidAccessor)
+                } else {
+                    invokeCompatible(accessor.argsGetter, currentItem)
+                }
+                mask = mask or BIT_AUTHOR_ARGS
+            }
+            return authorArgsVal
+        }
+
+        fun tid(accessor: TidAccessor? = accessors.tid): Long? {
+            if ((mask and BIT_TID) == 0) {
+                tidVal = accessor?.let { acc ->
+                    tidArgs(acc)?.let { args ->
+                        (invokeCompatible(acc.tidGetter, args) as? Number)?.toLong()
+                    }
+                }
+                mask = mask or BIT_TID
+            }
+            return tidVal
+        }
+
+        fun tname(): String? {
+            if ((mask and BIT_TNAME) == 0) {
+                val accessor = accessors.tid
+                tnameVal = accessor?.tnameGetter?.let { getter ->
+                    tidArgs(accessor)?.let { args -> invokeCompatible(getter, args) as? String }
+                }
+                mask = mask or BIT_TNAME
+            }
+            return tnameVal
+        }
+
+        fun rid(): Long? {
+            if ((mask and BIT_RID) == 0) {
+                val accessor = accessors.tid
+                ridVal = accessor?.ridGetter?.let { getter ->
+                    tidArgs(accessor)?.let { args -> (invokeCompatible(getter, args) as? Number)?.toLong() }
+                }
+                mask = mask or BIT_RID
+            }
+            return ridVal
+        }
+
+        fun upName(accessor: AuthorAccessor? = accessors.author): String? {
+            if ((mask and BIT_UP_NAME) == 0) {
+                upNameVal = accessor?.let { acc ->
+                    authorArgs(acc)?.let { args -> invokeCompatible(acc.upNameGetter, args) as? String }
+                }
+                mask = mask or BIT_UP_NAME
+            }
+            return upNameVal
+        }
+
+        fun upId(accessor: AuthorAccessor? = accessors.author): String? {
+            if ((mask and BIT_UP_ID) == 0) {
+                upIdVal = accessor?.upIdGetter?.let { getter ->
+                    authorArgs(accessor)?.let { args ->
+                        (invokeCompatible(getter, args) as? Number)?.takeIf { it.toLong() > 0L }
+                            ?.toLong()?.toString()
+                    }
+                }
+                mask = mask or BIT_UP_ID
+            }
+            return upIdVal
+        }
+
+        /**
+         * 先比已知 aid（一次 `toLongOrNull` + 集合查找），再看 uri 标签（复用游标缓存）。
+         * 标签命中的 aid 也记进 [AiDeclaredVideoRegistry]，让相关推荐与补位候选同样避开它。
+         */
+        fun aiDeclared(): Boolean {
+            if ((mask and BIT_AI_DECLARED) == 0) {
+                val aid = AiDeclaredVideoPolicy.aidFromParam(param())
+                aiDeclaredVal = if (AiDeclaredVideoRegistry.contains(aid)) {
+                    true
+                } else if (AiDeclaredVideoPolicy.feedUriDeclaresAigc(uri())) {
+                    AiDeclaredVideoRegistry.add(aid)
+                    true
+                } else {
+                    false
+                }
+                mask = mask or BIT_AI_DECLARED
+            }
+            return aiDeclaredVal
+        }
+
+        // ---- FeedCardView 零重复反射投影 ----
         override val cardType: String
-            get() = signals?.cardType
-                ?: signals?.holderType
-                ?: invokeString(accessors.cardType, item)
-                ?: invokeString(accessors.holderType, item)
-                ?: ""
+            get() = cardType() ?: holderType() ?: ""
 
         override val title: String
-            get() = signals?.title ?: invokeString(accessors.title, item).orEmpty()
+            get() = title().orEmpty()
 
         override val authorName: String
-            get() {
-                signals?.upName?.let { return it }
-                val author = extra?.author ?: return ""
-                val args = invokeCompatible(author.argsGetter, item) ?: return ""
-                return (invokeCompatible(author.upNameGetter, args) as? String).orEmpty()
-            }
+            get() = upName(accessors.author ?: extra?.author).orEmpty()
 
         override val authorId: Long
-            get() {
-                signals?.upId?.toLongOrNull()?.let { return it }
-                val getter = extra?.author?.upIdGetter ?: return 0L
-                val args = invokeCompatible(extra.author.argsGetter, item) ?: return 0L
-                return (invokeCompatible(getter, args) as? Number)?.toLong()?.takeIf { it > 0L } ?: 0L
-            }
+            get() = upId(accessors.author ?: extra?.author)?.toLongOrNull() ?: 0L
 
         override val durationSeconds: Int
-            get() {
-                signals?.durationSeconds?.let { return it.toInt() }
-                val duration = extra?.duration ?: return 0
-                return VideoDurationReader.fromContainer(
-                    item,
-                    duration.playerArgsGetter,
-                    duration.durationGetter,
-                    duration.durationField
-                )?.toInt() ?: 0
-            }
+            get() = durationSeconds(accessors.duration ?: extra?.duration)?.toInt() ?: 0
 
         override val playCount: Long
-            get() {
-                signals?.playCount?.let { return it }
-                val gate = extra?.playCountGate ?: return 0L
-                if (!VideoPlayCountReader.isHomeAvVod(item, gate)) return 0L
-                return VideoPlayCountReader.coverPlayCount(item) ?: 0L
-            }
+            get() = playCount(accessors.playCountGate ?: accessors.duration?.playerArgsGetter ?: extra?.playCountGate) ?: 0L
 
         override val tid: Int
-            get() {
-                signals?.tid?.let { return it.toInt() }
-                val accessor = extra?.tid ?: return 0
-                val args = invokeCompatible(accessor.argsGetter, item) ?: return 0
-                return (invokeCompatible(accessor.tidGetter, args) as? Number)?.toInt() ?: 0
-            }
+            get() = tid(accessors.tid ?: extra?.tid)?.toInt() ?: 0
 
         override val reasonText: String
-            get() = signals?.desc
-                ?: signals?.subtitle
-                ?: invokeString(accessors.desc, item)
-                ?: invokeString(accessors.subtitle, item)
-                ?: ""
+            get() = desc() ?: subtitle() ?: ""
 
         override val isAd: Boolean
-            get() = if (signals != null && (removeAds || removeGamePromotions)) {
-                signals.hasAdInfo || isAdvertisement(signals)
+            get() = if (classified) {
+                lastHasAdInfo || (currentKinds?.contains(HostContentKind.ADVERTISEMENT) == true)
             } else {
-                readAdInfo(accessors.adInfo, item, null) ||
-                    invokeString(accessors.bizType, item) == "AD"
+                hasAdInfo(null) || bizType() == "AD"
             }
 
         override val isAiDeclared: Boolean
-            get() = if (removeAiDeclared && signals != null) {
-                signals.aiDeclared
+            get() = if ((mask and BIT_AI_DECLARED) != 0) {
+                aiDeclaredVal
             } else {
-                val aid = AiDeclaredVideoPolicy.aidFromParam(invokeString(accessors.param, item))
-                AiDeclaredVideoRegistry.contains(aid) ||
-                    AiDeclaredVideoPolicy.feedUriDeclaresAigc(invokeString(accessors.uri, item))
+                val aid = AiDeclaredVideoPolicy.aidFromParam(param())
+                AiDeclaredVideoRegistry.contains(aid) || AiDeclaredVideoPolicy.feedUriDeclaresAigc(uri())
             }
     }
 
@@ -1134,6 +1403,29 @@ internal class HomeRecommendPurifyFeatureInstaller(
 
         /** 标签探针上限：记满这么多种就彻底静默，不会随刷新无限增长。 */
         private const val MAX_PROBED_TAGS = 30
+
+        private const val BIT_HOLDER = 1 shl 0
+        private const val BIT_BIZ = 1 shl 1
+        private const val BIT_CARD_TYPE = 1 shl 2
+        private const val BIT_CARD_GOTO = 1 shl 3
+        private const val BIT_GO_TO = 1 shl 4
+        private const val BIT_URI = 1 shl 5
+        private const val BIT_PARAM = 1 shl 6
+        private const val BIT_TITLE = 1 shl 7
+        private const val BIT_SUBTITLE = 1 shl 8
+        private const val BIT_DESC = 1 shl 9
+        private const val BIT_AD_INFO = 1 shl 10
+        private const val BIT_AV_VOD = 1 shl 11
+        private const val BIT_DURATION = 1 shl 12
+        private const val BIT_PLAY_COUNT = 1 shl 13
+        private const val BIT_TID_ARGS = 1 shl 14
+        private const val BIT_AUTHOR_ARGS = 1 shl 15
+        private const val BIT_TID = 1 shl 16
+        private const val BIT_TNAME = 1 shl 17
+        private const val BIT_RID = 1 shl 18
+        private const val BIT_UP_NAME = 1 shl 19
+        private const val BIT_UP_ID = 1 shl 20
+        private const val BIT_AI_DECLARED = 1 shl 21
 
         internal fun isAdvertisement(value: Signals): Boolean {
             return HostContentKind.ADVERTISEMENT in

@@ -99,6 +99,8 @@ internal object DiagnosticFeatureRegistry {
             labelRes = R.string.diagnostics_host_feature_mine
         ),
         DiagnosticFeatureDescriptor("player_portrait_control", DiagnosticFeatureCategory.PLAYER_AND_DETAIL, labelRes = R.string.hide_player_portrait_control),
+        DiagnosticFeatureDescriptor("player_landscape_elements", DiagnosticFeatureCategory.PLAYER_AND_DETAIL,
+            runtimeEvidenceExpected = true, labelRes = R.string.player_landscape_elements_enabled),
         DiagnosticFeatureDescriptor("live_room_elements", DiagnosticFeatureCategory.PLAYER_AND_DETAIL,
             runtimeEvidenceExpected = true, labelRes = R.string.live_room_elements_enabled),
         DiagnosticFeatureDescriptor("player_end_page_ad", DiagnosticFeatureCategory.PLAYER_AND_DETAIL,
