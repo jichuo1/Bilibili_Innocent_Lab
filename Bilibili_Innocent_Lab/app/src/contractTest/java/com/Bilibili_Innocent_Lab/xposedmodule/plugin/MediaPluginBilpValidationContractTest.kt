@@ -136,12 +136,22 @@ class MediaPluginBilpValidationContractTest {
             String::class.java
         )
 
-        val validDex = buildSyntheticAbiDex(useObfuscatedDefaultMarker = false)
+        val validDex = buildSyntheticAbiDex()
         verifyAbi.invoke(null, listOf(validDex), "synthetic-valid")
 
-        val obfuscatedDex = buildSyntheticAbiDex(useObfuscatedDefaultMarker = true)
+        val obfuscatedDex = buildSyntheticAbiDex(AbiFault.OBFUSCATED_MARKER)
         assertInvocationFailsWith(IllegalStateException::class.java, "DefaultConstructorMarker") {
             verifyAbi.invoke(null, listOf(obfuscatedDex), "synthetic-obfuscated")
+        }
+
+        for ((fault, missing) in listOf(
+            AbiFault.RENAMED_ON_LOAD to "BilPlugin;->onLoad(",
+            AbiFault.STATIC_ON_LOAD to "BilPlugin;->onLoad(",
+            AbiFault.INHERITED_MANIFEST_CONSTRUCTOR to "PluginManifest;-><init>("
+        )) {
+            assertInvocationFailsWith(IllegalStateException::class.java, missing) {
+                verifyAbi.invoke(null, listOf(buildSyntheticAbiDex(fault)), fault.name)
+            }
         }
 
         val strippedDex = buildSyntheticDex(
@@ -250,15 +260,23 @@ class MediaPluginBilpValidationContractTest {
         }
     }
 
-    private fun buildSyntheticAbiDex(useObfuscatedDefaultMarker: Boolean): ByteArray {
-        val markerDesc = if (useObfuscatedDefaultMarker) "Ld20;" else "Lkotlin/jvm/internal/DefaultConstructorMarker;"
-        val requiredClasses = mutableListOf(
-            "Lcom/bilab/plugin/api/spi/BilPlugin;",
-            "Lcom/bilab/plugin/api/model/PluginManifest;",
+    private enum class AbiFault { NONE, OBFUSCATED_MARKER, RENAMED_ON_LOAD, STATIC_ON_LOAD, INHERITED_MANIFEST_CONSTRUCTOR }
+
+    private fun buildSyntheticAbiDex(fault: AbiFault = AbiFault.NONE): ByteArray {
+        val markerDesc = if (fault == AbiFault.OBFUSCATED_MARKER) "Ld20;" else "Lkotlin/jvm/internal/DefaultConstructorMarker;"
+        val plugin = "Lcom/bilab/plugin/api/spi/BilPlugin;"
+        val context = "Lcom/bilab/plugin/api/spi/PluginHostContext;"
+        val session = "Lcom/bilab/plugin/api/spi/PluginSession;"
+        val manifest = "Lcom/bilab/plugin/api/model/PluginManifest;"
+        val setsFacade = "Lkotlin/collections/SetsKt;"
+        val setsImplementation = "Lkotlin/collections/SetsKt__SetsKt;"
+        val manifestParent = "Lfixture/ManifestBase;"
+        val requiredClasses = listOf(
+            plugin, context, session, manifest, manifestParent, setsImplementation,
             "Lcom/bilab/plugin/api/spi/PluginFrameRifeOpenResult;",
             "Lkotlin/jvm/internal/DefaultConstructorMarker;",
             "Lkotlin/jvm/internal/Intrinsics;",
-            "Lkotlin/collections/SetsKt;",
+            setsFacade,
             "Lkotlin/collections/CollectionsKt;",
             "Lkotlin/collections/ArraysKt;",
             "Lkotlin/Result;",
@@ -291,7 +309,7 @@ class MediaPluginBilpValidationContractTest {
         val typeIdx = typeDescriptors.withIndex().associate { it.value to it.index }
 
         data class ProtoSpec(val ret: String, val params: List<String>)
-        data class MethodSpec(val cls: String, val name: String, val proto: ProtoSpec)
+        data class MethodSpec(val cls: String, val name: String, val proto: ProtoSpec, val isStatic: Boolean = false)
 
         val protoManifestCtor = ProtoSpec(
             "V",
@@ -308,11 +326,16 @@ class MediaPluginBilpValidationContractTest {
         val protoAreEqual = ProtoSpec("Z", listOf("Ljava/lang/Object;", "Ljava/lang/Object;"))
 
         val methodSpecs = listOf(
-            MethodSpec("Lcom/bilab/plugin/api/model/PluginManifest;", "<init>", protoManifestCtor),
+            MethodSpec(plugin, "getManifest", ProtoSpec(manifest, emptyList())),
+            MethodSpec(plugin, if (fault == AbiFault.RENAMED_ON_LOAD) "a" else "onLoad", ProtoSpec(session, listOf(context)),
+                isStatic = fault == AbiFault.STATIC_ON_LOAD),
+            MethodSpec(plugin, "onUnload", ProtoSpec("V", listOf(session))),
+            MethodSpec(session, "getPluginId", ProtoSpec("Ljava/lang/String;", emptyList())),
+            MethodSpec(if (fault == AbiFault.INHERITED_MANIFEST_CONSTRUCTOR) manifestParent else manifest, "<init>", protoManifestCtor),
             MethodSpec("Lcom/bilab/plugin/api/spi/PluginFrameRifeOpenResult;", "<init>", protoRifeCtor),
-            MethodSpec("Lkotlin/collections/SetsKt;", "setOf", protoSetOf),
-            MethodSpec("Lkotlin/ResultKt;", "createFailure", protoCreateFailure),
-            MethodSpec("Lkotlin/jvm/internal/Intrinsics;", "areEqual", protoAreEqual)
+            MethodSpec(setsImplementation, "setOf", protoSetOf, isStatic = true),
+            MethodSpec("Lkotlin/ResultKt;", "createFailure", protoCreateFailure, isStatic = true),
+            MethodSpec("Lkotlin/jvm/internal/Intrinsics;", "areEqual", protoAreEqual, isStatic = true)
         )
         val protos = methodSpecs.map { it.proto }.distinct()
         val protoIdx = protos.withIndex().associate { it.value to it.index }
@@ -359,14 +382,17 @@ class MediaPluginBilpValidationContractTest {
                 classDataOffsets[idx] = dataCursorBase + dataStream.size()
                 writeUleb128(dataStream, 0) // static_fields_size
                 writeUleb128(dataStream, 0) // instance_fields_size
-                writeUleb128(dataStream, methods.size) // direct_methods_size
-                writeUleb128(dataStream, 0) // virtual_methods_size
-                var prev = 0
-                for (m in methods) {
-                    writeUleb128(dataStream, m.index - prev)
-                    writeUleb128(dataStream, 1) // public
-                    writeUleb128(dataStream, 0) // abstract/stub code_off
-                    prev = m.index
+                val (direct, virtual) = methods.partition { it.value.name == "<init>" || it.value.isStatic }
+                writeUleb128(dataStream, direct.size)
+                writeUleb128(dataStream, virtual.size)
+                for (group in listOf(direct, virtual)) {
+                    var prev = 0
+                    for (m in group) {
+                        writeUleb128(dataStream, m.index - prev)
+                        writeUleb128(dataStream, if (m.value.isStatic) 9 else 1) // public static / public
+                        writeUleb128(dataStream, 0) // stub code_off
+                        prev = m.index
+                    }
                 }
             }
         }
@@ -400,6 +426,12 @@ class MediaPluginBilpValidationContractTest {
         requiredClasses.forEachIndexed { idx, cls ->
             val pos = classDefsOff + idx * 32
             buf.putInt(pos, typeIdx.getValue(cls))
+            val parent = when (cls) {
+                setsFacade -> setsImplementation
+                manifest -> manifestParent
+                else -> null
+            }
+            buf.putInt(pos + 8, parent?.let(typeIdx::getValue) ?: -1)
             buf.putInt(pos + 24, classDataOffsets[idx])
         }
         buf.position(dataCursorBase)

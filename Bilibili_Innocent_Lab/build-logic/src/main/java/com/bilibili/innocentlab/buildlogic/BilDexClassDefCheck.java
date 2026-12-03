@@ -35,6 +35,8 @@ public final class BilDexClassDefCheck {
 
     private static final List<String> REQUIRED_PLUGIN_RUNTIME_CLASSES = Collections.unmodifiableList(Arrays.asList(
             "Lcom/bilab/plugin/api/spi/BilPlugin;",
+            "Lcom/bilab/plugin/api/spi/PluginHostContext;",
+            "Lcom/bilab/plugin/api/spi/PluginSession;",
             "Lcom/bilab/plugin/api/model/PluginManifest;",
             "Lcom/bilab/plugin/api/spi/PluginFrameRifeOpenResult;",
             "Lkotlin/jvm/internal/DefaultConstructorMarker;",
@@ -57,9 +59,18 @@ public final class BilDexClassDefCheck {
             "Lkotlin/text/Charsets;"
     ));
 
-    private static final List<String> REQUIRED_PLUGIN_RUNTIME_METHODS = Collections.unmodifiableList(Arrays.asList(
+    // These declarations are called directly across the plugin DEX boundary.
+    private static final List<String> REQUIRED_PLUGIN_INSTANCE_METHODS = Collections.unmodifiableList(Arrays.asList(
+            "Lcom/bilab/plugin/api/spi/BilPlugin;->getManifest()Lcom/bilab/plugin/api/model/PluginManifest;",
+            "Lcom/bilab/plugin/api/spi/BilPlugin;->onLoad(Lcom/bilab/plugin/api/spi/PluginHostContext;)Lcom/bilab/plugin/api/spi/PluginSession;",
+            "Lcom/bilab/plugin/api/spi/BilPlugin;->onUnload(Lcom/bilab/plugin/api/spi/PluginSession;)V",
+            "Lcom/bilab/plugin/api/spi/PluginSession;->getPluginId()Ljava/lang/String;",
             "Lcom/bilab/plugin/api/model/PluginManifest;-><init>(Ljava/lang/String;ILjava/lang/String;Ljava/lang/String;Lcom/bilab/plugin/api/model/PluginTier;IIJJLjava/util/Set;Ljava/util/List;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/util/Set;ILkotlin/jvm/internal/DefaultConstructorMarker;)V",
-            "Lcom/bilab/plugin/api/spi/PluginFrameRifeOpenResult;-><init>(ILcom/bilab/plugin/api/spi/PluginFrameRifeEngine;ILkotlin/jvm/internal/DefaultConstructorMarker;)V",
+            "Lcom/bilab/plugin/api/spi/PluginFrameRifeOpenResult;-><init>(ILcom/bilab/plugin/api/spi/PluginFrameRifeEngine;ILkotlin/jvm/internal/DefaultConstructorMarker;)V"
+    ));
+
+    // Kotlin facade static functions can be declared by a superclass (e.g. SetsKt__SetsKt).
+    private static final List<String> REQUIRED_STATIC_HELPERS = Collections.unmodifiableList(Arrays.asList(
             "Lkotlin/collections/SetsKt;->setOf([Ljava/lang/Object;)Ljava/util/Set;",
             "Lkotlin/ResultKt;->createFailure(Ljava/lang/Throwable;)Ljava/lang/Object;",
             "Lkotlin/jvm/internal/Intrinsics;->areEqual(Ljava/lang/Object;Ljava/lang/Object;)Z"
@@ -246,12 +257,12 @@ public final class BilDexClassDefCheck {
             throw new IllegalStateException(label + " produced zero DEX files for plugin runtime ABI check");
         }
         Set<String> allDefinedClasses = new LinkedHashSet<>();
-        Set<String> allDefinedMethods = new LinkedHashSet<>();
+        Map<String, Boolean> publicMethodIsStatic = new HashMap<>();
         Map<String, String> allSuperclasses = new HashMap<>();
         for (int i = 0; i < dexFiles.size(); i++) {
             String shardLabel = label + "[dex#" + (i + 1) + "]";
             byte[] dexBytes = dexFiles.get(i);
-            collectDefinedClassesAndMethods(dexBytes, shardLabel, allDefinedClasses, allDefinedMethods, allSuperclasses);
+            collectDefinedClassesAndMethods(dexBytes, shardLabel, allDefinedClasses, publicMethodIsStatic, allSuperclasses);
         }
 
         List<String> missingClasses = new ArrayList<>();
@@ -261,8 +272,13 @@ public final class BilDexClassDefCheck {
             }
         }
         List<String> missingMethods = new ArrayList<>();
-        for (String requiredMethod : REQUIRED_PLUGIN_RUNTIME_METHODS) {
-            if (!isMethodResolvableInHierarchy(requiredMethod, allDefinedMethods, allSuperclasses)) {
+        for (String requiredMethod : REQUIRED_PLUGIN_INSTANCE_METHODS) {
+            if (!Boolean.FALSE.equals(publicMethodIsStatic.get(requiredMethod))) {
+                missingMethods.add(requiredMethod);
+            }
+        }
+        for (String requiredMethod : REQUIRED_STATIC_HELPERS) {
+            if (!isStaticHelperResolvable(requiredMethod, publicMethodIsStatic, allSuperclasses)) {
                 missingMethods.add(requiredMethod);
             }
         }
@@ -274,14 +290,11 @@ public final class BilDexClassDefCheck {
         }
     }
 
-    private static boolean isMethodResolvableInHierarchy(
+    private static boolean isStaticHelperResolvable(
             String requiredMethod,
-            Set<String> definedMethods,
+            Map<String, Boolean> publicMethodIsStatic,
             Map<String, String> superclasses
     ) {
-        if (definedMethods.contains(requiredMethod)) {
-            return true;
-        }
         int arrowIdx = requiredMethod.indexOf("->");
         if (arrowIdx <= 0) {
             return false;
@@ -291,9 +304,8 @@ public final class BilDexClassDefCheck {
         Set<String> visited = new HashSet<>();
         String current = owner;
         while (current != null && visited.add(current)) {
-            if (definedMethods.contains(current + memberSuffix)) {
-                return true;
-            }
+            Boolean isStatic = publicMethodIsStatic.get(current + memberSuffix);
+            if (isStatic != null) return isStatic;
             current = superclasses.get(current);
         }
         return false;
@@ -303,7 +315,7 @@ public final class BilDexClassDefCheck {
             byte[] dexBytes,
             String entryName,
             Set<String> outClasses,
-            Set<String> outMethods,
+            Map<String, Boolean> publicMethodIsStatic,
             Map<String, String> outSuperclasses
     ) {
         DexHeaderTables tables = parseHeaderTables(dexBytes, entryName);
@@ -382,28 +394,24 @@ public final class BilDexClassDefCheck {
                     reader.readUleb128();
                     reader.readUleb128();
                 }
-                int methodIdx = 0;
-                for (int m = 0; m < directMethodsSize; m++) {
-                    int diff = reader.readUleb128();
-                    reader.readUleb128();
-                    reader.readUleb128();
-                    methodIdx += diff;
-                    if (methodIdx < 0 || methodIdx >= methodSignatures.length) {
-                        throw new IllegalStateException(entryName + " class_def[" + i + "] direct method_idx out of bounds: " + methodIdx);
-                    }
-                    outMethods.add(methodSignatures[methodIdx]);
-                }
-                methodIdx = 0;
-                for (int m = 0; m < virtualMethodsSize; m++) {
-                    int diff = reader.readUleb128();
-                    reader.readUleb128();
-                    reader.readUleb128();
-                    methodIdx += diff;
-                    if (methodIdx < 0 || methodIdx >= methodSignatures.length) {
-                        throw new IllegalStateException(entryName + " class_def[" + i + "] virtual method_idx out of bounds: " + methodIdx);
-                    }
-                    outMethods.add(methodSignatures[methodIdx]);
-                }
+                readMethodList(reader, directMethodsSize, methodSignatures, publicMethodIsStatic, entryName);
+                readMethodList(reader, virtualMethodsSize, methodSignatures, publicMethodIsStatic, entryName);
+            }
+        }
+    }
+
+    private static void readMethodList(UlebReader reader, int count, String[] signatures,
+                                       Map<String, Boolean> publicMethodIsStatic, String entryName) {
+        int methodIdx = 0;
+        for (int i = 0; i < count; i++) {
+            methodIdx += reader.readUleb128();
+            int access = reader.readUleb128();
+            reader.readUleb128(); // code_off
+            if (methodIdx < 0 || methodIdx >= signatures.length) {
+                throw new IllegalStateException(entryName + " class_data method_idx out of bounds: " + methodIdx);
+            }
+            if (java.lang.reflect.Modifier.isPublic(access)) {
+                publicMethodIsStatic.put(signatures[methodIdx], java.lang.reflect.Modifier.isStatic(access));
             }
         }
     }
