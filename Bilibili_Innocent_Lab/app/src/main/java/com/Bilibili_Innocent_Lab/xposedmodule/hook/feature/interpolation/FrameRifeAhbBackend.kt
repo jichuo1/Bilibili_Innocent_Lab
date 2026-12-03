@@ -11,6 +11,21 @@ import kotlin.math.roundToLong
 /** A failed preflight still owns native work. Retirement must continue on the same EGL thread. */
 internal class FrameWindowRetirementPending(val retirement: AutoCloseable, cause: Throwable) : Exception(cause)
 
+/** The EGL owner retries close while a native fence is outstanding. */
+internal class FrameWindowLease(
+    private val window: AutoCloseable,
+    private val releaseEngine: () -> Unit
+) : AutoCloseable {
+    private var closed = false
+
+    override fun close() {
+        if (closed) return
+        window.close()
+        closed = true
+        releaseEngine()
+    }
+}
+
 internal object FrameRifeAhbBackend {
     private var preparing = 0
 
@@ -22,16 +37,10 @@ internal object FrameRifeAhbBackend {
 
     private class TrackedWindowBackend(
         private val delegate: PluginFrameWindowBackend,
-        private val onClose: () -> Unit
+        onClose: () -> Unit
     ) : PluginFrameWindowBackend by delegate {
-        override fun invalidate() = delegate.invalidate()
-        override fun close() {
-            try {
-                delegate.close()
-            } finally {
-                onClose()
-            }
-        }
+        private val lease = FrameWindowLease(delegate, onClose)
+        override fun close() = lease.close()
     }
 
     fun open(
@@ -97,13 +106,7 @@ internal object FrameRifeAhbBackend {
             } catch (pending: PluginWindowRetirementPendingException) {
                 pendingRetirement = true
                 throw FrameWindowRetirementPending(
-                    AutoCloseable {
-                        try {
-                            pending.retirement.close()
-                        } finally {
-                            holder.releaseUser(openToken)
-                        }
-                    },
+                    FrameWindowLease(pending.retirement) { holder.releaseUser(openToken) },
                     pending.cause ?: pending
                 )
             } finally {

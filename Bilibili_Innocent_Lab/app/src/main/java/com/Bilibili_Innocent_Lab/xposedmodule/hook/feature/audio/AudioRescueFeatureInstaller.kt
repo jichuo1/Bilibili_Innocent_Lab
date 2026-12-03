@@ -31,7 +31,7 @@ internal class AudioRescueFeatureInstaller(
 ) : FeatureInstaller {
     override val id = "player_audio_rescue"
     private class Session(val rate: Int, val channels: Int, val encoding: Int, val config: AudioRescueConfig) {
-        val lock = ReentrantLock()
+        val lifetime = AudioWriteLifetime { AudioRescueModel.release(this) }
         val generation = AtomicInteger()
         var appliedGeneration = 0
         var speechReady = false
@@ -47,7 +47,7 @@ internal class AudioRescueFeatureInstaller(
         var writer = AudioRescueWrite(processor(), encoding)
         var evidenceCaptured = false
         @Volatile var faulted = false
-        @Volatile var released = false
+        val released: Boolean get() = lifetime.retired
         fun reset() { writer = AudioRescueWrite(processor(), encoding) }
     }
     private data class InFlight(val session: Session, val writer: AudioRescueWrite, val pending: AudioRescueWrite.Pending, val generation: Int, val entry: Int)
@@ -106,7 +106,7 @@ internal class AudioRescueFeatureInstaller(
                         val session = session(track) ?: return@before
                         // Flush/stop must not wait for a blocking writer: they invalidate its
                         // generation, so state is discarded after that write returns.
-                        session.lock.lock()
+                        if (!session.lifetime.beginWrite()) return@before
                         try {
                             if (session.faulted) return@before
                             val generation = session.generation.get()
@@ -131,8 +131,7 @@ internal class AudioRescueFeatureInstaller(
                             inWrite.set(true)
                         } finally {
                             if (getObjectExtra(TRANSACTION) == null) {
-                                if (session.released) AudioRescueModel.release(session)
-                                session.lock.unlock()
+                                session.lifetime.endWrite()
                             }
                         }
                     }
@@ -162,14 +161,13 @@ internal class AudioRescueFeatureInstaller(
                                     "inStereoPpm=${(evidence.inputStereoDifference * 1_000_000).toInt()} outStereoPpm=${(evidence.outputStereoDifference * 1_000_000).toInt()} " +
                                     "inRmsPpm=${(evidence.inputRms * 1_000_000).toInt()} outRmsPpm=${(evidence.outputRms * 1_000_000).toInt()}") }
                             }
-                            if (transaction.generation != transaction.session.generation.get()) transaction.session.reset()
+                            if (!transaction.session.released && transaction.generation != transaction.session.generation.get()) transaction.session.reset()
                         } catch (failure: Throwable) {
                             transaction.session.faulted = true
                             environment.logError("$id.write.failed", "[BIL] 音频拯救单轨已隔离，写入状态恢复失败: $failure")
                         } finally {
                             inWrite.remove()
-                            if (transaction.session.released) AudioRescueModel.release(transaction.session)
-                            transaction.session.lock.unlock()
+                            transaction.session.lifetime.endWrite()
                         }
                     }
                 }
@@ -185,12 +183,7 @@ internal class AudioRescueFeatureInstaller(
                         val track = instance as? AudioTrack ?: return@after
                         tracks[track]?.generation?.incrementAndGet()
                         if (name == "release") {
-                            tracks.remove(track)?.let { removed ->
-                                removed.released = true
-                                if (removed.lock.tryLock()) {
-                                    try { AudioRescueModel.release(removed) } finally { removed.lock.unlock() }
-                                }
-                            }
+                            tracks.remove(track)?.lifetime?.retire()
                         }
                     }
                 }
@@ -232,5 +225,42 @@ internal class AudioRescueFeatureInstaller(
         const val MAIN_PROCESS = "tv.danmaku.bili"
         const val PLAYER_PROCESS = "tv.danmaku.bili:ijkservice"
         private const val TRANSACTION = "bil.audio.rescue.write"
+    }
+}
+
+/** A track release cannot wait for a blocking AudioTrack.write or close the model underneath it. */
+internal class AudioWriteLifetime(private val releaseModel: () -> Unit) {
+    private val lock = ReentrantLock()
+    @Volatile var retired = false
+        private set
+    private var claimedRelease = false
+
+    fun beginWrite(): Boolean {
+        lock.lock()
+        if (!retired) return true
+        endWrite()
+        return false
+    }
+
+    fun endWrite() {
+        lock.unlock()
+        // Check after unlocking: a concurrent retire either acquires the lock or is seen here.
+        if (retired) releaseIfIdle()
+    }
+
+    fun retire() {
+        retired = true
+        releaseIfIdle()
+    }
+
+    private fun releaseIfIdle() {
+        if (lock.isHeldByCurrentThread || !lock.tryLock()) return
+        try {
+            if (claimedRelease) return
+            claimedRelease = true
+        } finally {
+            lock.unlock()
+        }
+        releaseModel()
     }
 }

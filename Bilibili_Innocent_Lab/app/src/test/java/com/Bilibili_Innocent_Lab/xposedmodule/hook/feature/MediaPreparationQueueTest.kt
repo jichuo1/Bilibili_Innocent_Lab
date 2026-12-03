@@ -34,6 +34,41 @@ class MediaPreparationQueueTest {
     }
 
     @Test
+    fun playbackGetsAnotherRunAfterWorkerObservedCancellation() {
+        val provider = Any()
+        var prepared = 0
+        queue.submit(provider, demanded = false) { shouldKeep ->
+            queue.cancelOptional()
+            assertFalse(shouldKeep())
+            queue.submit(provider, demanded = true) { keep ->
+                assertTrue(keep())
+                prepared++
+            }
+            queue.submit(provider, demanded = true) { error("duplicate playback request") }
+            queue.cancelOptional()
+            assertFalse(shouldKeep())
+        }
+        tasks.removeFirst().run()
+        tasks.removeFirst().run()
+        assertEquals(1, prepared)
+        assertTrue(tasks.isEmpty())
+    }
+
+    @Test
+    fun returningToTheRunningProviderSupersedesAnInterveningProvider() {
+        val first = Any()
+        var refreshes = 0
+        queue.submit(first, true) {
+            queue.submit(Any(), true) { error("superseded provider") }
+            queue.submit(first, true) { refreshes++ }
+        }
+        tasks.removeFirst().run()
+        tasks.removeFirst().run()
+        assertEquals(1, refreshes)
+        assertTrue(tasks.isEmpty())
+    }
+
+    @Test
     fun trimDropsQueuedPrefetchAndActiveDemandKeepsAlreadyStartedWork() {
         val provider = Any()
         queue.submit(provider, demanded = false) { error("cancelled queued prefetch") }
@@ -44,7 +79,6 @@ class MediaPreparationQueueTest {
         queue.submit(provider, demanded = false) { shouldKeep ->
             assertTrue(shouldKeep())
             queue.cancelOptional()
-            assertFalse(shouldKeep())
             queue.submit(provider, demanded = true) { error("demand must join current work") }
             assertTrue(shouldKeep())
             queue.cancelOptional()

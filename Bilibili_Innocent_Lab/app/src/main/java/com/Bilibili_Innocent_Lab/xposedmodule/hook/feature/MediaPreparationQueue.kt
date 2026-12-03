@@ -10,6 +10,7 @@ internal class MediaPreparationQueue<T>(
 ) {
     private class Work<T>(val provider: T, var demanded: Boolean, val prepare: (() -> Boolean) -> Unit) {
         var cancelled = false
+        var cancellationObserved = false
     }
 
     private val lock = Any()
@@ -19,11 +20,12 @@ internal class MediaPreparationQueue<T>(
 
     fun submit(provider: T, demanded: Boolean, prepare: (() -> Boolean) -> Unit) {
         synchronized(lock) {
-            val same = pending?.takeIf { it.provider === provider } ?: running?.takeIf { it.provider === provider }
-            if (same != null) {
+            // A -> B -> A needs a new A run: the first A may have already given way to B.
+            val latest = pending ?: running
+            if (latest != null && latest.provider === provider && !latest.cancellationObserved) {
                 if (demanded) {
-                    same.demanded = true
-                    same.cancelled = false
+                    latest.demanded = true
+                    latest.cancelled = false
                 }
                 return
             }
@@ -64,7 +66,13 @@ internal class MediaPreparationQueue<T>(
             next
         }
         try {
-            work.prepare { synchronized(lock) { !work.cancelled } }
+            work.prepare {
+                synchronized(lock) {
+                    // Once the worker sees cancellation it may already be returning or closing its model.
+                    if (work.cancelled) work.cancellationObserved = true
+                    !work.cancelled
+                }
+            }
         } finally {
             val again = synchronized(lock) {
                 running = null

@@ -26,6 +26,22 @@ class FrameQcomRoutingTest {
     }
 
     @Test
+    fun rifeWindowKeepsEngineUntilRetirementActuallySucceeds() {
+        var attempts = 0
+        var releases = 0
+        val lease = FrameWindowLease(AutoCloseable {
+            attempts++
+            if (attempts == 1) error("GPU retirement pending")
+        }) { releases++ }
+        assertThrows(IllegalStateException::class.java) { lease.close() }
+        assertEquals(0, releases)
+        lease.close()
+        lease.close()
+        assertEquals(2, attempts)
+        assertEquals(1, releases)
+    }
+
+    @Test
     fun verifyGpuArchitectureAndAutoRouteStrategies() {
         // huawei maleoon vendor id maps cleanly and auto routes non-qcom gpus to rife without qcom bridge
         run {
