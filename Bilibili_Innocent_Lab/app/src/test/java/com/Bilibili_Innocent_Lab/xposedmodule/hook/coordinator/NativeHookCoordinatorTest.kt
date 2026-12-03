@@ -58,6 +58,65 @@ class NativeHookCoordinatorTest {
         return Triple(framework, runtime, coordinator)
     }
 
+    private interface Producer<T> { fun value(): T }
+    private class StringProducer : Producer<String> { override fun value() = "host" }
+
+    @Test
+    fun covariantImplementationAndBridgeKeepSeparatePhysicalOwnership() {
+        val (framework, _, coordinator) = newCoordinator()
+        val methods = StringProducer::class.java.declaredMethods.filter { it.name == "value" }
+        val bridge = methods.single { it.isBridge }
+        val implementation = methods.single { !it.isBridge }
+        val handles = listOf(implementation, bridge).map { method ->
+            coordinator.install("same.id", method) { after { result = method.returnType.name } }
+        }
+        assertEquals(2, framework.handles.size)
+        handles.first().unhook()
+        assertEquals(1, framework.unhooks)
+        val value = framework.handles.last().hooker.intercept(chain(bridge, StringProducer(), emptyArray()) { "host" })
+        assertEquals(Any::class.java.name, value)
+        handles.last().unhook()
+        assertEquals(2, framework.unhooks)
+    }
+
+    @Test
+    fun shapeChangeBuildsBusinessConfigurationOnceAndKeepsFailedPlanPrivate() {
+        val framework = FakeXposedFramework()
+        val runtime = ModernHookRuntime(framework.xposed)
+        var onReplace: (() -> Unit)? = null
+        val coordinator = NativeHookCoordinator({ id, member, policy, configuration ->
+            onReplace?.invoke()
+            runtime.install(id, member, policy, configuration)
+        })
+        val m = method("compute", String::class.java, Int::class.javaPrimitiveType!!)
+        val trace = mutableListOf<String>()
+        var configurations = 0
+        coordinator.install("first", m) {
+            configurations++
+            before { trace += "first" }
+        }
+        val second = coordinator.install("second", m) { before { trace += "second" } }
+        onReplace = {
+            // The backend can still deliver the old physical callback while preparing its replacement.
+            framework.handles.single().hooker.intercept(chain(m, HostTarget(), arrayOf("v", 1)) { "host" })
+            throw UnsupportedOperationException("replacement rejected")
+        }
+        try {
+            coordinator.install("candidate", m) {
+                before { trace += "uncommitted" }
+                after { trace += "uncommitted.after" }
+            }
+            fail("replacement was rejected")
+        } catch (expected: UnsupportedOperationException) {
+            assertEquals("replacement rejected", expected.message)
+        }
+        assertEquals(listOf("first", "second"), trace)
+        assertEquals(2, coordinator.diagnostics().logicalSubscriptionCount)
+        onReplace = null
+        second.unhook()
+        assertEquals(1, configurations)
+    }
+
     @Test
     fun coalescesMultipleNativeFeaturesIntoSinglePhysicalHookWithNestedLifoOrderAndIsolatedExtras() {
         val (framework, _, coordinator) = newCoordinator()

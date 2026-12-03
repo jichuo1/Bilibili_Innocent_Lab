@@ -520,6 +520,28 @@ class ModernHookRuntimeTest {
     }
 
     @Test
+    fun rejectedEngineSwitchRestoresPreviousCallbackAndItsUnhookHandle() {
+        for (startWithConstant in listOf(true, false)) {
+            val framework = FakeXposedFramework()
+            val runtime = ModernHookRuntime(framework.xposed)
+            val previous = runtime.install("feature", method) {
+                if (startWithConstant) replaceTo(17) else after { result = 17 }
+            }
+            framework.rejectNextHook = true
+            assertThrows(IllegalStateException::class.java) {
+                runtime.install("feature", method) {
+                    if (startWithConstant) after { result = 99 } else replaceTo(99)
+                }
+            }
+            assertEquals(1, framework.handles.size - framework.unhooks)
+            assertEquals(17, framework.handles.last().hooker.intercept(TestChain(method)))
+            previous.unhook()
+            previous.unhook()
+            assertEquals(framework.handles.size, framework.unhooks)
+        }
+    }
+
+    @Test
     fun `the direct engine is the shipped default and the sdk engine stays selectable`() {
         assertEquals(HookDispatchEngine.DIRECT, HookDispatchEngine.values().first())
         val creator = ModernMemberHookCreator(method).apply { after { } }
@@ -557,6 +579,7 @@ class ModernHookRuntimeTest {
             feed(executable.declaringClass.name)
             feed(executable.name)
             for (type in executable.parameterTypes) feed(type.name)
+            if (executable is java.lang.reflect.Method) feed(executable.returnType.name)
             val suffix = digest.digest().take(10).joinToString("") { "%02x".format(it.toInt() and 0xff) }
             val safe = buildString {
                 for (c in id) {

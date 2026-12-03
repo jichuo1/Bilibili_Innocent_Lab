@@ -21,7 +21,7 @@ internal fun interface NativePhysicalHookBridge {
         slotId: String,
         executable: Executable,
         policy: HookExceptionPolicy,
-        configure: ModernMemberHookCreator.() -> Unit
+        configuration: ModernMemberHookCreator
     ): ModernHookHandle
 }
 
@@ -108,7 +108,7 @@ internal class NativeHookCoordinator(
         val isPluginBridge: Boolean,
         val faultOwner: String?,
         val policy: HookExceptionPolicy,
-        val configure: ModernMemberHookCreator.() -> Unit,
+        val configuration: ModernMemberHookCreator,
         val before: (ModernHookParam.() -> Unit)?,
         val after: (ModernHookParam.() -> Unit)?,
         val replace: (ModernHookParam.() -> Any?)?,
@@ -144,6 +144,10 @@ internal class NativeHookCoordinator(
         }
     }
 
+    // Each physical callback reads only its own generation. A failed replacement cannot
+    // expose a speculative subscription to the callback still installed in the framework.
+    private class PlanSource(@Volatile var plan: DispatchPlan)
+
     private class MemberSlot(
         val key: SlotKey,
         val slotId: String
@@ -152,8 +156,7 @@ internal class NativeHookCoordinator(
         var physicalHandle: ModernHookHandle? = null
         var shape: PhysicalShape = PhysicalShape.NONE
 
-        @Volatile
-        var plan: DispatchPlan = EMPTY_PLAN
+        var source = PlanSource(EMPTY_PLAN)
     }
 
     private val lock = Any()
@@ -177,7 +180,7 @@ internal class NativeHookCoordinator(
             isPluginBridge = false,
             faultOwner = faultOwner,
             policy = exceptionPolicy,
-            configure = block,
+            configuration = creator,
             before = creator.declaredBefore,
             after = creator.declaredAfter,
             replace = creator.declaredReplacement,
@@ -222,7 +225,7 @@ internal class NativeHookCoordinator(
             isPluginBridge = true,
             faultOwner = null,
             policy = HookExceptionPolicy.PROTECT_HOST,
-            configure = configure,
+            configuration = creator,
             before = creator.declaredBefore,
             after = creator.declaredAfter,
             replace = null,
@@ -278,11 +281,8 @@ internal class NativeHookCoordinator(
             }
             sortEntriesLocked(slot.entries)
             val newPlan = buildPlan(slot.entries)
-            val desiredShape = desiredShapeFor(newPlan)
-            val previousPlan = slot.plan
-            slot.plan = newPlan
             try {
-                syncPhysicalLocked(slot, desiredShape)
+                syncPhysicalLocked(slot, newPlan)
             } catch (failure: Throwable) {
                 if (previousEntry != null) {
                     val rollbackIndex = slot.entries.indexOfFirst { it === entry }
@@ -291,77 +291,62 @@ internal class NativeHookCoordinator(
                 } else {
                     slot.entries.remove(entry)
                 }
-                slot.plan = previousPlan
                 if (slot.entries.isEmpty() && slot.physicalHandle == null) {
                     slots.remove(key, slot)
                 }
                 throw failure
             }
         }
-        return ModernHookHandle { removeEntry(key, entry) }
+        val generation = entry.sequence
+        return ModernHookHandle { removeEntry(key, generation) }
     }
 
-    private fun removeEntry(key: SlotKey, entry: Entry) {
+    private fun removeEntry(key: SlotKey, generation: Long) {
         var handleToUnhook: ModernHookHandle? = null
         synchronized(lock) {
             val slot = slots[key] ?: return
-            if (!slot.entries.remove(entry)) return
+            if (!slot.entries.removeAll { it.sequence == generation }) return
             if (slot.entries.isEmpty()) {
-                slot.plan = EMPTY_PLAN
+                slot.source.plan = EMPTY_PLAN
                 slot.shape = PhysicalShape.NONE
                 handleToUnhook = slot.physicalHandle
                 slot.physicalHandle = null
                 slots.remove(key, slot)
             } else {
                 val newPlan = buildPlan(slot.entries)
-                slot.plan = newPlan
-                val desiredShape = desiredShapeFor(newPlan)
-                runCatching { syncPhysicalLocked(slot, desiredShape) }
+                // Removing a subscription never requires more phases. Keep the remaining plan
+                // active even when the framework declines its optional single-hook specialization.
+                slot.source.plan = newPlan
+                runCatching { syncPhysicalLocked(slot, newPlan) }
             }
         }
         handleToUnhook?.let { runCatching { it.unhook() } }
     }
 
-    private fun syncPhysicalLocked(slot: MemberSlot, desiredShape: PhysicalShape) {
-        if (desiredShape == PhysicalShape.SINGLE_SPECIALIZED) {
-            val single = slot.entries.single()
-            slot.physicalHandle = physicalBridge.install(
-                slot.slotId,
-                slot.key.executable,
-                slot.key.policy,
-                single.configure
-            )
-            slot.shape = PhysicalShape.SINGLE_SPECIALIZED
+    private fun syncPhysicalLocked(slot: MemberSlot, plan: DispatchPlan) {
+        val shape = desiredShapeFor(plan)
+        if (slot.physicalHandle != null && shapeCovers(slot.shape, shape)) {
+            slot.source.plan = plan
             return
         }
-        if (slot.physicalHandle != null && shapeCovers(slot.shape, desiredShape)) {
-            return
-        }
-        slot.physicalHandle = when (desiredShape) {
-            PhysicalShape.MULTI_BEFORE_ONLY -> physicalBridge.install(
-                slot.slotId,
-                slot.key.executable,
-                slot.key.policy
-            ) {
-                before { dispatchBeforeOnly(slot, this) }
-            }
-            PhysicalShape.MULTI_AFTER_ONLY -> physicalBridge.install(
-                slot.slotId,
-                slot.key.executable,
-                slot.key.policy
-            ) {
-                after { dispatchAfterOnly(slot, this) }
-            }
-            else -> physicalBridge.install(
-                slot.slotId,
-                slot.key.executable,
-                slot.key.policy
-            ) {
-                before { dispatchAroundBefore(slot, this) }
-                after { dispatchAroundAfter(this) }
+
+        val source = PlanSource(plan)
+        val member = slot.key.executable
+        val configuration = if (shape == PhysicalShape.SINGLE_SPECIALIZED) {
+            plan.entries.single().configuration
+        } else ModernMemberHookCreator(member).apply {
+            when (shape) {
+                PhysicalShape.MULTI_BEFORE_ONLY -> before { dispatchBeforeOnly(source, this) }
+                PhysicalShape.MULTI_AFTER_ONLY -> after { dispatchAfterOnly(source, this) }
+                else -> {
+                    before { dispatchAroundBefore(source, this) }
+                    after { dispatchAroundAfter(this) }
+                }
             }
         }
-        slot.shape = desiredShape
+        slot.physicalHandle = physicalBridge.install(slot.slotId, member, slot.key.policy, configuration)
+        slot.source = source
+        slot.shape = shape
     }
 
     private fun shapeCovers(current: PhysicalShape, desired: PhysicalShape): Boolean = when (current) {
@@ -397,8 +382,8 @@ internal class NativeHookCoordinator(
         }
     }
 
-    private fun dispatchBeforeOnly(slot: MemberSlot, param: ModernHookParam) {
-        val entries = slot.plan.entries
+    private fun dispatchBeforeOnly(source: PlanSource, param: ModernHookParam) {
+        val entries = source.plan.entries
         val count = entries.size
         if (count == 0) return
         try {
@@ -415,8 +400,8 @@ internal class NativeHookCoordinator(
         }
     }
 
-    private fun dispatchAfterOnly(slot: MemberSlot, param: ModernHookParam) {
-        val entries = slot.plan.entries
+    private fun dispatchAfterOnly(source: PlanSource, param: ModernHookParam) {
+        val entries = source.plan.entries
         val count = entries.size
         if (count == 0) return
         try {
@@ -431,8 +416,8 @@ internal class NativeHookCoordinator(
         }
     }
 
-    private fun dispatchAroundBefore(slot: MemberSlot, param: ModernHookParam) {
-        val plan = slot.plan
+    private fun dispatchAroundBefore(source: PlanSource, param: ModernHookParam) {
+        val plan = source.plan
         val entries = plan.entries
         val count = entries.size
         if (count == 0) return

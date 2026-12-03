@@ -20,7 +20,6 @@ import io.github.jichuo1.meguviz.hook.api.MutableArgsBeforeCallback
 import io.github.jichuo1.meguviz.hook.api.MutableArgsInvocation
 import io.github.jichuo1.meguviz.hook.api.ParameterAccess
 import io.github.jichuo1.meguviz.hook.api.ReadArgsInvocation
-import io.github.jichuo1.meguviz.hook.api.RegistrationReceipt
 import io.github.jichuo1.meguviz.hook.api.TargetSpec
 import io.github.jichuo1.meguviz.hook.backend.libxposed102.LibXposed102Backend
 import io.github.jichuo1.meguviz.hook.backend.libxposed102.LibXposed102Context
@@ -31,7 +30,7 @@ import java.lang.reflect.Executable
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 import java.security.MessageDigest
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * 模块侧的 Hook 异常语义；由 [ModernHookRuntime] 映射到 MeguvizHook 的 [ErrorPolicy]，
@@ -74,13 +73,11 @@ internal enum class HookExceptionPolicy {
 }
 
 /** 已安装 Hook 的收回句柄；一次性观察者（如漫游缓存的类加载观察）用它在完成后卸载。 */
-internal class ModernHookHandle internal constructor(private val close: () -> Unit) {
-    private val unhooked = AtomicBoolean(false)
+internal class ModernHookHandle internal constructor(close: () -> Unit) {
+    private val pendingClose = AtomicReference<(() -> Unit)?>(close)
 
     fun unhook() {
-        if (unhooked.compareAndSet(false, true)) {
-            close()
-        }
+        pendingClose.getAndSet(null)?.invoke()
     }
 }
 
@@ -112,14 +109,49 @@ internal class ModernHookRuntime(
     private val callbackEngine: HookDispatchEngine = HookDispatchEngine.DIRECT
 ) {
     private class HostIdentity(val processName: String, val classLoader: ClassLoader)
-    private class Installed(val registration: HookRegistration, val policy: ErrorPolicy)
-    private class InstalledDirect(val handle: XposedInterface.HookHandle, val policy: HookExceptionPolicy)
+    private sealed class Installed(val policy: HookExceptionPolicy) {
+        abstract fun activate(previous: Installed?)
+        abstract fun close()
+    }
+
+    private class InstalledSdk(
+        policy: HookExceptionPolicy, private val environment: HookEnvironment, private val spec: HookSpec
+    ) : Installed(policy) {
+        private lateinit var registration: HookRegistration
+
+        override fun activate(previous: Installed?) {
+            val receipt = if (previous is InstalledSdk) environment.replace(spec) else environment.install(spec)
+            check(receipt.isInstalled) { "Hook ${spec.id()} was not installed: ${receipt.status()} (${receipt.message()})" }
+            registration = receipt.registration() ?: checkNotNull((previous as? InstalledSdk)?.registration) {
+                "Hook ${spec.id()} reported ${receipt.status()} without a registration"
+            }
+        }
+
+        override fun close() {
+            registration.close()
+        }
+    }
+
+    private class InstalledDirect(
+        policy: HookExceptionPolicy, private val module: XposedInterface,
+        private val executable: Executable, private val hooker: XposedInterface.Hooker
+    ) : Installed(policy) {
+        private lateinit var handle: XposedInterface.HookHandle
+
+        override fun activate(previous: Installed?) {
+            handle = if (previous is InstalledDirect) previous.handle.replaceHook(hooker)
+                else module.hook(executable).setExceptionMode(policy.frameworkMode).intercept(hooker)
+        }
+
+        override fun close() {
+            handle.unhook()
+        }
+    }
 
     private val lock = Any()
     private var host: HostIdentity? = null
     private var environment: HookEnvironment? = null
     private val installed = HashMap<HookId, Installed>()
-    private val installedDirect = HashMap<HookId, InstalledDirect>()
     private var faultBridge: HookFaultBridge? = null
     private val externalFaultOwners = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
@@ -183,94 +215,76 @@ internal class ModernHookRuntime(
         exceptionPolicy: HookExceptionPolicy = HookExceptionPolicy.PROTECT_HOST,
         block: ModernMemberHookCreator.() -> Unit
     ): ModernHookHandle {
-        return StartupTrace.measure("registration") { installMeasured(id, executable, exceptionPolicy, block) }
+        return StartupTrace.measure("registration") {
+            validateTarget(executable)
+            installMeasured(id, executable, exceptionPolicy, ModernMemberHookCreator(executable).apply(block))
+        }
+    }
+
+    internal fun install(
+        id: String,
+        executable: Executable,
+        exceptionPolicy: HookExceptionPolicy,
+        configuration: ModernMemberHookCreator
+    ): ModernHookHandle = StartupTrace.measure("registration") {
+        validateTarget(executable)
+        installMeasured(id, executable, exceptionPolicy, configuration)
+    }
+
+    private fun validateTarget(executable: Executable) {
+        check(module.apiVersion >= ModernApiSupport.MIN_API) { "Modern API 102 or newer is required" }
+        require(!Modifier.isAbstract(executable.modifiers)) { "Cannot hook abstract executable: $executable" }
     }
 
     private fun installMeasured(
         id: String,
         executable: Executable,
         exceptionPolicy: HookExceptionPolicy,
-        block: ModernMemberHookCreator.() -> Unit
+        creator: ModernMemberHookCreator
     ): ModernHookHandle {
-        check(module.apiVersion >= ModernApiSupport.MIN_API) { "Modern API 102 or newer is required" }
-        require(!Modifier.isAbstract(executable.modifiers)) { "Cannot hook abstract executable: $executable" }
-        val creator = ModernMemberHookCreator(executable).apply(block)
         val hookId = ModernHookIds.of(id, executable)
         // 只有保护模式的功能 Hook 才登记归属：DELIVER_TO_HOST 的异常是刻意交给宿主的，不是故障。
         val owner = creator.faultOwner?.takeIf { exceptionPolicy == HookExceptionPolicy.PROTECT_HOST }
-        if (creator.usesDirectChain(callbackEngine)) {
-            return synchronized(lock) { installDirect(hookId, executable, exceptionPolicy, creator, owner) }
-        }
         return synchronized(lock) {
-            installedDirect.remove(hookId)?.handle?.unhook()
-            val bridge = if (owner != null) faults().also { it.bind(hookId, owner) } else faultBridge?.also { it.unbind(hookId) }
-            val spec = creator.toSpec(hookId, exceptionPolicy.errorPolicy, bridge.takeIf { owner != null })
-            val env = environment()
-            val receipt = installOrReplace(env, spec, hookId)
-            check(receipt.isInstalled) { "Hook $id was not installed: ${receipt.status()} (${receipt.message()})" }
-            val registration = receipt.registration() ?: checkNotNull(installed[hookId]?.registration) {
-                "Hook $id reported ${receipt.status()} without a registration"
+            val bridge = if (owner != null) faults() else null
+            val next = if (creator.usesDirectChain(callbackEngine)) {
+                val onFault: ((Throwable) -> Unit)? = bridge?.let { { _ -> it.noteEscaped(hookId) } }
+                InstalledDirect(exceptionPolicy, module, executable, creator.buildDirectHooker(onFault))
+            } else {
+                val spec = creator.toSpec(hookId, exceptionPolicy.errorPolicy, bridge)
+                InstalledSdk(exceptionPolicy, environment(), spec)
             }
-            val entry = Installed(registration, spec.errorPolicy())
-            installed[hookId] = entry
+            val previous = installed[hookId]
+            val detachFirst = previous?.takeIf { it.javaClass != next.javaClass || it.policy != next.policy }
+            // The backend can replace in-place only within the same engine and exception mode.
+            detachFirst?.close()
+            try {
+                next.activate(if (detachFirst == null) previous else null)
+            } catch (failure: Throwable) {
+                if (detachFirst != null) {
+                    try {
+                        // Keep the old logical handle valid, including for an eventual explicit unhook.
+                        detachFirst.activate(null)
+                    } catch (restoreFailure: Throwable) {
+                        installed.remove(hookId)
+                        faultBridge?.unbind(hookId)
+                        if (restoreFailure !== failure) failure.addSuppressed(restoreFailure)
+                    }
+                }
+                throw failure
+            }
+            installed[hookId] = next
+            if (owner != null) bridge?.bind(hookId, owner) else faultBridge?.unbind(hookId)
             ModernHookHandle {
                 synchronized(lock) {
-                    if (installed[hookId] !== entry) return@synchronized
-                    installed.remove(hookId)
-                    registration.close()
-                    faultBridge?.unbind(hookId)
+                    if (installed[hookId] === next) {
+                        next.close()
+                        installed.remove(hookId)
+                        faultBridge?.unbind(hookId)
+                    }
                 }
             }
         }
-    }
-
-    /** 直接引擎的登记：重复登记同一逻辑点时以最后一次为准，策略不变则原子换回调，策略改变则重装。 */
-    private fun installDirect(
-        hookId: HookId,
-        executable: Executable,
-        policy: HookExceptionPolicy,
-        creator: ModernMemberHookCreator,
-        owner: String?
-    ): ModernHookHandle {
-        // 同一逻辑点此前若由 SDK 引擎登记（例如先是常量、后改为回调），先收回，避免两条 Hook 叠在一起。
-        installed.remove(hookId)?.registration?.close()
-        val bridge = if (owner != null) faults().also { it.bind(hookId, owner) } else faultBridge?.also { it.unbind(hookId) }
-        val onFault: ((Throwable) -> Unit)? = if (owner != null && bridge != null) { _ -> bridge.noteEscaped(hookId) } else null
-        val hooker = creator.buildDirectHooker(onFault)
-        val previous = installedDirect[hookId]
-        val handle = if (previous != null && previous.policy == policy) {
-            previous.handle.replaceHook(hooker)
-        } else {
-            previous?.handle?.unhook()
-            module.hook(executable).setExceptionMode(policy.frameworkMode).intercept(hooker)
-        }
-        val entry = InstalledDirect(handle, policy)
-        installedDirect[hookId] = entry
-        return ModernHookHandle {
-            synchronized(lock) {
-                if (installedDirect[hookId] !== entry) return@synchronized
-                installedDirect.remove(hookId)
-                handle.unhook()
-                faultBridge?.unbind(hookId)
-            }
-        }
-    }
-
-    /**
-     * 同一逻辑点（相同 ID 与相同目标）的重复安装以最后一次为准，与此前框架按 ID 替换的行为一致；
-     * SDK 对同一逻辑 ID 默认不静默覆盖，所以这里显式走原子替换。
-     */
-    private fun installOrReplace(env: HookEnvironment, spec: HookSpec, hookId: HookId): RegistrationReceipt {
-        val first = env.install(spec)
-        if (first.status() != RegistrationReceipt.Status.ALREADY_INSTALLED &&
-            first.status() != RegistrationReceipt.Status.CONFLICT) return first
-        val previous = installed[hookId]
-        if (previous != null && previous.policy != spec.errorPolicy()) {
-            // 框架在替换时保留原 Hook 的异常模式，换策略只能关掉旧注册再装新的。
-            previous.registration.close()
-            return env.install(spec)
-        }
-        return env.replace(spec)
     }
 
     fun install(
@@ -324,6 +338,7 @@ internal object ModernHookIds {
         }
         add(executable.name)
         for (type in executable.parameterTypes) add(type.name)
+        if (executable is Method) add(executable.returnType.name)
         val digestBytes = digest.digest()
         val readablePart = readable(id)
         val sb = StringBuilder(PREFIX.length + readablePart.length + 1 + HASH_BYTES * 2)

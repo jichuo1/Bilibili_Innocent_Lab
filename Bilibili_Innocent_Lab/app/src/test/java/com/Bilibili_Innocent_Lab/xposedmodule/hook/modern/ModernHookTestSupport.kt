@@ -22,6 +22,7 @@ internal class FakeXposedFramework(private val apiVersion: Int = 102) {
     val ids = mutableListOf<String>()
     var replaced = 0
     var unhooks = 0
+    var rejectNextHook = false
 
     val xposed: XposedInterface = proxy { name, args ->
         when (name) {
@@ -30,6 +31,10 @@ internal class FakeXposedFramework(private val apiVersion: Int = 102) {
             "getFrameworkVersion" -> "1"
             "getFrameworkVersionCode" -> 1L
             "hook" -> {
+                if (rejectNextHook) {
+                    rejectNextHook = false
+                    error("fixture rejected physical hook")
+                }
                 val executable = args.firstOrNull { it is Executable } as? Executable
                 if (executable != null) {
                     require(!Modifier.isAbstract(executable.modifiers)) {
