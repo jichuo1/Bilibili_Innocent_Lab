@@ -1054,6 +1054,9 @@
     <string name="home_recommend_early_load_tip">开启后，首页推荐距底部约四行时加载下一页，减少滑到末尾时的等待。适用于已适配的手机和平板首页，可能略增流量。重启哔哩哔哩后生效。</string>
     <string name="block_system_env_detection">阻止检测系统环境</string>
     <string name="block_system_env_detection_tip">对已适配的哔哩哔哩 Root / Hook 本地检测返回未检测到。不会改变设备真实状态或其它环境字段，不全局屏蔽文件、包查询、签名或网络风控；未适配版本保持原行为，覆盖不完整。重启哔哩哔哩后生效。</string>
+    <string name="host_appearance_windows">窗口外观</string>
+    <string name="host_window_blur">强制启用宿主窗口模糊</string>
+    <string name="host_window_blur_tip">开启后，哔哩哔哩会模糊弹窗和浮动窗口后方的画面。需要 Android 12 及以上，且系统已启用窗口模糊。重启哔哩哔哩后生效。</string>
     <string name="host_predictive_back_enable">强制启用宿主预见式返回</string>
     <string name="host_predictive_back_tip">开启后，符合条件的哔哩哔哩页面会显示系统返回预览动画。需要 Android 13 及以上，推荐 Android 14 及以上。使用自定义返回或拦截返回按键的页面保持原样，实际效果取决于系统与 ROM 支持。重启哔哩哔哩后生效。</string>
     <string name="cloud_key_freeze">冻结指定云控键</string>

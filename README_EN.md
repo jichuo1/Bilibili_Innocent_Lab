@@ -346,6 +346,7 @@ All AI features start **off** and only contact API endpoints you configure yours
 Materials and motion are powered by [Lumen Coacervation Engine](https://github.com/jichuo1/LumenCoacervationEngine).
 
 - **Floating top / bottom bars**: Real-time sampled glass capsules (`Soft light`, `Clear glass`, `Liquid glass`), theme artwork blending, compact/icon-only bottom bar, touch glow bloom, accent badges and profile theme dimming (`On by default`).
+- **Host window blur**: Blur the area behind Bilibili dialogs and floating windows on Android 12 or later when system window blur is available.
 - **Page backgrounds & floating cards**: Built-in gradient presets or local custom images for native pages (images stay on device), plus configurable `0–40dp` card corner radius, spacing, card materials and `Interface power saving` (`On by default`).
 - **Splash & module UI**: Remove splash ads, skip brand splash, pick downloaded official splash assets, match splash background to dark mode and optionally enable liquid glass inside module settings. Under **Experimental features → Appearance**, Material You can use the system palette, the module background image, or an equal blend of both.
 

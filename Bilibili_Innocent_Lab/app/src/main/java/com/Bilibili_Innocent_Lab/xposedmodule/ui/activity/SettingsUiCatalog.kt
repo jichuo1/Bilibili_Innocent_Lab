@@ -46,6 +46,7 @@ internal object SettingsUiCatalog {
         add(FeaturePreferences.HOST_BOTTOM_BAR_TOUCH_GLOW, R.string.host_bottom_bar_touch_glow, 3, "BEAUTIFICATION", true)
         add(FeaturePreferences.HOST_TOP_BAR_LIQUID_GLASS, R.string.host_top_bar_liquid_glass, 3, "BEAUTIFICATION", true)
         add(FeaturePreferences.HOST_TOP_BAR_TOUCH_GLOW, R.string.host_top_bar_touch_glow, 3, "BEAUTIFICATION", true)
+        add(FeaturePreferences.HOST_WINDOW_BLUR, R.string.host_window_blur, 3, "BEAUTIFICATION", true)
         add(FeaturePreferences.HOST_VIDEO_CARDS, R.string.host_video_cards, 3, "BEAUTIFICATION", true)
         add(FeaturePreferences.PURIFY_SHARE_CONTENT, R.string.purify_share_content, 1, "PURIFICATION_ADVANCED", true)
         add(FeaturePreferences.SHARE_MINI_PROGRAM_DIRECT_LINK, R.string.share_mini_program_direct_link, 1, "PURIFICATION_ADVANCED", true)

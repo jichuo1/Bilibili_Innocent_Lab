@@ -774,6 +774,29 @@ internal fun MainActivity.beautificationSettingsCard(scope: LinearSettingsScope)
             hostAppearanceHeading(this, R.string.host_appearance_video_cards)
             hostVideoCardAppearanceRows(this)
             hostBackgroundAppearanceRows(this)
+            hostAppearanceHeading(this, R.string.host_appearance_windows)
+            materialSwitch(key = "HostWindowBlur", lparams = params(widthMatchParent = true) {
+                topMargin = 12.dp
+                bottomMargin = 5.dp
+            }) {
+                bindFavoriteSwitch(this, FeaturePreferences.HOST_WINDOW_BLUR, directToggle = true)
+                text = stringResource(R.string.host_window_blur)
+                isAllCaps = false
+                textColor = colorResource(R.color.colorTextGray)
+                textSize = 15f
+                isChecked = prefs().getBoolean(FeaturePreferences.HOST_WINDOW_BLUR, false)
+                isEnabled = AndroidVersion.isAtLeast(AndroidVersion.S)
+                setOnCheckedChangeListener { button, checked ->
+                    applyModeledToggle(FeaturePreferences.HOST_WINDOW_BLUR, checked, button)
+                }
+            }
+            textView(key = "HostWindowBlurTip", lparams = params(widthMatchParent = true)) {
+                alpha = 0.6f
+                setLineSpacing(6f, 1f)
+                text = stringResource(R.string.host_window_blur_tip)
+                textColor = colorResource(R.color.colorTextDark)
+                textSize = 12f
+            }
         }
         // 步骤：播放器与启动页
         deferStep {

@@ -37,6 +37,7 @@ internal object DiagnosticFeatureRegistry {
         DiagnosticFeatureDescriptor("incognito_privacy", DiagnosticFeatureCategory.GENERAL, runtimeEvidenceExpected = true, labelRes = R.string.incognito_enabled),
         DiagnosticFeatureDescriptor("player_audio_rescue", DiagnosticFeatureCategory.PLAYER_AND_DETAIL, labelRes = R.string.player_audio_rescue),
         DiagnosticFeatureDescriptor("host_video_cards", DiagnosticFeatureCategory.GENERAL, runtimeEvidenceExpected = true, labelRes = R.string.host_video_cards),
+        DiagnosticFeatureDescriptor("host_window_blur", DiagnosticFeatureCategory.GENERAL, runtimeEvidenceExpected = true, labelRes = R.string.host_window_blur),
         DiagnosticFeatureDescriptor("host_background", DiagnosticFeatureCategory.GENERAL, runtimeEvidenceExpected = true, labelRes = R.string.host_background_title),
         DiagnosticFeatureDescriptor("search_home_recommend_hidden", DiagnosticFeatureCategory.HOME_AND_DYNAMIC, runtimeEvidenceExpected = true, labelRes = R.string.hide_search_home_recommend),
         DiagnosticFeatureDescriptor("paused_ad", DiagnosticFeatureCategory.ADVERTISING, labelRes = R.string.paused_page_ad_enable),

@@ -1,0 +1,56 @@
+package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
+
+import android.app.Activity
+import android.app.Dialog
+import android.app.Instrumentation
+import android.os.Build
+import android.view.View
+import android.widget.PopupWindow
+import androidx.annotation.RequiresApi
+
+internal class HostWindowBlurFeatureInstaller(private val enabled: Boolean) : FeatureInstaller {
+    override val id = "host_window_blur"
+
+    override fun install(environment: HookEnvironment): FeatureInstallResult {
+        if (!enabled) return FeatureInstallResult.Skipped("disabled")
+        if (environment.processName != HOST_PACKAGE) return FeatureInstallResult.Skipped("non-main-process")
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return FeatureInstallResult.Skipped("not-applicable-host")
+        return installOnS(environment)
+    }
+
+    @RequiresApi(31)
+    private fun installOnS(environment: HookEnvironment): FeatureInstallResult {
+        val windows = HostWindowBlur(HOST_PACKAGE) { stage -> environment.reportRuntimeEvidence(id, stage) }
+        val registrar = environment.registrar
+        registrar.exact("$id.dialog", Dialog::class.java, "show") {
+            after {
+                if (!hasThrowable) (instance as? Dialog)?.window?.let(windows::window)
+            }
+        }
+        registrar.exact("$id.activity", Instrumentation::class.java, "callActivityOnResume", Activity::class.java) {
+            after {
+                if (hasThrowable) return@after
+                val window = (args.firstOrNull() as? Activity)?.window ?: return@after
+                if (window.isFloating) windows.window(window)
+            }
+        }
+        val integer = Int::class.javaPrimitiveType!!
+        // Shorter public overloads delegate to these two entry points.
+        for (method in listOf("showAtLocation", "showAsDropDown")) {
+            registrar.exact("$id.$method", PopupWindow::class.java, method, View::class.java, integer, integer, integer) {
+                after {
+                    if (hasThrowable) return@after
+                    val popup = instance as? PopupWindow ?: return@after
+                    val anchor = args.firstOrNull() as? View ?: return@after
+                    windows.popup(popup, anchor)
+                }
+            }
+        }
+        environment.reportRuntimeEvidence(id, FeatureRuntimeStage.ADAPTED)
+        return FeatureInstallResult.Installed(4)
+    }
+
+    private companion object {
+        const val HOST_PACKAGE = "tv.danmaku.bili"
+    }
+}

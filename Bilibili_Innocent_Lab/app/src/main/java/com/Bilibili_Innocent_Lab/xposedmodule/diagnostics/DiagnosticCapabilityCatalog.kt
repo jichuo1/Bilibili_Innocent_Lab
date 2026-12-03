@@ -20,8 +20,10 @@ internal object DiagnosticCapabilityCatalog {
      * 客户端是按 "比我已知的版本更新" 做增量的，
      * VERSION 涨了却没有任何条目标在新版本上，增量就是空集（有测试钉住）。
      */
-    const val VERSION = 48
+    const val VERSION = 49
     val definitions = listOf(
+        DiagnosticCapabilityDefinition("host_window_blur", "host_window_blur", R.string.host_window_blur,
+            setOf("appearance.host_window_blur.enabled"), introducedCatalogVersion = 49),
         DiagnosticCapabilityDefinition("player_landscape_element_up_follow", "player_landscape_elements", R.string.player_landscape_element_up_follow,
             setOf("player.landscape_elements.enabled", "player.landscape_elements.hidden"), introducedCatalogVersion = 48),
         DiagnosticCapabilityDefinition("player_landscape_element_like", "player_landscape_elements", R.string.player_landscape_element_like,

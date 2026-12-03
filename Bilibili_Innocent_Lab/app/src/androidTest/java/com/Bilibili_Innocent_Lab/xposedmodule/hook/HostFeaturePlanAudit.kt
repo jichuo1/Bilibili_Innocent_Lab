@@ -132,6 +132,7 @@ internal object HostFeaturePlanAudit {
         add("ExternalBrowserFeatureInstaller") { ExternalBrowserFeatureInstaller(true) }
         add("FollowFeedFeatureInstaller") { FollowFeedFeatureInstaller(true, points.followFeedStyle) }
         add("FollowUpRecommendFeatureInstaller") { FollowUpRecommendFeatureInstaller(true, points.followUpRecommendBodies) }
+        add("HostWindowBlurFeatureInstaller") { HostWindowBlurFeatureInstaller(true) }
         add("HostPredictiveBackFeatureInstaller") { HostPredictiveBackFeatureInstaller(true) }
         add("AudioRescueFeatureInstaller") { AudioRescueFeatureInstaller(AudioRescueConfig(peakGuard = true)) }
         add("FrameInterpolationFeatureInstaller") {
@@ -232,7 +233,7 @@ internal object HostFeaturePlanAudit {
         val rows = JSONArray()
         report.put("feature_plans", rows).put("feature_plan_scope", "actual-apk-members-only-no-hooks-installed")
         val types = cases.map { it.name.substringBefore(':') }.toSet()
-        assertEquals("Update the explicit inventory when production gains an installer", 78, types.size)
+        assertEquals("Update the explicit inventory when production gains an installer", 79, types.size)
         for (case in cases) {
             val row = recordCase(loader, case)
             rows.put(row)

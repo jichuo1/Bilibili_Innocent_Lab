@@ -1054,6 +1054,9 @@
     <string name="home_recommend_early_load_tip">Loads the next page of home recommendations when about four rows remain, reducing the wait at the bottom. Works on supported phone and tablet layouts and may use slightly more data. Restart Bilibili to apply.</string>
     <string name="block_system_env_detection">Block system environment detection</string>
     <string name="block_system_env_detection_tip">For verified Bilibili Root / Hook checks, return a clean local result. Device state and unrelated fields stay unchanged; system files, package inspection, signatures and network risk checks are not altered. Coverage depends on the host build and is not guaranteed. Restart Bilibili to apply.</string>
+    <string name="host_appearance_windows">Window appearance</string>
+    <string name="host_window_blur">Force host window blur</string>
+    <string name="host_window_blur_tip">Blurs the area behind Bilibili dialogs and floating windows when the system supports window blur. Requires Android 12 or later. Restart Bilibili to apply.</string>
     <string name="host_predictive_back_enable">Force predictive back for host</string>
     <string name="host_predictive_back_tip">Shows the system back preview on supported Bilibili pages. Requires Android 13 or later. Android 14 or later is recommended. Pages with custom back behavior or back-button interception keep their original behavior. Availability depends on system and ROM support. Restart Bilibili to apply.</string>
     <string name="cloud_key_freeze">Freeze chosen remote flags</string>

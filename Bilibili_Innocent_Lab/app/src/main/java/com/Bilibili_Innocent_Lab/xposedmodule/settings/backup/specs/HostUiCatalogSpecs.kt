@@ -21,6 +21,11 @@ import com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.SettingsCatalog
 
 internal object HostUiCatalogSpecs {
 
+    val hostWindowBlurSpecs = listOf(
+        boolSpec(SettingsCatalog.ID_HOST_WINDOW_BLUR, FeaturePreferences.HOST_WINDOW_BLUR,
+            R.string.host_window_blur, introducedCatalogVersion = 93)
+    )
+
     val hostNavigationAndSurfaceSpecs: List<SettingSpec> = listOf(
         textSpec("navigation.bottom_bar.hidden_rules", FeaturePreferences.BOTTOM_BAR_HIDDEN_RULES, R.string.custom_bottom_bar_hide),
         textSpec(

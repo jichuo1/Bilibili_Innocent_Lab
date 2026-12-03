@@ -114,6 +114,7 @@ internal fun MainActivity.refreshSettingAvailability() {
     store.descriptors.filter { it.favoriteEligible }.forEach { descriptor ->
         val old = store.state(descriptor.id)
         val available = when (descriptor.storageKey) {
+            FeaturePreferences.HOST_WINDOW_BLUR -> android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
             FeaturePreferences.HOST_BOTTOM_BAR_COMPACT, FeaturePreferences.HOST_BOTTOM_BAR_ICON_ONLY ->
                 modelBoolean(FeaturePreferences.HOST_BOTTOM_BAR_LIQUID_GLASS)
             HookEntry.PREF_FREE_COPY_AUTO_LIGHT, HookEntry.PREF_FREE_COPY_LIGHT_MODE ->
