@@ -55,10 +55,54 @@ class WindowElasticTouchInputTest {
         assertEquals(0, select(listOf(Sample(deadline, 6f, 6f))))
     }
 
+    @Test
+    fun horizontalDriftOnVerticalOnlyScrollViewDoesNotPrematurelyYieldElasticHold() {
+        val gate = ElasticGestureGate().apply { begin(down) }
+        val earlyHorizontalDrift = listOf(Sample(down + 40, 14f, 2f), Sample(down + 120, 18f, 3f))
+        val first = select(earlyHorizontalDrift, horizontalScrollSlop = Float.POSITIVE_INFINITY, verticalScrollSlop = slop)
+        assertEquals(earlyHorizontalDrift.size, first)
+        assertEquals(ElasticGestureDecision.OBSERVE, applySamples(gate, earlyHorizontalDrift, first))
+        assertEquals(
+            ElasticGestureDecision.CAPTURE,
+            applySamples(gate, listOf(Sample(deadline, 20f, 3f)), 0)
+        )
+        // Vertical scroll on the same vertical-only scroll view still yields immediately.
+        val verticalScroll = listOf(Sample(down + 40, 2f, 10f))
+        assertEquals(0, select(verticalScroll, horizontalScrollSlop = Float.POSITIVE_INFINITY, verticalScrollSlop = slop))
+        assertEquals(ElasticGestureDecision.YIELD, applySamples(ElasticGestureGate().apply { begin(down) }, verticalScroll, 0))
+    }
+
+    @Test
+    fun subPagingHorizontalDriftInsidePagerPreservesHoldWhilePagingSwipeYields() {
+        val pagingSlop = slop * 2f
+        val subPaging = listOf(Sample(down + 50, 12f, 2f), Sample(deadline + 4, 18f, 2f))
+        val firstSub = select(subPaging, horizontalScrollSlop = pagingSlop, verticalScrollSlop = slop)
+        assertEquals(1, firstSub)
+        assertEquals(ElasticGestureDecision.CAPTURE, applySamples(ElasticGestureGate().apply { begin(down) }, subPaging, firstSub))
+
+        val pagingSwipe = listOf(Sample(down + 50, 18f, 2f), Sample(deadline + 4, 24f, 2f))
+        val firstSwipe = select(pagingSwipe, horizontalScrollSlop = pagingSlop, verticalScrollSlop = slop)
+        assertEquals(0, firstSwipe)
+        assertEquals(ElasticGestureDecision.YIELD, applySamples(ElasticGestureGate().apply { begin(down) }, pagingSwipe, firstSwipe))
+    }
+
+    @Test
+    fun nonScrollableSurfacePreservesEarlyDriftBeforeDeadline() {
+        val drift = listOf(Sample(down + 30, 12f, 12f), Sample(down + 110, 15f, -10f))
+        val first = select(drift, horizontalScrollSlop = Float.POSITIVE_INFINITY, verticalScrollSlop = Float.POSITIVE_INFINITY)
+        assertEquals(drift.size, first)
+    }
+
     private data class Sample(val time: Long, val x: Float, val y: Float)
 
-    private fun select(samples: List<Sample>): Int = firstElasticMoveSample(
-        samples.size, slop, deadline, { samples[it].time }, { samples[it].x }, { samples[it].y }
+    private fun select(
+        samples: List<Sample>,
+        horizontalScrollSlop: Float = slop,
+        verticalScrollSlop: Float = slop
+    ): Int = firstElasticMoveSample(
+        samples.size, slop, deadline, { samples[it].time }, { samples[it].x }, { samples[it].y },
+        horizontalScrollSlop = horizontalScrollSlop,
+        verticalScrollSlop = verticalScrollSlop
     )
 
     private fun applySamples(gate: ElasticGestureGate, samples: List<Sample>, first: Int): ElasticGestureDecision {
