@@ -1790,7 +1790,7 @@
     <string name="npatch_startup_routes">決策前已收通道結果：%1$s。未完成或取消的通道保持未知。</string>
     <string name="npatch_guard_failures">目前程序已攔截的工作失敗：%1$d 次。</string>
     <string name="npatch_crash_summary">崩潰證據：%1$s（%2$d 份）；Media 日誌：%3$s。Media 僅在匯出支援包時採集。</string>
-    <string name="npatch_crash_row">崩潰時間 %1$d：類別 %2$s，觀察到模組堆疊 %3$s。堆疊存在不等於根因歸屬，記錄有界。</string>
+    <string name="npatch_crash_row">崩潰時間 %1$d：類別 %2$s，觀察到來自模組 APK 的堆疊 %3$s。堆疊存在不等於根因歸屬，記錄有界。</string>
     <string name="npatch_test_crash_explanation">DEBUG：此操作會使嗶哩嗶哩結束。重新開啟宿主並重新整理診斷可讀回證據。native 訊號、ANR 和此處理器安裝前的崩潰不在 Java 擷取範圍。</string>
     <string name="npatch_test_crash">測試崩潰：使嗶哩嗶哩結束</string>
     <string name="npatch_module_version_current">宿主本次回應模組版本 %1$s；設定 App 版本 %2$d。版本碼一致不證明 APK 內容相同。</string>

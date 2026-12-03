@@ -7,9 +7,9 @@ import java.io.RandomAccessFile
 
 /** Files belong to this host process; settings never tries to read another UID's private storage. */
 internal class NPatchCrashStore(private val directory: File) {
-    @Synchronized fun save(error: Throwable) {
+    @Synchronized fun save(error: Throwable, moduleMapSource: String? = null) {
         directory.mkdirs()
-        val crash = NPatchSupportCodec.crash(error, System.currentTimeMillis())
+        val crash = NPatchSupportCodec.crash(error, System.currentTimeMillis(), moduleMapSource)
         val bytes = NPatchSupportCodec.encode(NPatchSupportEvidence("AVAILABLE", listOf(crash))).toString().toByteArray(Charsets.UTF_8)
         require(bytes.size <= MAX_FILE_BYTES)
         val temporary = File(directory, "pending.tmp")
@@ -66,7 +66,11 @@ internal object NPatchCrashHandler {
     @Synchronized fun install(store: NPatchCrashStore) {
         val previous = Thread.getDefaultUncaughtExceptionHandler() ?: return
         if (previous === installed) return
-        val handler = chained(store::save, previous)
+        // Sample only our own frame before installing the crash callback. The host may have its own R8 map.
+        val here = Throwable().stackTrace.firstOrNull()
+        val moduleMapSource = here?.takeIf { it.className == NPatchCrashHandler::class.java.name }
+            ?.let { NPatchSupportCodec.r8MapSource(it.fileName) }
+        val handler = chained({ store.save(it, moduleMapSource) }, previous)
         Thread.setDefaultUncaughtExceptionHandler(handler)
         installed = handler
     }

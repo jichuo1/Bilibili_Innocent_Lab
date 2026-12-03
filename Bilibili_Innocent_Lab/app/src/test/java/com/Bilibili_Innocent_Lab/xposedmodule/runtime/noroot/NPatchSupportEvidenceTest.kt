@@ -24,6 +24,28 @@ class NPatchSupportEvidenceTest {
         assertEquals(listOf(crash), NPatchSupportCodec.decode(JSONObject(raw)).crashes)
     }
 
+    fun recognizesOnlyTheInstalledModuleMapAndKeepsShortFrameNamesPrivate() {
+        val localMap = "r8-map-id-" + "a".repeat(64)
+        val otherMap = "r8-map-id-" + "b".repeat(64)
+        fun trace(source: String?) = IllegalStateException().apply {
+            stackTrace = arrayOf(StackTraceElement("a", "privateMethod", source, 10))
+        }
+        val local = NPatchSupportCodec.r8MapSource(localMap)
+        assertEquals(localMap, local)
+        assertNull(NPatchSupportCodec.r8MapSource("SourceFile"))
+        assertNull(NPatchSupportCodec.r8MapSource("r8-map-id-short"))
+        val wrapped = RuntimeException(trace(localMap)).apply { stackTrace = emptyArray() }
+        val crash = NPatchSupportCodec.crash(wrapped, 5, local)
+        assertTrue(crash.moduleFrame)
+        assertTrue(crash.frames.isEmpty())
+        val exported = NPatchSupportCodec.encode(NPatchSupportEvidence("AVAILABLE", listOf(crash))).toString()
+        assertFalse(exported.contains(localMap))
+        assertFalse(exported.contains("privateMethod"))
+        assertFalse(NPatchSupportCodec.crash(trace(otherMap), 5, local).moduleFrame)
+        assertFalse(NPatchSupportCodec.crash(trace(null), 5, null).moduleFrame)
+        assertFalse(NPatchSupportCodec.crash(trace(localMap), 5, null).moduleFrame)
+    }
+
     fun mediaExtractsOnlyEventsAndSafeFrameLocations() {
         val result = NPatchSupportCodec.media("""
             [time][process:1;thread:2][E/NPatchCrash] Uncaught exception in user-secret token=secret
@@ -86,6 +108,7 @@ class NPatchSupportEvidenceTest {
             }
         }
         runIsolated { s -> s.exceptionMessagesPathsAndUnknownStackOwnersNeverLeaveProcess() }
+        runIsolated { s -> s.recognizesOnlyTheInstalledModuleMapAndKeepsShortFrameNamesPrivate() }
         runIsolated { s -> s.mediaExtractsOnlyEventsAndSafeFrameLocations() }
         runIsolated { s -> s.boundedRotationAndMalformedRecordsAreExplicit() }
         runIsolated { s -> s.failedPersistenceAlwaysDelegatesOriginalErrorAndThreadOnce() }

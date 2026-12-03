@@ -47,7 +47,10 @@ internal object NPatchSupportCodec {
 
     fun validFrame(value: String): Boolean = value.length <= 180 && frame.matches(value)
 
-    fun crash(throwable: Throwable, at: Long): NPatchCrashEvidence {
+    private val r8MapId = Regex("r8-map-id-[a-f0-9]{64}")
+    fun r8MapSource(fileName: String?): String? = fileName?.takeIf(r8MapId::matches)
+
+    fun crash(throwable: Throwable, at: Long, moduleMapSource: String? = null): NPatchCrashEvidence {
         val traces = ArrayList<StackTraceElement>()
         val seen = java.util.IdentityHashMap<Throwable, Boolean>()
         var current: Throwable? = throwable
@@ -57,7 +60,10 @@ internal object NPatchSupportCodec {
             traces += error.stackTrace.take(64)
             current = error.cause
         }
-        val module = traces.any { it.className.startsWith("com.Bilibili_Innocent_Lab.xposedmodule.") }
+        val module = traces.any {
+            it.className.startsWith("com.Bilibili_Innocent_Lab.xposedmodule.") ||
+                (moduleMapSource != null && moduleMapSource == it.fileName)
+        }
         // Preserve module frames when a deep cause contains them; absence is not proof of fault ownership.
         val frames = traces.sortedByDescending { it.className.startsWith("com.Bilibili_Innocent_Lab.xposedmodule.") }
             .map { "${it.className}.${it.methodName}:${it.lineNumber.coerceIn(-1, 1_000_000)}" }
