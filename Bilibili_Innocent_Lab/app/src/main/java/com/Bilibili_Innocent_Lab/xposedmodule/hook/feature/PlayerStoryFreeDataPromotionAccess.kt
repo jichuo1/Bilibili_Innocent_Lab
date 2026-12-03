@@ -11,7 +11,6 @@ internal class PlayerStoryFreeDataPromotionAccess private constructor(val reader
     companion object {
         const val PARENT_CLASS = "com.bilibili.video.story.StoryDetail"
         const val MODEL_CLASS = "com.bilibili.video.story.FreeDataToast"
-        private const val JSON_FIELD = "com.alibaba.fastjson.annotation.JSONField"
 
         fun applicable(loader: ClassLoader): Boolean = KavaMemberLookup.hasClass(loader, MODEL_CLASS)
 
@@ -33,12 +32,7 @@ internal class PlayerStoryFreeDataPromotionAccess private constructor(val reader
             if (exact(model, "getTipsId", Long::class.javaPrimitiveType!!) == null) return null
             val field = KavaMemberLookup.declaredFields(parent) { it.type == model && !Modifier.isStatic(it.modifiers) }
                 .singleOrNull() ?: return null
-            val annotations = field.declaredAnnotations
-            if (annotations.size > 16) return null
-            val annotation = annotations.singleOrNull { it.annotationClass.java.name == JSON_FIELD } ?: return null
-            val nameReader = KavaMemberLookup.methodOrNull(annotation.annotationClass.java, "name")
-                ?.takeIf { it.returnType == String::class.java } ?: return null
-            if (nameReader.invoke(annotation) != "free_flow_toast") return null
+            if (field.fastJsonWireName() != "free_flow_toast") return null
             PlayerStoryFreeDataPromotionAccess(reader, model)
         }.getOrNull()
     }

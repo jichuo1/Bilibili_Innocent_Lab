@@ -37,9 +37,14 @@ internal class LiveRoomShoppingCart private constructor(
         }
 
         internal fun resolve(owner: Class<*>, dataType: Class<*>): LiveRoomShoppingCart? {
-            val id = KavaMemberLookup.declaredFields(dataType, makeAccessible = true) {
-                it.name == "bizId" && it.type == Int::class.javaPrimitiveType && !Modifier.isStatic(it.modifiers)
-            }.singleOrNull() ?: return null
+            val fields = KavaMemberLookup.declaredFields(dataType, makeAccessible = true) {
+                it.type == Int::class.javaPrimitiveType && !Modifier.isStatic(it.modifiers)
+            }.associateWith { it.fastJsonWireName() }
+            val named = fields.filterValues { it == "biz_id" }.keys
+            val id = if (named.isEmpty()) {
+                fields.entries.singleOrNull { (field, wireName) -> field.name == "bizId" && wireName.isNullOrEmpty() }?.key
+            } else named.singleOrNull()
+            if (id == null) return null
             return KavaMemberLookup.declaredMethods(owner, makeAccessible = true) {
                 !it.isBridge && !it.isSynthetic && !Modifier.isStatic(it.modifiers) && !Modifier.isAbstract(it.modifiers) &&
                     it.returnType == Void.TYPE && it.parameterTypes.contentEquals(arrayOf(List::class.java))
