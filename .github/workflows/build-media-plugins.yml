@@ -108,7 +108,9 @@ jobs:
             exit 1
           fi
           release_tag="v${INPUT_VERSION_NAME}"
-          if [[ "$INPUT_PLUGIN" == "comment-classifier" ]]; then
+          if [[ "$INPUT_PLUGIN" == "audio-ort" ]]; then
+            release_tag="audio-ort-$release_tag"
+          elif [[ "$INPUT_PLUGIN" == "comment-classifier" ]]; then
             release_tag="comment-classifier-$release_tag"
           fi
           git check-ref-format "refs/tags/$release_tag"

@@ -82,6 +82,7 @@ class PluginWorkflowContractTest(unittest.TestCase):
         self.assertNotIn('--notes-file "$dist_dir/SHA256SUMS.txt"', text)
 
         self.assertIn('release_tag="comment-classifier-$release_tag"', text)
+        self.assertIn('release_tag="audio-ort-$release_tag"', text)
         self.assertIn('git check-ref-format "refs/tags/$release_tag"', text)
         self.assertIn('python3 - "$dist_dir" "$INPUT_PLUGIN_REPO" "$BILP_RELEASE_TAG"', text)
         self.assertEqual(text.count('release_tag="$BILP_RELEASE_TAG"'), 2)
