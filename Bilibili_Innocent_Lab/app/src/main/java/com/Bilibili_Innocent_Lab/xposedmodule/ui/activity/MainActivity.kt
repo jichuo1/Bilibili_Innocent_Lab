@@ -594,6 +594,7 @@ class MainActivity : SkinnedActivity() {
     internal var removeCommentFollowButtons = false
     internal var removeCommentQoe = false
     internal var removeCommentOperations = false
+    internal var removeCommentHotspot = false
     internal var removeCommentReplyButton = false
     internal var blockCommentQuickReply = false
     internal var hideCommentSection = false
@@ -4071,6 +4072,7 @@ class MainActivity : SkinnedActivity() {
         removeCommentFollowButtons = uiSettings.bool(FeaturePreferences.REMOVE_COMMENT_FOLLOW_BUTTONS)
         removeCommentQoe = uiSettings.bool(FeaturePreferences.REMOVE_COMMENT_QOE)
         removeCommentOperations = uiSettings.bool(FeaturePreferences.REMOVE_COMMENT_OPERATIONS)
+        removeCommentHotspot = uiSettings.bool(FeaturePreferences.REMOVE_COMMENT_HOTSPOT)
         removeCommentReplyButton = uiSettings.bool(FeaturePreferences.REMOVE_COMMENT_REPLY_BUTTON)
         blockCommentQuickReply = uiSettings.bool(FeaturePreferences.BLOCK_COMMENT_QUICK_REPLY)
         hideCommentSection = uiSettings.bool(FeaturePreferences.HIDE_COMMENT_SECTION)

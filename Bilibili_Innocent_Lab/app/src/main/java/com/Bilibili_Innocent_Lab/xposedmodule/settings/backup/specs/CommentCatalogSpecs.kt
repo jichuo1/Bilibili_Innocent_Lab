@@ -21,6 +21,12 @@ internal object CommentCatalogSpecs {
         boolSpec("comments.qoe.removed", FeaturePreferences.REMOVE_COMMENT_QOE, R.string.remove_comment_qoe),
         boolSpec("comments.operations.removed", FeaturePreferences.REMOVE_COMMENT_OPERATIONS, R.string.remove_comment_operations),
         boolSpec(
+            "comments.hotspot.removed",
+            FeaturePreferences.REMOVE_COMMENT_HOTSPOT,
+            R.string.remove_comment_hotspot,
+            introducedCatalogVersion = 94
+        ),
+        boolSpec(
             "comments.reply_button.removed",
             FeaturePreferences.REMOVE_COMMENT_REPLY_BUTTON,
             R.string.remove_comment_reply_button,

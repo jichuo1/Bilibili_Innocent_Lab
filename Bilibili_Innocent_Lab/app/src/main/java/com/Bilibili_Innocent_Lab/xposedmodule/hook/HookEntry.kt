@@ -59,6 +59,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HostTopBarFxFeatureIn
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HostTouchGlowFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.BvToAvFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.CommentPurifyFeatureInstaller
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.CommentHotspotFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.CommentReplyButtonFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.CommentFilterFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.CommentTopologyFeatureInstaller
@@ -2169,6 +2170,10 @@ class HookEntry : XposedModule() {
                         enabled = prefs.getBoolean(FeaturePreferences.REMOVE_COMMENT_REPLY_BUTTON, false),
                         cachedNativeOwnersProvider = commentReplyOwnersSlot::read
                     ).also { commentReplyButtonInstaller = it },
+                    CommentHotspotFeatureInstaller(
+                        enabled = prefs.getBoolean(FeaturePreferences.REMOVE_COMMENT_HOTSPOT, false),
+                        kmpWireEngine = hostAdaptResult?.kmpGrpcWireEngine
+                    ),
                     CommentPurifyFeatureInstaller(
                         removeSearchLinks = prefs.getBoolean(
                             FeaturePreferences.REMOVE_COMMENT_SEARCH_LINKS,
@@ -2711,6 +2716,7 @@ class HookEntry : XposedModule() {
                             prefs.getBoolean(FeaturePreferences.REMOVE_COMMENT_EMPTY_GUIDE, false) ||
                             prefs.getBoolean(FeaturePreferences.REMOVE_COMMENT_QOE, false) ||
                             prefs.getBoolean(FeaturePreferences.REMOVE_COMMENT_OPERATIONS, false) ||
+                            prefs.getBoolean(FeaturePreferences.REMOVE_COMMENT_HOTSPOT, false) ||
                             prefs.getBoolean(FeaturePreferences.INCOGNITO_ENABLED, false) ||
                             prefs.getBoolean(PREF_ENABLED, true) ||
                             prefs.getBoolean(FeaturePreferences.DYNAMIC_KEYWORD_FILTER_ENABLED, false) ||

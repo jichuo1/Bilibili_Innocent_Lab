@@ -444,6 +444,9 @@ internal object ReleaseHighlightsCatalog {
     ), automatic = false), ReleaseHighlightsBatch(54, listOf(
         ReleaseHighlight("host-window-blur", HighlightKind.NEW, R.string.host_window_blur_tip,
             HighlightDestination(SettingsCatalog.ID_HOST_WINDOW_BLUR))
+    ), automatic = false), ReleaseHighlightsBatch(55, listOf(
+        ReleaseHighlight("comment-hotspot", HighlightKind.NEW, R.string.remove_comment_hotspot_tip,
+            HighlightDestination("comments.hotspot.removed"))
     ), automatic = false))
     val currentRevision: Int get() = batches.maxOf { it.revision }
     val destinations get() = batches.sortedByDescending { it.revision }.flatMap { it.entries }

@@ -498,6 +498,31 @@ internal fun MainActivity.purifyCommentsCategory(scope: LinearSettingsScope) = w
         textColor = colorResource(R.color.colorTextDark)
         textSize = 12f
     }
+    materialSwitch(key = "PurifySettingsSections:commentHotspot",
+        lparams = params(widthMatchParent = true) {
+            topMargin = 12.dp
+            bottomMargin = 5.dp
+        }
+    ) {
+        bindFavoriteSwitch(this, FeaturePreferences.REMOVE_COMMENT_HOTSPOT, directToggle = true)
+        text = stringResource(R.string.remove_comment_hotspot)
+        isAllCaps = false
+        textColor = colorResource(R.color.colorTextGray)
+        textSize = 15f
+        isChecked = removeCommentHotspot
+        setOnCheckedChangeListener { button, checked ->
+            applyModeledToggle(FeaturePreferences.REMOVE_COMMENT_HOTSPOT, checked, button)
+        }
+    }
+    textView(key = "PurifySettingsSections:commentHotspotTip",
+        lparams = params(widthMatchParent = true)
+    ) {
+        alpha = 0.6f
+        setLineSpacing(6f, 1f)
+        text = stringResource(R.string.remove_comment_hotspot_tip)
+        textColor = colorResource(R.color.colorTextDark)
+        textSize = 12f
+    }
     commentReplyButtonSettingsRows(this, removeCommentReplyButton) { removeCommentReplyButton = it }
     materialSwitch(key = "PurifySettingsSections:686",
         lparams = params(widthMatchParent = true) {

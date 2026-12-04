@@ -211,6 +211,12 @@ internal object DiagnosticFeatureRegistry {
             labelRes = R.string.diagnostics_host_feature_comment_purify
         ),
         DiagnosticFeatureDescriptor(
+            "comment_hotspot_purify",
+            DiagnosticFeatureCategory.COMMENTS,
+            runtimeEvidenceExpected = true,
+            labelRes = R.string.remove_comment_hotspot
+        ),
+        DiagnosticFeatureDescriptor(
             "comment_filter",
             DiagnosticFeatureCategory.COMMENTS,
             runtimeEvidenceExpected = true,

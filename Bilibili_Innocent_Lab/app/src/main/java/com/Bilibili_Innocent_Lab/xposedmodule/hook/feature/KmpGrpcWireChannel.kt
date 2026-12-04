@@ -51,6 +51,7 @@ internal object KmpGrpcWireChannel {
         val transformWithRequest: ((Any?, Any) -> Any)?,
         val transformJava: ((Any) -> Any)?,
         val transformRawReply: ((ByteArray) -> ByteArray)?,
+        val onRawReplyApplied: (() -> Unit)?,
         val wireActive: AtomicBoolean?,
         val onCall: () -> Unit,
         val onRequestFailed: (Throwable) -> Unit,
@@ -295,6 +296,10 @@ internal object KmpGrpcWireChannel {
                                 val updatedBytes = rawTransform(currentBytes)
                                 if (updatedBytes !== currentBytes) {
                                     currentBytes = updatedBytes
+                                    step.onRawReplyApplied?.let { callback ->
+                                        val committed = receipts ?: ArrayList<() -> Unit>(2).also { receipts = it }
+                                        committed += callback
+                                    }
                                     mirror = null
                                     mirrorClass = null
                                     mirrorCodec = null
@@ -459,6 +464,7 @@ internal object KmpGrpcWireChannel {
         logKey: String,
         transformRawRequest: ((ByteArray) -> ByteArray)? = null,
         wireActive: AtomicBoolean? = null,
+        onRawReplyApplied: (() -> Unit)? = null,
         transformRawReply: (ByteArray) -> ByteArray
     ): Boolean {
         val pendingReg = buildRawRegistration(
@@ -468,7 +474,8 @@ internal object KmpGrpcWireChannel {
             logKey = logKey,
             transformRawRequest = transformRawRequest,
             wireActive = wireActive,
-            transformRawReply = transformRawReply
+            transformRawReply = transformRawReply,
+            onRawReplyApplied = onRawReplyApplied
         ) ?: return false
         if (surface != null) {
             return bindRegistration(environment, surface, pendingReg)
@@ -567,7 +574,8 @@ internal object KmpGrpcWireChannel {
         logKey: String,
         transformRawRequest: ((ByteArray) -> ByteArray)?,
         wireActive: AtomicBoolean?,
-        transformRawReply: (ByteArray) -> ByteArray
+        transformRawReply: (ByteArray) -> ByteArray,
+        onRawReplyApplied: (() -> Unit)? = null
     ): PendingRegistration? {
         val cleanName = rpcFullName.trim()
         if (cleanName.isEmpty() || '/' !in cleanName) {
@@ -595,7 +603,8 @@ internal object KmpGrpcWireChannel {
                 transformWithRequest = null,
                 transformJava = null,
                 transformRawReply = transformRawReply,
-                wireActive = wireActive
+                wireActive = wireActive,
+                onRawReplyApplied = onRawReplyApplied
             )
         )
     }
@@ -617,7 +626,8 @@ internal object KmpGrpcWireChannel {
         transformWithRequest: ((Any?, Any) -> Any)?,
         transformJava: ((Any) -> Any)?,
         transformRawReply: ((ByteArray) -> ByteArray)?,
-        wireActive: AtomicBoolean?
+        wireActive: AtomicBoolean?,
+        onRawReplyApplied: (() -> Unit)? = null
     ): Registration {
         val called = AtomicBoolean(false)
         val failedLogged = AtomicBoolean(false)
@@ -636,6 +646,7 @@ internal object KmpGrpcWireChannel {
             transformWithRequest = transformWithRequest,
             transformJava = transformJava,
             transformRawReply = transformRawReply,
+            onRawReplyApplied = onRawReplyApplied,
             wireActive = wireActive,
             onCall = {
                 if (called.compareAndSet(false, true)) {

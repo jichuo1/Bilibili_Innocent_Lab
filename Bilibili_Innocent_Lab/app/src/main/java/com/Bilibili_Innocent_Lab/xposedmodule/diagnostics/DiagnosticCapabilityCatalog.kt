@@ -21,8 +21,10 @@ internal object DiagnosticCapabilityCatalog {
      * 客户端是按 "比我已知的版本更新" 做增量的，
      * VERSION 涨了却没有任何条目标在新版本上，增量就是空集（有测试钉住）。
      */
-    const val VERSION = 49
+    const val VERSION = 50
     val definitions = listOf(
+        DiagnosticCapabilityDefinition("comments_hotspot_removed", "comment_hotspot_purify", R.string.remove_comment_hotspot,
+            setOf("comments.hotspot.removed"), introducedCatalogVersion = 50),
         DiagnosticCapabilityDefinition("host_window_blur", "host_window_blur", R.string.host_window_blur,
             setOf("appearance.host_window_blur.enabled"), introducedCatalogVersion = 49),
         DiagnosticCapabilityDefinition("player_landscape_element_up_follow", "player_landscape_elements", R.string.player_landscape_element_up_follow,
@@ -399,6 +401,7 @@ internal object DiagnosticCapabilityCatalog {
         "comments_follow_buttons_removed",
         "comments_qoe_removed",
         "comments_operations_removed",
+        "comments_hotspot_removed",
         "comments_quick_reply_blocked",
         "comments_reply_button_removed",
         "share_content_purified",

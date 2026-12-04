@@ -62,6 +62,7 @@ internal object SettingsUiCatalog {
         add(FeaturePreferences.REMOVE_COMMENT_FOLLOW_BUTTONS, R.string.remove_comment_follow_buttons, 1, "PURIFICATION_ADVANCED", true)
         add(FeaturePreferences.REMOVE_COMMENT_QOE, R.string.remove_comment_qoe, 1, "PURIFICATION_ADVANCED", true)
         add(FeaturePreferences.REMOVE_COMMENT_OPERATIONS, R.string.remove_comment_operations, 1, "PURIFICATION_ADVANCED", true)
+        add(FeaturePreferences.REMOVE_COMMENT_HOTSPOT, R.string.remove_comment_hotspot, 1, "PURIFICATION_ADVANCED", true)
         add(FeaturePreferences.COMMENT_SEMANTIC_FILTER_ENABLED, R.string.comment_semantic_filter, 1, "PURIFICATION_ADVANCED", true)
         add(FeaturePreferences.COMMENT_KEYWORD_FILTER_ENABLED, R.string.comment_keyword_filter, 1, "PURIFICATION_ADVANCED", true)
         add(FeaturePreferences.COMMENT_MIN_LEVEL_FILTER_ENABLED, R.string.comment_min_level_filter, 1, "PURIFICATION_ADVANCED", true)

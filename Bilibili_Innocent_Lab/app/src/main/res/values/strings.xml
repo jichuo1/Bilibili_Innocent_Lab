@@ -522,6 +522,8 @@
     <string name="remove_comment_qoe_tip">When enabled, comment experience feedback and surveys are no longer shown. Comment content and interactions remain unchanged. Restart Bilibili to apply.</string>
     <string name="remove_comment_operations">Hide comment promotions</string>
     <string name="remove_comment_operations_tip">When enabled, hides promotions in comment sections. Comment and reply content remain unchanged. Restart Bilibili to apply.</string>
+    <string name="remove_comment_hotspot">Hide “What everyone is talking about”</string>
+    <string name="remove_comment_hotspot_tip">Hides the discussion recommendation card and its drawer entry in the comment list. Restart Bilibili to apply.</string>
     <string name="remove_comment_reply_button">Hide comment reply buttons</string>
     <string name="remove_comment_reply_button_tip">When enabled, hides only the Reply button in comment action bars. The N replies entry, input bar, and three-dot menu remain available. Restart Bilibili to apply.</string>
     <string name="block_comment_quick_reply">Disable tap-to-quick-reply</string>

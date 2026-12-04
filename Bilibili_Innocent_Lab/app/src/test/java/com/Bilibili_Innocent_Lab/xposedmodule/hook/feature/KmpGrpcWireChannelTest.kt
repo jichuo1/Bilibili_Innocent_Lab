@@ -3,6 +3,8 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.HookPointRegistry
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.VersionAdapter
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.KmpGrpcWireAdapter
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.wire.CommentHotspotWireFilter
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.wire.ProtobufWireCodec
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex.DexAssistEngine
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex.DexAssistQuery
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex.DexAssistResult
@@ -20,6 +22,7 @@ import kmossfixture.KReplyMoss
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.SerializationStrategy
 import kotlinx.serialization.protobuf.ProtoBuf
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -349,6 +352,56 @@ class KmpGrpcWireChannelTest {
             (args[3] as Handler).onNext(bytes)
         }
         assertTrue(reportedAfterDelivery)
+    }
+
+    @Test
+    fun rawHotspotFilteringRoutesMainAndDetailSeparatelyAndConfirmsDelivery() {
+        val surface = requireNotNull(KmpGrpcWireAdapter.inspectEntry(GrpcEngine::class.java.declaredMethods.single { it.name == "a" }))
+        val registrar = PlayerPortTestRegistrar()
+        val environment = env(registrar = registrar)
+        val packageName = "bilibili.main.community.reply.v1"
+        var receipts = 0
+        val lists = mapOf("MainList" to 27, "DetailList" to 11)
+        for ((rpc, field) in lists) {
+            val filter = CommentHotspotWireFilter(field, 1, 3, 6, setOf(4, 5, 6))
+            assertTrue(KmpGrpcWireChannel.installRawBytes(
+                environment, surface, "$packageName.Reply/$rpc", "hotspot", "hotspot", onRawReplyApplied = { receipts++ }
+            ) { filter.rewrite(it) })
+        }
+
+        fun field(tag: Int, payload: ByteArray) = ProtobufWireCodec.ByteBuf().apply {
+            writeLengthDelimited(tag, payload)
+        }.toByteArray()
+        val hotspot = byteArrayOf(8, 3) + field(6, byteArrayOf())
+        val fold = byteArrayOf(8, 2) + field(5, byteArrayOf())
+        val ordinary = field(2, field(27, hotspot))
+        fun deliver(rpc: String, bytes: ByteArray, consume: (ByteArray) -> Unit) {
+            val descriptor = Descriptor(packageName, "Reply", rpc, WireDescriptor::class, DummyStrategy)
+            val sink = object : Handler {
+                override fun onNext(value: ByteArray?) = consume(requireNotNull(value))
+                override fun onCompleted() = Unit
+                override fun onError(error: KMossException) = Unit
+            }
+            registrar.invoke("kmp.grpc.wire.channel", receiver = GrpcEngine(emptyList()),
+                args = arrayOf(Service("grpc.biliapi.net"), descriptor, byteArrayOf(), sink, null)) { args ->
+                (args[3] as Handler).onNext(bytes)
+            }
+        }
+        for ((rpc, tag) in lists) {
+            val keep = ordinary + field(tag, fold)
+            val before = receipts
+            deliver(rpc, keep + field(tag, hotspot)) { output ->
+                assertArrayEquals(keep, output)
+                assertEquals(before, receipts)
+            }
+            assertEquals(before + 1, receipts)
+            deliver(rpc, keep) { output -> assertSame(keep, output) }
+            assertEquals(before + 1, receipts)
+        }
+        assertThrows(IllegalStateException::class.java) {
+            deliver("DetailList", field(11, hotspot)) { error("host rejected delivery") }
+        }
+        assertEquals(2, receipts)
     }
 
     @Test

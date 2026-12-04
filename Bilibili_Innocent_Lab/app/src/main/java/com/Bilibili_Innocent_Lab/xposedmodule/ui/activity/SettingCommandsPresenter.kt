@@ -65,6 +65,7 @@ internal fun MainActivity.bindSettingsStateMirrors() {
     mirror(FeaturePreferences.REMOVE_COMMENT_FOLLOW_BUTTONS, "write remove comment follow buttons prefs failed", { removeCommentFollowButtons }, { removeCommentFollowButtons = it })
     mirror(FeaturePreferences.REMOVE_COMMENT_QOE, "write remove comment qoe prefs failed", { removeCommentQoe }, { removeCommentQoe = it })
     mirror(FeaturePreferences.REMOVE_COMMENT_OPERATIONS, "write comment operation prefs failed", { removeCommentOperations }, { removeCommentOperations = it })
+    mirror(FeaturePreferences.REMOVE_COMMENT_HOTSPOT, "write comment hotspot prefs failed", { removeCommentHotspot }, { removeCommentHotspot = it })
     mirror(FeaturePreferences.COMMENT_SEMANTIC_FILTER_ENABLED, "write comment semantic switch failed", { commentSemanticFilterEnabled }, { commentSemanticFilterEnabled = it })
     mirror(FeaturePreferences.COMMENT_KEYWORD_FILTER_ENABLED, "write comment keyword filter prefs failed", { commentKeywordFilterEnabled }, { commentKeywordFilterEnabled = it })
     mirror(FeaturePreferences.COMMENT_MIN_LEVEL_FILTER_ENABLED, "write comment min level filter prefs failed", { commentMinLevelFilterEnabled }, { commentMinLevelFilterEnabled = it })
@@ -366,6 +367,7 @@ internal val modeledToggleKeys = setOf(
     FeaturePreferences.REMOVE_COMMENT_FOLLOW_BUTTONS,
     FeaturePreferences.REMOVE_COMMENT_QOE,
     FeaturePreferences.REMOVE_COMMENT_OPERATIONS,
+    FeaturePreferences.REMOVE_COMMENT_HOTSPOT,
     FeaturePreferences.COMMENT_SEMANTIC_FILTER_ENABLED,
     FeaturePreferences.COMMENT_KEYWORD_FILTER_ENABLED,
     FeaturePreferences.COMMENT_MIN_LEVEL_FILTER_ENABLED,
