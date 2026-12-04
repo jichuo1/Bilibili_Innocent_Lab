@@ -56,8 +56,13 @@ internal enum class PlanBlocker {
     CATALOG_MIGRATION_FAILED
 }
 
+internal sealed interface ImportSource {
+    data class Bil(val document: SettingsBackupDocument) : ImportSource
+    data class BiliRoaming(val matchedKeys: Int, val skippedKeys: Int) : ImportSource
+}
+
 internal data class ImportPlan(
-    val source: SettingsBackupDocument,
+    val source: ImportSource,
     val entries: List<ImportPlanEntry>,
     val currentFingerprint: String,
     val blockers: Set<PlanBlocker> = emptySet(),
@@ -272,18 +277,43 @@ internal class SettingsImportPlanner(
     private val migrations: SettingsMigrationRegistry = SettingsCatalogMigrations.current
 ) {
 
+    fun plan(bytes: ByteArray, current: SettingsSnapshot): ImportPlan =
+        if (BiliRoamingBackup.isXml(bytes)) {
+            val backup = BiliRoamingBackup.decode(bytes, catalog)
+            planRecords(
+                source = backup.source,
+                sourceCatalogVersion = currentCatalogVersion,
+                sourceComplete = false,
+                current = current,
+                migrationRun = MigrationRun.Success(backup.records, emptyMap(), emptyList())
+            )
+        } else {
+            plan(SettingsBackupCodec.decode(bytes), current)
+        }
+
     fun plan(source: SettingsBackupDocument, current: SettingsSnapshot): ImportPlan {
         require(source.productId == SettingsCatalog.PRODUCT_ID) { "Wrong product" }
         require(source.scope.id == SettingsCatalog.SCOPE_ID) { "Wrong backup scope" }
+        return planRecords(
+            source = ImportSource.Bil(source),
+            sourceCatalogVersion = source.catalogVersion,
+            sourceComplete = source.scope.complete,
+            current = current,
+            migrationRun = migrations.migrate(source.catalogVersion, currentCatalogVersion, source.settings)
+        )
+    }
+
+    private fun planRecords(
+        source: ImportSource,
+        sourceCatalogVersion: Int,
+        sourceComplete: Boolean,
+        current: SettingsSnapshot,
+        migrationRun: MigrationRun
+    ): ImportPlan {
         require(catalog.map(SettingSpec::id).toSet() == current.values.keys) {
             "Current settings snapshot does not match catalog"
         }
 
-        val migrationRun = migrations.migrate(
-            sourceVersion = source.catalogVersion,
-            targetVersion = currentCatalogVersion,
-            sourceRecords = source.settings
-        )
         if (migrationRun is MigrationRun.Unsupported) {
             return ImportPlan(
                 source = source,
@@ -319,11 +349,11 @@ internal class SettingsImportPlanner(
                 val status: ImportStatus
                 val reason: ImportReason
                 when {
-                    source.catalogVersion < spec.introducedCatalogVersion -> {
+                    sourceCatalogVersion < spec.introducedCatalogVersion -> {
                         status = ImportStatus.NEW_IN_CURRENT
                         reason = ImportReason.INTRODUCED_AFTER_BACKUP
                     }
-                    !source.scope.complete -> {
+                    !sourceComplete -> {
                         status = ImportStatus.SOURCE_DEFAULT_SKIPPED
                         reason = ImportReason.PARTIAL_BACKUP_OMISSION
                     }
@@ -354,7 +384,7 @@ internal class SettingsImportPlanner(
         }
 
         migrationRun.records.filterNot(consumed::contains).forEach { record ->
-            val fromNewer = source.catalogVersion > currentCatalogVersion &&
+            val fromNewer = sourceCatalogVersion > currentCatalogVersion &&
                 !migrations.isRemoved(record.id, currentCatalogVersion)
             entries += ImportPlanEntry(
                 id = record.id,

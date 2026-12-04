@@ -710,7 +710,12 @@
     <string name="settings_backup_export_summary">把目前支援的設定儲存到你選擇的本機檔案。</string>
     <string name="settings_backup_export_action">選擇儲存位置</string>
     <string name="settings_backup_import_title">從備份還原</string>
-    <string name="settings_backup_import_summary">選擇備份檔案後會先驗證並顯示相容性預覽。確認還原後才會修改設定。</string>
+    <string name="settings_backup_import_summary">支援 BIL 和嗶哩漫遊備份。選擇檔案後先預覽，確認後再寫入設定。</string>
+    <string name="settings_backup_source_bili_roaming">嗶哩漫遊備份</string>
+    <string name="settings_backup_bili_roaming_summary">漫遊備份記錄中有 %1$d 筆找到對應設定，略過 %2$d 筆。多選設定只匯入雙方共有的選項。</string>
+    <string name="settings_backup_bili_roaming_speed_conflict">啟用預設播放倍速時，自訂倍速選單暫停生效。</string>
+    <string name="settings_backup_bili_roaming_title_normalization">BIL 比對標題關鍵詞時會統一大小寫和全半形。</string>
+    <string name="settings_backup_error_no_bili_roaming_settings">此 XML 檔案中找不到支援移轉的嗶哩漫遊設定。</string>
     <string name="settings_backup_import_action">選擇備份檔案</string>
     <string name="settings_backup_scope_title">備份範圍</string>
     <string name="settings_backup_scope_included">可自動還原：%1$d 項；檔案記錄：%2$d 項。</string>

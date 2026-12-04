@@ -710,7 +710,12 @@
     <string name="settings_backup_export_summary">Save the current supported settings to a local file you choose.</string>
     <string name="settings_backup_export_action">Choose save location</string>
     <string name="settings_backup_import_title">Restore from backup</string>
-    <string name="settings_backup_import_summary">The backup is checked and a compatibility preview is shown first. Settings change only when you confirm the restore.</string>
+    <string name="settings_backup_import_summary">Choose a BIL or BiliRoaming backup file to preview the settings. Changes are applied when you confirm.</string>
+    <string name="settings_backup_source_bili_roaming">BiliRoaming backup</string>
+    <string name="settings_backup_bili_roaming_summary">Source records with a match: %1$d. Skipped records: %2$d. Multi-select settings import only shared options.</string>
+    <string name="settings_backup_bili_roaming_speed_conflict">The custom speed menu is inactive while a default playback speed is enabled.</string>
+    <string name="settings_backup_bili_roaming_title_normalization">BIL matches title keywords without regard to case or character width.</string>
+    <string name="settings_backup_error_no_bili_roaming_settings">No supported BiliRoaming settings were found in this XML file.</string>
     <string name="settings_backup_import_action">Choose backup file</string>
     <string name="settings_backup_scope_title">Backup scope</string>
     <string name="settings_backup_scope_included">Automatically restorable: %1$d. Records in the file: %2$d.</string>

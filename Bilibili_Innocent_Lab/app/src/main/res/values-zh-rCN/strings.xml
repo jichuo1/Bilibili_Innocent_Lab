@@ -710,7 +710,12 @@
     <string name="settings_backup_export_summary">把当前支持的设置保存到你选择的本地文件。</string>
     <string name="settings_backup_export_action">选择保存位置</string>
     <string name="settings_backup_import_title">从备份恢复</string>
-    <string name="settings_backup_import_summary">选择备份文件后会先校验并显示兼容性预览。确认恢复后才会修改设置。</string>
+    <string name="settings_backup_import_summary">支持 BIL 和哔哩漫游备份。选择文件后先预览，确认后再写入设置。</string>
+    <string name="settings_backup_source_bili_roaming">哔哩漫游备份</string>
+    <string name="settings_backup_bili_roaming_summary">漫游备份记录中有 %1$d 条找到对应设置，跳过 %2$d 条。多选设置只导入双方共有的选项。</string>
+    <string name="settings_backup_bili_roaming_speed_conflict">启用默认播放倍速时，自定义倍速菜单暂停生效。</string>
+    <string name="settings_backup_bili_roaming_title_normalization">BIL 匹配标题关键词时会统一大小写和全半角。</string>
+    <string name="settings_backup_error_no_bili_roaming_settings">此 XML 文件中没有找到支持迁移的哔哩漫游设置。</string>
     <string name="settings_backup_import_action">选择备份文件</string>
     <string name="settings_backup_scope_title">备份范围</string>
     <string name="settings_backup_scope_included">可自动恢复：%1$d 项；文件记录：%2$d 项。</string>

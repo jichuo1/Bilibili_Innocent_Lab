@@ -41,6 +41,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.BackupSource
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.ImportEffect
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.ImportPlan
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.ImportPlanEntry
+import com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.ImportSource
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.ImportStatus
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.RestorePolicy
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.SettingSpec
@@ -300,7 +301,9 @@ class SettingsBackupActivity : SkinnedActivity(),
         pickerOpen = true
         try {
             openDocumentLauncher.launch(
-                arrayOf("application/json", "text/json", "text/plain", "application/octet-stream")
+                arrayOf(
+                    "application/json", "text/json", "text/xml", "application/xml", "text/plain", "application/octet-stream"
+                )
             )
         } catch (_: ActivityNotFoundException) {
             pickerOpen = false
@@ -343,8 +346,7 @@ class SettingsBackupActivity : SkinnedActivity(),
     private fun analyzeImport(uri: Uri) {
         backupViewModel.selectImport(uri)
         runOperation(R.string.settings_backup_working_read, operation = {
-            val document = SettingsBackupCodec.decode(readLimited(uri))
-            planner.plan(document, settingsStore.snapshot())
+            planner.plan(readLimited(uri), settingsStore.snapshot())
         }) { plan ->
             backupViewModel.setPreview(plan)
             renderPreview(plan)
@@ -459,6 +461,7 @@ class SettingsBackupActivity : SkinnedActivity(),
             BackupFormatError.TOO_LARGE -> R.string.settings_backup_error_too_large
             BackupFormatError.INVALID_INTEGRITY -> R.string.settings_backup_error_integrity
             BackupFormatError.WRONG_PRODUCT -> R.string.settings_backup_error_product
+            BackupFormatError.NO_BILI_ROAMING_SETTINGS -> R.string.settings_backup_error_no_bili_roaming_settings
             BackupFormatError.UNSUPPORTED_FORMAT -> R.string.settings_backup_error_format
             BackupFormatError.INVALID_UTF8,
             BackupFormatError.INVALID_JSON,
@@ -595,20 +598,43 @@ class SettingsBackupActivity : SkinnedActivity(),
 
         setScaffold(getString(R.string.settings_backup_preview_title)) { content ->
             content.addView(card().apply {
-                addView(titleText(getString(
-                    R.string.settings_backup_source_version,
-                    previewSafeText(plan.source.source.versionName),
-                    plan.source.source.versionCode
-                )))
-                addView(bodyText(getString(
-                    R.string.settings_backup_source_time,
-                    DateFormat.getDateTimeInstance().format(Date(plan.source.createdAtEpochMs))
-                )).withTopMargin(8))
-                addView(bodyText(getString(
-                    R.string.settings_backup_catalog_versions,
-                    plan.source.catalogVersion,
-                    SettingsCatalog.CATALOG_VERSION
-                )).withTopMargin(6))
+                when (val source = plan.source) {
+                    is ImportSource.Bil -> {
+                        val document = source.document
+                        addView(titleText(getString(
+                            R.string.settings_backup_source_version,
+                            previewSafeText(document.source.versionName),
+                            document.source.versionCode
+                        )))
+                        addView(bodyText(getString(
+                            R.string.settings_backup_source_time,
+                            DateFormat.getDateTimeInstance().format(Date(document.createdAtEpochMs))
+                        )).withTopMargin(8))
+                        addView(bodyText(getString(
+                            R.string.settings_backup_catalog_versions,
+                            document.catalogVersion,
+                            SettingsCatalog.CATALOG_VERSION
+                        )).withTopMargin(6))
+                    }
+                    is ImportSource.BiliRoaming -> {
+                        addView(titleText(getString(R.string.settings_backup_source_bili_roaming)))
+                        addView(bodyText(getString(
+                            R.string.settings_backup_bili_roaming_summary,
+                            source.matchedKeys,
+                            source.skippedKeys
+                        )).withTopMargin(8))
+                        if (hasImportedSpeedConflict(plan)) {
+                            addView(bodyText(getString(R.string.settings_backup_bili_roaming_speed_conflict)).withTopMargin(8))
+                        }
+                        if (restorable.any {
+                                it.id == "home.recommend.title_filter.keywords" &&
+                                    (it.proposed as? SettingValue.Text)?.value?.isNotBlank() == true
+                            }
+                        ) {
+                            addView(bodyText(getString(R.string.settings_backup_bili_roaming_title_normalization)).withTopMargin(8))
+                        }
+                    }
+                }
             })
             content.addView(verticalSpace(12))
             content.addView(card().apply {
@@ -629,7 +655,9 @@ class SettingsBackupActivity : SkinnedActivity(),
                 }
             })
             addEntryGroup(content, R.string.settings_backup_group_restore, restorable, showChanges = true)
-            addEntryGroup(content, R.string.settings_backup_group_keep, keep, showChanges = false)
+            if (plan.source is ImportSource.Bil) {
+                addEntryGroup(content, R.string.settings_backup_group_keep, keep, showChanges = false)
+            }
             addEntryGroup(content, R.string.settings_backup_group_attention, attention, showChanges = true)
 
             content.addView(verticalSpace(14))
@@ -649,6 +677,15 @@ class SettingsBackupActivity : SkinnedActivity(),
             }
             content.addView(buttons)
         }
+    }
+
+    private fun hasImportedSpeedConflict(plan: ImportPlan): Boolean {
+        val default = plan.entries.firstOrNull { it.id == SettingsCatalog.ID_PLAYER_DEFAULT_SPEED } ?: return false
+        val menu = plan.entries.firstOrNull { it.id == SettingsCatalog.ID_PLAYER_SPEED_MENU } ?: return false
+        if (!default.willWrite && !menu.willWrite) return false
+        val percent = (if (default.willWrite) default.proposed else default.current?.value) as? SettingValue.IntValue
+        val options = (if (menu.willWrite) menu.proposed else menu.current?.value) as? SettingValue.Text
+        return percent != null && options != null && PlayerSpeedConfig.conflictsWithDefaultSpeed(percent.value, options.value)
     }
 
     /**
