@@ -29,6 +29,11 @@ class UserTermsPolicyAndStoreTest {
     }
 
     @Test
+    fun roamingBackupGuideRequiresFirstCompletedAuthorization() {
+        TermsMirrorFlushAndPublicationAuthorityCases().verifyRoamingBackupGuide()
+    }
+
+    @Test
     fun publicationAuthorityStoreSeparatesTransientFromPersistentFaults() {
         TermsMirrorFlushAndPublicationAuthorityCases().`publication authority store distinguishes direct boot transient faults from persistent faults`()
     }
@@ -737,6 +742,34 @@ private class TermsMirrorFlushAndPublicationAuthorityCases {
         } finally {
             PublicationAuthorityStore.resetFaultStateForTest()
         }
+    }
+
+    fun verifyRoamingBackupGuide() {
+        val prefs = InMemoryPrefs(mutableMapOf())
+        val context = object : ContextWrapper(null) {
+            override fun getApplicationContext(): Context = this
+            override fun getPackageName(): String = "test.terms"
+            override fun getSharedPreferences(name: String, mode: Int): SharedPreferences = prefs.instance
+        }
+
+        assertEquals(UserTermsDecision.UNDECIDED, UserTermsConsentStore.readOrInitialize(context))
+        assertFalse(UserTermsConsentStore.shouldShowRoamingBackupGuide(context))
+        val pending = requireNotNull(UserTermsConsentStore.beginPendingAcceptance(context)?.pendingAcceptance)
+        assertFalse(UserTermsConsentStore.shouldShowRoamingBackupGuide(context))
+        assertEquals(UserTermsPendingCompletion.STALE,
+            UserTermsConsentStore.completePendingAcceptance(context, pending.revision + 1))
+        assertFalse(UserTermsConsentStore.shouldShowRoamingBackupGuide(context))
+        assertEquals(UserTermsPendingCompletion.COMPLETED,
+            UserTermsConsentStore.completePendingAcceptance(context, pending.revision))
+        assertTrue(UserTermsConsentStore.shouldShowRoamingBackupGuide(context))
+        UserTermsConsentStore.recordRoamingBackupGuideShown(context)
+        assertEquals(UserTermsDecision.ACCEPTED, UserTermsConsentStore.readOrInitialize(context))
+        assertFalse(UserTermsConsentStore.shouldShowRoamingBackupGuide(context))
+
+        // 已经有授权记录的安装（包括升级）不会补登记首次提示。
+        prefs.values.clear()
+        assertTrue(UserTermsConsentStore.writeDecision(context, UserTermsDecision.ACCEPTED))
+        assertFalse(UserTermsConsentStore.shouldShowRoamingBackupGuide(context))
     }
 
     fun verifyMirrorCases() {

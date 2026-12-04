@@ -712,6 +712,9 @@
     <string name="settings_backup_import_title">从备份恢复</string>
     <string name="settings_backup_import_summary">支持 BIL 和哔哩漫游备份。选择文件后先预览，确认后再写入设置。</string>
     <string name="settings_backup_source_bili_roaming">哔哩漫游备份</string>
+    <string name="roaming_backup_guide_title">从哔哩漫游迁移设置</string>
+    <string name="roaming_backup_guide_body">在哔哩漫游导出 biliroaming.xml，再到「设置备份与恢复」选择该文件。预览匹配的设置，确认后即可导入。</string>
+    <string name="roaming_backup_guide_open">打开设置备份与恢复</string>
     <string name="settings_backup_bili_roaming_summary">漫游备份记录中有 %1$d 条找到对应设置，跳过 %2$d 条。多选设置只导入双方共有的选项。</string>
     <string name="settings_backup_bili_roaming_speed_conflict">启用默认播放倍速时，自定义倍速菜单暂停生效。</string>
     <string name="settings_backup_bili_roaming_title_normalization">BIL 匹配标题关键词时会统一大小写和全半角。</string>

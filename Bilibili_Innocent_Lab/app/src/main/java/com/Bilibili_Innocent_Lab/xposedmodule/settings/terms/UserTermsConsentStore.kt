@@ -75,6 +75,7 @@ internal object UserTermsConsentStore {
     internal const val KEY_PENDING_REVISION = "pending_revision"
     internal const val KEY_PENDING_PREVIOUS_DECISION = "pending_previous_decision"
     private const val LEGACY_PREFS_ALIVE_KEY = "prefs_alive_ts"
+    private const val KEY_ROAMING_BACKUP_GUIDE_PENDING = "roaming_backup_guide_pending"
     private val lock = Any()
     internal const val KEY_CONSENT_REVISION = "consent_revision"
     internal fun <T> withAuthorityLock(action: () -> T): T = synchronized(lock, action)
@@ -147,12 +148,28 @@ internal object UserTermsConsentStore {
             packageInfo = readPackageInfo(appContext),
             prefsAliveTimestamp = readLegacyPrefsAliveTimestamp(appContext)
         )
-        val resolved = if (persistDecision(preferences, initial)) {
-            initial
-        } else {
-            UserTermsDecision.UNDECIDED
-        }
+        // 初始化条款记录时登记首次使用提示，让待授权重启也能恢复该提示。
+        val initialized = persistDecision(
+            preferences, initial, armRoamingBackupGuide = initial == UserTermsDecision.UNDECIDED
+        )
+        val resolved = if (initialized) initial else UserTermsDecision.UNDECIDED
         UserTermsConsentState(resolved, consentRevision = preferences.getLong(KEY_CONSENT_REVISION, 0L))
+    }
+
+    fun shouldShowRoamingBackupGuide(context: Context): Boolean = synchronized(lock) {
+        val preferences = openPreferences(context.applicationContext ?: context) ?: return@synchronized false
+        runCatching {
+            preferences.getBoolean(KEY_ROAMING_BACKUP_GUIDE_PENDING, false) &&
+                preferences.getInt(KEY_TERMS_VERSION, -1) == CURRENT_TERMS_VERSION &&
+                preferences.getString(KEY_DECISION, null) == UserTermsDecision.ACCEPTED.name
+        }.getOrDefault(false)
+    }
+
+    fun recordRoamingBackupGuideShown(context: Context) {
+        synchronized(lock) {
+            openPreferences(context.applicationContext ?: context)?.edit()
+                ?.putBoolean(KEY_ROAMING_BACKUP_GUIDE_PENDING, false)?.apply()
+        }
     }
 
     /**
@@ -316,10 +333,14 @@ internal object UserTermsConsentStore {
     private fun persistDecision(
         preferences: SharedPreferences,
         decision: UserTermsDecision,
-        keepRevision: Long? = null
+        keepRevision: Long? = null,
+        armRoamingBackupGuide: Boolean = false
     ): Boolean = runCatching {
-        val keys = listOf(KEY_DECISION, KEY_TERMS_VERSION, KEY_PENDING_ACCEPTANCE,
-            KEY_PENDING_TERMS_VERSION, KEY_PENDING_REVISION, KEY_PENDING_PREVIOUS_DECISION, KEY_CONSENT_REVISION)
+        val keys = buildList {
+            addAll(listOf(KEY_DECISION, KEY_TERMS_VERSION, KEY_PENDING_ACCEPTANCE,
+                KEY_PENDING_TERMS_VERSION, KEY_PENDING_REVISION, KEY_PENDING_PREVIOUS_DECISION, KEY_CONSENT_REVISION))
+            if (armRoamingBackupGuide) add(KEY_ROAMING_BACKUP_GUIDE_PENDING)
+        }
         val before = preferences.all.filterKeys { it in keys }
         val previous = (before[KEY_CONSENT_REVISION] as? Long)?.coerceAtLeast(0L) ?: 0L
         check(previous < Long.MAX_VALUE || keepRevision == previous)
@@ -329,7 +350,9 @@ internal object UserTermsConsentStore {
             .putInt(KEY_TERMS_VERSION, CURRENT_TERMS_VERSION)
             .putLong(KEY_CONSENT_REVISION, revision)
             .remove(KEY_PENDING_ACCEPTANCE).remove(KEY_PENDING_TERMS_VERSION)
-            .remove(KEY_PENDING_REVISION).remove(KEY_PENDING_PREVIOUS_DECISION).commit()
+            .remove(KEY_PENDING_REVISION).remove(KEY_PENDING_PREVIOUS_DECISION)
+            .apply { if (armRoamingBackupGuide) putBoolean(KEY_ROAMING_BACKUP_GUIDE_PENDING, true) }
+            .commit()
         if (!saved) {
             com.Bilibili_Innocent_Lab.xposedmodule.settings.remote.PublicationAuthorityStore.stopGrants()
             // commit 失败时 Android 的内存映像仍可能已改变，不能据此放行。

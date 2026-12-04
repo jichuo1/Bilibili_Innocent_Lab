@@ -266,7 +266,7 @@ class MainActivity : SkinnedActivity() {
         }
     }
 
-    private fun scheduleNPatchSetup() {
+    private fun scheduleStartupGuides() {
         window.decorView.post {
             if (!userTermsDecision.isAuthorized || isFinishing || isDestroyed || !hasWindowFocus() ||
                 !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) || pendingNoRootRelaunch ||
@@ -275,10 +275,13 @@ class MainActivity : SkinnedActivity() {
                 com.Bilibili_Innocent_Lab.xposedmodule.runtime.RoamingSettingsLauncher.EXTRA_MODULE_SETUP, false) == true
             val first = prefs().getInt("npatch_setup_seen", 0) < 1 &&
                 com.Bilibili_Innocent_Lab.xposedmodule.runtime.noroot.NPatchRuntimeProfiles.read(this).markerPresent
-            if (!requested && !first) return@post
-            intent?.removeExtra(com.Bilibili_Innocent_Lab.xposedmodule.runtime.RoamingSettingsLauncher.EXTRA_MODULE_SETUP)
-            prefs().edit { putInt("npatch_setup_seen", 1) }
-            showNPatchSetupDialog()
+            if (requested || first) {
+                intent?.removeExtra(com.Bilibili_Innocent_Lab.xposedmodule.runtime.RoamingSettingsLauncher.EXTRA_MODULE_SETUP)
+                prefs().edit { putInt("npatch_setup_seen", 1) }
+                showNPatchSetupDialog()
+            } else if (UserTermsConsentStore.shouldShowRoamingBackupGuide(applicationContext)) {
+                showRoamingBackupGuide()
+            }
         }
     }
 
@@ -2071,7 +2074,7 @@ class MainActivity : SkinnedActivity() {
         settingsHome?.onPrewarmWindowFocusChanged(hasFocus)
         if (hasFocus) {
             scheduleNoRootRelaunch()
-            scheduleNPatchSetup()
+            scheduleStartupGuides()
             scheduleReleaseHighlights()
         }
     }
@@ -3167,7 +3170,7 @@ class MainActivity : SkinnedActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        scheduleNPatchSetup()
+        scheduleStartupGuides()
     }
 
     override fun onStart() {
@@ -3227,7 +3230,7 @@ class MainActivity : SkinnedActivity() {
         refreshNoRootProbe()
         renderNoRootUi()
         synchronizeNoRootSupportIfEnabled()
-        scheduleNPatchSetup()
+        scheduleStartupGuides()
         scheduleReleaseHighlights()
         updateUiHandler.removeCallbacks(prewarmPluginManagerWhenIdle)
         updateUiHandler.postDelayed(prewarmPluginManagerWhenIdle, 600L)
@@ -3633,15 +3636,20 @@ class MainActivity : SkinnedActivity() {
         scrollView.postInvalidateOnAnimation()
     }
 
-    internal fun launchSettingsBackup() {
-        val card = settingsBackupEntryView
-        val title = settingsBackupEntryTitleView
-        val sourceWindow = findViewById<View>(Android_R.id.content)
-        if (card != null && title != null) {
-            SettingsBackupTransitionOriginRegistry.register(card, title, sourceWindow)
-        }
+    internal fun launchSettingsBackup() = launchSettingsBackup(useEntryTransition = true)
+
+    internal fun launchSettingsBackup(useEntryTransition: Boolean) {
         val launchIntent = Intent(this, classOf<SettingsBackupActivity>())
-        SettingsBackupTransitionOriginRegistry.snapshot()?.putInto(launchIntent)
+        val card = settingsBackupEntryView
+        if (useEntryTransition) {
+            val title = settingsBackupEntryTitleView
+            if (card != null && title != null) {
+                SettingsBackupTransitionOriginRegistry.register(card, title, findViewById(Android_R.id.content))
+            }
+            SettingsBackupTransitionOriginRegistry.snapshot()?.putInto(launchIntent)
+        } else {
+            SettingsBackupTransitionOriginRegistry.clear(card)
+        }
         settingsBackupLauncher.launch(launchIntent)
         suppressLegacyActivityTransition()
     }

@@ -108,7 +108,7 @@ class SkinSurfaceAndMaterialWiringContractTest {
                 }
             }
         }
-        assertEquals(65, dialogs)
+        assertEquals(66, dialogs)
 
         assertTrue(
             SettingsUiSource.function("showSettingsFavoritesDialog")

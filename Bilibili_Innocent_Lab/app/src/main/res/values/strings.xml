@@ -712,6 +712,9 @@
     <string name="settings_backup_import_title">Restore from backup</string>
     <string name="settings_backup_import_summary">Choose a BIL or BiliRoaming backup file to preview the settings. Changes are applied when you confirm.</string>
     <string name="settings_backup_source_bili_roaming">BiliRoaming backup</string>
+    <string name="roaming_backup_guide_title">Move settings from BiliRoaming</string>
+    <string name="roaming_backup_guide_body">Export biliroaming.xml in BiliRoaming, then select it in Settings Backup &amp; Restore. Review the matched settings before confirming the import.</string>
+    <string name="roaming_backup_guide_open">Open backup &amp; restore</string>
     <string name="settings_backup_bili_roaming_summary">Source records with a match: %1$d. Skipped records: %2$d. Multi-select settings import only shared options.</string>
     <string name="settings_backup_bili_roaming_speed_conflict">The custom speed menu is inactive while a default playback speed is enabled.</string>
     <string name="settings_backup_bili_roaming_title_normalization">BIL matches title keywords without regard to case or character width.</string>
