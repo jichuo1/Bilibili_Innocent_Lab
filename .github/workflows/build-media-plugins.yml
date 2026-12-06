@@ -296,9 +296,9 @@ jobs:
               "com.bilab.plugin.comment.classifier": {
                   "displayNameZh": "AI 评论分类器运行时（OjinjinNet + MeguvizCAC）",
                   "displayNameZhHant": "AI 評論分類器執行環境（OjinjinNet + MeguvizCAC）",
-                  "summary": "Unified ONNX Runtime native runtime & WordPiece/ByteFallback tokenizers supporting on-demand OjinjinNet v1.5, MeguvizCAC v0.3/v0.2, and custom local ONNX models.",
-                  "summaryZh": "提供精简版 ONNX Runtime 原生推理运行时与统一分词/双图早退引擎，零权重打包，支持按需下载 OjinjinNet v1.5、MeguvizCAC v0.3/v0.2 与自定义本地模型。",
-                  "summaryZhHant": "提供精簡版 ONNX Runtime 原生推論執行環境與統一分詞/雙圖早退引擎，零權重打包，支援按需下載 OjinjinNet v1.5、MeguvizCAC v0.3/v0.2 與自訂本機模型。",
+                  "summary": "Unified ONNX Runtime native runtime & tokenizers supporting on-demand OjinjinNet, MeguvizCAC, and custom local ONNX models.",
+                  "summaryZh": "提供精简版 ONNX Runtime 原生推理运行时与统一分词/级联推理引擎，零权重打包，支持按需下载 OjinjinNet、MeguvizCAC 与自定义本地模型。",
+                  "summaryZhHant": "提供精簡版 ONNX Runtime 原生推論執行環境與統一分詞/級聯推論引擎，零權重打包，支援按需下載 OjinjinNet、MeguvizCAC 與自訂本機模型。",
               },
               "com.bilab.plugin.sponsorblock": {
                   "displayNameZh": "商单片段跳过（SponsorBlock）",
