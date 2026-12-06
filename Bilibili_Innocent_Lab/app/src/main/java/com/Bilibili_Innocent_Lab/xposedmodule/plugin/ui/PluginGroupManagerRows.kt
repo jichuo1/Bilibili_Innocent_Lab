@@ -145,7 +145,8 @@ internal object PluginGroupManagerRows {
                 chevron = chevron,
                 density = density,
                 cornerRadiusDp = cornerRadiusDp,
-                notifyPositionChanged = host::notifyPreparedSkinPositionChanged
+                notifyPositionChanged = host::notifyPreparedSkinPositionChanged,
+                recoil = true
             )
             addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
                 override fun onViewAttachedToWindow(view: View) = Unit

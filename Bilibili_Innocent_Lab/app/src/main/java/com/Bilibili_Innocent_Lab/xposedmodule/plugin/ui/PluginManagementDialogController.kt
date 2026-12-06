@@ -1836,7 +1836,8 @@ internal object PluginManagementDialogController {
             chevron = chevron,
             density = density,
             cornerRadiusDp = 15f,
-            notifyPositionChanged = host::notifyPreparedSkinPositionChanged
+            notifyPositionChanged = host::notifyPreparedSkinPositionChanged,
+            recoil = true
         )
         expansion.setExpanded(expanded, false)
         section.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {

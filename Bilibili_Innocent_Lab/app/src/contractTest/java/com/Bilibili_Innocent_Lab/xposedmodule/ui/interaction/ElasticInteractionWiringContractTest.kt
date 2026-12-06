@@ -268,9 +268,21 @@ class ElasticInteractionWiringContractTest {
 
         val groupPage = SourceContract.read("plugin/ui/PluginGroupManagementPage.kt")
         assertTrue("Group reorder must use LumenReorderCallback", groupPage.contains("LumenReorderCallback("))
+        assertTrue("Group reorder must wire ReorderDepthMotion into LumenReorderCallback", groupPage.contains("ReorderDepthMotion()"))
+        assertTrue("Group reorder must implement ReorderMotion hooks", groupPage.contains("object : ReorderMotion"))
+        assertTrue("Group reorder must cancel depth motion on recycled holders", groupPage.contains("reorderMotion.cancel(holder.itemView)"))
         assertTrue("Group reorder handle must support direct drag start", groupPage.contains("dragHelper.startDrag(this)"))
         assertTrue("Group reorder must fold own members for smooth neighbor yielding", groupPage.contains("foldMembersUnder("))
         assertTrue("Group reorder must align moveDuration with favorites dialog", groupPage.contains("moveDuration = 240"))
         assertTrue("Group page ungrouped header must support passive elastic drag and glow", groupPage.contains("enablePassiveElasticCard(rowView, radius)"))
+
+        val favoritesDialog = SourceContract.read("ui/activity/SettingsFavoritesDialogs.kt")
+        assertTrue("Favorites reorder must use ReorderDepthMotion", favoritesDialog.contains("ReorderDepthMotion()"))
+        assertTrue("Favorites reorder must lift with LumenReorderCallback.liftScale", favoritesDialog.contains("LumenReorderCallback.liftScale("))
+        assertTrue("Favorites reorder must trigger drop recoil on clearView", favoritesDialog.contains("reorderMotion.drop(viewHolder.itemView)"))
+        assertTrue("Favorites reorder must cancel depth motion on recycled holders", favoritesDialog.contains("onRecycleRow(holder.itemView)"))
+
+        assertTrue("ModalPresenter must wire LumenRecoil for anchored and bubble return landings", modalPresenter.contains("LumenRecoil.start("))
+        assertTrue("ModalPresenter must cancel prior recoil when reopening from an anchor", modalPresenter.contains("morphAnchor?.let(LumenRecoil::cancel)"))
     }
 }

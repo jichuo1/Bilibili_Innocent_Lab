@@ -3162,7 +3162,8 @@ class MainActivity : SkinnedActivity() {
                 content = contentGroup,
                 chevron = chevron,
                 density = resources.displayMetrics.density,
-                notifyPositionChanged = ::notifyPreparedSkinPositionChanged
+                notifyPositionChanged = ::notifyPreparedSkinPositionChanged,
+                recoil = true
             )
         }
         controller.setExpanded(expanded, animate = animate)

@@ -133,11 +133,23 @@ class SettingsExpansionAndCategoryContractTest {
         assertTrue(decode.contains("settingsExpansionState.snapshot().keys"))
         assertTrue(decode.contains("as? Boolean"))
 
-        // 本地 MainActivity.animateSecondarySection 必须委托给 SectionExpansionController 并接入 Liquid 位移通知。
+        // 本地 MainActivity.animateSecondarySection 必须委托给 SectionExpansionController 并接入 Liquid 位移通知与回弹。
         assertTrue("animateSecondarySection 必须委托 SectionExpansionController",
             animateSection.contains("SectionExpansionController"))
         assertTrue("controller 必须吃到 Liquid 位移通知入口",
             animateSection.contains("notifyPreparedSkinPositionChanged"))
+        assertTrue("animateSecondarySection 必须开启手风琴落地回弹",
+            animateSection.contains("recoil = true"))
+        for (path in listOf(
+            "ui/activity/SettingsBackupActivity.kt",
+            "plugin/ui/PluginGroupManagerRows.kt",
+            "plugin/ui/PluginManagementDialogController.kt"
+        )) {
+            val sectionSource = com.Bilibili_Innocent_Lab.xposedmodule.contract.SourceContract.read(path)
+                .after("SectionExpansionController(")
+                .before(")")
+            assertTrue("$path 的 SectionExpansionController 必须开启落地回弹", sectionSource.contains("recoil = true"))
+        }
     }
 
     private fun declaredCategories(): List<Pair<String, String>> {

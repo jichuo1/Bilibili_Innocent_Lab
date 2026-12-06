@@ -8,7 +8,8 @@ import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import com.lumen.coacervation.engine.motion.LumenEasing
+import com.lumen.coacervation.engine.controls.LumenReorderCallback
+import com.lumen.coacervation.engine.motion.reorder.ReorderDepthMotion
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -25,9 +26,6 @@ import com.Bilibili_Innocent_Lab.xposedmodule.R
 import io.github.jichuo1.meguviz.android.extensions.textColor
 import io.github.jichuo1.meguviz.android.extensions.textToString
 import kotlin.math.hypot
-
-/** 拖拽拾起/放下的缓出曲线：快起缓落，落位末尾是减速而不是匀速急停。 */
-private val SETTLE_EASE = LumenEasing.emphasizedDecelerate()
 
 /** 拖拽落位滑行：最短 220ms，随距离每像素 +0.16ms，封顶 420ms。 */
 private const val DROP_SETTLE_MIN_MS = 220L
@@ -122,13 +120,15 @@ internal fun MainActivity.showSettingsFavoritesDialog(anchor: View? = null) {
     // Move；搜索过滤下语义不直观，直接禁用拖拽。
     var dragging = false
     var draggedId: String? = null
+    val reorderMotion = ReorderDepthMotion()
     val adapter = FavoritesRowAdapter(
         host = this,
         onToggle = { id, checked ->
             submit(if (checked) SettingsFavoritesRepository.Edit.Add(id)
                 else SettingsFavoritesRepository.Edit.Remove(id))
         },
-        styleRow = { styleHomeControls(it) }
+        styleRow = { styleHomeControls(it) },
+        onRecycleRow = { reorderMotion.cancel(it) }
     )
     val list = RecyclerView(this).apply {
         layoutManager = LinearLayoutManager(context)
@@ -172,11 +172,10 @@ internal fun MainActivity.showSettingsFavoritesDialog(anchor: View? = null) {
                 dragging = true
                 draggedId = (adapter.itemAt(viewHolder.bindingAdapterPosition)
                     as? FavoriteRowItem.Row)?.id
-                viewHolder.itemView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                LumenAnimator.property(viewHolder.itemView)
-                    .scaleX(1.03f).scaleY(1.03f).alpha(0.9f)
-                    .setInterpolator(SETTLE_EASE)
-                    .setDuration(140).start()
+                val view = viewHolder.itemView
+                view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                val lift = LumenReorderCallback.liftScale(maxOf(view.width, view.height), view.resources.displayMetrics.density)
+                reorderMotion.lift(view, lift)
             }
         }
 
@@ -201,10 +200,7 @@ internal fun MainActivity.showSettingsFavoritesDialog(anchor: View? = null) {
 
         override fun clearView(recyclerView: RecyclerView, viewHolder: RecyclerView.ViewHolder) {
             super.clearView(recyclerView, viewHolder)
-            LumenAnimator.property(viewHolder.itemView)
-                .scaleX(1f).scaleY(1f).alpha(1f)
-                .setInterpolator(SETTLE_EASE)
-                .setDuration(220).start()
+            reorderMotion.drop(viewHolder.itemView)
             dragging = false
             val id = draggedId
             draggedId = null
@@ -265,6 +261,12 @@ internal fun MainActivity.showSettingsFavoritesDialog(anchor: View? = null) {
     // 弹窗必须给显式宽度：WRAP_CONTENT 容器会让列表和行全部拿到 AT_MOST 规格，
     // 每行收缩成自己的内容宽，把手跟随文字长度漂移（真机实证四行宽 992/840/802/728）。
     // 显式宽度使容器走 EXACTLY，行满宽、把手统一钉右缘（UpdateDialogs 同公式）。
+    list.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+        override fun onViewAttachedToWindow(view: View) = Unit
+        override fun onViewDetachedFromWindow(view: View) {
+            for (index in 0 until list.childCount) reorderMotion.cancel(list.getChildAt(index))
+        }
+    })
     val width = modalPreferredWidth(440)
     presentSizedModalDialog(dialog, container, width, anchor)
 }
@@ -306,7 +308,8 @@ private class FavoritesRowDiff(
 private class FavoritesRowAdapter(
     private val host: MainActivity,
     private val onToggle: (String, Boolean) -> Unit,
-    private val styleRow: (View) -> Unit
+    private val styleRow: (View) -> Unit,
+    private val onRecycleRow: (View) -> Unit
 ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
     private var items = listOf<FavoriteRowItem>()
 
@@ -391,6 +394,11 @@ private class FavoritesRowAdapter(
         position: Int,
         payloads: MutableList<Any>
     ) = bind(holder, position, animate = payloads.isNotEmpty())
+
+    override fun onViewRecycled(holder: RecyclerView.ViewHolder) {
+        onRecycleRow(holder.itemView)
+        super.onViewRecycled(holder)
+    }
 
     private fun bind(holder: RecyclerView.ViewHolder, position: Int, animate: Boolean) {
         when (val item = items[position]) {

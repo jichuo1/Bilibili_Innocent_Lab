@@ -750,7 +750,8 @@ class SettingsBackupActivity : SkinnedActivity(),
             chevron = chevron,
             density = resources.displayMetrics.density,
             cornerRadiusDp = 15f,
-            notifyPositionChanged = ::notifyPreparedSkinPositionChanged
+            notifyPositionChanged = ::notifyPreparedSkinPositionChanged,
+            recoil = true
         )
         sectionExpansionControllers[body] = controller
         header.setOnClickListener {

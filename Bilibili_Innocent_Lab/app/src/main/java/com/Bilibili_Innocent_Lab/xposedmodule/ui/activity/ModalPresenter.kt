@@ -11,6 +11,8 @@ import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
+import android.os.SystemClock
+import android.provider.Settings
 import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
@@ -37,7 +39,13 @@ import com.Bilibili_Innocent_Lab.xposedmodule.ui.theme.MonetColors
 import com.lumen.coacervation.engine.liquid.LiquidStretchViewport
 import com.lumen.coacervation.engine.motion.LumenAnimator
 import com.lumen.coacervation.engine.motion.LumenEasing
+import com.lumen.coacervation.engine.motion.LumenRecoil
+import com.lumen.coacervation.engine.motion.RecoilSession
+import com.lumen.coacervation.engine.motion.ReturnRecoilEdges
+import com.lumen.coacervation.engine.motion.ReturnRecoilLanding
 import com.lumen.coacervation.engine.motion.modal.LumenPanelScroll
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.exp
 import io.github.jichuo1.meguviz.android.extensions.AndroidVersion
 import io.github.jichuo1.meguviz.android.extensions.firstChildOrNull
 import io.github.jichuo1.meguviz.android.window.InsetsSlot
@@ -321,6 +329,7 @@ internal object ModalPresenter {
         installScrollStretch: ((View) -> View?)? = null
     ) {
         activity.clearPreparedElasticInteractions()
+        morphAnchor?.let(LumenRecoil::cancel)
         container.tag = ElasticInteractionController.CONTAINER_TAG
         val density = activity.resources.displayMetrics.density
         val scrim = createScrimView(activity, activity.monetColors)
@@ -397,42 +406,90 @@ internal object ModalPresenter {
         val coveredParent = if (cover != null) generateSequence(morphAnchor) { it.parent as? View }
             .filterIsInstance<ModalCardRoot>().firstOrNull() else null
         val parentAlpha = coveredParent?.alpha ?: 1f
-        val morphController = morphLayer?.let { layer ->
-            val titleMotion = ModalTitleMotion.create(morphAnchor, (container as? ViewGroup)?.firstChildOrNull<NativeTextView>(), root)
+        val lastMorphGeometry = AtomicReference<IconAnchoredMotionGeometry?>(null)
+        val centeredClosingOrPredictive = AtomicBoolean(false)
+        val titleView = (container as? ViewGroup)?.firstChildOrNull<NativeTextView>()
+        val titleMotion = morphLayer?.let { layer ->
+            ModalTitleMotion.create(morphAnchor, titleView, root)
                 ?.also { title ->
                     title.elevation = layer.elevation + 1f
                     root.addView(title, NativeFrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
                 }
+        }
+        val returnRecoil = if (morphLayer != null && morphAnchor != null) {
+            ModalReturnRecoil(
+                anchor = morphAnchor,
+                titleView = titleView.takeIf { titleMotion != null },
+                titleMotion = titleMotion,
+                isAlive = {
+                    !activity.isFinishing && !activity.isDestroyed &&
+                        dialog.isShowing && dialog.window?.decorView?.isAttachedToWindow == true
+                },
+                onPositionChanged = notifyPositionChanged
+            )
+        } else null
+        val morphController = morphLayer?.let { layer ->
             IconAnchoredMotionController(
                 layer = layer,
                 content = container,
                 surfaceDrawable = modalBackground,
                 resolveGeometry = {
                     anchorOnScreen()?.let { resolveIconAnchoredGeometry(layer, container, it, density) }
+                        ?.also { lastMorphGeometry.set(it) }
                 },
                 titleMotion = titleMotion,
                 onFrame = { progress ->
                     scrim.alpha = progress * scrimScale
                     backdropBlur?.apply(progress)
                     coveredParent?.alpha = parentAlpha * IconAnchoredMotionSpec.coveredParentAlpha(progress)
+                    if (centeredClosingOrPredictive.get()) {
+                        lastMorphGeometry.get()?.let { g ->
+                            returnRecoil?.sample(g.collapsedBounds, g.expandedBounds, progress, preContact = true)
+                        }
+                    }
                 },
                 onContentMoved = notifyPositionChanged,
                 onClosed = {
+                    centeredClosingOrPredictive.set(false)
+                    lastMorphGeometry.get()?.let { g -> returnRecoil?.release(g.collapsedBounds, g.expandedBounds) }
                     activity.dismissAfterFinalFrame(dialog) { pendingClose.getAndSet(null)?.invoke() }
                 }
             )
         }
+        val recoilLayoutListener = if (returnRecoil != null) {
+            View.OnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+                val hadLayout = oldRight > oldLeft && oldBottom > oldTop
+                if (hadLayout && (left != oldLeft || top != oldTop || right != oldRight || bottom != oldBottom)) {
+                    returnRecoil.invalidate()
+                }
+            }.also {
+                root.addOnLayoutChangeListener(it)
+                container.addOnLayoutChangeListener(it)
+            }
+        } else null
         if (morphLayer != null && morphController != null) {
             morphLayer.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
                 val hadLayout = oldRight > oldLeft && oldBottom > oldTop
                 val resized = right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop
-                if (hadLayout && resized && !morphController.isExpanded) morphController.handleWindowSizeChange()
+                if (hadLayout && resized && !morphController.isExpanded) {
+                    returnRecoil?.invalidate()
+                    morphController.handleWindowSizeChange()
+                }
             }
             val controllerRef = WeakReference(morphController)
             val pendingRef = WeakReference(pendingClose)
+            val recoilRef = WeakReference(returnRecoil)
             registerAnchoredCloser(dialog) { interactive, after ->
                 val controller = controllerRef.get() ?: return@registerAnchoredCloser false
-                if (!controller.isClosing) pendingRef.get()?.set(after)
+                if (!controller.isClosing) {
+                    pendingRef.get()?.set(after)
+                    if (!interactive) {
+                        lastMorphGeometry.get()?.let { g ->
+                            recoilRef.get()?.arm(g.collapsedBounds, g.expandedBounds, controller.expansion)
+                        }
+                    }
+                    centeredClosingOrPredictive.set(true)
+                }
                 controller.requestClose(interactive)
             }
         }
@@ -448,7 +505,14 @@ internal object ModalPresenter {
                 onStarted = {
                     if (!dismissRequested && container.isEnabled) {
                         predictiveAnchored = morphController?.beginPredictiveBack() == true
-                        if (!predictiveAnchored && !container.hasTransientState()) LumenAnimator.property(container).cancel()
+                        if (predictiveAnchored) {
+                            centeredClosingOrPredictive.set(true)
+                            lastMorphGeometry.get()?.let { g ->
+                                returnRecoil?.arm(g.collapsedBounds, g.expandedBounds, morphController?.expansion ?: 1f)
+                            }
+                        } else if (!container.hasTransientState()) {
+                            LumenAnimator.property(container).cancel()
+                        }
                     }
                 },
                 onProgressed = { progress ->
@@ -464,6 +528,8 @@ internal object ModalPresenter {
                 },
                 onCancelled = {
                     if (!dismissRequested && container.isEnabled && predictiveAnchored) {
+                        centeredClosingOrPredictive.set(false)
+                        returnRecoil?.invalidate()
                         morphController?.cancelPredictiveBack()
                     } else if (!dismissRequested && container.isEnabled && !container.hasTransientState()) {
                         LumenAnimator.property(container)
@@ -499,6 +565,11 @@ internal object ModalPresenter {
         fun cleanup() {
             if (cleanedUp) return
             cleanedUp = true
+            recoilLayoutListener?.let {
+                root.removeOnLayoutChangeListener(it)
+                container.removeOnLayoutChangeListener(it)
+            }
+            returnRecoil?.invalidate()
             closeInsets()
             morphController?.cancelMotion()
             disposeElasticInteraction()
@@ -785,6 +856,7 @@ internal fun MainActivity.presentSizedModalDialog(
     onDismissed: (() -> Unit)? = null
 ) {
     clearModalElasticInteractions()
+    morphAnchor?.let(LumenRecoil::cancel)
     container.tag = ElasticInteractionController.CONTAINER_TAG
     val coveredParent = activeConfirmDialog?.takeIf {
         it.isShowing && coverBounds?.isValid == true && anchorStyle == MainActivity.AnchorStyle.CONTAINER
@@ -958,6 +1030,7 @@ internal fun MainActivity.presentSizedModalDialog(
     } ?: false
     var currentBubblePlacement = bubblePlacement
     var bubbleAnchor = anchorBounds
+    val bubbleAnchorRef = AtomicReference(anchorBounds)
     fun notifyExpanded() {
         if (dialog.isShowing && !isFinishing && !isDestroyed) onExpanded()
     }
@@ -976,27 +1049,11 @@ internal fun MainActivity.presentSizedModalDialog(
         density = density
     )
     scrim?.let { ModalPresenter.registerScrim(dialog, it) }
-    val bubbleController = if (bubbleLayer != null) {
-        BubbleMotionController(
-            layer = bubbleLayer,
-            onFrame = { progress ->
-                backdropBlur?.apply(progress)
-                scrim?.alpha = progress
-                coveredContent?.alpha = IconAnchoredMotionSpec.coveredParentAlpha(progress)
-            },
-            onExpanded = ::notifyExpanded,
-            onContentMoved = { notifyModalSkinPositionChanged() },
-            onClosed = {
-                dismissAfterFinalFrame(dialog) {
-                    (pendingAnchoredAfterClose.getAndSet(null) ?: onBackDismiss).invoke()
-                }
-            }
-        )
-    } else {
-        null
-    }
+    val sizedClosingOrPredictive = AtomicBoolean(false)
+    val lastSizedMorphGeometry = AtomicReference<IconAnchoredMotionGeometry?>(null)
+    val titleView = container.firstChildOrNull<NativeTextView>()
     val titleMotion = if (morphLayer != null) {
-        ModalTitleMotion.create(morphAnchor, container.firstChildOrNull<NativeTextView>(), root)
+        ModalTitleMotion.create(morphAnchor, titleView, root)
             ?.also { title ->
                 title.elevation = morphLayer.elevation + 1f
                 root.addView(
@@ -1008,6 +1065,50 @@ internal fun MainActivity.presentSizedModalDialog(
                 )
             }
     } else null
+    val returnRecoil = if ((bubbleLayer != null || morphLayer != null) && morphAnchor != null) {
+        ModalReturnRecoil(
+            anchor = morphAnchor,
+            titleView = titleView.takeIf { titleMotion != null },
+            titleMotion = titleMotion,
+            isAlive = {
+                !isFinishing && !isDestroyed &&
+                    dialog.isShowing && dialog.window?.decorView?.isAttachedToWindow == true
+            },
+            onPositionChanged = ::notifyModalSkinPositionChanged
+        )
+    } else null
+    val bubbleController = if (bubbleLayer != null) {
+        BubbleMotionController(
+            layer = bubbleLayer,
+            onFrame = { progress ->
+                backdropBlur?.apply(progress)
+                scrim?.alpha = progress
+                coveredContent?.alpha = IconAnchoredMotionSpec.coveredParentAlpha(progress)
+                if (sizedClosingOrPredictive.get()) {
+                    val anchorRect = bubbleAnchorRef.get()
+                    val cardRect = localViewBounds(container)
+                    if (anchorRect != null && cardRect != null) {
+                        returnRecoil?.sample(anchorRect, cardRect, progress, preContact = false)
+                    }
+                }
+            },
+            onExpanded = ::notifyExpanded,
+            onContentMoved = { notifyModalSkinPositionChanged() },
+            onClosed = {
+                sizedClosingOrPredictive.set(false)
+                val anchorRect = bubbleAnchorRef.get()
+                val cardRect = localViewBounds(container)
+                if (anchorRect != null && cardRect != null) {
+                    returnRecoil?.release(anchorRect, cardRect)
+                }
+                dismissAfterFinalFrame(dialog) {
+                    (pendingAnchoredAfterClose.getAndSet(null) ?: onBackDismiss).invoke()
+                }
+            }
+        )
+    } else {
+        null
+    }
     val morphController = if (morphLayer != null) {
         container.scaleX = 1f
         container.scaleY = 1f
@@ -1018,7 +1119,7 @@ internal fun MainActivity.presentSizedModalDialog(
             resolveGeometry = {
                 resolveAnchorOnScreen()?.let { currentAnchor ->
                     resolveIconAnchoredGeometry(morphLayer, container, currentAnchor, density)
-                }
+                }?.also { lastSizedMorphGeometry.set(it) }
             },
             titleMotion = titleMotion,
             onFrame = { progress ->
@@ -1026,10 +1127,17 @@ internal fun MainActivity.presentSizedModalDialog(
                 scrim?.alpha = progress
                 coveredContent?.alpha = IconAnchoredMotionSpec.coveredParentAlpha(progress)
                 (coveredContent as? ModalCardRoot)?.excludeMotionSurface(morphLayer, morphLayer.alpha)
+                if (sizedClosingOrPredictive.get()) {
+                    lastSizedMorphGeometry.get()?.let { g ->
+                        returnRecoil?.sample(g.collapsedBounds, g.expandedBounds, progress, preContact = true)
+                    }
+                }
             },
             onExpanded = ::notifyExpanded,
             onContentMoved = { notifyModalSkinPositionChanged() },
             onClosed = {
+                sizedClosingOrPredictive.set(false)
+                lastSizedMorphGeometry.get()?.let { g -> returnRecoil?.release(g.collapsedBounds, g.expandedBounds) }
                 dismissAfterFinalFrame(dialog) {
                     (pendingAnchoredAfterClose.getAndSet(null) ?: onBackDismiss).invoke()
                 }
@@ -1038,13 +1146,29 @@ internal fun MainActivity.presentSizedModalDialog(
     } else {
         null
     }
+    fun armSizedReturnRecoil(interactive: Boolean) {
+        if (!sizedClosingOrPredictive.compareAndSet(false, true) || interactive) return
+        if (bubbleController != null) {
+            val anchorRect = bubbleAnchorRef.get()
+            val cardRect = localViewBounds(container)
+            if (anchorRect != null && cardRect != null) {
+                returnRecoil?.arm(anchorRect, cardRect, bubbleController.expansion)
+            }
+        } else if (morphController != null) {
+            lastSizedMorphGeometry.get()?.let { g ->
+                returnRecoil?.arm(g.collapsedBounds, g.expandedBounds, morphController.expansion)
+            }
+        }
+    }
     val anchoredCloser: ((Boolean, (() -> Unit)?) -> Boolean)? = when {
         bubbleController != null -> { interactive, after ->
             if (!bubbleController.isClosing) pendingAnchoredAfterClose.set(after)
+            if (!bubbleController.isClosing) armSizedReturnRecoil(interactive)
             bubbleController.requestClose(interactive)
         }
         morphController != null -> { interactive, after ->
             if (!morphController.isClosing) pendingAnchoredAfterClose.set(after)
+            if (!morphController.isClosing) armSizedReturnRecoil(interactive)
             morphController.requestClose(interactive)
         }
         else -> null
@@ -1052,9 +1176,11 @@ internal fun MainActivity.presentSizedModalDialog(
     if (anchoredCloser != null) {
         val dialogRef = WeakReference(dialog)
         val activityRef = WeakReference(this)
+        val containerRef = WeakReference(container)
         val bubbleRef = WeakReference(bubbleController)
         val morphRef = WeakReference(morphController)
         val pendingRef = WeakReference(pendingAnchoredAfterClose)
+        val recoilRef = WeakReference(returnRecoil)
         ModalPresenter.registerAnchoredCloser(dialog) { interactive, after ->
             if (dialogRef.get() == null || activityRef.get() == null) {
                 return@registerAnchoredCloser false
@@ -1062,10 +1188,22 @@ internal fun MainActivity.presentSizedModalDialog(
             val pending = pendingRef.get() ?: return@registerAnchoredCloser false
             bubbleRef.get()?.let { activeBubble ->
                 if (!activeBubble.isClosing) pending.set(after)
+                if (!activeBubble.isClosing && sizedClosingOrPredictive.compareAndSet(false, true) && !interactive) {
+                    val anchorRect = bubbleAnchorRef.get()
+                    val cardRect = containerRef.get()?.let(::localViewBounds)
+                    if (anchorRect != null && cardRect != null) {
+                        recoilRef.get()?.arm(anchorRect, cardRect, activeBubble.expansion)
+                    }
+                }
                 return@registerAnchoredCloser activeBubble.requestClose(interactive)
             }
             morphRef.get()?.let { activeMorph ->
                 if (!activeMorph.isClosing) pending.set(after)
+                if (!activeMorph.isClosing && sizedClosingOrPredictive.compareAndSet(false, true) && !interactive) {
+                    lastSizedMorphGeometry.get()?.let { g ->
+                        recoilRef.get()?.arm(g.collapsedBounds, g.expandedBounds, activeMorph.expansion)
+                    }
+                }
                 return@registerAnchoredCloser activeMorph.requestClose(interactive)
             }
             false
@@ -1107,6 +1245,7 @@ internal fun MainActivity.presentSizedModalDialog(
             container.bottom != previousBubbleBottom
         bubbleGeometryPending = bubbleGeometryPending || geometryChanged || actualBoundsChanged
         bubbleAnchor = localAnchor
+        bubbleAnchorRef.set(localAnchor)
         if (shapeChanged) applyBubbleSurface(placement)
         bubbleLayer?.setPlacement(placement)
         bubbleLayer?.setAnchor(localAnchor)
@@ -1132,10 +1271,22 @@ internal fun MainActivity.presentSizedModalDialog(
         ViewTreeObserver.OnGlobalLayoutListener { updateBubbleGeometry() }
             .also { root.viewTreeObserver.addOnGlobalLayoutListener(it) }
     } else null
+    val recoilLayoutListener = if (returnRecoil != null) {
+        View.OnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            val hadLayout = oldRight > oldLeft && oldBottom > oldTop
+            if (hadLayout && (left != oldLeft || top != oldTop || right != oldRight || bottom != oldBottom)) {
+                returnRecoil.invalidate()
+            }
+        }.also {
+            root.addOnLayoutChangeListener(it)
+            container.addOnLayoutChangeListener(it)
+        }
+    } else null
     morphLayer?.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
         val hadLayout = (oldRight - oldLeft) > 0 && (oldBottom - oldTop) > 0
         val resized = (right - left) != (oldRight - oldLeft) || (bottom - top) != (oldBottom - oldTop)
         if (hadLayout && resized && morphController?.isExpanded == false) {
+            returnRecoil?.invalidate()
             morphController.handleWindowSizeChange()
         }
     }
@@ -1155,9 +1306,9 @@ internal fun MainActivity.presentSizedModalDialog(
             onStarted = {
                 if (!dismissing) {
                     if (bubbleController != null) {
-                        bubbleController.beginPredictiveBack()
+                        if (bubbleController.beginPredictiveBack()) armSizedReturnRecoil(interactive = false)
                     } else if (morphController != null) {
-                        morphController.beginPredictiveBack()
+                        if (morphController.beginPredictiveBack()) armSizedReturnRecoil(interactive = false)
                     } else {
                         LumenAnimator.property(container).cancel()
                     }
@@ -1181,8 +1332,12 @@ internal fun MainActivity.presentSizedModalDialog(
             onCancelled = {
                 if (!dismissing) {
                     if (bubbleController != null) {
+                        sizedClosingOrPredictive.set(false)
+                        returnRecoil?.invalidate()
                         bubbleController.cancelPredictiveBack()
                     } else if (morphController != null) {
+                        sizedClosingOrPredictive.set(false)
+                        returnRecoil?.invalidate()
                         morphController.cancelPredictiveBack()
                     } else {
                         LumenAnimator.property(container)
@@ -1237,6 +1392,11 @@ internal fun MainActivity.presentSizedModalDialog(
     fun cleanupOnClose() {
         if (cleanedUp) return
         cleanedUp = true
+        recoilLayoutListener?.let {
+            root.removeOnLayoutChangeListener(it)
+            container.removeOnLayoutChangeListener(it)
+        }
+        returnRecoil?.invalidate()
         closeInsets()
         releaseElasticInteraction()
         morphController?.cancelMotion()
@@ -1326,4 +1486,189 @@ internal fun MainActivity.presentSizedModalDialog(
         notifyPositionChanged = ::notifyModalSkinPositionChanged,
         onExpanded = ::notifyExpanded
     )
+}
+
+private fun localViewBounds(view: View): SettingsBackupMotionRect? {
+    if (view.width <= 0 || view.height <= 0) return null
+    return SettingsBackupMotionRect(
+        view.left.toFloat(), view.top.toFloat(),
+        view.right.toFloat(), view.bottom.toFloat()
+    ).takeIf { it.isValid }
+}
+
+/**
+ * 弹窗/气泡收回末段与来源控件落地回弹桥接（LCE 1.6.4 [LumenRecoil]）。
+ *
+ * 仅弱引用持有来源与标题视图；交棒释放（[release]）后立刻清空本地会话引用，避免随后的
+ * `dialog.dismiss()` 清理路径中断正在自由回弹的弹簧。
+ */
+private class ModalReturnRecoil(
+    anchor: View,
+    titleView: View?,
+    titleMotion: View?,
+    private val isAlive: () -> Boolean,
+    private val onPositionChanged: () -> Unit
+) {
+    private val anchorRef = WeakReference(anchor)
+    private val titleRef = titleView?.let(::WeakReference)
+    private val titleMotionRef = titleMotion?.let(::WeakReference)
+    private var armed = false
+    private var session: RecoilSession? = null
+    private var lastLeft = 0f
+    private var lastTop = 0f
+    private var lastRight = 0f
+    private var lastBottom = 0f
+    private var lastTimeMs = -1L
+    private val speed = ReturnRecoilEdges()
+
+    fun arm(collapsed: SettingsBackupMotionRect, expanded: SettingsBackupMotionRect, expansion: Float) {
+        if (!ValueAnimator.areAnimatorsEnabled()) {
+            armed = false
+            return
+        }
+        val p = expansion.coerceIn(0f, 1f)
+        resetMomentum(
+            collapsed.left + (expanded.left - collapsed.left) * p,
+            collapsed.top + (expanded.top - collapsed.top) * p,
+            collapsed.right + (expanded.right - collapsed.right) * p,
+            collapsed.bottom + (expanded.bottom - collapsed.bottom) * p,
+            SystemClock.uptimeMillis()
+        )
+        armed = true
+    }
+
+    fun sample(
+        collapsed: SettingsBackupMotionRect,
+        expanded: SettingsBackupMotionRect,
+        expansion: Float,
+        preContact: Boolean
+    ) {
+        if (!armed) return
+        val p = expansion.coerceIn(0f, 1f)
+        val left = collapsed.left + (expanded.left - collapsed.left) * p
+        val top = collapsed.top + (expanded.top - collapsed.top) * p
+        val right = collapsed.right + (expanded.right - collapsed.right) * p
+        val bottom = collapsed.bottom + (expanded.bottom - collapsed.bottom) * p
+        sampleMomentum(left, top, right, bottom, SystemClock.uptimeMillis())
+        if (preContact && p <= PRE_CONTACT_EXPANSION) {
+            ensureSession(collapsed, expanded)?.press((PRE_CONTACT_EXPANSION - p) / PRE_CONTACT_EXPANSION)
+        }
+    }
+
+    fun release(collapsed: SettingsBackupMotionRect, expanded: SettingsBackupMotionRect) {
+        if (!armed) return
+        armed = false
+        val active = ensureSession(collapsed, expanded)
+        session = null
+        active?.release()
+    }
+
+    fun invalidate() {
+        armed = false
+        session?.calm()
+        session = null
+    }
+
+    private fun ensureSession(
+        collapsed: SettingsBackupMotionRect,
+        expanded: SettingsBackupMotionRect
+    ): RecoilSession? {
+        session?.let { return it }
+        if (!ValueAnimator.areAnimatorsEnabled() || !isAlive()) return null
+        val source = anchorRef.get() ?: return null
+        if (!source.isAttachedToWindow || !source.isShown) return null
+        val travel = ReturnRecoilEdges(
+            left = collapsed.left - expanded.left,
+            top = collapsed.top - expanded.top,
+            right = expanded.right - collapsed.right,
+            bottom = expanded.bottom - collapsed.bottom
+        )
+        if (!travel.left.isFinite() || !travel.top.isFinite() ||
+            !travel.right.isFinite() || !travel.bottom.isFinite()
+        ) return null
+        val velocity = currentVelocities(SystemClock.uptimeMillis(), animatorDurationScale(source.context))
+        var titleTravelX = 0f
+        var titleTravelY = 0f
+        var hasTitle = false
+        val title = titleRef?.get()
+        if (title != null && title.isAttachedToWindow && title.width > 0 && title.height > 0) {
+            val sourcePos = IntArray(2)
+            val titlePos = IntArray(2)
+            source.getLocationOnScreen(sourcePos)
+            title.getLocationOnScreen(titlePos)
+            titleTravelX = (sourcePos[0] + source.width * 0.5f) - (titlePos[0] + title.width * 0.5f)
+            titleTravelY = (sourcePos[1] + source.height * 0.5f) - (titlePos[1] + title.height * 0.5f)
+            hasTitle = titleTravelX.isFinite() && titleTravelY.isFinite()
+        }
+        val landing = ReturnRecoilLanding(
+            travel = travel,
+            velocity = velocity,
+            titleTravelX = if (hasTitle) titleTravelX else 0f,
+            titleTravelY = if (hasTitle) titleTravelY else 0f,
+            hasTitle = hasTitle
+        )
+        val created = LumenRecoil.start(source, landing, onPositionChanged = { onPositionChanged() }) ?: return null
+        created.pressTextsIn(source)
+        titleMotionRef?.get()?.let(created::follow)
+        session = created
+        return created
+    }
+
+    private fun resetMomentum(left: Float, top: Float, right: Float, bottom: Float, now: Long) {
+        lastLeft = left
+        lastTop = top
+        lastRight = right
+        lastBottom = bottom
+        lastTimeMs = now
+        speed.left = 0f
+        speed.top = 0f
+        speed.right = 0f
+        speed.bottom = 0f
+    }
+
+    private fun sampleMomentum(left: Float, top: Float, right: Float, bottom: Float, now: Long) {
+        val elapsed = now - lastTimeMs
+        if (elapsed < 0L) return
+        if (lastTimeMs < 0L || elapsed > 100L) {
+            resetMomentum(left, top, right, bottom, now)
+            return
+        }
+        if (elapsed > 0L) {
+            val retained = exp(-elapsed / MEMORY_MILLIS)
+            val factor = 1000f / elapsed
+            speed.left = filtered(speed.left, (left - lastLeft) * factor, retained)
+            speed.top = filtered(speed.top, (top - lastTop) * factor, retained)
+            speed.right = filtered(speed.right, (lastRight - right) * factor, retained)
+            speed.bottom = filtered(speed.bottom, (lastBottom - bottom) * factor, retained)
+        }
+        lastLeft = left
+        lastTop = top
+        lastRight = right
+        lastBottom = bottom
+        lastTimeMs = now
+    }
+
+    private fun currentVelocities(now: Long, durationScale: Float): ReturnRecoilEdges {
+        val retained = if (lastTimeMs < 0L || now < lastTimeMs) 0f
+        else exp(-(now - lastTimeMs) / MEMORY_MILLIS) * durationScale
+        return ReturnRecoilEdges(
+            speed.left * retained,
+            speed.top * retained,
+            speed.right * retained,
+            speed.bottom * retained
+        )
+    }
+
+    private fun filtered(previous: Float, current: Float, retained: Float): Float =
+        if (current < 0f) 0f else previous * retained + current * (1f - retained)
+
+    private fun animatorDurationScale(context: Context): Float = runCatching {
+        if (AndroidVersion.isAtLeast(AndroidVersion.T)) ValueAnimator.getDurationScale()
+        else Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+    }.getOrDefault(1f).takeIf { it.isFinite() && it >= 0f } ?: 1f
+
+    private companion object {
+        const val PRE_CONTACT_EXPANSION = 0.1f
+        const val MEMORY_MILLIS = 50f
+    }
 }

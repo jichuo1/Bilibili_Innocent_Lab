@@ -44,6 +44,8 @@ import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.SettingsSearchMatcher
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.usableWindowSizePx
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.interaction.ElasticInteractionController
 import com.lumen.coacervation.engine.controls.LumenReorderCallback
+import com.lumen.coacervation.engine.controls.ReorderMotion
+import com.lumen.coacervation.engine.motion.reorder.ReorderDepthMotion
 import io.github.jichuo1.meguviz.android.extensions.isUiInNightMode
 
 internal data class PluginGroupMember(val entry: PluginIndexEntry, val name: String, val quarantined: Boolean)
@@ -217,6 +219,7 @@ internal class PluginGroupManagementPage(
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         setPadding(dp(4), dp(8), dp(4), dp(6))
     }
+    private val reorderMotion = ReorderDepthMotion()
     private val reorder: LumenReorderCallback = LumenReorderCallback(
         canDrag = { position ->
             val row = adapter.row(position)
@@ -251,6 +254,10 @@ internal class PluginGroupManagementPage(
                     host.notifyPreparedSkinPositionChanged()
                 }
             }
+        },
+        motion = object : ReorderMotion {
+            override fun onLift(view: View, targetScale: Float) = reorderMotion.lift(view, targetScale)
+            override fun onDrop(view: View) = reorderMotion.drop(view)
         }
     )
     private val dragHelper = ItemTouchHelper(reorder)
@@ -349,6 +356,7 @@ internal class PluginGroupManagementPage(
         foldedGroupKey = null
         foldedGroupMembers = emptyList()
         groupSwapState = PluginGroupReorderRules.GroupSwapState()
+        for (index in 0 until list.childCount) reorderMotion.cancel(list.getChildAt(index))
         dragHelper.attachToRecyclerView(null)
         list.adapter = null
     }
@@ -946,6 +954,10 @@ internal class PluginGroupManagementPage(
         override fun getItemCount() = rows.size
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = Holder()
         override fun onBindViewHolder(holder: Holder, position: Int) = holder.bind(rows[position], position)
+        override fun onViewRecycled(holder: Holder) {
+            reorderMotion.cancel(holder.itemView)
+            super.onViewRecycled(holder)
+        }
     }
 
     @SuppressLint("ClickableViewAccessibility")
