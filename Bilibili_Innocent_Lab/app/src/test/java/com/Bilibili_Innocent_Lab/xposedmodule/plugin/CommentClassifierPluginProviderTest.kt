@@ -1101,6 +1101,167 @@ class CommentClassifierPluginProviderTest {
         assertFalse(provider.isReadyFor(OjinjinEngineMode.NANO))
     }
 
+    @Test
+    fun `v250 ApexPrism-Zenith catalog discovery, bil_models profile, inspectModelZip, and SPI extension`() {
+        val v250Sha = "05e235fd1caf8bfa8f2c86e46fca75badb6c34f4c11a730be030374839a4007d"
+        val v250Asset = "meguvizcac-v2.5.0-ApexPrism-Zenith-bootable-v12.zip"
+        assertEquals(
+            "meguvizcac_v2_5_0_apexprism_zenith_bootable_v12",
+            CommentClassifierModelCatalog.deriveModelId(CommentModelRepo.MEGUVIZ_CAC, "v2.5.0", v250Asset)
+        )
+        assertEquals(
+            OfficialCommentModelFamily.MEGUVIZ_CAC_V25,
+            CommentClassifierModelCatalog.inferFamily(CommentModelRepo.MEGUVIZ_CAC, "v2.5.0", v250Asset)
+        )
+        assertEquals(
+            OfficialCommentModelFamily.MEGUVIZ_CAC_V25,
+            CommentClassifierModelCatalog.inferFamily(CommentModelRepo.MEGUVIZ_CAC, "v2.3.0", "meguvizcac-v2.3.0-prism.zip")
+        )
+        assertEquals(
+            OfficialCommentModelFamily.MEGUVIZ_CAC_V03,
+            CommentClassifierModelCatalog.inferFamily(CommentModelRepo.MEGUVIZ_CAC, "v0.3.0", "meguvizcac-v0.3-loop-2x4-e192-int8.zip")
+        )
+        assertEquals(
+            OfficialCommentModelFamily.MEGUVIZ_CAC_V02,
+            CommentClassifierModelCatalog.inferFamily(CommentModelRepo.MEGUVIZ_CAC, "v0.2.0", "meguvizcac-v0.2-int8.zip")
+        )
+        assertFalse(
+            "v2.5.0 must not be hardcoded into BUILTIN_FALLBACK_MODELS",
+            CommentClassifierModelCatalog.BUILTIN_FALLBACK_MODELS.any {
+                it.id == "meguvizcac_v2_5_0_apexprism_zenith_bootable_v12"
+            }
+        )
+
+        val releasesJson = """
+            [
+              {
+                "tag_name": "v2.5.0",
+                "published_at": "2026-12-07T00:00:00Z",
+                "draft": false,
+                "assets": [
+                  {
+                    "name": "$v250Asset",
+                    "size": 9613550,
+                    "digest": "sha256:$v250Sha",
+                    "browser_download_url": "https://github.com/jichuo1/MeguvizCAC/releases/download/v2.5.0/$v250Asset"
+                  }
+                ]
+              },
+              {
+                "tag_name": "v0.3.0",
+                "published_at": "2026-10-01T00:00:00Z",
+                "draft": false,
+                "assets": [
+                  {
+                    "name": "meguvizcac-v0.3-loop-2x4-e192-int8.zip",
+                    "size": 9930000,
+                    "digest": "sha256:${"a".repeat(64)}",
+                    "browser_download_url": "https://github.com/jichuo1/MeguvizCAC/releases/download/v0.3.0/meguvizcac-v0.3-loop-2x4-e192-int8.zip"
+                  }
+                ]
+              }
+            ]
+        """.trimIndent()
+        val parsed = CommentClassifierModelCatalog.parseGitHubReleasesJson(
+            repo = CommentModelRepo.MEGUVIZ_CAC,
+            rawJson = releasesJson
+        )
+        assertEquals(2, parsed.size)
+        val v25Spec = parsed.first { it.id == "meguvizcac_v2_5_0_apexprism_zenith_bootable_v12" }
+        assertEquals(OfficialCommentModelFamily.MEGUVIZ_CAC_V25, v25Spec.family)
+        assertTrue(v25Spec.isLatestInRepo)
+        assertEquals(v250Sha, v25Spec.sha256)
+
+        val bilModelsJson = """
+            {
+              "schemaVersion": 1,
+              "benchmarkNote": "CACBench v1.0（ONNX 端到端，Core @1% FPR）",
+              "updatedAt": "2026-12-07",
+              "models": {
+                "meguvizcac_v2_5_0_apexprism_zenith_bootable_v12": {
+                  "title": "MeguvizCAC v2.5.0 ApexPrism-Zenith",
+                  "shortDescription": "2.x 世代终极封版",
+                  "catchRatePct": 89.3,
+                  "falsePositivePct": 0.98,
+                  "mflops": 1370.6,
+                  "latencyMs": 4.24
+                }
+              }
+            }
+        """.trimIndent()
+        val profiles = CommentClassifierModelCatalog.parseRepoModelProfilesJson(bilModelsJson)
+        val withProfiles = CommentClassifierModelCatalog.applyProfiles(
+            parsed,
+            mapOf(CommentModelRepo.MEGUVIZ_CAC to profiles)
+        )
+        val v25Profiled = withProfiles.first { it.id == "meguvizcac_v2_5_0_apexprism_zenith_bootable_v12" }
+        assertEquals("MeguvizCAC v2.5.0 ApexPrism-Zenith", v25Profiled.profile?.title)
+        assertEquals(89.3, v25Profiled.profile?.catchRatePct ?: 0.0, 1e-6)
+
+        // inspectModelZip recognizes full 8-file and minimal 5-file cac_v25 bundles
+        val fullV25Zip = tempFolder.newFile("cac_v25_full.zip").apply {
+            writeBytes(
+                buildZipBytes(
+                    mapOf(
+                        "bundle_v12_prism_hybrid.mgvz" to byteArrayOf(1, 2, 3),
+                        "v230_r0_fp32.skel.onnx" to byteArrayOf(4),
+                        "v230_deep_fp32.skel.onnx" to byteArrayOf(5),
+                        "bili_zero_unk_wp_v210.json" to "{}".toByteArray(),
+                        "charlm_v180.bin" to byteArrayOf(6),
+                        "manifest.json" to """{"version":"v2.5.0-ApexPrism-Zenith"}""".toByteArray(),
+                        "v212_meta_v22_fusion.onnx" to byteArrayOf(7),
+                        "meta_v22_fusion_head_v212.json" to "{}".toByteArray()
+                    )
+                )
+            )
+        }
+        assertEquals("cac_v25", CommentClassifierModelStore.inspectModelZip(fullV25Zip))
+
+        val minimalV25Zip = tempFolder.newFile("cac_v25_min.zip").apply {
+            writeBytes(
+                buildZipBytes(
+                    mapOf(
+                        "bundle_v12_prism_hybrid.mgvz" to byteArrayOf(1, 2, 3),
+                        "v230_r0_fp32.skel.onnx" to byteArrayOf(4),
+                        "v230_deep_fp32.skel.onnx" to byteArrayOf(5),
+                        "bili_zero_unk_wp_v210.json" to "{}".toByteArray(),
+                        "manifest.json" to """{"version":"v2.5.0"}""".toByteArray()
+                    )
+                )
+            )
+        }
+        assertEquals("cac_v25", CommentClassifierModelStore.inspectModelZip(minimalV25Zip))
+
+        // SPI extension backward compatibility: legacy 4-arg score + default predictPageBatch fallback
+        val legacyScore = PluginCommentBatchScore(
+            logits = floatArrayOf(1.2f),
+            usedTiers = arrayOf("cac_v03"),
+            escalatedCount = 1,
+            calibratedProbs = floatArrayOf(0.8f)
+        )
+        assertNull(legacyScore.promoProbs)
+        val promoScore = PluginCommentBatchScore(
+            logits = floatArrayOf(1.2f),
+            usedTiers = arrayOf("cac_v25"),
+            escalatedCount = 1,
+            calibratedProbs = floatArrayOf(0.8f),
+            promoProbs = floatArrayOf(0.95f)
+        )
+        assertEquals(0.95f, promoScore.promoProbs!![0], 1e-6f)
+
+        val legacyClassifier = object : PluginCommentClassifier {
+            override fun availableModes(): Set<String> = setOf("cac_v03")
+            override fun predictBatch(texts: List<String>, mode: String): PluginCommentBatchScore =
+                PluginCommentBatchScore(FloatArray(texts.size) { 0.5f }, Array(texts.size) { mode })
+        }
+        val pageFallback = legacyClassifier.predictPageBatch(
+            listOf(com.bilab.plugin.api.spi.PluginCommentPageItem(text = "hello", isTop = true)),
+            "cac_v03"
+        )
+        assertEquals(1, pageFallback.logits.size)
+        assertEquals(0.5f, pageFallback.logits[0], 1e-6f)
+    }
+
     private companion object {
         const val HOST_VERSION = 9_210_000L
     }

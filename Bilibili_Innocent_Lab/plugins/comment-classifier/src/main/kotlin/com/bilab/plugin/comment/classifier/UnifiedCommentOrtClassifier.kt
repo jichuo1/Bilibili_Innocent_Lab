@@ -4,12 +4,14 @@ import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtLoggingLevel
 import com.bilab.plugin.api.spi.PluginCommentBatchScore
 import com.bilab.plugin.api.spi.PluginCommentClassifier
+import com.bilab.plugin.api.spi.PluginCommentPageItem
 import org.json.JSONObject
 import java.io.File
 import java.nio.charset.StandardCharsets
 
 internal enum class CommentModelFormat {
     OJINJIN,
+    CAC_V25_MGVZ12,
     CAC_V03_LOOP,
     CAC_V02
 }
@@ -17,7 +19,7 @@ internal enum class CommentModelFormat {
 /**
  * Unified ONNX comment classifier supporting:
  * - OjinjinNet series (`cascade`, `nano`, `lite`, `pro`, or any versioned `ojinjinnet_*` ID)
- * - MeguvizCAC series (any `cac_*` or `meguvizcac_*` ID in v0.3-Loop or v0.2 layout)
+ * - MeguvizCAC series (any `cac_*` or `meguvizcac_*` ID in MGVZ12 v2.5, v0.3-Loop, or v0.2 layout)
  * - Custom local `.zip` import (`custom_local`) in any of the supported layouts.
  */
 internal class UnifiedCommentOrtClassifier(
@@ -63,7 +65,30 @@ internal class UnifiedCommentOrtClassifier(
         val format = synchronized(lock) { modelFormats.getOrPut(key) { detectFormat(dir) } }
         return when (format) {
             CommentModelFormat.OJINJIN -> ensureOjinjinBackend().predictSingleKey(texts, key, mode)
-            CommentModelFormat.CAC_V03_LOOP, CommentModelFormat.CAC_V02 -> predictCac(texts, key, format)
+            CommentModelFormat.CAC_V25_MGVZ12,
+            CommentModelFormat.CAC_V03_LOOP,
+            CommentModelFormat.CAC_V02 -> predictCac(texts, key, format)
+        }
+    }
+
+    override fun predictPageBatch(items: List<PluginCommentPageItem>, mode: String): PluginCommentBatchScore {
+        if (items.isEmpty()) {
+            return PluginCommentBatchScore(FloatArray(0), emptyArray(), 0, null)
+        }
+        check(!closed) { "UnifiedCommentOrtClassifier closed" }
+        if (mode == "cascade") {
+            return ensureOjinjinBackend(cascade = true).predictCascade(items.map { it.text })
+        }
+        val key = resolveModelKey(mode) ?: error("Unsupported classifier mode '$mode'")
+        val dir = modelDirs.getValue(key)
+        val format = synchronized(lock) { modelFormats.getOrPut(key) { detectFormat(dir) } }
+        return when (format) {
+            CommentModelFormat.CAC_V25_MGVZ12 -> {
+                val backend = getOrOpenCacBackend(key, format) as CacV25Mgvz12OrtBackend
+                backend.predictPageBatch(items)
+            }
+            CommentModelFormat.OJINJIN -> ensureOjinjinBackend().predictSingleKey(items.map { it.text }, key, mode)
+            CommentModelFormat.CAC_V03_LOOP, CommentModelFormat.CAC_V02 -> predictCac(items.map { it.text }, key, format)
         }
     }
 
@@ -95,6 +120,7 @@ internal class UnifiedCommentOrtClassifier(
     private fun predictCac(texts: List<String>, modelKey: String, format: CommentModelFormat): PluginCommentBatchScore {
         val backend = getOrOpenCacBackend(modelKey, format)
         return when (backend) {
+            is CacV25Mgvz12OrtBackend -> backend.predictBatch(texts)
             is CacV03LoopOrtBackend -> backend.predictBatch(texts)
             is CacV02OrtBackend -> backend.predictBatch(texts)
             else -> error("Unexpected backend for '$modelKey'")
@@ -107,6 +133,7 @@ internal class UnifiedCommentOrtClassifier(
             cacBackends[modelKey]?.let { return it }
             val dir = requireNotNull(modelDirs[modelKey]) { "Missing model directory for '$modelKey'" }
             val created: AutoCloseable = when (format) {
+                CommentModelFormat.CAC_V25_MGVZ12 -> CacV25Mgvz12OrtBackend.open(OrtEnvironment.getEnvironment(), dir, modelKey, threads)
                 CommentModelFormat.CAC_V03_LOOP -> CacV03LoopOrtBackend(OrtEnvironment.getEnvironment(), dir, modelKey, threads)
                 CommentModelFormat.CAC_V02 -> CacV02OrtBackend(OrtEnvironment.getEnvironment(), dir, modelKey, threads)
                 CommentModelFormat.OJINJIN -> error("Expected CAC model in $dir but found OjinjinNet")
@@ -152,6 +179,12 @@ internal class UnifiedCommentOrtClassifier(
         }
 
         fun detectFormat(dir: File): CommentModelFormat {
+            if (File(dir, "bundle_v12_prism_hybrid.mgvz").isFile &&
+                File(dir, "v230_r0_fp32.skel.onnx").isFile &&
+                File(dir, "v230_deep_fp32.skel.onnx").isFile
+            ) {
+                return CommentModelFormat.CAC_V25_MGVZ12
+            }
             val manifestFile = File(dir, "manifest.json")
             if (manifestFile.isFile) {
                 val obj = JSONObject(manifestFile.readText(StandardCharsets.UTF_8))

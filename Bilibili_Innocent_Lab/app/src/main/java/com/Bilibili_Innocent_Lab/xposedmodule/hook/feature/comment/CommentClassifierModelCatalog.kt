@@ -59,6 +59,7 @@ internal enum class CommentModelRepo(
 
 internal enum class OfficialCommentModelFamily(val id: String) {
     OJINJIN_NET("ojinjin"),
+    MEGUVIZ_CAC_V25("cac_v25"),
     MEGUVIZ_CAC_V03("cac_v03"),
     MEGUVIZ_CAC_V02("cac_v02");
 
@@ -444,10 +445,14 @@ internal object CommentClassifierModelCatalog {
     fun inferFamily(repo: CommentModelRepo, versionTag: String, assetName: String): OfficialCommentModelFamily {
         if (repo == CommentModelRepo.OJINJIN_NET) return OfficialCommentModelFamily.OJINJIN_NET
         val lower = assetName.lowercase(Locale.ROOT)
-        return if ("loop" in lower || compareVersionTagsDesc(versionTag, "v0.3.0") <= 0) {
-            OfficialCommentModelFamily.MEGUVIZ_CAC_V03
-        } else {
-            OfficialCommentModelFamily.MEGUVIZ_CAC_V02
+        return when {
+            compareVersionTagsDesc(versionTag, "v2.3.0") <= 0 ||
+                "bootable-v12" in lower ||
+                "apexprism" in lower ||
+                "prism" in lower -> OfficialCommentModelFamily.MEGUVIZ_CAC_V25
+            "loop" in lower || compareVersionTagsDesc(versionTag, "v0.3.0") <= 0 ->
+                OfficialCommentModelFamily.MEGUVIZ_CAC_V03
+            else -> OfficialCommentModelFamily.MEGUVIZ_CAC_V02
         }
     }
 

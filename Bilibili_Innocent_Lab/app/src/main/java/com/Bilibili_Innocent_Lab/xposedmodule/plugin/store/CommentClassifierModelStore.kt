@@ -635,6 +635,13 @@ internal class CommentClassifierModelStore(
                 }
             }
             return when {
+                "bundle_v12_prism_hybrid.mgvz" in baseNames &&
+                    "v230_r0_fp32.skel.onnx" in baseNames &&
+                    "v230_deep_fp32.skel.onnx" in baseNames &&
+                    "bili_zero_unk_wp_v210.json" in baseNames &&
+                    "manifest.json" in baseNames -> {
+                    "cac_v25"
+                }
                 "prelude.onnx" in baseNames && "core_step.onnx" in baseNames && "manifest.json" in baseNames -> {
                     if ("vocab.txt" !in baseNames && "tokenizer.json" !in baseNames) {
                         throw CommentModelDownloadFailure("invalid_zip", "missing_vocab")

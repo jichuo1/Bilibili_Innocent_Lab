@@ -25,6 +25,7 @@ import com.bilab.plugin.api.model.PluginTier
 import com.bilab.plugin.api.spi.PluginCommentBatchScore
 import com.bilab.plugin.api.spi.PluginCommentClassifier
 import com.bilab.plugin.api.spi.PluginCommentClassifierFactory
+import com.bilab.plugin.api.spi.PluginCommentPageItem
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream
@@ -71,6 +72,8 @@ internal interface CommentClassifierPluginProvider {
     ): CommentClassifierProviderState
 
     fun predictBatch(texts: List<String>, mode: OjinjinEngineMode): PluginCommentBatchScore?
+    fun predictPageBatch(items: List<PluginCommentPageItem>, mode: OjinjinEngineMode): PluginCommentBatchScore? =
+        predictBatch(items.map { it.text }, mode)
     fun fusionWeights(tier: String): OjinjinFusionWeights?
     fun releaseIfIdle(): Boolean
 }
@@ -616,6 +619,12 @@ internal class BilpCommentClassifierPluginProvider(
         val classifier = activeClassifier ?: return@synchronized null
         if (currentState != CommentClassifierProviderState.READY || texts.isEmpty()) return@synchronized null
         runCatching { classifier.predictBatch(texts, mode.id) }.getOrNull()
+    }
+
+    override fun predictPageBatch(items: List<PluginCommentPageItem>, mode: OjinjinEngineMode): PluginCommentBatchScore? = synchronized(lock) {
+        val classifier = activeClassifier ?: return@synchronized null
+        if (currentState != CommentClassifierProviderState.READY || items.isEmpty()) return@synchronized null
+        runCatching { classifier.predictPageBatch(items, mode.id) }.getOrNull()
     }
 
     override fun fusionWeights(tier: String): OjinjinFusionWeights? =

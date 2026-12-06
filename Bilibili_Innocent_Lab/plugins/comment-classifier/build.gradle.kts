@@ -79,6 +79,7 @@ dependencies {
     compileOnly(project(":plugin-api"))
     implementation(libs.onnxruntime.android)
     testImplementation(project(":plugin-api"))
+    testImplementation("com.microsoft.onnxruntime:onnxruntime:${libs.versions.onnxruntime.get()}")
     testImplementation(libs.junit)
     testImplementation(libs.test.org.json)
 }
