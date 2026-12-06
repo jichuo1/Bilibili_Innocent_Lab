@@ -53,6 +53,12 @@ import com.bilab.plugin.api.spi.PluginHookCallback
 import com.bilab.plugin.api.spi.PluginHookErrorPolicy
 import com.bilab.plugin.api.spi.PluginHookRegistrar
 import com.bilab.plugin.api.spi.PluginSpeechModel
+import com.bilab.plugin.api.spi.PluginSponsorBlockClient
+import com.bilab.plugin.api.spi.PluginSponsorBlockFactory
+import com.bilab.plugin.api.spi.PluginSponsorCancellation
+import com.bilab.plugin.api.spi.PluginSponsorFetchResult
+import com.bilab.plugin.api.spi.PluginSponsorParseSummary
+import com.bilab.plugin.api.spi.PluginSponsorSegment
 import com.bilab.plugin.api.spi.PluginWindowBackpressureException
 import com.bilab.plugin.api.spi.PluginWindowRetirementPendingException
 import com.bilab.plugin.api.spi.ResolvedFieldRef
@@ -458,5 +464,21 @@ class PluginApiModelAndSpiTest {
         )
         assertEquals(scoreA, scoreB)
         assertEquals(scoreA.hashCode(), scoreB.hashCode())
+
+        assertTrue(PluginSponsorBlockClient::class.java.isInterface)
+        assertTrue(PluginSponsorBlockFactory::class.java.isInterface)
+        assertTrue(PluginSponsorCancellation::class.java.isInterface)
+        val segment = PluginSponsorSegment("uuid-1", 10_000L, 20_000L, 100_000L)
+        val summary = PluginSponsorParseSummary(total = 2, category = 1, action = 0, cid = 0, invalid = 0)
+        val available = PluginSponsorFetchResult.Available(listOf(segment), summary)
+        val availableNoSummary = PluginSponsorFetchResult.Available(listOf(segment))
+        assertEquals(listOf(segment), available.segments)
+        assertEquals(summary, available.summary)
+        assertEquals(null, availableNoSummary.summary)
+        val unavailable = PluginSponsorFetchResult.Unavailable("timeout", 2_000L)
+        val unavailableDefault = PluginSponsorFetchResult.Unavailable("cancelled")
+        assertEquals("timeout", unavailable.reason)
+        assertEquals(2_000L, unavailable.retryAfterMs)
+        assertEquals(0L, unavailableDefault.retryAfterMs)
     }
 }
