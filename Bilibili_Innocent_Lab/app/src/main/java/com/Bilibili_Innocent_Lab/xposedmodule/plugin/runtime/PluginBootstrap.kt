@@ -4,6 +4,7 @@ import android.content.ContentProviderClient
 import android.content.Context
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import com.Bilibili_Innocent_Lab.xposedmodule.BuildConfig
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.audio.AudioSpeechProviderBridge
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.audio.BilpAudioOrtPluginProvider
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.audio.OFFICIAL_AUDIO_ORT_PLUGIN_ID
@@ -13,6 +14,9 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.OFFICIAL_COMM
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.BilpRifePluginProvider
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameInterpolationProviderBridge
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.OFFICIAL_RIFE_PLUGIN_ID
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.sponsor.BilpSponsorBlockPluginProvider
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.sponsor.OFFICIAL_SPONSORBLOCK_PLUGIN_ID
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.sponsor.SponsorBlockProviderBridge
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPackageBudgets
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPackageReadException
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPackageVerifier
@@ -307,57 +311,81 @@ internal object PluginBootstrap {
 
     private val DEFAULT_MEDIA_PLUGIN_BINDER: (VerifiedBilpBundle, File, File) -> AutoCloseable? =
         { bundle, packageFile, cacheDir ->
-            when (bundle.manifest.id) {
-                OFFICIAL_AUDIO_ORT_PLUGIN_ID -> {
-                    val provider = BilpAudioOrtPluginProvider(
-                        bundle = bundle,
-                        packageFile = packageFile,
-                        pluginCacheRoot = File(cacheDir, "media_cache"),
-                        enabled = true,
-                        enforcePinnedSpec = true,
-                        warmupOnLoad = false
-                    )
-                    AudioSpeechProviderBridge.install(provider)
-                    AutoCloseable {
-                        if (AudioSpeechProviderBridge.activeProvider() === provider) {
-                            AudioSpeechProviderBridge.install(null)
-                        }
-                        provider.releaseIfIdle()
-                    }
+            bindDefaultOfficialPlugin(bundle, packageFile, cacheDir, emptyMap())
+        }
+
+    private fun bindDefaultOfficialPlugin(
+        bundle: VerifiedBilpBundle,
+        packageFile: File,
+        cacheDir: File,
+        pluginSettings: Map<String, String>
+    ): AutoCloseable? = when (bundle.manifest.id) {
+        OFFICIAL_AUDIO_ORT_PLUGIN_ID -> {
+            val provider = BilpAudioOrtPluginProvider(
+                bundle = bundle,
+                packageFile = packageFile,
+                pluginCacheRoot = File(cacheDir, "media_cache"),
+                enabled = true,
+                enforcePinnedSpec = true,
+                warmupOnLoad = false
+            )
+            AudioSpeechProviderBridge.install(provider)
+            AutoCloseable {
+                if (AudioSpeechProviderBridge.activeProvider() === provider) {
+                    AudioSpeechProviderBridge.install(null)
                 }
-                OFFICIAL_RIFE_PLUGIN_ID -> {
-                    val provider = BilpRifePluginProvider(
-                        bundle = bundle,
-                        packageFile = packageFile,
-                        pluginCacheRoot = File(cacheDir, "media_cache"),
-                        enabled = true
-                    )
-                    FrameInterpolationProviderBridge.install(provider)
-                    AutoCloseable {
-                        if (FrameInterpolationProviderBridge.activeProvider() === provider) {
-                            FrameInterpolationProviderBridge.install(null)
-                        }
-                    }
-                }
-                OFFICIAL_COMMENT_CLASSIFIER_PLUGIN_ID -> {
-                    val provider = BilpCommentClassifierPluginProvider(
-                        bundle = bundle,
-                        packageFile = packageFile,
-                        pluginCacheRoot = File(cacheDir, "media_cache"),
-                        enabled = true,
-                        enforcePinnedOrtSpec = true
-                    )
-                    CommentClassifierProviderBridge.install(provider)
-                    AutoCloseable {
-                        if (CommentClassifierProviderBridge.activeProvider() === provider) {
-                            CommentClassifierProviderBridge.install(null)
-                        }
-                        provider.releaseIfIdle()
-                    }
-                }
-                else -> null
+                provider.releaseIfIdle()
             }
         }
+        OFFICIAL_RIFE_PLUGIN_ID -> {
+            val provider = BilpRifePluginProvider(
+                bundle = bundle,
+                packageFile = packageFile,
+                pluginCacheRoot = File(cacheDir, "media_cache"),
+                enabled = true
+            )
+            FrameInterpolationProviderBridge.install(provider)
+            AutoCloseable {
+                if (FrameInterpolationProviderBridge.activeProvider() === provider) {
+                    FrameInterpolationProviderBridge.install(null)
+                }
+            }
+        }
+        OFFICIAL_COMMENT_CLASSIFIER_PLUGIN_ID -> {
+            val provider = BilpCommentClassifierPluginProvider(
+                bundle = bundle,
+                packageFile = packageFile,
+                pluginCacheRoot = File(cacheDir, "media_cache"),
+                enabled = true,
+                enforcePinnedOrtSpec = true
+            )
+            CommentClassifierProviderBridge.install(provider)
+            AutoCloseable {
+                if (CommentClassifierProviderBridge.activeProvider() === provider) {
+                    CommentClassifierProviderBridge.install(null)
+                }
+                provider.releaseIfIdle()
+            }
+        }
+        OFFICIAL_SPONSORBLOCK_PLUGIN_ID -> {
+            val provider = BilpSponsorBlockPluginProvider(
+                bundle = bundle,
+                packageFile = packageFile,
+                pluginCacheRoot = File(cacheDir, "media_cache"),
+                moduleVersion = BuildConfig.VERSION_NAME,
+                pluginSettings = pluginSettings,
+                enabled = true
+            )
+            SponsorBlockProviderBridge.install(provider)
+            AutoCloseable {
+                if (SponsorBlockProviderBridge.activeProvider() === provider) {
+                    SponsorBlockProviderBridge.install(null)
+                }
+                provider.close()
+            }
+        }
+        else -> null
+    }
 
     private class PendingTierCPlugin(
         val entry: PluginIndexEntry,
@@ -388,7 +416,61 @@ internal object PluginBootstrap {
         allowExternalSelfSigned: Boolean = false,
         moduleVersionCode: Long? = null
     ): PluginBootstrapResult {
-        if (pluginIndexDigest.isBlank()) return PluginBootstrapResult.EMPTY
+        val isMainProcess = hostAppInfo.processName == hostAppInfo.packageName
+        if (pluginIndexDigest.isBlank()) {
+            if (isMainProcess) SponsorBlockProviderBridge.markBootstrapSettled()
+            return PluginBootstrapResult.EMPTY
+        }
+        return try {
+            bootstrapInternal(
+                pluginIndexDigest = pluginIndexDigest,
+                hostVersionCode = hostVersionCode,
+                hostAppInfo = hostAppInfo,
+                themeSnapshot = themeSnapshot,
+                hostClassLoader = hostClassLoader,
+                source = source,
+                tierBRuntime = tierBRuntime,
+                tierCRuntime = tierCRuntime,
+                hookBridge = hookBridge,
+                signerRegistry = signerRegistry,
+                settingsReader = settingsReader,
+                diagnosticsSink = diagnosticsSink,
+                apiLevel = apiLevel,
+                apkPaths = apkPaths,
+                revocationCoordinator = revocationCoordinator,
+                securityGateway = securityGateway,
+                cacheDir = cacheDir,
+                mediaPluginBinder = mediaPluginBinder,
+                allowExternalSelfSigned = allowExternalSelfSigned,
+                moduleVersionCode = moduleVersionCode
+            )
+        } finally {
+            if (isMainProcess) SponsorBlockProviderBridge.markBootstrapSettled()
+        }
+    }
+
+    private fun bootstrapInternal(
+        pluginIndexDigest: String,
+        hostVersionCode: Long,
+        hostAppInfo: HostAppInfo,
+        themeSnapshot: HostThemeSnapshot,
+        hostClassLoader: ClassLoader?,
+        source: PluginPackageSource,
+        tierBRuntime: TierBPluginRuntime,
+        tierCRuntime: TierCPluginRuntime?,
+        hookBridge: PluginHookBridge,
+        signerRegistry: TrustedSignerRegistry,
+        settingsReader: PluginSettingsReader,
+        diagnosticsSink: PluginDiagnosticSink?,
+        apiLevel: Int,
+        apkPaths: List<File>,
+        revocationCoordinator: RuntimeRevocationCoordinator?,
+        securityGateway: PluginSecurityGateway?,
+        cacheDir: File?,
+        mediaPluginBinder: ((VerifiedBilpBundle, File, File) -> AutoCloseable?)?,
+        allowExternalSelfSigned: Boolean,
+        moduleVersionCode: Long?
+    ): PluginBootstrapResult {
 
         val indexJson = StartupTrace.measure("plugin.index.fetch") {
             HostThreadGuard.call("plugin.bootstrap.fetch_index", null) { source.fetchIndexJson() }
@@ -698,7 +780,16 @@ internal object PluginBootstrap {
                         if (pending.packageFile != null && cacheDir != null && mediaPluginBinder != null) {
                             runCatching {
                                 StartupTrace.measure("plugin.media.bind") {
-                                    mediaPluginBinder(pending.bundle, pending.packageFile, cacheDir)
+                                    if (mediaPluginBinder === DEFAULT_MEDIA_PLUGIN_BINDER) {
+                                        bindDefaultOfficialPlugin(
+                                            bundle = pending.bundle,
+                                            packageFile = pending.packageFile,
+                                            cacheDir = cacheDir,
+                                            pluginSettings = extractPluginStringSettings(pluginId, settingsSnapshot)
+                                        )
+                                    } else {
+                                        mediaPluginBinder(pending.bundle, pending.packageFile, cacheDir)
+                                    }
                                 }
                             }.onFailure { err ->
                                 HostThreadGuard.report("plugin.media_bind.$pluginId", err)
@@ -727,6 +818,20 @@ internal object PluginBootstrap {
             quarantined = Collections.unmodifiableMap(quarantined),
             adaptResolution = adaptResolution
         )
+    }
+
+    internal fun extractPluginStringSettings(
+        pluginId: String,
+        snapshot: Map<String, Any>
+    ): Map<String, String> {
+        if (snapshot.isEmpty()) return emptyMap()
+        val scoped = LinkedHashMap<String, String>()
+        for ((key, value) in snapshot) {
+            if (value is String && PluginSettingKeySpace.belongsToPlugin(key, pluginId)) {
+                scoped[key] = value
+            }
+        }
+        return if (scoped.isEmpty()) emptyMap() else Collections.unmodifiableMap(scoped)
     }
 
     internal fun decodePluginSettingsSnapshot(rawJson: String?): Map<String, Any> {

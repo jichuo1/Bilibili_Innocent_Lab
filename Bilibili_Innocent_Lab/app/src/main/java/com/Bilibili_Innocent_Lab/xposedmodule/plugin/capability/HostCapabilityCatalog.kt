@@ -203,6 +203,17 @@ internal object HostCapabilityCatalog {
         ),
         HostCapabilitySpec(
             descriptor = HostCapabilityDescriptor(
+                capabilityId = "host.player.sponsorblock_client",
+                version = 1,
+                displayName = "商单跳过独立网络查询",
+                supportedAccessModes = setOf(PluginCapabilityAccessMode.OBSERVE),
+                supportedProcesses = setOf(PluginProcessScope.MAIN),
+                requiredPermission = PluginPermission.L1_CONTENT_FILTER,
+                requiresNativePayload = false
+            )
+        ),
+        HostCapabilitySpec(
+            descriptor = HostCapabilityDescriptor(
                 capabilityId = CoreFeatureConflictCatalog.COMMENT_CLASSIFIER_CAPABILITY,
                 version = 1,
                 displayName = "评论分类器原生推理",

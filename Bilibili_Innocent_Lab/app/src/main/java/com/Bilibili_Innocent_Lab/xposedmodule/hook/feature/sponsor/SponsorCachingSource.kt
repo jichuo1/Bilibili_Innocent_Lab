@@ -30,12 +30,17 @@ internal class SponsorCachingSource(
                 if (result.segments.isNotEmpty()) store?.write(video, result.segments)
                 else if (cached != null) store?.delete(video)
             }
-            is SponsorFetchResult.Unavailable -> if (cached != null && result.reason != "cancelled") {
+            is SponsorFetchResult.Unavailable -> if (cached != null && shouldFallbackToStale(result.reason)) {
                 return SponsorFetchResult.Available(cached.segments, origin = "disk-stale")
             }
         }
         return result
     }
+
+    private fun shouldFallbackToStale(reason: String): Boolean =
+        reason != "cancelled" &&
+            reason != "invalid-server-config" &&
+            !reason.startsWith("plugin-")
 
     companion object {
         const val FRESH_MS = 6L * 3_600_000

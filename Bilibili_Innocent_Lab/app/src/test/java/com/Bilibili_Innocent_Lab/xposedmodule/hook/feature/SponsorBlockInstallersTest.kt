@@ -3,7 +3,7 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
 import android.app.Activity
 import android.app.Instrumentation
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.HookPointRegistry
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.sponsor.SponsorBlockClient
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.sponsor.PluginBackedSponsorSegmentSource
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.sponsor.SponsorSegmentRepository
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
 import org.junit.Assert.*
@@ -113,7 +113,7 @@ class SponsorBlockInstallersTest {
 
         // Shared repository: shared by reference, not created per installer
         var created = 0
-        val shared = lazy { created++; SponsorSegmentRepository(SponsorBlockClient("test")) }
+        val shared = lazy { created++; SponsorSegmentRepository(PluginBackedSponsorSegmentSource(null)) }
         val detail = SponsorBlockFeatureInstaller(false, false, repository = { shared.value })
         val story = SponsorBlockStoryFeatureInstaller(false, false) { shared.value }
         detail.install(environment())

@@ -118,4 +118,28 @@ class SponsorBlockWiringContractTest {
         assertTrue(session.after("fun itemChanged()").before("fun seekStarted(").contains("rejected = null"))
         assertTrue(SourceContract.read("hook/feature/sponsor/StorySponsorGate.kt").contains("\"blocked-detail\""))
     }
+
+    @Test
+    fun `app removes hardcoded dead sponsorblock host and routes queries through official plugin bridge`() {
+        for ((relPath, raw) in SourceContract.allMainKotlinSources()) {
+            assertFalse(
+                "Main source '$relPath' must not hardcode shut-down www.bsbsb.top endpoint",
+                raw.contains("www.bsbsb.top")
+            )
+        }
+        val hook = SourceContract.read("hook/HookEntry.kt")
+        assertTrue(hook.contains("PluginBackedSponsorSegmentSource(sponsorStore)"))
+        assertFalse(hook.contains("SponsorBlockClient("))
+
+        val installer = SourceContract.read("hook/feature/SponsorBlockFeatureInstaller.kt")
+        assertTrue(installer.contains("PluginBackedSponsorSegmentSource(null)"))
+
+        val bootstrap = SourceContract.read("plugin/runtime/PluginBootstrap.kt")
+        assertTrue(bootstrap.contains("OFFICIAL_SPONSORBLOCK_PLUGIN_ID"))
+        assertTrue(bootstrap.contains("extractPluginStringSettings(pluginId, settingsSnapshot)"))
+        assertTrue(bootstrap.contains("SponsorBlockProviderBridge.markBootstrapSettled()"))
+
+        val coordinator = SourceContract.read("plugin/runtime/HostPluginCoordinator.kt")
+        assertTrue(coordinator.contains("SponsorBlockProviderBridge.markBootstrapSettled()"))
+    }
 }

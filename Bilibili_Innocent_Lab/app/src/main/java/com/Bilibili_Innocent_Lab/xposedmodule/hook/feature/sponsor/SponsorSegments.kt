@@ -1,9 +1,7 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.sponsor
 
-import org.json.JSONArray
 import java.security.MessageDigest
 import kotlin.math.abs
-import kotlin.math.roundToLong
 
 internal data class SponsorVideoId(val bvid: String, val cid: Long) {
     init { require(BVID.matches(bvid) && cid > 0) }
@@ -46,47 +44,3 @@ internal sealed interface SponsorFetchResult {
 }
 
 internal data class SponsorParseSummary(val total: Int, val category: Int, val action: Int, val cid: Int, val invalid: Int)
-
-/** 只接受普通商单 skip；CID 不匹配时不使用时长兜底，不收集描述或投稿身份。 */
-internal object SponsorSegmentParser {
-    private val UUID = Regex("[A-Za-z0-9_-]{1,128}")
-    fun parse(body: String, video: SponsorVideoId): List<SponsorSegment> = parseDetailed(body, video).segments
-
-    fun parseDetailed(body: String, video: SponsorVideoId): SponsorFetchResult.Available {
-        val buckets = JSONArray(body)
-        require(buckets.length() <= 256) { "response-budget" }
-        val matches = (0 until buckets.length()).mapNotNull { buckets.optJSONObject(it) }
-            .filter { it.optString("videoID") == video.bvid }
-        require(matches.size <= 1) { "duplicate-video" }
-        val array = matches.singleOrNull()?.getJSONArray("segments")
-            ?: return SponsorFetchResult.Available(emptyList(), SponsorParseSummary(0, 0, 0, 0, 0))
-        require(array.length() <= 512) { "segment-budget" }
-        val result = LinkedHashMap<String, SponsorSegment>()
-        var category = 0; var action = 0; var cid = 0; var invalid = 0
-        for (index in 0 until array.length()) {
-            val item = array.optJSONObject(index)
-            if (item == null) { invalid++; continue }
-            if (item.optString("category") != "sponsor") { category++; continue }
-            if (item.optString("actionType") != "skip") { action++; continue }
-            if (item.opt("cid")?.toString()?.toLongOrNull() != video.cid) { cid++; continue }
-            val uuid = item.optString("UUID").takeIf(UUID::matches)
-            val range = item.optJSONArray("segment")?.takeIf { it.length() == 2 }
-            val start = range?.let { millis(it.opt(0)) }
-            val end = range?.let { millis(it.opt(1)) }
-            val duration = millis(item.opt("videoDuration") ?: 0)
-            if (uuid == null || start == null || end == null || duration == null ||
-                start >= end || (duration > 0 && end > duration + 2_000)) { invalid++; continue }
-            val segment = SponsorSegment(uuid, start, end, duration)
-            val previous = result.putIfAbsent(uuid, segment)
-            require(previous == null || previous == segment) { "conflicting-segment" }
-        }
-        return SponsorFetchResult.Available(result.values.sortedBy { it.startMs },
-            SponsorParseSummary(array.length(), category, action, cid, invalid))
-    }
-
-    private fun millis(value: Any?): Long? {
-        val seconds = (value as? Number)?.toDouble() ?: return null
-        if (!seconds.isFinite() || seconds < 0 || seconds > Int.MAX_VALUE / 1000.0) return null
-        return (seconds * 1_000).roundToLong().takeIf { it <= Int.MAX_VALUE }
-    }
-}

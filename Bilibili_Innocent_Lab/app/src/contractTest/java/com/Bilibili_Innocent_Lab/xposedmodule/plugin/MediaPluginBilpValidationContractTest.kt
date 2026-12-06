@@ -27,7 +27,8 @@ class MediaPluginBilpValidationContractTest {
         for (relPath in listOf(
             "plugins/audio-ort/build.gradle.kts",
             "plugins/frame-rife/build.gradle.kts",
-            "plugins/comment-classifier/build.gradle.kts"
+            "plugins/comment-classifier/build.gradle.kts",
+            "plugins/sponsorblock/build.gradle.kts"
         )) {
             val script = SourceContract.readRepoFile(relPath)
             assertTrue(

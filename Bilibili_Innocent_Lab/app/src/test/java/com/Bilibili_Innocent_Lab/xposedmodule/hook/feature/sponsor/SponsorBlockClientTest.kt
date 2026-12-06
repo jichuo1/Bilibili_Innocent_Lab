@@ -1,76 +1,387 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.sponsor
 
-import java.io.ByteArrayInputStream
-import java.io.File
-import java.io.InputStream
-import java.net.HttpURLConnection
-import java.net.SocketTimeoutException
-import java.net.URL
-import java.net.UnknownHostException
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import javax.net.ssl.SSLException
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPackageVerifier
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPayloadEntry
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPayloadIndex
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPayloadIndexCodec
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPayloadKind
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpVerifyException
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.PluginSignatureVerifier
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.TrustedSigner
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.TrustedSignerRegistry
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.PluginBootstrap
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginTrustOrigin
+import com.bilab.plugin.api.model.PluginPermission
+import com.bilab.plugin.api.spi.PluginSponsorBlockClient
+import com.bilab.plugin.api.spi.PluginSponsorCancellation
+import com.bilab.plugin.api.spi.PluginSponsorFetchResult
+import com.bilab.plugin.api.spi.PluginSponsorParseSummary
+import com.bilab.plugin.api.spi.PluginSponsorSegment
+import com.bilab.testfixtures.TestElf16KbBuilder
+import com.bilab.testfixtures.TestZipBuilder
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.security.KeyPairGenerator
+import java.security.MessageDigest
+import java.security.PrivateKey
+import java.security.spec.ECGenParameterSpec
+import java.util.Base64
+import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 class SponsorBlockClientTest {
     @get:Rule
     val folder = TemporaryFolder()
 
     private val id = SponsorVideoId("BV14741127BN", 1)
-    private class Connection(private val status: Int, private val body: InputStream) : HttpURLConnection(URL("https://www.bsbsb.top")) {
-        var released = false
-        override fun getResponseCode() = status
-        override fun getInputStream() = body
-        override fun disconnect() { released = true }
-        override fun usingProxy() = false
-        override fun connect() {}
-    }
-    private fun fetch(status: Int, body: String = "[]"): SponsorFetchResult {
-        val connection = Connection(status, ByteArrayInputStream(body.toByteArray()))
-        val result = SponsorBlockClient("test") { connection }.fetch(id, SponsorRequestCancellation())
-        assertTrue(connection.released); assertFalse(connection.instanceFollowRedirects)
-        return result
+
+    private data class SignerFixture(val signer: TrustedSigner, val privateKey: PrivateKey)
+
+    private fun createEcdsaSigner(keyId: String): SignerFixture {
+        val kpg = KeyPairGenerator.getInstance("EC")
+        kpg.initialize(ECGenParameterSpec("secp256r1"))
+        val kp = kpg.generateKeyPair()
+        val pubEncoded = kp.public.encoded
+        return SignerFixture(
+            signer = TrustedSigner(
+                keyId = keyId,
+                algorithm = TrustedSignerRegistry.ALGORITHM_ECDSA_SHA256,
+                publicKeyBase64 = Base64.getEncoder().encodeToString(pubEncoded),
+                publicKeySha256 = PluginSignatureVerifier.computePublicKeySha256(pubEncoded)
+            ),
+            privateKey = kp.private
+        )
     }
 
-    fun onlyTransientHttpFailuresHaveRetryBackoff() {
-        assertEquals(SponsorFetchResult.Unavailable("rate-limited", 60_000), fetch(429))
-        assertEquals(SponsorFetchResult.Unavailable("http-503", 5_000), fetch(503))
-        assertEquals(SponsorFetchResult.Unavailable("http-403"), fetch(403))
-        assertEquals(SponsorFetchResult.Unavailable("http-302"), fetch(302))
-        assertEquals(SponsorFetchResult.Available(emptyList()), fetch(404))
-    }
+    private fun sha256Hex(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256")
+            .digest(bytes)
+            .joinToString("") { "%02x".format(Locale.ROOT, it) }
 
-    fun networkTlsAndInvalidResponsesHaveDistinctReasons() {
-        for ((error, result) in listOf(SocketTimeoutException() to SponsorFetchResult.Unavailable("timeout", 2_000),
-            UnknownHostException() to SponsorFetchResult.Unavailable("dns-error", 2_000),
-            SSLException("private text") to SponsorFetchResult.Unavailable("tls-error"))) {
-            assertEquals(result, SponsorBlockClient("test") { throw error }.fetch(id, SponsorRequestCancellation()))
+    private fun writeSponsorBilp(
+        target: File,
+        signer: SignerFixture,
+        pluginId: String = OFFICIAL_SPONSORBLOCK_PLUGIN_ID,
+        includeCapabilityReq: Boolean = true,
+        includeClientDex: Boolean = true,
+        includeUnexpectedNative: Boolean = false,
+        externalSelfSigned: Boolean = false
+    ) {
+        val dexBytes = byteArrayOf(0x64, 0x65, 0x78, 0x0a, 0x30, 0x33, 0x39, 0x00)
+        val payloadEntries = ArrayList<BilpPayloadEntry>()
+        val extraFiles = LinkedHashMap<String, ByteArray>()
+        if (includeClientDex) {
+            val path = "payloads/$CAPABILITY_SPONSORBLOCK_CLIENT/sponsorblock_client.dex"
+            extraFiles[path] = dexBytes
+            payloadEntries += BilpPayloadEntry(
+                path = path,
+                capabilityId = CAPABILITY_SPONSORBLOCK_CLIENT,
+                abi = null,
+                kind = BilpPayloadKind.DEX,
+                size = dexBytes.size.toLong(),
+                sha256 = sha256Hex(dexBytes)
+            )
         }
-        assertEquals(SponsorFetchResult.Unavailable("invalid-response"), fetch(200, "not-json"))
-        assertEquals(SponsorFetchResult.Unavailable("invalid-response"),
-            fetch(200, "x".repeat(SponsorBlockClient.MAX_RESPONSE_BYTES + 1)))
+        if (includeUnexpectedNative) {
+            val elf = TestElf16KbBuilder.buildElf64(16384L)
+            val path = "payloads/$CAPABILITY_SPONSORBLOCK_CLIENT/arm64-v8a/libunexpected.so"
+            extraFiles[path] = elf
+            payloadEntries += BilpPayloadEntry(
+                path = path,
+                capabilityId = CAPABILITY_SPONSORBLOCK_CLIENT,
+                abi = "arm64-v8a",
+                kind = BilpPayloadKind.NATIVE_LIB,
+                size = elf.size.toLong(),
+                sha256 = sha256Hex(elf)
+            )
+        }
+        val manifestObj = JSONObject()
+            .put("id", pluginId)
+            .put("versionCode", 1)
+            .put("versionName", "1.0.0")
+            .put("displayName", "SponsorBlock")
+            .put("tier", "SIGNED_CODE")
+            .put("minApiLevel", 2)
+            .put("maxApiLevel", 2)
+            .put("minHostVersionCode", 1L)
+            .put(
+                "permissions",
+                JSONArray().apply {
+                    put(PluginPermission.L1_CONTENT_FILTER.name)
+                    if (includeUnexpectedNative) put(PluginPermission.L3_NATIVE_OR_PRIVILEGED.name)
+                }
+            )
+            .put("entryClass", "com.bilab.plugin.sponsorblock.SponsorBlockPluginEntry")
+            .put("publicKeySha256", signer.signer.publicKeySha256)
+            .put("targetProcesses", JSONArray(listOf("MAIN")))
+        if (includeCapabilityReq) {
+            manifestObj.put(
+                "requires",
+                JSONArray().put(
+                    JSONObject()
+                        .put("capabilityId", CAPABILITY_SPONSORBLOCK_CLIENT)
+                        .put("minVersion", 1)
+                        .put("maxVersion", 1)
+                )
+            )
+        }
+        val unsigned = LinkedHashMap<String, ByteArray>().apply {
+            put(BilpPackageVerifier.ENTRY_MANIFEST, manifestObj.toString().toByteArray(Charsets.UTF_8))
+            put("classes.dex", dexBytes)
+            put(
+                BilpPackageVerifier.ENTRY_PAYLOAD_INDEX,
+                BilpPayloadIndexCodec.encodeJson(BilpPayloadIndex(formatVersion = 2, entries = payloadEntries))
+                    .toByteArray(Charsets.UTF_8)
+            )
+            if (externalSelfSigned) {
+                val extJson = JSONObject()
+                    .put("schemaVersion", 1)
+                    .put("keyId", signer.signer.keyId)
+                    .put("algorithm", signer.signer.algorithm)
+                    .put("publicKeyBase64", signer.signer.publicKeyBase64)
+                    .put("publicKeySha256", signer.signer.publicKeySha256)
+                    .toString()
+                    .toByteArray(Charsets.UTF_8)
+                put(BilpPackageVerifier.ENTRY_EXTERNAL_SIGNER, extJson)
+            }
+            putAll(extraFiles)
+        }
+        val digest = BilpPackageVerifier.computeSignableDigest(unsigned)
+        val sig = PluginSignatureVerifier.signPayloadSha256(
+            payloadSha256 = digest,
+            keyId = signer.signer.keyId,
+            algorithm = signer.signer.algorithm,
+            privateKey = signer.privateKey,
+            publicKeySha256 = signer.signer.publicKeySha256
+        ).toByteArray(Charsets.UTF_8)
+        TestZipBuilder.buildZip(target, LinkedHashMap(unsigned).apply { put(BilpPackageVerifier.ENTRY_SIGNATURE, sig) })
     }
 
-    fun cancellationBeforeOpeningDoesNotStartANetworkRequestOrRetry() {
-        var opened = false
-        val cancellation = SponsorRequestCancellation().apply { cancel() }
-        val result = SponsorBlockClient("test") { opened = true; error("must not open") }.fetch(id, cancellation)
-        assertFalse(opened); assertEquals(SponsorFetchResult.Unavailable("cancelled"), result)
+    fun atomicValidatorEnforcesOfficialSignedPureDexBoundary() {
+        val official = createEcdsaSigner("official-sb")
+        val external = createEcdsaSigner("external-sb")
+        val registry = TrustedSignerRegistry(listOf(official.signer))
+
+        val validFile = folder.newFile("sb-valid.bilp")
+        writeSponsorBilp(validFile, official)
+        val validBundle = BilpPackageVerifier.verify(validFile, 9_210_000L, registry)
+        val ok = SponsorBlockAtomicValidator.validateBundle(validBundle)
+        assertTrue(ok.valid)
+        assertEquals(SponsorBlockProviderState.READY, ok.state)
+
+        val selfSignedFile = folder.newFile("sb-external.bilp")
+        writeSponsorBilp(selfSignedFile, external, externalSelfSigned = true)
+        assertThrows(BilpVerifyException::class.java) {
+            BilpPackageVerifier.verify(selfSignedFile, 9_210_000L, registry, allowExternalSelfSigned = true)
+        }
+        assertFalse(
+            SponsorBlockAtomicValidator.validateBundle(
+                validBundle.copy(trustOrigin = PluginTrustOrigin.EXTERNAL_SIGNED)
+            ).valid
+        )
+
+        val nativeFile = folder.newFile("sb-native.bilp")
+        writeSponsorBilp(nativeFile, official, includeUnexpectedNative = true)
+        val nativeBundle = BilpPackageVerifier.verify(nativeFile, 9_210_000L, registry)
+        val nativeRes = SponsorBlockAtomicValidator.validateBundle(nativeBundle)
+        assertFalse(nativeRes.valid)
+        assertEquals(SponsorBlockProviderState.HASH_MISMATCH, nativeRes.state)
+
+        val wrongIdFile = folder.newFile("sb-wrong-id.bilp")
+        writeSponsorBilp(wrongIdFile, official, pluginId = "com.bilab.plugin.other")
+        val wrongIdBundle = BilpPackageVerifier.verify(wrongIdFile, 9_210_000L, registry)
+        assertFalse(SponsorBlockAtomicValidator.validateBundle(wrongIdBundle).valid)
     }
 
-    @org.junit.Test
+    fun bilpProviderMaterializesLazilyForwardsSettingsAndSanitizesResults() {
+        val official = createEcdsaSigner("official-sb-provider")
+        val registry = TrustedSignerRegistry(listOf(official.signer))
+        val bilp = folder.newFile("sb-provider.bilp")
+        writeSponsorBilp(bilp, official)
+        val bundle = BilpPackageVerifier.verify(bilp, 9_210_000L, registry)
+        val cacheRoot = folder.newFolder("sb-cache")
+
+        val loadCalls = AtomicInteger(0)
+        var observedVersion = ""
+        var observedSettings: Map<String, String> = emptyMap()
+        val cancelHookTriggered = AtomicBoolean(false)
+        val closedClient = AtomicBoolean(false)
+
+        val settings = mapOf(
+            "plg.$OFFICIAL_SPONSORBLOCK_PLUGIN_ID.server_preset" to "镜像 1 (bsb.nkbe.top)",
+            "plg.$OFFICIAL_SPONSORBLOCK_PLUGIN_ID.custom_server_url" to ""
+        )
+        val provider = BilpSponsorBlockPluginProvider(
+            bundle = bundle,
+            packageFile = bilp,
+            pluginCacheRoot = cacheRoot,
+            moduleVersion = "1.2.0",
+            pluginSettings = settings,
+            enforcePosixPermissions = false
+        ) { mat, ver, cfg ->
+            loadCalls.incrementAndGet()
+            assertEquals(1, mat.dexFiles.size)
+            assertNull(mat.nativeSearchDir)
+            observedVersion = ver
+            observedSettings = cfg
+            object : PluginSponsorBlockClient {
+                override fun fetch(
+                    bvid: String,
+                    cid: Long,
+                    hashPrefix: String,
+                    cancellation: PluginSponsorCancellation
+                ): PluginSponsorFetchResult {
+                    cancellation.onCancel { cancelHookTriggered.set(true) }
+                    return when (cid) {
+                        1L -> PluginSponsorFetchResult.Available(
+                            segments = listOf(
+                                PluginSponsorSegment("seg-b", 30_000L, 40_000L, 100_000L),
+                                PluginSponsorSegment("seg-a", 10_000L, 20_000L, 100_000L),
+                                PluginSponsorSegment("bad!id", 1_000L, 2_000L, 100_000L)
+                            ),
+                            summary = PluginSponsorParseSummary(3, 0, 0, 0, 1)
+                        )
+                        2L -> PluginSponsorFetchResult.Unavailable("UNSAFE REASON TEXT WITH SPACES", 999_999L)
+                        else -> PluginSponsorFetchResult.Available(
+                            segments = listOf(
+                                PluginSponsorSegment("dup", 1_000L, 2_000L, 100_000L),
+                                PluginSponsorSegment("dup", 3_000L, 4_000L, 100_000L)
+                            )
+                        )
+                    }
+                }
+
+                override fun close() {
+                    closedClient.set(true)
+                }
+            }
+        }
+
+        // Lazy: zero materialization before first fetch
+        assertEquals(0, loadCalls.get())
+        assertTrue(cacheRoot.listFiles().isNullOrEmpty())
+
+        // Pre-cancelled request does not materialize or open client
+        val preCancelled = SponsorRequestCancellation().apply { cancel() }
+        assertEquals(SponsorFetchResult.Unavailable("cancelled"), provider.fetch(id, preCancelled))
+        assertEquals(0, loadCalls.get())
+
+        val activeCancel = SponsorRequestCancellation()
+        val ok = provider.fetch(id, activeCancel) as SponsorFetchResult.Available
+        assertEquals(1, loadCalls.get())
+        assertEquals(SponsorBlockProviderState.READY, provider.state)
+        assertEquals("1.2.0", observedVersion)
+        assertEquals(settings, observedSettings)
+        assertEquals(listOf("seg-a", "seg-b"), ok.segments.map { it.uuid })
+        assertEquals(SponsorParseSummary(3, 0, 0, 0, 1), ok.summary)
+        activeCancel.cancel()
+        assertTrue(cancelHookTriggered.get())
+
+        // Unsafe reason sanitized & retryAfterMs clamped to 60_000
+        val badReason = provider.fetch(id.copy(cid = 2), SponsorRequestCancellation()) as SponsorFetchResult.Unavailable
+        assertEquals("plugin-error", badReason.reason)
+        assertEquals(60_000L, badReason.retryAfterMs)
+
+        // Conflicting duplicate UUID fails closed
+        assertEquals(
+            SponsorFetchResult.Unavailable("invalid-response"),
+            provider.fetch(id.copy(cid = 3), SponsorRequestCancellation())
+        )
+
+        provider.close()
+        assertTrue(closedClient.get())
+        assertEquals(SponsorFetchResult.Unavailable("closed"), provider.fetch(id, SponsorRequestCancellation()))
+    }
+
+    fun pluginBackedSourceRespectsBootstrapLifecycleAndNeverMasksMissingPluginWithDiskCache() {
+        val storeRoot = folder.newFolder("sb-disk-gate")
+        var now = 10_000_000_000L
+        val store = SponsorSegmentStore(storeRoot) { now }
+        val ad = SponsorSegment("cached-ad", 10_000L, 20_000L, 100_000L)
+        store.write(id, listOf(ad))
+
+        SponsorBlockProviderBridge.resetForTest()
+        try {
+            val source = PluginBackedSponsorSegmentSource(store, clock = { now })
+
+            // Before bootstrap settles: retryable plugin-preparing, disk cache NOT served
+            assertEquals("preparing", SponsorBlockProviderBridge.status())
+            assertEquals(
+                SponsorFetchResult.Unavailable(
+                    PluginBackedSponsorSegmentSource.REASON_PLUGIN_PREPARING,
+                    PluginBackedSponsorSegmentSource.PREPARING_RETRY_MS
+                ),
+                source.fetch(id, SponsorRequestCancellation())
+            )
+
+            // After bootstrap settles without plugin: fail-closed plugin-not-installed, zero retry, disk cache NOT served
+            SponsorBlockProviderBridge.markBootstrapSettled()
+            assertEquals("not_installed", SponsorBlockProviderBridge.status())
+            assertEquals(
+                SponsorFetchResult.Unavailable(PluginBackedSponsorSegmentSource.REASON_PLUGIN_NOT_INSTALLED, 0L),
+                source.fetch(id, SponsorRequestCancellation())
+            )
+
+            // Once official provider is installed, fresh disk cache serves and stale invalid-server-config is not masked
+            val fakeProvider = object : SponsorBlockPluginProvider {
+                override val state = SponsorBlockProviderState.READY
+                override fun fetch(video: SponsorVideoId, cancellation: SponsorRequestCancellation) =
+                    SponsorFetchResult.Unavailable("invalid-server-config")
+            }
+            SponsorBlockProviderBridge.install(fakeProvider)
+            assertEquals("ready", SponsorBlockProviderBridge.status())
+            assertEquals("disk", (source.fetch(id, SponsorRequestCancellation()) as SponsorFetchResult.Available).origin)
+
+            now += SponsorCachingSource.FRESH_MS
+            assertEquals(
+                SponsorFetchResult.Unavailable("invalid-server-config"),
+                source.fetch(id, SponsorRequestCancellation())
+            )
+        } finally {
+            SponsorBlockProviderBridge.resetForTest()
+        }
+    }
+
+    fun bootstrapSettingsExtractorIsolatesOnlyTargetPluginStringKeys() {
+        val raw = mapOf<String, Any>(
+            "plg.$OFFICIAL_SPONSORBLOCK_PLUGIN_ID.server_preset" to "镜像 2 (bsb.mugendaimewtype.com)",
+            "plg.$OFFICIAL_SPONSORBLOCK_PLUGIN_ID.custom_server_url" to "https://sb.example.org",
+            "plg.$OFFICIAL_SPONSORBLOCK_PLUGIN_ID.ignored_int" to 42,
+            "plg.com.bilab.plugin.other.server_preset" to "foreign"
+        )
+        assertEquals(
+            mapOf(
+                "plg.$OFFICIAL_SPONSORBLOCK_PLUGIN_ID.server_preset" to "镜像 2 (bsb.mugendaimewtype.com)",
+                "plg.$OFFICIAL_SPONSORBLOCK_PLUGIN_ID.custom_server_url" to "https://sb.example.org"
+            ),
+            PluginBootstrap.extractPluginStringSettings(OFFICIAL_SPONSORBLOCK_PLUGIN_ID, raw)
+        )
+    }
+
+    @Test
     fun verifyAllCases() {
         fun runIsolated(block: (SponsorBlockClientTest) -> Unit) {
             val s = SponsorBlockClientTest()
-            block(s)
+            s.folder.create()
+            try {
+                block(s)
+            } finally {
+                s.folder.delete()
+            }
         }
-        runIsolated { s -> s.onlyTransientHttpFailuresHaveRetryBackoff() }
-        runIsolated { s -> s.networkTlsAndInvalidResponsesHaveDistinctReasons() }
-        runIsolated { s -> s.cancellationBeforeOpeningDoesNotStartANetworkRequestOrRetry() }
-    
+        runIsolated { s -> s.atomicValidatorEnforcesOfficialSignedPureDexBoundary() }
+        runIsolated { s -> s.bilpProviderMaterializesLazilyForwardsSettingsAndSanitizesResults() }
+        runIsolated { s -> s.pluginBackedSourceRespectsBootstrapLifecycleAndNeverMasksMissingPluginWithDiskCache() }
+        runIsolated { s -> s.bootstrapSettingsExtractorIsolatesOnlyTargetPluginStringKeys() }
+
         SponsorCachingSourceCases(folder).verifyAllCases()
         SponsorPlaybackControllerCases().verifyAllCases()
         SponsorPlaybackPolicyCases().verifyAllCases()

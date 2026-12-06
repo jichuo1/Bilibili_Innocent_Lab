@@ -2,10 +2,9 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
 
 import android.app.Activity
 import android.app.Instrumentation
-import com.Bilibili_Innocent_Lab.xposedmodule.BuildConfig
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.SponsorPlayerClasses
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.SponsorPlayerLocator
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.sponsor.SponsorBlockClient
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.sponsor.PluginBackedSponsorSegmentSource
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.sponsor.SponsorPlayerSessions
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.sponsor.SponsorSegmentRepository
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup as Lookup
@@ -13,7 +12,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup as Lookup
 internal class SponsorBlockFeatureInstaller(private val enabled: Boolean, private val automatic: Boolean,
     /** 与 Story 安装器共用同一个仓库，缓存和 429 退避状态才是一份。 */
     private val repository: () -> SponsorSegmentRepository = {
-        SponsorSegmentRepository(SponsorBlockClient(BuildConfig.VERSION_NAME))
+        SponsorSegmentRepository(PluginBackedSponsorSegmentSource(null))
     },
     // 保持最后一个参数：现有调用方用尾随 lambda 传它。
     private val cachedClasses: () -> SponsorPlayerClasses? = { null }) : FeatureInstaller {

@@ -217,7 +217,7 @@ internal object HostFeaturePlanAudit {
         add("SponsorBlockStoryFeatureInstaller") {
             SponsorBlockStoryFeatureInstaller(true, true) {
                 com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.sponsor.SponsorSegmentRepository(
-                    com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.sponsor.SponsorBlockClient("audit"))
+                    com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.sponsor.PluginBackedSponsorSegmentSource(null))
             }
         }
         add("StoryActionIconsFeatureInstaller") { StoryActionIconsFeatureInstaller(StoryActionIcon.entries.toSet()) }

@@ -8,6 +8,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.config.HookConfigSource
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CommentModelSourceBridge
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.ProviderCommentModelSource
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.freecopy.FreeCopyRuntimeConfig
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.sponsor.SponsorBlockProviderBridge
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.HookExceptionPolicy
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ModernHookRuntime
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.capability.HostPointSnapshot
@@ -53,7 +54,11 @@ internal class HostPluginCoordinator {
         pluginPhysicalInstaller: PhysicalHookInstaller? = null
     ) {
         val pluginIndexDigest = config.getString(RemoteHookConfigContract.KEY_PLUGIN_INDEX_DIGEST, "").orEmpty()
-        if (pluginIndexDigest.isBlank() || session.get() != null) return
+        if (pluginIndexDigest.isBlank()) {
+            if (processName == targetPackage) SponsorBlockProviderBridge.markBootstrapSettled()
+            return
+        }
+        if (session.get() != null) return
         session.compareAndSet(
             null,
             Session(
@@ -270,24 +275,28 @@ internal class HostPluginCoordinator {
             }
             if (isMainProcess) CommentModelSourceBridge.install(ProviderCommentModelSource(appContext))
             val source = ProviderPluginPackageSource(appContext)
-            PluginBootstrap.bootstrap(
-                pluginIndexDigest = pluginIndexDigest,
-                hostVersionCode = hostVersionCode,
-                hostAppInfo = hostAppInfo,
-                themeSnapshot = themeSnapshot,
-                hostClassLoader = hostClassLoader,
-                source = source,
-                tierBRuntime = tierBRuntime,
-                tierCRuntime = tierCRuntime,
-                hookBridge = hookBridge,
-                diagnosticsSink = diagnosticsSink,
-                apkPaths = apkPaths,
-                revocationCoordinator = revocationCoordinator,
-                securityGateway = securityGateway,
-                cacheDir = cacheRoot,
-                allowExternalSelfSigned = true,
-                moduleVersionCode = BuildConfig.VERSION_CODE.toLong()
-            )
+            try {
+                PluginBootstrap.bootstrap(
+                    pluginIndexDigest = pluginIndexDigest,
+                    hostVersionCode = hostVersionCode,
+                    hostAppInfo = hostAppInfo,
+                    themeSnapshot = themeSnapshot,
+                    hostClassLoader = hostClassLoader,
+                    source = source,
+                    tierBRuntime = tierBRuntime,
+                    tierCRuntime = tierCRuntime,
+                    hookBridge = hookBridge,
+                    diagnosticsSink = diagnosticsSink,
+                    apkPaths = apkPaths,
+                    revocationCoordinator = revocationCoordinator,
+                    securityGateway = securityGateway,
+                    cacheDir = cacheRoot,
+                    allowExternalSelfSigned = true,
+                    moduleVersionCode = BuildConfig.VERSION_CODE.toLong()
+                )
+            } finally {
+                if (isMainProcess) SponsorBlockProviderBridge.markBootstrapSettled()
+            }
             HostReceiptHost.publishPluginDiagnostics()
         }
     }

@@ -152,8 +152,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerAiSubtitleFeatu
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerSubtitleStyleFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.SponsorBlockFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.SponsorBlockStoryFeatureInstaller
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.sponsor.SponsorBlockClient
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.sponsor.SponsorCachingSource
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.sponsor.PluginBackedSponsorSegmentSource
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.sponsor.SponsorSegmentRepository
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.sponsor.SponsorSegmentStore
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.TeenagersModeFeatureInstaller
@@ -1122,8 +1121,7 @@ class HookEntry : XposedModule() {
             val sponsorStore = sponsorFilesDir?.let { SponsorSegmentStore(it) }
             // 详情页与 Story 共用一个查询仓库：缓存与 429 退避状态只有一份，首次使用时才创建。
             val sponsorRepository = lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
-                SponsorSegmentRepository(SponsorCachingSource(
-                    SponsorBlockClient(com.Bilibili_Innocent_Lab.xposedmodule.BuildConfig.VERSION_NAME), sponsorStore))
+                SponsorSegmentRepository(PluginBackedSponsorSegmentSource(sponsorStore))
             }
             val sponsorEnabled = hookConfig.getBoolean(FeaturePreferences.SPONSORBLOCK_ENABLED, false)
             // 关闭 → 重启后磁盘上不留任何商单缓存（与智能过滤的缓存同一做法，后台清理）。

@@ -85,7 +85,8 @@ internal object MediaPluginUiStatus {
         context: Context,
         pluginId: String,
         runtimeAbi: String? = ModuleNativeLoader.runtimeAbi(),
-        diagnosticsSnapshot: PluginRuntimeDiagnosticsSnapshot? = null
+        diagnosticsSnapshot: PluginRuntimeDiagnosticsSnapshot? = null,
+        requireNativeAbi: Boolean = true
     ): MediaPluginStatusSnapshot {
         val appContext = context.applicationContext ?: context
         val repo = PluginRepository.fromContext(appContext)
@@ -105,7 +106,7 @@ internal object MediaPluginUiStatus {
             )
         }
         val normalizedAbi = runtimeAbi?.trim()?.lowercase(Locale.ROOT)
-        if (normalizedAbi != null && normalizedAbi !in SUPPORTED_ABIS) {
+        if (requireNativeAbi && normalizedAbi != null && normalizedAbi !in SUPPORTED_ABIS) {
             return MediaPluginStatusSnapshot(
                 pluginId = pluginId,
                 state = MediaPluginUiState.ABI_UNSUPPORTED,
@@ -162,6 +163,7 @@ internal object MediaPluginUiStatus {
     fun inspectAsync(
         context: Context,
         pluginId: String,
+        requireNativeAbi: Boolean = true,
         onResult: (MediaPluginStatusSnapshot) -> Unit
     ) {
         val appContext = context.applicationContext ?: context
@@ -169,7 +171,8 @@ internal object MediaPluginUiStatus {
             val resolved = inspect(
                 context = appContext,
                 pluginId = pluginId,
-                diagnosticsSnapshot = snapshot
+                diagnosticsSnapshot = snapshot,
+                requireNativeAbi = requireNativeAbi
             )
             onResult(resolved)
         }

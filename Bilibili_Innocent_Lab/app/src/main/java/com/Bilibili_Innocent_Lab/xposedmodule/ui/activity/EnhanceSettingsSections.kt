@@ -791,6 +791,47 @@ internal fun MainActivity.enhancePlaybackCategory(
             setOnCheckedChangeListener { button, checked -> applyModeledToggle(key, checked, button) }
         }
     }
+    var sponsorBlockPluginRow: View? = null
+    linearLayout(key = "EnhanceSettingsSections:sponsorblock_plugin_entry",
+        lparams = params(widthMatchParent = true) {
+            topMargin = 8.dp
+            bottomMargin = 5.dp
+        },
+        init = {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = selfRippleBackground(10f)
+            updatePadding(horizontal = 4.dp, vertical = 9.dp)
+            isClickable = true
+            isFocusable = true
+            contentDescription = stringResource(R.string.sponsorblock_plugin_entry)
+            sponsorBlockPluginRow = this
+        }
+    ) {
+        linearLayout(key = "EnhanceSettingsSections:sponsorblock_plugin_text",
+            lparams = params { weight = 1f },
+            init = { orientation = LinearLayout.VERTICAL }
+        ) {
+            textView(key = "EnhanceSettingsSections:sponsorblock_plugin_title", lparams = params(widthMatchParent = true)) {
+                text = stringResource(R.string.sponsorblock_plugin_entry)
+                textColor = colorResource(R.color.colorTextGray)
+                textSize = 15f
+            }
+            textView(key = "EnhanceSettingsSections:sponsorblock_plugin_summary", lparams = params(widthMatchParent = true) { topMargin = 4.dp }) {
+                alpha = 0.68f
+                textColor = colorResource(R.color.colorTextDark)
+                textSize = 12f
+                setLineSpacing(5f, 1f)
+                sponsorBlockPluginRow?.let { row -> bindSponsorBlockPluginSummary(row, this) }
+            }
+        }
+        imageView(key = "EnhanceSettingsSections:sponsorblock_plugin_chevron", lparams = params(18.dp, 18.dp)) {
+            setImageResource(R.drawable.ic_chevron_down)
+            rotation = -90f
+            alpha = 0.8f
+            imageTintList = stateColorResource(R.color.colorTextGray)
+        }
+    }
     textView(key = "EnhanceSettingsSections:780", lparams = params(widthMatchParent = true)) {
         alpha = 0.6f
         setLineSpacing(6f, 1f)

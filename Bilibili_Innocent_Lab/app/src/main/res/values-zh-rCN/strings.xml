@@ -1597,7 +1597,14 @@
     <string name="sponsorblock_automatic">自动跳过商单片段</string>
     <string name="sponsorblock_story_enabled">短视频也跳过商单片段</string>
     <string name="highlights_sponsorblock_story">短视频（竖屏）现在也可提示或自动跳过社区标注的商单片段。默认关闭，每停留一个短视频会向 www.bsbsb.top 查询一次（每分钟最多 12 次）；短视频的标注覆盖面很小。</string>
-    <string name="sponsorblock_tip">开启提示后，普通视频详情页会用视频编号的哈希前缀向 www.bsbsb.top 查询社区标注的商单片段。短视频需单独开启，仅查询停留的普通投稿，每条一次，每分钟最多 12 次。自动跳过需开启提示，暂停和手动拖动优先。标注可能有误，确认跳转后 6 秒内可撤销。不会发送投稿、投票或账号数据。重启哔哩哔哩后生效。</string>
+    <string name="sponsorblock_tip">需配合商单跳过插件使用。开启提示后，普通视频详情页仅用视频编号的哈希前缀向插件设置中所选的单一服务器查询社区标注的商单片段（内置 3 个预设节点，亦支持自定义 HTTPS 地址）。短视频需单独开启，仅查询停留的普通投稿，每条一次，每分钟最多 12 次。自动跳过需开启提示，暂停和手动拖动优先。标注可能有误，确认跳转后 6 秒内可撤销。不会发送投稿、投票或账号数据。修改开关或插件服务器后重启哔哩哔哩生效。</string>
+    <string name="sponsorblock_plugin_entry">商单跳过插件与服务器预设</string>
+    <string name="sponsorblock_plugin_checking">正在检查插件状态…</string>
+    <string name="sponsorblock_plugin_not_installed">未安装插件 —— 点击打开插件管理进行安装并选择服务器预设</string>
+    <string name="sponsorblock_plugin_disabled">插件已禁用%1$s —— 点击启用并配置服务器预设</string>
+    <string name="sponsorblock_plugin_restart_required">插件已安装%1$s（需重启哔哩哔哩生效）—— 点击切换服务器预设</string>
+    <string name="sponsorblock_plugin_ready">插件已生效%1$s —— 点击切换服务器预设或配置自定义地址</string>
+    <string name="sponsorblock_plugin_quarantined">插件已被隔离（%1$s）—— 点击前往插件管理查看</string>
     <string name="agent_title">AI 任务助手（实验性）</string>
     <string name="agent_help">开启模块无障碍后，助手可在哔哩哔哩界面内点击、滑动、输入普通文本和返回；未开启时仍可使用原有搜索及视频工具。密码、实名验证和付款等敏感操作受保护。目标与必要的界面内容会发送给所选 API，可随时点击停止接管。时间和步数均可设为无限。</string>
     <string name="agent_enable">启用宿主任务接口</string>

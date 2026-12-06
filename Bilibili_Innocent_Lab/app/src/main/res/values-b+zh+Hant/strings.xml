@@ -1597,7 +1597,14 @@
     <string name="sponsorblock_automatic">自動略過商單片段</string>
     <string name="sponsorblock_story_enabled">短影片也略過商單片段</string>
     <string name="highlights_sponsorblock_story">短影片（直式）現在也可提示或自動略過社群標註的商單片段。預設關閉，每停留一支短影片會向 www.bsbsb.top 查詢一次（每分鐘最多 12 次）；短影片的標註覆蓋面很小。</string>
-    <string name="sponsorblock_tip">開啟提示後，普通影片詳情頁會用影片編號的雜湊前綴向 www.bsbsb.top 查詢社群標記的商單片段。短影片需另外開啟，僅查詢停留的一般投稿，每則一次，每分鐘最多 12 次。自動略過需開啟提示，暫停和手動拖曳優先。標記可能有誤，確認跳轉後 6 秒內可復原。不會傳送投稿、投票或帳號資料。重新啟動嗶哩嗶哩後生效。</string>
+    <string name="sponsorblock_tip">需搭配商單略過外掛使用。開啟提示後，普通影片詳情頁僅用影片編號的雜湊前綴向外掛設定中所選的單一伺服器查詢社群標記的商單片段（內建 3 個預設節點，亦支援自訂 HTTPS 位址）。短影片需另外開啟，僅查詢停留的一般投稿，每則一次，每分鐘最多 12 次。自動略過需開啟提示，暫停和手動拖曳優先。標記可能有誤，確認跳轉後 6 秒內可復原。不會傳送投稿、投票或帳號資料。修改開關或外掛伺服器後重新啟動嗶哩嗶哩生效。</string>
+    <string name="sponsorblock_plugin_entry">商單略過外掛與伺服器預設</string>
+    <string name="sponsorblock_plugin_checking">正在檢查外掛狀態…</string>
+    <string name="sponsorblock_plugin_not_installed">未安裝外掛 —— 點擊開啟外掛管理進行安裝並選擇伺服器預設</string>
+    <string name="sponsorblock_plugin_disabled">外掛已停用%1$s —— 點擊啟用並設定伺服器預設</string>
+    <string name="sponsorblock_plugin_restart_required">外掛已安裝%1$s（需重新啟動嗶哩嗶哩生效）—— 點擊切換伺服器預設</string>
+    <string name="sponsorblock_plugin_ready">外掛已生效%1$s —— 點擊切換伺服器預設或設定自訂位址</string>
+    <string name="sponsorblock_plugin_quarantined">外掛已被隔離（%1$s）—— 點擊前往外掛管理檢視</string>
     <string name="agent_title">AI 任務助手（實驗性）</string>
     <string name="agent_help">開啟模組無障礙後，助手可在嗶哩嗶哩介面內點擊、滑動、輸入一般文字和返回；未開啟時仍可使用原有搜尋及影片工具。密碼、實名驗證和付款等敏感操作受保護。目標與必要的介面內容會傳送給所選 API，可隨時點擊停止接管。時間和步數均可設為無限。</string>
     <string name="agent_enable">啟用宿主任務介面</string>
