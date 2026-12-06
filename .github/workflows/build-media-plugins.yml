@@ -13,6 +13,7 @@ on:
           - audio-ort
           - frame-rife
           - comment-classifier
+          - sponsorblock
       version_code:
         description: Plugin manifest versionCode
         required: true
@@ -93,7 +94,7 @@ jobs:
         run: |
           set -euo pipefail
           case "$INPUT_PLUGIN" in
-            all|audio-ort|frame-rife|comment-classifier) ;;
+            all|audio-ort|frame-rife|comment-classifier|sponsorblock) ;;
             *)
               echo "Unsupported plugin selection: $INPUT_PLUGIN"
               exit 1
@@ -112,6 +113,8 @@ jobs:
             release_tag="audio-ort-$release_tag"
           elif [[ "$INPUT_PLUGIN" == "comment-classifier" ]]; then
             release_tag="comment-classifier-$release_tag"
+          elif [[ "$INPUT_PLUGIN" == "sponsorblock" ]]; then
+            release_tag="sponsorblock-$release_tag"
           fi
           git check-ref-format "refs/tags/$release_tag"
           printf 'BILP_RELEASE_TAG=%s\n' "$release_tag" >> "$GITHUB_ENV"
@@ -199,6 +202,9 @@ jobs:
           if [[ "$INPUT_PLUGIN" == "all" || "$INPUT_PLUGIN" == "comment-classifier" ]]; then
             tasks+=(":plugins:comment-classifier:packageBilp" ":plugins:comment-classifier:validateBilp")
           fi
+          if [[ "$INPUT_PLUGIN" == "all" || "$INPUT_PLUGIN" == "sponsorblock" ]]; then
+            tasks+=(":plugins:sponsorblock:test" ":plugins:sponsorblock:packageBilp" ":plugins:sponsorblock:validateBilp")
+          fi
 
           gradle_props=(
             "-PinnocentLab.includeMediaPlugins=true"
@@ -247,6 +253,12 @@ jobs:
               copied=$((copied + 1))
             done
           fi
+          if [[ "$INPUT_PLUGIN" == "all" || "$INPUT_PLUGIN" == "sponsorblock" ]]; then
+            for f in plugins/sponsorblock/build/outputs/bilp/*.bilp; do
+              cp "$f" "$dist_dir/"
+              copied=$((copied + 1))
+            done
+          fi
           if [[ "$copied" -eq 0 ]]; then
             echo "No .bilp files produced!"
             exit 1
@@ -287,6 +299,13 @@ jobs:
                   "summary": "Unified ONNX Runtime native runtime & WordPiece/ByteFallback tokenizers supporting on-demand OjinjinNet v1.5, MeguvizCAC v0.3/v0.2, and custom local ONNX models.",
                   "summaryZh": "提供精简版 ONNX Runtime 原生推理运行时与统一分词/双图早退引擎，零权重打包，支持按需下载 OjinjinNet v1.5、MeguvizCAC v0.3/v0.2 与自定义本地模型。",
                   "summaryZhHant": "提供精簡版 ONNX Runtime 原生推論執行環境與統一分詞/雙圖早退引擎，零權重打包，支援按需下載 OjinjinNet v1.5、MeguvizCAC v0.3/v0.2 與自訂本機模型。",
+              },
+              "com.bilab.plugin.sponsorblock": {
+                  "displayNameZh": "商单片段跳过（SponsorBlock）",
+                  "displayNameZhHant": "商單片段略過（SponsorBlock）",
+                  "summary": "Standalone pure-DEX SponsorBlock client with 3 community server presets (bsb.prts.cc, bsb.nkbe.top, bsb.mugendaimewtype.com) and optional custom HTTPS endpoint.",
+                  "summaryZh": "独立纯 DEX 商单片段跳过插件，内置 3 个社区服务器预设（bsb.prts.cc、bsb.nkbe.top、bsb.mugendaimewtype.com）与可选自定义 HTTPS 地址，可在插件设置中切换。",
+                  "summaryZhHant": "獨立純 DEX 商單片段略過外掛，內建 3 個社群伺服器預設（bsb.prts.cc、bsb.nkbe.top、bsb.mugendaimewtype.com）與可選自訂 HTTPS 位址，可在外掛設定中切換。",
               },
           }
 

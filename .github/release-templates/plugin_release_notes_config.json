@@ -1,6 +1,6 @@
 {
   "product_name": "Bilibili Innocent Lab 官方插件（.bilp v2）",
-  "product_context": "面向 Bilibili Innocent Lab（Xposed/LSPosed 模块，作用于哔哩哔哩 Android 客户端）的独立功能扩展插件包（.bilp v2）。当前包含 GTCRN 神经网络语音增强（ONNX Runtime）与视频实时插帧运行时（QCOM & RIFE v4.6）及稳定插件 API，可从主模块插件管理页面直接下载或本地导入，在宿主冷启动后隔离加载。",
+  "product_context": "面向 Bilibili Innocent Lab（Xposed/LSPosed 模块，作用于哔哩哔哩 Android 客户端）的独立功能扩展插件包（.bilp v2）。当前包含 GTCRN 神经网络语音增强（ONNX Runtime）、视频实时插帧运行时（QCOM & RIFE v4.6）、AI 评论分类器运行时（OjinjinNet + MeguvizCAC）、商单片段跳过（SponsorBlock）及稳定插件 API，可从主模块插件管理页面直接下载或本地导入，在宿主冷启动后隔离加载。",
   "user_text_paths": [],
   "highlight_paths": [],
   "source_prefixes": [
@@ -61,8 +61,8 @@
   ],
   "style_notes": [
     "宿主统一称“哔哩哔哩”或“B 站”；不写主仓库代码内部类名、Gradle 任务名或构建脚本细节。",
-    "涉及插件或设置选项名称时沿用插件商店与设置界面可见称呼，如「GTCRN 神经网络语音增强」「视频实时插帧运行时」「插帧方式」「语音增强」「导入 .bilp」。",
-    "若同一版本同步发布语音增强与实时插帧两个插件包，可在 group 中分别按「语音增强」「实时插帧」「通用能力」「安全与兼容」归组。"
+    "涉及插件或设置选项名称时沿用插件商店与设置界面可见称呼，如「GTCRN 神经网络语音增强」「视频实时插帧运行时」「AI 评论分类器运行时」「商单片段跳过」「插帧方式」「语音增强」「商单服务器预设」「导入 .bilp」。",
+    "若同一版本同步发布多个插件包，可在 group 中分别按「语音增强」「实时插帧」「评论分类」「商单跳过」「通用能力」「安全与兼容」归组。"
   ],
   "summary_style_example": "首次发布独立封装的官方媒体插件包，将神经网络语音增强与视频实时插帧运行时从主模块中解耦，以兼顾核心包体轻量化与按需扩展能力。支持在主模块插件管理界面一键拉取、自动验签安装及离线导入，为哔哩哔哩播放场景提供更清晰的人声表现与更流畅的画面帧率。",
   "max_items": 100,
