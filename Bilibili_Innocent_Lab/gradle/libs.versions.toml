@@ -19,7 +19,7 @@ androidx-tracing = "2.0.5"
 androidx-viewpager2 = "1.1.0"
 androidx-viewpager = "1.1.0"
 # Keep all Lumen modules on the same stable release (Maven Central, io.github.jichuo1).
-lumen-engine = "1.6.2"
+lumen-engine = "1.6.4"
 markwon = "4.6.2"
 junit = "4.13.2"
 androidx-test-junit = "1.3.0"
