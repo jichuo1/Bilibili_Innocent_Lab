@@ -126,6 +126,7 @@ internal fun MainActivity.detailModuleFilterLabel(preferenceKey: String): Int = 
 }
 
 internal fun MainActivity.videoRelateFilterValues(): Map<String, Boolean> = mapOf(
+    FeaturePreferences.VIDEO_RELATE_UGC_ONLY to videoRelateUgcOnly,
     FeaturePreferences.REMOVE_RELATE_COMMERCIAL to removeRelateCommercial,
     FeaturePreferences.REMOVE_RELATE_GAME to removeRelateGame,
     FeaturePreferences.REMOVE_RELATE_LIVE to removeRelateLive,
@@ -140,6 +141,15 @@ internal fun MainActivity.videoRelateFilterValues(): Map<String, Boolean> = mapO
 )
 
 internal fun MainActivity.videoRelateFilterSummary(): String {
+    if (videoRelateUgcOnly) {
+        return when {
+            videoRelateMatchingEnhancementEnabled && videoRelateStrongModeEnabled ->
+                getString(R.string.video_relate_filter_summary_ugc_only_strong)
+            videoRelateMatchingEnhancementEnabled ->
+                getString(R.string.video_relate_filter_summary_ugc_only_enhanced)
+            else -> getString(R.string.video_relate_filter_summary_ugc_only)
+        }
+    }
     val selected = VideoRelateFilterCatalog.contentOptions.count {
         videoRelateFilterValues()[it.preferenceKey] == true
     }
@@ -161,6 +171,12 @@ internal fun MainActivity.videoRelateFilterSummary(): String {
             VideoRelateFilterCatalog.contentOptions.size
         )
     }
+}
+
+internal fun MainActivity.refreshVideoRelateOverlapUi() {
+    videoRelateFilterSummaryView?.text = videoRelateFilterSummary()
+    detailAppPromotionOverlapHintView?.visibility =
+        if (videoRelateUgcOnly) android.view.View.VISIBLE else android.view.View.GONE
 }
 
 internal fun MainActivity.recommendationRuleCount(value: String, tags: Boolean): String {

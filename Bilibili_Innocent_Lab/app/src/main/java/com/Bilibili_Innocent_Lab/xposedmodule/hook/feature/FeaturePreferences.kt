@@ -157,6 +157,7 @@ internal object FeaturePreferences {
     // 这一项走 View 层（协议层做不到，见 DetailStaffFollowPolicy）。
     const val REMOVE_DETAIL_STAFF_FOLLOW = "remove_detail_staff_follow"
     const val REMOVE_DETAIL_HOT_BANNER = "remove_detail_hot_banner"
+    const val VIDEO_RELATE_UGC_ONLY = "video_relate_ugc_only"
     const val REMOVE_RELATE_COMMERCIAL = "remove_relate_commercial"
     const val REMOVE_RELATE_GAME = "remove_relate_game"
     const val REMOVE_RELATE_LIVE = "remove_relate_live"

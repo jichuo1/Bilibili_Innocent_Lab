@@ -424,6 +424,15 @@
     <string name="portrait_content_filter_applied">Portrait content filters saved. Restart Bilibili to apply.</string>
     <string name="portrait_content_filter_save_failed">Could not save the portrait content filters. Please try again.</string>
     <string name="video_relate_filter_settings">Related recommendations</string>
+    <string name="video_relate_ugc_only">Only show creator videos in related recommendations</string>
+    <string name="video_relate_ugc_only_short">Only show creator videos</string>
+    <string name="video_relate_ugc_only_tip">Keeps only regular uploader videos in the related recommendations list on the detail page, hiding anime, movies, TV dramas, documentaries, variety shows, comics, games, live streams, courses, specials, mini-programs, and commercial promotions. Takes over the overlapping type filters below while enabled. Restart Bilibili to apply.</string>
+    <string name="video_relate_ugc_only_conflict_tip">“Only show creator videos” is on. The 5 content-type filters above overlap with it and are already covered, so they are temporarily dimmed; your previous selections are preserved and restored when you turn it off.</string>
+    <string name="video_relate_filter_summary_ugc_only">Creator videos only · 5 overlapping type filters covered · Restart Bilibili to apply</string>
+    <string name="video_relate_filter_summary_ugc_only_enhanced">Creator videos only · 5 type filters covered · Matching enhanced</string>
+    <string name="video_relate_filter_summary_ugc_only_strong">Creator videos only · 5 type filters covered · Enhanced strong mode enabled</string>
+    <string name="video_relate_filter_save_ugc_only">Save · Creator videos only</string>
+    <string name="hide_video_detail_app_promotion_ugc_overlap_tip">Note: “Only show creator videos” is on, so ads and game cards in related recommendations are already hidden. This switch still controls topic and event banners below the player.</string>
     <string name="remove_relate_commercial">Filter commercial promotions</string>
     <string name="remove_relate_game">Filter game recommendations</string>
     <string name="remove_relate_live">Filter live recommendations</string>

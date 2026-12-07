@@ -1277,6 +1277,9 @@ class HookEntry : XposedModule() {
                 relateAdEnabled = prefs.getBoolean(
                     FeaturePreferences.HIDE_VIDEO_DETAIL_APP_PROMOTION,
                     false
+                ) || prefs.getBoolean(
+                    FeaturePreferences.VIDEO_RELATE_UGC_ONLY,
+                    false
                 ) || (
                     prefs.getBoolean(
                         FeaturePreferences.VIDEO_RELATE_MATCHING_ENHANCEMENT_ENABLED,
@@ -2124,7 +2127,11 @@ class HookEntry : XposedModule() {
                             FeaturePreferences.HOME_RECOMMEND_BLOCKED_TIDS, ""
                         ).orEmpty(),
                         semanticJudge = videoSemanticJudge,
-                        semanticLogDir = semanticLogDir
+                        semanticLogDir = semanticLogDir,
+                        ugcOnlyEnabled = prefs.getBoolean(
+                            FeaturePreferences.VIDEO_RELATE_UGC_ONLY,
+                            false
+                        )
                     )
                 )
             )
@@ -2760,7 +2767,8 @@ class HookEntry : XposedModule() {
                         brandSplashSkipEnabled = prefs.getBoolean(FeaturePreferences.BRAND_SPLASH_SKIP, false),
                         aiDeclaredVideoEnabled = prefs.getBoolean(FeaturePreferences.BLOCK_AI_DECLARED_VIDEOS, false),
                         followUpRecommendEnabled = prefs.getBoolean(FeaturePreferences.HIDE_FOLLOW_UP_RECOMMEND, false),
-                        detailRelateGameEnabled = prefs.getBoolean(FeaturePreferences.HIDE_VIDEO_DETAIL_APP_PROMOTION, false) || (
+                        detailRelateGameEnabled = prefs.getBoolean(FeaturePreferences.HIDE_VIDEO_DETAIL_APP_PROMOTION, false) ||
+                            prefs.getBoolean(FeaturePreferences.VIDEO_RELATE_UGC_ONLY, false) || (
                             prefs.getBoolean(FeaturePreferences.VIDEO_RELATE_MATCHING_ENHANCEMENT_ENABLED, false) &&
                                 prefs.getBoolean(FeaturePreferences.VIDEO_RELATE_STRONG_MODE_ENABLED, false)
                             ),

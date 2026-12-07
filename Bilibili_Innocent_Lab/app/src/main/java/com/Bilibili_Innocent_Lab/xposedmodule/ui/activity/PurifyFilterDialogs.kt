@@ -29,6 +29,7 @@ import androidx.core.view.setPadding
 import com.Bilibili_Innocent_Lab.xposedmodule.R
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.DetailModulePurifyPolicy
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FeaturePreferences
+import com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.SettingsCatalog
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.prefs
 import io.github.jichuo1.meguviz.android.extensions.textColor
 import io.github.jichuo1.meguviz.android.extensions.textToString
@@ -473,8 +474,89 @@ internal fun MainActivity.showVideoRelateFilterDialog(anchor: View? = null) {
         orientation = NativeLinearLayout.VERTICAL
         setPadding(0, (4 * density).toInt(), 0, (4 * density).toInt())
     }
+    val ugcOnlyCard = NativeLinearLayout(this).apply {
+        orientation = NativeLinearLayout.VERTICAL
+        background = skinCardBackground(monetColors.surfaceVariant)
+        setPadding(
+            (12 * density).toInt(),
+            (8 * density).toInt(),
+            (12 * density).toInt(),
+            (10 * density).toInt()
+        )
+    }
+    val ugcOnlyCheckbox = android.widget.CheckBox(this).apply {
+        text = getString(R.string.video_relate_ugc_only_short)
+        textSize = 14f
+        textColor = getColor(R.color.colorTextDark)
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        isChecked = draft.ugcOnlyEnabled
+        isFocusable = true
+    }
+    ugcOnlyCard.addView(
+        ugcOnlyCheckbox,
+        NativeLinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+    )
+    ugcOnlyCard.addView(
+        NativeTextView(this).apply {
+            text = getString(R.string.video_relate_ugc_only_tip)
+            textColor = getColor(R.color.colorTextGray)
+            textSize = 12f
+            alpha = 0.78f
+            setLineSpacing(4 * density, 1f)
+        },
+        NativeLinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply {
+            marginStart = (12 * density).toInt()
+            marginEnd = (6 * density).toInt()
+            topMargin = (2 * density).toInt()
+        }
+    )
+    rowContainer.addView(
+        ugcOnlyCard,
+        NativeLinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply {
+            topMargin = (2 * density).toInt()
+            bottomMargin = (8 * density).toInt()
+        }
+    )
+
+    val ugcConflictHint = NativeTextView(this).apply {
+        text = getString(R.string.video_relate_ugc_only_conflict_tip)
+        textColor = monetColors.primary
+        textSize = 12f
+        alpha = 0.88f
+        setLineSpacing(4 * density, 1f)
+        background = skinCardBackground(monetColors.surfaceVariant)
+        setPadding(
+            (12 * density).toInt(),
+            (8 * density).toInt(),
+            (12 * density).toInt(),
+            (8 * density).toInt()
+        )
+        visibility = if (draft.contentOptionsOverriddenByUgcOnly) View.VISIBLE else View.GONE
+    }
+
     val checkboxes = linkedMapOf<String, android.widget.CheckBox>()
     VideoRelateFilterCatalog.panelOptions.forEach { option ->
+        if (option.isMatchingEnhancement) {
+            rowContainer.addView(
+                ugcConflictHint,
+                NativeLinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    topMargin = (4 * density).toInt()
+                    bottomMargin = (4 * density).toInt()
+                }
+            )
+        }
         val box = android.widget.CheckBox(this).apply {
             text = getString(videoRelateFilterLabel(option.preferenceKey))
             textSize = 14f
@@ -489,7 +571,7 @@ internal fun MainActivity.showVideoRelateFilterDialog(anchor: View? = null) {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply {
-                topMargin = ((if (option.isMatchingEnhancement) 13 else 4) * density).toInt()
+                topMargin = ((if (option.isMatchingEnhancement) 10 else 4) * density).toInt()
                 bottomMargin = (4 * density).toInt()
             }
         )
@@ -672,18 +754,34 @@ internal fun MainActivity.showVideoRelateFilterDialog(anchor: View? = null) {
 
     refreshUi = {
         updating = true
+        ugcOnlyCheckbox.isChecked = draft.ugcOnlyEnabled
         VideoRelateFilterCatalog.panelOptions.forEach { option ->
-            checkboxes.getValue(option.preferenceKey).isChecked =
-                draft[option.preferenceKey]
+            val box = checkboxes.getValue(option.preferenceKey)
+            val overridden = draft.isOptionOverridden(option.preferenceKey)
+            box.isChecked = draft[option.preferenceKey]
+            box.isEnabled = !overridden
+            box.isFocusable = !overridden
+            box.alpha = if (overridden) 0.45f else 1f
+            if (overridden) box.clearFocus()
         }
+        setModalSectionVisible(
+            rowContainer,
+            ugcConflictHint,
+            visible = draft.contentOptionsOverriddenByUgcOnly,
+            animate = !initialRefresh
+        )
         strongCheckbox.isChecked =
             draft[FeaturePreferences.VIDEO_RELATE_STRONG_MODE_ENABLED]
         reasonCheckbox.isChecked =
             draft[FeaturePreferences.VIDEO_RELATE_REASON_FILTER_ENABLED]
-        saveButton.text = getString(
-            R.string.video_relate_filter_save,
-            draft.selectedContentCount()
-        )
+        saveButton.text = if (draft.ugcOnlyEnabled) {
+            getString(R.string.video_relate_filter_save_ugc_only)
+        } else {
+            getString(
+                R.string.video_relate_filter_save,
+                draft.selectedContentCount()
+            )
+        }
         val reasonGroupWasVisible = reasonGroup.isVisible
         if (!draft.reasonFilterVisible) {
             keywordContainer.visibility = View.GONE
@@ -719,9 +817,15 @@ internal fun MainActivity.showVideoRelateFilterDialog(anchor: View? = null) {
         updating = false
         initialRefresh = false
     }
+    ugcOnlyCheckbox.setOnCheckedChangeListener { _, checked ->
+        if (!updating) {
+            draft[FeaturePreferences.VIDEO_RELATE_UGC_ONLY] = checked
+            refreshUi()
+        }
+    }
     checkboxes.forEach { (key, box) ->
         box.setOnCheckedChangeListener { _, checked ->
-            if (!updating) {
+            if (!updating && !draft.isOptionOverridden(key)) {
                 draft[key] = checked
                 refreshUi()
             }
@@ -770,8 +874,11 @@ internal fun MainActivity.showVideoRelateFilterDialog(anchor: View? = null) {
             return@createTermsActionButton
         }
         changed.forEach { (key, value) -> applyVideoRelateFilterValue(key, value) }
+        changed[FeaturePreferences.VIDEO_RELATE_UGC_ONLY]?.let { enabled ->
+            settingStore?.checked(SettingsCatalog.ID_VIDEO_RELATE_UGC_ONLY, enabled)
+        }
         videoRelateReasonFilterKeywords = draft.reasonKeywords
-        videoRelateFilterSummaryView?.text = videoRelateFilterSummary()
+        refreshVideoRelateOverlapUi()
         toast(getString(R.string.video_relate_filter_applied))
         dismissWithAnimation(dialog, container) {}
     }
@@ -1320,6 +1427,7 @@ private fun MainActivity.applyPortraitContentFilterValue(preferenceKey: String, 
 
 private fun MainActivity.applyVideoRelateFilterValue(preferenceKey: String, enabled: Boolean) {
     when (preferenceKey) {
+        FeaturePreferences.VIDEO_RELATE_UGC_ONLY -> videoRelateUgcOnly = enabled
         FeaturePreferences.REMOVE_RELATE_COMMERCIAL -> removeRelateCommercial = enabled
         FeaturePreferences.REMOVE_RELATE_GAME -> removeRelateGame = enabled
         FeaturePreferences.REMOVE_RELATE_LIVE -> removeRelateLive = enabled

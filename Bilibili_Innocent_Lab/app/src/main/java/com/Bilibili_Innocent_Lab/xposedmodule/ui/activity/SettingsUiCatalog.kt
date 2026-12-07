@@ -90,6 +90,7 @@ internal object SettingsUiCatalog {
         add(FeaturePreferences.REMOVE_STORY_TV, R.string.remove_story_tv, 1, "PURIFICATION_ADVANCED", true)
         add(FeaturePreferences.REMOVE_STORY_VARIETY, R.string.remove_story_variety, 1, "PURIFICATION_ADVANCED", true)
         add(FeaturePreferences.REMOVE_STORY_MUSIC, R.string.remove_story_music, 1, "PURIFICATION_ADVANCED", true)
+        add(FeaturePreferences.VIDEO_RELATE_UGC_ONLY, R.string.video_relate_ugc_only, 1, "PURIFICATION_ADVANCED", true)
         add(FeaturePreferences.DANMAKU_WEIGHT_FILTER_ENABLED, R.string.danmaku_weight_filter, 1, "PURIFICATION_ADVANCED", true)
         add(FeaturePreferences.REMOVE_VIP_COLORFUL_DANMAKU, R.string.remove_vip_colorful_danmaku, 1, "PURIFICATION_ADVANCED", true)
         add(FeaturePreferences.DANMAKU_SEMANTIC_FILTER_ENABLED, R.string.danmaku_semantic_filter, 1, "PURIFICATION_ADVANCED", true)

@@ -21,9 +21,11 @@ internal object VideoRelateFilterCatalog {
         FeaturePreferences.VIDEO_RELATE_MATCHING_ENHANCEMENT_ENABLED,
         isMatchingEnhancement = true
     )
+
+    val contentPreferenceKeys: Set<String> = contentOptions.mapTo(linkedSetOf()) { it.preferenceKey }
 }
 
-/** 弹窗草稿：只有确认保存才生成变化集；隐藏推荐理由区域不会清除关键词。 */
+/** 弹窗草稿：只有确认保存才生成变化集；隐藏推荐理由区域或置灰重叠项均不会清除已保存配置。 */
 internal class VideoRelateFilterDraft(
     initialValues: Map<String, Boolean>,
     initialKeywords: String
@@ -31,6 +33,7 @@ internal class VideoRelateFilterDraft(
     private val supportedKeys = (
         VideoRelateFilterCatalog.panelOptions.map(VideoRelateFilterOption::preferenceKey) +
             listOf(
+                FeaturePreferences.VIDEO_RELATE_UGC_ONLY,
                 FeaturePreferences.VIDEO_RELATE_STRONG_MODE_ENABLED,
                 FeaturePreferences.VIDEO_RELATE_REASON_FILTER_ENABLED
             )
@@ -43,6 +46,17 @@ internal class VideoRelateFilterDraft(
         set(value) {
             field = value.take(MAX_KEYWORDS_LENGTH)
         }
+
+    val ugcOnlyEnabled: Boolean
+        get() = this[FeaturePreferences.VIDEO_RELATE_UGC_ONLY]
+
+    /** 仅展示 UP 主投稿视频开启时，5 项细分类型过滤完全与其重叠，界面置灰但保留原勾选。 */
+    val contentOptionsOverriddenByUgcOnly: Boolean
+        get() = ugcOnlyEnabled
+
+    fun isOptionOverridden(preferenceKey: String): Boolean =
+        contentOptionsOverriddenByUgcOnly &&
+            preferenceKey in VideoRelateFilterCatalog.contentPreferenceKeys
 
     val reasonFilterVisible: Boolean
         get() = this[FeaturePreferences.VIDEO_RELATE_MATCHING_ENHANCEMENT_ENABLED]
@@ -66,7 +80,11 @@ internal class VideoRelateFilterDraft(
     }
 
     fun selectAll() {
-        VideoRelateFilterCatalog.panelOptions.forEach { current[it.preferenceKey] = true }
+        VideoRelateFilterCatalog.panelOptions.forEach { option ->
+            if (!isOptionOverridden(option.preferenceKey)) {
+                current[option.preferenceKey] = true
+            }
+        }
     }
 
     fun clear() {

@@ -1319,6 +1319,31 @@ internal fun MainActivity.purifyPlaybackCategory(scope: LinearSettingsScope) = w
             imageTintList = stateColorResource(R.color.colorTextGray)
         }
     }
+    materialSwitch(key = "PurifySettingsSections:videoRelateUgcOnly",
+        lparams = params(widthMatchParent = true) {
+            topMargin = 14.dp
+            bottomMargin = 5.dp
+        }
+    ) {
+        bindFavoriteSwitch(this, FeaturePreferences.VIDEO_RELATE_UGC_ONLY, directToggle = true)
+        text = stringResource(R.string.video_relate_ugc_only)
+        isAllCaps = false
+        textColor = colorResource(R.color.colorTextGray)
+        textSize = 15f
+        isChecked = videoRelateUgcOnly
+        setOnCheckedChangeListener { button, checked ->
+            applyModeledToggle(FeaturePreferences.VIDEO_RELATE_UGC_ONLY, checked, button)
+        }
+    }
+    textView(key = "PurifySettingsSections:videoRelateUgcOnlyTip",
+        lparams = params(widthMatchParent = true)
+    ) {
+        alpha = 0.6f
+        setLineSpacing(6f, 1f)
+        text = stringResource(R.string.video_relate_ugc_only_tip)
+        textColor = colorResource(R.color.colorTextDark)
+        textSize = 12f
+    }
     linearLayout(key = "PurifySettingsSections:1601",
         lparams = params(widthMatchParent = true) {
             topMargin = 14.dp

@@ -3,6 +3,8 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.VersionAdapter
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.classOf
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isPublic
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isStatic
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isSubclassOf
 import java.lang.reflect.Field
 import java.lang.reflect.Method
@@ -12,6 +14,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /** 只归因本次实际执行的首个过滤条件；未知类型/选区标签保留父组证据。 */
 private enum class RelateRemovalCause(val capability: String?) {
+    UGC_ONLY("video_related_ugc_only"),
     COMMERCIAL("video_related_commercial_removed"),
     GAME("video_related_game_removed"), LIVE("video_related_live_removed"),
     COURSE("video_related_course_removed"), SPECIAL("video_related_special_removed"),
@@ -64,7 +67,9 @@ internal class VideoRelateFilterFeatureInstaller(
     semanticJudge: SemanticJudge? = null,
     /** debug 构建的观测日志目录；release 为 null。 */
     semanticLogDir: java.io.File? = null,
-    isMainThread: () -> Boolean = { android.os.Looper.myLooper() == android.os.Looper.getMainLooper() }
+    isMainThread: () -> Boolean = { android.os.Looper.myLooper() == android.os.Looper.getMainLooper() },
+    /** 仅展示 UP 主投稿视频：按白名单保留普通投稿与占位卡，过滤番剧/影视/漫画/游戏/直播/课程/推广等非投稿类型。 */
+    private val ugcOnlyEnabled: Boolean = false
 ) : FeatureInstaller {
 
     private val semantic = SemanticTitleFilter(semanticJudge, semanticLogDir, isMainThread, "relate")
@@ -83,14 +88,15 @@ internal class VideoRelateFilterFeatureInstaller(
 
     override val id: String = ID
     override val capabilityIds: List<String> get() = buildList {
+        if (ugcOnlyEnabled) add(CAPABILITY_UGC_ONLY)
         if (hiddenTypes.any { normalizeType(it) == "CM" }) add("video_related_commercial_removed")
         if (hiddenTypes.any { normalizeType(it) == "GAME" }) add("video_related_game_removed")
         if (hiddenTypes.any { normalizeType(it) == "LIVE" }) add("video_related_live_removed")
         if (hiddenTypes.any { normalizeType(it) == "COURSE" }) add("video_related_course_removed")
         if (hiddenTypes.any { normalizeType(it) == "SPECIAL" }) add("video_related_special_removed")
-        // 声明口径必须与覆盖判定的 usable 一致：勾的类型里没有广告/话题、也没开强力模式
+        // 声明口径必须与覆盖判定的 usable 一致：勾的类型里没有广告/话题、也没开仅投稿/强力模式
         // 或自定义理由时，增强逻辑根本不会生效，声明出来只会得到"声明了却不可用"的假覆盖。
-        if (matchingEnhancementEnabled && (hiddenTypes.any {
+        if (matchingEnhancementEnabled && (ugcOnlyEnabled || hiddenTypes.any {
                 HostContentSemanticClassifier.hiddenKind(normalizeType(it)) in REASON_ENHANCEMENT_KINDS
             } || customReasonKeywords.isNotEmpty() || strongModeEnabled)
         ) add("video_related_matching_enhancement_enabled")
@@ -107,7 +113,7 @@ internal class VideoRelateFilterFeatureInstaller(
     override fun install(environment: HookEnvironment): FeatureInstallResult {
         val normalizedHidden = hiddenTypes.mapTo(linkedSetOf(), ::normalizeType)
             .filterTo(linkedSetOf()) { it.isNotBlank() }
-        val promotionTypeFilteringActive = normalizedHidden.any { hidden ->
+        val promotionTypeFilteringActive = ugcOnlyEnabled || normalizedHidden.any { hidden ->
             HostContentSemanticClassifier.hiddenKind(hidden) in REASON_ENHANCEMENT_KINDS
         }
         val promotionReasonEnhancementActive = matchingEnhancementEnabled && promotionTypeFilteringActive
@@ -115,7 +121,7 @@ internal class VideoRelateFilterFeatureInstaller(
         val commercialEvidenceActive = promotionTypeFilteringActive || strongModeActive
         val reasonFilteringActive = promotionReasonEnhancementActive ||
             customReasonKeywords.isNotEmpty() || strongModeActive
-        val typeObservationActive = normalizedHidden.isNotEmpty() || strongModeActive
+        val typeObservationActive = ugcOnlyEnabled || normalizedHidden.isNotEmpty() || strongModeActive
         if (durationRange.isConfigured && !durationRange.isValid) {
             environment.logError(
                 "video_relate_duration_invalid",
@@ -137,7 +143,7 @@ internal class VideoRelateFilterFeatureInstaller(
             )
         }
         // 作者/标签名单也算"开着"，否则只设名单不勾类型时整个功能会被判 disabled。
-        if (normalizedHidden.isEmpty() && !durationRange.isEnabled && !playCountRange.isEnabled &&
+        if (!ugcOnlyEnabled && normalizedHidden.isEmpty() && !durationRange.isEnabled && !playCountRange.isEnabled &&
             !publishTimeRule.isEnabled && !reasonFilteringActive &&
             blockedAuthors.isEmpty() && blockedTags.isEmpty() && !sectionPickEnabled && pickedTagIds.isEmpty() &&
             !semantic.enabled
@@ -214,6 +220,19 @@ internal class VideoRelateFilterFeatureInstaller(
         val hasTypeEvidence = typeEvidence.isNotEmpty() || relateTypeEvidence.isNotEmpty() ||
             sourceTypeEvidence.isNotEmpty() || sourceTypeChainEvidence.isNotEmpty() ||
             relateTypeValueEvidence.isNotEmpty()
+        val ugcItemClasses = if (ugcOnlyEnabled) {
+            buildSet {
+                typeEvidence.forEach { add(it.declaringClass) }
+                relateTypeEvidence.forEach { add(it.declaringClass) }
+                sourceTypeEvidence.forEach { add(it.declaringClass) }
+                sourceTypeChainEvidence.forEach { add(it.first.declaringClass) }
+                relateTypeValueEvidence.forEach { add(it.declaringClass) }
+            }
+        } else {
+            emptySet()
+        }
+        val seasonTypeGetters = if (ugcOnlyEnabled) resolveSeasonTypeGetters(ugcItemClasses) else emptyList()
+        val uriPaths = if (ugcOnlyEnabled) resolveUriPaths(ugcItemClasses, sourceTypeChainEvidence) else emptyList()
         val durationPaths = resolveDurationPaths(environment, adapted)
         val playCountPaths = resolvePlayCountPaths(environment, adapted)
         val reasonPaths = resolveReasonPaths(environment, adapted, reasonFilteringActive)
@@ -366,6 +385,7 @@ internal class VideoRelateFilterFeatureInstaller(
             if (publishTimeActive) PublishTimeContext(clock(), ruleZone()) else null
 
         val commercialCause = when {
+            ugcOnlyEnabled -> RelateRemovalCause.UGC_ONLY
             "CM" in normalizedHidden -> RelateRemovalCause.COMMERCIAL
             "SPECIAL" in normalizedHidden -> RelateRemovalCause.SPECIAL
             strongModeActive -> RelateRemovalCause.STRONG
@@ -390,7 +410,17 @@ internal class VideoRelateFilterFeatureInstaller(
             } else {
                 null
             }
-            val typeMatched = if (normalizedHidden.isNotEmpty() && evidence != null) {
+            if (ugcOnlyEnabled && evidence != null) {
+                if (isPlaceholderEvidence(evidence)) return@filter null
+                val commercialPayload = commercialEvidenceActive &&
+                    VideoRelateBooleanEvidenceReader.hasPositiveEvidence(item, commercialEvidencePaths)
+                val seasonTypes = readLongs(item, seasonTypeGetters)
+                val uris = readTexts(item, uriPaths)
+                if (shouldRemoveForUgcOnly(evidence, commercialPayload, seasonTypes, uris)) {
+                    return@filter RelateRemovalCause.UGC_ONLY
+                }
+            }
+            val typeMatched = if (!ugcOnlyEnabled && normalizedHidden.isNotEmpty() && evidence != null) {
                 matchingNormalizedHiddenType(
                     evidence.types,
                     evidence.relateCardTypes,
@@ -417,7 +447,7 @@ internal class VideoRelateFilterFeatureInstaller(
                     VideoPlayCountReader.fromMethods(item, playCountPaths)
                 )) return@filter RelateRemovalCause.PLAY_COUNT
             if (publishContext != null && removedByPublishTime(item, publishContext)) return@filter RelateRemovalCause.PUBLISH_TIME
-            if (commercialEvidenceActive && VideoRelateBooleanEvidenceReader
+            if (!ugcOnlyEnabled && commercialEvidenceActive && VideoRelateBooleanEvidenceReader
                     .hasPositiveEvidence(item, commercialEvidencePaths)
             ) return@filter commercialCause
             if (strongModeActive && (
@@ -598,7 +628,7 @@ internal class VideoRelateFilterFeatureInstaller(
             val incompleteStrongInputs = capability == "video_related_strong_mode_enabled" &&
                 (!hasTypeEvidence || reasonPaths.isEmpty())
             val incompleteCommercialPayload = missingCommercialPayload && capability in setOf(
-                "video_related_commercial_removed", "video_related_special_removed"
+                CAPABILITY_UGC_ONLY, "video_related_commercial_removed", "video_related_special_removed"
             )
             environment.reportCapabilityCoverage(capability, usable, installed,
                 sharedExpected + if (incompleteStrongInputs || incompleteCommercialPayload) 1 else 0)
@@ -612,7 +642,7 @@ internal class VideoRelateFilterFeatureInstaller(
         )
         environment.logInfo(
             "video_relate_ok",
-            "[BIL] 视频相关推荐过滤已安装，types=$normalizedHidden," +
+            "[BIL] 视频相关推荐过滤已安装，ugcOnly=$ugcOnlyEnabled,types=$normalizedHidden," +
                 "duration=${durationRange.isEnabled}," +
                 "playCount=${playCountRange.isEnabled}," +
                 "publishTime=${publishTimeRule.isEnabled}/${publishTextPaths.size}," +
@@ -717,7 +747,17 @@ internal class VideoRelateFilterFeatureInstaller(
             }
         }
         val evidence = baseEvidence.copy(types = baseEvidence.types + serviceTypes)
-        val matchedType = if (normalizedHidden.isNotEmpty()) matchingNormalizedHiddenType(
+        if (ugcOnlyEnabled) {
+            if (isPlaceholderEvidence(evidence)) return null
+            val commercialPayload = commercialEvidenceActive && VideoRelateBooleanEvidenceReader.hasPositiveEvidence(
+                item,
+                commercialEvidencePaths
+            )
+            if (shouldRemoveForUgcOnly(evidence, commercialPayload)) {
+                return RelateRemovalCause.UGC_ONLY
+            }
+        }
+        val matchedType = if (!ugcOnlyEnabled && normalizedHidden.isNotEmpty()) matchingNormalizedHiddenType(
                 evidence.types,
                 evidence.relateCardTypes,
                 evidence.fromSourceTypes,
@@ -725,7 +765,7 @@ internal class VideoRelateFilterFeatureInstaller(
                 normalizedHidden
             ) else null
         if (matchedType != null) return RelateRemovalCause.forType(matchedType)
-        if (commercialEvidenceActive && VideoRelateBooleanEvidenceReader.hasPositiveEvidence(
+        if (!ugcOnlyEnabled && commercialEvidenceActive && VideoRelateBooleanEvidenceReader.hasPositiveEvidence(
                 item,
                 commercialEvidencePaths
             )
@@ -953,6 +993,58 @@ internal class VideoRelateFilterFeatureInstaller(
         }
     }
 
+    private fun resolveSeasonTypeGetters(itemClasses: Set<Class<*>>): List<Method> {
+        if (itemClasses.isEmpty()) return emptyList()
+        return itemClasses.mapNotNull { owner ->
+            KavaMemberLookup.methods(owner, includeSuperclasses = true, makeAccessible = true) { method ->
+                method.name == "getSeasonType" && method.parameterCount == 0 &&
+                    method.isPublic && !method.isStatic && method.returnType in setOf(
+                        classOf<Int>(), classOf<Int>(primitiveType = false),
+                        classOf<Long>(), classOf<Long>(primitiveType = false)
+                    )
+            }.distinctBy(Method::toGenericString).singleOrNull()
+        }.distinctBy(Method::toGenericString)
+    }
+
+    private fun resolveUriPaths(
+        itemClasses: Set<Class<*>>,
+        sourceTypeChains: List<Pair<Method, Method>>
+    ): List<List<Method>> {
+        if (itemClasses.isEmpty() && sourceTypeChains.isEmpty()) return emptyList()
+        fun uniqueUriGetter(owner: Class<*>): Method? =
+            KavaMemberLookup.methods(owner, includeSuperclasses = true, makeAccessible = true) { method ->
+                method.name == "getUri" && method.parameterCount == 0 &&
+                    method.isPublic && !method.isStatic && method.returnType == classOf<String>()
+            }.distinctBy(Method::toGenericString).singleOrNull()
+        val paths = mutableListOf<List<Method>>()
+        itemClasses.forEach { owner ->
+            uniqueUriGetter(owner)?.let { paths += listOf(it) }
+            val basicGetter = KavaMemberLookup.methods(owner, includeSuperclasses = true, makeAccessible = true) { method ->
+                method.name == "getBasicInfo" && method.parameterCount == 0 &&
+                    method.isPublic && !method.isStatic && !method.returnType.isPrimitive &&
+                    method.returnType != Void.TYPE
+            }.distinctBy(Method::toGenericString).singleOrNull()
+            if (basicGetter != null) {
+                uniqueUriGetter(basicGetter.returnType)?.let { paths += listOf(basicGetter, it) }
+            }
+        }
+        sourceTypeChains.forEach { (itemGetter, _) ->
+            uniqueUriGetter(itemGetter.returnType)?.let { paths += listOf(itemGetter, it) }
+        }
+        return paths.distinctBy { chain -> chain.joinToString("->") { it.toGenericString() } }
+    }
+
+    private fun readLongs(item: Any, methods: List<Method>): Set<Long> {
+        if (methods.isEmpty()) return emptySet()
+        return buildSet {
+            methods.forEach { method ->
+                if (!method.declaringClass.isInstance(item)) return@forEach
+                val value = runCatching { method.invoke(item) }.getOrNull() as? Number ?: return@forEach
+                add(value.toLong())
+            }
+        }
+    }
+
     private fun resolve(
         environment: HookEnvironment,
         suffix: String,
@@ -978,10 +1070,68 @@ internal class VideoRelateFilterFeatureInstaller(
 
     companion object {
         const val CAPABILITY_SEMANTIC = "video_related_semantic_filter_enabled"
+        const val CAPABILITY_UGC_ONLY = "video_related_ugc_only"
         const val ID = "video_relate_filter"
         private const val TARGET_PACKAGE = "tv.danmaku.bili"
         private const val CHANNEL_STATUS = "video_relate_filter_status"
         private const val MAX_SERVICE_TITLE_LENGTH = 256
+        private const val RELATED_PROMOTION_SOURCE_TYPE = 2L
+        private const val PLACEHOLDER_RELATE_TYPE_VALUE = 14
+        /** 仅展示 UP 主投稿视频模式放行的公开卡型与分页占位符。 */
+        private val PLACEHOLDER_TYPE_TOKENS = setOf("PLACEHOLDER", "LOADING_PLACEHOLDER")
+        private val ALLOWED_UGC_TYPE_TOKENS = setOf(
+            "AV",
+            "UGC",
+            "VERTICAL_AV",
+            "HISTORY_AV",
+            "AI_CARD",
+            "AI_RECOMMEND",
+            "PLACEHOLDER",
+            "LOADING_PLACEHOLDER"
+        )
+        private val ALLOWED_UGC_RELATE_TYPE_VALUES = setOf(1, 7, 13, 14)
+        private val NON_UGC_URI_PREFIXES = listOf(
+            "bilibili://bangumi/",
+            "bilibili://pgc/",
+            "bilibili://ogv/",
+            "bilibili://comic/",
+            "bilibili://manga/",
+            "bilibili://live/",
+            "bilibili://cheese/",
+            "bilibili://ad/",
+            "bilibili://game_center",
+            "bilibili://game/",
+            "bilibili://opus/",
+            "bilibili://article/",
+            "bilibili://read/",
+            "bilibili://mall/",
+            "bilibili://mall_",
+            "bilibili://mini_program",
+            "bilibili://miniprogram",
+            "bilibili://topic/",
+            "bilibili://pegasus/promo",
+            "https://cm.bilibili.com/",
+            "http://cm.bilibili.com/",
+            "https://manga.bilibili.com/",
+            "http://manga.bilibili.com/",
+            "https://live.bilibili.com/",
+            "http://live.bilibili.com/",
+            "https://mall.bilibili.com/",
+            "http://mall.bilibili.com/",
+            "https://game.bilibili.com/",
+            "http://game.bilibili.com/"
+        )
+        private val NON_UGC_URI_MARKERS = listOf(
+            "/bangumi/play/",
+            "/cheese/play/",
+            "://manga.bilibili.com",
+            "://live.bilibili.com/",
+            "://cm.bilibili.com/",
+            "://mall.bilibili.com/",
+            "://game.bilibili.com/",
+            "://www.biligame.com/",
+            "://app.biligame.com/"
+        )
         /** 匹配增强真正能生效的宿主内容类型；能力声明与覆盖判定都以它为准。 */
         private val REASON_ENHANCEMENT_KINDS = setOf(
             HostContentKind.ADVERTISEMENT,
@@ -997,16 +1147,61 @@ internal class VideoRelateFilterFeatureInstaller(
             "LIVE",
             "BANGUMI_AV",
             "AI_CARD",
+            "AI_RECOMMEND",
             "BANGUMI_UGC",
             "SPECIAL",
             "COURSE",
             "MINI_PROGRAM",
-            "HISTORY_AV"
+            "HISTORY_AV",
+            "PLACEHOLDER",
+            "LOADING_PLACEHOLDER"
         )
-        private val KNOWN_RELATE_TYPE_VALUES = setOf(1, 3, 4, 5, 10)
+        private val KNOWN_RELATE_TYPE_VALUES = (1..14).toSet()
 
         internal fun normalizeType(raw: String): String =
             HostContentSemanticClassifier.normalizedToken(raw).orEmpty()
+
+        internal fun isPlaceholderEvidence(evidence: VideoRelateTypeEvidence): Boolean {
+            if (PLACEHOLDER_RELATE_TYPE_VALUE in evidence.relateCardTypeValues) return true
+            return evidence.types.any { normalizeType(it) in PLACEHOLDER_TYPE_TOKENS } ||
+                evidence.relateCardTypes.any { normalizeType(it) in PLACEHOLDER_TYPE_TOKENS }
+        }
+
+        internal fun isNonUgcUri(rawUri: String): Boolean {
+            val uri = rawUri.trim().lowercase()
+            if (uri.isEmpty()) return false
+            return NON_UGC_URI_PREFIXES.any(uri::startsWith) ||
+                NON_UGC_URI_MARKERS.any(uri::contains)
+        }
+
+        internal fun shouldRemoveForUgcOnly(
+            evidence: VideoRelateTypeEvidence,
+            hasCommercialPayload: Boolean = false,
+            seasonTypes: Set<Long> = emptySet(),
+            uris: List<String> = emptyList()
+        ): Boolean {
+            if (isPlaceholderEvidence(evidence)) return false
+            if (hasCommercialPayload) return true
+            if (RELATED_PROMOTION_SOURCE_TYPE in evidence.fromSourceTypes) return true
+            if (seasonTypes.any { it > 0L }) return true
+            if (uris.any(::isNonUgcUri)) return true
+            if (evidence.relateCardTypeValues.any { it > 0 && it !in ALLOWED_UGC_RELATE_TYPE_VALUES }) {
+                return true
+            }
+            if (evidence.types.any { token ->
+                    val normalized = normalizeType(token)
+                    normalized.isNotBlank() && normalized !in UNKNOWN_TYPES &&
+                        normalized !in ALLOWED_UGC_TYPE_TOKENS
+                }
+            ) return true
+            if (evidence.relateCardTypes.any { token ->
+                    val normalized = normalizeType(token)
+                    normalized.isNotBlank() && normalized !in UNKNOWN_TYPES &&
+                        normalized !in ALLOWED_UGC_TYPE_TOKENS
+                }
+            ) return true
+            return false
+        }
 
         internal fun matchesAnyType(types: Set<String>, hiddenTypes: Set<String>): Boolean {
             return matchesEvidence(types, emptySet(), emptySet(), hiddenTypes)

@@ -1088,4 +1088,258 @@ class VideoRelateFilterAndCoverageTest {
             assertEquals(listOf(other), TagHarness("策略").filter(listOf(legacy, nested, other)))
         }
     }
+
+    @Test
+    fun verifyUgcOnlyFilteringAndCoverage() {
+        fun ugcCard(
+            case: RelateCard.CardCase = RelateCard.CardCase.AV,
+            relateType: RelateCard.RelateCardType = RelateCard.RelateCardType.AV,
+            typeValue: Int = 1,
+            fromSourceType: Long = 0L,
+            uri: String = "bilibili://video/123456",
+            cm: Boolean = false,
+            cmStock: Boolean = false,
+            reason: String = "3万点赞"
+        ): RelateCard = object : RelateCard() {
+            override fun getCardCase() = case
+            override fun getRelateCardType() = relateType
+            override fun getRelateCardTypeValue() = typeValue
+            override fun hasCm() = cm
+            override fun hasCmStock() = cmStock
+            override fun getAv(): RelateAVCard = object : RelateAVCard() {
+                override fun getRcmdReason(): BadgeInfo = object : BadgeInfo() {
+                    override fun getText() = reason
+                }
+            }
+            override fun getBasicInfo(): CardBasicInfo = object : CardBasicInfo() {
+                override fun getFromSourceType() = fromSourceType
+                override fun getUri() = uri
+            }
+        }
+
+        fun legacyRelate(
+            cardGoto: String = "av",
+            seasonType: Int = 0,
+            uri: String = "bilibili://video/99",
+            fromSourceType: Long = 0L
+        ): Relate = object : Relate() {
+            override fun getGoto() = cardGoto
+            override fun getSeasonType() = seasonType
+            override fun getUri() = uri
+            override fun getFromSourceType() = fromSourceType
+        }
+
+        fun installUgcHarness(
+            hidden: Set<String> = emptySet(),
+            enhancement: Boolean = false,
+            strong: Boolean = false
+        ): Triple<ContentFilterTestRegistrar, MutableList<Triple<String, FeatureRuntimeStage, Int>>, FeatureInstallResult> {
+            val located = requireNotNull(VersionAdapter.locateVideoRelate(loader))
+            val points = located.copy(
+                responseItemGetters = located.responseItemGetters.filter {
+                    it.className == Relates::class.java.name
+                },
+                detailRelateService = null,
+                reasonChains = located.reasonChains.filter { it.steps.first().methodName == "getAv" }
+            )
+            val registrar = ContentFilterTestRegistrar(loader)
+            val runtime = mutableListOf<Triple<String, FeatureRuntimeStage, Int>>()
+            val installer = VideoRelateFilterFeatureInstaller(
+                hiddenTypes = hidden,
+                minDurationSeconds = 0,
+                maxDurationSeconds = 0,
+                matchingEnhancementEnabled = enhancement,
+                strongModeEnabled = strong,
+                points = points,
+                ugcOnlyEnabled = true
+            )
+            assertTrue(VideoRelateFilterFeatureInstaller.CAPABILITY_UGC_ONLY in installer.capabilityIds)
+            val result = installer.install(HookEnvironment(
+                "tv.danmaku.bili", loader, HookPointRegistry(loader), registrar,
+                { _, _ -> }, { _, _ -> }, { _, _ -> },
+                runtimeEvidence = { id, stage, count -> runtime += Triple(id, stage, count) }
+            ))
+            return Triple(registrar, runtime, result)
+        }
+
+        // Keeps regular AV / HISTORY_AV / AI_CARD / PLACEHOLDER while filtering bangumi/movies/TV/comics/games/live/courses/ads/special/mini-program.
+        run {
+            val (registrar, runtime, result) = installUgcHarness()
+            assertTrue(result is FeatureInstallResult.Installed)
+            val normalAv = ugcCard()
+            val historyAv = ugcCard(RelateCard.CardCase.HISTORY_AV, RelateCard.RelateCardType.HISTORY_AV, 13)
+            val aiAv = ugcCard(RelateCard.CardCase.AI_CARD, RelateCard.RelateCardType.AI_RECOMMEND, 7)
+            val placeholder = ugcCard(RelateCard.CardCase.CARD_NOT_SET, RelateCard.RelateCardType.PLACEHOLDER, 14, uri = "")
+            val bangumi = ugcCard(RelateCard.CardCase.BANGUMI, RelateCard.RelateCardType.BANGUMI, 2)
+            val bangumiAv = ugcCard(RelateCard.CardCase.BANGUMI_AV, RelateCard.RelateCardType.BANGUMI_AV, 8)
+            val bangumiUgc = ugcCard(RelateCard.CardCase.BANGUMI_UGC, RelateCard.RelateCardType.BANGUMI_UGC, 9)
+            val resource = ugcCard(RelateCard.CardCase.RESOURCE, RelateCard.RelateCardType.RESOURCE, 3)
+            val game = ugcCard(RelateCard.CardCase.GAME, RelateCard.RelateCardType.GAME, 4)
+            val cm = ugcCard(RelateCard.CardCase.CM, RelateCard.RelateCardType.CM, 5)
+            val live = ugcCard(RelateCard.CardCase.LIVE, RelateCard.RelateCardType.LIVE, 6)
+            val special = ugcCard(RelateCard.CardCase.SPECIAL, RelateCard.RelateCardType.SPECIAL, 10)
+            val course = ugcCard(RelateCard.CardCase.COURSE, RelateCard.RelateCardType.COURSE, 11)
+            val miniProgram = ugcCard(RelateCard.CardCase.MINI_PROGRAM, RelateCard.RelateCardType.MINI_PROGRAM, 12)
+            val futureNonUgcValue = ugcCard(RelateCard.CardCase.CARD_NOT_SET, RelateCard.RelateCardType.CARD_TYPE_UNKNOWN, 25, uri = "")
+
+            val filtered = registrar.items(
+                "video.relate.response.0",
+                Relates(),
+                listOf(
+                    normalAv, bangumi, historyAv, bangumiAv, bangumiUgc, resource,
+                    game, aiAv, cm, live, special, course, miniProgram, futureNonUgcValue, placeholder
+                )
+            )
+            assertEquals(listOf(normalAv, historyAv, aiAv, placeholder), filtered)
+            val appliedUgcOnly = runtime.filter {
+                it.first == VideoRelateFilterFeatureInstaller.CAPABILITY_UGC_ONLY &&
+                    it.second == FeatureRuntimeStage.APPLIED
+            }.sumOf { it.third }
+            assertEquals(11, appliedUgcOnly)
+        }
+
+        // Disguised AV cards carrying commercial payload, promotion source, or non-UGC routes (bangumi/comic/manga/live/cheese) are filtered.
+        run {
+            val (registrar, _, _) = installUgcHarness()
+            val cleanAv = ugcCard()
+            val cmPayloadAv = ugcCard(cm = true)
+            val cmStockAv = ugcCard(cmStock = true)
+            val promotedAv = ugcCard(fromSourceType = 2L)
+            val bangumiUriAv = ugcCard(uri = "bilibili://bangumi/play/ep12345")
+            val comicUriAv = ugcCard(uri = "bilibili://comic/detail/mc42")
+            val mangaWebAv = ugcCard(uri = "https://manga.bilibili.com/detail/mc42")
+            val liveUriAv = ugcCard(uri = "bilibili://live/999")
+            val cheeseUriAv = ugcCard(uri = "https://www.bilibili.com/cheese/play/ep1")
+
+            val filtered = registrar.items(
+                "video.relate.response.0",
+                Relates(),
+                listOf(cleanAv, cmPayloadAv, cmStockAv, promotedAv, bangumiUriAv, comicUriAv, mangaWebAv, liveUriAv, cheeseUriAv)
+            )
+            assertEquals(listOf(cleanAv), filtered)
+        }
+
+        // Legacy view.v1.Relate cards filter non-UGC goto (bangumi/comic/movie/tv), seasonType > 0, and non-UGC URI while keeping regular AV.
+        run {
+            val (registrar, _, _) = installUgcHarness()
+            val cleanLegacy = legacyRelate(cardGoto = "av", seasonType = 0)
+            val bangumiLegacy = legacyRelate(cardGoto = "bangumi")
+            val comicLegacy = legacyRelate(cardGoto = "comic")
+            val movieLegacy = legacyRelate(cardGoto = "movie")
+            val tvLegacy = legacyRelate(cardGoto = "tv")
+            val seasonAvLegacy = legacyRelate(cardGoto = "av", seasonType = 1)
+            val mangaUriLegacy = legacyRelate(cardGoto = "av", uri = "bilibili://manga/detail/7")
+
+            val filtered = registrar.items(
+                "video.relate.response.0",
+                Relates(),
+                listOf(cleanLegacy, bangumiLegacy, comicLegacy, movieLegacy, tvLegacy, seasonAvLegacy, mangaUriLegacy)
+            )
+            assertEquals(listOf(cleanLegacy), filtered)
+        }
+
+        // Unreadable/unknown cards without type evidence stay safe in normal mode, and matching enhancement still catches promoted AV reasons.
+        run {
+            val (registrar, runtime, _) = installUgcHarness(enhancement = true)
+            val normalAv = ugcCard(reason = "10万播放")
+            val disguisedPromoAv = ugcCard(reason = "创作推广")
+            val unknownCard = ugcCard(
+                case = RelateCard.CardCase.CARD_NOT_SET,
+                relateType = RelateCard.RelateCardType.UNKNOWN,
+                typeValue = 0,
+                uri = "",
+                reason = "10万播放"
+            )
+            val filtered = registrar.items("video.relate.response.0", Relates(), listOf(normalAv, disguisedPromoAv, unknownCard))
+            assertEquals(listOf(normalAv, unknownCard), filtered)
+            assertEquals(
+                1,
+                runtime.filter {
+                    it.first == "video_related_matching_enhancement_enabled" &&
+                        it.second == FeatureRuntimeStage.APPLIED
+                }.sumOf { it.third }
+            )
+        }
+
+        // Overlapping hidden types do not double-attribute when UGC-only mode takes over type filtering.
+        run {
+            val (registrar, runtime, _) = installUgcHarness(hidden = setOf("CM", "GAME"))
+            val normalAv = ugcCard()
+            val cm = ugcCard(RelateCard.CardCase.CM, RelateCard.RelateCardType.CM, 5)
+            val game = ugcCard(RelateCard.CardCase.GAME, RelateCard.RelateCardType.GAME, 4)
+            assertEquals(listOf(normalAv), registrar.items("video.relate.response.0", Relates(), listOf(normalAv, cm, game)))
+            assertEquals(
+                2,
+                runtime.filter {
+                    it.first == VideoRelateFilterFeatureInstaller.CAPABILITY_UGC_ONLY &&
+                        it.second == FeatureRuntimeStage.APPLIED
+                }.sumOf { it.third }
+            )
+            assertFalse(runtime.any { it.first == "video_related_commercial_removed" && it.second == FeatureRuntimeStage.APPLIED })
+            assertFalse(runtime.any { it.first == "video_related_game_removed" && it.second == FeatureRuntimeStage.APPLIED })
+        }
+
+        // Layer-2 DetailRelateService enforces UGC-only while preserving AV / HISTORY_AV / AI_RECOMMEND / LOADING_PLACEHOLDER.
+        run {
+            val factory = requireNotNull(VersionAdapter.selectDetailRelateComponentFactory(ModernRelateService::class.java))
+            val points = requireNotNull(VersionAdapter.locateVideoRelate(loader)).copy(
+                responseItemGetters = emptyList(),
+                detailRelateService = VersionAdapter.DetailRelateServicePoint(
+                    VersionAdapter.HookPoint(
+                        factory.declaringClass.name, factory.name,
+                        paramClassNames = factory.parameterTypes.map { it.name }
+                    ),
+                    typeField = "a",
+                    typeGetter = VersionAdapter.HookPoint(r2::class.java.name, "y")
+                )
+            )
+            val registrar = PlayerPortTestRegistrar()
+            val evidence = mutableListOf<Triple<String, FeatureRuntimeStage, Int>>()
+            val result = VideoRelateFilterFeatureInstaller(
+                hiddenTypes = emptySet(),
+                minDurationSeconds = 0,
+                maxDurationSeconds = 0,
+                points = points,
+                ugcOnlyEnabled = true
+            ).install(HookEnvironment(
+                "tv.danmaku.bili", loader, HookPointRegistry(loader), registrar,
+                { _, _ -> }, { _, _ -> }, { _, _ -> },
+                runtimeEvidence = { id, stage, count -> evidence += Triple(id, stage, count) }
+            ))
+            assertTrue(result is FeatureInstallResult.Installed)
+            val typeField = requireNotNull(Lookup.fieldOrNull(r2::class.java, "a"))
+            val component = RunningUIComponent()
+
+            for (kept in listOf(
+                RelateCardType.AV,
+                RelateCardType.HISTORY_AV,
+                RelateCardType.AI_RECOMMEND,
+                RelateCardType.LOADING_PLACEHOLDER
+            )) {
+                val item = r2().also { typeField.set(it, kept) }
+                assertSame("expected kept for $kept", component, registrar.invoke("video.relate.service", ModernRelateService(), arrayOf(item)) { component })
+            }
+            for (blocked in listOf(
+                RelateCardType.BANGUMI,
+                RelateCardType.BANGUMI_AV,
+                RelateCardType.RESOURCE,
+                RelateCardType.GAME,
+                RelateCardType.CM,
+                RelateCardType.LIVE,
+                RelateCardType.SPECIAL,
+                RelateCardType.COURSE,
+                RelateCardType.MINI_PROGRAM
+            )) {
+                val item = r2().also { typeField.set(it, blocked) }
+                assertNull("expected blocked for $blocked", registrar.invoke("video.relate.service", ModernRelateService(), arrayOf(item)) { component })
+            }
+            assertEquals(
+                9,
+                evidence.filter {
+                    it.first == VideoRelateFilterFeatureInstaller.CAPABILITY_UGC_ONLY &&
+                        it.second == FeatureRuntimeStage.APPLIED
+                }.sumOf { it.third }
+            )
+        }
+    }
 }

@@ -35,13 +35,13 @@ class SettingsCatalogTest {
 
     @Test
     fun `current catalog satisfies global schema security and normalization invariants`() {
-        assertEquals(94, SettingsCatalog.CATALOG_VERSION)
-        assertEquals(291, SettingsCatalog.specs.size)
-        assertEquals(291, SettingsCatalog.specs.map { it.id }.distinct().size)
-        assertEquals(291, SettingsCatalog.specs.map { it.storageKey }.distinct().size)
-        assertEquals(285, SettingsCatalog.specs.count { it.restorePolicy == RestorePolicy.AUTOMATIC })
+        assertEquals(95, SettingsCatalog.CATALOG_VERSION)
+        assertEquals(292, SettingsCatalog.specs.size)
+        assertEquals(292, SettingsCatalog.specs.map { it.id }.distinct().size)
+        assertEquals(292, SettingsCatalog.specs.map { it.storageKey }.distinct().size)
+        assertEquals(286, SettingsCatalog.specs.count { it.restorePolicy == RestorePolicy.AUTOMATIC })
         assertEquals(6, SettingsCatalog.specs.count { it.restorePolicy == RestorePolicy.MANUAL })
-        assertEquals(179, SettingsCatalog.specs.count { it.type == SettingValueType.BOOLEAN })
+        assertEquals(180, SettingsCatalog.specs.count { it.type == SettingValueType.BOOLEAN })
         assertEquals(25, SettingsCatalog.specs.count { it.type == SettingValueType.INTEGER })
         assertEquals(87, SettingsCatalog.specs.count { it.type == SettingValueType.STRING })
         assertTrue(SettingsCatalog.specs.all { it.accepts(it.defaultValue) })
@@ -141,5 +141,12 @@ class SettingsCatalogTest {
         assertEquals(null, engineMode.allowedStrings)
         assertTrue(engineMode.accepts(SettingValue.Text("ojinjinnet_v1_4_0_pro")))
         assertTrue(ImportEffect.RESTART_BILIBILI in engineMode.effects)
+
+        val added95 = SettingsCatalog.specs.filter { it.introducedCatalogVersion == 95 }.associateBy { it.id }
+        assertEquals(setOf(SettingsCatalog.ID_VIDEO_RELATE_UGC_ONLY), added95.keys)
+        val ugcOnly = added95.getValue(SettingsCatalog.ID_VIDEO_RELATE_UGC_ONLY)
+        assertEquals(FeaturePreferences.VIDEO_RELATE_UGC_ONLY, ugcOnly.storageKey)
+        assertEquals(SettingValue.Bool(false), ugcOnly.defaultValue)
+        assertTrue(ImportEffect.RESTART_BILIBILI in ugcOnly.effects)
     }
 }

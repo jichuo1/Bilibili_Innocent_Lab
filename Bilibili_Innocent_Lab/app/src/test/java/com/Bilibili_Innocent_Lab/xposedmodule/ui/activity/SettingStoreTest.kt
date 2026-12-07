@@ -368,6 +368,51 @@ private class VideoRelateFilterSelectionCases {
         assertTrue(draft.keywordsChanged())
     }
 
+    fun `ugc only overrides overlapping content options without erasing saved values`() {
+        val commercial = FeaturePreferences.REMOVE_RELATE_COMMERCIAL
+        val game = FeaturePreferences.REMOVE_RELATE_GAME
+        val ugcOnly = FeaturePreferences.VIDEO_RELATE_UGC_ONLY
+        val enhancement = FeaturePreferences.VIDEO_RELATE_MATCHING_ENHANCEMENT_ENABLED
+        val draft = VideoRelateFilterDraft(
+            mapOf(commercial to true, game to false, ugcOnly to false),
+            ""
+        )
+
+        assertFalse(draft.contentOptionsOverriddenByUgcOnly)
+        assertFalse(draft.isOptionOverridden(commercial))
+        assertFalse(draft.isOptionOverridden(enhancement))
+
+        draft[ugcOnly] = true
+        assertTrue(draft.ugcOnlyEnabled)
+        assertTrue(draft.contentOptionsOverriddenByUgcOnly)
+        VideoRelateFilterCatalog.contentOptions.forEach { option ->
+            assertTrue(draft.isOptionOverridden(option.preferenceKey))
+        }
+        assertFalse(draft.isOptionOverridden(enhancement))
+        assertTrue(draft[commercial])
+        assertFalse(draft[game])
+
+        // selectAll while UGC-only is enabled leaves overridden options untouched and enables enhancement.
+        draft.selectAll()
+        assertTrue(draft[commercial])
+        assertFalse(draft[game])
+        assertTrue(draft[enhancement])
+
+        // Turning UGC-only back off restores editability with original selections intact.
+        draft[ugcOnly] = false
+        assertFalse(draft.contentOptionsOverriddenByUgcOnly)
+        assertTrue(draft[commercial])
+        assertFalse(draft[game])
+        assertEquals(mapOf(enhancement to true), draft.changedValues())
+
+        // clear disables UGC-only as well as all other options.
+        draft[ugcOnly] = true
+        draft.clear()
+        assertFalse(draft.ugcOnlyEnabled)
+        assertFalse(draft[commercial])
+        assertFalse(draft[enhancement])
+    }
+
     fun verifyAllCases() {
         fun runIsolated(block: (VideoRelateFilterSelectionCases) -> Unit) {
             val s = VideoRelateFilterSelectionCases()
@@ -377,5 +422,6 @@ private class VideoRelateFilterSelectionCases {
         runIsolated { s -> s.`reason controls follow enhancement without losing keywords`() }
         runIsolated { s -> s.`strong mode requires explicit selection while clear disables it`() }
         runIsolated { s -> s.`changed values and keywords remain draft only`() }
+        runIsolated { s -> s.`ugc only overrides overlapping content options without erasing saved values`() }
     }
 }

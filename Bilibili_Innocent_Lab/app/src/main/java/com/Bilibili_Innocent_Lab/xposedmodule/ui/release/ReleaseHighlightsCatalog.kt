@@ -447,6 +447,9 @@ internal object ReleaseHighlightsCatalog {
     ), automatic = false), ReleaseHighlightsBatch(55, listOf(
         ReleaseHighlight("comment-hotspot", HighlightKind.NEW, R.string.remove_comment_hotspot_tip,
             HighlightDestination("comments.hotspot.removed"))
+    ), automatic = false), ReleaseHighlightsBatch(56, listOf(
+        ReleaseHighlight("video-relate-ugc-only", HighlightKind.NEW, R.string.video_relate_ugc_only_tip,
+            HighlightDestination(SettingsCatalog.ID_VIDEO_RELATE_UGC_ONLY))
     ), automatic = false))
     val currentRevision: Int get() = batches.maxOf { it.revision }
     val destinations get() = batches.sortedByDescending { it.revision }.flatMap { it.entries }

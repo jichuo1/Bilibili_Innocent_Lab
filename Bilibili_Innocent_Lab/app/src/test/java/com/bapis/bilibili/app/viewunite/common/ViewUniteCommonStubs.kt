@@ -8,6 +8,7 @@ open class BadgeInfo {
 // From CardBasicInfo.kt
 open class CardBasicInfo {
     open fun getAuthor(): Owner? = null
+    open fun getUri(): String = ""
     open fun getFromSourceType(): Long = 2L
     open fun getDesc(): String = "UP主 · 2021-06-04"
 }

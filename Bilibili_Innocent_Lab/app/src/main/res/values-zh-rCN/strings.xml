@@ -437,6 +437,15 @@
     <string name="portrait_content_filter_applied">竖屏内容过滤已保存，重启哔哩哔哩后生效。</string>
     <string name="portrait_content_filter_save_failed">竖屏内容过滤保存失败，请重试。</string>
     <string name="video_relate_filter_settings">相关推荐</string>
+    <string name="video_relate_ugc_only">视频详情页推荐仅展示 UP 主投稿视频</string>
+    <string name="video_relate_ugc_only_short">仅展示 UP 主投稿视频</string>
+    <string name="video_relate_ugc_only_tip">仅保留视频详情页下方推荐中的 UP 主投稿视频，屏蔽番剧、电影、电视剧、纪录片、综艺、漫画、游戏、直播、课程、专题、小程序及商业推广等其他推荐类型。开启后会接管下方重叠的类型过滤项。重启哔哩哔哩后生效。</string>
+    <string name="video_relate_ugc_only_conflict_tip">已开启「仅展示 UP 主投稿视频」，以上 5 项推荐类型过滤均与其重叠并已自动屏蔽，暂不可单独调整；原有勾选已保留，关闭该模式后恢复。</string>
+    <string name="video_relate_filter_summary_ugc_only">仅展示 UP 主投稿视频已开启 · 5 项重叠类型过滤已自动接管</string>
+    <string name="video_relate_filter_summary_ugc_only_enhanced">仅展示 UP 主投稿视频已开启 · 5 项类型过滤已接管 · 匹配增强已开启</string>
+    <string name="video_relate_filter_summary_ugc_only_strong">仅展示 UP 主投稿视频已开启 · 5 项类型过滤已接管 · 匹配增强与强力模式已开启</string>
+    <string name="video_relate_filter_save_ugc_only">保存 · 仅 UP 主投稿</string>
+    <string name="hide_video_detail_app_promotion_ugc_overlap_tip">提示：已开启「视频详情页推荐仅展示 UP 主投稿视频」，相关推荐中的广告与游戏推广已自动屏蔽；此开关仍控制播放器下方的话题与活动推广。</string>
     <string name="remove_relate_commercial">过滤商业推广</string>
     <string name="remove_relate_game">过滤游戏推荐</string>
     <string name="remove_relate_live">过滤直播推荐</string>

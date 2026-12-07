@@ -1,8 +1,8 @@
 package com.bapis.bilibili.app.viewunite.common;
 
 public class RelateCard {
-    public enum CardCase { AV, CM, GAME, LIVE, COURSE, SPECIAL, CARD_NOT_SET }
-    public enum RelateCardType { AV, RESOURCE, GAME, CM, SPECIAL, UNKNOWN }
+    public enum CardCase { AV, BANGUMI, RESOURCE, GAME, CM, LIVE, AI_CARD, BANGUMI_AV, BANGUMI_UGC, SPECIAL, COURSE, MINI_PROGRAM, HISTORY_AV, CARD_NOT_SET }
+    public enum RelateCardType { CARD_TYPE_UNKNOWN, AV, BANGUMI, RESOURCE, GAME, CM, LIVE, AI_RECOMMEND, BANGUMI_AV, BANGUMI_UGC, SPECIAL, COURSE, MINI_PROGRAM, HISTORY_AV, PLACEHOLDER, UNKNOWN }
     public CardCase getCardCase() { return CardCase.AV; }
     public RelateCardType getRelateCardType() { return RelateCardType.AV; }
     public int getRelateCardTypeValue() { return 1; }

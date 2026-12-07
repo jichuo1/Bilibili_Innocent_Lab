@@ -569,6 +569,7 @@ class MainActivity : SkinnedActivity() {
     internal var removeDetailTopicTags = false
     internal var removeDetailStaffFollow = false
     internal var removeDetailHotBanner = false
+    internal var videoRelateUgcOnly = false
     internal var removeRelateCommercial = false
     internal var removeRelateGame = false
     internal var removeRelateLive = false
@@ -734,6 +735,7 @@ class MainActivity : SkinnedActivity() {
     internal var danmakuWeightSummaryView: NativeTextView? = null
     internal var portraitContentFilterSummaryView: NativeTextView? = null
     internal var videoRelateFilterSummaryView: NativeTextView? = null
+    internal var detailAppPromotionOverlapHintView: NativeTextView? = null
     internal var detailModuleFilterSummaryView: NativeTextView? = null
     internal var storyActionIconsSummaryView: NativeTextView? = null
     /** 设置备份入口及标题：用于跨 Activity 容器形变的来源坐标。 */
@@ -3877,15 +3879,16 @@ class MainActivity : SkinnedActivity() {
         danmakuWeightSummaryView = null
         portraitContentFilterSummaryView = null
         videoRelateFilterSummaryView = null
+        detailAppPromotionOverlapHintView = null
         liquidBackgroundSummaryView = null
         pluginDiagnosticsQueryGen++
         PluginManagementDialogController.clearIfHostDestroyed(this)
         activePluginQuickDialog?.dismiss()
         activePluginQuickDialog = null
-        PluginManagerTransitionOriginRegistry.clear(pluginManagerEntryView)
+        ContainerMorphLauncher.clear(PluginManagerActivity::class.java, pluginManagerEntryView)
         pluginManagerEntryView = null
         pluginManagerEntryTitleView = null
-        SettingsBackupTransitionOriginRegistry.clear(settingsBackupEntryView)
+        ContainerMorphLauncher.clear(SettingsBackupActivity::class.java, settingsBackupEntryView)
         settingsBackupEntryView = null
         settingsBackupEntryTitleView = null
         super.onDestroy()
@@ -4052,6 +4055,7 @@ class MainActivity : SkinnedActivity() {
         removeDetailTopicTags = uiSettings.bool(FeaturePreferences.REMOVE_DETAIL_TOPIC_TAGS)
         removeDetailStaffFollow = uiSettings.bool(FeaturePreferences.REMOVE_DETAIL_STAFF_FOLLOW)
         removeDetailHotBanner = uiSettings.bool(FeaturePreferences.REMOVE_DETAIL_HOT_BANNER)
+        videoRelateUgcOnly = uiSettings.bool(FeaturePreferences.VIDEO_RELATE_UGC_ONLY)
         removeRelateCommercial = uiSettings.bool(FeaturePreferences.REMOVE_RELATE_COMMERCIAL)
         removeRelateGame = uiSettings.bool(FeaturePreferences.REMOVE_RELATE_GAME)
         removeRelateLive = uiSettings.bool(FeaturePreferences.REMOVE_RELATE_LIVE)

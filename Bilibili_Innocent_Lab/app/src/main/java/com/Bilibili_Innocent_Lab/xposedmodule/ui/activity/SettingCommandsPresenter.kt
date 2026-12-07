@@ -90,6 +90,7 @@ internal fun MainActivity.bindSettingsStateMirrors() {
     mirror(FeaturePreferences.REMOVE_STORY_TV, "write remove story tv prefs failed", { removeStoryTv }, { removeStoryTv = it })
     mirror(FeaturePreferences.REMOVE_STORY_VARIETY, "write remove story variety prefs failed", { removeStoryVariety }, { removeStoryVariety = it })
     mirror(FeaturePreferences.REMOVE_STORY_MUSIC, "write remove story music prefs failed", { removeStoryMusic }, { removeStoryMusic = it })
+    mirror(FeaturePreferences.VIDEO_RELATE_UGC_ONLY, "write video relate ugc only prefs failed", { videoRelateUgcOnly }, { videoRelateUgcOnly = it })
     mirror(FeaturePreferences.DANMAKU_WEIGHT_FILTER_ENABLED, "write danmaku weight filter prefs failed", { danmakuWeightFilterEnabled }, { danmakuWeightFilterEnabled = it })
     mirror(FeaturePreferences.REMOVE_VIP_COLORFUL_DANMAKU, "write vip colorful danmaku prefs failed", { removeVipColorfulDanmaku }, { removeVipColorfulDanmaku = it })
     mirror(FeaturePreferences.DANMAKU_SEMANTIC_FILTER_ENABLED, "write danmaku semantic switch failed", { danmakuSemanticFilterEnabled }, { danmakuSemanticFilterEnabled = it })
@@ -143,6 +144,11 @@ internal fun MainActivity.executeModeledToggle(storageKey: String, requested: Bo
         FeaturePreferences.PLAYER_DISABLE_LONG_PRESS -> {
             settingsState.persistRegisteredBoolean(storageKey, requested)!!.confirmed.also {
                 updatePlayerSpeedSummaries()
+            }
+        }
+        FeaturePreferences.VIDEO_RELATE_UGC_ONLY -> {
+            settingsState.persistRegisteredBoolean(storageKey, requested)!!.confirmed.also {
+                refreshVideoRelateOverlapUi()
             }
         }
         FeaturePreferences.BLOCK_AI_DECLARED_VIDEOS -> {
@@ -392,6 +398,7 @@ internal val modeledToggleKeys = setOf(
     FeaturePreferences.REMOVE_STORY_TV,
     FeaturePreferences.REMOVE_STORY_VARIETY,
     FeaturePreferences.REMOVE_STORY_MUSIC,
+    FeaturePreferences.VIDEO_RELATE_UGC_ONLY,
     FeaturePreferences.DANMAKU_WEIGHT_FILTER_ENABLED,
     FeaturePreferences.REMOVE_VIP_COLORFUL_DANMAKU,
     FeaturePreferences.DANMAKU_SEMANTIC_FILTER_ENABLED,

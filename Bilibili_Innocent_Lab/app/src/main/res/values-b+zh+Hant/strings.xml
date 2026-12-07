@@ -437,6 +437,15 @@
     <string name="portrait_content_filter_applied">直向內容過濾已儲存，重新啟動 Bilibili 後生效。</string>
     <string name="portrait_content_filter_save_failed">直向內容過濾儲存失敗，請重試。</string>
     <string name="video_relate_filter_settings">相關推薦</string>
+    <string name="video_relate_ugc_only">影片詳情頁推薦僅顯示 UP 主投稿影片</string>
+    <string name="video_relate_ugc_only_short">僅顯示 UP 主投稿影片</string>
+    <string name="video_relate_ugc_only_tip">僅保留影片詳情頁下方推薦中的 UP 主投稿影片，屏蔽番劇、電影、電視劇、紀錄片、綜藝、漫畫、遊戲、直播、課程、專題、小程式及商業宣傳等其他推薦類型。開啟後會接管下方重疊的類型過濾項。重新啟動嗶哩嗶哩後生效。</string>
+    <string name="video_relate_ugc_only_conflict_tip">已開啟「僅顯示 UP 主投稿影片」，以上 5 項推薦類型過濾均與其重疊並已自動屏蔽，暫不可單獨調整；原有勾選已保留，關閉該模式後恢復。</string>
+    <string name="video_relate_filter_summary_ugc_only">僅顯示 UP 主投稿影片已啟用 · 5 項重疊類型過濾已自動接管</string>
+    <string name="video_relate_filter_summary_ugc_only_enhanced">僅顯示 UP 主投稿影片已啟用 · 5 項類型過濾已接管 · 配對增強已啟用</string>
+    <string name="video_relate_filter_summary_ugc_only_strong">僅顯示 UP 主投稿影片已啟用 · 5 項類型過濾已接管 · 配對增強與強力模式已啟用</string>
+    <string name="video_relate_filter_save_ugc_only">儲存 · 僅 UP 主投稿</string>
+    <string name="hide_video_detail_app_promotion_ugc_overlap_tip">提示：已開啟「影片詳情頁推薦僅顯示 UP 主投稿影片」，相關推薦中的廣告與遊戲宣傳已自動屏蔽；此開關仍控制播放器下方的話題與活動宣傳。</string>
     <string name="remove_relate_commercial">過濾商業宣傳</string>
     <string name="remove_relate_game">過濾遊戲推薦</string>
     <string name="remove_relate_live">過濾直播推薦</string>

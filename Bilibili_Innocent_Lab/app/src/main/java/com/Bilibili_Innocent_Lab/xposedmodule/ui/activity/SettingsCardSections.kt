@@ -303,6 +303,19 @@ internal fun MainActivity.purifySettingsCard(scope: LinearSettingsScope) = with(
             textColor = colorResource(R.color.colorTextDark)
             textSize = 12f
         }
+        textView(key = "SettingsCardSections:detailAppPromotionUgcOverlapHint",
+            lparams = params(widthMatchParent = true) {
+                topMargin = 4.dp
+            }
+        ) {
+            detailAppPromotionOverlapHintView = this
+            visibility = if (videoRelateUgcOnly) View.VISIBLE else View.GONE
+            alpha = 0.82f
+            setLineSpacing(5f, 1f)
+            text = stringResource(R.string.hide_video_detail_app_promotion_ugc_overlap_tip)
+            textColor = monetColors.primary
+            textSize = 12f
+        }
         // 关注 UP 主后弹出的“你可能感兴趣”推荐 UP 卡（视频详情页推广，归入详情页广告下）
         materialSwitch(key = "SettingsCardSections:followUpRecommend",
             lparams = params(widthMatchParent = true) {

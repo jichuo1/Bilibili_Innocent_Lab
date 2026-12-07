@@ -21,8 +21,10 @@ internal object DiagnosticCapabilityCatalog {
      * 客户端是按 "比我已知的版本更新" 做增量的，
      * VERSION 涨了却没有任何条目标在新版本上，增量就是空集（有测试钉住）。
      */
-    const val VERSION = 50
+    const val VERSION = 51
     val definitions = listOf(
+        DiagnosticCapabilityDefinition("video_related_ugc_only", "video_relate_filter", R.string.video_relate_ugc_only,
+            setOf("video.related.ugc_only.enabled"), introducedCatalogVersion = 51),
         DiagnosticCapabilityDefinition("comments_hotspot_removed", "comment_hotspot_purify", R.string.remove_comment_hotspot,
             setOf("comments.hotspot.removed"), introducedCatalogVersion = 50),
         DiagnosticCapabilityDefinition("host_window_blur", "host_window_blur", R.string.host_window_blur,
@@ -132,8 +134,8 @@ internal object DiagnosticCapabilityCatalog {
         DiagnosticCapabilityDefinition("detail_promotion_nest", "detail_app_promotion", R.string.diag_cap_detail_promotion_nest, setOf("ads.video_detail.app_promotion.hidden")),
         DiagnosticCapabilityDefinition("detail_promotion_list", "detail_app_promotion", R.string.diag_cap_detail_promotion_list, setOf("ads.video_detail.app_promotion.hidden")),
         DiagnosticCapabilityDefinition("detail_promotion_hd", "detail_app_promotion", R.string.diag_cap_detail_promotion_hd, setOf("ads.video_detail.app_promotion.hidden")),
-        DiagnosticCapabilityDefinition("detail_promotion_related_ad", "detail_app_promotion", R.string.diag_cap_detail_promotion_related_ad, setOf("ads.video_detail.app_promotion.hidden", "video.related.matching_enhancement.enabled", "video.related.strong_mode.enabled")),
-        DiagnosticCapabilityDefinition("detail_promotion_related_game", "detail_app_promotion", R.string.diag_cap_detail_promotion_related_game, setOf("ads.video_detail.app_promotion.hidden", "video.related.matching_enhancement.enabled", "video.related.strong_mode.enabled")),
+        DiagnosticCapabilityDefinition("detail_promotion_related_ad", "detail_app_promotion", R.string.diag_cap_detail_promotion_related_ad, setOf("ads.video_detail.app_promotion.hidden", "video.related.ugc_only.enabled", "video.related.matching_enhancement.enabled", "video.related.strong_mode.enabled")),
+        DiagnosticCapabilityDefinition("detail_promotion_related_game", "detail_app_promotion", R.string.diag_cap_detail_promotion_related_game, setOf("ads.video_detail.app_promotion.hidden", "video.related.ugc_only.enabled", "video.related.matching_enhancement.enabled", "video.related.strong_mode.enabled")),
         DiagnosticCapabilityDefinition("follow_up_recommend_request", "follow_up_recommend", R.string.diag_cap_follow_up_recommend_request,
             setOf("ads.video_detail.follow_recommend.hidden"), introducedCatalogVersion = 41),
         DiagnosticCapabilityDefinition("follow_up_recommend_network", "follow_up_recommend", R.string.diag_cap_follow_up_recommend_network,
