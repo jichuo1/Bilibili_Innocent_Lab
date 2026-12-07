@@ -141,6 +141,137 @@ class DynamicMoss {
     fun dynFriend(request: Any, handler: com.bilibili.lib.moss.api.MossResponseHandler) = Unit
     fun executeDynUnLoginRcmd(request: Any): DynRcmdReply = DynRcmdReply()
     fun dynUnLoginRcmd(request: Any, handler: com.bilibili.lib.moss.api.MossResponseHandler) = Unit
+    fun executeDynTab(request: DynTabReq): DynTabReply = DynTabReply()
+    fun dynTab(request: DynTabReq, handler: com.bilibili.lib.moss.api.MossResponseHandler) = Unit
+}
+
+data class DynTabReq(val teenagersMode: Int = 0)
+
+data class DynScreenTab(
+    val title: String = "",
+    val name: String = "",
+    val defaultTab: Boolean = false,
+    val titleExtra: String = ""
+) {
+    class Builder(private val original: DynScreenTab) {
+        private var defaultTab = original.defaultTab
+        fun setDefaultTab(value: Boolean) = apply { defaultTab = value }
+        fun build() = original.copy(defaultTab = defaultTab)
+    }
+
+    companion object {
+        @JvmStatic fun newBuilder(original: DynScreenTab) = Builder(original)
+    }
+}
+
+data class DynTab(
+    val title: String = "",
+    val anchor: String = "",
+    val uri: String = "",
+    val defaultTab: Boolean = false
+) {
+    class Builder(private val original: DynTab) {
+        private var defaultTab = original.defaultTab
+        fun setDefaultTab(value: Boolean) = apply { defaultTab = value }
+        fun build() = original.copy(defaultTab = defaultTab)
+    }
+
+    companion object {
+        @JvmStatic fun newBuilder(original: DynTab) = Builder(original)
+    }
+}
+
+data class DynTabReply(
+    val screenTabs: List<DynScreenTab> = emptyList(),
+    val dynTabs: List<DynTab> = emptyList(),
+    val abTestVars: Map<String, String> = emptyMap(),
+    val failBuild: Boolean = false,
+    val corruptBuild: Boolean = false
+) {
+    fun getScreenTabList() = screenTabs
+    fun getDynTabList() = dynTabs
+    fun getAbTestVarsMap() = abTestVars
+
+    fun toByteArray(): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        java.io.DataOutputStream(out).use { data ->
+            data.writeInt(screenTabs.size)
+            for (tab in screenTabs) {
+                data.writeUTF(tab.title)
+                data.writeUTF(tab.name)
+                data.writeBoolean(tab.defaultTab)
+                data.writeUTF(tab.titleExtra)
+            }
+            data.writeInt(dynTabs.size)
+            for (tab in dynTabs) {
+                data.writeUTF(tab.title)
+                data.writeUTF(tab.anchor)
+                data.writeUTF(tab.uri)
+                data.writeBoolean(tab.defaultTab)
+            }
+            data.writeInt(abTestVars.size)
+            for ((k, v) in abTestVars) {
+                data.writeUTF(k)
+                data.writeUTF(v)
+            }
+        }
+        return out.toByteArray()
+    }
+
+    class Builder(private val original: DynTabReply) {
+        private var screenTabs = original.screenTabs
+        private var dynTabs = original.dynTabs
+        fun clearScreenTab() = apply { screenTabs = emptyList() }
+        fun addAllScreenTab(values: Iterable<DynScreenTab>) = apply { screenTabs = values.toList() }
+        fun clearDynTab() = apply { dynTabs = emptyList() }
+        fun addAllDynTab(values: Iterable<DynTab>) = apply { dynTabs = values.toList() }
+        fun build(): DynTabReply {
+            check(!original.failBuild) { "simulated build failure" }
+            return if (original.corruptBuild) {
+                original.copy(screenTabs = original.screenTabs, dynTabs = original.dynTabs)
+            } else {
+                original.copy(screenTabs = screenTabs, dynTabs = dynTabs)
+            }
+        }
+    }
+
+    companion object {
+        private val DEFAULT = DynTabReply()
+        @JvmStatic fun getDefaultInstance() = DEFAULT
+        @JvmStatic fun newBuilder(original: DynTabReply) = Builder(original)
+        @JvmStatic fun parseFrom(bytes: ByteArray): DynTabReply {
+            if (bytes.isEmpty()) return DEFAULT
+            return java.io.DataInputStream(java.io.ByteArrayInputStream(bytes)).use { data ->
+                val screenCount = data.readInt()
+                val screens = ArrayList<DynScreenTab>(screenCount)
+                repeat(screenCount) {
+                    screens += DynScreenTab(
+                        title = data.readUTF(),
+                        name = data.readUTF(),
+                        defaultTab = data.readBoolean(),
+                        titleExtra = data.readUTF()
+                    )
+                }
+                val dynCount = data.readInt()
+                val dyns = ArrayList<DynTab>(dynCount)
+                repeat(dynCount) {
+                    dyns += DynTab(
+                        title = data.readUTF(),
+                        anchor = data.readUTF(),
+                        uri = data.readUTF(),
+                        defaultTab = data.readBoolean()
+                    )
+                }
+                val varCount = data.readInt()
+                val vars = linkedMapOf<String, String>()
+                repeat(varCount) {
+                    val key = data.readUTF()
+                    vars[key] = data.readUTF()
+                }
+                DynTabReply(screens, dyns, vars)
+            }
+        }
+    }
 }
 
 // From DynamicRootReplyFixtures.kt

@@ -3,6 +3,7 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
 import android.view.View
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
+import java.lang.ref.WeakReference
 import java.util.Collections
 import java.util.WeakHashMap
 
@@ -12,10 +13,48 @@ internal class DynamicVideoTabPreference {
 
     fun schedule(layout: View, tab: Any, onSelected: () -> Unit, onError: (Throwable) -> Unit) {
         if (!scheduled.add(layout)) return
+        if (layout.isAttachedToWindow) {
+            postSelection(layout, tab, onSelected, onError)
+            return
+        }
+        val layoutRef = WeakReference(layout)
+        val tabRef = WeakReference(tab)
+        layout.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(view: View) {
+                HostThreadGuard.run("dynamic_tab.select.attach") {
+                    view.removeOnAttachStateChangeListener(this)
+                    val targetTab = tabRef.get()
+                    if (targetTab == null) {
+                        scheduled.remove(view)
+                        return@run
+                    }
+                    postSelection(view, targetTab, onSelected, onError)
+                }
+            }
+
+            override fun onViewDetachedFromWindow(view: View) {
+                HostThreadGuard.run("dynamic_tab.select.detach") {
+                    view.removeOnAttachStateChangeListener(this)
+                    layoutRef.get()?.let(scheduled::remove)
+                }
+            }
+        })
+    }
+
+    private fun postSelection(layout: View, tab: Any, onSelected: () -> Unit, onError: (Throwable) -> Unit) {
+        val layoutRef = WeakReference(layout)
+        val tabRef = WeakReference(tab)
         layout.postOnAnimation(HostThreadGuard.runnable("dynamic_tab.select.anim") {
+            val attached = layoutRef.get() ?: return@runnable
             // 帧回调可能先于已排队的 commit；再排回主线程，等事务及本帧布局完成。
-            layout.post(HostThreadGuard.runnable("dynamic_tab.select.post") {
-                selectVideo(layout, tab, onSelected, onError)
+            attached.post(HostThreadGuard.runnable("dynamic_tab.select.post") {
+                val currentLayout = layoutRef.get() ?: return@runnable
+                val currentTab = tabRef.get()
+                if (currentTab == null) {
+                    scheduled.remove(currentLayout)
+                    return@runnable
+                }
+                selectVideo(currentLayout, currentTab, onSelected, onError)
             })
         })
     }

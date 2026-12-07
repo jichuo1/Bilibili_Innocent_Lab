@@ -57,8 +57,9 @@ internal class KotlinMossBridgeMembers private constructor(
 ) {
     /** Java 响应类的解析/序列化入口。 */
     class JavaReplyCodec(private val parseFrom: Method, private val toByteArray: Method) {
-        fun parse(bytes: ByteArray): Any = unwrap { parseFrom.invoke(null, bytes) }
-            ?: error("parseFrom returned null")
+        fun parse(bytes: ByteArray): Any = unwrap {
+            KotlinMossChannel.raw { parseFrom.invoke(null, bytes) }
+        } ?: error("parseFrom returned null")
 
         fun serialize(reply: Any): ByteArray = unwrap { toByteArray.invoke(reply) } as? ByteArray
             ?: error("toByteArray returned non-bytes")

@@ -1482,7 +1482,8 @@ class HookEntry : XposedModule() {
                             FeaturePreferences.PREFER_DYNAMIC_VIDEO_TAB,
                             false
                         ),
-                        point = hostAdaptResult?.dynamicTabs
+                        point = hostAdaptResult?.dynamicTabs,
+                        kmpGrpcWireEngine = hostAdaptResult?.kmpGrpcWireEngine
                     )
                 )
             )
@@ -2724,6 +2725,9 @@ class HookEntry : XposedModule() {
                             prefs.getBoolean(FeaturePreferences.REMOVE_COMMENT_HOTSPOT, false) ||
                             prefs.getBoolean(FeaturePreferences.INCOGNITO_ENABLED, false) ||
                             prefs.getBoolean(PREF_ENABLED, true) ||
+                            prefs.getBoolean(FeaturePreferences.HIDE_DYNAMIC_CITY_TAB, false) ||
+                            prefs.getBoolean(FeaturePreferences.HIDE_DYNAMIC_SCHOOL_TAB, false) ||
+                            prefs.getBoolean(FeaturePreferences.PREFER_DYNAMIC_VIDEO_TAB, false) ||
                             prefs.getBoolean(FeaturePreferences.DYNAMIC_KEYWORD_FILTER_ENABLED, false) ||
                             prefs.getBoolean(FeaturePreferences.DYNAMIC_AUTHOR_FILTER_ENABLED, false) ||
                             prefs.getBoolean(FeaturePreferences.REMOVE_DYNAMIC_PROMOTIONS, false) ||
