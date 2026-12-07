@@ -1,5 +1,10 @@
 name: Restore verified Gradle build state
 description: Reuse compatible build state with a single external cache owner
+inputs:
+  scope:
+    description: Optional cache namespace scope (e.g. media-plugins) isolated from the default app snapshot while still falling back to it on first miss
+    required: false
+    default: ''
 outputs:
   key:
     description: Immutable snapshot key shared by verify and publish in this run
@@ -12,10 +17,27 @@ runs:
       shell: bash
       env:
         COMPATIBILITY: ${{ hashFiles('Bilibili_Innocent_Lab/gradle/wrapper/gradle-wrapper.properties', 'Bilibili_Innocent_Lab/gradle/libs.versions.toml') }}
+        CACHE_SCOPE: ${{ inputs.scope }}
       run: |
         set -euo pipefail
         test -n "$COMPATIBILITY"
-        prefix="bil-gradle-v1-${RUNNER_OS}-${RUNNER_ARCH}-jdk27-${COMPATIBILITY}-"
+        base_prefix="bil-gradle-v1-${RUNNER_OS}-${RUNNER_ARCH}-jdk27-${COMPATIBILITY}-"
+        if [[ -n "$CACHE_SCOPE" ]]; then
+          if [[ ! "$CACHE_SCOPE" =~ ^[A-Za-z0-9_-]+$ ]]; then
+            echo "Invalid gradle-cache scope: $CACHE_SCOPE" >&2
+            exit 1
+          fi
+          prefix="bil-gradle-v1-${CACHE_SCOPE}-${RUNNER_OS}-${RUNNER_ARCH}-jdk27-${COMPATIBILITY}-"
+          {
+            echo "restore_keys<<GRADLE_CACHE_RESTORE_KEYS"
+            echo "$prefix"
+            echo "$base_prefix"
+            echo "GRADLE_CACHE_RESTORE_KEYS"
+          } >> "$GITHUB_OUTPUT"
+        else
+          prefix="$base_prefix"
+          echo "restore_keys=$base_prefix" >> "$GITHUB_OUTPUT"
+        fi
         echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
         echo "key=${prefix}${GITHUB_SHA}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
     - name: Restore compatible Gradle snapshot
@@ -25,7 +47,7 @@ runs:
           ~/.gradle/caches
           ~/.gradle/wrapper
         key: ${{ steps.identity.outputs.key }}
-        restore-keys: ${{ steps.identity.outputs.prefix }}
+        restore-keys: ${{ steps.identity.outputs.restore_keys }}
     - name: Configure Gradle and validate wrapper
       uses: gradle/actions/setup-gradle@v6.4.0
       with:

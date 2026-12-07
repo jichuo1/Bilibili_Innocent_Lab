@@ -106,6 +106,33 @@ class PluginWorkflowContractTest(unittest.TestCase):
                     self.assertIn(f"{prefix}{suffix}: ${{{{ secrets.{prefix}{suffix} }}}}", text)
                     self.assertNotIn(f"vars.{prefix}{suffix}", text)
 
+    def test_plugin_workflow_uses_isolated_gradle_cache_scope_with_main_fallback(self) -> None:
+        github_dir = Path(__file__).resolve().parents[1]
+        workflow = (github_dir / "workflows" / "build-media-plugins.yml").read_text(encoding="utf-8")
+        cache_action = (github_dir / "actions" / "gradle-cache" / "action.yml").read_text(encoding="utf-8")
+
+        self.assertIn("scope: media-plugins", workflow)
+        self.assertIn("id: build_plugins", workflow)
+        self.assertIn("actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9", workflow)
+        self.assertIn("key: ${{ steps.gradle-cache.outputs.key }}", workflow)
+        self.assertIn("github.repository == 'jichuo1/Bilibili_Innocent_Lab'", workflow)
+        self.assertIn("github.ref == 'refs/heads/main'", workflow)
+        self.assertIn("steps.build_plugins.outcome == 'success'", workflow)
+        self.assertLess(
+            workflow.index("Package and validate official media plugins"),
+            workflow.index("Save verified media-plugin Gradle snapshot"),
+        )
+        self.assertLess(
+            workflow.index("Save verified media-plugin Gradle snapshot"),
+            workflow.index("Publish release and update catalog.json in independent plugin repo"),
+        )
+
+        self.assertIn("scope:", cache_action)
+        self.assertIn("CACHE_SCOPE: ${{ inputs.scope }}", cache_action)
+        self.assertIn('prefix="bil-gradle-v1-${CACHE_SCOPE}-${RUNNER_OS}-${RUNNER_ARCH}-jdk27-${COMPATIBILITY}-"', cache_action)
+        self.assertIn('base_prefix="bil-gradle-v1-${RUNNER_OS}-${RUNNER_ARCH}-jdk27-${COMPATIBILITY}-"', cache_action)
+        self.assertIn("restore-keys: ${{ steps.identity.outputs.restore_keys }}", cache_action)
+
 
 class PluginReleaseNotesGenerationTest(unittest.TestCase):
     def setUp(self) -> None:

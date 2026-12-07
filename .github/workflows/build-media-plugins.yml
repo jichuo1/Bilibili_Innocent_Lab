@@ -146,6 +146,8 @@ jobs:
       - name: Set up Gradle and restore build cache
         id: gradle-cache
         uses: ./.github/actions/gradle-cache
+        with:
+          scope: media-plugins
 
       - name: Probe base Android SDK packages
         id: sdk
@@ -179,6 +181,7 @@ jobs:
         run: python3 .github/release-templates/android_sdk_probe.py --build-tools "$CI_BUILD_TOOLS" --platform android-37.2 --require-ready --github-env "$GITHUB_ENV"
 
       - name: Package and validate official media plugins
+        id: build_plugins
         shell: bash
         env:
           INPUT_PLUGIN: ${{ inputs.plugin }}
@@ -217,6 +220,15 @@ jobs:
           fi
 
           ./gradlew "${gradle_props[@]}" "${tasks[@]}" --console=plain --no-daemon
+
+      - name: Save verified media-plugin Gradle snapshot
+        if: ${{ success() && github.repository == 'jichuo1/Bilibili_Innocent_Lab' && github.ref == 'refs/heads/main' && steps.build_plugins.outcome == 'success' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ steps.gradle-cache.outputs.key }}
 
       - name: Collect .bilp packages, SHA256SUMS and catalog-entries.json
         shell: bash
