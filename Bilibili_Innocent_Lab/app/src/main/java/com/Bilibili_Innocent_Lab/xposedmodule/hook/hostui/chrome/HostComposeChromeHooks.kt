@@ -1,6 +1,5 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.chrome
 
-import android.util.SparseArray
 import android.view.MotionEvent
 import android.view.View
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.VersionAdapter.HookPoint
@@ -18,16 +17,31 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal object HostComposeChromeHooks {
     private data class Invocation(val painter: HostComposeChromePainter, val layer: HostChromeLayer, val row: HostChromeRowSelection? = null)
     private data class Decorated(val modifier: WeakReference<Any>, val painter: WeakReference<HostComposeChromePainter>)
-    private val decorated = SparseArray<MutableList<Decorated>>()
+    private val decorated = HashMap<Int, MutableList<Decorated>>()
+    @Volatile private var hasDecorated = false
 
     fun track(modifier: Any, painter: HostComposeChromePainter) {
-        for (i in decorated.size() - 1 downTo 0) {
-            decorated.valueAt(i).removeAll { it.modifier.get() == null || it.painter.get() == null }
-            if (decorated.valueAt(i).isEmpty()) decorated.removeAt(i)
+        synchronized(decorated) {
+            val entries = decorated.entries.iterator()
+            while (entries.hasNext()) {
+                val bucket = entries.next().value
+                bucket.removeAll { it.modifier.get() == null || it.painter.get() == null }
+                if (bucket.isEmpty()) entries.remove()
+            }
+            val key = System.identityHashCode(modifier)
+            val bucket = decorated.getOrPut(key) { mutableListOf() }
+            if (bucket.none { it.modifier.get() === modifier }) {
+                bucket.add(Decorated(WeakReference(modifier), WeakReference(painter)))
+            }
+            hasDecorated = decorated.isNotEmpty()
         }
-        val key = System.identityHashCode(modifier)
-        val bucket = decorated[key] ?: mutableListOf<Decorated>().also { decorated.put(key, it) }
-        bucket.add(Decorated(WeakReference(modifier), WeakReference(painter)))
+    }
+
+    private fun painter(modifier: Any): HostComposeChromePainter? {
+        if (!hasDecorated) return null
+        return synchronized(decorated) {
+            decorated[System.identityHashCode(modifier)]?.firstOrNull { it.modifier.get() === modifier }?.painter?.get()
+        }
     }
 
     private val scopes = HostChromeCompositionScope<Invocation>()
@@ -65,16 +79,14 @@ internal object HostComposeChromeHooks {
             requireNotNull(topBackdrop).declaringClass, topBackdrop.name, topBackdrop.parameterTypes.map { it.name }
         ) else AtomicBoolean(true)
         return runCatching {
-            // setModifier 是 ComposeUiNode 的稳定接口方法：Updater.set-impl 值类化后
-            // 签名随代次漂移（issue #44），改在 Modifier 真正落到 LayoutNode 的必经点拦截。
-            // before 装饰、after 记账；scope 判定与旧 Updater 拦截完全一致。
-            val modifierKey = "host_chrome.compose.modifier"
-            environment.registrar.exact(modifierKey, api.applyModifier.declaringClass,
-                api.applyModifier.name, *api.applyModifier.parameterTypes) {
+            // 阶段 1（Composition）：在 Updater.set-impl 处趁 Composable 作用域栈与 RecomposeScope 活跃时装饰 Modifier；
+            // LayoutNode.setModifier 延后至 applyChanges 才执行，彼时 scopes 早已弹出，不能在那里判作用域。
+            environment.registrar.exact("host_chrome.compose.modifier", api.updater.declaringClass,
+                api.updater.name, *api.updater.parameterTypes) {
                 before {
                     // Do not inspect or copy arguments on unrelated Compose updates.
                     if (scopes.current() == null) return@before
-                    if (!api.modifier.isInstance(argOrNull(0))) return@before
+                    if (argOrNull(2) !== api.setter || !api.modifier.isInstance(argOrNull(1))) return@before
                     val current = scopes.current() ?: return@before
                     val invocation = if (current.layer == HostChromeLayer.BOTTOM_ROW && current.row?.selected != true) {
                         // Older content may execute synchronously inside its outer container.
@@ -84,21 +96,20 @@ internal object HostComposeChromeHooks {
                         it.layer == HostChromeLayer.SURFACE && it.painter === current.painter
                     } else scopes.claim()
                     invocation ?: return@before
-                    val original = argOrNull(0) ?: return@before
+                    val original = argOrNull(1) ?: return@before
                     runCatching { invocation.painter.modifier(original, invocation.layer) }
-                        .onSuccess {
-                            args[0] = it
-                            setObjectExtra(modifierKey, it to invocation.painter)
-                        }.onFailure(invocation.painter::failure)
+                        .onSuccess { args[1] = it }.onFailure(invocation.painter::failure)
                 }
+            }
+            // 阶段 2（applyChanges）：在具体 LayoutNode.setModifier 落位后按对象身份回查已装饰 Modifier 完成记账，
+            // 供失败降级时原地恢复，不依赖已弹出的 Composition 作用域栈，也不再 Hook 被 R8 合并的 setter lambda。
+            environment.registrar.exact("host_chrome.compose.native_modifier", api.applyModifier.declaringClass,
+                api.applyModifier.name, *api.applyModifier.parameterTypes) {
                 after {
-                    @Suppress("UNCHECKED_CAST")
-                    val applied = getObjectExtra(modifierKey) as? Pair<Any, HostComposeChromePainter> ?: return@after
-                    setObjectExtra(modifierKey, null)
-                    if (hasThrowable || decorated.size() == 0) return@after
+                    if (hasThrowable || !hasDecorated) return@after
                     val modifier = argOrNull(0) ?: return@after
-                    if (modifier !== applied.first) return@after
-                    instance?.let { applied.second.nativeApplied(it, modifier) }
+                    val painter = painter(modifier) ?: return@after
+                    instance?.let { painter.nativeApplied(it, modifier) }
                 }
             }
             val touchReady = !touchGlow || runCatching { installTouch(environment) }.onFailure(onError).getOrDefault(false)

@@ -55,7 +55,9 @@ internal data class HostComposeDockLayout(val heightDp: Float?, val marginDp: Fl
 internal class HostComposeChromePainter(
     owner: View, val glass: Boolean, private val touchGlow: Boolean,
     private val appearance: HostChromeAppearance, private val bottom: HostBottomBarFxConfig?, private val api: HostComposeChromeApi,
-    private val onApplied: () -> Unit, private val onError: (Throwable) -> Unit
+    private val onApplied: () -> Unit, private val onError: (Throwable) -> Unit,
+    private val uptimeMs: () -> Long = SystemClock::uptimeMillis,
+    private val viewWidth: (View) -> Int = View::getWidth
 ) {
     private class Target(owner: View) : View(owner.context), HostDockLayer {
         private val owner = WeakReference(owner)
@@ -401,7 +403,7 @@ internal class HostComposeChromePainter(
     /** No hierarchy search in a Hook callback; the next visible pre-draw performs the bounded probe. */
     fun requestBackdropRefresh() {
         if (failed) return
-        if (backdropRecovery.request(SystemClock.uptimeMillis())) {
+        if (backdropRecovery.request(uptimeMs())) {
             owner.get()?.takeIf { it.isAttachedToWindow }?.let(::scheduleBackdropProbe)
         }
     }
@@ -426,8 +428,9 @@ internal class HostComposeChromePainter(
     fun updateTabs(count: Int) {
         tabCount = count.coerceAtLeast(1)
         val view = owner.get() ?: return
-        if (view.width != layoutWidth || tabCount != layoutTabs) {
-            layoutWidth = view.width; layoutTabs = tabCount
+        val currentWidth = viewWidth(view)
+        if (currentWidth != layoutWidth || tabCount != layoutTabs) {
+            layoutWidth = currentWidth; layoutTabs = tabCount
             modifiers.values.forEach { it.clear() }
         }
     }
@@ -444,7 +447,7 @@ internal class HostComposeChromePainter(
         val owner = owner.get() ?: return null
         if (owner.rootWindowInsets != null) dockInsetsSeen = true
         val density = owner.resources.displayMetrics.density
-        val available = owner.width.takeIf { it > 0 } ?: owner.resources.displayMetrics.widthPixels
+        val available = viewWidth(owner).takeIf { it > 0 } ?: owner.resources.displayMetrics.widthPixels
         val config = bottom ?: run {
             // Top row: the host keeps its own width on phones; only wide windows and side cutouts
             // narrow it, and a null layout leaves the native modifier chain untouched.

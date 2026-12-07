@@ -29,6 +29,8 @@ internal object HostComposeTopTabCentering {
 
     internal fun resolvedSetModifier(loader: ClassLoader): Method? = Access.resolve(loader)?.applyModifier
 
+    internal fun resolvedUpdater(loader: ClassLoader): Method? = Access.resolve(loader)?.updater
+
     fun install(environment: HookEnvironment, points: Map<String, HookPoint>, edgeFade: Boolean, onError: (Throwable) -> Unit,
                 onApplied: () -> Unit = {}, onObserved: () -> Unit = {}): Boolean = runCatching {
         val loader = environment.classLoader ?: return false
@@ -66,13 +68,14 @@ internal object HostComposeTopTabCentering {
                 }
             }
         }
-        // 与 chrome 主链同一拦截点：setModifier 稳定接口，不再依赖 Updater.set-impl。
-        environment.registrar.exact("home.top.centering.position", access.applyModifier.declaringClass,
-            access.applyModifier.name, *access.applyModifier.parameterTypes) {
+        // 阶段 1（Composition）：在 Updater.set-impl 处趁顶栏 Tabs / RightActions 作用域与 RecomposeScope 活跃时装饰 Modifier，
+        // 让 signal.read() 正确订阅重组并附着渐隐与坐标观察。
+        environment.registrar.exact("home.top.centering.position", access.updater.declaringClass,
+            access.updater.name, *access.updater.parameterTypes) {
             before {
-                if (roots.current() == null || !access.modifier.isInstance(argOrNull(0))) return@before
+                if (roots.current() == null || argOrNull(2) !== access.setter || !access.modifier.isInstance(argOrNull(1))) return@before
                 val root = roots.claim() ?: return@before
-                val original = argOrNull(0) ?: return@before
+                val original = argOrNull(1) ?: return@before
                 runCatching {
                     val sized = if (root.role == Role.TABS) root.state.modifier(original) else original
                     val faded = if (root.role == Role.TABS && fade != null) {
@@ -80,7 +83,7 @@ internal object HostComposeTopTabCentering {
                     } else sized
                     access.observe(faded, onError) { root.state.observe(root.role, it) }
                 }
-                    .onSuccess { args[0] = it }.onFailure(onError)
+                    .onSuccess { args[1] = it }.onFailure(onError)
             }
         }
         // The tab row remembers its ScrollState inside the TABS root invocation (9.16.11 topbar/g).
@@ -318,7 +321,7 @@ internal object HostComposeTopTabCentering {
 
     private class Access(val modifier: Class<*>, val alignment: Class<*>, val function2: Class<*>, val scope: Class<*>,
                          val subcompose: Method, val align: Method, val invoke: Method, val wraps: List<Method>, val fillWidth: Method, val layout: Method,
-                         val applyModifier: Method, val positioned: Method,
+                         val updater: Method, val setter: Any, val applyModifier: Method, val positioned: Method,
                          val function1: Class<*>, val unit: Any, val attached: Method, val parent: Method,
                          val size: Method, val local: Method, val position: HostComposeCardPositionAccess) {
         fun isAttached(value: Any?): Boolean = value != null && attached.invoke(value) == true
@@ -409,6 +412,7 @@ internal object HostComposeTopTabCentering {
                 val long = Long::class.javaPrimitiveType!!
                 val int = Int::class.javaPrimitiveType!!
                 val bool = Boolean::class.javaPrimitiveType!!
+                val compositionUpdater = HostComposeChromeApi.resolveUpdater(loader)
                 Access(mod, alignment, f2, scope,
                     method(scope, "subcompose", List::class.java, Any::class.java, f2),
                     method(alignment, "align", long, long, long, type("androidx.compose.ui.unit.LayoutDirection")),
@@ -424,6 +428,8 @@ internal object HostComposeTopTabCentering {
                                 it.name == "fillMaxWidth\$default" && it.parameterTypes.contentEquals(arrayOf(mod, Float::class.javaPrimitiveType!!, int, Any::class.java)))
                     }.minByOrNull { it.parameterCount } ?: error("Missing local fillMaxWidth"),
                     method(type("androidx.compose.ui.layout.SubcomposeLayoutKt"), "SubcomposeLayout", Void.TYPE, mod, f2, composer, int, int),
+                    compositionUpdater.updater,
+                    compositionUpdater.setter,
                     // 绝不直接 Hook ComposeUiNode 接口抽象方法：共享具体 LayoutNode.setModifier(Modifier) 解析逻辑。
                     HostComposeChromeApi.resolveSetModifier(loader, mod),
                     method(type("androidx.compose.ui.layout.OnGloballyPositionedModifierKt"), "onGloballyPositioned", mod, mod, f1),

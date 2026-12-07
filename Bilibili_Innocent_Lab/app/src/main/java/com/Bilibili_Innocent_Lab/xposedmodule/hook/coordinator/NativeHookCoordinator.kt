@@ -41,8 +41,8 @@ internal object NativeHookPriority {
     const val AUDIO_PIPELINE_OUTER = 20
 
     /**
-     * Compose `LayoutNode#setModifier` 内层语义/居中装饰优先包裹原始 Modifier，
-     * 让 `HostComposeChromeHooks` 始终作为最外层写入并完成 `nativeApplied` 记账，
+     * Compose `Updater#set-impl` 阶段内层语义/居中装饰优先包裹原始 Modifier，
+     * 让 `HostComposeChromeHooks` 始终作为最外层写入并在 `LayoutNode#setModifier` 完成 `nativeApplied` 记账，
      * 还原玻璃材质时也不会误伤底栏语义或顶栏居中。
      */
     const val COMPOSE_MODIFIER_INNER = 10

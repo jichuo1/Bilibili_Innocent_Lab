@@ -13,7 +13,7 @@ internal fun matchesComposeName(name: String, base: String): Boolean =
 
 /** Host-loader public Compose ABI only. No module Compose object crosses this boundary. */
 internal class HostComposeChromeApi private constructor(
-    val modifier: Class<*>, val applyModifier: Method, private val getModifier: Method,
+    val modifier: Class<*>, val updater: Method, val setter: Any, val applyModifier: Method, private val getModifier: Method,
     private val empty: Any, private val fold: Method, private val then: Method, private val fill: HostChromeRootFill,
     private val wholeArea: Any?,
     val backdropLeaves: List<BackdropLeaf>, val backdropImagesReady: Boolean,
@@ -95,6 +95,53 @@ internal class HostComposeChromeApi private constructor(
         }
 
     companion object {
+        internal data class CompositionModifierUpdater(val updater: Method, val setter: Any)
+
+        /**
+         * 阶段 1（Composition）Modifier 装饰入口：`Updater.set-impl(Composer, Object, Function2)`
+         * 与 `ComposeUiNode.Companion.getSetModifier()` 实参实例。
+         *
+         * Compose 在 Composition 期间只通过 `Updater.set-impl` 把 Modifier 排入 `ChangeList`，
+         * 真正的 `LayoutNode.setModifier` 延后至 `applyChanges` 阶段才执行（此时 Composable 作用域栈已弹出，
+         * RecomposeScope 也已结束快照读订阅）。因此按作用域装饰 Modifier 必须停留在阶段 1。
+         */
+        internal fun resolveUpdater(loader: ClassLoader): CompositionModifierUpdater {
+            val composer = requireNotNull(Lookup.classOrNull(loader, "androidx.compose.runtime.Composer")) {
+                "Missing host Compose ABI androidx.compose.runtime.Composer"
+            }
+            val f2 = requireNotNull(Lookup.classOrNull(loader, "kotlin.jvm.functions.Function2")) {
+                "Missing host Compose ABI kotlin.jvm.functions.Function2"
+            }
+            val updaterClass = requireNotNull(Lookup.classOrNull(loader, "androidx.compose.runtime.Updater")) {
+                "Missing host Compose ABI androidx.compose.runtime.Updater"
+            }
+            val updater = Lookup.declaredMethods(updaterClass, makeAccessible = true).singleOrNull {
+                matchesComposeName(it.name, "set") && Modifier.isStatic(it.modifiers) &&
+                    !Modifier.isAbstract(it.modifiers) && it.returnType == Void.TYPE &&
+                    it.parameterTypes.contentEquals(arrayOf(composer, Any::class.java, f2))
+            } ?: error("Missing or ambiguous host Compose ABI ${updaterClass.name}.set/3")
+            val node = requireNotNull(Lookup.classOrNull(loader, "androidx.compose.ui.node.ComposeUiNode")) {
+                "Missing host Compose ABI androidx.compose.ui.node.ComposeUiNode"
+            }
+            val companionClass = Lookup.classOrNull(loader, "androidx.compose.ui.node.ComposeUiNode\$Companion")
+                ?: Lookup.fieldOrNull(node, "Companion")?.type
+                ?: error("Missing host Compose ABI androidx.compose.ui.node.ComposeUiNode\$Companion")
+            val companionField = Lookup.fieldOrNull(node, "Companion")
+                ?: Lookup.declaredFields(node, makeAccessible = true).singleOrNull { it.type == companionClass }
+                ?: error("Missing host Compose ABI ComposeUiNode.Companion")
+            val companion = requireNotNull(companionField.get(null)) {
+                "Null host Compose ABI ComposeUiNode.Companion"
+            }
+            val getSetModifier = Lookup.declaredMethods(companion.javaClass, makeAccessible = true).singleOrNull {
+                matchesComposeName(it.name, "getSetModifier") && !Modifier.isStatic(it.modifiers) &&
+                    it.parameterCount == 0 && f2.isAssignableFrom(it.returnType)
+            } ?: error("Missing or ambiguous host Compose ABI ${companion.javaClass.name}.getSetModifier/0")
+            val setter = requireNotNull(getSetModifier.invoke(companion)) {
+                "Null host Compose ABI ComposeUiNode.Companion.getSetModifier()"
+            }
+            return CompositionModifierUpdater(updater, setter)
+        }
+
         internal fun resolveSetModifier(loader: ClassLoader, modifier: Class<*>): Method {
             return requireNotNull(HostComposeLayoutNodeAccess.resolve(loader, modifier)) {
                 "Missing concrete host Compose ABI ComposeUiNode.setModifier"
@@ -145,6 +192,7 @@ internal class HostComposeChromeApi private constructor(
                 matchesComposeName(it.name, "fillMaxSize") && Modifier.isStatic(it.modifiers) &&
                     it.returnType == modifier && it.parameterTypes.contentEquals(arrayOf(modifier, Float::class.javaPrimitiveType!!))
             }?.invoke(null, empty, 1f)
+            val compositionUpdater = resolveUpdater(loader)
             val node = type("androidx.compose.ui.node.ComposeUiNode")
             // 绝不直接 Hook ComposeUiNode 接口抽象方法：始终通过 HostComposeLayoutNodeAccess 定位具体 LayoutNode.setModifier(Modifier)。
             val applyModifier = resolveSetModifier(loader, modifier)
@@ -172,7 +220,7 @@ internal class HostComposeChromeApi private constructor(
                     Int::class.javaPrimitiveType!!
                 )
             }.getOrNull()
-            HostComposeChromeApi(modifier, applyModifier, exact(node, "getModifier", modifier),
+            HostComposeChromeApi(modifier, compositionUpdater.updater, compositionUpdater.setter, applyModifier, exact(node, "getModifier", modifier),
                 empty,
                 exact(modifier, "foldIn", obj, obj, f2), exact(modifier, "then", modifier, modifier), fill, wholeArea,
                 listOf("BoxKt" to "Box", "SpacerKt" to "Spacer").mapNotNull { (owner, name) ->

@@ -29,7 +29,15 @@ class HostComposeChromeApiInstrumentedTest {
         val api = HostComposeChromeApi.resolve(loader)
 
         assertNotNull("Installed host must expose the Compose chrome ABI", api)
-        val method = requireNotNull(api).applyModifier
+        val resolved = requireNotNull(api)
+        val updater = resolved.updater
+        assertTrue("Composition-phase Updater.set-impl must be static", Modifier.isStatic(updater.modifiers))
+        assertFalse("Composition-phase Updater.set-impl must be concrete", Modifier.isAbstract(updater.modifiers))
+        assertTrue(updater.name == "set" || updater.name.startsWith("set-"))
+        val f2 = Class.forName("kotlin.jvm.functions.Function2", false, loader)
+        assertTrue("ComposeUiNode.Companion.getSetModifier() must return Function2", f2.isInstance(resolved.setter))
+
+        val method = resolved.applyModifier
         val uiNode = Class.forName("androidx.compose.ui.node.ComposeUiNode", false, loader)
         assertFalse("Xposed cannot hook the abstract ComposeUiNode interface method", Modifier.isAbstract(method.modifiers))
         assertFalse(method.declaringClass.isInterface)

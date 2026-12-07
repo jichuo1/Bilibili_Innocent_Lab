@@ -1,6 +1,8 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common
 
 import com.Bilibili_Innocent_Lab.xposedmodule.contract.SourceContract
+import com.Bilibili_Innocent_Lab.xposedmodule.contract.after
+import com.Bilibili_Innocent_Lab.xposedmodule.contract.before
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
@@ -97,5 +99,38 @@ class HostDockChromeDisciplineContractTest {
         assertFalse(fade.contains("class Ownership"))
         val bottom = SourceContract.read("hook/hostui/bottom/HostBottomBarFxController.kt")
         assertTrue(bottom.contains("HostChromeValueLedger<TextView, Float>"))
+    }
+
+    @Test
+    fun `compose chrome modifier decoration stays in composition phase Updater and applyChanges only tracks LayoutNode`() {
+        val hooks = SourceContract.read("hook/hostui/chrome/HostComposeChromeHooks.kt")
+        val modifierHook = hooks
+            .after("\"host_chrome.compose.modifier\"")
+            .before("\"host_chrome.compose.native_modifier\"")
+        assertTrue("Chrome Modifier decoration must hook Updater.set-impl during Composition", modifierHook.contains("api.updater.declaringClass"))
+        assertTrue("Chrome Modifier decoration must filter by ComposeUiNode.SetModifier setter", modifierHook.contains("argOrNull(2) !== api.setter"))
+        assertFalse("Chrome Modifier decoration must not run on LayoutNode.setModifier (scopes are already popped in applyChanges)", modifierHook.contains("api.applyModifier"))
+
+        val nativeTrack = hooks
+            .after("\"host_chrome.compose.native_modifier\"")
+            .before("val touchReady =")
+        assertTrue("Native LayoutNode tracking must stay on concrete LayoutNode.setModifier", nativeTrack.contains("api.applyModifier.declaringClass"))
+        assertTrue("Native LayoutNode tracking must look up decorated modifier by identity instead of composition scope", nativeTrack.contains("painter(modifier)"))
+
+        val labels = SourceContract.read("hook/hostui/chrome/HostComposeBottomLabels.kt")
+        val labelHook = labels
+            .after("\"host_chrome.compose.item_semantics\"")
+            .before("for (text in texts)")
+        assertTrue("Bottom label semantics must hook Updater.set-impl during Composition before child Text runs", labelHook.contains("api.updater.declaringClass"))
+        assertTrue(labelHook.contains("argOrNull(2) !== api.setter"))
+        assertFalse(labelHook.contains("api.applyModifier"))
+
+        val centering = SourceContract.read("hook/hostui/chrome/HostComposeTopTabCentering.kt")
+        val centeringHook = centering
+            .after("\"home.top.centering.position\"")
+            .before("if (fade != null)")
+        assertTrue("Top tab centering must hook Updater.set-impl during Composition", centeringHook.contains("access.updater.declaringClass"))
+        assertTrue(centeringHook.contains("argOrNull(2) !== access.setter"))
+        assertFalse(centeringHook.contains("access.applyModifier"))
     }
 }

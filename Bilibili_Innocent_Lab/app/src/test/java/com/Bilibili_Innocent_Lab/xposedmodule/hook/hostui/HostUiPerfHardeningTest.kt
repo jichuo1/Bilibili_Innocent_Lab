@@ -562,7 +562,8 @@ internal fun phase5ComposeHostLoader(
     includeKntrTheme: Boolean = false,
     includeObfuscatedComment3: Boolean = false,
     obfuscateDrawScope: Boolean = false,
-    provideGetRoot: Boolean = false
+    provideGetRoot: Boolean = false,
+    omitUpdater: Boolean = false
 ): ClassLoader {
     val composeViewTemplate = when {
         obfuscateDrawScope && provideGetRoot -> TplAndroidComposeViewFull::class.java
@@ -611,11 +612,15 @@ internal fun phase5ComposeHostLoader(
         "androidx.compose.ui.node.ComposeUiNode" to (if (brokenConstructor) TplBrokenComposeUiNode::class.java else TplComposeUiNode::class.java),
         "androidx.compose.ui.node.ComposeUiNode\$Companion" to (if (brokenConstructor) TplBrokenComposeUiNode.Companion::class.java else TplComposeUiNode.Companion::class.java),
         "renamed.compose.LayoutNodeCtorFn" to (if (brokenConstructor) TplBrokenConstructorFn::class.java else TplLayoutNodeConstructorFn::class.java),
+        "renamed.compose.SetModifierFn" to TplSetModifierFn::class.java,
         "renamed.compose.RectShape" to TplRectShape::class.java,
         "renamed.compose.FullModifier" to TplFullModifier::class.java,
         "renamed.compose.MutableIntStateImpl" to TplMutableIntStateImpl::class.java,
         "renamed.compose.BgElement6" to TplBgElement6::class.java
     )
+    if (!omitUpdater) {
+        templates["androidx.compose.runtime.Updater"] = TplUpdater::class.java
+    }
     if (hideLayoutNode) {
         templates["renamed.compose.LayoutNodeImpl"] =
             if (brokenConstructor) TplBrokenNodeLayoutNode::class.java else TplLayoutNode::class.java
@@ -657,6 +662,7 @@ internal fun phase5ComposeHostLoader(
 
     val hiddenNames = buildSet {
         if (hideLayoutNode) add("androidx.compose.ui.node.LayoutNode")
+        if (omitUpdater) add("androidx.compose.runtime.Updater")
         if (obfuscateDrawScope) add("androidx.compose.ui.node.LayoutNodeDrawScope")
         if (omitRowKt) add("androidx.compose.foundation.layout.RowKt")
         if (includeObfuscatedComment3) add("com.bilibili.app.comment3.data.model.r")
@@ -739,18 +745,33 @@ internal class TplLayoutNodeConstructorFn : kotlin.jvm.functions.Function0<Any> 
 internal class TplBrokenConstructorFn : kotlin.jvm.functions.Function0<Any> {
     override fun invoke(): Any = Any()
 }
+internal class TplSetModifierFn : kotlin.jvm.functions.Function2<Any?, Any?, Any?> {
+    override fun invoke(node: Any?, mod: Any?): Any {
+        (node as? TplComposeUiNode)?.setModifier(mod as TplModifier)
+        (node as? TplBrokenComposeUiNode)?.setModifier(mod as TplModifier)
+        return Unit
+    }
+}
+internal object TplUpdater {
+    @JvmStatic fun `set-impl`(composer: TplComposer, value: Int, block: kotlin.jvm.functions.Function2<Any?, Any?, Any?>) = Unit
+    @JvmStatic fun `set-impl`(composer: TplComposer, value: Any?, block: kotlin.jvm.functions.Function2<Any?, Any?, Any?>) = Unit
+}
 internal interface TplComposeUiNode {
     fun setModifier(mod: TplModifier)
     fun getModifier(): TplModifier
     companion object {
+        private val setModifierFn: kotlin.jvm.functions.Function2<Any?, Any?, Any?> = TplSetModifierFn()
         fun getConstructor(): kotlin.jvm.functions.Function0<Any> = TplLayoutNodeConstructorFn()
+        fun getSetModifier(): kotlin.jvm.functions.Function2<Any?, Any?, Any?> = setModifierFn
     }
 }
 internal interface TplBrokenComposeUiNode {
     fun setModifier(mod: TplModifier)
     fun getModifier(): TplModifier
     companion object {
+        private val setModifierFn: kotlin.jvm.functions.Function2<Any?, Any?, Any?> = TplSetModifierFn()
         fun getConstructor(): kotlin.jvm.functions.Function0<Any> = TplBrokenConstructorFn()
+        fun getSetModifier(): kotlin.jvm.functions.Function2<Any?, Any?, Any?> = setModifierFn
     }
 }
 internal class TplLayoutNode : TplComposeUiNode {
