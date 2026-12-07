@@ -66,6 +66,10 @@ internal object FreeCopyRuntimeConfig {
     @Volatile
     var freeCopyAutoLight: Boolean = false
 
+    /** 跟随「强制启用宿主窗口模糊」开关：开启时自由复制气泡对背景应用随开合渐进的跨窗口模糊。 */
+    @Volatile
+    var hostWindowBlurEnabled: Boolean = false
+
     @Volatile
     var runtimeCommentFreeCopyEnabled: Boolean = true
 
@@ -118,7 +122,8 @@ internal object FreeCopyRuntimeConfig {
         descriptionEnabled: Boolean,
         titleEnabled: Boolean,
         lightMode: Boolean,
-        autoLight: Boolean
+        autoLight: Boolean,
+        hostWindowBlur: Boolean = false
     ) {
         runtimeCommentFreeCopyEnabled = commentEnabled
         runtimeDescriptionFreeCopyEnabled = descriptionEnabled
@@ -126,6 +131,7 @@ internal object FreeCopyRuntimeConfig {
         runtimeTitleFreeCopyEnabled = titleEnabled
         freeCopyLightMode = lightMode
         freeCopyAutoLight = autoLight
+        hostWindowBlurEnabled = hostWindowBlur
         freeCopyLightCache = null
     }
 

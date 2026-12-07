@@ -24,21 +24,29 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
 import com.lumen.coacervation.engine.motion.LumenEasing
+import com.lumen.coacervation.engine.motion.modal.ModalBackdropBlur
 import com.lumen.coacervation.engine.widget.BubbleDrawable
 
 /** 引擎绘制外壳；宿主适配保留原来的定位、独立文字层与 200/150ms 进退场。 */
 internal class HostCopyBubble(private val activity: Activity, private val anchor: View,
-    private val content: TextView, private val light: Boolean, private val outlined: Boolean) {
+    private val content: TextView, private val light: Boolean, private val outlined: Boolean,
+    private val backdropBlurEnabled: Boolean = false) {
     private val density = activity.resources.displayMetrics.density
     private var released = false
     private var closing = false
     private var registered = false
     private var animation: Animator? = null
+    private var backdropBlur: ModalBackdropBlur? = null
+    private var backdropBlurProgress = 0f
+    private var contentScroller: HostCopyBubbleScroller? = null
     private lateinit var surface: BubbleDrawable
     private lateinit var body: LinearLayout
     var onClosed: () -> Unit = {}
     val dialog = object : Dialog(activity, android.R.style.Theme_Translucent_NoTitleBar) {
-        override fun dismiss() { try { super.dismiss() } finally { release() } }
+        override fun dismiss() {
+            clearBackdropBlur()
+            try { super.dismiss() } finally { release() }
+        }
     }
     private val lifecycle = object : Application.ActivityLifecycleCallbacks {
         override fun onActivityDestroyed(owner: Activity) = HostThreadGuard.run("host.copy_bubble.destroy") {
@@ -113,6 +121,9 @@ internal class HostCopyBubble(private val activity: Activity, private val anchor
             body.setOnClickListener { }
             content.setOnClickListener { }
             root.setOnClickListener { closeAnimated() }
+            contentScroller = HostCopyBubbleScroller(content) {
+                !released && !closing && content.isTextSelectable
+            }.also(HostCopyBubbleScroller::attach)
             dialog.setOwnerActivity(activity)
             prepareWindow(beforeContent = true)
             dialog.setContentView(root)
@@ -131,6 +142,8 @@ internal class HostCopyBubble(private val activity: Activity, private val anchor
             content.setTextIsSelectable(false)
             dialog.show()
             prepareWindow()
+            backdropBlur = createBackdropBlur()
+            backdropBlurProgress = 0f
             enter()
         } catch (error: Throwable) { dialog.dismiss(); throw error }
     }
@@ -206,6 +219,9 @@ internal class HostCopyBubble(private val activity: Activity, private val anchor
                 addUpdateListener {
                     HostThreadGuard.run("host.copy_bubble.frame") {
                         surface.scale = (it.animatedValue as? Float) ?: return@run
+                        val progress = it.animatedFraction
+                        backdropBlurProgress = progress
+                        backdropBlur?.apply(progress)
                     }
                 }
             }, ObjectAnimator.ofFloat(body, View.ALPHA, 0f, 1f), ObjectAnimator.ofFloat(content, View.ALPHA, 0f, 1f))
@@ -214,6 +230,8 @@ internal class HostCopyBubble(private val activity: Activity, private val anchor
             addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: Animator) = HostThreadGuard.run("host.copy_bubble.enter_end") {
                     if (released || closing) return@run
+                    backdropBlurProgress = 1f
+                    backdropBlur?.apply(1f)
                     content.setTextIsSelectable(true)
                     this@HostCopyBubble.animation = ValueAnimator.ofFloat(0f, 1f).apply {
                         duration = 120L
@@ -235,26 +253,44 @@ internal class HostCopyBubble(private val activity: Activity, private val anchor
         if (released || closing) return
         closing = true
         cancelAnimation()
+        contentScroller?.stop()
         content.setTextIsSelectable(false)
         dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
-        animation = AnimatorSet().apply {
-            playTogether(ValueAnimator.ofFloat(surface.scale, .92f).apply {
+        val exitBlurStart = backdropBlurProgress
+        val exitAnimators = mutableListOf<Animator>(
+            ValueAnimator.ofFloat(surface.scale, .92f).apply {
                 duration = 150L
                 addUpdateListener {
                     HostThreadGuard.run("host.copy_bubble.frame") {
                         surface.scale = (it.animatedValue as? Float) ?: return@run
                     }
                 }
-            }, ObjectAnimator.ofFloat(body, View.ALPHA, 0f).apply { duration = 150L },
-                ObjectAnimator.ofFloat(content, View.ALPHA, 0f).apply { duration = 150L },
-                ValueAnimator.ofFloat(surface.strokeAlpha, 0f).apply {
-                    duration = 100L
-                    addUpdateListener {
-                        HostThreadGuard.run("host.copy_bubble.frame") {
-                            surface.strokeAlpha = (it.animatedValue as? Float) ?: return@run
-                        }
+            },
+            ObjectAnimator.ofFloat(body, View.ALPHA, 0f).apply { duration = 150L },
+            ObjectAnimator.ofFloat(content, View.ALPHA, 0f).apply { duration = 150L },
+            ValueAnimator.ofFloat(surface.strokeAlpha, 0f).apply {
+                duration = 100L
+                addUpdateListener {
+                    HostThreadGuard.run("host.copy_bubble.frame") {
+                        surface.strokeAlpha = (it.animatedValue as? Float) ?: return@run
                     }
-                })
+                }
+            }
+        )
+        if (backdropBlur != null && exitBlurStart > 0f) {
+            exitAnimators += ValueAnimator.ofFloat(exitBlurStart, 0f).apply {
+                duration = 150L
+                addUpdateListener {
+                    HostThreadGuard.run("host.copy_bubble.frame") {
+                        val progress = (it.animatedValue as? Float) ?: return@run
+                        backdropBlurProgress = progress
+                        backdropBlur?.apply(progress)
+                    }
+                }
+            }
+        }
+        animation = AnimatorSet().apply {
+            playTogether(exitAnimators)
             interpolator = LumenEasing.standardAccelerate()
             addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: Animator) =
@@ -262,6 +298,26 @@ internal class HostCopyBubble(private val activity: Activity, private val anchor
             })
         }
         animation?.start()
+    }
+
+    private fun createBackdropBlur(): ModalBackdropBlur? {
+        if (!backdropBlurEnabled) return null
+        val dialogWindow = dialog.window ?: return null
+        val secureFlag = WindowManager.LayoutParams.FLAG_SECURE
+        if (dialogWindow.attributes.flags and secureFlag != 0) return null
+        if ((activity.window?.attributes?.flags ?: 0) and secureFlag != 0) return null
+        return ModalBackdropBlur.createOrNull(
+            window = dialogWindow,
+            userEnabled = true,
+            materialYouSkin = true,
+            density = density
+        )
+    }
+
+    private fun clearBackdropBlur() {
+        backdropBlur?.clear()
+        backdropBlur = null
+        backdropBlurProgress = 0f
     }
 
     private fun cancelAnimation() {
@@ -274,6 +330,9 @@ internal class HostCopyBubble(private val activity: Activity, private val anchor
         if (released) return
         released = true
         cancelAnimation()
+        clearBackdropBlur()
+        contentScroller?.release()
+        contentScroller = null
         if (registered) { activity.application.unregisterActivityLifecycleCallbacks(lifecycle); registered = false }
         content.customSelectionActionModeCallback = null
         onClosed()

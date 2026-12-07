@@ -54,6 +54,7 @@ internal class FreeCopyFeatureInstaller(
     private val initialTitleEnabled: Boolean,
     private val initialLightMode: Boolean,
     private val initialAutoLight: Boolean,
+    private val initialHostWindowBlur: Boolean = false,
     private val commentTopologyEnabled: Boolean,
     private val adaptPlan: AdaptPlan,
     private val hostVersionCode: () -> Int,
@@ -170,7 +171,8 @@ internal class FreeCopyFeatureInstaller(
                 descriptionEnabled = initialDescriptionEnabled,
                 titleEnabled = initialTitleEnabled,
                 lightMode = initialLightMode,
-                autoLight = initialAutoLight
+                autoLight = initialAutoLight,
+                hostWindowBlur = initialHostWindowBlur
             )
             lowPointRef.set(lowBindPointProvider())
             highPointRef.set(highBindPointProvider())

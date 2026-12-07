@@ -149,6 +149,9 @@ class HostStackGuardContractTest {
                 "host.copy_bubble.frame", "host.copy_bubble.enter_end", "host.copy_bubble.exit_end",
                 "host.copy_bubble.destroy"
             ),
+            "overlays/HostCopyBubbleScroller.kt" to listOf(
+                "host.copy_bubble.touch", "host.copy_bubble.fling"
+            ),
             "background/HostBackgroundPages.kt" to listOf("host.background.page.layout"),
             "follow/FollowFeedController.kt" to listOf(
                 "host.follow.row.attach", "host.follow.row.detach",
@@ -197,5 +200,13 @@ class HostStackGuardContractTest {
         val cardStyle = read("cards/HostVideoCardStyle.kt")
         assertTrue(cardStyle.contains("WeakHashMap<ViewGroup, WeakReference<ListWatcher>>()"))
         assertFalse(cardStyle.contains("WeakHashMap<ViewGroup, ListWatcher>()"))
+
+        val copyBubble = read("overlays/HostCopyBubble.kt")
+        assertTrue(copyBubble.contains("ModalBackdropBlur.createOrNull("))
+        assertTrue(copyBubble.contains("WindowManager.LayoutParams.FLAG_SECURE"))
+        assertTrue(copyBubble.after("private fun release()").before("private fun dp(").contains("clearBackdropBlur()"))
+        assertTrue(copyBubble.after("private fun release()").before("private fun dp(").contains("contentScroller?.release()"))
+        val bridge = SourceContract.read("hook/feature/freecopy/FreeCopyPopupBridge.kt")
+        assertTrue(bridge.contains("backdropBlurEnabled = FreeCopyRuntimeConfig.hostWindowBlurEnabled"))
     }
 }

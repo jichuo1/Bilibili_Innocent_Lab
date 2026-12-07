@@ -2589,6 +2589,7 @@ class HookEntry : XposedModule() {
                 initialTitleEnabled = initialTitleFreeCopyEnabled,
                 initialLightMode = initialLightMode,
                 initialAutoLight = initialAutoLight,
+                initialHostWindowBlur = prefs.getBoolean(FeaturePreferences.HOST_WINDOW_BLUR, false),
                 commentTopologyEnabled = commentTopologyEnabled,
                 adaptPlan = adaptPlan,
                 hostVersionCode = { startupCache.identity.versionCode },

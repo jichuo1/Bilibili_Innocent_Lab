@@ -17,6 +17,7 @@ import android.text.TextUtils
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.MotionEvent
+import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
@@ -24,6 +25,7 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.OverScroller
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
@@ -128,7 +130,14 @@ internal class ReplyTopologyPanelView(
     var isReleased: Boolean = false
         private set
 
-    private val touchSlop = android.view.ViewConfiguration.get(context).scaledTouchSlop
+    private val viewConfig = android.view.ViewConfiguration.get(context)
+    private val touchSlop = viewConfig.scaledTouchSlop
+    private val minFlingVelocity = viewConfig.scaledMinimumFlingVelocity.toFloat()
+    private val maxFlingVelocity = viewConfig.scaledMaximumFlingVelocity.toFloat()
+    private val dragScroller = OverScroller(context)
+    private var dragVelocityTracker: VelocityTracker? = null
+    private var dragPointerId = MotionEvent.INVALID_POINTER_ID
+    private var dragFlingActive = false
     private var dragDownRawX = 0f
     private var dragDownRawY = 0f
     private var dragStartX = 0f
@@ -137,10 +146,30 @@ internal class ReplyTopologyPanelView(
     private var pendingMoveX = 0f
     private var pendingMoveY = 0f
     private var moveFramePosted = false
-    private val applyMoveRunnable = Runnable {
+    private val applyMoveRunnable = HostThreadGuard.runnable("reply_topology.drag_move") {
         moveFramePosted = false
         if (!isReleased) applyBoundedTranslation(pendingMoveX, pendingMoveY)
     }
+    private val dragFlingRunnable: Runnable = HostThreadGuard.runnable("reply_topology.drag_fling") {
+        if (!dragFlingActive) return@runnable
+        if (isReleased || exitTouchTransparent || !isAttachedToWindow) {
+            stopDragFling(commitPosition = false)
+            return@runnable
+        }
+        val bounds = movementBounds()
+        if (bounds == null || !dragScroller.computeScrollOffset()) {
+            stopDragFling(commitPosition = bounds != null)
+            return@runnable
+        }
+        translationX = dragScroller.currX.toFloat().coerceIn(bounds.minX, bounds.maxX)
+        translationY = dragScroller.currY.toFloat().coerceIn(bounds.minY, bounds.maxY)
+        if (dragScroller.isFinished) {
+            stopDragFling(commitPosition = true)
+        } else {
+            postOnAnimation(dragFlingFrameRunnable())
+        }
+    }
+    private fun dragFlingFrameRunnable(): Runnable = dragFlingRunnable
     private val applyInitialPositionRunnable = Runnable {
         val parent = boundsParentRef?.get() ?: return@Runnable
         if (!isReleased && this.parent === parent) applyInitialPosition()
@@ -208,7 +237,16 @@ internal class ReplyTopologyPanelView(
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         if (exitTouchTransparent || isReleased) return false
-        return super.dispatchTouchEvent(ev)
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+            parent?.requestDisallowInterceptTouchEvent(true)
+        }
+        return try {
+            super.dispatchTouchEvent(ev)
+        } finally {
+            if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
+                parent?.requestDisallowInterceptTouchEvent(false)
+            }
+        }
     }
 
     /**
@@ -223,6 +261,10 @@ internal class ReplyTopologyPanelView(
             return
         }
         exitTouchTransparent = true
+        stopDragFling(commitPosition = false)
+        recycleDragVelocityTracker()
+        removeCallbacks(applyMoveRunnable)
+        moveFramePosted = false
         closeTreeExplorer()
         titleView.setOnTouchListener(null)
         collapseView.setOnClickListener(null)
@@ -357,6 +399,7 @@ internal class ReplyTopologyPanelView(
             ReplyTopologyCompactMotionSpec.requireExpandedHeight(restored, compactPx)
         }
         userCollapsed = collapsed
+        stopDragFling(commitPosition = true)
         if (collapsed) closeTreeExplorer()
         if (collapsed) clearKeywordFocus()
         updateCollapseButton()
@@ -525,6 +568,8 @@ internal class ReplyTopologyPanelView(
             animator.cancel()
         }
         compactAnimator = null
+        stopDragFling(commitPosition = false)
+        recycleDragVelocityTracker()
         removeCallbacks(applyMoveRunnable)
         removeCallbacks(applyInitialPositionRunnable)
         removeCallbacks(entranceRunnable)
@@ -765,6 +810,7 @@ internal class ReplyTopologyPanelView(
         compactAnimator?.let { it.removeAllUpdateListeners(); it.removeAllListeners(); it.cancel() }
         compactAnimator = null
         compactAnimating = false
+        stopDragFling(commitPosition = false)
         expandedHeightPx = newHeight
         params.width = newWidth
         params.height = if (userCollapsed) minOf(dp(ReplyTopologyCompactMotionSpec.COMPACT_HEIGHT_DP), availableHeight) else newHeight
@@ -876,7 +922,8 @@ internal class ReplyTopologyPanelView(
             adapter = workflowAdapter
             setHasFixedSize(true)
             itemAnimator = null
-            overScrollMode = View.OVER_SCROLL_NEVER
+            isNestedScrollingEnabled = false
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
             clipToPadding = false
             setPadding(0, dp(2), 0, dp(8))
             addItemDecoration(trackDecoration)
@@ -897,44 +944,138 @@ internal class ReplyTopologyPanelView(
         visibility = View.GONE
     }
 
-    private fun onHeaderTouch(view: View, event: MotionEvent): Boolean {
-        if (isReleased) return false
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                dragDownRawX = event.rawX
-                dragDownRawY = event.rawY
-                dragStartX = translationX
-                dragStartY = translationY
-                pendingMoveX = dragStartX
-                pendingMoveY = dragStartY
-                dragging = false
-                view.parent?.requestDisallowInterceptTouchEvent(true)
-                return true
-            }
-
-            MotionEvent.ACTION_MOVE -> {
-                val dx = event.rawX - dragDownRawX
-                val dy = event.rawY - dragDownRawY
-                if (!dragging && (abs(dx) > touchSlop || abs(dy) > touchSlop)) dragging = true
-                if (dragging) scheduleMove(dragStartX + dx, dragStartY + dy)
-                return true
-            }
-
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                if (moveFramePosted) {
-                    removeCallbacks(applyMoveRunnable)
-                    moveFramePosted = false
-                    applyBoundedTranslation(pendingMoveX, pendingMoveY)
+    private fun onHeaderTouch(view: View, event: MotionEvent): Boolean =
+        HostThreadGuard.call("reply_topology.header_touch", false) {
+            if (isReleased || exitTouchTransparent) return@call false
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    stopDragFling(commitPosition = false)
+                    resetDragVelocityTracker()
+                    dragPointerId = event.getPointerId(0)
+                    addDragRawMovement(event)
+                    dragDownRawX = event.rawX
+                    dragDownRawY = event.rawY
+                    dragStartX = translationX
+                    dragStartY = translationY
+                    pendingMoveX = dragStartX
+                    pendingMoveY = dragStartY
+                    dragging = false
+                    view.parent?.requestDisallowInterceptTouchEvent(true)
+                    true
                 }
-                view.parent?.requestDisallowInterceptTouchEvent(false)
-                if (dragging && event.actionMasked == MotionEvent.ACTION_UP) {
-                    panelListener?.onPositionCommitted(currentNormalizedPosition())
+
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    recycleDragVelocityTracker()
+                    dragPointerId = MotionEvent.INVALID_POINTER_ID
+                    true
                 }
-                dragging = false
-                return true
+
+                MotionEvent.ACTION_MOVE -> {
+                    if (event.pointerCount == 1) addDragRawMovement(event)
+                    val dx = event.rawX - dragDownRawX
+                    val dy = event.rawY - dragDownRawY
+                    if (!dragging && (abs(dx) > touchSlop || abs(dy) > touchSlop)) dragging = true
+                    if (dragging) scheduleMove(dragStartX + dx, dragStartY + dy)
+                    true
+                }
+
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (moveFramePosted) {
+                        removeCallbacks(applyMoveRunnable)
+                        moveFramePosted = false
+                        applyBoundedTranslation(pendingMoveX, pendingMoveY)
+                    }
+                    val isUp = event.actionMasked == MotionEvent.ACTION_UP
+                    var vx = 0f
+                    var vy = 0f
+                    if (isUp && dragging) {
+                        addDragRawMovement(event)
+                        val tracker = dragVelocityTracker
+                        val pointerIndex = event.findPointerIndex(dragPointerId)
+                        if (tracker != null && pointerIndex >= 0) {
+                            tracker.computeCurrentVelocity(1000, maxFlingVelocity)
+                            vx = tracker.getXVelocity(dragPointerId)
+                            vy = tracker.getYVelocity(dragPointerId)
+                        }
+                    }
+                    recycleDragVelocityTracker()
+                    dragPointerId = MotionEvent.INVALID_POINTER_ID
+                    view.parent?.requestDisallowInterceptTouchEvent(false)
+                    if (dragging && isUp) {
+                        if (!startDragFling(vx, vy)) {
+                            panelListener?.onPositionCommitted(currentNormalizedPosition())
+                        }
+                    }
+                    dragging = false
+                    true
+                }
+
+                else -> false
             }
         }
-        return false
+
+    private fun startDragFling(rawVx: Float, rawVy: Float): Boolean {
+        val bounds = movementBounds() ?: return false
+        val velocity = ReplyTopologyDragFlingPolicy.resolveVelocity(
+            rawVx = rawVx,
+            rawVy = rawVy,
+            currentX = translationX,
+            currentY = translationY,
+            minX = bounds.minX,
+            maxX = bounds.maxX,
+            minY = bounds.minY,
+            maxY = bounds.maxY,
+            minFlingVelocity = minFlingVelocity,
+            maxFlingVelocity = maxFlingVelocity
+        )
+        if (!velocity.isActive) return false
+        stopDragFling(commitPosition = false)
+        dragScroller.fling(
+            translationX.roundToInt(),
+            translationY.roundToInt(),
+            velocity.vx,
+            velocity.vy,
+            bounds.minX.roundToInt(),
+            bounds.maxX.roundToInt(),
+            bounds.minY.roundToInt(),
+            bounds.maxY.roundToInt()
+        )
+        if (dragScroller.isFinished) return false
+        dragFlingActive = true
+        postOnAnimation(dragFlingRunnable)
+        return true
+    }
+
+    private fun stopDragFling(commitPosition: Boolean) {
+        val wasActive = dragFlingActive
+        if (wasActive) {
+            dragFlingActive = false
+            removeCallbacks(dragFlingRunnable)
+        }
+        if (!dragScroller.isFinished) dragScroller.abortAnimation()
+        if (wasActive && commitPosition && !isReleased && !exitTouchTransparent) {
+            panelListener?.onPositionCommitted(currentNormalizedPosition())
+        }
+    }
+
+    private fun resetDragVelocityTracker() {
+        dragVelocityTracker?.clear() ?: run { dragVelocityTracker = VelocityTracker.obtain() }
+    }
+
+    private fun addDragRawMovement(event: MotionEvent) {
+        val tracker = dragVelocityTracker ?: return
+        val copy = MotionEvent.obtain(event)
+        try {
+            copy.setLocation(event.rawX, event.rawY)
+            tracker.addMovement(copy)
+        } finally {
+            copy.recycle()
+        }
+    }
+
+    private fun recycleDragVelocityTracker() {
+        dragVelocityTracker?.recycle()
+        dragVelocityTracker = null
     }
 
     private fun scheduleMove(x: Float, y: Float) {

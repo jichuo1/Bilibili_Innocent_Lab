@@ -80,12 +80,12 @@ internal class ReplyTopologyTreeCanvas(
             val dt = ((now - lastFlingTime).coerceIn(0L, 40L)) / 1000.0
             lastFlingTime = now
             viewport.pan(velocityX * dt, velocityY * dt)
-            val decay = exp(-6.0 * dt)
+            val decay = exp(-FLING_DECAY_RATE * dt)
             velocityX *= decay
             velocityY *= decay
             requestTextWarmup()
             invalidate()
-            if (hypot(velocityX, velocityY) > 20.0) postOnAnimation(flingFrameRunnable())
+            if (hypot(velocityX, velocityY) > FLING_STOP_SPEED) postOnAnimation(flingFrameRunnable())
         }
     }
     private fun flingFrameRunnable(): Runnable = flingFrame
@@ -459,5 +459,7 @@ internal class ReplyTopologyTreeCanvas(
 
     private companion object {
         const val DIM_OPACITY = 0.34f
+        const val FLING_DECAY_RATE = 3.0
+        const val FLING_STOP_SPEED = 15.0
     }
 }

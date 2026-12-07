@@ -95,7 +95,12 @@ internal object FreeCopyPopupBridge {
             }
             installSemanticCopyAction(content, popupContent)
             val bubble = HostCopyBubble(
-                act, anchor, content, useLight, outlined = FreeCopyRuntimeConfig.freeCopyLightMode
+                act,
+                anchor,
+                content,
+                useLight,
+                outlined = FreeCopyRuntimeConfig.freeCopyLightMode,
+                backdropBlurEnabled = FreeCopyRuntimeConfig.hostWindowBlurEnabled
             )
             FreeCopyGestureState.bubbleShownAtMs = SystemClock.uptimeMillis()
             FreeCopyGestureState.clearDescTouchSession(resetHandled = false)
