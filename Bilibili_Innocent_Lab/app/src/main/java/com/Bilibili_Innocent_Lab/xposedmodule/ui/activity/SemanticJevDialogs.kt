@@ -182,6 +182,7 @@ private fun MainActivity.presentSemanticDialog(
      */
     origin: SettingsBackupMotionRect? = null,
     cover: SettingsBackupMotionRect? = null,
+    recoilAnchor: View? = null,
     form: (SemanticForm) -> Unit,
     actions: (dismiss: (after: () -> Unit) -> Unit) -> List<Pair<String, () -> Unit>>
 ) {
@@ -191,6 +192,8 @@ private fun MainActivity.presentSemanticDialog(
     val titleRow = NativeLinearLayout(this).apply {
         orientation = NativeLinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
+        clipChildren = false
+        clipToPadding = false
     }
     titleRow.addView(NativeTextView(this).apply {
         text = title
@@ -206,14 +209,19 @@ private fun MainActivity.presentSemanticDialog(
                 title = getString(R.string.semantic_info_title, title),
                 body = info(),
                 origin = modalAnchorBounds(source),
-                cover = modalSurfaceBounds(dialog, container)
+                cover = modalSurfaceBounds(dialog, container),
+                recoilAnchor = source
             )
         }, NativeLinearLayout.LayoutParams((40 * density).toInt(), (40 * density).toInt()).apply {
             marginStart = (6 * density).toInt()
         })
     }
     container.addView(titleRow, NativeLinearLayout.LayoutParams(-1, -2))
-    val body = NativeLinearLayout(this).apply { orientation = NativeLinearLayout.VERTICAL }
+    val body = NativeLinearLayout(this).apply {
+        orientation = NativeLinearLayout.VERTICAL
+        clipChildren = false
+        clipToPadding = false
+    }
     val builder = SemanticForm(this, body) { modalSurfaceBounds(dialog, container) }
     form(builder)
     val scrollCap = modalScrollMaxHeight(460, 0.56f)
@@ -228,7 +236,13 @@ private fun MainActivity.presentSemanticDialog(
     val dismiss: (() -> Unit) -> Unit = { after -> dismissWithAnimation(dialog, container) { after() } }
     semanticButtons(container, *actions(dismiss).toTypedArray())
     if (covering) {
-        presentModalDialog(dialog, container, morphAnchorBounds = origin, coverBounds = cover)
+        presentModalDialog(
+            dialog,
+            container,
+            morphAnchorBounds = origin,
+            coverBounds = cover,
+            recoilAnchor = recoilAnchor ?: anchor
+        )
     } else {
         presentModalDialog(dialog, container, anchor)
     }
@@ -259,7 +273,8 @@ private fun MainActivity.showSemanticInfoDialog(
     title: CharSequence,
     body: CharSequence,
     origin: SettingsBackupMotionRect?,
-    cover: SettingsBackupMotionRect?
+    cover: SettingsBackupMotionRect?,
+    recoilAnchor: View? = null
 ) {
     val density = resources.displayMetrics.density
     val dialog = Dialog(this).also { installDialogElasticInteraction(it) }
@@ -287,7 +302,13 @@ private fun MainActivity.showSemanticInfoDialog(
         gravity = Gravity.END or Gravity.CENTER_VERTICAL
         addView(createPanelCloseButton { dismissWithAnimation(dialog, container) {} })
     }, NativeLinearLayout.LayoutParams(-1, -2).apply { topMargin = (12 * density).toInt() })
-    presentModalDialog(dialog, container, morphAnchorBounds = origin, coverBounds = cover)
+    presentModalDialog(
+        dialog,
+        container,
+        morphAnchorBounds = origin,
+        coverBounds = cover,
+        recoilAnchor = recoilAnchor
+    )
 }
 
 /** 说明正文：每节「加粗小标题 + 段落」，节间空一行。 */
@@ -387,7 +408,12 @@ internal fun MainActivity.showSemanticJevSettingsDialog(anchor: View? = null, on
             lateinit var refresh: () -> Unit
             val (row, refreshRow) = createSemanticSourceRow(index) { source ->
                 // 两张矩形都在点击这一刻取：形变一开始主面板就会被改 alpha / outline。
-                showSemanticSourceDialog(index, origin = modalAnchorBounds(source), cover = form.surface()) {
+                showSemanticSourceDialog(
+                    index,
+                    origin = modalAnchorBounds(source),
+                    cover = form.surface(),
+                    recoilAnchor = source
+                ) {
                     refresh()
                     onSaved()
                 }
@@ -529,6 +555,7 @@ internal fun MainActivity.showSemanticSourceDialog(
     anchor: View? = null,
     origin: SettingsBackupMotionRect? = null,
     cover: SettingsBackupMotionRect? = null,
+    recoilAnchor: View? = null,
     onSaved: () -> Unit
 ) {
     val prefs = prefs()
@@ -538,7 +565,13 @@ internal fun MainActivity.showSemanticSourceDialog(
     lateinit var endpointField: NativeEditText
     lateinit var modelField: NativeEditText
     val configuredBefore = semanticSourceKey(index).isNotBlank()
-    presentSemanticDialog(getString(R.string.semantic_source_edit_title, index), anchor, origin = origin, cover = cover, info = {
+    presentSemanticDialog(
+        getString(R.string.semantic_source_edit_title, index),
+        anchor,
+        origin = origin,
+        cover = cover,
+        recoilAnchor = recoilAnchor,
+        info = {
         semanticInfo(
             R.string.semantic_jev_provider to getString(R.string.semantic_jev_provider_help),
             R.string.semantic_jev_api_key to getString(R.string.semantic_jev_api_key_help),
@@ -1159,7 +1192,11 @@ internal fun MainActivity.showSemanticRulesDialog(
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     }, NativeLinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) })
     list.addView(description(getString(R.string.semantic_short_custom)), NativeLinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(3) })
-    val customList = NativeLinearLayout(this).apply { orientation = NativeLinearLayout.VERTICAL }
+    val customList = NativeLinearLayout(this).apply {
+        orientation = NativeLinearLayout.VERTICAL
+        clipChildren = false
+        clipToPadding = false
+    }
     list.addView(customList, NativeLinearLayout.LayoutParams(-1, -2))
     val customBoxes = HashMap<String, NativeCheckBox>()
 
@@ -1199,7 +1236,8 @@ internal fun MainActivity.showSemanticRulesDialog(
                     }
                     showSemanticCustomRuleDialog(
                         customs.firstOrNull { it.id == rule.id }, rule.id,
-                        origin = modalAnchorBounds(row), cover = modalSurfaceBounds(dialog, container)
+                        origin = modalAnchorBounds(row), cover = modalSurfaceBounds(dialog, container),
+                        recoilAnchor = row
                     ) { edited ->
                         val position = customs.indexOfFirst { it.id == rule.id }
                         if (position >= 0) {
@@ -1234,7 +1272,13 @@ internal fun MainActivity.showSemanticRulesDialog(
                 toast(getString(R.string.semantic_custom_full))
                 return@setOnClickListener
             }
-            showSemanticCustomRuleDialog(null, id, origin = modalAnchorBounds(view), cover = modalSurfaceBounds(dialog, container)) { created ->
+            showSemanticCustomRuleDialog(
+                null,
+                id,
+                origin = modalAnchorBounds(view),
+                cover = modalSurfaceBounds(dialog, container),
+                recoilAnchor = view
+            ) { created ->
                 if (created != null) {
                     customs += created
                     renderCustoms()
@@ -1278,6 +1322,7 @@ private fun MainActivity.showSemanticCustomRuleDialog(
     id: String,
     origin: SettingsBackupMotionRect? = null,
     cover: SettingsBackupMotionRect? = null,
+    recoilAnchor: View? = null,
     onDone: (SemanticCustomRule?) -> Unit
 ) {
     lateinit var name: NativeEditText
@@ -1285,7 +1330,13 @@ private fun MainActivity.showSemanticCustomRuleDialog(
     lateinit var notFor: NativeEditText
     lateinit var examples: NativeEditText
     lateinit var keepExamples: NativeEditText
-    presentSemanticDialog(getString(R.string.semantic_custom_edit_title), null, origin = origin, cover = cover, info = {
+    presentSemanticDialog(
+        getString(R.string.semantic_custom_edit_title),
+        null,
+        origin = origin,
+        cover = cover,
+        recoilAnchor = recoilAnchor,
+        info = {
         semanticInfo(R.string.semantic_custom_rules_title to getString(R.string.semantic_custom_help))
     }, form = { form ->
         form.label(R.string.semantic_custom_name, 10)

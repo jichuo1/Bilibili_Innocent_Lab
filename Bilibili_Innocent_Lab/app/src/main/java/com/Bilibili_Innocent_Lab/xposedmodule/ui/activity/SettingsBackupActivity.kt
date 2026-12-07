@@ -3,6 +3,7 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.ui.activity
 
 import com.lumen.coacervation.engine.motion.morph.ContainerMorphController
+import com.lumen.coacervation.engine.motion.morph.ContainerMorphOrigin
 
 import android.animation.Animator
 import android.app.Activity
@@ -97,7 +98,6 @@ class SettingsBackupActivity : SkinnedActivity(),
     private var insetsRegistration: Registration? = null
     private var toolbarTitleView: TextView? = null
     private var currentPageTitle = ""
-    private var launchOrigin: SettingsBackupTransitionOrigin? = null
     private var allowLaunchOriginForExit = true
     private lateinit var motionController: ContainerMorphController
     private var pageScrollView: NestedScrollView? = null
@@ -130,7 +130,7 @@ class SettingsBackupActivity : SkinnedActivity(),
         prepareSkinSession()
         morphDelegate.suppressSystemTransitions()
         window.decorView.setBackgroundColor(Color.TRANSPARENT)
-        launchOrigin = SettingsBackupTransitionOrigin.from(intent)
+        val launchOrigin = ContainerMorphOrigin.from(intent)
         allowLaunchOriginForExit = savedInstanceState == null
         pendingRestoreScrollY = savedInstanceState?.getInt(KEY_SCROLL_Y, 0)?.coerceAtLeast(0) ?: 0
         pendingRestoreScrollPage = savedInstanceState?.getString(KEY_SCROLL_PAGE)
@@ -152,13 +152,13 @@ class SettingsBackupActivity : SkinnedActivity(),
             host = motionHost,
             notifyPositionChanged = ::notifyPreparedSkinPositionChanged,
             destination = SettingsBackupActivity::class.java,
-            launchOrigin = null,
+            launchOrigin = launchOrigin,
             allowLaunchOriginForExit = allowLaunchOriginForExit,
             destinationTitle = { toolbarTitleView },
+            collapsedCornerRadiusDp = SOURCE_CORNER_RADIUS_DP,
             isBusinessBlocked = { busy || pickerOpen || page == Page.WORKING },
             onMotionStarted = ::onMotionStarted,
             onExpanded = ::onMotionExpanded,
-            resolveGeometry = { resolveMotionGeometry() },
             exitTitleMode = { geometry ->
                 when {
                     geometry?.titleMotionEnabled != true -> SettingsBackupTransitionTitleMode.HIDDEN
@@ -167,8 +167,7 @@ class SettingsBackupActivity : SkinnedActivity(),
                 }
             },
             shouldFinishOnBack = { importApplied || page == Page.HOME },
-            onInternalBack = ::returnToHome,
-            hasLaunchOrigin = { launchOrigin != null || SettingsBackupTransitionOriginRegistry.snapshot() != null }
+            onInternalBack = ::returnToHome
         )
         setContentView(motionHost)
         installMorphContentInsets()
@@ -232,54 +231,6 @@ class SettingsBackupActivity : SkinnedActivity(),
         motionController.showExpanded()
         backupViewModel.clearSelection()
         renderHome()
-    }
-
-    private fun resolveMotionGeometry(): SettingsBackupMotionGeometry? {
-        val origin = morphDelegate.selectOrigin(
-            motionHost = motionHost,
-            preferLiveOrigin = false,
-            allowLaunchOriginForExit = allowLaunchOriginForExit,
-            launchOrigin = launchOrigin,
-            liveSnapshot = { SettingsBackupTransitionOriginRegistry.snapshot() },
-            matchesDisplay = { candidate, display, hostW, hostH, tolerancePx ->
-                candidate.displayId == display.displayId &&
-                    candidate.displayRotation == display.rotation &&
-                    abs(candidate.sourceWindowWidth - hostW) <= tolerancePx &&
-                    abs(candidate.sourceWindowHeight - hostH) <= tolerancePx
-            }
-        ) ?: return null
-
-        val hostLocation = IntArray(2)
-        motionHost.getLocationOnScreen(hostLocation)
-        val tolerancePx = dp(4)
-        val collapsedBounds = ContainerMorphActivityDelegate.toLocal(origin.cardBoundsOnScreen, hostLocation)
-        val collapsedTitleBounds = ContainerMorphActivityDelegate.toLocal(origin.titleBoundsOnScreen, hostLocation)
-        val hostW = motionHost.width.toFloat()
-        val hostH = motionHost.height.toFloat()
-        val destinationTitle = toolbarTitleView ?: return null
-        if (destinationTitle.width <= 0 || destinationTitle.height <= 0) return null
-        val expandedTitleBounds = ContainerMorphActivityDelegate.toLocal(
-            ContainerMorphActivityDelegate.boundsOnScreen(destinationTitle),
-            hostLocation
-        )
-        if (
-            !ContainerMorphActivityDelegate.isWithinWindow(collapsedBounds, hostW, hostH, tolerancePx) ||
-            !ContainerMorphActivityDelegate.isWithinWindow(collapsedTitleBounds, hostW, hostH, tolerancePx)
-        ) {
-            return null
-        }
-        return morphDelegate.buildGeometry(
-            motionHost = motionHost,
-            collapsedBounds = collapsedBounds,
-            collapsedTitleBounds = collapsedTitleBounds,
-            expandedTitleBounds = expandedTitleBounds,
-            collapsedTitleTextSizePx = origin.titleTextSizePx,
-            destinationTitle = destinationTitle,
-            collapsedLineCount = origin.titleLineCount,
-            collapsedLayoutDirection = origin.titleLayoutDirection,
-            collapsedCornerRadiusDp = SOURCE_CORNER_RADIUS_DP,
-            contentTravelDp = CONTENT_TRAVEL_DP
-        )
     }
 
     private fun chooseExportLocation() {
@@ -711,6 +662,8 @@ class SettingsBackupActivity : SkinnedActivity(),
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 minimumHeight = dp(48)
+                clipChildren = false
+                clipToPadding = false
                 setPadding(dp(16), dp(11), dp(16), dp(11))
                 foreground = ripple(Color.TRANSPARENT, 15f)
                 isClickable = true
@@ -736,6 +689,8 @@ class SettingsBackupActivity : SkinnedActivity(),
             addView(header)
             body = LinearLayout(this@SettingsBackupActivity).apply {
                 orientation = LinearLayout.VERTICAL
+                clipChildren = false
+                clipToPadding = false
                 visibility = View.GONE
                 setPadding(dp(16), 0, dp(16), dp(16))
             }
@@ -870,12 +825,16 @@ class SettingsBackupActivity : SkinnedActivity(),
         if (!motionController.isExpanded) motionController.showExpanded()
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
         }
         ViewCompat.setAccessibilityPaneTitle(root, title)
         root.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         val toolbar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            clipChildren = false
+            clipToPadding = false
             setPadding(dp(4), dp(4), dp(16), dp(4))
         }
         toolbar.addView(TextView(this).apply {
@@ -904,6 +863,8 @@ class SettingsBackupActivity : SkinnedActivity(),
 
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
             setPadding(dp(15), dp(14), dp(15), dp(22))
         }
         populate(content)
@@ -989,6 +950,8 @@ class SettingsBackupActivity : SkinnedActivity(),
 
     private fun card(passiveElastic: Boolean = true): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
+        clipChildren = false
+        clipToPadding = false
         setPadding(dp(16), dp(16), dp(16), dp(16))
         background = skinCardBackground(monetColors.surfaceVariant, 15f)
         if (passiveElastic) enablePassiveElasticCard(this, 15f)

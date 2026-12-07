@@ -95,7 +95,11 @@ internal class SettingsHomePresenter(
     private var favoritesEndPadPx = 0
     private var headerHorizontalStartMarginPx = -1
     private var headerHorizontalEndMarginPx = -1
-    private val contents = List(pageCount) { LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL } }
+    private val contents = List(pageCount) { LinearLayout(activity).apply {
+        orientation = LinearLayout.VERTICAL
+        clipChildren = false
+        clipToPadding = false
+    } }
     private val builtPages = BooleanArray(pageCount).apply { this[0] = true }
     private val buildingPages = BooleanArray(pageCount)
     private val failedPages = arrayOfNulls<String>(pageCount)

@@ -88,7 +88,8 @@ internal fun MainActivity.showGitHubMenuDialog(anchor: View? = null) {
             origin = modalAnchorBounds(channelRow),
             cover = modalSurfaceBounds(dialog, container),
             parentDialog = dialog,
-            parentContainer = container
+            parentContainer = container,
+            recoilAnchor = channelRow
         )
     }
     container.addView(

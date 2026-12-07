@@ -8,6 +8,7 @@ package com.Bilibili_Innocent_Lab.xposedmodule.ui.activity
 import android.app.Dialog
 import android.graphics.Typeface
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import com.Bilibili_Innocent_Lab.xposedmodule.R
 import com.Bilibili_Innocent_Lab.xposedmodule.telemetry.TelemetryActionResult
@@ -97,7 +98,8 @@ internal fun MainActivity.showTelemetryInfoDialog(
     origin: SettingsBackupMotionRect? = null,
     cover: SettingsBackupMotionRect? = null,
     parentDialog: Dialog? = null,
-    parentContainer: NativeLinearLayout? = null
+    parentContainer: NativeLinearLayout? = null,
+    recoilAnchor: View? = null
 ) {
     val density = resources.displayMetrics.density
     // 与本面板的退场并行跑，不串行等：两张卡片一起收，比"收完一张再收一张"短得多。
@@ -217,7 +219,7 @@ internal fun MainActivity.showTelemetryInfoDialog(
             ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = (14 * density).toInt() }
     )
-    presentModalDialog(dialog, container, morphAnchorBounds = origin, coverBounds = cover)
+    presentModalDialog(dialog, container, morphAnchorBounds = origin, coverBounds = cover, recoilAnchor = recoilAnchor)
 }
 
 private fun MainActivity.showTelemetryExplanationDialog() {

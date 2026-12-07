@@ -284,5 +284,33 @@ class ElasticInteractionWiringContractTest {
 
         assertTrue("ModalPresenter must wire LumenRecoil for anchored and bubble return landings", modalPresenter.contains("LumenRecoil.start("))
         assertTrue("ModalPresenter must cancel prior recoil when reopening from an anchor", modalPresenter.contains("morphAnchor?.let(LumenRecoil::cancel)"))
+        assertTrue("ModalPresenter must support recoilAnchor for covering sub-panels", modalPresenter.contains("recoilAnchor?.takeIf { it !== morphAnchor }?.let(LumenRecoil::cancel)"))
+        assertTrue("ModalPresenter must fall back to recoilAnchor when morphAnchor is null", modalPresenter.contains("val effectiveRecoilAnchor = morphAnchor ?: recoilAnchor"))
+        val modalContainer = KotlinSourceScanner.functions(modalPresenter, "createModalContainer").single()
+        assertTrue("Modal containers must disable clipChildren so sub-panel anchors can recoil cleanly", modalContainer.contains("clipChildren = false"))
+        assertTrue("Modal containers must disable clipToPadding so sub-panel anchors can recoil cleanly", modalContainer.contains("clipToPadding = false"))
+
+        val homePresenter = SourceContract.read("ui/activity/SettingsHomePresenter.kt")
+        assertTrue("Settings home page contents must disable clipChildren for entry card recoil", homePresenter.contains("clipChildren = false"))
+        assertTrue("Settings home page contents must disable clipToPadding for entry card recoil", homePresenter.contains("clipToPadding = false"))
+
+        val diagnostics = SourceContract.read("ui/activity/DiagnosticsActivity.kt")
+        val diagnosticsToolbar = KotlinSourceScanner.functions(diagnostics, "buildToolbar").single()
+        assertTrue("DiagnosticsActivity toolbar must disable clipChildren for elastic buttons", diagnosticsToolbar.contains("clipChildren = false"))
+        assertTrue("DiagnosticsActivity toolbar must disable clipToPadding for elastic buttons", diagnosticsToolbar.contains("clipToPadding = false"))
+        val exportPreview = KotlinSourceScanner.functions(diagnostics, "showExportPreview").single()
+        assertTrue("Diagnostics export preview must anchor morph and recoil to its trigger button", exportPreview.contains("morphAnchor = anchor"))
+        val dismissExportPreview = KotlinSourceScanner.functions(diagnostics, "dismissExportPreviewDialog").single()
+        assertTrue("Diagnostics export preview dismiss must route through tryDismissAnchored for recoil", dismissExportPreview.contains("ModalPresenter.tryDismissAnchored("))
+
+        val backup = SourceContract.read("ui/activity/SettingsBackupActivity.kt")
+        assertTrue("SettingsBackupActivity must disable clipChildren for elastic controls and recoil", backup.contains("clipChildren = false"))
+        assertTrue("SettingsBackupActivity must disable clipToPadding for elastic controls and recoil", backup.contains("clipToPadding = false"))
+
+        val installPreview = KotlinSourceScanner.functions(
+            SourceContract.read("plugin/ui/PluginInstallPreviewDialog.kt"),
+            "showInstallPreview"
+        ).single()
+        assertTrue("PluginInstallPreviewDialog.showInstallPreview must forward anchor for morph and recoil", installPreview.contains("anchor = anchor"))
     }
 }

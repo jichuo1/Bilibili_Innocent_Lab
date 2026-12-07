@@ -6,6 +6,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.ui.meguviz.settingsComponent
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.meguviz.setMeguvizContentView
 
 import com.lumen.coacervation.engine.motion.LumenAnimator
+import com.lumen.coacervation.engine.motion.morph.ContainerMorphLauncher
 
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.cards.HostVideoCardStyleSpec
 
@@ -406,7 +407,8 @@ class MainActivity : SkinnedActivity() {
             onRequestDismiss: () -> Unit,
             anchor: View?,
             morphAnchorBounds: SettingsBackupMotionRect?,
-            coverBounds: SettingsBackupMotionRect?
+            coverBounds: SettingsBackupMotionRect?,
+            recoilAnchor: View?
         ) {
             presentModalDialog(
                 dialog = dialog,
@@ -415,7 +417,8 @@ class MainActivity : SkinnedActivity() {
                 anchorStyle = AnchorStyle.CONTAINER,
                 morphAnchorBounds = morphAnchorBounds,
                 coverBounds = coverBounds,
-                onDismissed = onDismissCleanup
+                onDismissed = onDismissCleanup,
+                recoilAnchor = recoilAnchor
             )
         }
 
@@ -2255,7 +2258,8 @@ class MainActivity : SkinnedActivity() {
                     // 拿容器矩形会让子面板上方多出 9dp。
                     cover = modalSurfaceBounds(dialog, dialogContainer),
                     parentDialog = dialog,
-                    parentContainer = dialogContainer
+                    parentContainer = dialogContainer,
+                    recoilAnchor = source
                 )
             }
         }
@@ -3641,28 +3645,25 @@ class MainActivity : SkinnedActivity() {
     internal fun launchSettingsBackup() = launchSettingsBackup(useEntryTransition = true)
 
     internal fun launchSettingsBackup(useEntryTransition: Boolean) {
-        val launchIntent = Intent(this, classOf<SettingsBackupActivity>())
         val card = settingsBackupEntryView
-        if (useEntryTransition) {
-            val title = settingsBackupEntryTitleView
-            if (card != null && title != null) {
-                SettingsBackupTransitionOriginRegistry.register(card, title, findViewById(Android_R.id.content))
-            }
-            SettingsBackupTransitionOriginRegistry.snapshot()?.putInto(launchIntent)
-        } else {
-            SettingsBackupTransitionOriginRegistry.clear(card)
+        val title = settingsBackupEntryTitleView
+        if (useEntryTransition && card != null && title != null && card.isAttachedToWindow && card.isShown) {
+            clearPreparedElasticInteractions()
+            ContainerMorphLauncher.launch(
+                source = this,
+                destination = SettingsBackupActivity::class.java,
+                entry = card,
+                title = title,
+                start = settingsBackupLauncher::launch
+            )
+            return
         }
-        settingsBackupLauncher.launch(launchIntent)
+        ContainerMorphLauncher.clear(SettingsBackupActivity::class.java, card)
+        settingsBackupLauncher.launch(Intent(this, classOf<SettingsBackupActivity>()))
         suppressLegacyActivityTransition()
     }
 
     internal fun launchPluginManager(highlightPluginId: String? = null) {
-        val card = pluginManagerEntryView
-        val title = pluginManagerEntryTitleView
-        val sourceWindow = findViewById<View>(Android_R.id.content)
-        if (card != null && title != null) {
-            PluginManagerTransitionOriginRegistry.register(card, title, sourceWindow)
-        }
         // 在跳转动画和目标 Activity 创建之前抢先触发后台预热与非唤起宿主诊断查询。
         PluginManagementDialogController.prewarmAsync(
             context = applicationContext,
@@ -3671,9 +3672,22 @@ class MainActivity : SkinnedActivity() {
         HostReceiptClient.queryPluginDiagnostics(applicationContext, allowWake = false) { snapshot ->
             PluginManagementDialogController.recordDiagnostics(snapshot)
         }
-        val launchIntent = PluginManagerActivity.openIntent(this, highlightPluginId)
-        PluginManagerTransitionOriginRegistry.snapshot()?.putInto(launchIntent)
-        startActivity(launchIntent)
+        val card = pluginManagerEntryView
+        val title = pluginManagerEntryTitleView
+        if (card != null && title != null && card.isAttachedToWindow && card.isShown) {
+            clearPreparedElasticInteractions()
+            ContainerMorphLauncher.launch(
+                source = this,
+                destination = PluginManagerActivity::class.java,
+                entry = card,
+                title = title,
+                configure = { intent -> PluginManagerActivity.populateIntent(intent, highlightPluginId) },
+                start = { startActivity(it) }
+            )
+            return
+        }
+        ContainerMorphLauncher.clear(PluginManagerActivity::class.java, null)
+        startActivity(PluginManagerActivity.openIntent(this, highlightPluginId))
         suppressLegacyActivityTransition()
     }
 
@@ -3682,6 +3696,7 @@ class MainActivity : SkinnedActivity() {
         anchor: View? = null,
         morphAnchorBounds: SettingsBackupMotionRect? = null,
         coverBounds: SettingsBackupMotionRect? = null,
+        recoilAnchor: View? = null,
         onDismissed: (() -> Unit)? = null
     ) {
         if (isFinishing || isDestroyed) return
@@ -3693,6 +3708,7 @@ class MainActivity : SkinnedActivity() {
             anchor = anchor,
             morphAnchorBounds = morphAnchorBounds,
             coverBounds = coverBounds,
+            recoilAnchor = recoilAnchor,
             onDismissed = onDismissed
         )
         HostReceiptClient.queryPluginDiagnostics(applicationContext, allowWake = false) { snapshot: PluginRuntimeDiagnosticsSnapshot? ->
@@ -3707,13 +3723,18 @@ class MainActivity : SkinnedActivity() {
     internal fun launchDiagnostics() {
         val entry = diagnosticsEntryView
         val title = diagnosticsEntryTitleView
-        val sourceWindow = findViewById<View>(Android_R.id.content)
-        if (entry != null && title != null) {
-            DiagnosticsTransitionOriginRegistry.register(entry, title, sourceWindow)
+        if (entry != null && title != null && entry.isAttachedToWindow && entry.isShown) {
+            clearPreparedElasticInteractions()
+            ContainerMorphLauncher.launch(
+                source = this,
+                destination = DiagnosticsActivity::class.java,
+                entry = entry,
+                title = title
+            )
+            return
         }
-        val launchIntent = Intent(this, classOf<DiagnosticsActivity>())
-        DiagnosticsTransitionOriginRegistry.snapshot()?.putInto(launchIntent)
-        startActivity(launchIntent)
+        ContainerMorphLauncher.clear(DiagnosticsActivity::class.java, null)
+        startActivity(Intent(this, classOf<DiagnosticsActivity>()))
         suppressLegacyActivityTransition()
     }
 
@@ -3818,7 +3839,7 @@ class MainActivity : SkinnedActivity() {
         activationTitleView = null
         activationSourceView = null
         activationVersionView = null
-        DiagnosticsTransitionOriginRegistry.clear(diagnosticsEntryView)
+        ContainerMorphLauncher.clear(DiagnosticsActivity::class.java, diagnosticsEntryView)
         diagnosticsEntryView = null
         diagnosticsEntryTitleView = null
         diagnosticsSummaryView = null
@@ -4391,6 +4412,8 @@ class MainActivity : SkinnedActivity() {
             },
             init = {
                 gravity = Gravity.CENTER or Gravity.START
+                clipChildren = false
+                clipToPadding = false
                 // 首次绘制使用中性确认态；布局完成后由单快照 renderer 统一收敛。
                 background = roundedColor(monetColors.surfaceVariant)
                 // 整卡参与全局长按弹性（与「设置备份与恢复」同款）：涟漪放前景，
@@ -4424,6 +4447,8 @@ class MainActivity : SkinnedActivity() {
                 init = {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
+                    clipChildren = false
+                    clipToPadding = false
                     updatePadding(horizontal = 20.dp, vertical = 10.dp)
                 }
             ) {
@@ -4577,14 +4602,6 @@ class MainActivity : SkinnedActivity() {
                         setTypeface(typeface, Typeface.BOLD)
                         isSingleLine = true
                         ellipsize = TextUtils.TruncateAt.END
-                        post {
-                            val entry = diagnosticsEntryView ?: return@post
-                            DiagnosticsTransitionOriginRegistry.register(
-                                entry,
-                                this,
-                                this@MainActivity.findViewById(Android_R.id.content)
-                            )
-                        }
                     }
                     textView(key = "MainActivity:4870",
                         lparams = params(widthMatchParent = true) {

@@ -73,6 +73,8 @@ private fun MainActivity.showAudioRescueDialog(anchor: View, onSaved: () -> Unit
     }, NativeLinearLayout.LayoutParams(-1, -2))
     val body = NativeLinearLayout(this).apply {
         orientation = NativeLinearLayout.VERTICAL
+        clipChildren = false
+        clipToPadding = false
         // The prepared Lumen stretch viewport clips its rounded top and bottom corners.
         // Keep the first/last text glyphs inside that contour at both scroll endpoints.
         updatePadding(horizontal = dp(12), vertical = dp(14))

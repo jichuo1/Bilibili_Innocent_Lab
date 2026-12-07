@@ -559,6 +559,8 @@ internal fun MainActivity.showCommentClassifierModelsDialog(
 
     val scrollList = NativeLinearLayout(this).apply {
         orientation = NativeLinearLayout.VERTICAL
+        clipChildren = false
+        clipToPadding = false
     }
     val scrollView = ScrollView(this).apply {
         addView(scrollList, ViewGroup.LayoutParams(-1, -2))
@@ -587,11 +589,13 @@ internal fun MainActivity.showCommentClassifierModelsDialog(
     }
     val managePlugin = createTermsActionButton(getString(R.string.comment_fish_plugin_manager), filled = false) {
         val cover = modalSurfaceBounds(dialog, container) ?: return@createTermsActionButton
+        val sourceView = container.findViewById<View>(R.id.comment_fish_model_runtime_action)
         openPluginQuickPanel(
             highlightPluginId = OFFICIAL_COMMENT_CLASSIFIER_PLUGIN_ID,
-            morphAnchorBounds = modalAnchorBounds(container.findViewById(R.id.comment_fish_model_runtime_action)),
+            morphAnchorBounds = sourceView?.let(::modalAnchorBounds),
             coverBounds = cover,
-            onDismissed = ::refreshPluginStatus
+            onDismissed = ::refreshPluginStatus,
+            recoilAnchor = sourceView
         )
     }.apply { id = R.id.comment_fish_model_runtime_action }
 

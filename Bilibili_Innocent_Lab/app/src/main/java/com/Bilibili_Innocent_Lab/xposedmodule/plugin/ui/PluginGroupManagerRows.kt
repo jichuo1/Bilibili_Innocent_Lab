@@ -12,7 +12,6 @@ import android.widget.TextView
 import androidx.annotation.DrawableRes
 import androidx.core.view.ViewCompat
 import com.Bilibili_Innocent_Lab.xposedmodule.R
-import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.PluginGroupTransitionOriginRegistry
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.SectionExpansionController
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.view.ExpandingSkinCard
 
@@ -23,8 +22,7 @@ internal object PluginGroupManagerRows {
         title = host.activity.getString(R.string.plugin_groups_title),
         detail = host.activity.getString(R.string.plugin_groups_entry_summary),
         onClick = onClick,
-        iconRes = R.drawable.ic_plugin_group_folder,
-        originRegistry = PluginGroupTransitionOriginRegistry
+        iconRes = R.drawable.ic_plugin_group_folder
     ).apply { id = R.id.plugin_groups_entry }
 
     fun accordion(

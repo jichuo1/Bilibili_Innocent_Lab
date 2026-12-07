@@ -37,8 +37,10 @@ import com.Bilibili_Innocent_Lab.xposedmodule.ui.skin.activity.SkinnedActivity
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.theme.MonetColors
 import com.lumen.coacervation.engine.liquid.LiquidStaticBackdropHost
 import com.lumen.coacervation.engine.motion.morph.ContainerMorphController
-import com.lumen.coacervation.engine.motion.morph.toTextBounds
+import com.lumen.coacervation.engine.motion.morph.ContainerMorphLauncher
+import com.lumen.coacervation.engine.motion.morph.ContainerMorphOrigin
 import io.github.jichuo1.meguviz.android.runtime.core.Registration
+import java.lang.ref.WeakReference
 
 /** 独立「插件管理」全屏二级页面：承接容器形变、滚动视口拉伸、折叠屏自适应布局与离线/联机双态目录。 */
 class PluginManagerActivity : SkinnedActivity(),
@@ -49,12 +51,14 @@ class PluginManagerActivity : SkinnedActivity(),
         private const val KEY_SCROLL_Y = "plugin_manager_scroll_y"
         private const val CONTENT_TRAVEL_DP = 24f
 
-        fun openIntent(context: Context, highlightPluginId: String? = null): Intent =
-            Intent(context, classOf<PluginManagerActivity>()).apply {
-                if (!highlightPluginId.isNullOrBlank()) {
-                    putExtra(EXTRA_HIGHLIGHT_PLUGIN_ID, highlightPluginId)
-                }
+        internal fun populateIntent(intent: Intent, highlightPluginId: String? = null): Intent = intent.apply {
+            if (!highlightPluginId.isNullOrBlank()) {
+                putExtra(EXTRA_HIGHLIGHT_PLUGIN_ID, highlightPluginId)
             }
+        }
+
+        fun openIntent(context: Context, highlightPluginId: String? = null): Intent =
+            populateIntent(Intent(context, classOf<PluginManagerActivity>()), highlightPluginId)
     }
 
     private val morphDelegate by lazy(LazyThreadSafetyMode.NONE) {
@@ -66,7 +70,6 @@ class PluginManagerActivity : SkinnedActivity(),
     private lateinit var motionController: ContainerMorphController
     private lateinit var content: LinearLayout
 
-    private var launchOrigin: PluginManagerTransitionOrigin? = null
     private var allowLaunchOriginForExit = true
     private var pickerOpen = false
     private var activeDialog: Dialog? = null
@@ -78,6 +81,9 @@ class PluginManagerActivity : SkinnedActivity(),
     private var scrollView: NestedScrollView? = null
     private var toolbarTitleView: TextView? = null
     private var toolbarRefreshView: TextView? = null
+    private var toolbarImportView: TextView? = null
+    private var lastLaunchedGroupEntry: WeakReference<View>? = null
+    private var lastLaunchedPermissionCenterEntry: WeakReference<View>? = null
     private var compactToolbar = false
     private var insetsRegistration: Registration? = null
     private var pendingRestoreScrollY = 0
@@ -91,7 +97,8 @@ class PluginManagerActivity : SkinnedActivity(),
             PluginManagementDialogController.handlePickedPackageUri(
                 host = pluginModalHost,
                 uri = uri,
-                diagnosticsSnapshot = latestDiagnostics
+                diagnosticsSnapshot = latestDiagnostics,
+                anchor = toolbarImportView
             )
         }
     }
@@ -167,7 +174,7 @@ class PluginManagerActivity : SkinnedActivity(),
         morphDelegate.suppressSystemTransitions()
         window.decorView.setBackgroundColor(Color.TRANSPARENT)
 
-        launchOrigin = PluginManagerTransitionOrigin.from(intent)
+        val launchOrigin = ContainerMorphOrigin.from(intent)
         allowLaunchOriginForExit = savedInstanceState == null
         pendingRestoreScrollY = savedInstanceState?.getInt(KEY_SCROLL_Y, 0)?.coerceAtLeast(0) ?: 0
         highlightPluginId = intent?.getStringExtra(EXTRA_HIGHLIGHT_PLUGIN_ID)
@@ -192,14 +199,13 @@ class PluginManagerActivity : SkinnedActivity(),
             host = motionHost,
             notifyPositionChanged = ::notifyPreparedSkinPositionChanged,
             destination = PluginManagerActivity::class.java,
-            launchOrigin = null,
+            launchOrigin = launchOrigin,
             allowLaunchOriginForExit = allowLaunchOriginForExit,
             destinationTitle = { toolbarTitleView },
+            collapsedCornerRadiusDp = 15f,
             isBusinessBlocked = { pickerOpen || activeDialog != null },
             onMotionStarted = ::onMotionStarted,
-            onExpanded = ::onMotionExpanded,
-            resolveGeometry = { resolveMotionGeometry(it) },
-            hasLaunchOrigin = { launchOrigin != null || PluginManagerTransitionOriginRegistry.snapshot() != null }
+            onExpanded = ::onMotionExpanded
         )
 
         val root = buildRoot()
@@ -265,12 +271,19 @@ class PluginManagerActivity : SkinnedActivity(),
         diagnosticsQueryGen++
         insetsRegistration?.close()
         insetsRegistration = null
+        lastLaunchedGroupEntry?.get()?.let { ContainerMorphLauncher.clear(PluginGroupManagementActivity::class.java, it) }
+        lastLaunchedGroupEntry = null
+        lastLaunchedPermissionCenterEntry?.get()?.let {
+            ContainerMorphLauncher.clear(PluginPermissionCenterActivity::class.java, it)
+        }
+        lastLaunchedPermissionCenterEntry = null
         PluginManagementDialogController.detachEmbedded(this)
         activeDialog?.dismiss()
         activeDialog = null
         scrollView = null
         toolbarTitleView = null
         toolbarRefreshView = null
+        toolbarImportView = null
         if (::motionController.isInitialized) motionController.onDestroy()
         morphDelegate.onDestroy(null, ::finishPreparedLiquidStretch)
         super.onDestroy()
@@ -281,8 +294,19 @@ class PluginManagerActivity : SkinnedActivity(),
     private fun launchGroupManagement(anchor: View) {
         if (isFinishing || isDestroyed || activeDialog != null || !motionController.isSettledExpanded) return
         clearPreparedElasticInteractions()
-        val origin = PluginGroupTransitionOriginRegistry.snapshot() ?: captureEntryOrigin(anchor)
-        startActivity(PluginGroupManagementActivity.openIntent(this, origin))
+        val titleView = anchor.findViewById<TextView>(R.id.plugin_nav_row_title)
+        if (titleView != null && anchor.isAttachedToWindow && anchor.isShown) {
+            lastLaunchedGroupEntry = WeakReference(anchor)
+            ContainerMorphLauncher.launch(
+                source = this,
+                destination = PluginGroupManagementActivity::class.java,
+                entry = anchor,
+                title = titleView
+            )
+            return
+        }
+        ContainerMorphLauncher.clear(PluginGroupManagementActivity::class.java, null)
+        startActivity(PluginGroupManagementActivity.openIntent(this))
         suppressLegacyActivityTransition()
     }
 
@@ -292,8 +316,19 @@ class PluginManagerActivity : SkinnedActivity(),
         if (PluginManagementDialogController.peekPermissionCenterItems() == null) {
             PluginManagementDialogController.prewarmAsync(applicationContext, latestDiagnostics)
         }
-        val origin = PluginPermissionCenterTransitionOriginRegistry.snapshot() ?: captureEntryOrigin(anchor)
-        startActivity(PluginPermissionCenterActivity.openIntent(this, origin))
+        val titleView = anchor.findViewById<TextView>(R.id.plugin_nav_row_title)
+        if (titleView != null && anchor.isAttachedToWindow && anchor.isShown) {
+            lastLaunchedPermissionCenterEntry = WeakReference(anchor)
+            ContainerMorphLauncher.launch(
+                source = this,
+                destination = PluginPermissionCenterActivity::class.java,
+                entry = anchor,
+                title = titleView
+            )
+            return
+        }
+        ContainerMorphLauncher.clear(PluginPermissionCenterActivity::class.java, null)
+        startActivity(PluginPermissionCenterActivity.openIntent(this))
         suppressLegacyActivityTransition()
     }
 
@@ -302,12 +337,6 @@ class PluginManagerActivity : SkinnedActivity(),
         if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.TIRAMISU) {
             overridePendingTransition(0, 0)
         }
-    }
-
-    private fun captureEntryOrigin(anchor: View): PluginManagerTransitionOrigin? {
-        val title = anchor.findViewById<TextView>(R.id.plugin_nav_row_title) ?: return null
-        val sourceWindow = findViewById<View>(android.R.id.content) ?: return null
-        return PluginManagerTransitionOrigin.capture(anchor, title, sourceWindow)
     }
 
     private fun onMotionStarted() {
@@ -513,6 +542,7 @@ class PluginManagerActivity : SkinnedActivity(),
         ) {
             pluginModalHost.launchImportPluginPicker()
         }
+        toolbarImportView = importButton
         addView(importButton, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
@@ -573,48 +603,6 @@ class PluginManagerActivity : SkinnedActivity(),
                 targetScroll.post { targetScroll.scrollTo(0, restoreY) }
             }
         })
-    }
-
-    private fun resolveMotionGeometry(
-        preferLiveOrigin: Boolean = false
-    ): SettingsBackupMotionGeometry? {
-        val origin = morphDelegate.selectOrigin(
-            motionHost = motionHost,
-            preferLiveOrigin = preferLiveOrigin,
-            allowLaunchOriginForExit = allowLaunchOriginForExit,
-            launchOrigin = launchOrigin,
-            liveSnapshot = { PluginManagerTransitionOriginRegistry.snapshot(allowHidden = it) },
-            matchesDisplay = { candidate, display, _, _, _ ->
-                candidate.displayId == display.displayId &&
-                    candidate.displayRotation == display.rotation
-            }
-        ) ?: return null
-
-        val hostLocation = IntArray(2)
-        motionHost.getLocationOnScreen(hostLocation)
-        val mappedOrigin = PluginManagerTransitionCoordinateMapper.map(
-            origin = origin,
-            destinationWindowWidth = motionHost.width,
-            destinationWindowHeight = motionHost.height,
-            destinationWindowLeftOnScreen = hostLocation[0].toFloat(),
-            destinationWindowTopOnScreen = hostLocation[1].toFloat(),
-            tolerancePx = dp(4).toFloat()
-        ) ?: return null
-        val destinationTitle = toolbarTitleView ?: return null
-        if (destinationTitle.width <= 0 || destinationTitle.height <= 0) return null
-        val expandedTitleBounds = destinationTitle.boundsWithin(motionHost)?.toTextBounds(destinationTitle) ?: return null
-        return morphDelegate.buildGeometry(
-            motionHost = motionHost,
-            collapsedBounds = mappedOrigin.entryBounds,
-            collapsedTitleBounds = mappedOrigin.titleBounds,
-            expandedTitleBounds = expandedTitleBounds,
-            collapsedTitleTextSizePx = origin.titleTextSizePx,
-            destinationTitle = destinationTitle,
-            collapsedLineCount = origin.titleLineCount,
-            collapsedLayoutDirection = origin.titleLayoutDirection,
-            collapsedCornerRadiusDp = 15f,
-            contentTravelDp = CONTENT_TRAVEL_DP
-        )
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()

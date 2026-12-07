@@ -21,8 +21,6 @@ import androidx.core.widget.NestedScrollView
 import com.Bilibili_Innocent_Lab.xposedmodule.R
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.DiagnosticStatusPalette
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.DiagnosticStatusTone
-import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.PluginEntryTransitionOriginRegistry
-import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.PluginPermissionCenterTransitionOriginRegistry
 import com.bilab.plugin.api.model.PluginPermission
 import com.lumen.coacervation.engine.widget.LumenSlidingSelection
 import io.github.jichuo1.meguviz.android.extensions.isUiInNightMode
@@ -540,8 +538,7 @@ internal class PluginPermissionCenter(
             title = host.activity.getString(R.string.plugin_permission_center_title),
             detail = host.activity.getString(R.string.plugin_permission_center_entry_summary),
             onClick = open,
-            iconRes = R.drawable.ic_plugin_permissions,
-            originRegistry = PluginPermissionCenterTransitionOriginRegistry
+            iconRes = R.drawable.ic_plugin_permissions
         ).apply { id = R.id.plugin_permission_center_entry }
     }
 }
@@ -552,7 +549,6 @@ internal fun pluginManagerNavigationRow(
     detail: String,
     onClick: ((View) -> Unit)?,
     @DrawableRes iconRes: Int? = null,
-    originRegistry: PluginEntryTransitionOriginRegistry? = null,
     trailingView: View? = null
 ): View {
     val activity = host.activity
@@ -614,18 +610,6 @@ internal fun pluginManagerNavigationRow(
             }, LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginStart = dp(10) })
         } else {
             activity.enablePassiveElasticCard(this, 15f)
-        }
-        if (originRegistry != null) {
-            addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-                override fun onViewAttachedToWindow(view: View) {
-                    val sourceWindow = activity.findViewById<View>(android.R.id.content) ?: return
-                    originRegistry.register(view, titleView, sourceWindow)
-                }
-
-                override fun onViewDetachedFromWindow(view: View) {
-                    originRegistry.clear(view)
-                }
-            })
         }
     }
 }

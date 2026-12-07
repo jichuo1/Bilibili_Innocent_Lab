@@ -63,7 +63,8 @@ internal fun MainActivity.showUpdateChannelDialog(
     origin: SettingsBackupMotionRect? = null,
     cover: SettingsBackupMotionRect? = null,
     parentDialog: Dialog? = null,
-    parentContainer: NativeLinearLayout? = null
+    parentContainer: NativeLinearLayout? = null,
+    recoilAnchor: View? = null
 ) {
     val density = resources.displayMetrics.density
     // 选定渠道后两张卡片一起退场：父面板上"当前渠道"已过期，不能再把它露出来。
@@ -157,7 +158,7 @@ internal fun MainActivity.showUpdateChannelDialog(
         ).apply { topMargin = (22 * density).toInt() }
     )
 
-    presentModalDialog(dialog, container, morphAnchorBounds = origin, coverBounds = cover)
+    presentModalDialog(dialog, container, morphAnchorBounds = origin, coverBounds = cover, recoilAnchor = recoilAnchor)
 }
 
 /** Avoids replacing a confirmation dialog the user is already interacting with. */

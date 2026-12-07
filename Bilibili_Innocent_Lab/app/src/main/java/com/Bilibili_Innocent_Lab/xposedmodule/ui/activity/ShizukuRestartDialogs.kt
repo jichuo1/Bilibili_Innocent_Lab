@@ -8,6 +8,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.view.Gravity
+import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.lifecycle.DefaultLifecycleObserver
@@ -70,7 +71,8 @@ internal fun MainActivity.showPrivilegedRestartDialog(
     cover: SettingsBackupMotionRect? = null,
     parentDialog: Dialog? = null,
     parentContainer: LinearLayout? = null,
-    onClosed: (() -> Unit)? = null
+    onClosed: (() -> Unit)? = null,
+    recoilAnchor: View? = null
 ) {
     fun coveredParentShowing() = parentDialog?.isShowing == true && parentContainer != null
     // 与本面板的退场并行，不串行等：两张卡片一起收。
@@ -199,6 +201,6 @@ internal fun MainActivity.showPrivilegedRestartDialog(
         lifecycle.removeObserver(observer)
         controller.close()
         onClosed?.invoke()
-    })
+    }, recoilAnchor = recoilAnchor)
     controller.refresh()
 }

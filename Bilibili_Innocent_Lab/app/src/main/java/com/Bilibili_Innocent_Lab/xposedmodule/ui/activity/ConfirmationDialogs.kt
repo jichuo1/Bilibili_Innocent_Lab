@@ -69,7 +69,8 @@ internal fun MainActivity.showRestartConfirmDialog(
     anchor: View? = null,
     resumeNoRoot: Boolean = false,
     origin: SettingsBackupMotionRect? = null,
-    cover: SettingsBackupMotionRect? = null
+    cover: SettingsBackupMotionRect? = null,
+    recoilAnchor: View? = null
 ) {
     val density = resources.displayMetrics.density
     val dialog = Dialog(this).also { installDialogElasticInteraction(it) }
@@ -83,7 +84,11 @@ internal fun MainActivity.showRestartConfirmDialog(
         setLineSpacing(4 * density, 1f)
     }
     container.addView(title, NativeLinearLayout.LayoutParams(-1, -2))
-    val body = NativeLinearLayout(this).apply { orientation = NativeLinearLayout.VERTICAL }
+    val body = NativeLinearLayout(this).apply {
+        orientation = NativeLinearLayout.VERTICAL
+        clipChildren = false
+        clipToPadding = false
+    }
     container.addView(MaxHeightScrollView(this, modalScrollMaxHeight(520, 0.55f)).apply {
         addView(body, NativeFrameLayout.LayoutParams(-1, -2))
     }, NativeLinearLayout.LayoutParams(-1, -2))
@@ -131,11 +136,16 @@ internal fun MainActivity.showRestartConfirmDialog(
                 usesNoRootConfig(), route,
                 origin = origin, cover = cover,
                 parentDialog = dialog, parentContainer = container,
-                onClosed = ::childClosed
+                onClosed = ::childClosed,
+                recoilAnchor = source
             )
         }
     }
-    val routes = NativeLinearLayout(this).apply { orientation = NativeLinearLayout.VERTICAL }
+    val routes = NativeLinearLayout(this).apply {
+        orientation = NativeLinearLayout.VERTICAL
+        clipChildren = false
+        clipToPadding = false
+    }
     val rootAction = createRestartActionButton(R.string.restart_capabilities_checking_short).apply {
         setOnClickListener { open(RestartRoute.ROOT, it) }
     }
@@ -146,7 +156,12 @@ internal fun MainActivity.showRestartConfirmDialog(
         styleRestartActionButton(this, false)
         setOnClickListener { source ->
             openChild(source) { origin, cover ->
-                showAdaptConfirmDialog(origin = origin, cover = cover, onClosed = ::childClosed)
+                showAdaptConfirmDialog(
+                    origin = origin,
+                    cover = cover,
+                    onClosed = ::childClosed,
+                    recoilAnchor = source
+                )
             }
         }
     }
@@ -262,7 +277,7 @@ internal fun MainActivity.showRestartConfirmDialog(
         observing = false
         subscription.close()
         lifecycle.removeObserver(observer)
-    })
+    }, recoilAnchor = anchor ?: recoilAnchor)
 }
 /**
  * 「亮色模式气泡」二级确认（手动优先：自动跟随开启时切换手动开关 → 提示会关闭
@@ -377,7 +392,8 @@ internal fun MainActivity.showAdaptConfirmDialog(
     anchor: View? = null,
     origin: SettingsBackupMotionRect? = null,
     cover: SettingsBackupMotionRect? = null,
-    onClosed: (() -> Unit)? = null
+    onClosed: (() -> Unit)? = null,
+    recoilAnchor: View? = null
 ) {
     val activity = this
     val density = resources.displayMetrics.density
@@ -460,7 +476,15 @@ internal fun MainActivity.showAdaptConfirmDialog(
         }
     )
 
-    presentModalDialog(dialog, container, anchor, morphAnchorBounds = origin, coverBounds = cover, onDismissed = onClosed)
+    presentModalDialog(
+        dialog,
+        container,
+        anchor,
+        morphAnchorBounds = origin,
+        coverBounds = cover,
+        onDismissed = onClosed,
+        recoilAnchor = recoilAnchor
+    )
 }
 
 /** 界面初始化异常时提供原生可退出页面，并保留全部用户状态。 */

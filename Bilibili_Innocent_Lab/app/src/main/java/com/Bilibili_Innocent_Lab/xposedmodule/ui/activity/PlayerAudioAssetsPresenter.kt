@@ -58,15 +58,17 @@ internal fun MainActivity.addAudioAssetControls(
 
     var openManagerButton: View? = null
     openManagerButton = action(R.string.player_audio_plugin_open_manager, filled = true) {
+        val source = openManagerButton
         openPluginQuickPanel(
             highlightPluginId = OFFICIAL_AUDIO_ORT_PLUGIN_ID,
-            morphAnchorBounds = openManagerButton?.let(::modalAnchorBounds),
+            morphAnchorBounds = source?.let(::modalAnchorBounds),
             coverBounds = if (parentDialog != null && parentContainer != null) {
                 modalSurfaceBounds(parentDialog, parentContainer)
             } else {
                 null
             },
-            onDismissed = { refreshStatus() }
+            onDismissed = { refreshStatus() },
+            recoilAnchor = source
         )
     }
     action(R.string.player_audio_plugin_refresh) {

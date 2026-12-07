@@ -162,7 +162,8 @@ internal interface PluginModalHost {
         onRequestDismiss: () -> Unit,
         anchor: View? = null,
         morphAnchorBounds: SettingsBackupMotionRect? = null,
-        coverBounds: SettingsBackupMotionRect? = null
+        coverBounds: SettingsBackupMotionRect? = null,
+        recoilAnchor: View? = null
     ) {
         ModalPresenter.presentCenteredDialog(
             activity = activity,
@@ -176,6 +177,7 @@ internal interface PluginModalHost {
             morphAnchor = anchor,
             morphAnchorBounds = morphAnchorBounds,
             coverBounds = coverBounds,
+            recoilAnchor = recoilAnchor,
             installScrollStretch = { target ->
                 installModalScrollStretch(target) {
                     dialog.isShowing && !activity.isFinishing && !activity.isDestroyed
@@ -286,12 +288,14 @@ internal object PluginManagementDialogController {
         var pendingRestartNotice: Boolean = false,
         val highlightPluginId: String? = null,
         val anchorRef: WeakReference<View>? = null,
+        val recoilAnchorRef: WeakReference<View>? = null,
         val morphAnchorBounds: SettingsBackupMotionRect? = null,
         val coverBounds: SettingsBackupMotionRect? = null,
         val onDismissed: (() -> Unit)? = null,
         var quarantineExpanded: Boolean? = null,
         val expandedGroupIds: MutableSet<String> = mutableSetOf(),
         val expandedPluginIds: MutableSet<String> = mutableSetOf(),
+        val catalogCardRefs: MutableMap<String, WeakReference<View>> = mutableMapOf(),
         var installedDisclosuresInitialized: Boolean = false,
         val requestedQuarantineResets: MutableMap<String, PluginIndexEntry> = mutableMapOf(),
         var transitioningToChild: Boolean = false,
@@ -1090,7 +1094,8 @@ internal object PluginManagementDialogController {
         anchor: View? = null,
         morphAnchorBounds: SettingsBackupMotionRect? = null,
         coverBounds: SettingsBackupMotionRect? = null,
-        onDismissed: (() -> Unit)? = null
+        onDismissed: (() -> Unit)? = null,
+        recoilAnchor: View? = null
     ) {
         val activity = host.activity
         if (activity.isFinishing || activity.isDestroyed) return
@@ -1214,6 +1219,7 @@ internal object PluginManagementDialogController {
             pendingRestartNotice = pendingRestartNotice,
             highlightPluginId = highlightPluginId,
             anchorRef = anchor?.let(::WeakReference),
+            recoilAnchorRef = recoilAnchor?.let(::WeakReference),
             morphAnchorBounds = morphAnchorBounds,
             coverBounds = activeCover,
             onDismissed = onDismissed,
@@ -1247,6 +1253,7 @@ internal object PluginManagementDialogController {
             anchor = anchor,
             morphAnchorBounds = morphAnchorBounds,
             coverBounds = activeCover,
+            recoilAnchor = recoilAnchor,
             onDismissCleanup = {
                 if (activeListSession === session) {
                     cancelActiveDownload()
@@ -2218,6 +2225,7 @@ internal object PluginManagementDialogController {
             val pendingRestart = currentSession?.pendingRestartNotice == true
             val highlight = currentSession?.highlightPluginId
             val returnAnchor = currentSession?.anchorRef?.get()
+            val returnRecoilAnchor = currentSession?.recoilAnchorRef?.get()
             val returnMorphBounds = currentSession?.morphAnchorBounds
             val returnCoverBounds = currentSession?.coverBounds
             val returnOnDismissed = currentSession?.onDismissed
@@ -2232,7 +2240,8 @@ internal object PluginManagementDialogController {
                         anchor = returnAnchor,
                         morphAnchorBounds = returnMorphBounds,
                         coverBounds = returnCoverBounds,
-                        onDismissed = returnOnDismissed
+                        onDismissed = returnOnDismissed,
+                        recoilAnchor = returnRecoilAnchor
                     )
                 }
             }
@@ -2543,7 +2552,8 @@ internal object PluginManagementDialogController {
     internal fun handlePickedPackageUri(
         host: PluginModalHost,
         uri: Uri,
-        diagnosticsSnapshot: PluginRuntimeDiagnosticsSnapshot?
+        diagnosticsSnapshot: PluginRuntimeDiagnosticsSnapshot?,
+        anchor: View? = null
     ) {
         val activity = host.activity
         val appContext = activity.applicationContext ?: activity
@@ -2594,7 +2604,8 @@ internal object PluginManagementDialogController {
                             preview = preview,
                             sourceLabel = lang.sourceLocalImport,
                             allowExternalSelfSigned = true,
-                            diagnosticsSnapshot = diagnosticsSnapshot
+                            diagnosticsSnapshot = diagnosticsSnapshot,
+                            anchor = anchor
                         )
                     }
                 } catch (err: Throwable) {
@@ -2621,7 +2632,8 @@ internal object PluginManagementDialogController {
         preview: PluginInstallPreview,
         sourceLabel: String,
         allowExternalSelfSigned: Boolean,
-        diagnosticsSnapshot: PluginRuntimeDiagnosticsSnapshot?
+        diagnosticsSnapshot: PluginRuntimeDiagnosticsSnapshot?,
+        anchor: View? = null
     ) {
         val activity = host.activity
         val appContext = activity.applicationContext ?: activity
@@ -2631,6 +2643,7 @@ internal object PluginManagementDialogController {
         val previousPendingRestart = currentSession?.pendingRestartNotice == true
         val previousHighlight = currentSession?.highlightPluginId
         val returnAnchor = currentSession?.anchorRef?.get()
+        val returnRecoilAnchor = currentSession?.recoilAnchorRef?.get()
         val returnMorphBounds = currentSession?.morphAnchorBounds
         val returnCoverBounds = currentSession?.coverBounds
         val returnOnDismissed = currentSession?.onDismissed
@@ -2650,7 +2663,8 @@ internal object PluginManagementDialogController {
                         anchor = returnAnchor,
                         morphAnchorBounds = returnMorphBounds,
                         coverBounds = returnCoverBounds,
-                        onDismissed = returnOnDismissed
+                        onDismissed = returnOnDismissed,
+                        recoilAnchor = returnRecoilAnchor
                     )
                 }
             }
@@ -2661,6 +2675,7 @@ internal object PluginManagementDialogController {
                 host = host,
                 preview = preview,
                 sourceLabel = sourceLabel,
+                anchor = anchor?.takeIf { isEmbedded && it.isAttachedToWindow && it.isShown },
                 onDecision = { decision, allowMigration ->
                     commitReviewedInstallAsync(
                         context = appContext,
@@ -2730,6 +2745,7 @@ internal object PluginManagementDialogController {
         val pendingRestart = currentSession?.pendingRestartNotice == true
         val highlight = currentSession?.highlightPluginId
         val returnAnchor = currentSession?.anchorRef?.get()
+        val returnRecoilAnchor = currentSession?.recoilAnchorRef?.get()
         val returnMorphBounds = currentSession?.morphAnchorBounds
         val returnCoverBounds = currentSession?.coverBounds
         val returnOnDismissed = currentSession?.onDismissed
@@ -2746,7 +2762,8 @@ internal object PluginManagementDialogController {
                         anchor = returnAnchor,
                         morphAnchorBounds = returnMorphBounds,
                         coverBounds = returnCoverBounds,
-                        onDismissed = returnOnDismissed
+                        onDismissed = returnOnDismissed,
+                        recoilAnchor = returnRecoilAnchor
                     )
                 }
             }
@@ -2805,6 +2822,7 @@ internal object PluginManagementDialogController {
         val pendingRestart = currentSession?.pendingRestartNotice == true
         val highlight = currentSession?.highlightPluginId
         val returnAnchor = currentSession?.anchorRef?.get()
+        val returnRecoilAnchor = currentSession?.recoilAnchorRef?.get()
         val returnMorphBounds = currentSession?.morphAnchorBounds
         val returnCoverBounds = currentSession?.coverBounds
         val returnOnDismissed = currentSession?.onDismissed
@@ -2821,7 +2839,8 @@ internal object PluginManagementDialogController {
                         anchor = returnAnchor,
                         morphAnchorBounds = returnMorphBounds,
                         coverBounds = returnCoverBounds,
-                        onDismissed = returnOnDismissed
+                        onDismissed = returnOnDismissed,
+                        recoilAnchor = returnRecoilAnchor
                     )
                 }
             }
@@ -3137,6 +3156,7 @@ internal object PluginManagementDialogController {
         val isAnyDownloading = session.downloadingPluginId != null
 
         return LinearLayout(activity).apply {
+            session.catalogCardRefs[entry.pluginId] = WeakReference(this)
             orientation = LinearLayout.VERTICAL
             clipChildren = false
             clipToPadding = false
@@ -3435,7 +3455,8 @@ internal object PluginManagementDialogController {
                             preview = preview,
                             sourceLabel = lang.sourceOfficialRepo,
                             allowExternalSelfSigned = false,
-                            diagnosticsSnapshot = session.latestDiagnostics
+                            diagnosticsSnapshot = session.latestDiagnostics,
+                            anchor = session.catalogCardRefs[entry.pluginId]?.get()
                         )
                     }
                 } catch (err: Throwable) {

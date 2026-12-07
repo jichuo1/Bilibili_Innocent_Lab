@@ -49,6 +49,7 @@ class SettingsPanelsWiringContractTest {
 
         val detail = SettingsUiSource.function("showTelemetryInfoDialog")
         assertTrue(detail.contains("morphAnchorBounds = origin, coverBounds = cover"))
+        assertTrue(detail.contains("recoilAnchor = recoilAnchor"))
         assertTrue(detail.contains("origin: SettingsBackupMotionRect? = null"))
         assertTrue(detail.contains("cover: SettingsBackupMotionRect? = null"))
 

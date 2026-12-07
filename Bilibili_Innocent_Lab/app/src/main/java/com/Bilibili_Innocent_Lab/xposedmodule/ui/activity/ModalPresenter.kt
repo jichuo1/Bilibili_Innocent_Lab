@@ -326,10 +326,13 @@ internal object ModalPresenter {
         morphAnchor: View? = null,
         morphAnchorBounds: SettingsBackupMotionRect? = null,
         coverBounds: SettingsBackupMotionRect? = null,
+        recoilAnchor: View? = null,
         installScrollStretch: ((View) -> View?)? = null
     ) {
         activity.clearPreparedElasticInteractions()
         morphAnchor?.let(LumenRecoil::cancel)
+        recoilAnchor?.takeIf { it !== morphAnchor }?.let(LumenRecoil::cancel)
+        val effectiveRecoilAnchor = morphAnchor ?: recoilAnchor
         container.tag = ElasticInteractionController.CONTAINER_TAG
         val density = activity.resources.displayMetrics.density
         val scrim = createScrimView(activity, activity.monetColors)
@@ -403,7 +406,7 @@ internal object ModalPresenter {
         dialog.setCanceledOnTouchOutside(false)
         val decelerate = LumenEasing.emphasizedDecelerate()
         val pendingClose = AtomicReference<(() -> Unit)?>(null)
-        val coveredParent = if (cover != null) generateSequence(morphAnchor) { it.parent as? View }
+        val coveredParent = if (cover != null) generateSequence(effectiveRecoilAnchor) { it.parent as? View }
             .filterIsInstance<ModalCardRoot>().firstOrNull() else null
         val parentAlpha = coveredParent?.alpha ?: 1f
         val lastMorphGeometry = AtomicReference<IconAnchoredMotionGeometry?>(null)
@@ -416,9 +419,9 @@ internal object ModalPresenter {
                     root.addView(title, NativeFrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
                 }
         }
-        val returnRecoil = if (morphLayer != null && morphAnchor != null) {
+        val returnRecoil = if (morphLayer != null && effectiveRecoilAnchor != null) {
             ModalReturnRecoil(
-                anchor = morphAnchor,
+                anchor = effectiveRecoilAnchor,
                 titleView = titleView.takeIf { titleMotion != null },
                 titleMotion = titleMotion,
                 isAlive = {
@@ -812,6 +815,8 @@ internal fun MainActivity.createModalContainer(): NativeLinearLayout {
     return BoundedModalContainer(this, adaptiveModalMaxWidthPx()).apply {
         orientation = NativeLinearLayout.VERTICAL
         minimumWidth = (292 * density).toInt()
+        clipChildren = false
+        clipToPadding = false
         setPadding(
             (24 * density).toInt(),
             (26 * density).toInt(),
@@ -835,10 +840,11 @@ internal fun MainActivity.presentModalDialog(
     onBackDismiss: () -> Unit = {},
     morphAnchorBounds: SettingsBackupMotionRect? = null,
     coverBounds: SettingsBackupMotionRect? = null,
-    onDismissed: (() -> Unit)? = null
+    onDismissed: (() -> Unit)? = null,
+    recoilAnchor: View? = null
 ) = presentSizedModalDialog(
     dialog, container, null, morphAnchor, anchorStyle,
-    onExpanded, onBackDismiss, morphAnchorBounds, coverBounds, onDismissed
+    onExpanded, onBackDismiss, morphAnchorBounds, coverBounds, onDismissed, recoilAnchor
 )
 
 // 气泡 margin 与锚点均为物理窗口坐标，LEFT 不可替换成会再镜像一次的 START。
@@ -853,10 +859,13 @@ internal fun MainActivity.presentSizedModalDialog(
     onBackDismiss: () -> Unit = {},
     morphAnchorBounds: SettingsBackupMotionRect? = null,
     coverBounds: SettingsBackupMotionRect? = null,
-    onDismissed: (() -> Unit)? = null
+    onDismissed: (() -> Unit)? = null,
+    recoilAnchor: View? = null
 ) {
     clearModalElasticInteractions()
     morphAnchor?.let(LumenRecoil::cancel)
+    recoilAnchor?.takeIf { it !== morphAnchor }?.let(LumenRecoil::cancel)
+    val effectiveRecoilAnchor = morphAnchor ?: recoilAnchor
     container.tag = ElasticInteractionController.CONTAINER_TAG
     val coveredParent = activeConfirmDialog?.takeIf {
         it.isShowing && coverBounds?.isValid == true && anchorStyle == MainActivity.AnchorStyle.CONTAINER
@@ -1065,9 +1074,9 @@ internal fun MainActivity.presentSizedModalDialog(
                 )
             }
     } else null
-    val returnRecoil = if ((bubbleLayer != null || morphLayer != null) && morphAnchor != null) {
+    val returnRecoil = if ((bubbleLayer != null || morphLayer != null) && effectiveRecoilAnchor != null) {
         ModalReturnRecoil(
-            anchor = morphAnchor,
+            anchor = effectiveRecoilAnchor,
             titleView = titleView.takeIf { titleMotion != null },
             titleMotion = titleMotion,
             isAlive = {
@@ -1607,11 +1616,24 @@ private class ModalReturnRecoil(
             titleTravelY = if (hasTitle) titleTravelY else 0f,
             hasTitle = hasTitle
         )
-        val created = LumenRecoil.start(source, landing, onPositionChanged = { onPositionChanged() }) ?: return null
+        val created = LumenRecoil.start(source, landing, onPositionChanged = { view ->
+            invalidateRecoilSubtree(view)
+            onPositionChanged()
+        }) ?: return null
         created.pressTextsIn(source)
         titleMotionRef?.get()?.let(created::follow)
         session = created
         return created
+    }
+
+    private fun invalidateRecoilSubtree(view: View) {
+        view.invalidate()
+        if (view is ViewGroup) {
+            for (index in 0 until view.childCount) {
+                val child = view.getChildAt(index)
+                if (child.visibility == View.VISIBLE) invalidateRecoilSubtree(child)
+            }
+        }
     }
 
     private fun resetMomentum(left: Float, top: Float, right: Float, bottom: Float, now: Long) {

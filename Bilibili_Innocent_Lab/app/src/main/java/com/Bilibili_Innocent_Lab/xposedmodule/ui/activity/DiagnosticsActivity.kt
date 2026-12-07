@@ -3,6 +3,8 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.ui.activity
 
 import com.lumen.coacervation.engine.motion.morph.ContainerMorphController
+import com.lumen.coacervation.engine.motion.morph.ContainerMorphLauncher
+import com.lumen.coacervation.engine.motion.morph.ContainerMorphOrigin
 
 import android.annotation.SuppressLint
 import android.content.Context
@@ -177,7 +179,6 @@ class DiagnosticsActivity : SkinnedActivity(),
     private lateinit var motionHost: SettingsBackupMotionHost
     private var insetsRegistration: Registration? = null
     private var toolbarTitleView: TextView? = null
-    private var launchOrigin: DiagnosticsTransitionOrigin? = null
     private var allowLaunchOriginForExit = true
     private lateinit var motionController: ContainerMorphController
     private var pickerOpen = false
@@ -240,6 +241,7 @@ class DiagnosticsActivity : SkinnedActivity(),
                 diagnosticsSnapshot = latestPluginDiagnostics,
                 includeCatalogNetworkRefresh = true
             )
+            ContainerMorphLauncher.clear(PluginManagerActivity::class.java, null)
             startActivity(PluginManagerActivity.openIntent(this@DiagnosticsActivity, highlightPluginId))
         }
 
@@ -328,7 +330,7 @@ class DiagnosticsActivity : SkinnedActivity(),
         prepareSkinSession()
         morphDelegate.suppressSystemTransitions()
         window.decorView.setBackgroundColor(Color.TRANSPARENT)
-        launchOrigin = DiagnosticsTransitionOrigin.from(intent)
+        val launchOrigin = ContainerMorphOrigin.from(intent)
         allowLaunchOriginForExit = savedInstanceState == null
         pendingRestoreScrollY = savedInstanceState?.getInt(KEY_SCROLL_Y, 0)?.coerceAtLeast(0) ?: 0
         if (intent?.getBooleanExtra(EXTRA_OPEN_PLUGIN_MANAGER, false) == true) {
@@ -373,14 +375,13 @@ class DiagnosticsActivity : SkinnedActivity(),
             host = motionHost,
             notifyPositionChanged = ::notifyPreparedSkinPositionChanged,
             destination = DiagnosticsActivity::class.java,
-            launchOrigin = null,
+            launchOrigin = launchOrigin,
             allowLaunchOriginForExit = allowLaunchOriginForExit,
             destinationTitle = { toolbarTitleView },
+            collapsedCornerRadiusDp = DiagnosticsEntryVisualSpec.CORNER_RADIUS_DP,
             isBusinessBlocked = { exportRunning || pickerOpen || activeDialog != null },
             onMotionStarted = ::onMotionStarted,
-            onExpanded = ::onMotionExpanded,
-            resolveGeometry = { resolveMotionGeometry(it) },
-            hasLaunchOrigin = { launchOrigin != null || DiagnosticsTransitionOriginRegistry.snapshot() != null }
+            onExpanded = ::onMotionExpanded
         )
         morphDelegate.applyPredictiveBack(
             prefs().getBoolean(HookEntry.PREF_PREDICTIVE_BACK_ENABLED, false)
@@ -471,48 +472,6 @@ class DiagnosticsActivity : SkinnedActivity(),
         maybeHandlePendingPluginManagerRequest()
     }
 
-    private fun resolveMotionGeometry(
-        preferLiveOrigin: Boolean = false
-    ): SettingsBackupMotionGeometry? {
-        val origin = morphDelegate.selectOrigin(
-            motionHost = motionHost,
-            preferLiveOrigin = preferLiveOrigin,
-            allowLaunchOriginForExit = allowLaunchOriginForExit,
-            launchOrigin = launchOrigin,
-            liveSnapshot = { DiagnosticsTransitionOriginRegistry.snapshot(allowHidden = it) },
-            matchesDisplay = { candidate, display, _, _, _ ->
-                candidate.displayId == display.displayId &&
-                    candidate.displayRotation == display.rotation
-            }
-        ) ?: return null
-
-        val hostLocation = IntArray(2)
-        motionHost.getLocationOnScreen(hostLocation)
-        val mappedOrigin = DiagnosticsTransitionCoordinateMapper.map(
-            origin = origin,
-            destinationWindowWidth = motionHost.width,
-            destinationWindowHeight = motionHost.height,
-            destinationWindowLeftOnScreen = hostLocation[0].toFloat(),
-            destinationWindowTopOnScreen = hostLocation[1].toFloat(),
-            tolerancePx = 4.dp.toFloat()
-        ) ?: return null
-        val destinationTitle = toolbarTitleView ?: return null
-        if (destinationTitle.width <= 0 || destinationTitle.height <= 0) return null
-        val expandedTitleBounds = destinationTitle.boundsWithin(motionHost) ?: return null
-        return morphDelegate.buildGeometry(
-            motionHost = motionHost,
-            collapsedBounds = mappedOrigin.entryBounds,
-            collapsedTitleBounds = mappedOrigin.titleBounds,
-            expandedTitleBounds = expandedTitleBounds,
-            collapsedTitleTextSizePx = origin.titleTextSizePx,
-            destinationTitle = destinationTitle,
-            collapsedLineCount = origin.titleLineCount,
-            collapsedLayoutDirection = origin.titleLayoutDirection,
-            collapsedCornerRadiusDp = DiagnosticsEntryVisualSpec.CORNER_RADIUS_DP,
-            contentTravelDp = CONTENT_TRAVEL_DP
-        )
-    }
-
     private fun installPageStretch() {
         morphDelegate.installStretch(stretchScrollTarget) { target ->
             installPreparedLiquidStretch(target) {
@@ -548,6 +507,8 @@ class DiagnosticsActivity : SkinnedActivity(),
     private fun buildRoot(): View {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
         }
         val toolbar = buildToolbar()
         root.addView(toolbar, linearMatch(height = 60.dp))
@@ -560,6 +521,8 @@ class DiagnosticsActivity : SkinnedActivity(),
         scrollView = scroll
         content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
         }
         scroll.addView(content, ViewGroup.LayoutParams(matchParent, wrapContent))
         root.addView(scroll, LinearLayout.LayoutParams(matchParent, 0, 1f))
@@ -587,6 +550,8 @@ class DiagnosticsActivity : SkinnedActivity(),
 
     private fun buildToolbar(): View = LinearLayout(this).apply {
         gravity = Gravity.CENTER_VERTICAL
+        clipChildren = false
+        clipToPadding = false
         setPadding(10.dp, 0, 8.dp, 0)
         addView(actionButton("‹", getString(R.string.diagnostics_title)) {
             onBackPressedDispatcher.onBackPressed()
@@ -605,7 +570,7 @@ class DiagnosticsActivity : SkinnedActivity(),
         }
         addView(refreshButton, LinearLayout.LayoutParams(wrapContent, 44.dp))
         exportButton = actionButton(getString(R.string.diagnostics_export), getString(R.string.diagnostics_export)) {
-            showExportPreview()
+            showExportPreview(anchor = it)
         }.apply { isEnabled = false }
         addView(exportButton, LinearLayout.LayoutParams(wrapContent, 44.dp))
     }
@@ -774,7 +739,7 @@ class DiagnosticsActivity : SkinnedActivity(),
                 addView(titleText(getString(R.string.npatch_support_title)), linearMatch())
                 addView(bodyText(getString(R.string.npatch_support_description)), linearMatch())
                 addView(actionButtonRow(actionButton(getString(R.string.npatch_support_export), getString(R.string.npatch_support_export)) {
-                    if (!exportRunning && !pickerOpen) showExportPreview(supportBundle = true)
+                    if (!exportRunning && !pickerOpen) showExportPreview(supportBundle = true, anchor = it)
                 }.apply {
                     supportExportButton = this
                     isEnabled = !exportRunning
@@ -1282,7 +1247,7 @@ class DiagnosticsActivity : SkinnedActivity(),
 
     // Dialog Window 自己消费返回并播放统一退场；底层 Activity 的 predictive back 仍保持 BLOCKED。
     @SuppressLint("GestureBackNavigation")
-    private fun showExportPreview(supportBundle: Boolean = false) {
+    private fun showExportPreview(supportBundle: Boolean = false, anchor: View? = null) {
         if (currentSnapshot == null || viewModel.exportState.value is DiagnosticsExportState.Running) return
         activeDialog?.dismiss()
         val density = resources.displayMetrics.density
@@ -1293,6 +1258,8 @@ class DiagnosticsActivity : SkinnedActivity(),
         ).apply {
             orientation = LinearLayout.VERTICAL
             minimumWidth = (292 * density).toInt()
+            clipChildren = false
+            clipToPadding = false
             setPadding(
                 (24 * density).toInt(),
                 (26 * density).toInt(),
@@ -1333,6 +1300,8 @@ class DiagnosticsActivity : SkinnedActivity(),
         val buttonRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            clipChildren = false
+            clipToPadding = false
         }
         buttonRow.addView(
             modalButton(
@@ -1375,6 +1344,7 @@ class DiagnosticsActivity : SkinnedActivity(),
             onRequestDismiss = {
                 dismissExportPreviewDialog(dialog, container)
             },
+            morphAnchor = anchor,
             installScrollStretch = { target ->
                 installPreparedLiquidStretch(target) {
                     dialog.isShowing && !isFinishing && !isDestroyed
@@ -1434,13 +1404,16 @@ class DiagnosticsActivity : SkinnedActivity(),
         dialog: Dialog,
         container: View,
         afterDismiss: () -> Unit = {}
-    ) = ModalPresenter.dismissCentered(
-        dialog = dialog,
-        container = container,
-        notifyPositionChanged = ::notifyPreparedSkinPositionChanged,
-        guardState = true,
-        afterDismiss = afterDismiss
-    )
+    ) {
+        if (ModalPresenter.tryDismissAnchored(dialog, afterDismiss = afterDismiss)) return
+        ModalPresenter.dismissCentered(
+            dialog = dialog,
+            container = container,
+            notifyPositionChanged = ::notifyPreparedSkinPositionChanged,
+            guardState = true,
+            afterDismiss = afterDismiss
+        )
+    }
 
     private fun launchDiagnosticsExportPicker(supportBundle: Boolean = false) {
         val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
@@ -1504,11 +1477,15 @@ class DiagnosticsActivity : SkinnedActivity(),
 
     private fun actionButtonRow(button: View) = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
+        clipChildren = false
+        clipToPadding = false
         addView(button, linearWrap())
     }
 
     private fun card(padding: Int = 16.dp) = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
+        clipChildren = false
+        clipToPadding = false
         setPadding(padding, padding, padding, padding)
         background = skinCardBackground(monetColors.surfaceVariant)
         if (padding > 0) enablePassiveElasticCard(this, 15f)

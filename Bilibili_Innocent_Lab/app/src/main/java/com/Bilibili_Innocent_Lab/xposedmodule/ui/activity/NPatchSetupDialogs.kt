@@ -51,7 +51,8 @@ private fun MainActivity.showNPatchSetupPage(
     stack: MutableList<NPatchSetupLayer>,
     origin: SettingsBackupMotionRect? = null,
     cover: SettingsBackupMotionRect? = null,
-    onStackEmpty: () -> Unit
+    onStackEmpty: () -> Unit,
+    recoilAnchor: View? = null
 ) {
     val page = step.coerceIn(0, 2)
     val policy = NoRootSetupPolicy.forChannel(HostConfigChannels.read(this))
@@ -152,7 +153,7 @@ private fun MainActivity.showNPatchSetupPage(
     if (page == 2) {
         if (!blocked) action(R.string.npatch_setup_restart, filled = true) { source ->
             val (from, over) = coverFrom(source)
-            showRestartConfirmDialog(origin = from, cover = over)
+            showRestartConfirmDialog(origin = from, cover = over, recoilAnchor = source)
         }
         action(R.string.npatch_setup_diagnostics) { launchDiagnostics() }
     }
@@ -163,21 +164,29 @@ private fun MainActivity.showNPatchSetupPage(
     action(if (page == 2) R.string.npatch_setup_done else R.string.npatch_setup_next) { source ->
         if (page < 2) {
             val (from, over) = coverFrom(source)
-            showNPatchSetupPage(page + 1, null, stack, from, over, onStackEmpty)
+            showNPatchSetupPage(page + 1, null, stack, from, over, onStackEmpty, recoilAnchor = source)
         } else closeAll()
     }
     val layer = NPatchSetupLayer(dialog, container, ::refresh)
     stack += layer
-    presentModalDialog(dialog, container, anchor, morphAnchorBounds = origin, coverBounds = cover, onDismissed = {
-        stack.remove(layer)
-        if (stack.isEmpty()) onStackEmpty()
-        else window.decorView.post {
-            // 被别的面板硬关（不是自己收起露出下一页）时，下面那几页不能孤零零留在新面板后面。
-            val active = activeConfirmDialog
-            if (stack.none { it.dialog === active } && active?.isShowing == true &&
-                active !== below?.dialog) {
-                stack.toList().forEach { if (it.dialog.isShowing) dismissWithAnimation(it.dialog, it.container) {} }
-            } else below?.takeIf { it.dialog.isShowing }?.refresh?.invoke()
-        }
-    })
+    presentModalDialog(
+        dialog,
+        container,
+        anchor,
+        morphAnchorBounds = origin,
+        coverBounds = cover,
+        onDismissed = {
+            stack.remove(layer)
+            if (stack.isEmpty()) onStackEmpty()
+            else window.decorView.post {
+                // 被别的面板硬关（不是自己收起露出下一页）时，下面那几页不能孤零零留在新面板后面。
+                val active = activeConfirmDialog
+                if (stack.none { it.dialog === active } && active?.isShowing == true &&
+                    active !== below?.dialog) {
+                    stack.toList().forEach { if (it.dialog.isShowing) dismissWithAnimation(it.dialog, it.container) {} }
+                } else below?.takeIf { it.dialog.isShowing }?.refresh?.invoke()
+            }
+        },
+        recoilAnchor = recoilAnchor
+    )
 }

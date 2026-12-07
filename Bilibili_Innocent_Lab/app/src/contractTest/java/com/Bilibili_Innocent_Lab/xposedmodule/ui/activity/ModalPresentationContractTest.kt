@@ -76,7 +76,7 @@ class ModalPresentationContractTest {
         val channel = SettingsUiSource.function("showUpdateChannelDialog")
         assertTrue(channel.contains("NativeLinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)"))
         assertTrue(channel.contains("createPanelCloseButton { dismissWithAnimation(dialog, container) {} }"))
-        assertTrue(channel.contains("presentModalDialog(dialog, container, morphAnchorBounds = origin, coverBounds = cover)"))
+        assertTrue(channel.contains("presentModalDialog(dialog, container, morphAnchorBounds = origin, coverBounds = cover, recoilAnchor = recoilAnchor)"))
 
         val scrim = presenter.after("internal fun scrimColor(").before("internal fun createScrimView(")
         assertTrue(scrim.contains("SettingsModalScrim.color(monetColors.surface, monetColors.background)"))

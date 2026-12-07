@@ -37,7 +37,7 @@ import com.bilab.plugin.api.model.PluginPermission
 import com.lumen.coacervation.engine.liquid.LiquidStaticBackdropHost
 import com.lumen.coacervation.engine.motion.morph.ContainerMorphController
 import com.lumen.coacervation.engine.motion.morph.ContainerMorphLauncher
-import com.lumen.coacervation.engine.motion.morph.toTextBounds
+import com.lumen.coacervation.engine.motion.morph.ContainerMorphOrigin
 import io.github.jichuo1.meguviz.android.runtime.core.Registration
 import java.lang.ref.WeakReference
 
@@ -49,12 +49,8 @@ class PluginPermissionCenterActivity : SkinnedActivity(),
         private const val KEY_PERMISSION_CENTER = "plugin_permission_center"
         private const val CONTENT_TRAVEL_DP = 24f
 
-        internal fun openIntent(
-            context: Context,
-            origin: PluginManagerTransitionOrigin? = null
-        ): Intent = Intent(context, classOf<PluginPermissionCenterActivity>()).apply {
-            origin?.putInto(this)
-        }
+        internal fun openIntent(context: Context): Intent =
+            Intent(context, classOf<PluginPermissionCenterActivity>())
     }
 
     private val morphDelegate by lazy(LazyThreadSafetyMode.NONE) {
@@ -69,7 +65,6 @@ class PluginPermissionCenterActivity : SkinnedActivity(),
     private var toolbarTitleView: TextView? = null
     private var insetsRegistration: Registration? = null
 
-    private var launchOrigin: PluginManagerTransitionOrigin? = null
     private var allowLaunchOriginForExit = true
     private var activeDialog: Dialog? = null
     private var diagnosticsQueryGen = 0L
@@ -129,7 +124,7 @@ class PluginPermissionCenterActivity : SkinnedActivity(),
         morphDelegate.suppressSystemTransitions()
         window.decorView.setBackgroundColor(Color.TRANSPARENT)
 
-        launchOrigin = PluginManagerTransitionOrigin.from(intent)
+        val launchOrigin = ContainerMorphOrigin.from(intent)
         allowLaunchOriginForExit = savedInstanceState == null
         val savedCenterState = savedInstanceState?.getBundle(KEY_PERMISSION_CENTER)
         val rootTitle = getString(R.string.plugin_permission_center_title)
@@ -154,16 +149,13 @@ class PluginPermissionCenterActivity : SkinnedActivity(),
             host = motionHost,
             notifyPositionChanged = ::notifyPreparedSkinPositionChanged,
             destination = PluginPermissionCenterActivity::class.java,
-            launchOrigin = null,
+            launchOrigin = launchOrigin,
             allowLaunchOriginForExit = allowLaunchOriginForExit,
             destinationTitle = { toolbarTitleView },
+            collapsedCornerRadiusDp = 15f,
             isBusinessBlocked = { activeDialog != null },
             onMotionStarted = ::onMotionStarted,
-            onExpanded = ::onMotionExpanded,
-            resolveGeometry = { resolveMotionGeometry(it) },
-            hasLaunchOrigin = {
-                launchOrigin != null || PluginPermissionCenterTransitionOriginRegistry.snapshot() != null
-            }
+            onExpanded = ::onMotionExpanded
         )
 
         val root = buildRoot(rootTitle, savedCenterState)
@@ -405,48 +397,6 @@ class PluginPermissionCenterActivity : SkinnedActivity(),
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
             marginEnd = dp(8)
         })
-    }
-
-    private fun resolveMotionGeometry(
-        preferLiveOrigin: Boolean = false
-    ): SettingsBackupMotionGeometry? {
-        val origin = morphDelegate.selectOrigin(
-            motionHost = motionHost,
-            preferLiveOrigin = preferLiveOrigin,
-            allowLaunchOriginForExit = allowLaunchOriginForExit,
-            launchOrigin = launchOrigin,
-            liveSnapshot = { PluginPermissionCenterTransitionOriginRegistry.snapshot(allowHidden = it) },
-            matchesDisplay = { candidate, display, _, _, _ ->
-                candidate.displayId == display.displayId &&
-                    candidate.displayRotation == display.rotation
-            }
-        ) ?: return null
-
-        val hostLocation = IntArray(2)
-        motionHost.getLocationOnScreen(hostLocation)
-        val mappedOrigin = PluginManagerTransitionCoordinateMapper.map(
-            origin = origin,
-            destinationWindowWidth = motionHost.width,
-            destinationWindowHeight = motionHost.height,
-            destinationWindowLeftOnScreen = hostLocation[0].toFloat(),
-            destinationWindowTopOnScreen = hostLocation[1].toFloat(),
-            tolerancePx = dp(4).toFloat()
-        ) ?: return null
-        val destinationTitle = toolbarTitleView ?: return null
-        if (destinationTitle.width <= 0 || destinationTitle.height <= 0) return null
-        val expandedTitleBounds = destinationTitle.boundsWithin(motionHost)?.toTextBounds(destinationTitle) ?: return null
-        return morphDelegate.buildGeometry(
-            motionHost = motionHost,
-            collapsedBounds = mappedOrigin.entryBounds,
-            collapsedTitleBounds = mappedOrigin.titleBounds,
-            expandedTitleBounds = expandedTitleBounds,
-            collapsedTitleTextSizePx = origin.titleTextSizePx,
-            destinationTitle = destinationTitle,
-            collapsedLineCount = origin.titleLineCount,
-            collapsedLayoutDirection = origin.titleLayoutDirection,
-            collapsedCornerRadiusDp = 15f,
-            contentTravelDp = CONTENT_TRAVEL_DP
-        )
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()

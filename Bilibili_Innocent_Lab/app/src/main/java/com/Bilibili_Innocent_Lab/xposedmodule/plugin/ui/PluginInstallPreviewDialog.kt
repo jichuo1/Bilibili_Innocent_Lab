@@ -100,6 +100,7 @@ internal object PluginInstallPreviewDialog {
         sourceLabel: String,
         onDecision: (PluginInstallUserDecision, allowIdentityMigration: Boolean) -> Unit,
         onCancel: () -> Unit,
+        anchor: View? = null,
         coverBounds: SettingsBackupMotionRect? = null
     ) {
         val activity = host.activity
@@ -463,6 +464,7 @@ internal object PluginInstallPreviewDialog {
         host.presentModal(
             dialog = dialog,
             container = container,
+            anchor = anchor,
             coverBounds = coverBounds,
             onDismissCleanup = {
                 if (host.currentActiveDialog() === dialog) {

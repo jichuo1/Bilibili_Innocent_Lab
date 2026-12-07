@@ -58,6 +58,8 @@ internal fun MainActivity.settingsBackupEntryCard(scope: LinearSettingsScope) = 
         init = {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            clipChildren = false
+            clipToPadding = false
             background = skinCardBackground(monetColors.surfaceVariant)
             foreground = selfRippleBackground(15f)
             updatePadding(horizontal = 15.dp, vertical = 14.dp)
@@ -100,15 +102,6 @@ internal fun MainActivity.settingsBackupEntryCard(scope: LinearSettingsScope) = 
                 textColor = colorResource(R.color.colorTextGray)
                 textSize = 15f
                 setTypeface(typeface, Typeface.BOLD)
-                post {
-                    val card = settingsBackupEntryView ?: return@post
-                    val sourceWindow = findViewById<View>(Android_R.id.content)
-                    SettingsBackupTransitionOriginRegistry.register(
-                        card,
-                        this,
-                        sourceWindow
-                    )
-                }
             }
             textView(key = "SettingsCardSections:114",
                 lparams = params(widthMatchParent = true) {
@@ -140,6 +133,8 @@ internal fun MainActivity.pluginManagerEntryCard(scope: LinearSettingsScope) = w
         init = {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            clipChildren = false
+            clipToPadding = false
             background = skinCardBackground(monetColors.surfaceVariant)
             foreground = selfRippleBackground(15f)
             updatePadding(horizontal = 15.dp, vertical = 14.dp)
@@ -182,15 +177,6 @@ internal fun MainActivity.pluginManagerEntryCard(scope: LinearSettingsScope) = w
                 textColor = colorResource(R.color.colorTextGray)
                 textSize = 15f
                 setTypeface(typeface, Typeface.BOLD)
-                post {
-                    val card = pluginManagerEntryView ?: return@post
-                    val sourceWindow = findViewById<View>(Android_R.id.content)
-                    PluginManagerTransitionOriginRegistry.register(
-                        card,
-                        this,
-                        sourceWindow
-                    )
-                }
             }
             textView(key = "SettingsCardSections:plugin-summary",
                 lparams = params(widthMatchParent = true) {
