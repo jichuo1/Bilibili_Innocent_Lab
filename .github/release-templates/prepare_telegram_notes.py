@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import re
 import subprocess
 from pathlib import Path
@@ -16,6 +17,21 @@ from telegram_delivery_state import previous_commit
 
 MAX_NOTES_BYTES = 256 * 1024
 EMBEDDED_TAG = re.compile(r"v\d+\.\d+\.\d+-embedded\.[1-9]\d*")
+
+
+class EmbeddedNotesError(ValueError):
+    """Embedded AI note failure carrying diagnostics so CI can still publish the report without writing notes."""
+
+    def __init__(self, message: str, result: release_notes.GenerationResult) -> None:
+        super().__init__(message)
+        self.result = result
+
+
+def _embedded_failure(message: str, result: release_notes.GenerationResult) -> EmbeddedNotesError:
+    result.source = "失败"
+    result.warnings.append(message)
+    result.changelog = "（未生成公告：本次拒绝发布，不回退提交档案。）\n"
+    return EmbeddedNotesError(message, result)
 
 
 def validate_identity(repo: Path, tag: str, commit: str, before: str) -> None:
@@ -87,7 +103,7 @@ def generate_announcement(repo: Path, tag: str, commit: str, before: str = "", *
         result.warnings.extend(problems)
     if not slots:
         if embedded:
-            raise ValueError("Embedded AI 总结未配置可用模型，请检查 RELEASE_NOTES_LLM_<N>_API_KEY 及槽位配置。")
+            raise _embedded_failure("Embedded AI 总结未配置可用模型，请检查 RELEASE_NOTES_LLM_<N>_API_KEY 及槽位配置。", result)
         result.warnings.append("未配置任何 RELEASE_NOTES_LLM_<N>_API_KEY，使用完整提交记录。")
         return result
     config = config if config is not None else load_config(release_notes.TEMPLATES_DIR)
@@ -97,7 +113,7 @@ def generate_announcement(repo: Path, tag: str, commit: str, before: str = "", *
     outcome = release_notes.generate_with_llm(context, config, slots, result.log, result.warnings)
     if outcome is None:
         if embedded:
-            raise ValueError("Embedded AI 总结生成失败或未通过完整覆盖校验，拒绝发布，不回退提交档案。")
+            raise _embedded_failure("Embedded AI 总结生成失败或未通过完整覆盖校验，拒绝发布，不回退提交档案。", result)
         result.warnings.append("AI 总结未通过完整覆盖校验，已回退整个范围的完整提交记录。")
         return result
     notes, source = outcome
@@ -117,7 +133,7 @@ def generate_announcement(repo: Path, tag: str, commit: str, before: str = "", *
                         + "\n\n完整提交记录\n" + archive)
     if len(announcement.encode("utf-8")) > MAX_NOTES_BYTES:
         if embedded:
-            raise ValueError("Embedded AI 摘要超出公告预算，拒绝发布，不回退提交档案。")
+            raise _embedded_failure("Embedded AI 摘要超出公告预算，拒绝发布，不回退提交档案。", result)
         result.warnings.append("AI 摘要追加后超出公告预算，保留完整提交记录，不截断任何提交。")
         return result
     result.changelog = announcement
@@ -139,6 +155,17 @@ def resolve_baseline(tag: str, confirmed: str, manual: str = "") -> str:
     return manual.lower()
 
 
+def _write_report(result: release_notes.GenerationResult, report_channel: str, tag: str,
+                  report_output: Path | None, summary: Path | None) -> None:
+    report = release_notes.render_report(result, report_channel, tag)
+    if report_output:
+        report_output.parent.mkdir(parents=True, exist_ok=True)
+        report_output.write_text(report, encoding="utf-8", newline="\n")
+    if summary:
+        with summary.open("a", encoding="utf-8", newline="\n") as output:
+            output.write(report)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo-root", required=True, type=Path)
@@ -152,18 +179,17 @@ def main() -> None:
     parser.add_argument("--baseline-commit", default="",
                         help="Manual Embedded dispatch only: source of the last post when no delivery is confirmed")
     args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, format="[release-notes] %(message)s")
     before = resolve_baseline(args.tag, previous_commit(args.channel), args.baseline_commit.strip())
-    result = generate_announcement(args.repo_root, args.tag, args.commit, before, use_llm=not args.no_llm)
+    report_channel = "embedded" if EMBEDDED_TAG.fullmatch(args.tag) else "canary"
+    try:
+        result = generate_announcement(args.repo_root, args.tag, args.commit, before, use_llm=not args.no_llm)
+    except EmbeddedNotesError as error:
+        _write_report(error.result, report_channel, args.tag, args.report_output, args.summary)
+        raise
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(result.changelog, encoding="utf-8", newline="\n")
-    report_channel = "embedded" if EMBEDDED_TAG.fullmatch(args.tag) else "canary"
-    report = release_notes.render_report(result, report_channel, args.tag)
-    if args.report_output:
-        args.report_output.parent.mkdir(parents=True, exist_ok=True)
-        args.report_output.write_text(report, encoding="utf-8", newline="\n")
-    if args.summary:
-        with args.summary.open("a", encoding="utf-8", newline="\n") as output:
-            output.write(report)
+    _write_report(result, report_channel, args.tag, args.report_output, args.summary)
     label = "Embedded AI summary" if report_channel == "embedded" else "complete Telegram announcement"
     print(f"Prepared {label} from {before or 'the first commit'} to {args.commit}; source: {result.source}")
 

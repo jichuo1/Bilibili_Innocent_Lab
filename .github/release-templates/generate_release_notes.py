@@ -33,7 +33,7 @@ MAX_GROUP_CHARS = 16
 MAX_SENTENCE_CHARS = 80
 MAX_SUMMARY_SENTENCES = 5
 GENERATION_ATTEMPTS = 3
-COMMIT_BATCH_SIZE = 40
+COMMIT_BATCH_SIZE = 20
 SENTENCE_SPLIT = re.compile(r"(?<=[。！？!?])")
 
 OUTPUT_SCHEMA = {
@@ -112,7 +112,7 @@ def style_section(config: dict) -> str:
     )
     return f"""文风：
 A. 使用正式书面语，措辞可以带适度的宣传感（如「全面焕新」「进一步优化」「显著提升」），
-   但陈述的事实不能超出证据；不用感叹号，不称呼「你」「您」，不用口语和网络用语。
+   但陈述的事实不能超出证据；不用感叹号，不称呼「你」「您」（引号内原样引用界面文案除外），不用口语和网络用语。
 B. summary 一句聚焦一个方面，按「视觉与交互 → 性能 → 修复 → 新增」的顺序，没有的方面略过；
    第一句点出本版最核心的变化及其效果，可以用「得益于……，……」的句式。
 C. summary 只做概括，可以用「诸多」「部分」「整体」等概括词，不列设置项名称和数字细节，细节交给 items；
@@ -223,8 +223,9 @@ def _resolve_sha(short: str, full_shas: set[str]) -> str | None:
 _CJK = r"[\u3400-\u4dbf\u4e00-\u9fff]"
 _CJK_THEN_LATIN = re.compile(rf"({_CJK})([A-Za-z0-9])")
 _LATIN_THEN_CJK = re.compile(rf"([A-Za-z0-9%])({_CJK})")
-# 维护者文风：不感叹、不直接称呼读者。出现即要求模型重写。
+# 维护者文风：不感叹、不直接称呼读者。出现即要求模型重写；引号内原样引用证据里的界面文案除外。
 _STYLE_VIOLATIONS = ((re.compile(r"[!！]"), "感叹号"), (re.compile(r"[你您]"), "「你/您」称呼"))
+_QUOTED_UI_TEXT = re.compile(r"「[^「」]{1,40}」|“[^“”]{1,40}”")
 
 
 def space_cjk_latin(text: str) -> str:
@@ -232,8 +233,23 @@ def space_cjk_latin(text: str) -> str:
     return _LATIN_THEN_CJK.sub(r"\1 \2", _CJK_THEN_LATIN.sub(r"\1 \2", text))
 
 
-def style_violations(text: str) -> list[str]:
-    return [label for pattern, label in _STYLE_VIOLATIONS if pattern.search(text)]
+def _strip_evidence_quotes(text: str, evidence: str = "") -> str:
+    if not evidence:
+        return text
+    spaced_evidence = space_cjk_latin(evidence)
+
+    def replace_quoted(match: re.Match[str]) -> str:
+        inner = match.group(0)[1:-1].strip()
+        if inner and (inner in evidence or inner in spaced_evidence):
+            return ""
+        return match.group(0)
+
+    return _QUOTED_UI_TEXT.sub(replace_quoted, text)
+
+
+def style_violations(text: str, evidence: str = "") -> list[str]:
+    checked = _strip_evidence_quotes(text, evidence)
+    return [label for pattern, label in _STYLE_VIOLATIONS if pattern.search(checked)]
 
 
 def sentences(text: str) -> list[str]:
@@ -249,6 +265,7 @@ def validate_notes(
     full_shas = context.commit_shas()
     forbidden = config.get("forbidden_terms", [])
     max_items = int(config.get("max_items", 100))
+    evidence = "\n".join([*(body for _, body in context.sections), *(info.subject for info in context.commits)])
     if set(payload) != {"summary", "items", "maintenance"}:
         errors.append("顶层字段必须且只能是 summary/items/maintenance")
 
@@ -277,7 +294,7 @@ def validate_notes(
     hits = _forbidden_hits(" ".join(summary), forbidden)
     if hits:
         errors.append(f"summary 含有内部术语：{'、'.join(hits)}")
-    violations = style_violations("".join(summary))
+    violations = style_violations("".join(summary), evidence)
     if violations:
         errors.append(f"summary 不符合文风，出现了{'、'.join(violations)}")
 
@@ -312,7 +329,7 @@ def validate_notes(
         hits = _forbidden_hits(f"{group} {text}", forbidden)
         if hits:
             errors.append(f"{where} 含有内部术语 {'、'.join(hits)}：{text[:30]}…")
-        violations = style_violations(f"{group}{text}")
+        violations = style_violations(f"{group}{text}", evidence)
         if violations:
             errors.append(f"{where} 不符合文风，出现了{'、'.join(violations)}：{text[:30]}…")
         if text in seen_texts:
@@ -454,6 +471,12 @@ def _record_validation_failure(log: list[str], phase: str, errors: list[str]) ->
     LOGGER.info("%s：%s", phase, "；".join(reasons))
 
 
+def _reasoning_slot(slot: llm_providers.ProviderSlot, effort: str = "high") -> llm_providers.ProviderSlot:
+    if slot.base_url.rstrip("/") == "https://api.river.ai/v1" and slot.model.startswith("deepseek-ai/"):
+        return replace(slot, extra_body={**slot.extra_body, "reasoning_effort": effort})
+    return slot
+
+
 def _generate_batch(
     context: ReleaseContext, config: dict, slots: list[llm_providers.ProviderSlot], log: list[str], warnings: list[str],
     session: llm_providers.ProviderSession,
@@ -473,8 +496,10 @@ def _generate_batch(
     preserved_body: dict | None = None
     for slot in slots:
         for attempt in range(1, GENERATION_ATTEMPTS + 1):
+            # 首次走快速模式；校验失败进入修订轮时开启推理，确保精确补齐遗漏 SHA 与约束修正。
+            request_slot = slot if attempt == 1 else _reasoning_slot(slot)
             try:
-                raw = llm_providers.complete(slot, system, messages, OUTPUT_SCHEMA, session=session)
+                raw = llm_providers.complete(request_slot, system, messages, OUTPUT_SCHEMA, session=session)
             except llm_providers.ProviderError as error:
                 _record_progress(log, f"{slot.label} 第 {attempt} 次请求失败：{error}")
                 break
@@ -523,8 +548,9 @@ def _generate_overview(notes: ReleaseNotes, context: ReleaseContext, config: dic
     conversation = list(messages)
     for slot in slots:
         for attempt in range(1, GENERATION_ATTEMPTS + 1):
+            request_slot = slot if attempt == 1 else _reasoning_slot(slot)
             try:
-                raw = llm_providers.complete(slot, system, conversation, OUTPUT_SCHEMA, session=session)
+                raw = llm_providers.complete(request_slot, system, conversation, OUTPUT_SCHEMA, session=session)
             except llm_providers.ProviderError as error:
                 _record_progress(log, f"版本概述 {slot.label} 第 {attempt} 次请求失败：{error}")
                 break
@@ -572,10 +598,8 @@ def _consolidate_notes(notes: ReleaseNotes, context: ReleaseContext, config: dic
     log.append("原始细分条目（完整复核证据）：" + json.dumps(evidence, ensure_ascii=False))
     messages = [{"role": "user", "content": prompt}]
     for slot in slots:
-        # 归并需要计数和完整映射；River DeepSeek 在此阶段开启推理，分批生成仍走快速模式。
-        merge_slot = slot
-        if slot.base_url.rstrip("/") == "https://api.river.ai/v1" and slot.model.startswith("deepseek-ai/"):
-            merge_slot = replace(slot, extra_body={**slot.extra_body, "reasoning_effort": "high"})
+        # 归并需要计数和完整映射；River DeepSeek 在此阶段开启推理，分批生成首轮仍走快速模式。
+        merge_slot = _reasoning_slot(slot)
         for attempt in range(1, GENERATION_ATTEMPTS + 1):
             try:
                 raw = llm_providers.complete(merge_slot, system, messages, OUTPUT_SCHEMA, session=session)

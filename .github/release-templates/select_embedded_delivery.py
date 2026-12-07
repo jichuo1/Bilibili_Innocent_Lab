@@ -36,7 +36,7 @@ def manual_today(now):
 
 def verified_upstream(run_id, channel):
     command = [sys.executable, str(Path(__file__).with_name("verify_canary_trigger.py")),
-               "--run-id", str(run_id), "--channel", channel]
+               "--run-id", str(run_id), "--channel", channel, "--allow-catchup"]
     environment = dict(os.environ, TELEGRAM_DELIVERY_PROFILE="canary")
     result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", timeout=180, env=environment)
     if result.returncode:
@@ -72,10 +72,12 @@ def select(event, run_id, channel, upstream_id=0, upstream_channel="", run_url="
         return {"should_publish": "false", "reason": "此运行之前已完整投递。"}
     if event == "workflow_dispatch":
         build_id, _ = parse_run_url(run_url)
+        catchup = False
     else:
         upstream = verified_upstream(upstream_id, upstream_channel)
         if not upstream:
             return {"should_publish": "false", "reason": "原 Canary 未实际发送，跳过自动发布。"}
+        catchup = upstream.get("sent") is False
         now = datetime.now(BEIJING)
         day = timestamp(upstream["created_at"]).date()
         if now.date() != day or timestamp(current["created_at"]).date() != day:
@@ -85,6 +87,13 @@ def select(event, run_id, channel, upstream_id=0, upstream_channel="", run_url="
         previous = previous_delivery(channel, strict=True, active_run=current)
         if previous and timestamp(previous["delivered_at"]).date() == day:
             return {"should_publish": "false", "reason": "今天已成功发送，跳过自动发布。"}
+        canary_commit = ""
+        if catchup:
+            canary_commit = upstream.get("source_commit", "")
+            if not re.fullmatch(r"[0-9a-f]{40}", canary_commit):
+                return {"should_publish": "false", "reason": "原 Canary 未实际发送且缺少已确认的 Canary 源码提交，跳过自动发布。"}
+            if previous and previous.get("source_commit") == canary_commit:
+                return {"should_publish": "false", "reason": "原 Canary 未实际发送且 Embedded 已投递过当前确认的 Canary 提交，跳过自动发布。"}
         due = timestamp(upstream["delivered_at"]) + timedelta(minutes=30)
         deadline = time.monotonic() + (7200 if wait else 0)
         while True:
@@ -92,6 +101,8 @@ def select(event, run_id, channel, upstream_id=0, upstream_channel="", run_url="
             if now.date() != day:
                 return {"should_publish": "false", "reason": "等待构建时跨越北京时间日期边界。"}
             scheduled = find_scheduled_build(upstream_id)
+            if catchup and scheduled and scheduled.get("head_sha") != canary_commit:
+                return {"should_publish": "false", "reason": "原 Canary 未实际发送且本次 Embedded 构建提交尚未经 Canary 确认发布，跳过自动发布。"}
             if scheduled and scheduled.get("status") == "completed" and scheduled.get("conclusion") != "success":
                 raise ValueError("Today's scheduled embedded build did not succeed")
             if scheduled and scheduled.get("status") == "completed" and now >= due:
@@ -111,8 +122,10 @@ def select(event, run_id, channel, upstream_id=0, upstream_channel="", run_url="
     if (event == "workflow_run" and previous and apk_sha256
             and previous.get("source_commit") == build["head_sha"] and previous.get("apk_sha256") == apk_sha256):
         return {"should_publish": "false", "reason": "源码与 APK 内容均与上次成功发送的构建相同。"}
+    reason = ("原 Canary 本次跳过，但最新确认的 Canary 提交尚未投递到 Embedded；通过补发策略。"
+              if catchup else "通过 embedded 发布策略。")
     return {"should_publish": "true", "run_url": parse_run_url(build["html_url"])[1],
-            "artifact_digest": artifact["digest"], "reason": "通过 embedded 发布策略。"}
+            "artifact_digest": artifact["digest"], "reason": reason}
 
 
 def main():

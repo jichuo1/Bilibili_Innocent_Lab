@@ -137,6 +137,29 @@ class ValidateNotesTest(unittest.TestCase):
         self.assertIn("感叹号", joined)
         self.assertIn("称呼", joined)
 
+    def test_evidence_quoted_ui_text_exempts_style_check_only_when_in_evidence(self) -> None:
+        context = make_context()
+        context.sections = [
+            ("用户可见文案净变化", "+ hide_follow_up_recommend_tip = 开启后，隐藏关注 UP 主时弹出的「你可能感兴趣」推荐卡片。"),
+        ]
+        payload = valid_payload()
+        payload["items"][0]["text"] = "新增「屏蔽「你可能感兴趣」推荐卡片」选项，关注 UP 主后不再弹出「你可能感兴趣」推荐卡片。"
+        notes, errors, _ = notes_module.validate_notes(payload, context, CONFIG)
+        self.assertIsNotNone(notes)
+        self.assertEqual([], errors)
+
+        # 引号外直接称呼读者仍须拦截
+        outside = valid_payload()
+        outside["items"][0]["text"] = "你可以在设置页开启「你可能感兴趣」卡片屏蔽。"
+        _, errors, _ = notes_module.validate_notes(outside, context, CONFIG)
+        self.assertTrue(any("称呼" in error for error in errors))
+
+        # 证据里不存在的引号内称呼/感叹号仍须拦截
+        hallucinated = valid_payload()
+        hallucinated["items"][0]["text"] = "新增「推荐你升级！」提示。"
+        _, errors, _ = notes_module.validate_notes(hallucinated, context, CONFIG)
+        self.assertTrue(any("称呼" in error and "感叹号" in error for error in errors))
+
     def test_rejects_overlong_summary_sentence(self) -> None:
         payload = valid_payload()
         payload["summary"] = ["本版本" + "优化" * 45 + "。", "第二句。"]
@@ -375,6 +398,24 @@ class ProviderChainTest(unittest.TestCase):
                 self.assertEqual("high", body["reasoning_effort"])
                 self.assertEqual(expected, limits)
 
+    def test_river_batch_enables_reasoning_only_on_repair_retries(self) -> None:
+        bad = valid_payload()
+        bad["maintenance"] = []
+        replies = iter([openai_reply(bad), openai_reply(valid_payload())])
+        bodies: list[dict] = []
+
+        def fake_urlopen(request, timeout):  # noqa: ANN001
+            bodies.append(json.loads(request.data.decode("utf-8")))
+            return next(replies)
+
+        slot = llm_providers.ProviderSlot(1, "openai", "https://api.river.ai/v1", "deepseek-ai/DeepSeek-V4.1-Flash", "key")
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            outcome = notes_module.generate_with_llm(make_context(), CONFIG, [slot], [], [])
+        self.assertIsNotNone(outcome)
+        self.assertEqual(2, len(bodies))
+        self.assertEqual("none", bodies[0]["reasoning_effort"])
+        self.assertEqual("high", bodies[1]["reasoning_effort"])
+
     def test_invalid_drafts_exhaust_bounded_repairs(self) -> None:
         slot = llm_providers.ProviderSlot(1, "openai", "https://api.example/v1", "m", "k")
         with mock.patch.object(llm_providers, "complete", return_value="invalid JSON") as call:
@@ -509,7 +550,7 @@ class CumulativeNotesTest(unittest.TestCase):
         import re
         context = make_context("alpha")
         context.commits = [CommitInfo(f"{index:07x}" + "0" * 33, "2026-10-14", "回复脉络变更", "", 1, 1, 1, ())
-                           for index in range(1, 42)]
+                           for index in range(1, notes_module.COMMIT_BATCH_SIZE + 2)]
         calls = 0
         def complete(slot, system, messages, schema, *, session):
             nonlocal calls
@@ -588,7 +629,8 @@ class CumulativeNotesTest(unittest.TestCase):
                 self.assertIn("新增第 1 项功能。", rendered)
                 self.assertIn("新增第 1050 项功能。", rendered)
                 self.assertIn("完整提交记录（1050）", rendered)
-                self.assertEqual(28, len(calls))  # 27 个归类批次与一次总概述
+                expected_batches = (1050 + notes_module.COMMIT_BATCH_SIZE - 1) // notes_module.COMMIT_BATCH_SIZE
+                self.assertEqual(expected_batches + 1, len(calls))  # 归类批次与一次总概述
                 self.assertEqual(1, len(set(sessions)))
                 self.assertIn("完整覆盖", source)
 

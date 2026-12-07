@@ -114,6 +114,33 @@ class EmbeddedPolicyTest(unittest.TestCase):
             result = select("workflow_dispatch", 90, "@test_channel", run_url=self.build["html_url"])
         self.assertEqual(result["should_publish"], "true")
 
+    def test_catchup_publishes_after_noop_canary_only_for_confirmed_matching_commit(self):
+        catchup = {"sent": False, "created_at": self.now.isoformat(),
+                   "delivered_at": (self.now - timedelta(minutes=31)).isoformat(),
+                   "source_commit": self.build["head_sha"]}
+        with patch("select_embedded_delivery.api_json", side_effect=self.api), \
+             patch("select_embedded_delivery.manual_today", return_value=False), \
+             patch("select_embedded_delivery.previous_delivery", return_value={
+                 "source_commit": "0" * 40, "delivered_at": (self.now - timedelta(days=1)).isoformat()}), \
+             patch("select_embedded_delivery.find_scheduled_build", return_value=self.build), \
+             patch("select_embedded_delivery.verified_upstream", return_value=catchup):
+            decision = self.decision()
+            self.assertEqual(decision["should_publish"], "true")
+            self.assertIn("补发策略", decision["reason"])
+            # 若 Embedded 已投递过当前确认的 Canary 提交，直接跳过，避免无变更日重复发包。
+            with patch("select_embedded_delivery.previous_delivery", return_value={
+                    "source_commit": self.build["head_sha"],
+                    "delivered_at": (self.now - timedelta(days=1)).isoformat()}):
+                self.assertEqual(self.decision()["should_publish"], "false")
+            # 若本次 Embedded 构建的新提交尚未经 Canary 确认发布，跳过。
+            with patch("select_embedded_delivery.verified_upstream", return_value=dict(catchup, source_commit="9" * 40)):
+                self.assertEqual(self.decision()["should_publish"], "false")
+            # 距手动/历史 Canary 确认发送未满 30 分钟，仍须遵守 30 分钟间隔。
+            with patch("select_embedded_delivery.verified_upstream", return_value=dict(
+                    catchup, delivered_at=(self.now - timedelta(minutes=29)).isoformat())), \
+                 self.assertRaises(ValueError):
+                self.decision()
+
     def test_schedule_pairing_uses_exact_upstream_run(self):
         with patch("select_embedded_delivery.api_json", return_value={"workflow_runs": [self.build]}):
             self.assertEqual(find_scheduled_build(20)["id"], 7)
@@ -142,6 +169,28 @@ class UpstreamTriggerTest(unittest.TestCase):
         with patch.object(trigger, "github", side_effect=[run, {"jobs": [job]}]), \
              patch.object(trigger, "recover_receipt", return_value=receipt):
             self.assertEqual(trigger.verify(20, "@release_channel")["delivered_at"], receipt["delivered_at"])
+
+    def test_catchup_mode_returns_latest_confirmed_canary_only_on_verified_noop(self):
+        import verify_canary_trigger as trigger
+        run = {"id": 20, "path": ".github/workflows/canary-telegram.yml", "head_branch": "main",
+               "event": "schedule", "status": "completed", "conclusion": "success", "run_attempt": 1,
+               "created_at": "2026-11-03T14:00:00Z", "repository": {"full_name": REPOSITORY},
+               "head_repository": {"full_name": REPOSITORY}}
+        job = {"name": trigger.SEND_JOB, "run_id": 20, "run_attempt": 1,
+               "steps": [{"name": trigger.SEND_STEP, "conclusion": "skipped"}]}
+        confirmed = {"source_commit": "a" * 40, "delivered_at": "2026-11-03T08:00:00Z"}
+        with patch.object(trigger, "github", side_effect=[run, {"jobs": [job]}]), \
+             patch.object(trigger, "previous_delivery", return_value=confirmed) as prev:
+            result = trigger.verify(20, "@release_channel", allow_catchup=True)
+        prev.assert_called_once_with("@release_channel", strict=True)
+        self.assertEqual(
+            {"sent": False, "created_at": run["created_at"],
+             "delivered_at": confirmed["delivered_at"], "source_commit": confirmed["source_commit"]},
+            result,
+        )
+        with patch.object(trigger, "github", side_effect=[run, {"jobs": [job]}]), \
+             patch.object(trigger, "previous_delivery", return_value={}):
+            self.assertEqual({}, trigger.verify(20, "@release_channel", allow_catchup=True))
 
 
 class EmbeddedReceiptTest(unittest.TestCase):

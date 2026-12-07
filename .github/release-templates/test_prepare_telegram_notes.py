@@ -144,14 +144,15 @@ class TelegramNotesTest(unittest.TestCase):
             self.assertTrue(result.warnings)
 
     def test_large_range_reuses_shared_batches_and_keeps_all_commits(self):
-        commits = [self.commit(f"chore: maintenance {index}") for index in range(45)]
-        replies = [payload(commits[:40], items=False), payload(commits[40:], items=False), payload([], items=False)]
+        batch_size = telegram_notes.release_notes.COMMIT_BATCH_SIZE
+        commits = [self.commit(f"chore: maintenance {index}") for index in range(batch_size + 5)]
+        replies = [payload(commits[:batch_size], items=False), payload(commits[batch_size:], items=False), payload([], items=False)]
         with patch.object(llm_providers, "complete", side_effect=replies) as complete:
             result = generate_announcement(self.repo, "v1.2.1-canary.3", commits[-1], self.before,
                                            config=CONFIG, slots=[SLOT])
         self.assertIn("2 批，完整覆盖", result.source)
         self.assertEqual(3, complete.call_count)
-        self.assertEqual(45, result.commit_count)
+        self.assertEqual(batch_size + 5, result.commit_count)
         for commit in commits:
             self.assertIn(commit[:7], result.changelog)
 
@@ -422,6 +423,33 @@ class TelegramNotesTest(unittest.TestCase):
             telegram_notes.main()
         complete.assert_not_called()
         self.assertFalse(output.exists())
+
+    def test_embedded_cli_failure_writes_diagnostic_report_and_summary_without_announcement(self):
+        first = self.commit("feat: first")
+        current = self.commit("fix: second")
+        output = self.repo / "notes.txt"
+        report = self.repo / "report.md"
+        summary = self.repo / "summary.md"
+        arguments = ["prepare_telegram_notes.py", "--repo-root", str(self.repo), "--tag", "v1.2.1-embedded.3",
+                     "--commit", current, "--channel", "@embedded_channel", "--output", str(output),
+                     "--report-output", str(report), "--summary", str(summary)]
+        with patch.object(sys, "argv", arguments), \
+             patch.object(telegram_notes, "previous_commit", return_value=self.before), \
+             patch.object(telegram_notes, "load_config", return_value=CONFIG), \
+             patch.object(llm_providers, "load_slots", return_value=([SLOT], [])), \
+             patch.object(llm_providers, "complete", return_value=payload([current])), \
+             self.assertLogs(telegram_notes.release_notes.__name__, level="INFO") as diagnostics, \
+             self.assertRaisesRegex(ValueError, "完整覆盖校验"):
+            telegram_notes.main()
+        self.assertFalse(output.exists())
+        self.assertTrue(report.is_file())
+        self.assertEqual(report.read_bytes(), summary.read_bytes())
+        report_text = report.read_text(encoding="utf-8")
+        self.assertIn("(embedded)", report_text)
+        self.assertIn("失败", report_text)
+        self.assertIn(first[:7], report_text)
+        self.assertIn("模型调用记录", report_text)
+        self.assertTrue(any("未通过校验" in line for line in diagnostics.output))
 
     def test_manual_baseline_only_seeds_the_first_embedded_delivery(self):
         sha = "a" * 40
