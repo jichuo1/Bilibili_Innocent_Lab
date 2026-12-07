@@ -74,6 +74,7 @@ internal interface CommentClassifierPluginProvider {
     fun predictBatch(texts: List<String>, mode: OjinjinEngineMode): PluginCommentBatchScore?
     fun predictPageBatch(items: List<PluginCommentPageItem>, mode: OjinjinEngineMode): PluginCommentBatchScore? =
         predictBatch(items.map { it.text }, mode)
+    fun lastPredictFailureCause(): String? = null
     fun fusionWeights(tier: String): OjinjinFusionWeights?
     fun releaseIfIdle(): Boolean
 }
@@ -234,7 +235,9 @@ internal fun defaultClassifierThreads(mode: OjinjinEngineMode, availableProcesso
     if (availableProcessors < 8) return 2
     return when (mode) {
         OjinjinEngineMode.CASCADE, OjinjinEngineMode.NANO, OjinjinEngineMode.LITE, OjinjinEngineMode.PRO -> 4
-        else -> if (mode.id.startsWith("ojinjin_") || mode.id.startsWith("ojinjinnet_")) 4 else 2
+        else -> if (mode.id.startsWith("ojinjin_") || mode.id.startsWith("ojinjinnet_") ||
+            mode.id.startsWith("meguvizcac_v2_") || mode.id.startsWith("meguvizcac_v3_")
+        ) 4 else 2
     }
 }
 
@@ -293,6 +296,8 @@ internal class BilpCommentClassifierPluginProvider(
     private var activeClassifier: PluginCommentClassifier? = null
     @Volatile
     private var activeThreadCount = 0
+    @Volatile
+    private var lastPredictFailure: String? = null
 
     override val state: CommentClassifierProviderState
         get() = currentState
@@ -618,13 +623,27 @@ internal class BilpCommentClassifierPluginProvider(
     override fun predictBatch(texts: List<String>, mode: OjinjinEngineMode): PluginCommentBatchScore? = synchronized(lock) {
         val classifier = activeClassifier ?: return@synchronized null
         if (currentState != CommentClassifierProviderState.READY || texts.isEmpty()) return@synchronized null
-        runCatching { classifier.predictBatch(texts, mode.id) }.getOrNull()
+        runCatching { classifier.predictBatch(texts, mode.id) }
+            .onSuccess { lastPredictFailure = null }
+            .onFailure { failure -> lastPredictFailure = formatFailureClassOnly(failure) }
+            .getOrNull()
     }
 
     override fun predictPageBatch(items: List<PluginCommentPageItem>, mode: OjinjinEngineMode): PluginCommentBatchScore? = synchronized(lock) {
         val classifier = activeClassifier ?: return@synchronized null
         if (currentState != CommentClassifierProviderState.READY || items.isEmpty()) return@synchronized null
-        runCatching { classifier.predictPageBatch(items, mode.id) }.getOrNull()
+        runCatching { classifier.predictPageBatch(items, mode.id) }
+            .onSuccess { lastPredictFailure = null }
+            .onFailure { failure -> lastPredictFailure = formatFailureClassOnly(failure) }
+            .getOrNull()
+    }
+
+    override fun lastPredictFailureCause(): String? = lastPredictFailure
+
+    private fun formatFailureClassOnly(failure: Throwable): String {
+        val top = failure.javaClass.simpleName.ifEmpty { "Throwable" }
+        val cause = failure.cause?.javaClass?.simpleName?.takeIf { it.isNotEmpty() && it != top }
+        return if (cause != null) "$top:$cause" else top
     }
 
     override fun fusionWeights(tier: String): OjinjinFusionWeights? =
@@ -782,6 +801,8 @@ internal class CommentClassifierRuntimeCoordinator(
     private val cacheGeneration = AtomicInteger(0)
     private val pending = AtomicReference<Work?>(null)
     private val workerScheduled = AtomicBoolean(false)
+    @Volatile
+    private var lastLoggedFailureKey: String? = null
 
     fun generation(): Int = cacheGeneration.get()
 
@@ -789,8 +810,12 @@ internal class CommentClassifierRuntimeCoordinator(
         activeFor(mode)
     }
 
-    fun lookupCached(text: String, mode: OjinjinEngineMode): CachedPrediction? = synchronized(cacheLock) {
-        if (activeFor(mode)) scoreCache[text] else null
+    fun lookupCached(text: String, mode: OjinjinEngineMode): CachedPrediction? {
+        val key = text.trim()
+        if (key.isEmpty()) return null
+        return synchronized(cacheLock) {
+            if (activeFor(mode)) scoreCache[key] else null
+        }
     }
 
     private fun activeFor(mode: OjinjinEngineMode): Boolean {
@@ -810,7 +835,7 @@ internal class CommentClassifierRuntimeCoordinator(
         val provider = providerLookup() ?: return
         val missing = synchronized(cacheLock) {
             val cacheUsable = activeFor(mode)
-            texts.asSequence().filter { it.isNotBlank() && (!cacheUsable || it !in scoreCache) }
+            texts.asSequence().map { it.trim() }.filter { it.isNotEmpty() && (!cacheUsable || it !in scoreCache) }
                 .distinct().take(MAX_BATCH_SIZE).toList()
         }
         if (missing.isEmpty()) return
@@ -834,7 +859,10 @@ internal class CommentClassifierRuntimeCoordinator(
                 while (true) {
                     val work = pending.getAndSet(null) ?: break
                     try {
-                        runCatching { evaluate(work) }.onFailure { deactivate(work) }
+                        runCatching { evaluate(work) }.onFailure { err ->
+                            logFailureOnce(work, "worker", err.javaClass.simpleName.ifEmpty { "Throwable" })
+                            deactivate(work)
+                        }
                     } finally {
                         work.completed?.countDown()
                     }
@@ -861,9 +889,16 @@ internal class CommentClassifierRuntimeCoordinator(
         if (batch == null || batch.logits.size != work.texts.size || batch.usedTiers.size != work.texts.size ||
             (calibrated != null && calibrated.size != work.texts.size)
         ) {
+            val cause = if (batch == null) {
+                provider.lastPredictFailureCause() ?: "null_batch"
+            } else {
+                "size_mismatch:${batch.logits.size}/${work.texts.size}"
+            }
+            logFailureOnce(work, "predict", cause)
             deactivate(work)
             return
         }
+        lastLoggedFailureKey = null
         val weightsByTier = batch.usedTiers.toSet().associateWith(provider::fusionWeights)
         val predictions = work.texts.indices.mapNotNull { index ->
             val logit = batch.logits[index]
@@ -874,6 +909,7 @@ internal class CommentClassifierRuntimeCoordinator(
             work.texts[index] to CachedPrediction(score, weightsByTier[tier])
         }
         if (predictions.isEmpty()) {
+            logFailureOnce(work, "predict", "empty_finite_predictions")
             deactivate(work)
             return
         }
@@ -897,6 +933,13 @@ internal class CommentClassifierRuntimeCoordinator(
         }
     }
 
+    private fun logFailureOnce(work: Work, stage: String, cause: String) {
+        val key = "${work.mode.id}|$stage|$cause"
+        if (lastLoggedFailureKey == key) return
+        lastLoggedFailureKey = key
+        work.log("comment_classifier.${stage}_failed", "mode=${work.mode.id} cause=$cause")
+    }
+
     private fun deactivate(work: Work) = synchronized(cacheLock) {
         val session = active
         if (session?.provider === work.provider && session.mode == work.mode) clearActive()
@@ -910,7 +953,7 @@ internal class CommentClassifierRuntimeCoordinator(
     }
 
     companion object {
-        private const val READY_REPLY_BUDGET_MS = 80L
+        private const val READY_REPLY_BUDGET_MS = 350L
         private const val MAX_BATCH_SIZE = 80
         private const val MAX_CACHED_SCORES = 2048
 

@@ -3,6 +3,7 @@ package com.bilab.plugin.comment.classifier
 import com.bilab.plugin.api.spi.PluginCommentPageItem
 import java.nio.charset.StandardCharsets
 import java.text.Normalizer
+import java.util.Locale
 import java.util.regex.Pattern
 import kotlin.math.exp
 import kotlin.math.ln
@@ -63,7 +64,8 @@ internal object CacV25FeatureExtractor {
         val cleanCodePoints: Array<IntArray>,
         val fullTokenIds: Array<IntArray>,
         val fullTokenOffsets: Array<IntArray>,
-        val fullEngramIds: Array<IntArray>
+        val fullEngramIds: Array<IntArray>,
+        val charLmCaches: Array<CompactCharLmV180.FusedR0AndLocal?> = emptyArray()
     )
 
     data class MetaV22Batch(
@@ -132,33 +134,47 @@ internal object CacV25FeatureExtractor {
             "準:准 級:级 層:层 構:构 環:环 場:场 際:际 歷:历 驗:验 證:证 規:规 節:节 選:选 結:结 斷:断 續:续 轉:转 達:达 運:运 傳:传 " +
             "聯:联 應:应 總:总 決:决 設:设 創:创 製:制 載:载 錄:录"
 
-    private val T2S_TABLE: HashMap<Int, Int> = HashMap<Int, Int>(1024).apply {
+    private val T2S_BMP: CharArray = CharArray(65536).apply {
         for (tok in T2S_SPACE_PAIRS.split(' ')) {
             val sep = tok.indexOf(':')
             if (sep <= 0) continue
             val k = tok.substring(0, sep)
             val v = tok.substring(sep + 1)
             if (k.length == 1 && v.length == 1 && k[0] != v[0]) {
-                put(k[0].code, v[0].code)
+                this[k[0].code] = v[0]
             }
         }
     }
 
-    // Use UNICODE_CHARACTER_CLASS where \s or \b appears so Java regex aligns 1:1 with Python/Rust regex.
-    private val U_FLAGS = Pattern.UNICODE_CHARACTER_CLASS
-    private val UI_FLAGS = Pattern.CASE_INSENSITIVE or Pattern.UNICODE_CASE or Pattern.UNICODE_CHARACTER_CLASS
+    // Desktop JVM needs UNICODE_CHARACTER_CLASS so \s and \b match Python/Rust regex.
+    // Android ART's ICU regex engine already uses Unicode classes by default and throws
+    // IllegalArgumentException if UNICODE_CHARACTER_CLASS is passed, so probe once safely.
+    internal fun probeUnicodeClassFlag(
+        compiler: (String, Int) -> Pattern = Pattern::compile
+    ): Int = try {
+        compiler("\\s", Pattern.UNICODE_CHARACTER_CLASS)
+        Pattern.UNICODE_CHARACTER_CLASS
+    } catch (_: IllegalArgumentException) {
+        0
+    }
 
+    private val U_FLAGS: Int = probeUnicodeClassFlag()
+    private val UI_FLAGS: Int = Pattern.CASE_INSENSITIVE or Pattern.UNICODE_CASE or U_FLAGS
+
+    // Note for Android ICU regex compatibility: never place an unescaped `:` right after `[`
+    // (`[:...]`) or right before `]` (`[...:]`), as ICU parses `[:...:]` as a POSIX/Unicode
+    // property expression and throws PatternSyntaxException at runtime on Android ART.
     private val ZWC_RE = Pattern.compile("[\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u206f\\ufeff]")
     private val REPLY_WRAP_RE = Pattern.compile(
-        "^(?:\\s*(?:<REPLY_HDR>|回[复覆]\\s*[:：]?\\s*(?:@[^\\s:：]{1,32}|<MENTION>|<@USER>|\\[@USER\\])\\s*[:：]?)\\s*)+",
+        "^(?:\\s*(?:<REPLY_HDR>|回[复覆]\\s*[：\\:]?\\s*(?:@[^\\s\\:：]{1,32}|<MENTION>|<@USER>|\\[@USER\\])\\s*[：\\:]?)\\s*)+",
         U_FLAGS
     )
-    private val REPLY_HDR_V150_RE = Pattern.compile("^\\s*回[复覆]\\s*@[^\\s:：]+\\s*[:：]\\s*", U_FLAGS)
-    private val INLINE_MENTION_V150_RE = Pattern.compile("@[^\\s,，。！!？?@:：()（）\\[\\]【】]+", U_FLAGS)
-    private val REPLY_HDR_V07_RE = Pattern.compile("^\\s*回[复覆]\\s*@[^\\s:：]{1,36}\\s*[:：]\\s*", U_FLAGS)
-    private val INLINE_MENTION_V07_RE = Pattern.compile("@[^\\s,，。！!？?@:：()（）\\[\\]【】]{1,32}", U_FLAGS)
+    private val REPLY_HDR_V150_RE = Pattern.compile("^\\s*回[复覆]\\s*@[^\\s\\:：]+\\s*[：\\:]\\s*", U_FLAGS)
+    private val INLINE_MENTION_V150_RE = Pattern.compile("@[^\\s,，。！!？?@\\:：()（）\\[\\]【】]+", U_FLAGS)
+    private val REPLY_HDR_V07_RE = Pattern.compile("^\\s*回[复覆]\\s*@[^\\s\\:：]{1,36}\\s*[：\\:]\\s*", U_FLAGS)
+    private val INLINE_MENTION_V07_RE = Pattern.compile("@[^\\s,，。！!？?@\\:：()（）\\[\\]【】]{1,32}", U_FLAGS)
     private val CONTACT_ID_PII_RE = Pattern.compile(
-        "((?:加微|加v|vx|v信|薇信|威信|微信|绿泡泡|扣群|q群|qq群?|交流\\d*群|粉丝[群裙]|进[群裙]|君羊|小红书|xhs|助理(?:老师)?|微信号|扣扣|🐧|🛰️)\\s*[:：号是]?\\s*)[A-Za-z0-9_\\-]{5,20}",
+        "((?:加微|加v|vx|v信|薇信|威信|微信|绿泡泡|扣群|q群|qq群?|交流\\d*群|粉丝[群裙]|进[群裙]|君羊|小红书|xhs|助理(?:老师)?|微信号|扣扣|🐧|🛰️)\\s*[：\\:号是]?\\s*)[A-Za-z0-9_\\-]{5,20}",
         UI_FLAGS
     )
 
@@ -168,15 +184,15 @@ internal object CacV25FeatureExtractor {
     private val EMDASH_RE = Pattern.compile("——|—|–|--")
     private val BOOK_QUOTE_RE = Pattern.compile("《[^》]{1,40}》")
     private val SCORECARD_RE = Pattern.compile("\\d+(?:\\.\\d+)?\\s*/\\s*(?:10|5|100)|(?:评分|打分|星级|推荐度)", U_FLAGS)
-    private val LIST_MARK_RE = Pattern.compile("(?:^|[\\n，。；;\\s])(?:[1-9][0-9]?[\\.、\\)）]|[①②③④⑤⑥⑦⑧⑨⑩]|[-•\\*]\\s+|#{1,4}\\s+)", U_FLAGS)
+    private val LIST_MARK_RE = Pattern.compile("(?:^|[\\n，。；;\\s])(?:[1-9][0-9]?[、\\.\\)）]|[①②③④⑤⑥⑦⑧⑨⑩]|[-•\\*]\\s+|#{1,4}\\s+)", U_FLAGS)
     private val SENT_SPLIT_RE = Pattern.compile("[。！？!?；;\\n]+")
     private val UPPER_TECH_RE = Pattern.compile("\\b[A-Z][A-Z0-9_]{1,12}\\b", U_FLAGS)
     private val MD_SCAFFOLD_RE = Pattern.compile(
-        "(?:^|\\n)\\s*(?:#{1,4}\\s|\\*\\*.{2,24}\\*\\*[:：]?|首先|其次|再次|最后|总而言之|综上所述|值得注意的是|另一方面|第一[、.：:]|第二[、.：:]|第三[、.：:])",
+        "(?:^|\\n)\\s*(?:#{1,4}\\s|\\*\\*.{2,24}\\*\\*[：\\:]?|首先|其次|再次|最后|总而言之|综上所述|值得注意的是|另一方面|第一[、.：\\:]|第二[、.：\\:]|第三[、.：\\:])",
         U_FLAGS
     )
     private val QUOTE_INTRO_RE = Pattern.compile(
-        "(?:原文如下|引用一下|贴一段|复制一段|有人发了|AI生成的|大模型写的|ChatGPT说|DeepSeek说|机翻原文|原话是|评论区看到的)[:：]?\\s*[「『“\"《]?",
+        "(?:原文如下|引用一下|贴一段|复制一段|有人发了|AI生成的|大模型写的|ChatGPT说|DeepSeek说|机翻原文|原话是|评论区看到的)[：\\:]?\\s*[「『“\"《]?",
         U_FLAGS
     )
     private val QUOTE_SPAN_RE = Pattern.compile("[「『“\"《][^」』”\"》]{4,120}[」』”\"》]")
@@ -438,6 +454,7 @@ internal object CacV25FeatureExtractor {
         val m7Surf8 = FloatArray(bs * M7_SURF_DIM)
         val m7Uisr64 = FloatArray(bs * M7_UISR_DIM)
         val style56 = FloatArray(bs * STYLE_FEAT_DIM)
+        val charLmCaches = arrayOfNulls<CompactCharLmV180.FusedR0AndLocal>(bs)
 
         val b1Mod = (R0_B1 - 1).toUInt()
         val isExpanded = r0B2 != R0_B2_LEGACY || r0B3 != R0_B3_LEGACY
@@ -500,15 +517,17 @@ internal object CacV25FeatureExtractor {
                 }
             }
 
-            // 17-d R0 structural scalars + 9-d CharLM LLR
+            // 17-d R0 structural scalars + fused single-pass CharLM (9-d LLR + m6_ph16 + local 8ch cache)
             fillR0Struct17(cleanTexts[i], cleanCps[i], cf26, i * R0_FEAT_DIM)
+            val ph16: FloatArray
             if (charLm != null) {
-                val lm9 = charLm.extract9d(cleanCps[i])
-                System.arraycopy(lm9, 0, cf26, i * R0_FEAT_DIM + 17, 9)
+                val fused = charLm.extractFusedR0AndLocal(cleanCps[i])
+                charLmCaches[i] = fused
+                System.arraycopy(fused.lm9, 0, cf26, i * R0_FEAT_DIM + 17, 9)
+                ph16 = fused.ph16
+            } else {
+                ph16 = defaultPh16()
             }
-
-            // v1.7.0 sidecar: m6_ph16, m7_surf8, m7_uisr64
-            val ph16 = charLm?.extractPh16(cleanCps[i]) ?: defaultPh16()
             System.arraycopy(ph16, 0, m6Ph16, i * M6_PH_DIM, M6_PH_DIM)
             fillUisrAndSurf(
                 cleanTexts[i], cleanCps[i], bpeLens[i].toFloat(),
@@ -540,7 +559,8 @@ internal object CacV25FeatureExtractor {
             cleanCodePoints = cleanCps,
             fullTokenIds = fullTokenIds,
             fullTokenOffsets = fullTokenOffsets,
-            fullEngramIds = fullEngramIds
+            fullEngramIds = fullEngramIds,
+            charLmCaches = charLmCaches
         )
     }
 
@@ -892,19 +912,29 @@ internal object CacV25FeatureExtractor {
         val nCh = max(1, normCps.size)
         val per100 = nCh.toDouble() / 100.0 + 0.5
 
-        val compactList = ArrayList<Int>(nCh)
+        var compactBuf = IntArray(nCh)
+        var compactLen = 0
         for (cp in normCps) {
             if (!isPythonWhitespace(cp)) {
-                val lowerStr = ZeroUnkWordPieceTokenizerV210.codePointToString(cp).lowercase()
-                var k = 0
-                while (k < lowerStr.length) {
-                    val lcp = lowerStr.codePointAt(k)
-                    compactList += lcp
-                    k += Character.charCount(lcp)
+                if (cp < 0x80) {
+                    if (compactLen == compactBuf.size) compactBuf = compactBuf.copyOf(compactBuf.size * 2)
+                    compactBuf[compactLen++] = if (cp in 'A'.code..'Z'.code) cp + 32 else cp
+                } else if (cp >= 0x3000 && cp <= 0x9FFF) {
+                    if (compactLen == compactBuf.size) compactBuf = compactBuf.copyOf(compactBuf.size * 2)
+                    compactBuf[compactLen++] = cp
+                } else {
+                    val lowerStr = ZeroUnkWordPieceTokenizerV210.codePointToString(cp).lowercase(Locale.ROOT)
+                    var k = 0
+                    while (k < lowerStr.length) {
+                        val lcp = lowerStr.codePointAt(k)
+                        if (compactLen == compactBuf.size) compactBuf = compactBuf.copyOf(compactBuf.size * 2)
+                        compactBuf[compactLen++] = lcp
+                        k += Character.charCount(lcp)
+                    }
                 }
             }
         }
-        val compact = IntArray(compactList.size) { compactList[it] }
+        val compact = if (compactLen == compactBuf.size) compactBuf else compactBuf.copyOf(compactLen)
 
         // UTF-8 byte Shannon entropy
         val rawBytes = norm.toByteArray(StandardCharsets.UTF_8)
@@ -1490,15 +1520,21 @@ internal object CacV25FeatureExtractor {
     }
 
     private fun translateT2S(s: String): String {
-        val sb = StringBuilder(s.length)
-        var i = 0
-        while (i < s.length) {
-            val cp = s.codePointAt(i)
-            val mapped = T2S_TABLE[cp]
-            sb.appendCodePoint(mapped ?: cp)
-            i += Character.charCount(cp)
+        val len = s.length
+        var firstChanged = -1
+        for (i in 0 until len) {
+            if (T2S_BMP[s[i].code] != '\u0000') {
+                firstChanged = i
+                break
+            }
         }
-        return sb.toString()
+        if (firstChanged < 0) return s
+        val out = s.toCharArray()
+        for (i in firstChanged until len) {
+            val mapped = T2S_BMP[out[i].code]
+            if (mapped != '\u0000') out[i] = mapped
+        }
+        return String(out)
     }
 
     private fun isZeroWidth(cp: Int): Boolean = when (cp) {

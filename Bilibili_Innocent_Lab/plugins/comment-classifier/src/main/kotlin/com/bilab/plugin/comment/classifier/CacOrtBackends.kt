@@ -13,6 +13,9 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.util.Arrays
+import java.util.Locale
+import kotlin.math.exp
+import kotlin.math.ln
 
 internal fun resolveCacModelFile(modelDir: File, name: String): File {
     require(name.isNotBlank() && '/' !in name && '\\' !in name && name.endsWith(".onnx", ignoreCase = true)) {
@@ -114,8 +117,9 @@ internal class CacV03LoopOrtBackend(
     )
     private val preludeFile = resolveCacModelFile(modelDir, manifest.optString("prelude_file", "prelude.onnx"))
     private val coreFile = resolveCacModelFile(modelDir, manifest.optString("core_file", "core_step.onnx"))
-    private val preludeSess = OrtTensorCompat.openSession(environment, preludeFile, intraOpThreads)
-    private val coreSess = OrtTensorCompat.openSession(environment, coreFile, intraOpThreads)
+    private val workers = if (intraOpThreads > 1) OrtWorkers.PRIVATE_BOUNDED_SPIN else OrtWorkers.PRIVATE_SLEEPING
+    private val preludeSess = OrtTensorCompat.openSession(environment, preludeFile, intraOpThreads, workers)
+    private val coreSess = OrtTensorCompat.openSession(environment, coreFile, intraOpThreads, workers)
     private val stepIdShape: LongArray = run {
         val info = coreSess.inputInfo["step_id"]?.info as? TensorInfo
         val shape = info?.shape
@@ -296,7 +300,9 @@ internal class CacV02OrtBackend(
     intraOpThreads: Int
 ) : AutoCloseable {
 
-    private val manifest = JSONObject(File(modelDir, "manifest.json").readText(StandardCharsets.UTF_8))
+    private val manifest = File(modelDir, "manifest.json").let { mf ->
+        if (mf.isFile) JSONObject(mf.readText(StandardCharsets.UTF_8)) else JSONObject()
+    }
     private val maxLen = manifest.optInt("max_len", CacByteFallbackTokenizer.DEFAULT_MAX_LEN)
     private val headChars = manifest.optInt("head_chars", CacByteFallbackTokenizer.DEFAULT_HEAD_CHARS)
     private val tailChars = manifest.optInt("tail_chars", CacByteFallbackTokenizer.DEFAULT_TAIL_CHARS)
@@ -307,7 +313,10 @@ internal class CacV02OrtBackend(
         defaultLowercase = false
     )
     private val onnxFile = resolveV02OnnxFile(modelDir, manifest)
-    private val session = OrtTensorCompat.openSession(environment, onnxFile, intraOpThreads)
+    private val workers = if (intraOpThreads > 1) OrtWorkers.PRIVATE_BOUNDED_SPIN else OrtWorkers.PRIVATE_SLEEPING
+    private val session = OrtTensorCompat.openSession(environment, onnxFile, intraOpThreads, workers)
+    private val needsTokenTypeIds = "token_type_ids" in session.inputNames
+    private val firstOutputName = session.outputNames.firstOrNull()?.lowercase(Locale.ROOT).orEmpty()
 
     fun predictBatch(texts: List<String>): PluginCommentBatchScore {
         if (texts.isEmpty()) {
@@ -339,15 +348,19 @@ internal class CacV02OrtBackend(
             val shape = longArrayOf(bs.toLong(), maxSeq.toLong())
             val tIds = OnnxTensor.createTensor(environment, LongBuffer.wrap(ids), shape)
             var tMask: OnnxTensor? = null
+            var tTypeIds: OnnxTensor? = null
             try {
                 tMask = OnnxTensor.createTensor(environment, LongBuffer.wrap(mask), shape)
-                session.run(mapOf("input_ids" to tIds, "attention_mask" to tMask)).use { res ->
-                    val probs = OrtTensorCompat.readFloat1D(res, 0, bs, name = "prob")
-                    val logits = if (res.size() > 1) {
-                        OrtTensorCompat.readFloat1D(res, 1, bs, name = "logit")
-                    } else {
-                        FloatArray(bs)
+                val inputs = HashMap<String, OnnxTensor>(4).apply {
+                    put("input_ids", tIds)
+                    put("attention_mask", tMask)
+                    if (needsTokenTypeIds) {
+                        tTypeIds = OnnxTensor.createTensor(environment, LongBuffer.wrap(LongArray(bs * maxSeq)), shape)
+                        put("token_type_ids", tTypeIds!!)
                     }
+                }
+                session.run(inputs).use { res ->
+                    val (probs, logits) = decodeV02Outputs(res, bs, firstOutputName)
                     for (row in 0 until bs) {
                         val orig = mb[row]
                         outProbs[orig] = probs[row]
@@ -355,6 +368,7 @@ internal class CacV02OrtBackend(
                     }
                 }
             } finally {
+                runCatching { tTypeIds?.close() }
                 runCatching { tMask?.close() }
                 runCatching { tIds.close() }
             }
@@ -372,6 +386,61 @@ internal class CacV02OrtBackend(
     }
 
     companion object {
+        internal fun decodeV02Outputs(
+            res: OrtSession.Result,
+            bs: Int,
+            firstOutputName: String
+        ): Pair<FloatArray, FloatArray> {
+            val probOpt = res.get("prob")
+            val logitOpt = res.get("logit")
+            if (probOpt.isPresent) {
+                val probs = OrtTensorCompat.readFloat1D(res, 0, bs, name = "prob")
+                val logits = if (logitOpt.isPresent) {
+                    OrtTensorCompat.readFloat1D(res, 1, bs, name = "logit")
+                } else if (res.size() > 1) {
+                    OrtTensorCompat.readFloat1D(res, 1, bs, name = null)
+                } else {
+                    FloatArray(bs) { i ->
+                        val p = probs[i].toDouble().coerceIn(1e-6, 1.0 - 1e-6)
+                        ln(p / (1.0 - p)).toFloat()
+                    }
+                }
+                return probs to logits
+            }
+            val firstTensor = res[0] as OnnxTensor
+            val (flat, shape) = OrtTensorCompat.readFloatTensorData(firstTensor)
+            // Standard 2-class classifier [B, 2] -> softmax(c1 - c0)
+            if (shape.size == 2 && shape[0].toInt() == bs && shape[1].toInt() == 2 && flat.size >= bs * 2) {
+                val probs = FloatArray(bs)
+                val logits = FloatArray(bs)
+                for (i in 0 until bs) {
+                    val diff = (flat[i * 2 + 1] - flat[i * 2]).toDouble()
+                    logits[i] = diff.toFloat()
+                    probs[i] = sigmoidCompat(diff).toFloat()
+                }
+                return probs to logits
+            }
+            val raw = FloatArray(bs) { i -> if (i < flat.size) flat[i] else 0.0f }
+            val looksLikeLogit = "logit" in firstOutputName || raw.any { it < 0.0f || it > 1.0f }
+            return if (looksLikeLogit) {
+                val probs = FloatArray(bs) { i -> sigmoidCompat(raw[i].toDouble()).toFloat() }
+                probs to raw
+            } else {
+                val logits = if (res.size() > 1) {
+                    OrtTensorCompat.readFloat1D(res, 1, bs, name = "logit")
+                } else {
+                    FloatArray(bs)
+                }
+                raw to logits
+            }
+        }
+
+        private fun sigmoidCompat(z: Double): Double = when {
+            z > 30.0 -> 1.0
+            z < -30.0 -> 0.0
+            else -> 1.0 / (1.0 + exp(-z))
+        }
+
         private fun resolveV02OnnxFile(modelDir: File, manifest: JSONObject): File {
             val declared = manifest.optString("onnx_file", "").trim()
             if (declared.isNotEmpty()) return resolveCacModelFile(modelDir, declared)

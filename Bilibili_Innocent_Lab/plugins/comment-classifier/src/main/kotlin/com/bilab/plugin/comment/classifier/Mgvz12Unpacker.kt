@@ -152,20 +152,20 @@ internal class Mgvz12Unpacker(private val bundleFile: File) : Closeable {
                     var outIdx = 0
                     var pIdx = 0
                     for (g in 0 until nGroups) {
-                        val sc = fp16BitsToFloat(readU16Le(buf, g * 2))
+                        val scStep = fp16BitsToFloat(readU16Le(buf, g * 2)) / 7.0f
                         var j = 0
                         while (j < gs) {
                             val b = buf[scalesEnd + pIdx].toInt() and 0xFF
                             pIdx++
                             val lo = (b and 0x0F) - 7
                             if (outIdx < numel) {
-                                out[outIdx++] = (lo.toFloat() / 7.0f) * sc
+                                out[outIdx++] = lo.toFloat() * scStep
                             }
                             j++
                             if (j < gs) {
                                 val hi = ((b ushr 4) and 0x0F) - 7
                                 if (outIdx < numel) {
-                                    out[outIdx++] = (hi.toFloat() / 7.0f) * sc
+                                    out[outIdx++] = hi.toFloat() * scStep
                                 }
                                 j++
                             }
@@ -213,7 +213,7 @@ internal class Mgvz12Unpacker(private val bundleFile: File) : Closeable {
                     val totalPadded = nGroups * gs
                     val nBlocks8 = (totalPadded + 7) / 8
                     require(buf.size >= scalesEnd + nBlocks8 * 3) { "Truncated u3 payload" }
-                    val scales = FloatArray(nGroups) { g -> fp16BitsToFloat(readU16Le(buf, g * 2)) }
+                    val scales = FloatArray(nGroups) { g -> fp16BitsToFloat(readU16Le(buf, g * 2)) / 3.0f }
                     var flatIdx = 0
                     var bytePos = scalesEnd
                     for (blk in 0 until nBlocks8) {
@@ -226,7 +226,7 @@ internal class Mgvz12Unpacker(private val bundleFile: File) : Closeable {
                             if (flatIdx >= numel) break
                             val q = ((bits ushr (3 * k)) and 0x07) - 3
                             val gIdx = flatIdx / gs
-                            out[flatIdx] = (q.toFloat() / 3.0f) * scales[gIdx]
+                            out[flatIdx] = q.toFloat() * scales[gIdx]
                             flatIdx++
                         }
                         if (flatIdx >= numel) break

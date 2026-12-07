@@ -25,6 +25,20 @@ class CommentClassifierFormatDetectionTest {
             File(v25, "manifest.json").writeText("""{"version":"v2.5.0-ApexPrism-Zenith","arch":"prism_electra_hybrid_tok12_engram_r0seam_12l_256_v240"}""")
             assertEquals(CommentModelFormat.CAC_V25_MGVZ12, UnifiedCommentOrtClassifier.detectFormat(v25))
 
+            // Future v3.x MGVZ12 layout with custom/renamed bundle & skeleton filenames.
+            val v30 = File(root, "v30").apply { mkdirs() }
+            File(v30, "bundle_v30_prism.mgvz").writeBytes(byteArrayOf(1))
+            File(v30, "v300_r0_fp32.skel.onnx").writeBytes(byteArrayOf(1))
+            File(v30, "v300_deep_fp32.skel.onnx").writeBytes(byteArrayOf(1))
+            File(v30, "tokenizer.json").writeText("{}")
+            File(v30, "manifest.json").writeText("""{"version":"v3.0.0"}""")
+            assertEquals(CommentModelFormat.CAC_V25_MGVZ12, UnifiedCommentOrtClassifier.detectFormat(v30))
+
+            // Plugin manifest metadata bumped to 1.1.1 (versionCode = 4).
+            val entryManifest = CommentClassifierPluginEntry().manifest
+            assertEquals(4, entryManifest.versionCode)
+            assertEquals("1.1.1", entryManifest.versionName)
+
             val v03 = File(root, "v03").apply { mkdirs() }
             File(v03, "prelude.onnx").writeBytes(byteArrayOf(1))
             File(v03, "core_step.onnx").writeBytes(byteArrayOf(1))

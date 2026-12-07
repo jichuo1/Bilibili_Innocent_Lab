@@ -124,6 +124,11 @@ internal object FishScorePolicy {
     private const val STANDARD_FUSION_PROB = 0.50
     private const val LOOSE_FUSION_PROB = 0.72
 
+    // MeguvizCAC v2.x 3-zone monotonic LUT operating probabilities (z=0 human ~0.487, z_thr ~0.500, high-conf ~0.75).
+    private const val STRICT_CAC_V2_PROB = 0.496
+    private const val STANDARD_CAC_V2_PROB = 0.500
+    private const val LOOSE_CAC_V2_PROB = 0.750
+
     /** 敏感度三档；阈值越低判得越严。[id] 是存储身份，**不可改名**。 */
     internal enum class Sensitivity(val id: String, val threshold: Int) {
         LOOSE("loose", 75),
@@ -262,7 +267,7 @@ internal object FishScorePolicy {
 
         val calibrated = neural.calibratedProb
         val base = if (calibrated != null && calibrated.isFinite()) {
-            (calibrated.coerceIn(0f, 1f) * 100f).roundToInt() + customBoost
+            calibratedProbToScore(calibrated, neural.tier) + customBoost
         } else {
             val aux = OjinjinFusionAuxFeatures(
                 namePts = normalizedName?.let { nameScore(it) } ?: 0,
@@ -332,6 +337,13 @@ internal object FishScorePolicy {
     } else {
         0
     }
+
+    private fun calibratedProbToScore(prob: Float, tier: String): Int =
+        if (tier.startsWith("meguvizcac_v2_") || tier.startsWith("meguvizcac_v3_") || ":cac_v25" in tier) {
+            probabilityToScore(prob.toDouble(), STRICT_CAC_V2_PROB, STANDARD_CAC_V2_PROB, LOOSE_CAC_V2_PROB)
+        } else {
+            (prob.coerceIn(0f, 1f) * 100f).roundToInt()
+        }
 
     private fun probabilityToScore(
         prob: Double,

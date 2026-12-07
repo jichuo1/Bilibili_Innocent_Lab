@@ -15,6 +15,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
+import java.util.regex.Pattern
 import java.util.zip.ZipFile
 import kotlin.math.abs
 
@@ -133,6 +134,36 @@ class CacV25Mgvz12ParityTest {
                     if (d > maxDiff) maxDiff = d
                 }
                 assertTrue("$codecTensor maxDiff=$maxDiff > 1e-5", maxDiff <= 1e-5)
+            }
+        }
+    }
+
+    @Test
+    fun `regex flag probe falls back cleanly when Android ICU rejects UNICODE_CHARACTER_CLASS`() {
+        assertEquals(
+            Pattern.UNICODE_CHARACTER_CLASS,
+            CacV25FeatureExtractor.probeUnicodeClassFlag(Pattern::compile)
+        )
+        assertEquals(
+            0,
+            CacV25FeatureExtractor.probeUnicodeClassFlag { _, flags ->
+                if ((flags and Pattern.UNICODE_CHARACTER_CLASS) != 0) {
+                    throw IllegalArgumentException("UNICODE_CHARACTER_CLASS flag not supported")
+                }
+                Pattern.compile("\\s", flags)
+            }
+        )
+        // Android ICU parses unescaped `[:...:]` as POSIX/Unicode properties and throws
+        // PatternSyntaxException on ART even though Desktop JVM accepts it silently.
+        val unescapedIcuPosix = Regex("(?<!\\\\)\\[:|(?<!\\\\):\\]")
+        for (field in CacV25FeatureExtractor::class.java.declaredFields) {
+            if (field.type == Pattern::class.java) {
+                field.isAccessible = true
+                val pat = (field.get(CacV25FeatureExtractor) as Pattern).pattern()
+                assertFalse(
+                    "Android ICU regex hazard in ${field.name}: $pat",
+                    unescapedIcuPosix.containsMatchIn(pat)
+                )
             }
         }
     }
@@ -326,6 +357,38 @@ class CacV25Mgvz12ParityTest {
                 println(String.format("CAC v2.5.0 WARM CACHE HIT PASS: warmOpenMs=%.1f", warmMs))
             } finally {
                 warmBackend.close()
+            }
+
+            // Corrupted hydrated ONNX cache must auto-heal via clean re-hydration.
+            val cacheRoot = File(modelDir, ".cac_v25_hydrated_cache")
+            val deepHydrated = cacheRoot.walkTopDown().first { it.isFile && it.name == "v230_deep_fp32.hydrated.onnx" }
+            deepHydrated.writeBytes(byteArrayOf(0x01, 0x02, 0x03, 0x04))
+            val healedBackend = CacV25Mgvz12OrtBackend.open(
+                env = env,
+                modelDir = modelDir,
+                modelId = "meguvizcac_v2_5_0_apexprism_zenith_bootable_v12",
+                intraOpThreads = 2
+            )
+            try {
+                assertFalse("Corrupted cache must trigger automatic re-hydration", healedBackend.hydratedCacheHit)
+                val healedScore = healedBackend.predictBatch(texts.take(3))
+                for (i in 0 until 3) {
+                    assertEquals(expectedProbsAi[i], healedScore.calibratedProbs!![i].toDouble(), 1e-4)
+                }
+            } finally {
+                healedBackend.close()
+            }
+
+            // Fused CharLM single-pass must match standalone extract9d / extractPh16 identically.
+            val charLm = CompactCharLmV180.load(File(modelDir, "charlm_v180.bin"))
+            for (sampleText in texts.take(5)) {
+                val cl = CacV25FeatureExtractor.canonicalizeV230(sampleText)
+                val cps = ZeroUnkWordPieceTokenizerV210.stringToCodePoints(cl)
+                val fused = charLm.extractFusedR0AndLocal(cps)
+                val standalone9 = charLm.extract9d(cps)
+                val standalone16 = charLm.extractPh16(cps)
+                for (k in standalone9.indices) assertEquals(standalone9[k], fused.lm9[k], 1e-6f)
+                for (k in standalone16.indices) assertEquals(standalone16[k], fused.ph16[k], 1e-6f)
             }
         } finally {
             workDir.deleteRecursively()

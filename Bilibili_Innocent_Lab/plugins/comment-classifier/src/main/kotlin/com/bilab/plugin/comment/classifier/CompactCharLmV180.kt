@@ -17,7 +17,8 @@ import kotlin.math.tanh
  * and `meguviz_native/src/lib.rs::CharLMCore`.
  */
 internal class CompactCharLmV180 private constructor(
-    private val vocabCpToId: HashMap<Int, Int>,
+    private val bmpVocabToId: IntArray, // [65536], default 1 (UNK)
+    private val astralVocabToId: HashMap<Int, Int>?,
     private val unigrams: FloatArray, // [4096 * 2]
     private val tables: Array<OrderTable>, // 3 tables for orders 1..3
     private val featMean: FloatArray, // [33]
@@ -26,6 +27,270 @@ internal class CompactCharLmV180 private constructor(
     private val bias: Float,
     val maxChars: Int
 ) {
+
+    /**
+     * Fused single-pass CharLM output shared across R0 `cf17[17..25]` (`lm9`),
+     * M6 `m6_ph16` (`ph16`), and Deep `tok_side12` (`localLlr`/`localHit` when `n <= min(maxChars, 1024)`).
+     */
+    internal class FusedR0AndLocal(
+        val lm9: FloatArray,
+        val ph16: FloatArray,
+        val localLlr: FloatArray?,
+        val localHit: FloatArray?
+    )
+
+    private inline fun lookupVocabId(cp: Int): Int =
+        if (cp in 0..0xFFFF) bmpVocabToId[cp] else (astralVocabToId?.get(cp) ?: 1)
+
+    /**
+     * Computes `extract9d`, `extractPh16`, and (for comments within [maxChars]) raw per-char
+     * LLR/hit buffers for [extractTokenLocal8ch] in ONE pass of n-gram binary searches.
+     */
+    fun extractFusedR0AndLocal(cleanCps: IntArray): FusedR0AndLocal {
+        val rawN = cleanCps.size
+        val len = min(rawN, maxChars)
+        if (len == 0) {
+            val ph16 = FloatArray(16).apply {
+                this[3] = 1.0f
+                this[14] = 1.0f
+            }
+            return FusedR0AndLocal(
+                lm9 = extract9d(cleanCps),
+                ph16 = ph16,
+                localLlr = null,
+                localHit = null
+            )
+        }
+
+        val captureLocal = rawN <= maxChars && rawN <= MAX_LOCAL_EVAL_CHARS
+        val localLlr = if (captureLocal) FloatArray(rawN * 4) else null
+        val localHit = if (captureLocal) FloatArray(rawN * 4) else null
+
+        val ids = IntArray(len)
+        val p0 = DoubleArray(len)
+        val p1 = DoubleArray(len)
+        val keys = LongArray(len)
+        var covVocCnt = 0
+        for (i in 0 until len) {
+            val cid = lookupVocabId(cleanCps[i])
+            ids[i] = cid
+            if (cid >= 2) covVocCnt++
+            p0[i] = unigrams[cid * 2].toDouble()
+            p1[i] = unigrams[cid * 2 + 1].toDouble()
+            keys[i] = cid.toLong()
+        }
+
+        val raw33 = FloatArray(33)
+        val meanH = DoubleArray(4)
+        val h4 = DoubleArray(len)
+        var covGe3Cnt = 0
+        val invL = 1.0 / len.toDouble()
+
+        for (order in 0 until CHARLM_ORDER) {
+            var sumLlr = 0.0
+            var sumPos = 0.0
+            var sumNeg = 0.0
+            var sumSq = 0.0
+            var sumLp0 = 0.0
+            var sumLp1 = 0.0
+            var minLlr = Double.POSITIVE_INFINITY
+            var maxLlr = Double.NEGATIVE_INFINITY
+            var sumH = 0.0
+
+            if (order == 0) {
+                for (i in 0 until len) {
+                    val lp0 = ln(max(p0[i], 1e-12))
+                    val lp1 = ln(max(p1[i], 1e-12))
+                    val llr = lp1 - lp0
+                    sumLlr += llr
+                    if (llr > 0.0) sumPos += llr else sumNeg += llr
+                    sumSq += llr * llr
+                    sumLp0 += lp0
+                    sumLp1 += lp1
+                    if (llr < minLlr) minLlr = llr
+                    if (llr > maxLlr) maxLlr = llr
+
+                    val hv = (-lp0).coerceIn(PH_CLIP_LO, PH_CLIP_HI)
+                    sumH += hv
+
+                    if (localLlr != null && localHit != null) {
+                        val dst = i * 4
+                        localHit[dst] = if (ids[i] >= 2) 1.0f else 0.0f
+                        localLlr[dst] = llr.toFloat().coerceIn(-3.0f, 3.0f)
+                    }
+                }
+            } else {
+                val tb = tables[order - 1]
+                val sm = CHARLM_SMOOTH[order]
+                val shift = CHARLM_BITS * order
+                val tbKeys = tb.keys
+                val tbC0 = tb.count0
+                val tbC1 = tb.count1
+                val tbCtx = tb.contexts
+                val tbD0 = tb.den0
+                val tbD1 = tb.den1
+                for (i in 0 until len) {
+                    val lag = if (i >= order) ids[i - order].toLong() else 0L
+                    val k = keys[i] or (lag shl shift)
+                    keys[i] = k
+                    val ji = Arrays.binarySearch(tbKeys, k)
+                    val j0 = if (ji >= 0) tbC0[ji].toDouble() else 0.0
+                    val j1 = if (ji >= 0) tbC1[ji].toDouble() else 0.0
+                    val ctx = k ushr CHARLM_BITS
+                    val di = Arrays.binarySearch(tbCtx, ctx)
+                    val d0 = if (di >= 0) tbD0[di].toDouble() else 0.0
+                    val d1 = if (di >= 0) tbD1[di].toDouble() else 0.0
+                    val np0 = (j0 + sm * p0[i]) / (d0 + sm)
+                    val np1 = (j1 + sm * p1[i]) / (d1 + sm)
+                    p0[i] = np0
+                    p1[i] = np1
+
+                    val lp0 = ln(max(np0, 1e-12))
+                    val lp1 = ln(max(np1, 1e-12))
+                    val llr = lp1 - lp0
+                    sumLlr += llr
+                    if (llr > 0.0) sumPos += llr else sumNeg += llr
+                    sumSq += llr * llr
+                    sumLp0 += lp0
+                    sumLp1 += lp1
+                    if (llr < minLlr) minLlr = llr
+                    if (llr > maxLlr) maxLlr = llr
+
+                    val hv = (-lp0).coerceIn(PH_CLIP_LO, PH_CLIP_HI)
+                    sumH += hv
+                    if (order == 2 && j0 > 0.0) {
+                        covGe3Cnt++
+                    } else if (order == 3) {
+                        h4[i] = hv
+                    }
+
+                    if (localLlr != null && localHit != null) {
+                        val dst = i * 4 + order
+                        localHit[dst] = if (j0 + j1 > 0.0) 1.0f else 0.0f
+                        localLlr[dst] = llr.toFloat().coerceIn(-3.0f, 3.0f)
+                    }
+                }
+            }
+
+            meanH[order] = sumH * invL
+            val avg = sumLlr * invL
+            val std = sqrt(max(sumSq * invL - avg * avg, 0.0))
+            val base = order * 8
+            raw33[base + 0] = avg.toFloat()
+            raw33[base + 1] = (sumPos * invL).toFloat()
+            raw33[base + 2] = (sumNeg * invL).toFloat()
+            raw33[base + 3] = std.toFloat()
+            raw33[base + 4] = (sumLp0 * invL).toFloat()
+            raw33[base + 5] = (sumLp1 * invL).toFloat()
+            raw33[base + 6] = minLlr.toFloat()
+            raw33[base + 7] = maxLlr.toFloat()
+        }
+        raw33[32] = ln(1.0 + len.toDouble()).toFloat()
+
+        var zRaw = bias
+        for (k in 0 until 33) {
+            val xs = ((raw33[k] - featMean[k]) / featScale[k]).coerceIn(-8.0f, 8.0f)
+            zRaw += xs * coef[k]
+        }
+        val zSoft = (4.0 * tanh((zRaw / 4.0f).toDouble())).toFloat()
+        val lm9 = floatArrayOf(
+            raw33[0].coerceIn(-3.0f, 3.0f),
+            raw33[8].coerceIn(-3.0f, 3.0f),
+            raw33[16].coerceIn(-3.0f, 3.0f),
+            raw33[24].coerceIn(-3.0f, 3.0f),
+            raw33[25].coerceIn(0.0f, 3.0f),
+            raw33[26].coerceIn(-3.0f, 0.0f),
+            raw33[27].coerceIn(0.0f, 3.0f),
+            (raw33[31] / 3.0f).coerceIn(-2.0f, 2.0f),
+            zSoft
+        )
+
+        val ph16 = finishPh16(h4, meanH, covGe3Cnt, covVocCnt, len, invL)
+        return FusedR0AndLocal(lm9, ph16, localLlr, localHit)
+    }
+
+    private fun finishPh16(
+        h4: DoubleArray,
+        meanH: DoubleArray,
+        covGe3Cnt: Int,
+        covVocCnt: Int,
+        l: Int,
+        invL: Double
+    ): FloatArray {
+        val out = FloatArray(16)
+        // FP64 Welford mean & variance on h4
+        var wMean = 0.0
+        var wM2 = 0.0
+        var jTailSum = 0.0
+        for (i in 0 until l) {
+            val x = h4[i]
+            val delta = x - wMean
+            wMean += delta / (i + 1).toDouble()
+            wM2 += delta * (x - wMean)
+            if (x > PH_Q90_THRESH) {
+                jTailSum += x - PH_Q90_THRESH
+            }
+        }
+        val variance = wM2 * invL
+
+        var dSum = 0.0
+        for (i in 0 until l - 1) {
+            val diff = h4[i + 1] - h4[i]
+            dSum += diff * diff
+        }
+        val dVal = if (l >= 2) dSum / (l - 1).toDouble() else 0.0
+
+        val validQ = if (l >= 6 && variance > 1e-6) 1.0 else 0.0
+        val qVal = if (validQ > 0.5) dVal / (variance + 1e-6) else 1.0
+
+        val ps = DoubleArray(l + 1)
+        for (i in 0 until l) {
+            ps[i + 1] = ps[i] + h4[i]
+        }
+
+        val n2 = l / 2
+        var e2 = 0.0
+        if (n2 >= 3) {
+            var s2 = 0.0
+            for (j in 0 until n2) {
+                val diff2 = ((ps[2 * j + 2] - ps[2 * j + 1]) - (ps[2 * j + 1] - ps[2 * j])) * 0.5
+                s2 += diff2 * diff2
+            }
+            e2 = s2 / n2.toDouble()
+        }
+
+        val n4 = l / 4
+        var e4 = 0.0
+        if (n4 >= 3) {
+            var s4 = 0.0
+            for (j in 0 until n4) {
+                val diff4 = ((ps[4 * j + 4] - ps[4 * j + 2]) - (ps[4 * j + 2] - ps[4 * j])) * 0.25
+                s4 += diff4 * diff4
+            }
+            e4 = s4 / n4.toDouble()
+        }
+
+        val validHaar = if (n4 >= 3) 1.0 else 0.0
+        val r42 = if (validHaar > 0.5) e4 / (e2 + 1e-4) else 1.0
+
+        out[0] = sanitizeFinite(wMean.toFloat(), -18.0f, 18.0f)
+        out[1] = sanitizeFinite(ln(variance + 1e-4).toFloat(), -18.0f, 18.0f)
+        out[2] = sanitizeFinite(ln(dVal + 1e-4).toFloat(), -18.0f, 18.0f)
+        out[3] = sanitizeFinite(qVal.toFloat(), -18.0f, 18.0f)
+        out[4] = validQ.toFloat()
+        out[5] = sanitizeFinite((meanH[0] - meanH[3]).toFloat(), -18.0f, 18.0f)
+        out[6] = sanitizeFinite((meanH[1] - meanH[2]).toFloat(), -18.0f, 18.0f)
+        out[7] = sanitizeFinite((meanH[2] - meanH[3]).toFloat(), -18.0f, 18.0f)
+        out[8] = (covGe3Cnt.toDouble() * invL).toFloat()
+        out[9] = (covVocCnt.toDouble() * invL).toFloat()
+        out[10] = ln(1.0 + l.toDouble()).toFloat()
+        out[11] = (jTailSum * invL).toFloat()
+        out[12] = sanitizeFinite(ln(e2 + 1e-4).toFloat(), -18.0f, 18.0f)
+        out[13] = sanitizeFinite(ln(e4 + 1e-4).toFloat(), -18.0f, 18.0f)
+        out[14] = sanitizeFinite(r42.toFloat(), -18.0f, 18.0f)
+        out[15] = validHaar.toFloat()
+        return out
+    }
 
     private class OrderTable(
         val keys: LongArray,
@@ -42,10 +307,10 @@ internal class CompactCharLmV180 private constructor(
         val effLen = max(1, len)
         val ids = IntArray(effLen)
         if (len == 0) {
-            ids[0] = vocabCpToId[0] ?: 1
+            ids[0] = lookupVocabId(0)
         } else {
             for (i in 0 until len) {
-                ids[i] = vocabCpToId[cleanCps[i]] ?: 1
+                ids[i] = lookupVocabId(cleanCps[i])
             }
         }
 
@@ -147,7 +412,7 @@ internal class CompactCharLmV180 private constructor(
         val keys = LongArray(l)
         var covVocCnt = 0
         for (i in 0 until l) {
-            val cid = vocabCpToId[cleanCps[i]] ?: 1
+            val cid = lookupVocabId(cleanCps[i])
             ids[i] = cid
             if (cid >= 2) covVocCnt++
             p0[i] = unigrams[cid * 2].toDouble()
@@ -276,7 +541,8 @@ internal class CompactCharLmV180 private constructor(
         cleanText: String,
         cleanCps: IntArray,
         offsets: IntArray,
-        nTok: Int
+        nTok: Int,
+        precomputed: FusedR0AndLocal? = null
     ): FloatArray {
         val out = FloatArray(nTok * 8)
         val n = cleanCps.size
@@ -285,70 +551,79 @@ internal class CompactCharLmV180 private constructor(
         val validCh = BooleanArray(n) { idx -> cleanCps[idx] >= 128 }
         markPlaceholderCharsInvalid(cleanText, validCh)
 
-        val charLlr = FloatArray(n * 4)
-        val charHit = FloatArray(n * 4)
+        val charLlr: FloatArray
+        val charHit: FloatArray
+        val cachedLlr = precomputed?.localLlr
+        val cachedHit = precomputed?.localHit
+        if (cachedLlr != null && cachedHit != null && cachedLlr.size == n * 4) {
+            charLlr = cachedLlr.copyOf()
+            charHit = cachedHit.copyOf()
+        } else {
+            charLlr = FloatArray(n * 4)
+            charHit = FloatArray(n * 4)
 
-        fun scoreSpan(start: Int, end: Int, keepFrom: Int) {
-            val l = end - start
-            if (l <= 0) return
-            val ids = IntArray(l)
-            val p0 = DoubleArray(l)
-            val p1 = DoubleArray(l)
-            val keys = LongArray(l)
-            for (i in 0 until l) {
-                val cid = vocabCpToId[cleanCps[start + i]] ?: 1
-                ids[i] = cid
-                p0[i] = unigrams[cid * 2].toDouble()
-                p1[i] = unigrams[cid * 2 + 1].toDouble()
-                keys[i] = cid.toLong()
-            }
-            val off = keepFrom - start
-            for (order in 0 until CHARLM_ORDER) {
-                if (order == 0) {
-                    for (i in off until l) {
-                        val dst = (start + i) * 4
-                        charHit[dst] = if (ids[i] >= 2) 1.0f else 0.0f
-                        val lp0 = ln(max(p0[i], 1e-12))
-                        val lp1 = ln(max(p1[i], 1e-12))
-                        charLlr[dst] = (lp1 - lp0).toFloat().coerceIn(-3.0f, 3.0f)
-                    }
-                } else {
-                    val tb = tables[order - 1]
-                    val sm = CHARLM_SMOOTH[order]
-                    val shift = CHARLM_BITS * order
-                    for (i in 0 until l) {
-                        val lag = if (i >= order) ids[i - order].toLong() else 0L
-                        val k = keys[i] or (lag shl shift)
-                        keys[i] = k
-                        val ji = Arrays.binarySearch(tb.keys, k)
-                        val j0 = if (ji >= 0) tb.count0[ji].toDouble() else 0.0
-                        val j1 = if (ji >= 0) tb.count1[ji].toDouble() else 0.0
-                        val ctx = k ushr CHARLM_BITS
-                        val di = Arrays.binarySearch(tb.contexts, ctx)
-                        val d0 = if (di >= 0) tb.den0[di].toDouble() else 0.0
-                        val d1 = if (di >= 0) tb.den1[di].toDouble() else 0.0
-                        p0[i] = (j0 + sm * p0[i]) / (d0 + sm)
-                        p1[i] = (j1 + sm * p1[i]) / (d1 + sm)
-                        if (i >= off) {
-                            val dst = (start + i) * 4 + order
-                            charHit[dst] = if (j0 + j1 > 0.0) 1.0f else 0.0f
+            fun scoreSpan(start: Int, end: Int, keepFrom: Int) {
+                val l = end - start
+                if (l <= 0) return
+                val ids = IntArray(l)
+                val p0 = DoubleArray(l)
+                val p1 = DoubleArray(l)
+                val keys = LongArray(l)
+                for (i in 0 until l) {
+                    val cid = lookupVocabId(cleanCps[start + i])
+                    ids[i] = cid
+                    p0[i] = unigrams[cid * 2].toDouble()
+                    p1[i] = unigrams[cid * 2 + 1].toDouble()
+                    keys[i] = cid.toLong()
+                }
+                val off = keepFrom - start
+                for (order in 0 until CHARLM_ORDER) {
+                    if (order == 0) {
+                        for (i in off until l) {
+                            val dst = (start + i) * 4
+                            charHit[dst] = if (ids[i] >= 2) 1.0f else 0.0f
                             val lp0 = ln(max(p0[i], 1e-12))
                             val lp1 = ln(max(p1[i], 1e-12))
                             charLlr[dst] = (lp1 - lp0).toFloat().coerceIn(-3.0f, 3.0f)
                         }
+                    } else {
+                        val tb = tables[order - 1]
+                        val sm = CHARLM_SMOOTH[order]
+                        val shift = CHARLM_BITS * order
+                        for (i in 0 until l) {
+                            val lag = if (i >= order) ids[i - order].toLong() else 0L
+                            val k = keys[i] or (lag shl shift)
+                            keys[i] = k
+                            val ji = Arrays.binarySearch(tb.keys, k)
+                            val j0 = if (ji >= 0) tb.count0[ji].toDouble() else 0.0
+                            val j1 = if (ji >= 0) tb.count1[ji].toDouble() else 0.0
+                            val ctx = k ushr CHARLM_BITS
+                            val di = Arrays.binarySearch(tb.contexts, ctx)
+                            val d0 = if (di >= 0) tb.den0[di].toDouble() else 0.0
+                            val d1 = if (di >= 0) tb.den1[di].toDouble() else 0.0
+                            p0[i] = (j0 + sm * p0[i]) / (d0 + sm)
+                            p1[i] = (j1 + sm * p1[i]) / (d1 + sm)
+                            if (i >= off) {
+                                val dst = (start + i) * 4 + order
+                                charHit[dst] = if (j0 + j1 > 0.0) 1.0f else 0.0f
+                                val lp0 = ln(max(p0[i], 1e-12))
+                                val lp1 = ln(max(p1[i], 1e-12))
+                                charLlr[dst] = (lp1 - lp0).toFloat().coerceIn(-3.0f, 3.0f)
+                            }
+                        }
                     }
                 }
             }
-        }
 
-        if (n <= MAX_LOCAL_EVAL_CHARS) {
-            scoreSpan(0, n, 0)
-        } else {
-            val half = MAX_LOCAL_EVAL_CHARS / 2
-            scoreSpan(0, half, 0)
-            val tailKeep = n - half
-            val ctxStart = max(0, tailKeep - 3)
-            scoreSpan(ctxStart, n, tailKeep)
+            if (n <= MAX_LOCAL_EVAL_CHARS) {
+                scoreSpan(0, n, 0)
+            } else {
+                val half = MAX_LOCAL_EVAL_CHARS / 2
+                scoreSpan(0, half, 0)
+                val tailKeep = n - half
+                val ctxStart = max(0, tailKeep - 3)
+                scoreSpan(ctxStart, n, tailKeep)
+            }
         }
 
         for (i in 0 until n) {
@@ -403,7 +678,7 @@ internal class CompactCharLmV180 private constructor(
     fun kadaneFocalWindow(cleanCps: IntArray, winChars: Int = 160, lambda: Float = 0.92f): IntArray {
         val n = cleanCps.size
         if (n <= winChars) return intArrayOf(0, n)
-        val ids = IntArray(n) { vocabCpToId[cleanCps[it]] ?: 1 }
+        val ids = IntArray(n) { lookupVocabId(cleanCps[it]) }
         val p0 = DoubleArray(n) { unigrams[ids[it] * 2].toDouble() }
         val p1 = DoubleArray(n) { unigrams[ids[it] * 2 + 1].toDouble() }
         val keys = LongArray(n) { ids[it].toLong() }
@@ -507,9 +782,17 @@ internal class CompactCharLmV180 private constructor(
             val vocabStr = String(vocabBytes, StandardCharsets.UTF_8)
             val vocabCps = ZeroUnkWordPieceTokenizerV210.stringToCodePoints(vocabStr)
             require(vocabCps.size == nVocab) { "CharLM vocab mismatch: ${vocabCps.size} != $nVocab" }
-            val vocabMap = HashMap<Int, Int>(nVocab * 2)
+            val bmpVocab = IntArray(65536) { 1 }
+            var astralVocab: HashMap<Int, Int>? = null
             for (i in vocabCps.indices) {
-                vocabMap[vocabCps[i]] = i + 2
+                val cp = vocabCps[i]
+                val vid = i + 2
+                if (cp in 0..0xFFFF) {
+                    bmpVocab[cp] = vid
+                } else {
+                    val map = astralVocab ?: HashMap<Int, Int>().also { astralVocab = it }
+                    map[cp] = vid
+                }
             }
 
             val unigrams = FloatArray(CHARLM_VOCAB * 2) { bb.float }
@@ -590,7 +873,7 @@ internal class CompactCharLmV180 private constructor(
                     OrderTable(keys, c0, c1, contexts, den0, den1)
                 }
             }
-            return CompactCharLmV180(vocabMap, unigrams, tables, featMean, featScale, coef, bias, maxChars)
+            return CompactCharLmV180(bmpVocab, astralVocab, unigrams, tables, featMean, featScale, coef, bias, maxChars)
         }
     }
 }

@@ -172,8 +172,11 @@ internal class CacByteFallbackTokenizer private constructor(
         ): CacByteFallbackTokenizer {
             var lowercase = defaultLowercase
             val vocab = HashMap<String, Int>(24576)
-            val tokenizerJson = File(modelDir, "tokenizer.json")
-            if (tokenizerJson.isFile) {
+            val tokenizerJson = File(modelDir, "tokenizer.json").takeIf { it.isFile }
+                ?: modelDir.listFiles()?.firstOrNull {
+                    it.isFile && it.name.lowercase(Locale.ROOT).let { n -> n.endsWith(".json") && ("wp" in n || "tokenizer" in n) }
+                }
+            if (tokenizerJson != null && tokenizerJson.isFile) {
                 val obj = JSONObject(tokenizerJson.readText(StandardCharsets.UTF_8))
                 val modelObj = obj.optJSONObject("model")
                 val vocabObj = modelObj?.optJSONObject("vocab")

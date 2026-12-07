@@ -4,6 +4,7 @@ import org.json.JSONObject
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.text.Normalizer
+import java.util.Locale
 
 /**
  * Pure-Kotlin Zero-`[UNK]` WordPiece + 64 Explicit Symbols + 256 UTF-8 Byte Fallback tokenizer,
@@ -40,8 +41,11 @@ internal class ZeroUnkWordPieceTokenizerV210(tokenizerJsonFile: File) {
     private val stripAccents: Boolean
 
     private val vocab: HashMap<String, Int>
+    private val bmpSingleCpToId: IntArray
     private val singleCpToId: HashMap<Int, Int>
     private val addedTokens: List<AddedToken>
+    private val addedAsciiFirst: BooleanArray
+    private val addedNonAsciiFirst: HashSet<Int>?
 
     init {
         val root = JSONObject(tokenizerJsonFile.readText(StandardCharsets.UTF_8))
@@ -82,6 +86,21 @@ internal class ZeroUnkWordPieceTokenizerV210(tokenizerJsonFile: File) {
         // Longest added token first to match HuggingFace Aho-Corasick left-longest priority.
         addedList.sortByDescending { it.codePoints.size }
         addedTokens = addedList
+        val asciiMask = BooleanArray(128)
+        var nonAsciiSet: HashSet<Int>? = null
+        for (at in addedList) {
+            if (at.codePoints.isNotEmpty()) {
+                val first = at.codePoints[0]
+                if (first in 0..127) {
+                    asciiMask[first] = true
+                } else {
+                    val s = nonAsciiSet ?: HashSet<Int>().also { nonAsciiSet = it }
+                    s.add(first)
+                }
+            }
+        }
+        addedAsciiFirst = asciiMask
+        addedNonAsciiFirst = nonAsciiSet
         vocab = map
         vocabSize = map.size
 
@@ -93,12 +112,16 @@ internal class ZeroUnkWordPieceTokenizerV210(tokenizerJsonFile: File) {
         byteOffset = map["<0x00>"] ?: error("Tokenizer ${tokenizerJsonFile.name} missing '<0x00>' byte fallback token")
 
         val charMap = HashMap<Int, Int>(4096)
+        val bmpCharMap = IntArray(65536) { -1 }
         for ((tok, tid) in map) {
             if (tid < byteOffset && tid != unkId && tok.codePointCount(0, tok.length) == 1) {
-                charMap[tok.codePointAt(0)] = tid
+                val cp = tok.codePointAt(0)
+                charMap[cp] = tid
+                if (cp in 0..0xFFFF) bmpCharMap[cp] = tid
             }
         }
         singleCpToId = charMap
+        bmpSingleCpToId = bmpCharMap
     }
 
     fun encodeWithOffsets(text: String): Encoding {
@@ -134,12 +157,20 @@ internal class ZeroUnkWordPieceTokenizerV210(tokenizerJsonFile: File) {
     fun encode(text: String): IntArray = encodeWithOffsets(text).ids
 
     private fun matchAddedTokenAt(cps: IntArray, pos: Int): AddedToken? {
+        if (addedTokens.isEmpty()) return null
+        val first = cps[pos]
+        if (first in 0..127) {
+            if (!addedAsciiFirst[first]) return null
+        } else {
+            val nonAscii = addedNonAsciiFirst ?: return null
+            if (first !in nonAscii) return null
+        }
         for (at in addedTokens) {
             val pat = at.codePoints
             val len = pat.size
-            if (pos + len > cps.size) continue
+            if (pos + len > cps.size || pat[0] != first) continue
             var ok = true
-            for (k in 0 until len) {
+            for (k in 1 until len) {
                 if (cps[pos + k] != pat[k]) {
                     ok = false
                     break
@@ -178,6 +209,11 @@ internal class ZeroUnkWordPieceTokenizerV210(tokenizerJsonFile: File) {
                     continue
                 }
             }
+            if (cp in 0x20..0x7E) {
+                val outCp = if (lowercase && cp in 'A'.code..'Z'.code) cp + 32 else cp
+                out += NormUnit(outCp, idx, idx + 1)
+                continue
+            }
             if (handleChineseChars && isBertChineseChar(cp)) {
                 out += NormUnit(' '.code, idx, idx)
                 out += NormUnit(cp, idx, idx + 1)
@@ -186,7 +222,7 @@ internal class ZeroUnkWordPieceTokenizerV210(tokenizerJsonFile: File) {
             }
             var transformed = codePointToString(cp)
             if (lowercase) {
-                transformed = transformed.lowercase()
+                transformed = transformed.lowercase(Locale.ROOT)
             }
             if (stripAccents) {
                 transformed = Normalizer.normalize(transformed, Normalizer.Form.NFD)
@@ -251,6 +287,16 @@ internal class ZeroUnkWordPieceTokenizerV210(tokenizerJsonFile: File) {
     ) {
         val len = pt.normCps.size
         if (len == 0) return
+        if (len == 1) {
+            val cp0 = pt.normCps[0]
+            val fastId = if (cp0 in 0..0xFFFF) bmpSingleCpToId[cp0] else (singleCpToId[cp0] ?: -1)
+            if (fastId >= 0) {
+                outIds.add(fastId)
+                outOffs.add(pt.origStartCps[0])
+                outOffs.add(pt.origEndCps[0])
+                return
+            }
+        }
         val wordStartCp = pt.origStartCps[0]
         val wordEndCp = pt.origEndCps[len - 1]
         if (len > maxInputCharsPerWord) {
@@ -330,13 +376,13 @@ internal class ZeroUnkWordPieceTokenizerV210(tokenizerJsonFile: File) {
         }
         for (pos in sa until sb) {
             val cp = origCps[pos]
-            var mapped = singleCpToId[cp]
+            var mapped = if (cp in 0..0xFFFF) bmpSingleCpToId[cp].takeIf { it >= 0 } else singleCpToId[cp]
             if (mapped == null) {
-                val lowerStr = codePointToString(cp).lowercase()
+                val lowerStr = codePointToString(cp).lowercase(Locale.ROOT)
                 if (lowerStr.codePointCount(0, lowerStr.length) == 1) {
                     val lowerCp = lowerStr.codePointAt(0)
                     if (lowerCp != cp) {
-                        mapped = singleCpToId[lowerCp]
+                        mapped = if (lowerCp in 0..0xFFFF) bmpSingleCpToId[lowerCp].takeIf { it >= 0 } else singleCpToId[lowerCp]
                     }
                 }
             }

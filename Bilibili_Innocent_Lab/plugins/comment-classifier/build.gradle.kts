@@ -511,8 +511,8 @@ abstract class ValidateCommentClassifierBilpTask : DefaultTask() {
 
 val packageBilp = tasks.register<PackageCommentClassifierBilpTask>("packageBilp") {
     sdkDirectoryPath.set(androidComponents.sdkComponents.sdkDirectory.map { it.asFile.absolutePath })
-    pluginVersionCode.set(providers.gradleProperty("bilp.versionCode").map { it.toInt() }.orElse(1))
-    pluginVersionName.set(providers.gradleProperty("bilp.versionName").orElse("1.0.0"))
+    pluginVersionCode.set(providers.gradleProperty("bilp.versionCode").map { it.toInt() }.orElse(4))
+    pluginVersionName.set(providers.gradleProperty("bilp.versionName").orElse("1.1.1"))
     val releaseCompile = configurations.named("releaseCompileClasspath")
     val releaseRuntime = configurations.named("releaseRuntimeClasspath")
     ortAarFiles.from(

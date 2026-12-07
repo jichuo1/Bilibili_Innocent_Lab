@@ -95,8 +95,11 @@ import java.util.zip.ZipOutputStream
 class CommentClassifierPluginProviderTest {
 
     @Test
-    fun `larger worker budget applies only to Ojinjin on devices with eight available CPUs`() {
-        for (id in listOf("nano", "lite", "pro", "cascade", "ojinjin_lite", "ojinjinnet_v1_5_0_pro")) {
+    fun `larger worker budget applies to Ojinjin and MeguvizCAC v2+ on devices with eight available CPUs`() {
+        for (id in listOf(
+            "nano", "lite", "pro", "cascade", "ojinjin_lite", "ojinjinnet_v1_5_0_pro",
+            "meguvizcac_v2_5_0_apexprism_zenith_bootable_v12", "meguvizcac_v3_0_0_preview"
+        )) {
             val mode = OjinjinEngineMode.fromId(id)
             assertEquals(4, defaultClassifierThreads(mode, 8))
             assertEquals(2, defaultClassifierThreads(mode, 6))
@@ -1232,6 +1235,34 @@ class CommentClassifierPluginProviderTest {
         }
         assertEquals("cac_v25", CommentClassifierModelStore.inspectModelZip(minimalV25Zip))
 
+        // Forward-compatible v3.x MGVZ12 naming and bare single-ONNX custom local zips.
+        val futureV30Zip = tempFolder.newFile("cac_v30_future.zip").apply {
+            writeBytes(
+                buildZipBytes(
+                    mapOf(
+                        "bundle_v30_prism.mgvz" to byteArrayOf(1, 2, 3),
+                        "v300_r0_fp32.skel.onnx" to byteArrayOf(4),
+                        "v300_deep_fp32.skel.onnx" to byteArrayOf(5),
+                        "tokenizer.json" to "{}".toByteArray(),
+                        "manifest.json" to """{"version":"v3.0.0"}""".toByteArray()
+                    )
+                )
+            )
+        }
+        assertEquals("cac_v25", CommentClassifierModelStore.inspectModelZip(futureV30Zip))
+
+        val bareOnnxZip = tempFolder.newFile("bare_custom.zip").apply {
+            writeBytes(
+                buildZipBytes(
+                    mapOf(
+                        "custom_classifier.onnx" to byteArrayOf(1, 2, 3),
+                        "vocab.txt" to "[PAD]\n[UNK]\n".toByteArray()
+                    )
+                )
+            )
+        }
+        assertEquals("cac_v02", CommentClassifierModelStore.inspectModelZip(bareOnnxZip))
+
         // SPI extension backward compatibility: legacy 4-arg score + default predictPageBatch fallback
         val legacyScore = PluginCommentBatchScore(
             logits = floatArrayOf(1.2f),
@@ -1260,6 +1291,120 @@ class CommentClassifierPluginProviderTest {
         )
         assertEquals(1, pageFallback.logits.size)
         assertEquals(0.5f, pageFallback.logits[0], 1e-6f)
+    }
+
+    @Test
+    fun `coordinator trims cache keys and logs deduplicated class-only predict failures`() {
+        val (signer, privateKey) = createEcdsaKeyPair("predict-fail-key")
+        val registry = TrustedSignerRegistry(listOf(signer))
+        val minimalDex = ByteArray(128) { idx -> if (idx < 4) "dex\n"[idx].code.toByte() else idx.toByte() }
+        val arm64Elf = TestElf16KbBuilder.buildElf64(16384L)
+        val pkgFile = tempFolder.newFile("classifier-fail-diag.bilp")
+        writeV2Package(
+            pkgFile,
+            OFFICIAL_COMMENT_CLASSIFIER_PLUGIN_ID,
+            signer,
+            privateKey,
+            listOf(
+                "payloads/$CAPABILITY_CLASSIFIER_RUNTIME/comment_classifier.dex" to Triple(
+                    CAPABILITY_CLASSIFIER_RUNTIME, null to BilpPayloadKind.DEX, minimalDex
+                ),
+                "payloads/$CAPABILITY_CLASSIFIER_RUNTIME/arm64-v8a/libonnxruntime.so" to Triple(
+                    CAPABILITY_CLASSIFIER_RUNTIME, "arm64-v8a" to BilpPayloadKind.NATIVE_LIB, arm64Elf
+                ),
+                "payloads/$CAPABILITY_CLASSIFIER_RUNTIME/arm64-v8a/libonnxruntime4j_jni.so" to Triple(
+                    CAPABILITY_CLASSIFIER_RUNTIME, "arm64-v8a" to BilpPayloadKind.NATIVE_LIB, arm64Elf
+                )
+            )
+        )
+        val bundle = BilpPackageVerifier.verify(pkgFile, HOST_VERSION, registry)
+        val modelStore = CommentClassifierModelStore(tempFolder.newFolder("diag_store"))
+        modelStore.importCustomModelZip(
+            ByteArrayInputStream(
+                buildZipBytes(
+                    mapOf(
+                        "manifest.json" to """{"name":"MeguvizCAC","prelude_file":"prelude.onnx","core_file":"core_step.onnx"}""".toByteArray(),
+                        "vocab.txt" to "[PAD]\n[UNK]\n".toByteArray(),
+                        "prelude.onnx" to byteArrayOf(1),
+                        "core_step.onnx" to byteArrayOf(2)
+                    )
+                )
+            ),
+            "diag.zip"
+        )
+        val source = object : CommentModelSource {
+            override fun fetchModelIndexJson(): String = modelStore.exportIndexJson()
+            override fun openModelZip(modelId: String): InputStream? = modelStore.installedModelFile(modelId)?.inputStream()
+        }
+        var shouldFail = true
+        val cacheRoot = tempFolder.newFolder("diag_cache")
+        val provider = BilpCommentClassifierPluginProvider(
+            bundle = bundle,
+            packageFile = pkgFile,
+            pluginCacheRoot = cacheRoot,
+            enforcePosixPermissions = false,
+            modelSourceLookup = { source },
+            classifierLoader = { _, _, dirs ->
+                object : PluginCommentClassifier {
+                    override fun availableModes(): Set<String> = dirs.keys
+                    override fun predictBatch(texts: List<String>, mode: String): PluginCommentBatchScore {
+                        if (shouldFail) {
+                            throw ExceptionInInitializerError(
+                                IllegalArgumentException("secret comment payload must never leak")
+                            )
+                        }
+                        return PluginCommentBatchScore(
+                            logits = FloatArray(texts.size) { 2.5f },
+                            usedTiers = Array(texts.size) { mode },
+                            escalatedCount = 0,
+                            calibratedProbs = FloatArray(texts.size) { 0.92f }
+                        )
+                    }
+                }
+            }
+        )
+        val directExecutor = object : AbstractExecutorService() {
+            override fun shutdown() = Unit
+            override fun shutdownNow(): List<Runnable> = emptyList()
+            override fun isShutdown(): Boolean = false
+            override fun isTerminated(): Boolean = false
+            override fun awaitTermination(timeout: Long, unit: TimeUnit): Boolean = true
+            override fun execute(command: Runnable) = command.run()
+        }
+        val coordinator = CommentClassifierRuntimeCoordinator(
+            providerLookup = { provider },
+            abiResolver = { "arm64-v8a" },
+            backgroundExecutor = directExecutor
+        )
+        val logs = mutableListOf<Pair<String, String>>()
+        val logSink: (String, String) -> Unit = { tag, msg -> logs += tag to msg }
+
+        coordinator.prewarmBatch(listOf("第一条评论"), OjinjinEngineMode.CUSTOM_LOCAL, cacheRoot, log = logSink)
+        coordinator.prewarmBatch(listOf("第二条评论"), OjinjinEngineMode.CUSTOM_LOCAL, cacheRoot, log = logSink)
+
+        assertEquals(
+            "ExceptionInInitializerError:IllegalArgumentException",
+            provider.lastPredictFailureCause()
+        )
+        val failureLogs = logs.filter { it.first == "comment_classifier.predict_failed" }
+        assertEquals("Identical failures must be deduplicated", 1, failureLogs.size)
+        assertTrue(failureLogs.single().second.contains("cause=ExceptionInInitializerError:IllegalArgumentException"))
+        assertFalse(failureLogs.single().second.contains("secret comment"))
+        assertFalse(coordinator.ruleSuppressed(OjinjinEngineMode.CUSTOM_LOCAL))
+
+        // Recovery clears lastPredictFailureCause and normalizes cache keys with trim().
+        shouldFail = false
+        coordinator.prewarmBatch(listOf("  带空白的评论 \n"), OjinjinEngineMode.CUSTOM_LOCAL, cacheRoot, log = logSink)
+        assertNull(provider.lastPredictFailureCause())
+        assertTrue(coordinator.ruleSuppressed(OjinjinEngineMode.CUSTOM_LOCAL))
+        assertEquals(
+            OjinjinNeuralScore(2.5f, "custom_local", 0.92f),
+            coordinator.lookupCached("带空白的评论", OjinjinEngineMode.CUSTOM_LOCAL)?.score
+        )
+        assertEquals(
+            OjinjinNeuralScore(2.5f, "custom_local", 0.92f),
+            coordinator.lookupCached("  带空白的评论  ", OjinjinEngineMode.CUSTOM_LOCAL)?.score
+        )
     }
 
     private companion object {

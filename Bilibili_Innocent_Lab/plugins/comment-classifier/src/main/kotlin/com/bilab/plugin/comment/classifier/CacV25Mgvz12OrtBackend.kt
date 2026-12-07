@@ -3,6 +3,7 @@ package com.bilab.plugin.comment.classifier
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
+import ai.onnxruntime.TensorInfo
 import com.bilab.plugin.api.spi.PluginCommentBatchScore
 import com.bilab.plugin.api.spi.PluginCommentPageItem
 import org.json.JSONObject
@@ -10,6 +11,9 @@ import java.io.File
 import java.nio.FloatBuffer
 import java.nio.LongBuffer
 import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.util.Locale
 import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.max
@@ -132,24 +136,26 @@ internal class CacV25Mgvz12OrtBackend private constructor(
             longArrayOf(n.toLong(), CacV25FeatureExtractor.META_V22_GROUPS.toLong())
         )
         try {
-            metaSess.run(
-                mapOf(
-                    "logit_ai_text" to tLogit,
-                    "text_len" to tLen,
-                    "meta32" to tMeta,
-                    "group_mask5" to tMask
-                )
-            ).use { res ->
-                val fusedLogits = extract1dFloat(res.get(0).value, n)
-                val fusedProbs = extract1dFloat(res.get(1).value, n)
-                return PluginCommentBatchScore(
-                    logits = fusedLogits,
-                    usedTiers = base.usedTiers,
-                    escalatedCount = base.escalatedCount,
-                    calibratedProbs = fusedProbs,
-                    promoProbs = base.promoProbs
-                )
-            }
+            return runCatching {
+                metaSess.run(
+                    mapOf(
+                        "logit_ai_text" to tLogit,
+                        "text_len" to tLen,
+                        "meta32" to tMeta,
+                        "group_mask5" to tMask
+                    )
+                ).use { res ->
+                    val fusedLogits = readTensor1dFloat(res, 0, n)
+                    val fusedProbs = readTensor1dFloat(res, 1, n)
+                    PluginCommentBatchScore(
+                        logits = fusedLogits,
+                        usedTiers = base.usedTiers,
+                        escalatedCount = base.escalatedCount,
+                        calibratedProbs = fusedProbs,
+                        promoProbs = base.promoProbs
+                    )
+                }
+            }.getOrElse { base }
         } finally {
             tLogit.close()
             tLen.close()
@@ -179,17 +185,29 @@ internal class CacV25Mgvz12OrtBackend private constructor(
         val cleanLen = IntArray(n) { i -> clean[i].codePointCount(0, clean[i].length) }
         val order = (0 until n).sortedBy { cleanLen[it] }
 
+        val baseTier = if (modelId.startsWith("meguvizcac_v2_") || modelId.startsWith("meguvizcac_v3_")) {
+            modelId
+        } else {
+            "$modelId:cac_v25"
+        }
         val outLogits = FloatArray(n)
         val outProbsAi = FloatArray(n)
         val outProbsPromo = FloatArray(n)
-        val outTiers = Array(n) { modelId }
+        val outTiers = Array(n) { baseTier }
         val rawLaF = DoubleArray(n) { Double.NaN }
         val r0PeakRels = DoubleArray(n) { Double.NaN }
         var escalated = 0
 
         var start = 0
         while (start < n) {
-            val end = min(n, start + maxBatch)
+            val firstLen = max(16, cleanLen[order[start]])
+            var end = start + 1
+            while (end < n && (end - start) < maxBatch) {
+                val nextLen = max(16, cleanLen[order[end]])
+                val paddedTokens = (end - start + 1) * nextLen
+                if (nextLen > firstLen * 2 + 16 || paddedTokens > 768) break
+                end++
+            }
             val subIdx = IntArray(end - start) { order[start + it] }
             val bs = subIdx.size
             val subClean = List(bs) { clean[subIdx[it]] }
@@ -234,7 +252,7 @@ internal class CacV25Mgvz12OrtBackend private constructor(
                     outLogits[origI] = r0Res.logitAiR0[i]
                     outProbsAi[origI] = pAiR0[i]
                     outProbsPromo[origI] = pPrR0[i]
-                    outTiers[origI] = "$modelId:r0"
+                    outTiers[origI] = "$baseTier:r0"
                 } else {
                     needDeep += i
                 }
@@ -256,7 +274,7 @@ internal class CacV25Mgvz12OrtBackend private constructor(
                     outLogits[origI] = la
                     outProbsAi[origI] = pAi
                     outProbsPromo[origI] = pPr
-                    outTiers[origI] = modelId
+                    outTiers[origI] = baseTier
                     escalated++
                 }
             }
@@ -363,12 +381,12 @@ internal class CacV25Mgvz12OrtBackend private constructor(
                 )
             ).use { res ->
                 val n = base.batchSize
-                val la = extract1dFloat(res.get(0).value, n)
-                val lp = extract1dFloat(res.get(1).value, n)
-                val (zFlat, zDim) = extract2dFloat(res.get(2).value, n)
-                val apd = extract1dFloat(res.get(3).value, n)
-                val loc4 = if (res.size() >= 5) extract2dFloat(res.get(4).value, n).first else null
-                val pkRel = if (res.size() >= 6) extract1dFloat(res.get(5).value, n) else null
+                val la = readTensor1dFloat(res, 0, n)
+                val lp = readTensor1dFloat(res, 1, n)
+                val (zFlat, zDim) = readTensor2dFloat(res, 2, n)
+                val apd = readTensor1dFloat(res, 3, n)
+                val loc4 = if (res.size() >= 5) readTensor2dFloat(res, 4, n).first else null
+                val pkRel = if (res.size() >= 6) readTensor1dFloat(res, 5, n) else null
                 return R0Outputs(la, lp, zFlat, zDim, apd, loc4, pkRel)
             }
         } finally {
@@ -414,7 +432,8 @@ internal class CacV25Mgvz12OrtBackend private constructor(
                         base.cleanTexts[localI],
                         base.cleanCodePoints[localI],
                         fullOffs,
-                        rl
+                        rl,
+                        precomputed = base.charLmCaches.getOrNull(localI)
                     ) ?: FloatArray(rl * 8)
                     val qsc4 = CacV25FeatureExtractor.extractQuoteScope4d(
                         base.cleanCodePoints[localI],
@@ -534,8 +553,8 @@ internal class CacV25Mgvz12OrtBackend private constructor(
             }
 
             deepSession.run(feed).use { res ->
-                val laF = extract1dFloat(res.get(0).value, nd)
-                val lpF = extract1dFloat(res.get(1).value, nd)
+                val laF = readTensor1dFloat(res, 0, nd)
+                val lpF = readTensor1dFloat(res, 1, nd)
                 return DeepOutputs(laF, lpF)
             }
         } finally {
@@ -601,16 +620,9 @@ internal class CacV25Mgvz12OrtBackend private constructor(
                         if (t.isFinite() && t >= 1.0) metaPeerOodTemp = t
                     }
                 }
-                val opts = OrtSession.SessionOptions().apply {
-                    setIntraOpNumThreads(1)
-                    setInterOpNumThreads(1)
-                    setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-                }
-                try {
-                    metaSession = env.createSession(metaFile.absolutePath, opts)
-                } finally {
-                    opts.close()
-                }
+                metaSession = runCatching {
+                    OrtTensorCompat.openSession(env, metaFile, threads = 1, workers = OrtWorkers.PRIVATE_SLEEPING)
+                }.getOrNull()
             }
             metaInitialized = true
             return metaSession
@@ -639,52 +651,96 @@ internal class CacV25Mgvz12OrtBackend private constructor(
             val manifestFile = File(modelDir, "manifest.json")
             require(manifestFile.isFile) { "Missing manifest.json in ${modelDir.absolutePath}" }
             val manifest = JSONObject(manifestFile.readText(StandardCharsets.UTF_8))
-            val tokFile = File(modelDir, "bili_zero_unk_wp_v210.json")
-            require(tokFile.isFile) { "Missing bili_zero_unk_wp_v210.json in ${modelDir.absolutePath}" }
+            val tokFile = resolveTokenizerFile(modelDir, manifest)
             val tokenizer = ZeroUnkWordPieceTokenizerV210(tokFile)
 
-            val charLmFile = File(modelDir, "charlm_v180.bin")
-            val charLm = if (charLmFile.isFile) CompactCharLmV180.load(charLmFile) else null
+            val charLmFile = resolveCharLmFileOrNull(modelDir, manifest)
+            val charLm = charLmFile?.let { CompactCharLmV180.load(it) }
 
-            val hydrated = OnnxSkeletonHydrator.ensureHydratedPair(modelDir, cacheParentDir)
             val threads = intraOpThreads.coerceIn(1, 4)
-            val r0Threads = min(2, threads)
+            // Keep tiny R0 session single-threaded without spinning so it never contends with
+            // Deep's multi-threaded pool on big.LITTLE ARM64 cores; Deep uses bounded spin with
+            // force_spinning_stop=1 to avoid 12-layer futex wakeups while burning zero idle CPU.
+            val r0Threads = 1
+            val r0Workers = OrtWorkers.PRIVATE_SLEEPING
+            val deepWorkers = if (threads > 1) OrtWorkers.PRIVATE_BOUNDED_SPIN else OrtWorkers.PRIVATE_SLEEPING
 
-            val r0Opts = OrtSession.SessionOptions().apply {
-                setIntraOpNumThreads(r0Threads)
-                setInterOpNumThreads(1)
-                setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+            var hydrated = OnnxSkeletonHydrator.ensureHydratedPair(
+                modelDir = modelDir,
+                cacheParentDir = cacheParentDir,
+                forceRehydrate = false,
+                manifest = manifest
+            )
+
+            fun openPair(pair: OnnxSkeletonHydrator.HydratedPair): Pair<OrtSession, OrtSession> {
+                var r0Sess: OrtSession? = null
+                var deepSess: OrtSession? = null
+                try {
+                    r0Sess = OrtTensorCompat.openSession(env, pair.r0Onnx, r0Threads, r0Workers)
+                    deepSess = OrtTensorCompat.openSession(env, pair.deepOnnx, threads, deepWorkers)
+                    return r0Sess to deepSess
+                } catch (t: Throwable) {
+                    runCatching { r0Sess?.close() }
+                    runCatching { deepSess?.close() }
+                    throw t
+                }
             }
-            val deepOpts = OrtSession.SessionOptions().apply {
-                setIntraOpNumThreads(threads)
-                setInterOpNumThreads(1)
-                setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-            }
-            var r0Sess: OrtSession? = null
-            var deepSess: OrtSession? = null
-            try {
-                r0Sess = env.createSession(hydrated.r0Onnx.absolutePath, r0Opts)
-                deepSess = env.createSession(hydrated.deepOnnx.absolutePath, deepOpts)
-                val cfg = parseModelConfig(manifest, r0Sess, deepSess)
-                return CacV25Mgvz12OrtBackend(
-                    env = env,
-                    modelId = modelId,
+
+            val (r0Sess, deepSess) = try {
+                openPair(hydrated)
+            } catch (firstErr: Throwable) {
+                if (!hydrated.cacheHit) throw firstErr
+                // Self-heal corrupted/evicted hydrated cache on disk by re-hydrating once cleanly.
+                hydrated = OnnxSkeletonHydrator.ensureHydratedPair(
                     modelDir = modelDir,
-                    r0Session = r0Sess,
-                    deepSession = deepSess,
-                    tokenizer = tokenizer,
-                    charLm = charLm,
-                    cfg = cfg,
-                    intraOpThreads = threads,
-                    hydratedCacheHit = hydrated.cacheHit
+                    cacheParentDir = cacheParentDir,
+                    forceRehydrate = true,
+                    manifest = manifest
                 )
-            } catch (t: Throwable) {
-                runCatching { r0Sess?.close() }
-                runCatching { deepSess?.close() }
-                throw t
-            } finally {
-                r0Opts.close()
-                deepOpts.close()
+                openPair(hydrated)
+            }
+
+            val cfg = parseModelConfig(manifest, r0Sess, deepSess)
+            return CacV25Mgvz12OrtBackend(
+                env = env,
+                modelId = modelId,
+                modelDir = modelDir,
+                r0Session = r0Sess,
+                deepSession = deepSess,
+                tokenizer = tokenizer,
+                charLm = charLm,
+                cfg = cfg,
+                intraOpThreads = threads,
+                hydratedCacheHit = hydrated.cacheHit
+            )
+        }
+
+        private fun safeChildFile(modelDir: File, name: String?): File? {
+            val trimmed = name?.trim().orEmpty()
+            if (trimmed.isEmpty() || '/' in trimmed || '\\' in trimmed || ".." in trimmed) return null
+            val f = File(modelDir, trimmed)
+            return if (Files.isRegularFile(f.toPath(), NOFOLLOW_LINKS) &&
+                runCatching { f.canonicalFile.parentFile == modelDir.canonicalFile }.getOrDefault(false)
+            ) f else null
+        }
+
+        private fun resolveTokenizerFile(modelDir: File, manifest: JSONObject): File {
+            safeChildFile(modelDir, manifest.optString("tokenizer_file", ""))?.let { return it }
+            safeChildFile(modelDir, "bili_zero_unk_wp_v210.json")?.let { return it }
+            safeChildFile(modelDir, "tokenizer.json")?.let { return it }
+            val fallback = modelDir.listFiles()?.firstOrNull {
+                Files.isRegularFile(it.toPath(), NOFOLLOW_LINKS) &&
+                    it.name.lowercase(Locale.ROOT).let { n -> n.endsWith(".json") && ("wp" in n || "tokenizer" in n) }
+            }
+            return requireNotNull(fallback) { "Missing WordPiece tokenizer JSON in ${modelDir.absolutePath}" }
+        }
+
+        private fun resolveCharLmFileOrNull(modelDir: File, manifest: JSONObject): File? {
+            safeChildFile(modelDir, manifest.optString("charlm_file", ""))?.let { return it }
+            safeChildFile(modelDir, "charlm_v180.bin")?.let { return it }
+            return modelDir.listFiles()?.singleOrNull {
+                Files.isRegularFile(it.toPath(), NOFOLLOW_LINKS) &&
+                    it.name.lowercase(Locale.ROOT).let { n -> n.startsWith("charlm") && n.endsWith(".bin") }
             }
         }
 
@@ -698,8 +754,10 @@ internal class CacV25Mgvz12OrtBackend private constructor(
             val useTokSide12 = "tok_side12" in deepInputs
             val useEngram = "eg_ids" in deepInputs
             val useR0Seam = "r0_local4" in deepInputs && r0Sess.outputNames.size >= 6
-            val maxLen = 512
-            val maxPos = if ("electra_hybrid" in arch) 512 else 1024
+            val maxLen = manifest.optInt("max_len", 512).coerceIn(64, 2048)
+            val defaultMaxPos = if ("electra_hybrid" in arch) 512 else 1024
+            val maxPos = manifest.optInt("max_pos", defaultMaxPos).coerceIn(64, 2048)
+            val headLen = manifest.optInt("head_len", (maxLen * 0.68).toInt()).coerceIn(32, maxLen)
 
             val frObj = manifest.optJSONObject("long_focal_router")
             val fr = if (frObj != null) {
@@ -722,11 +780,11 @@ internal class CacV25Mgvz12OrtBackend private constructor(
             return ModelConfig(
                 arch = arch,
                 maxLen = maxLen,
-                headLen = (maxLen * 0.68).toInt(),
+                headLen = headLen,
                 maxPos = maxPos,
-                r0B2 = 32768,
-                r0B3 = 24576,
-                engramBuckets = 4096,
+                r0B2 = manifest.optInt("r0_b2", 32768).coerceAtLeast(1024),
+                r0B3 = manifest.optInt("r0_b3", 24576).coerceAtLeast(1024),
+                engramBuckets = manifest.optInt("engram_buckets", 4096).coerceAtLeast(256),
                 useTokSide12 = useTokSide12,
                 useEngram = useEngram,
                 useR0Seam = useR0Seam,
@@ -795,6 +853,38 @@ internal class CacV25Mgvz12OrtBackend private constructor(
             val sb = StringBuilder(end - start)
             for (i in start until end) sb.appendCodePoint(cps[i])
             return sb.toString()
+        }
+
+        private fun readTensor1dFloat(res: OrtSession.Result, index: Int, expectedLen: Int): FloatArray {
+            val tensor = res[index] as? OnnxTensor
+            if (tensor != null) {
+                val buf = tensor.floatBuffer
+                val avail = buf.remaining()
+                val out = FloatArray(expectedLen)
+                if (avail > 0) buf.get(out, 0, min(expectedLen, avail))
+                return out
+            }
+            return extract1dFloat(res.get(index).value, expectedLen)
+        }
+
+        private fun readTensor2dFloat(res: OrtSession.Result, index: Int, expectedRows: Int): Pair<FloatArray, Int> {
+            val tensor = res[index] as? OnnxTensor
+            if (tensor != null) {
+                val info = tensor.info as? TensorInfo
+                val shape = info?.shape
+                val buf = tensor.floatBuffer
+                val flat = FloatArray(buf.remaining())
+                buf.get(flat)
+                val dim = if (shape != null && shape.size >= 2) {
+                    shape[1].toInt()
+                } else if (expectedRows > 0) {
+                    flat.size / expectedRows
+                } else {
+                    0
+                }
+                return flat to dim
+            }
+            return extract2dFloat(res.get(index).value, expectedRows)
         }
 
         private fun extract1dFloat(raw: Any?, expectedLen: Int): FloatArray = when (raw) {

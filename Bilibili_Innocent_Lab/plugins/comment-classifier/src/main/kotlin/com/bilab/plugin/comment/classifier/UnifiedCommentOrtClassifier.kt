@@ -179,10 +179,7 @@ internal class UnifiedCommentOrtClassifier(
         }
 
         fun detectFormat(dir: File): CommentModelFormat {
-            if (File(dir, "bundle_v12_prism_hybrid.mgvz").isFile &&
-                File(dir, "v230_r0_fp32.skel.onnx").isFile &&
-                File(dir, "v230_deep_fp32.skel.onnx").isFile
-            ) {
+            if (OnnxSkeletonHydrator.resolveBundleFilesOrNull(dir) != null) {
                 return CommentModelFormat.CAC_V25_MGVZ12
             }
             val manifestFile = File(dir, "manifest.json")

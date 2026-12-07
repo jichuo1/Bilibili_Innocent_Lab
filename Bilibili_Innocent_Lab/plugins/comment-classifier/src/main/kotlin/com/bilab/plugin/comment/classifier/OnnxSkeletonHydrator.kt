@@ -1,5 +1,6 @@
 package com.bilab.plugin.comment.classifier
 
+import org.json.JSONObject
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
@@ -7,6 +8,7 @@ import java.io.FileOutputStream
 import java.io.OutputStream
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.Locale
@@ -28,12 +30,66 @@ internal object OnnxSkeletonHydrator {
     private const val PROTO_FLOAT_DTYPE = 1
     private const val CACHE_DIR_NAME = ".cac_v25_hydrated_cache"
 
+    data class BundleFiles(
+        val mgvzFile: File,
+        val r0SkelFile: File,
+        val deepSkelFile: File
+    )
+
     data class HydratedPair(
         val r0Onnx: File,
         val deepOnnx: File,
         val cacheKeySha256: String,
         val cacheHit: Boolean
     )
+
+    internal fun resolveBundleFilesOrNull(modelDir: File, manifest: JSONObject? = null): BundleFiles? {
+        val dirCanonical = runCatching { modelDir.canonicalFile }.getOrNull() ?: return null
+        val parsedManifest = manifest ?: File(modelDir, "manifest.json").takeIf { it.isFile }?.let {
+            runCatching { JSONObject(it.readText(StandardCharsets.UTF_8)) }.getOrNull()
+        }
+        fun safeChild(name: String?): File? {
+            val trimmed = name?.trim().orEmpty()
+            if (trimmed.isEmpty() || '/' in trimmed || '\\' in trimmed || ".." in trimmed) return null
+            val f = File(modelDir, trimmed)
+            return if (Files.isRegularFile(f.toPath(), NOFOLLOW_LINKS) &&
+                runCatching { f.canonicalFile.parentFile == dirCanonical }.getOrDefault(false)
+            ) f else null
+        }
+
+        val allFiles = modelDir.listFiles()?.filter {
+            Files.isRegularFile(it.toPath(), NOFOLLOW_LINKS)
+        }.orEmpty()
+
+        val mgvz = safeChild(parsedManifest?.optString("mgvz_file", ""))
+            ?: safeChild(parsedManifest?.optString("bundle_file", ""))
+            ?: safeChild("bundle_v12_prism_hybrid.mgvz")
+            ?: allFiles.singleOrNull { it.name.endsWith(".mgvz", ignoreCase = true) }
+            ?: return null
+
+        val r0Skel = safeChild(parsedManifest?.optString("r0_skeleton_file", ""))
+            ?: safeChild(parsedManifest?.optString("r0_skel_file", ""))
+            ?: safeChild("v230_r0_fp32.skel.onnx")
+            ?: allFiles.singleOrNull {
+                val lower = it.name.lowercase(Locale.ROOT)
+                lower.endsWith(".skel.onnx") && ("r0" in lower || "rung0" in lower)
+            }
+            ?: return null
+
+        val deepSkel = safeChild(parsedManifest?.optString("deep_skeleton_file", ""))
+            ?: safeChild(parsedManifest?.optString("deep_skel_file", ""))
+            ?: safeChild("v230_deep_fp32.skel.onnx")
+            ?: allFiles.singleOrNull {
+                val lower = it.name.lowercase(Locale.ROOT)
+                lower.endsWith(".skel.onnx") && it.name != r0Skel.name && ("deep" in lower || "prism" in lower)
+            }
+            ?: allFiles.singleOrNull {
+                it.name.lowercase(Locale.ROOT).endsWith(".skel.onnx") && it.name != r0Skel.name
+            }
+            ?: return null
+
+        return BundleFiles(mgvz, r0Skel, deepSkel)
+    }
 
     private data class FieldSlice(
         val fieldNumber: Int,
@@ -83,14 +139,15 @@ internal object OnnxSkeletonHydrator {
      */
     fun ensureHydratedPair(
         modelDir: File,
-        cacheParentDir: File = modelDir
+        cacheParentDir: File = modelDir,
+        forceRehydrate: Boolean = false,
+        manifest: JSONObject? = null
     ): HydratedPair {
-        val mgvzFile = File(modelDir, "bundle_v12_prism_hybrid.mgvz")
-        val r0Skel = File(modelDir, "v230_r0_fp32.skel.onnx")
-        val deepSkel = File(modelDir, "v230_deep_fp32.skel.onnx")
-        require(mgvzFile.isFile) { "Missing bundle_v12_prism_hybrid.mgvz in ${modelDir.absolutePath}" }
-        require(r0Skel.isFile) { "Missing v230_r0_fp32.skel.onnx in ${modelDir.absolutePath}" }
-        require(deepSkel.isFile) { "Missing v230_deep_fp32.skel.onnx in ${modelDir.absolutePath}" }
+        val bundle = resolveBundleFilesOrNull(modelDir, manifest)
+            ?: throw IllegalArgumentException("Missing MGVZ12 bundle or ONNX skeletons in ${modelDir.absolutePath}")
+        val mgvzFile = bundle.mgvzFile
+        val r0Skel = bundle.r0SkelFile
+        val deepSkel = bundle.deepSkelFile
 
         val digestHex = computeFilesSha256(listOf(mgvzFile, r0Skel, deepSkel))
         val cacheRoot = File(cacheParentDir, CACHE_DIR_NAME)
@@ -100,7 +157,8 @@ internal object OnnxSkeletonHydrator {
         val readyFile = File(versionDir, ".ready")
         val expectedReady = "$CACHE_SCHEMA_VERSION:$digestHex"
 
-        if (readyFile.isFile &&
+        if (!forceRehydrate &&
+            readyFile.isFile &&
             r0Out.isFile && r0Out.length() > 0L &&
             deepOut.isFile && deepOut.length() > 0L &&
             runCatching { readyFile.readText(StandardCharsets.UTF_8) == expectedReady }.getOrDefault(false)

@@ -481,7 +481,7 @@ internal class CommentFilterFeatureInstaller(
                 judge.evaluate(texts, mode, onReport = reportTo("comment-moss"))
             }
             if (coord != null && ojinjinMode != null) {
-                coord.prewarmBatch(texts, ojinjinMode, hostCodeCacheDir) { tag, msg ->
+                coord.prewarmBatch(texts, ojinjinMode, hostCodeCacheDir, awaitActiveModel = !isMainThread()) { tag, msg ->
                     environment.logInfo(tag, msg)
                 }
             }
@@ -817,7 +817,7 @@ internal class CommentFilterFeatureInstaller(
         val ruleSuppressed = snapshots?.builtInRuleSuppressed == true ||
             (snapshots == null && fish != null && ojinjinCoordinator?.ruleSuppressed(fish.engineMode) == true)
         val prediction = if (ruleSuppressed && fish != null && !message.isNullOrBlank()) {
-            ojinjinCoordinator?.lookupCached(message, fish.engineMode)
+            ojinjinCoordinator?.lookupCached(message.trim(), fish.engineMode)
         } else {
             null
         }

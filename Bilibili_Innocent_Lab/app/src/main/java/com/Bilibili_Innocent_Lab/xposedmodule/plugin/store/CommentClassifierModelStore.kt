@@ -634,12 +634,14 @@ internal class CommentClassifierModelStore(
                     }
                 }
             }
+            val hasMgvz12Pair = baseNames.any { it.endsWith(".mgvz", ignoreCase = true) } &&
+                baseNames.count { it.endsWith(".skel.onnx", ignoreCase = true) } >= 2 &&
+                baseNames.any {
+                    val lower = it.lowercase(Locale.ROOT)
+                    lower.endsWith(".json") && (lower == "tokenizer.json" || "wp" in lower || "tokenizer" in lower)
+                }
             return when {
-                "bundle_v12_prism_hybrid.mgvz" in baseNames &&
-                    "v230_r0_fp32.skel.onnx" in baseNames &&
-                    "v230_deep_fp32.skel.onnx" in baseNames &&
-                    "bili_zero_unk_wp_v210.json" in baseNames &&
-                    "manifest.json" in baseNames -> {
+                hasMgvz12Pair && "manifest.json" in baseNames -> {
                     "cac_v25"
                 }
                 "prelude.onnx" in baseNames && "core_step.onnx" in baseNames && "manifest.json" in baseNames -> {
@@ -654,7 +656,8 @@ internal class CommentClassifierModelStore(
                     }
                     "ojinjin"
                 }
-                "manifest.json" in baseNames && baseNames.any { it.endsWith(".onnx", ignoreCase = true) } -> {
+                baseNames.any { it.endsWith(".onnx", ignoreCase = true) } &&
+                    ("manifest.json" in baseNames || "vocab.txt" in baseNames || "tokenizer.json" in baseNames) -> {
                     if ("vocab.txt" !in baseNames && "tokenizer.json" !in baseNames) {
                         throw CommentModelDownloadFailure("invalid_zip", "missing_vocab")
                     }

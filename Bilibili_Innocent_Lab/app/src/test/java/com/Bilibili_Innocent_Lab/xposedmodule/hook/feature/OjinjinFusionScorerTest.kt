@@ -118,6 +118,43 @@ class OjinjinFusionScorerTest {
     }
 
     @Test
+    fun `meguvizcac v2x 3-zone calibrated probability maps cleanly across strict standard and loose thresholds`() {
+        val modelId = "meguvizcac_v2_5_0_apexprism_zenith_bootable_v12"
+        val strictPlan = requireNotNull(FishScorePolicy.Config(enabled = true, sensitivityId = "strict", engineModeId = modelId).plan())
+        val standardPlan = requireNotNull(FishScorePolicy.Config(enabled = true, sensitivityId = "standard", engineModeId = modelId).plan())
+        val loosePlan = requireNotNull(FishScorePolicy.Config(enabled = true, sensitivityId = "loose", engineModeId = modelId).plan())
+
+        for (tier in listOf(modelId, "$modelId:r0", "custom_local:cac_v25")) {
+            // z=0 human (p ~ 0.4874 in 3-zone LUT) must stay below STRICT (45).
+            val humanZero = OjinjinNeuralScore(logit = 0.0f, tier = tier, calibratedProb = 0.4874f)
+            assertEquals(44, FishScorePolicy.score(strictPlan, "普通人", 2, "写得不错", neural = humanZero))
+            assertFalse(FishScorePolicy.shouldRemove(strictPlan, "普通人", 10L, 2, "写得不错", neural = humanZero))
+
+            // Low human probability maps near 0.
+            val humanClear = OjinjinNeuralScore(logit = -4.2f, tier = tier, calibratedProb = 0.002f)
+            assertEquals(0, FishScorePolicy.score(strictPlan, "普通人", 2, "好耶", neural = humanClear))
+            assertFalse(FishScorePolicy.shouldRemove(strictPlan, "普通人", 10L, 2, "好耶", neural = humanClear))
+
+            // Borderline (0.496 <= p < 0.500): blocked in STRICT, kept in STANDARD.
+            val strictOnly = OjinjinNeuralScore(logit = 2.9f, tier = tier, calibratedProb = 0.498f)
+            assertTrue(FishScorePolicy.shouldRemove(strictPlan, "路人", 10L, 2, "普通文本", neural = strictOnly))
+            assertFalse(FishScorePolicy.shouldRemove(standardPlan, "路人", 10L, 2, "普通文本", neural = strictOnly))
+
+            // At certified 3-zone operating point p=0.500 (z=z_thr): score=60 -> blocked in STANDARD, kept in LOOSE.
+            val atThreshold = OjinjinNeuralScore(logit = 3.36f, tier = tier, calibratedProb = 0.500f)
+            assertEquals(60, FishScorePolicy.score(standardPlan, "路人", 2, "普通文本", neural = atThreshold))
+            assertTrue(FishScorePolicy.shouldRemove(standardPlan, "路人", 10L, 2, "普通文本", neural = atThreshold))
+            assertFalse(FishScorePolicy.shouldRemove(loosePlan, "路人", 10L, 2, "普通文本", neural = atThreshold))
+
+            // High-confidence AI (p=0.9999): score=99 -> blocked even in LOOSE, still respects Lv5 guard.
+            val highConfAi = OjinjinNeuralScore(logit = 6.1f, tier = tier, calibratedProb = 0.999986f)
+            assertEquals(99, FishScorePolicy.score(loosePlan, "路人", 2, "普通文本", neural = highConfAi))
+            assertTrue(FishScorePolicy.shouldRemove(loosePlan, "路人", 10L, 2, "普通文本", neural = highConfAi))
+            assertFalse(FishScorePolicy.shouldRemove(loosePlan, "路人", 10L, 5, "普通文本", neural = highConfAi))
+        }
+    }
+
+    @Test
     fun `parses valid fusion_weights json and rejects malformed payloads`() {
         val json = """
             {
