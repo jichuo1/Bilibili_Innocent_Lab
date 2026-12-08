@@ -16,8 +16,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 class FrameRifePluginEntry : BilPlugin {
     override val manifest: PluginManifest = PluginManifest(
         id = "com.bilab.plugin.frame.rife",
-        versionCode = 1,
-        versionName = "1.0.0",
+        versionCode = 3,
+        versionName = "1.0.2",
         displayName = "QCOM & RIFE v4.6 Frame Interpolation",
         tier = PluginTier.SIGNED_CODE,
         permissions = setOf(
