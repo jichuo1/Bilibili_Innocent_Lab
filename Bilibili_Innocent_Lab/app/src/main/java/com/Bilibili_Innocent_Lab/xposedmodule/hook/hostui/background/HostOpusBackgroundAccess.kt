@@ -32,7 +32,9 @@ internal class HostOpusBackgroundAccess private constructor(
             }.singleOrNull() ?: return null
             val opus = FollowFeedAdapter.opusDecorationCandidates(follow.points)
                 .mapNotNull { KavaMemberLookup.classOrNull(loader, it) }
-                .filter { painter.isAssignableFrom(it) }.singleOrNull()
+                .filter { painter.isAssignableFrom(it) }
+                .ifEmpty { FollowFeedAdapter.heldOpusDecorations(loader, painter) }
+                .singleOrNull()
             if (!Modifier.isStatic(color.modifiers) && opus == null) return null
             return HostOpusBackgroundAccess(color, opus, follow.host)
         }

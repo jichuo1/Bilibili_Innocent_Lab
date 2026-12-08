@@ -204,6 +204,7 @@ internal object DexMeguvizGraphPlans {
 
     const val TAG_HOME_EARLY_LOAD = "home_early_load_entity"
     const val TAG_COMMENT_REPLY_MAPPER = "comment_reply_mapper_uses"
+    const val TAG_SPONSOR_RUN_PLAYABLE = "sponsor_run_playable_uses"
     const val TAG_SPONSOR_CONTAINER_SCOPE = "sponsor_container_scope_graph"
     const val TAG_SPONSOR_PLAYER_WRAPPER = "sponsor_player_wrapper_graph"
     const val TAG_SPEED_FACTORY_4PARAM = "speed_factory_4param_uses"
@@ -263,6 +264,7 @@ internal object DexMeguvizGraphPlans {
     fun plans(query: DexAssistQuery): List<DexGraphPlan> = when (query) {
         DexAssistQuery.HOME_RECOMMEND_EARLY_LOAD_LISTENER -> listOf(homeEarlyLoadPlan())
         DexAssistQuery.COMMENT_REPLY_MAPPER -> listOf(commentReplyMapperPlan())
+        DexAssistQuery.SPONSOR_RUN_PLAYABLE -> listOf(sponsorRunPlayablePlan())
         DexAssistQuery.SPONSOR_CONTAINER_SCOPE -> listOf(sponsorContainerScopePlan())
         DexAssistQuery.SPONSOR_PLAYER_WRAPPER -> listOf(sponsorPlayerWrapperPlan())
         DexAssistQuery.PLAYER_SPEED_MENU -> listOf(speedFactory4ParamPlan(), speedCompactOpenPlan())
@@ -412,6 +414,44 @@ internal object DexMeguvizGraphPlans {
             fallbackOnly = true
         )
     }
+
+    private fun sponsorRunPlayablePlan(): DexGraphPlan = DexGraphPlan.MethodUses(
+        TAG_SPONSOR_RUN_PLAYABLE,
+        ReflectionMethodUsesQuery(
+            ReflectionMethodPredicate.all(
+                nonStaticMethod(),
+                ReflectionMethodPredicate.metadata(
+                    MethodPredicate.all(
+                        MethodPredicate.text(MethodTextField.RETURN_TYPE, TextOperation.EXACT, "Ljava/lang/Object;"),
+                        MethodPredicate.parameterCount(2L)
+                    )
+                ),
+                ReflectionMethodPredicate.invokesAll(
+                    InvokeTarget(
+                        owner = exactText("Lkotlinx/coroutines/sync/Mutex;"),
+                        name = exactText("lock"),
+                        minParameters = 2L,
+                        maxParameters = 2L
+                    ),
+                    InvokeTarget(
+                        owner = exactText("Lkotlinx/coroutines/flow/MutableStateFlow;"),
+                        name = exactText("setValue"),
+                        minParameters = 1L,
+                        maxParameters = 1L
+                    ),
+                    InvokeTarget(
+                        owner = exactText("Lkotlin/KotlinNothingValueException;"),
+                        name = exactText("<init>"),
+                        prototype = exactText("()V")
+                    )
+                )
+            ),
+            QueryIntent.ENUMERATE,
+            MAX_RESULTS,
+            GRAPH_MAX_WORK
+        ),
+        fallbackOnly = true
+    )
 
     private fun sponsorContainerScopePlan(): DexGraphPlan {
         val classScan = entityScan(

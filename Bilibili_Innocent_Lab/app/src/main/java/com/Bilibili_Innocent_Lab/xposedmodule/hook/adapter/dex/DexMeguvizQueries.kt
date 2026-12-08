@@ -43,8 +43,9 @@ internal object DexMeguvizQueries {
             }
         }
         DexAssistQuery.FOLLOW_FEED_DECORATION_CONSTRUCTORS -> listOf(
-            "com.bilibili.bplus.followinglist.home.mediator.MediatorFragment",
-            "com.bilibili.bplus.followinglist.quick.consume.VideoQuickConsumeFragment"
+            FollowFeedAdapter.FRAGMENT,
+            FollowFeedAdapter.HOME_PAGE,
+            FollowFeedAdapter.PERSONAL_PAGE
         ).map { fragment ->
             rule {
                 owner = fragment
@@ -499,12 +500,17 @@ internal object DexMeguvizQueries {
         addInvoke(StoryQualityLocator.MEDIA_RESOURCE, "setResolvedIndex") { params("int") }
     }
 
-    private fun MethodRule.sponsorRunPlayable() {
+    private fun MethodRule.sponsorRunPlayable(requireNothingThrow: Boolean = false) {
         returnType = "java.lang.Object"
         paramCount(2)
         strings(SponsorPlayerLocator.COROUTINE_ERROR)
         addInvoke("kotlinx.coroutines.sync.Mutex", "lock") { paramCount(2) }
         addInvoke("kotlinx.coroutines.flow.MutableStateFlow", "setValue") { paramCount(1) }
+        if (requireNothingThrow) {
+            // 9.23.0 全 APK 中仅凭前 3 锚点会命中 31/32（逼近 MAX_MATCHES 上限）；
+            // runPlayable 挂起返回 Nothing，叠加 KotlinNothingValueException.<init>()V 可收敛至 5/32。
+            addInvoke("kotlin.KotlinNothingValueException", "<init>", "void") { paramCount(0) }
+        }
     }
 
     private fun sponsorRunPlayableRules(): List<ByteArray> = listOf(
@@ -512,8 +518,8 @@ internal object DexMeguvizQueries {
             within(SponsorPlayerLocator.FAMILY)
             sponsorRunPlayable()
         },
-        // 兼容未来 R8 将 TheseusKeelPlayer 扁平化至根包，沿用强三锚点做跨包兜底。
-        rule { sponsorRunPlayable() }
+        // 兼容未来 R8 将 TheseusKeelPlayer 扁平化至根包，以 Nothing 异常构造收紧跨包兜底。
+        rule { sponsorRunPlayable(requireNothingThrow = true) }
     )
 
     private fun MethodRule.sponsorPlayerWrapper() {

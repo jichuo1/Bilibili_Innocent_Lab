@@ -124,10 +124,20 @@ internal object PlayerSpeedMenuAdapter {
                 ?.takeIf { it.factoryMethod == method }
         }.distinctBy { it.factoryMethod }.singleOrNull() else null
         val recycler = KavaMemberLookup.classOrNull(loader, PlayerSpeedLocator.RECYCLER_ADAPTER) ?: return null
-        val adapter = live?.adapter ?: methods.filter(::adapterAbi).mapNotNull { method ->
+        val widgetAdapter = PlayerSpeedLocator.widgetAdapterClass(
+            KavaMemberLookup.classOrNull(loader, PlayerSpeedLocator.THESEUS_SPEED_WIDGET),
+            recycler
+        )
+        val adapterCandidates = methods.filter(::adapterAbi).mapNotNull { method ->
             PlayerSpeedLocator.speedMenuAdapter(method.declaringClass, recycler, factory)
                 ?.takeIf { it.populateMethod == method }
-        }.distinctBy { it.populateMethod }.singleOrNull()
+        }.distinctBy { it.populateMethod }
+        val adapter = live?.adapter
+            ?: adapterCandidates.singleOrNull()
+            ?: widgetAdapter?.let { held ->
+                adapterCandidates.singleOrNull { it.adapterClass == held }
+                    ?: PlayerSpeedLocator.speedMenuAdapter(held, recycler, factory)
+            }
         val compactOwner = live?.compactRoute?.openMethod?.declaringClass?.name ?: methods.filter(::openAbi)
             .map { it.declaringClass.name }.distinct().singleOrNull()
         return PlayerSpeedMenuPoints(adapter?.populateMethod?.let(::point), factory?.factoryMethod?.let(::point),

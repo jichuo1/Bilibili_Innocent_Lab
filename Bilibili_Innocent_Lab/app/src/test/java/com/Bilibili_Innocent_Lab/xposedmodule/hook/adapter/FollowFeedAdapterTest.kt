@@ -404,4 +404,112 @@ class FollowFeedAdapterTest {
             assertNull(HostOpusBackgroundAccess.resolve(Host916(localField = "unknown", build300 = true).classLoader))
         }
     }
+
+    open class InstanceColorPainterTemplate : RecyclerView.ItemDecoration() {
+        override fun getItemOffsets(outRect: Rect, view: View, parent: RecyclerView, state: RecyclerView.State) = Unit
+        open fun f(canvas: android.graphics.Canvas, rv: RecyclerView, view: View, module: tS.G) = Unit
+        open fun i(colors: android.content.res.ColorStateList, module: tS.G, view: View): Int = 0
+    }
+    open class OpusBaseTemplate : InstanceColorPainterTemplate()
+    class OpusGrandchildTemplate : OpusBaseTemplate()
+    class HomeDecorTemplate : InstanceColorPainterTemplate()
+    class PersonalDecorTemplate : InstanceColorPainterTemplate()
+    class DynamicHomePageTemplate {
+        @JvmField val N0: HomeDecorTemplate = HomeDecorTemplate()
+        fun onViewCreated() = Unit
+    }
+    class PersonalPageTemplate {
+        @JvmField val k0: PersonalDecorTemplate = PersonalDecorTemplate()
+        fun onViewCreated() = Unit
+    }
+    class OpusPageTemplate {
+        @JvmField val Y: OpusGrandchildTemplate = OpusGrandchildTemplate()
+    }
+
+    @Test
+    fun `9230 flattened decorations resolve via held page fields and opus grandchild`() {
+        val definitions = linkedMapOf<String, Class<*>>(
+            "d6b0" to InstanceColorPainterTemplate::class.java,
+            "igb0" to tS.G::class.java,
+            "ljb0" to tS.H::class.java,
+            "test.ConcreteModule" to follow916.ConcreteModule::class.java,
+            "v8b0" to OpusBaseTemplate::class.java,
+            "okw1" to OpusGrandchildTemplate::class.java,
+            "htq0" to HomeDecorTemplate::class.java,
+            "uj72" to PersonalDecorTemplate::class.java,
+            "kou2" to followtest.roles.PersonalSeparator::class.java,
+            FollowFeedAdapter.HOME_PAGE to DynamicHomePageTemplate::class.java,
+            FollowFeedAdapter.PERSONAL_PAGE to PersonalPageTemplate::class.java,
+            "com.bilibili.bplus.followinglist.page.opus.OpusDetailFragment" to OpusPageTemplate::class.java
+        )
+        val replacements = linkedMapOf<String, String>()
+        definitions.forEach { (name, template) ->
+            replacements[template.name.replace('.', '/')] = name.replace('.', '/')
+        }
+        replacements["tS/G"] = "igb0"
+        replacements["tS/H"] = "ljb0"
+        val hidden = setOf(
+            "gv1.c", "iU.d", "mU.d", "rU.d", "sU.d", "ey80",
+            "com.bilibili.bplus.followinglist.opus.p",
+            "com.bilibili.bplus.followinglist.opus.t",
+            "com.bilibili.bplus.followinglist.opus.k"
+        )
+        val l = TestRenamingClassLoader(
+            parent = FollowFeedAdapterTest::class.java.classLoader!!,
+            templates = definitions,
+            replacements = replacements,
+            hiddenNames = hidden
+        )
+        assertNull("9.23.0 root-package painter must not rely on hardcoded profiles", FollowFeedAdapter.direct(l))
+
+        val painterClass = l.loadClass("d6b0")
+        val homePageClass = l.loadClass(FollowFeedAdapter.HOME_PAGE)
+        val personalPageClass = l.loadClass(FollowFeedAdapter.PERSONAL_PAGE)
+        val homeDecor = l.loadClass("htq0")
+        val personalDecor = l.loadClass("uj72")
+        val separator = l.loadClass("kou2")
+        val opusDecor = l.loadClass("okw1")
+
+        // DynamicHomeTabFragment 构造边与持有字段都能发现首页装饰器；个人页分隔线从 VideoQuickConsumeFragment 边发现。
+        val constructors = DexAssistResult.Candidates(
+            methods = listOf(
+                homePageClass.getDeclaredMethod("onViewCreated"),
+                personalPageClass.getDeclaredMethod("onViewCreated")
+            ),
+            relatedClasses = mapOf(
+                homePageClass.getDeclaredMethod("onViewCreated") to listOf(homeDecor),
+                personalPageClass.getDeclaredMethod("onViewCreated") to listOf(separator)
+            )
+        )
+        val discovered = FollowFeedAdapter.discovered(constructors)
+        assertEquals(setOf(homeDecor), discovered.home)
+        assertEquals(setOf(separator), discovered.personalPage)
+
+        val points = requireNotNull(FollowFeedAdapter.assisted(l, listOf(offsets(painterClass)), discovered))
+        assertEquals("d6b0", points.painterOwnerClass)
+        assertEquals("igb0", points.moduleClass)
+        assertEquals("ljb0", points.itemClass)
+        assertEquals("htq0", points.homeDecorationClass)
+        assertEquals("uj72", points.personalDecorationClass)
+        assertEquals("kou2", points.personalSeparatorClass)
+
+        val resolved = requireNotNull(FollowFeedAdapter.resolve(l, points))
+        assertEquals(homeDecor, resolved.homeDecoration)
+        assertEquals(personalDecor, resolved.personalDecoration)
+        assertEquals(separator, resolved.separator?.declaringClass)
+        assertTrue(resolved.host.embeddedVideoSupported)
+
+        // OpusDetailFragment 持有的二级子类 okw1（okw1 -> v8b0 -> d6b0）即使在非 static 颜色入口下也能结构化发现并精确门禁。
+        assertEquals(listOf(opusDecor), FollowFeedAdapter.heldOpusDecorations(l, painterClass))
+        val opusAccess = requireNotNull(HostOpusBackgroundAccess.resolve(l, points))
+        assertFalse(Modifier.isStatic(opusAccess.color.modifiers))
+        val item = l.loadClass("ljb0").getConstructor().newInstance()
+        val module = l.loadClass("test.ConcreteModule").getConstructor(l.loadClass("ljb0")).newInstance(item)
+        val opusInstance = opusDecor.getConstructor().newInstance()
+        assertTrue(opusAccess.accepts(opusInstance, module))
+        assertFalse(opusAccess.accepts(null, module))
+        assertFalse(opusAccess.accepts(homeDecor.getConstructor().newInstance(), module))
+        item.javaClass.getField("j").set(item, l.loadClass("ljb0").getConstructor().newInstance())
+        assertFalse(opusAccess.accepts(opusInstance, module))
+    }
 }

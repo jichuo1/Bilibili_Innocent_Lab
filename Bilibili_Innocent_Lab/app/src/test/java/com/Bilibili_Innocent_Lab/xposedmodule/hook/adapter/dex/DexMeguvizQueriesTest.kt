@@ -66,7 +66,9 @@ class DexMeguvizQueriesTest {
         assertTrue(DexMeguvizQueries.rules(DexAssistQuery.STORY_QUALITY_DEFAULT).size > 1)
         assertTrue(DexMeguvizQueries.rules(DexAssistQuery.COMMENT_REPLY_MAPPER).size > 1)
         assertEquals(3, DexMeguvizQueries.rules(DexAssistQuery.WECHAT_SHARE_WRAPPER_DISCOVERY).size)
-        assertEquals(2, DexMeguvizQueries.rules(DexAssistQuery.FOLLOW_FEED_DECORATION_CONSTRUCTORS).size)
+        val followConstructors = DexMeguvizQueries.rules(DexAssistQuery.FOLLOW_FEED_DECORATION_CONSTRUCTORS)
+        assertEquals(3, followConstructors.size)
+        assertTrue(followConstructors.any { it.toString(Charsets.UTF_8).contains("DynamicHomeTabFragment") })
         assertEquals(5, DexMeguvizQueries.rules(DexAssistQuery.COMMENT_COMPOSE_MORE_MENU).size)
         for (query in listOf(
             DexAssistQuery.PEGASUS_DIVIDER,
@@ -82,9 +84,13 @@ class DexMeguvizQueriesTest {
         val sponsorWrapper = DexMeguvizQueries.rules(DexAssistQuery.SPONSOR_PLAYER_WRAPPER)
         assertEquals(2, sponsorRun.size)
         assertEquals(2, sponsorWrapper.size)
-        assertTrue(JSONObject(sponsorRun[0].toString(Charsets.UTF_8)).getJSONObject("where").has("owner"))
-        assertFalse(JSONObject(sponsorRun[1].toString(Charsets.UTF_8)).getJSONObject("where").has("owner"))
-        assertTrue(sponsorRun[1].toString(Charsets.UTF_8).contains(SponsorPlayerLocator.COROUTINE_ERROR))
+        val sponsorRun0 = sponsorRun[0].toString(Charsets.UTF_8)
+        val sponsorRun1 = sponsorRun[1].toString(Charsets.UTF_8)
+        assertTrue(JSONObject(sponsorRun0).getJSONObject("where").has("owner"))
+        assertFalse(sponsorRun0.contains("KotlinNothingValueException"))
+        assertFalse(JSONObject(sponsorRun1).getJSONObject("where").has("owner"))
+        assertTrue(sponsorRun1.contains(SponsorPlayerLocator.COROUTINE_ERROR))
+        assertTrue(sponsorRun1.contains("KotlinNothingValueException"))
         assertTrue(JSONObject(sponsorWrapper[0].toString(Charsets.UTF_8)).getJSONObject("where").has("owner"))
         assertFalse(JSONObject(sponsorWrapper[1].toString(Charsets.UTF_8)).getJSONObject("where").has("owner"))
         assertTrue(sponsorWrapper[1].toString(Charsets.UTF_8).contains("seekTo"))
@@ -243,6 +249,18 @@ class DexMeguvizQueriesTest {
         assertTrue(replyMapper.contains("ReplyInfo") && replyMapper.contains("CommentItem") && replyMapper.contains("getId") && replyMapper.contains("getContent"))
         assertTrue(replyMapper.contains("\"min\":1") && replyMapper.contains("\"max\":8"))
         assertFalse(replyMapper.contains("comment3/data/source"))
+
+        val sponsorRunPlan = DexMeguvizQueries.graphPlans(DexAssistQuery.SPONSOR_RUN_PLAYABLE).single()
+        assertEquals(DexMeguvizGraphPlans.TAG_SPONSOR_RUN_PLAYABLE, sponsorRunPlan.tag)
+        assertTrue(sponsorRunPlan.fallbackOnly)
+        val sponsorRunIr = decodeQueryIr(sponsorRunPlan.toQueryIrJson())
+        assertTrue(
+            sponsorRunIr.contains("Lkotlinx/coroutines/sync/Mutex;") &&
+                sponsorRunIr.contains("Lkotlinx/coroutines/flow/MutableStateFlow;") &&
+                sponsorRunIr.contains("Lkotlin/KotlinNothingValueException;")
+        )
+        assertFalse(sponsorRunIr.contains("theseus/keel/player"))
+        assertFalse(sponsorRunIr.contains(SponsorPlayerLocator.COROUTINE_ERROR))
 
         val sponsorScope = decodeQueryIr(DexMeguvizQueries.graphPlans(DexAssistQuery.SPONSOR_CONTAINER_SCOPE).single().toQueryIrJson())
         assertTrue(sponsorScope.contains("SuspendLambda") && sponsorScope.contains("Landroid/content/Context;") && sponsorScope.contains("Ltv/danmaku/biliplayerv2/PlayerContainer;") && sponsorScope.contains("group_by_owner") && sponsorScope.contains("semi_join"))
@@ -452,6 +470,7 @@ class DexMeguvizQueriesTest {
         for (redundant in listOf(
             DexAssistQuery.HOME_RECOMMEND_EARLY_LOAD_LISTENER,
             DexAssistQuery.COMMENT_REPLY_MAPPER,
+            DexAssistQuery.SPONSOR_RUN_PLAYABLE,
             DexAssistQuery.SPONSOR_CONTAINER_SCOPE,
             DexAssistQuery.SPONSOR_PLAYER_WRAPPER,
             DexAssistQuery.PEGASUS_DIVIDER,

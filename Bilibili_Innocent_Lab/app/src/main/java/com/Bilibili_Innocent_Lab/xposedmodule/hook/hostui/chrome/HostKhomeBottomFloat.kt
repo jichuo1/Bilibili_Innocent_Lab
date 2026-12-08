@@ -10,7 +10,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostDockClearan
 import kotlin.math.roundToInt
 
 /**
- * khome 9.16–9.22 底栏挂在 `CoordinatorLayout` 内的 `WindowAwareComposeView`（`#tab_host`）。
+ * khome 9.16–9.23 底栏挂在 `CoordinatorLayout` 内的 `WindowAwareComposeView`（`#tab_host`）。
  *
  * 在 `HomeBottomTabContainer -> BiliTheme -> lambda -> BoxWithConstraints -> SubcomposeLayout`
  * 链路里，内层 `SubcomposeLayout` 与主题/高度 lambda 会脱离外层 `HomeBottomTabContainer` 独立重组，

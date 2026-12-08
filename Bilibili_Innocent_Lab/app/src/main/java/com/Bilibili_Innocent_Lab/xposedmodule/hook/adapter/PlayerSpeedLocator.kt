@@ -330,11 +330,8 @@ internal object PlayerSpeedLocator {
         return DefaultSpeedPoint(constructor, flows, reader, writer, getters)
     }
 
-    fun speedMenu(loader: ClassLoader, cached: PlayerSpeedMenuPoints? = null): SpeedMenuPoint? {
-        val hints = cached?.takeIf(PlayerSpeedMenuPoints::isStructurallyValid)
-        val theseusWidget = KavaMemberLookup.classOrNull(loader, THESEUS_SPEED_WIDGET)
-        val recyclerAdapter = KavaMemberLookup.classOrNull(loader, RECYCLER_ADAPTER)
-        val widgetAdapter = theseusWidget?.let { widget ->
+    internal fun widgetAdapterClass(theseusWidget: Class<*>?, recyclerAdapter: Class<*>?): Class<*>? =
+        theseusWidget?.let { widget ->
             KavaMemberLookup.declaredFields(widget, makeAccessible = true) { field ->
                 !field.isStatic && View.OnClickListener::class.java.isAssignableFrom(field.type) &&
                     (field.type.name.startsWith("$SPEED_WIDGET_PKG.") &&
@@ -342,6 +339,12 @@ internal object PlayerSpeedLocator {
                         PlayerSpeedMenuAdapter.flattenedOwner(field.type.name) && recyclerAdapter?.isAssignableFrom(field.type) == true)
             }.singleOrNull()?.type
         }
+
+    fun speedMenu(loader: ClassLoader, cached: PlayerSpeedMenuPoints? = null): SpeedMenuPoint? {
+        val hints = cached?.takeIf(PlayerSpeedMenuPoints::isStructurallyValid)
+        val theseusWidget = KavaMemberLookup.classOrNull(loader, THESEUS_SPEED_WIDGET)
+        val recyclerAdapter = KavaMemberLookup.classOrNull(loader, RECYCLER_ADAPTER)
+        val widgetAdapter = widgetAdapterClass(theseusWidget, recyclerAdapter)
         val adapterCandidates = lazy(LazyThreadSafetyMode.NONE) {
             buildList {
                 widgetAdapter?.let(::add)

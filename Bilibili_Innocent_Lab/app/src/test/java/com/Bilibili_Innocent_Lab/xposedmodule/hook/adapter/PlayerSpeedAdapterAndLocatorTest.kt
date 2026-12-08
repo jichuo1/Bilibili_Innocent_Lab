@@ -326,6 +326,109 @@ class PlayerSpeedAdapterAndLocatorTest {
         assertEquals("disabled features must not evaluate refreshCache lambdas", 0, probes)
     }
 
+    class FlattenedSpeedWidgetTemplate(
+        @JvmField val keel: KeelPlayerTemplate = KeelPlayerTemplate(),
+        @JvmField val i: FlattenedPrimaryAdapterTemplate = FlattenedPrimaryAdapterTemplate(0)
+    )
+    class FlattenedOptionTemplate(@JvmField val a: Float, @JvmField val b: Boolean)
+    object FlattenedFactoryTemplate {
+        @JvmField val a = listOf(0.5f, 1.0f, 1.5f, 2.0f)
+        @JvmStatic fun a(r: SpeedMediaResourceTemplate?, q: Int?, m: Int): List<FlattenedOptionTemplate> = emptyList()
+    }
+    class FlattenedPrimaryAdapterTemplate(@Suppress("UNUSED_PARAMETER") theme: Int) : SpeedRecyclerAdapterTemplate(), View.OnClickListener {
+        class Item { @JvmField var a = 1.0f; @JvmField var b = false; @JvmField var c = true }
+        @JvmField val c: List<Item> = emptyList()
+        fun h0(f: Float, l: List<Any>) = Unit
+        override fun onClick(v: View?) = Unit
+    }
+    class FlattenedSecondaryAdapterTemplate(@Suppress("UNUSED_PARAMETER") theme: Int) : SpeedRecyclerAdapterTemplate(), View.OnClickListener {
+        class Item { @JvmField var a = 1.0f; @JvmField var b = false; @JvmField var c = true }
+        @JvmField val b: List<Item> = emptyList()
+        fun h0(f: Float, l: List<Any>) = Unit
+        override fun onClick(v: View?) = Unit
+    }
+
+    @Test
+    fun `9230 speed menu disambiguates dual root adapters via widget held field`() {
+        fun buildLoader(includeWidget: Boolean): ClassLoader {
+            val templates = linkedMapOf<String, Class<*>>(
+                PlayerSpeedLocator.SPEED_MANAGER to KeelManagerTemplate::class.java,
+                "com.bilibili.ship.theseus.keel.player.b" to KeelPlayerTemplate::class.java,
+                PlayerSpeedLocator.MEDIA_RESOURCE to SpeedMediaResourceTemplate::class.java,
+                PlayerSpeedLocator.RECYCLER_ADAPTER to SpeedRecyclerAdapterTemplate::class.java,
+                "zae2" to FlattenedFactoryTemplate::class.java,
+                "p522" to FlattenedOptionTemplate::class.java,
+                "j8l2" to FlattenedPrimaryAdapterTemplate::class.java,
+                "j8l2\$b" to FlattenedPrimaryAdapterTemplate.Item::class.java,
+                "zfp2" to FlattenedSecondaryAdapterTemplate::class.java,
+                "zfp2\$a" to FlattenedSecondaryAdapterTemplate.Item::class.java
+            )
+            if (includeWidget) {
+                templates[PlayerSpeedLocator.THESEUS_SPEED_WIDGET] = FlattenedSpeedWidgetTemplate::class.java
+            }
+            val replacements = linkedMapOf<String, String>()
+            templates.forEach { (name, cls) -> replacements[cls.name.replace('.', '/')] = name.replace('.', '/') }
+            val hidden = if (includeWidget) emptySet() else setOf(PlayerSpeedLocator.THESEUS_SPEED_WIDGET)
+            return TestRenamingClassLoader(loader, templates, replacements, hiddenNames = hidden)
+        }
+
+        val withWidget = buildLoader(includeWidget = true)
+        val factoryMethod = withWidget.loadClass("zae2").getDeclaredMethod(
+            "a",
+            withWidget.loadClass(PlayerSpeedLocator.MEDIA_RESOURCE),
+            Int::class.javaObjectType,
+            Int::class.javaPrimitiveType
+        )
+        val primaryPopulate = withWidget.loadClass("j8l2")
+            .getDeclaredMethod("h0", Float::class.javaPrimitiveType, List::class.java)
+        val secondaryPopulate = withWidget.loadClass("zfp2")
+            .getDeclaredMethod("h0", Float::class.javaPrimitiveType, List::class.java)
+        val optionClass = withWidget.loadClass("p522")
+
+        // 当两个根包适配器都满足 int 构造与 (float, List)V 签名且泛型已擦除时，通过 TheseusSpeedFunctionWidget 持有字段唯一定位 j8l2。
+        val selected = requireNotNull(
+            PlayerSpeedMenuAdapter.select(
+                withWidget,
+                DexAssistResult.Candidates(
+                    methods = listOf(factoryMethod, primaryPopulate, secondaryPopulate),
+                    relatedClasses = mapOf(factoryMethod to listOf(optionClass))
+                )
+            )
+        )
+        assertEquals("j8l2", selected.adapter?.className)
+        assertEquals("h0", selected.adapter?.methodName)
+        assertEquals("zae2", selected.factory?.className)
+        assertEquals("p522", selected.optionClass)
+        val resolved = requireNotNull(PlayerSpeedMenuAdapter.resolve(withWidget, selected))
+        assertEquals(primaryPopulate, resolved.adapter?.populateMethod)
+        assertEquals(factoryMethod, resolved.factory?.factoryMethod)
+
+        // 缺少 TheseusSpeedFunctionWidget 时双适配器歧义仍失败封闭（adapter 为 null，不猜测）。
+        val withoutWidget = buildLoader(includeWidget = false)
+        val noWidgetFactory = withoutWidget.loadClass("zae2").getDeclaredMethod(
+            "a",
+            withoutWidget.loadClass(PlayerSpeedLocator.MEDIA_RESOURCE),
+            Int::class.javaObjectType,
+            Int::class.javaPrimitiveType
+        )
+        val noWidgetPrimary = withoutWidget.loadClass("j8l2")
+            .getDeclaredMethod("h0", Float::class.javaPrimitiveType, List::class.java)
+        val noWidgetSecondary = withoutWidget.loadClass("zfp2")
+            .getDeclaredMethod("h0", Float::class.javaPrimitiveType, List::class.java)
+        val noWidgetOption = withoutWidget.loadClass("p522")
+        val partial = requireNotNull(
+            PlayerSpeedMenuAdapter.select(
+                withoutWidget,
+                DexAssistResult.Candidates(
+                    methods = listOf(noWidgetFactory, noWidgetPrimary, noWidgetSecondary),
+                    relatedClasses = mapOf(noWidgetFactory to listOf(noWidgetOption))
+                )
+            )
+        )
+        assertNull("ambiguous root adapters without widget field must fail closed", partial.adapter)
+        assertEquals("zae2", partial.factory?.className)
+    }
+
     class TemplateContinuation
     class TemplateTripleSpeedService
     class TemplateLongPressLaunch(

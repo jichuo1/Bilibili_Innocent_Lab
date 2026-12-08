@@ -1466,6 +1466,10 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
                             continue
                         }
                         when (plan.tag) {
+                            DexMeguvizGraphPlans.TAG_SPONSOR_RUN_PLAYABLE -> {
+                                outcome.methods += method
+                                collector.relateSponsorSeekClasses(method, factInitInvokes(c.sourceIndex, c.referenceIndex), outcome)
+                            }
                             DexMeguvizGraphPlans.TAG_SPEED_FACTORY_4PARAM -> {
                                 if (!PlayerSpeedMenuAdapter.factoryAbi(method)) continue
                                 outcome.methods += method

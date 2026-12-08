@@ -109,15 +109,17 @@ internal object VersionAdapterContract {
     val DOMAIN_RULE_VERSIONS: Map<String, Int> = mapOf(
         "update" to 0,
         "player_quality" to 2,
-        "player_speed" to 1,
+        // 9.23.0：SPONSOR_RUN_PLAYABLE 跨包查询加 KotlinNothingValueException 锚点与无字符串图兜底，
+        // 避免全 APK 31/32 触顶；倍速菜单多适配器候选用 TheseusSpeedFunctionWidget 持有字段消歧。
+        "player_speed" to 2,
         "player_ui" to 1,
         // 重新按评论模型与绑定结构识别处理器，并按 getter 类型匹配反馈分组的 copy。
         "comment" to 3,
         "home_feed" to 3,
         "home_chrome" to 0,
         "detail_relate" to 1,
-        // 重新发现页面持有的关注流绘制器和带独立布尔参数的 OGV 双列单卡。
-        "follow_page" to 3,
+        // 9.23.0：关注流装饰器构造边补入 DynamicHomeTabFragment，图文背景装饰器由 OpusDetailFragment 持有字段结构发现。
+        "follow_page" to 4,
         // 旧版会员卡根视图兼容仅有 getRoot 桥接方法的 ViewBinding，重查缓存中的缺失点。
         "mine" to 2,
         "splash" to 1,

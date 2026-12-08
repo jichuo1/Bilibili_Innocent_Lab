@@ -80,7 +80,7 @@ internal object FollowFeedAdapter {
         val personalPage = linkedSetOf<Class<*>>()
         for ((caller, constructed) in constructors.relatedClasses) {
             when (caller.declaringClass.name) {
-                FRAGMENT -> home += constructed
+                FRAGMENT, HOME_PAGE -> home += constructed
                 PERSONAL_PAGE -> personalPage += constructed
             }
         }
@@ -95,10 +95,11 @@ internal object FollowFeedAdapter {
     private const val DECORATION = "$RECYCLER\$ItemDecoration"
     private const val STATE = "$RECYCLER\$State"
     private const val HOME = "com.bilibili.bplus.followinglist.home."
-    private const val HOME_PAGE = HOME + "DynamicHomeTabFragment"
+    internal const val HOME_PAGE = HOME + "DynamicHomeTabFragment"
     private const val PERSONAL = "com.bilibili.bplus.followinglist.quick.consume."
     private const val OPUS = "com.bilibili.bplus.followinglist.opus."
-    private const val PERSONAL_PAGE = PERSONAL + "VideoQuickConsumeFragment"
+    private const val OPUS_PAGE = "com.bilibili.bplus.followinglist.page.opus.OpusDetailFragment"
+    internal const val PERSONAL_PAGE = PERSONAL + "VideoQuickConsumeFragment"
     private const val CURRENT_PAINTER = "rU.d"
     private data class DecorationProfile(val home: String, val personal: String, val separator: String, val opus: String)
     // 9.18 同一个 sU.d 下叶子逐构建重排。9180300 的 opus.t 也继承 painter，但不是此处的图文装饰器。
@@ -141,6 +142,15 @@ internal object FollowFeedAdapter {
     internal fun opusDecorationCandidates(points: FollowFeedPoints): List<String> =
         profile(points.painterOwnerClass, points.homeDecorationClass)?.let { listOf(it.opus) }
             ?: listOf(OPUS + "p", OPUS + "t", OPUS + "k")
+
+    // 9.19–9.23 图文页装饰器为 painter 的二级子类（经中间基类间接继承）并由 OpusDetailFragment 持为实例字段。
+    internal fun heldOpusDecorations(loader: ClassLoader, painter: Class<*>): List<Class<*>> {
+        val page = Lookup.classOrNull(loader, OPUS_PAGE) ?: return emptyList()
+        return Lookup.declaredFields(page) {
+            !it.isSynthetic && !Modifier.isStatic(it.modifiers) &&
+                it.type != painter && painter.isAssignableFrom(it.type)
+        }.map { it.type }.distinct()
+    }
 
     data class Resolved(val points: FollowFeedPoints, val host: FollowFeedHostAccess, val paint: Method,
         val homeDecoration: Class<*>, val personalDecoration: Class<*>?, val separator: Method?, val header: Method?)
