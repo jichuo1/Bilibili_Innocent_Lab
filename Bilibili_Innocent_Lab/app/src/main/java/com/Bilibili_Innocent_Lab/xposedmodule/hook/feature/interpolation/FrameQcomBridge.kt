@@ -194,7 +194,7 @@ internal class FrameQcomBridge private constructor(
         val (backend, usedAhb) = openQcomBackend(width, height, ahb) { w, h, asyncReadback, useAhb ->
             val factory = FrameInterpolationProviderBridge.qcomFactory()
                 ?: FrameInterpolationProviderBridge.prepareQcom(ModuleNativeLoader.runtimeAbi())
-                ?: throw IllegalStateException(VULKAN_QCOM_UNAVAILABLE_MESSAGE)
+                ?: throw IllegalStateException(QCOM_PLUGIN_NOT_READY_MESSAGE)
             factory.openQcomWindow(w, h, asyncReadback, useAhb)
         }
         ahb = usedAhb
@@ -454,10 +454,10 @@ internal class FrameQcomBridge private constructor(
         val format = runCatching { codec.outputFormat }.getOrNull() ?: return RuntimeEligibility.DecoderUnavailable
         val input = runCatching { codec.inputFormat }.getOrNull()?.let(FrameCaptureBridge::values)
         val output = FrameCaptureBridge.values(format)
-        // MediaCodec can expose coded alignment in width/height and the actual picture in crop keys.
-        fun extent(size: String, low: String, high: String, fallback: Int): Int =
-            if (format.containsKey(low) && format.containsKey(high)) format.getInteger(high) - format.getInteger(low) + 1
-            else if (format.containsKey(size)) format.getInteger(size) else fallback
+        val rawWidth = runCatching { if (format.containsKey(MediaFormat.KEY_WIDTH)) format.getInteger(MediaFormat.KEY_WIDTH) else null }.getOrNull()
+        val rawHeight = runCatching { if (format.containsKey(MediaFormat.KEY_HEIGHT)) format.getInteger(MediaFormat.KEY_HEIGHT) else null }.getOrNull()
+        val (outputWidth, outputHeight) = FrameCaptureBridge.formatExtent(format, sourceWidth, sourceHeight)
+            ?: (sourceWidth to sourceHeight)
         return evaluateRuntimeEligibility(
             mode = mode,
             sourceWidth = sourceWidth,
@@ -466,13 +466,15 @@ internal class FrameQcomBridge private constructor(
             input = input,
             output = output,
             audio = host.audio(),
-            outputWidth = extent(MediaFormat.KEY_WIDTH, "crop-left", "crop-right", sourceWidth),
-            outputHeight = extent(MediaFormat.KEY_HEIGHT, "crop-top", "crop-bottom", sourceHeight),
+            outputWidth = outputWidth,
+            outputHeight = outputHeight,
             initialColorStandard = initialColorStandard,
             protectedContent = protectedContent,
             secureDecoder = secureDecoder,
             tunneled = tunneled,
-            codecName = runCatching { codec.name }.getOrNull()
+            codecName = runCatching { codec.name }.getOrNull(),
+            rawOutputWidth = rawWidth,
+            rawOutputHeight = rawHeight
         )
     }
 
@@ -612,6 +614,7 @@ internal class FrameQcomBridge private constructor(
         private const val ORIGINAL_HANG_SAFETY_NS = 250_000_000L
         internal const val VULKAN_QCOM_UNAVAILABLE_MESSAGE = "Vulkan QCOM block matcher unavailable"
         internal const val COMPACT_LUMA_AHB_PREFLIGHT_FAILED_MESSAGE = "compact luma AHB preflight failed"
+        internal const val QCOM_PLUGIN_NOT_READY_MESSAGE = "QCOM plugin capability unavailable"
         private fun temporary(status: Int) = status == -7 || status == -8 || status == -12
         private val unresolvedOwners = mutableSetOf<FrameQcomBridge>()
         private var nextRetirementWakeNs = 0L
@@ -674,16 +677,16 @@ internal class FrameQcomBridge private constructor(
             protectedContent: Boolean = false,
             secureDecoder: Boolean = false,
             tunneled: Boolean = false,
-            codecName: String? = null
+            codecName: String? = null,
+            rawOutputWidth: Int? = null,
+            rawOutputHeight: Int? = null
         ): RuntimeEligibility {
             val currentSource = input?.let(configuredSource::fillFrom) ?: configuredSource
             val actual = output.fillFrom(currentSource)
             val merged = currentSource.fillFrom(actual)
-            val signal = FrameHostMediaSignals.signal(merged)
-            val decoded = FrameHostMediaSignals.signal(
-                actual,
-                FrameHostMediaSignals.decodedBitDepth(output, currentSource)
-            )
+            val decodedDepth = FrameHostMediaSignals.decodedBitDepth(output, currentSource)
+            val signal = FrameHostMediaSignals.signal(merged, decodedDepth)
+            val decoded = FrameHostMediaSignals.signal(actual, decodedDepth)
             fun evidence(value: Boolean) = if (value) FrameMediaPolicy.Evidence.YES else FrameMediaPolicy.Evidence.NO
             val isProtected = protectedContent || FrameHostMediaSignals.hasProtectedSignal(merged)
             val isSecure = secureDecoder || (codecName?.endsWith(".secure") == true) ||
@@ -703,7 +706,10 @@ internal class FrameQcomBridge private constructor(
             } else if (!supportsSdrWindowColorStandard(actual.colorStandard) || actual.colorStandard != initialColorStandard) {
                 return RuntimeEligibility.ColorChanged
             }
-            if (outputWidth != sourceWidth || outputHeight != sourceHeight) {
+            val codedPaddingMatch = rawOutputWidth == sourceWidth && rawOutputHeight == sourceHeight &&
+                outputWidth in 1..sourceWidth && outputHeight in 1..sourceHeight &&
+                (sourceWidth - outputWidth) < 64 && (sourceHeight - outputHeight) < 64
+            if ((outputWidth != sourceWidth || outputHeight != sourceHeight) && !codedPaddingMatch) {
                 return RuntimeEligibility.SourceSizeChanged
             }
             return RuntimeEligibility.Eligible

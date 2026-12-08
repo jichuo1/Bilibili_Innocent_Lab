@@ -141,11 +141,24 @@ internal class FrameGlPresenter(
                 } else staged = target
                 continue
             }
-            if (vsync.lastNs == 0L) {
-                val wait = waitNs(target)
-                if (wait > 0L) java.util.concurrent.locks.LockSupport.parkNanos(wait)
-            } else if (!releasable(target, System.nanoTime())) continue
-            val item = synchronized(lock) { if (pending.peek() === target) pending.poll() else null } ?: continue
+            var parkWaitNs = 0L
+            var readyItem: Scheduled? = null
+            synchronized(lock) {
+                if (pending.peek() === target) {
+                    if (vsync.lastNs == 0L) {
+                        val wait = waitNs(target)
+                        if (wait > 0L) parkWaitNs = wait
+                        else readyItem = pending.poll()
+                    } else if (releasable(target, System.nanoTime())) {
+                        readyItem = pending.poll()
+                    }
+                }
+            }
+            if (parkWaitNs > 0L) {
+                java.util.concurrent.locks.LockSupport.parkNanos(parkWaitNs)
+                readyItem = synchronized(lock) { if (pending.peek() === target) pending.poll() else null }
+            }
+            val item = readyItem ?: continue
             deliver(item)
         }
     }
@@ -155,13 +168,20 @@ internal class FrameGlPresenter(
     /** 已错过下一个槽位的帧不再画（画了只会挤掉后一帧）；其余按时画并回报。 */
     private fun deliver(item: Scheduled) {
         val started = System.nanoTime()
-        val next = synchronized(lock) { pending.peek() }
-        // 同一刷新已有更新的一帧可交付：本帧作废，保证每个刷新最多提交一帧。
-        // 只有下一帧也属于即将到来的这次刷新时本帧才作废；面板快于内容（120 Hz 播 60 fps）时本帧照常交付，下一帧留到后一次刷新。
-        if (next != null && (if (!vsync.stale(started)) vsync.sameRefresh(next.dueNs, started)
-                else next.dueNs - timestampLeadNs - presentLeadNs <= started)) {
-            // 面板比目标慢（目标按面板模式定为 90 fps、面板停在 60 Hz）时每几帧必有一帧让位，这是刷新上限而非故障。
-            val slowPanel = !vsync.stale(started) && vsync.slowerThanContent()
+        var shouldSkip = false
+        var slowPanel = false
+        synchronized(lock) {
+            val next = pending.peek()
+            // 同一刷新已有更新的一帧可交付：本帧作废，保证每个刷新最多提交一帧。
+            // 只有下一帧也属于即将到来的这次刷新时本帧才作废；面板快于内容（120 Hz 播 60 fps）时本帧照常交付，下一帧留到后一次刷新。
+            if (next != null && (if (!vsync.stale(started)) vsync.sameRefresh(next.dueNs, started)
+                    else next.dueNs - timestampLeadNs - presentLeadNs <= started)) {
+                // 面板比目标慢（目标按面板模式定为 90 fps、面板停在 60 Hz）时每几帧必有一帧让位，这是刷新上限而非故障。
+                shouldSkip = true
+                slowPanel = !vsync.stale(started) && vsync.slowerThanContent()
+            }
+        }
+        if (shouldSkip) {
             if (slowPanel) superseded++
             runCatching { item.done(if (slowPanel) FrameInterpolationSession.Outcome.Superseded(started)
                 else FrameInterpolationSession.Outcome.Dropped(started)) }
@@ -171,7 +191,10 @@ internal class FrameGlPresenter(
             if ((!stageUploads || staged !== item) && !upload(item.buffer, item.format)) false else draw(item.dueNs - timestampLeadNs)
         }.getOrDefault(false)
         staged = null
-        if (outcome && !vsync.stale(started)) releasedVsyncNs = vsync.current(started)
+        if (outcome) {
+            val syncedVsync = synchronized(lock) { if (!vsync.stale(started)) vsync.current(started) else null }
+            if (syncedVsync != null) releasedVsyncNs = syncedVsync
+        }
         val submitted = System.nanoTime()
         if (outcome) runCatching { onSubmitted?.invoke(item.dueNs, submitted) }
         item.done(if (outcome) FrameInterpolationSession.Outcome.Presented(submitted)
@@ -321,6 +344,20 @@ internal class FrameGlPresenter(
         if (android.os.Build.VERSION.SDK_INT >= 31) runCatching {
             target.setFrameRate(0f, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
         }
+        if (EGL14.eglGetCurrentContext() == current.context) {
+            if (rgbTexture != 0) {
+                GLES20.glDeleteTextures(1, intArrayOf(rgbTexture), 0)
+                rgbTexture = 0
+            }
+            if (rgbProgram != 0) {
+                GLES20.glDeleteProgram(rgbProgram)
+                rgbProgram = 0
+            }
+        }
+        rgbTexture = 0
+        rgbProgram = 0
+        rgbWidth = 0
+        rgbHeight = 0
         EGL14.eglMakeCurrent(current.display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
         if (window != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(current.display, window)
         window = EGL14.EGL_NO_SURFACE

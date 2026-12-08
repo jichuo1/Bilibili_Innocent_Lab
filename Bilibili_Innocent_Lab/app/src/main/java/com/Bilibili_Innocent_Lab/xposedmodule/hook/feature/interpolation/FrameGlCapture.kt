@@ -51,6 +51,7 @@ internal class FrameGlCapture(
      */
     private val handles = FrameGlProgramHandles(FrameGlEs2, if (downscale) DOWNSCALE_UNIFORMS else BASE_UNIFORMS)
     private var oesTexture = 0
+    private var fboTexture = 0
     private var framebuffer = 0
     private var readback: ByteBuffer? = null
     private var surfaceTexture: SurfaceTexture? = null
@@ -91,14 +92,14 @@ internal class FrameGlCapture(
         handles.link(program)
         GLES20.glPixelStorei(GLES20.GL_PACK_ALIGNMENT, 1)
         oesTexture = FrameGl.texture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES)
-        val target = FrameGl.texture(GLES20.GL_TEXTURE_2D)
+        fboTexture = FrameGl.texture(GLES20.GL_TEXTURE_2D)
         GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, width, height, 0, GLES20.GL_RGBA,
             GLES20.GL_UNSIGNED_BYTE, null)
         val names = IntArray(1)
         GLES20.glGenFramebuffers(1, names, 0)
         framebuffer = names[0]
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, framebuffer)
-        GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, target, 0)
+        GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, fboTexture, 0)
         val complete = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER) == GLES20.GL_FRAMEBUFFER_COMPLETE
         if (!complete || GLES20.glGetError() != GLES20.GL_NO_ERROR) return null
         readback = ByteBuffer.allocateDirect(width * height * 4).order(ByteOrder.nativeOrder())
@@ -149,10 +150,34 @@ internal class FrameGlCapture(
         surfaceTexture?.release()
         surface = null
         surfaceTexture = null
-        egl?.let { if (pbuffer != EGL14.EGL_NO_SURFACE) {
-            EGL14.eglMakeCurrent(it.display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
-            EGL14.eglDestroySurface(it.display, pbuffer)
-        } }
+        egl?.let {
+            if (pbuffer != EGL14.EGL_NO_SURFACE && EGL14.eglGetCurrentContext() == it.context) {
+                if (framebuffer != 0) {
+                    GLES20.glDeleteFramebuffers(1, intArrayOf(framebuffer), 0)
+                    framebuffer = 0
+                }
+                if (fboTexture != 0) {
+                    GLES20.glDeleteTextures(1, intArrayOf(fboTexture), 0)
+                    fboTexture = 0
+                }
+                if (oesTexture != 0) {
+                    GLES20.glDeleteTextures(1, intArrayOf(oesTexture), 0)
+                    oesTexture = 0
+                }
+                if (program != 0) {
+                    GLES20.glDeleteProgram(program)
+                    program = 0
+                }
+            }
+            if (pbuffer != EGL14.EGL_NO_SURFACE) {
+                EGL14.eglMakeCurrent(it.display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+                EGL14.eglDestroySurface(it.display, pbuffer)
+            }
+        }
+        framebuffer = 0
+        fboTexture = 0
+        oesTexture = 0
+        program = 0
         pbuffer = EGL14.EGL_NO_SURFACE
         // 上下文随之销毁：program 名可能被新上下文复用，缓存的句柄不能留到下一个上下文。
         handles.invalidate()

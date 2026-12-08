@@ -193,4 +193,33 @@ class FrameInterpolationPipelineContractTest {
         assertFalse(arenaCode.contains("ByteBuffer.allocateDirect"))
         assertTrue(arenaCode.contains("slot.asReadOnlyBuffer()"))
     }
+
+    @Test
+    fun `gl cleanup, vsync grid synchronization, and engine hot-path guards remain intact`() {
+        val frameGl = read("FrameGl.kt")
+        val programFn = frameGl.after("fun program(").before("private const val CONTEXT_PRIORITY_LEVEL_IMG")
+        assertTrue(programFn.contains("GLES20.glDeleteShader("))
+        assertTrue(programFn.contains("GLES20.glDeleteProgram(program)"))
+
+        val capture = read("FrameGlCapture.kt")
+        assertTrue(capture.contains("private var fboTexture = 0"))
+        val captureTear = capture.after("private fun tearDown(").before("private companion object")
+        assertTrue(captureTear.contains("GLES20.glDeleteFramebuffers("))
+        assertTrue(captureTear.contains("GLES20.glDeleteTextures("))
+        assertTrue(captureTear.contains("GLES20.glDeleteProgram(program)"))
+
+        val presenter = read("FrameGlPresenter.kt")
+        val deliver = presenter.after("private fun deliver(").before("private fun settlePending(")
+        assertTrue(deliver.indexOf("synchronized(lock)") in 0 until deliver.indexOf("vsync.sameRefresh("))
+        val presenterTear = presenter.after("private fun tearDown()").before("private companion object")
+        assertTrue(presenterTear.contains("GLES20.glDeleteTextures("))
+        assertTrue(presenterTear.contains("GLES20.glDeleteProgram(rgbProgram)"))
+
+        val holder = read("FrameInterpolationEngineHolder.kt")
+        val processFrame = holder.after("private fun processFrame(").before("override fun close()")
+        val firstPatched = processFrame.indexOf("engine.patchedTiles()")
+        assertTrue(firstPatched >= 0 && firstPatched == processFrame.lastIndexOf("engine.patchedTiles()"))
+        val dump = holder.after("private fun maybeDump(").before("fun worker():")
+        assertTrue(dump.contains("DUMP_PROBE_INTERVAL_NS"))
+    }
 }

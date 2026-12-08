@@ -324,12 +324,15 @@ class NativeHookCoordinatorTest {
         val (framework, _, coordinator) = newCoordinator()
         // 1. AudioTrack#write: FrameInterpolation (AUDIO_PIPELINE_OUTER=20) 先于 AudioRescue (0) 调整偏移/丢帧
         val audioWrite = method("writePcm", ByteArray::class.java, Int::class.javaPrimitiveType!!, Int::class.javaPrimitiveType!!)
+        assertEquals(NativeHookPriority.AUDIO_PIPELINE_OUTER, NativeHookPriority.resolve("player_frame_interpolation.audio.write3"))
+        assertEquals(NativeHookPriority.DEFAULT_NATIVE, NativeHookPriority.resolve("audio_rescue.write.0"))
+        assertTrue(NativeHookPriority.resolve("player_frame_interpolation.audio.write3") > NativeHookPriority.resolve("audio_rescue.write.0"))
         val audioOrder = mutableListOf<String>()
         coordinator.install("audio_rescue.write.0", audioWrite) {
             before { audioOrder += "rescue.before(off=${argOrNull(1)},size=${argOrNull(2)})" }
             after { audioOrder += "rescue.after($result)" }
         }
-        coordinator.install("frame_interpolation.audio.write3", audioWrite) {
+        coordinator.install("player_frame_interpolation.audio.write3", audioWrite) {
             before {
                 audioOrder += "interp.before"
                 setArg(1, 16)

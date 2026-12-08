@@ -56,6 +56,8 @@ internal class FrameCaptureBridge private constructor(
         fun thermalControlEnabled(): Boolean = true
         /** 本进程此前实测到的系统实际刷新上限；null 表示未发现限制。 */
         fun displayLimitHz(): Float? = null
+        /** 是否允许用本进程 Choreographer 实测频率触发全局 displayLimit 限频（无窗口进程易被系统降频，应关闭）。 */
+        fun allowVsyncDisplayLimit(): Boolean = true
         /**
          * 实测 vsync 明显低于目标：本实例已把解码器切回显示 Surface 并拆除，宿主应记住该上限并按它重新接管。
          * 在呈现线程调用。
@@ -273,10 +275,8 @@ internal class FrameCaptureBridge private constructor(
         val decoded = outputFormat?.let(::values) ?: FrameHostMediaSignals.Values(source.mime)
         val actualDecoded = decoded.fillFrom(source)
         // GPU 采样 OES 时由驱动按流色彩空间完成 YUV→RGB；若显式上报 P010/10-bit 则保留真实位深，只对已知 8-bit SDR BT.601/709 声称捕获已验证。
-        val decodedSignal = FrameHostMediaSignals.signal(
-            actualDecoded,
-            FrameHostMediaSignals.decodedBitDepth(decoded, source)
-        )
+        val decodedDepth = FrameHostMediaSignals.decodedBitDepth(decoded, source)
+        val decodedSignal = FrameHostMediaSignals.signal(actualDecoded, decodedDepth)
         val capture = if (FrameHostMediaSignals.converterStandard(decodedSignal.standard) != null &&
             decodedSignal.bitDepth == 8) {
             FrameMediaPolicy.Capture.VERIFIED_SDR_RGB8
@@ -288,7 +288,8 @@ internal class FrameCaptureBridge private constructor(
         fun evidence(value: Boolean) = if (value) FrameMediaPolicy.Evidence.YES else FrameMediaPolicy.Evidence.NO
         val lease = gate.begin(epoch()).lease
         val resolution = gate.resolve(lease, FrameMediaPolicy.Snapshot(sourceWidth, sourceHeight,
-            FrameHostMediaSignals.signal(mergedSource), decodedSignal, capture,
+            FrameHostMediaSignals.signal(mergedSource, if (outputFormat != null) decodedDepth else null),
+            decodedSignal, capture,
             evidence(isProtected), evidence(isSecure), evidence(isTunneled), host.audio(),
             codecInput = input?.let { FrameHostMediaSignals.signal(it) }))
         if (!admitted || resolution.permit == null) host.log("bridge.admit", resolution.decision.reason.name)
@@ -322,7 +323,7 @@ internal class FrameCaptureBridge private constructor(
         lastDriveNs = now
         maxVsyncLagNs = maxOf(maxVsyncLagNs, now - vsyncNs)
         presenter.onVsync(vsyncNs)
-        if (config.measureVsync && limitedHz == null) vsync.add(vsyncNs)?.let { measured ->
+        if (config.measureVsync && host.allowVsyncDisplayLimit() && limitedHz == null) vsync.add(vsyncNs)?.let { measured ->
             val hz = FrameRateTarget.snap(measured, displayModes(host.context()))
             host.log("bridge.vsync", "%.1fHz target=${config.targetFps}".format(hz))
             if (hz < config.targetFps * 0.95f) {
@@ -486,10 +487,9 @@ internal class FrameCaptureBridge private constructor(
                     FrameStatus.Reason.ENGINE else FrameStatus.Reason.LOADING))
                 return null
             }
-            val width = runCatching { format.getInteger(MediaFormat.KEY_WIDTH) }.getOrNull()
-                ?: run { host.log("bridge.skip", "width_unknown"); host.onStatus(FrameStatus.Inactive(FrameStatus.Reason.FORMAT)); return null }
-            val height = runCatching { format.getInteger(MediaFormat.KEY_HEIGHT) }.getOrNull()
-                ?: run { host.log("bridge.skip", "height_unknown"); host.onStatus(FrameStatus.Inactive(FrameStatus.Reason.FORMAT)); return null }
+            val outputFormat = runCatching { codec.outputFormat }.getOrNull()
+            val (width, height) = formatExtent(outputFormat) ?: formatExtent(format)
+                ?: run { host.log("bridge.skip", "extent_unknown"); host.onStatus(FrameStatus.Inactive(FrameStatus.Reason.FORMAT)); return null }
             val configuredValues = values(format)
             val cryptoAsync = FrameHostMediaSignals.hasProtectedSignal(configuredValues, configureFlags)
             if (width <= 0 || height <= 0 || width.toLong() * height > config.maxSourcePixels || crypto != null || cryptoAsync) {
@@ -579,16 +579,41 @@ internal class FrameCaptureBridge private constructor(
             width to height
         }.getOrDefault(0 to 0)
 
+        /** 统一提取 crop 有效宽高，缺失 crop 时回退到 coded KEY_WIDTH / KEY_HEIGHT。 */
+        internal fun formatExtent(format: MediaFormat?, fallbackWidth: Int = 0, fallbackHeight: Int = 0): Pair<Int, Int>? {
+            if (format == null) return null
+            fun integer(key: String) = runCatching { if (format.containsKey(key)) format.getInteger(key) else null }.getOrNull()
+            val width = FrameHostMediaSignals.displayExtent(
+                integer(MediaFormat.KEY_WIDTH), integer("crop-left"), integer("crop-right")
+            ) ?: fallbackWidth.takeIf { it > 0 } ?: return null
+            val height = FrameHostMediaSignals.displayExtent(
+                integer(MediaFormat.KEY_HEIGHT), integer("crop-top"), integer("crop-bottom")
+            ) ?: fallbackHeight.takeIf { it > 0 } ?: return null
+            return width to height
+        }
+
         /** ijk 在 configure 格式里给出 operating-rate（真机：29.97 fps 源为 29、23.976 fps 源为 23、30 fps 源为 30），也可能给 frame-rate。 */
         internal fun sourceFpsHint(format: MediaFormat): Float? {
-            for (key in listOf(MediaFormat.KEY_FRAME_RATE, MediaFormat.KEY_OPERATING_RATE)) {
-                val value = runCatching {
-                    if (!format.containsKey(key)) null
-                    else runCatching { format.getFloat(key) }.getOrNull() ?: format.getInteger(key).toFloat()
-                }.getOrNull()
-                if (value != null && value.isFinite() && value > 0f) {
-                    return FrameRateTarget.adjustOperatingRateHint(value, key == MediaFormat.KEY_FRAME_RATE)
-                }
+            fun readRate(key: String): Float? = runCatching {
+                if (!format.containsKey(key)) null
+                else runCatching { format.getFloat(key) }.getOrNull() ?: format.getInteger(key).toFloat()
+            }.getOrNull()
+            return resolveSourceFpsHint(
+                frameRate = readRate(MediaFormat.KEY_FRAME_RATE),
+                operatingRate = readRate(MediaFormat.KEY_OPERATING_RATE)
+            )
+        }
+
+        /**
+         * 优先读取显式 KEY_FRAME_RATE；缺失时仅在合理片源区间（1..31 fps）内接受 KEY_OPERATING_RATE，
+         * 防止高版本播放器为解码加速设置的 60/120/Short.MAX_VALUE 污染源帧率提示。
+         */
+        internal fun resolveSourceFpsHint(frameRate: Float?, operatingRate: Float?): Float? {
+            if (frameRate != null && frameRate.isFinite() && frameRate > 0f) {
+                return FrameRateTarget.adjustOperatingRateHint(frameRate, hasExplicitFrameRate = true)
+            }
+            if (operatingRate != null && operatingRate.isFinite() && operatingRate in 1f..31f) {
+                return FrameRateTarget.adjustOperatingRateHint(operatingRate, hasExplicitFrameRate = false)
             }
             return null
         }

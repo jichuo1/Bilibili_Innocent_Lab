@@ -75,6 +75,7 @@ internal class FrameSurfaceOwnership<O : Any, S : Any>(private val maxOwners: In
     }
 
     @Synchronized fun contains(surface: S): Boolean = bindings.any { it.owner.get() != null && it.surface.get() === surface }
+    @Synchronized fun hasActiveSurface(): Boolean = bindings.any { it.owner.get() != null && it.hasSurface }
     @Synchronized fun release(owner: O) {
         bindings.removeAll {
             val released = it.owner.get() == null || it.owner.get() === owner
@@ -153,7 +154,10 @@ internal object FrameCodecConfigureShape {
 internal object FrameHookCoverage {
     private val required = setOf("display", "op", "surface", "surface.holder", "surface.release", "speed",
         "configure", "start", "output.surface", "flush", "stop", "reset", "release", "audio.ctor")
+    private val serviceBaseRequired = setOf("surface", "surface.holder", "surface.release", "speed",
+        "configure", "start", "output.surface", "flush", "stop", "reset", "release", "audio.ctor")
     private val serviceRequired = setOf("client.setSurface", "client.release", "client.speed")
     fun complete(installed: Set<String>, playerProcess: Boolean): Boolean =
-        installed.containsAll(required) && (!playerProcess || installed.containsAll(serviceRequired))
+        if (playerProcess) installed.containsAll(serviceBaseRequired) && installed.containsAll(serviceRequired)
+        else installed.containsAll(required)
 }

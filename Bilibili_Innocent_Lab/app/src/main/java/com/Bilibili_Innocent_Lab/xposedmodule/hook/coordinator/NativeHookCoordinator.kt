@@ -57,7 +57,7 @@ internal object NativeHookPriority {
         if (explicitPriority != null) return explicitPriority
         return when {
             id.startsWith("incognito.broadcast.") -> SECURITY_BOUNDARY
-            id.startsWith("frame_interpolation.audio.write") -> AUDIO_PIPELINE_OUTER
+            id.startsWith("player_frame_interpolation.audio.write") -> AUDIO_PIPELINE_OUTER
             id == "host_chrome.compose.item_semantics" ||
                 id == "home.top.centering.position" -> COMPOSE_MODIFIER_INNER
             else -> DEFAULT_NATIVE

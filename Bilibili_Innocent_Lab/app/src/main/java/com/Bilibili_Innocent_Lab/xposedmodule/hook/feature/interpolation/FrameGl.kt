@@ -59,21 +59,40 @@ internal object FrameGl {
     fun program(vertexSource: String, fragmentSource: String): Int? {
         fun shader(type: Int, source: String): Int? {
             val shader = GLES20.glCreateShader(type)
+            if (shader == 0) return null
             GLES20.glShaderSource(shader, source)
             GLES20.glCompileShader(shader)
             val status = IntArray(1)
             GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, status, 0)
-            return shader.takeIf { status[0] != 0 }
+            if (status[0] == 0) {
+                GLES20.glDeleteShader(shader)
+                return null
+            }
+            return shader
         }
         val vertex = shader(GLES20.GL_VERTEX_SHADER, vertexSource) ?: return null
-        val fragment = shader(GLES20.GL_FRAGMENT_SHADER, fragmentSource) ?: return null
+        val fragment = shader(GLES20.GL_FRAGMENT_SHADER, fragmentSource) ?: run {
+            GLES20.glDeleteShader(vertex)
+            return null
+        }
         val program = GLES20.glCreateProgram()
+        if (program == 0) {
+            GLES20.glDeleteShader(vertex)
+            GLES20.glDeleteShader(fragment)
+            return null
+        }
         GLES20.glAttachShader(program, vertex)
         GLES20.glAttachShader(program, fragment)
         GLES20.glLinkProgram(program)
         val status = IntArray(1)
         GLES20.glGetProgramiv(program, GLES20.GL_LINK_STATUS, status, 0)
-        return program.takeIf { status[0] != 0 }
+        GLES20.glDeleteShader(vertex)
+        GLES20.glDeleteShader(fragment)
+        if (status[0] == 0) {
+            GLES20.glDeleteProgram(program)
+            return null
+        }
+        return program
     }
 
     private const val CONTEXT_PRIORITY_LEVEL_IMG = 0x3100

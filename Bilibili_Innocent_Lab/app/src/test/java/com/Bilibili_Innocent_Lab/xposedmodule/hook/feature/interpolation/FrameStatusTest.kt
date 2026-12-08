@@ -67,14 +67,19 @@ private class FrameTakeoverPolicyCases {
         val holderSurface = Any()
         val replacement = Any()
         assertFalse(ownership.bind(Any(), holderSurface, false))
+        assertFalse(ownership.hasActiveSurface())
         assertTrue(ownership.bind(player, holderSurface, true))
         assertTrue(ownership.contains(holderSurface))
+        assertTrue(ownership.hasActiveSurface())
         assertTrue(ownership.bind(player, null, false))
         assertFalse(ownership.contains(holderSurface))
+        assertFalse(ownership.hasActiveSurface())
         assertTrue(ownership.bind(player, replacement, false))
         assertTrue(ownership.contains(replacement))
+        assertTrue(ownership.hasActiveSurface())
         ownership.release(player)
         assertFalse(ownership.contains(replacement))
+        assertFalse(ownership.hasActiveSurface())
         assertFalse(ownership.bind(player, replacement, false))
     }
 
@@ -223,6 +228,8 @@ private class FrameTakeoverPolicyCases {
         assertFalse(FrameHookCoverage.complete(required - "configure" + setOf("display.resume", "display.pause"), false))
         assertFalse(FrameHookCoverage.complete(required - "surface" + setOf("display.resume", "display.pause"), false))
         assertTrue(FrameHookCoverage.complete(required + service, true))
+        assertTrue(FrameHookCoverage.complete(required - "display" - "op" + service, true))
+        assertFalse(FrameHookCoverage.complete(required - "display", false))
         for (role in service) assertFalse(FrameHookCoverage.complete(required + service - role, true))
     }
 

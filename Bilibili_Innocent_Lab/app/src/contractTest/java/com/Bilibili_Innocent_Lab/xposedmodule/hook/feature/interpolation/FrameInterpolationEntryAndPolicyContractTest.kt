@@ -315,4 +315,54 @@ class FrameInterpolationEntryAndPolicyContractTest {
         assertTrue(confirm.contains("dismissWithAnimation(dialog, container) { onConfirm() }"))
         assertFalse(dialog.contains("putBoolean("))
     }
+
+    @Test
+    fun `high version local service, surface handover, deferred output surface, and bootstrap race guards remain intact`() {
+        val installer = SourceContract.read("$dir/FrameInterpolationFeatureInstaller.kt")
+        val install = installer.after("override fun install(environment: HookEnvironment)").before("private fun installAudio(")
+        assertTrue(installer.contains("\"tv.danmaku.videoplayer.coreV2.MediaPlayContextImpl\""))
+        assertTrue(install.contains("if (adapter == null && !playerProcess) return skipped(environment, \"missing-adapter\")"))
+        assertTrue(install.contains("Class.forName(MEDIA_PLAY_CONTEXT, false, loader)"))
+        assertTrue(install.contains("setDisplayForSurfaceHandover"))
+        assertTrue(install.contains("val client = runCatching { Class.forName(CLIENT, false, loader) }.getOrNull()"))
+        assertTrue(install.contains("listOf(\"setOutputSurface\", \"_setOutputSurface\")"))
+        assertTrue(install.contains("localClientSurfaces.bind(owner, surface, true)"))
+        assertTrue(install.contains("localClientSurfacesActive()"))
+        assertTrue(install.contains("deferredSurface[codec] = deferred"))
+        assertTrue(install.contains("finishDeferredSurfaceBind(codec, deferred, surface, apk)"))
+
+        val audio = installer.after("private fun installAudio(").before("private fun installAudioClock(")
+        assertTrue(audio.contains("audio.ctor7"))
+        assertTrue(audio.contains("audio.write.short"))
+        assertTrue(audio.contains("audio.write.float4"))
+        assertTrue(audio.contains("audio.write.buffer"))
+
+        val activation = installer.after("private fun prepareActivation(").before("private val bridgeHost")
+        assertTrue(activation.contains("shouldDeferRoutePublish(provider, verifying, FrameInterpolationProviderBridge.isBootstrapSettled())"))
+        val bridgeHost = installer.after("private val bridgeHost =").before("private fun clockProbeEnabled()")
+        assertTrue(bridgeHost.contains("override fun allowVsyncDisplayLimit(): Boolean = !playerProcess"))
+        assertTrue(bridgeHost.contains("resolveAudioEvidence("))
+
+        val provider = SourceContract.read("$dir/FrameRifePluginProvider.kt")
+        val providerBridge = provider.after("internal object FrameInterpolationProviderBridge").before("internal object FrameRouteSelectionCoordinator")
+        assertTrue(providerBridge.contains("private var bootstrapSettled = false"))
+        assertTrue(providerBridge.contains("fun isBootstrapSettled(): Boolean"))
+        assertTrue(providerBridge.contains("fun markBootstrapSettled()"))
+        assertTrue(providerBridge.after("fun reset()").contains("bootstrapSettled = false"))
+        val prepareQcom = provider.after("private fun prepareQcomBackend(").before("override fun prepareRifeFactory(")
+        assertTrue(
+            "QCOM factory lookup must succeed before marking native libs loaded",
+            prepareQcom.indexOf("KavaMemberLookup.classOrNull(qcomLoader, QCOM_FACTORY_CLASS)") in
+                0 until prepareQcom.indexOf("materializer.markNativeLoaded(")
+        )
+        val prepareRife = provider.after("private fun prepareRifeBackend(").before("companion object")
+        assertTrue(
+            "RIFE factory instantiation must succeed before marking native libs loaded",
+            prepareRife.indexOf("onPrepareLoaded?.invoke(materialized, createdLoader)") in
+                0 until prepareRife.indexOf("materializer.markNativeLoaded(")
+        )
+
+        val qcom = SourceContract.read("$dir/FrameQcomBridge.kt")
+        assertTrue(qcom.after("private fun openBackend(").before("override fun onFlush()").contains("QCOM_PLUGIN_NOT_READY_MESSAGE"))
+    }
 }

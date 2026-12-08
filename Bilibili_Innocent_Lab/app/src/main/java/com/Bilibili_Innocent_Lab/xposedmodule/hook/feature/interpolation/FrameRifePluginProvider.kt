@@ -354,7 +354,6 @@ internal class BilpRifePluginProvider(
                 return null
             }
 
-            var enteredNativeInit = false
             return try {
                 val bridge = PluginApiBridgeClassLoader(
                     moduleApiParent = checkNotNull(BilpRifePluginProvider::class.java.classLoader)
@@ -374,7 +373,11 @@ internal class BilpRifePluginProvider(
                     ?.entriesFor(CAPABILITY_FRAME_QCOM, runtimeAbi)
                     ?.filter { it.kind == BilpPayloadKind.NATIVE_LIB }
                     .orEmpty()
-                enteredNativeInit = true
+                val cls = checkNotNull(KavaMemberLookup.classOrNull(qcomLoader, QCOM_FACTORY_CLASS)) {
+                    "Missing $QCOM_FACTORY_CLASS"
+                }
+                val factory = cls.getDeclaredConstructor().newInstance() as? PluginFrameQcomFactory
+                    ?: error("$QCOM_FACTORY_CLASS does not implement PluginFrameQcomFactory")
                 for (lib in nativeEntries) {
                     materializer.markNativeLoaded(
                         pluginId = bundle.manifest.id,
@@ -384,17 +387,9 @@ internal class BilpRifePluginProvider(
                         sha256 = lib.sha256
                     )
                 }
-                val cls = checkNotNull(KavaMemberLookup.classOrNull(qcomLoader, QCOM_FACTORY_CLASS)) {
-                    "Missing $QCOM_FACTORY_CLASS"
-                }
-                val factory = cls.getDeclaredConstructor().newInstance() as? PluginFrameQcomFactory
-                    ?: error("$QCOM_FACTORY_CLASS does not implement PluginFrameQcomFactory")
                 cachedQcomFactory = factory
                 factory
             } catch (_: Throwable) {
-                if (enteredNativeInit) {
-                    qcomRestartLocked = true
-                }
                 null
             }
         }
@@ -493,6 +488,22 @@ internal class BilpRifePluginProvider(
                     ?.entriesFor(CAPABILITY_FRAME_INTERPOLATION, runtimeAbi)
                     ?.filter { it.kind == BilpPayloadKind.NATIVE_LIB }
                     .orEmpty()
+                val paramFile = materialized.assetFiles.entries.firstOrNull { (k, _) ->
+                    val lower = k.lowercase()
+                    lower.endsWith(".param") || lower.contains("param")
+                }?.value
+                val weightsFile = materialized.assetFiles.entries.firstOrNull { (k, _) ->
+                    val lower = k.lowercase()
+                    lower.endsWith(".bin") || lower.contains("weights")
+                }?.value
+                val createdFactory = if (bindingLoaderResolver == null) {
+                    val cls = checkNotNull(KavaMemberLookup.classOrNull(createdLoader, RIFE_FACTORY_CLASS)) {
+                        "Missing $RIFE_FACTORY_CLASS"
+                    }
+                    cls.getDeclaredConstructor().newInstance() as? PluginFrameRifeFactory
+                        ?: error("$RIFE_FACTORY_CLASS does not implement PluginFrameRifeFactory")
+                } else null
+                onPrepareLoaded?.invoke(materialized, createdLoader)
                 enteredNativeInit = true
                 for (lib in nativeEntries) {
                     materializer.markNativeLoaded(
@@ -503,26 +514,13 @@ internal class BilpRifePluginProvider(
                         sha256 = lib.sha256
                     )
                 }
-                val paramFile = materialized.assetFiles.entries.firstOrNull { (k, _) ->
-                    val lower = k.lowercase()
-                    lower.endsWith(".param") || lower.contains("param")
-                }?.value
-                val weightsFile = materialized.assetFiles.entries.firstOrNull { (k, _) ->
-                    val lower = k.lowercase()
-                    lower.endsWith(".bin") || lower.contains("weights")
-                }?.value
                 if (paramFile != null && weightsFile != null) {
                     cachedRifeModelFiles = paramFile to weightsFile
                 }
                 cachedRifeNativeDir = materialized.nativeSearchDir
-                if (bindingLoaderResolver == null) {
-                    val cls = checkNotNull(KavaMemberLookup.classOrNull(createdLoader, RIFE_FACTORY_CLASS)) {
-                        "Missing $RIFE_FACTORY_CLASS"
-                    }
-                    cachedRifeFactory = cls.getDeclaredConstructor().newInstance() as? PluginFrameRifeFactory
-                        ?: error("$RIFE_FACTORY_CLASS does not implement PluginFrameRifeFactory")
+                if (createdFactory != null) {
+                    cachedRifeFactory = createdFactory
                 }
-                onPrepareLoaded?.invoke(materialized, createdLoader)
                 currentState = FrameRifeProviderState.READY
                 currentState
             } catch (_: Throwable) {
@@ -552,12 +550,25 @@ internal object FrameInterpolationProviderBridge {
     @Volatile
     private var provider: FrameRifePluginProvider? = null
 
+    @Volatile
+    private var bootstrapSettled = false
+
     private val listeners = CopyOnWriteArraySet<(FrameRifePluginProvider?) -> Unit>()
 
     fun install(provider: FrameRifePluginProvider?) {
         this.provider = provider
         for (listener in listeners) {
             runCatching { listener(provider) }
+        }
+    }
+
+    fun isBootstrapSettled(): Boolean = bootstrapSettled
+
+    fun markBootstrapSettled() {
+        bootstrapSettled = true
+        val active = provider
+        for (listener in listeners) {
+            runCatching { listener(active) }
         }
     }
 
@@ -615,10 +626,13 @@ internal object FrameInterpolationProviderBridge {
         }
     }
 
-    fun resetForTest() {
+    fun reset() {
         provider = null
+        bootstrapSettled = false
         listeners.clear()
     }
+
+    fun resetForTest() = reset()
 }
 
 /**

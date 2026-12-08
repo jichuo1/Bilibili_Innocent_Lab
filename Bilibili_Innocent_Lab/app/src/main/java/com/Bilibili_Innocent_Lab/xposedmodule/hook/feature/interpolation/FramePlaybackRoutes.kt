@@ -117,14 +117,16 @@ internal class FramePlaybackRoutes(
                attempt: Attempt, requestedTargetFps: Int? = null, isCurrent: () -> Boolean,
                attach: (Surface) -> Boolean, configureFlags: Int = 0, onWindowFailed: (String) -> Unit): Result {
         if (!isCurrent() || crypto != null || !display.isValid) return Result.Original
-        val width = runCatching { format.getInteger(MediaFormat.KEY_WIDTH) }.getOrNull() ?: return Result.Original
-        val height = runCatching { format.getInteger(MediaFormat.KEY_HEIGHT) }.getOrNull() ?: return Result.Original
+        val outputFormat = runCatching { codec.outputFormat }.getOrNull()
+        val (width, height) = FrameCaptureBridge.formatExtent(outputFormat)
+            ?: FrameCaptureBridge.formatExtent(format)
+            ?: return Result.Original
         if (width !in 1..4096 || height !in 1..4096 || width.toLong() * height > 4096L * 2160) return Result.Original
 
         val configured = FrameCaptureBridge.values(format)
         val input = runCatching { FrameCaptureBridge.values(codec.inputFormat) }.getOrNull()
         val source = input?.let(configured::fillFrom) ?: configured
-        val output = runCatching { FrameCaptureBridge.values(codec.outputFormat) }.getOrNull()
+        val output = outputFormat?.let(FrameCaptureBridge::values)
         val decoded = output?.fillFrom(source) ?: source
         val merged = source.fillFrom(decoded)
         val isProtected = FrameHostMediaSignals.hasProtectedSignal(merged, configureFlags)
@@ -137,10 +139,11 @@ internal class FramePlaybackRoutes(
             return Result.Original
         }
         fun evidence(value: Boolean) = if (value) FrameMediaPolicy.Evidence.YES else FrameMediaPolicy.Evidence.NO
-        val signal = FrameHostMediaSignals.signal(merged)
+        val outputDecodedDepth = output?.let { FrameHostMediaSignals.decodedBitDepth(it, source) }
+        val signal = FrameHostMediaSignals.signal(merged, outputDecodedDepth)
         val decodedSignal = FrameHostMediaSignals.signal(
             decoded,
-            FrameHostMediaSignals.decodedBitDepth(output ?: FrameHostMediaSignals.Values(), source)
+            outputDecodedDepth ?: FrameHostMediaSignals.decodedBitDepth(FrameHostMediaSignals.Values(), source)
         )
         val decision = FrameMediaPolicy.evaluate(FrameMediaPolicy.Snapshot(width, height, signal, decodedSignal,
             FrameMediaPolicy.Capture.VERIFIED_SDR_RGB8, evidence(isProtected), evidence(isSecureDecoder),

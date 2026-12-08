@@ -426,6 +426,7 @@ internal class FrameInterpolationEngineHolder(
         const val CAPABILITY_LIMIT_MS = 24.0
         /** 能力测量用的帧 ID 区间；账本 ID 从 0 递增，不可能到达。 */
         const val CAPABILITY_ID_BASE = 1L shl 60
+        private const val DUMP_PROBE_INTERVAL_NS = 500_000_000L
     }
 
     private var loadWindowStartNs = 0L
@@ -460,24 +461,39 @@ internal class FrameInterpolationEngineHolder(
 
     private var dumpCounter = 0
     private var dumped = 0
+    private var dumpProbeAtNs = 0L
+    private var dumpArmed = false
+    private var dumpTileArmed = false
     private val dumpWriter by lazy {
         java.util.concurrent.Executors.newSingleThreadExecutor { Thread(it, "innocent-frame-dump").apply { isDaemon = true } }
     }
 
     private fun maybeDump(dir: File, left: ByteBuffer, right: ByteBuffer, output: ByteBuffer, format: FrameBufferLedger.Format,
                           alpha: Float, unreliable: Int, tiles: Int) {
+        val now = System.nanoTime()
         val armed = File(dir, "armed")
         val tileArmed = File(dir, "armed-tiles")
-        if (!armed.isFile && !tileArmed.isFile) { dumped = 0; dumpCounter = 0; return }
+        if (dumpProbeAtNs == 0L || now - dumpProbeAtNs >= DUMP_PROBE_INTERVAL_NS) {
+            dumpProbeAtNs = now
+            dumpArmed = armed.isFile
+            dumpTileArmed = tileArmed.isFile
+        }
+        if (!dumpArmed && !dumpTileArmed) { dumped = 0; dumpCounter = 0; return }
         // armed-tiles：只抓有分块被换成原帧的补帧（检查局部转场保护是否误触发）；armed：每 15 次抓一组。
-        if (tileArmed.isFile) { if (tiles == 0) return } else if (dumpCounter++ % 15 != 0) return
+        if (dumpTileArmed) { if (tiles == 0) return } else if (dumpCounter++ % 15 != 0) return
         fun copy(buffer: ByteBuffer) = ByteArray(format.height * format.width * 3).also { out ->
             val source = buffer.duplicate()
             for (y in 0 until format.height) { source.position(y * format.stride); source.get(out, y * format.width * 3, format.width * 3) }
         }
         val frames = listOf("a" to copy(left), "b" to copy(right), "mid" to copy(output))
         val index = dumped++
-        if (dumped >= DUMP_SAMPLES) { armed.delete(); tileArmed.delete() }
+        if (dumped >= DUMP_SAMPLES) {
+            armed.delete()
+            tileArmed.delete()
+            dumpArmed = false
+            dumpTileArmed = false
+            dumpProbeAtNs = now
+        }
         dumpWriter.execute {
             runCatching {
                 val header = "P6\n${format.width} ${format.height}\n255\n".toByteArray()
@@ -540,8 +556,9 @@ internal class FrameInterpolationEngineHolder(
             // 此时任何合成都会拉扯变形；改为最近的原帧（与切镜处理一致），逐像素回退只用于局部失效。
             val unreliable = engine.unreliablePermille()
             lastUnreliablePermille = unreliable
-            if (engine.patchedTiles() > 0) tilePatchedFrames.incrementAndGet()
-            dumpDir?.let { maybeDump(it, left, right, output, format, alpha, unreliable, engine.patchedTiles()) }
+            val patchedTiles = engine.patchedTiles()
+            if (patchedTiles > 0) tilePatchedFrames.incrementAndGet()
+            dumpDir?.let { maybeDump(it, left, right, output, format, alpha, unreliable, patchedTiles) }
             // 宿主真机抓帧标定：切镜颜色分布差异 0.30–0.47、不可靠 183–300‰；快速摇镜/运动模糊差异 0.04–0.22、
             // 不可靠 ≤ 148‰。摇镜整帧换原帧会退回 30 fps（掉帧感），故需颜色分布确认，或不可靠比例压倒性地高。
             val histogram = engine.histogramPermille()

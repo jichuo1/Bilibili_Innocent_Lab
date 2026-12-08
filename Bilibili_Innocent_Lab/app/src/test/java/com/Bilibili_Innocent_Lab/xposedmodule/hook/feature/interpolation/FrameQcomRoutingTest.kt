@@ -269,5 +269,55 @@ class FrameQcomRoutingTest {
             assertFalse(supported.apply { throw IllegalStateException("surface abandoned") })
             assertEquals(2L, supported.rejectedCount)
         }
+
+        // Transient QCOM plugin not-ready error never latches qcomUnavailable and skips PBO retry.
+        run {
+            FrameQcomBridge.resetQcomUnavailableForTest()
+            try {
+                val attempts = mutableListOf<Pair<Boolean, Boolean>>()
+                val failure = assertThrows(IllegalStateException::class.java) {
+                    FrameQcomBridge.openQcomBackend(1920, 1080, tryAhb = true) { _, _, asyncReadback, useAhb ->
+                        attempts += asyncReadback to useAhb
+                        throw IllegalStateException(FrameQcomBridge.QCOM_PLUGIN_NOT_READY_MESSAGE)
+                    }
+                }
+                assertEquals(FrameQcomBridge.QCOM_PLUGIN_NOT_READY_MESSAGE, failure.message)
+                assertEquals(listOf(false to true), attempts)
+                assertFalse(FrameQcomBridge.isQcomUnavailable())
+
+                val readyBackend = FakeWindowBackend()
+                val (opened, usedAhb) = FrameQcomBridge.openQcomBackend(1920, 1080, tryAhb = true) { _, _, asyncReadback, useAhb ->
+                    attempts += asyncReadback to useAhb
+                    readyBackend
+                }
+                assertSame(readyBackend, opened)
+                assertTrue(usedAhb)
+                assertEquals(2, attempts.size)
+            } finally {
+                FrameQcomBridge.resetQcomUnavailableForTest()
+            }
+        }
+
+        // Cold-start bootstrap race guard: defer null-provider route publication until settled.
+        run {
+            FrameInterpolationProviderBridge.reset()
+            try {
+                assertFalse(FrameInterpolationProviderBridge.isBootstrapSettled())
+                assertTrue(FrameInterpolationFeatureInstaller.shouldDeferRoutePublish(null, verifying = false, bootstrapSettled = false))
+                assertFalse(FrameInterpolationFeatureInstaller.shouldDeferRoutePublish(null, verifying = true, bootstrapSettled = false))
+                assertFalse(FrameInterpolationFeatureInstaller.shouldDeferRoutePublish(null, verifying = false, bootstrapSettled = true))
+
+                val notified = mutableListOf<FrameRifePluginProvider?>()
+                FrameInterpolationProviderBridge.addListener { notified += it }
+                FrameInterpolationProviderBridge.markBootstrapSettled()
+                assertTrue(FrameInterpolationProviderBridge.isBootstrapSettled())
+                assertEquals(listOf<FrameRifePluginProvider?>(null), notified)
+
+                FrameInterpolationProviderBridge.reset()
+                assertFalse(FrameInterpolationProviderBridge.isBootstrapSettled())
+            } finally {
+                FrameInterpolationProviderBridge.reset()
+            }
+        }
     }
 }

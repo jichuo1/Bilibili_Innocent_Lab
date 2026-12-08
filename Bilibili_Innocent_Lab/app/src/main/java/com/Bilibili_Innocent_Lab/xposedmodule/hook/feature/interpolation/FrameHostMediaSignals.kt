@@ -21,6 +21,8 @@ internal object FrameHostMediaSignals {
     private const val COLOR_FORMAT_YUV420_SEMI_PLANAR = 21
     private const val COLOR_FORMAT_YUV420_PACKED_SEMI_PLANAR = 39
     private const val COLOR_FORMAT_YUV_P010 = 54
+    private const val COLOR_FORMAT_SURFACE = 0x7F000789
+    private const val COLOR_FORMAT_YUV420_FLEXIBLE = 0x7F420888
     private const val COLOR_FORMAT_ABGR2101010 = 0x7F00AAA0
 
     data class Values(
@@ -110,8 +112,18 @@ internal object FrameHostMediaSignals {
         COLOR_FORMAT_YUV420_PLANAR,
         COLOR_FORMAT_YUV420_PACKED_PLANAR,
         COLOR_FORMAT_YUV420_SEMI_PLANAR,
-        COLOR_FORMAT_YUV420_PACKED_SEMI_PLANAR -> 8
+        COLOR_FORMAT_YUV420_PACKED_SEMI_PLANAR,
+        COLOR_FORMAT_YUV420_FLEXIBLE,
+        COLOR_FORMAT_SURFACE -> 8
         else -> null
+    }
+
+    /** 统一优先读取 crop 有效显示区域，缺失时退回 coded width/height。 */
+    fun displayExtent(size: Int?, cropLow: Int?, cropHigh: Int?): Int? {
+        if (cropLow != null && cropHigh != null && cropHigh >= cropLow) {
+            return cropHigh - cropLow + 1
+        }
+        return size?.takeIf { it > 0 }
     }
 
     /**
@@ -121,7 +133,9 @@ internal object FrameHostMediaSignals {
     fun decodedBitDepth(decoded: Values, source: Values = Values()): Int {
         val encodedMime = decoded.mime?.takeUnless { it == "video/raw" } ?: source.mime
         return maxOf(8, colorFormatBitDepth(decoded.colorFormat) ?: 0,
-            colorFormatBitDepth(source.colorFormat) ?: 0, bitDepth(encodedMime, decoded.profile) ?: 0)
+            colorFormatBitDepth(source.colorFormat) ?: 0,
+            bitDepth(encodedMime, decoded.profile) ?: 0,
+            bitDepth(encodedMime, source.profile) ?: 0)
     }
 
     fun isCryptoAsyncFlag(configureFlags: Int): Boolean = (configureFlags and CRYPTO_ASYNC_FLAG) != 0

@@ -15,9 +15,11 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.MediaPreparationQueue
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ReflectAccess
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.InjectedUiLocale
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ModuleNativeLoader
 import java.io.File
 import java.lang.ref.WeakReference
+import java.nio.ByteBuffer
 import java.util.Collections
 import java.util.WeakHashMap
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostReceiptWire
@@ -57,8 +59,11 @@ internal class FrameInterpolationFeatureInstaller(
     override val id: String = ID
 
     private val mainSurfaces = FrameSurfaceOwnership<Any, Surface>()
+    /** 主进程 IjkMediaPlayerLocalService（9.20+ 切回主进程承载主播放器）的客户端 Surface 追踪，与广告/开屏本地 IjkMediaPlayer 隔离。 */
+    private val localClientSurfaces = FrameSurfaceOwnership<Any, Surface>()
     private val bridges = Collections.synchronizedMap(WeakHashMap<MediaCodec, FramePlaybackBridge>())
     private val audioTracks = Collections.synchronizedMap(WeakHashMap<AudioTrack, FrameAudioDelay>())
+    @Volatile private var lastValidPcmAudioNs = 0L
     private val inMainDisplay = FrameCallScope()
     private val inMainOp = FrameCallScope()
     private val inConfigure = FrameCallScope()
@@ -88,6 +93,8 @@ internal class FrameInterpolationFeatureInstaller(
     private val displayProbes = WeakHashMap<Activity, AutoCloseable>()
     /** 已接管解码器的 configure 参数：实测系统刷新低于目标时按新上限重新接管。 */
     private val configured = Collections.synchronizedMap(WeakHashMap<MediaCodec, PendingDecoder>())
+    /** 先 configure(format, null, ...) 后通过 setOutputSurface(surface) 延迟绑定显示的视频解码器。 */
+    private val deferredSurface = Collections.synchronizedMap(WeakHashMap<MediaCodec, DeferredCodec>())
     /** 本进程实测到的系统实际刷新上限（帧率上限自适应）；会随新视频会话与显示模式变化重置，null 表示未发现限制。 */
     @Volatile private var displayLimit: Float? = null
     private val displayListenerRegistered = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -116,7 +123,7 @@ internal class FrameInterpolationFeatureInstaller(
         this.environment = environment
         playerProcess = environment.processName == PLAYER_PROCESS
         val adapter = runCatching { Class.forName(ADAPTER, false, loader) }.getOrNull()
-            ?: return skipped(environment, "missing-adapter")
+        if (adapter == null && !playerProcess) return skipped(environment, "missing-adapter")
         val player = runCatching { Class.forName(PLAYER, false, loader) }.getOrNull()
             ?: return skipped(environment, "missing-player")
         var hooks = 0
@@ -136,7 +143,7 @@ internal class FrameInterpolationFeatureInstaller(
                 registrar.exact("$ID.display.resume", Activity::class.java, "onResume") {
                     after {
                         val activity = instance as? Activity ?: return@after
-                        if (activity.javaClass.name != "com.bilibili.ship.theseus.detail.UnitedBizDetailsActivity") return@after
+                        if (!isRefreshRateRequestActivity(activity.javaClass.name)) return@after
                         val target = verificationTarget() ?: maxFps.takeIf { it > 60 } ?: return@after
                         val window = activity.window ?: return@after
                         val attributes = window.attributes
@@ -204,18 +211,32 @@ internal class FrameInterpolationFeatureInstaller(
                 }
             }
         }
-        hook("display") {
-            val videoDisplay = Class.forName("tv.danmaku.videoplayer.coreV2.VideoDisplay", false, loader)
-            registrar.exact("$ID.display", adapter, "setVideoDisPlay", videoDisplay) {
-                before { inMainDisplay.enter() }
-                after { inMainDisplay.leave() }
+        if (adapter != null) {
+            hook("display") {
+                val videoDisplay = Class.forName("tv.danmaku.videoplayer.coreV2.VideoDisplay", false, loader)
+                registrar.exact("$ID.display", adapter, "setVideoDisPlay", videoDisplay) {
+                    before { inMainDisplay.enter() }
+                    after { inMainDisplay.leave() }
+                }
+            }
+            hook("op") {
+                val ops = Class.forName("tv.danmaku.videoplayer.coreV2.adapter.IMediaPlayAdapter\$Ops", false, loader)
+                registrar.exact("$ID.op", adapter, "invokeOp", ops, Any::class.java) {
+                    before { inMainOp.enter() }
+                    after { inMainOp.leave() }
+                }
             }
         }
-        hook("op") {
-            val ops = Class.forName("tv.danmaku.videoplayer.coreV2.adapter.IMediaPlayAdapter\$Ops", false, loader)
-            registrar.exact("$ID.op", adapter, "invokeOp", ops, Any::class.java) {
-                before { inMainOp.enter() }
-                after { inMainOp.leave() }
+        runCatching {
+            val contextImpl = Class.forName(MEDIA_PLAY_CONTEXT, false, loader)
+            val videoDisplay = Class.forName("tv.danmaku.videoplayer.coreV2.VideoDisplay", false, loader)
+            if (KavaMemberLookup.methodOrNull(contextImpl, "setVideoDisPlay", videoDisplay) != null) {
+                hook("context.display") {
+                    registrar.exact("$ID.context.display", contextImpl, "setVideoDisPlay", videoDisplay) {
+                        before { inMainDisplay.enter() }
+                        after { inMainDisplay.leave() }
+                    }
+                }
             }
         }
         hook("surface") {
@@ -243,12 +264,27 @@ internal class FrameInterpolationFeatureInstaller(
                 after { if (hasThrowable) instance?.let(mainSurfaces::release) }
             }
         }
+        if (KavaMemberLookup.methodOrNull(player, "setDisplayForSurfaceHandover", SurfaceHolder::class.java) != null) {
+            hook("surface.handover") {
+                registrar.exact("$ID.surface.handover", player, "setDisplayForSurfaceHandover", SurfaceHolder::class.java) {
+                    before {
+                        val owner = instance ?: return@before
+                        val surface = (argOrNull(0) as? SurfaceHolder)?.surface
+                        if (mainSurfaces.bind(owner, surface, playerProcess || inMainDisplay.active)) {
+                            log("surface.observed.handover", "handover")
+                            activate(apk)
+                        } else log("surface.skip.handover", "unowned_or_capacity")
+                    }
+                    after { if (hasThrowable) instance?.let(mainSurfaces::release) }
+                }
+            }
+        }
         hook("surface.release") {
             registrar.exact("$ID.surface.release", player, "release") {
                 before { instance?.let(mainSurfaces::release) }
             }
         }
-        val client = if (playerProcess) runCatching { Class.forName(CLIENT, false, loader) }.getOrNull() else null
+        val client = runCatching { Class.forName(CLIENT, false, loader) }.getOrNull()
         if (client != null) {
             if (verificationAllowed) hook("clock.client") {
                 client.declaredConstructors.forEach { constructor ->
@@ -274,9 +310,40 @@ internal class FrameInterpolationFeatureInstaller(
                     before {
                         val surface = argOrNull(0) as? Surface
                         val owner = instance ?: return@before
-                        if (mainSurfaces.bind(owner, surface, true) && surface != null) activate(apk)
+                        val bound = mainSurfaces.bind(owner, surface, true)
+                        val localBound = if (!playerProcess) localClientSurfaces.bind(owner, surface, true) else false
+                        if ((bound || localBound) && surface != null) activate(apk)
                     }
-                    after { if (hasThrowable) instance?.let(mainSurfaces::release) }
+                    after {
+                        if (hasThrowable) instance?.let {
+                            mainSurfaces.release(it)
+                            if (!playerProcess) localClientSurfaces.release(it)
+                        }
+                    }
+                }
+            }
+            // 9.20+ SurfaceHandover 通过 IjkMediaPlayerClient.setOutputSurface / _setOutputSurface 绕过旧 setSurface 入口。
+            for (method in listOf("setOutputSurface", "_setOutputSurface")) {
+                if (KavaMemberLookup.methodOrNull(client, method, Surface::class.java) == null) continue
+                hook("client.$method") {
+                    registrar.exact("$ID.client.$method", client, method, Surface::class.java) {
+                        before {
+                            val surface = argOrNull(0) as? Surface
+                            val owner = instance ?: return@before
+                            val bound = mainSurfaces.bind(owner, surface, true)
+                            val localBound = if (!playerProcess) localClientSurfaces.bind(owner, surface, true) else false
+                            if ((bound || localBound) && surface != null) {
+                                log("client.observed.$method", "surface")
+                                activate(apk)
+                            }
+                        }
+                        after {
+                            if (hasThrowable) instance?.let {
+                                mainSurfaces.release(it)
+                                if (!playerProcess) localClientSurfaces.release(it)
+                            }
+                        }
+                    }
                 }
             }
             hook("client.release") {
@@ -284,6 +351,7 @@ internal class FrameInterpolationFeatureInstaller(
                     before {
                         val owner = instance ?: return@before
                         mainSurfaces.release(owner)
+                        if (!playerProcess) localClientSurfaces.release(owner)
                         if (verificationAllowed) playerClocks.remove(owner)
                     }
                 }
@@ -295,6 +363,7 @@ internal class FrameInterpolationFeatureInstaller(
                         val owner = instance ?: return@after
                         val rate = argOrNull(1) as? Float ?: return@after
                         mainSurfaces.updateSpeed(owner, rate, allowNew = true)
+                        if (!playerProcess) localClientSurfaces.updateSpeed(owner, rate, allowNew = true)
                     }
                 }
             }
@@ -326,6 +395,7 @@ internal class FrameInterpolationFeatureInstaller(
                     try {
                         // A reconfigure may move a previously owned codec to an ineligible display or encoder.
                         if (configured.containsKey(codec)) detachDecoder(codec)?.close()
+                        else if (deferredSurface.containsKey(codec)) detachDecoder(codec)?.close()
                         log("configure.seen", "observed")
                         val cryptoIndex = (method as? java.lang.reflect.Method)?.let { shapes[it] }
                             ?: run { log("configure.skip.abi", "unsupported"); return@before }
@@ -333,20 +403,38 @@ internal class FrameInterpolationFeatureInstaller(
                         if (flags and MediaCodec.CONFIGURE_FLAG_ENCODE != 0) {
                             log("configure.skip.encoder", "encoder"); return@before
                         }
-                        val display = argOrNull(1) as? Surface ?: run { log("configure.skip.surface", "missing"); return@before }
                         val format = argOrNull(0) as? MediaFormat ?: run { log("configure.skip.format", "missing"); return@before }
                         if (nativeOnly) return@before
-                        if (!playerProcess && !mainSurfaces.contains(display)) {
-                            log("configure.skip.owner", "unowned_surface"); return@before
-                        }
                         val mime = runCatching { format.getString(MediaFormat.KEY_MIME) }.getOrNull()
                             ?: run { log("configure.skip.mime", "missing"); return@before }
                         if (!mime.startsWith("video/")) { log("configure.skip.mime", "non_video"); return@before }
+                        val display = argOrNull(1) as? Surface
+                        if (display == null) {
+                            if (!activate(apk)) return@before
+                            var previous: FramePlaybackBridge? = null
+                            val ticket = decoderGeneration.begin(codec) {
+                                previous = bridges.remove(codec); pending.remove(codec)
+                                configured.remove(codec); deferredSurface.remove(codec)
+                            }
+                            previous?.let { audioDelayUs = 0L; it.close() }
+                            setObjectExtra(CONFIGURE_TICKET, ticket)
+                            val deferred = DeferredCodec(format, argOrNull(cryptoIndex), flags, ticket)
+                            decoderGeneration.commit(codec, ticket) { deferredSurface[codec] = deferred }
+                            log("configure.deferred", "await_surface")
+                            return@before
+                        }
+                        if (!playerProcess && !mainSurfaces.contains(display)) {
+                            if (!localClientSurfacesActive()) {
+                                log("configure.skip.owner", "unowned_surface"); return@before
+                            }
+                            log("configure.owned.local_service", "video_decoder")
+                        }
                         if (!activate(apk)) return@before
                         log("configure.owned", "video_decoder")
                         var previous: FramePlaybackBridge? = null
                         val ticket = decoderGeneration.begin(codec) {
-                            previous = bridges.remove(codec); pending.remove(codec); configured.remove(codec)
+                            previous = bridges.remove(codec); pending.remove(codec)
+                            configured.remove(codec); deferredSurface.remove(codec)
                         }
                         previous?.let { audioDelayUs = 0L; it.close() }
                         resetDisplayLimit("configure")
@@ -376,15 +464,22 @@ internal class FrameInterpolationFeatureInstaller(
         hook("start") {
             registrar.exact("$ID.start", MediaCodec::class.java, "start") {
                 before {
-                    (instance as? MediaCodec)?.let { configured[it]?.let { d -> setObjectExtra(CONFIGURE_TICKET, d.ticket) } }
+                    (instance as? MediaCodec)?.let {
+                        val ticket = configured[it]?.ticket ?: deferredSurface[it]?.ticket
+                        if (ticket != null) setObjectExtra(CONFIGURE_TICKET, ticket)
+                    }
                 }
                 after {
                     val codec = instance as? MediaCodec ?: return@after
                     val ticket = getObjectExtra(CONFIGURE_TICKET) as? FrameDecoderGeneration.Ticket ?: return@after
                     if (hasThrowable) detachDecoder(codec, ticket)?.close()
                     else decoderGeneration.commit(codec, ticket) {
-                        val decoder = configured[codec] ?: return@commit
-                        if (!decoder.started) { decoder.started = true; awaitEngine(codec, decoder) }
+                        val decoder = configured[codec]
+                        if (decoder != null) {
+                            if (!decoder.started) { decoder.started = true; awaitEngine(codec, decoder) }
+                        } else {
+                            deferredSurface[codec]?.started = true
+                        }
                     }
                 }
             }
@@ -394,7 +489,12 @@ internal class FrameInterpolationFeatureInstaller(
                 before {
                     if (changingOutput.active) return@before
                     val codec = instance as? MediaCodec ?: return@before
-                    val decoder = configured[codec] ?: return@before
+                    val decoder = configured[codec]
+                    if (decoder == null) {
+                        val deferred = deferredSurface[codec] ?: return@before
+                        setObjectExtra(DEFERRED_OUTPUT_BIND, deferred)
+                        return@before
+                    }
                     decoderGeneration.commit(codec, decoder.ticket) {
                         decoder.externalChanges++
                         if (decoder.externalChanges > 1) decoder.overlappingChanges = true
@@ -411,9 +511,15 @@ internal class FrameInterpolationFeatureInstaller(
                     val borrowed = getObjectExtra(HOST_OUTPUT_BORROW) as? FramePlaybackBridge
                     try {
                         val codec = instance as? MediaCodec ?: return@after
-                        val previous = getObjectExtra(HOST_OUTPUT_CHANGE) as? PendingDecoder ?: return@after
-                        val changed = if (borrowed == null && !hasThrowable) argOrNull(0) as? Surface else null
-                        finishHostOutputChange(codec, previous, changed)
+                        val previous = getObjectExtra(HOST_OUTPUT_CHANGE) as? PendingDecoder
+                        if (previous != null) {
+                            val changed = if (borrowed == null && !hasThrowable) argOrNull(0) as? Surface else null
+                            finishHostOutputChange(codec, previous, changed)
+                        } else if (!hasThrowable) {
+                            val deferred = getObjectExtra(DEFERRED_OUTPUT_BIND) as? DeferredCodec ?: return@after
+                            val surface = argOrNull(0) as? Surface ?: return@after
+                            finishDeferredSurfaceBind(codec, deferred, surface, apk)
+                        }
                     } finally {
                         borrowed?.finishDecoderInput()
                     }
@@ -454,6 +560,19 @@ internal class FrameInterpolationFeatureInstaller(
                 registerAudioTrackIfAbsent(track, rate, channels, encoding)
             }
         }
+        runCatching {
+            val sessionConstructor = AudioTrack::class.java.getConstructor(int, int, int, int, int, int, int)
+            registrar.constructor("$ID.audio.ctor7", sessionConstructor) {
+                after {
+                    if (hasThrowable) return@after
+                    val track = instance as? AudioTrack ?: return@after
+                    val encoding = (argOrNull(3) as? Int) ?: return@after
+                    val channels = Integer.bitCount((argOrNull(2) as? Int) ?: return@after)
+                    val rate = (argOrNull(1) as? Int) ?: return@after
+                    registerAudioTrackIfAbsent(track, rate, channels, encoding)
+                }
+            }
+        }.onFailure { log("hook.missing", "audio.ctor7") }
         runCatching {
             val modernConstructor = AudioTrack::class.java.getConstructor(
                 android.media.AudioAttributes::class.java,
@@ -519,11 +638,12 @@ internal class FrameInterpolationFeatureInstaller(
         for (parameters in listOf(arrayOf(bytes, int, int), arrayOf(bytes, int, int, int))) {
             registrar.exact("$ID.audio.write${parameters.size}", AudioTrack::class.java, "write", *parameters) {
                 before {
+                    val track = instance as? AudioTrack ?: return@before
+                    val delay = audioTracks[track] ?: return@before
+                    lastValidPcmAudioNs = System.nanoTime()
                     // 只有找不到 ijk 读取的时钟接口时才退回写静音：静音占用固定大小的 AudioTrack 缓冲并扰动 ijk 时钟，
                     // 宿主内真机 A/B 证实会造成音频卡顿与视频顿挫。
                     if (audioMode != AudioMode.SILENCE || writingSilence.get() == true) return@before
-                    val track = instance as? AudioTrack ?: return@before
-                    val delay = audioTracks[track] ?: return@before
                     delay.setTargetDelayUs(audioDelayUs)
                     val offset = (argOrNull(1) as? Int) ?: return@before
                     val size = (argOrNull(2) as? Int) ?: return@before
@@ -548,6 +668,113 @@ internal class FrameInterpolationFeatureInstaller(
                 }
             }
         }
+        val shorts = ShortArray::class.java
+        for (parameters in listOf(arrayOf(shorts, int, int), arrayOf(shorts, int, int, int))) {
+            runCatching {
+                registrar.exact("$ID.audio.write.short${parameters.size}", AudioTrack::class.java, "write", *parameters) {
+                    before {
+                        val track = instance as? AudioTrack ?: return@before
+                        val delay = audioTracks[track] ?: return@before
+                        lastValidPcmAudioNs = System.nanoTime()
+                        if (audioMode != AudioMode.SILENCE || writingSilence.get() == true) return@before
+                        delay.setTargetDelayUs(audioDelayUs)
+                        val offset = (argOrNull(1) as? Int) ?: return@before
+                        val size = (argOrNull(2) as? Int) ?: return@before
+                        val plan = delay.onWrite(size * 2)
+                        val silenceShorts = plan.silenceBytes / 2
+                        if (silenceShorts > 0) {
+                            writingSilence.set(true)
+                            try { track.write(ShortArray(silenceShorts), 0, silenceShorts, AudioTrack.WRITE_BLOCKING) }
+                            finally { writingSilence.remove() }
+                        }
+                        val dropShorts = (plan.dropBytes / 2).coerceAtMost(size)
+                        if (dropShorts > 0) {
+                            if (dropShorts >= size) { result = size; return@before }
+                            setObjectExtra(DROPPED, dropShorts)
+                            args[1] = offset + dropShorts
+                            args[2] = size - dropShorts
+                        }
+                    }
+                    after {
+                        val dropped = getObjectExtra(DROPPED) as? Int ?: return@after
+                        val written = result as? Int ?: return@after
+                        if (written >= 0) result = written + dropped
+                    }
+                }
+            }.onFailure { log("hook.missing", "audio.write.short${parameters.size}") }
+        }
+        runCatching {
+            registrar.exact("$ID.audio.write.float4", AudioTrack::class.java, "write", FloatArray::class.java, int, int, int) {
+                before {
+                    val track = instance as? AudioTrack ?: return@before
+                    val delay = audioTracks[track] ?: return@before
+                    lastValidPcmAudioNs = System.nanoTime()
+                    if (audioMode != AudioMode.SILENCE || writingSilence.get() == true) return@before
+                    delay.setTargetDelayUs(audioDelayUs)
+                    val offset = (argOrNull(1) as? Int) ?: return@before
+                    val size = (argOrNull(2) as? Int) ?: return@before
+                    val plan = delay.onWrite(size * 4)
+                    val silenceFloats = plan.silenceBytes / 4
+                    if (silenceFloats > 0) {
+                        writingSilence.set(true)
+                        try { track.write(FloatArray(silenceFloats), 0, silenceFloats, AudioTrack.WRITE_BLOCKING) }
+                        finally { writingSilence.remove() }
+                    }
+                    val dropFloats = (plan.dropBytes / 4).coerceAtMost(size)
+                    if (dropFloats > 0) {
+                        if (dropFloats >= size) { result = size; return@before }
+                        setObjectExtra(DROPPED, dropFloats)
+                        args[1] = offset + dropFloats
+                        args[2] = size - dropFloats
+                    }
+                }
+                after {
+                    val dropped = getObjectExtra(DROPPED) as? Int ?: return@after
+                    val written = result as? Int ?: return@after
+                    if (written >= 0) result = written + dropped
+                }
+            }
+        }.onFailure { log("hook.missing", "audio.write.float4") }
+        val long = Long::class.javaPrimitiveType!!
+        for (parameters in listOf(
+            arrayOf(ByteBuffer::class.java, int, int),
+            arrayOf(ByteBuffer::class.java, int, int, long)
+        )) {
+            runCatching {
+                registrar.exact("$ID.audio.write.buffer${parameters.size}", AudioTrack::class.java, "write", *parameters) {
+                    before {
+                        val track = instance as? AudioTrack ?: return@before
+                        val delay = audioTracks[track] ?: return@before
+                        lastValidPcmAudioNs = System.nanoTime()
+                        if (audioMode != AudioMode.SILENCE || writingSilence.get() == true) return@before
+                        delay.setTargetDelayUs(audioDelayUs)
+                        val buffer = argOrNull(0) as? ByteBuffer ?: return@before
+                        val size = (argOrNull(1) as? Int) ?: return@before
+                        val plan = delay.onWrite(size)
+                        if (plan.silenceBytes > 0) {
+                            writingSilence.set(true)
+                            try {
+                                track.write(ByteBuffer.allocateDirect(plan.silenceBytes), plan.silenceBytes, AudioTrack.WRITE_BLOCKING)
+                            } finally {
+                                writingSilence.remove()
+                            }
+                        }
+                        val dropBytes = minOf(plan.dropBytes, size, buffer.remaining())
+                        if (dropBytes > 0) {
+                            buffer.position(buffer.position() + dropBytes)
+                            if (dropBytes >= size) { result = size; return@before }
+                            setObjectExtra(DROPPED, dropBytes)
+                            args[1] = size - dropBytes
+                        }
+                    }
+                    after {
+                        val dropped = getObjectExtra(DROPPED) as? Int ?: return@after
+                        val written = result as? Int ?: return@after
+                        if (written >= 0) result = written + dropped
+                    }
+                }
+            }.onFailure { log("hook.missing", "audio.write.buffer${parameters.size}") }
+        }
         registrar.exact("$ID.audio.flush", AudioTrack::class.java, "flush") {
             before { (instance as? AudioTrack)?.let { audioTracks[it]?.onFlush() } }
         }
@@ -555,8 +782,9 @@ internal class FrameInterpolationFeatureInstaller(
             registrar.exact("$ID.audio.release", AudioTrack::class.java, "release") {
                 after {
                     val track = instance as? AudioTrack ?: return@after
-                    audioTracks.remove(track)
+                    val removed = audioTracks.remove(track)
                     audioRates.remove(track)
+                    if (removed != null) lastValidPcmAudioNs = System.nanoTime()
                 }
             }
         }.onFailure { log("hook.missing", "audio.release") }
@@ -608,6 +836,16 @@ internal class FrameInterpolationFeatureInstaller(
 
     private fun shiftFrames(rate: Int): Long = audioDelayUs * rate / 1_000_000L
 
+    private class DeferredCodec(val format: MediaFormat, val crypto: Any?, val configureFlags: Int,
+                                val ticket: FrameDecoderGeneration.Ticket) {
+        @Volatile var started = false
+    }
+
+    private fun localClientSurfacesActive(): Boolean = !playerProcess && localClientSurfaces.hasActiveSurface()
+
+    private fun isOwnedDisplay(surface: Surface): Boolean =
+        playerProcess || mainSurfaces.contains(surface) || localClientSurfacesActive()
+
     private class PendingDecoder(val format: MediaFormat, val display: Surface, val crypto: Any?,
                                  val ticket: FrameDecoderGeneration.Ticket,
                                  val attempt: FramePlaybackRoutes.Attempt = FramePlaybackRoutes.Attempt(),
@@ -645,7 +883,7 @@ internal class FrameInterpolationFeatureInstaller(
     private fun detachDecoder(codec: MediaCodec, ticket: FrameDecoderGeneration.Ticket? = null): FramePlaybackBridge? {
         var detached: FramePlaybackBridge? = null
         decoderGeneration.end(codec, ticket) {
-            pending.remove(codec); configured.remove(codec); detached = bridges.remove(codec)
+            pending.remove(codec); configured.remove(codec); deferredSurface.remove(codec); detached = bridges.remove(codec)
             if (detached != null) audioDelayUs = 0L
         }
         return detached
@@ -661,7 +899,7 @@ internal class FrameInterpolationFeatureInstaller(
             val ticket = decoder.ticket
             val host = object : FrameCaptureBridge.Host by bridgeHost {
                 override fun onDisplayLimited(codec: MediaCodec, hz: Float) {
-                    if (!ticket.isActive()) return
+                    if (!ticket.isActive() || playerProcess) return
                     decoder.attempt.limitDisplayHz(hz)
                     displayLimit = minOf(displayLimit ?: hz, hz)
                     reattach(codec, ticket, "limit=${hz.toInt()}Hz")
@@ -732,7 +970,7 @@ internal class FrameInterpolationFeatureInstaller(
                 pending.remove(codec)
                 old = bridges.remove(codec)
                 configured.remove(codec)
-                if (!overlapping && (playerProcess || mainSurfaces.contains(surface))) {
+                if (!overlapping && isOwnedDisplay(surface)) {
                     val decoder = PendingDecoder(previous.format, surface, previous.crypto, ticket,
                         configureFlags = previous.configureFlags)
                     decoder.started = previous.started
@@ -742,6 +980,26 @@ internal class FrameInterpolationFeatureInstaller(
             }
         }
         if (old != null) { audioDelayUs = 0; old?.close() }
+    }
+
+    private fun finishDeferredSurfaceBind(codec: MediaCodec, deferred: DeferredCodec, surface: Surface, apk: File) {
+        if (nativeOnly) return
+        if (!isOwnedDisplay(surface)) {
+            log("output.surface.skip.owner", "unowned_surface")
+            return
+        }
+        if (!activate(apk)) return
+        decoderGeneration.commit(codec, deferred.ticket) {
+            if (deferredSurface[codec] !== deferred) return@commit
+            deferredSurface.remove(codec)
+            resetDisplayLimit("output.surface")
+            val decoder = PendingDecoder(deferred.format, surface, deferred.crypto, deferred.ticket,
+                configureFlags = deferred.configureFlags)
+            decoder.started = deferred.started
+            configured[codec] = decoder
+            log("output.surface.owned", "deferred_video_decoder")
+            if (decoder.started) awaitEngine(codec, decoder)
+        }
     }
 
     private fun changeOutput(codec: MediaCodec, ticket: FrameDecoderGeneration.Ticket, surface: Surface): Boolean {
@@ -836,12 +1094,20 @@ internal class FrameInterpolationFeatureInstaller(
 
                 fun publishRoutes(provider: FrameRifePluginProvider?, logEvent: String) {
                     val previous = providerRoutes
+                    if (shouldDeferRoutePublish(provider, verifying, FrameInterpolationProviderBridge.isBootstrapSettled())) {
+                        log(logEvent, "waiting_plugin_bootstrap")
+                        return
+                    }
                     if ((previous != null && previous.provider === provider) ||
                         provider !== FrameInterpolationProviderBridge.activeProvider()
                     ) return
-                    val capabilities = runCatching { FrameGpuCapabilityProbe.probe() }.getOrNull()
+                    val capabilities = if (provider != null) runCatching { FrameGpuCapabilityProbe.probe() }.getOrNull() else null
                     if (provider !== FrameInterpolationProviderBridge.activeProvider()) return
-                    val routeStrategy = resolveRouteStrategy(modePolicy, capabilities)
+                    val routeStrategy = if (provider == null && !verifying) {
+                        FramePlaybackRoutes.Strategy.Unavailable
+                    } else {
+                        resolveRouteStrategy(modePolicy, capabilities)
+                    }
                     val holder = FrameInterpolationEngineHolder(apk, host.codeCacheDir, modelSource,
                         log = { event, detail -> log(event, detail) }, capabilitySizes = sizes,
                         dumpDir = dumpDir, bypassFrameBudget = modePolicy.bypassFrameBudget)
@@ -913,11 +1179,19 @@ internal class FrameInterpolationFeatureInstaller(
             // 覆盖时间线允许的最大延迟 250 ms + 相位锁定（≤ 100 ms）；正式播放当前用 150 ms。
             audioDelayUs = delayUs.coerceIn(0L, 350_000L)
         }
-        override fun playbackRateReader(surface: Surface): () -> Double = mainSurfaces.rateReader(surface, playerProcess)
-        override fun audio(): FrameMediaPolicy.Audio =
-            if (audioTracks.isEmpty()) FrameMediaPolicy.Audio()
-            else FrameMediaPolicy.Audio(output = FrameMediaPolicy.AudioOutput.PCM,
-                offloaded = FrameMediaPolicy.Evidence.NO, tunneled = FrameMediaPolicy.Evidence.NO)
+        override fun playbackRateReader(surface: Surface): () -> Double =
+            if (!playerProcess && !mainSurfaces.contains(surface) && localClientSurfaces.hasActiveSurface()) {
+                localClientSurfaces.rateReader(surface, allowServiceAlias = true)
+            } else {
+                mainSurfaces.rateReader(surface, playerProcess)
+            }
+        override fun allowVsyncDisplayLimit(): Boolean = !playerProcess
+        override fun audio(): FrameMediaPolicy.Audio {
+            val now = System.nanoTime()
+            val active = synchronized(audioTracks) { audioTracks.isNotEmpty() }
+            if (active) lastValidPcmAudioNs = now
+            return resolveAudioEvidence(active, lastValidPcmAudioNs, now)
+        }
         override fun log(event: String, detail: String) = this@FrameInterpolationFeatureInstaller.log(event, detail)
         override fun context(): android.content.Context? = ReflectAccess.currentApplication()
         override fun maxFps(): Int = maxFps
@@ -978,13 +1252,8 @@ internal class FrameInterpolationFeatureInstaller(
     }
 
     private fun registerAudioTrackIfAbsent(track: AudioTrack, rate: Int, channels: Int, encoding: Int) {
-        val bytes = when (encoding) {
-            2 -> 2
-            3 -> 1
-            4 -> 4
-            else -> return
-        }
-        if (channels !in 1..2 || rate <= 0) return
+        val bytes = pcmBytesPerSample(encoding) ?: return
+        if (channels !in 1..MAX_AUDIO_CHANNELS || rate <= 0) return
         synchronized(audioTracks) {
             if (!audioTracks.containsKey(track)) {
                 runCatching { FrameAudioDelay(rate, channels, bytes) }.getOrNull()?.let { audioTracks[track] = it }
@@ -993,6 +1262,7 @@ internal class FrameInterpolationFeatureInstaller(
         synchronized(audioRates) {
             if (!audioRates.containsKey(track)) audioRates[track] = rate
         }
+        lastValidPcmAudioNs = System.nanoTime()
     }
 
     private fun resetDisplayLimit(reason: String) {
@@ -1056,6 +1326,7 @@ internal class FrameInterpolationFeatureInstaller(
         const val ID = "player_frame_interpolation"
         private const val STATUS = "player_frame_interpolation"
         private const val ADAPTER = "tv.danmaku.videoplayer.coreV2.adapter.ijk.IjkMediaPlayAdapter"
+        private const val MEDIA_PLAY_CONTEXT = "tv.danmaku.videoplayer.coreV2.MediaPlayContextImpl"
         private const val PLAYER = "tv.danmaku.ijk.media.player.IjkMediaPlayer"
         private const val VERIFY_DIR = "innocent-frame-verify"
         private const val MAIN_PROCESS = "tv.danmaku.bili"
@@ -1066,9 +1337,63 @@ internal class FrameInterpolationFeatureInstaller(
         private const val CONFIGURE_SCOPE = "innocent.frame.configure.scope"
         private const val HOST_OUTPUT_CHANGE = "innocent.frame.host-output-change"
         private const val HOST_OUTPUT_BORROW = "innocent.frame.host-output-borrow"
+        private const val DEFERRED_OUTPUT_BIND = "innocent.frame.deferred-output-bind"
         private const val STOP_BRIDGE = "innocent.frame.stop.bridge"
         private const val DROPPED = "innocent.frame.audio.dropped"
         private const val STATUS_REPEAT_NS = 4_000_000_000L
+        internal const val AUDIO_RELEASE_GRACE_NS = 2_000_000_000L
+        private const val MAX_AUDIO_CHANNELS = 8
+        private val REFRESH_RATE_ACTIVITIES = setOf(
+            "com.bilibili.ship.theseus.detail.UnitedBizDetailsActivity",
+            "com.bilibili.ship.theseus.playlist.UnitedBizPlaylistActivity",
+            "com.bilibili.video.videodetail.VideoDetailsActivity",
+            "com.bilibili.video.story.StoryVideoActivity",
+            "com.bilibili.bangumi.ui.page.detail.BangumiDetailActivityV3",
+            "com.bilibili.ogv.infra.player.OgvPlayerActivity"
+        )
+
+        internal fun isRefreshRateRequestActivity(className: String): Boolean {
+            if (className in REFRESH_RATE_ACTIVITIES) return true
+            if (!className.startsWith("com.bilibili.")) return false
+            val simple = className.substringAfterLast('.')
+            return simple.startsWith("UnitedBizDetailsActivity") ||
+                simple.startsWith("BangumiDetailActivity") ||
+                simple.startsWith("StoryVideoActivity") ||
+                simple.startsWith("VideoDetailsActivity") ||
+                simple == "OgvPlayerActivity"
+        }
+
+        internal fun shouldDeferRoutePublish(
+            provider: FrameRifePluginProvider?,
+            verifying: Boolean,
+            bootstrapSettled: Boolean
+        ): Boolean = provider == null && !verifying && !bootstrapSettled
+
+        internal fun pcmBytesPerSample(encoding: Int): Int? = when (encoding) {
+            2 -> 2 // ENCODING_PCM_16BIT
+            3 -> 1 // ENCODING_PCM_8BIT
+            4, 22 -> 4 // ENCODING_PCM_FLOAT, ENCODING_PCM_32BIT
+            21 -> 3 // ENCODING_PCM_24BIT_PACKED
+            else -> null
+        }
+
+        internal fun resolveAudioEvidence(
+            hasActivePcmTrack: Boolean,
+            lastValidPcmNs: Long,
+            nowNs: Long,
+            graceNs: Long = AUDIO_RELEASE_GRACE_NS
+        ): FrameMediaPolicy.Audio {
+            val withinGrace = lastValidPcmNs != 0L && nowNs >= lastValidPcmNs && (nowNs - lastValidPcmNs) <= graceNs
+            return if (hasActivePcmTrack || withinGrace) {
+                FrameMediaPolicy.Audio(
+                    output = FrameMediaPolicy.AudioOutput.PCM,
+                    offloaded = FrameMediaPolicy.Evidence.NO,
+                    tunneled = FrameMediaPolicy.Evidence.NO
+                )
+            } else {
+                FrameMediaPolicy.Audio()
+            }
+        }
 
         internal fun canRegisterAudioTrack(
             initialized: Boolean,
@@ -1087,8 +1412,8 @@ internal class FrameInterpolationFeatureInstaller(
                 streamType == android.media.AudioManager.STREAM_MUSIC
             }
             if (!usageAllowed) return false
-            if (encoding !in setOf(2, 3, 4)) return false
-            if (channels !in 1..2 || sampleRate <= 0) return false
+            if (pcmBytesPerSample(encoding) == null) return false
+            if (channels !in 1..MAX_AUDIO_CHANNELS || sampleRate <= 0) return false
             return true
         }
 

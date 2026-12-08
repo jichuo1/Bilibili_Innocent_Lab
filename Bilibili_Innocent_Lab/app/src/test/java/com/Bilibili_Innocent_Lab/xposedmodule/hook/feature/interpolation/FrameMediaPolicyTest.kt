@@ -410,7 +410,8 @@ class FrameMediaPolicyTest {
             assertEquals(0.90f, FrameThermalControl.pauseHeadroom(true, threshold = 0.90f) { 0.90f }!!, 0.0001f)
         }
 
-        // AudioTrack registration helper filters non-media, offload, and invalid formats.
+        // AudioTrack registration helper filters non-media, offload, and invalid formats,
+        // while admitting 24/32-bit Hi-Res PCM and multi-channel PCM up to 8 channels.
         run {
             assertTrue(FrameInterpolationFeatureInstaller.canRegisterAudioTrack(
                 true, false, android.media.AudioAttributes.USAGE_MEDIA, android.media.AudioManager.STREAM_MUSIC, 2, 2, 48_000
@@ -420,6 +421,18 @@ class FrameMediaPolicyTest {
             ))
             assertTrue(FrameInterpolationFeatureInstaller.canRegisterAudioTrack(
                 true, false, null, android.media.AudioManager.STREAM_MUSIC, 2, 2, 48_000
+            ))
+            assertTrue(FrameInterpolationFeatureInstaller.canRegisterAudioTrack(
+                true, false, android.media.AudioAttributes.USAGE_MEDIA, android.media.AudioManager.STREAM_MUSIC, 21, 6, 96_000
+            ))
+            assertTrue(FrameInterpolationFeatureInstaller.canRegisterAudioTrack(
+                true, false, android.media.AudioAttributes.USAGE_MEDIA, android.media.AudioManager.STREAM_MUSIC, 22, 8, 192_000
+            ))
+            assertEquals(3, FrameInterpolationFeatureInstaller.pcmBytesPerSample(21))
+            assertEquals(4, FrameInterpolationFeatureInstaller.pcmBytesPerSample(22))
+            assertNull(FrameInterpolationFeatureInstaller.pcmBytesPerSample(5))
+            assertFalse(FrameInterpolationFeatureInstaller.canRegisterAudioTrack(
+                true, false, android.media.AudioAttributes.USAGE_MEDIA, android.media.AudioManager.STREAM_MUSIC, 2, 9, 48_000
             ))
             assertFalse(FrameInterpolationFeatureInstaller.canRegisterAudioTrack(
                 false, false, android.media.AudioAttributes.USAGE_MEDIA, android.media.AudioManager.STREAM_MUSIC, 2, 2, 48_000
@@ -433,6 +446,143 @@ class FrameMediaPolicyTest {
             assertFalse(FrameInterpolationFeatureInstaller.canRegisterAudioTrack(
                 true, false, android.media.AudioAttributes.USAGE_MEDIA, android.media.AudioManager.STREAM_MUSIC, 5, 2, 48_000
             ))
+
+            // Transient empty audioTracks during track switch keeps recent PCM within grace window,
+            // while never fabricating PCM when no valid track was ever observed or after grace expires.
+            assertEquals(
+                AudioOutput.UNKNOWN,
+                FrameInterpolationFeatureInstaller.resolveAudioEvidence(false, 0L, 1_000_000_000L).output
+            )
+            assertEquals(
+                AudioOutput.PCM,
+                FrameInterpolationFeatureInstaller.resolveAudioEvidence(true, 0L, 1_000_000_000L).output
+            )
+            assertEquals(
+                AudioOutput.PCM,
+                FrameInterpolationFeatureInstaller.resolveAudioEvidence(false, 1_000_000_000L, 2_500_000_000L).output
+            )
+            assertEquals(
+                AudioOutput.UNKNOWN,
+                FrameInterpolationFeatureInstaller.resolveAudioEvidence(
+                    false, 1_000_000_000L, 1_000_000_000L + FrameInterpolationFeatureInstaller.AUDIO_RELEASE_GRACE_NS + 1L
+                ).output
+            )
+        }
+
+        // Refresh-rate activity matcher covers core playback activities and ignores unrelated screens.
+        run {
+            assertTrue(FrameInterpolationFeatureInstaller.isRefreshRateRequestActivity(
+                "com.bilibili.ship.theseus.detail.UnitedBizDetailsActivity"
+            ))
+            assertTrue(FrameInterpolationFeatureInstaller.isRefreshRateRequestActivity(
+                "com.bilibili.video.story.StoryVideoActivity"
+            ))
+            assertTrue(FrameInterpolationFeatureInstaller.isRefreshRateRequestActivity(
+                "com.bilibili.bangumi.ui.page.detail.BangumiDetailActivityV3"
+            ))
+            assertTrue(FrameInterpolationFeatureInstaller.isRefreshRateRequestActivity(
+                "com.bilibili.ogv.infra.player.OgvPlayerActivity"
+            ))
+            assertFalse(FrameInterpolationFeatureInstaller.isRefreshRateRequestActivity(
+                "tv.danmaku.bili.MainActivityV2"
+            ))
+            assertFalse(FrameInterpolationFeatureInstaller.isRefreshRateRequestActivity(
+                "com.example.UnitedBizDetailsActivity"
+            ))
+        }
+
+        // MediaFormat 9.x compatibility: operating-rate sanitization, flexible/surface color formats,
+        // crop display extent, profile-less 8-bit HEVC/AV1/VP9 SDR, and coded padding tolerance.
+        run {
+            assertEquals(29.97f, FrameCaptureBridge.resolveSourceFpsHint(29.97f, 120f)!!, 0.001f)
+            assertEquals(30f, FrameCaptureBridge.resolveSourceFpsHint(null, 29f)!!, 0.001f)
+            assertEquals(24f, FrameCaptureBridge.resolveSourceFpsHint(null, 23f)!!, 0.001f)
+            assertEquals(25f, FrameCaptureBridge.resolveSourceFpsHint(null, 25f)!!, 0.001f)
+            assertNull(FrameCaptureBridge.resolveSourceFpsHint(null, 60f))
+            assertNull(FrameCaptureBridge.resolveSourceFpsHint(null, 120f))
+            assertNull(FrameCaptureBridge.resolveSourceFpsHint(null, Short.MAX_VALUE.toFloat()))
+            assertNull(FrameCaptureBridge.resolveSourceFpsHint(null, Float.NaN))
+
+            assertEquals(8, FrameHostMediaSignals.colorFormatBitDepth(0x7F420888))
+            assertEquals(8, FrameHostMediaSignals.colorFormatBitDepth(0x7F000789))
+            assertEquals(1080, FrameHostMediaSignals.displayExtent(1088, 0, 1079))
+            assertEquals(1088, FrameHostMediaSignals.displayExtent(1088, null, null))
+            assertEquals(1088, FrameHostMediaSignals.displayExtent(1088, 10, 5))
+
+            val pcm = Audio("audio/mp4a-latm", AudioOutput.PCM, Evidence.NO, Evidence.NO)
+            val sdrOut = FrameHostMediaSignals.Values(
+                mime = "video/raw", colorStandard = 1, colorTransfer = 3, colorRange = 2, colorFormat = 0x7F420888
+            )
+            for (mime in listOf("video/hevc", "video/av01", "video/x-vnd.on2.vp9")) {
+                assertEquals(
+                    mime,
+                    FrameQcomBridge.RuntimeEligibility.Eligible,
+                    FrameQcomBridge.evaluateRuntimeEligibility(
+                        mode = FrameStatus.Backend.QCOM,
+                        sourceWidth = 1920,
+                        sourceHeight = 1080,
+                        configuredSource = FrameHostMediaSignals.Values(mime = mime),
+                        input = null,
+                        output = sdrOut,
+                        audio = pcm,
+                        outputWidth = 1920,
+                        outputHeight = 1080,
+                        initialColorStandard = 1
+                    )
+                )
+            }
+            // 10-bit profile must still be rejected even with Flexible/Surface 8-bit colorFormat.
+            assertEquals(
+                FrameQcomBridge.RuntimeEligibility.MediaRejected(Reason.UNSUPPORTED_BIT_DEPTH),
+                FrameQcomBridge.evaluateRuntimeEligibility(
+                    mode = FrameStatus.Backend.QCOM,
+                    sourceWidth = 1920,
+                    sourceHeight = 1080,
+                    configuredSource = FrameHostMediaSignals.Values(mime = "video/hevc", profile = 2),
+                    input = null,
+                    output = sdrOut,
+                    audio = pcm,
+                    outputWidth = 1920,
+                    outputHeight = 1080,
+                    initialColorStandard = 1
+                )
+            )
+            // Coded 1920x1088 vs cropped 1920x1080 must not false-trigger SourceSizeChanged,
+            // while a real resolution switch to 1280x720 must still trigger SourceSizeChanged.
+            assertEquals(
+                FrameQcomBridge.RuntimeEligibility.Eligible,
+                FrameQcomBridge.evaluateRuntimeEligibility(
+                    mode = FrameStatus.Backend.QCOM,
+                    sourceWidth = 1920,
+                    sourceHeight = 1088,
+                    configuredSource = FrameHostMediaSignals.Values(mime = "video/avc"),
+                    input = null,
+                    output = sdrOut,
+                    audio = pcm,
+                    outputWidth = 1920,
+                    outputHeight = 1080,
+                    initialColorStandard = 1,
+                    rawOutputWidth = 1920,
+                    rawOutputHeight = 1088
+                )
+            )
+            assertEquals(
+                FrameQcomBridge.RuntimeEligibility.SourceSizeChanged,
+                FrameQcomBridge.evaluateRuntimeEligibility(
+                    mode = FrameStatus.Backend.QCOM,
+                    sourceWidth = 1920,
+                    sourceHeight = 1088,
+                    configuredSource = FrameHostMediaSignals.Values(mime = "video/avc"),
+                    input = null,
+                    output = sdrOut,
+                    audio = pcm,
+                    outputWidth = 1280,
+                    outputHeight = 720,
+                    initialColorStandard = 1,
+                    rawOutputWidth = 1280,
+                    rawOutputHeight = 720
+                )
+            )
         }
 
         // FrameInterpolationFeatureInstaller gates processes and matches fractional display refresh rates.
