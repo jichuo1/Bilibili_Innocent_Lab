@@ -5,11 +5,11 @@ import android.os.Bundle
 import android.view.View
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
-import android.widget.SeekBar
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameRateValidationActivity
+import com.lumen.coacervation.engine.widget.LumenSlider
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -29,10 +29,10 @@ class PlayerSubtitleDialogTest {
             fun openAndAdjust() {
                 scenario.onActivity { activity ->
                     dialog = SubtitleStyleDialog.show(activity, store) { false }
-                    val slider = descendants(dialog.window!!.decorView).filterIsInstance<SeekBar>().first()
+                    val slider = descendants(dialog.window!!.decorView).filterIsInstance<LumenSlider>().first()
                     assertTrue(slider.performAccessibilityAction(
                         AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id,
-                        Bundle().apply { putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, 130f) }))
+                        Bundle().apply { putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, 180f) }))
                     assertEquals(180, descendants(dialog.window!!.decorView).filterIsInstance<SubtitleStylePreview>().single().style.sizePercent)
                 }
             }

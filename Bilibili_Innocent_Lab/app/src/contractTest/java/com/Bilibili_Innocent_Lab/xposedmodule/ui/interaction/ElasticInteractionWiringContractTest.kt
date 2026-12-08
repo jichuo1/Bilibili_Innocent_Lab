@@ -313,4 +313,88 @@ class ElasticInteractionWiringContractTest {
         ).single()
         assertTrue("PluginInstallPreviewDialog.showInstallPreview must forward anchor for morph and recoil", installPreview.contains("anchor = anchor"))
     }
+
+    @Test
+    fun allSlidersUseContinuousSkinCapsuleLumenSliderWithoutLegacySeekBar() {
+        val seekBarOffenders = SourceContract.allMainKotlinSources()
+            .filter { (_, content) ->
+                content.contains("android.widget.SeekBar") || Regex("""\bSeekBar\s*\(""").containsMatchIn(content)
+            }
+            .map { it.first }
+        assertTrue(
+            "Production Kotlin sources must not regress to legacy SeekBar; use LumenSlider CAPSULE instead: $seekBarOffenders",
+            seekBarOffenders.isEmpty()
+        )
+
+        val skinnedSlider = KotlinSourceScanner.functions(
+            SourceContract.read("ui/skin/activity/SkinnedActivity.kt"),
+            "configurePreparedSkinSlider"
+        ).single()
+        assertTrue(skinnedSlider.contains("LumenSliderShape.CAPSULE"))
+        assertTrue(skinnedSlider.contains("showTicks = false"))
+
+        val bgPresenter = SourceContract.read("ui/activity/HostBackgroundPresenter.kt")
+        val bgSlider = KotlinSourceScanner.functions(bgPresenter, "slider").single()
+        assertTrue(bgSlider.contains("LumenSlider(activity)"))
+        assertTrue(bgSlider.contains("configurePreparedSkinSlider("))
+        assertTrue(bgSlider.contains("step = 0f"))
+        assertTrue(bgSlider.contains("LumenSliderShape.CAPSULE"))
+        assertTrue(bgSlider.contains("showTicks = false"))
+        assertTrue(bgSlider.contains("!view.isDragging"))
+        assertTrue(bgPresenter.after("private fun dispose()").contains("sliders.forEach(LumenSlider::dispose)"))
+        val bgShow = KotlinSourceScanner.functions(bgPresenter, "show").single()
+        assertTrue(bgShow.contains("clipChildren = false"))
+        assertTrue(bgShow.contains("clipToPadding = false"))
+
+        val cardSpacing = SourceContract.read("ui/activity/HostHomeCardSpacingDialogs.kt")
+        assertTrue(cardSpacing.contains("LumenSlider(this)"))
+        assertTrue(cardSpacing.contains("configurePreparedSkinSlider("))
+        assertTrue(cardSpacing.contains("step = 0f"))
+        assertTrue(cardSpacing.contains("LumenSliderShape.CAPSULE"))
+        assertTrue(cardSpacing.contains("showTicks = false"))
+        assertTrue(cardSpacing.contains("sliders.forEach(LumenSlider::dispose)"))
+
+        val cardRadius = SourceContract.read("ui/activity/HostVideoCardRadiusDialogs.kt")
+        assertTrue(cardRadius.contains("LumenSlider(this)"))
+        assertTrue(cardRadius.contains("configurePreparedSkinSlider("))
+        assertTrue(cardRadius.contains("step = 0f"))
+        assertTrue(cardRadius.contains("LumenSliderShape.CAPSULE"))
+        assertTrue(cardRadius.contains("showTicks = false"))
+        assertTrue(cardRadius.contains("slider.dispose()"))
+
+        val pluginUi = SourceContract.read("plugin/ui/PluginManagementDialogController.kt")
+        val pluginSettings = KotlinSourceScanner.functions(pluginUi, "showSettingsDialog").single()
+        assertTrue(pluginSettings.contains("sliders.forEach(LumenSlider::dispose)"))
+        assertTrue(pluginSettings.contains("clipChildren = false"))
+        val pluginDeclarative = KotlinSourceScanner.functions(pluginUi, "renderDeclarativeControl").single()
+        assertTrue(pluginDeclarative.contains("step = 0f"))
+        assertTrue(pluginDeclarative.contains("LumenSliderShape.CAPSULE"))
+        assertTrue(pluginDeclarative.contains("showTicks = false"))
+        assertTrue(pluginDeclarative.contains("if (!slider.isDragging)"))
+        assertFalse(
+            "Plugin slider must dispose on modal dismiss rather than transient detach",
+            pluginDeclarative.contains("onViewDetachedFromWindow")
+        )
+
+        val settingsScope = SourceContract.read("ui/meguviz/SettingsScope.kt")
+        assertTrue(settingsScope.contains("session.onRelease(ref) { view.dispose() }"))
+        val scopeSlider = settingsScope.after("fun LinearSettingsScope.sliderRow(").before("internal fun settingsComponent(")
+        assertTrue(scopeSlider.contains("step = 0f"))
+        assertTrue(scopeSlider.contains("LumenSliderShape.CAPSULE"))
+        assertTrue(scopeSlider.contains("showTicks = false"))
+        assertTrue(scopeSlider.contains("configurePreparedSkinSlider("))
+        assertTrue(scopeSlider.contains("!slider.isDragging"))
+
+        val subtitleDialog = SourceContract.read("hook/feature/SubtitleStyleDialog.kt")
+        assertTrue(subtitleDialog.contains("LumenSlider(context)"))
+        assertTrue(subtitleDialog.contains("LumenSliderAppearance.Skin(null)"))
+        assertTrue(subtitleDialog.contains("step = 0f"))
+        assertTrue(subtitleDialog.contains("LumenSliderShape.CAPSULE"))
+        assertTrue(subtitleDialog.contains("showTicks = false"))
+        assertTrue(subtitleDialog.contains("clipChildren = false"))
+        assertTrue(subtitleDialog.contains("clipToPadding = false"))
+        assertTrue(subtitleDialog.contains("HostThreadGuard.run(\"subtitle_style.slider\")"))
+        assertTrue(subtitleDialog.contains("HostThreadGuard.run(\"subtitle_style.dismiss\")"))
+        assertTrue(subtitleDialog.contains("sliders.forEach(LumenSlider::dispose)"))
+    }
 }

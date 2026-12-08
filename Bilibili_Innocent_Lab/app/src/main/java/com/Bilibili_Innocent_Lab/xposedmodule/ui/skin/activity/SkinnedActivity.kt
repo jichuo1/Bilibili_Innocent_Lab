@@ -37,6 +37,7 @@ import com.lumen.coacervation.engine.widget.LumenSlider
 import com.lumen.coacervation.engine.widget.LumenSliderAppearance
 import com.lumen.coacervation.engine.widget.LumenSliderOptions
 import com.lumen.coacervation.engine.widget.LumenSliderRange
+import com.lumen.coacervation.engine.widget.LumenSliderShape
 import com.lumen.coacervation.engine.widget.LumenSlidingSelection
 import io.github.jichuo1.meguviz.android.runtime.core.Registration
 import io.github.jichuo1.meguviz.android.window.InsetsSnapshot
@@ -356,7 +357,10 @@ abstract class SkinnedActivity : AppCompatActivity() {
         slider: LumenSlider,
         range: LumenSliderRange,
         value: Float,
-        options: LumenSliderOptions = LumenSliderOptions()
+        options: LumenSliderOptions = LumenSliderOptions(
+            shape = LumenSliderShape.CAPSULE,
+            showTicks = false
+        )
     ) {
         slider.configure(
             range = range,

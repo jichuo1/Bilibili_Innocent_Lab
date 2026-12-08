@@ -2,6 +2,7 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
 
 import android.app.AlertDialog
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -16,13 +17,21 @@ import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.SeekBar
 import android.widget.TextView
 import androidx.core.graphics.withTranslation
 import io.github.jichuo1.meguviz.android.extensions.toast
 import io.github.jichuo1.meguviz.android.extensions.textToString
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.InjectedUiLocale
+import com.lumen.coacervation.engine.model.LumenPalette
+import com.lumen.coacervation.engine.widget.LumenSlider
+import com.lumen.coacervation.engine.widget.LumenSliderAppearance
+import com.lumen.coacervation.engine.widget.LumenSliderOptions
+import com.lumen.coacervation.engine.widget.LumenSliderRange
+import com.lumen.coacervation.engine.widget.LumenSliderShape
+import com.lumen.coacervation.engine.widget.LumenSliderValueFormatter
 import java.util.Locale
+import kotlin.math.roundToInt
 
 internal data class SubtitleStyleLabels(
     val entry: String, val preview: String, val size: String, val font: String, val bold: String,
@@ -47,11 +56,46 @@ internal object SubtitleStyleDialog {
     private val io = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "BIL-SubtitleSave").apply { isDaemon = true }
     }
+    private fun sliderPalette(context: Context): LumenPalette {
+        val dark = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        val accent = 0xFFFB7299.toInt()
+        return if (dark) {
+            LumenPalette(
+                primary = accent,
+                onPrimary = Color.WHITE,
+                secondary = accent,
+                tertiary = accent,
+                surface = 0xFF23252C.toInt(),
+                background = 0xFF1A1C22.toInt(),
+                surfaceVariant = 0xFF323540.toInt(),
+                textPrimary = 0xFFEAECEF.toInt(),
+                textSecondary = 0xFFA4A9B4.toInt()
+            )
+        } else {
+            LumenPalette(
+                primary = accent,
+                onPrimary = Color.WHITE,
+                secondary = accent,
+                tertiary = accent,
+                surface = 0xFFFFFFFF.toInt(),
+                background = 0xFFF6F7F9.toInt(),
+                surfaceVariant = 0xFFE8EAEE.toInt(),
+                textPrimary = 0xFF18191C.toInt(),
+                textSecondary = 0xFF61666D.toInt()
+            )
+        }
+    }
+
     fun show(context: Context, store: SubtitleStyleStore, refresh: () -> Boolean): AlertDialog {
         val labels = SubtitleStyleLabels.current(context)
+        val palette = sliderPalette(context)
+        val sliders = mutableListOf<LumenSlider>()
         var draft = store.read() ?: PlayerSubtitleStyle()
         val content = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
             setPadding(dp(20), dp(12), dp(20), dp(12))
         }
         val preview = SubtitleStylePreview(context).apply { sample = labels.preview; style = draft }
@@ -64,22 +108,33 @@ internal object SubtitleStyleDialog {
             content.addView(this, LinearLayout.LayoutParams(-1, -2))
         }
         fun slider(title: String, initial: Int, min: Int, max: Int, unit: (Int) -> String, update: (Int) -> Unit) {
-            val titleView = label("$title: ${unit(initial)}")
-            content.addView(SeekBar(context).apply {
-                this.max = max - min
-                progress = initial - min
+            val clampedInitial = initial.coerceIn(min, max)
+            val titleView = label("$title: ${unit(clampedInitial)}")
+            val view = LumenSlider(context).apply {
                 contentDescription = title
-                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                    override fun onProgressChanged(view: SeekBar?, progress: Int, fromUser: Boolean) {
-                        if (!fromUser) return
-                        val value = progress + min
+                valueFormatter = LumenSliderValueFormatter { unit(it.roundToInt().coerceIn(min, max)) }
+                configure(
+                    range = LumenSliderRange(from = min.toFloat(), to = max.toFloat(), step = 0f),
+                    palette = palette,
+                    appearance = LumenSliderAppearance.Skin(null),
+                    options = LumenSliderOptions(
+                        shape = LumenSliderShape.CAPSULE,
+                        capsuleHeightDp = 38f,
+                        showTicks = false
+                    ),
+                    value = clampedInitial.toFloat()
+                )
+                setOnValueChangeListener { _, rawValue, fromUser ->
+                    HostThreadGuard.run("subtitle_style.slider") {
+                        if (!fromUser) return@run
+                        val value = rawValue.roundToInt().coerceIn(min, max)
                         titleView.text = "$title: ${unit(value)}"
                         update(value)
                     }
-                    override fun onStartTrackingTouch(view: SeekBar?) = Unit
-                    override fun onStopTrackingTouch(view: SeekBar?) = Unit
-                })
-            }, LinearLayout.LayoutParams(-1, -2))
+                }
+            }
+            sliders += view
+            content.addView(view, LinearLayout.LayoutParams(-1, -2).apply { topMargin = content.dp(4) })
         }
         fun color(title: String, initial: Int, update: (Int) -> Unit) {
             val button = Button(context).apply {
@@ -136,10 +191,20 @@ internal object SubtitleStyleDialog {
         color(labels.outline, draft.outlineColor) { changed(draft.copy(outlineColor = it)) }
         slider("${labels.outline} · ${labels.opacity}", draft.outlineOpacity, 0, 100, { "$it%" }) { changed(draft.copy(outlineOpacity = it)) }
         slider(labels.width, draft.outlineWidth, 0, 60, { String.format(Locale.ROOT, "%.1f", it / 10f) }) { changed(draft.copy(outlineWidth = it)) }
-        val scroll = ScrollView(context).apply { addView(content) }
+        val scroll = ScrollView(context).apply {
+            clipChildren = false
+            clipToPadding = false
+            addView(content)
+        }
         val dialog = AlertDialog.Builder(context).setTitle(labels.entry).setView(scroll)
             .setPositiveButton(labels.save, null).setNegativeButton(labels.cancel, null)
             .setNeutralButton(labels.reset, null).create()
+        dialog.setOnDismissListener {
+            HostThreadGuard.run("subtitle_style.dismiss") {
+                sliders.forEach(LumenSlider::dispose)
+                sliders.clear()
+            }
+        }
         var saving = false
         fun save(style: PlayerSubtitleStyle?) {
             if (saving) return

@@ -26,7 +26,6 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.OverScroller
-import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -35,6 +34,14 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.overlays.HostOverlaySu
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.replytopology.ReplyTopologyClipboardWrite
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.replytopology.ReplyTopologyExportText
+import com.lumen.coacervation.engine.model.LumenPalette
+import com.lumen.coacervation.engine.widget.LumenSlider
+import com.lumen.coacervation.engine.widget.LumenSliderAppearance
+import com.lumen.coacervation.engine.widget.LumenSliderOptions
+import com.lumen.coacervation.engine.widget.LumenSliderRange
+import com.lumen.coacervation.engine.widget.LumenSliderShape
+import com.lumen.coacervation.engine.widget.LumenSliderSlideListener
+import com.lumen.coacervation.engine.widget.LumenSliderValueFormatter
 import java.lang.ref.WeakReference
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -62,7 +69,7 @@ internal class ReplyTopologyPanelView(
     private val closeView = TextView(context)
     private val opacityRow: View by lazy(LazyThreadSafetyMode.NONE) { createOpacityRow() }
     private val opacityLabel = TextView(context)
-    private val opacitySeek = SeekBar(context)
+    private val opacitySeek = LumenSlider(context)
     private val statusView = TextView(context)
     private val retryView = actionChip(strings.retry)
     private val continueView = actionChip(strings.continueLoading)
@@ -272,7 +279,8 @@ internal class ReplyTopologyPanelView(
         retryView.setOnClickListener(null)
         continueView.setOnClickListener(null)
         releaseKeywordControls()
-        opacitySeek.setOnSeekBarChangeListener(null)
+        opacitySeek.setOnValueChangeListener(null)
+        opacitySeek.setOnSlideListener(null)
         isClickable = false
         isFocusable = false
         // 折叠/展开动画与尚未执行的入场任务让位于退出（快速呼出后立即关闭的场景）
@@ -337,9 +345,10 @@ internal class ReplyTopologyPanelView(
         val normalized = opacity.coerceIn(config.minBackgroundOpacity, 1f)
         currentOpacity = normalized
         surfaces.opacity(normalized)
-        val progress = (normalized * 100f).roundToInt()
-        if (opacitySeek.progress != progress) opacitySeek.progress = progress
-        opacityLabel.text = "$progress%"
+        if (!opacitySeek.isDragging && abs(opacitySeek.value - normalized) > 0.0005f) {
+            opacitySeek.setValue(normalized, animate = false)
+        }
+        opacityLabel.text = "${(normalized * 100f).roundToInt()}%"
         if (notify) panelListener?.onOpacityCommitted(normalized)
     }
 
@@ -524,6 +533,7 @@ internal class ReplyTopologyPanelView(
     }
 
     private fun setOpacityRowHeight(px: Int) {
+        (opacityRow as? ViewGroup)?.clipChildren = px < dp(ReplyTopologyCompactMotionSpec.OPACITY_ROW_HEIGHT_DP)
         opacityRow.layoutParams?.let { layoutParams ->
             layoutParams.height = px
             opacityRow.layoutParams = layoutParams
@@ -582,7 +592,7 @@ internal class ReplyTopologyPanelView(
         retryView.setOnClickListener(null)
         continueView.setOnClickListener(null)
         releaseKeywordControls()
-        opacitySeek.setOnSeekBarChangeListener(null)
+        opacitySeek.dispose()
         workflowAdapter.release()
         recyclerView.adapter = null
         recyclerView.recycledViewPool.clear()
@@ -650,10 +660,24 @@ internal class ReplyTopologyPanelView(
         return row
     }
 
+    private fun opacitySliderPalette(): LumenPalette = LumenPalette(
+        primary = theme.accentColor,
+        onPrimary = Color.WHITE,
+        secondary = theme.accentColor,
+        tertiary = theme.accentColor,
+        surface = theme.backgroundColor,
+        background = theme.backgroundColor,
+        surfaceVariant = theme.trackColor,
+        textPrimary = theme.primaryTextColor,
+        textSecondary = theme.secondaryTextColor
+    )
+
     private fun createOpacityRow(): View {
         val row = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = android.view.Gravity.CENTER_VERTICAL
+            clipChildren = false
+            clipToPadding = false
             setPadding(dp(14), 0, dp(10), 0)
         }
         val hint = TextView(context).apply {
@@ -663,22 +687,33 @@ internal class ReplyTopologyPanelView(
             maxLines = 1
         }
         opacitySeek.apply {
-            max = 100
-            min = (config.minBackgroundOpacity * 100f).roundToInt()
-            progress = (currentOpacity * 100f).roundToInt()
-            progressTintList = ColorStateList.valueOf(theme.accentColor)
-            thumbTintList = ColorStateList.valueOf(theme.accentColor)
+            val minOpacity = config.minBackgroundOpacity.coerceAtMost(0.99f)
             contentDescription = strings.opacityDescription
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                    if (!fromUser || isReleased) return
-                    setBackgroundOpacity(progress / 100f, notify = false)
+            valueFormatter = LumenSliderValueFormatter { "${(it * 100f).roundToInt()}%" }
+            configure(
+                range = LumenSliderRange(from = minOpacity, to = 1f, step = 0f),
+                palette = opacitySliderPalette(),
+                appearance = LumenSliderAppearance.Skin(null),
+                options = LumenSliderOptions(
+                    shape = LumenSliderShape.CAPSULE,
+                    capsuleHeightDp = 28f,
+                    showTicks = false
+                ),
+                value = currentOpacity.coerceIn(minOpacity, 1f)
+            )
+            isEnabled = config.minBackgroundOpacity < 1f
+            setOnValueChangeListener { slider, value, fromUser ->
+                HostThreadGuard.run("reply_topology.opacity_change") {
+                    if (!fromUser || isReleased || exitTouchTransparent) return@run
+                    setBackgroundOpacity(value, notify = !slider.isDragging)
                 }
-
-                override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
-
-                override fun onStopTrackingTouch(seekBar: SeekBar?) {
-                    if (!isReleased) panelListener?.onOpacityCommitted(currentOpacity)
+            }
+            setOnSlideListener(object : LumenSliderSlideListener {
+                override fun onSlideFinished(slider: LumenSlider, value: Float) {
+                    HostThreadGuard.run("reply_topology.opacity_commit") {
+                        if (isReleased || exitTouchTransparent) return@run
+                        setBackgroundOpacity(value, notify = true)
+                    }
                 }
             })
         }
@@ -689,7 +724,10 @@ internal class ReplyTopologyPanelView(
             text = "${(currentOpacity * 100f).roundToInt()}%"
         }
         row.addView(hint, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
-        row.addView(opacitySeek, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+        row.addView(opacitySeek, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply {
+            marginStart = dp(8)
+            marginEnd = dp(8)
+        })
         row.addView(opacityLabel, LayoutParams(dp(42), LayoutParams.MATCH_PARENT))
         return row
     }

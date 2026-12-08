@@ -7,7 +7,6 @@ import android.view.Gravity
 import android.view.View
 import android.widget.EditText
 import android.widget.LinearLayout
-import android.widget.SeekBar
 import android.widget.TextView
 import androidx.core.content.edit
 import androidx.core.widget.doAfterTextChanged
@@ -15,7 +14,14 @@ import com.Bilibili_Innocent_Lab.xposedmodule.R
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FeaturePreferences
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.cards.HostHomeCardSpacingSpec
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.prefs
+import com.lumen.coacervation.engine.widget.LumenSlider
+import com.lumen.coacervation.engine.widget.LumenSliderOptions
+import com.lumen.coacervation.engine.widget.LumenSliderRange
+import com.lumen.coacervation.engine.widget.LumenSliderShape
+import com.lumen.coacervation.engine.widget.LumenSliderSlideListener
+import com.lumen.coacervation.engine.widget.LumenSliderValueFormatter
 import io.github.jichuo1.meguviz.android.extensions.textColor
+import kotlin.math.roundToInt
 
 internal fun MainActivity.showHostHomeCardSpacingDialog(anchor: View, onSaved: () -> Unit) {
     val density = resources.displayMetrics.density
@@ -32,6 +38,7 @@ internal fun MainActivity.showHostHomeCardSpacingDialog(anchor: View, onSaved: (
         textColor = getColor(R.color.colorTextGray)
     }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = (12 * density).toInt() })
 
+    val sliders = mutableListOf<LumenSlider>()
     fun control(title: Int, initial: Int): EditText {
         container.addView(TextView(this).apply {
             text = getString(title)
@@ -47,26 +54,48 @@ internal fun MainActivity.showHostHomeCardSpacingDialog(anchor: View, onSaved: (
             textColor = getColor(R.color.colorTextDark)
             if (initial >= 0) setText(initial.toString())
         }
-        val slider = SeekBar(this).apply {
+        var syncing = false
+        fun syncInput(dpValue: Int) {
+            val text = dpValue.toString()
+            input.error = null
+            if (input.text?.toString() == text) return
+            syncing = true
+            input.setText(text)
+            input.setSelection(text.length)
+            syncing = false
+        }
+        val initialSliderValue = initial.coerceIn(0, HostHomeCardSpacingSpec.MAX_DP)
+        val slider = LumenSlider(this).apply {
             contentDescription = getString(title)
-            max = HostHomeCardSpacingSpec.MAX_DP
-            progress = initial.coerceAtLeast(0)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                    if (fromUser) input.setText(progress.toString())
+            valueFormatter = LumenSliderValueFormatter { "${it.roundToInt().coerceIn(0, HostHomeCardSpacingSpec.MAX_DP)} dp" }
+            configurePreparedSkinSlider(
+                slider = this,
+                range = LumenSliderRange(from = 0f, to = HostHomeCardSpacingSpec.MAX_DP.toFloat(), step = 0f),
+                value = initialSliderValue.toFloat(),
+                options = LumenSliderOptions(shape = LumenSliderShape.CAPSULE, showTicks = false)
+            )
+            setOnValueChangeListener { _, rawValue, fromUser ->
+                if (!fromUser) return@setOnValueChangeListener
+                syncInput(rawValue.roundToInt().coerceIn(0, HostHomeCardSpacingSpec.MAX_DP))
+            }
+            setOnSlideListener(object : LumenSliderSlideListener {
+                override fun onSlideStarted(slider: LumenSlider) {
+                    syncInput(slider.value.roundToInt().coerceIn(0, HostHomeCardSpacingSpec.MAX_DP))
                 }
-                override fun onStartTrackingTouch(seekBar: SeekBar) { input.setText(seekBar.progress.toString()) }
-                override fun onStopTrackingTouch(seekBar: SeekBar) = Unit
             })
         }
+        sliders += slider
         input.doAfterTextChanged { value ->
+            if (syncing) return@doAfterTextChanged
             val parsed = value?.toString()?.toIntOrNull()
             input.error = if (!value.isNullOrEmpty() && (parsed == null || parsed !in 0..HostHomeCardSpacingSpec.MAX_DP))
                 getString(R.string.host_home_card_spacing_invalid) else null
-            if (parsed != null && parsed in 0..HostHomeCardSpacingSpec.MAX_DP) slider.progress = parsed
+            if (parsed != null && parsed in 0..HostHomeCardSpacingSpec.MAX_DP) {
+                slider.setValue(parsed.toFloat(), animate = false)
+            }
         }
         container.addView(input, LinearLayout.LayoutParams(-1, -2))
-        container.addView(slider, LinearLayout.LayoutParams(-1, -2))
+        container.addView(slider, LinearLayout.LayoutParams(-1, -2).apply { topMargin = (8 * density).toInt() })
         return input
     }
     val horizontal = control(R.string.host_home_card_horizontal, hostHomeCardHorizontalDp)
@@ -109,5 +138,8 @@ internal fun MainActivity.showHostHomeCardSpacingDialog(anchor: View, onSaved: (
         })
     }
     container.addView(buttons, LinearLayout.LayoutParams(-1, -2))
-    presentModalDialog(dialog, container, anchor)
+    presentModalDialog(dialog, container, anchor, onDismissed = {
+        sliders.forEach(LumenSlider::dispose)
+        sliders.clear()
+    })
 }

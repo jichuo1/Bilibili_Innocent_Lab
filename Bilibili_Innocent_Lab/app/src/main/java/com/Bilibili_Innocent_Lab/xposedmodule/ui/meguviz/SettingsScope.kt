@@ -2,6 +2,7 @@ package com.Bilibili_Innocent_Lab.xposedmodule.ui.meguviz
 
 import android.content.Context
 import android.content.res.ColorStateList
+import android.graphics.Color
 import android.graphics.drawable.Drawable
 import android.text.TextUtils
 import android.view.Gravity
@@ -10,7 +11,6 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.SeekBar
 import android.widget.Space
 import android.widget.TextView
 import androidx.core.widget.NestedScrollView
@@ -19,7 +19,14 @@ import com.Bilibili_Innocent_Lab.xposedmodule.ui.interaction.ElasticInteractionC
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.skin.activity.SkinnedActivity
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.view.ExpandingSkinCard
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.view.MaterialSwitch
+import com.lumen.coacervation.engine.model.LumenPalette
 import com.lumen.coacervation.engine.widget.LumenSegmentScrubBar
+import com.lumen.coacervation.engine.widget.LumenSlider
+import com.lumen.coacervation.engine.widget.LumenSliderAppearance
+import com.lumen.coacervation.engine.widget.LumenSliderOptions
+import com.lumen.coacervation.engine.widget.LumenSliderRange
+import com.lumen.coacervation.engine.widget.LumenSliderShape
+import com.lumen.coacervation.engine.widget.LumenSliderSlideListener
 import io.github.jichuo1.meguviz.android.extensions.textColor
 import io.github.jichuo1.meguviz.android.extensions.toPx
 import io.github.jichuo1.meguviz.ui.ComponentType
@@ -45,7 +52,7 @@ private val spaceWidget = SettingsWidget(Space::class.java) { Space(it.context) 
 private val viewWidget = SettingsWidget(View::class.java) { View(it.context) }
 private val switchWidget = SettingsWidget(MaterialSwitch::class.java) { MaterialSwitch(it.context, null) }
 private val scrubWidget = SettingsWidget(LumenSegmentScrubBar::class.java) { LumenSegmentScrubBar(it.context, null) }
-private val seekBarWidget = SettingsWidget(SeekBar::class.java) { SeekBar(it.context) }
+private val lumenSliderWidget = SettingsWidget(LumenSlider::class.java) { LumenSlider(it.context) }
 private val linearWidget = SettingsWidget(LinearLayout::class.java) { LinearLayout(it.context) }
 private val expandingCardWidget = SettingsWidget(ExpandingSkinCard::class.java) { ExpandingSkinCard(it.context) }
 private val frameWidget = SettingsWidget(FrameLayout::class.java) { FrameLayout(it.context) }
@@ -128,8 +135,12 @@ internal class SettingsScope<P : ViewGroup, LP : ViewGroup.LayoutParams>(
     fun logSegmentScrubBar(key: String, lparams: LP = params(), init: LumenSegmentScrubBar.() -> Unit = {}): LumenSegmentScrubBar =
         create(key, lparams, scrubWidget, init)
 
-    fun seekBar(key: String, lparams: LP = params(), init: SeekBar.() -> Unit = {}): SeekBar =
-        create(key, lparams, seekBarWidget, init)
+    fun lumenSlider(key: String, lparams: LP = params(), init: LumenSlider.() -> Unit = {}): LumenSlider {
+        val ref = createRef(key, lparams, lumenSliderWidget, init)
+        val view = ref.get()
+        session.onRelease(ref) { view.dispose() }
+        return view
+    }
 
     fun linearLayout(key: String, lparams: LP = params(), init: LinearLayout.() -> Unit = {}, content: LinearSettingsScope.() -> Unit = {}): LinearLayout =
         linearContent(createRef(key, lparams, linearWidget, init), content)
@@ -311,18 +322,24 @@ internal fun LinearSettingsScope.segmentScrubRow(
     return bar
 }
 
-/** 声明式滑块行（标题、SeekBar 与可选数值变化回调）。 */
+/** 声明式滑块行（标题、柔光/Liquid 连续胶囊滑块与可选数值变化/提交回调）。 */
 internal fun LinearSettingsScope.sliderRow(
     key: String,
     title: CharSequence,
-    max: Int,
-    progress: Int,
+    from: Float = 0f,
+    to: Float,
+    value: Float,
+    options: LumenSliderOptions = LumenSliderOptions(
+        shape = LumenSliderShape.CAPSULE,
+        showTicks = false
+    ),
     lparams: LinearLayout.LayoutParams = params(widthMatchParent = true) {
         topMargin = 12.dp
     },
-    seekBarInit: SeekBar.() -> Unit = {},
-    onProgressChanged: (SeekBar, Int, Boolean) -> Unit = { _, _, _ -> }
-): SeekBar {
+    sliderInit: LumenSlider.() -> Unit = {},
+    onValueChanged: (LumenSlider, Float, Boolean) -> Unit = { _, _, _ -> },
+    onValueCommitted: (LumenSlider, Float) -> Unit = { _, _ -> }
+): LumenSlider {
     textView(
         key = "$key:title",
         lparams = params(widthMatchParent = true) {
@@ -334,17 +351,45 @@ internal fun LinearSettingsScope.sliderRow(
         textSize = 14f
         gravity = Gravity.START or Gravity.CENTER_VERTICAL
     }
-    return seekBar(key = key, lparams = lparams) {
-        this.max = max
-        this.progress = progress
+    return lumenSlider(key = key, lparams = lparams) {
+        val range = LumenSliderRange(from = from, to = to, step = 0f)
+        val clamped = value.coerceIn(from, to)
         contentDescription = title
-        seekBarInit()
-        setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) =
-                onProgressChanged(seekBar, progress, fromUser)
-
-            override fun onStartTrackingTouch(seekBar: SeekBar) = Unit
-            override fun onStopTrackingTouch(seekBar: SeekBar) = Unit
+        val skinned = context as? SkinnedActivity
+        if (skinned != null) {
+            skinned.configurePreparedSkinSlider(this, range, clamped, options)
+        } else {
+            val accent = colorResource(R.color.colorPrimaryAccent)
+            val surface = colorResource(R.color.colorThemeBackground)
+            configure(
+                range = range,
+                palette = LumenPalette(
+                    primary = accent,
+                    onPrimary = Color.WHITE,
+                    secondary = accent,
+                    tertiary = accent,
+                    surface = surface,
+                    background = surface,
+                    surfaceVariant = surface,
+                    textPrimary = colorResource(R.color.colorTextGray),
+                    textSecondary = colorResource(R.color.colorTextDark)
+                ),
+                appearance = LumenSliderAppearance.Skin(null),
+                options = options,
+                value = clamped
+            )
+        }
+        sliderInit()
+        setOnValueChangeListener { slider, current, fromUser ->
+            onValueChanged(slider, current, fromUser)
+            if (fromUser && !slider.isDragging) {
+                onValueCommitted(slider, current)
+            }
+        }
+        setOnSlideListener(object : LumenSliderSlideListener {
+            override fun onSlideFinished(slider: LumenSlider, value: Float) {
+                onValueCommitted(slider, value)
+            }
         })
     }
 }

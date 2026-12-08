@@ -15,7 +15,6 @@ import android.view.View
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.PickVisualMediaRequest
@@ -28,8 +27,15 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.background.HostBackgro
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.background.HostBackgroundImages
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.background.HostBackgroundPreset
 import com.lumen.coacervation.engine.background.LiquidBackgroundImportFailure
+import com.lumen.coacervation.engine.widget.LumenSlider
+import com.lumen.coacervation.engine.widget.LumenSliderOptions
+import com.lumen.coacervation.engine.widget.LumenSliderRange
+import com.lumen.coacervation.engine.widget.LumenSliderShape
+import com.lumen.coacervation.engine.widget.LumenSliderSlideListener
+import com.lumen.coacervation.engine.widget.LumenSliderValueFormatter
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.prefs
 import io.github.jichuo1.meguviz.android.extensions.textColor
+import kotlin.math.roundToInt
 
 internal fun MainActivity.readHostBackground(): HostBackgroundConfig {
     val settings = com.Bilibili_Innocent_Lab.xposedmodule.settings.ModuleUiSettings.read(prefs())
@@ -91,7 +97,9 @@ internal class HostBackgroundEditor(private val activity: MainActivity, private 
     private val presets = HostBackgroundPreset.entries.filter { it != HostBackgroundPreset.CUSTOM }
     private val selection = activity.createSkinSlidingSelection(12f)
     private var useSaved: View? = null
-    private val customControls = mutableListOf<View>()
+    private val sliders = mutableListOf<LumenSlider>()
+    private val customLabels = mutableListOf<View>()
+    private val customSliders = mutableListOf<LumenSlider>()
     private val previewCards = mutableListOf<Pair<GradientDrawable, TextView>>()
     private var rendered: Bitmap? = null
     private var generation = 0
@@ -110,8 +118,18 @@ internal class HostBackgroundEditor(private val activity: MainActivity, private 
     fun show() {
         activity.installDialogElasticInteraction(dialog)
         container.addView(label(activity.getString(R.string.host_background_title), 18f))
-        val content = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        val scroll = ScrollView(activity).apply { addView(content); isFillViewport = true }
+        val content = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+            setPadding(0, 0, 0, dp(8))
+        }
+        val scroll = ScrollView(activity).apply {
+            clipChildren = false
+            clipToPadding = false
+            addView(content)
+            isFillViewport = true
+        }
         val available = (activity.resources.configuration.screenHeightDp - 200).coerceIn(120, 430)
         container.addView(scroll, LinearLayout.LayoutParams(-1, dp(available)).apply { topMargin = dp(12) })
         preview.clipToOutline = true
@@ -187,20 +205,47 @@ internal class HostBackgroundEditor(private val activity: MainActivity, private 
 
     private fun slider(parent: LinearLayout, title: Int, initial: Int, maxValue: Int, customOnly: Boolean, update: (Int) -> Unit) {
         val value = label("", 13f)
-        val slider = SeekBar(activity).apply { max = maxValue; progress = initial; contentDescription = activity.getString(title) }
-        fun showValue(progress: Int) { value.text = "${activity.getString(title)} · $progress${if (title == R.string.host_background_blur) "" else "%"}" }
+        val suffix = if (title == R.string.host_background_blur) "" else "%"
+        fun showValue(progress: Int) { value.text = "${activity.getString(title)} · $progress$suffix" }
         showValue(initial)
-        slider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                showValue(progress); update(progress)
+        val slider = LumenSlider(activity).apply {
+            contentDescription = activity.getString(title)
+            valueFormatter = LumenSliderValueFormatter { "${it.roundToInt().coerceIn(0, maxValue)}$suffix" }
+            activity.configurePreparedSkinSlider(
+                slider = this,
+                range = LumenSliderRange(from = 0f, to = maxValue.toFloat(), step = 0f),
+                value = initial.coerceIn(0, maxValue).toFloat(),
+                options = LumenSliderOptions(shape = LumenSliderShape.CAPSULE, showTicks = false)
+            )
+            setOnValueChangeListener { view, rawValue, fromUser ->
+                if (!fromUser || !active || closing) return@setOnValueChangeListener
+                val progress = rawValue.roundToInt().coerceIn(0, maxValue)
+                showValue(progress)
+                update(progress)
                 if (!customOnly) refresh()
+                else if (!view.isDragging) renderImage()
             }
-            override fun onStartTrackingTouch(seekBar: SeekBar) = Unit
-            override fun onStopTrackingTouch(seekBar: SeekBar) { if (customOnly) renderImage() }
-        })
+            setOnSlideListener(object : LumenSliderSlideListener {
+                override fun onSlideFinished(slider: LumenSlider, value: Float) {
+                    if (!active || closing) return
+                    val progress = value.roundToInt().coerceIn(0, maxValue)
+                    showValue(progress)
+                    update(progress)
+                    if (customOnly) renderImage()
+                }
+            })
+        }
+        sliders += slider
         parent.addView(value, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) })
-        parent.addView(slider)
-        if (customOnly) { customControls += value; customControls += slider }
+        parent.addView(slider, LinearLayout.LayoutParams(-1, -2).apply {
+            topMargin = dp(8)
+            marginStart = dp(6)
+            marginEnd = dp(6)
+        })
+        if (customOnly) {
+            customLabels += value
+            customSliders += slider
+        }
     }
 
     private fun refresh() {
@@ -225,7 +270,9 @@ internal class HostBackgroundEditor(private val activity: MainActivity, private 
             view.isSelected = false
             view.textColor = activity.getColor(R.color.colorTextDark)
         }
-        customControls.forEach { it.isEnabled = draft.preset == HostBackgroundPreset.CUSTOM; it.alpha = if (it.isEnabled) 1f else .4f }
+        val customEnabled = draft.preset == HostBackgroundPreset.CUSTOM
+        customLabels.forEach { it.isEnabled = customEnabled; it.alpha = if (customEnabled) 1f else .4f }
+        customSliders.forEach { it.isEnabled = customEnabled }
     }
 
     private fun bindSelectionHighlight() {
@@ -326,6 +373,8 @@ internal class HostBackgroundEditor(private val activity: MainActivity, private 
     private fun dispose() {
         if (!active) return
         active = false; generation++
+        sliders.forEach(LumenSlider::dispose)
+        sliders.clear()
         preview.background = null
         rendered?.recycle(); rendered = null
         if (!saved) importedAsset?.let { HostBackgroundImages.file(activity, it).delete() }

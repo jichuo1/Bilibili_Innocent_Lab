@@ -41,7 +41,9 @@ import com.Bilibili_Innocent_Lab.xposedmodule.ui.view.ExpandingSkinCard
 import com.lumen.coacervation.engine.widget.LumenSlider
 import com.lumen.coacervation.engine.widget.LumenSliderOptions
 import com.lumen.coacervation.engine.widget.LumenSliderRange
+import com.lumen.coacervation.engine.widget.LumenSliderShape
 import com.lumen.coacervation.engine.widget.LumenSliderSlideListener
+import com.lumen.coacervation.engine.widget.LumenSliderValueFormatter
 import com.lumen.coacervation.engine.widget.LumenSliderValueListener
 import com.lumen.coacervation.engine.widget.LumenSlidingSelection
 import kotlin.math.roundToInt
@@ -152,7 +154,10 @@ internal interface PluginModalHost {
         slider: LumenSlider,
         range: LumenSliderRange,
         value: Float,
-        options: LumenSliderOptions = LumenSliderOptions()
+        options: LumenSliderOptions = LumenSliderOptions(
+            shape = LumenSliderShape.CAPSULE,
+            showTicks = false
+        )
     ) = activity.configurePreparedSkinSlider(slider, range, value, options)
 
     fun presentModal(
@@ -3676,6 +3681,7 @@ internal object PluginManagementDialogController {
             clipChildren = false
             clipToPadding = false
         }
+        val sliders = mutableListOf<LumenSlider>()
         if (controls.isEmpty()) {
             fieldsContainer.addView(TextView(activity).apply {
                 text = lang.noSettingsFields
@@ -3685,7 +3691,7 @@ internal object PluginManagementDialogController {
         } else {
             controls.forEachIndexed { index, control ->
                 fieldsContainer.addView(
-                    renderDeclarativeControl(host, control, lang, density, darkTheme),
+                    renderDeclarativeControl(host, control, lang, density, darkTheme, sliders::add),
                     matchWrap().apply { if (index > 0) topMargin = (10 * density).toInt() }
                 )
             }
@@ -3706,6 +3712,7 @@ internal object PluginManagementDialogController {
             clipToPadding = false
             addView(MaxHeightScrollView(activity, scrollMaxH).apply {
                 overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+                clipChildren = false
                 clipToPadding = false
                 addView(fieldsContainer, ViewGroup.LayoutParams(matchParent, wrapContent))
             }, FrameLayout.LayoutParams(matchParent, wrapContent))
@@ -3732,6 +3739,8 @@ internal object PluginManagementDialogController {
             anchor = anchor,
             coverBounds = coverBounds,
             onDismissCleanup = {
+                sliders.forEach(LumenSlider::dispose)
+                sliders.clear()
                 val active = host.currentActiveDialog()
                 if (active === dialog || active === parentDialog) {
                     host.onActiveDialogChanged(parentDialog?.takeIf(Dialog::isShowing))
@@ -3746,7 +3755,8 @@ internal object PluginManagementDialogController {
         control: DeclarativeSettingControl,
         lang: PluginUiStrings,
         density: Float,
-        darkTheme: Boolean
+        darkTheme: Boolean,
+        onSliderCreated: (LumenSlider) -> Unit = {}
     ): View {
         val activity = host.activity
         val errorColor = DiagnosticStatusPalette.color(DiagnosticStatusTone.ACTION_REQUIRED, darkTheme)
@@ -3906,23 +3916,32 @@ internal object PluginManagementDialogController {
                         clipToPadding = false
                         val bar = LumenSlider(activity).apply {
                             contentDescription = control.title
+                            valueFormatter = LumenSliderValueFormatter {
+                                it.roundToInt().coerceIn(control.min, control.max).toString()
+                            }
                             host.configureSkinSlider(
                                 slider = this,
                                 range = LumenSliderRange(
                                     from = control.min.toFloat(),
                                     to = control.max.toFloat(),
-                                    step = 1f
+                                    step = 0f
                                 ),
                                 value = currentValue.toFloat(),
-                                options = LumenSliderOptions(showTicks = span <= 20L)
+                                options = LumenSliderOptions(
+                                    shape = LumenSliderShape.CAPSULE,
+                                    showTicks = false
+                                )
                             )
-                            setOnValueChangeListener(LumenSliderValueListener { _, value, fromUser ->
+                            setOnValueChangeListener(LumenSliderValueListener { slider, value, fromUser ->
                                 if (!fromUser || programmatic) return@LumenSliderValueListener
                                 val candidate = value.roundToInt().coerceIn(control.min, control.max)
                                 valueBadge.text = candidate.toString()
                                 programmatic = true
                                 editText.setText(candidate.toString())
                                 programmatic = false
+                                if (!slider.isDragging) {
+                                    submitInt(candidate, syncInput = true)
+                                }
                             })
                             setOnSlideListener(object : LumenSliderSlideListener {
                                 override fun onSlideFinished(slider: LumenSlider, value: Float) {
@@ -3930,12 +3949,9 @@ internal object PluginManagementDialogController {
                                     submitInt(candidate, syncInput = true)
                                 }
                             })
-                            addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-                                override fun onViewAttachedToWindow(view: View) = Unit
-                                override fun onViewDetachedFromWindow(view: View) = dispose()
-                            })
                         }
                         sliderRef = bar
+                        onSliderCreated(bar)
                         addView(bar, matchWrap().apply { topMargin = (10 * density).toInt() })
                     }
 

@@ -7,14 +7,19 @@ import android.util.Log
 import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
-import android.widget.SeekBar
 import android.widget.TextView
 import androidx.core.content.edit
 import com.Bilibili_Innocent_Lab.xposedmodule.R
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FeaturePreferences
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.cards.HostVideoCardStyleSpec
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.prefs
+import com.lumen.coacervation.engine.widget.LumenSlider
+import com.lumen.coacervation.engine.widget.LumenSliderOptions
+import com.lumen.coacervation.engine.widget.LumenSliderRange
+import com.lumen.coacervation.engine.widget.LumenSliderShape
+import com.lumen.coacervation.engine.widget.LumenSliderValueFormatter
 import io.github.jichuo1.meguviz.android.extensions.textColor
+import kotlin.math.roundToInt
 
 internal fun MainActivity.showHostVideoCardRadiusDialog(anchor: View, onSaved: () -> Unit) {
     val density = resources.displayMetrics.density
@@ -35,21 +40,25 @@ internal fun MainActivity.showHostVideoCardRadiusDialog(anchor: View, onSaved: (
         textColor = getColor(R.color.colorTextDark)
         gravity = Gravity.CENTER
     }
-    val slider = SeekBar(this).apply {
+    var selectedRadius = (hostVideoCardRadiusDp.takeIf { it >= 0 } ?: 20).coerceIn(0, HostVideoCardStyleSpec.MAX_RADIUS_DP)
+    value.text = "$selectedRadius dp"
+    val slider = LumenSlider(this).apply {
         contentDescription = getString(R.string.host_video_card_radius)
-        max = HostVideoCardStyleSpec.MAX_RADIUS_DP
-        progress = hostVideoCardRadiusDp.takeIf { it >= 0 } ?: 20
-        value.text = "$progress dp"
-        setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                value.text = "$progress dp"
-            }
-            override fun onStartTrackingTouch(seekBar: SeekBar) = Unit
-            override fun onStopTrackingTouch(seekBar: SeekBar) = Unit
-        })
+        valueFormatter = LumenSliderValueFormatter { "${it.roundToInt().coerceIn(0, HostVideoCardStyleSpec.MAX_RADIUS_DP)} dp" }
+        configurePreparedSkinSlider(
+            slider = this,
+            range = LumenSliderRange(from = 0f, to = HostVideoCardStyleSpec.MAX_RADIUS_DP.toFloat(), step = 0f),
+            value = selectedRadius.toFloat(),
+            options = LumenSliderOptions(shape = LumenSliderShape.CAPSULE, showTicks = false)
+        )
+        setOnValueChangeListener { _, rawValue, fromUser ->
+            if (!fromUser) return@setOnValueChangeListener
+            selectedRadius = rawValue.roundToInt().coerceIn(0, HostVideoCardStyleSpec.MAX_RADIUS_DP)
+            value.text = "$selectedRadius dp"
+        }
     }
     container.addView(value, LinearLayout.LayoutParams(-1, -2).apply { topMargin = (16 * density).toInt() })
-    container.addView(slider, LinearLayout.LayoutParams(-1, -2))
+    container.addView(slider, LinearLayout.LayoutParams(-1, -2).apply { topMargin = (8 * density).toInt() })
     fun save(radius: Int) {
         runCatching { prefs().edit { putInt(FeaturePreferences.HOST_VIDEO_CARD_RADIUS_DP, radius) } }
             .onSuccess {
@@ -77,11 +86,11 @@ internal fun MainActivity.showHostVideoCardRadiusDialog(anchor: View, onSaved: (
             isClickable = true
             isFocusable = true
             setOnClickListener {
-                if (label == R.string.dialog_confirm) save(slider.progress)
+                if (label == R.string.dialog_confirm) save(selectedRadius)
                 else dismissWithAnimation(dialog, container) {}
             }
         })
     }
     container.addView(buttons, LinearLayout.LayoutParams(-1, -2))
-    presentModalDialog(dialog, container, anchor)
+    presentModalDialog(dialog, container, anchor, onDismissed = { slider.dispose() })
 }
