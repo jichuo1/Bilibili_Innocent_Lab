@@ -7,16 +7,20 @@ import android.content.res.Resources
 import android.graphics.Canvas
 import android.util.DisplayMetrics
 import android.view.View
+import android.view.ViewGroup
+import android.view.ViewOutlineProvider
 import android.view.WindowInsets
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.HookPointRegistry
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.VersionAdapter.HookPoint
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HookEnvironment
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerPortTestRegistrar
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.bottom.HostBottomBarFxConfig
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostDockClearance
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.appearance.HostChromeAppearance
 import com.Bilibili_Innocent_Lab.xposedmodule.testsupport.TestRenamingClassLoader
 import java.lang.ref.WeakReference
 import java.util.WeakHashMap
+import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -52,6 +56,7 @@ class HostComposeChromePhaseTest {
 
     private open class FakeComposeView : View(null) {
         lateinit var fakeResources: Resources
+        var fakeParent: ViewGroup? = null
         override fun getResources(): Resources = fakeResources
         override fun getRootWindowInsets(): WindowInsets? = null
         override fun getLayoutDirection(): Int = 0
@@ -60,22 +65,155 @@ class HostComposeChromePhaseTest {
         override fun addOnAttachStateChangeListener(listener: OnAttachStateChangeListener?) = Unit
     }
 
-    private fun newFakeView(): FakeComposeView {
+    private open class FakeMarginParams : ViewGroup.MarginLayoutParams(0, 0) {
+        var relStart: Int = 0
+        var relEnd: Int = 0
+    }
+
+    private open class FakeCoordinatorParent : ViewGroup(null) {
+        lateinit var fakeResources: Resources
+        var fakeWidth: Int = 1080
+        var fakeHeight: Int = 2520
+        var fakePaddingLeft: Int = 0
+        var fakePaddingRight: Int = 0
+        override fun getResources(): Resources = fakeResources
+        override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) = Unit
+    }
+
+    private open class FakeWindowAwareComposeView : ViewGroup(null) {
+        lateinit var fakeResources: Resources
+        var fakeParent: ViewGroup? = null
+        var fakeLayoutDirection: Int = View.LAYOUT_DIRECTION_LTR
+        var fakeWidth: Int = 1080
+        var fakeHeight: Int = 165
+        var fakeTop: Int = 2355
+        var fakeBottom: Int = 2520
+        var fakeParams: ViewGroup.LayoutParams? = null
+        var fakeOutline: ViewOutlineProvider? = null
+        var fakeClipToOutline: Boolean = false
+        var fakeElevation: Float = 8f
+        var fakeAlpha: Float = 0.98f
+        var layoutParamsWrites: Int = 0
+        override fun getResources(): Resources = fakeResources
+        override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) = Unit
+    }
+
+    private val fakeHostOps = object : HostKhomeBottomFloat.HostOps {
+        override fun parentOf(view: View): ViewGroup? = when (view) {
+            is FakeComposeView -> view.fakeParent
+            is FakeWindowAwareComposeView -> view.fakeParent
+            else -> null
+        }
+        override fun widthOf(view: View): Int = when (view) {
+            is FakeCoordinatorParent -> view.fakeWidth
+            is FakeWindowAwareComposeView -> view.fakeWidth
+            else -> 0
+        }
+        override fun heightOf(view: View): Int = when (view) {
+            is FakeCoordinatorParent -> view.fakeHeight
+            is FakeWindowAwareComposeView -> view.fakeHeight
+            else -> 0
+        }
+        override fun topOf(view: View): Int = (view as? FakeWindowAwareComposeView)?.fakeTop ?: 0
+        override fun bottomOf(view: View): Int = (view as? FakeWindowAwareComposeView)?.fakeBottom ?: 0
+        override fun paddingLeftOf(view: View): Int = (view as? FakeCoordinatorParent)?.fakePaddingLeft ?: 0
+        override fun paddingRightOf(view: View): Int = (view as? FakeCoordinatorParent)?.fakePaddingRight ?: 0
+        override fun paddingStartOf(view: View): Int = paddingLeftOf(view)
+        override fun paddingEndOf(view: View): Int = paddingRightOf(view)
+        override fun isPaddingRelative(view: View): Boolean = false
+        override fun layoutDirectionOf(view: View): Int =
+            (view as? FakeWindowAwareComposeView)?.fakeLayoutDirection ?: View.LAYOUT_DIRECTION_LTR
+        override fun layoutParamsOf(view: View): ViewGroup.LayoutParams? =
+            (view as? FakeWindowAwareComposeView)?.fakeParams
+        override fun setLayoutParams(view: View, params: ViewGroup.LayoutParams) {
+            (view as? FakeWindowAwareComposeView)?.let {
+                it.fakeParams = params
+                it.layoutParamsWrites++
+            }
+        }
+        override fun setRelativeMargins(lp: ViewGroup.MarginLayoutParams, start: Int, end: Int) {
+            (lp as? FakeMarginParams)?.let {
+                it.relStart = start
+                it.relEnd = end
+            }
+        }
+        override fun outlineOf(view: View): ViewOutlineProvider? = (view as? FakeWindowAwareComposeView)?.fakeOutline
+        override fun setOutline(view: View, provider: ViewOutlineProvider?) {
+            (view as? FakeWindowAwareComposeView)?.fakeOutline = provider
+        }
+        override fun clipToOutlineOf(view: View): Boolean = (view as? FakeWindowAwareComposeView)?.fakeClipToOutline ?: false
+        override fun setClipToOutline(view: View, clip: Boolean) {
+            (view as? FakeWindowAwareComposeView)?.fakeClipToOutline = clip
+        }
+        override fun elevationOf(view: View): Float = (view as? FakeWindowAwareComposeView)?.fakeElevation ?: 0f
+        override fun setElevation(view: View, value: Float) {
+            (view as? FakeWindowAwareComposeView)?.fakeElevation = value
+        }
+        override fun alphaOf(view: View): Float = (view as? FakeWindowAwareComposeView)?.fakeAlpha ?: 1f
+        override fun setAlpha(view: View, value: Float) {
+            (view as? FakeWindowAwareComposeView)?.fakeAlpha = value
+        }
+    }
+
+    private fun newFakeResources(density: Float = 3f, widthPixels: Int = 1080): FakeResources {
         val dm = alloc(DisplayMetrics::class.java).apply {
-            density = 3f
-            widthPixels = 1080
+            this.density = density
+            this.widthPixels = widthPixels
         }
         val cfg = alloc(Configuration::class.java).apply {
             fontScale = 1f
             uiMode = Configuration.UI_MODE_NIGHT_NO
         }
-        val res = alloc(FakeResources::class.java).apply {
+        return alloc(FakeResources::class.java).apply {
             this.dm = dm
             this.cfg = cfg
         }
-        return alloc(FakeComposeView::class.java).apply {
-            this.fakeResources = res
+    }
+
+    private fun newFakeView(density: Float = 3f, widthPixels: Int = 1080): FakeComposeView =
+        alloc(FakeComposeView::class.java).apply {
+            this.fakeResources = newFakeResources(density, widthPixels)
         }
+
+    private fun newFoldableBottomHierarchy(
+        parentWidthPx: Int = 1080,
+        parentHeightPx: Int = 2520,
+        density: Float = 2.625f
+    ): Triple<FakeCoordinatorParent, FakeWindowAwareComposeView, FakeComposeView> {
+        val res = newFakeResources(density, parentWidthPx)
+        val parent = alloc(FakeCoordinatorParent::class.java).apply {
+            fakeResources = res
+            fakeWidth = parentWidthPx
+            fakeHeight = parentHeightPx
+        }
+        val lp = alloc(FakeMarginParams::class.java).apply {
+            width = ViewGroup.LayoutParams.MATCH_PARENT
+            height = ViewGroup.LayoutParams.WRAP_CONTENT
+            leftMargin = 0
+            rightMargin = 0
+            bottomMargin = 0
+            relStart = 0
+            relEnd = 0
+        }
+        val host = alloc(FakeWindowAwareComposeView::class.java).apply {
+            fakeResources = res
+            fakeParent = parent
+            fakeWidth = parentWidthPx
+            fakeHeight = 165
+            fakeTop = parentHeightPx - 165
+            fakeBottom = parentHeightPx
+            fakeParams = lp
+            fakeOutline = null
+            fakeClipToOutline = false
+            fakeElevation = 8f
+            fakeAlpha = 0.98f
+            layoutParamsWrites = 0
+        }
+        val owner = alloc(FakeComposeView::class.java).apply {
+            fakeResources = res
+            fakeParent = host
+        }
+        return Triple(parent, host, owner)
     }
 
     /**
@@ -459,6 +597,257 @@ class HostComposeChromePhaseTest {
         assertTrue(modifierTags(requireNotNull(tabsDecorated)).contains("onGloballyPositioned"))
         assertNotSame(actionsOrig, actionsDecorated)
         assertTrue(modifierTags(requireNotNull(actionsDecorated)).contains("onGloballyPositioned"))
+        assertTrue("Unexpected errors: $errors", errors.isEmpty())
+    }
+
+    @Test
+    fun `bottom content suppresses decorative Box Spacer and garb BiliImage before Row while protecting tab items`() {
+        val loader = twoPhaseComposeHostLoader(requireNotNull(javaClass.classLoader))
+        val registrar = PlayerPortTestRegistrar()
+        val errors = mutableListOf<Throwable>()
+        val env = HookEnvironment("tv.danmaku.bili", loader, HookPointRegistry(loader), registrar, { _, _ -> }, { _, _ -> }, { _, _ -> })
+        val api = requireNotNull(HostComposeChromeApi.resolve(loader) { errors += it })
+        val points = mapOf(
+            "bottom" to HookPoint(
+                "tv.danmaku.bili.khome.widget.bottomtab.HomeBottomTabContainerKt", "HomeBottomTabContainer",
+                listOf("androidx.compose.ui.Modifier", "java.util.List", "kotlin.jvm.functions.Function1",
+                    "kotlin.jvm.functions.Function1", "kotlin.jvm.functions.Function4", "renamed.khome.BottomModelA",
+                    "boolean", "kotlin.jvm.functions.Function1", "renamed.khome.BottomModelB", "androidx.compose.runtime.Composer", "int")
+            ),
+            "bottom_content" to HookPoint(
+                "tv.danmaku.bili.khome.widget.bottomtab.HomeBottomTabContainerKt", "BottomContentStatic",
+                listOf("java.util.List", "renamed.khome.BottomModelA", "renamed.khome.BottomModelB", "boolean",
+                    "kotlin.jvm.functions.Function1", "kotlin.jvm.functions.Function1", "kotlin.jvm.functions.Function1",
+                    "kotlin.jvm.functions.Function4", "androidx.compose.runtime.MutableState",
+                    "androidx.compose.runtime.snapshots.SnapshotStateMap", "androidx.compose.runtime.Composer", "int")
+            )
+        )
+        val bottomConfig = HostBottomBarFxConfig(compact = true, iconOnly = false)
+        assertTrue(
+            "Expected bottom compose install with backdrop leaves, errors=$errors",
+            HostComposeChromeHooks.install(env, "bottom", points, glass = true, touchGlow = false,
+                appearance = HostChromeAppearance(), bottom = bottomConfig, onObserved = {}, onApplied = {}, onError = { errors += it })
+        )
+        assertTrue(registrar.hooks.containsKey("host_chrome.compose.backdrop.Box"))
+        assertTrue(registrar.hooks.containsKey("host_chrome.compose.backdrop.Spacer"))
+        assertTrue(registrar.hooks.containsKey("host_chrome.compose.backdrop.BiliImage"))
+
+        val ownerView = newFakeView()
+        val painter = seedPainter(ownerView, "bottom", api, bottom = bottomConfig, onError = { errors += it })
+        val replacementReadyField = HostComposeChromePainter::class.java.getDeclaredField("replacementReady").apply { isAccessible = true }
+        val failedField = HostComposeChromePainter::class.java.getDeclaredField("failed").apply { isAccessible = true }
+        val composer = loader.loadClass("renamed.compose.PhaseComposer").getDeclaredConstructor(View::class.java).newInstance(ownerView)
+        val phaseModCtor = loader.loadClass("renamed.compose.PhaseModifier").getDeclaredConstructor(List::class.java)
+        val bgBoxOrig = phaseModCtor.newInstance(listOf("bg-box"))
+        val dividerOrig = phaseModCtor.newInstance(listOf("divider-spacer"))
+        val garbBgImgOrig = phaseModCtor.newInstance(listOf("garb-52dp-align-bottom"))
+        val nestedPlaceholderOrig = phaseModCtor.newInstance(listOf("image-placeholder-box"))
+        val tabIconImgOrig = phaseModCtor.newInstance(listOf("tab-icon-image"))
+        val tabIconBoxOrig = phaseModCtor.newInstance(listOf("tab-icon-box"))
+        val imgReq = loader.loadClass("kntr.base.imageloader.ImmutableImageRequest").getDeclaredConstructor().newInstance()
+
+        val bottomContentClass = loader.loadClass("tv.danmaku.bili.khome.widget.bottomtab.HomeBottomTabContainerKt")
+        val dispatchRowPolicy = bottomContentClass.getDeclaredMethod("BottomContentStatic",
+            List::class.java,
+            loader.loadClass("renamed.khome.BottomModelA"),
+            loader.loadClass("renamed.khome.BottomModelB"),
+            Boolean::class.javaPrimitiveType,
+            Function1::class.java,
+            Function1::class.java,
+            Function1::class.java,
+            Function4::class.java,
+            loader.loadClass("androidx.compose.runtime.MutableState"),
+            loader.loadClass("androidx.compose.runtime.snapshots.SnapshotStateMap"),
+            loader.loadClass("androidx.compose.runtime.Composer"),
+            Int::class.javaPrimitiveType
+        )
+        val rowKtClass = loader.loadClass("androidx.compose.foundation.layout.RowKt")
+        val rowPolicyHookField = rowKtClass.getDeclaredField("onRowPolicy").apply { isAccessible = true }
+        val beforeRowField = bottomContentClass.getDeclaredField("onBeforeRow").apply { isAccessible = true }
+        val afterRowField = bottomContentClass.getDeclaredField("onAfterRow").apply { isAccessible = true }
+
+        var decoratedBox: Any? = null
+        var decoratedSpacer: Any? = null
+        var frame1GarbImgMod: Any? = null
+        var frame1GarbImgCalled = false
+        var frame1NestedPlaceholderMod: Any? = null
+        var frame2GarbImgCalled = false
+        var tabImgMod: Any? = null
+        var tabImgCalled = false
+        var tabBoxMod: Any? = null
+
+        fun runPass(frame2: Boolean) {
+            beforeRowField.set(null, Runnable {
+                registrar.invoke("host_chrome.compose.backdrop.Box", null, arrayOf(bgBoxOrig, composer, 0)) { args ->
+                    decoratedBox = args[0]; null
+                }
+                registrar.invoke("host_chrome.compose.backdrop.Spacer", null, arrayOf(dividerOrig, composer, 0)) { args ->
+                    decoratedSpacer = args[0]; null
+                }
+                registrar.invoke("host_chrome.compose.backdrop.BiliImage", null, arrayOf(imgReq, garbBgImgOrig, null, composer, 0)) { args ->
+                    if (!frame2) {
+                        frame1GarbImgCalled = true
+                        frame1GarbImgMod = args[1]
+                        registrar.invoke("host_chrome.compose.backdrop.Box", null, arrayOf(nestedPlaceholderOrig, composer, 0)) { pArgs ->
+                            frame1NestedPlaceholderMod = pArgs[0]; null
+                        }
+                    } else {
+                        frame2GarbImgCalled = true
+                    }
+                    null
+                }
+            })
+            rowPolicyHookField.set(null, Runnable {
+                registrar.invoke("host_chrome.compose.row", null, arrayOf(null, null, composer, 0)) { null }
+            })
+            afterRowField.set(null, Runnable {
+                registrar.invoke("host_chrome.compose.backdrop.BiliImage", null, arrayOf(imgReq, tabIconImgOrig, null, composer, 0)) { args ->
+                    tabImgCalled = true
+                    tabImgMod = args[1]
+                    null
+                }
+                registrar.invoke("host_chrome.compose.backdrop.Box", null, arrayOf(tabIconBoxOrig, composer, 0)) { args ->
+                    tabBoxMod = args[0]; null
+                }
+            })
+            try {
+                registrar.invoke(
+                    "host_chrome.compose.scope.bottom_content",
+                    null,
+                    arrayOf(listOf("a", "b", "c", "d"), null, null, false, null, null, null, null, null, null, composer, 0)
+                ) { args -> dispatchRowPolicy.invoke(null, *args) }
+            } finally {
+                beforeRowField.set(null, null)
+                rowPolicyHookField.set(null, null)
+                afterRowField.set(null, null)
+            }
+        }
+
+        // 帧 1（replacementReady = false）：Box/Spacer/装扮图挂上可逆 drawWithContent 边界，内部占位不重复包裹，前景 tab 图标完全免碰。
+        runPass(frame2 = false)
+        assertNotSame(bgBoxOrig, decoratedBox)
+        assertTrue(modifierTags(requireNotNull(decoratedBox)).contains("drawWithContent"))
+        assertNotSame(dividerOrig, decoratedSpacer)
+        assertTrue(modifierTags(requireNotNull(decoratedSpacer)).contains("drawWithContent"))
+        assertTrue("Frame 1 garb image must still render until replacementReady=true", frame1GarbImgCalled)
+        assertNotSame(garbBgImgOrig, frame1GarbImgMod)
+        assertSame("Nested placeholder Box inside garb BiliImage must stay untouched", nestedPlaceholderOrig, frame1NestedPlaceholderMod)
+        assertTrue("Foreground tab icon BiliImage must never be omitted", tabImgCalled)
+        assertSame("Foreground tab icon BiliImage must never be decorated", tabIconImgOrig, tabImgMod)
+        assertSame("Foreground tab Box must never be decorated", tabIconBoxOrig, tabBoxMod)
+
+        // 验证 drawWithContent 边界在 replacementReady 切换与失败降级时完全可逆。
+        var drawContentCalls = 0
+        val contentDrawScope = java.lang.reflect.Proxy.newProxyInstance(
+            loader,
+            arrayOf(loader.loadClass("androidx.compose.ui.graphics.drawscope.ContentDrawScope"))
+        ) { _, method, _ ->
+            if (method.name == "drawContent") drawContentCalls++
+            null
+        }
+        val boxBoundary = modifierCallbacks(requireNotNull(decoratedBox)).single()
+        val invokeFn = boxBoundary.javaClass.getMethod("invoke", Any::class.java)
+        invokeFn.invoke(boxBoundary, contentDrawScope)
+        assertEquals("Before replacementReady, native Box must draw", 1, drawContentCalls)
+        replacementReadyField.setBoolean(painter, true)
+        invokeFn.invoke(boxBoundary, contentDrawScope)
+        assertEquals("Once replacementReady=true, native Box paint must be suppressed", 1, drawContentCalls)
+        failedField.setBoolean(painter, true)
+        invokeFn.invoke(boxBoundary, contentDrawScope)
+        assertEquals("On failure, native Box paint must immediately recover", 2, drawContentCalls)
+
+        // 帧 2（replacementReady = true, failed = false）：装扮底图直接整叶省略，tab 图标依旧完全不受影响。
+        failedField.setBoolean(painter, false)
+        tabImgCalled = false
+        runPass(frame2 = true)
+        assertFalse("Once replacementReady=true, decorative bottom garb BiliImage must be omitted", frame2GarbImgCalled)
+        assertTrue("Tab icon BiliImage after Row must still render", tabImgCalled)
+        assertSame(tabIconImgOrig, tabImgMod)
+        assertTrue("Unexpected errors: $errors", errors.isEmpty())
+    }
+
+    @Test
+    fun `khome bottom float manages WindowAwareComposeView across outer screen inner screen garb and restores cleanly`() {
+        val (parent, host, owner) = newFoldableBottomHierarchy(parentWidthPx = 1080, parentHeightPx = 2520, density = 2.625f)
+        val lp = host.fakeParams as FakeMarginParams
+        var clearance = HostDockClearance(reservedBelowDp = 0f, navigationDp = 0f, tappableDp = 0f, sideLeftDp = 0f, sideRightDp = 0f)
+        var sig = 1L
+        val bottomFloat = HostKhomeBottomFloat(
+            readClearance = { clearance },
+            readSignature = { sig },
+            ops = fakeHostOps
+        )
+        val compactIconOnly = HostBottomBarFxConfig(liquidGlass = true, touchGlow = true, compact = true, iconOnly = true)
+
+        // 1. 折叠屏外屏（sw411dp，无装扮）：收窄边距、抬离底部 12dp、紧缩高度 44dp、圆角裁剪、去阴影与 0.98 残余 alpha。
+        assertTrue(bottomFloat.sync(owner, compactIconOnly, tabCount = 4, hasGarb = false))
+        assertTrue(bottomFloat.isManaged)
+        assertTrue("Expected horizontal margins > 0 on outer screen", lp.leftMargin > 0 && lp.leftMargin == lp.rightMargin)
+        assertEquals((12f * 2.625f).roundToInt(), lp.bottomMargin)
+        assertEquals((44f * 2.625f).roundToInt(), lp.height)
+        assertTrue(host.fakeClipToOutline)
+        assertNotNull(host.fakeOutline)
+        assertEquals(0f, host.fakeElevation, 0.001f)
+        assertEquals(1f, host.fakeAlpha, 0.001f)
+
+        // 稳态重复 sync 零写入。
+        val writesAfterFirst = host.layoutParamsWrites
+        assertTrue(bottomFloat.sync(owner, compactIconOnly, tabCount = 4, hasGarb = false))
+        assertEquals("Steady-state sync must not rewrite layoutParams", writesAfterFirst, host.layoutParamsWrites)
+
+        // 2. 装备个性装扮（图标 60x45dp）：无字紧缩胶囊保底 48dp，避免 45dp 装扮图标被圆角轮廓切边。
+        assertTrue(bottomFloat.sync(owner, compactIconOnly, tabCount = 4, hasGarb = true))
+        assertEquals((48f * 2.625f).roundToInt(), lp.height)
+
+        // 3. 展开大折叠内屏（840dp = 2205px @ 2.625）：按宽屏槽位上限大幅收窄居中。
+        parent.fakeWidth = 2205
+        host.fakeWidth = 2205
+        sig = 2L
+        assertTrue(bottomFloat.sync(owner, compactIconOnly, tabCount = 4, hasGarb = false))
+        assertTrue("Foldable inner screen must narrow capsule aggressively, got leftMargin=${lp.leftMargin}",
+            lp.leftMargin >= (250f * 2.625f).roundToInt())
+        assertEquals(lp.leftMargin, lp.rightMargin)
+        assertEquals(lp.leftMargin, lp.relStart)
+        assertEquals(lp.rightMargin, lp.relEnd)
+
+        // 4. 宿主接管 elevation 后，restore 不覆写宿主新值，其余仍由模块持有的属性完整还原。
+        host.fakeElevation = 12f
+        assertTrue(bottomFloat.restore())
+        assertFalse(bottomFloat.isManaged)
+        assertEquals(0, lp.leftMargin)
+        assertEquals(0, lp.rightMargin)
+        assertEquals(0, lp.bottomMargin)
+        assertEquals(ViewGroup.LayoutParams.WRAP_CONTENT, lp.height)
+        assertFalse(host.fakeClipToOutline)
+        assertNull(host.fakeOutline)
+        assertEquals("Host-overwritten elevation must be preserved on restore", 12f, host.fakeElevation, 0.001f)
+        assertEquals(0.98f, host.fakeAlpha, 0.001f)
+
+        // 5. 竖向侧边栏（height > width）与上半屏顶栏拒绝接管。
+        host.fakeWidth = 180; host.fakeHeight = 900; host.fakeTop = 1000; host.fakeBottom = 1900
+        assertNull("Vertical side rail must never be managed by HostKhomeBottomFloat", HostKhomeBottomFloat.locate(owner, fakeHostOps))
+        host.fakeWidth = 1080; host.fakeHeight = 120; host.fakeTop = 100; host.fakeBottom = 220
+        assertNull("Top-half ComposeView must never be managed by HostKhomeBottomFloat", HostKhomeBottomFloat.locate(owner, fakeHostOps))
+    }
+
+    @Test
+    fun `bottom host management prevents Compose double padding and SubcomposeLayout compositionSignal subscription`() {
+        val loader = twoPhaseComposeHostLoader(requireNotNull(javaClass.classLoader))
+        val errors = mutableListOf<Throwable>()
+        val api = requireNotNull(HostComposeChromeApi.resolve(loader) { errors += it })
+        val (_, _, owner) = newFoldableBottomHierarchy()
+        val bottomConfig = HostBottomBarFxConfig(liquidGlass = true, compact = true, iconOnly = true)
+        val painter = seedPainter(owner, "bottom", api, bottom = bottomConfig, onError = { errors += it })
+        HostComposeChromePainter::class.java.getDeclaredField("bottomFloat").apply { isAccessible = true }
+            .set(painter, HostKhomeBottomFloat(ops = fakeHostOps))
+
+        val outerOrig = loader.loadClass("renamed.compose.PhaseModifier").getDeclaredConstructor(List::class.java)
+            .newInstance(listOf("outer-fillMaxWidth"))
+        assertNull("Managed WindowAwareComposeView must return null Compose dock layout to avoid double padding", painter.layout())
+        val outerResult = painter.modifier(outerOrig, HostChromeLayer.BOTTOM_OUTER)
+        assertSame("Managed WindowAwareComposeView must leave BOTTOM_OUTER modifier untouched", outerOrig, outerResult)
+        assertFalse("BOTTOM_OUTER must not subscribe SubcomposeLayout to compositionSignal when View host owns geometry",
+            readCompositionObserved(painter))
         assertTrue("Unexpected errors: $errors", errors.isEmpty())
     }
 }

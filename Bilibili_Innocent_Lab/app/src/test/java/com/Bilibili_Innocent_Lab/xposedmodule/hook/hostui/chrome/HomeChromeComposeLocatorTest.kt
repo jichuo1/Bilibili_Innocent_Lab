@@ -511,7 +511,7 @@ private class HostChromeBackdropRecoveryCases {
         // Both intermediate pages are Compose-only and initially have no independent source.
         home.visible = false; scene.page = null; scene.now = 100
         assertNull(scene.draw())
-        repeat(5) { scene.nextProbe(); assertNull(scene.draw()) }
+        repeat(7) { scene.nextProbe(); assertNull(scene.draw()) }
         assertNull(scene.recovery.retryAfter(scene.now))
         val settled = scene.probes
         scene.now += 5000
@@ -520,6 +520,19 @@ private class HostChromeBackdropRecoveryCases {
         home.visible = true; scene.page = home
         scene.recovery.request(scene.now)
         assertSame(home, scene.draw())
+        assertNull(scene.recovery.retryAfter(scene.now))
+    }
+
+    fun `cold start splash window beyond two seconds still discovers late feed recycler`() {
+        val scene = Scene()
+        assertNull(scene.draw())
+        // 连续探针前 5 次约 1.98s 期间仍在开屏阶段，第 6 次（~3.48s）才出现首页列表。
+        repeat(5) { scene.nextProbe(); assertNull(scene.draw()) }
+        assertTrue(scene.now >= 1984L)
+        val page = Page(); scene.page = page
+        scene.nextProbe()
+        assertTrue(scene.now >= 3484L)
+        assertSame(page, scene.draw())
         assertNull(scene.recovery.retryAfter(scene.now))
     }
 
@@ -586,6 +599,7 @@ private class HostChromeBackdropRecoveryCases {
             block(s)
         }
         runIsolated { s -> s.`home dynamic mine home restores the live source after the fallback window expires`() }
+        runIsolated { s -> s.`cold start splash window beyond two seconds still discovers late feed recycler`() }
         runIsolated { s -> s.`late page creation is discovered without requiring another navigation event`() }
         runIsolated { s -> s.`scrolling and repeated chrome recomposition reuse a healthy source without hierarchy scans`() }
         runIsolated { s -> s.`switching away from a detached or invisible source selects the new page`() }

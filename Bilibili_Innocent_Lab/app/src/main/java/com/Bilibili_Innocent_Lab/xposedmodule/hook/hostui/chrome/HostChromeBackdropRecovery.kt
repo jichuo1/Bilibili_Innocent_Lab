@@ -53,6 +53,7 @@ internal class HostChromeBackdropRecovery<T : Any> {
 
     private companion object {
         const val MIN_INTERVAL_MS = 64L
-        val RETRY_DELAYS_MS = longArrayOf(64, 128, 256, 512, 1024)
+        // 覆盖冷启动开屏（StartupFragmentV2）销毁与后台适配期间约 5.5 秒的取样源就绪窗口。
+        val RETRY_DELAYS_MS = longArrayOf(64, 128, 256, 512, 1024, 1500, 2000)
     }
 }

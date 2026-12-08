@@ -104,6 +104,7 @@ internal class HostComposeChromePainter(
     private val underlay = Paint()
     private var headerId = 0
     private val float = if (bottom == null) HostKhomeTopFloat() else null
+    private val bottomFloat = if (bottom != null) HostKhomeBottomFloat() else null
     private var staleFrames = 0
     private var wallpaperBehindCached = false
     private var wallpaperBehindArmed = false
@@ -169,6 +170,7 @@ internal class HostComposeChromePainter(
     private val layoutChanged = ViewTreeObserver.OnGlobalLayoutListener {
         guarded("host.chrome.dock") {
             float?.markDirty()
+            this.owner.get()?.let(::syncBottom)
             refreshDockLayout()
         }
         guarded("host.chrome.layout") { requestBackdropRefresh() }
@@ -185,6 +187,7 @@ internal class HostComposeChromePainter(
                 // The first composition can run before insets reach the window; correct it on a later
                 // frame, then leave changes to the layout listener instead of re-measuring every frame.
                 if (!dockInsetsSeen) refreshDockLayout()
+                syncBottom(currentOwner)
                 trackOwner(currentOwner)
                 // A frame drawn before the relayout would show the feed at its old place; bound the retries.
                 if (syncTop(currentOwner) && staleFrames < 2) { staleFrames++; proceed = false } else staleFrames = 0
@@ -198,13 +201,26 @@ internal class HostComposeChromePainter(
                     false
                 }
                 if (degradeBreaker.currentTier != previousTier || recovered) {
+                    if (recovered) {
+                        requestBackdropRefresh()
+                        prism?.notifyPositionChanged()
+                        session?.notifyContentChanged()
+                    }
                     wake()
                 }
                 target?.visibility = if (visible && !criticalPressurePaused) View.VISIBLE else View.INVISIBLE
                 val shouldPause = !visible || criticalPressurePaused
                 if (paused != shouldPause) {
                     paused = shouldPause
-                    if (shouldPause) session?.pause() else session?.resume()
+                    if (shouldPause) {
+                        session?.pause()
+                    } else {
+                        session?.resume()
+                        requestBackdropRefresh()
+                        prism?.notifyPositionChanged()
+                        session?.notifyContentChanged()
+                        wake()
+                    }
                 }
                 if (!visible || criticalPressurePaused) {
                     cancelBackdropProbe()
@@ -245,6 +261,8 @@ internal class HostComposeChromePainter(
         override fun onViewAttachedToWindow(v: View) = guarded("host.chrome.attach") {
             ensureRuntimeObservers(v)
             theme.invalidate()
+            syncBottom(v)
+            requestBackdropRefresh()
             hasWindowFocus = v.hasWindowFocus()
             if (hasWindowFocus) {
                 tryAutoRecover(v, visible = HostViewVisibility.shown(v), hasFocus = true)
@@ -262,8 +280,17 @@ internal class HostComposeChromePainter(
             hasWindowFocus = hasFocus
             val currentOwner = this.owner.get() ?: return@guarded
             if (hasFocus) {
+                syncBottom(currentOwner)
+                requestBackdropRefresh()
                 val visible = currentOwner.isAttachedToWindow && actuallyVisible(currentOwner)
-                if (tryAutoRecover(currentOwner, visible = visible, hasFocus = true)) {
+                val recovered = tryAutoRecover(currentOwner, visible = visible, hasFocus = true)
+                if (visible && !criticalPressurePaused && !failed && session != null) {
+                    if (paused) paused = false
+                    session?.resume()
+                    prism?.notifyPositionChanged()
+                    session?.notifyContentChanged()
+                    wake()
+                } else if (recovered) {
                     wake()
                 }
             } else {
@@ -454,6 +481,9 @@ internal class HostComposeChromePainter(
             val margin = HostTopCapsuleWidthPolicy.marginDp(available / density, 0f, HostDockClearanceReader.sideDp(owner))
             return if (margin > 0f) HostComposeDockLayout(null, margin, 0f) else null
         }
+        // khome 底栏（WindowAwareComposeView）已由 HostKhomeBottomFloat 在 View 层托管胶囊几何，
+        // 避免在 Compose BOTTOM_OUTER 叠放第二层内缩。
+        if (managesBottomHost(owner)) return null
         val fontScale = owner.resources.configuration.fontScale
         val isRtl = owner.layoutDirection == View.LAYOUT_DIRECTION_RTL
         val fit = HostDockFitPolicy.fit(config, available / density, tabCount, HostDockClearanceReader.read(owner, HostDockFitPolicy::bottomDp), fontScale, isRtl)
@@ -471,14 +501,19 @@ internal class HostComposeChromePainter(
     }
 
     fun modifier(supplied: Any, layer: HostChromeLayer): Any {
+        val original = originals[supplied]?.value ?: supplied
+        if (failed) return original
+        if (layer == HostChromeLayer.BOTTOM_OUTER && owner.get()?.let(::managesBottomHost) == true) {
+            // View 层已接管 WindowAwareComposeView 外边距、底距、高度与圆角裁剪，
+            // 不再在 SubcomposeLayout 的 Updater.set-impl 里订阅 compositionSignal 触发误重组。
+            return original
+        }
         // Register in the real row's own restart scope, after native defaults and dirty flags.
         // Sampling/position frames use a separate draw signal and never recompose this row.
         if (glass && (layer == HostChromeLayer.SURFACE || layer == HostChromeLayer.BOTTOM_OUTER)) {
             compositionObserved = true
             compositionSignal.read()
         }
-        val original = originals[supplied]?.value ?: supplied
-        if (failed) return original
         val cache = modifiers.getOrPut(layer) { WeakHashMap() }
         return cache[original]?.get() ?: api.decorate(original, this, layer).also {
             if (it !== original) {
@@ -583,7 +618,9 @@ internal class HostComposeChromePainter(
                 session?.updatePalette(colors.palette()); prism?.updatePalette(colors.palette())
                 applyAppearanceInPlace(owner, effective)
                 glow?.recolor(colors.accent)
+                syncBottom(owner)
             }
+            if (glass) syncBottom(owner)
             if (glass && target == null) build(owner)
             val destination = canvas()
             var drawn = false
@@ -611,7 +648,8 @@ internal class HostComposeChromePainter(
                 drawn = true
                 if (!replacementReady) {
                     replacementReady = true
-                    if (compositionObserved) { compositionDirty = true; wake() }
+                    if (compositionObserved) compositionDirty = true
+                    wake()
                 }
             }
             if (touchGlow && activeTouch) {
@@ -694,6 +732,19 @@ internal class HostComposeChromePainter(
      * artwork, like the native top bar path; a module wallpaper stays uncovered. Returns true when
      * host layout changed in this pre-draw.
      */
+    private fun managesBottomHost(owner: View): Boolean =
+        bottom != null && glass && !failed && bottomFloat?.canManage(owner) == true
+
+    private fun syncBottom(owner: View) {
+        val config = bottom ?: return
+        val controller = bottomFloat ?: return
+        if (!glass || failed) {
+            controller.restore()
+            return
+        }
+        controller.sync(owner, config, tabCount, hasGarb = colors.garbAccent != null)
+    }
+
     private fun syncTop(owner: View): Boolean {
         val float = float ?: return false
         val active = glass && !failed && replacementReady
@@ -740,6 +791,15 @@ internal class HostComposeChromePainter(
         try {
             root.overlay.add(target)
             syncTarget()
+            // 先挂 target.wake 与 owner.viewTreeObserver 再建 Prism/Session：
+            // 1. 初始化期间的 target.invalidate() 不再丢失；
+            // 2. 同一帧内 painter.preDraw 恒先于 LumenSurfaceSession.Group.onPreDraw 执行，
+            //    从后台恢复时当帧即可完成 resume() 与录屏，避免停留在静态不透明回退帧。
+            target.wake = ::wake
+            observer = owner.viewTreeObserver.takeIf { it.isAlive }?.also {
+                it.addOnPreDrawListener(preDraw); it.addOnGlobalLayoutListener(layoutChanged)
+                it.addOnScrollChangedListener(scrollChanged)
+            }
             source = HostChromeContentSource(content ?: owner, sampleBase(),
                 includeViewContent = content != null, composeWindowBase = bottom == null)
             viewport = HostChromeViewportSource.create(requireNotNull(source), compositeView = usePrism) {
@@ -761,12 +821,10 @@ internal class HostComposeChromePainter(
                     HostMemoryPressureBridge.registerBinding(it)
                 }
             }
-            target.wake = ::wake
-            observer = owner.viewTreeObserver.takeIf { it.isAlive }?.also {
-                it.addOnPreDrawListener(preDraw); it.addOnGlobalLayoutListener(layoutChanged)
-                it.addOnScrollChangedListener(scrollChanged)
-            }
+            prism?.notifyPositionChanged()
+            active.notifyContentChanged()
             scheduleBackdropProbe(owner)
+            wake()
         } catch (failure: Throwable) { release()?.takeUnless { it === failure }?.let(failure::addSuppressed); throw failure }
     }
 
@@ -927,6 +985,7 @@ internal class HostComposeChromePainter(
             close { releaseRuntimeObservers() }
             close { header.restore() }
             close { float?.restore() }
+            close { bottomFloat?.restore() }
         }
         return failure
     }

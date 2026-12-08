@@ -132,5 +132,25 @@ class HostDockChromeDisciplineContractTest {
         assertTrue("Top tab centering must hook Updater.set-impl during Composition", centeringHook.contains("access.updater.declaringClass"))
         assertTrue(centeringHook.contains("argOrNull(2) !== access.setter"))
         assertFalse(centeringHook.contains("access.applyModifier"))
+
+        // khome 底栏 View 层宿主托管经由 HostChromeValueLedger 记账，且冷启动/切后台恢复顺序不得退化。
+        val bottomFloat = SourceContract.read("hook/hostui/chrome/HostKhomeBottomFloat.kt")
+        assertTrue(bottomFloat.contains("HostChromeValueLedger<ViewGroup, MarginSpec>"))
+        assertTrue(bottomFloat.contains("HostChromeValueLedger<ViewGroup, Boolean>"))
+        assertTrue(bottomFloat.contains("HostDockClearanceReader"))
+
+        val painter = SourceContract.read("hook/hostui/chrome/HostComposeChromePainter.kt")
+        val buildBody = painter.after("private fun build(").before("private fun updateSessionGeometryInPlace(")
+        val wakeAssign = buildBody.indexOf("target.wake = ::wake")
+        val preDrawAdd = buildBody.indexOf("it.addOnPreDrawListener(preDraw)")
+        val prismCreate = buildBody.indexOf("LumenPrismGlass(")
+        val bindSource = buildBody.indexOf("active.bindSource(")
+        assertTrue("target.wake must be installed before LumenPrismGlass/bindSource", wakeAssign in 0 until prismCreate && wakeAssign < bindSource)
+        assertTrue("painter preDraw listener must register before LumenSurfaceSession Group", preDrawAdd in 0 until prismCreate && preDrawAdd < bindSource)
+        assertTrue("build must trigger initial content refresh after binding", buildBody.contains("active.notifyContentChanged()"))
+
+        val focusBody = painter.after("private val windowFocusChanged =").before("init {")
+        assertTrue("Regaining focus must re-arm backdrop discovery", focusBody.contains("requestBackdropRefresh()"))
+        assertTrue("Regaining focus must notify content refresh after background graphics release", focusBody.contains("session?.notifyContentChanged()"))
     }
 }

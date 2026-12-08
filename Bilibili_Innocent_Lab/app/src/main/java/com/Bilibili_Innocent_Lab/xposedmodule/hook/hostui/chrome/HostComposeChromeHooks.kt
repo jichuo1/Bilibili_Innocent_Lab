@@ -45,8 +45,13 @@ internal object HostComposeChromeHooks {
     }
 
     private val scopes = HostChromeCompositionScope<Invocation>()
-    private data class BackdropInvocation(val painter: HostComposeChromePainter,
-                                          val gate: HostChromeBackdropGate = HostChromeBackdropGate())
+    private data class BackdropInvocation(
+        val painter: HostComposeChromePainter,
+        val gate: HostChromeBackdropGate = HostChromeBackdropGate(),
+        val bottomRow: HostChromeRowSelection? = null
+    ) {
+        val decorative: Boolean get() = gate.decorative && bottomRow?.selected != true
+    }
     private val backdrops = HostChromeCompositionScope<BackdropInvocation>()
     private val painters = WeakHashMap<View, MutableMap<String, WeakReference<HostComposeChromePainter>>>()
 
@@ -159,48 +164,13 @@ internal object HostComposeChromeHooks {
                         }
                     }
                 }
-                api.backdropLeaves.forEach { leaf ->
-                    val native = leaf.method
-                    val leafKey = "host_chrome.compose.backdrop.${native.name}"
-                    environment.registrar.exact(leafKey, native.declaringClass,
-                        native.name, *native.parameterTypes) {
-                        before {
-                            val current = backdrops.current() ?: return@before
-                            val original = argOrNull(leaf.modifierIndex)?.takeIf(api.modifier::isInstance)
-                            if (leaf.modifierIndex == 1 && !current.gate.decorativeImage) {
-                                val backgroundImage = current.gate.decorative && original != null &&
-                                    runCatching { api.fillsBackdrop(original) }.onFailure(current.painter::failure).getOrDefault(false)
-                                if (!backgroundImage) {
-                                    // Native action icons can use BiliImage with nested Box placeholders.
-                                    // Protect the complete image invocation, including those descendants.
-                                    setObjectExtra(leafKey, current.gate to current.gate.enterForeground())
-                                    return@before
-                                }
-                            }
-                            if (!current.gate.decorative) return@before
-                            original ?: return@before
-                            runCatching {
-                                // The verified foreground invocations suspend this scope, including
-                                // nested indicators, menus and their asynchronous image placeholders.
-                                if (leaf.modifierIndex == 1 && current.painter.omitBackdropImage) {
-                                    // Like native label removal, omit the whole decorative composable.
-                                    // A cached image cannot bypass this boundary via unchanged-argument flags.
-                                    result = null
-                                } else {
-                                    args[leaf.modifierIndex] = current.painter.modifier(original, HostChromeLayer.TOP_BACKDROP)
-                                }
-                            }.onFailure(current.painter::failure)
-                        }
-                        after {
-                            @Suppress("UNCHECKED_CAST")
-                            val lease = getObjectExtra(leafKey) as? Pair<HostChromeBackdropGate, Any> ?: return@after
-                            lease.first.exitForeground(lease.second); setObjectExtra(leafKey, null)
-                        }
-                    }
-                }
+                installBackdropLeaves(environment, api)
             }
             if (content != null) {
                 val rowPolicy = api.rowPolicy ?: return@runCatching false
+                if (glass && api.backdropLeaves.isNotEmpty()) {
+                    installBackdropLeaves(environment, api)
+                }
                 environment.registrar.exact("host_chrome.compose.row", rowPolicy.declaringClass,
                     rowPolicy.name, *rowPolicy.parameterTypes) {
                     before {
@@ -226,14 +196,27 @@ internal object HostComposeChromeHooks {
                             onObserved()
                             val row = HostChromeRowSelection(content.declaringClass.name, content.name)
                             val entry = HostChromeCompositionScope.Entry(Invocation(painter, HostChromeLayer.BOTTOM_ROW, row))
-                            setObjectExtra(contentKey, entry)
+                            val backdropEntry = if (glass && api.backdropLeaves.isNotEmpty()) {
+                                HostChromeCompositionScope.Entry(BackdropInvocation(painter, bottomRow = row))
+                            } else null
+                            setObjectExtra(contentKey, entry to backdropEntry)
                             scopes.push(entry)
+                            if (backdropEntry != null) {
+                                try {
+                                    backdrops.push(backdropEntry)
+                                } catch (failure: Throwable) {
+                                    scopes.exit(entry)
+                                    setObjectExtra(contentKey, null)
+                                    throw failure
+                                }
+                            }
                         }.onFailure(onError)
                     }
                     after {
                         @Suppress("UNCHECKED_CAST")
-                        val entry = getObjectExtra(contentKey) as? HostChromeCompositionScope.Entry<Invocation> ?: return@after
-                        scopes.exit(entry); setObjectExtra(contentKey, null)
+                        val pair = getObjectExtra(contentKey) as? Pair<HostChromeCompositionScope.Entry<Invocation>, HostChromeCompositionScope.Entry<BackdropInvocation>?> ?: return@after
+                        pair.second?.let(backdrops::exit)
+                        scopes.exit(pair.first); setObjectExtra(contentKey, null)
                     }
                 }
             }
@@ -277,6 +260,64 @@ internal object HostComposeChromeHooks {
                 // Optional touch feedback can be unavailable while the whole paint chain is ready.
                 .also { if (family == "top") armed.set(true) }
         }.onFailure(onError).getOrDefault(false)
+    }
+
+    private fun installBackdropLeaves(environment: HookEnvironment, api: HostComposeChromeApi) {
+        api.backdropLeaves.forEach { leaf ->
+            val native = leaf.method
+            val leafKey = "host_chrome.compose.backdrop.${native.name}"
+            environment.registrar.exact(leafKey, native.declaringClass,
+                native.name, *native.parameterTypes) {
+                before {
+                    val current = backdrops.current() ?: return@before
+                    val original = argOrNull(leaf.modifierIndex)?.takeIf(api.modifier::isInstance)
+                    if (current.bottomRow != null) {
+                        // 底栏前景 Row 及全部 tab 项在 rowMeasurePolicy 选通之后发射，此处仅覆盖前景之前的纯装饰底板与装扮底图。
+                        if (!current.decorative) return@before
+                        original ?: return@before
+                        runCatching {
+                            if (leaf.modifierIndex == 1 && current.painter.omitBackdropImage) {
+                                result = null
+                            } else {
+                                if (leaf.modifierIndex == 1) {
+                                    setObjectExtra(leafKey, current.gate to current.gate.enterForeground())
+                                }
+                                args[leaf.modifierIndex] = current.painter.modifier(original, HostChromeLayer.TOP_BACKDROP)
+                            }
+                        }.onFailure(current.painter::failure)
+                        return@before
+                    }
+                    if (leaf.modifierIndex == 1 && !current.gate.decorativeImage) {
+                        val backgroundImage = current.gate.decorative && original != null &&
+                            runCatching { api.fillsBackdrop(original) }.onFailure(current.painter::failure).getOrDefault(false)
+                        if (!backgroundImage) {
+                            // Native action icons can use BiliImage with nested Box placeholders.
+                            // Protect the complete image invocation, including those descendants.
+                            setObjectExtra(leafKey, current.gate to current.gate.enterForeground())
+                            return@before
+                        }
+                    }
+                    if (!current.gate.decorative) return@before
+                    original ?: return@before
+                    runCatching {
+                        // The verified foreground invocations suspend this scope, including
+                        // nested indicators, menus and their asynchronous image placeholders.
+                        if (leaf.modifierIndex == 1 && current.painter.omitBackdropImage) {
+                            // Like native label removal, omit the whole decorative composable.
+                            // A cached image cannot bypass this boundary via unchanged-argument flags.
+                            result = null
+                        } else {
+                            args[leaf.modifierIndex] = current.painter.modifier(original, HostChromeLayer.TOP_BACKDROP)
+                        }
+                    }.onFailure(current.painter::failure)
+                }
+                after {
+                    @Suppress("UNCHECKED_CAST")
+                    val lease = getObjectExtra(leafKey) as? Pair<HostChromeBackdropGate, Any> ?: return@after
+                    lease.first.exitForeground(lease.second); setObjectExtra(leafKey, null)
+                }
+            }
+        }
     }
 
     private fun installTouch(environment: HookEnvironment): Boolean {
