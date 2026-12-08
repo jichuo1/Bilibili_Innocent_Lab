@@ -30,8 +30,8 @@
     <string name="ai_insight_tuning_invalid">輸出預算需為 256–8192，逾時需為 30–300 秒。</string>
     <string name="app_name">Bilibili_Innocent_Lab</string>
     <string name="xposed_desc">讓 Bilibili 介面更加純淨</string>
-    <string name="about_module">此模組透過 MeguvizHook 使用 libxposed Modern API 102。\n瞭解更多 https://github.com/libxposed/api</string>
-    <string name="about_module_extension">此 Xposed 模組由 MeguvizRef 驅動。\n瞭解更多 https://github.com/jichuo1/MeguvizRef</string>
+    <string name="about_module">此模組基於 MeguvizHook 建構。\n瞭解更多 https://github.com/Meguvizarchic/MeguvizHook</string>
+    <string name="about_module_extension">此 Xposed 模組由 MeguvizRef 驅動。\n瞭解更多 https://github.com/Meguvizarchic/MeguvizRef</string>
     <string name="player_codec_preference">優先影片編碼</string>
     <string name="player_codec_preference_current">目前：%1$s</string>
     <string name="player_codec_preference_tip">選擇播放時優先嘗試的影片編碼。選擇「跟隨嗶哩嗶哩」時，由嗶哩嗶哩決定。</string>

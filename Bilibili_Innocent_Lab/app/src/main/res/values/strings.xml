@@ -29,8 +29,8 @@
     <string name="ai_insight_tuning_invalid">Output budget must be 256–8192 and timeout 30–300 seconds.</string>
     <string name="app_name">Bilibili_Innocent_Lab</string>
     <string name="xposed_desc">A cleaner, more complete Bilibili interface</string>
-    <string name="about_module">This module uses MeguvizHook with libxposed Modern API 102.\nLearn more https://github.com/libxposed/api</string>
-    <string name="about_module_extension" tools:ignore="Typos">This Xposed Module is powered by MeguvizRef.\nLearn more https://github.com/jichuo1/MeguvizRef</string>
+    <string name="about_module">This module is built on MeguvizHook.\nLearn more https://github.com/Meguvizarchic/MeguvizHook</string>
+    <string name="about_module_extension" tools:ignore="Typos">This Xposed Module is powered by MeguvizRef.\nLearn more https://github.com/Meguvizarchic/MeguvizRef</string>
     <string name="module_version">Module version: %1$s</string>
     <string name="module_not_activated">Module not activated</string>
     <string name="module_is_activated">Module is activated</string>
