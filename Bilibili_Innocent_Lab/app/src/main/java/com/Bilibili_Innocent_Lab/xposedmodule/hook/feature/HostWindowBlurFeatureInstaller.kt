@@ -6,6 +6,7 @@ import android.app.Instrumentation
 import android.os.Build
 import android.view.View
 import android.widget.PopupWindow
+import androidx.annotation.DoNotInline
 import androidx.annotation.RequiresApi
 
 internal class HostWindowBlurFeatureInstaller(private val enabled: Boolean) : FeatureInstaller {
@@ -19,35 +20,53 @@ internal class HostWindowBlurFeatureInstaller(private val enabled: Boolean) : Fe
     }
 
     @RequiresApi(31)
+    @DoNotInline
     private fun installOnS(environment: HookEnvironment): FeatureInstallResult {
         val windows = HostWindowBlur(HOST_PACKAGE) { stage -> environment.reportRuntimeEvidence(id, stage) }
         val registrar = environment.registrar
-        registrar.exact("$id.dialog", Dialog::class.java, "show") {
-            after {
-                if (!hasThrowable) (instance as? Dialog)?.window?.let(windows::window)
+        var installed = 0
+        runCatching {
+            registrar.exact("$id.dialog", Dialog::class.java, "show") {
+                after {
+                    if (!hasThrowable) (instance as? Dialog)?.window?.let(windows::window)
+                }
             }
+            installed++
+        }.onFailure {
+            environment.logError("${id}_dialog", "[BIL] 窗口模糊 Dialog Hook 注册失败: ${it.javaClass.simpleName}")
         }
-        registrar.exact("$id.activity", Instrumentation::class.java, "callActivityOnResume", Activity::class.java) {
-            after {
-                if (hasThrowable) return@after
-                val window = (args.firstOrNull() as? Activity)?.window ?: return@after
-                if (window.isFloating) windows.window(window)
+        runCatching {
+            registrar.exact("$id.activity", Instrumentation::class.java, "callActivityOnResume", Activity::class.java) {
+                after {
+                    if (hasThrowable) return@after
+                    val window = (args.firstOrNull() as? Activity)?.window ?: return@after
+                    if (window.isFloating) windows.window(window)
+                }
             }
+            installed++
+        }.onFailure {
+            environment.logError("${id}_activity", "[BIL] 窗口模糊 Activity Hook 注册失败: ${it.javaClass.simpleName}")
         }
         val integer = Int::class.javaPrimitiveType!!
         // Shorter public overloads delegate to these two entry points.
         for (method in listOf("showAtLocation", "showAsDropDown")) {
-            registrar.exact("$id.$method", PopupWindow::class.java, method, View::class.java, integer, integer, integer) {
-                after {
-                    if (hasThrowable) return@after
-                    val popup = instance as? PopupWindow ?: return@after
-                    val anchor = args.firstOrNull() as? View ?: return@after
-                    windows.popup(popup, anchor)
+            runCatching {
+                registrar.exact("$id.$method", PopupWindow::class.java, method, View::class.java, integer, integer, integer) {
+                    after {
+                        if (hasThrowable) return@after
+                        val popup = instance as? PopupWindow ?: return@after
+                        val anchor = args.firstOrNull() as? View ?: return@after
+                        windows.popup(popup, anchor)
+                    }
                 }
+                installed++
+            }.onFailure {
+                environment.logError("${id}_$method", "[BIL] 窗口模糊 PopupWindow.$method 注册失败: ${it.javaClass.simpleName}")
             }
         }
+        if (installed == 0) return FeatureInstallResult.Skipped("registration-failed")
         environment.reportRuntimeEvidence(id, FeatureRuntimeStage.ADAPTED)
-        return FeatureInstallResult.Installed(4)
+        return FeatureInstallResult.Installed(installed, complete = installed == 4)
     }
 
     private companion object {

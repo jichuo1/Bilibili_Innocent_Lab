@@ -93,7 +93,7 @@ internal object KmpGrpcWireChannel {
                 var parsedRequestClass: Class<*>? = null
                 var parsedRequestCodec: JavaReplyCodec? = null
                 var requestDirty = false
-                var dirtyReqError: ((Throwable) -> Unit)? = null
+                var dirtyReqErrors: MutableList<(Throwable) -> Unit>? = null
 
                 fun flushRequestIfDirty() {
                     if (!requestDirty) return
@@ -103,14 +103,14 @@ internal object KmpGrpcWireChannel {
                         try {
                             currentBytes = codec.serialize(message)
                         } catch (failure: Throwable) {
-                            runCatching { dirtyReqError?.invoke(failure) }
+                            dirtyReqErrors?.forEach { callback -> runCatching { callback(failure) } }
                             parsedRequest = null
                             parsedRequestClass = null
                             parsedRequestCodec = null
                         }
                     }
                     requestDirty = false
-                    dirtyReqError = null
+                    dirtyReqErrors = null
                 }
 
                 for (index in steps.indices) {
@@ -154,7 +154,9 @@ internal object KmpGrpcWireChannel {
                                 parsedRequestClass = step.javaRequestClass
                                 parsedRequestCodec = codec
                                 requestDirty = true
-                                dirtyReqError = step.onRequestFailed
+                                val callbacks = dirtyReqErrors
+                                    ?: ArrayList<(Throwable) -> Unit>(2).also { dirtyReqErrors = it }
+                                callbacks += step.onRequestFailed
                             }
                             updated
                         } else source
@@ -249,7 +251,7 @@ internal object KmpGrpcWireChannel {
                     var mirrorCodec: JavaReplyCodec? = null
                     var mirrorDirty = false
                     var verifyMirror = false
-                    var dirtyErrorCallback: ((Throwable) -> Unit)? = null
+                    var dirtyErrorCallbacks: MutableList<(Throwable) -> Unit>? = null
                     var pendingBatchReceipts: MutableList<() -> Unit>? = null
 
                     // 连续 Java 变换步进在内存中直传同一个 mirror，仅在遇到 raw 步进、跨消息类或链尾时统一序列化一次，
@@ -275,7 +277,7 @@ internal object KmpGrpcWireChannel {
                                     committed.addAll(batch)
                                 }
                             } catch (failure: Throwable) {
-                                runCatching { dirtyErrorCallback?.invoke(failure) }
+                                dirtyErrorCallbacks?.forEach { callback -> runCatching { callback(failure) } }
                                 mirror = null
                                 mirrorClass = null
                                 mirrorCodec = null
@@ -283,7 +285,7 @@ internal object KmpGrpcWireChannel {
                         }
                         mirrorDirty = false
                         verifyMirror = false
-                        dirtyErrorCallback = null
+                        dirtyErrorCallbacks = null
                         pendingBatchReceipts = null
                     }
 
@@ -335,7 +337,9 @@ internal object KmpGrpcWireChannel {
                                 mirrorClass = replyClass
                                 mirrorCodec = codec
                                 mirrorDirty = true
-                                dirtyErrorCallback = step.onReplyFailed
+                                val callbacks = dirtyErrorCallbacks
+                                    ?: ArrayList<(Throwable) -> Unit>(2).also { dirtyErrorCallbacks = it }
+                                callbacks += step.onReplyFailed
                                 if (confirmed != null) {
                                     if (BuildConfig.DEBUG || step.readbackVerifySamplePending.compareAndSet(true, false)) {
                                         verifyMirror = true
@@ -492,7 +496,7 @@ internal object KmpGrpcWireChannel {
         transformRawRequest: ((ByteArray) -> ByteArray)? = null,
         wireActive: AtomicBoolean? = null,
         transformRawReply: (ByteArray) -> ByteArray
-    ) {
+    ): Boolean {
         val pendingReg = buildRawRegistration(
             environment = environment,
             rpcFullName = rpcFullName,
@@ -501,8 +505,9 @@ internal object KmpGrpcWireChannel {
             transformRawRequest = transformRawRequest,
             wireActive = wireActive,
             transformRawReply = transformRawReply
-        ) ?: return
+        ) ?: return false
         queuePending(environment.registrar, pendingReg)
+        return true
     }
 
     fun bindDeferred(environment: HookEnvironment, surface: KmpGrpcWireAdapter.WireSurface): Int {

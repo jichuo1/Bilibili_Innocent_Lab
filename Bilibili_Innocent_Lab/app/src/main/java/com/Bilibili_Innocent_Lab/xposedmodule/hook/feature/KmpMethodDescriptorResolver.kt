@@ -90,6 +90,25 @@ internal object KmpMethodDescriptorResolver {
     private val probeThreadLocal = ThreadLocal.withInitial(::IdentityProbe)
     private val instanceCache = ConcurrentHashMap<Any, CachedResolution>()
     private val classPlans = WeakHashMap<Class<*>, java.lang.ref.SoftReference<MemberPlan>>()
+    private val kClassAccessors = WeakHashMap<Class<*>, KClassAccessor>()
+
+    private sealed interface KClassAccessor {
+        data object Missing : KClassAccessor
+        class ViaMethod(private val method: Method) : KClassAccessor {
+            fun readSimpleName(kClass: Any): String? = runCatching {
+                when (val value = method.invoke(kClass)) {
+                    is Class<*> -> value.simpleName
+                    is String -> value
+                    else -> null
+                }
+            }.getOrNull()
+        }
+        class ViaField(private val field: java.lang.reflect.Field) : KClassAccessor {
+            fun readSimpleName(kClass: Any): String? = runCatching {
+                (field.get(kClass) as? Class<*>)?.simpleName
+            }.getOrNull()
+        }
+    }
 
     fun isDescriptorType(type: Class<*>): Boolean {
         if (type.isPrimitive || type.isArray || type.name.startsWith("java.") || type.name.startsWith("kotlin.")) {
@@ -128,6 +147,9 @@ internal object KmpMethodDescriptorResolver {
         instanceCache.clear()
         synchronized(classPlans) {
             classPlans.clear()
+        }
+        synchronized(kClassAccessors) {
+            kClassAccessors.clear()
         }
         while (refQueue.poll() != null) {
             // Drain cleared reference keys after cache reset.
@@ -252,8 +274,9 @@ internal object KmpMethodDescriptorResolver {
         second: String
     ): Pair<String, String> {
         val kClassSimpleNames = plan.kClassFields.mapNotNull { field ->
-            val kClass = runCatching { field.get(descriptor) as? kotlin.reflect.KClass<*> }.getOrNull()
-            kClass?.java?.simpleName?.takeIf { it.isNotBlank() && it != "Object" && it != "Any" && it != "Unit" }
+            val rawKClass = runCatching { field.get(descriptor) }.getOrNull() ?: return@mapNotNull null
+            readKClassSimpleName(rawKClass)
+                ?.takeIf { it.isNotBlank() && it != "Object" && it != "Any" && it != "Unit" }
         }
         if (kClassSimpleNames.isNotEmpty()) {
             fun matchesMessageModel(candidate: String): Boolean = kClassSimpleNames.any { simple ->
@@ -283,6 +306,50 @@ internal object KmpMethodDescriptorResolver {
             return if (secondLower) first to second else second to first
         }
         return first to second
+    }
+
+    private fun readKClassSimpleName(rawKClass: Any): String? {
+        if (rawKClass is kotlin.reflect.KClass<*>) {
+            return rawKClass.java.simpleName
+        }
+        val kClassType = rawKClass.javaClass
+        val accessor = synchronized(kClassAccessors) { kClassAccessors[kClassType] }
+            ?: resolveKClassAccessor(kClassType).also { resolved ->
+                synchronized(kClassAccessors) { kClassAccessors.putIfAbsent(kClassType, resolved) }
+            }
+        return when (accessor) {
+            KClassAccessor.Missing -> null
+            is KClassAccessor.ViaMethod -> accessor.readSimpleName(rawKClass)
+            is KClassAccessor.ViaField -> accessor.readSimpleName(rawKClass)
+        }
+    }
+
+    private fun resolveKClassAccessor(type: Class<*>): KClassAccessor {
+        Lookup.inheritedMethodOrNull(type, "getJClass")
+            ?.takeIf { !Modifier.isStatic(it.modifiers) && it.parameterCount == 0 && it.returnType == Class::class.java }
+            ?.let { method ->
+                runCatching { method.isAccessible = true }
+                return KClassAccessor.ViaMethod(method)
+            }
+        Lookup.fieldOrNull(type, "jClass", includeSuperclasses = true)
+            ?.takeIf { !Modifier.isStatic(it.modifiers) && it.type == Class::class.java }
+            ?.let { field ->
+                runCatching { field.isAccessible = true }
+                return KClassAccessor.ViaField(field)
+            }
+        Lookup.declaredMethods(type, makeAccessible = true) {
+            !Modifier.isStatic(it.modifiers) && it.parameterCount == 0 && it.returnType == Class::class.java
+        }.singleOrNull()?.let { return KClassAccessor.ViaMethod(it) }
+        Lookup.fields(type, includeSuperclasses = true, makeAccessible = true)
+            .filter { !Modifier.isStatic(it.modifiers) && it.type == Class::class.java }
+            .singleOrNull()?.let { return KClassAccessor.ViaField(it) }
+        Lookup.inheritedMethodOrNull(type, "getSimpleName")
+            ?.takeIf { !Modifier.isStatic(it.modifiers) && it.parameterCount == 0 && it.returnType == String::class.java }
+            ?.let { method ->
+                runCatching { method.isAccessible = true }
+                return KClassAccessor.ViaMethod(method)
+            }
+        return KClassAccessor.Missing
     }
 
     private fun isValidPackageName(value: String): Boolean =

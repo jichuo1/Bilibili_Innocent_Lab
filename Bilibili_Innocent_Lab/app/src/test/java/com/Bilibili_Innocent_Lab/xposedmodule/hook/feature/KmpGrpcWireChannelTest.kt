@@ -857,4 +857,122 @@ class KmpGrpcWireChannelTest {
             assertEquals(0, proceedWithArgsCount)
         }
     }
+
+    class BetaReq
+
+    class ForeignKClassTemplate {
+        @Suppress("unused")
+        fun getJClass(): Class<*> = BetaReq::class.java
+    }
+
+    class CrossLoaderDescriptorTemplate(
+        @Suppress("unused") val reqHolder: ForeignKClassTemplate,
+        @Suppress("unused") val strategy: SerializationStrategy<Any>
+    ) {
+        @Suppress("unused") val pkg: String = "bilibili.app.sample.v1"
+        @Suppress("unused") val first: String = "Beta"
+        @Suppress("unused") val second: String = "Alpha"
+        override fun toString(): String = "Ambiguous@${System.identityHashCode(this)}"
+    }
+
+    private class SameLoaderDescriptor(
+        @Suppress("unused") val pkg: String = "bilibili.app.sample.v1",
+        @Suppress("unused") val first: String = "Beta",
+        @Suppress("unused") val second: String = "Alpha",
+        @Suppress("unused") val reqHolder: kotlin.reflect.KClass<*> = BetaReq::class,
+        @Suppress("unused") val strategy: SerializationStrategy<Any> = DummyStrategy
+    ) {
+        override fun toString(): String = "Ambiguous@${System.identityHashCode(this)}"
+    }
+
+    @Test
+    fun crossClassLoaderKClassDescriptorSharedMirrorErrorsAndDeferRawReturnValue() {
+        KmpMethodDescriptorResolver.clearCaches()
+        val isolatedLoader = TestRenamingClassLoader(
+            parent = requireNotNull(javaClass.classLoader),
+            templates = mapOf(
+                "kotlin.reflect.KClass" to ForeignKClassTemplate::class.java,
+                "foreign.kmp.CrossLoaderDescriptor" to CrossLoaderDescriptorTemplate::class.java
+            ),
+            replacements = mapOf(
+                ForeignKClassTemplate::class.java.name.replace('.', '/') to "kotlin/reflect/KClass"
+            )
+        )
+        val foreignKClassType = isolatedLoader.loadClass("kotlin.reflect.KClass")
+        val foreignKClassInstance = foreignKClassType.getDeclaredConstructor().newInstance()
+        assertFalse(foreignKClassInstance is kotlin.reflect.KClass<*>)
+        val foreignDescriptor = isolatedLoader.loadClass("foreign.kmp.CrossLoaderDescriptor")
+            .getDeclaredConstructor(foreignKClassType, SerializationStrategy::class.java)
+            .newInstance(foreignKClassInstance, DummyStrategy)
+        assertEquals(
+            "bilibili.app.sample.v1.Alpha/Beta",
+            KmpMethodDescriptorResolver.resolve(foreignDescriptor)
+        )
+        KmpMethodDescriptorResolver.clearCaches()
+        assertEquals(
+            "bilibili.app.sample.v1.Alpha/Beta",
+            KmpMethodDescriptorResolver.resolve(SameLoaderDescriptor())
+        )
+
+        val surface = KmpGrpcWireAdapter.inspectEntry(GrpcEngine::class.java.declaredMethods.single { it.name == "a" })!!
+        val registrar = PlayerPortTestRegistrar()
+        val errors = mutableListOf<String>()
+        val environment = env(registrar = registrar, errors = errors)
+        assertTrue(
+            KmpGrpcWireChannel.install(
+                environment = environment,
+                surface = surface,
+                javaMossClassName = "com.bapis.bilibili.main.community.reply.v1.ReplyMoss",
+                rpc = "mainList",
+                javaReplyClass = CorruptReadbackMessage::class.java,
+                what = "err-step-1",
+                logKey = "shared_err_1",
+                confirmedTransform = { msg -> ConfirmedReply(CorruptReadbackMessage("${(msg as CorruptReadbackMessage).body}|s1")) {} }
+            ) { it }
+        )
+        assertTrue(
+            KmpGrpcWireChannel.install(
+                environment = environment,
+                surface = surface,
+                javaMossClassName = "com.bapis.bilibili.main.community.reply.v1.ReplyMoss",
+                rpc = "mainList",
+                javaReplyClass = CorruptReadbackMessage::class.java,
+                what = "err-step-2",
+                logKey = "shared_err_2",
+                confirmedTransform = { msg -> ConfirmedReply(CorruptReadbackMessage("${(msg as CorruptReadbackMessage).body}|s2")) {} }
+            ) { it }
+        )
+        val descriptor = Descriptor("bilibili.main.community.reply.v1", "Reply", "MainList", WireDescriptor::class, DummyStrategy)
+        var delivered: ByteArray? = null
+        val sink = object : Handler {
+            override fun onNext(bytes: ByteArray?) { delivered = bytes }
+            override fun onCompleted() = Unit
+            override fun onError(error: KMossException) = Unit
+        }
+        val original = "original-reply".toByteArray(Charsets.UTF_8)
+        registrar.invoke("kmp.grpc.wire.channel", GrpcEngine(emptyList()), arrayOf(Service("grpc.biliapi.net"), descriptor, "req".toByteArray(), sink, null)) { callArgs ->
+            (callArgs[3] as Handler).onNext(original)
+            null
+        }
+        assertArrayEquals(original, delivered)
+        assertTrue(errors.any { it.contains("shared_err_1") })
+        assertTrue(errors.any { it.contains("shared_err_2") })
+
+        assertTrue(
+            KmpGrpcWireChannel.deferRawBytes(
+                environment = environment,
+                rpcFullName = "bilibili.main.community.reply.v1.Reply/MainList",
+                what = "raw-defer-ok",
+                logKey = "raw_defer_ok"
+            ) { it }
+        )
+        assertFalse(
+            KmpGrpcWireChannel.deferRawBytes(
+                environment = environment,
+                rpcFullName = "BadNameWithoutSlash",
+                what = "raw-defer-bad",
+                logKey = "raw_defer_bad"
+            ) { it }
+        )
+    }
 }

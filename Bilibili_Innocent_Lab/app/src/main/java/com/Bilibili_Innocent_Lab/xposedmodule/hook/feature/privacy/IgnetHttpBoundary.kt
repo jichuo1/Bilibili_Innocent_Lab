@@ -26,6 +26,7 @@ import java.util.concurrent.ConcurrentHashMap
 internal class IgnetHttpBoundary(
     private val session: IncognitoSession,
     private val cachedRequest: VersionAdapter.HookPoint? = null,
+    private val allowGuestLocalRead: (method: String, url: String) -> Boolean = { _, _ -> false },
     private val isolationReady: () -> Boolean
 ) {
     /** Null when ighttp exists (or appears present on the host) but cannot be fully routed; the caller refuses incognito. */
@@ -129,8 +130,11 @@ internal class IgnetHttpBoundary(
                     val req = instance
                     val send = runCatching {
                         if (req == null || !isolationReady() || sealed.remove(req) != true) return@runCatching false
-                        val (host, path) = IgnetHttpSanitizer.target(getUrl.invoke(req) as String)
-                        val allowed = !PrivacyNetworkPolicy.blockHttp(host, path, getMethod.invoke(req) as String)
+                        val rawUrl = getUrl.invoke(req) as String
+                        val reqMethod = getMethod.invoke(req) as String
+                        val (host, path) = IgnetHttpSanitizer.target(rawUrl)
+                        val allowed = !PrivacyNetworkPolicy.blockHttp(host, path, reqMethod) ||
+                            allowGuestLocalRead(reqMethod, rawUrl)
                         if (!allowed && PrivacyNetworkPolicy.isGameTrackerReport(host, path) &&
                             gameTrackerEvidence.compareAndSet(false, true)) {
                             runCatching { env.reportStatus("incognito_game_tracker_report", "withheld-ignet") }

@@ -340,6 +340,22 @@ class SystemEnvironmentFeatureInstallerTest {
             assertEquals(listOf(FeatureRuntimeStage.ADAPTED), fixture.stagesById[SystemEnvironmentFeatureInstaller.CAP_ROOT])
             assertEquals(listOf(FeatureRuntimeStage.ADAPTED), fixture.stagesById[SystemEnvironmentFeatureInstaller.CAP_HOOK])
         }
+
+        // Non-string maps value does not block sanitizing dirty root/is_root/axposed fields.
+        Fixture().use { fixture ->
+            fixture.createInstaller().install(fixture.environment)
+            val mixed = linkedMapOf<Any?, Any?>("root" to "1", "is_root" to "true", "maps" to 123)
+            HostEnvironment.next = mixed
+            val sanitized = fixture.callEnv()
+            assertNotSame(mixed, sanitized)
+            assertEquals("0", sanitized["root"])
+            assertEquals("false", sanitized["is_root"])
+            assertEquals(123, sanitized["maps"])
+            assertEquals(
+                listOf(FeatureRuntimeStage.ADAPTED, FeatureRuntimeStage.OBSERVED, FeatureRuntimeStage.APPLIED),
+                fixture.stagesById[SystemEnvironmentFeatureInstaller.CAP_ROOT]
+            )
+        }
     }
 
     @Test

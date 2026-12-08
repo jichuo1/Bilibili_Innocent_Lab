@@ -6,6 +6,7 @@ import android.view.Window
 import android.view.WindowManager
 import android.view.WindowManager.LayoutParams
 import android.widget.PopupWindow
+import androidx.annotation.DoNotInline
 import androidx.annotation.RequiresApi
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
 import com.lumen.coacervation.engine.motion.modal.ModalBackdropBlurSpec
@@ -16,16 +17,12 @@ import java.util.function.Consumer
 @RequiresApi(31)
 internal class HostWindowBlur(
     private val packageName: String,
-    private val observeSystemBlur: (View, WindowManager, Consumer<Boolean>) -> (() -> Unit) =
-        { view, manager, listener ->
-            manager.addCrossWindowBlurEnabledListener(view.context.mainExecutor, listener)
-            val unregister = { manager.removeCrossWindowBlurEnabledListener(listener) }
-            unregister
-        },
+    private val observeSystemBlur: (View, WindowManager, Consumer<Boolean>) -> (() -> Unit) = ::defaultObserveSystemBlur,
     private val report: (FeatureRuntimeStage) -> Unit
 ) {
     private val watched = WeakHashMap<View, Boolean>()
 
+    @DoNotInline
     fun window(window: Window) {
         if (window.context.packageName != packageName || Looper.myLooper() != Looper.getMainLooper()) return
         val p = window.attributes
@@ -37,6 +34,7 @@ internal class HostWindowBlur(
         }
     }
 
+    @DoNotInline
     fun popup(popup: PopupWindow, anchor: View) {
         if (!popup.isShowing || !popup.isFocusable || !popup.isTouchable) return
         if (anchor.context.packageName != packageName || Looper.myLooper() != Looper.getMainLooper()) return
@@ -51,6 +49,7 @@ internal class HostWindowBlur(
         }
     }
 
+    @DoNotInline
     private fun bind(
         root: View,
         manager: WindowManager,
@@ -119,6 +118,25 @@ internal class HostWindowBlur(
     private fun eligible(params: LayoutParams): Boolean =
         params.type in LayoutParams.FIRST_APPLICATION_WINDOW..LayoutParams.LAST_SUB_WINDOW &&
             params.flags and LayoutParams.FLAG_SECURE == 0
+
+    private companion object {
+        @RequiresApi(31)
+        @DoNotInline
+        fun defaultObserveSystemBlur(
+            view: View,
+            manager: WindowManager,
+            listener: Consumer<Boolean>
+        ): () -> Unit {
+            manager.addCrossWindowBlurEnabledListener(view.context.mainExecutor, listener)
+            return { unregisterSystemBlur(manager, listener) }
+        }
+
+        @RequiresApi(31)
+        @DoNotInline
+        fun unregisterSystemBlur(manager: WindowManager, listener: Consumer<Boolean>) {
+            manager.removeCrossWindowBlurEnabledListener(listener)
+        }
+    }
 }
 
 /** Copies only on a change and relinquishes ownership if the host replaces our request. */
@@ -128,9 +146,11 @@ internal class HostWindowBlurRequest(private val radius: Int) {
     private var hostTookOver = false
     val ownsRequest: Boolean get() = previousRadius != null
 
+    @DoNotInline
     fun matchesRequest(params: LayoutParams): Boolean =
         params.flags and LayoutParams.FLAG_BLUR_BEHIND != 0 && params.blurBehindRadius == radius
 
+    @DoNotInline
     fun update(current: LayoutParams, enabled: Boolean): LayoutParams? {
         val previous = previousRadius
         if (previous != null && !matchesRequest(current)) {

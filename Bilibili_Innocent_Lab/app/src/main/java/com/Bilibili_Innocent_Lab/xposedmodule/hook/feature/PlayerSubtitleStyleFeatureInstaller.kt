@@ -37,13 +37,35 @@ internal class PlayerSubtitleStyleFeatureInstaller(
             ?: return FeatureInstallResult.Skipped("missing-subtitle-widget")
         val getView = KavaMemberLookup.methodOrNull(widget, "getView")?.takeIf { it.returnType == classOf<View>() }
             ?: return FeatureInstallResult.Skipped("missing-subtitle-widget-view")
-        val runtime = runCatching {
-            ZipFile(checkNotNull(moduleApk)).use { zip ->
-                zip.getInputStream(checkNotNull(zip.getEntry("assets/subtitle/style-runtime.js"))).use { it.boundedBytes(16_000) }
-                    .toString(Charsets.UTF_8)
+        val apk = moduleApk ?: return FeatureInstallResult.Skipped("missing-subtitle-adapter")
+        val patcherState = java.util.concurrent.atomic.AtomicReference<Any?>(null)
+        val patcherLock = Any()
+        fun resolvePatcher(): SubtitlePackagePatcher? {
+            when (val current = patcherState.get()) {
+                is SubtitlePackagePatcher -> return current
+                FAILED_PATCHER -> return null
             }
-        }.getOrNull() ?: return FeatureInstallResult.Skipped("missing-subtitle-adapter")
-        val patcher = SubtitlePackagePatcher(runtime)
+            return synchronized(patcherLock) {
+                when (val current = patcherState.get()) {
+                    is SubtitlePackagePatcher -> return@synchronized current
+                    FAILED_PATCHER -> return@synchronized null
+                }
+                val runtime = runCatching {
+                    ZipFile(apk).use { zip ->
+                        zip.getInputStream(checkNotNull(zip.getEntry("assets/subtitle/style-runtime.js")))
+                            .use { it.boundedBytes(16_000) }
+                            .toString(Charsets.UTF_8)
+                    }
+                }.getOrNull()
+                if (runtime == null) {
+                    patcherState.set(FAILED_PATCHER)
+                    environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.ERROR)
+                    null
+                } else {
+                    SubtitlePackagePatcher(runtime).also { patcherState.set(it) }
+                }
+            }
+        }
         val worker = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "BIL-SubtitleStyle").apply { isDaemon = true } }
         val bypass = ThreadLocal<Boolean>()
         val loaded = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -60,13 +82,19 @@ internal class PlayerSubtitleStyleFeatureInstaller(
                 if (!allowed(context, source)) return@before
                 val store = SubtitleStyleStore(context)
                 val output = File(context.cacheDir, "innocent_lab_subtitle/packages")
-                val replacement = patcher.cached(source, store.file) ?: if (Looper.myLooper() != Looper.getMainLooper()) {
-                    patcher.prepare(source, store.file, output)
+                val replacement = if (Looper.myLooper() != Looper.getMainLooper()) {
+                    val patcher = resolvePatcher() ?: return@before
+                    patcher.cached(source, store.file) ?: patcher.prepare(source, store.file, output)
                 } else {
-                    worker.execute(HostThreadGuard.runnable("player.subtitle.worker.load") {
-                        patcher.prepare(source, store.file, output)
-                    })
-                    null
+                    val readyPatcher = patcherState.get() as? SubtitlePackagePatcher
+                    readyPatcher?.cached(source, store.file) ?: run {
+                        if (patcherState.get() !== FAILED_PATCHER) {
+                            worker.execute(HostThreadGuard.runnable("player.subtitle.worker.load") {
+                                resolvePatcher()?.prepare(source, store.file, output)
+                            })
+                        }
+                        null
+                    }
                 }
                 if (replacement != null) {
                     setObjectExtra(ORIGINAL, source)
@@ -139,10 +167,12 @@ internal class PlayerSubtitleStyleFeatureInstaller(
         environment.postToMain?.invoke {
             val app = ReflectAccess.currentApplication() ?: return@invoke
             worker.execute(HostThreadGuard.runnable("player.subtitle.worker.save") {
-                val sources = listOf(File(app.cacheDir, "main_chronos_pkg/service_danmaku")) +
-                    File(app.cacheDir, "chronos_pkg").listFiles()?.filter(File::isFile).orEmpty().take(16)
-                val store = SubtitleStyleStore(app)
-                for (source in sources) patcher.prepare(source, store.file, File(app.cacheDir, "innocent_lab_subtitle/packages"))
+                resolvePatcher()?.let { patcher ->
+                    val sources = listOf(File(app.cacheDir, "main_chronos_pkg/service_danmaku")) +
+                        File(app.cacheDir, "chronos_pkg").listFiles()?.filter(File::isFile).orEmpty().take(16)
+                    val store = SubtitleStyleStore(app)
+                    for (source in sources) patcher.prepare(source, store.file, File(app.cacheDir, "innocent_lab_subtitle/packages"))
+                }
             })
         }
         environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.ADAPTED)
@@ -169,5 +199,6 @@ internal class PlayerSubtitleStyleFeatureInstaller(
         private const val ENTRY_TAG = "innocent-lab-subtitle-style"
         private const val MAX_TAG_CLASS_CACHE = 128
         private val MISSING_GET_TAG = Any()
+        private val FAILED_PATCHER = Any()
     }
 }

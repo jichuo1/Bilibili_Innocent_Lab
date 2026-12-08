@@ -8,6 +8,8 @@ import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.classOf
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isStatic
 import java.lang.reflect.Method
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /** Use the host's own disabled-stream path, which reports unsupported instead of queuing requests. */
 internal class IncognitoBroadcastConfig(
@@ -88,11 +90,23 @@ internal class IncognitoBroadcastConfig(
             if (engine != null && create != null) {
                 // Diagnostic only: do not change native handles or suppress callbacks. On the 38
                 // archived builds this overload's broadcast callers have one of these stack frames.
+                val stackChecks = AtomicInteger(0)
+                val lastNegativeCheckNs = AtomicLong(0L)
                 env.registrar.exact("incognito.broadcast.observe", engine, create.name, *create.parameterTypes) {
                     before {
-                        // 已记录过一次后直接返回，避免每次 RPC 创建都无条件分配 Throwable().stackTrace。
+                        // 命中一次或达到节流/预算上限后直接返回，避免每次普通 RPC 都分配 Throwable().stackTrace。
                         if ("incognito_broadcast_tunnel_attempt" in evidence) return@before
-                        val observed = runCatching { isBroadcastCall(stack(), names) }.getOrDefault(true)
+                        val total = stackChecks.get()
+                        if (total >= MAX_STACK_CHECKS) return@before
+                        val now = System.nanoTime()
+                        if (total >= UNTHROTTLED_STACK_CHECKS &&
+                            now - lastNegativeCheckNs.get() < STACK_CHECK_COOLDOWN_NS
+                        ) {
+                            return@before
+                        }
+                        if (stackChecks.incrementAndGet() > MAX_STACK_CHECKS) return@before
+                        lastNegativeCheckNs.set(now)
+                        val observed = runCatching { isBroadcastCall(stack(), names) }.getOrDefault(false)
                         if (observed && evidence.add("incognito_broadcast_tunnel_attempt")) {
                             runCatching { env.reportStatus("incognito_broadcast_tunnel_attempt", "observed") }
                             env.reportRuntimeEvidence("incognito_privacy", FeatureRuntimeStage.ERROR)
@@ -112,6 +126,9 @@ internal class IncognitoBroadcastConfig(
         private const val TUNNEL_CREATE_PREFIX = "kntr.base.moss.ignet.impl.stream.tunnel.Tunnel_androidKt\$createTunnel\$"
         private const val STREAM_PACKAGE = "kntr.base.moss.ignet.impl.stream."
         private val STREAM_METHODS = setOf("b", "a", "invokeSuspend")
+        internal const val UNTHROTTLED_STACK_CHECKS = 4
+        internal const val MAX_STACK_CHECKS = 32
+        internal const val STACK_CHECK_COOLDOWN_NS = 5_000_000_000L
 
         private val DISABLED = mapOf(
             "grpc_broadcast_enable" to "global",

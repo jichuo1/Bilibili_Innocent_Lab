@@ -424,6 +424,57 @@ class DexMeguvizQueriesTest {
         assertEquals(Reason.NO_MATCH, DexGraphResultPolicy.resolveOutcomeFailure(null, null, hasCandidates = false, bindFailures = 0))
         assertNull(DexGraphResultPolicy.resolveOutcomeFailure(null, null, hasCandidates = true, bindFailures = 1))
 
+        val mixedPlans = DexMeguvizQueries.graphPlans(DexAssistQuery.HOME_TAB_RESOURCE)
+        assertEquals(
+            listOf(mixedPlans[0]),
+            DexMeguvizAssistEngine.selectTier2Plans(mixedPlans, Reason.TOO_MANY_MATCHES, hasCandidates = false, isCrossDex = false)
+        )
+        assertTrue(
+            DexMeguvizAssistEngine.selectTier2Plans(mixedPlans, Reason.QUERY_FAILED, hasCandidates = false, isCrossDex = true).isEmpty()
+        )
+        assertEquals(
+            mixedPlans,
+            DexMeguvizAssistEngine.selectTier2Plans(mixedPlans, null, hasCandidates = true, isCrossDex = false)
+        )
+        assertTrue(
+            DexMeguvizAssistEngine.selectTier2Plans(listOf(mixedPlans[0]), null, hasCandidates = true, isCrossDex = false).isEmpty()
+        )
+
+        assertEquals(
+            Reason.TOO_MANY_MATCHES,
+            DexMeguvizAssistEngine.resolveTooManyMatchesFallbackFailure(hasCandidates = false, currentFailure = null, currentGraphFailure = null)
+        )
+        assertNull(
+            DexMeguvizAssistEngine.resolveTooManyMatchesFallbackFailure(hasCandidates = true, currentFailure = null, currentGraphFailure = null)
+        )
+        assertEquals(
+            Reason.QUERY_FAILED,
+            DexMeguvizAssistEngine.resolveTooManyMatchesFallbackFailure(hasCandidates = false, currentFailure = Reason.QUERY_FAILED, currentGraphFailure = null)
+        )
+
+        assertEquals(
+            Reason.QUERY_FAILED,
+            DexMeguvizAssistEngine.resolveDeferredTier2Failure(
+                hasRules = false, hasGraphPlans = true, isCrossDex = false, hasCandidates = false, currentFailure = null
+            )
+        )
+        assertEquals(
+            Reason.QUERY_FAILED,
+            DexMeguvizAssistEngine.resolveDeferredTier2Failure(
+                hasRules = true, hasGraphPlans = false, isCrossDex = true, hasCandidates = false, currentFailure = null
+            )
+        )
+        assertNull(
+            DexMeguvizAssistEngine.resolveDeferredTier2Failure(
+                hasRules = true, hasGraphPlans = false, isCrossDex = false, hasCandidates = false, currentFailure = null
+            )
+        )
+        assertNull(
+            DexMeguvizAssistEngine.resolveDeferredTier2Failure(
+                hasRules = false, hasGraphPlans = true, isCrossDex = false, hasCandidates = true, currentFailure = null
+            )
+        )
+
         val sampleQuery = GraphQuery(
             relation = GraphExpression.groupByOwner(
                 inputs = listOf(

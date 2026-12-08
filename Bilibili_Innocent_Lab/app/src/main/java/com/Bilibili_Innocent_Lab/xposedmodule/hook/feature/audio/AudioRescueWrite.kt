@@ -42,7 +42,7 @@ internal class AudioRescueWrite(private val processor: AudioRescueProcessor, pri
         val original = data as? ByteBuffer
         when (data) {
             is ByteArray -> {
-                if (encoding == 4 || offset > data.size - count || count % (bytesPerSample * processor.channelCount) != 0) return null
+                if (offset > data.size - count || count % (bytesPerSample * processor.channelCount) != 0) return null
                 sampleCount = count / bytesPerSample
                 input = acquireInput(sampleCount)
                 decodeByteArrayInto(data, offset, input, sampleCount)
@@ -246,6 +246,23 @@ internal class AudioRescueWrite(private val processor: AudioRescueProcessor, pri
             return
         }
         val littleEndian = ByteOrder.nativeOrder() == ByteOrder.LITTLE_ENDIAN
+        if (encoding == 4) {
+            var at = offset
+            for (i in 0 until size) {
+                val b0 = data[at].toInt() and 0xFF
+                val b1 = data[at + 1].toInt() and 0xFF
+                val b2 = data[at + 2].toInt() and 0xFF
+                val b3 = data[at + 3].toInt() and 0xFF
+                val bits = if (littleEndian) {
+                    b0 or (b1 shl 8) or (b2 shl 16) or (b3 shl 24)
+                } else {
+                    (b0 shl 24) or (b1 shl 16) or (b2 shl 8) or b3
+                }
+                target[i] = Float.fromBits(bits)
+                at += 4
+            }
+            return
+        }
         var at = offset
         for (i in 0 until size) {
             val sampleBits = if (littleEndian) {

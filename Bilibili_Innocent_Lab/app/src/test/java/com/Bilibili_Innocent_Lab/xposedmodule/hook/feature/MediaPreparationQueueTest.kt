@@ -87,4 +87,20 @@ class MediaPreparationQueueTest {
         tasks.removeFirst().run()
         assertTrue(tasks.isEmpty())
     }
+
+    @Test
+    fun resubmittingCancelledSameProviderWithoutDemandClearsCancellation() {
+        val provider = Any()
+        queue.submit(provider, demanded = false) { shouldKeep ->
+            queue.cancelOptional()
+            // Re-submit same provider with demanded=false before worker checks cancellationObserved.
+            queue.submit(provider, demanded = false) { error("should reuse running work") }
+            assertTrue(shouldKeep())
+            // Non-demanded flag is preserved so a subsequent cancelOptional cancels again.
+            queue.cancelOptional()
+            assertFalse(shouldKeep())
+        }
+        tasks.removeFirst().run()
+        assertTrue(tasks.isEmpty())
+    }
 }

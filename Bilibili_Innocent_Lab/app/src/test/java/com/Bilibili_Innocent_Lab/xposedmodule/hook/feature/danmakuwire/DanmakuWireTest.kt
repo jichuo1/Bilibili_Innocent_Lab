@@ -344,4 +344,108 @@ class DanmakuWireTest {
         assertNotSame(root, rewrittenMsg)
         assertEquals(listOf("keep"), rewrittenMsg.getRepliesList().map { it.id })
     }
+
+    class PlainNoColorfulElem(
+        private val weight: Int = 0,
+        private val content: String = "",
+        private val color: Int = 0
+    ) {
+        fun getWeight(): Int = weight
+        fun getContent(): String = content
+        fun getColor(): Int = color
+        fun toByteArray(): ByteArray = DanmakuWire.ByteArrayOutput().apply {
+            if (weight != 0) writeVarintField(this, 8, weight.toLong())
+            if (content.isNotEmpty()) writeBytesField(this, 10, content.toByteArray(Charsets.UTF_8))
+            if (color != 0) writeVarintField(this, 6, color.toLong())
+        }.toByteArray()
+
+        class Builder(src: PlainNoColorfulElem) {
+            private var w = src.weight
+            private var c = src.content
+            private var rgb = src.color
+            fun setWeight(v: Int): Builder { w = v; return this }
+            fun setContent(v: String): Builder { c = v; return this }
+            fun setColor(v: Int): Builder { rgb = v; return this }
+            fun build() = PlainNoColorfulElem(w, c, rgb)
+        }
+
+        companion object {
+            private val DEFAULT = PlainNoColorfulElem()
+            @JvmStatic fun getDefaultInstance() = DEFAULT
+            @JvmStatic fun newBuilder(src: PlainNoColorfulElem) = Builder(src)
+        }
+    }
+
+    class PlainNoColorfulReply(val elems: List<PlainNoColorfulElem> = emptyList()) {
+        fun getElemsList(): List<PlainNoColorfulElem> = elems
+        fun toByteArray(): ByteArray = DanmakuWire.ByteArrayOutput().apply {
+            for (e in elems) writeBytesField(this, 1, e.toByteArray())
+        }.toByteArray()
+
+        class Builder(src: PlainNoColorfulReply) {
+            private var items = src.elems.toList()
+            fun clearElems(): Builder { items = emptyList(); return this }
+            fun addAllElems(list: Iterable<*>): Builder {
+                items = list.filterIsInstance<PlainNoColorfulElem>()
+                return this
+            }
+            fun build() = PlainNoColorfulReply(items)
+        }
+
+        companion object {
+            private val DEFAULT = PlainNoColorfulReply()
+            @JvmStatic fun getDefaultInstance() = DEFAULT
+            @JvmStatic fun newBuilder(src: PlainNoColorfulReply) = Builder(src)
+            @JvmStatic fun parseFrom(bytes: ByteArray): PlainNoColorfulReply {
+                val out = ArrayList<PlainNoColorfulElem>()
+                var i = 0
+                while (i < bytes.size) {
+                    val tag = bytes[i++].toInt() and 0xFF
+                    if (tag ushr 3 == 1 && (tag and 7) == 2) {
+                        var len = 0
+                        var shift = 0
+                        while (true) {
+                            val b = bytes[i++].toInt() and 0xFF
+                            len = len or ((b and 0x7F) shl shift)
+                            if ((b and 0x80) == 0) break
+                            shift += 7
+                        }
+                        i += len
+                        out += PlainNoColorfulElem()
+                    } else {
+                        break
+                    }
+                }
+                return PlainNoColorfulReply(out)
+            }
+        }
+    }
+
+    @Test
+    fun danmakuWirePlanWithoutColorfulDecouplesWeightContentAndScansRgbColor() {
+        val plan = requireNotNull(
+            DanmakuWirePlan.resolve(
+                replyClass = PlainNoColorfulReply::class.java,
+                elemClass = PlainNoColorfulElem::class.java,
+                colorfulClass = null,
+                replyBuilder = ProtobufBuilderPlan.resolve(PlainNoColorfulReply::class.java)!!,
+                elemBuilder = ProtobufBuilderPlan.resolve(PlainNoColorfulElem::class.java)!!,
+                vipValue = 60001,
+                listCountOf = { parsed -> (parsed as PlainNoColorfulReply).elems.size },
+                logError = { _, _ -> },
+                requireColorful = false
+            )
+        )
+        assertFalse(plan.supportsColorful)
+        assertTrue(plan.supportsWeight)
+        assertTrue(plan.supportsContent)
+        assertEquals(6, plan.elemColorField)
+
+        val replyBytes = PlainNoColorfulReply(
+            listOf(PlainNoColorfulElem(8, "hi", 0x112233), PlainNoColorfulElem(9, "no-color", 0))
+        ).toByteArray()
+        assertArrayEquals(intArrayOf(0x112233, 0), DanmakuWire.scanElemVarintField(replyBytes, 1, 6, 2))
+        assertNull(DanmakuWire.scanElemVarintField(replyBytes, 1, 6, 1))
+        assertNull(DanmakuWire.scanElemVarintField(replyBytes, 0, 6, 2))
+    }
 }

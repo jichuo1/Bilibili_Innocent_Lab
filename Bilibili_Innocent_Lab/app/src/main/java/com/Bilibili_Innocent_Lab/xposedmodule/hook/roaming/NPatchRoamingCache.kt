@@ -101,7 +101,7 @@ internal object NPatchRoamingCache {
         if (claimed.get() || !observing) {
             handleRef.getAndSet(null)?.unhook()
         }
-        main.postDelayed({
+        main.postDelayed(HostThreadGuard.runnable("roaming.timeout") {
             if (claimed.compareAndSet(false, true)) {
                 observing = false
                 runCatching { handleRef.getAndSet(null)?.unhook() }
@@ -144,7 +144,7 @@ internal object NPatchRoamingCache {
     fun afterApplicationCreated(context: Context) {
         if (!enabled || !started.get() || !capturing.compareAndSet(false, true)) return
         val app = context.applicationContext ?: context
-        main.post {
+        main.post(HostThreadGuard.runnable("roaming.schedule") {
             Thread(HostThreadGuard.runnable("roaming.capture") {
                 val store = RoamingCacheStore(app.cacheDir)
                 val file = File(app.cacheDir, RoamingCompatHook.HOOK_INFO_FILE_NAME)
@@ -171,6 +171,6 @@ internal object NPatchRoamingCache {
                 }
                 if (enabled && status != RoamingCacheStatus.UNAVAILABLE) status = RoamingCacheStatus.FAILED
             }, "BIL-RoamingCache").apply { isDaemon = true; start() }
-        }
+        })
     }
 }

@@ -87,103 +87,153 @@ internal class FollowFeedFeatureInstaller(private val enabled: Boolean, points: 
             if (failed.compareAndSet(false, true)) environment.logError("follow_feed_error",
                 "[BIL] 关注页样式安全跳过异常边界: ${it.javaClass.simpleName}")
         })
+        val active = AtomicBoolean(false)
+        var hookCount = 0
         fun registerPage(type: Class<*>, key: String, personalFeed: Boolean) {
             val pageView = inheritedMethod(type, "getView")
             val visibleHint = if (personalFeed) inheritedMethod(type, "getUserVisibleHint") else null
             environment.registrar.exact("$key.create", type, "onViewCreated", View::class.java, Bundle::class.java) {
                 after {
-                    if (hasThrowable) return@after
+                    if (!active.get() || hasThrowable) return@after
                     val root = argOrNull(0) as? View ?: return@after
                     val target = instance
                     root.post(HostThreadGuard.runnable("follow_feed.view_created.post") {
-                        if (root.isAttachedToWindow) {
+                        if (active.get() && root.isAttachedToWindow) {
                             controller.attach(root, personalFeed)
                             if (visibleHint != null) controller.visibility(root, visibleHint.invoke(target) == true)
                         }
                     })
                 }
             }
+            hookCount++
             environment.registrar.exact("$key.destroy", type, "onDestroyView") {
-                before { (instance?.let { pageView.invoke(it) } as? View)?.let(controller::close) }
+                before {
+                    if (!active.get()) return@before
+                    (instance?.let { pageView.invoke(it) } as? View)?.let(controller::close)
+                }
             }
+            hookCount++
             for (event in listOf("onPause", "onResume")) {
                 val method = inheritedMethod(type, event)
+                if (isBaseFrameworkFragment(method.declaringClass)) continue
                 environment.registrar.exact("$key.$event", method.declaringClass, event) {
                     after {
+                        if (!active.get()) return@after
                         val target = instance?.takeIf { type.isInstance(it) } ?: return@after
                         val root = pageView.invoke(target) as? View ?: return@after
                         if (event == "onPause") controller.pause(root) else controller.resume(root, personalFeed)
                     }
                 }
+                hookCount++
             }
-            if (personalFeed) environment.registrar.exact("$key.visibility", type,
-                "setUserVisibleCompat", Boolean::class.javaPrimitiveType!!) {
+            if (personalFeed) {
+                environment.registrar.exact("$key.visibility", type,
+                    "setUserVisibleCompat", Boolean::class.javaPrimitiveType!!) {
+                    after {
+                        if (!active.get()) return@after
+                        val root = instance?.let { pageView.invoke(it) } as? View ?: return@after
+                        controller.visibility(root, argOrNull(0) == true)
+                    }
+                }
+                hookCount++
+            }
+        }
+        try {
+            registerPage(fragment, "follow_feed", personalFeed = false)
+            if (personalSupported) {
+                // 视频与全部动态都使用这个 Fragment；仅接入已审阅的 RelativeLayout 列表。
+                registerPage(requireNotNull(personalFragment), "follow_feed.personal", personalFeed = true)
+                val separator = requireNotNull(separatorDraw)
+                environment.registrar.exact("follow_feed.personal.separator", separator.declaringClass,
+                    separator.name, *separator.parameterTypes) {
+                    before {
+                        if (!active.get()) return@before
+                        val list = argOrNull(1) as? ViewGroup ?: return@before
+                        if (controller.replacesPersonalSeparators(list)) result = null
+                    }
+                }
+                hookCount++
+            }
+            if (headerPadding != null) {
+                environment.registrar.exact("follow_feed.header_padding", fragment,
+                    headerPadding.name, *headerPadding.parameterTypes) {
+                    before {
+                        if (!active.get()) return@before
+                        val root = instance?.let { getView.invoke(it) } as? View ?: return@before
+                        val requested = argOrNull(0) as? Int ?: return@before
+                        args[0] = controller.headerPadding(root, requested)
+                    }
+                }
+                hookCount++
+            }
+            environment.registrar.exact("follow_feed.bind", adapter, "bindViewHolder", holder, Int::class.javaPrimitiveType!!) {
                 after {
-                    val root = instance?.let { pageView.invoke(it) } as? View ?: return@after
-                    controller.visibility(root, argOrNull(0) == true)
+                    if (!active.get() || hasThrowable) return@after
+                    val bound = argOrNull(0) ?: return@after
+                    val root = itemView.get(bound) as? View ?: return@after
+                    controller.bind(root, bound, argOrNull(1) as? Int ?: return@after)
+                    host.unavailableReason?.let { reason ->
+                        reportModelSkip(environment, reportedModelSkips, reason)
+                    }
                 }
             }
-        }
-        registerPage(fragment, "follow_feed", personalFeed = false)
-        if (personalSupported) {
-            // 视频与全部动态都使用这个 Fragment；仅接入已审阅的 RelativeLayout 列表。
-            registerPage(requireNotNull(personalFragment), "follow_feed.personal", personalFeed = true)
-            val separator = requireNotNull(separatorDraw)
-            environment.registrar.exact("follow_feed.personal.separator", separator.declaringClass,
-                separator.name, *separator.parameterTypes) {
+            hookCount++
+            environment.registrar.exact("follow_feed.insets", recycler, "getItemDecorInsetsForChild", View::class.java) {
+                after {
+                    if (!active.get()) return@after
+                    val root = argOrNull(0) as? View ?: return@after
+                    val rect = result as? android.graphics.Rect ?: return@after
+                    controller.insets(root, rect)
+                }
+            }
+            hookCount++
+            environment.registrar.exact("follow_feed.child_attach", recycler, "dispatchChildAttached", View::class.java) {
+                after {
+                    if (!active.get()) return@after
+                    (argOrNull(0) as? View)?.let(controller::childAttached)
+                }
+            }
+            hookCount++
+            environment.registrar.exact("follow_feed.module_background", painter, paint.name, *paint.parameterTypes) {
                 before {
+                    if (!active.get()) return@before
+                    val decorator = instance ?: return@before
+                    if (!adapted.homeDecoration.isInstance(decorator) &&
+                        adapted.personalDecoration?.isInstance(decorator) != true) return@before
                     val list = argOrNull(1) as? ViewGroup ?: return@before
-                    if (controller.replacesPersonalSeparators(list)) result = null
+                    val row = argOrNull(2) as? View ?: return@before
+                    if (controller.replacesModuleBackground(list, row)) result = null
                 }
             }
-        }
-        if (headerPadding != null) environment.registrar.exact("follow_feed.header_padding", fragment,
-            headerPadding.name, *headerPadding.parameterTypes) {
-            before {
-                val root = instance?.let { getView.invoke(it) } as? View ?: return@before
-                val requested = argOrNull(0) as? Int ?: return@before
-                args[0] = controller.headerPadding(root, requested)
-            }
-        }
-        environment.registrar.exact("follow_feed.bind", adapter, "bindViewHolder", holder, Int::class.javaPrimitiveType!!) {
-            after {
-                if (hasThrowable) return@after
-                val bound = argOrNull(0) ?: return@after
-                val root = itemView.get(bound) as? View ?: return@after
-                controller.bind(root, bound, argOrNull(1) as? Int ?: return@after)
-                host.unavailableReason?.let { reason ->
-                    reportModelSkip(environment, reportedModelSkips, reason)
-                }
-            }
-        }
-        environment.registrar.exact("follow_feed.insets", recycler, "getItemDecorInsetsForChild", View::class.java) {
-            after {
-                val root = argOrNull(0) as? View ?: return@after
-                val rect = result as? android.graphics.Rect ?: return@after
-                controller.insets(root, rect)
-            }
-        }
-        environment.registrar.exact("follow_feed.child_attach", recycler, "dispatchChildAttached", View::class.java) {
-            after { (argOrNull(0) as? View)?.let(controller::childAttached) }
-        }
-        environment.registrar.exact("follow_feed.module_background", painter, paint.name, *paint.parameterTypes) {
-            before {
-                val decorator = instance ?: return@before
-                if (!adapted.homeDecoration.isInstance(decorator) &&
-                    adapted.personalDecoration?.isInstance(decorator) != true) return@before
-                val list = argOrNull(1) as? ViewGroup ?: return@before
-                val row = argOrNull(2) as? View ?: return@before
-                if (controller.replacesModuleBackground(list, row)) result = null
-            }
+            hookCount++
+        } catch (failure: Throwable) {
+            active.set(false)
+            environment.logError(
+                "follow_feed_register_failed",
+                "[BIL] 关注页 Hook 注册失败: ${failure.javaClass.simpleName}"
+            )
+            throw failure
         }
         val pool = KavaMemberLookup.classOrNull(loader, "androidx.recyclerview.widget.RecyclerView\$Recycler")
         if (pool != null && KavaMemberLookup.methodOrNull(pool, "recycleViewHolderInternal", holder) != null) {
-            environment.registrar.exact("follow_feed.recycle", pool, "recycleViewHolderInternal", holder) {
-                before { argOrNull(0)?.let { itemView.get(it) as? View }?.let(controller::recycle) }
+            runCatching {
+                environment.registrar.exact("follow_feed.recycle", pool, "recycleViewHolderInternal", holder) {
+                    before {
+                        if (!active.get()) return@before
+                        argOrNull(0)?.let { itemView.get(it) as? View }?.let(controller::recycle)
+                    }
+                }
+                hookCount++
+            }.onFailure { failure ->
+                environment.logError(
+                    "follow_feed_recycle_failed",
+                    "[BIL] 关注页复用池 Hook 注册失败: ${failure.javaClass.simpleName}"
+                )
             }
         }
+        active.set(true)
         environment.logInfo("follow_feed_installed", "[BIL] 关注页凝光接入完成（卡片=${material.value}，状态栏按需融合，UP 主页=$personalSupported，正文内视频=${host.embeddedVideoSupported}）")
-        return FeatureInstallResult.Installed((if (headerPadding == null) 9 else 10) + if (personalSupported) 6 else 0,
+        return FeatureInstallResult.Installed(hookCount,
             complete = host.embeddedVideoSupported && headerPadding != null &&
                 (!personalExpected || personalSupported)).also { result ->
             installed = true
@@ -192,6 +242,10 @@ internal class FollowFeedFeatureInstaller(private val enabled: Boolean, points: 
     }
 
     companion object {
+        private fun isBaseFrameworkFragment(owner: Class<*>): Boolean {
+            val name = owner.name
+            return name.startsWith("androidx.fragment.app.") || name == "android.app.Fragment"
+        }
         /** 关键边界缺失时照旧抛出，由安装框架记为失败，不降级成静默跳过。 */
         private fun declaredMethod(owner: Class<*>, name: String, vararg parameters: Class<*>): Method =
             KavaMemberLookup.methodOrNull(owner, name, *parameters) ?: throw NoSuchMethodException("${owner.name}.$name")

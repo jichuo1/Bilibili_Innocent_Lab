@@ -73,6 +73,54 @@ class PlayerBufferFeatureInstallerTest {
         assertEquals(0L, source["cache_file_close"])
     }
 
+    fun `failed disk probe expires after shorter retry window while valid budget persists`() {
+        var now = 1_000L
+        var available = -1L
+        var measuredDirs = mutableListOf<String>()
+        val pending = ArrayDeque<() -> Unit>()
+        val budget = PlayerBufferDiskBudget(
+            configuredBytes = 256L * PlayerBufferConfig.MIB,
+            schedule = { task ->
+                pending.addLast(task)
+                true
+            },
+            availableBytes = { dir ->
+                measuredDirs += dir
+                available
+            },
+            nowMs = { now }
+        )
+        val probePath = "/data/user/0/tv.danmaku.bili/cache/.bil_buffer_space"
+        budget.request(probePath)
+        assertEquals(1, pending.size)
+        pending.removeFirst().invoke()
+        assertNull(budget.available(probePath))
+
+        // Within MAX_FAILURE_SAMPLE_AGE_MS (2000ms), failed sample throttles immediate re-probe.
+        now = 2_500L
+        budget.request(probePath)
+        assertEquals(0, pending.size)
+
+        // After 2000ms retry window expires, failed sample allows re-probe and recovers cleanly.
+        now = 3_100L
+        available = 1024L * PlayerBufferConfig.MIB
+        budget.request(probePath)
+        assertEquals(1, pending.size)
+        pending.removeFirst().invoke()
+        val computed = budget.available(probePath)
+        assertEquals(256L * PlayerBufferConfig.MIB, computed)
+
+        // Valid sample remains valid inside 30s window and expires after 30_000ms.
+        now = 20_000L
+        assertEquals(256L * PlayerBufferConfig.MIB, budget.available(probePath))
+        now = 33_200L
+        assertNull(budget.available(probePath))
+        assertEquals(
+            listOf("/data/user/0/tv.danmaku.bili/cache", "/data/user/0/tv.danmaku.bili/cache"),
+            measuredDirs.map { it.replace('\\', '/') }
+        )
+    }
+
     @org.junit.Test
     fun verifyAllCases() {
         fun runIsolated(block: (PlayerBufferFeatureInstallerTest) -> Unit) {
@@ -85,5 +133,6 @@ class PlayerBufferFeatureInstallerTest {
         runIsolated { s -> s.`native categories and units cannot overwrite codec or protocol metadata`() }
         runIsolated { s -> s.`unknown value types oversized consumer options and already bounded queues stay untouched`() }
         runIsolated { s -> s.`whole disk options require the original host private cache path and enabled cache`() }
+        runIsolated { s -> s.`failed disk probe expires after shorter retry window while valid budget persists`() }
     }
 }

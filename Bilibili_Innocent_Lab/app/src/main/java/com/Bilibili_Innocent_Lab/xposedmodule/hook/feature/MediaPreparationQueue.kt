@@ -23,9 +23,9 @@ internal class MediaPreparationQueue<T>(
             // A -> B -> A needs a new A run: the first A may have already given way to B.
             val latest = pending ?: running
             if (latest != null && latest.provider === provider && !latest.cancellationObserved) {
+                latest.cancelled = false
                 if (demanded) {
                     latest.demanded = true
-                    latest.cancelled = false
                 }
                 return
             }

@@ -220,14 +220,20 @@ internal object SystemEnvironmentResult {
         }
 
         var mapsReplacement: String? = null
+        var unknownMapsShape = false
         if ("maps" in map) {
-            val mapsRaw = map["maps"] as? String ?: return null
-            if (mapsRaw == "xposed" || mapsRaw == "substrate") mapsReplacement = ""
+            val mapsRaw = map["maps"]
+            if (mapsRaw is String) {
+                if (mapsRaw == "xposed" || mapsRaw == "substrate") mapsReplacement = ""
+            } else {
+                unknownMapsShape = true
+            }
         }
 
         if (rootReplacement == null && isRootReplacement == null &&
             axposedReplacement == null && mapsReplacement == null
         ) {
+            if (unknownMapsShape) return null
             return Sanitized(map as Map<Any?, Any?>, applied = false)
         }
 

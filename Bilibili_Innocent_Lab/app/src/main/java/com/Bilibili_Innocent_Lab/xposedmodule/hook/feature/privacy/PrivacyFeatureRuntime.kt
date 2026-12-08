@@ -69,7 +69,11 @@ internal class PrivacyFeatureRuntime(
             val kmpPrepared = KmpMossBoundary.prepare(env, session, { ready.get() }, kmpGrpcWireRef.get())
             // KMP HTTP bypasses the OkHttp and moss boundaries. Broadcast uses the host's
             // disabled-stream configuration when the relevant adapters can be located.
-            val ignetApply = IgnetHttpBoundary(session, cachedRequest = privacyIgnetRef.get()) { ready.get() }.prepare(env)
+            val ignetApply = IgnetHttpBoundary(
+                session,
+                cachedRequest = privacyIgnetRef.get(),
+                allowGuestLocalRead = guestIgnetReadAllowed
+            ) { ready.get() }.prepare(env)
             if (broadcastMissing || networkApply == null || accountApply == null || kmpPrepared == null || ignetApply == null) {
                 incognitoRetryPending = !adaptedRetryConsumed.get() && (kmpPrepared == null || ignetApply == null || accountApply == null)
                 env.reportRuntimeEvidence("incognito_privacy", FeatureRuntimeStage.ADAPTED)
@@ -169,6 +173,8 @@ internal class PrivacyFeatureRuntime(
                 ignetAnswer,
                 cachedRequest = privacyIgnetRef.get()
             )
+            activeGuestCheck = guest
+            activeGuestIgnet = ignetResponses
             val ignetHooks = ignetResponses.install(env)
             val hostDialog = GuestHostFavoriteDialog {
                 libraryHostHooks.localListsInstalled &&
@@ -286,27 +292,30 @@ internal class PrivacyFeatureRuntime(
             }
         }
         val ignetPoint = privacyIgnetRef.get()
-        val ignetAnswer = deferredGuestIgnetAnswer
-        if (ignetResponses != null && !ignetResponses.writeHookInstalled && ignetPoint != null && ignetAnswer != null) {
-            runCatching {
-                GuestIgnetLibraryResponses(
-                    guest,
-                    ignetAnswer,
-                    cachedRequest = ignetPoint
-                ).install(environment)
-            }
+        if (ignetResponses != null && !ignetResponses.writeHookInstalled && ignetPoint != null) {
+            runCatching { ignetResponses.retryWithCached(environment, ignetPoint) }
         }
     }
 
     private var activeSession: IncognitoSession? = null
     private var activeIdentityBus: IncognitoIdentityBus? = null
     private var kmpBoundary: KmpMossBoundary? = null
+    @Volatile private var activeGuestCheck: (() -> Boolean)? = null
+    @Volatile private var activeGuestIgnet: GuestIgnetLibraryResponses? = null
     @Volatile private var deferredGuestHost: PrivacyHostAccess? = null
     @Volatile private var deferredGuestCheck: (() -> Boolean)? = null
     @Volatile private var deferredGuestPlayback: GuestPlaybackHooks? = null
     @Volatile private var deferredGuestHistory: GuestNativeHistoryHooks? = null
     @Volatile private var deferredGuestIgnetAnswer: ((String, Map<String, String>) -> String?)? = null
     @Volatile private var deferredGuestIgnet: GuestIgnetLibraryResponses? = null
+
+    private val guestIgnetReadAllowed: (String, String) -> Boolean = { method, url ->
+        val responses = activeGuestIgnet
+        val isGuest = activeGuestCheck
+        responses != null && responses.readHooksInstalled && isGuest != null &&
+            runCatching { isGuest() }.getOrDefault(false) &&
+            GuestIgnetLibraryResponses.listRead(method, url) != null
+    }
 
     private fun installMineOverlayGuard(env: HookEnvironment, guest: () -> Boolean): Int {
         val fragment = Lookup.classOrNull(env.classLoader, "tv.danmaku.bili.ui.main2.mine.HomeUserCenterFragment")

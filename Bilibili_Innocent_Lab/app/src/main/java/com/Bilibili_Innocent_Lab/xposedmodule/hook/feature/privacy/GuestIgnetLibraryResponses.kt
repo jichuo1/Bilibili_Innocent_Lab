@@ -44,7 +44,7 @@ internal class GuestIgnetLibraryResponses(
     private val requestClass: String = REQUEST,
     private val responseClass: String = RESPONSE,
     private val drainTimeoutMs: Long = DRAIN_TIMEOUT_MS,
-    private val cachedRequest: VersionAdapter.HookPoint? = null
+    cachedRequest: VersionAdapter.HookPoint? = null
 ) {
     /** A replaced body; read by the engine's single reader coroutine, guarded anyway. */
     private class Body(val bytes: ByteArray) {
@@ -94,13 +94,34 @@ internal class GuestIgnetLibraryResponses(
         }
     }
 
+    @Volatile
+    private var activeCachedRequest: VersionAdapter.HookPoint? = cachedRequest
+    @Volatile
     var writeHookInstalled: Boolean = false
         private set
+    @Volatile
+    var readHooksInstalled: Boolean = false
+        private set
+
+    // Weak: a response the host drops is never kept alive here.
+    private val bodies: MutableMap<Any, Body> = Collections.synchronizedMap(WeakHashMap())
+    // Writes turned into a harmless read at build(), keyed by the built request.
+    private val writes: MutableMap<Any, PendingWrite> = Collections.synchronizedMap(WeakHashMap())
+    private val answered = AtomicBoolean(false)
+    private val failed = AtomicBoolean(false)
+    private val wrote = AtomicBoolean(false)
+
+    fun retryWithCached(env: HookEnvironment, cachedRequest: VersionAdapter.HookPoint?): Int {
+        activeCachedRequest = cachedRequest
+        return install(env)
+    }
 
     fun install(env: HookEnvironment): Int = runCatching {
+        if (writeHookInstalled && readHooksInstalled) return@runCatching 0
         val loader = requireNotNull(env.classLoader)
+        val cached = activeCachedRequest
         val igMembers = if (requestClass == REQUEST && responseClass == RESPONSE) {
-            PrivacyChannelAdapter.resolveIgHttpRequest(loader, cachedRequest)
+            PrivacyChannelAdapter.resolveIgHttpRequest(loader, cached)
         } else null
         val request = if (requestClass == REQUEST && responseClass == RESPONSE) {
             igMembers?.request
@@ -131,15 +152,8 @@ internal class GuestIgnetLibraryResponses(
             env.reportStatus("guest_ignet_library", "absent")
             return@runCatching 0
         }
-        // Weak: a response the host drops is never kept alive here.
-        val bodies: MutableMap<Any, Body> = Collections.synchronizedMap(WeakHashMap())
-        // Writes turned into a harmless read at build(), keyed by the built request.
-        val writes: MutableMap<Any, PendingWrite> = Collections.synchronizedMap(WeakHashMap())
-        val answered = AtomicBoolean(false)
-        val failed = AtomicBoolean(false)
-        val wrote = AtomicBoolean(false)
         fun bodyOf(target: Any?): Body? = if (target == null || bodies.isEmpty()) null else bodies[target]
-        var hooks = 5
+        var hooks = 0
 
         val builder = igMembers?.builder ?: PrivacyStructuralResolver.type(loader, "$requestClass\$Builder")
         val build = igMembers?.build ?: builder?.let { PrivacyStructuralResolver.method(it, "build") }?.takeIf { it.returnType == request }
@@ -151,80 +165,87 @@ internal class GuestIgnetLibraryResponses(
         val streamField = igMembers?.streamField ?: builder?.let { Lookup.fieldOrNull(it, "mStreamDataProvider") }
         val produce = igMembers?.produce ?: streamField?.type?.let { PrivacyStructuralResolver.method(it, "onProduceData", Int::class.javaPrimitiveType!!) }
             ?.takeIf { it.returnType == ByteArray::class.java }
-        if (builder != null && build != null && toGet != null && setUrl != null && urlField != null && methodField != null &&
-            bodyField != null && streamField != null && produce != null) {
-            env.registrar.exact("guest.ignet.library.write", builder, build.name) {
-                before {
-                    if (!runCatching { isGuest() }.getOrDefault(false)) return@before
-                    val target = instance ?: return@before
-                    runCatching {
-                        val body = bodyField.get(target) as ByteArray?
-                        val write = listWrite(methodField.get(target) as? String, urlField.get(target) as? String, body) ?: return@runCatching
-                        val stream = if (body == null) streamField.get(target) else null
-                        // The URL and body are copied into native memory by the constructor: this is the last point to stop the
-                        // write. With the provider detached, native code never reads the form; it is drained after the read.
-                        setUrl.invoke(target, HARMLESS_READ)
-                        streamField.set(target, null)
-                        toGet.invoke(target)
-                        setObjectExtra(WRITE, PendingWrite(write.first, write.second, stream?.let { s -> { size: Int -> produce.invoke(s, size) as ByteArray? } }, drainTimeoutMs))
-                    }.onFailure { env.logError("guest_ignet_library_write", "[BIL] Local list write not prepared: ${it.javaClass.simpleName}") }
+        if (!writeHookInstalled) {
+            if (builder != null && build != null && toGet != null && setUrl != null && urlField != null && methodField != null &&
+                bodyField != null && streamField != null && produce != null) {
+                env.registrar.exact("guest.ignet.library.write", builder, build.name) {
+                    before {
+                        if (!runCatching { isGuest() }.getOrDefault(false)) return@before
+                        val target = instance ?: return@before
+                        runCatching {
+                            val body = bodyField.get(target) as ByteArray?
+                            val write = listWrite(methodField.get(target) as? String, urlField.get(target) as? String, body) ?: return@runCatching
+                            val stream = if (body == null) streamField.get(target) else null
+                            // The URL and body are copied into native memory by the constructor: this is the last point to stop the
+                            // write. With the provider detached, native code never reads the form; it is drained after the read.
+                            setUrl.invoke(target, HARMLESS_READ)
+                            bodyField.set(target, null)
+                            streamField.set(target, null)
+                            toGet.invoke(target)
+                            setObjectExtra(WRITE, PendingWrite(write.first, write.second, stream?.let { s -> { size: Int -> produce.invoke(s, size) as ByteArray? } }, drainTimeoutMs))
+                        }.onFailure { env.logError("guest_ignet_library_write", "[BIL] Local list write not prepared: ${it.javaClass.simpleName}") }
+                    }
+                    after {
+                        val write = getObjectExtra(WRITE) as? PendingWrite ?: return@after
+                        if (!hasThrowable) result?.let { writes[it] = write }
+                    }
                 }
-                after {
-                    val write = getObjectExtra(WRITE) as? PendingWrite ?: return@after
-                    if (!hasThrowable) result?.let { writes[it] = write }
-                }
+                writeHookInstalled = true
+                hooks++
+            } else {
+                env.reportStatus("guest_ignet_library_write", "absent")
             }
-            writeHookInstalled = true
-            hooks++
-        } else {
-            env.reportStatus("guest_ignet_library_write", "absent")
         }
 
-        env.registrar.exact("guest.ignet.library.execute", request, execute.name) {
-            after {
-                val target = instance ?: return@after
-                val write = writes.remove(target)
-                if (hasThrowable || !runCatching { isGuest() }.getOrDefault(false)) return@after
-                val reply = result ?: return@after
-                if (write != null) {
-                    // The reply of the harmless read must never reach the page as the reply of the write.
-                    val local = runCatching { answer(write.path, write.params()) }
-                        .onFailure { env.logError("guest_ignet_library_write", "[BIL] Local list write failed: ${it.javaClass.simpleName}") }
-                        .getOrNull()
-                    bodies[reply] = Body((local ?: WRITE_FAILED).toByteArray(Charsets.UTF_8))
-                    if (local != null && wrote.compareAndSet(false, true)) env.reportStatus("guest_ignet_library_wrote", write.path)
-                    if (local == null && failed.compareAndSet(false, true)) env.reportStatus("guest_ignet_library_failed", write.path)
-                    return@after
+        if (!readHooksInstalled) {
+            env.registrar.exact("guest.ignet.library.execute", request, execute.name) {
+                after {
+                    val target = instance ?: return@after
+                    val write = writes.remove(target)
+                    if (hasThrowable || !runCatching { isGuest() }.getOrDefault(false)) return@after
+                    val reply = result ?: return@after
+                    if (write != null) {
+                        // The reply of the harmless read must never reach the page as the reply of the write.
+                        val local = runCatching { answer(write.path, write.params()) }
+                            .onFailure { env.logError("guest_ignet_library_write", "[BIL] Local list write failed: ${it.javaClass.simpleName}") }
+                            .getOrNull()
+                        bodies[reply] = Body((local ?: WRITE_FAILED).toByteArray(Charsets.UTF_8))
+                        if (local != null && wrote.compareAndSet(false, true)) env.reportStatus("guest_ignet_library_wrote", write.path)
+                        if (local == null && failed.compareAndSet(false, true)) env.reportStatus("guest_ignet_library_failed", write.path)
+                        return@after
+                    }
+                    val list = runCatching { listRead(method.invoke(target) as? String, url.invoke(target) as? String) }.getOrNull() ?: return@after
+                    runCatching { answer(list.first, list.second) }
+                        .onSuccess { json ->
+                            if (json == null) return@onSuccess
+                            bodies[reply] = Body(json.toByteArray(Charsets.UTF_8))
+                            if (answered.compareAndSet(false, true)) env.reportStatus("guest_ignet_library_answered", list.first)
+                        }
+                        .onFailure {
+                            env.logError("guest_ignet_library_answer", "[BIL] Local list answer failed: ${it.javaClass.simpleName}")
+                            if (failed.compareAndSet(false, true)) env.reportStatus("guest_ignet_library_failed", list.first)
+                        }
                 }
-                val list = runCatching { listRead(method.invoke(target) as? String, url.invoke(target) as? String) }.getOrNull() ?: return@after
-                runCatching { answer(list.first, list.second) }
-                    .onSuccess { json ->
-                        if (json == null) return@onSuccess
-                        bodies[reply] = Body(json.toByteArray(Charsets.UTF_8))
-                        if (answered.compareAndSet(false, true)) env.reportStatus("guest_ignet_library_answered", list.first)
-                    }
-                    .onFailure {
-                        env.logError("guest_ignet_library_answer", "[BIL] Local list answer failed: ${it.javaClass.simpleName}")
-                        if (failed.compareAndSet(false, true)) env.reportStatus("guest_ignet_library_failed", list.first)
-                    }
             }
-        }
-        env.registrar.exact("guest.ignet.library.code", response, httpCode.name) {
-            before { if (bodyOf(instance) != null) result = 200 }
-        }
-        env.registrar.exact("guest.ignet.library.message", response, httpMessage.name) {
-            before { if (bodyOf(instance) != null) result = "OK" }
-        }
-        env.registrar.exact("guest.ignet.library.headers", response, headers.name) {
-            // No Content-Encoding or Content-Length from the server reply: the body below is plain and has its own length.
-            before { if (bodyOf(instance) != null) result = mapOf(CONTENT_TYPE to JSON_TYPE) }
-        }
-        env.registrar.exact("guest.ignet.library.read", response, read.name, *read.parameterTypes) {
-            before {
-                val body = bodyOf(instance) ?: return@before
-                val target = argOrNull(0) as? ByteArray
-                result = if (target == null) 0 else body.read(target, argOrNull(1) as? Int ?: 0)
+            env.registrar.exact("guest.ignet.library.code", response, httpCode.name) {
+                before { if (bodyOf(instance) != null) result = 200 }
             }
+            env.registrar.exact("guest.ignet.library.message", response, httpMessage.name) {
+                before { if (bodyOf(instance) != null) result = "OK" }
+            }
+            env.registrar.exact("guest.ignet.library.headers", response, headers.name) {
+                // No Content-Encoding or Content-Length from the server reply: the body below is plain and has its own length.
+                before { if (bodyOf(instance) != null) result = mapOf(CONTENT_TYPE to JSON_TYPE) }
+            }
+            env.registrar.exact("guest.ignet.library.read", response, read.name, *read.parameterTypes) {
+                before {
+                    val body = bodyOf(instance) ?: return@before
+                    val target = argOrNull(0) as? ByteArray
+                    result = if (target == null) 0 else body.read(target, argOrNull(1) as? Int ?: 0)
+                }
+            }
+            readHooksInstalled = true
+            hooks += 5
         }
         env.reportStatus("guest_ignet_library", "installed")
         hooks

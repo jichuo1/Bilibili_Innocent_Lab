@@ -1,6 +1,11 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.privacy
 
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.HookPointRegistry
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HookEnvironment
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerPortTestRegistrar
+import com.Bilibili_Innocent_Lab.xposedmodule.testsupport.TestRenamingClassLoader
 import com.bilibili.lib.ighttp.IgHttpRequest
+import com.bilibili.lib.ighttp.IgHttpResponse
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.*
@@ -259,6 +264,91 @@ class PrivacyNetworkPolicyTest {
         }
     }
 
+    object LibBiliTemplate {
+        @Suppress("unused")
+        @JvmStatic
+        fun signQuery(params: Map<*, *>): String = params.entries.joinToString("&") { "${it.key}=${it.value}" }
+    }
+
+    fun igHttpBoundaryRespectsGuestLocalFavReadsWithoutUnblockingNonGuestIncognito() {
+        assertTrue(PrivacyNetworkPolicy.blockHttp("api.bilibili.com", "/x/v3/fav/resource/list", "GET"))
+        assertTrue(PrivacyNetworkPolicy.blockHttp("api.bilibili.com", "/x/v3/fav/resource/ids", "GET"))
+        assertTrue(PrivacyNetworkPolicy.blockHttp("api.bilibili.com", "/x/v3/fav/resource/deal", "POST"))
+
+        val baseLoader = requireNotNull(javaClass.classLoader)
+        val needLibBili = runCatching { baseLoader.loadClass("com.bilibili.nativelibrary.LibBili") }.isFailure
+        val loader = if (needLibBili) {
+            TestRenamingClassLoader(
+                parent = baseLoader,
+                templates = mapOf("com.bilibili.nativelibrary.LibBili" to LibBiliTemplate::class.java)
+            )
+        } else {
+            baseLoader
+        }
+
+        val session = IncognitoSession { "22222222-2222-2222-2222-222222222222" }.apply { enter() }
+        var isGuest = true
+        val registrar = PlayerPortTestRegistrar()
+        val envRegistrar = object : com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HookRegistrar by registrar {
+            override fun adapted(
+                id: String,
+                point: com.Bilibili_Innocent_Lab.xposedmodule.hook.VersionAdapter.HookPoint,
+                exceptionPolicy: com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.HookExceptionPolicy,
+                block: com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ModernMemberHookCreator.() -> Unit
+            ) {
+                registrar.exact(id, loader.loadClass(point.className), point.methodName, block = block)
+            }
+        }
+        val env = HookEnvironment(
+            "tv.danmaku.bili",
+            loader,
+            HookPointRegistry(loader),
+            envRegistrar,
+            { _, _ -> },
+            { _, _ -> },
+            { _, _ -> }
+        )
+        val guestResponses = GuestIgnetLibraryResponses(
+            isGuest = { isGuest },
+            answer = { path, _ -> """{"code":0,"data":{"path":"$path"}}""" }
+        )
+        val boundaryApply = requireNotNull(
+            IgnetHttpBoundary(
+                session = session,
+                allowGuestLocalRead = { method, url ->
+                    guestResponses.readHooksInstalled && isGuest &&
+                        GuestIgnetLibraryResponses.listRead(method, url) != null
+                }
+            ) { true }.prepare(env)
+        )
+        boundaryApply()
+        guestResponses.install(env)
+
+        fun buildAndExecute(url: String): IgHttpResponse {
+            val builder = IgHttpRequest.Builder().url(url).method("GET", null)
+            val built = registrar.invoke("incognito.ignet.http.build", builder) {
+                registrar.invoke("guest.ignet.library.write", builder) { builder.build() }
+            } as IgHttpRequest
+            return registrar.invoke("incognito.ignet.http.execute", built) {
+                registrar.invoke("guest.ignet.library.execute", built) { built.execute() }
+            } as IgHttpResponse
+        }
+
+        val guestResponse = buildAndExecute("https://api.bilibili.com/x/v3/fav/resource/list?media_id=1")
+        assertEquals(200, registrar.invoke("guest.ignet.library.code", guestResponse) { guestResponse.httpCode() })
+        val chunk = ByteArray(256)
+        val count = registrar.invoke("guest.ignet.library.read", guestResponse, arrayOf(chunk, chunk.size)) {
+            guestResponse.readDataV2(chunk, chunk.size)
+        } as Int
+        assertEquals("""{"code":0,"data":{"path":"/x/v3/fav/resource/list"}}""", String(chunk, 0, count, Charsets.UTF_8))
+
+        // Non-guest incognito still blocks /fav/resource/list with IOException.
+        isGuest = false
+        assertThrows(IOException::class.java) {
+            buildAndExecute("https://api.bilibili.com/x/v3/fav/resource/list?media_id=1")
+        }
+    }
+
     @org.junit.Test
     fun verifyAllCases() {
         fun runIsolated(block: (PrivacyNetworkPolicyTest) -> Unit) {
@@ -274,7 +364,8 @@ class PrivacyNetworkPolicyTest {
         runIsolated { s -> s.persistentGuestAndHardwareIdsAreReplacedOnEveryIdentityRefresh() }
         runIsolated { s -> s.parametersRemoveCredentialsAndRecommendationContextWithoutDroppingMediaKeys() }
         runIsolated { s -> s.writeAndTrackingRpcsHeaderSanitizersAndBodySanitizers() }
-    
+        runIsolated { s -> s.igHttpBoundaryRespectsGuestLocalFavReadsWithoutUnblockingNonGuestIncognito() }
+
         StoryPressScopeCases().nestedPressesRestoreTheirPreviousValueAndDoNotCrossThreads()
     }
 }

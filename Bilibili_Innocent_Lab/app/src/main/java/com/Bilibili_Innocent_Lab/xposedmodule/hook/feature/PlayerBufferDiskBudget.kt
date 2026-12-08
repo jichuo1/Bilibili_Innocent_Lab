@@ -41,7 +41,8 @@ internal class PlayerBufferDiskBudget(
     private fun freshSample(cacheFilePath: String): Sample? {
         val current = latest.get()?.takeIf { it.cacheFilePath == cacheFilePath } ?: return null
         val now = runCatching(nowMs).getOrNull() ?: return null
-        if (now < current.measuredAtMs || now - current.measuredAtMs > MAX_SAMPLE_AGE_MS) return null
+        val ttl = if (current.safeBytes != null) MAX_SAMPLE_AGE_MS else MAX_FAILURE_SAMPLE_AGE_MS
+        if (now < current.measuredAtMs || now - current.measuredAtMs > ttl) return null
         return current
     }
 
@@ -67,6 +68,7 @@ internal class PlayerBufferDiskBudget(
 
     companion object {
         const val MAX_SAMPLE_AGE_MS = 30_000L
+        const val MAX_FAILURE_SAMPLE_AGE_MS = 2_000L
         private const val FREE_SPACE_RESERVE_BYTES = 128L * 1_048_576L
     }
 }

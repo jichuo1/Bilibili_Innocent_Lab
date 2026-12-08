@@ -213,8 +213,8 @@ internal object SubtitleStyleDialog {
             for (button in listOf(-1, -2, -3)) dialog.getButton(button).isEnabled = false
             io.execute {
                 val outcome = runCatching { store.save(style) }
-                android.os.Handler(android.os.Looper.getMainLooper()).post {
-                    if (!dialog.isShowing) return@post
+                android.os.Handler(android.os.Looper.getMainLooper()).post(HostThreadGuard.runnable("subtitle_style.save_post") {
+                    if (!dialog.isShowing) return@runnable
                     outcome.onSuccess { mirrored ->
                         val refreshed = mirrored > 0 && runCatching(refresh).getOrDefault(false)
                         context.toast(if (refreshed) labels.saved else labels.reopen)
@@ -225,7 +225,7 @@ internal object SubtitleStyleDialog {
                         for (button in listOf(-1, -2, -3)) dialog.getButton(button).isEnabled = true
                         context.toast(labels.failed)
                     }
-                }
+                })
             }
         }
         dialog.show()

@@ -50,7 +50,10 @@ internal class PlayerBufferFeatureInstaller(
             runCatching { worker.execute { HostThreadGuard.run("player_buffer_disk", task) } }.isSuccess
         }, availableBytes = { directory ->
             context.get()?.get()?.let(network::start)
-            StatFs(directory).availableBytes
+            val targetDir = File(directory).takeIf { it.isDirectory }
+                ?: File(directory).parentFile?.takeIf { it.isDirectory }
+                ?: File(directory)
+            StatFs(targetDir.path).availableBytes
         })
     }
 
@@ -102,6 +105,9 @@ internal class PlayerBufferFeatureInstaller(
                 sessions.register(item, ticket, root, probe)
                 if (settings.mode == PlayerBufferMode.WHOLE && appContext != null && probe != null) {
                     context.set(WeakReference(appContext))
+                    runCatching {
+                        worker.execute { HostThreadGuard.run("player_buffer_network.start") { network.start(appContext) } }
+                    }
                     disk.request(probe)
                 }
             }

@@ -5,7 +5,9 @@ import android.view.View
 import android.view.ViewGroup
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.classOf
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ReflectAccess
+import java.lang.reflect.Method
+import java.lang.reflect.Modifier
+import java.util.concurrent.ConcurrentHashMap
 
 /** 隐藏视频简介区的“UP 主分享好物”商品模块。 */
 internal class MerchandiseFeatureInstaller(
@@ -13,6 +15,7 @@ internal class MerchandiseFeatureInstaller(
 ) : FeatureInstaller {
 
     override val id: String = ID
+    private val getRootCache = ConcurrentHashMap<Class<*>, Any>()
 
     override fun install(environment: HookEnvironment): FeatureInstallResult {
         if (!enabled) return FeatureInstallResult.Skipped("disabled")
@@ -32,18 +35,9 @@ internal class MerchandiseFeatureInstaller(
             after {
                 val viewEntry = result ?: return@after
                 val root = runCatching {
-                    ReflectAccess.callMethod(viewEntry, "getRoot") as? View
+                    resolveGetRoot(viewEntry.javaClass)?.invoke(viewEntry) as? View
                 }.getOrNull() ?: return@after
-                runCatching {
-                    collapse(root)
-                    var parent = root.parent as? View
-                    var depth = 0
-                    while (parent != null && depth < 2) {
-                        collapse(parent)
-                        parent = parent.parent as? View
-                        depth++
-                    }
-                }
+                runCatching { collapse(root) }
                 environment.logInfo(
                     "merch_blocked",
                     "[BIL] 已隐藏UP主分享好物 createViewEntry"
@@ -51,6 +45,19 @@ internal class MerchandiseFeatureInstaller(
             }
         }
         return FeatureInstallResult.Installed()
+    }
+
+    internal fun resolveGetRoot(entryClass: Class<*>): Method? {
+        val cached = getRootCache[entryClass] ?: run {
+            val resolved: Any = KavaMemberLookup.inheritedMethodOrNull(entryClass, "getRoot")
+                ?.takeIf { !Modifier.isStatic(it.modifiers) }
+                ?: MISSING_GET_ROOT
+            if (getRootCache.size < MAX_VIEW_ENTRY_CACHE) {
+                getRootCache.putIfAbsent(entryClass, resolved)
+            }
+            resolved
+        }
+        return cached as? Method
     }
 
     private fun collapse(view: View) {
@@ -67,6 +74,8 @@ internal class MerchandiseFeatureInstaller(
         const val ID = "merchandise"
         private const val TARGET_PACKAGE = "tv.danmaku.bili"
         const val HOOK_CREATE_VIEW_ENTRY = "merchandise.create_view_entry"
+        private const val MAX_VIEW_ENTRY_CACHE = 64
+        private val MISSING_GET_ROOT = Any()
         private const val COMPONENT_CLASS =
             "com.bilibili.ship.theseus.united.page.intro.module.merchandise.MerchandiseComponent"
     }

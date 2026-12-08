@@ -319,7 +319,6 @@ class AudioRescueInstallAndWriteTest {
                 assertNull(writer.prepare(input, offset, count))
             }
             assertNull(writer.prepare(FloatArray(4), 0, 4))
-            assertNull(AudioRescueWrite(processor(), 4).prepare(input, 0, 16))
             assertNull(AudioRescueWrite(processor(), 5).prepare(input, 0, 16))
             assertNull(writer.prepare(ByteBuffer.allocate(2), 0, 4))
             assertNull(writer.prepare("not PCM", 0, 4))
@@ -471,5 +470,27 @@ class AudioRescueInstallAndWriteTest {
             assertEquals(countAfterFirst, inferences)
             writer.finish(p3, pcmBytes.size - 1024)
         }
+    }
+
+    @Test
+    fun floatByteArrayEncodingIsDecodedProcessedAndReencoded() {
+        val writer = AudioRescueWrite(AudioRescueProcessor(48000, 2, AudioRescueConfig(channels = 1)), encoding = 4)
+        val raw = ByteBuffer.allocate(16).order(ByteOrder.nativeOrder()).apply {
+            putFloat(0.5f)
+            putFloat(-0.5f)
+            putFloat(0.25f)
+            putFloat(0.25f)
+        }.array()
+        val pending = writer.prepare(raw, 0, raw.size)!!
+        val outBytes = pending.data as ByteArray
+        assertEquals(16, outBytes.size)
+        val outFloats = FloatArray(4)
+        ByteBuffer.wrap(outBytes).order(ByteOrder.nativeOrder()).asFloatBuffer().get(outFloats)
+        assertEquals(0.0f, outFloats[0], 1e-6f)
+        assertEquals(0.0f, outFloats[1], 1e-6f)
+        assertEquals(0.25f, outFloats[2], 1e-6f)
+        assertEquals(0.25f, outFloats[3], 1e-6f)
+        writer.finish(pending, raw.size)
+        assertEquals(2, writer.metrics(pending, raw.size)!!.frames)
     }
 }

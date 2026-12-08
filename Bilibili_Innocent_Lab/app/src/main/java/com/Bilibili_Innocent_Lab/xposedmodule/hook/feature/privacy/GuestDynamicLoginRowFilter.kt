@@ -40,6 +40,7 @@ internal class GuestDynamicLoginRowFilter(
     private val stateShapeCache = ConcurrentHashMap<Class<*>, Boolean>()
     private val loginItemShapeCache = ConcurrentHashMap<Class<*>, Boolean>()
     private val guestStateReported = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile
     private var learnedItemClass: Class<*>? = null
 
     private data class PairValueShape(val fields: List<Field>)

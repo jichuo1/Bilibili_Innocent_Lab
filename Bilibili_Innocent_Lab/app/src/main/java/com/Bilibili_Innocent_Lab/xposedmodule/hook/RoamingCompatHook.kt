@@ -168,6 +168,8 @@ object RoamingCompatHook {
     @Volatile private var mineEntryAllowsRoaming = false
     @Volatile private var roamingEntryRequested = false
     @Volatile private var moduleEntryRequested = false
+    @Volatile private var activeMineEntryGuard: AtomicBoolean? = null
+    private val activeMineEntryHandles = ArrayList<ModernHookHandle>()
 
     /** 本进程本次启动解析出的开关状态（attach 阶段写入，供诊断阶段使用） */
     @Volatile
@@ -230,7 +232,7 @@ object RoamingCompatHook {
     private const val PB_FIELD_BILI_ACCOUNTS = 16L
 
     /** 解析结果：pb 顶层字段（0 表示缺失） */
-    private class ParsedHookInfo(
+    internal class ParsedHookInfo(
         val lastUpdateTime: Long,
         val clientVersionCode: Int,
         val moduleVersionCode: Int,
@@ -481,7 +483,8 @@ object RoamingCompatHook {
     @Synchronized fun patchMineEntry(appClassLoader: ClassLoader?, includeRoaming: Boolean = true,
                                      verifiedModuleBuild: VersionAdapter.HookPoint? = null): Boolean {
         if (includeRoaming) roamingEntryRequested = true else moduleEntryRequested = true
-        if (mineEntryPatched) return !includeRoaming || mineEntryAllowsRoaming
+        if (mineEntryPatched && (!includeRoaming || mineEntryAllowsRoaming)) return true
+        val upgradingFromModuleOnly = mineEntryPatched && includeRoaming && !mineEntryAllowsRoaming
         if (appClassLoader == null) return false
         val registrations = ArrayList<ModernHookHandle>()
         val active = AtomicBoolean(false)
@@ -505,6 +508,7 @@ object RoamingCompatHook {
             val adapterField = point.adapterField?.let {
                 KavaMemberLookup.fieldOrNull(fragmentClass, it)
             }
+            if (upgradingFromModuleOnly) retireMineEntryHooks()
             point.buildMethods.forEach { buildPoint ->
                 val buildParams = resolver.resolveParameterClasses(buildPoint.paramClassNames.orEmpty())
                     ?: throw NoSuchMethodException(buildPoint.methodName)
@@ -579,11 +583,14 @@ object RoamingCompatHook {
             )
             mineEntryPatched = true
             active.set(true)
-            true
+            recordMineEntryHooks(active, registrations)
+            !includeRoaming || mineEntryAllowsRoaming
         }.onFailure { t ->
             active.set(false)
-            mineEntryPatched = false
-            mineEntryAllowsRoaming = false
+            if (activeMineEntryGuard == null) {
+                mineEntryPatched = false
+                mineEntryAllowsRoaming = false
+            }
             registrations.asReversed().forEach { handle -> runCatching { handle.unhook() } }
             logError("br_mine_patch_err", "$LOG_PREFIX 「我的」页入口注入钩子注册失败: $t")
         }.getOrDefault(false)
@@ -1321,7 +1328,7 @@ object RoamingCompatHook {
     // ==================== hookinfo.pb（protobuf wire format）处理 ====================
 
     /** 读取 pb 顶层字段（只关心校验相关的 4 个字段；解析失败返回 null） */
-    private fun parseHookInfo(file: File): ParsedHookInfo? {
+    internal fun parseHookInfo(file: File): ParsedHookInfo? {
         return runCatching {
             val data = file.readBytes()
             var pos = 0
@@ -1352,16 +1359,24 @@ object RoamingCompatHook {
                             PB_FIELD_MODULE_VERSION_CODE -> moduleVersionCode = v.toInt()
                         }
                     }
+                    1L -> {
+                        if (pos + 8 > data.size) return null
+                        pos += 8
+                    }
                     2L -> {
                         val (len, p2) = readVarint(data, pos)
                         pos = p2
-                        if (len > data.size - pos) return null
+                        if (len < 0 || len > data.size - pos) return null
                         if (fieldNo == PB_FIELD_MODULE_VERSION_NAME) {
                             moduleVersionName = String(data, pos, len.toInt())
                         }
                         pos += len.toInt()
                     }
-                    // 其他 wire type 字段（fixed32/fixed64/group 等）本文件不存在，忽略即可
+                    5L -> {
+                        if (pos + 4 > data.size) return null
+                        pos += 4
+                    }
+                    // 仅保留 wire type 0/1/2/5；废弃的 group (3/4) 或非法类型保持拒绝。
                     else -> return null
                 }
             }
@@ -1370,7 +1385,7 @@ object RoamingCompatHook {
     }
 
     /** 原位刷新时间戳（field 1）与客户端版本号（field 3），其余字节与字段顺序原样保留 */
-    private fun patchHookInfo(file: File, parsed: ParsedHookInfo, clientVersionCode: Int): Boolean {
+    internal fun patchHookInfo(file: File, parsed: ParsedHookInfo, clientVersionCode: Int): Boolean {
         return runCatching {
             val data = file.readBytes()
             val out = java.io.ByteArrayOutputStream()
@@ -1391,14 +1406,26 @@ object RoamingCompatHook {
                         out.write(writeVarint(tag))
                         out.write(writeVarint(newValue))
                     }
+                    1L -> {
+                        if (pos + 8 > data.size) return false
+                        out.write(writeVarint(tag))
+                        out.write(data, pos, 8)
+                        pos += 8
+                    }
                     2L -> {
                         val (len, p2) = readVarint(data, pos)
                         pos = p2
-                        if (len > data.size - pos) return false
+                        if (len < 0 || len > data.size - pos) return false
                         out.write(writeVarint(tag))
                         out.write(writeVarint(len))
                         out.write(data, pos, len.toInt())
                         pos += len.toInt()
+                    }
+                    5L -> {
+                        if (pos + 4 > data.size) return false
+                        out.write(writeVarint(tag))
+                        out.write(data, pos, 4)
+                        pos += 4
                     }
                     else -> return false
                 }
@@ -1446,7 +1473,7 @@ object RoamingCompatHook {
     }
 
     /** 写 varint（protobuf 小端 7bit 分组） */
-    private fun writeVarint(value: Long): ByteArray {
+    internal fun writeVarint(value: Long): ByteArray {
         val out = java.io.ByteArrayOutputStream()
         var v = value
         while (true) {
@@ -1484,5 +1511,20 @@ object RoamingCompatHook {
             file.writeBytes(data)
             tmp.delete()
         }
+    }
+
+    private fun recordMineEntryHooks(active: AtomicBoolean, registrations: List<ModernHookHandle>) {
+        activeMineEntryGuard = active
+        activeMineEntryHandles.clear()
+        activeMineEntryHandles.addAll(registrations)
+    }
+
+    private fun retireMineEntryHooks() {
+        activeMineEntryGuard?.set(false)
+        activeMineEntryGuard = null
+        activeMineEntryHandles.asReversed().forEach { handle -> runCatching { handle.unhook() } }
+        activeMineEntryHandles.clear()
+        mineEntryPatched = false
+        mineEntryAllowsRoaming = false
     }
 }

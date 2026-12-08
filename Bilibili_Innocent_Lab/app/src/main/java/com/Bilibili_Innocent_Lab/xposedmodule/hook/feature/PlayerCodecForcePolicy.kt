@@ -57,14 +57,14 @@ internal object PlayerCodecForcePolicy {
     fun optionValue(key: String, mode: PlayerDecodeMode): Long? = when (mode) {
         PlayerDecodeMode.FOLLOW_HOST -> null
         PlayerDecodeMode.FORCE_HARDWARE -> when (key) {
-            "decoder_type" -> 0L
-            "enable_decoder_race" -> 0L
+            "decoder_type", "decoder-type" -> 0L
+            "enable_decoder_race", "enable-decoder-race" -> 0L
             in MEDIA_CODEC_KEYS -> 1L
             else -> null
         }
         PlayerDecodeMode.FORCE_SOFTWARE -> when (key) {
-            "decoder_type" -> 1L
-            "enable_decoder_race" -> 0L
+            "decoder_type", "decoder-type" -> 1L
+            "enable_decoder_race", "enable-decoder-race" -> 0L
             in MEDIA_CODEC_KEYS -> 0L
             else -> null
         }
@@ -105,8 +105,13 @@ internal object PlayerCodecForcePolicy {
     }
 
     val OPTION_KEYS = setOf(
-        "decoder_type", "enable_decoder_race", "mediacodec", "mediacodec-hevc",
+        "decoder_type", "decoder-type",
+        "enable_decoder_race", "enable-decoder-race",
+        "mediacodec", "mediacodec-hevc",
         "mediacodec-av1", "mediacodec-vvc", "mediacodec-all-videos"
     )
-    private val MEDIA_CODEC_KEYS = OPTION_KEYS - setOf("decoder_type", "enable_decoder_race")
+    private val MEDIA_CODEC_KEYS = OPTION_KEYS - setOf(
+        "decoder_type", "decoder-type",
+        "enable_decoder_race", "enable-decoder-race"
+    )
 }

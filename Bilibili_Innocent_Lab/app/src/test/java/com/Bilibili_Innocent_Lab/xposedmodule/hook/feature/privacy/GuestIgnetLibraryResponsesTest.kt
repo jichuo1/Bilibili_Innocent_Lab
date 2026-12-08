@@ -282,6 +282,25 @@ class GuestIgnetLibraryResponsesTest {
         assertNull(read("GET", "ftp://api.bilibili.com/x/v3/fav/tab"))
     }
 
+    fun writeRewriteClearsBodyFieldAndRetryWithCachedReusesReadHooks() {
+        val registrar = PlayerPortTestRegistrar()
+        val env = environment(registrar)
+        val responses = GuestIgnetLibraryResponses(
+            { guest },
+            { path, params -> asked += path to params; reply(path) }
+        )
+        assertEquals(6, responses.install(env))
+        assertTrue(responses.readHooksInstalled)
+        assertTrue(responses.writeHookInstalled)
+        assertEquals(0, responses.retryWithCached(env, null))
+        assertEquals(1, registrar.registrationAttempts.count { it.first == "guest.ignet.library.execute" })
+
+        val built = registrar.build(post("https://api.bilibili.com/x/v3/fav/tab/dels", "resources=100%3A2&media_id=0"))
+        assertNull(built.body())
+        assertEquals(GuestIgnetLibraryResponses.HARMLESS_READ, built.url())
+        assertEquals("GET", built.method())
+    }
+
     @org.junit.Test
     fun verifyAllCases() {
         fun runIsolated(block: (GuestIgnetLibraryResponsesTest) -> Unit) {
@@ -308,5 +327,6 @@ class GuestIgnetLibraryResponsesTest {
         runIsolated { s -> s.missingIgnetClassesInstallNothingAndReportAbsent() }
         runIsolated { s -> s.aRequestWithoutTheExpectedMembersInstallsNothing() }
         runIsolated { s -> s.listReadParsesOnlyGetReadsOnApiHosts() }
+        runIsolated { s -> s.writeRewriteClearsBodyFieldAndRetryWithCachedReusesReadHooks() }
     }
 }

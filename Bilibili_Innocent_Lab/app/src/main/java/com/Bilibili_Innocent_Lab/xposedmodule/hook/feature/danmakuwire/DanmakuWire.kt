@@ -139,6 +139,42 @@ internal object DanmakuWire {
 
     fun fromFlattened(flat: IntArray): Scan? = FlatScan.from(flat)?.toScan()
 
+    /** 按需扫描每条 `elem` 中指定的 varint 字段值（如 RGB `color`），未命中或无插件需要时零开销跳过。 */
+    fun scanElemVarintField(bytes: ByteArray, elemsField: Int, targetField: Int, expectedCount: Int): IntArray? {
+        if (elemsField !in 1..536_870_911 || targetField !in 1..536_870_911) return null
+        if (bytes.size > MAX_REPLY_BYTES || expectedCount < 0) return null
+        val out = IntArray(expectedCount)
+        val cur = Cursor(bytes)
+        var index = 0
+        while (cur.remaining() > 0) {
+            if (!cur.readTag()) return null
+            val field = cur.lastField
+            val wt = cur.lastWireType
+            if (field == elemsField && wt == 2) {
+                val len = cur.readDelimitedLength()
+                if (len < 0) return null
+                val start = cur.take(len)
+                if (start < 0 || index >= expectedCount) return null
+                val elemCur = Cursor(bytes, start, start + len)
+                var value = 0
+                while (elemCur.pos < start + len) {
+                    if (!elemCur.readTag()) return null
+                    if (elemCur.lastField == targetField && elemCur.lastWireType == 0) {
+                        if (!elemCur.readVarint()) return null
+                        value = elemCur.lastVarint.toInt()
+                    } else if (!elemCur.skipPayload(elemCur.lastWireType)) {
+                        return null
+                    }
+                }
+                if (elemCur.pos != start + len) return null
+                out[index++] = value
+            } else if (!cur.skipPayload(wt)) {
+                return null
+            }
+        }
+        return if (index == expectedCount) out else null
+    }
+
     private class Cursor(val buf: ByteArray, var pos: Int = 0, val limit: Int = buf.size) {
         var lastVarint: Long = 0L
         var lastField: Int = 0

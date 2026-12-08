@@ -27,6 +27,10 @@ import java.lang.reflect.Method
 internal class DanmakuWirePlan private constructor(
     val fields: DanmakuWireFields,
     private val codec: KotlinMossBridgeMembers.JavaReplyCodec,
+    val supportsColorful: Boolean = true,
+    val supportsWeight: Boolean = true,
+    val supportsContent: Boolean = true,
+    val elemColorField: Int? = null,
 ) {
     fun serialize(reply: Any): ByteArray? =
         runCatching { codec.serialize(reply) }.getOrNull()
@@ -37,77 +41,161 @@ internal class DanmakuWirePlan private constructor(
     internal companion object {
         /** 探针值只要非默认就会被 protobuf 序列化；文本特意含多字节 UTF-8。 */
         private const val PROBE_WEIGHT = 7
+        private const val PROBE_COLOR = 0x123456
         private const val PROBE_TEXT = "探针甲"
+        private const val SENTINEL_MAX = 536_870_911
 
         fun resolve(
             replyClass: Class<*>,
             elemClass: Class<*>,
-            colorfulClass: Class<*>,
+            colorfulClass: Class<*>? = null,
             replyBuilder: ProtobufBuilderPlan,
             elemBuilder: ProtobufBuilderPlan,
             vipValue: Int,
             listCountOf: (Any) -> Int?,
             logError: (String, String) -> Unit,
+            requireColorful: Boolean = false,
         ): DanmakuWirePlan? = runCatching {
             val codec = KotlinMossBridgeMembers.JavaReplyCodec.resolve(replyClass) ?: return null
             val elemToBytes = toByteArrayOf(elemClass) ?: return null
-            val colorfulToBytes = toByteArrayOf(colorfulClass) ?: return null
             val emptyElem = defaultInstance(elemClass) ?: return null
             val emptyReply = defaultInstance(replyClass) ?: return null
-            val emptyColorful = defaultInstance(colorfulClass) ?: return null
-
-            val setWeight = elemBuilder.method("setWeight", classOf<Int>()) ?: return null
-            val setContent = elemBuilder.method("setContent", classOf<String>())
-                ?: elemBuilder.method("setContent", classOf<CharSequence>()) ?: return null
-            val setColorful = elemBuilder.method("setColorfulValue", classOf<Int>()) ?: return null
-            val colorfulBuilder = ProtobufBuilderPlan.resolve(colorfulClass) ?: return null
-            val setTypeValue = colorfulBuilder.method("setTypeValue", classOf<Int>()) ?: return null
             val addAllElems = replyBuilder.method("addAllElems", classOf<Iterable<*>>()) ?: return null
-            val addAllColorfulSrc = replyBuilder.method("addAllColorfulSrc", classOf<Iterable<*>>()) ?: return null
 
-            // ---- 单字段探针：wire 反推 elem/colorful 内部与 reply 上的字段号 ----
-            val elemWeightBytes = serializeElem(elemToBytes, elemBuilder, emptyElem) { setWeight.invoke(it, PROBE_WEIGHT) }
-                ?: return null
-            val weightField = DanmakuWire.singleVarintField(elemWeightBytes, PROBE_WEIGHT.toLong()) ?: return null
-            val elemColorfulBytes = serializeElem(elemToBytes, elemBuilder, emptyElem) { setColorful.invoke(it, vipValue) }
-                ?: return null
-            val colorfulField = DanmakuWire.singleVarintField(elemColorfulBytes, vipValue.toLong()) ?: return null
+            val setWeight = elemBuilder.method("setWeight", classOf<Int>())
+            val setContent = elemBuilder.method("setContent", classOf<String>())
+                ?: elemBuilder.method("setContent", classOf<CharSequence>())
+            val setColor = elemBuilder.method("setColor", classOf<Int>())
+
+            val elemWeightBytes = setWeight?.let { setter ->
+                serializeElem(elemToBytes, elemBuilder, emptyElem) { setter.invoke(it, PROBE_WEIGHT) }
+            }
+            val realWeightField = elemWeightBytes?.let { DanmakuWire.singleVarintField(it, PROBE_WEIGHT.toLong()) }
+
             val textBytes = PROBE_TEXT.toByteArray(Charsets.UTF_8)
-            val elemTextBytes = serializeElem(elemToBytes, elemBuilder, emptyElem) { setContent.invoke(it, PROBE_TEXT) }
-                ?: return null
-            val contentField = DanmakuWire.singleDelimitedField(elemTextBytes, textBytes) ?: return null
-            val colorfulVip = colorfulBuilder.edit(emptyColorful) { setTypeValue.invoke(it, vipValue) }
-            val colorfulVipBytes = runCatching { colorfulToBytes.invoke(colorfulVip) as? ByteArray }.getOrNull()
-                ?: return null
-            val colorfulTypeField = DanmakuWire.singleVarintField(colorfulVipBytes, vipValue.toLong()) ?: return null
+            val elemTextBytes = setContent?.let { setter ->
+                serializeElem(elemToBytes, elemBuilder, emptyElem) { setter.invoke(it, PROBE_TEXT) }
+            }
+            val realContentField = elemTextBytes?.let { DanmakuWire.singleDelimitedField(it, textBytes) }
 
-            // reply 级：各挂一条探针条目，按序列化负载逐字节匹配定位列表字段号。
-            val probeElem = elemBuilder.edit(emptyElem) { setWeight.invoke(it, PROBE_WEIGHT) }
+            val elemColorBytes = setColor?.let { setter ->
+                serializeElem(elemToBytes, elemBuilder, emptyElem) { setter.invoke(it, PROBE_COLOR) }
+            }
+            val realElemColorField = elemColorBytes?.let { DanmakuWire.singleVarintField(it, PROBE_COLOR.toLong()) }
+
+            // 彩字字段与结构解耦：缺失或变动时仅降级 supportsColorful = false，不连累权重/正文/插件快路径。
+            val colorfulToBytes = colorfulClass?.let(::toByteArrayOf)
+            val emptyColorful = colorfulClass?.let(::defaultInstance)
+            val setColorful = elemBuilder.method("setColorfulValue", classOf<Int>())
+            val colorfulBuilder = colorfulClass?.let(ProtobufBuilderPlan::resolve)
+            val setTypeValue = colorfulBuilder?.method("setTypeValue", classOf<Int>())
+            val addAllColorfulSrc = replyBuilder.method("addAllColorfulSrc", classOf<Iterable<*>>())
+
+            val elemColorfulBytes = if (setColorful != null) {
+                serializeElem(elemToBytes, elemBuilder, emptyElem) { setColorful.invoke(it, vipValue) }
+            } else null
+            val realColorfulField = elemColorfulBytes?.let { DanmakuWire.singleVarintField(it, vipValue.toLong()) }
+
+            val probeTuple: Pair<Any, ByteArray>? = when {
+                setWeight != null && elemWeightBytes != null ->
+                    elemBuilder.edit(emptyElem) { setWeight.invoke(it, PROBE_WEIGHT) } to elemWeightBytes
+                setContent != null && elemTextBytes != null ->
+                    elemBuilder.edit(emptyElem) { setContent.invoke(it, PROBE_TEXT) } to elemTextBytes
+                setColorful != null && elemColorfulBytes != null ->
+                    elemBuilder.edit(emptyElem) { setColorful.invoke(it, vipValue) } to elemColorfulBytes
+                else -> null
+            }
+            val (probeElem, probeElemBytes) = probeTuple ?: return null
             val replyElemsBytes = replyBuilder.edit(emptyReply) {
                 addAllElems.invoke(it, listOf(probeElem))
             }.let(codec::serialize) ?: return null
-            val elemsMatches = DanmakuWire.delimitedFieldsWithPayload(replyElemsBytes, elemWeightBytes)
-            val replySrcBytes = replyBuilder.edit(emptyReply) {
-                addAllColorfulSrc.invoke(it, listOf(colorfulVip))
-            }.let(codec::serialize) ?: return null
-            val srcMatches = DanmakuWire.delimitedFieldsWithPayload(replySrcBytes, colorfulVipBytes)
-            if (elemsMatches.size != 1 || srcMatches.size != 1) return null
+            val elemsMatches = DanmakuWire.delimitedFieldsWithPayload(replyElemsBytes, probeElemBytes)
+            if (elemsMatches.size != 1) return null
+            val elemsField = elemsMatches[0]
+
+            var realColorfulTypeField: Int? = null
+            var realColorfulSrcField: Int? = null
+            var colorfulVipObj: Any? = null
+            if (colorfulToBytes != null && emptyColorful != null && colorfulBuilder != null &&
+                setTypeValue != null && addAllColorfulSrc != null && realColorfulField != null
+            ) {
+                val vip = colorfulBuilder.edit(emptyColorful) { setTypeValue.invoke(it, vipValue) }
+                val vipBytes = runCatching { colorfulToBytes.invoke(vip) as? ByteArray }.getOrNull()
+                val typeField = vipBytes?.let { DanmakuWire.singleVarintField(it, vipValue.toLong()) }
+                val srcMatches = if (vipBytes != null && typeField != null) {
+                    val replySrcBytes = replyBuilder.edit(emptyReply) {
+                        addAllColorfulSrc.invoke(it, listOf(vip))
+                    }.let(codec::serialize)
+                    replySrcBytes?.let { DanmakuWire.delimitedFieldsWithPayload(it, vipBytes) } ?: IntArray(0)
+                } else IntArray(0)
+                if (typeField != null && srcMatches.size == 1) {
+                    realColorfulTypeField = typeField
+                    realColorfulSrcField = srcMatches[0]
+                    colorfulVipObj = vip
+                }
+            }
+            val supportsColorful = realColorfulField != null && realColorfulTypeField != null && realColorfulSrcField != null
+            if (requireColorful && !supportsColorful) return null
+            val supportsWeight = realWeightField != null
+            val supportsContent = realContentField != null
+            if (!supportsWeight && !supportsContent && !supportsColorful) return null
+
+            val usedElemFields = hashSetOf<Int>().apply {
+                realWeightField?.let(::add)
+                realColorfulField?.let(::add)
+                realContentField?.let(::add)
+                realElemColorField?.let(::add)
+            }
+            fun nextUnusedSentinel(used: MutableSet<Int>): Int {
+                var candidate = SENTINEL_MAX
+                while (candidate in used) candidate--
+                used += candidate
+                return candidate
+            }
+            val weightField = realWeightField ?: nextUnusedSentinel(usedElemFields)
+            val colorfulField = if (supportsColorful) realColorfulField!! else nextUnusedSentinel(usedElemFields)
+            val contentField = realContentField ?: nextUnusedSentinel(usedElemFields)
+            val usedReplyFields = hashSetOf(elemsField)
+            val colorfulSrcField = if (supportsColorful) realColorfulSrcField!! else nextUnusedSentinel(usedReplyFields)
+            val colorfulTypeField = if (supportsColorful) realColorfulTypeField!! else SENTINEL_MAX
+
             val fields = DanmakuWireFields(
-                elemsField = elemsMatches[0],
+                elemsField = elemsField,
                 weightField = weightField,
                 colorfulField = colorfulField,
                 contentField = contentField,
-                colorfulSrcField = srcMatches[0],
+                colorfulSrcField = colorfulSrcField,
                 colorfulTypeField = colorfulTypeField,
             )
             if (!fields.isValid()) return null
 
-            val plan = DanmakuWirePlan(fields, codec)
+            val plan = DanmakuWirePlan(
+                fields = fields,
+                codec = codec,
+                supportsColorful = supportsColorful,
+                supportsWeight = supportsWeight,
+                supportsContent = supportsContent,
+                elemColorField = realElemColorField,
+            )
             val selfTestOk = selfTest(
-                plan, replyBuilder, elemBuilder, colorfulBuilder,
-                emptyReply, emptyElem, emptyColorful,
-                setWeight, setContent, setColorful, setTypeValue,
-                addAllElems, addAllColorfulSrc, vipValue, listCountOf, logError,
+                plan = plan,
+                replyBuilder = replyBuilder,
+                elemBuilder = elemBuilder,
+                colorfulBuilder = colorfulBuilder,
+                emptyReply = emptyReply,
+                emptyElem = emptyElem,
+                emptyColorful = emptyColorful,
+                setWeight = setWeight,
+                setContent = setContent,
+                setColorful = setColorful,
+                setColor = setColor,
+                setTypeValue = setTypeValue,
+                addAllElems = addAllElems,
+                addAllColorfulSrc = addAllColorfulSrc,
+                colorfulVipSample = colorfulVipObj,
+                vipValue = vipValue,
+                listCountOf = listCountOf,
+                logError = logError,
             )
             if (!selfTestOk) return null
             plan
@@ -138,81 +226,145 @@ internal class DanmakuWirePlan private constructor(
             plan: DanmakuWirePlan,
             replyBuilder: ProtobufBuilderPlan,
             elemBuilder: ProtobufBuilderPlan,
-            colorfulBuilder: ProtobufBuilderPlan,
+            colorfulBuilder: ProtobufBuilderPlan?,
             emptyReply: Any,
             emptyElem: Any,
-            emptyColorful: Any,
-            setWeight: Method,
-            setContent: Method,
-            setColorful: Method,
-            setTypeValue: Method,
+            emptyColorful: Any?,
+            setWeight: Method?,
+            setContent: Method?,
+            setColorful: Method?,
+            setColor: Method?,
+            setTypeValue: Method?,
             addAllElems: Method,
-            addAllColorfulSrc: Method,
+            addAllColorfulSrc: Method?,
+            colorfulVipSample: Any?,
             vipValue: Int,
             listCountOf: (Any) -> Int?,
             logError: (String, String) -> Unit,
         ): Boolean {
-            // 三条弹幕：高权重普通 / 低权重彩字（将被删）/ 中权重彩字带正文（保留+改色）。
-            val elemA = elemBuilder.edit(emptyElem) { setWeight.invoke(it, 9) }
-            val elemB = elemBuilder.edit(emptyElem) {
-                setWeight.invoke(it, 1)
-                setColorful.invoke(it, vipValue)
-            }
-            val elemC = elemBuilder.edit(emptyElem) {
-                setWeight.invoke(it, 5)
-                setColorful.invoke(it, vipValue)
-                setContent.invoke(it, PROBE_TEXT)
-            }
-            val srcVip = colorfulBuilder.edit(emptyColorful) { setTypeValue.invoke(it, vipValue) }
-            val synthetic = replyBuilder.edit(emptyReply) {
-                addAllElems.invoke(it, listOf(elemA, elemB, elemC))
-                addAllColorfulSrc.invoke(it, listOf(srcVip, emptyColorful))
-            }
-            val bytes = plan.serialize(synthetic) ?: return false
-            val oracle = DanmakuWire.scan(bytes, plan.fields) ?: return false
-            if (oracle.elems.size != 3 || oracle.srcKinds.size != 2) return false
-            if (oracle.elems[0].weight != 9 || oracle.elems[1].colorful != vipValue) return false
-            val content = oracle.elems[2]
-            if (!content.hasContent || content.contentLen != PROBE_TEXT.toByteArray(Charsets.UTF_8).size) return false
-            if (String(bytes, content.contentStart, content.contentLen, Charsets.UTF_8) != PROBE_TEXT) return false
-            if (oracle.srcKinds[0] != vipValue || oracle.srcKinds[1] != null) return false
+            if (plan.supportsColorful && plan.supportsWeight && plan.supportsContent &&
+                colorfulBuilder != null && emptyColorful != null && setWeight != null &&
+                setContent != null && setColorful != null && setTypeValue != null &&
+                addAllColorfulSrc != null
+            ) {
+                // 三条弹幕：高权重普通 / 低权重彩字（将被删）/ 中权重彩字带正文（保留+改色）。
+                val elemA = elemBuilder.edit(emptyElem) {
+                    setWeight.invoke(it, 9)
+                    if (plan.elemColorField != null && setColor != null) setColor.invoke(it, PROBE_COLOR)
+                }
+                val elemB = elemBuilder.edit(emptyElem) {
+                    setWeight.invoke(it, 1)
+                    setColorful.invoke(it, vipValue)
+                }
+                val elemC = elemBuilder.edit(emptyElem) {
+                    setWeight.invoke(it, 5)
+                    setColorful.invoke(it, vipValue)
+                    setContent.invoke(it, PROBE_TEXT)
+                }
+                val srcVip = colorfulVipSample ?: colorfulBuilder.edit(emptyColorful) { setTypeValue.invoke(it, vipValue) }
+                val synthetic = replyBuilder.edit(emptyReply) {
+                    addAllElems.invoke(it, listOf(elemA, elemB, elemC))
+                    addAllColorfulSrc.invoke(it, listOf(srcVip, emptyColorful))
+                }
+                val bytes = plan.serialize(synthetic) ?: return false
+                val oracle = DanmakuWire.scan(bytes, plan.fields) ?: return false
+                if (oracle.elems.size != 3 || oracle.srcKinds.size != 2) return false
+                if (oracle.elems[0].weight != 9 || oracle.elems[1].colorful != vipValue) return false
+                val content = oracle.elems[2]
+                if (!content.hasContent || content.contentLen != PROBE_TEXT.toByteArray(Charsets.UTF_8).size) return false
+                if (String(bytes, content.contentStart, content.contentLen, Charsets.UTF_8) != PROBE_TEXT) return false
+                if (oracle.srcKinds[0] != vipValue || oracle.srcKinds[1] != null) return false
+                if (plan.elemColorField != null) {
+                    val scannedColors = DanmakuWire.scanElemVarintField(bytes, plan.fields.elemsField, plan.elemColorField, 3)
+                    if (scannedColors == null || scannedColors[0] != PROBE_COLOR) return false
+                }
 
-            val keepElem = booleanArrayOf(true, false, true)
-            val recolorElem = booleanArrayOf(false, false, true)
-            val keepSrc = booleanArrayOf(false, true)
-            val jvmRewritten = DanmakuWire.rewrite(bytes, plan.fields, keepElem, recolorElem, keepSrc)
-                ?: return false
-            var chosen = jvmRewritten
-            if (DanmakuWireNative.isAvailable) {
-                val nativeScan = DanmakuWireNative.scan(bytes, plan.fields)
-                if (nativeScan == null || !nativeScan.contentEquals(DanmakuWire.flatten(oracle))) {
-                    DanmakuWireNative.markUntrusted()
-                    logError(
-                        "danmaku_wire_native_mismatch",
-                        "[BIL] 弹幕 wire 自检：native 扫描与 JVM 基准不一致，本进程回退 JVM 扫描"
-                    )
-                } else {
-                    val nativeRewritten =
-                        DanmakuWireNative.rewrite(bytes, plan.fields, keepElem, recolorElem, keepSrc)
-                    if (nativeRewritten == null || !nativeRewritten.contentEquals(jvmRewritten)) {
+                val keepElem = booleanArrayOf(true, false, true)
+                val recolorElem = booleanArrayOf(false, false, true)
+                val keepSrc = booleanArrayOf(false, true)
+                val jvmRewritten = DanmakuWire.rewrite(bytes, plan.fields, keepElem, recolorElem, keepSrc)
+                    ?: return false
+                var chosen = jvmRewritten
+                if (DanmakuWireNative.isAvailable) {
+                    val nativeScan = DanmakuWireNative.scan(bytes, plan.fields)
+                    if (nativeScan == null || !nativeScan.contentEquals(DanmakuWire.flatten(oracle))) {
                         DanmakuWireNative.markUntrusted()
                         logError(
                             "danmaku_wire_native_mismatch",
-                            "[BIL] 弹幕 wire 自检：native 改写与 JVM 基准不一致，本进程回退 JVM 扫描"
+                            "[BIL] 弹幕 wire 自检：native 扫描与 JVM 基准不一致，本进程回退 JVM 扫描"
                         )
                     } else {
-                        chosen = nativeRewritten
+                        val nativeRewritten =
+                            DanmakuWireNative.rewrite(bytes, plan.fields, keepElem, recolorElem, keepSrc)
+                        if (nativeRewritten == null || !nativeRewritten.contentEquals(jvmRewritten)) {
+                            DanmakuWireNative.markUntrusted()
+                            logError(
+                                "danmaku_wire_native_mismatch",
+                                "[BIL] 弹幕 wire 自检：native 改写与 JVM 基准不一致，本进程回退 JVM 扫描"
+                            )
+                        } else {
+                            chosen = nativeRewritten
+                        }
                     }
                 }
+                val rescan = DanmakuWire.scan(chosen, plan.fields) ?: return false
+                if (rescan.elems.size != 2 || rescan.srcKinds.size != 1) return false
+                if (rescan.elems[0].weight != 9 || rescan.elems[1].colorful != 0) return false
+                if (!rescan.elems[1].hasContent) return false
+                val parsed = plan.parse(chosen) ?: return false
+                return listCountOf(parsed) == 2
             }
-            // wire 级复检：保留条数、改色值、正文随行。
+
+            // 降级无彩字/部分字段能力时的最小自检：两条弹幕保留一条。
+            val elemA = elemBuilder.edit(emptyElem) {
+                if (plan.supportsWeight && setWeight != null) setWeight.invoke(it, 9)
+                if (plan.supportsContent && setContent != null) setContent.invoke(it, PROBE_TEXT)
+                if (plan.supportsColorful && setColorful != null) setColorful.invoke(it, vipValue)
+                if (plan.elemColorField != null && setColor != null) setColor.invoke(it, PROBE_COLOR)
+            }
+            val elemB = elemBuilder.edit(emptyElem) {
+                if (plan.supportsWeight && setWeight != null) setWeight.invoke(it, 1)
+                if (plan.supportsContent && setContent != null) setContent.invoke(it, "drop")
+            }
+            val synthetic = replyBuilder.edit(emptyReply) {
+                addAllElems.invoke(it, listOf(elemA, elemB))
+            }
+            val bytes = plan.serialize(synthetic) ?: return false
+            val oracle = DanmakuWire.scan(bytes, plan.fields) ?: return false
+            if (oracle.elems.size != 2) return false
+            if (plan.supportsWeight && oracle.elems[0].weight != 9) return false
+            if (plan.supportsContent) {
+                val c = oracle.elems[0]
+                if (!c.hasContent || String(bytes, c.contentStart, c.contentLen, Charsets.UTF_8) != PROBE_TEXT) return false
+            }
+            if (plan.elemColorField != null) {
+                val scannedColors = DanmakuWire.scanElemVarintField(bytes, plan.fields.elemsField, plan.elemColorField, 2)
+                if (scannedColors == null || scannedColors[0] != PROBE_COLOR) return false
+            }
+            val keepElem = booleanArrayOf(true, false)
+            val recolorElem = booleanArrayOf(false, false)
+            val keepSrc = BooleanArray(oracle.srcCount) { true }
+            val jvmRewritten = DanmakuWire.rewrite(bytes, plan.fields, keepElem, recolorElem, keepSrc) ?: return false
+            var chosen = jvmRewritten
+            if (DanmakuWireNative.isAvailable) {
+                val nativeScan = DanmakuWireNative.scan(bytes, plan.fields)
+                val nativeRewritten = if (nativeScan != null && nativeScan.contentEquals(DanmakuWire.flatten(oracle))) {
+                    DanmakuWireNative.rewrite(bytes, plan.fields, keepElem, recolorElem, keepSrc)
+                } else null
+                if (nativeRewritten != null && nativeRewritten.contentEquals(jvmRewritten)) {
+                    chosen = nativeRewritten
+                } else {
+                    DanmakuWireNative.markUntrusted()
+                    logError(
+                        "danmaku_wire_native_mismatch",
+                        "[BIL] 弹幕 wire 自检：native 与 JVM 基准不一致，本进程回退 JVM 扫描"
+                    )
+                }
+            }
             val rescan = DanmakuWire.scan(chosen, plan.fields) ?: return false
-            if (rescan.elems.size != 2 || rescan.srcKinds.size != 1) return false
-            if (rescan.elems[0].weight != 9 || rescan.elems[1].colorful != 0) return false
-            if (!rescan.elems[1].hasContent) return false
-            // 宿主解析器口径复检（红线：实际核改写结果）。
+            if (rescan.elems.size != 1) return false
             val parsed = plan.parse(chosen) ?: return false
-            return listCountOf(parsed) == 2
+            return listCountOf(parsed) == 1
         }
     }
 }

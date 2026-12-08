@@ -2,10 +2,14 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
 
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.HookPointRegistry
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.KmpGrpcWireAdapter
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.danmakuwire.DanmakuWireTest
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.danmakuwire.WireColorful
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.danmakuwire.WireElem
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.danmakuwire.WireReply
+import com.Bilibili_Innocent_Lab.xposedmodule.testsupport.TestRenamingClassLoader
 import com.bapis.bilibili.community.service.dm.v1.*
+import com.bilab.plugin.api.spi.DanmakuBatchFilter
+import com.bilab.plugin.api.spi.DanmakuBatchView
 import kmpfixture.modern.Descriptor
 import kmpfixture.modern.GrpcEngine
 import kmpfixture.modern.Handler
@@ -188,6 +192,98 @@ class DanmakuCopyOnWriteTest {
         assertEquals(listOf(8), DmSegMobileReply.parseFrom(requireNotNull(received)).getElemsList().map { it.getWeight() })
     }
 
+    class DummyKConfigTemplate
+
+    fun `plugin recolor zero preserves plain danmaku bytes and applicable wire engine defers cleanly`() {
+        var observedColors: List<Int> = emptyList()
+        val filter = object : DanmakuBatchFilter {
+            override fun filterBatch(view: DanmakuBatchView, actionsOut: ByteArray, colorsOut: IntArray): Boolean {
+                observedColors = (0 until view.count).map { view.colorAt(it) }
+                for (i in 0 until view.count) {
+                    actionsOut[i] = DanmakuBatchFilter.ACTION_RECOLOR
+                    colorsOut[i] = 0
+                }
+                return view.count > 0
+            }
+        }
+        val wireReg = PlayerPortTestRegistrar()
+        val wireMethod = GrpcEngine::class.java.getDeclaredMethod(
+            "a",
+            Service::class.java,
+            Descriptor::class.java,
+            ByteArray::class.java,
+            Handler::class.java,
+            Any::class.java
+        )
+        stages.clear()
+        val wireEnv = HookEnvironment(
+            processName = "tv.danmaku.bili",
+            classLoader = javaClass.classLoader,
+            hookPoints = HookPointRegistry(javaClass.classLoader),
+            registrar = wireReg,
+            logInfo = { _, _ -> },
+            logError = { key, _ -> errors += key },
+            reportStatus = { _, _ -> },
+            runtimeEvidence = { _, stage, _ -> stages += stage }
+        )
+        DanmakuPurifyFeatureInstaller(
+            weightFilterEnabled = false,
+            minimumWeight = 5,
+            removeVipColorful = false,
+            kmpGrpcWireEngine = KmpGrpcWireAdapter.point(wireMethod),
+            pluginBatchFilters = { listOf(filter) },
+            pluginFiltersEnabled = true
+        ).install(wireEnv)
+
+        var outBytes: ByteArray? = null
+        val handler = object : Handler {
+            override fun onNext(bytes: ByteArray?) { outBytes = bytes }
+            override fun onCompleted() = Unit
+            override fun onError(error: KMossException) = Unit
+        }
+        val plainBytes = DmSegMobileReply(listOf(DanmakuElem(8, colorful = 0))).toByteArray()
+        val descriptor = WireStrippedDescriptor("bilibili.community.service.dm.v1", "DM", "DmSegMobile")
+        wireReg.invoke("kmp.grpc.wire.channel", GrpcEngine(emptyList()), arrayOf(Service("host"), descriptor, ByteArray(0), handler, null)) { passed ->
+            (passed[3] as Handler).onNext(plainBytes)
+            null
+        }
+        assertSame(plainBytes, outBytes)
+        assertFalse(FeatureRuntimeStage.APPLIED in stages)
+        assertEquals(listOf(0), observedColors)
+
+        // With no DMMoss and no immediate wire surface, KmpGrpcWireAdapter.applicable registers deferred hooks.
+        val deferredReg = PlayerPortTestRegistrar()
+        val statuses = mutableMapOf<String, String>()
+        val deferredLoader = TestRenamingClassLoader(
+            parent = requireNotNull(javaClass.classLoader),
+            templates = mapOf("kntr.base.config.KConfig" to DummyKConfigTemplate::class.java),
+            hiddenNames = setOf(
+                "com.bapis.bilibili.community.service.dm.v1.DMMoss",
+                KmpGrpcWireAdapter.ENGINE,
+                KmpGrpcWireAdapter.INTERCEPTOR,
+                KmpGrpcWireAdapter.REPLY_MOSS
+            )
+        )
+        val deferredRes = DanmakuPurifyFeatureInstaller(
+            weightFilterEnabled = true,
+            minimumWeight = 5,
+            removeVipColorful = false,
+            kmpGrpcWireEngine = null
+        ).install(
+            HookEnvironment(
+                processName = "tv.danmaku.bili",
+                classLoader = deferredLoader,
+                hookPoints = HookPointRegistry(deferredLoader),
+                registrar = deferredReg,
+                logInfo = { _, _ -> },
+                logError = { _, _ -> },
+                reportStatus = { k, v -> statuses[k] = v }
+            )
+        )
+        assertEquals(FeatureInstallResult.Installed(3, complete = true), deferredRes)
+        assertEquals("deferred", statuses["danmaku_purify_status"])
+    }
+
     @org.junit.Test
     fun verifyAllCases() {
         fun runIsolated(block: (DanmakuCopyOnWriteTest) -> Unit) {
@@ -202,5 +298,6 @@ class DanmakuCopyOnWriteTest {
         runIsolated { s -> s.`no matching rule and absent weight preserve identity and do not report an error`() }
         runIsolated { s -> s.wireFastPathFollowsLiveRulesWithoutSnapshotLeakage() }
         runIsolated { s -> s.`wire-first cleans danmaku payload without Java DMMoss`() }
+        runIsolated { s -> s.`plugin recolor zero preserves plain danmaku bytes and applicable wire engine defers cleanly`() }
     }
 }

@@ -169,6 +169,23 @@ class IncognitoBroadcastConfigTest {
             primitive, arrayOf("grpc_broadcast_enable")) { true })
     }
 
+    fun repeatedUnrelatedNativeCallsThrottleStackInspection() {
+        var stackChecks = 0
+        val h = Harness(stack = {
+            stackChecks++
+            arrayOf(StackTraceElement("other.Caller", "invokeSuspend", "Host.kt", 1))
+        })
+        repeat(20) {
+            assertEquals(
+                17L,
+                h.registrar.invoke("incognito.broadcast.observe", RpcEngine(), arrayOf("host", 443, "proxy")) { 17L }
+            )
+        }
+        assertEquals(IncognitoBroadcastConfig.UNTHROTTLED_STACK_CHECKS, stackChecks)
+        assertFalse(h.statuses.containsKey("incognito_broadcast_tunnel_attempt"))
+        assertFalse(FeatureRuntimeStage.ERROR in h.stages)
+    }
+
     @org.junit.Test
     fun verifyAllCases() {
         fun runIsolated(block: (IncognitoBroadcastConfigTest) -> Unit) {
@@ -183,5 +200,6 @@ class IncognitoBroadcastConfigTest {
         runIsolated { s -> s.unrelatedNativeCallDoesNotRaiseABroadcastAlarm() }
         runIsolated { s -> s.unknownHostStructureRegistersNothing() }
         runIsolated { s -> s.defaultNamesMatchesCreateTunnelVariantsAndObfuscatedStreamFramesAndPrimitiveFf() }
+        runIsolated { s -> s.repeatedUnrelatedNativeCallsThrottleStackInspection() }
     }
 }

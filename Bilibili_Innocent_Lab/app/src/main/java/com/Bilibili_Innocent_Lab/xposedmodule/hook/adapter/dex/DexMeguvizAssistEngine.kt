@@ -135,7 +135,8 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
         if (!ensureNativeLoaded()) return all(Reason.NATIVE_UNAVAILABLE)
 
         val outcomes = queries.associateWith { Outcome() }
-        val rules = queries.flatMap { query -> DexMeguvizQueries.rules(query).map { Rule(query, it) } }
+        val rulesByQuery = queries.associateWith { DexMeguvizQueries.rules(it) }
+        val rules = rulesByQuery.entries.flatMap { (query, queryRules) -> queryRules.map { Rule(query, it) } }
         val graphPlans = queries.associateWith { DexMeguvizQueries.graphPlans(it) }.filterValues { it.isNotEmpty() }
         val splitNames = DexSourceFingerprint.splitNamesFor(paths)
         val generation = Any()
@@ -161,12 +162,24 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
                             outcomes.getValue(q).resetPartial()
                         }
                     }
-                    val tier2GraphPlans = graphPlans.filter { (query, plans) ->
-                        val outcome = outcomes.getValue(query)
-                        if (outcome.failure != null) return@filter false
-                        val hasCandidates = outcome.methods.isNotEmpty() || outcome.classes.isNotEmpty()
-                        plans.any { !it.fallbackOnly || !hasCandidates } ||
-                            (query in tier1.crossDexFallbackQueries && plans.isNotEmpty())
+                    val tier1TooManyFallbackQueries = linkedSetOf<DexAssistQuery>()
+                    val tier2GraphPlans = buildMap<DexAssistQuery, List<DexGraphPlan>> {
+                        for ((query, plans) in graphPlans) {
+                            val outcome = outcomes.getValue(query)
+                            val hasCandidates = outcome.methods.isNotEmpty() || outcome.classes.isNotEmpty()
+                            val selected = selectTier2Plans(
+                                plans = plans,
+                                tier1Failure = outcome.failure,
+                                hasCandidates = hasCandidates,
+                                isCrossDex = query in tier1.crossDexFallbackQueries
+                            )
+                            if (selected.isEmpty()) continue
+                            if (outcome.failure == Reason.TOO_MANY_MATCHES) {
+                                tier1TooManyFallbackQueries += query
+                                outcome.resetAll()
+                            }
+                            put(query, selected)
+                        }
                     }
                     if (tier2Rules.isNotEmpty() || tier2GraphPlans.isNotEmpty()) {
                         withArchiveSnapshot(paths, splitNames) { snapshot ->
@@ -175,6 +188,15 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
                             if (tier2GraphPlans.isNotEmpty()) archive.collectGraphPlans(tier2GraphPlans, outcomes)
                         }
                     }
+                    restoreUnrescuedTooManyMatches(tier1TooManyFallbackQueries, outcomes)
+                } else {
+                    markDeferredTier2AsRetryable(
+                        queries = queries,
+                        hasRules = { q -> rulesByQuery.getValue(q).isNotEmpty() },
+                        hasGraphPlans = { q -> graphPlans.containsKey(q) },
+                        crossDexQueries = tier1.crossDexFallbackQueries,
+                        outcomes = outcomes
+                    )
                 }
             }
         } catch (_: Exception) {
@@ -2035,6 +2057,76 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
         Reason.TOO_MANY_MATCHES to currentGraphFailure
     } else {
         currentFailure to (currentGraphFailure ?: rejectedReason)
+    }
+
+    internal fun selectTier2Plans(
+        plans: List<DexGraphPlan>,
+        tier1Failure: Reason?,
+        hasCandidates: Boolean,
+        isCrossDex: Boolean
+    ): List<DexGraphPlan> {
+        if (tier1Failure == Reason.TOO_MANY_MATCHES) {
+            return plans.filter { it.fallbackOnly }
+        }
+        if (tier1Failure != null) return emptyList()
+        if (isCrossDex) return plans
+        return if (plans.any { !it.fallbackOnly || !hasCandidates }) plans else emptyList()
+    }
+
+    internal fun resolveTooManyMatchesFallbackFailure(
+        hasCandidates: Boolean,
+        currentFailure: Reason?,
+        currentGraphFailure: Reason?
+    ): Reason? = if (!hasCandidates && currentFailure == null && currentGraphFailure == null) {
+        Reason.TOO_MANY_MATCHES
+    } else {
+        currentFailure
+    }
+
+    internal fun resolveDeferredTier2Failure(
+        hasRules: Boolean,
+        hasGraphPlans: Boolean,
+        isCrossDex: Boolean,
+        hasCandidates: Boolean,
+        currentFailure: Reason?
+    ): Reason? {
+        if (currentFailure != null || hasCandidates) return currentFailure
+        return if ((!hasRules && hasGraphPlans) || isCrossDex) Reason.QUERY_FAILED else null
+    }
+
+    private fun restoreUnrescuedTooManyMatches(
+        queries: Set<DexAssistQuery>,
+        outcomes: Map<DexAssistQuery, Outcome>
+    ) {
+        for (query in queries) {
+            val outcome = outcomes.getValue(query)
+            val hasCandidates = outcome.methods.isNotEmpty() || outcome.classes.isNotEmpty()
+            outcome.failure = resolveTooManyMatchesFallbackFailure(
+                hasCandidates = hasCandidates,
+                currentFailure = outcome.failure,
+                currentGraphFailure = outcome.graphFailure
+            )
+        }
+    }
+
+    private fun markDeferredTier2AsRetryable(
+        queries: Set<DexAssistQuery>,
+        hasRules: (DexAssistQuery) -> Boolean,
+        hasGraphPlans: (DexAssistQuery) -> Boolean,
+        crossDexQueries: Set<DexAssistQuery>,
+        outcomes: Map<DexAssistQuery, Outcome>
+    ) {
+        for (query in queries) {
+            val outcome = outcomes.getValue(query)
+            val hasCandidates = outcome.methods.isNotEmpty() || outcome.classes.isNotEmpty()
+            outcome.failure = resolveDeferredTier2Failure(
+                hasRules = hasRules(query),
+                hasGraphPlans = hasGraphPlans(query),
+                isCrossDex = query in crossDexQueries,
+                hasCandidates = hasCandidates,
+                currentFailure = outcome.failure ?: outcome.graphFailure
+            ) ?: outcome.failure
+        }
     }
 
     private fun ensureNativeLoaded(): Boolean {

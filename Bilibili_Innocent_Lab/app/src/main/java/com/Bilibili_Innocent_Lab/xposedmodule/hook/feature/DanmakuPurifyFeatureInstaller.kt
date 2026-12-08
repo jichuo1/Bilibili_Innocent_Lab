@@ -105,7 +105,9 @@ internal class DanmakuPurifyFeatureInstaller(
         val kotlinMossName = KotlinMossBridgeMembers.kotlinMossClassName(DM_MOSS_CLASS)
         val hasKotlinMoss = kotlinMossName != null && KavaMemberLookup.classOrNull(loader, kotlinMossName) != null
         val mossClass = environment.hookPoints.resolveClass("danmaku.purify.moss", DM_MOSS_CLASS)
-        if (mossClass == null && wireSurface == null && !hasKotlinMoss) {
+        val hasKmpWireCandidate = wireSurface != null ||
+            com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.KmpGrpcWireAdapter.applicable(loader)
+        if (mossClass == null && !hasKmpWireCandidate && !hasKotlinMoss) {
             return missing(environment, "missing-moss-class")
         }
         val replyClass = environment.hookPoints.resolveClass(
@@ -197,14 +199,17 @@ internal class DanmakuPurifyFeatureInstaller(
             }
         }
 
-        val kmpInstalled = installKmpDanmaku(
+        val kmpOutcome = installKmpDanmaku(
             environment, loader, wireSurface, hasKotlinMoss, replyClass, members, defaultReply
         )
-        if (installed == 0 && kmpInstalled == 0) return missing(environment, "no-danmaku-hook-point")
+        val kmpInstalled = kmpOutcome.installed
+        val kmpDeferred = kmpOutcome.deferred
+        if (installed == 0 && kmpInstalled == 0 && kmpDeferred == 0) return missing(environment, "no-danmaku-hook-point")
+        val effectiveKmpInstalled = if (kmpInstalled > 0) kmpInstalled else kmpDeferred
         val sharedExpected = if (mossClass != null && installed > 0) {
             SYNC_METHOD_NAMES.size + ASYNC_METHOD_NAMES.size
         } else {
-            installed = kmpInstalled
+            installed = effectiveKmpInstalled
             ASYNC_METHOD_NAMES.size
         }
         if (minimumWeight != null) environment.reportCapabilityCoverage(
@@ -255,12 +260,16 @@ internal class DanmakuPurifyFeatureInstaller(
         }
 
         environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.ADAPTED)
-        val status = if (installed == expected) "success" else "partial:$installed/$expected"
+        val status = when {
+            installed != expected -> "partial:$installed/$expected"
+            kmpInstalled == 0 && kmpDeferred > 0 -> "deferred"
+            else -> "success"
+        }
         environment.reportStatus(CHANNEL_STATUS, status)
-        if (status == "success") {
+        if (status == "success" || status == "deferred") {
             environment.logInfo(
                 "danmaku_purify_ok",
-                "[BIL] 弹幕净化已安装，hooks=$installed，weight=${minimumWeight ?: "off"}" +
+                "[BIL] 弹幕净化已安装(status=$status)，hooks=$installed，weight=${minimumWeight ?: "off"}" +
                     "，vipColorful=$removeVipColorful"
             )
         } else {
@@ -272,6 +281,8 @@ internal class DanmakuPurifyFeatureInstaller(
         return FeatureInstallResult.Installed(installed, complete = installed == expected)
     }
 
+    private data class KmpInstallOutcome(val installed: Int, val deferred: Int)
+
     private fun installKmpDanmaku(
         environment: HookEnvironment,
         loader: ClassLoader,
@@ -280,9 +291,12 @@ internal class DanmakuPurifyFeatureInstaller(
         replyClass: Class<*>,
         members: ReplyMembers,
         defaultReply: Any?
-    ): Int {
-        if (wireSurface == null && !hasKotlinMoss) return 0
+    ): KmpInstallOutcome {
+        val wireCandidate = wireSurface != null ||
+            com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.KmpGrpcWireAdapter.applicable(loader)
+        if (!wireCandidate && !hasKotlinMoss) return KmpInstallOutcome(0, 0)
         var installed = 0
+        var deferred = 0
         var bridge: KotlinMossBridgeMembers? = null
         var bridgeChecked = false
         val transformJava: (Any) -> Any = { reply -> purify(environment, reply, members, defaultReply) }
@@ -329,8 +343,7 @@ internal class DanmakuPurifyFeatureInstaller(
                         transformRawReply = rawTransform
                     )
                 } else {
-                    if (fullName != null) {
-                        KmpGrpcWireChannel.deferRawBytes(
+                    if (fullName != null && KmpGrpcWireChannel.deferRawBytes(
                             environment = environment,
                             rpcFullName = fullName,
                             what = "弹幕净化",
@@ -338,6 +351,8 @@ internal class DanmakuPurifyFeatureInstaller(
                             wireActive = wireActive,
                             transformRawReply = rawTransform
                         )
+                    ) {
+                        deferred++
                     }
                     false
                 }
@@ -355,7 +370,7 @@ internal class DanmakuPurifyFeatureInstaller(
                         transformJava = transformJava
                     )
                 } else {
-                    KmpGrpcWireChannel.installOrDefer(
+                    val queued = KmpGrpcWireChannel.installOrDefer(
                         environment = environment,
                         surface = null,
                         javaMossClassName = DM_MOSS_CLASS,
@@ -366,6 +381,13 @@ internal class DanmakuPurifyFeatureInstaller(
                         wireActive = wireActive,
                         transformJava = transformJava
                     )
+                    if (!queued && wireCandidate &&
+                        KmpGrpcWireChannel.fullMethodName(DM_MOSS_CLASS, rpc) != null &&
+                        KotlinMossBridgeMembers.JavaReplyCodec.resolve(replyClass) != null
+                    ) {
+                        deferred++
+                    }
+                    queued
                 }
             }
             if (wireBound) {
@@ -395,7 +417,7 @@ internal class DanmakuPurifyFeatureInstaller(
                 installed++
             }
         }
-        return installed
+        return KmpInstallOutcome(installed, deferred)
     }
 
     internal fun effectiveLiveRules(): LiveDanmakuRules {
@@ -569,12 +591,27 @@ internal class DanmakuPurifyFeatureInstaller(
         }
         return runCatching {
             val fields: DanmakuWireFields = plan.fields
+            val effectiveThreshold = when {
+                threshold == null -> null
+                plan.supportsWeight -> threshold
+                members.weight != null -> return@runCatching null
+                else -> null
+            }
+            val effectiveWireColorful = when {
+                !liveColorful -> false
+                plan.supportsColorful -> true
+                members.colorful != null -> return@runCatching null
+                else -> false
+            }
+            if (semanticJudge != null && members.content != null && !plan.supportsContent) {
+                return@runCatching null
+            }
             val scan = engineScan(bytes, fields) ?: return@runCatching null
             val elemCount = scan.elemCount
             val srcCount = scan.srcCount
 
             // ---- 权重（含"整段无可用权重即放行"熔断，与 purifyElems 同语义）----
-            var usableWeight = threshold == null
+            var usableWeight = effectiveThreshold == null
             if (!usableWeight) {
                 for (i in 0 until elemCount) {
                     if (scan.hasWeight(i) && scan.weight(i) > 0) {
@@ -583,16 +620,16 @@ internal class DanmakuPurifyFeatureInstaller(
                     }
                 }
             }
-            if (threshold != null && !usableWeight && weightUnavailableLogged.compareAndSet(false, true)) {
+            if (effectiveThreshold != null && !usableWeight && weightUnavailableLogged.compareAndSet(false, true)) {
                 environment.logInfo(
                     "danmaku_purify_weight_unavailable",
                     "[BIL] 本分片无可用权重，按设计保留；后续分片仍独立判断"
                 )
             }
-            val weightKeep = if (threshold == null || !usableWeight) {
+            val weightKeep = if (effectiveThreshold == null || !usableWeight) {
                 BooleanArray(elemCount) { true }
             } else {
-                BooleanArray(elemCount) { i -> !scan.hasWeight(i) || scan.weight(i) >= threshold }
+                BooleanArray(elemCount) { i -> !scan.hasWeight(i) || scan.weight(i) >= effectiveThreshold }
             }
 
             // ---- 语义（与 semanticFilter 同语义：去重按权重保留后的顺序，最多 SEMANTIC_MAX_UNIQUE）----
@@ -650,7 +687,10 @@ internal class DanmakuPurifyFeatureInstaller(
             if ((usePipeline || resolvedPluginFilters.isNotEmpty()) && elemCount > 0) {
                 val actions = ByteArray(elemCount)
                 val colors = IntArray(elemCount)
-                val batchView = WireDanmakuBatchView(bytes, scan, elemCount)
+                val elemColors = plan.elemColorField?.let { colorField ->
+                    DanmakuWire.scanElemVarintField(bytes, fields.elemsField, colorField, elemCount)
+                }
+                val batchView = WireDanmakuBatchView(bytes, scan, elemCount, plan.supportsColorful, elemColors)
                 val matched = if (usePipeline) {
                     pluginPipeline!!.applyDanmakuBatchFilters(batchView, actions, colors)
                 } else {
@@ -679,16 +719,25 @@ internal class DanmakuPurifyFeatureInstaller(
                     pluginAction != DanmakuBatchFilter.ACTION_DROP
                 keep[i] = keepEntry
                 val pluginRecolor = keepEntry && pluginAction == DanmakuBatchFilter.ACTION_RECOLOR
+                var pluginNeedsWireRecolor = false
                 if (pluginRecolor) {
                     val requestedColor = pluginColors?.get(i) ?: 0
-                    if (requestedColor != 0 || !scan.hasColorful(i)) {
-                        // 需要写入非零颜色或新增彩字字段时回退反射副本链路。
+                    if (requestedColor != 0) {
+                        // 需要写入非零 RGB 颜色时回退反射副本链路。
+                        return@runCatching null
+                    }
+                    if (plan.supportsColorful) {
+                        // colorful 未设置或已为 0 时无需改写，消除无效拷贝与回读。
+                        if (scan.hasColorful(i) && scan.colorful(i) != 0) {
+                            pluginNeedsWireRecolor = true
+                        }
+                    } else if (members.elemColorfulGetter != null && members.elemColorfulSetter != null) {
                         return@runCatching null
                     }
                 }
                 val recolorEntry = keepEntry && (
-                    (liveColorful && scan.hasColorful(i) && scan.colorful(i) == vipValue) ||
-                        pluginRecolor
+                    (effectiveWireColorful && scan.hasColorful(i) && scan.colorful(i) == vipValue) ||
+                        pluginNeedsWireRecolor
                     )
                 recolor[i] = recolorEntry
                 if (keepEntry) keptCount++
@@ -697,7 +746,7 @@ internal class DanmakuPurifyFeatureInstaller(
             val keepSrc = BooleanArray(srcCount)
             var keptSrcCount = 0
             for (j in 0 until srcCount) {
-                val keepSource = !liveColorful || !scan.hasSrcKind(j) || scan.srcKind(j) != vipValue
+                val keepSource = !effectiveWireColorful || !scan.hasSrcKind(j) || scan.srcKind(j) != vipValue
                 keepSrc[j] = keepSource
                 if (keepSource) keptSrcCount++ else changed = true
             }
@@ -943,9 +992,8 @@ internal class DanmakuPurifyFeatureInstaller(
             }
         }
 
-        // wire 快路径：在真实宿主类上探针字段号并端到端自检；任何一环不可用都返回 null，
-        // 由下方既有反射链路兜底。探针需要 reply/elem/colorful 三层的 builder 与序列化成员。
-        val wire = if (elemClass != null && elemList != null && colorfulClass != null && elemPlan != null) {
+        // wire 快路径：在真实宿主类上探针字段号并端到端自检；权重/正文/插件快路径不再强绑定 colorfulClass。
+        val wire = if (elemClass != null && elemList != null && elemPlan != null) {
             DanmakuWirePlan.resolve(
                 replyClass = replyClass,
                 elemClass = elemClass,
@@ -1068,8 +1116,13 @@ internal class DanmakuPurifyFeatureInstaller(
                         when {
                             targetColor != 0 && colorSetter != null ->
                                 runCatching { plan.edit(elem) { b -> colorSetter.invoke(b, targetColor) } }.getOrNull()
-                            targetColor == 0 && colorfulSetter != null ->
-                                runCatching { plan.edit(elem) { b -> colorfulSetter.invoke(b, 0) } }.getOrNull()
+                            targetColor == 0 && colorfulSetter != null -> {
+                                val currentColorful = members.elemColorfulGetter?.let { getter ->
+                                    runCatching { (getter.invoke(elem) as? Number)?.toInt() }.getOrNull()
+                                }
+                                if (currentColorful == 0) null
+                                else runCatching { plan.edit(elem) { b -> colorfulSetter.invoke(b, 0) } }.getOrNull()
+                            }
                             colorSetter != null ->
                                 runCatching { plan.edit(elem) { b -> colorSetter.invoke(b, targetColor) } }.getOrNull()
                             colorfulSetter != null ->
@@ -1156,12 +1209,14 @@ internal class DanmakuPurifyFeatureInstaller(
     private class WireDanmakuBatchView(
         private val bytes: ByteArray,
         private val scan: DanmakuWire.FlatScan,
-        override val count: Int
+        override val count: Int,
+        private val supportsColorful: Boolean = true,
+        private val elemColors: IntArray? = null,
     ) : DanmakuBatchView {
         override fun weightAt(index: Int): Int = if (scan.hasWeight(index)) scan.weight(index) else 0
         override fun hasWeightAt(index: Int): Boolean = scan.hasWeight(index)
-        override fun colorAt(index: Int): Int = if (scan.hasColorful(index)) scan.colorful(index) else 0
-        override fun isColorfulAt(index: Int): Boolean = scan.hasColorful(index) && scan.colorful(index) != 0
+        override fun colorAt(index: Int): Int = elemColors?.getOrNull(index) ?: 0
+        override fun isColorfulAt(index: Int): Boolean = supportsColorful && scan.hasColorful(index) && scan.colorful(index) != 0
         override fun contentAt(index: Int): String = if (scan.hasContent(index)) {
             String(bytes, scan.contentStart(index), scan.contentLen(index), Charsets.UTF_8)
         } else {
@@ -1187,12 +1242,8 @@ internal class DanmakuPurifyFeatureInstaller(
         }
 
         override fun colorAt(index: Int): Int {
-            val colorGetter = members.elemColorGetter
-            if (colorGetter != null) {
-                return (runCatching { colorGetter.invoke(elems[index]) }.getOrNull() as? Number)?.toInt() ?: 0
-            }
-            val colorfulGetter = members.elemColorfulGetter ?: members.colorful?.elemColorfulGetter ?: return 0
-            return (runCatching { colorfulGetter.invoke(elems[index]) }.getOrNull() as? Number)?.toInt() ?: 0
+            val colorGetter = members.elemColorGetter ?: return 0
+            return (runCatching { colorGetter.invoke(elems[index]) }.getOrNull() as? Number)?.toInt() ?: 0
         }
 
         override fun isColorfulAt(index: Int): Boolean {

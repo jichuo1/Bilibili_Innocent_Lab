@@ -237,6 +237,67 @@ class PlayerCodecForceFeatureInstallerTest {
         assertEquals("keep-field", forwardedReq!!.unrelated)
     }
 
+    fun `hyphenated 9_20+ decode option keys are normalized alongside underscore keys`() {
+        assertTrue("decoder-type" in PlayerCodecForcePolicy.OPTION_KEYS)
+        assertTrue("enable-decoder-race" in PlayerCodecForcePolicy.OPTION_KEYS)
+        assertEquals(0L, PlayerCodecForcePolicy.optionValue("decoder-type", PlayerDecodeMode.FORCE_HARDWARE))
+        assertEquals(1L, PlayerCodecForcePolicy.optionValue("decoder-type", PlayerDecodeMode.FORCE_SOFTWARE))
+        assertEquals(0L, PlayerCodecForcePolicy.optionValue("enable-decoder-race", PlayerDecodeMode.FORCE_HARDWARE))
+        assertEquals(0L, PlayerCodecForcePolicy.optionValue("enable-decoder-race", PlayerDecodeMode.FORCE_SOFTWARE))
+        assertEquals(1L, PlayerCodecForcePolicy.recognizedOptionValue("decoder-type", "1"))
+        assertEquals(1L, PlayerCodecForcePolicy.recognizedOptionValue("enable-decoder-race", 1))
+
+        val hwRegistrar = PlayerPortTestRegistrar()
+        PlayerCodecForceFeatureInstaller(
+            PlayerCodecPreference.FOLLOW_HOST.value,
+            PlayerDecodeMode.FORCE_HARDWARE.value
+        ).install(environment(hwRegistrar))
+        hwRegistrar.hooks.filterKeys { it.startsWith("player_codec_force.option.") }.forEach { (id, entry) ->
+            val type = entry.member.parameterTypes[2]
+            for (key in listOf("decoder-type", "enable-decoder-race")) {
+                val args = if (type == String::class.java) arrayOf<Any?>(4, key, "1") else arrayOf<Any?>(4, key, 1L)
+                val rewritten = hwRegistrar.invoke(
+                    id,
+                    tv.danmaku.ijk.media.player.services.IjkMediaPlayerItemClient(),
+                    args
+                ) { callbackArgs -> callbackArgs[2] }
+                assertEquals(if (type == String::class.java) "0" else 0L, rewritten)
+            }
+        }
+
+        val swRegistrar = PlayerPortTestRegistrar()
+        PlayerCodecForceFeatureInstaller(
+            PlayerCodecPreference.FOLLOW_HOST.value,
+            PlayerDecodeMode.FORCE_SOFTWARE.value
+        ).install(environment(swRegistrar))
+        swRegistrar.hooks.filterKeys { it.startsWith("player_codec_force.option.") }.forEach { (id, entry) ->
+            val type = entry.member.parameterTypes[2]
+            val decoderArgs = if (type == String::class.java) {
+                arrayOf<Any?>(4, "decoder-type", "0")
+            } else {
+                arrayOf<Any?>(4, "decoder-type", 0L)
+            }
+            val rewrittenDecoder = swRegistrar.invoke(
+                id,
+                tv.danmaku.ijk.media.player.services.IjkMediaPlayerItemClient(),
+                decoderArgs
+            ) { callbackArgs -> callbackArgs[2] }
+            assertEquals(if (type == String::class.java) "1" else 1L, rewrittenDecoder)
+
+            val raceArgs = if (type == String::class.java) {
+                arrayOf<Any?>(4, "enable-decoder-race", "1")
+            } else {
+                arrayOf<Any?>(4, "enable-decoder-race", 1L)
+            }
+            val rewrittenRace = swRegistrar.invoke(
+                id,
+                tv.danmaku.ijk.media.player.services.IjkMediaPlayerItemClient(),
+                raceArgs
+            ) { callbackArgs -> callbackArgs[2] }
+            assertEquals(if (type == String::class.java) "0" else 0L, rewrittenRace)
+        }
+    }
+
     @org.junit.Test
     fun verifyAllCases() {
         fun runIsolated(block: (PlayerCodecForceFeatureInstallerTest) -> Unit) {
@@ -250,5 +311,6 @@ class PlayerCodecForceFeatureInstallerTest {
         runIsolated { s -> s.`coordinator records codec and decode leaves without unverified overwrite`() }
         runIsolated { s -> s.`follow host installs nothing`() }
         runIsolated { s -> s.`wire-first on PlayViewUnite rewrites requests and null engine preserves baseline counts`() }
+        runIsolated { s -> s.`hyphenated 9_20+ decode option keys are normalized alongside underscore keys`() }
     }
 }
