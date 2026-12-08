@@ -72,7 +72,6 @@ class PluginPermissionCategoryActivity : SkinnedActivity(),
 
     private var activeDialog: Dialog? = null
     private var diagnosticsQueryGen = 0L
-    private var initialRefreshDispatched = false
     private var isResumedState = false
     private var hasPausedSinceResume = false
     private var lastLaunchedDetailEntry: WeakReference<View>? = null
@@ -186,7 +185,7 @@ class PluginPermissionCategoryActivity : SkinnedActivity(),
     override fun onStart() {
         super.onStart()
         queryLiveDiagnosticsAsync()
-        initialRefreshDispatched = true
+        hasPausedSinceResume = false
         permissionCenter?.refresh()
     }
 
@@ -267,10 +266,6 @@ class PluginPermissionCategoryActivity : SkinnedActivity(),
     private fun onMotionExpanded() {
         motionHost.followScreenCorners = false
         installPageStretch()
-        if (!initialRefreshDispatched) {
-            initialRefreshDispatched = true
-            permissionCenter?.refresh()
-        }
     }
 
     private fun installPageStretch() {

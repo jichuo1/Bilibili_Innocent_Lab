@@ -204,8 +204,9 @@ internal class HostTopFusionBinding private constructor(
             HostTopBarFxController.applyScrollPadding(list, basePadding, density, basePadding)
             if (list.paddingTop == basePadding) return false
         }
-        // padding/首项锚点在下一次布局才生效，不能用旧坐标更新停靠进度或画出遮挡帧。
-        if (list?.isLayoutRequested == true) return false
+        // 宿主列表另有子项 requestLayout 时保留当前视觉进度并放行本帧，避免整窗掉帧；
+        // 仅在上方刚改写 paddingTop 时取消错位的单帧绘制。
+        if (list?.isLayoutRequested == true) return true
         listPosition?.edge()?.let { edge ->
             val range = minOf(HostTopFusionPolicy.DOCK_RANGE_DP * density, edge.firstRowExtent)
             dockingProgress = HostTopFusionPolicy.dockingProgress(edge.distance, range)

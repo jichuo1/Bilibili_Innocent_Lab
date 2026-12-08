@@ -343,6 +343,49 @@ class HostUiPerfHardeningTest {
         assertEquals(0xFF18191A.toInt(), HostChromeColors.pageBase(0xFF18191A.toInt(), dark = true))
     }
 
+    fun `HostVideoCardHostAccess caches isNight within 250ms TTL and invalidates on uiMode change or trimCaches`() {
+        HostThemeTestBridge.reset()
+        val cfg = alloc(Configuration::class.java).apply { uiMode = Configuration.UI_MODE_NIGHT_NO }
+        val resources = alloc(StubResources::class.java).apply { this.cfg = cfg }
+        val nightLoader = TestRenamingClassLoader(
+            HostUiPerfHardeningTest::class.java.classLoader!!,
+            templates = mapOf("com.bilibili.lib.ui.util.NightTheme" to TplNightTheme::class.java)
+        )
+        val context = alloc(StubThemeContext::class.java).apply {
+            loader = nightLoader
+            res = resources
+        }
+        var now = 2_000L
+        val access = HostVideoCardHostAccess(nightLoader, cacheTtlMs = 250L, clock = { now })
+
+        assertFalse(access.isNight(context))
+        assertEquals(1, HostThemeTestBridge.nightReads)
+
+        // Mutate backing host night flag within TTL: cached value holds without reflection.
+        HostThemeTestBridge.nightMode = true
+        now = 2_249L
+        assertFalse(access.isNight(context))
+        assertEquals(1, HostThemeTestBridge.nightReads)
+
+        // Expire TTL: refreshes from host NightTheme.
+        now = 2_250L
+        assertTrue(access.isNight(context))
+        assertEquals(2, HostThemeTestBridge.nightReads)
+
+        // Configuration uiMode change invalidates before TTL expires.
+        HostThemeTestBridge.nightMode = false
+        cfg.uiMode = Configuration.UI_MODE_NIGHT_YES
+        now = 2_260L
+        assertFalse(access.isNight(context))
+        assertEquals(3, HostThemeTestBridge.nightReads)
+
+        // Explicit trimCaches resets night cache immediately.
+        HostThemeTestBridge.nightMode = true
+        access.trimCaches()
+        assertTrue(access.isNight(context))
+        assertEquals(4, HostThemeTestBridge.nightReads)
+    }
+
     fun `HostRecyclerTypes excludes ViewPager2 when requested and inherits matches NestedScrollView`() {
         val adapter = HostRecyclerTypes(excludeViewPager2 = true, maxEntries = 2, clearOnOverflow = true)
         class CustomRecycler(context: Context) : RecyclerView(context)
@@ -544,6 +587,7 @@ class HostUiPerfHardeningTest {
         runIsolated { s -> s.`card paint drops target view strong reference and trimCaches prunes stale entries`() }
         runIsolated { s -> s.`surface scope avoids strong view cycle in Surface and caches resolved effectiveOptions`() }
         runIsolated { s -> s.`HostChromeTheme caches reads within 250ms TTL and invalidates on uiMode change or invalidate`() }
+        runIsolated { s -> s.`HostVideoCardHostAccess caches isNight within 250ms TTL and invalidates on uiMode change or trimCaches`() }
         runIsolated { s -> s.`HostRecyclerTypes excludes ViewPager2 when requested and inherits matches NestedScrollView`() }
         runIsolated { s -> s.`HostThreadGuard protects HostBackgroundDrawable, HostDetailOverlay, and HostGarbTheme worker`() }
         runIsolated { s -> s.`HostPageChrome trimCaches prunes unattached targets and closes detached host`() }

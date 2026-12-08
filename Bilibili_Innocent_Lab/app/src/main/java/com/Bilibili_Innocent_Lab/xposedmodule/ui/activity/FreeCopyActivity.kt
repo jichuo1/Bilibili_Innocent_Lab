@@ -85,7 +85,7 @@ class FreeCopyActivity : SkinnedActivity() {
                         gravity = Gravity.CENTER or Gravity.START
                         background = skinTopBarBackground(monetColors.surface, 0f)
                         tag = ElasticInteractionController.CONTAINER_TAG
-                        updatePadding(left = 4, top = 6, right = 16, bottom = 6)
+                        updatePadding(left = 4.dp, top = 6.dp, right = 16.dp, bottom = 6.dp)
                         toolbarRow = this
                     }
                 ) {
@@ -152,7 +152,7 @@ class FreeCopyActivity : SkinnedActivity() {
                             textColor = colorResource(R.color.colorTextGray)
                             textSize = 16f
                             setLineSpacing(6f, 1f)
-                            updatePadding(left = 18, top = 16, right = 18, bottom = 16)
+                            updatePadding(left = 18.dp, top = 16.dp, right = 18.dp, bottom = 16.dp)
                             background = skinCardBackground(monetColors.surfaceVariant)
                             // ★核心：系统级文本选择（长按出系统选择菜单，自由拖选片段）
                             setTextIsSelectable(true)
@@ -183,10 +183,11 @@ class FreeCopyActivity : SkinnedActivity() {
             val maxW = AdaptiveWindowLayout.contentMaxWidthPx(metrics, density)
             val extraPad = AdaptiveWindowLayout.horizontalContentPaddingPx(w, maxW, 0)
             toolbarRow?.let { bar ->
-                val startPad = 4 + extraPad
-                val endPad = 16 + extraPad
-                if (bar.paddingStart != startPad || bar.paddingEnd != endPad) {
-                    bar.setPaddingRelative(startPad, 6, endPad, 6)
+                val startPad = (4 * density).toInt() + extraPad
+                val endPad = (16 * density).toInt() + extraPad
+                val verticalPad = (6 * density).toInt()
+                if (bar.paddingStart != startPad || bar.paddingEnd != endPad || bar.paddingTop != verticalPad || bar.paddingBottom != verticalPad) {
+                    bar.setPaddingRelative(startPad, verticalPad, endPad, verticalPad)
                 }
             }
             hintTextView?.let { hint ->

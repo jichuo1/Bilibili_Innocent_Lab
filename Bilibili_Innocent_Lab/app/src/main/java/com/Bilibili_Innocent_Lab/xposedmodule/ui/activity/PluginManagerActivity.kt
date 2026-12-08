@@ -238,6 +238,7 @@ class PluginManagerActivity : SkinnedActivity(),
         queryLiveDiagnosticsAsync()
         if (hasStoppedSinceAttach && embeddedAttached && motionController.isExpanded) {
             hasStoppedSinceAttach = false
+            hasPausedSinceResume = false
             PluginManagementDialogController.refreshEmbedded(pluginModalHost)
         }
     }

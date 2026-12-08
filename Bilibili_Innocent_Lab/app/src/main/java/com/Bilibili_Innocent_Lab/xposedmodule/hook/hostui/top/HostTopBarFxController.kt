@@ -271,13 +271,13 @@ internal object HostTopBarFxController {
             }
         }
 
-        if (viewPager != null) {
+        var pageChangeLease: AutoCloseable? = if (viewPager != null) {
             setupViewPagerPageChangeListener(
                 viewPager,
                 { fusion?.scrollPadding ?: liveTopPadding() },
                 { fusion?.spinnerTravelBase ?: liveTopPadding() }
             )
-        }
+        } else null
 
         var sanitizePosted = false
         val sanitizeRunnable = Runnable { HostThreadGuard.run("host.top.sanitize") {
@@ -355,6 +355,13 @@ internal object HostTopBarFxController {
             override fun onViewAttachedToWindow(v: View) = HostThreadGuard.run("host.top.attach") {
                 val vp = (if (topBarDock.parent != null) findViewPager(topBarDock.parent as ViewGroup) else null) ?: findViewPager(root)
                 backdrop?.attach(topBarDock, vp)
+                if (pageChangeLease == null && vp != null) {
+                    pageChangeLease = setupViewPagerPageChangeListener(
+                        vp,
+                        { fusion?.scrollPadding ?: liveTopPadding() },
+                        { fusion?.spinnerTravelBase ?: liveTopPadding() }
+                    )
+                }
                 updateSurfaceDrawable(force = true)
                 observeMaterial()
                 requestSanitization()
@@ -363,6 +370,8 @@ internal object HostTopBarFxController {
             override fun onViewDetachedFromWindow(v: View) = HostThreadGuard.run("host.top.detach") {
                 sanitizePosted = false
                 topBarDock.removeCallbacks(sanitizeRunnable)
+                pageChangeLease?.close()
+                pageChangeLease = null
                 backdrop?.detach()
                 materialObserver?.takeIf { it.isAlive }?.removeOnPreDrawListener(materialPreDraw)
                 materialObserver = null
@@ -720,30 +729,36 @@ internal object HostTopBarFxController {
         viewPager: ViewGroup,
         scrollPadding: () -> Int,
         spinnerTravelBase: () -> Int
-    ) {
-        runCatching {
-            val listenerClass = KavaMemberLookup.classOrNull(viewPager.javaClass.classLoader, "androidx.viewpager.widget.ViewPager\$OnPageChangeListener")
-                ?: return@runCatching
-            val addListenerMethod = KavaMemberLookup.inheritedMethodOrNull(viewPager.javaClass, "addOnPageChangeListener", listenerClass)
-                ?: return@runCatching
-            val handler = createPageChangeProxyHandler {
-                viewPager.post(HostThreadGuard.runnable("host.top.page_padding") {
-                    applyScrollPadding(
-                        viewPager,
-                        scrollPadding(),
-                        viewPager.resources.displayMetrics.density,
-                        spinnerTravelBase()
-                    )
-                })
-            }
-            val proxy = java.lang.reflect.Proxy.newProxyInstance(
-                viewPager.javaClass.classLoader,
-                arrayOf(listenerClass),
-                handler
-            )
-            addListenerMethod.invoke(viewPager, proxy)
+    ): AutoCloseable? = runCatching {
+        val listenerClass = KavaMemberLookup.classOrNull(viewPager.javaClass.classLoader, "androidx.viewpager.widget.ViewPager\$OnPageChangeListener")
+            ?: return@runCatching null
+        val addListenerMethod = KavaMemberLookup.inheritedMethodOrNull(viewPager.javaClass, "addOnPageChangeListener", listenerClass)
+            ?: return@runCatching null
+        val removeListenerMethod = KavaMemberLookup.inheritedMethodOrNull(viewPager.javaClass, "removeOnPageChangeListener", listenerClass)
+        val pagerRef = java.lang.ref.WeakReference(viewPager)
+        val handler = createPageChangeProxyHandler {
+            val targetPager = pagerRef.get() ?: return@createPageChangeProxyHandler
+            targetPager.post(HostThreadGuard.runnable("host.top.page_padding") {
+                applyScrollPadding(
+                    targetPager,
+                    scrollPadding(),
+                    targetPager.resources.displayMetrics.density,
+                    spinnerTravelBase()
+                )
+            })
         }
-    }
+        val proxy = java.lang.reflect.Proxy.newProxyInstance(
+            viewPager.javaClass.classLoader,
+            arrayOf(listenerClass),
+            handler
+        )
+        addListenerMethod.invoke(viewPager, proxy)
+        AutoCloseable {
+            pagerRef.get()?.let { targetPager ->
+                runCatching { removeListenerMethod?.invoke(targetPager, proxy) }
+            }
+        }
+    }.getOrNull()
 
     internal fun createPageChangeProxyHandler(onSelected: () -> Unit): java.lang.reflect.InvocationHandler =
         java.lang.reflect.InvocationHandler { proxy, method, args ->

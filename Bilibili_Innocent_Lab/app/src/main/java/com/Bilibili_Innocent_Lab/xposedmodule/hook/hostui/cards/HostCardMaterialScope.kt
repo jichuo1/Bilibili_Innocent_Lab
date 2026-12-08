@@ -278,7 +278,7 @@ internal open class HostCardMaterialScope(private val owner: ViewGroup, night: B
         if (closed || visible != true || owner.width <= 0 || owner.height <= 0) return null
         val useHardware = hardware && AndroidVersion.isAtLeast(AndroidVersion.Q)
         // 顶栏的软件采样会重画这些卡片，不能因此丢弃屏幕显示列表引用的 GPU 节点。
-        val scene = if (useHardware) hardwareScene ?: HostCardMaterialSceneApi29(
+        val scene = if (useHardware) hardwareScene ?: HostCardMaterialSceneApi29.create(
             if (materialKind == HostCardMaterial.ACRYLIC) gpuScale else 1f).also { hardwareScene = it }
             else softwareScene ?: HostCardMaterialPicture().also { softwareScene = it }
         if (useHardware) {

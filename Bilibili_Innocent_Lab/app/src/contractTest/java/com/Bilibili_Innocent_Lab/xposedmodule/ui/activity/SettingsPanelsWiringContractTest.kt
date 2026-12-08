@@ -142,7 +142,8 @@ class SettingsPanelsWiringContractTest {
         assertTrue(save.contains("check(HostBackgroundSettingsStore.save(activity.prefs(), config))"))
         val success = save.after("}.onSuccess {").before("}.onFailure")
         assertTrue(success.contains("saved = true"))
-        assertTrue(success.contains("HostBackgroundImages.cleanup(activity, config.asset)"))
+        assertTrue(success.contains("activity.liquidBackgroundWorker.execute"))
+        assertTrue(success.contains("HostBackgroundImages.cleanup(appContext, config.asset)"))
         assertFalse(save.before("}.onSuccess {").contains("HostBackgroundImages.cleanup("))
         assertTrue(bgEditor.after("private fun dispose()").contains("if (!saved) importedAsset?.let"))
 

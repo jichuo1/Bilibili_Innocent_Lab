@@ -61,6 +61,8 @@ internal fun MainActivity.showSettingsFavoritesDialog(anchor: View? = null) {
     var displayIds: List<String>? = null
     val pendingOps = ArrayDeque<SettingsFavoritesRepository.Edit>()
     var draining = false
+    var dragging = false
+    lateinit var currentDraggedIds: () -> List<String>
     fun drainOps() {
         if (draining || pendingOps.isEmpty()) return
         // 与 home.edit 的静默丢弃条件一致，先拦在外面。若挡住我们的是弹窗外发起的
@@ -78,8 +80,10 @@ internal fun MainActivity.showSettingsFavoritesDialog(anchor: View? = null) {
         draining = true
         home.edit(op) { success ->
             draining = false
-            if (!success || pendingOps.isEmpty()) {
-                if (!success) pendingOps.clear()
+            if (!success) {
+                pendingOps.clear()
+                displayIds = if (dragging) currentDraggedIds() else null
+            } else if (pendingOps.isEmpty() && !dragging) {
                 displayIds = null
             }
             if (dialog.isShowing && !isFinishing && !isDestroyed) render()
@@ -118,7 +122,6 @@ internal fun MainActivity.showSettingsFavoritesDialog(anchor: View? = null) {
     // 勾选移动与排序动画由 RecyclerView 的 DefaultItemAnimator 承担（原生支持打断重定向）。
     // 排序改成长按拖拽：ItemTouchHelper 驱动被拖行之外的条目逐级补位，抬起时只落库一次
     // Move；搜索过滤下语义不直观，直接禁用拖拽。
-    var dragging = false
     var draggedId: String? = null
     val reorderMotion = ReorderDepthMotion()
     val adapter = FavoritesRowAdapter(
@@ -130,6 +133,7 @@ internal fun MainActivity.showSettingsFavoritesDialog(anchor: View? = null) {
         styleRow = { styleHomeControls(it) },
         onRecycleRow = { reorderMotion.cancel(it) }
     )
+    currentDraggedIds = { adapter.currentSelectedIds() }
     val list = RecyclerView(this).apply {
         layoutManager = LinearLayoutManager(context)
         this.adapter = adapter

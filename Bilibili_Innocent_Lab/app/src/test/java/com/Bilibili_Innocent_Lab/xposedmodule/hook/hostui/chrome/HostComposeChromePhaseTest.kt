@@ -850,6 +850,52 @@ class HostComposeChromePhaseTest {
             readCompositionObserved(painter))
         assertTrue("Unexpected errors: $errors", errors.isEmpty())
     }
+
+    @Test
+    fun `critical pressure pause keeps snapshot subscription and restores native backdrop`() {
+        val loader = twoPhaseComposeHostLoader(requireNotNull(javaClass.classLoader))
+        val errors = mutableListOf<Throwable>()
+        val api = requireNotNull(HostComposeChromeApi.resolve(loader) { errors += it })
+        val (_, _, owner) = newFoldableBottomHierarchy()
+        val painter = seedPainter(owner, "bottom", api, onError = { errors += it })
+
+        val replacementReadyField = HostComposeChromePainter::class.java.getDeclaredField("replacementReady").apply { isAccessible = true }
+        val criticalPauseField = HostComposeChromePainter::class.java.getDeclaredField("criticalPressurePaused").apply { isAccessible = true }
+        replacementReadyField.setBoolean(painter, true)
+
+        assertTrue(painter.backdropActive)
+        assertTrue(painter.omitBackdropImage)
+
+        val phaseModCtor = loader.loadClass("renamed.compose.PhaseModifier").getDeclaredConstructor(List::class.java)
+        val boxOrig = phaseModCtor.newInstance(listOf("bg-box"))
+        val decoratedBox = api.decorate(boxOrig, painter, HostChromeLayer.TOP_BACKDROP)
+        var drawContentCalls = 0
+        val contentDrawScope = java.lang.reflect.Proxy.newProxyInstance(
+            loader,
+            arrayOf(loader.loadClass("androidx.compose.ui.graphics.drawscope.ContentDrawScope"))
+        ) { _, method, _ ->
+            if (method.name == "drawContent") drawContentCalls++
+            null
+        }
+        val boxBoundary = modifierCallbacks(decoratedBox).single()
+        val invokeFn = boxBoundary.javaClass.getMethod("invoke", Any::class.java)
+
+        invokeFn.invoke(boxBoundary, contentDrawScope)
+        assertEquals("Active glass backdrop must suppress native drawContent", 0, drawContentCalls)
+
+        criticalPauseField.setBoolean(painter, true)
+        assertFalse(painter.backdropActive)
+        assertFalse(painter.omitBackdropImage)
+        invokeFn.invoke(boxBoundary, contentDrawScope)
+        assertEquals("Critical pressure pause must restore native drawContent immediately", 1, drawContentCalls)
+
+        criticalPauseField.setBoolean(painter, false)
+        assertTrue(painter.backdropActive)
+        assertTrue(painter.omitBackdropImage)
+        invokeFn.invoke(boxBoundary, contentDrawScope)
+        assertEquals("Recovering from critical pressure must resume backdrop suppression", 1, drawContentCalls)
+        assertTrue("Unexpected errors: $errors", errors.isEmpty())
+    }
 }
 
 private fun twoPhaseComposeHostLoader(baseLoader: ClassLoader): ClassLoader {

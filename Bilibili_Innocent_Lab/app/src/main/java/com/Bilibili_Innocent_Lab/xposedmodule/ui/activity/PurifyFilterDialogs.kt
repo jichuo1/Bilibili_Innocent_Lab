@@ -1096,8 +1096,6 @@ internal fun MainActivity.showRecommendVideoDurationRangeDialog(anchor: View? = 
                     return@setOnClickListener
                 }
 
-                recommendVideoMinDurationSeconds = minSeconds
-                recommendVideoMaxDurationSeconds = maxSeconds
                 runCatching {
                     prefs().edit {
                         putInt(
@@ -1109,15 +1107,19 @@ internal fun MainActivity.showRecommendVideoDurationRangeDialog(anchor: View? = 
                             maxSeconds
                         )
                     }
+                }.onSuccess {
+                    recommendVideoMinDurationSeconds = minSeconds
+                    recommendVideoMaxDurationSeconds = maxSeconds
+                    updateRecommendVideoDurationSummary()
+                    dismissWithAnimation(dialog, container) {}
                 }.onFailure { throwable ->
                     Log.e(
                         "BilibiliInnocentLab",
                         "write recommended video duration prefs failed",
                         throwable
                     )
+                    toast(getString(R.string.player_speed_save_failed))
                 }
-                updateRecommendVideoDurationSummary()
-                dismissWithAnimation(dialog, container) {}
             }
         },
         NativeLinearLayout.LayoutParams(
@@ -1325,22 +1327,24 @@ internal fun MainActivity.showRecommendVideoPlayCountRangeDialog(anchor: View? =
                     return@setOnClickListener
                 }
 
-                recommendVideoMinPlayCount = minimum
-                recommendVideoMaxPlayCount = maximum
                 runCatching {
                     prefs().edit {
                         putInt(FeaturePreferences.RECOMMEND_VIDEO_MIN_PLAY_COUNT, minimum)
                         putInt(FeaturePreferences.RECOMMEND_VIDEO_MAX_PLAY_COUNT, maximum)
                     }
+                }.onSuccess {
+                    recommendVideoMinPlayCount = minimum
+                    recommendVideoMaxPlayCount = maximum
+                    updateRecommendVideoPlayCountSummary()
+                    dismissWithAnimation(dialog, container) {}
                 }.onFailure { throwable ->
                     Log.e(
                         "BilibiliInnocentLab",
                         "write recommended video play count prefs failed",
                         throwable
                     )
+                    toast(getString(R.string.player_speed_save_failed))
                 }
-                updateRecommendVideoPlayCountSummary()
-                dismissWithAnimation(dialog, container) {}
             }
         },
         NativeLinearLayout.LayoutParams(

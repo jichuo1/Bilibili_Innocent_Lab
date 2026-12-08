@@ -64,7 +64,7 @@ internal fun MainActivity.purifySharedCategory(scope: LinearSettingsScope) = wit
         textSize = 12f
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     }
-    recommendSummaryRow(this, R.string.recommend_video_duration_range, R.string.recommend_video_duration_tip, emptyList(), { recommendVideoDurationSummary() }, { recommendVideoDurationSummaryView = it }) {
+    recommendSummaryRow(this, R.string.recommend_video_duration_range, R.string.recommend_video_duration_tip, listOf(SettingsCatalog.ID_RECOMMEND_VIDEO_MIN_DURATION, SettingsCatalog.ID_RECOMMEND_VIDEO_MAX_DURATION), { recommendVideoDurationSummary() }, { recommendVideoDurationSummaryView = it }) {
         showRecommendVideoDurationRangeDialog(it)
     }
     recommendSummaryRow(this, R.string.recommend_video_play_count_range, R.string.recommend_video_play_count_tip, listOf(SettingsCatalog.ID_RECOMMEND_VIDEO_MIN_PLAY_COUNT, SettingsCatalog.ID_RECOMMEND_VIDEO_MAX_PLAY_COUNT), { recommendVideoPlayCountSummary() }, { recommendVideoPlayCountSummaryView = it }) {

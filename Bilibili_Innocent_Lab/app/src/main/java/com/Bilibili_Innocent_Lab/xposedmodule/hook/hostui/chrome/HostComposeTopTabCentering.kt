@@ -47,7 +47,9 @@ internal object HostComposeTopTabCentering {
         val fade = if (edgeFade) HostComposeTopTabFade.resolve(loader, fadeError) else null
         fun dock(composer: Any): Dock? {
             val view = viewAccess.read(composer) ?: return null
-            return docks.getOrPut(view) { Dock(WeakReference(view), access, onError, view.resources.displayMetrics.density, fade) }
+            return synchronized(docks) {
+                docks.getOrPut(view) { Dock(WeakReference(view), access, onError, view.resources.displayMetrics.density, fade) }
+            }
         }
         for ((method, role) in listOf(top to Role.TABS, actions to Role.ACTIONS)) {
             val index = method.parameterTypes.indexOfFirst { it.name == "androidx.compose.runtime.Composer" }

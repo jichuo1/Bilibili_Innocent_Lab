@@ -14,26 +14,43 @@ internal class HostTouchGlowBinding private constructor(
 ) : View.OnAttachStateChangeListener {
     private val theme = HostChromeTheme(host.context)
     private val density = host.resources.displayMetrics.density
-    private val glow = HostGlowView(host.context, theme.read().accent, density, 4f * density)
+    private var lastAccent = theme.read().accent
+    private val glow = HostGlowView(host.context, lastAccent, density, 4f * density)
     private var observer: ViewTreeObserver? = null
+    private var overlayAdded = false
     private var touching = false
     private var x = 0f
     private var y = 0f
     private val preDraw = ViewTreeObserver.OnPreDrawListener {
         HostThreadGuard.call("host.touch_glow.predraw", true) {
-            glow.layout(0, 0, host.width, host.height)
-            glow.recolor(theme.read().accent)
-            if (touching) updateGlow()
+            val w = host.width
+            val h = host.height
+            val sizeChanged = glow.left != 0 || glow.top != 0 || glow.right != w || glow.bottom != h
+            if (sizeChanged) glow.layout(0, 0, w, h)
+            val nextAccent = theme.read().accent
+            val accentChanged = nextAccent != lastAccent
+            if (accentChanged) {
+                lastAccent = nextAccent
+                glow.recolor(nextAccent)
+            }
+            if (touching && (sizeChanged || accentChanged)) updateGlow()
             true
         }
     }
 
     private fun connect() {
         bindings[host] = WeakReference(this)
-        host.overlay.add(glow)
-        glow.layout(0, 0, host.width, host.height)
+        if (!overlayAdded) {
+            host.overlay.add(glow)
+            overlayAdded = true
+        }
+        val w = host.width
+        val h = host.height
+        if (glow.left != 0 || glow.top != 0 || glow.right != w || glow.bottom != h) {
+            glow.layout(0, 0, w, h)
+        }
         val current = host.viewTreeObserver
-        if (observer === current) return
+        if (observer === current && current.isAlive) return
         observer?.takeIf { it.isAlive }?.removeOnPreDrawListener(preDraw)
         current.addOnPreDrawListener(preDraw)
         observer = current
@@ -66,12 +83,15 @@ internal class HostTouchGlowBinding private constructor(
     override fun onViewAttachedToWindow(v: View) = HostThreadGuard.run("host.touch_glow.attach") { connect() }
 
     override fun onViewDetachedFromWindow(v: View) = HostThreadGuard.run("host.touch_glow.detach") {
-        bindings.remove(host)
+        if (bindings[host]?.get() === this) bindings.remove(host)
         observer?.takeIf { it.isAlive }?.removeOnPreDrawListener(preDraw)
         observer = null
         touching = false
         glow.resetGestureState()
-        host.overlay.remove(glow)
+        if (overlayAdded) {
+            host.overlay.remove(glow)
+            overlayAdded = false
+        }
     }
 
     companion object {
@@ -79,7 +99,9 @@ internal class HostTouchGlowBinding private constructor(
         private val bindings = WeakHashMap<ViewGroup, WeakReference<HostTouchGlowBinding>>()
 
         fun attach(host: ViewGroup) {
+            bindings[host]?.get()?.let { return }
             val binding = HostTouchGlowBinding(host)
+            bindings[host] = WeakReference(binding)
             host.addOnAttachStateChangeListener(binding)
             if (host.isAttachedToWindow) binding.connect()
         }

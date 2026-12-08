@@ -26,6 +26,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.VideoPublishTimeRule
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.prefs
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.widget.MaxHeightScrollView
 import io.github.jichuo1.meguviz.android.extensions.textColor
+import io.github.jichuo1.meguviz.android.extensions.toast
 import com.lumen.coacervation.engine.widget.LumenSlidingSelection
 import java.time.Instant
 import java.time.LocalDate
@@ -400,20 +401,22 @@ internal fun MainActivity.showRecommendVideoPublishTimeDialog(anchor: View? = nu
         errorView.visibility = View.GONE
         val rule = validatedRule() ?: return@createTermsActionButton
         val encoded = rule.encode()
-        recommendVideoPublishTimeRule = encoded
         runCatching {
             prefs().edit {
                 putString(FeaturePreferences.RECOMMEND_VIDEO_PUBLISH_TIME_RULE, encoded)
             }
+        }.onSuccess {
+            recommendVideoPublishTimeRule = encoded
+            updateRecommendVideoPublishTimeSummary()
+            dismissWithAnimation(dialog, container) {}
         }.onFailure { throwable ->
             Log.e(
                 "BilibiliInnocentLab",
                 "write recommended video publish time prefs failed",
                 throwable
             )
+            toast(getString(R.string.player_speed_save_failed))
         }
-        updateRecommendVideoPublishTimeSummary()
-        dismissWithAnimation(dialog, container) {}
     }
     buttonRow.addView(
         cancelButton,

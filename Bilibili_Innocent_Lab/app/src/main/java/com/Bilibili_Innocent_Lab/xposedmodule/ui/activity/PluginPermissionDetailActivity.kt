@@ -71,7 +71,6 @@ class PluginPermissionDetailActivity : SkinnedActivity(),
 
     private var activeDialog: Dialog? = null
     private var diagnosticsQueryGen = 0L
-    private var initialRefreshDispatched = false
 
     private val pluginModalHost: PluginModalHost = object : PluginModalHost {
         override val activity: SkinnedActivity
@@ -184,7 +183,6 @@ class PluginPermissionDetailActivity : SkinnedActivity(),
     override fun onStart() {
         super.onStart()
         queryLiveDiagnosticsAsync()
-        initialRefreshDispatched = true
         permissionCenter?.refresh()
     }
 
@@ -231,10 +229,6 @@ class PluginPermissionDetailActivity : SkinnedActivity(),
     private fun onMotionExpanded() {
         motionHost.followScreenCorners = false
         installPageStretch()
-        if (!initialRefreshDispatched) {
-            initialRefreshDispatched = true
-            permissionCenter?.refresh()
-        }
     }
 
     private fun installPageStretch() {

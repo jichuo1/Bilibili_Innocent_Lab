@@ -47,6 +47,15 @@ internal object HostOgvCardAdapter {
             return receiver != null && runCatching { modelField.get(receiver) != null }.getOrDefault(false)
         }
 
+        internal fun cardIdentity(receiver: Any?, args: Array<Any?>): Any? {
+            val modelField = model
+            if (modelField != null && receiver != null) {
+                runCatching { modelField.get(receiver) }.getOrNull()?.let { return it }
+            }
+            if (receiver != null) return receiver
+            return if (modifierIndex != 0 && composerIndex != 0) args.getOrNull(0) else null
+        }
+
         @PublishedApi
         internal fun isModifierInstance(value: Any?): Boolean = modifier.isInstance(value)
 

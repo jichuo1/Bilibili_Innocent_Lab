@@ -30,6 +30,8 @@ internal object SettingsActionCatalog {
         HomeRecommendFilterCatalog.preferenceKeys.forEach { byKey(it, 1, "PURIFICATION_ADVANCED") }
 
         listOf(
+            SettingsCatalog.ID_RECOMMEND_VIDEO_MIN_DURATION,
+            SettingsCatalog.ID_RECOMMEND_VIDEO_MAX_DURATION,
             SettingsCatalog.ID_RECOMMEND_VIDEO_MIN_PLAY_COUNT,
             SettingsCatalog.ID_RECOMMEND_VIDEO_MAX_PLAY_COUNT,
             SettingsCatalog.ID_RECOMMEND_VIDEO_PUBLISH_TIME_RULE,

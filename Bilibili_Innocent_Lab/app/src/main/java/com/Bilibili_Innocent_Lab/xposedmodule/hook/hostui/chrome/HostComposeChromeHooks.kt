@@ -54,6 +54,7 @@ internal object HostComposeChromeHooks {
     }
     private val backdrops = HostChromeCompositionScope<BackdropInvocation>()
     private val painters = WeakHashMap<View, MutableMap<String, WeakReference<HostComposeChromePainter>>>()
+    private val registeredBackdropLeaves = WeakHashMap<Any, MutableSet<String>>()
 
     fun install(environment: HookEnvironment, family: String, points: Map<String, HookPoint>,
         glass: Boolean, touchGlow: Boolean, appearance: HostChromeAppearance,
@@ -118,10 +119,13 @@ internal object HostComposeChromeHooks {
                 }
             }
             val touchReady = !touchGlow || runCatching { installTouch(environment) }.onFailure(onError).getOrDefault(false)
-            fun painter(view: View): HostComposeChromePainter = painters.getOrPut(view) { linkedMapOf() }[family]?.get()
-                ?: HostComposeChromePainter(view, glass, touchGlow, appearance, bottom, api, onApplied, onError).also {
-                    painters.getOrPut(view) { linkedMapOf() }[family] = WeakReference(it)
-                }
+            fun painter(view: View): HostComposeChromePainter = synchronized(painters) {
+                val familyMap = painters.getOrPut(view) { linkedMapOf() }
+                familyMap[family]?.get()
+                    ?: HostComposeChromePainter(view, glass, touchGlow, appearance, bottom, api, onApplied, onError).also {
+                        familyMap[family] = WeakReference(it)
+                    }
+            }
             if (glass && topBackdrop != null && foreground != null && backdropReady) {
                 val key = "host_chrome.compose.scope.top_backdrop"
                 val index = topBackdrop.parameterTypes.indexOfFirst { it.name == "androidx.compose.runtime.Composer" }
@@ -263,9 +267,14 @@ internal object HostComposeChromeHooks {
     }
 
     private fun installBackdropLeaves(environment: HookEnvironment, api: HostComposeChromeApi) {
+        val registrarKey: Any = environment.registrar
         api.backdropLeaves.forEach { leaf ->
             val native = leaf.method
             val leafKey = "host_chrome.compose.backdrop.${native.name}"
+            val installed = synchronized(registeredBackdropLeaves) {
+                registeredBackdropLeaves[registrarKey]?.contains(leafKey) == true
+            }
+            if (installed) return@forEach
             environment.registrar.exact(leafKey, native.declaringClass,
                 native.name, *native.parameterTypes) {
                 before {
@@ -317,6 +326,9 @@ internal object HostComposeChromeHooks {
                     lease.first.exitForeground(lease.second); setObjectExtra(leafKey, null)
                 }
             }
+            synchronized(registeredBackdropLeaves) {
+                registeredBackdropLeaves.getOrPut(registrarKey) { hashSetOf() }.add(leafKey)
+            }
         }
     }
 
@@ -326,9 +338,11 @@ internal object HostComposeChromeHooks {
         environment.registrar.exact("host_chrome.compose.touch", dispatch.declaringClass, dispatch.name, *dispatch.parameterTypes) {
             before {
                 val view = instance as? View ?: return@before
-                val registered = painters[view] ?: return@before
+                val snapshot = synchronized(painters) {
+                    painters[view]?.values?.mapNotNull { it.get() }
+                } ?: return@before
                 val event = argOrNull(0) as? MotionEvent ?: return@before
-                registered.values.forEach { it.get()?.touch(view, event) }
+                snapshot.forEach { it.touch(view, event) }
             }
         }
         return true

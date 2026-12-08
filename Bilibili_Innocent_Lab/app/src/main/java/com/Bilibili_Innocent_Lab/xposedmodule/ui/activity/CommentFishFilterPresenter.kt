@@ -605,7 +605,7 @@ internal fun MainActivity.showCommentClassifierModelsDialog(
     }
 
     fun startDownloadFromManager(spec: OfficialCommentModelSpec) {
-        startOfficialModelDownload(spec, store, activeControls, downloadingProgress) {
+        startOfficialModelDownload(spec, store, activeControls, downloadingProgress, isDismissed = { dialogDismissed }) {
             triggerFullUiRefresh()
             onModelsChanged()
         }
@@ -671,7 +671,13 @@ internal fun MainActivity.showCommentClassifierModelsDialog(
                         modelId in FishModelInventory(records, catalogModels).activeModelIds(commentFishEngineMode)
                     },
                     downloadingProgress = downloadingProgress,
-                    onRegisterRefresh = { cb -> detailRefreshCallback = cb },
+                    onRegisterRefresh = { next, expected ->
+                        if (next != null) {
+                            detailRefreshCallback = next
+                        } else if (expected == null || detailRefreshCallback === expected) {
+                            detailRefreshCallback = null
+                        }
+                    },
                     onDownload = { startDownloadFromManager(spec) },
                     onCancelDownload = { activeControls[spec.id]?.cancel() },
                     onDelete = { targetId ->
@@ -928,6 +934,7 @@ private fun MainActivity.startOfficialModelDownload(
     store: CommentClassifierModelStore,
     activeControls: MutableMap<String, CommentModelDownloadControl>,
     downloadingProgress: MutableMap<String, Int>,
+    isDismissed: () -> Boolean,
     onUpdate: () -> Unit
 ) {
     if (spec.id in activeControls) return
@@ -942,7 +949,7 @@ private fun MainActivity.startOfficialModelDownload(
                 if (pct != lastPct && (pct - lastPct >= 5 || pct == 100)) {
                     lastPct = pct
                     runOnUiThread {
-                        if (!isDestroyed && spec.id in activeControls) {
+                        if (!isDestroyed && !isDismissed() && spec.id in activeControls) {
                             downloadingProgress[spec.id] = pct
                             onUpdate()
                         }
@@ -953,7 +960,7 @@ private fun MainActivity.startOfficialModelDownload(
         runOnUiThread {
             activeControls.remove(spec.id)
             downloadingProgress.remove(spec.id)
-            if (!isDestroyed) {
+            if (!isDestroyed && !isDismissed()) {
                 result.onFailure { err ->
                     if (!ctrl.isCancelled()) {
                         toast(getString(R.string.comment_fish_model_download_failed, err.message ?: "error"))
@@ -1121,7 +1128,7 @@ private fun MainActivity.showCommentModelDetailDialog(
     store: CommentClassifierModelStore,
     isActiveLookup: (String, Map<String, InstalledCommentModelRecord>) -> Boolean,
     downloadingProgress: Map<String, Int>,
-    onRegisterRefresh: ((() -> Unit)?) -> Unit,
+    onRegisterRefresh: ((() -> Unit)?, (() -> Unit)?) -> Unit,
     onDownload: () -> Unit,
     onCancelDownload: () -> Unit,
     onDelete: (String) -> Unit,
@@ -1343,13 +1350,14 @@ private fun MainActivity.showCommentModelDetailDialog(
         }
     }
 
-    onRegisterRefresh(::rebuildDetailActions)
+    val refreshToken: () -> Unit = ::rebuildDetailActions
+    onRegisterRefresh(refreshToken, null)
     rebuildDetailActions()
 
     container.addView(
         createTermsActionButton(getString(R.string.dialog_close), filled = false) {
             detailClosed = true
-            onRegisterRefresh(null)
+            onRegisterRefresh(null, refreshToken)
             dismissWithAnimation(dialog, container) {}
         },
         NativeLinearLayout.LayoutParams(-1, -2).apply { topMargin = (6 * density).toInt() }
@@ -1361,7 +1369,7 @@ private fun MainActivity.showCommentModelDetailDialog(
         coverBounds = coverBounds,
         onDismissed = {
             detailClosed = true
-            onRegisterRefresh(null)
+            onRegisterRefresh(null, refreshToken)
         }
     )
 }

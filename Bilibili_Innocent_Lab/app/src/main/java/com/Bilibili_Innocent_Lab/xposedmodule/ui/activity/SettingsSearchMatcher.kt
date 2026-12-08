@@ -18,6 +18,8 @@ internal data class SettingsSearchMatch(
 
 /** 纯文本匹配层；索引合并已本地化的 UI 元数据和已构建页面的动态摘要。 */
 internal object SettingsSearchMatcher {
+    private val WHITESPACE_REGEX = Regex("\\s+")
+
     fun search(
         query: String,
         items: List<SettingsSearchItem>,
@@ -29,7 +31,7 @@ internal object SettingsSearchMatcher {
         items: List<SettingsSearchItem>,
         limit: Int = 40
     ): List<SettingsSearchMatch> {
-        val tokens = normalize(query).split(Regex("\\s+")).filter(String::isNotBlank)
+        val tokens = normalize(query).split(WHITESPACE_REGEX).filter(String::isNotBlank)
         if (tokens.isEmpty() || limit <= 0) return emptyList()
 
         return items.asSequence()
@@ -94,5 +96,5 @@ internal object SettingsSearchMatcher {
     }
 
     private fun normalize(value: String): String =
-        value.trim().lowercase(Locale.ROOT).replace(Regex("\\s+"), " ")
+        value.trim().lowercase(Locale.ROOT).replace(WHITESPACE_REGEX, " ")
 }

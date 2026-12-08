@@ -85,6 +85,7 @@ internal fun MainActivity.playerFrameInterpolationSettingsRows(
                 isFocusable = true
                 bindSettingDestination(this, maxFpsKey)
                 setOnClickListener { anchor ->
+                    if (!isEnabled) return@setOnClickListener
                     showFrameInterpolationMaxFpsDialog(maxFps, anchor) { value ->
                         maxFps = value
                         refreshMaxFps()
@@ -323,30 +324,47 @@ internal fun MainActivity.playerFrameInterpolationSettingsRows(
         val probeDispatched = AtomicBoolean(false)
 
         fun refreshStatusAndCapabilities() {
+            if (!probeDispatched.compareAndSet(false, true)) return
             val token = generation.get()
             framePluginUiExecutor.submit {
-                MediaPluginUiStatus.inspectAsync(applicationContext, OFFICIAL_RIFE_PLUGIN_ID) { pluginSnapshot ->
-                    framePluginUiExecutor.submit {
-                        if (isPluginReadyState(pluginSnapshot.state)) {
-                            val bound = MediaPluginUiStatus.ensureLocalFramePluginBoundForProbe(applicationContext)
-                            if (bound) FrameGpuCapabilityProbe.resetCache()
-                        }
-                        val probed = if (isPluginReadyState(pluginSnapshot.state)) {
-                            runCatching { FrameGpuCapabilityProbe.probe() }.getOrNull()
-                        } else {
-                            null
-                        }
-                        runOnUiThread {
-                            if (attached.get() && token == generation.get() && !isDestroyed) {
-                                latestPluginSnapshot = pluginSnapshot
-                                gpuCapabilities = probed
-                                gpuProbeFinished = true
-                                probeDispatched.set(false)
-                                summary?.text = formatFramePluginStatus(pluginSnapshot)
-                                refreshModeSummary()
+                try {
+                    MediaPluginUiStatus.inspectAsync(applicationContext, OFFICIAL_RIFE_PLUGIN_ID) { pluginSnapshot ->
+                        framePluginUiExecutor.submit {
+                            try {
+                                if (isPluginReadyState(pluginSnapshot.state)) {
+                                    val bound = MediaPluginUiStatus.ensureLocalFramePluginBoundForProbe(applicationContext)
+                                    if (bound) FrameGpuCapabilityProbe.resetCache()
+                                }
+                                val probed = if (isPluginReadyState(pluginSnapshot.state)) {
+                                    runCatching { FrameGpuCapabilityProbe.probe() }.getOrNull()
+                                } else {
+                                    null
+                                }
+                                runOnUiThread {
+                                    if (token == generation.get()) {
+                                        probeDispatched.set(false)
+                                        if (attached.get() && !isDestroyed) {
+                                            latestPluginSnapshot = pluginSnapshot
+                                            gpuCapabilities = probed
+                                            gpuProbeFinished = true
+                                            summary?.text = formatFramePluginStatus(pluginSnapshot)
+                                            refreshModeSummary()
+                                        }
+                                    }
+                                }
+                            } catch (t: Throwable) {
+                                runOnUiThread {
+                                    if (token == generation.get()) probeDispatched.set(false)
+                                }
+                                throw t
                             }
                         }
                     }
+                } catch (t: Throwable) {
+                    runOnUiThread {
+                        if (token == generation.get()) probeDispatched.set(false)
+                    }
+                    throw t
                 }
             }
         }
@@ -354,11 +372,13 @@ internal fun MainActivity.playerFrameInterpolationSettingsRows(
 
         var observedPrefs: SharedPreferences? = null
         val modePrefListener = SharedPreferences.OnSharedPreferenceChangeListener { source, changedKey ->
-            if (changedKey == null || changedKey == forceModeKey || changedKey == modeKey) {
+            if (changedKey == null || changedKey == forceModeKey || changedKey == modeKey || changedKey == maxFpsKey) {
                 runOnUiThread {
                     if (attached.get() && !isDestroyed) {
                         forceModeEnabled = source.getBoolean(forceModeKey, false)
                         configuredMode = source.getString(modeKey, FrameInterpolationMode.AUTO_DEFAULT).orEmpty()
+                        maxFps = source.getInt(maxFpsKey, maxFps).takeIf { it in FrameRateTarget.CEILINGS } ?: 60
+                        refreshMaxFps()
                         refreshModeSummary()
                     }
                 }
@@ -392,11 +412,11 @@ internal fun MainActivity.playerFrameInterpolationSettingsRows(
                 currentPrefs.registerOnSharedPreferenceChangeListener(modePrefListener)
                 forceModeEnabled = currentPrefs.getBoolean(forceModeKey, false)
                 configuredMode = currentPrefs.getString(modeKey, FrameInterpolationMode.AUTO_DEFAULT).orEmpty()
+                maxFps = currentPrefs.getInt(maxFpsKey, maxFps).takeIf { it in FrameRateTarget.CEILINGS } ?: 60
+                refreshMaxFps()
                 refreshModeSummary()
             }
-            if (probeDispatched.compareAndSet(false, true)) {
-                refreshStatusAndCapabilities()
-            }
+            refreshStatusAndCapabilities()
             RemoteHookConfigStore.addStatusListener(frameworkListener)
         }
 

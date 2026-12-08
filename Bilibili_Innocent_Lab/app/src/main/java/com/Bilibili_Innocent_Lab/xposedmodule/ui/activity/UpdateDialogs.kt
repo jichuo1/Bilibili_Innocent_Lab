@@ -30,12 +30,12 @@ import com.Bilibili_Innocent_Lab.xposedmodule.ui.release.ReleaseHighlightsLayout
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.release.ReleaseHighlightsStore
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.release.ReleaseNotesMarkdownRenderer
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.release.ReleaseNotesScrollView
+import com.Bilibili_Innocent_Lab.xposedmodule.ui.widget.MaxHeightScrollView
 import io.github.jichuo1.meguviz.android.extensions.textColor
 import io.github.jichuo1.meguviz.android.extensions.toast
 import java.lang.ref.WeakReference
 import android.widget.FrameLayout as NativeFrameLayout
 import android.widget.LinearLayout as NativeLinearLayout
-import android.widget.ScrollView as NativeScrollView
 import android.widget.TextView as NativeTextView
 
 /*
@@ -477,12 +477,8 @@ internal fun MainActivity.showReleaseHighlights(
         text = getString(R.string.highlights_empty); textSize = 14f
         textColor = getColor(R.color.colorTextGray)
     })
-    val body = NativeScrollView(this).apply { isFillViewport = false; addView(rows) }
     val maxHeight = modalScrollMaxHeight(380, 0.48f)
-    container.addView(body,NativeLinearLayout.LayoutParams(-1,
-        if (entries.isEmpty()) ViewGroup.LayoutParams.WRAP_CONTENT else maxHeight).apply {
-        topMargin = (12 * density).toInt()
-    })
+    val bodyTopMargin = (12 * density).toInt()
     val buttons = NativeLinearLayout(this).apply { orientation = NativeLinearLayout.HORIZONTAL; gravity = Gravity.END }
     buttons.addView(createTermsActionButton(getString(R.string.highlights_full_notes),false) {
         dismissWithAnimation(dialog,container) { openExternalUrl(GitHubReleaseChecker.REPOSITORY_URL + "/releases") }
@@ -496,31 +492,44 @@ internal fun MainActivity.showReleaseHighlights(
     var fixedHeight = 0
     for (index in 0 until container.childCount) {
         val child = container.getChildAt(index)
-        if (child === body) continue
         val params = child.layoutParams as NativeLinearLayout.LayoutParams
         child.measure(View.MeasureSpec.makeMeasureSpec((innerWidth - params.leftMargin - params.rightMargin).coerceAtLeast(1),
             View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED))
         fixedHeight += child.measuredHeight + params.topMargin + params.bottomMargin
     }
-    val bodyParams = body.layoutParams as NativeLinearLayout.LayoutParams
     val budget = ReleaseHighlightsLayout.budget((usableWindowSizePx().second - (64 * density).toInt()).coerceAtLeast(1),
-        container.paddingTop + container.paddingBottom, fixedHeight, bodyParams.topMargin + bodyParams.bottomMargin,
+        container.paddingTop + container.paddingBottom, fixedHeight, bodyTopMargin,
         maxHeight, (96 * density).toInt())
     if (budget.scrollWholeContent) {
         val all = NativeLinearLayout(this).apply { orientation = NativeLinearLayout.VERTICAL }
-        while (container.childCount > 0) {
-            val child = container.getChildAt(0)
-            container.removeView(child)
-            if (child === body) {
-                body.removeView(rows)
-                all.addView(rows,NativeLinearLayout.LayoutParams(-1,-2).apply { topMargin = bodyParams.topMargin })
-            } else all.addView(child)
+        val buttonIndex = container.indexOfChild(buttons)
+        val existing = (0 until container.childCount).map { container.getChildAt(it) }
+        container.removeAllViews()
+        existing.forEachIndexed { idx, child ->
+            if (idx == buttonIndex) {
+                all.addView(rows, NativeLinearLayout.LayoutParams(-1, -2).apply { topMargin = bodyTopMargin })
+            }
+            all.addView(child)
         }
-        val whole = NativeScrollView(this).apply { addView(all) }
-        container.addView(whole,NativeLinearLayout.LayoutParams(-1,budget.bodyHeight))
-    } else if (entries.isNotEmpty()) {
-        bodyParams.height = budget.bodyHeight
-        body.layoutParams = bodyParams
+        val whole = MaxHeightScrollView(this, budget.bodyHeight).apply {
+            isFillViewport = false
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            addView(all, NativeFrameLayout.LayoutParams(-1, -2))
+        }
+        container.addView(whole, NativeLinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT))
+    } else {
+        val body = MaxHeightScrollView(this, budget.bodyHeight).apply {
+            isFillViewport = false
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            addView(rows, NativeFrameLayout.LayoutParams(-1, -2))
+        }
+        container.addView(
+            body,
+            container.indexOfChild(buttons),
+            NativeLinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = bodyTopMargin
+            }
+        )
     }
     dialog.setOnShowListener {
         pendingHighlightsFrom = null

@@ -13,6 +13,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.chrome.matchesComposeN
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostViewResourceNames
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
+import java.lang.ref.ReferenceQueue
 import java.lang.ref.WeakReference
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
@@ -49,8 +50,7 @@ internal object HostOgvCardHooks {
         val api = Api.resolve(loader, material, onApplied) {
             if (failed.compareAndSet(false, true)) environment.logError("host_video_cards_ogv_draw_error", "[BIL] 追番/影视卡片表面绘制失败: $it")
         } ?: return@runCatching unavailable()
-        val styled = WeakHashMap<Any, Pair<Boolean, WeakReference<Any>>>()
-        val caches = WeakHashMap<View, WeakHashMap<Any, Pair<Boolean, WeakReference<Any>>>>()
+        val registry = CardSurfaceRegistry(api, radiusDp)
         fun register(point: HostOgvCardAdapter.Point) {
             val method = point.method
             val modifierIndex = point.modifierIndex
@@ -63,16 +63,9 @@ internal object HostOgvCardHooks {
                     val view = access.read(composer) ?: return@before
                     if (!isCardContent(view)) return@before
                     val supplied = argOrNull(modifierIndex) ?: api.empty
-                    val previous = styled[supplied]
-                    val original = previous?.second?.get() ?: supplied
                     val night = host.isNight(view.context)
-                    val cache = caches.getOrPut(view) { WeakHashMap() }
-                    val cached = cache[original]?.takeIf { it.first == night }?.second?.get()
-                    val modifier = if (previous?.first == night) supplied else cached ?: api.decorate(
-                        original, view, radiusDp, night).also {
-                        styled[it] = night to WeakReference(original)
-                        cache[original] = night to WeakReference(it)
-                    }
+                    val cardIdentity = point.cardIdentity(instance, args)
+                    val modifier = registry.acquire(view, method, cardIdentity, composer, supplied, night)
                     point.rewrite(args, modifier,
                         if (radiusDp == HostVideoCardStyleSpec.DEFAULT_RADIUS) 12f else radiusDp.toFloat())
                 }
@@ -80,7 +73,7 @@ internal object HostOgvCardHooks {
                     if (hasThrowable) return@after
                     val composer = argOrNull(composerIndex) ?: return@after
                     val view = access.read(composer) ?: return@after
-                    if (isCardContent(view) && styled[argOrNull(modifierIndex)] != null) {
+                    if (isCardContent(view) && registry.isDecorated(argOrNull(modifierIndex))) {
                         environment.reportRuntimeEvidence("host_video_cards", FeatureRuntimeStage.OBSERVED)
                     }
                 }
@@ -129,6 +122,144 @@ internal object HostOgvCardHooks {
         return true
     }
 
+    private class CardSurfaceRegistry(private val api: Api, private val radiusDp: Int) {
+        private data class StyledRecord(val night: Boolean, val original: WeakReference<Any>)
+        private data class CardSlot(
+            val method: Method,
+            val keyHash: Int,
+            val original: WeakReference<Any>,
+            val night: Boolean,
+            val modifier: WeakReference<Any>,
+            val painter: WeakReference<Api.Painter>,
+            val lease: PaintLease
+        )
+
+        private class PaintLease(
+            modifier: Any,
+            queue: ReferenceQueue<Any>,
+            val view: WeakReference<View>,
+            val painter: Api.Painter
+        ) : WeakReference<Any>(modifier, queue)
+
+        private val lock = Any()
+        private val styled = WeakHashMap<Any, StyledRecord>()
+        private val caches = WeakHashMap<View, WeakHashMap<Any, MutableList<CardSlot>>>()
+        private val attachedViews = WeakHashMap<View, View.OnAttachStateChangeListener>()
+        private val modifierQueue = ReferenceQueue<Any>()
+        private val activeLeases = HashSet<PaintLease>()
+
+        fun acquire(
+            view: View,
+            method: Method,
+            cardIdentity: Any?,
+            composer: Any,
+            supplied: Any,
+            night: Boolean
+        ): Any = synchronized(lock) {
+            drainRetiredLocked()
+            ensureAttachCleanupLocked(view)
+            val previous = styled[supplied]
+            if (previous != null && previous.night == night) return@synchronized supplied
+            val original = previous?.original?.get() ?: supplied
+            val keyHash = api.readCompositeKeyHash(composer)
+            if (cardIdentity != null) {
+                val byCard = caches.getOrPut(view) { WeakHashMap() }
+                val slots = byCard.getOrPut(cardIdentity) { ArrayList() }
+                var reusable: Any? = null
+                val iterator = slots.iterator()
+                while (iterator.hasNext()) {
+                    val slot = iterator.next()
+                    val aliveModifier = slot.modifier.get()
+                    val alivePainter = slot.painter.get()
+                    if (aliveModifier == null || alivePainter == null) {
+                        iterator.remove()
+                        releaseLeaseLocked(slot.lease)
+                        continue
+                    }
+                    if (slot.method === method && slot.keyHash == keyHash) {
+                        if (slot.night == night && slot.original.get() === original) {
+                            reusable = aliveModifier
+                        } else {
+                            iterator.remove()
+                            releaseLeaseLocked(slot.lease)
+                        }
+                    }
+                }
+                reusable?.let { return@synchronized it }
+                val created = api.decorate(original, view, radiusDp, night)
+                val lease = registerLeaseLocked(view, created)
+                slots.add(
+                    CardSlot(
+                        method = method,
+                        keyHash = keyHash,
+                        original = WeakReference(original),
+                        night = night,
+                        modifier = WeakReference(created.modifier),
+                        painter = WeakReference(created.painter),
+                        lease = lease
+                    )
+                )
+                return@synchronized created.modifier
+            }
+            val created = api.decorate(original, view, radiusDp, night)
+            registerLeaseLocked(view, created)
+            created.modifier
+        }
+
+        fun isDecorated(modifier: Any?): Boolean = modifier != null && synchronized(lock) { styled[modifier] != null }
+
+        fun releaseView(view: View) {
+            synchronized(lock) {
+                drainRetiredLocked()
+                caches.remove(view)?.values?.forEach { slots ->
+                    slots.forEach { releaseLeaseLocked(it.lease) }
+                    slots.clear()
+                }
+                val iterator = activeLeases.iterator()
+                while (iterator.hasNext()) {
+                    val lease = iterator.next()
+                    val owner = lease.view.get()
+                    if (owner === view || owner == null) {
+                        iterator.remove()
+                        lease.painter.close()
+                    }
+                }
+            }
+        }
+
+        private fun registerLeaseLocked(view: View, created: Api.Decorated): PaintLease {
+            val lease = PaintLease(created.modifier, modifierQueue, WeakReference(view), created.painter)
+            activeLeases.add(lease)
+            styled[created.modifier] = StyledRecord(created.night, WeakReference(created.original))
+            return lease
+        }
+
+        private fun releaseLeaseLocked(lease: PaintLease) {
+            activeLeases.remove(lease)
+            lease.painter.close()
+        }
+
+        private fun drainRetiredLocked() {
+            while (true) {
+                val retired = modifierQueue.poll() as? PaintLease ?: break
+                activeLeases.remove(retired)
+                retired.painter.close()
+            }
+        }
+
+        private fun ensureAttachCleanupLocked(view: View) {
+            if (attachedViews[view] != null) return
+            val listener = object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) = Unit
+                override fun onViewDetachedFromWindow(v: View) = HostThreadGuard.run("host.ogv.card.detach") {
+                    releaseView(v)
+                }
+            }
+            attachedViews[view] = listener
+            view.addOnAttachStateChangeListener(listener)
+        }
+    }
+
     /** 全部使用宿主 ABI，不能把模块的 Compose Modifier 强转到宿主 ClassLoader。 */
     private class Api(
         val empty: Any, private val shape: Method, private val shadow: Method,
@@ -136,9 +267,15 @@ internal object HostOgvCardHooks {
         private val function: Class<*>, private val unit: Any, private val size: Method,
         private val context: Method, private val canvas: Method, private val nativeCanvas: Method,
         private val onError: (Throwable) -> Unit, private val onApplied: () -> Unit,
-        private val material: HostCardMaterial, private val position: HostComposeCardPositionAccess?
+        private val material: HostCardMaterial, private val position: HostComposeCardPositionAccess?,
+        private val compositeKeyHash: Method?
     ) {
-        fun decorate(original: Any, view: View, radiusDp: Int, night: Boolean): Any {
+        data class Decorated(val modifier: Any, val painter: Painter, val original: Any, val night: Boolean)
+
+        fun readCompositeKeyHash(composer: Any): Int =
+            compositeKeyHash?.let { runCatching { it.invoke(composer) as? Int }.getOrNull() } ?: 0
+
+        fun decorate(original: Any, view: View, radiusDp: Int, night: Boolean): Decorated {
             val radius = (if (radiusDp == HostVideoCardStyleSpec.DEFAULT_RADIUS) 16 else radiusDp).toFloat()
             val outline = shape.invoke(null, radius)!!
             var modifier = shadow.invoke(null, original, 2f, outline, false, 0x1670707000000000L, 0x1670707000000000L)!!
@@ -161,10 +298,11 @@ internal object HostOgvCardHooks {
             }
             modifier = behind.invoke(null, modifier, draw)!!
             // 海报和标题在同一表面内，给文字保留横向留白，避免背景纹理干扰可读性。
-            return padding.invoke(null, modifier, 8f, 8f, 8f, 10f)!!
+            val wrapped = padding.invoke(null, modifier, 8f, 8f, 8f, 10f)!!
+            return Decorated(wrapped, painter, original, night)
         }
 
-        private inner class Painter(view: View, private val radius: Float, private val night: Boolean) {
+        inner class Painter(view: View, private val radius: Float, private val night: Boolean) {
             private val view = WeakReference(view)
             private var surface: Drawable? = null
             private var surfaceColor: Int? = null
@@ -178,6 +316,13 @@ internal object HostOgvCardHooks {
                 if (positioned && this.x == x && this.y == y) return
                 this.x = x; this.y = y; positioned = true
                 signal?.invalidate()
+            }
+            fun close() {
+                materialPaint?.close()
+                materialPaint = null
+                scope = null
+                surface = null
+                surfaceColor = null
             }
             fun draw(scope: Any) {
                 val owner = view.get() ?: return
@@ -238,6 +383,11 @@ internal object HostOgvCardHooks {
                         (it.returnType == rounded || it.returnType == shape) &&
                         it.parameterTypes.contentEquals(arrayOf(float))
                 }
+                val composerType = KavaMemberLookup.classOrNull(loader, "androidx.compose.runtime.Composer")
+                val compositeKeyHash = composerType?.let {
+                    KavaMemberLookup.methodOrNull(it, "getCurrentCompositeKeyHash")
+                        ?: KavaMemberLookup.methodOrNull(it, "getCompoundKeyHash")
+                }
                 Api(empty,
                     roundedShapeFactory,
                     method("androidx.compose.ui.draw.ShadowKt", "shadow", modifier, modifier, float, shape, bool, long, long),
@@ -250,7 +400,8 @@ internal object HostOgvCardHooks {
                     method("androidx.compose.ui.graphics.drawscope.DrawContext", "getCanvas", canvas),
                     method("androidx.compose.ui.graphics.AndroidCanvas_androidKt", "getNativeCanvas", Canvas::class.java, canvas),
                     onError, onApplied,
-                    material, if (material.usesSharedField) requireNotNull(HostComposeCardPositionAccess.resolve(loader)) else null)
+                    material, if (material.usesSharedField) requireNotNull(HostComposeCardPositionAccess.resolve(loader)) else null,
+                    compositeKeyHash)
             }.onFailure(onError).getOrNull()
         }
     }

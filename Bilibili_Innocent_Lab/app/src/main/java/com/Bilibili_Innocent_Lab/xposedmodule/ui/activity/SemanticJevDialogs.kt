@@ -493,10 +493,14 @@ internal fun MainActivity.showSemanticJevSettingsDialog(anchor: View? = null, on
                     putInt(FeaturePreferences.SEMANTIC_JEV_TIMEOUT_MS, timeoutMs)
                     putString(FeaturePreferences.SEMANTIC_JEV_GUIDANCE, SemanticGuidance.normalize(guidanceField.textToString()))
                 }
-            }.onFailure { Log.e("BilibiliInnocentLab", "write semantic jev prefs failed", it) }
-            dismiss {
-                toast(getString(R.string.semantic_jev_saved))
-                onSaved()
+            }.onSuccess {
+                dismiss {
+                    toast(getString(R.string.semantic_jev_saved))
+                    onSaved()
+                }
+            }.onFailure {
+                Log.e("BilibiliInnocentLab", "write semantic jev prefs failed", it)
+                toast(getString(R.string.player_speed_save_failed))
             }
         }
     ) }
@@ -611,11 +615,16 @@ internal fun MainActivity.showSemanticSourceDialog(
         if (configuredBefore) {
             add(getString(R.string.semantic_source_clear) to {
                 runCatching { prefs.edit { putString(RemoteHookConfigContract.semanticApiKey(index), "") } }
-                    .onFailure { Log.e("BilibiliInnocentLab", "clear semantic source failed", it) }
-                dismiss {
-                    toast(getString(R.string.semantic_source_cleared))
-                    onSaved()
-                }
+                    .onSuccess {
+                        dismiss {
+                            toast(getString(R.string.semantic_source_cleared))
+                            onSaved()
+                        }
+                    }
+                    .onFailure {
+                        Log.e("BilibiliInnocentLab", "clear semantic source failed", it)
+                        toast(getString(R.string.player_speed_save_failed))
+                    }
             })
         }
         add(getString(R.string.dialog_cancel) to { dismiss {} })
@@ -648,10 +657,14 @@ internal fun MainActivity.showSemanticSourceDialog(
                     putString(endpointKey, endpoint)
                     putString(modelKey, model)
                 }
-            }.onFailure { Log.e("BilibiliInnocentLab", "write semantic source failed", it) }
-            dismiss {
-                toast(getString(R.string.semantic_jev_saved))
-                onSaved()
+            }.onSuccess {
+                dismiss {
+                    toast(getString(R.string.semantic_jev_saved))
+                    onSaved()
+                }
+            }.onFailure {
+                Log.e("BilibiliInnocentLab", "write semantic source failed", it)
+                toast(getString(R.string.player_speed_save_failed))
             }
         })
     } }
@@ -827,8 +840,12 @@ internal fun MainActivity.showAiInsightConfigDialog(anchor: View? = null, onSave
                         putInt(RemoteHookConfigContract.KEY_INSIGHT_OUTPUT_BUDGET, InsightConfig.DEFAULT_OUTPUT_BUDGET)
                         putInt(RemoteHookConfigContract.KEY_INSIGHT_TIMEOUT_MS, InsightConfig.DEFAULT_TIMEOUT_MS)
                     }
-                }.onFailure { Log.e("BilibiliInnocentLab", "clear AI Insight config failed", it) }
-                dismiss { toast(getString(R.string.semantic_source_cleared)); onSaved() }
+                }.onSuccess {
+                    dismiss { toast(getString(R.string.semantic_source_cleared)); onSaved() }
+                }.onFailure {
+                    Log.e("BilibiliInnocentLab", "clear AI Insight config failed", it)
+                    toast(getString(R.string.player_speed_save_failed))
+                }
             })
         }
         add(getString(R.string.dialog_cancel) to { dismiss {} })
@@ -872,8 +889,12 @@ internal fun MainActivity.showAiInsightConfigDialog(anchor: View? = null, onSave
                     putInt(RemoteHookConfigContract.KEY_INSIGHT_OUTPUT_BUDGET, budget)
                     putInt(RemoteHookConfigContract.KEY_INSIGHT_TIMEOUT_MS, timeoutSec * 1000)
                 }
-            }.onFailure { Log.e("BilibiliInnocentLab", "write AI Insight config failed", it) }
-            dismiss { toast(getString(R.string.semantic_jev_saved)); onSaved() }
+            }.onSuccess {
+                dismiss { toast(getString(R.string.semantic_jev_saved)); onSaved() }
+            }.onFailure {
+                Log.e("BilibiliInnocentLab", "write AI Insight config failed", it)
+                toast(getString(R.string.player_speed_save_failed))
+            }
         })
     } }
 }
@@ -1068,11 +1089,16 @@ internal fun MainActivity.showSemanticRouteDialog(surface: SemanticSurface, anch
         getString(R.string.dialog_cancel) to { dismiss {} },
         getString(R.string.semantic_jev_save) to {
             runCatching { prefs().edit { putString(routeKey, options[choice].first) } }
-                .onFailure { Log.e("BilibiliInnocentLab", "write semantic route failed", it) }
-            dismiss {
-                toast(getString(R.string.semantic_jev_saved))
-                onSaved()
-            }
+                .onSuccess {
+                    dismiss {
+                        toast(getString(R.string.semantic_jev_saved))
+                        onSaved()
+                    }
+                }
+                .onFailure {
+                    Log.e("BilibiliInnocentLab", "write semantic route failed", it)
+                    toast(getString(R.string.player_speed_save_failed))
+                }
         }
     ) }
 }
@@ -1303,10 +1329,14 @@ internal fun MainActivity.showSemanticRulesDialog(
                     putString(semanticRulesKey(surface), SemanticPresets.encode(surface, ids))
                     putString(FeaturePreferences.semanticCustomRulesKey(surface), SemanticCustomRule.encode(finalCustoms))
                 }
-            }.onFailure { Log.e("BilibiliInnocentLab", "write semantic rules failed", it) }
-            dismissWithAnimation(dialog, container) {
-                toast(getString(R.string.semantic_jev_saved))
-                onSaved()
+            }.onSuccess {
+                dismissWithAnimation(dialog, container) {
+                    toast(getString(R.string.semantic_jev_saved))
+                    onSaved()
+                }
+            }.onFailure {
+                Log.e("BilibiliInnocentLab", "write semantic rules failed", it)
+                toast(getString(R.string.player_speed_save_failed))
             }
         }
     )

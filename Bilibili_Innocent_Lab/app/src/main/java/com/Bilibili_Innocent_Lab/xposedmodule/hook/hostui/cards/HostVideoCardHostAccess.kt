@@ -2,6 +2,7 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.cards
 
 import android.content.Context
 import android.content.res.Configuration
+import android.os.SystemClock
 import android.view.View
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
 import java.lang.reflect.Field
@@ -9,11 +10,20 @@ import java.lang.reflect.Modifier
 import java.util.WeakHashMap
 
 /** 只缓存宿主成员，不持有 Activity；宿主主题接口不可用时回退到系统模式。 */
-internal class HostVideoCardHostAccess(loader: ClassLoader) {
+internal class HostVideoCardHostAccess(
+    loader: ClassLoader,
+    private val cacheTtlMs: Long = NIGHT_CACHE_TTL_MS,
+    private val clock: () -> Long = DEFAULT_CLOCK
+) {
     private val dislikeItem = KavaMemberLookup.classOrNull(loader,
         "com.bilibili.pegasus.data.card.DislikeItemData")
     private val holderLock = Any()
+    private val nightLock = Any()
     private val holderFields = HashMap<Class<*>, List<Field>>()
+    private var cachedNight = false
+    private var cachedNightUiMode = 0
+    private var nightCachedAt = 0L
+    private var hasNightCache = false
     private val nightTheme = KavaMemberLookup.classOrNull(loader, "com.bilibili.lib.ui.util.NightTheme")
         ?.let { KavaMemberLookup.methodOrNull(it, "isNightTheme", Context::class.java) }
     private val roundCover = KavaMemberLookup.classOrNull(loader,
@@ -27,9 +37,25 @@ internal class HostVideoCardHostAccess(loader: ClassLoader) {
     }
 
     fun isNight(context: Context): Boolean {
+        val now = clock()
+        val uiMode = context.resources?.configuration?.uiMode ?: 0
+        val cacheActive = isCacheActive(now)
+        if (cacheActive) {
+            synchronized(nightLock) {
+                if (hasNightCache && uiMode == cachedNightUiMode && now >= nightCachedAt && now - nightCachedAt < cacheTtlMs) {
+                    return cachedNight
+                }
+            }
+        }
         val hostNight = runCatching { nightTheme?.invoke(null, context) as? Boolean }.getOrNull()
-        return hostNight ?: (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
-            Configuration.UI_MODE_NIGHT_YES)
+        val resolved = hostNight ?: (uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES)
+        synchronized(nightLock) {
+            cachedNight = resolved
+            cachedNightUiMode = uiMode
+            nightCachedAt = now
+            hasNightCache = cacheActive
+        }
+        return resolved
     }
 
     fun setCoverRadius(view: View, radius: Float) {
@@ -53,12 +79,17 @@ internal class HostVideoCardHostAccess(loader: ClassLoader) {
 
     fun trimCaches() {
         synchronized(holderLock) { holderFields.clear() }
+        synchronized(nightLock) { hasNightCache = false }
     }
+
+    private fun isCacheActive(now: Long): Boolean = cacheTtlMs > 0L && (clock !== DEFAULT_CLOCK || now > 0L)
 
     internal fun holderCacheSizeForTests(): Int = synchronized(holderLock) { holderFields.size }
 
     companion object {
         internal const val MAX_HOLDER_FIELDS = 128
+        internal const val NIGHT_CACHE_TTL_MS = 250L
+        private val DEFAULT_CLOCK: () -> Long = { runCatching { SystemClock.uptimeMillis() }.getOrDefault(0L) }
         private val instancesLock = Any()
         private val instances = WeakHashMap<HostVideoCardHostAccess, Unit>()
 

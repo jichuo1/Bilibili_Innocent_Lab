@@ -5,6 +5,9 @@ import com.Bilibili_Innocent_Lab.xposedmodule.testsupport.TestRenamingClassLoade
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -74,6 +77,69 @@ class HostCardOptimizationTest {
         })
         assertEquals(3, slotReads)
         assertTrue(point.accepts(acceptedReceiver, arrayOf(CardModifier(), CardComposer(), 0)))
+    }
+
+    fun `ogv card identity isolates distinct cards across shared modifiers`() {
+        val method = Holder::class.java.getDeclaredMethod(
+            "compose",
+            CardModifier::class.java,
+            CardComposer::class.java,
+            Int::class.javaPrimitiveType
+        )
+        val modelField = Holder::class.java.getDeclaredField("model").apply { isAccessible = true }
+        val capturedPoint = HostOgvCardAdapter.Point(
+            method = method,
+            modifierIndex = 0,
+            composerIndex = 1,
+            changedIndex = 2,
+            modifier = CardModifier::class.java,
+            composer = CardComposer::class.java,
+            model = modelField
+        )
+        val modelA = CardModel()
+        val modelB = CardModel()
+        val holderA1 = Holder(modelA)
+        val holderA2 = Holder(modelA)
+        val holderB = Holder(modelB)
+        val sharedEmptyArgs = arrayOf<Any?>(CardModifier(), CardComposer(), 0)
+        assertSame(modelA, capturedPoint.cardIdentity(holderA1, sharedEmptyArgs))
+        assertSame(modelA, capturedPoint.cardIdentity(holderA2, sharedEmptyArgs))
+        assertNotSame(
+            capturedPoint.cardIdentity(holderA1, sharedEmptyArgs),
+            capturedPoint.cardIdentity(holderB, sharedEmptyArgs)
+        )
+
+        val legacyPoint = HostOgvCardAdapter.Point(
+            method = method,
+            modifierIndex = 0,
+            composerIndex = 1,
+            changedIndex = 2,
+            modifier = CardModifier::class.java,
+            composer = CardComposer::class.java,
+            model = null
+        )
+        assertSame(holderA1, legacyPoint.cardIdentity(holderA1, sharedEmptyArgs))
+        assertNull(legacyPoint.cardIdentity(null, sharedEmptyArgs))
+
+        val staticPoint = HostOgvCardAdapter.Point(
+            method = method,
+            modifierIndex = 2,
+            composerIndex = 3,
+            changedIndex = 4,
+            modifier = CardModifier::class.java,
+            composer = CardComposer::class.java,
+            model = null
+        )
+        val item1 = CardModel()
+        val item2 = CardModel()
+        val sharedModifier = CardModifier()
+        val sharedComposer = CardComposer()
+        assertSame(item1, staticPoint.cardIdentity(null, arrayOf(item1, Any(), sharedModifier, sharedComposer, 0)))
+        assertSame(item2, staticPoint.cardIdentity(null, arrayOf(item2, Any(), sharedModifier, sharedComposer, 0)))
+        assertNotSame(
+            staticPoint.cardIdentity(null, arrayOf(item1, Any(), sharedModifier, sharedComposer, 0)),
+            staticPoint.cardIdentity(null, arrayOf(item2, Any(), sharedModifier, sharedComposer, 0))
+        )
     }
 
     fun `card host access clears cached holder fields on memory pressure`() {
@@ -163,6 +229,7 @@ class HostCardOptimizationTest {
             }
         }
         runIsolated { s -> s.`ogv card point accepts lazily reads argument slots and short circuits on mismatch`() }
+        runIsolated { s -> s.`ogv card identity isolates distinct cards across shared modifiers`() }
         runIsolated { s -> s.`card host access clears cached holder fields on memory pressure`() }
         runIsolated { s -> s.`cardMaterialNightTracksActualThemeFlipWhileRespectingExplicitTestBaseline`() }
         runIsolated { s -> s.`tablet 3 and 4 column grids map columns 0 1 2 3 cleanly and keep layout margin symmetry`() }

@@ -80,20 +80,22 @@ internal fun MainActivity.showPlayerQualityDialog(anchor: View? = null) {
                 ),
                 highlight = qn == playerDefaultQualityQn
             ) {
-                playerDefaultQualityQn = qn
                 runCatching {
                     prefs().edit {
                         putInt(FeaturePreferences.PLAYER_DEFAULT_QUALITY_QN, qn)
                     }
+                }.onSuccess {
+                    playerDefaultQualityQn = qn
+                    updatePlayerQualitySummary()
+                    dismissWithAnimation(dialog, container) {}
                 }.onFailure { throwable ->
                     Log.e(
                         "BilibiliInnocentLab",
                         "write player default quality prefs failed",
                         throwable
                     )
+                    toast(getString(R.string.player_codec_setting_save_failed))
                 }
-                updatePlayerQualitySummary()
-                dismissWithAnimation(dialog, container) {}
             },
             NativeLinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -104,7 +106,7 @@ internal fun MainActivity.showPlayerQualityDialog(anchor: View? = null) {
         )
     }
     container.addView(
-        android.widget.ScrollView(this).apply {
+        MaxHeightScrollView(this, modalScrollMaxHeight(420, 0.52f)).apply {
             isFillViewport = false
             overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
             addView(
@@ -117,7 +119,7 @@ internal fun MainActivity.showPlayerQualityDialog(anchor: View? = null) {
         },
         NativeLinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
-            (420 * density).toInt()
+            ViewGroup.LayoutParams.WRAP_CONTENT
         )
     )
 
@@ -742,23 +744,25 @@ internal fun MainActivity.showCommentMinLevelDialog(anchor: View? = null) {
                 subtitle = getString(R.string.comment_min_level_option_tip, level),
                 highlight = level == commentMinLevel
             ) {
-                commentMinLevel = level
                 runCatching {
                     prefs().edit {
                         putInt(FeaturePreferences.COMMENT_MIN_LEVEL, level)
                     }
+                }.onSuccess {
+                    commentMinLevel = level
+                    commentLevelSummaryView?.text = getString(
+                        R.string.comment_min_level_current,
+                        level
+                    )
+                    dismissWithAnimation(dialog, container) {}
                 }.onFailure { throwable ->
                     Log.e(
                         "BilibiliInnocentLab",
                         "write comment minimum level prefs failed",
                         throwable
                     )
+                    toast(getString(R.string.player_speed_save_failed))
                 }
-                commentLevelSummaryView?.text = getString(
-                    R.string.comment_min_level_current,
-                    level
-                )
-                dismissWithAnimation(dialog, container) {}
             },
             NativeLinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -767,7 +771,7 @@ internal fun MainActivity.showCommentMinLevelDialog(anchor: View? = null) {
         )
     }
     container.addView(
-        android.widget.ScrollView(this).apply {
+        MaxHeightScrollView(this, modalScrollMaxHeight(380, 0.48f)).apply {
             isFillViewport = false
             overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
             addView(
@@ -780,7 +784,7 @@ internal fun MainActivity.showCommentMinLevelDialog(anchor: View? = null) {
         },
         NativeLinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
-            (380 * density).toInt()
+            ViewGroup.LayoutParams.WRAP_CONTENT
         )
     )
 
@@ -847,7 +851,6 @@ internal fun MainActivity.showDanmakuWeightDialog(anchor: View? = null) {
                     subtitle = getString(R.string.danmaku_weight_option_tip, weight),
                     highlight = weight == danmakuWeightMinimum
                 ) {
-                    danmakuWeightMinimum = weight
                     runCatching {
                         prefs().edit {
                             putInt(
@@ -855,18 +858,21 @@ internal fun MainActivity.showDanmakuWeightDialog(anchor: View? = null) {
                                 weight
                             )
                         }
+                    }.onSuccess {
+                        danmakuWeightMinimum = weight
+                        danmakuWeightSummaryView?.text = getString(
+                            R.string.danmaku_weight_current,
+                            weight
+                        )
+                        dismissWithAnimation(dialog, container) {}
                     }.onFailure { throwable ->
                         Log.e(
                             "BilibiliInnocentLab",
                             "write danmaku weight prefs failed",
                             throwable
                         )
+                        toast(getString(R.string.player_speed_save_failed))
                     }
-                    danmakuWeightSummaryView?.text = getString(
-                        R.string.danmaku_weight_current,
-                        weight
-                    )
-                    dismissWithAnimation(dialog, container) {}
                 },
                 NativeLinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -875,7 +881,7 @@ internal fun MainActivity.showDanmakuWeightDialog(anchor: View? = null) {
             )
         }
     container.addView(
-        android.widget.ScrollView(this).apply {
+        MaxHeightScrollView(this, modalScrollMaxHeight(380, 0.48f)).apply {
             isFillViewport = false
             overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
             addView(
@@ -888,7 +894,7 @@ internal fun MainActivity.showDanmakuWeightDialog(anchor: View? = null) {
         },
         NativeLinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
-            (380 * density).toInt()
+            ViewGroup.LayoutParams.WRAP_CONTENT
         )
     )
 

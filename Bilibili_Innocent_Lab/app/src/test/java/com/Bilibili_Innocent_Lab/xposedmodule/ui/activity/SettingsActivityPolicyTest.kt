@@ -428,6 +428,15 @@ private class SettingsActionCatalogCases {
             assertEquals(expectedTitle, descriptor.titleRes)
             assertTrue(descriptor.page in 1..4)
         }
+        val byId = descriptors.associateBy { it.id }
+        listOf(
+            SettingsCatalog.ID_RECOMMEND_VIDEO_MIN_DURATION,
+            SettingsCatalog.ID_RECOMMEND_VIDEO_MAX_DURATION
+        ).forEach { id ->
+            val descriptor = requireNotNull(byId[id]) { "Missing duration action descriptor: $id" }
+            assertEquals(1, descriptor.page)
+            assertEquals("PURIFICATION_ADVANCED", descriptor.section)
+        }
     }
 
     fun complexNonBooleanControlsRemainNavigationInsteadOfBooleanWrites() {
@@ -928,6 +937,10 @@ private class SettingsSearchMatcherCases {
         assertEquals(
             listOf("portrait"),
             SettingsSearchMatcher.search("竖屏 过滤", items).map { it.key }
+        )
+        assertEquals(
+            listOf("portrait"),
+            SettingsSearchMatcher.search("  竖屏\t\n过滤  ", items).map { it.key }
         )
         assertTrue(SettingsSearchMatcher.search("竖屏 备份", items).isEmpty())
     }

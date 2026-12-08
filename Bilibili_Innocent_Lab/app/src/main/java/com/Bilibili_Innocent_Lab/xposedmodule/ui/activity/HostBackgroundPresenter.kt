@@ -350,7 +350,14 @@ internal class HostBackgroundEditor(private val activity: MainActivity, private 
             importedAsset = null
             try {
                 runCatching {
-                    HostBackgroundImages.cleanup(activity, config.asset)
+                    val appContext = activity.applicationContext
+                    activity.liquidBackgroundWorker.execute {
+                        try {
+                            HostBackgroundImages.cleanup(appContext, config.asset)
+                        } catch (error: Throwable) {
+                            android.util.Log.w("BilibiliInnocentLab", "host background cleanup failed", error)
+                        }
+                    }
                     onSaved()
                     Toast.makeText(activity, R.string.host_background_saved, Toast.LENGTH_LONG).show()
                 }.onFailure { android.util.Log.w("BilibiliInnocentLab", "host background finalization failed", it) }

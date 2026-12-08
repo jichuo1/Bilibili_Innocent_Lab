@@ -339,7 +339,9 @@ internal class HostComposeChromePainter(
             HostUiSurfaceRuntime.isCriticalGraphicsPressure(thermalPressure, criticalTrimActive = degradeBreaker.isCriticalTrimActive)
         when {
             critical -> {
+                val entering = !criticalPressurePaused
                 criticalPressurePaused = true
+                if (entering && compositionObserved) compositionDirty = true
                 if (!paused) {
                     paused = true
                     session?.pause()
@@ -388,6 +390,7 @@ internal class HostComposeChromePainter(
         var updated = changed
         if (criticalPressurePaused) {
             criticalPressurePaused = false
+            if (compositionObserved) compositionDirty = true
             updated = true
         }
         if (paused) {
@@ -415,8 +418,9 @@ internal class HostComposeChromePainter(
             if (!glass || failed) return false
             // Each image/draw layer observes the same host Snapshot state as the surface.
             // Plain booleans alone leave an already recorded transparent layer cached on failure.
+            // Keep Snapshot subscription alive across pressure pauses so recovery wakes native layers.
             signal.read()
-            return replacementReady
+            return !criticalPressurePaused && replacementReady
         }
 
     internal val omitBackdropImage: Boolean
@@ -424,7 +428,7 @@ internal class HostComposeChromePainter(
             if (!glass || failed) return false
             compositionObserved = true
             compositionSignal.read()
-            return replacementReady
+            return !criticalPressurePaused && replacementReady
         }
 
     /** No hierarchy search in a Hook callback; the next visible pre-draw performs the bounded probe. */
@@ -600,8 +604,9 @@ internal class HostComposeChromePainter(
             }
             trackOwner(owner)
             if (!actuallyVisible(owner) || criticalPressurePaused) {
-                // Native layers may still be recorded as suppressed; never expose the Window there.
-                if (replacementReady) paintBase(owner, canvas(), w, h)
+                // Native layers remain suppressed during invisible-non-paused frames; on critical
+                // pressure pause backdropActive/omitBackdropImage revert to native layers.
+                if (!criticalPressurePaused && replacementReady) paintBase(owner, canvas(), w, h)
                 return
             }
             val effective = resolvedAppearance()
@@ -747,7 +752,7 @@ internal class HostComposeChromePainter(
 
     private fun syncTop(owner: View): Boolean {
         val float = float ?: return false
-        val active = glass && !failed && replacementReady
+        val active = glass && !failed && replacementReady && !criticalPressurePaused
         if (headerId == 0) headerId = owner.resources.getIdentifier("main_top_layout", "id", owner.context.packageName)
         // owner is the row's AndroidComposeView, one level inside its ComposeView.
         val frame = if (active) HostKhomeTopFloat.locate(owner, headerId) else null
