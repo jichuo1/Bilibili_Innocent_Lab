@@ -7,6 +7,7 @@ internal object HostAdmissionRouteClassifier {
     enum class Outcome { CONTINUE, AUTHORITY_DENIED, SYNC_REQUIRED, CONSENT_PENDING, UNAVAILABLE }
 
     const val REASON_DENIED = "admission_denied"
+    const val REASON_EMBEDDED_UNSUPPORTED = "embedded_mode_unsupported"
     const val REASON_UNAVAILABLE = "admission_unavailable"
     const val REASON_SYNC_REQUIRED = "admission_sync_required"
     const val REASON_CONSENT_PENDING = "admission_consent_pending"
@@ -42,21 +43,25 @@ internal object HostAdmissionRouteClassifier {
         }
     }
 
-    fun reason(outcome: Outcome): String? = when (outcome) {
+    fun reason(outcome: Outcome): String? = reason(outcome, null)
+
+    fun reason(outcome: Outcome, status: String?): String? = when (outcome) {
         Outcome.CONTINUE -> null
-        Outcome.AUTHORITY_DENIED -> REASON_DENIED
+        Outcome.AUTHORITY_DENIED ->
+            if (status == REASON_EMBEDDED_UNSUPPORTED) REASON_EMBEDDED_UNSUPPORTED else REASON_DENIED
         Outcome.SYNC_REQUIRED -> REASON_SYNC_REQUIRED
         Outcome.CONSENT_PENDING -> REASON_CONSENT_PENDING
         Outcome.UNAVAILABLE -> REASON_UNAVAILABLE
     }
 
-    fun latchesDenial(reason: String): Boolean = reason == REASON_DENIED
+    fun latchesDenial(reason: String): Boolean =
+        reason == REASON_DENIED || reason == REASON_EMBEDDED_UNSUPPORTED
 
     fun disabledRevision(status: String?, envelopeValid: Boolean, revision: Long): Long =
         if (status == "manager_sync_required" && envelopeValid && revision > 0L) revision else 0L
 
     fun blocksFallback(reason: String): Boolean = reason in setOf(
-        REASON_DENIED, REASON_SYNC_REQUIRED, REASON_CONSENT_PENDING, REASON_CONFIG_INVALID
+        REASON_DENIED, REASON_EMBEDDED_UNSUPPORTED, REASON_SYNC_REQUIRED, REASON_CONSENT_PENDING, REASON_CONFIG_INVALID
     )
 
     fun retryable(reason: String): Boolean = reason in setOf(

@@ -26,4 +26,20 @@ internal object PluginProcessMatcher {
         val current = resolveScope(processName, mainPackage) ?: return false
         return current in targetProcesses
     }
+
+    /**
+     * 索引预过滤重载：空列表表示旧索引未持久化作用域声明，放行交由解包后 manifest 二次校验。
+     */
+    fun matchesTargetProcesses(
+        targetProcesses: List<String>,
+        processName: String,
+        mainPackage: String = DEFAULT_MAIN_PACKAGE
+    ): Boolean {
+        if (targetProcesses.isEmpty()) return true
+        val scopes = targetProcesses.mapNotNullTo(HashSet()) { name ->
+            PluginProcessScope.entries.firstOrNull { it.name == name }
+        }
+        if (scopes.isEmpty()) return false
+        return matchesTargetProcesses(processName, scopes, mainPackage)
+    }
 }

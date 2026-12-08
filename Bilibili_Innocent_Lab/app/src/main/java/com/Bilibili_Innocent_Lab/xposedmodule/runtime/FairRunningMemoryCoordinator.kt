@@ -105,20 +105,32 @@ internal object FairRunningMemoryCoordinator {
         )
     }
 
-    private fun runOnMainWithBudget(block: () -> Unit): Boolean {
-        if (Looper.myLooper() == Looper.getMainLooper()) {
+    internal fun runOnMainWithBudget(block: () -> Unit): Boolean =
+        runOnMainWithBudget(
+            isMainThread = { Looper.myLooper() == Looper.getMainLooper() },
+            postToMain = { mainHandler.post(it) },
+            block = block
+        )
+
+    internal fun runOnMainWithBudget(
+        isMainThread: () -> Boolean,
+        postToMain: (Runnable) -> Boolean,
+        block: () -> Unit
+    ): Boolean {
+        if (isMainThread()) {
             return runCatching(block).isSuccess
         }
         val done = CountDownLatch(1)
-        val posted = mainHandler.post {
+        val succeeded = AtomicBoolean(false)
+        val posted = postToMain(Runnable {
             try {
-                runCatching(block)
+                succeeded.set(runCatching(block).isSuccess)
             } finally {
                 done.countDown()
             }
-        }
+        })
         if (!posted) return false
-        return done.await(FairRunningMemoryContract.WORK_BUDGET_MS, TimeUnit.MILLISECONDS)
+        return done.await(FairRunningMemoryContract.WORK_BUDGET_MS, TimeUnit.MILLISECONDS) && succeeded.get()
     }
 
     internal fun reply(callback: IBinder, notifyType: Int, notifyId: Int, result: Int) {
@@ -143,33 +155,37 @@ internal object FairRunningMemoryCoordinator {
         }
     }
 
-    private object Receiver : BroadcastReceiver() {
+    internal object Receiver : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (BuildConfig.DEBUG && intent.getBooleanExtra(DEBUG_PROBE_EXTRA, false)) {
-                Log.i(TAG, "debug probe ${intent.action}")
-                handle(
-                    FairRunningMemoryNotice(
-                        kind = FairRunningMemoryPolicy.kindFor(intent.action, null)
-                            ?: FairRunningMemoryKind.TRIM,
-                        notifyType = FairRunningMemoryContract.NOTIFY_TYPE_PSS,
-                        notifyId = 0,
-                        reason = "debug-probe",
-                        action = FairRunningMemoryContract.ACTION_VALUE_TRIM,
-                        callback = null,
-                        heapSizeKb = null,
-                        heapCapacityKb = null,
-                        pssKb = null,
-                        pssLimitKb = null
+            runCatching {
+                if (BuildConfig.DEBUG && intent.getBooleanExtra(DEBUG_PROBE_EXTRA, false)) {
+                    Log.i(TAG, "debug probe ${intent.action}")
+                    handle(
+                        FairRunningMemoryNotice(
+                            kind = FairRunningMemoryPolicy.kindFor(intent.action, null)
+                                ?: FairRunningMemoryKind.TRIM,
+                            notifyType = FairRunningMemoryContract.NOTIFY_TYPE_PSS,
+                            notifyId = 0,
+                            reason = "debug-probe",
+                            action = FairRunningMemoryContract.ACTION_VALUE_TRIM,
+                            callback = null,
+                            heapSizeKb = null,
+                            heapCapacityKb = null,
+                            pssKb = null,
+                            pssLimitKb = null
+                        )
                     )
-                )
-                return
+                    return
+                }
+                val notice = FairRunningMemoryContract.parse(intent.action, intent.extras)
+                if (notice == null) {
+                    Log.w(TAG, "ignored ${intent.action} extras=${intent.extras != null}")
+                    return
+                }
+                handle(notice)
+            }.onFailure { throwable ->
+                Log.w(TAG, "fair-memory receive failed", throwable)
             }
-            val notice = FairRunningMemoryContract.parse(intent.action, intent.extras)
-            if (notice == null) {
-                Log.w(TAG, "ignored ${intent.action} extras=${intent.extras != null}")
-                return
-            }
-            handle(notice)
         }
     }
 }

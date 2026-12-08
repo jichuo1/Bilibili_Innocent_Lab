@@ -325,6 +325,45 @@ private class HostAdmissionRouteClassifierCases {
         assertFalse(HostAdmissionRouteClassifier.allowRemoteConfigFallback(false, null, true, true, 0L))
     }
 
+    fun embeddedModeUnsupportedPreservesDistinctReasonAndLatchesDenial() {
+        assertEquals(
+            HostAdmissionRouteClassifier.REASON_EMBEDDED_UNSUPPORTED,
+            HostAdmissionRouteClassifier.reason(
+                HostAdmissionRouteClassifier.Outcome.AUTHORITY_DENIED,
+                HostAdmissionRouteClassifier.REASON_EMBEDDED_UNSUPPORTED
+            )
+        )
+        assertTrue(HostAdmissionRouteClassifier.latchesDenial(HostAdmissionRouteClassifier.REASON_EMBEDDED_UNSUPPORTED))
+        assertTrue(HostAdmissionRouteClassifier.blocksFallback(HostAdmissionRouteClassifier.REASON_EMBEDDED_UNSUPPORTED))
+        assertFalse(HostAdmissionRouteClassifier.retryable(HostAdmissionRouteClassifier.REASON_EMBEDDED_UNSUPPORTED))
+
+        val nonce = "0123456789abcdef0123456789abcdef"
+        val handshakeResult = HostAdmissionHandshake.exchange(
+            route = HostAdmissionRoutePlan.PROVIDER,
+            nonce = nonce,
+            normal = null,
+            directAllowed = true,
+            deadline = 10_000L,
+            now = { 100L },
+            prepare = {
+                HostAdmissionHandshake.Reply(
+                    version = HostAdmissionContract.VERSION,
+                    moduleVersion = com.Bilibili_Innocent_Lab.xposedmodule.BuildConfig.VERSION_CODE.toLong(),
+                    nonce = nonce,
+                    status = HostAdmissionRouteClassifier.REASON_EMBEDDED_UNSUPPORTED
+                )
+            },
+            confirm = { _, _ -> null }
+        )
+        assertNull(handshakeResult.grant)
+        assertEquals(HostAdmissionRouteClassifier.REASON_EMBEDDED_UNSUPPORTED, handshakeResult.reason)
+
+        val fallbackState = HostAdmissionFallbackState()
+        fallbackState.observe(handshakeResult)
+        fallbackState.observe(HostAdmissionClient.Result(reason = HostAdmissionRouteClassifier.REASON_SYNC_REQUIRED))
+        assertEquals(HostAdmissionRouteClassifier.REASON_EMBEDDED_UNSUPPORTED, fallbackState.newAttempt().failure.reason)
+    }
+
     fun verifyAllCases() {
         fun runIsolated(block: (HostAdmissionRouteClassifierCases) -> Unit) {
             val s = HostAdmissionRouteClassifierCases()
@@ -340,6 +379,7 @@ private class HostAdmissionRouteClassifierCases {
         runIsolated { s -> s.confirmGrantedRequiresBindingButDoesNotLatchDenial() }
         runIsolated { s -> s.invalidNegativeResponsesCannotLatchDenialOrSync() }
         runIsolated { s -> s.recoverableAuthorityFailuresStillBlockOldRemoteFallback() }
+        runIsolated { s -> s.embeddedModeUnsupportedPreservesDistinctReasonAndLatchesDenial() }
     }
 }
 

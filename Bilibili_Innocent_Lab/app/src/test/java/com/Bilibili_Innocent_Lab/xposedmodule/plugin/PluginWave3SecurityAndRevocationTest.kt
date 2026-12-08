@@ -6,6 +6,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.PluginRepository
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.PluginSignatureVerifier
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.TrustedSigner
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.TrustedSignerRegistry
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.diagnostics.PluginRuntimeStatus
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.dispatch.HookSubscriberKind
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.dispatch.HookSubscriptionRequest
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.dispatch.PhysicalHookFrame
@@ -15,6 +16,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.plugin.dispatch.SharedHookDispatch
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.dispatch.SharedHookSubscribeResult
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.ContentFilterPipeline
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginBootLedger
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginDiagnosticSink
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginSettingsReader
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.SandboxedPluginAgentTools
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.TierCExtensionSink
@@ -375,6 +377,97 @@ class PluginWave3SecurityAndRevocationTest {
         } finally {
             agentToolsB.close()
         }
+    }
+
+    @Test
+    fun securityGatewayInvalidatedGenerationStaysBlockedAndRevokeDeliversDiagnostics() {
+        val gateway = PluginSecurityGateway()
+        val pluginId = "com.example.wave3.race"
+        val pkgHash = "a".repeat(64)
+        gateway.registerActiveGeneration(pluginId, 1L)
+        assertTrue(gateway.checkSessionActive(pluginId, pkgHash, null, 1L))
+
+        // Invalidating generation 1 must block generation 1 rather than falling back to true.
+        gateway.invalidateGeneration(pluginId, 1L)
+        assertFalse(gateway.checkSessionActive(pluginId, pkgHash, null, 1L))
+
+        // Re-registering generation 2 supersedes sentinel, and stale invalidation of gen 1 must not revoke gen 2.
+        gateway.registerActiveGeneration(pluginId, 2L)
+        assertTrue(gateway.checkSessionActive(pluginId, pkgHash, null, 2L))
+        gateway.invalidateGeneration(pluginId, 1L)
+        assertTrue(gateway.checkSessionActive(pluginId, pkgHash, null, 2L))
+        gateway.invalidateGeneration(pluginId, null)
+        assertFalse(gateway.checkSessionActive(pluginId, pkgHash, null, 2L))
+
+        // Revoking an active Tier-C plugin must deliver QUARANTINED diagnostic before clearing strong refs.
+        val signer = createEcdsaSigner("wave3-diag-revoke")
+        val registry = TrustedSignerRegistry(listOf(signer.signer))
+        val bilp = buildSignedCodeBilp(
+            pluginId = pluginId,
+            versionCode = 1,
+            entryClass = Wave3RaceOrHungUnloadPlugin::class.java.name,
+            signer = signer.signer,
+            privateKey = signer.privateKey
+        )
+        val bundle = BilpPackageVerifier.verify(bilp, HOST_VERSION, registry)
+        val diagEvents = java.util.concurrent.CopyOnWriteArrayList<Pair<PluginRuntimeStatus, PluginQuarantineReason?>>()
+        val sink = PluginDiagnosticSink { _, _, status, reason, _, _ ->
+            diagEvents += status to reason
+        }
+        val revGateway = PluginSecurityGateway()
+        val revCoordinator = RuntimeRevocationCoordinator(revGateway, unloadTimeoutMs = 200L)
+        val runtime = TierCPluginRuntime(
+            classLoaderFactory = { _, _, bridge -> IsolatedPluginClassLoader(Wave3RaceOrHungUnloadPlugin::class.java.name, bridge) },
+            securityGateway = revGateway,
+            revocationCoordinator = revCoordinator
+        )
+        val loaded = runtime.activate(
+            bundle = bundle,
+            packageBytes = bilp,
+            hostAppInfo = HOST_APP_INFO,
+            themeSnapshot = THEME_SNAPSHOT,
+            hostClassLoader = javaClass.classLoader,
+            diagnosticsSink = sink
+        )
+        assertNotNull(loaded)
+        diagEvents.clear()
+        val receipt = runtime.revokeActivePlugin(
+            pluginId,
+            evidenceCode = PluginMaliciousEvidenceCode.EXPLICIT_MALICIOUS_RULE_MATCH
+        )
+        assertNotNull(receipt)
+        assertTrue(
+            "Revoke must report QUARANTINED diagnostic before clearing strong refs",
+            diagEvents.any { it.first == PluginRuntimeStatus.QUARANTINED }
+        )
+
+        // Failed activation (onLoad throws) must invalidate its session generation in PluginSecurityGateway.
+        val failPluginId = "com.example.wave3.failonload"
+        val failBilp = buildSignedCodeBilp(
+            pluginId = failPluginId,
+            versionCode = 1,
+            entryClass = Wave3FailingOnLoadPlugin::class.java.name,
+            signer = signer.signer,
+            privateKey = signer.privateKey
+        )
+        val failBundle = BilpPackageVerifier.verify(failBilp, HOST_VERSION, registry)
+        val failGateway = PluginSecurityGateway()
+        val failRuntime = TierCPluginRuntime(
+            classLoaderFactory = { _, _, bridge -> IsolatedPluginClassLoader(Wave3FailingOnLoadPlugin::class.java.name, bridge) },
+            securityGateway = failGateway
+        )
+        val failLoaded = failRuntime.activate(
+            bundle = failBundle,
+            packageBytes = failBilp,
+            hostAppInfo = HOST_APP_INFO,
+            themeSnapshot = THEME_SNAPSHOT,
+            hostClassLoader = javaClass.classLoader
+        )
+        assertNull(failLoaded)
+        assertFalse(
+            "Failed activation must invalidate sessionGeneration in securityGateway",
+            failGateway.checkSessionActive(failPluginId, failBundle.packageSha256, failBundle.verifiedPublicKeySha256, 1L)
+        )
     }
 
     @Test
@@ -776,5 +869,21 @@ internal class Wave3RaceOrHungUnloadPlugin : BilPlugin {
             }
         }
         super.onUnload(session)
+    }
+}
+
+internal class Wave3FailingOnLoadPlugin : BilPlugin {
+    override val manifest: PluginManifest = PluginManifest(
+        id = "com.example.wave3.failonload",
+        versionCode = 1,
+        versionName = "1.0.0",
+        displayName = "Wave3 Failing OnLoad Test",
+        tier = PluginTier.SIGNED_CODE,
+        permissions = setOf(PluginPermission.L1_CONTENT_FILTER, PluginPermission.L2_ADAPT_AND_HOOK),
+        entryClass = Wave3FailingOnLoadPlugin::class.java.name
+    )
+
+    override fun onLoad(host: PluginHostContext): PluginSession {
+        throw IllegalStateException("simulated_onload_failure")
     }
 }

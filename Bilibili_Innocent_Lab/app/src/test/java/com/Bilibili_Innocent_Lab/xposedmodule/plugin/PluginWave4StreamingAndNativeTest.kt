@@ -22,9 +22,11 @@ import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.PluginSignatureVe
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.TrustedSigner
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.TrustedSignerRegistry
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.ContentFilterPipeline
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.HostPluginPackageFiles
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.PluginBootstrap
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.PluginBootstrapStatus
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.PluginPackageSource
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.PluginProcessMatcher
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.TierBPluginRuntime
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.ClassLoaderStrategy
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.InMemoryBootLedgerStore
@@ -52,7 +54,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -493,6 +497,118 @@ class PluginWave4StreamingAndNativeTest {
         assertFalse("com.bilab.plugin.mainonly" in ijkResult.activeTierCIds)
         assertTrue("com.bilab.plugin.dualtarget" in ijkResult.activeTierCIds)
         assertTrue("Process mismatch must skip without quarantining", ijkResult.quarantined.isEmpty())
+    }
+
+    @Test
+    fun indexTargetProcessesPreFiltersBeforePackageFetchAndSupportsStagedMove() {
+        val signerFixture = createEcdsaSigner("prefilter-proc")
+        val registry = TrustedSignerRegistry(listOf(signerFixture.signer))
+        val mainOnlyBytes = buildDualTargetBilp(
+            pluginId = "com.bilab.plugin.mainonly",
+            entryClass = Wave4MainOnlyPlugin::class.java.name,
+            targetProcesses = setOf(PluginProcessScope.MAIN),
+            signer = signerFixture.signer,
+            privateKey = signerFixture.privateKey
+        )
+        val dualTargetBytes = buildDualTargetBilp(
+            pluginId = "com.bilab.plugin.dualtarget",
+            entryClass = Wave4DualProcessPlugin::class.java.name,
+            targetProcesses = setOf(PluginProcessScope.MAIN, PluginProcessScope.IJK_SERVICE),
+            signer = signerFixture.signer,
+            privateKey = signerFixture.privateKey
+        )
+
+        // 1. Index codec round-trip + backward compatibility + invalid scope rejection.
+        val legacyEntry = PluginIndexEntry(
+            pluginId = "com.bilab.plugin.mainonly",
+            versionCode = 1,
+            versionName = "1.0.0",
+            tier = PluginTier.SIGNED_CODE,
+            enabled = true,
+            packageSha256 = sha256Hex(mainOnlyBytes),
+            publicKeySha256 = signerFixture.signer.publicKeySha256,
+            permissions = setOf(PluginPermission.L2_ADAPT_AND_HOOK)
+        )
+        val legacyDoc = PluginIndexDocument(revision = 1L, entries = listOf(legacyEntry))
+        val legacyJson = PluginIndexCodec.encodeJson(legacyDoc)
+        assertFalse("Legacy empty targetProcesses must omit JSON key", legacyJson.contains("targetProcesses"))
+        assertEquals(emptyList<String>(), PluginIndexCodec.decodeJson(legacyJson)?.entries?.single()?.targetProcesses)
+
+        val scopedEntries = listOf(
+            legacyEntry.copy(targetProcesses = listOf("MAIN")),
+            PluginIndexEntry(
+                pluginId = "com.bilab.plugin.dualtarget",
+                versionCode = 1,
+                versionName = "1.0.0",
+                tier = PluginTier.SIGNED_CODE,
+                enabled = true,
+                packageSha256 = sha256Hex(dualTargetBytes),
+                publicKeySha256 = signerFixture.signer.publicKeySha256,
+                permissions = setOf(PluginPermission.L2_ADAPT_AND_HOOK),
+                targetProcesses = listOf("IJK_SERVICE", "MAIN")
+            )
+        )
+        val scopedDoc = PluginIndexDocument(revision = 2L, entries = scopedEntries)
+        val scopedJson = PluginIndexCodec.encodeJson(scopedDoc)
+        val decodedScoped = requireNotNull(PluginIndexCodec.decodeJson(scopedJson))
+        assertEquals(listOf("MAIN"), decodedScoped.entries.first { it.pluginId == "com.bilab.plugin.mainonly" }.targetProcesses)
+        assertEquals(listOf("IJK_SERVICE", "MAIN"), decodedScoped.entries.first { it.pluginId == "com.bilab.plugin.dualtarget" }.targetProcesses)
+        val scopedDigest = PluginIndexCodec.canonicalDigest(scopedDoc)
+        assertTrue(PluginIndexCodec.verifyDigest(decodedScoped, scopedDigest))
+        assertNotEquals(
+            PluginIndexCodec.canonicalDigest(legacyDoc),
+            PluginIndexCodec.canonicalDigest(PluginIndexDocument(revision = 1L, entries = listOf(legacyEntry.copy(targetProcesses = listOf("MAIN")))))
+        )
+
+        val invalidScopeJson = scopedJson.replace("\"MAIN\"", "\"UNKNOWN_PROC\"")
+        assertNull(PluginIndexCodec.decodeJson(invalidScopeJson))
+
+        // 2. Process matcher honors explicit mainPackage and legacy empty list.
+        assertTrue(PluginProcessMatcher.matchesTargetProcesses(emptyList(), "com.custom.bili:ijkservice", "com.custom.bili"))
+        assertTrue(PluginProcessMatcher.matchesTargetProcesses(listOf("IJK_SERVICE"), "com.custom.bili:ijkservice", "com.custom.bili"))
+        assertFalse(PluginProcessMatcher.matchesTargetProcesses(listOf("MAIN"), "com.custom.bili:ijkservice", "com.custom.bili"))
+
+        // 3. Bootstrap in :ijkservice skips MAIN-only plugin BEFORE fetching package bytes.
+        val fetchedIds = mutableListOf<String>()
+        val trackingSource = object : PluginPackageSource {
+            override fun fetchIndexJson(): String = scopedJson
+            override fun fetchPackageBytes(entry: PluginIndexEntry): ByteArray? {
+                fetchedIds += entry.pluginId
+                return when (entry.pluginId) {
+                    "com.bilab.plugin.mainonly" -> mainOnlyBytes
+                    "com.bilab.plugin.dualtarget" -> dualTargetBytes
+                    else -> null
+                }
+            }
+        }
+        val ijkRuntime = TierCPluginRuntime(
+            bootLedger = PluginBootLedger(InMemoryBootLedgerStore()),
+            classLoaderFactory = { manifest, _, parent -> IsolatedTestLoader(manifest.entryClass!!, parent) }
+        )
+        val ijkResult = PluginBootstrap.bootstrap(
+            pluginIndexDigest = scopedDigest,
+            hostVersionCode = HOST_VERSION,
+            hostAppInfo = HostAppInfo("com.custom.bili", HOST_VERSION, "9.21.0", "com.custom.bili:ijkservice", "arm64-v8a"),
+            themeSnapshot = THEME_SNAPSHOT,
+            hostClassLoader = javaClass.classLoader,
+            source = trackingSource,
+            tierBRuntime = TierBPluginRuntime(ContentFilterPipeline()),
+            tierCRuntime = ijkRuntime,
+            signerRegistry = registry,
+            diagnosticsSink = null
+        )
+        assertEquals(PluginBootstrapStatus.SUCCEEDED, ijkResult.status)
+        assertEquals(listOf("com.bilab.plugin.dualtarget"), fetchedIds)
+        assertEquals(listOf("com.bilab.plugin.dualtarget"), ijkResult.activeTierCIds)
+        assertTrue(ijkResult.quarantined.isEmpty())
+
+        // 4. HostPluginPackageFiles.moveStagedPackage replaces existing target cleanly.
+        val dir = tempFolder.newFolder("staged_move")
+        val target = File(dir, "pkg.bilp").apply { writeText("old-content") }
+        val staged = File(dir, "pkg.tmp").apply { writeText("new-verified-content") }
+        assertTrue(HostPluginPackageFiles.moveStagedPackage(staged, target))
+        assertEquals("new-verified-content", target.readText())
+        assertFalse(staged.exists())
     }
 
     @Test

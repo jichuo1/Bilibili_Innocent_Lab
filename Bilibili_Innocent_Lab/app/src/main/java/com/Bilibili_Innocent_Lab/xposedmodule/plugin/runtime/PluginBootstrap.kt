@@ -60,6 +60,7 @@ import java.io.InputStream
 import java.lang.reflect.Executable
 import java.lang.reflect.Field
 import java.lang.reflect.Member
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
@@ -136,15 +137,42 @@ internal object HostPluginPackageFiles {
             }
             val bundle = verify(staged)
             // 仅发布已验的同一私有制品。读者不会看到复制或验证中的临时文件。
-            try {
-                Files.move(staged.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-            } catch (_: Exception) {
+            if (!moveStagedPackage(staged, target)) {
                 return null
             }
             return VerifiedPluginPackageFile(target, bundle)
         } finally {
             runCatching { Files.deleteIfExists(staged.toPath()) }
         }
+    }
+
+    internal fun moveStagedPackage(staged: File, target: File): Boolean {
+        val stagedPath = staged.toPath()
+        val targetPath = target.toPath()
+        try {
+            Files.move(stagedPath, targetPath, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            return true
+        } catch (_: AtomicMoveNotSupportedException) {
+            // 挂载点或底层文件系统不支持原子移动时，回退普通替换或同目录二次拷贝替换。
+        } catch (_: Exception) {
+            return false
+        }
+        return runCatching {
+            try {
+                Files.move(stagedPath, targetPath, StandardCopyOption.REPLACE_EXISTING)
+            } catch (_: Exception) {
+                val fallbackCopy = File.createTempFile("bilp-copy-", ".tmp", target.parentFile)
+                try {
+                    Files.copy(stagedPath, fallbackCopy.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                    SecurePayloadStore.enforcePosixMode(fallbackCopy.toPath(), SecurePayloadStore.MODE_FILE_READONLY)
+                    Files.move(fallbackCopy.toPath(), targetPath, StandardCopyOption.REPLACE_EXISTING)
+                } finally {
+                    runCatching { Files.deleteIfExists(fallbackCopy.toPath()) }
+                }
+            }
+            SecurePayloadStore.enforcePosixMode(targetPath, SecurePayloadStore.MODE_FILE_READONLY)
+            true
+        }.getOrDefault(false)
     }
 }
 
@@ -527,6 +555,15 @@ internal object PluginBootstrap {
         val pendingTierC = ArrayDeque<PendingTierCPlugin>()
 
         for (entry in indexDoc.entries) {
+            if (entry.targetProcesses.isNotEmpty() &&
+                !PluginProcessMatcher.matchesTargetProcesses(
+                    targetProcesses = entry.targetProcesses,
+                    processName = hostAppInfo.processName,
+                    mainPackage = hostAppInfo.packageName
+                )
+            ) {
+                continue
+            }
             if (entry.quarantineReason != null) {
                 quarantined[entry.pluginId] = entry.quarantineReason
                 recordDiagnostic(
@@ -627,7 +664,12 @@ internal object PluginBootstrap {
                     )
                     continue
                 }
-                if (!PluginProcessMatcher.matchesTargetProcesses(hostAppInfo.processName, bundle.manifest.targetProcesses)) {
+                if (!PluginProcessMatcher.matchesTargetProcesses(
+                        processName = hostAppInfo.processName,
+                        targetProcesses = bundle.manifest.targetProcesses,
+                        mainPackage = hostAppInfo.packageName
+                    )
+                ) {
                     continue
                 }
 
@@ -899,6 +941,10 @@ internal object PluginBootstrap {
         } else if (indexPub != actualPub) {
             return false
         }
+        if (entry.targetProcesses.isNotEmpty()) {
+            val manifestScopes = m.targetProcesses.map { it.name }.sorted()
+            if (entry.targetProcesses.distinct().sorted() != manifestScopes) return false
+        }
         return true
     }
 
@@ -964,7 +1010,7 @@ internal object PluginBootstrap {
         try {
             tempFile.writeBytes(packageBytes)
             SecurePayloadStore.enforcePosixMode(tempFile.toPath(), SecurePayloadStore.MODE_FILE_READONLY)
-            Files.move(tempFile.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            if (!HostPluginPackageFiles.moveStagedPackage(tempFile, target)) return@runCatching null
             target
         } finally {
             if (tempFile.exists()) {

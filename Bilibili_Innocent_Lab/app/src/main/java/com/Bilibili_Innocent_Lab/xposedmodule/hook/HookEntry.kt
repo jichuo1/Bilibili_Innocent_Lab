@@ -823,6 +823,12 @@ class HookEntry : XposedModule() {
                             )
                         }
                         if (processProfile.installPlayerAvAndCodecs) {
+                            runCatching {
+                                com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostReceiptHost.initializePluginOnly(
+                                    attachedContext,
+                                    processName
+                                )
+                            }
                             subprocessCoordinator.installAll(
                                 listOf(
                                     buildAudioRescueInstaller(attachedContext, prefs),
@@ -1051,7 +1057,7 @@ class HookEntry : XposedModule() {
             val pausedKmpWireSlot = AdaptValueSlot(hostAdaptResult?.kmpGrpcWireEngine)
             featureInstallCoordinator.registerRetryable(object : AdaptRetryableInstaller {
                 override val id = "kmp_grpc_wire_deferred"
-                private var pendingEngine: VersionAdapter.HookPoint? = null
+                @Volatile private var pendingEngine: VersionAdapter.HookPoint? = null
                 override val isAdaptationRetryPending: Boolean get() = pendingEngine != null
                 override fun prepareAdaptedRetry(adapted: VersionAdapter.AdaptResult?): Boolean {
                     val engine = adapted?.kmpGrpcWireEngine ?: return false
@@ -1791,7 +1797,7 @@ class HookEntry : XposedModule() {
             )
             featureInstallCoordinator.registerRetryable(object : AdaptRetryableInstaller {
                 override val id = "host_chrome_and_card_adapt"
-                private var pendingAdapt: VersionAdapter.AdaptResult? = null
+                @Volatile private var pendingAdapt: VersionAdapter.AdaptResult? = null
                 override val isAdaptationRetryPending: Boolean get() = pendingAdapt != null
                 override fun prepareAdaptedRetry(adapted: VersionAdapter.AdaptResult?): Boolean {
                     if (adapted == null) return false
@@ -3066,6 +3072,60 @@ class HookEntry : XposedModule() {
                 return authorizedHooksInstalled.get()
             }
 
+            fun scheduleSubprocessAuthorizationRetry(appContext: Context, initialReason: String) {
+                if (processName == TARGET_PACKAGE ||
+                    !authorizationRetryScheduled.compareAndSet(false, true)
+                ) return
+                authorizationRetryPending.set(true)
+                frameworkLog("[BIL] 播放子进程授权重试排队(process=$processName, reason=$initialReason)")
+                val delaysMs = longArrayOf(1_200L, 3_000L)
+                val main = android.os.Handler(android.os.Looper.getMainLooper())
+                fun finishRetry() {
+                    authorizationRetryPending.set(false)
+                    if (!authorizedHooksInstalled.get()) authorizedInstallerRef.set(null)
+                }
+                fun scheduleAttempt(index: Int) {
+                    if (index >= delaysMs.size || authorizedHooksInstalled.get() || authorizedInstallerRef.get() == null) {
+                        finishRetry()
+                        return
+                    }
+                    val posted = runCatching {
+                        main.postDelayed(HostThreadGuard.runnable("admission.subprocess_timer") {
+                            if (authorizedHooksInstalled.get() || authorizedInstallerRef.get() == null) {
+                                finishRetry()
+                                return@runnable
+                            }
+                            runCatching {
+                                Thread(HostThreadGuard.runnable("admission.subprocess_retry") {
+                                    val retryAdmission = requestMeasuredAdmission(appContext)
+                                    val appliedPosted = runCatching {
+                                        main.post(HostThreadGuard.runnable("admission.subprocess_apply") {
+                                            if (authorizedHooksInstalled.get() || authorizedInstallerRef.get() == null) {
+                                                finishRetry()
+                                                return@runnable
+                                            }
+                                            val installed = applyAdmission(appContext, retryAdmission)
+                                            if (installed ||
+                                                retryAdmission.reason == "admission_denied" ||
+                                                retryAdmission.reason == "embedded_mode_unsupported" ||
+                                                authorizedInstallerRef.get() == null
+                                            ) {
+                                                finishRetry()
+                                            } else {
+                                                scheduleAttempt(index + 1)
+                                            }
+                                        })
+                                    }.getOrDefault(false)
+                                    if (!appliedPosted) finishRetry()
+                                }, "bil-subproc-admission").apply { isDaemon = true }.start()
+                            }.onFailure { finishRetry() }
+                        }, delaysMs[index])
+                    }.getOrDefault(false)
+                    if (!posted) finishRetry()
+                }
+                scheduleAttempt(0)
+            }
+
             fun authorizeAndInstall(context: Context?, applicationHint: android.app.Application? = null) {
                 if (context == null || !authorizationAttempted.compareAndSet(false, true)) return
                 val appContext = context.applicationContext ?: context
@@ -3100,6 +3160,11 @@ class HookEntry : XposedModule() {
                         authorizationRetryPending.set(true)
                         frameworkLog("[BIL] 前台授权重试排队(reason=${admission.reason})")
                         scheduleAuthorizationRetry(appContext, applicationHint)
+                    } else if (processProfile.installPlayerAvAndCodecs &&
+                        admission.reason != "admission_denied" &&
+                        admission.reason != "embedded_mode_unsupported"
+                    ) {
+                        scheduleSubprocessAuthorizationRetry(appContext, admission.reason)
                     } else {
                         authorizedInstallerRef.set(null)
                     }

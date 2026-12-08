@@ -60,7 +60,9 @@ internal class HostAdmissionFallbackState {
     @Synchronized fun observe(result: HostAdmissionClient.Result) {
         when {
             HostAdmissionRouteClassifier.blocksFallback(result.reason) -> {
-                if (blockedReason != HostAdmissionRouteClassifier.REASON_DENIED) blockedReason = result.reason
+                if (!HostAdmissionRouteClassifier.latchesDenial(blockedReason.orEmpty())) {
+                    blockedReason = result.reason
+                }
             }
             result.grant?.let { it.identity != null && it.source in setOf(HostAdmissionContract.NORMAL, HostAdmissionContract.DIRECT) } == true ->
                 blockedReason = null

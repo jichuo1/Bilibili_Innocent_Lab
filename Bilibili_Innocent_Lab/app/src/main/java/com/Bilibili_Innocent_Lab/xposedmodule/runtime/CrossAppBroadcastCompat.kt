@@ -8,6 +8,7 @@ import android.content.IntentFilter
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
+import androidx.annotation.DoNotInline
 import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 
@@ -87,10 +88,12 @@ internal object CrossAppBroadcastCompat {
 
     @RequiresApi(34)
     private object Api34Impl {
+        @DoNotInline
         fun sendBroadcast(context: Context, intent: Intent) {
             context.sendBroadcast(intent, null, identitySharingOptions())
         }
 
+        @DoNotInline
         fun sendOrderedBroadcast(
             context: Context,
             intent: Intent,

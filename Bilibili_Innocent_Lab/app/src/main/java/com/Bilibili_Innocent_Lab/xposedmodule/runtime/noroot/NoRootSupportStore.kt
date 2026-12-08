@@ -520,7 +520,7 @@ internal object NoRootSupportStore {
     }
 
     private fun prefs(context: Context) =
-        context.applicationContext.getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE)
+        (context.applicationContext ?: context).getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE)
 
     private fun nextRevision(previous: Long): Long =
         max(System.currentTimeMillis().coerceAtLeast(1L), previous + 1L)

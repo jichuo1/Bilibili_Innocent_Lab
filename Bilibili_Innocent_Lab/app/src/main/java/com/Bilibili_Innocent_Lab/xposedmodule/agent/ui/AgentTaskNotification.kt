@@ -9,6 +9,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.annotation.DoNotInline
 import androidx.annotation.RequiresApi
 import com.Bilibili_Innocent_Lab.xposedmodule.R
 import com.Bilibili_Innocent_Lab.xposedmodule.agent.AgentPreferences
@@ -75,6 +76,7 @@ internal object AgentTaskNotification {
 /** 隔离新 API，低版本既不加载 ProgressStyle，也不请求新版授权界面。 */
 @RequiresApi(36)
 private object AgentPromotedNotification {
+    @DoNotInline
     fun configure(builder: Notification.Builder, manager: NotificationManager, tip: String, allowed: Boolean, logMode: Boolean) {
         if (!logMode) builder.setStyle(Notification.ProgressStyle().setProgressIndeterminate(true))
         builder.setShortCriticalText(tip.take(7))
@@ -83,6 +85,7 @@ private object AgentPromotedNotification {
                 putBoolean("android.requestPromotedOngoing", allowed && manager.canPostPromotedNotifications())
             })
     }
+    @DoNotInline
     fun settingsIntent(context: Context): Intent = Intent(Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS)
         .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
 }

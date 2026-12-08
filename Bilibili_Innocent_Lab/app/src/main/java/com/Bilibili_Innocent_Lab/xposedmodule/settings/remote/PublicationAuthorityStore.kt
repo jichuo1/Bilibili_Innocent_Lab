@@ -140,8 +140,11 @@ internal object PublicationAuthorityStore {
                 check(revision < Long.MAX_VALUE && policy < Long.MAX_VALUE)
                 revision = revision.coerceAtLeast(0L) + 1L
                 if (changedPolicy || policy <= 0L) policy = policy.coerceAtLeast(0L) + 1L
-                check(prefs.edit().putString(INCARNATION, incarnation).putLong(REVISION, revision)
-                    .putLong(POLICY, policy).putString(INPUT, policyInput).putString(FINGERPRINT, fingerprint).commit())
+                if (!prefs.edit().putString(INCARNATION, incarnation).putLong(REVISION, revision)
+                        .putLong(POLICY, policy).putString(INPUT, policyInput).putString(FINGERPRINT, fingerprint).commit()
+                ) {
+                    throw IOException("Failed to persist publication authority metadata")
+                }
             }
             AuthorityPublication(PublicationIdentity(incarnation, consent.consentRevision, policy, revision, fingerprint),
                 decision, values, consent.isAcceptancePending, direct, noRootSnapshot?.revision ?: 0L)

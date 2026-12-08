@@ -8,6 +8,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.config.HookConfigSource
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CommentModelSourceBridge
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.ProviderCommentModelSource
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.freecopy.FreeCopyRuntimeConfig
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameInterpolationProviderBridge
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.sponsor.SponsorBlockProviderBridge
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.HookExceptionPolicy
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ModernHookRuntime
@@ -30,6 +31,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.TierCPluginRuntime
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.security.PluginSecurityGateway
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.security.RuntimeRevocationCoordinator
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostReceiptHost
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostRuntimeDiagnosticsSource
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ModuleNativeLoader
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.StartupTrace
@@ -56,6 +58,7 @@ internal class HostPluginCoordinator {
         val pluginIndexDigest = config.getString(RemoteHookConfigContract.KEY_PLUGIN_INDEX_DIGEST, "").orEmpty()
         if (pluginIndexDigest.isBlank()) {
             if (processName == targetPackage) SponsorBlockProviderBridge.markBootstrapSettled()
+            FrameInterpolationProviderBridge.markBootstrapSettled()
             return
         }
         if (session.get() != null) return
@@ -231,6 +234,22 @@ internal class HostPluginCoordinator {
             }.getOrNull()
             val hostVersionCode = pkgInfo?.versionCodeCompat ?: 0L
             val hostVersionName = pkgInfo?.versionName.orEmpty()
+            if (!isMainProcess && pkgInfo != null) {
+                val mediaSource = HostRuntimeDiagnosticsSource(
+                    targetVersionCode = hostVersionCode,
+                    targetUpdateTime = pkgInfo.lastUpdateTime,
+                    moduleVersionCode = BuildConfig.VERSION_CODE.toLong()
+                )
+                if (mediaSource.isComplete) {
+                    runCatching {
+                        HostReceiptHost.initializePluginOnly(
+                            application = appContext,
+                            processSource = mediaSource,
+                            processName = processName
+                        )
+                    }
+                }
+            }
             val hostAppInfo = HostAppInfo(
                 packageName = targetPackage,
                 versionCode = hostVersionCode,
@@ -276,26 +295,29 @@ internal class HostPluginCoordinator {
             if (isMainProcess) CommentModelSourceBridge.install(ProviderCommentModelSource(appContext))
             val source = ProviderPluginPackageSource(appContext)
             try {
-                PluginBootstrap.bootstrap(
-                    pluginIndexDigest = pluginIndexDigest,
-                    hostVersionCode = hostVersionCode,
-                    hostAppInfo = hostAppInfo,
-                    themeSnapshot = themeSnapshot,
-                    hostClassLoader = hostClassLoader,
-                    source = source,
-                    tierBRuntime = tierBRuntime,
-                    tierCRuntime = tierCRuntime,
-                    hookBridge = hookBridge,
-                    diagnosticsSink = diagnosticsSink,
-                    apkPaths = apkPaths,
-                    revocationCoordinator = revocationCoordinator,
-                    securityGateway = securityGateway,
-                    cacheDir = cacheRoot,
-                    allowExternalSelfSigned = true,
-                    moduleVersionCode = BuildConfig.VERSION_CODE.toLong()
-                )
+                runBootstrapWithRetry {
+                    PluginBootstrap.bootstrap(
+                        pluginIndexDigest = pluginIndexDigest,
+                        hostVersionCode = hostVersionCode,
+                        hostAppInfo = hostAppInfo,
+                        themeSnapshot = themeSnapshot,
+                        hostClassLoader = hostClassLoader,
+                        source = source,
+                        tierBRuntime = tierBRuntime,
+                        tierCRuntime = tierCRuntime,
+                        hookBridge = hookBridge,
+                        diagnosticsSink = diagnosticsSink,
+                        apkPaths = apkPaths,
+                        revocationCoordinator = revocationCoordinator,
+                        securityGateway = securityGateway,
+                        cacheDir = cacheRoot,
+                        allowExternalSelfSigned = true,
+                        moduleVersionCode = BuildConfig.VERSION_CODE.toLong()
+                    )
+                }
             } finally {
                 if (isMainProcess) SponsorBlockProviderBridge.markBootstrapSettled()
+                FrameInterpolationProviderBridge.markBootstrapSettled()
             }
             HostReceiptHost.publishPluginDiagnostics()
         }
@@ -304,5 +326,40 @@ internal class HostPluginCoordinator {
     companion object {
         val process = HostPluginCoordinator()
         private val KEEP_CORE_ACTIVE: (String) -> Boolean = { false }
+        internal const val MAX_BOOTSTRAP_RETRIES = 2
+        internal val BOOTSTRAP_RETRY_DELAYS_MS = longArrayOf(250L, 500L)
+
+        internal fun runBootstrapWithRetry(
+            maxRetries: Int = MAX_BOOTSTRAP_RETRIES,
+            retryDelaysMs: LongArray = BOOTSTRAP_RETRY_DELAYS_MS,
+            sleep: (Long) -> Unit = Thread::sleep,
+            attempt: () -> PluginBootstrapResult
+        ): PluginBootstrapResult? {
+            var attemptIndex = 0
+            while (true) {
+                val result = try {
+                    attempt()
+                } catch (interrupted: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return null
+                } catch (_: Throwable) {
+                    null
+                }
+                if (result != null && result.status != PluginBootstrapStatus.INDEX_UNAVAILABLE) {
+                    return result
+                }
+                if (attemptIndex >= maxRetries) {
+                    return result
+                }
+                val delayMs = retryDelaysMs.getOrElse(attemptIndex) { retryDelaysMs.lastOrNull() ?: 250L }
+                try {
+                    if (delayMs > 0L) sleep(delayMs)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return result
+                }
+                attemptIndex++
+            }
+        }
     }
 }

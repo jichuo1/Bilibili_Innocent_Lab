@@ -480,5 +480,10 @@ class AgentProtocolAndPerfTest {
             ScreenshotFailureDecision.Fail("screen_unavailable"),
             screenshotFailureDecision(99, attempt = 0)
         )
+
+        val worker = AgentScreenshotWorker("BIL-AgentShot-Test")
+        worker.shutdown()
+        assertFalse("Shutdown worker must reject new submissions", worker.trySubmit { })
+        assertFalse("Shutdown worker must not remain busy", worker.busy)
     }
 }

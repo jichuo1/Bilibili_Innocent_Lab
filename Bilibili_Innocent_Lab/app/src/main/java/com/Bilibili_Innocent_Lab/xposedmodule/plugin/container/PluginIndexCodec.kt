@@ -2,6 +2,7 @@ package com.Bilibili_Innocent_Lab.xposedmodule.plugin.container
 
 import com.bilab.plugin.api.model.PluginManifest
 import com.bilab.plugin.api.model.PluginPermission
+import com.bilab.plugin.api.model.PluginProcessScope
 import com.bilab.plugin.api.model.PluginQuarantineReason
 import com.bilab.plugin.api.model.PluginTier
 import org.json.JSONArray
@@ -23,7 +24,8 @@ internal data class PluginIndexEntry(
     val publicKeySha256: String? = null,
     val permissions: Set<PluginPermission> = emptySet(),
     val quarantineReason: PluginQuarantineReason? = null,
-    val quarantineResetEpoch: Long = 0L
+    val quarantineResetEpoch: Long = 0L,
+    val targetProcesses: List<String> = emptyList()
 )
 
 /**
@@ -47,6 +49,7 @@ internal object PluginIndexCodec {
     const val MAX_ENTRIES = 128
     const val MAX_INDEX_JSON_BYTES = 256 * 1024
 
+    private val VALID_PROCESS_SCOPES: Set<String> = PluginProcessScope.entries.mapTo(HashSet()) { it.name }
     private val SHA256_HEX_REGEX = Regex("[0-9a-f]{64}")
     private val HEX_DIGITS = charArrayOf(
         '0', '1', '2', '3', '4', '5', '6', '7',
@@ -136,6 +139,19 @@ internal object PluginIndexCodec {
                         out.writeLong(entry.quarantineResetEpoch)
                     }
                 }
+                val scopedEntries = sorted.filter { it.targetProcesses.isNotEmpty() }
+                if (scopedEntries.isNotEmpty()) {
+                    out.writeString("targetProcesses:v1")
+                    out.writeInt(scopedEntries.size)
+                    for (entry in scopedEntries) {
+                        out.writeString(entry.pluginId)
+                        val sortedScopes = entry.targetProcesses.distinct().sorted()
+                        out.writeInt(sortedScopes.size)
+                        for (scope in sortedScopes) {
+                            out.writeString(scope)
+                        }
+                    }
+                }
             }
             baos.toByteArray()
         }
@@ -201,6 +217,9 @@ internal object PluginIndexCodec {
         if (entry.quarantineResetEpoch > 0L) {
             obj.put("quarantineResetEpoch", entry.quarantineResetEpoch)
         }
+        if (entry.targetProcesses.isNotEmpty()) {
+            obj.put("targetProcesses", JSONArray(entry.targetProcesses.distinct().sorted()))
+        }
         return obj
     }
 
@@ -240,6 +259,19 @@ internal object PluginIndexCodec {
             0L
         }
 
+        val targetProcesses = if (obj.has("targetProcesses") && !obj.isNull("targetProcesses")) {
+            val scopesArray = obj.opt("targetProcesses") as? JSONArray ?: return null
+            val scopes = LinkedHashSet<String>()
+            for (i in 0 until scopesArray.length()) {
+                val scopeName = scopesArray.opt(i) as? String ?: return null
+                if (scopeName !in VALID_PROCESS_SCOPES) return null
+                scopes += scopeName
+            }
+            scopes.sorted()
+        } else {
+            emptyList()
+        }
+
         val entry = PluginIndexEntry(
             pluginId = pluginId,
             versionCode = versionCode,
@@ -250,7 +282,8 @@ internal object PluginIndexCodec {
             publicKeySha256 = publicKeySha256,
             permissions = permissions,
             quarantineReason = quarantineReason,
-            quarantineResetEpoch = quarantineResetEpoch
+            quarantineResetEpoch = quarantineResetEpoch,
+            targetProcesses = targetProcesses
         )
         return entry.takeIf(::isValidEntry)
     }
@@ -267,6 +300,7 @@ internal object PluginIndexCodec {
         }
         if (entry.enabled && entry.quarantineReason != null) return false
         if (entry.quarantineResetEpoch < 0L) return false
+        if (entry.targetProcesses.any { it !in VALID_PROCESS_SCOPES }) return false
         return true
     }
 

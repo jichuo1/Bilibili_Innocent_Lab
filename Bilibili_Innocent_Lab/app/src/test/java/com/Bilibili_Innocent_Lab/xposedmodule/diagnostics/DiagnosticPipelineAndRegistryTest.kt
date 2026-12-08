@@ -385,6 +385,17 @@ private class DiagnosticReportCodecCases {
         )
     }
 
+    fun `transport fallback host config source normalizes to manager in exported report`() {
+        val bytes = DiagnosticReportCodec.encode(
+            ModuleHealthEvaluator.evaluate(inputs().copy(hostConfigSource = "remote_config_transport_fallback"))
+        )
+        DiagnosticReportCodec.validate(bytes)
+        val bootstrap = JSONObject(bytes.toString(StandardCharsets.UTF_8))
+            .getJSONObject("runtime")
+            .getJSONObject("hostBootstrap")
+        assertEquals("manager", bootstrap.getString("configSource"))
+    }
+
     fun verifyAllCases() {
         fun runIsolated(block: (DiagnosticReportCodecCases) -> Unit) {
             val s = DiagnosticReportCodecCases()
@@ -399,5 +410,6 @@ private class DiagnosticReportCodecCases {
         runIsolated { s -> s.`report schema never contains user values paths logs or exception details`() }
         runIsolated { s -> try { s.`oversized report is rejected before parsing`(); fail("Expected IllegalArgumentException") } catch (_: IllegalArgumentException) {} }
         runIsolated { s -> s.`host feature bound follows expanded 512 limit`() }
+        runIsolated { s -> s.`transport fallback host config source normalizes to manager in exported report`() }
     }
 }

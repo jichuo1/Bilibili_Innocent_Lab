@@ -87,6 +87,8 @@ internal data class CachedPluginDiagnostics(
 internal object PluginRuntimeDiagnosticsCodec {
     const val CURRENT_SCHEMA_VERSION = 1
     const val TARGET_PACKAGE = HostRuntimeDiagnosticsQueryContract.TARGET_PACKAGE
+    const val MEDIA_PROCESS_NAME = "$TARGET_PACKAGE:ijkservice"
+    val ALLOWED_PROCESS_NAMES: Set<String> = setOf(TARGET_PACKAGE, MEDIA_PROCESS_NAME)
     const val MAX_PLUGIN_COUNT = 64
     const val MAX_PAYLOAD_CHARS = 16 * 1024
     const val MAX_HOOK_COUNT = 256
@@ -102,7 +104,7 @@ internal object PluginRuntimeDiagnosticsCodec {
         require(snapshot.schemaVersion == CURRENT_SCHEMA_VERSION) {
             "Unsupported plugin diagnostics schema: ${snapshot.schemaVersion}"
         }
-        require(snapshot.processName == TARGET_PACKAGE) {
+        require(snapshot.processName in ALLOWED_PROCESS_NAMES) {
             "Invalid plugin diagnostics process: ${snapshot.processName}"
         }
         require(snapshot.plugins.size <= MAX_PLUGIN_COUNT) {
@@ -120,7 +122,7 @@ internal object PluginRuntimeDiagnosticsCodec {
         val encoded = JSONObject()
             .put("schema", CURRENT_SCHEMA_VERSION)
             .put("captured_at", snapshot.capturedAtEpochMs.coerceAtLeast(1L))
-            .put("process", TARGET_PACKAGE)
+            .put("process", snapshot.processName)
             .put("plugins", array)
             .toString()
         require(encoded.length <= MAX_PAYLOAD_CHARS) {
@@ -141,7 +143,8 @@ internal object PluginRuntimeDiagnosticsCodec {
             if (rootKeyIter.next() !in ROOT_KEYS) return@runCatching null
         }
         if (root.optInt("schema", -1) != CURRENT_SCHEMA_VERSION) return@runCatching null
-        if (root.optString("process") != TARGET_PACKAGE) return@runCatching null
+        val processName = root.optString("process")
+        if (processName !in ALLOWED_PROCESS_NAMES) return@runCatching null
         val capturedAt = root.optLong("captured_at", 0L)
         if (capturedAt <= 0L) return@runCatching null
         val array = root.optJSONArray("plugins") ?: return@runCatching null
@@ -190,7 +193,7 @@ internal object PluginRuntimeDiagnosticsCodec {
         }
         PluginRuntimeDiagnosticsSnapshot(
             capturedAtEpochMs = capturedAt,
-            processName = TARGET_PACKAGE,
+            processName = processName,
             plugins = Collections.unmodifiableList(entries),
             schemaVersion = CURRENT_SCHEMA_VERSION
         )
@@ -212,12 +215,21 @@ internal object PluginRuntimeDiagnostics {
     private val lock = Any()
     private val entries = LinkedHashMap<String, PluginDiagnosticEntry>()
     private var capturedAtEpochMs: Long = 1L
+    private val receivedByProcess = LinkedHashMap<String, CachedPluginDiagnostics>()
+
+    @Volatile
+    private var hostProcessName: String = PluginRuntimeDiagnosticsCodec.TARGET_PACKAGE
 
     @Volatile
     private var hostSource: HostRuntimeDiagnosticsSource? = null
 
     @Volatile
     private var receivedCache: CachedPluginDiagnostics? = null
+
+    fun updateHostProcess(processName: String?) {
+        hostProcessName = processName?.takeIf { it in PluginRuntimeDiagnosticsCodec.ALLOWED_PROCESS_NAMES }
+            ?: PluginRuntimeDiagnosticsCodec.TARGET_PACKAGE
+    }
 
     fun updateHostSource(source: HostRuntimeDiagnosticsSource?) {
         hostSource = source?.takeIf { it.isComplete }
@@ -276,7 +288,7 @@ internal object PluginRuntimeDiagnostics {
     fun snapshot(): PluginRuntimeDiagnosticsSnapshot = synchronized(lock) {
         PluginRuntimeDiagnosticsSnapshot(
             capturedAtEpochMs = capturedAtEpochMs.coerceAtLeast(1L),
-            processName = PluginRuntimeDiagnosticsCodec.TARGET_PACKAGE,
+            processName = hostProcessName,
             plugins = Collections.unmodifiableList(entries.values.toList()),
             schemaVersion = PluginRuntimeDiagnosticsCodec.CURRENT_SCHEMA_VERSION
         )
@@ -345,7 +357,7 @@ internal object PluginRuntimeDiagnostics {
     ): Boolean {
         if (!source.isComplete) return false
         val decoded = PluginRuntimeDiagnosticsCodec.decodeOrNull(payload) ?: return false
-        receivedCache = CachedPluginDiagnostics(decoded, source)
+        recordReceivedSnapshot(decoded, source)
         return true
     }
 
@@ -355,10 +367,14 @@ internal object PluginRuntimeDiagnostics {
         source: HostRuntimeDiagnosticsSource
     ): Boolean {
         if (!receivePayload(payload, source)) return false
+        val mergedPayload = receivedCache
+            ?.takeIf { it.source == source }
+            ?.let { runCatching { PluginRuntimeDiagnosticsCodec.encode(it.snapshot) }.getOrNull() }
+            ?: payload
         val prefs = runCatching {
             context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         }.getOrNull() ?: return true
-        return if (prefs.getString(KEY_PAYLOAD, null) == payload &&
+        return if (prefs.getString(KEY_PAYLOAD, null) == mergedPayload &&
             prefs.getLong(KEY_TARGET_VERSION, 0L) == source.targetVersionCode &&
             prefs.getLong(KEY_TARGET_UPDATE, 0L) == source.targetUpdateTime &&
             prefs.getLong(KEY_MODULE_VERSION, 0L) == source.moduleVersionCode
@@ -367,7 +383,7 @@ internal object PluginRuntimeDiagnostics {
         } else {
             runCatching {
                 prefs.edit()
-                    .putString(KEY_PAYLOAD, payload)
+                    .putString(KEY_PAYLOAD, mergedPayload)
                     .putLong(KEY_TARGET_VERSION, source.targetVersionCode)
                     .putLong(KEY_TARGET_UPDATE, source.targetUpdateTime)
                     .putLong(KEY_MODULE_VERSION, source.moduleVersionCode)
@@ -406,8 +422,78 @@ internal object PluginRuntimeDiagnostics {
         expectedSource: HostRuntimeDiagnosticsSource
     ): PluginRuntimeDiagnosticsSnapshot? {
         val decoded = decodeBundle(bundle, expectedNonce, expectedSource) ?: return null
-        receivedCache = CachedPluginDiagnostics(decoded, expectedSource)
-        return decoded
+        return recordReceivedSnapshot(decoded, expectedSource)
+    }
+
+    private fun recordReceivedSnapshot(
+        decoded: PluginRuntimeDiagnosticsSnapshot,
+        source: HostRuntimeDiagnosticsSource
+    ): PluginRuntimeDiagnosticsSnapshot = synchronized(lock) {
+        if (receivedByProcess.values.any { it.source != source }) {
+            receivedByProcess.clear()
+        }
+        receivedByProcess[decoded.processName] = CachedPluginDiagnostics(decoded, source)
+        val merged = mergeSnapshots(receivedByProcess.values.map { it.snapshot })
+        receivedCache = CachedPluginDiagnostics(merged, source)
+        merged
+    }
+
+    internal fun mergeSnapshots(
+        snapshots: List<PluginRuntimeDiagnosticsSnapshot>
+    ): PluginRuntimeDiagnosticsSnapshot {
+        if (snapshots.size == 1) return snapshots.first()
+        val mergedById = LinkedHashMap<String, PluginDiagnosticEntry>()
+        var latestCapturedAt = 1L
+        for (snap in snapshots) {
+            if (snap.capturedAtEpochMs > latestCapturedAt) {
+                latestCapturedAt = snap.capturedAtEpochMs
+            }
+            for (entry in snap.plugins) {
+                val existing = mergedById[entry.pluginId]
+                if (existing == null) {
+                    if (mergedById.size < PluginRuntimeDiagnosticsCodec.MAX_PLUGIN_COUNT) {
+                        mergedById[entry.pluginId] = entry.sanitized()
+                    }
+                } else {
+                    mergedById[entry.pluginId] = mergeEntries(existing, entry)
+                }
+            }
+        }
+        return PluginRuntimeDiagnosticsSnapshot(
+            capturedAtEpochMs = latestCapturedAt,
+            processName = PluginRuntimeDiagnosticsCodec.TARGET_PACKAGE,
+            plugins = Collections.unmodifiableList(mergedById.values.toList()),
+            schemaVersion = PluginRuntimeDiagnosticsCodec.CURRENT_SCHEMA_VERSION
+        )
+    }
+
+    private fun mergeEntries(
+        first: PluginDiagnosticEntry,
+        second: PluginDiagnosticEntry
+    ): PluginDiagnosticEntry {
+        val primary = if (statusPriority(second.status) > statusPriority(first.status)) second else first
+        val combinedFaults = (first.faultCount.toLong() + second.faultCount.toLong())
+            .coerceIn(0L, PluginRuntimeDiagnosticsCodec.MAX_FAULT_COUNT.toLong())
+            .toInt()
+        val combinedHooks = maxOf(first.hookCount, second.hookCount)
+            .coerceIn(0, PluginRuntimeDiagnosticsCodec.MAX_HOOK_COUNT)
+        val combinedReason = if (primary.status == PluginRuntimeStatus.ACTIVE) {
+            null
+        } else {
+            primary.quarantineReason ?: first.quarantineReason ?: second.quarantineReason
+        }
+        return primary.copy(
+            quarantineReason = combinedReason,
+            faultCount = combinedFaults,
+            hookCount = combinedHooks
+        ).sanitized()
+    }
+
+    private fun statusPriority(status: PluginRuntimeStatus): Int = when (status) {
+        PluginRuntimeStatus.QUARANTINED -> 4
+        PluginRuntimeStatus.ACTIVE -> 3
+        PluginRuntimeStatus.DISABLED -> 2
+        PluginRuntimeStatus.UNLOADED -> 1
     }
 
     fun latestReceived(): CachedPluginDiagnostics? = receivedCache
@@ -433,7 +519,9 @@ internal object PluginRuntimeDiagnostics {
         synchronized(lock) {
             entries.clear()
             capturedAtEpochMs = 1L
+            receivedByProcess.clear()
         }
+        hostProcessName = PluginRuntimeDiagnosticsCodec.TARGET_PACKAGE
         hostSource = null
         receivedCache = null
     }

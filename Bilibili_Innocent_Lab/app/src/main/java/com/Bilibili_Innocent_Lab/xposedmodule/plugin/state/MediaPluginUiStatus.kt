@@ -43,19 +43,27 @@ internal object MediaPluginUiStatus {
     private val localProbeBindLock = Any()
 
     fun ensureLocalFramePluginBoundForProbe(context: Context): Boolean {
-        if (FrameInterpolationProviderBridge.activeProvider() != null) return true
         val abi = ModuleNativeLoader.runtimeAbi()
-        if (abi !in SUPPORTED_ABIS) return false
+        if (abi !in SUPPORTED_ABIS) {
+            clearLocalFramePluginBridge()
+            return false
+        }
         val appContext = context.applicationContext ?: context
         synchronized(localProbeBindLock) {
-            if (FrameInterpolationProviderBridge.activeProvider() != null) return true
             val repo = PluginRepository.fromContext(appContext)
             val entry = runCatching {
                 repo.exportIndexDocument().entries.firstOrNull { it.pluginId == OFFICIAL_RIFE_PLUGIN_ID }
-            }.getOrNull() ?: return false
-            if (!entry.enabled) return false
-            val packageFile = runCatching { repo.installedPackageFile(OFFICIAL_RIFE_PLUGIN_ID) }.getOrNull()
-                ?.takeIf { it.isFile } ?: return false
+            }.getOrNull()
+            val packageFile = entry?.let {
+                runCatching { repo.installedPackageFile(OFFICIAL_RIFE_PLUGIN_ID) }.getOrNull()
+            }?.takeIf { it.isFile }
+            if (entry == null || !entry.enabled || entry.quarantineReason != null || packageFile == null) {
+                if (FrameInterpolationProviderBridge.activeProvider() != null) {
+                    FrameInterpolationProviderBridge.install(null)
+                }
+                return false
+            }
+            if (FrameInterpolationProviderBridge.activeProvider() != null) return true
             val hostVersionCode = resolveTargetHostVersionCode(appContext)
             val bundle = runCatching {
                 BilpPackageVerifier.verify(
@@ -72,6 +80,32 @@ internal object MediaPluginUiStatus {
             )
             FrameInterpolationProviderBridge.install(provider)
             return true
+        }
+    }
+
+    fun clearLocalFramePluginBridge(pluginId: String = OFFICIAL_RIFE_PLUGIN_ID) {
+        if (pluginId != OFFICIAL_RIFE_PLUGIN_ID) return
+        synchronized(localProbeBindLock) {
+            if (FrameInterpolationProviderBridge.activeProvider() != null) {
+                FrameInterpolationProviderBridge.install(null)
+            }
+        }
+    }
+
+    fun clearLocalFramePluginIfInactive(context: Context) {
+        val appContext = context.applicationContext ?: context
+        synchronized(localProbeBindLock) {
+            if (FrameInterpolationProviderBridge.activeProvider() == null) return
+            val repo = PluginRepository.fromContext(appContext)
+            val entry = runCatching {
+                repo.exportIndexDocument().entries.firstOrNull { it.pluginId == OFFICIAL_RIFE_PLUGIN_ID }
+            }.getOrNull()
+            val packageFile = entry?.let {
+                runCatching { repo.installedPackageFile(OFFICIAL_RIFE_PLUGIN_ID) }.getOrNull()
+            }?.takeIf { it.isFile }
+            if (entry == null || !entry.enabled || entry.quarantineReason != null || packageFile == null) {
+                FrameInterpolationProviderBridge.install(null)
+            }
         }
     }
 
@@ -99,6 +133,7 @@ internal object MediaPluginUiStatus {
             null
         }
         if (entry == null || packageFile == null || !packageFile.isFile) {
+            clearLocalFramePluginBridge(pluginId)
             return MediaPluginStatusSnapshot(
                 pluginId = pluginId,
                 state = MediaPluginUiState.NOT_INSTALLED,
@@ -114,7 +149,18 @@ internal object MediaPluginUiStatus {
                 runtimeAbi = normalizedAbi
             )
         }
+        if (entry.quarantineReason != null) {
+            clearLocalFramePluginBridge(pluginId)
+            return MediaPluginStatusSnapshot(
+                pluginId = pluginId,
+                state = MediaPluginUiState.QUARANTINED,
+                versionName = entry.versionName,
+                quarantineReason = entry.quarantineReason,
+                runtimeAbi = normalizedAbi
+            )
+        }
         if (!entry.enabled) {
+            clearLocalFramePluginBridge(pluginId)
             return MediaPluginStatusSnapshot(
                 pluginId = pluginId,
                 state = MediaPluginUiState.DISABLED,

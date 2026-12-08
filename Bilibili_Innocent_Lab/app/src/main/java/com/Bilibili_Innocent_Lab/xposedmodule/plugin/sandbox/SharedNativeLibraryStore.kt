@@ -3,12 +3,17 @@ package com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.payload.SecurePayloadStore
 import java.io.File
 import java.io.InputStream
+import java.nio.channels.FileChannel
+import java.nio.channels.FileLock
+import java.nio.channels.OverlappingFileLockException
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import java.nio.file.StandardOpenOption.CREATE
+import java.nio.file.StandardOpenOption.WRITE
 import java.util.Collections
 import java.util.Locale
 import java.util.UUID
@@ -411,96 +416,126 @@ internal class SharedNativeLibraryStore(
         val lock = DIR_LOCKS.computeIfAbsent(dirKey) { ReentrantLock() }
         return lock.withLock {
             if (!SecurePayloadStore.isSafeDirectory(targetDir)) return@withLock null
-            if (enforcePosixPermissions) {
-                runCatching {
-                    SecurePayloadStore.enforcePosixMode(targetDir.toPath(), SecurePayloadStore.MODE_DIR_PRIVATE)
-                }
-            }
-            val expectedNames = sources.mapTo(HashSet()) { it.soName }
-            if (pruneExtraFiles) {
-                targetDir.listFiles()?.forEach { child ->
-                    if (!Files.isSymbolicLink(child.toPath()) &&
-                        child.isFile &&
-                        child.name !in expectedNames
-                    ) {
-                        runCatching { Files.deleteIfExists(child.toPath()) }
-                    }
-                }
-            }
-
-            val owners = PROCESS_BUNDLE_OWNERS.computeIfAbsent(dirKey) { ConcurrentHashMap.newKeySet() }
-            val hasPriorOtherOwner = owners.any { it != ownerTag }
-            var extractedCount = 0
-            var extractedBytes = 0L
-            var reusedCount = 0
-            var deduplicatedCount = 0
-            var deduplicatedBytes = 0L
-
-            for (src in sources) {
-                val shaLower = src.expectedSha256.lowercase(Locale.ROOT)
-                val targetFile = File(targetDir, src.soName)
-                if (SecurePayloadStore.verifyFile(targetFile, src.expectedSize, shaLower)) {
-                    if (enforcePosixPermissions) {
-                        runCatching {
-                            SecurePayloadStore.enforcePosixMode(
-                                targetFile.toPath(),
-                                SecurePayloadStore.MODE_FILE_READONLY
-                            )
-                        }
-                    }
-                    reusedCount++
-                    if (hasPriorOtherOwner) {
-                        deduplicatedCount++
-                        deduplicatedBytes += src.expectedSize
-                    }
-                    recordVerifiedBlobLocation(abi, src.soName, shaLower, targetFile)
-                    continue
-                }
-
-                val linked = if (allowHardLinkFromVerifiedPool) {
-                    tryHardLinkFromVerifiedPool(
-                        targetDir = targetDir,
-                        abi = abi,
-                        source = src,
-                        shaLower = shaLower,
-                        enforcePosixPermissions = enforcePosixPermissions
-                    )
-                } else {
-                    false
-                }
-                if (linked) {
-                    reusedCount++
-                    deduplicatedCount++
-                    deduplicatedBytes += src.expectedSize
-                    recordVerifiedBlobLocation(abi, src.soName, shaLower, targetFile)
-                    continue
-                }
-
-                val installed = SecurePayloadStore.installVerified(
-                    directory = targetDir,
-                    targetFileName = src.soName,
-                    expectedSize = src.expectedSize,
-                    expectedSha256 = shaLower,
-                    input = src.openStream,
-                    enforcePermissions = enforcePosixPermissions,
-                    fileMode = SecurePayloadStore.MODE_FILE_READONLY,
-                    validateStagedFile = src.validateStagedElf
-                ).getOrElse {
+            val expectedDirPath = runCatching { targetDir.canonicalFile.toPath() }.getOrNull()
+                ?: return@withLock null
+            val lockFile = File(targetDir, DIR_LOCK_FILE_NAME)
+            val lockPath = lockFile.toPath()
+            if (Files.isSymbolicLink(lockPath)) return@withLock null
+            var fileChannel: FileChannel? = null
+            var fileLock: FileLock? = null
+            try {
+                val canonicalLockParent = runCatching { lockFile.canonicalFile.toPath().parent }.getOrNull()
+                if (canonicalLockParent == null || canonicalLockParent != expectedDirPath) {
                     return@withLock null
                 }
-                extractedCount++
-                extractedBytes += src.expectedSize
-                recordVerifiedBlobLocation(abi, src.soName, shaLower, installed)
-            }
+                try {
+                    fileChannel = FileChannel.open(lockPath, CREATE, WRITE)
+                    fileLock = fileChannel.lock()
+                } catch (_: OverlappingFileLockException) {
+                    // 同进程已由 DIR_LOCKS 串行化；同一进程内重复持有通道锁时安全降级继续。
+                    runCatching { fileChannel?.close() }
+                    fileChannel = null
+                    fileLock = null
+                } catch (_: Throwable) {
+                    runCatching { fileChannel?.close() }
+                    return@withLock null
+                }
+                if (enforcePosixPermissions) {
+                    runCatching {
+                        SecurePayloadStore.enforcePosixMode(targetDir.toPath(), SecurePayloadStore.MODE_DIR_PRIVATE)
+                    }
+                }
+                val expectedNames = sources.mapTo(HashSet()) { it.soName }
+                if (pruneExtraFiles) {
+                    val nowMs = System.currentTimeMillis()
+                    targetDir.listFiles()?.forEach { child ->
+                        if (!Files.isSymbolicLink(child.toPath()) &&
+                            child.isFile &&
+                            child.name !in expectedNames &&
+                            !isProtectedDirectoryFile(child, nowMs)
+                        ) {
+                            runCatching { Files.deleteIfExists(child.toPath()) }
+                        }
+                    }
+                }
 
-            owners.add(ownerTag)
-            InstallStepStats(
-                extractedCount = extractedCount,
-                extractedBytes = extractedBytes,
-                reusedCount = reusedCount,
-                deduplicatedCount = deduplicatedCount,
-                deduplicatedBytes = deduplicatedBytes
-            )
+                val owners = PROCESS_BUNDLE_OWNERS.computeIfAbsent(dirKey) { ConcurrentHashMap.newKeySet() }
+                val hasPriorOtherOwner = owners.any { it != ownerTag }
+                var extractedCount = 0
+                var extractedBytes = 0L
+                var reusedCount = 0
+                var deduplicatedCount = 0
+                var deduplicatedBytes = 0L
+
+                for (src in sources) {
+                    val shaLower = src.expectedSha256.lowercase(Locale.ROOT)
+                    val targetFile = File(targetDir, src.soName)
+                    if (SecurePayloadStore.verifyFile(targetFile, src.expectedSize, shaLower)) {
+                        if (enforcePosixPermissions) {
+                            runCatching {
+                                SecurePayloadStore.enforcePosixMode(
+                                    targetFile.toPath(),
+                                    SecurePayloadStore.MODE_FILE_READONLY
+                                )
+                            }
+                        }
+                        reusedCount++
+                        if (hasPriorOtherOwner) {
+                            deduplicatedCount++
+                            deduplicatedBytes += src.expectedSize
+                        }
+                        recordVerifiedBlobLocation(abi, src.soName, shaLower, targetFile)
+                        continue
+                    }
+
+                    val linked = if (allowHardLinkFromVerifiedPool) {
+                        tryHardLinkFromVerifiedPool(
+                            targetDir = targetDir,
+                            abi = abi,
+                            source = src,
+                            shaLower = shaLower,
+                            enforcePosixPermissions = enforcePosixPermissions
+                        )
+                    } else {
+                        false
+                    }
+                    if (linked) {
+                        reusedCount++
+                        deduplicatedCount++
+                        deduplicatedBytes += src.expectedSize
+                        recordVerifiedBlobLocation(abi, src.soName, shaLower, targetFile)
+                        continue
+                    }
+
+                    val installed = SecurePayloadStore.installVerified(
+                        directory = targetDir,
+                        targetFileName = src.soName,
+                        expectedSize = src.expectedSize,
+                        expectedSha256 = shaLower,
+                        input = src.openStream,
+                        enforcePermissions = enforcePosixPermissions,
+                        fileMode = SecurePayloadStore.MODE_FILE_READONLY,
+                        validateStagedFile = src.validateStagedElf
+                    ).getOrElse {
+                        return@withLock null
+                    }
+                    extractedCount++
+                    extractedBytes += src.expectedSize
+                    recordVerifiedBlobLocation(abi, src.soName, shaLower, installed)
+                }
+
+                owners.add(ownerTag)
+                InstallStepStats(
+                    extractedCount = extractedCount,
+                    extractedBytes = extractedBytes,
+                    reusedCount = reusedCount,
+                    deduplicatedCount = deduplicatedCount,
+                    deduplicatedBytes = deduplicatedBytes
+                )
+            } finally {
+                runCatching { fileLock?.release() }
+                runCatching { fileChannel?.close() }
+            }
         }
     }
 
@@ -619,11 +654,23 @@ internal class SharedNativeLibraryStore(
         raw.replace(Regex("[^a-zA-Z0-9._-]"), "_").trim('.').ifEmpty { "item" }
 
     companion object {
+        internal const val DIR_LOCK_FILE_NAME = ".dir.lock"
+        internal const val ACTIVE_STAGING_GRACE_MS = 60_000L
         private val SUPPORTED_ABIS = setOf("arm64-v8a", "armeabi-v7a")
         private val PROCESS_LOADED_NATIVES = ConcurrentHashMap<String, LoadedNativeRecord>()
         private val PROCESS_BUNDLE_OWNERS = ConcurrentHashMap<String, MutableSet<String>>()
         private val PROCESS_VERIFIED_LOCATIONS = ConcurrentHashMap<String, MutableSet<File>>()
         private val DIR_LOCKS = ConcurrentHashMap<String, ReentrantLock>()
+
+        internal fun isProtectedDirectoryFile(child: File, nowMs: Long = System.currentTimeMillis()): Boolean {
+            val name = child.name
+            if (name == DIR_LOCK_FILE_NAME) return true
+            val isStagingPart = (name.startsWith(".payload-") || name.startsWith(".link-")) &&
+                name.endsWith(".part")
+            if (!isStagingPart) return false
+            val lastModified = child.lastModified()
+            return lastModified > 0L && (nowMs - lastModified) <= ACTIVE_STAGING_GRACE_MS
+        }
 
         fun canonicalSearchPath(dirs: List<File>): String? {
             if (dirs.isEmpty()) return null

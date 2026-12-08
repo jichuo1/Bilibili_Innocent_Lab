@@ -7,6 +7,7 @@ import android.os.IBinder
 import android.os.SystemClock
 import com.Bilibili_Innocent_Lab.xposedmodule.BuildConfig
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.diagnostics.PluginRuntimeDiagnostics
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.diagnostics.PluginRuntimeDiagnosticsCodec
 import io.github.jichuo1.meguviz.android.extensions.versionCodeCompat
 
 /** 模块进程内的唯一宿主会话。磁盘内容从不用于建立会话或证明宿主在线。 */
@@ -34,10 +35,17 @@ internal object HostReceiptRegistry {
         }
     }
 
+    private data class PluginOnlySessionState(
+        val started: Long,
+        val pid: Int,
+        var lastSequence: Long
+    )
+
     private val lock = Any()
     private val gate = ReceiptSessionGate<IBinder>()
     private var death: IBinder.DeathRecipient? = null
     private val sequences = hashMapOf<String, Long>()
+    private val pluginOnlySessions = hashMapOf<String, PluginOnlySessionState>()
     private val persistExecutor = HostReceiptWire.executor("bil-receipt-persist")
     private val persistPublisher = LatestValuePublisher<String, PersistTask>(
         schedule = { action -> persistExecutor.execute(action) },
@@ -111,7 +119,55 @@ internal object HostReceiptRegistry {
                 }
             }
             val appContext = context.applicationContext ?: context
+            val pluginOnly = channel == HostReceiptWire.PLUGIN_DIAGNOSTICS && extras.getBoolean("plugin_only", false)
             synchronized(lock) {
+                if (pluginOnly) {
+                    if (!endpoint.isBinderAlive) {
+                        failure = ReceiptQueryFailure.ENDPOINT_DEAD
+                        return@synchronized false
+                    }
+                    val processName = extras.getString("process_name").orEmpty()
+                    if (processName !in PluginRuntimeDiagnosticsCodec.ALLOWED_PROCESS_NAMES ||
+                        processName == PluginRuntimeDiagnosticsCodec.TARGET_PACKAGE
+                    ) {
+                        failure = ReceiptQueryFailure.MALFORMED_RESPONSE
+                        return@synchronized false
+                    }
+                    val sequence = extras.getLong("sequence")
+                    val existing = pluginOnlySessions[processName]
+                    val lastSequence = if (existing != null && existing.started == started && existing.pid == pid) {
+                        existing.lastSequence
+                    } else if (existing != null && started < existing.started) {
+                        failure = ReceiptQueryFailure.SESSION_MISMATCH
+                        return@synchronized false
+                    } else {
+                        0L
+                    }
+                    when (ReceiptSessionGate.sequenceDecision(lastSequence, sequence)) {
+                        ReceiptSessionGate.SequenceDecision.INVALID -> {
+                            failure = ReceiptQueryFailure.INVALID_SEQUENCE
+                            return@synchronized false
+                        }
+                        ReceiptSessionGate.SequenceDecision.SUPERSEDED -> {
+                            ReceiptQueryLog.superseded()
+                            return@synchronized true
+                        }
+                        ReceiptSessionGate.SequenceDecision.STORE -> Unit
+                    }
+                    if (!PluginRuntimeDiagnostics.receivePayload(payload, source)) {
+                        failure = ReceiptQueryFailure.STORE_FAILED
+                        return@synchronized false
+                    }
+                    pluginOnlySessions[processName] = PluginOnlySessionState(started, pid, sequence)
+                    val enqueued = persistPublisher.submit(
+                        "plugin_only:$processName",
+                        PersistTask(appContext, channel, payload, source, sequence)
+                    )
+                    if (!enqueued) {
+                        ReceiptQueryLog.failure("persist_queue", ReceiptQueryFailure.STORE_FAILED)
+                    }
+                    return@synchronized true
+                }
                 val old = gate.current()
                 val candidate = ReceiptSessionGate.Session(started, pid, endpoint)
                 if (candidate != old) {
@@ -136,6 +192,10 @@ internal object HostReceiptRegistry {
                 if (!endpoint.isBinderAlive) {
                     failure = ReceiptQueryFailure.ENDPOINT_DEAD
                     gate.remove(candidate)
+                    if (gate.current() == null) {
+                        death?.let { runCatching { endpoint.unlinkToDeath(it, 0) } }
+                        death = null
+                    }
                     return@synchronized false
                 }
                 // 与会话替换串行，旧进程迟到的发布不能覆盖新会话的缓存。

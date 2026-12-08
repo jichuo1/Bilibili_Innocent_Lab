@@ -2,6 +2,7 @@ package com.Bilibili_Innocent_Lab.xposedmodule.agent
 
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.Executor
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -43,6 +44,10 @@ internal class AgentScreenshotWorker internal constructor(private val executor: 
 
     /** 测试与诊断用：当前是否有任务在途。 */
     val busy: Boolean get() = inFlight.get()
+
+    fun shutdown() {
+        (executor as? ExecutorService)?.shutdownNow()
+    }
 }
 
 /** 截图裁剪与缩放的整数运算；与历史实现逐式一致，便于单测锁定 960 上限与取整。 */

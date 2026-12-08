@@ -9,13 +9,20 @@ import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.PluginRepository
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.PluginSignatureVerifier
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.TrustedSigner
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.TrustedSignerRegistry
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.diagnostics.PluginDiagnosticEntry
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.diagnostics.PluginRuntimeDiagnostics
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.diagnostics.PluginRuntimeDiagnosticsCodec
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.diagnostics.PluginRuntimeDiagnosticsSnapshot
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.diagnostics.PluginRuntimeStatus
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.settings.InMemoryPluginPreferenceBackend
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.settings.PluginSettingsStore
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginInstallAction
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginInstallOptions
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginInstallRejectReason
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginRevocationSource
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostRuntimeDiagnosticsSource
 import com.bilab.plugin.api.model.PluginPermission
+import com.bilab.plugin.api.model.PluginQuarantineReason
 import com.bilab.plugin.api.model.PluginSettingExportPolicy
 import com.bilab.plugin.api.model.PluginSettingField
 import com.bilab.plugin.api.model.PluginSettingSchema
@@ -43,6 +50,111 @@ class PluginWave8BackupRotationAndEcosystemTest {
 
     @get:Rule
     val tempFolder = TemporaryFolder()
+
+    @Test
+    fun multiProcessPluginDiagnosticsMergeAndBackupArchiveClosesZipBeforeMove() {
+        PluginRuntimeDiagnostics.resetForTests()
+        try {
+            val source = HostRuntimeDiagnosticsSource(9_210_000L, 123456L, 23L)
+            val mainSnap = PluginRuntimeDiagnosticsSnapshot(
+                capturedAtEpochMs = 1000L,
+                processName = PluginRuntimeDiagnosticsCodec.TARGET_PACKAGE,
+                plugins = listOf(
+                    PluginDiagnosticEntry(
+                        pluginId = "com.bilab.plugin.sponsorblock",
+                        tier = PluginTier.SIGNED_CODE,
+                        status = PluginRuntimeStatus.ACTIVE,
+                        hookCount = 2
+                    ),
+                    PluginDiagnosticEntry(
+                        pluginId = "com.bilab.plugin.frame.rife",
+                        tier = PluginTier.SIGNED_CODE,
+                        status = PluginRuntimeStatus.ACTIVE,
+                        faultCount = 1,
+                        hookCount = 3
+                    )
+                )
+            )
+            val mediaSnap = PluginRuntimeDiagnosticsSnapshot(
+                capturedAtEpochMs = 2000L,
+                processName = PluginRuntimeDiagnosticsCodec.MEDIA_PROCESS_NAME,
+                plugins = listOf(
+                    PluginDiagnosticEntry(
+                        pluginId = "com.bilab.plugin.frame.rife",
+                        tier = PluginTier.SIGNED_CODE,
+                        status = PluginRuntimeStatus.QUARANTINED,
+                        quarantineReason = PluginQuarantineReason.BOOT_CRASH_LOOP,
+                        faultCount = 2,
+                        hookCount = 0
+                    ),
+                    PluginDiagnosticEntry(
+                        pluginId = "com.bilab.plugin.audio.ort",
+                        tier = PluginTier.SIGNED_CODE,
+                        status = PluginRuntimeStatus.ACTIVE,
+                        hookCount = 1
+                    )
+                )
+            )
+
+            val mainEncoded = PluginRuntimeDiagnosticsCodec.encode(mainSnap)
+            val mediaEncoded = PluginRuntimeDiagnosticsCodec.encode(mediaSnap)
+            assertEquals(
+                PluginRuntimeDiagnosticsCodec.MEDIA_PROCESS_NAME,
+                PluginRuntimeDiagnosticsCodec.decodeOrNull(mediaEncoded)?.processName
+            )
+            val rogueProcess = JSONObject(mediaEncoded).put("process", "tv.danmaku.bili:push").toString()
+            assertNull("Arbitrary process names must be rejected", PluginRuntimeDiagnosticsCodec.decodeOrNull(rogueProcess))
+
+            assertTrue(PluginRuntimeDiagnostics.receivePayload(mainEncoded, source))
+            assertTrue(PluginRuntimeDiagnostics.receivePayload(mediaEncoded, source))
+            val merged = requireNotNull(PluginRuntimeDiagnostics.latestReceived()).snapshot
+            assertEquals(2000L, merged.capturedAtEpochMs)
+            assertEquals(3, merged.plugins.size)
+            val mergedRife = merged.plugins.first { it.pluginId == "com.bilab.plugin.frame.rife" }
+            assertEquals(PluginRuntimeStatus.QUARANTINED, mergedRife.status)
+            assertEquals(PluginQuarantineReason.BOOT_CRASH_LOOP, mergedRife.quarantineReason)
+            assertEquals(3, mergedRife.faultCount)
+            assertEquals(3, mergedRife.hookCount)
+            assertEquals(
+                PluginRuntimeStatus.ACTIVE,
+                merged.plugins.first { it.pluginId == "com.bilab.plugin.audio.ort" }.status
+            )
+            assertEquals(
+                PluginRuntimeStatus.ACTIVE,
+                merged.plugins.first { it.pluginId == "com.bilab.plugin.sponsorblock" }.status
+            )
+        } finally {
+            PluginRuntimeDiagnostics.resetForTests()
+        }
+
+        // Verify PluginBackupManager closes ZipOutputStream before moving final archive into place.
+        val signer = createEcdsaSigner("backup-close-order")
+        val registry = TrustedSignerRegistry(listOf(signer.signer))
+        val repoDir = tempFolder.newFolder("backup-close-repo")
+        val repo = PluginRepository(repoDir, registry, enforcePosixPermissions = false)
+        val settingsStore = PluginSettingsStore(InMemoryPluginPreferenceBackend())
+        val pkgBytes = buildDeclarativeSignedBilp(
+            pluginId = "com.bilab.plugin.backupclose",
+            versionCode = 1,
+            signer = signer.signer,
+            privateKey = signer.privateKey,
+            permissions = setOf(PluginPermission.L0_DATA_ONLY)
+        )
+        repo.installWithPolicy(pkgBytes, HOST_VERSION).getOrThrow()
+        val destArchive = File(tempFolder.newFolder("backup-out"), "closed-archive.bilpbak")
+        val manifest = PluginBackupManager.exportBackupArchive(
+            repo = repo,
+            settingsStore = settingsStore,
+            destFile = destArchive,
+            hostVersionCode = HOST_VERSION
+        ).getOrThrow()
+        assertEquals(1, manifest.plugins.size)
+        java.util.zip.ZipFile(destArchive).use { zip ->
+            assertNotNull(zip.getEntry(PluginBackupManager.ENTRY_BACKUP_MANIFEST))
+        }
+        val inspected = PluginBackupManager.inspectBackupArchive(destArchive).getOrThrow()
+        assertEquals(1, inspected.manifest.plugins.size)
+    }
 
     @Test
     fun keyRotationContinuityPreservesGrantsRaisesAntiReplayFloorAndRejectsRevokedOldKey() {

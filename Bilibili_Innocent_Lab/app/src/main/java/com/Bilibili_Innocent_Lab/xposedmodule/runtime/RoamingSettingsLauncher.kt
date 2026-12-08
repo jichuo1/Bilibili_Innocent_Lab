@@ -16,6 +16,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import androidx.annotation.DoNotInline
 import androidx.annotation.RequiresApi
 import androidx.core.content.IntentCompat
 import com.Bilibili_Innocent_Lab.xposedmodule.BuildConfig
@@ -273,12 +274,15 @@ internal object RoamingSettingsLauncher {
 
     @RequiresApi(31)
     private object Api31 {
+        @DoNotInline
         fun isBroadcast(token: PendingIntent): Boolean = token.isBroadcast
+        @DoNotInline
         fun isActivityImmutable(token: PendingIntent): Boolean = token.isActivity && token.isImmutable
     }
 
     @RequiresApi(34)
     private object Api34 {
+        @DoNotInline
         @Suppress("DEPRECATION")
         fun senderOptions(): Bundle = ActivityOptions.makeBasic()
             .setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
@@ -287,6 +291,7 @@ internal object RoamingSettingsLauncher {
 
     @RequiresApi(36)
     private object Api36 {
+        @DoNotInline
         fun senderOptions(): Bundle = ActivityOptions.makeBasic()
             .setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_IF_VISIBLE)
             .toBundle()

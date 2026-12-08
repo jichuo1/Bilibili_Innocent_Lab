@@ -216,6 +216,86 @@ class PluginBundledLibraryDedupTest {
     }
 
     @Test
+    fun sharedNativeLibraryStoreLocksDirectoryAndPreservesDirLockAndActivePartFiles() {
+        val storeRoot = tempFolder.newFolder("shared_native_lock_test")
+        val store = SharedNativeLibraryStore(storeRoot)
+        val elfBytes = TestElf16KbBuilder.buildElf64(16384L)
+        val elfSha = sha256Hex(elfBytes)
+        val source = NativeLibrarySource(
+            soName = "libtest_rife.so",
+            expectedSize = elfBytes.size.toLong(),
+            expectedSha256 = elfSha,
+            openStream = { ByteArrayInputStream(elfBytes) }
+        )
+
+        val first = store.prepareNativeBundle(
+            pluginId = "com.bilab.plugin.frame.rife",
+            capabilityId = "host.media.frame_interpolation",
+            abi = "arm64-v8a",
+            sources = listOf(source),
+            enforcePosixPermissions = false
+        )
+        assertEquals(MaterializeStatus.READY, first.status)
+        val primaryDir = requireNotNull(first.primaryDir)
+        val lockFile = File(primaryDir, SharedNativeLibraryStore.DIR_LOCK_FILE_NAME)
+        assertTrue("Directory lock file must exist", lockFile.isFile)
+
+        // Active .part files (modified now) must be preserved; stale .part and junk files must be pruned.
+        val activePayloadPart = File(primaryDir, ".payload-active1234.part").apply { writeText("inflight") }
+        val activeLinkPart = File(primaryDir, ".link-active5678.part").apply { writeText("inflight") }
+        val stalePayloadPart = File(primaryDir, ".payload-stale9999.part").apply {
+            writeText("orphan")
+            setLastModified(System.currentTimeMillis() - SharedNativeLibraryStore.ACTIVE_STAGING_GRACE_MS - 30_000L)
+        }
+        val junkFile = File(primaryDir, "unexpected.tmp").apply { writeText("junk") }
+
+        val second = store.prepareNativeBundle(
+            pluginId = "com.bilab.plugin.frame.rife",
+            capabilityId = "host.media.frame_interpolation",
+            abi = "arm64-v8a",
+            sources = listOf(source),
+            enforcePosixPermissions = false
+        )
+        assertEquals(MaterializeStatus.READY, second.status)
+        assertTrue(".dir.lock must survive prune", lockFile.exists())
+        assertTrue("Active .payload-*.part must survive prune", activePayloadPart.exists())
+        assertTrue("Active .link-*.part must survive prune", activeLinkPart.exists())
+        assertFalse("Stale .payload-*.part must be pruned", stalePayloadPart.exists())
+        assertFalse("Unexpected junk file must be pruned", junkFile.exists())
+
+        // Concurrent prepares on the same bundle directory must all succeed without HASH_MISMATCH.
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(4)
+        try {
+            val startGate = java.util.concurrent.CountDownLatch(1)
+            val futures = (0 until 8).map { idx ->
+                pool.submit<MaterializeStatus> {
+                    startGate.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                    SharedNativeLibraryStore(storeRoot).prepareNativeBundle(
+                        pluginId = "com.bilab.plugin.frame.rife",
+                        capabilityId = "host.media.frame_interpolation",
+                        abi = "arm64-v8a",
+                        sources = listOf(
+                            NativeLibrarySource(
+                                soName = "libtest_rife.so",
+                                expectedSize = elfBytes.size.toLong(),
+                                expectedSha256 = elfSha,
+                                openStream = { ByteArrayInputStream(elfBytes) }
+                            )
+                        ),
+                        enforcePosixPermissions = false
+                    ).status
+                }
+            }
+            startGate.countDown()
+            futures.forEach { fut ->
+                assertEquals(MaterializeStatus.READY, fut.get(10, java.util.concurrent.TimeUnit.SECONDS))
+            }
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
     fun audioOrtAndCommentClassifierProvidersShareSingleCanonicalNativeBundleDir() {
         val official = createEcdsaSigner("official-shared-media")
         val registry = TrustedSignerRegistry(listOf(official.signer))

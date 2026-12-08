@@ -148,9 +148,15 @@ internal class PluginSecurityGateway(
 
     fun invalidateGeneration(pluginId: String, sessionGeneration: Long? = null) {
         if (sessionGeneration == null) {
-            activeGenerations.remove(pluginId)
+            activeGenerations[pluginId] = INVALIDATED_GENERATION
         } else {
-            activeGenerations.remove(pluginId, sessionGeneration)
+            activeGenerations.compute(pluginId) { _, existing ->
+                if (existing == null || existing == sessionGeneration) {
+                    INVALIDATED_GENERATION
+                } else {
+                    existing
+                }
+            }
         }
     }
 
@@ -166,6 +172,7 @@ internal class PluginSecurityGateway(
         val signer = verifiedSignerSha256?.lowercase(Locale.ROOT)
         if (signer != null && signer in policy.revokedSigners) return false
         val recordedGen = activeGenerations[pluginId] ?: return true
+        if (recordedGen == INVALIDATED_GENERATION) return false
         return recordedGen == sessionGeneration
     }
 
@@ -417,5 +424,6 @@ internal class PluginSecurityGateway(
     companion object {
         const val RULE_VERSION = 1
         private const val MAX_EVENTS = 128
+        private const val INVALIDATED_GENERATION = Long.MIN_VALUE
     }
 }

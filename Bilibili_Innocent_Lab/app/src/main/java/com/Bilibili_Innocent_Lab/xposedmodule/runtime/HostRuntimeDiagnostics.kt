@@ -137,6 +137,12 @@ internal object HostRuntimeDiagnosticsCodec {
         FeatureSkipReason.entries.mapTo(linkedSetOf()) { it.name } +
             setOf("INSTALLER_EXCEPTION", "PARTIAL_COVERAGE", "CAPABILITY_UNVERIFIED")
 
+    fun normalizeConfigSource(source: String): String = when (source) {
+        "module_direct" -> "module_direct"
+        "manager", "remote_config_transport_fallback" -> "manager"
+        else -> "manager"
+    }
+
     fun encode(snapshot: HostRuntimeDiagnosticsSnapshot): String = JSONObject()
         .put("schema", CURRENT_SCHEMA_VERSION)
         .put("captured_at", snapshot.capturedAtEpochMs.coerceAtLeast(1L))
@@ -285,15 +291,21 @@ internal object HostRuntimeDiagnosticsCodec {
                 HostConfigState.NOT_CHECKED -> configGeneration == 0L && configReasonCode == null
             }
 
-    private fun HostRuntimeBootstrapEvidence.sanitized(): HostRuntimeBootstrapEvidence = copy(
-        configGeneration = configGeneration.coerceAtLeast(0L),
-        configReasonCode = configReasonCode?.takeIf { it in allowedConfigReasonCodes }
-            ?: configReasonCode?.let { "unknown" },
-        hookPointResolvedCount = hookPointResolvedCount.coerceIn(0, MAX_HOOK_COUNT),
-        hookPointInstalledCount = hookPointInstalledCount.coerceIn(0, MAX_HOOK_COUNT),
-        hookPointMissingCount = hookPointMissingCount.coerceIn(0, MAX_HOOK_COUNT),
-        hookPointFailedCount = hookPointFailedCount.coerceIn(0, MAX_HOOK_COUNT)
-    )
+    private fun HostRuntimeBootstrapEvidence.sanitized(): HostRuntimeBootstrapEvidence {
+        val normalizedSource = normalizeConfigSource(configSource).let { normalized ->
+            if (normalized == "module_direct" && admission == null) "manager" else normalized
+        }
+        return copy(
+            configSource = normalizedSource,
+            configGeneration = configGeneration.coerceAtLeast(0L),
+            configReasonCode = configReasonCode?.takeIf { it in allowedConfigReasonCodes }
+                ?: configReasonCode?.let { "unknown" },
+            hookPointResolvedCount = hookPointResolvedCount.coerceIn(0, MAX_HOOK_COUNT),
+            hookPointInstalledCount = hookPointInstalledCount.coerceIn(0, MAX_HOOK_COUNT),
+            hookPointMissingCount = hookPointMissingCount.coerceIn(0, MAX_HOOK_COUNT),
+            hookPointFailedCount = hookPointFailedCount.coerceIn(0, MAX_HOOK_COUNT)
+        )
+    }
 
     private fun HostRuntimeFeatureEvidence.isValid(): Boolean =
         featureId in allowedFeatureIds &&

@@ -885,19 +885,6 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
                 boundCapabilityClient = boundCapabilityClient
             )
             val dexStagingRoot = effectiveNativeRootDir?.let { File(it.parentFile ?: it, "bilab_plugin_dex") }
-            if (extractedV1 != null && effectiveNativeRootDir != null) {
-                val store = SharedNativeLibraryStore(effectiveNativeRootDir)
-                for ((soName, _, sha256) in extractedV1.nativeSpecs) {
-                    store.markNativeLoaded(
-                        pluginId = pluginId,
-                        capabilityId = null,
-                        abi = hostAppInfo.abi,
-                        soName = soName,
-                        sha256 = sha256,
-                        sharedRuntimeGroupKey = extractedV1.eligibleGroup?.groupKey
-                    )
-                }
-            }
             val loader = if (classLoaderFactory === DEFAULT_CLASS_LOADER_FACTORY) {
                 val dexBuffers = preExtractedDexBuffers ?: if (packageFile != null) {
                     require(SecurePayloadStore.isSafeRegularFile(packageFile)) {
@@ -995,6 +982,7 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
 
             // 激活竞态收口：onLoad 期间或插入 activeRecords 前若发生热撤销，立刻回收宿主资源并拒收会话。
             if (!sessionSecurityGate()) {
+                securityGateway?.invalidateGeneration(pluginId, sessionGeneration)
                 runCatching { hookRegistrar?.close() }
                 runCatching { sharedHookDispatcher?.unsubscribeOwner(pluginId) }
                 runCatching { resourceScope.close() }
@@ -1058,6 +1046,7 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
                 }
             }
             if (!committedIntoActive) {
+                securityGateway?.invalidateGeneration(pluginId, sessionGeneration)
                 loadedHandle.markInactive()
                 runCatching { breakerListener.close() }
                 runCatching { hookRegistrar?.close() }
@@ -1080,6 +1069,20 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
                 return null
             }
 
+            if (extractedV1 != null && effectiveNativeRootDir != null) {
+                val store = SharedNativeLibraryStore(effectiveNativeRootDir)
+                for ((soName, _, sha256) in extractedV1.nativeSpecs) {
+                    store.markNativeLoaded(
+                        pluginId = pluginId,
+                        capabilityId = null,
+                        abi = hostAppInfo.abi,
+                        soName = soName,
+                        sha256 = sha256,
+                        sharedRuntimeGroupKey = extractedV1.eligibleGroup?.groupKey
+                    )
+                }
+            }
+
             safeMarkSucceeded(pluginId, manifest.versionCode, packageSha256, moduleVersionCode, quarantineResetEpoch)
 
             if (circuitBreaker.isTripped(pluginId)) {
@@ -1098,10 +1101,15 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
             )
             loadedHandle
         } catch (throwable: Throwable) {
+            securityGateway?.invalidateGeneration(pluginId, sessionGeneration)
             runCatching { breakerListener?.close() }
             if (session != null) {
-                runCatching { pluginInstance?.onUnload(session) }
-                runCatching { session.close() }
+                val failedSession = session
+                val failedPlugin = pluginInstance
+                runUnloadWithGuard {
+                    runCatching { failedPlugin?.onUnload(failedSession) }
+                    runCatching { failedSession.close() }
+                }
             }
             runCatching { hookRegistrar?.close() }
             runCatching { sharedHookDispatcher?.unsubscribeOwner(pluginId) }
@@ -1194,9 +1202,10 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
                 } else {
                     false
                 }
+                val sink = record.diagnosticsSink
                 record.clearStrongRefs()
                 reportDiagnostic(
-                    record.diagnosticsSink,
+                    sink,
                     pluginId,
                     record.manifest.tier,
                     PluginRuntimeStatus.QUARANTINED,
@@ -1248,9 +1257,10 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
             onPluginUnload = unloadAction
         )
         if (record != null) {
+            val sink = record.diagnosticsSink
             record.clearStrongRefs()
             reportDiagnostic(
-                record.diagnosticsSink,
+                sink,
                 pluginId,
                 record.manifest.tier,
                 PluginRuntimeStatus.QUARANTINED,

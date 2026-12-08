@@ -118,7 +118,7 @@ internal object DiagnosticReportCodec {
                             .put("reached", input.hostBootstrapReached)
                             .put("configState", input.hostConfigState.name)
                             .put("configGeneration", input.hostConfigGeneration)
-                            .put("configSource", input.hostConfigSource)
+                            .put("configSource", HostRuntimeDiagnosticsCodec.normalizeConfigSource(input.hostConfigSource))
                             .put("admissionCurrent", input.hostAdmissionCurrent)
                             .put(
                                 "configReasonCode",

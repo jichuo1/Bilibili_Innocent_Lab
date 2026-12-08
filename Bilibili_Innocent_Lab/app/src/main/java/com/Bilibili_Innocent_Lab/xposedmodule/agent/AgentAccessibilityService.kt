@@ -19,6 +19,7 @@ import android.util.Base64
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import androidx.annotation.DoNotInline
 import androidx.annotation.RequiresApi
 import com.Bilibili_Innocent_Lab.xposedmodule.agent.ui.AgentIslandOverlay
 import org.json.JSONArray
@@ -48,7 +49,12 @@ class AgentAccessibilityService : AccessibilityService() {
     }
     override fun onInterrupt() { revoke() }
     override fun onUnbind(intent: android.content.Intent?): Boolean { revoke(); return super.onUnbind(intent) }
-    override fun onDestroy() { revoke(); super.onDestroy() }
+    override fun onDestroy() {
+        revoke()
+        main.removeCallbacksAndMessages(null)
+        screenshotWorker.shutdown()
+        super.onDestroy()
+    }
     private fun revoke() {
         if (instance === this) instance = null
         snapshot = null; visualGate.invalidate()
@@ -353,6 +359,7 @@ class AgentAccessibilityService : AccessibilityService() {
     private class ScreenshotOutcome(val image: String?, val error: String?)
 
     @RequiresApi(34)
+    @DoNotInline
     private fun screenshot(task: String, result: CompletableFuture<JSONObject>, admit: () -> Unit, attempt: Int = 0) {
         val state = observe(task).getJSONObject("data")
         val shot = snapshot ?: throw IllegalStateException("ui_snapshot_required")
@@ -409,6 +416,7 @@ class AgentAccessibilityService : AccessibilityService() {
 
     /** worker 线程：独占 [buffer]，结束时一定关闭；不读取任何 View 或无障碍节点。 */
     @RequiresApi(34)
+    @DoNotInline
     private fun encodeScreenshot(buffer: HardwareBuffer, colorSpace: ColorSpace, bounds: Rect, frame: Rect,
                                  result: CompletableFuture<JSONObject>): ScreenshotOutcome {
         var bitmap: Bitmap? = null

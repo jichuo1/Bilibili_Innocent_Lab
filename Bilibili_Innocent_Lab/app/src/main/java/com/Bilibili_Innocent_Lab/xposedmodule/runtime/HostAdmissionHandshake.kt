@@ -57,7 +57,7 @@ internal object HostAdmissionHandshake {
             grant, reason, listOf(HostAdmissionDiagnostic(route, phase, status, bound, matches)))
         fun outcome(value: HostAdmissionRouteClassifier.Outcome, phase: String, reply: Reply): HostAdmissionClient.Result =
             result(if (!valid(reply)) HostAdmissionRouteClassifier.REASON_RESPONSE_INVALID
-                else checkNotNull(HostAdmissionRouteClassifier.reason(value)), phase, reply.status, valid(reply)).copy(
+                else checkNotNull(HostAdmissionRouteClassifier.reason(value, reply.status)), phase, reply.status, valid(reply)).copy(
                 disabledRevision = HostAdmissionRouteClassifier.disabledRevision(reply.status, valid(reply), reply.disabledRevision)
             )
         fun timeout(phase: String) = result(HostAdmissionRouteClassifier.REASON_TIMEOUT, phase, "timeout")

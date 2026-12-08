@@ -9,6 +9,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import androidx.annotation.DoNotInline
 import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
@@ -87,7 +88,9 @@ internal object NPatchRoamingStatus {
 
     @RequiresApi(34)
     private object Api34 {
+        @DoNotInline
         fun senderPackage(receiver: BroadcastReceiver) = receiver.sentFromPackage
+        @DoNotInline
         fun senderUid(receiver: BroadcastReceiver) = receiver.sentFromUid
     }
 }

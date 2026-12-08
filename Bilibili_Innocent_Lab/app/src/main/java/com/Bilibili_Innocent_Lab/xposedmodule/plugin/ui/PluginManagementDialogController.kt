@@ -65,6 +65,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginBootLedger
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginBundledLibraryDetector
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.settings.PluginSettingsStore
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.settings.SharedPreferencesPluginPreferenceBackend
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.MediaPluginUiStatus
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginGenerationState
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginInstallAction
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginInstallOutcome
@@ -954,10 +955,17 @@ internal object PluginManagementDialogController {
                             PluginGroupBulkAction.DISABLE ->
                                 entry.enabled && repo.setEnabledWithResult(
                                     entry.pluginId, false, entry.packageSha256
-                                ) == PluginRepository.ToggleResult.APPLIED
+                                ).also {
+                                    if (it == PluginRepository.ToggleResult.APPLIED) {
+                                        MediaPluginUiStatus.clearLocalFramePluginBridge(entry.pluginId)
+                                    }
+                                } == PluginRepository.ToggleResult.APPLIED
                             PluginGroupBulkAction.UNINSTALL ->
                                 uninstallConfirmedPackage(repo, entry.pluginId, entry.packageSha256).also { removed ->
-                                    if (removed) runCatching { ledger.clear(entry.pluginId) }
+                                    if (removed) {
+                                        MediaPluginUiStatus.clearLocalFramePluginBridge(entry.pluginId)
+                                        runCatching { ledger.clear(entry.pluginId) }
+                                    }
                                 }
                         }
                     }.getOrDefault(false)
@@ -1056,6 +1064,7 @@ internal object PluginManagementDialogController {
                         ).getOrThrow()
                     } else {
                         repo.revokeAuthorization(entry.pluginId, entry.packageSha256).getOrThrow()
+                        MediaPluginUiStatus.clearLocalFramePluginBridge(entry.pluginId)
                     }
                 }.isSuccess
                 // Revocation can persist a safe disable before grant storage fails. Publish that index too.
@@ -2323,7 +2332,12 @@ internal object PluginManagementDialogController {
                 val result = runCatching {
                     val repo = PluginRepository.fromContext(appContext, allowExternalSelfSigned = true)
                     repo.setEnabledWithResult(entry.pluginId, desiredEnabled, entry.packageSha256).also {
-                        if (it == PluginRepository.ToggleResult.APPLIED) syncRemotePluginDigest(appContext, repo)
+                        if (it == PluginRepository.ToggleResult.APPLIED) {
+                            if (!desiredEnabled) {
+                                MediaPluginUiStatus.clearLocalFramePluginBridge(entry.pluginId)
+                            }
+                            syncRemotePluginDigest(appContext, repo)
+                        }
                     }
                 }.getOrDefault(PluginRepository.ToggleResult.REJECTED)
                 mainHandler.post {
@@ -2478,6 +2492,7 @@ internal object PluginManagementDialogController {
                 val repo = PluginRepository.fromContext(appContext)
                 val ok = runCatching {
                     repo.revokePlugin(pluginId, PluginRevocationSource.USER_LOCAL)
+                    MediaPluginUiStatus.clearLocalFramePluginBridge(pluginId)
                     syncRemotePluginDigest(appContext, repo)
                     invalidateSnapshots(clearPackageInspection = true)
                 }.isSuccess
@@ -2535,6 +2550,7 @@ internal object PluginManagementDialogController {
                 val res = runCatching {
                     val removed = uninstallConfirmedPackage(repo, pluginId, expectedPackageSha256)
                     if (removed) {
+                        MediaPluginUiStatus.clearLocalFramePluginBridge(pluginId)
                         runCatching { createModuleBootLedger(appContext).clear(pluginId) }
                         val membershipSaved = runCatching {
                             PluginGroupStore.fromContext(appContext).removeMembers(setOf(pluginId))

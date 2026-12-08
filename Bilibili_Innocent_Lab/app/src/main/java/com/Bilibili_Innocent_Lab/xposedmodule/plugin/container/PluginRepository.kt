@@ -437,7 +437,8 @@ internal class PluginRepository(
                 packageSha256 = bundle.packageSha256,
                 publicKeySha256 = verifiedSigner,
                 permissions = bundle.manifest.permissions,
-                quarantineReason = nextQuarantine
+                quarantineReason = nextQuarantine,
+                targetProcesses = bundle.manifest.targetProcesses.map { it.name }.sorted()
             )
             writeIndexDocumentLocked(
                 PluginIndexDocument(
@@ -636,7 +637,8 @@ internal class PluginRepository(
             packageSha256 = bundle.packageSha256,
             publicKeySha256 = verifiedSigner,
             permissions = bundle.manifest.permissions,
-            quarantineReason = nextQuarantine
+            quarantineReason = nextQuarantine,
+            targetProcesses = bundle.manifest.targetProcesses.map { it.name }.sorted()
         )
         writeIndexDocumentLocked(
             PluginIndexDocument(
@@ -1188,48 +1190,65 @@ internal class PluginRepository(
             }
     }.getOrNull()
 
-    fun exportablePackageFile(pluginId: String): Pair<PluginIndexEntry, File>? = withRepoLock(createLockDir = false) {
-        if (!isValidPluginId(pluginId)) return@withRepoLock null
-        val doc = readIndexDocumentStrictLocked()
-        val entry = doc.entries.firstOrNull { it.pluginId == pluginId } ?: return@withRepoLock null
-        if (entry.quarantineReason != null) return@withRepoLock null
-        val admission = revocationStore.evaluateAdmission(
-            pluginId = entry.pluginId,
-            versionCode = entry.versionCode,
-            packageSha256 = entry.packageSha256,
-            verifiedSignerSha256 = entry.publicKeySha256
-        )
-        if (admission is RevocationCheckResult.Blocked) return@withRepoLock null
-        val file = resolveVerifiedEntryFileLocked(entry) ?: return@withRepoLock null
-        entry to file
+    private data class CandidatePackageLookup(
+        val entry: PluginIndexEntry,
+        val candidates: List<File>
+    )
+
+    fun exportablePackageFile(pluginId: String): Pair<PluginIndexEntry, File>? {
+        val lookup = withRepoLock(createLockDir = false) {
+            if (!isValidPluginId(pluginId)) return@withRepoLock null
+            val doc = readIndexDocumentStrictLocked()
+            val entry = doc.entries.firstOrNull { it.pluginId == pluginId } ?: return@withRepoLock null
+            if (entry.quarantineReason != null) return@withRepoLock null
+            val admission = revocationStore.evaluateAdmission(
+                pluginId = entry.pluginId,
+                versionCode = entry.versionCode,
+                packageSha256 = entry.packageSha256,
+                verifiedSignerSha256 = entry.publicKeySha256
+            )
+            if (admission is RevocationCheckResult.Blocked) return@withRepoLock null
+            CandidatePackageLookup(entry, collectCandidatePackageFilesLocked(entry))
+        } ?: return null
+        val file = verifyCandidatePackageFile(lookup.entry, lookup.candidates) ?: return null
+        return lookup.entry to file
     }
 
-    fun verifiedPackageFile(pluginId: String): File? = withRepoLock(createLockDir = false) {
-        if (!isValidPluginId(pluginId)) return@withRepoLock null
-        val doc = readIndexDocumentStrictLocked()
-        val entry = doc.entries.firstOrNull { it.pluginId == pluginId } ?: return@withRepoLock null
-        if (!entry.enabled || entry.quarantineReason != null) return@withRepoLock null
-        val admission = revocationStore.evaluateAdmission(
-            pluginId = entry.pluginId,
-            versionCode = entry.versionCode,
-            packageSha256 = entry.packageSha256,
-            verifiedSignerSha256 = entry.publicKeySha256
-        )
-        if (admission is RevocationCheckResult.Blocked) return@withRepoLock null
-        resolveVerifiedEntryFileLocked(entry)
+    fun verifiedPackageFile(pluginId: String): File? {
+        val lookup = withRepoLock(createLockDir = false) {
+            if (!isValidPluginId(pluginId)) return@withRepoLock null
+            val doc = readIndexDocumentStrictLocked()
+            val entry = doc.entries.firstOrNull { it.pluginId == pluginId } ?: return@withRepoLock null
+            if (!entry.enabled || entry.quarantineReason != null) return@withRepoLock null
+            val admission = revocationStore.evaluateAdmission(
+                pluginId = entry.pluginId,
+                versionCode = entry.versionCode,
+                packageSha256 = entry.packageSha256,
+                verifiedSignerSha256 = entry.publicKeySha256
+            )
+            if (admission is RevocationCheckResult.Blocked) return@withRepoLock null
+            CandidatePackageLookup(entry, collectCandidatePackageFilesLocked(entry))
+        } ?: return null
+        return verifyCandidatePackageFile(lookup.entry, lookup.candidates)
     }
 
-    fun openVerifiedPackageStream(pluginId: String): InputStream? = withRepoLock(createLockDir = false) {
-        val file = verifiedPackageFile(pluginId) ?: return@withRepoLock null
-        runCatching { Files.newInputStream(file.toPath(), NOFOLLOW_LINKS) }.getOrNull()
+    fun openVerifiedPackageStream(pluginId: String): InputStream? {
+        val file = verifiedPackageFile(pluginId) ?: return null
+        return runCatching { Files.newInputStream(file.toPath(), NOFOLLOW_LINKS) }.getOrNull()
     }
 
-    private fun resolveVerifiedEntryFileLocked(entry: PluginIndexEntry): File? {
-        val packagesDir = existingSafePackagesDirLocked() ?: return null
-        val candidates = listOfNotNull(
+    private fun collectCandidatePackageFilesLocked(entry: PluginIndexEntry): List<File> {
+        val packagesDir = existingSafePackagesDirLocked() ?: return emptyList()
+        return listOfNotNull(
             resolveImmutablePackageFileLocked(packagesDir, entry.pluginId, entry.versionCode, entry.packageSha256),
             resolveLegacyPackageFileLocked(packagesDir, entry.pluginId)
         )
+    }
+
+    private fun resolveVerifiedEntryFileLocked(entry: PluginIndexEntry): File? =
+        verifyCandidatePackageFile(entry, collectCandidatePackageFilesLocked(entry))
+
+    private fun verifyCandidatePackageFile(entry: PluginIndexEntry, candidates: List<File>): File? {
         for (candidate in candidates) {
             if (!SecurePayloadStore.isSafeRegularFile(candidate)) continue
             val actual = runCatching {

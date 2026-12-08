@@ -171,7 +171,7 @@ internal object PluginBackupManager {
         val tmpFile = File(parentDir, ".${destFile.name}.bak.tmp.${System.nanoTime()}")
         val backupSpecs = ArrayList<PluginBackupEntrySpec>()
         try {
-            ZipOutputStream(Files.newOutputStream(tmpFile.toPath()).buffered()).use { zos ->
+            val manifest = ZipOutputStream(Files.newOutputStream(tmpFile.toPath()).buffered()).use { zos ->
                 for (entry in selectedEntries) {
                     val exportPair = repo.exportablePackageFile(entry.pluginId) ?: continue
                     val (verifiedEntry, pkgFile) = exportPair
@@ -227,9 +227,10 @@ internal object PluginBackupManager {
                 zos.closeEntry()
 
                 zos.finish()
-                moveReplacing(tmpFile, destFile)
                 manifest
             }
+            moveReplacing(tmpFile, destFile)
+            manifest
         } finally {
             runCatching { Files.deleteIfExists(tmpFile.toPath()) }
         }

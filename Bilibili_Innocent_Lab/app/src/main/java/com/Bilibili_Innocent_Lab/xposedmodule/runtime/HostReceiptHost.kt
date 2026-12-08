@@ -15,6 +15,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.BuildConfig
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.MineComponentSnapshotCodec
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.diagnostics.PluginRuntimeDiagnostics
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.diagnostics.PluginRuntimeDiagnosticsCodec
+import io.github.jichuo1.meguviz.android.extensions.versionCodeCompat
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -53,6 +54,8 @@ internal object HostReceiptHost {
     @Volatile private var context: Context? = null
     @Volatile private var moduleUid = -1
     @Volatile private var source: HostRuntimeDiagnosticsSource? = null
+    @Volatile private var pluginOnlyMode = false
+    @Volatile private var hostProcessName: String = PluginRuntimeDiagnosticsCodec.TARGET_PACKAGE
 
     fun setModuleUid(uid: Int) {
         if (uid >= android.os.Process.FIRST_APPLICATION_UID && uid != android.os.Process.myUid()) {
@@ -102,6 +105,9 @@ internal object HostReceiptHost {
     fun initialize(application: Context, processSource: HostRuntimeDiagnosticsSource) {
         context = application.applicationContext ?: application
         source = processSource
+        pluginOnlyMode = false
+        hostProcessName = PluginRuntimeDiagnosticsCodec.TARGET_PACKAGE
+        PluginRuntimeDiagnostics.updateHostProcess(PluginRuntimeDiagnosticsCodec.TARGET_PACKAGE)
         PluginRuntimeDiagnostics.updateHostSource(processSource)
         // attach.before 的 applicationContext 可能尚未建立，不能提前消耗监听的一次性标记。
         val app = context as? Application
@@ -119,9 +125,57 @@ internal object HostReceiptHost {
         refresh(force = true)
     }
 
+    /**
+     * 非主进程（如 `:ijkservice`）轻量插件诊断通道初始化：
+     * 仅允许发布 `PLUGIN_DIAGNOSTICS`，不注册主进程 Activity 监听、不触发 `REGISTER`/`DIAGNOSTICS`，
+     * 避免覆盖模块侧主进程会话或抢占 Agent 通道。
+     */
+    fun initializePluginOnly(
+        application: Context,
+        processSource: HostRuntimeDiagnosticsSource,
+        processName: String = PluginRuntimeDiagnosticsCodec.MEDIA_PROCESS_NAME
+    ) {
+        if (processName !in PluginRuntimeDiagnosticsCodec.ALLOWED_PROCESS_NAMES ||
+            processName == PluginRuntimeDiagnosticsCodec.TARGET_PACKAGE ||
+            !processSource.isComplete
+        ) {
+            return
+        }
+        context = application.applicationContext ?: application
+        source = processSource
+        hostProcessName = processName
+        pluginOnlyMode = true
+        PluginRuntimeDiagnostics.updateHostProcess(processName)
+        PluginRuntimeDiagnostics.updateHostSource(processSource)
+    }
+
+    @Suppress("DEPRECATION")
+    fun initializePluginOnly(
+        application: Context,
+        processName: String
+    ): Boolean {
+        if (processName !in PluginRuntimeDiagnosticsCodec.ALLOWED_PROCESS_NAMES ||
+            processName == PluginRuntimeDiagnosticsCodec.TARGET_PACKAGE
+        ) {
+            return false
+        }
+        val app = application.applicationContext ?: application
+        val currentSource = runCatching {
+            val info = app.packageManager.getPackageInfo(HostRuntimeDiagnosticsQueryContract.TARGET_PACKAGE, 0)
+            HostRuntimeDiagnosticsSource(
+                targetVersionCode = info.versionCodeCompat,
+                targetUpdateTime = info.lastUpdateTime,
+                moduleVersionCode = BuildConfig.VERSION_CODE.toLong()
+            ).takeIf { it.isComplete }
+        }.getOrNull() ?: return false
+        initializePluginOnly(app, currentSource, processName)
+        return true
+    }
+
     fun publish(channel: String, payload: String, processSource: HostRuntimeDiagnosticsSource) {
         val nonCore = channel != HostReceiptWire.DIAGNOSTICS && channel !in MineComponentSnapshotCodec.ALLOWED_SURFACES
         if (nonCore && channel != HostReceiptWire.PLUGIN_DIAGNOSTICS) return
+        if (pluginOnlyMode && channel != HostReceiptWire.PLUGIN_DIAGNOSTICS) return
         if (channel == HostReceiptWire.PLUGIN_DIAGNOSTICS &&
             (payload.length > PluginRuntimeDiagnosticsCodec.MAX_PAYLOAD_CHARS ||
                 payload.toByteArray(Charsets.UTF_8).size + 4096 > HostReceiptWire.MAX_PARCEL_BYTES)
@@ -152,6 +206,7 @@ internal object HostReceiptHost {
 
     /** 安装链完成时立即发首份诊断，不等待磁盘的 30 秒合并窗口。 */
     fun diagnosticsReady() {
+        if (pluginOnlyMode) return
         val currentSource = source ?: return
         val value = createPublication(HostReceiptWire.DIAGNOSTICS, "", currentSource)
         if (!diagnosticsScheduled.compareAndSet(false, true)) return
@@ -169,6 +224,7 @@ internal object HostReceiptHost {
 
     /** 模块进程被回收后，在宿主下次前台事件重建会话；带脏标记与最小冷却节流，无轮询、无常驻服务。 */
     private fun refresh(force: Boolean = false) {
+        if (pluginOnlyMode) return
         val initialSource = source ?: return
         if (!refreshThrottle.tryAcquire(force)) return
         val initialPass = prepareRefreshPass(source ?: initialSource)
@@ -267,8 +323,13 @@ internal object HostReceiptHost {
             putLong("started", started)
             putLong("sequence", stamped.sequence)
             putBinder("endpoint", endpoint)
-            com.Bilibili_Innocent_Lab.xposedmodule.agent.host.HostAgentRuntime.endpoint()?.let {
-                putBinder(com.Bilibili_Innocent_Lab.xposedmodule.agent.AgentWire.ENDPOINT_KEY, it)
+            if (pluginOnlyMode) {
+                putBoolean("plugin_only", true)
+                putString("process_name", hostProcessName)
+            } else {
+                com.Bilibili_Innocent_Lab.xposedmodule.agent.host.HostAgentRuntime.endpoint()?.let {
+                    putBinder(com.Bilibili_Innocent_Lab.xposedmodule.agent.AgentWire.ENDPOINT_KEY, it)
+                }
             }
             putString("channel", channel)
             putString("digest", HostRuntimeDiagnosticsQueryContract.sha256(outgoing.payload))

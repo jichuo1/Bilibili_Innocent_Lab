@@ -113,12 +113,15 @@ internal object HostRuntimeDiagnosticsBridge {
         consentRevision: Long = 0L, policyEpoch: Long = 0L, snapshotRevision: Long = 0L, fingerprint: String = ""
     ) {
         if (generation <= 0L) return
+        val normalizedSource = HostRuntimeDiagnosticsCodec.normalizeConfigSource(source).let { normalized ->
+            if (normalized == "module_direct" && incarnation == null) "manager" else normalized
+        }
         updateBootstrap {
             copy(
                 configState = if (authorized) HostConfigState.ACCEPTED
                 else HostConfigState.NOT_AUTHORIZED,
                 configGeneration = generation,
-                configSource = source,
+                configSource = normalizedSource,
                 admission = incarnation?.let {
                     com.Bilibili_Innocent_Lab.xposedmodule.settings.remote.PublicationIdentity(it, consentRevision, policyEpoch, snapshotRevision, fingerprint)
                 },

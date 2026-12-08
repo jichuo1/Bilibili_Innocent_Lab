@@ -238,8 +238,8 @@ internal object HostAdmissionClient {
             Thread.currentThread().interrupt()
             return Result()
         } finally {
-            // 仅取消排队及结果所有权；Binder 事务可能仍在运行，但绝不安装迟到 Hook。
-            calls.forEach { it.cancel(false) }
+            // 取消排队任务并中断仍在等待超时的阻塞路由，避免工作线程长时间卡死；绝不安装迟到 Hook。
+            calls.forEach { it.cancel(true) }
         }
     }
 
@@ -321,7 +321,7 @@ internal object HostAdmissionClient {
         when {
             result.grant != null -> "granted"
             result.disabledRevision > 0 -> "disabled"
-            result.reason == HostAdmissionRouteClassifier.REASON_DENIED -> "denied"
+            HostAdmissionRouteClassifier.latchesDenial(result.reason) -> "denied"
             result.reason == HostAdmissionRouteClassifier.REASON_TIMEOUT -> "timeout"
             else -> "unavailable"
         })
@@ -525,6 +525,7 @@ internal object HostAdmissionClient {
                         .putExtra(RoamingOpenReceiver.EXTRA_ADMISSION_RESPONSE_ACTION, responseAction)
                     val orderedHandled = AtomicBoolean(false)
                     val orderedCompleted = AtomicBoolean(false)
+                    val allFallbacksSent = AtomicBoolean(false)
                     val resultReceiver = object : BroadcastReceiver() {
                         override fun onReceive(context: Context, intent: Intent) {
                             runCatching {
@@ -536,6 +537,11 @@ internal object HostAdmissionClient {
                                     }
                                 } else {
                                     orderedCompleted.set(true)
+                                    if (allFallbacksSent.get() &&
+                                        responseCoordinator.completeUnhandled(responseAction, canFinishUnhandled)
+                                    ) {
+                                        Log.i(TAG, "[BIL] 启动授权广播不可达，结束本路等待(method=$method)")
+                                    }
                                 }
                             }.onFailure {
                                 log(Log.WARN, "[BIL] 启动授权 ordered 回执解析失败(type=${it.javaClass.simpleName})"
@@ -606,7 +612,15 @@ internal object HostAdmissionClient {
                             }.onFailure {
                                 log(Log.WARN, "[BIL] 启动授权 PendingIntent 回退发送失败(method=$method, type=${it.javaClass.simpleName})")
                             }
-                            resolved = awaitStage(remainingMs())
+                            allFallbacksSent.set(true)
+                            val finalBudgetMs = if (canFinishUnhandled && orderedCompleted.get() && !orderedHandled.get()) {
+                                minOf(180L, remainingMs())
+                            } else {
+                                remainingMs()
+                            }
+                            resolved = awaitStage(finalBudgetMs)
+                        } else {
+                            allFallbacksSent.set(true)
                         }
 
                         if (resolved == null && !response.isDone && orderedCompleted.get() && !orderedHandled.get()) {
@@ -631,6 +645,7 @@ internal object HostAdmissionClient {
     }
     // API 29 起可指定工作回调执行器，避免 Application.attach 主线程等待自己的绑定回调。
     @androidx.annotation.RequiresApi(29)
+    @androidx.annotation.DoNotInline
     private fun boundExchange(context: Context, deadline: Long, exchange: ((String, Bundle) -> Bundle?) -> Result): Result {
         val component = ComponentName(BuildConfig.APPLICATION_ID, CompatibilityReceiptService::class.java.name)
         val arrival = CompletableFuture<IBinder?>()

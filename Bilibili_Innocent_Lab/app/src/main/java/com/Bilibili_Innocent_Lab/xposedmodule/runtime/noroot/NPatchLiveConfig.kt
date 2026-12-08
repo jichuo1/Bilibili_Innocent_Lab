@@ -11,6 +11,7 @@ import android.os.Looper
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
+import androidx.annotation.DoNotInline
 import androidx.annotation.RequiresApi
 import com.Bilibili_Innocent_Lab.xposedmodule.BuildConfig
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.config.LiveApplyReport
@@ -217,7 +218,9 @@ internal object NPatchLiveConfig {
 
     @RequiresApi(34)
     private object Api34 {
+        @DoNotInline
         fun senderPackage(receiver: BroadcastReceiver): String? = receiver.sentFromPackage
+        @DoNotInline
         fun senderUid(receiver: BroadcastReceiver): Int = receiver.sentFromUid
     }
 }

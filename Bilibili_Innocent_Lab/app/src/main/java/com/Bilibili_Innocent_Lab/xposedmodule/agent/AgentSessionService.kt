@@ -69,6 +69,11 @@ class AgentSessionService : Service() {
         AgentExecutionLogStore.initialize(applicationContext)
         val task = ownerTaskId
         if (task == null) {
+            runForegroundSafely {
+                if (promoteForeground("")) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                }
+            }
             stopSelf()
             return
         }

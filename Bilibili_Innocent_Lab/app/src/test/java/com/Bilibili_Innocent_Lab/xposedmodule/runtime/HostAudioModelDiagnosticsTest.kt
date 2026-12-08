@@ -432,6 +432,37 @@ private class HostRuntimeDiagnosticsCodecCases {
         assertNull(HostRuntimeDiagnosticsCodec.decodeOrNull(exactMaxPayload + " "))
     }
 
+    fun `transport fallback config source normalizes to manager without relaxing wire validation`() {
+        assertEquals("manager", HostRuntimeDiagnosticsCodec.normalizeConfigSource("remote_config_transport_fallback"))
+        assertEquals("manager", HostRuntimeDiagnosticsCodec.normalizeConfigSource("manager"))
+        assertEquals("module_direct", HostRuntimeDiagnosticsCodec.normalizeConfigSource("module_direct"))
+        assertEquals("manager", HostRuntimeDiagnosticsCodec.normalizeConfigSource("untrusted_source"))
+
+        val fallbackSnapshot = HostRuntimeDiagnosticsSnapshot(
+            capturedAtEpochMs = 456L,
+            processName = HostRuntimeDiagnosticsCodec.TARGET_PACKAGE,
+            features = emptyList(),
+            bootstrap = HostRuntimeBootstrapEvidence(
+                bootstrapReached = true,
+                configState = HostConfigState.ACCEPTED,
+                configGeneration = 9L,
+                configSource = "remote_config_transport_fallback",
+                admission = null
+            )
+        )
+        val encoded = HostRuntimeDiagnosticsCodec.encode(fallbackSnapshot)
+        val decoded = HostRuntimeDiagnosticsCodec.decodeOrNull(encoded)
+        assertNotNull(decoded)
+        assertEquals("manager", decoded!!.bootstrap.configSource)
+        assertEquals(9L, decoded.bootstrap.configGeneration)
+
+        // Direct forged wire payload carrying non-allowlisted config_source must still be rejected.
+        val forged = JSONObject(encoded).apply {
+            getJSONObject("bootstrap").put("config_source", "remote_config_transport_fallback")
+        }.toString()
+        assertNull(HostRuntimeDiagnosticsCodec.decodeOrNull(forged))
+    }
+
     fun verifyAllCases() {
         fun runIsolated(block: (HostRuntimeDiagnosticsCodecCases) -> Unit) {
             val s = HostRuntimeDiagnosticsCodecCases()
@@ -442,6 +473,7 @@ private class HostRuntimeDiagnosticsCodecCases {
         runIsolated { s -> s.`decoder rejects unknown duplicate and invalid counters`() }
         runIsolated { s -> s.`decoder rejects impossible bootstrap and install combinations`() }
         runIsolated { s -> s.`expanded limits preserve schema 3 wire compatibility up to 512 features and 128 KiB`() }
+        runIsolated { s -> s.`transport fallback config source normalizes to manager without relaxing wire validation`() }
     }
 }
 
