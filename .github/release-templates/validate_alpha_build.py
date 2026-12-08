@@ -124,7 +124,7 @@ def read_reviewed_version_code(catalog_path: Path) -> int:
 def require_reviewed_highlights(properties_path: Path, version_code: int) -> Path:
     """Refuse a release whose bundled highlights were not reviewed for this version.
 
-    Duplicates ReleaseHighlightsTest so the mismatch surfaces before the Android SDK
+    Duplicates ReleaseInfoPolicyTest so the mismatch surfaces before the Android SDK
     and the eight-minute Gradle gate, not after them. Both release workflows call this.
     """
     catalog_path = properties_path.parent / HIGHLIGHTS_CATALOG_RELATIVE_PATH
