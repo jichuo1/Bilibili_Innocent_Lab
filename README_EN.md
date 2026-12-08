@@ -7,6 +7,7 @@
 [![Platform](https://img.shields.io/badge/Android-8.1%2B-2d3a55?style=flat-square&labelColor=2d3a55)](#requirements)
 [![Framework](https://img.shields.io/badge/Xposed-LSPosed-00AEEC?style=flat-square&labelColor=2d3a55)](#requirements)
 [![Target](https://img.shields.io/badge/target-tv.danmaku.bili-FB7299?style=flat-square&labelColor=2d3a55)](https://www.bilibili.com)
+[![Adapted](https://img.shields.io/badge/adapted-8.84.0%E2%80%939.23.0-00AEEC?style=flat-square&labelColor=2d3a55)](#version-adaptation-status)
 [![Telegram](https://img.shields.io/badge/Telegram-group-26A5E4?style=flat-square&logo=telegram&labelColor=2d3a55)](https://t.me/Bilibili_Innocent_Lab)
 
 ### UI cleanup and enhancement module for the official Android Bilibili client
@@ -29,7 +30,7 @@ Every feature has its own toggle and targets the official client `tv.danmaku.bil
 
 | Category | Sections |
 | --- | --- |
-| **Get started** | [Introduction](#introduction) · [Requirements](#requirements) · [Installation](#installation) · [ROOT permission](#a-note-on-root-permission) · [Recommended testing order](#recommended-testing-order) |
+| **Get started** | [Introduction](#introduction) · [Requirements](#requirements) · [Version adaptation](#version-adaptation-status) · [Installation](#installation) · [ROOT permission](#a-note-on-root-permission) · [Recommended testing order](#recommended-testing-order) |
 | **Root-free & cloning** | [Root-free support](#root-free-support) · [Cloning and multi-user](#cloning-and-multi-user) |
 | **Features** | [Features](#features) · [Release channels](#release-channels) |
 | **Help** | [FAQ](#faq) · [Reporting issues](#reporting-issues) |
@@ -72,9 +73,23 @@ It keeps the official layout and navigation habits intact while clearing out ads
 | **Android version** | Android 8.1 (API 27) or later |
 | **Environment** | Root + LSPosed recommended; [root-free loading](#root-free-support) is also supported |
 | **Target app** | Official Android Bilibili client (`tv.danmaku.bili`) |
-| **Adapted builds** | Verified across official releases **8.84.0 – 9.23.0** (9.23.0 builds `9230100` and `9230200`); minor client updates usually adapt automatically, while major refactors may require a module update |
+| **Adapted builds** | Verified across official releases **8.84.0 – 9.23.0** (verified **9.23.0** builds `9230100` and `9230200`); minor client updates usually adapt automatically — see [Version adaptation status](#version-adaptation-status) |
 | **Cloning / twins** | Supported only for system multi-user / app twin / work profiles that keep the package name `tv.danmaku.bili`; see [Cloning and multi-user](#cloning-and-multi-user) |
 | **BiliRoaming extension** | Requires a compatible BiliRoaming APK installed and enabled separately |
+
+### Version adaptation status
+
+Module **v1.2.4** supports official Android Bilibili releases **8.84.0 – 9.23.0** (verified against 9.23.0 builds `9230100` and `9230200`):
+
+| Host version range | Status | Notes |
+| --- | :---: | --- |
+| **9.23.0** (`9230100` / `9230200`) | ✅ Adapted | Structured adaptation covering Home & top/bottom bars (including khome), Dynamics & follow feed, Comments, video details, SponsorBlock, playback/long-press speed, quality & codec options, danmaku, live cleanup and high-version frame interpolation |
+| **9.20.0 – 9.22.0** | ✅ Adapted | Covers official releases in this range (including 9.22.0 `9220200` and `9220300`), including updated codec options and the high-version local playback service interpolation path |
+| **8.84.0 – 9.19.0** | ✅ Adapted | Long-term baseline coverage (including 8.90.2); built-in table for re-signed WeChat share compatibility is verified across `8.84.0 – 9.18.0` |
+| **Newer client releases** | 🔄 Auto re-adapt | Minor obfuscation changes are relocated and cached automatically in the background; after major client refactors, run **Experimental features → Compatibility → Re-adapt to the current version** and restart Bilibili if a feature stops working |
+
+> [!TIP]
+> To use **Video frame interpolation** on newer **9.x / 9.23.0** Bilibili builds, update the main module to **v1.2.4** and update the official QCOM & RIFE plugin to **v1.0.2** in **Plugin management** for full local playback service and Surface Handover support.
 
 ### Installation
 
@@ -284,7 +299,7 @@ Rules apply to both the All and Videos tabs at once.
 
 #### Video frame interpolation `Experimental`
 
-Install and enable the official QCOM & RIFE plugin in **Plugin management** to interpolate ordinary videos up to 4K (e.g., 30 fps → 60 fps). Enable interpolation status prompts to see which backend is active.
+Install and enable the official QCOM & RIFE plugin (**v1.0.2+** recommended) in **Plugin management** to interpolate ordinary videos up to 4K (e.g., 30 fps → 60 fps); **v1.2.4** adapts the local playback service and Surface Handover path on newer 9.x / 9.23.0 clients. Enable interpolation status prompts to see which backend is active.
 
 - **Automatic mode (default)**: Devices with QCOM hardware motion estimation try model-free QCOM interpolation first. Other eligible Vulkan paths use RIFE v4.6 and adjust processing resolution to the frame budget.
 - **Force interpolation mode**: Enable **"Force interpolation mode"** to unlock the **"Interpolation mode"** picker:
