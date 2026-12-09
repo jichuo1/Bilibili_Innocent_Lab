@@ -428,7 +428,7 @@ internal object ModalPresenter {
                     !activity.isFinishing && !activity.isDestroyed &&
                         dialog.isShowing && dialog.window?.decorView?.isAttachedToWindow == true
                 },
-                onPositionChanged = notifyPositionChanged
+                onSurfaceTransformChanged = activity::notifyPreparedSkinSurfaceTransformChanged
             )
         } else null
         val morphController = morphLayer?.let { layer ->
@@ -1083,7 +1083,7 @@ internal fun MainActivity.presentSizedModalDialog(
                 !isFinishing && !isDestroyed &&
                     dialog.isShowing && dialog.window?.decorView?.isAttachedToWindow == true
             },
-            onPositionChanged = ::notifyModalSkinPositionChanged
+            onSurfaceTransformChanged = ::notifyPreparedSkinSurfaceTransformChanged
         )
     } else null
     val bubbleController = if (bubbleLayer != null) {
@@ -1506,7 +1506,7 @@ private fun localViewBounds(view: View): SettingsBackupMotionRect? {
 }
 
 /**
- * 弹窗/气泡收回末段与来源控件落地回弹桥接（LCE 1.6.4 [LumenRecoil]）。
+ * 弹窗/气泡收回末段与来源控件落地回弹桥接（LCE 1.6.5 [LumenRecoil] + `notifySurfaceTransformChanged`）。
  *
  * 仅弱引用持有来源与标题视图；交棒释放（[release]）后立刻清空本地会话引用，避免随后的
  * `dialog.dismiss()` 清理路径中断正在自由回弹的弹簧。
@@ -1516,7 +1516,7 @@ private class ModalReturnRecoil(
     titleView: View?,
     titleMotion: View?,
     private val isAlive: () -> Boolean,
-    private val onPositionChanged: () -> Unit
+    private val onSurfaceTransformChanged: (View) -> Unit
 ) {
     private val anchorRef = WeakReference(anchor)
     private val titleRef = titleView?.let(::WeakReference)
@@ -1618,7 +1618,7 @@ private class ModalReturnRecoil(
         )
         val created = LumenRecoil.start(source, landing, onPositionChanged = { view ->
             invalidateRecoilSubtree(view)
-            onPositionChanged()
+            onSurfaceTransformChanged(view)
         }) ?: return null
         created.pressTextsIn(source)
         titleMotionRef?.get()?.let(created::follow)

@@ -292,10 +292,11 @@ internal class AdaptiveNavigationRail(
                 gesture.begin(index, event.y >= selectedTop && event.y <= selectedTop + slotHeight)
                 glowX = event.x; glowY = event.y
                 animatePress(1f)
-                parent?.requestDisallowInterceptTouchEvent(true)
+                requestAncestorsDisallowIntercept(true)
             }
             MotionEvent.ACTION_MOVE -> {
                 if (!touchActive || event.getPointerId(0) != pointerId) { cancelTouch(); return true }
+                requestAncestorsDisallowIntercept(true)
                 val dx = event.rawX - downRawX
                 val dy = event.rawY - downRawY
                 // 纵向 Rail 中 dy 驱动 scrub，dx 为正交轴。
@@ -315,6 +316,7 @@ internal class AdaptiveNavigationRail(
                 glowX = downLocalX + dx
                 glowY = downLocalY + dy
                 applyVisuals()
+                requestAncestorsDisallowIntercept(true)
             }
             MotionEvent.ACTION_UP -> {
                 if (!touchActive) return true
@@ -334,7 +336,7 @@ internal class AdaptiveNavigationRail(
                 }
                 touchActive = false
                 pointerId = MotionEvent.INVALID_POINTER_ID
-                parent?.requestDisallowInterceptTouchEvent(false)
+                requestAncestorsDisallowIntercept(false)
                 animatePress(0f)
                 reboundTo(if (scrubbed && target != null) target.toFloat() else pagerPosition)
             }
@@ -347,6 +349,14 @@ internal class AdaptiveNavigationRail(
 
     private fun indexAtY(localY: Float): Int =
         if (slotHeight <= 0f) -1 else ((localY - inset) / slotHeight).toInt().coerceIn(0, count - 1)
+
+    private fun requestAncestorsDisallowIntercept(disallow: Boolean) {
+        var ancestor = parent
+        while (ancestor != null) {
+            ancestor.requestDisallowInterceptTouchEvent(disallow)
+            ancestor = ancestor.parent
+        }
+    }
 
     private fun notifyUserInteraction() {
         if (!touchActive || !interactionNotified) {
@@ -361,7 +371,7 @@ internal class AdaptiveNavigationRail(
         pointerId = MotionEvent.INVALID_POINTER_ID
         pendingScrubPage = null
         offsetVelocityX = 0f; offsetVelocityY = 0f
-        parent?.requestDisallowInterceptTouchEvent(false)
+        requestAncestorsDisallowIntercept(false)
         animatePress(0f)
         reboundTo(pagerPosition)
     }
@@ -512,7 +522,7 @@ internal class AdaptiveNavigationRail(
         press = 0f; pressVelocity = 0f
         offsetX = 0f; offsetY = 0f; offsetVelocityX = 0f; offsetVelocityY = 0f
         displayedPosition = pagerPosition
-        parent?.requestDisallowInterceptTouchEvent(false)
+        requestAncestorsDisallowIntercept(false)
         applyVisuals()
         glow.resetGestureState()
     }

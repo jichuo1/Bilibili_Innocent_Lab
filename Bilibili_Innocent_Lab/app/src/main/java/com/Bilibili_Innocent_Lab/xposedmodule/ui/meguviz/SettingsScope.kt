@@ -282,7 +282,7 @@ internal fun LinearSettingsScope.summaryRow(
     return view
 }
 
-/** 声明式分段滑动选择器行（可选标题、弹性防冲突 scrub bar 与下方档位说明）。 */
+/** 声明式分段滑动选择器行（可选标题、协作弹性防抢占 scrub bar 与下方档位说明）。 */
 internal fun LinearSettingsScope.segmentScrubRow(
     key: String,
     label: CharSequence? = null,
@@ -306,7 +306,10 @@ internal fun LinearSettingsScope.segmentScrubRow(
         }
     }
     val bar = logSegmentScrubBar(key = key, lparams = params(widthMatchParent = true)) {
-        tag = ElasticInteractionController.EXCLUDED_TAG
+        tag = ElasticInteractionController.COOPERATIVE_TAG
+        onVisualMovement = { changed ->
+            (context as? SkinnedActivity)?.notifyPreparedSkinSurfaceTransformChanged(changed)
+        }
         init()
     }
     if (!description.isNullOrEmpty()) {

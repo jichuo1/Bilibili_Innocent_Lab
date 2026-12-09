@@ -14,7 +14,7 @@ import org.junit.Test
 /**
  * 宿主侧弹性交互装配与排除边界护栏：
  * - 可展开标题与「模块已激活」整卡参与全局长按弹性，并保持自绘圆角涟漪轮廓；
- * - 只有角标（不独占图标手势）与 scrub 条（自管触摸）保留 `EXCLUDED_TAG`；
+ * - 只有角标（不独占图标手势）保留 `EXCLUDED_TAG`；卡片内的分段 scrub 条采用 LCE 1.6.5 `COOPERATIVE_TAG` 协作弹性并接入逐帧 `onVisualMovement`；
  * - `SkinnedActivity` 为主窗口与弹窗控制器统一设置 `PARENT_BOUNDS` 行程策略。
  */
 class ElasticInteractionWiringContractTest {
@@ -96,13 +96,16 @@ class ElasticInteractionWiringContractTest {
         val mainPage = SettingsUiSource.settingsPage()
         val scope = SourceContract.read("ui/meguviz/SettingsScope.kt")
         assertEquals(1, mainPage.split("EXCLUDED_TAG").size - 1)
-        assertEquals(1, scope.split("EXCLUDED_TAG").size - 1)
+        assertEquals(0, scope.split("EXCLUDED_TAG").size - 1)
+        assertEquals(1, scope.split("COOPERATIVE_TAG").size - 1)
 
         val badge = mainPage.after("githubUpdateBadge = this").before("visibility = View.INVISIBLE")
         assertTrue(badge.contains("ElasticInteractionController.EXCLUDED_TAG"))
 
         val scrub = KotlinSourceScanner.functions(scope, "segmentScrubRow").single()
-        assertTrue(scrub.contains("ElasticInteractionController.EXCLUDED_TAG"))
+        assertTrue(scrub.contains("ElasticInteractionController.COOPERATIVE_TAG"))
+        assertTrue(scrub.contains("onVisualMovement = {"))
+        assertTrue(scrub.contains("notifyPreparedSkinSurfaceTransformChanged("))
 
         val host = SourceContract.read("ui/skin/activity/SkinnedActivity.kt")
         assertEquals(
@@ -262,7 +265,16 @@ class ElasticInteractionWiringContractTest {
         assertTrue("Plugin install preview notice banners must support passive elastic drag and glow", previewNotice.contains("enablePassiveElasticCard(this, 12f)"))
 
         val permCenter = SourceContract.read("plugin/ui/PluginPermissionCenter.kt")
-        assertTrue("Permission center overview must use LumenSlidingSelection", permCenter.contains("createSkinSlidingSelection("))
+        assertTrue("Permission center overview must use LCE 1.6.5 LumenInlinePager", permCenter.contains("LumenInlinePager(activity)"))
+        assertTrue("Permission center overview must use LumenSegmentScrubBar", permCenter.contains("LumenSegmentScrubBar(activity, null)"))
+        assertTrue("Permission center scrub bar must use cooperative elastic tag", permCenter.contains("ElasticInteractionController.COOPERATIVE_TAG"))
+        assertTrue("Permission center scrub bar must wire continuous scrub into inline pager",
+            permCenter.contains("inlinePager.beginScrub()") &&
+                permCenter.contains("inlinePager.scrubTo(") &&
+                permCenter.contains("inlinePager.endScrub("))
+        assertTrue("Permission center scrub bar must wire transform-only visual movement",
+            permCenter.contains("onVisualMovement = { host.notifyPreparedSkinSurfaceTransformChanged(it) }"))
+        assertTrue("Permission center inline pages must use LumenPageScrollView", permCenter.contains("LumenPageScrollView(activity"))
         val permNotice = KotlinSourceScanner.functions(permCenter, "addNoticeBanner").single()
         assertTrue("Permission center notice banners must support passive elastic drag and glow", permNotice.contains("enablePassiveElasticCard(this, 12f)"))
 
@@ -270,6 +282,12 @@ class ElasticInteractionWiringContractTest {
         assertTrue("Group reorder must use LumenReorderCallback", groupPage.contains("LumenReorderCallback("))
         assertTrue("Group reorder must wire ReorderDepthMotion into LumenReorderCallback", groupPage.contains("ReorderDepthMotion()"))
         assertTrue("Group reorder must implement ReorderMotion hooks", groupPage.contains("object : ReorderMotion"))
+        assertEquals(
+            "Group reorder must wire transform-only onVisualMovement on both ReorderDepthMotion and LumenReorderCallback",
+            2,
+            Regex(Regex.escape("onVisualMovement = { host.notifyPreparedSkinSurfaceTransformChanged(it) }")).findAll(groupPage).count()
+        )
+        assertTrue("Group reorder must dispose LumenReorderCallback in close()", groupPage.contains("reorder.dispose()"))
         assertTrue("Group reorder must cancel depth motion on recycled holders", groupPage.contains("reorderMotion.cancel(holder.itemView)"))
         assertTrue("Group reorder handle must support direct drag start", groupPage.contains("dragHelper.startDrag(this)"))
         assertTrue("Group reorder must fold own members for smooth neighbor yielding", groupPage.contains("foldMembersUnder("))
@@ -277,9 +295,16 @@ class ElasticInteractionWiringContractTest {
         assertTrue("Group page ungrouped header must support passive elastic drag and glow", groupPage.contains("enablePassiveElasticCard(rowView, radius)"))
 
         val favoritesDialog = SourceContract.read("ui/activity/SettingsFavoritesDialogs.kt")
+        assertTrue("Favorites reorder must use LumenReorderCallback", favoritesDialog.contains("LumenReorderCallback("))
         assertTrue("Favorites reorder must use ReorderDepthMotion", favoritesDialog.contains("ReorderDepthMotion()"))
-        assertTrue("Favorites reorder must lift with LumenReorderCallback.liftScale", favoritesDialog.contains("LumenReorderCallback.liftScale("))
-        assertTrue("Favorites reorder must trigger drop recoil on clearView", favoritesDialog.contains("reorderMotion.drop(viewHolder.itemView)"))
+        assertTrue("Favorites reorder must implement ReorderMotion hooks", favoritesDialog.contains("object : ReorderMotion"))
+        assertEquals(
+            "Favorites reorder must wire transform-only onVisualMovement on both ReorderDepthMotion and LumenReorderCallback",
+            2,
+            Regex(Regex.escape("onVisualMovement = { notifyPreparedSkinSurfaceTransformChanged(it) }")).findAll(favoritesDialog).count()
+        )
+        assertTrue("Favorites reorder must trigger drop recoil via ReorderMotion", favoritesDialog.contains("reorderMotion.drop(view)"))
+        assertTrue("Favorites reorder must dispose LumenReorderCallback on detach", favoritesDialog.contains("reorder.dispose()"))
         assertTrue("Favorites reorder must cancel depth motion on recycled holders", favoritesDialog.contains("onRecycleRow(holder.itemView)"))
 
         assertTrue("ModalPresenter must wire LumenRecoil for anchored and bubble return landings", modalPresenter.contains("LumenRecoil.start("))

@@ -1,6 +1,8 @@
 # 凝光稳定版接入
 
-默认使用 [LumenCoacervationEngine 1.6.2](https://repo.maven.apache.org/maven2/io/github/jichuo1/lumen-engine/1.6.2/)，`lumen-engine` 与 `lumen-motion` 在 `gradle/libs.versions.toml` 中共用同一个版本。普通构建直接从 Maven Central 解析官方产物（坐标 `io.github.jichuo1:lumen-engine`、`io.github.jichuo1:lumen-motion`；1.5.6 及更早版本在 JitPack 的 `com.github.jichuo1.LumenCoacervationEngine` 下），不下载源码归档，也不修改依赖缓存。
+默认使用 [LumenCoacervationEngine 1.6.5](https://repo.maven.apache.org/maven2/io/github/jichuo1/lumen-engine/1.6.5/)，`lumen-engine`、`lumen-motion` 与 `lumen-controls` 在 `gradle/libs.versions.toml` 中共用同一个版本。普通构建直接从 Maven Central 解析官方产物（坐标 `io.github.jichuo1:lumen-engine`、`io.github.jichuo1:lumen-motion`、`io.github.jichuo1:lumen-controls`；1.5.6 及更早版本在 JitPack 的 `com.github.jichuo1.LumenCoacervationEngine` 下），不下载源码归档，也不修改依赖缓存。
+
+1.6.5 新增表面自身变换刷新（`LumenActivityDelegate.notifySurfaceTransformChanged`）、页面内联横向分页器（`LumenInlinePager`）、分段条连续拖动与落位方向弹动（`LumenSegmentScrubBar`）、全局长按弹性协作模式（`ElasticInteractionController.COOPERATIVE_TAG`）、拖拽排序逐帧刷新钩子（`LumenReorderCallback.onVisualMovement` / `ReorderDepthMotion.onVisualMovement` 与 `dispose()`）及手风琴景深抽牌与按长度自适应节奏；模块已在基类弹性/选中框、主导航栏、日志分段条、插件权限中心总览与分组/常用排序中接入。
 
 1.6.2 的 `ensureSource` 负责页面顶栏与图文栏表面的幂等更新、背景归属和重绑，BIL 仍登记当前绑定以便按页面释放。回复脉络面板初始化时用 `withTint` 同步实时与回退着色，设置控件前景用 `LumenViewportForeground` 处理滚动补偿。新版 AAR 面向 compileSdk 37 消费者，并包含引擎内部的采样、着色器复用和内存回收改进。
 

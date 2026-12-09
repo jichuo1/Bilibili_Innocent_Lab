@@ -65,7 +65,8 @@ internal class SettingsHomePresenter(
     private val skinContentSource: (View) -> Unit,
     private val navigationChanged: () -> Unit,
     private val navigationTouched: () -> Unit,
-    private val prewarmSession: () -> UiSession? = { null }
+    private val prewarmSession: () -> UiSession? = { null },
+    private val skinSurfaceTransformChanged: (View) -> Unit = { skinPositionChanged() }
 ) : SettingsFavoritesRepository.Observer {
     internal data class Entry(val id: String, val title: String)
 
@@ -277,7 +278,8 @@ internal class SettingsHomePresenter(
                 NavigationBarSurface.SELECTION -> activity.skinChromeOverlayBackground(activity.monetColors.surface, radius, selected = true)
             }
         }
-        val dock = LumenNavigationBar(
+        lateinit var dock: LumenNavigationBar
+        dock = LumenNavigationBar(
             context = activity,
             titles = titleIds.map(activity::getString),
             icons = navIcons,
@@ -285,7 +287,7 @@ internal class SettingsHomePresenter(
             backgroundFactory = navBackgroundFactory,
             onSelect = { pager.selectPage(it) },
             onUserInteraction = ::userNavigated,
-            onVisualMovement = skinPositionChanged
+            onVisualMovement = { skinSurfaceTransformChanged(dock) }
         )
         navigation = dock
         dock.tag = ElasticInteractionController.EXCLUDED_TAG
@@ -346,7 +348,8 @@ internal class SettingsHomePresenter(
                 companions = icons, thickenHost = false, onForeground = toolbarForeground(icons)
             )
         }
-        val rail = AdaptiveNavigationRail(
+        lateinit var rail: AdaptiveNavigationRail
+        rail = AdaptiveNavigationRail(
             context = activity,
             titles = titleIds.map(activity::getString),
             icons = navIcons,
@@ -354,7 +357,7 @@ internal class SettingsHomePresenter(
             backgroundFactory = navBackgroundFactory,
             onSelect = { pager.selectPage(it) },
             onUserInteraction = ::userNavigated,
-            onVisualMovement = skinPositionChanged
+            onVisualMovement = { skinSurfaceTransformChanged(rail) }
         ).apply {
             isVisible = false
             isEnabled = false

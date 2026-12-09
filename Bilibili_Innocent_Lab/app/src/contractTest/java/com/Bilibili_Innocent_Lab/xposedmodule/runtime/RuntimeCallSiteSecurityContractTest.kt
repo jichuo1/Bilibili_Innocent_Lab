@@ -94,7 +94,7 @@ class RuntimeCallSiteSecurityContractTest {
         assertFalse(app.contains("itgsa.intent.action"))
 
         val session = LceMotionSource.engine("core/runtime/ActivitySkinSession.kt")
-        assertTrue(session.contains("LumenMemoryPressureHub::addListener"))
+        assertTrue(session.contains("LumenMemoryPressureHub.addListener("))
         assertTrue(session.contains("removeListener(this)"))
         assertTrue(session.contains("onReleaseGraphics"))
         assertTrue(session.contains("onLowMemory()"))

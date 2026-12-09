@@ -1,7 +1,10 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.plugin.ui
 
 import android.content.res.ColorStateList
+import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.text.TextUtils
 import android.view.Gravity
@@ -21,8 +24,12 @@ import androidx.core.widget.NestedScrollView
 import com.Bilibili_Innocent_Lab.xposedmodule.R
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.DiagnosticStatusPalette
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.DiagnosticStatusTone
+import com.Bilibili_Innocent_Lab.xposedmodule.ui.interaction.ElasticInteractionController
 import com.bilab.plugin.api.model.PluginPermission
-import com.lumen.coacervation.engine.widget.LumenSlidingSelection
+import com.lumen.coacervation.engine.motion.pager.LumenInlinePager
+import com.lumen.coacervation.engine.motion.pager.LumenPageScrollView
+import com.lumen.coacervation.engine.widget.LumenSegmentScrubBar
+import com.lumen.coacervation.engine.widget.NavigationBarColors
 import io.github.jichuo1.meguviz.android.extensions.isUiInNightMode
 import io.github.jichuo1.meguviz.drawable.android.RecipeDrawable
 import io.github.jichuo1.meguviz.drawable.model.DrawingRecipe
@@ -49,11 +56,20 @@ internal class PluginPermissionCenter(
     private val activity = host.activity
     private var byPlugin = savedState?.getBoolean(KEY_BY_PLUGIN) == true
     private var pendingScrollY = savedState?.getInt(KEY_SCROLL_Y, 0)?.coerceAtLeast(0) ?: 0
+    private var pendingTypeScrollY = savedState?.getInt(
+        KEY_SCROLL_Y_TYPE,
+        if (!byPlugin) pendingScrollY else 0
+    )?.coerceAtLeast(0) ?: 0
+    private var pendingPluginScrollY = savedState?.getInt(
+        KEY_SCROLL_Y_PLUGIN,
+        if (byPlugin) pendingScrollY else 0
+    )?.coerceAtLeast(0) ?: 0
     private var items: List<PluginPermissionItem>? = null
     private var loadFailed = false
     private var changing = false
     private var request = 0L
     private var closed = false
+    private var settledByScrub = false
     private var loadingSpinnerRunnable: Runnable? = null
 
     private val page = LinearLayout(activity).apply {
@@ -68,11 +84,29 @@ internal class PluginPermissionCenter(
         addView(page, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     }
 
-    private var overviewSegmented: LumenSlidingSelection? = null
-    private var overviewListHost: LinearLayout? = null
+    private var overviewShell: LinearLayout? = null
+    private var overviewStatusHost: LinearLayout? = null
+    private var overviewHeader: LinearLayout? = null
+    private var overviewScrubBar: LumenSegmentScrubBar? = null
+    private var overviewPager: LumenInlinePager? = null
+    private var byPermissionScroll: LumenPageScrollView? = null
+    private var byPluginScroll: LumenPageScrollView? = null
+    private var byPermissionList: LinearLayout? = null
+    private var byPluginList: LinearLayout? = null
+
+    val scrollTargets: List<View>
+        get() = if (route is Route.Overview) {
+            listOfNotNull(byPermissionScroll, byPluginScroll)
+        } else {
+            listOf(scrollTarget)
+        }
 
     init {
-        content.addView(scrollTarget, LinearLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        if (route is Route.Overview) {
+            installOverviewShell(content)
+        } else {
+            content.addView(scrollTarget, LinearLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        }
         PluginManagementDialogController.peekPermissionCenterItems()
             ?.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.displayName })
             ?.let { warm ->
@@ -122,24 +156,205 @@ internal class PluginPermissionCenter(
 
     fun close() {
         cancelLoadingSpinner()
-        overviewSegmented = null
-        overviewListHost = null
+        byPermissionScroll?.onScrollPositionChanged = null
+        byPluginScroll?.onScrollPositionChanged = null
+        overviewScrubBar?.apply {
+            onVisualMovement = null
+            onScrubStart = null
+            onScrub = null
+            onScrubEnd = null
+        }
+        overviewPager?.apply {
+            onPageSelected = {}
+            onPositionChanged = {}
+        }
+        overviewShell = null
+        overviewStatusHost = null
+        overviewHeader = null
+        overviewScrubBar = null
+        overviewPager = null
+        byPermissionScroll = null
+        byPluginScroll = null
+        byPermissionList = null
+        byPluginList = null
         closed = true
         request++
     }
 
     fun saveState(): Bundle = Bundle().apply {
         putBoolean(KEY_BY_PLUGIN, byPlugin)
-        putInt(KEY_SCROLL_Y, scrollTarget.scrollY.coerceAtLeast(0))
+        if (route is Route.Overview) {
+            val typeY = byPermissionScroll?.scrollY?.coerceAtLeast(0) ?: 0
+            val pluginY = byPluginScroll?.scrollY?.coerceAtLeast(0) ?: 0
+            putInt(KEY_SCROLL_Y_TYPE, typeY)
+            putInt(KEY_SCROLL_Y_PLUGIN, pluginY)
+            putInt(KEY_SCROLL_Y, if (byPlugin) pluginY else typeY)
+        } else {
+            putInt(KEY_SCROLL_Y, scrollTarget.scrollY.coerceAtLeast(0))
+        }
     }
 
     private fun applyPendingScrollRestore() {
+        if (route is Route.Overview) {
+            val typeY = pendingTypeScrollY
+            val pluginY = pendingPluginScrollY
+            pendingTypeScrollY = 0
+            pendingPluginScrollY = 0
+            pendingScrollY = 0
+            if (typeY > 0) {
+                byPermissionScroll?.let { scroll ->
+                    scroll.post { if (!closed) scroll.scrollTo(0, typeY) }
+                }
+            }
+            if (pluginY > 0) {
+                byPluginScroll?.let { scroll ->
+                    scroll.post { if (!closed) scroll.scrollTo(0, pluginY) }
+                }
+            }
+            return
+        }
         val restoreY = pendingScrollY
         if (restoreY <= 0) return
         pendingScrollY = 0
         scrollTarget.post {
             if (!closed) scrollTarget.scrollTo(0, restoreY)
         }
+    }
+
+    private fun installOverviewShell(content: LinearLayout) {
+        val shell = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+        }
+        val statusHost = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+            visibility = View.GONE
+        }
+        val header = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+            visibility = View.GONE
+            addView(summaryTextView(activity.getString(R.string.plugin_permission_center_summary)), matchWrap(dp(4)))
+        }
+
+        val permissionList = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+            setPadding(0, dp(4), 0, dp(4))
+        }
+        val pluginList = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+            setPadding(0, dp(4), 0, dp(4))
+        }
+        val permissionScroll = createInlinePageScroll(permissionList)
+        val pluginScroll = createInlinePageScroll(pluginList)
+
+        val inlinePager = LumenInlinePager(activity).apply {
+            clipChildren = false
+            clipToPadding = false
+            visibility = View.GONE
+            addView(permissionScroll, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            addView(pluginScroll, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        }
+
+        val scrubBar = LumenSegmentScrubBar(activity, null).apply {
+            tag = ElasticInteractionController.COOPERATIVE_TAG
+            onVisualMovement = { host.notifyPreparedSkinSurfaceTransformChanged(it) }
+            onScrubStart = { inlinePager.beginScrub() }
+            onScrub = LumenSegmentScrubBar.OnScrubListener { inlinePager.scrubTo(it) }
+            onScrubEnd = { _, velocity ->
+                settledByScrub = true
+                inlinePager.endScrub(velocity)
+                post { settledByScrub = false }
+            }
+            configure(
+                labels = listOf(
+                    activity.getString(R.string.plugin_permission_browse_type),
+                    activity.getString(R.string.plugin_permission_browse_plugin)
+                ),
+                colors = NavigationBarColors(
+                    text = activity.getColor(R.color.colorTextGray),
+                    selectedText = host.monetColors.primary,
+                    highlight = host.monetColors.primary
+                ),
+                thumbBackground = selectionThumbBackground(12f),
+                trackBackground = GradientDrawable().apply {
+                    cornerRadius = dp(12).toFloat()
+                    setColor(Color.TRANSPARENT)
+                },
+                selectedIndex = if (byPlugin) 1 else 0
+            ) { index ->
+                if (settledByScrub) {
+                    settledByScrub = false
+                } else {
+                    inlinePager.selectPage(index)
+                }
+            }
+        }
+        inlinePager.onPageSelected = { index ->
+            byPlugin = index == 1
+            scrubBar.setSelectedIndex(index)
+        }
+        inlinePager.onPositionChanged = {
+            host.notifyPreparedSkinPositionChanged()
+        }
+        inlinePager.selectPage(if (byPlugin) 1 else 0, animate = false)
+
+        val tabBar = FrameLayout(activity).apply {
+            clipChildren = false
+            clipToPadding = false
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            background = host.skinCardBackground(host.monetColors.surfaceVariant, 16f)
+            addView(scrubBar, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }
+        header.addView(tabBar, matchWrap(dp(12)))
+
+        shell.addView(statusHost, matchWrap())
+        shell.addView(header, matchWrap())
+        shell.addView(inlinePager, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f).apply { topMargin = dp(4) })
+        content.addView(shell, LinearLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+
+        overviewShell = shell
+        overviewStatusHost = statusHost
+        overviewHeader = header
+        overviewScrubBar = scrubBar
+        overviewPager = inlinePager
+        byPermissionScroll = permissionScroll
+        byPluginScroll = pluginScroll
+        byPermissionList = permissionList
+        byPluginList = pluginList
+    }
+
+    private fun createInlinePageScroll(body: LinearLayout): LumenPageScrollView =
+        LumenPageScrollView(activity, {}, {}).apply {
+            isFillViewport = true
+            isVerticalFadingEdgeEnabled = false
+            clipChildren = false
+            clipToPadding = false
+            onScrollPositionChanged = { host.notifyPreparedSkinScrollPositionChanged(it) }
+            addView(body, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }
+
+    private fun selectionThumbBackground(radiusDp: Float): Drawable {
+        val sample = View(activity).also { host.skinSelectionControl(it, radiusDp, selected = true) }
+        return sample.background ?: GradientDrawable().apply {
+            cornerRadius = radiusDp * activity.resources.displayMetrics.density
+            setColor(ColorUtils.setAlphaComponent(host.monetColors.primary, 0x26))
+        }
+    }
+
+    private fun summaryTextView(value: String): TextView = TextView(activity).apply {
+        text = value
+        textSize = 13f
+        alpha = 0.78f
+        setTextColor(activity.getColor(R.color.colorTextDark))
     }
 
     private fun render() {
@@ -152,22 +367,14 @@ internal class PluginPermissionCenter(
             is Route.Category -> permissionLabel(route.permission)
             is Route.PluginDetail -> selectedPlugin?.displayName ?: route.pluginId
         }
-        ViewCompat.setAccessibilityPaneTitle(page, pageTitle)
+        ViewCompat.setAccessibilityPaneTitle(if (route is Route.Overview) overviewShell ?: page else page, pageTitle)
         if (selectedPlugin != null) onTitleResolved(selectedPlugin.displayName)
 
-        val isOverviewReady = route is Route.Overview && !loadFailed && snapshot != null
-        if (isOverviewReady && overviewSegmented != null && overviewListHost?.parent === page) {
-            // Preserve the LumenSlidingSelection pill across tab toggles so its sliding indicator animates smoothly.
-            val targetIdx = if (byPlugin) 1 else 0
-            overviewSegmented?.let { seg -> if (seg.selectedIndex != targetIdx) seg.select(targetIdx, animate = true) }
-            populateOverviewList(requireNotNull(overviewListHost), snapshot)
-            host.stylePreparedSkinControls(requireNotNull(overviewListHost))
-            host.notifyPreparedSkinPositionChanged()
+        if (route is Route.Overview) {
+            renderOverviewState(snapshot)
             return
         }
 
-        overviewSegmented = null
-        overviewListHost = null
         page.removeAllViews()
         when {
             loadFailed -> {
@@ -180,7 +387,6 @@ internal class PluginPermissionCenter(
                     topMargin = dp(24)
                 })
             }
-            route is Route.Overview -> renderOverview(snapshot)
             route is Route.Category -> renderPermission(route.permission, snapshot)
             route is Route.PluginDetail -> {
                 if (selectedPlugin != null) {
@@ -194,91 +400,76 @@ internal class PluginPermissionCenter(
         host.notifyPreparedSkinPositionChanged()
     }
 
-    private fun renderOverview(snapshot: List<PluginPermissionItem>) {
-        addText(activity.getString(R.string.plugin_permission_center_summary))
+    private fun renderOverviewState(snapshot: List<PluginPermissionItem>?) {
+        val statusHost = overviewStatusHost ?: return
+        val header = overviewHeader ?: return
+        val pager = overviewPager ?: return
+        val permissionList = byPermissionList ?: return
+        val pluginList = byPluginList ?: return
 
-        val normalColor = activity.getColor(R.color.colorTextGray)
-        val selectedColor = host.monetColors.primary
-        val segmented = host.createSkinSlidingSelection(12f).apply {
-            clipChildren = false
-            clipToPadding = false
-            options.orientation = LinearLayout.HORIZONTAL
-            options.clipChildren = false
-            options.clipToPadding = false
-            listOf(R.string.plugin_permission_browse_type, R.string.plugin_permission_browse_plugin)
-                .forEachIndexed { index, label ->
-                    val option = TextView(activity).apply {
-                        text = activity.getString(label)
-                        textSize = 13.5f
-                        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-                        gravity = Gravity.CENTER
-                        minimumHeight = dp(42)
-                        setPadding(dp(12), dp(8), dp(12), dp(8))
-                        background = activity.skinSelfRippleBackground(12f)
-                        isClickable = true
-                        isFocusable = true
-                    }
-                    addOption(
-                        option,
-                        LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply {
-                            if (index > 0) marginStart = dp(4)
-                        }
-                    )
-                }
-            setOnHighlightListener { index, weight ->
-                val option = options.getChildAt(index) as? TextView
-                option?.setTextColor(ColorUtils.blendARGB(normalColor, selectedColor, weight))
+        statusHost.removeAllViews()
+        when {
+            loadFailed -> {
+                header.visibility = View.GONE
+                pager.visibility = View.GONE
+                statusHost.visibility = View.VISIBLE
+                addNoticeBanner(statusHost, activity.getString(R.string.plugin_permission_load_failed), DiagnosticStatusTone.ATTENTION)
+                statusHost.addView(
+                    action(activity.getString(R.string.plugin_permission_retry), filled = false) { refresh() }
+                        .apply { isEnabled = !changing },
+                    matchWrap(dp(12))
+                )
+                host.stylePreparedSkinControls(statusHost)
             }
-            select(if (byPlugin) 1 else 0, animate = false)
-            onSelect = { index ->
-                val selectPlugin = index == 1
-                if (byPlugin != selectPlugin) {
-                    byPlugin = selectPlugin
-                    render()
+            snapshot == null -> {
+                header.visibility = View.GONE
+                pager.visibility = View.GONE
+                statusHost.visibility = View.VISIBLE
+                statusHost.addView(ProgressBar(activity), LinearLayout.LayoutParams(dp(36), dp(36)).apply {
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    topMargin = dp(24)
+                })
+            }
+            else -> {
+                statusHost.visibility = View.GONE
+                header.visibility = View.VISIBLE
+                pager.visibility = View.VISIBLE
+                val targetIndex = if (byPlugin) 1 else 0
+                if (pager.selectedPage != targetIndex) {
+                    pager.selectPage(targetIndex, animate = false)
+                    overviewScrubBar?.setSelectedIndex(targetIndex, animate = false)
                 }
+                populatePermissionList(permissionList, snapshot)
+                populatePluginList(pluginList, snapshot)
+                host.stylePreparedSkinControls(permissionList)
+                host.stylePreparedSkinControls(pluginList)
             }
         }
-        val tabBar = FrameLayout(activity).apply {
-            clipChildren = false
-            clipToPadding = false
-            setPadding(dp(4), dp(4), dp(4), dp(4))
-            background = host.skinCardBackground(host.monetColors.surfaceVariant, 16f)
-            addView(segmented, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        }
-        overviewSegmented = segmented
-        page.addView(tabBar, matchWrap(dp(12)))
-
-        val listHost = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            clipChildren = false
-            clipToPadding = false
-        }
-        overviewListHost = listHost
-        page.addView(listHost, matchWrap(dp(4)))
-        populateOverviewList(listHost, snapshot)
+        host.notifyPreparedSkinPositionChanged()
     }
 
-    private fun populateOverviewList(container: LinearLayout, snapshot: List<PluginPermissionItem>) {
+    private fun populatePermissionList(container: LinearLayout, snapshot: List<PluginPermissionItem>) {
         container.removeAllViews()
-        if (byPlugin) {
-            if (snapshot.isEmpty()) {
-                addNoticeBanner(container, activity.getString(R.string.plugin_permission_no_plugins), DiagnosticStatusTone.INFO)
-            }
-            snapshot.forEach { addPluginRow(container, it) }
-        } else {
-            PluginPermission.entries.forEach { type ->
-                val requested = snapshot.filter { type in it.state.requestedPermissions }
-                val granted = requested.count { type in it.state.grantedPermissions }
-                addRow(
-                    container = container,
-                    title = permissionLabel(type),
-                    detail = activity.getString(R.string.plugin_permission_type_count, granted, requested.size)
-                ) { row ->
-                    val titleView = row.findViewById<TextView>(R.id.plugin_nav_row_title) ?: return@addRow
-                    onOpenPermission(type, row, titleView)
-                }
+        PluginPermission.entries.forEach { type ->
+            val requested = snapshot.filter { type in it.state.requestedPermissions }
+            val granted = requested.count { type in it.state.grantedPermissions }
+            addRow(
+                container = container,
+                title = permissionLabel(type),
+                detail = activity.getString(R.string.plugin_permission_type_count, granted, requested.size)
+            ) { row ->
+                val titleView = row.findViewById<TextView>(R.id.plugin_nav_row_title) ?: return@addRow
+                onOpenPermission(type, row, titleView)
             }
         }
+    }
+
+    private fun populatePluginList(container: LinearLayout, snapshot: List<PluginPermissionItem>) {
+        container.removeAllViews()
+        if (snapshot.isEmpty()) {
+            addNoticeBanner(container, activity.getString(R.string.plugin_permission_no_plugins), DiagnosticStatusTone.INFO)
+        }
+        snapshot.forEach { addPluginRow(container, it) }
     }
 
     private fun renderPermission(type: PluginPermission, snapshot: List<PluginPermissionItem>) {
@@ -532,6 +723,8 @@ internal class PluginPermissionCenter(
     companion object {
         private const val KEY_BY_PLUGIN = "by_plugin"
         private const val KEY_SCROLL_Y = "scroll_y"
+        private const val KEY_SCROLL_Y_TYPE = "scroll_y_type"
+        private const val KEY_SCROLL_Y_PLUGIN = "scroll_y_plugin"
 
         fun entry(host: PluginModalHost, open: (View) -> Unit): View = pluginManagerNavigationRow(
             host = host,

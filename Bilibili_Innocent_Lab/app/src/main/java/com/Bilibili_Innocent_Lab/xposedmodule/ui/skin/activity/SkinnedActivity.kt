@@ -159,7 +159,7 @@ abstract class SkinnedActivity : AppCompatActivity() {
             val root = window.decorView
             val controller = ElasticInteractionController(
                 root = root,
-                notifyPositionChanged = { notifyPreparedSkinPositionChanged() },
+                notifyPositionChanged = { changedView -> notifyPreparedSkinSurfaceTransformChanged(changedView) },
                 highlightColor = monetColors.primary
             )
             controller.travelPolicy = com.lumen.coacervation.engine.interaction.ElasticTravelPolicy.PARENT_BOUNDS
@@ -205,7 +205,7 @@ abstract class SkinnedActivity : AppCompatActivity() {
         val root = targetWindow.decorView
         val controller = ElasticInteractionController(
             root = root,
-            notifyPositionChanged = { notifyPreparedSkinPositionChanged() },
+            notifyPositionChanged = { changedView -> notifyPreparedSkinSurfaceTransformChanged(changedView) },
             highlightColor = monetColors.primary
         )
         controller.travelPolicy = com.lumen.coacervation.engine.interaction.ElasticTravelPolicy.PARENT_BOUNDS
@@ -346,11 +346,13 @@ abstract class SkinnedActivity : AppCompatActivity() {
 
     internal fun createPreparedSlidingSelection(radiusDp: Float = 14f): LumenSlidingSelection {
         val appearance = View(this).also { skinSelectionControl(it, radiusDp, selected = true) }
-        return LumenSlidingSelection(
+        lateinit var selection: LumenSlidingSelection
+        selection = LumenSlidingSelection(
             this,
             appearance.background ?: android.graphics.Color.TRANSPARENT.toDrawable(),
-            notifyPositionChanged = { notifyPreparedSkinPositionChanged() }
+            notifyPositionChanged = { notifyPreparedSkinSurfaceTransformChanged(selection) }
         ).apply { indicator.foreground = appearance.foreground }
+        return selection
     }
 
     internal fun configurePreparedSkinSlider(
@@ -404,9 +406,18 @@ abstract class SkinnedActivity : AppCompatActivity() {
     @MainThread
     protected fun notifyPreparedSkinPositionChanged() = lumen.notifyPositionChanged()
 
+    /** 仅表面自身发生变换（弹性拖拽、滑块/选中框滑行、拖拽排序行移动），下方内容未滑动。 */
+    @MainThread
+    internal fun notifyPreparedSkinSurfaceTransformChanged(changedView: View) =
+        lumen.notifySurfaceTransformChanged(changedView)
+
     @MainThread
     protected fun notifyPreparedSkinScrollPositionChanged(scrollHost: View) =
         lumen.notifyScrollPositionChanged(scrollHost)
+
+    @MainThread
+    internal fun notifyPreparedSkinScrollPositionChangedFromHost(scrollHost: View) =
+        notifyPreparedSkinScrollPositionChanged(scrollHost)
 
     @MainThread
     protected fun bindPreparedSkinScrollHost(scrollHost: View) {

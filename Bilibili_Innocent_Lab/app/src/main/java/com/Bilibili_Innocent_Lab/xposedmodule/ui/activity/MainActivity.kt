@@ -2120,10 +2120,12 @@ class MainActivity : SkinnedActivity() {
     internal fun createSkinSlidingSelection(radiusDp: Float = 14f):
         com.lumen.coacervation.engine.widget.LumenSlidingSelection {
         val appearance = createSelectionIndicator(radiusDp)
-        return com.lumen.coacervation.engine.widget.LumenSlidingSelection(
+        lateinit var selection: com.lumen.coacervation.engine.widget.LumenSlidingSelection
+        selection = com.lumen.coacervation.engine.widget.LumenSlidingSelection(
             this, appearance.background ?: android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT),
-            notifyPositionChanged = { notifyPreparedSkinPositionChanged() }
+            notifyPositionChanged = { notifyPreparedSkinSurfaceTransformChanged(selection) }
         ).apply { indicator.foreground = appearance.foreground }
+        return selection
     }
 
     internal fun createGitHubMenuRow(
@@ -4778,7 +4780,8 @@ class MainActivity : SkinnedActivity() {
             navigationTouched = {
                 if (settingsRevealRequest.isActive) cancelSettingsReveal()
             },
-            prewarmSession = { meguvizSession }
+            prewarmSession = { meguvizSession },
+            skinSurfaceTransformChanged = { notifyPreparedSkinSurfaceTransformChanged(it) }
         ).also {
             it.install()
             settingsSearchRoot = it.searchRoots.firstOrNull()

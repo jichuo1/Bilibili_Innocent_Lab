@@ -9,13 +9,13 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import com.lumen.coacervation.engine.controls.LumenReorderCallback
+import com.lumen.coacervation.engine.controls.ReorderMotion
 import com.lumen.coacervation.engine.motion.reorder.ReorderDepthMotion
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.view.HapticFeedbackConstants
 import androidx.recyclerview.widget.DefaultItemAnimator
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.ItemTouchHelper
@@ -25,12 +25,6 @@ import androidx.recyclerview.widget.SimpleItemAnimator
 import com.Bilibili_Innocent_Lab.xposedmodule.R
 import io.github.jichuo1.meguviz.android.extensions.textColor
 import io.github.jichuo1.meguviz.android.extensions.textToString
-import kotlin.math.hypot
-
-/** 拖拽落位滑行：最短 220ms，随距离每像素 +0.16ms，封顶 420ms。 */
-private const val DROP_SETTLE_MIN_MS = 220L
-private const val DROP_SETTLE_PER_PX_MS = 0.16f
-private const val DROP_SETTLE_MAX_MS = 420L
 
 /** Edits arrangement only. Entries come from pure metadata even before their pages are created. */
 internal fun MainActivity.showSettingsFavoritesDialog(anchor: View? = null) {
@@ -120,10 +114,12 @@ internal fun MainActivity.showSettingsFavoritesDialog(anchor: View? = null) {
         render()
     }
     // 勾选移动与排序动画由 RecyclerView 的 DefaultItemAnimator 承担（原生支持打断重定向）。
-    // 排序改成长按拖拽：ItemTouchHelper 驱动被拖行之外的条目逐级补位，抬起时只落库一次
-    // Move；搜索过滤下语义不直观，直接禁用拖拽。
+    // 排序改成长按拖拽：LumenReorderCallback + ReorderDepthMotion 驱动拾起海拔、逐帧表面刷新与落地回弹，
+    // 抬起时只落库一次 Move；搜索过滤下语义不直观，直接禁用拖拽。
     var draggedId: String? = null
-    val reorderMotion = ReorderDepthMotion()
+    val reorderMotion = ReorderDepthMotion().apply {
+        onVisualMovement = { notifyPreparedSkinSurfaceTransformChanged(it) }
+    }
     val adapter = FavoritesRowAdapter(
         host = this,
         onToggle = { id, checked ->
@@ -142,71 +138,22 @@ internal fun MainActivity.showSettingsFavoritesDialog(anchor: View? = null) {
         (itemAnimator as? SimpleItemAnimator)?.supportsChangeAnimations = false
         (itemAnimator as? DefaultItemAnimator)?.moveDuration = 240
     }
-    ItemTouchHelper(object : ItemTouchHelper.Callback() {
-        override fun getMovementFlags(
-            recyclerView: RecyclerView,
-            viewHolder: RecyclerView.ViewHolder
-        ): Int {
-            val item = adapter.itemAt(viewHolder.bindingAdapterPosition)
-            val flags = if ((item as? FavoriteRowItem.Row)?.canDrag == true) {
-                ItemTouchHelper.UP or ItemTouchHelper.DOWN
-            } else 0
-            return makeMovementFlags(flags, 0)
-        }
-
-        override fun onMove(
-            recyclerView: RecyclerView,
-            viewHolder: RecyclerView.ViewHolder,
-            target: RecyclerView.ViewHolder
-        ): Boolean {
-            val from = viewHolder.bindingAdapterPosition
-            val to = target.bindingAdapterPosition
-            if (from < 0 || to < 0) return false
+    val reorder = LumenReorderCallback(
+        canDrag = { position -> (adapter.itemAt(position) as? FavoriteRowItem.Row)?.canDrag == true },
+        onMove = { from, to ->
             // 已选块是 ordered 的前缀，拖出它语义上是"取消勾选"而非排序——拒绝交换。
-            if (to >= adapter.selectedCount()) return false
-            adapter.swapRows(from, to)
-            // 乐观模型与视图顺序同步：拖动中途到来的写入回调不会把顺序弹回去。
-            displayIds = adapter.currentSelectedIds()
-            return true
-        }
-
-        override fun onSelectedChanged(viewHolder: RecyclerView.ViewHolder?, actionState: Int) {
-            super.onSelectedChanged(viewHolder, actionState)
-            if (actionState == ItemTouchHelper.ACTION_STATE_DRAG && viewHolder != null) {
-                dragging = true
-                draggedId = (adapter.itemAt(viewHolder.bindingAdapterPosition)
-                    as? FavoriteRowItem.Row)?.id
-                val view = viewHolder.itemView
-                view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                val lift = LumenReorderCallback.liftScale(maxOf(view.width, view.height), view.resources.displayMetrics.density)
-                reorderMotion.lift(view, lift)
+            if (to >= adapter.selectedCount()) {
+                false
+            } else {
+                adapter.swapRows(from, to)
+                // 乐观模型与视图顺序同步：拖动中途到来的写入回调不会把顺序弹回去。
+                displayIds = adapter.currentSelectedIds()
+                true
             }
-        }
-
-        /**
-         * 松手回位滑行时长随距离走：默认实现只返回 itemAnimator 的固定 moveDuration，
-         * 长拖后的落位在同样的时长里"撞回去"显得生硬；给长距离留足缓冲、短距离不拖沓。
-         */
-        override fun getAnimationDuration(
-            recyclerView: RecyclerView,
-            animationType: Int,
-            animateDx: Float,
-            animateDy: Float
-        ): Long {
-            if (animationType != ItemTouchHelper.ANIMATION_TYPE_DRAG) {
-                return super.getAnimationDuration(recyclerView, animationType, animateDx, animateDy)
-            }
-            val distance = hypot(animateDx, animateDy)
-            return (DROP_SETTLE_MIN_MS +
-                (distance * DROP_SETTLE_PER_PX_MS).toLong())
-                .coerceAtMost(DROP_SETTLE_MAX_MS)
-        }
-
-        override fun clearView(recyclerView: RecyclerView, viewHolder: RecyclerView.ViewHolder) {
-            super.clearView(recyclerView, viewHolder)
-            reorderMotion.drop(viewHolder.itemView)
+        },
+        onDrop = { finalPosition ->
             dragging = false
-            val id = draggedId
+            val id = (adapter.itemAt(finalPosition) as? FavoriteRowItem.Row)?.id ?: draggedId
             draggedId = null
             val index = id?.let { displayIds?.indexOf(it) } ?: -1
             if (id != null && index >= 0) {
@@ -214,11 +161,21 @@ internal fun MainActivity.showSettingsFavoritesDialog(anchor: View? = null) {
             } else {
                 render()
             }
-        }
+        },
+        directions = ItemTouchHelper.UP or ItemTouchHelper.DOWN,
+        motion = object : ReorderMotion {
+            override fun onLift(view: View, targetScale: Float) {
+                dragging = true
+                val position = list.getChildViewHolder(view)?.bindingAdapterPosition ?: RecyclerView.NO_POSITION
+                draggedId = (adapter.itemAt(position) as? FavoriteRowItem.Row)?.id
+                reorderMotion.lift(view, targetScale)
+            }
 
-        override fun isLongPressDragEnabled() = true
-        override fun onSwiped(viewHolder: RecyclerView.ViewHolder, direction: Int) = Unit
-    }).attachToRecyclerView(list)
+            override fun onDrop(view: View) = reorderMotion.drop(view)
+        },
+        onVisualMovement = { notifyPreparedSkinSurfaceTransformChanged(it) }
+    )
+    ItemTouchHelper(reorder).attachToRecyclerView(list)
     container.addView(list, LinearLayout.LayoutParams(-1, modalScrollMaxHeight(420, 0.42f)))
     render = {
         val snapshot = home.state
@@ -268,6 +225,8 @@ internal fun MainActivity.showSettingsFavoritesDialog(anchor: View? = null) {
     list.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
         override fun onViewAttachedToWindow(view: View) = Unit
         override fun onViewDetachedFromWindow(view: View) {
+            reorder.dispose()
+            reorderMotion.onVisualMovement = null
             for (index in 0 until list.childCount) reorderMotion.cancel(list.getChildAt(index))
         }
     })

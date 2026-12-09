@@ -27,7 +27,7 @@ internal class ContainerMorphActivityDelegate(
     val mainHandler: Handler = Handler(Looper.getMainLooper())
     private val worker: ShutdownSafeExecutor? = workerThreadName?.let(::ShutdownSafeExecutor)
     private val taskGeneration = AtomicLong(0L)
-    private var stretchViewport: View? = null
+    private val stretchViewports = ArrayList<View>(2)
 
     fun suppressSystemTransitions() {
         ContainerMorphController.suppressSystemTransitions(activity)
@@ -59,17 +59,29 @@ internal class ContainerMorphActivityDelegate(
     }
 
     fun installStretch(target: View?, installer: (View) -> View?) {
-        if (stretchViewport != null || target == null) return
-        stretchViewport = installer(target)
+        if (stretchViewports.isNotEmpty() || target == null) return
+        installer(target)?.let(stretchViewports::add)
+    }
+
+    fun installStretches(targets: List<View>, installer: (View) -> View?) {
+        if (stretchViewports.isNotEmpty() || targets.isEmpty()) return
+        for (target in targets) {
+            installer(target)?.let(stretchViewports::add)
+        }
     }
 
     fun trackStretch(viewport: View?) {
-        stretchViewport = viewport
+        stretchViewports.clear()
+        viewport?.let(stretchViewports::add)
     }
 
     fun finishStretch(finisher: (View?) -> Unit) {
-        finisher(stretchViewport)
-        stretchViewport = null
+        if (stretchViewports.isEmpty()) {
+            finisher(null)
+            return
+        }
+        for (viewport in stretchViewports) finisher(viewport)
+        stretchViewports.clear()
     }
 
     fun invalidateTasks(): Long = taskGeneration.incrementAndGet()

@@ -29,7 +29,7 @@ class SkinMotionAndScrollRefreshContractTest {
         )
         val slidingSelection = KotlinSourceScanner.functions(main, "createSkinSlidingSelection").single()
         assertTrue(slidingSelection.contains("LumenSlidingSelection("))
-        assertTrue(slidingSelection.contains("notifyPreparedSkinPositionChanged()"))
+        assertTrue(slidingSelection.contains("notifyPreparedSkinSurfaceTransformChanged(selection)"))
 
         val choice = KotlinSourceScanner.functions(
             SourceContract.read("ui/activity/SemanticJevDialogs.kt"),
@@ -156,6 +156,8 @@ class SkinMotionAndScrollRefreshContractTest {
         val presenter = SourceContract.read("ui/activity/SettingsHomePresenter.kt")
         assertTrue(presenter.contains("onScrollPositionChanged = skinScrollPositionChanged"))
         assertTrue(presenter.contains("it.onScrollPositionChanged = null"))
+        assertTrue(presenter.contains("onVisualMovement = { skinSurfaceTransformChanged(dock) }"))
+        assertTrue(presenter.contains("onVisualMovement = { skinSurfaceTransformChanged(rail) }"))
         assertTrue(SourceContract.read("ui/activity/MainActivity.kt").contains("notifyPreparedSkinScrollPositionChanged(scroll)"))
 
         val skinned = SourceContract.read("ui/skin/activity/SkinnedActivity.kt")
@@ -163,6 +165,15 @@ class SkinMotionAndScrollRefreshContractTest {
         assertTrue(
             KotlinSourceScanner.functions(skinned, "notifyPreparedSkinPositionChanged").single()
                 .contains("lumen.notifyPositionChanged()")
+        )
+        assertTrue(
+            KotlinSourceScanner.functions(skinned, "notifyPreparedSkinSurfaceTransformChanged").single()
+                .contains("lumen.notifySurfaceTransformChanged(changedView)")
+        )
+        assertEquals(
+            2,
+            Regex(Regex.escape("notifyPositionChanged = { changedView -> notifyPreparedSkinSurfaceTransformChanged(changedView) }"))
+                .findAll(skinned).count()
         )
         assertTrue(
             SourceContract.read("ui/activity/SettingsPagePager.kt")

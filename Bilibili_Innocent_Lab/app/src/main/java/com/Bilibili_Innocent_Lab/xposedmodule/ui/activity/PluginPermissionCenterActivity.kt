@@ -274,8 +274,8 @@ class PluginPermissionCenterActivity : SkinnedActivity(),
     }
 
     private fun installPageStretch() {
-        val target = permissionCenter?.scrollTarget ?: return
-        morphDelegate.installStretch(target) { scroll ->
+        val targets = permissionCenter?.scrollTargets ?: return
+        morphDelegate.installStretches(targets) { scroll ->
             installPreparedLiquidStretch(scroll) {
                 motionController.isSettledExpanded
             }
@@ -337,7 +337,6 @@ class PluginPermissionCenterActivity : SkinnedActivity(),
             savedState = savedState
         )
         permissionCenter = center
-        bindPreparedSkinScrollHost(center.scrollTarget)
         root.addView(permissionContent, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
         root.addOnLayoutChangeListener { _, left, _, right, _, _, _, _, _ ->

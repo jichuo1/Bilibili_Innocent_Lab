@@ -200,7 +200,7 @@ internal class PluginGroupManagementPage(
         addItemDecoration(object : RecyclerView.ItemDecoration() {
             override fun onDrawOver(canvas: Canvas, parent: RecyclerView, state: RecyclerView.State) {
                 if (inDrag || parent.itemAnimator?.isRunning == true) {
-                    host.notifyPreparedSkinPositionChanged()
+                    host.notifyPreparedSkinSurfaceTransformChanged(parent)
                 }
             }
         })
@@ -219,7 +219,9 @@ internal class PluginGroupManagementPage(
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         setPadding(dp(4), dp(8), dp(4), dp(6))
     }
-    private val reorderMotion = ReorderDepthMotion()
+    private val reorderMotion = ReorderDepthMotion().apply {
+        onVisualMovement = { host.notifyPreparedSkinSurfaceTransformChanged(it) }
+    }
     private val reorder: LumenReorderCallback = LumenReorderCallback(
         canDrag = { position ->
             val row = adapter.row(position)
@@ -258,7 +260,8 @@ internal class PluginGroupManagementPage(
         motion = object : ReorderMotion {
             override fun onLift(view: View, targetScale: Float) = reorderMotion.lift(view, targetScale)
             override fun onDrop(view: View) = reorderMotion.drop(view)
-        }
+        },
+        onVisualMovement = { host.notifyPreparedSkinSurfaceTransformChanged(it) }
     )
     private val dragHelper = ItemTouchHelper(reorder)
 
@@ -356,6 +359,8 @@ internal class PluginGroupManagementPage(
         foldedGroupKey = null
         foldedGroupMembers = emptyList()
         groupSwapState = PluginGroupReorderRules.GroupSwapState()
+        reorder.dispose()
+        reorderMotion.onVisualMovement = null
         for (index in 0 until list.childCount) reorderMotion.cancel(list.getChildAt(index))
         dragHelper.attachToRecyclerView(null)
         list.adapter = null

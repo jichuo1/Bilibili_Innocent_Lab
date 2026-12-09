@@ -142,6 +142,12 @@ internal interface PluginModalHost {
     fun skinStatusChip(view: TextView, accent: Int, radiusDp: Float = 9f)
     fun stylePreparedSkinControls(root: View)
     fun notifyPreparedSkinPositionChanged()
+    fun notifyPreparedSkinSurfaceTransformChanged(changedView: View) =
+        activity.notifyPreparedSkinSurfaceTransformChanged(changedView)
+    fun notifyPreparedSkinScrollPositionChanged(scrollHost: View) =
+        activity.notifyPreparedSkinScrollPositionChangedFromHost(scrollHost)
+    fun skinSelectionControl(view: View, radiusDp: Float, selected: Boolean) =
+        activity.skinSelectionControl(view, radiusDp, selected)
     fun currentActiveDialog(): Dialog?
     fun onActiveDialogChanged(dialog: Dialog?)
     fun launchImportPluginPicker()
