@@ -143,8 +143,8 @@ internal class SponsorPlayerSessions(private val env: HookEnvironment, private v
             env.registrar.exact("sponsorblock.lifecycle.$index", method.declaringClass, method.name, *method.parameterTypes) {
                 if (index == 0) {
                     before {
-                        val target = argOrNull(0) as? Activity
-                        if (target?.componentName?.className == detail.name || target?.javaClass?.name == detail.name) {
+                        val target = argOrNull(0) as? Activity ?: return@before
+                        if (target.componentName?.className == detail.name || target.javaClass.name == detail.name) {
                             diagnostics.record("callback.resume", "active=${active.get()} type=${detail.isInstance(target)} " +
                                 "name=${target.javaClass.name == detail.name} loader=${target.classLoader === env.classLoader}")
                         }

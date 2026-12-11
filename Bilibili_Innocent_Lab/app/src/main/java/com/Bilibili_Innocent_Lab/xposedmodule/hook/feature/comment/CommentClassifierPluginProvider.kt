@@ -175,14 +175,30 @@ internal object CommentClassifierAtomicValidator {
 
     private val SUPPORTED_ABIS = setOf("arm64-v8a", "armeabi-v7a")
 
-    private val PINNED_ORT_SOS: Map<String, Map<String, Pair<Long, String>>> = mapOf(
-        "arm64-v8a" to mapOf(
-            "libonnxruntime.so" to (34208680L to "8005a741e57117b4d7b476417706c0e9af13cf1b89db47e60f0cbc56e1af91e0"),
-            "libonnxruntime4j_jni.so" to (122576L to "5f2f1a99fd9f65fd6271eed825632f4ae5ada95f5cc13d66605888ccb80cdc29")
+    private val REQUIRED_SO_NAMES = listOf("libonnxruntime.so", "libonnxruntime4j_jni.so")
+
+    private val PINNED_ORT_SO_SETS: List<Map<String, Map<String, Pair<Long, String>>>> = listOf(
+        // 1.32.0 (preferred)
+        mapOf(
+            "arm64-v8a" to mapOf(
+                "libonnxruntime.so" to (36307784L to "cdb41e8b7d0e3cb5e000c705e9904979c3b11de6e4614d2e4398e04ae8dcb1bb"),
+                "libonnxruntime4j_jni.so" to (122192L to "9fcb6da1a9f6e76949a3a4e5902010d67c3db359b6b3e319b7c3b92c5db2e86e")
+            ),
+            "armeabi-v7a" to mapOf(
+                "libonnxruntime.so" to (25791836L to "082422326f55cf41b97818a319175489cff44aadbc745d629ad30098079c8b55"),
+                "libonnxruntime4j_jni.so" to (89588L to "62d0904ed2d3f8e3875542a71ead1018c3f82471ac3ae60eaf5d14162bde61f1")
+            )
         ),
-        "armeabi-v7a" to mapOf(
-            "libonnxruntime.so" to (24182012L to "2a63f9a56b211511209dbf4b5bc143f18d0b365977dd7a0afd57d95c85479af6"),
-            "libonnxruntime4j_jni.so" to (89900L to "6cc9816ea72fa290c6b13627412efad178eca031421ac9c367ebf4523b971b3d")
+        // 1.31.0 (legacy compatible official plugin)
+        mapOf(
+            "arm64-v8a" to mapOf(
+                "libonnxruntime.so" to (34208680L to "8005a741e57117b4d7b476417706c0e9af13cf1b89db47e60f0cbc56e1af91e0"),
+                "libonnxruntime4j_jni.so" to (122576L to "5f2f1a99fd9f65fd6271eed825632f4ae5ada95f5cc13d66605888ccb80cdc29")
+            ),
+            "armeabi-v7a" to mapOf(
+                "libonnxruntime.so" to (24182012L to "2a63f9a56b211511209dbf4b5bc143f18d0b365977dd7a0afd57d95c85479af6"),
+                "libonnxruntime4j_jni.so" to (89900L to "6cc9816ea72fa290c6b13627412efad178eca031421ac9c367ebf4523b971b3d")
+            )
         )
     )
 
@@ -217,14 +233,23 @@ internal object CommentClassifierAtomicValidator {
         val nativeByName = runtimeEntries
             .filter { it.kind == BilpPayloadKind.NATIVE_LIB }
             .associateBy { it.path.substringAfterLast('/') }
-        val expectedSos = PINNED_ORT_SOS.getValue(normalizedAbi)
-        for ((soName, expectedSpec) in expectedSos) {
-            val actual = nativeByName[soName]
-                ?: return ValidationResult(false, CommentClassifierProviderState.HASH_MISMATCH, "missing_so:$soName")
-            if (enforcePinnedOrtSpec &&
-                (actual.size != expectedSpec.first || !actual.sha256.equals(expectedSpec.second, ignoreCase = true))
-            ) {
-                return ValidationResult(false, CommentClassifierProviderState.HASH_MISMATCH, "ort_digest_mismatch:$soName")
+        for (soName in REQUIRED_SO_NAMES) {
+            if (soName !in nativeByName) {
+                return ValidationResult(false, CommentClassifierProviderState.HASH_MISMATCH, "missing_so:$soName")
+            }
+        }
+        if (enforcePinnedOrtSpec) {
+            val matchedSet = PINNED_ORT_SO_SETS.any { soSet ->
+                val expectedSos = soSet[normalizedAbi].orEmpty()
+                expectedSos.isNotEmpty() && expectedSos.all { (soName, expectedSpec) ->
+                    val actual = nativeByName[soName]
+                    actual != null &&
+                        actual.size == expectedSpec.first &&
+                        actual.sha256.equals(expectedSpec.second, ignoreCase = true)
+                }
+            }
+            if (!matchedSet) {
+                return ValidationResult(false, CommentClassifierProviderState.HASH_MISMATCH, "ort_digest_mismatch")
             }
         }
         return ValidationResult(true, CommentClassifierProviderState.READY)

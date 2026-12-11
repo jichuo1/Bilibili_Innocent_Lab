@@ -35,7 +35,7 @@
 
 部分宿主动效兼容名称委托到引擎类型。`LceMotionSource` 先核对宿主委托，再读取与二进制依赖同版本的官方 `sources.jar`，保留原有语义护栏。`lumenContractSources` 是不传递依赖的独立测试配置，源码包计入测试缓存输入，不参与 APK 编译或打包。普通 Debug 构建不需要解析源码包。
 
-首次构建需要联网取得正式依赖及测试所需的源码包，缓存齐全后支持 `--offline`。使用本项目既有 JDK 17、Gradle wrapper、Android SDK 和本地缓存配置。
+首次构建需要联网取得正式依赖及测试所需的源码包，缓存齐全后支持 `--offline`。使用本项目既有 JDK 25、Gradle wrapper、Android SDK 和本地缓存配置。
 
 ## 本次验证（2026-10-18）
 

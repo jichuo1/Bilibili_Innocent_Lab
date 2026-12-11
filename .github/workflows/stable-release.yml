@@ -136,10 +136,10 @@ jobs:
             --github-output "$GITHUB_OUTPUT"
 
       - name: Set up Java
-        uses: actions/setup-java@v6.1.0
+        uses: actions/setup-java@v6.3.0
         with:
           distribution: temurin
-          java-version: '27'
+          java-version: '25'
 
       # R8 的构建缓存键包含输出文件名：未签名是 app-release-unsigned.apk，签名后是
       # app-release.apk。验证作业没有（也不该有）真实签名密钥，所以发布作业的 R8 键
@@ -192,7 +192,7 @@ jobs:
         run: |
           set -euo pipefail
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-            | sh -s -- -y --profile minimal --default-toolchain 1.99.0
+            | sh -s -- -y --profile minimal --default-toolchain 1.100.1
           . "$HOME/.cargo/env"
           rustup target add aarch64-linux-android armv7-linux-androideabi
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
@@ -306,10 +306,10 @@ jobs:
           fi
 
       - name: Set up Java
-        uses: actions/setup-java@v6.1.0
+        uses: actions/setup-java@v6.3.0
         with:
           distribution: temurin
-          java-version: '27'
+          java-version: '25'
 
       - name: Set up Gradle and restore build cache
         id: gradle-cache
@@ -350,7 +350,7 @@ jobs:
         run: |
           set -euo pipefail
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-            | sh -s -- -y --profile minimal --default-toolchain 1.99.0
+            | sh -s -- -y --profile minimal --default-toolchain 1.100.1
           . "$HOME/.cargo/env"
           rustup target add aarch64-linux-android armv7-linux-androideabi
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"

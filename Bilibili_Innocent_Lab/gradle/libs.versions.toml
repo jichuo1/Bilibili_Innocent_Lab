@@ -1,6 +1,6 @@
 [versions]
-agp = "9.5.1"
-kotlin = "2.4.21"
+agp = "9.5.3"
+kotlin = "2.5.0"
 libxposed = "102.0.0"
 meguviz-bom = "1.2.0"
 meguviz-media = "1.2.2"
@@ -29,7 +29,7 @@ json = "20260814"
 androidx-baselineprofile = "1.5.0"
 androidx-benchmark-macro = "1.5.0"
 shizuku = "13.1.5"
-onnxruntime = "1.31.0"
+onnxruntime = "1.32.0"
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

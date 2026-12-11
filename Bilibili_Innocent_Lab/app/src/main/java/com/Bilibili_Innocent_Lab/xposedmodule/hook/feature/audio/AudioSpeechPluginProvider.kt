@@ -180,22 +180,21 @@ internal object AudioOrtAtomicValidator {
         )
 
         if (enforcePinnedSpec) {
-            val expectedNative = AudioAssetSpec.native[normalizedAbi].orEmpty().associateBy { it.name }
-            for ((libName, expected) in expectedNative) {
-                val actual = nativeByName[libName] ?: return AudioOrtValidationResult(
+            val matchedSet = AudioAssetSpec.compatibleNativeSets.any { nativeSet ->
+                val expectedNative = nativeSet[normalizedAbi].orEmpty().associateBy { it.name }
+                expectedNative.isNotEmpty() && expectedNative.all { (libName, expected) ->
+                    val actual = nativeByName[libName]
+                    actual != null &&
+                        actual.size == expected.size &&
+                        actual.sha256.equals(expected.sha256, ignoreCase = true)
+                }
+            }
+            if (!matchedSet) {
+                return AudioOrtValidationResult(
                     valid = false,
                     state = AudioOrtProviderState.HASH_MISMATCH,
-                    detail = "pinned_native_missing:$libName"
+                    detail = "pinned_native_hash_mismatch"
                 )
-                if (actual.size != expected.size ||
-                    !actual.sha256.equals(expected.sha256, ignoreCase = true)
-                ) {
-                    return AudioOrtValidationResult(
-                        valid = false,
-                        state = AudioOrtProviderState.HASH_MISMATCH,
-                        detail = "pinned_native_hash_mismatch:$libName"
-                    )
-                }
             }
             if (modelEntry.size != AudioAssetSpec.model.size ||
                 !modelEntry.sha256.equals(AudioAssetSpec.model.sha256, ignoreCase = true)

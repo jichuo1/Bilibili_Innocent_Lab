@@ -44,10 +44,10 @@ jobs:
           set -euo pipefail
           mkdir -p Bilibili_Innocent_Lab/build/reports/tooling
           python3 -m unittest discover -s .github/release-templates -p 'test_*.py' 2>&1 | tee Bilibili_Innocent_Lab/build/reports/tooling/unittest.log
-      - uses: actions/setup-java@v6.1.0
+      - uses: actions/setup-java@v6.3.0
         with:
           distribution: temurin
-          java-version: '27'
+          java-version: '25'
       - name: Set up Gradle and restore build cache
         id: gradle-cache
         uses: ./.github/actions/gradle-cache
@@ -73,7 +73,7 @@ jobs:
         run: |
           set -euo pipefail
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-            | sh -s -- -y --profile minimal --default-toolchain 1.99.0
+            | sh -s -- -y --profile minimal --default-toolchain 1.100.1
           . "$HOME/.cargo/env"
           rustup target add aarch64-linux-android armv7-linux-androideabi
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"

@@ -1407,6 +1407,90 @@ class CommentClassifierPluginProviderTest {
         )
     }
 
+    @Test
+    fun `validator enforces paired 1_32_0 and 1_31_0 ort digests without mixing`() {
+        val (signer, privateKey) = createEcdsaKeyPair("classifier-pinned-test-key")
+        val registry = TrustedSignerRegistry(listOf(signer))
+        val minimalDex = ByteArray(128) { idx -> if (idx < 4) "dex\n"[idx].code.toByte() else idx.toByte() }
+        val arm64Elf = TestElf16KbBuilder.buildElf64(16384L)
+        val pkgFile = tempFolder.newFile("classifier-pinned.bilp")
+        writeV2Package(
+            pkgFile,
+            OFFICIAL_COMMENT_CLASSIFIER_PLUGIN_ID,
+            signer,
+            privateKey,
+            listOf(
+                "payloads/$CAPABILITY_CLASSIFIER_RUNTIME/comment_classifier.dex" to Triple(
+                    CAPABILITY_CLASSIFIER_RUNTIME,
+                    null to BilpPayloadKind.DEX,
+                    minimalDex
+                ),
+                "payloads/$CAPABILITY_CLASSIFIER_RUNTIME/arm64-v8a/libonnxruntime.so" to Triple(
+                    CAPABILITY_CLASSIFIER_RUNTIME,
+                    "arm64-v8a" to BilpPayloadKind.NATIVE_LIB,
+                    arm64Elf
+                ),
+                "payloads/$CAPABILITY_CLASSIFIER_RUNTIME/arm64-v8a/libonnxruntime4j_jni.so" to Triple(
+                    CAPABILITY_CLASSIFIER_RUNTIME,
+                    "arm64-v8a" to BilpPayloadKind.NATIVE_LIB,
+                    arm64Elf
+                )
+            )
+        )
+        val baseBundle = BilpPackageVerifier.verify(pkgFile, HOST_VERSION, registry)
+        val dexEntry = baseBundle.payloadIndex!!.entries.first { it.kind == BilpPayloadKind.DEX }
+
+        fun bundleWithNative(abi: String, ortSize: Long, ortSha: String, jniSize: Long, jniSha: String) =
+            baseBundle.copy(
+                payloadIndex = BilpPayloadIndex(
+                    formatVersion = 2,
+                    entries = listOf(
+                        dexEntry,
+                        BilpPayloadEntry("payloads/$CAPABILITY_CLASSIFIER_RUNTIME/$abi/libonnxruntime.so", CAPABILITY_CLASSIFIER_RUNTIME, abi, BilpPayloadKind.NATIVE_LIB, ortSize, ortSha),
+                        BilpPayloadEntry("payloads/$CAPABILITY_CLASSIFIER_RUNTIME/$abi/libonnxruntime4j_jni.so", CAPABILITY_CLASSIFIER_RUNTIME, abi, BilpPayloadKind.NATIVE_LIB, jniSize, jniSha)
+                    )
+                )
+            )
+
+        // 1.32.0 pair passes
+        val v132 = bundleWithNative(
+            "arm64-v8a",
+            36307784L, "cdb41e8b7d0e3cb5e000c705e9904979c3b11de6e4614d2e4398e04ae8dcb1bb",
+            122192L, "9fcb6da1a9f6e76949a3a4e5902010d67c3db359b6b3e319b7c3b92c5db2e86e"
+        )
+        assertTrue(CommentClassifierAtomicValidator.validateBundle(v132, "arm64-v8a", enforcePinnedOrtSpec = true).valid)
+
+        // 1.31.0 pair passes for transition compatibility
+        val v131 = bundleWithNative(
+            "armeabi-v7a",
+            24182012L, "2a63f9a56b211511209dbf4b5bc143f18d0b365977dd7a0afd57d95c85479af6",
+            89900L, "6cc9816ea72fa290c6b13627412efad178eca031421ac9c367ebf4523b971b3d"
+        )
+        assertTrue(CommentClassifierAtomicValidator.validateBundle(v131, "armeabi-v7a", enforcePinnedOrtSpec = true).valid)
+
+        // Mixed 1.32.0 + 1.31.0 rejected
+        val mixed = bundleWithNative(
+            "arm64-v8a",
+            36307784L, "cdb41e8b7d0e3cb5e000c705e9904979c3b11de6e4614d2e4398e04ae8dcb1bb",
+            122576L, "5f2f1a99fd9f65fd6271eed825632f4ae5ada95f5cc13d66605888ccb80cdc29"
+        )
+        assertEquals(
+            CommentClassifierProviderState.HASH_MISMATCH,
+            CommentClassifierAtomicValidator.validateBundle(mixed, "arm64-v8a", enforcePinnedOrtSpec = true).state
+        )
+
+        // Tampered digest rejected
+        val tampered = bundleWithNative(
+            "arm64-v8a",
+            36307784L, "f".repeat(64),
+            122192L, "9fcb6da1a9f6e76949a3a4e5902010d67c3db359b6b3e319b7c3b92c5db2e86e"
+        )
+        assertEquals(
+            CommentClassifierProviderState.HASH_MISMATCH,
+            CommentClassifierAtomicValidator.validateBundle(tampered, "arm64-v8a", enforcePinnedOrtSpec = true).state
+        )
+    }
+
     private companion object {
         const val HOST_VERSION = 9_210_000L
     }

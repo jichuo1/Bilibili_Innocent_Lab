@@ -40,10 +40,10 @@ jobs:
           ref: ${{ github.sha }}
 
       - name: Set up Java
-        uses: actions/setup-java@v6.1.0
+        uses: actions/setup-java@v6.3.0
         with:
           distribution: temurin
-          java-version: '27'
+          java-version: '25'
 
       # 只读恢复：快照由 verify 作业保存，这里不保存，避免两个作业争用同一个缓存键。
       - name: Set up Gradle and restore build cache
@@ -83,7 +83,7 @@ jobs:
         run: |
           set -euo pipefail
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-            | sh -s -- -y --profile minimal --default-toolchain 1.99.0
+            | sh -s -- -y --profile minimal --default-toolchain 1.100.1
           . "$HOME/.cargo/env"
           rustup target add aarch64-linux-android armv7-linux-androideabi
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"

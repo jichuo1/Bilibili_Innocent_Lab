@@ -1,6 +1,6 @@
 libinnocent_danmaku_wire.so（弹幕 wire 过滤内核）第三方声明
 
-1. Rust 标准库（rustc 1.99.0 构建）
+1. Rust 标准库（rustc 1.100.1 构建）
    许可：MIT OR Apache-2.0
    来源：随 rustup 分发的官方预编译 std（含其内部携带的 addr2line / gimli /
    miniz_oxide / libc / unwind 等，均按 MIT OR Apache-2.0 / Apache-2.0 / MIT 发布）。

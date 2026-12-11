@@ -9,6 +9,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.audio.AudioSpeechProv
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.audio.BilpAudioOrtPluginProvider
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.audio.CAPABILITY_AUDIO_ORT
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.audio.OFFICIAL_AUDIO_ORT_PLUGIN_ID
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.audio.assets.AudioAssetSpec
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.BilpRifePluginProvider
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.CAPABILITY_FRAME_INTERPOLATION
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.CAPABILITY_FRAME_QCOM
@@ -427,6 +428,90 @@ class PluginWave5And6MediaPluginsTest {
 
         assertTrue(runtime.unload(OFFICIAL_AUDIO_ORT_PLUGIN_ID))
         assertEquals(listOf(OFFICIAL_AUDIO_ORT_PLUGIN_ID), unregistered)
+    }
+
+    @Test
+    fun wave5AudioOrtEnforcePinnedSpecSupports132And131PairsWithoutMixing() {
+        val official = createEcdsaSigner("official-audio-pinned")
+        val registry = TrustedSignerRegistry(listOf(official.signer))
+        val elfOrt = TestElf16KbBuilder.buildElf64(16384L)
+        val elfOrtJni = TestElf16KbBuilder.buildElf64WithSegments(listOf(16384L, 16384L))
+        val modelBytes = byteArrayOf(1, 2, 3, 4)
+        val audioDex = byteArrayOf(0x64, 0x65, 0x78, 0x0a, 0x30, 0x33, 0x35, 0x00)
+        val pkgFile = tempFolder.newFile("audio-ort-pinned.bilp")
+        writeV2Package(
+            target = pkgFile,
+            pluginId = OFFICIAL_AUDIO_ORT_PLUGIN_ID,
+            signer = official.signer,
+            privateKey = official.privateKey,
+            payloadSpecs = listOf(
+                "payloads/$CAPABILITY_AUDIO_ORT/audio_ort.dex" to Triple(CAPABILITY_AUDIO_ORT, null to BilpPayloadKind.DEX, audioDex),
+                "payloads/$CAPABILITY_AUDIO_ORT/arm64-v8a/${AudioOrtAtomicValidator.LIB_ORT}" to Triple(CAPABILITY_AUDIO_ORT, "arm64-v8a" to BilpPayloadKind.NATIVE_LIB, elfOrt),
+                "payloads/$CAPABILITY_AUDIO_ORT/arm64-v8a/${AudioOrtAtomicValidator.LIB_ORT_JNI}" to Triple(CAPABILITY_AUDIO_ORT, "arm64-v8a" to BilpPayloadKind.NATIVE_LIB, elfOrtJni),
+                "payloads/$CAPABILITY_AUDIO_ORT/common/${AudioOrtAtomicValidator.MODEL_NAME}" to Triple(CAPABILITY_AUDIO_ORT, null to BilpPayloadKind.MODEL_ASSET, modelBytes)
+            )
+        )
+        val baseBundle = BilpPackageVerifier.verify(pkgFile, HOST_VERSION, registry)
+        val dexEntry = baseBundle.payloadIndex!!.entries.first { it.kind == BilpPayloadKind.DEX }
+        val modelEntry = BilpPayloadEntry(
+            path = "payloads/$CAPABILITY_AUDIO_ORT/common/${AudioAssetSpec.model.name}",
+            capabilityId = CAPABILITY_AUDIO_ORT,
+            abi = null,
+            kind = BilpPayloadKind.MODEL_ASSET,
+            size = AudioAssetSpec.model.size,
+            sha256 = AudioAssetSpec.model.sha256
+        )
+
+        fun bundleWithNative(abi: String, ortSize: Long, ortSha: String, jniSize: Long, jniSha: String) =
+            baseBundle.copy(
+                payloadIndex = BilpPayloadIndex(
+                    formatVersion = 2,
+                    entries = listOf(
+                        dexEntry,
+                        modelEntry,
+                        BilpPayloadEntry("payloads/$CAPABILITY_AUDIO_ORT/$abi/${AudioOrtAtomicValidator.LIB_ORT}", CAPABILITY_AUDIO_ORT, abi, BilpPayloadKind.NATIVE_LIB, ortSize, ortSha),
+                        BilpPayloadEntry("payloads/$CAPABILITY_AUDIO_ORT/$abi/${AudioOrtAtomicValidator.LIB_ORT_JNI}", CAPABILITY_AUDIO_ORT, abi, BilpPayloadKind.NATIVE_LIB, jniSize, jniSha)
+                    )
+                )
+            )
+
+        // 1.32.0 arm64-v8a pair passes
+        val v132Bundle = bundleWithNative(
+            "arm64-v8a",
+            36307784L, "cdb41e8b7d0e3cb5e000c705e9904979c3b11de6e4614d2e4398e04ae8dcb1bb",
+            122192L, "9fcb6da1a9f6e76949a3a4e5902010d67c3db359b6b3e319b7c3b92c5db2e86e"
+        )
+        assertTrue(AudioOrtAtomicValidator.validateBundle(v132Bundle, "arm64-v8a", enforcePinnedSpec = true).valid)
+
+        // 1.31.0 legacy pair remains compatible
+        val v131Bundle = bundleWithNative(
+            "arm64-v8a",
+            34208680L, "8005a741e57117b4d7b476417706c0e9af13cf1b89db47e60f0cbc56e1af91e0",
+            122576L, "5f2f1a99fd9f65fd6271eed825632f4ae5ada95f5cc13d66605888ccb80cdc29"
+        )
+        assertTrue(AudioOrtAtomicValidator.validateBundle(v131Bundle, "arm64-v8a", enforcePinnedSpec = true).valid)
+
+        // Mixing 1.32.0 libonnxruntime.so with 1.31.0 libonnxruntime4j_jni.so must be rejected
+        val mixedBundle = bundleWithNative(
+            "arm64-v8a",
+            36307784L, "cdb41e8b7d0e3cb5e000c705e9904979c3b11de6e4614d2e4398e04ae8dcb1bb",
+            122576L, "5f2f1a99fd9f65fd6271eed825632f4ae5ada95f5cc13d66605888ccb80cdc29"
+        )
+        assertEquals(
+            AudioOrtProviderState.HASH_MISMATCH,
+            AudioOrtAtomicValidator.validateBundle(mixedBundle, "arm64-v8a", enforcePinnedSpec = true).state
+        )
+
+        // Tampered digest is rejected
+        val tamperedBundle = bundleWithNative(
+            "arm64-v8a",
+            36307784L, "0".repeat(64),
+            122192L, "9fcb6da1a9f6e76949a3a4e5902010d67c3db359b6b3e319b7c3b92c5db2e86e"
+        )
+        assertEquals(
+            AudioOrtProviderState.HASH_MISMATCH,
+            AudioOrtAtomicValidator.validateBundle(tamperedBundle, "arm64-v8a", enforcePinnedSpec = true).state
+        )
     }
 
     private fun writeV2Package(

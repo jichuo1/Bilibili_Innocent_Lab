@@ -59,14 +59,14 @@ android {
     }
 
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
+        sourceCompatibility = JavaVersion.VERSION_25
+        targetCompatibility = JavaVersion.VERSION_25
     }
 }
 
 tasks.withType<KotlinJvmCompile>().configureEach {
     compilerOptions {
-        jvmTarget = JvmTarget.JVM_17
+        jvmTarget = JvmTarget.JVM_25
         freeCompilerArgs.addAll(
             "-Xno-param-assertions",
             "-Xno-call-assertions",
@@ -137,7 +137,7 @@ abstract class PackageCommentClassifierBilpTask : DefaultTask() {
         val aar = ortAarFiles.files.singleOrNull { it.extension.equals("aar", ignoreCase = true) }
             ?: error("Expected single onnxruntime-android AAR, got: ${ortAarFiles.files}")
         check(sha256Hex(aar.readBytes()) == PINNED_ORT_AAR_SHA256) {
-            "onnxruntime-android AAR digest mismatch against pinned 1.31.0"
+            "onnxruntime-android AAR digest mismatch against pinned 1.32.0"
         }
 
         val workDir = temporaryDir.apply {
@@ -368,16 +368,16 @@ abstract class PackageCommentClassifierBilpTask : DefaultTask() {
     companion object {
         private const val PLUGIN_ID = "com.bilab.plugin.comment.classifier"
         private const val CAP_RUNTIME = "host.comment.classifier_runtime"
-        private const val PINNED_ORT_AAR_SHA256 = "72683787a80d0608a3121b967d8e1239aef48286826661c953211626690540a7"
+        private const val PINNED_ORT_AAR_SHA256 = "8e8dbb412ed4939675a157702f0c1e3621b436a645af7f7244536ac20bfad628"
 
         private val PINNED_ORT_SOS = mapOf(
             "arm64-v8a" to mapOf(
-                "libonnxruntime.so" to (34208680L to "8005a741e57117b4d7b476417706c0e9af13cf1b89db47e60f0cbc56e1af91e0"),
-                "libonnxruntime4j_jni.so" to (122576L to "5f2f1a99fd9f65fd6271eed825632f4ae5ada95f5cc13d66605888ccb80cdc29")
+                "libonnxruntime.so" to (36307784L to "cdb41e8b7d0e3cb5e000c705e9904979c3b11de6e4614d2e4398e04ae8dcb1bb"),
+                "libonnxruntime4j_jni.so" to (122192L to "9fcb6da1a9f6e76949a3a4e5902010d67c3db359b6b3e319b7c3b92c5db2e86e")
             ),
             "armeabi-v7a" to mapOf(
-                "libonnxruntime.so" to (24182012L to "2a63f9a56b211511209dbf4b5bc143f18d0b365977dd7a0afd57d95c85479af6"),
-                "libonnxruntime4j_jni.so" to (89900L to "6cc9816ea72fa290c6b13627412efad178eca031421ac9c367ebf4523b971b3d")
+                "libonnxruntime.so" to (25791836L to "082422326f55cf41b97818a319175489cff44aadbc745d629ad30098079c8b55"),
+                "libonnxruntime4j_jni.so" to (89588L to "62d0904ed2d3f8e3875542a71ead1018c3f82471ac3ae60eaf5d14162bde61f1")
             )
         )
 

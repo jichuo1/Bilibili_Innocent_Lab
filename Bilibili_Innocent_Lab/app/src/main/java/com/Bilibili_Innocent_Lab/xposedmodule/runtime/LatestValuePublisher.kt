@@ -13,7 +13,7 @@ internal class LatestValuePublisher<K, V>(
 
     fun submit(key: K, value: V): Boolean = synchronized(lock) {
         val previous = latest[key]
-        if (previous?.value != value) latest[key] = Pending(value)
+        if (previous == null || previous.value != value) latest[key] = Pending(value)
         else if (!scheduled) previous.attempts = 0
         if (scheduled || acknowledged[key] == value) return@synchronized true
         scheduled = true

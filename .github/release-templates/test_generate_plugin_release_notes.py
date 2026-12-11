@@ -129,8 +129,8 @@ class PluginWorkflowContractTest(unittest.TestCase):
 
         self.assertIn("scope:", cache_action)
         self.assertIn("CACHE_SCOPE: ${{ inputs.scope }}", cache_action)
-        self.assertIn('prefix="bil-gradle-v1-${CACHE_SCOPE}-${RUNNER_OS}-${RUNNER_ARCH}-jdk27-${COMPATIBILITY}-"', cache_action)
-        self.assertIn('base_prefix="bil-gradle-v1-${RUNNER_OS}-${RUNNER_ARCH}-jdk27-${COMPATIBILITY}-"', cache_action)
+        self.assertIn('prefix="bil-gradle-v1-${CACHE_SCOPE}-${RUNNER_OS}-${RUNNER_ARCH}-jdk25-${COMPATIBILITY}-"', cache_action)
+        self.assertIn('base_prefix="bil-gradle-v1-${RUNNER_OS}-${RUNNER_ARCH}-jdk25-${COMPATIBILITY}-"', cache_action)
         self.assertIn("restore-keys: ${{ steps.identity.outputs.restore_keys }}", cache_action)
 
 
