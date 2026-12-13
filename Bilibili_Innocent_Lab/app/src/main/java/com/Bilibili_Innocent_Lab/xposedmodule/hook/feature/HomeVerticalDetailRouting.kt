@@ -50,8 +50,14 @@ internal data class HomeVerticalRoutePlan(
  * 未知、冲突或特殊业务卡片全部 fail-open。
  */
 internal object HomeVerticalDetailRoutePolicy {
-    private const val STORY_URI_ROOT = "bilibili://story"
+    private const val EXPERIMENTAL_STORY_TRANSLUCENT_URI_ROOT =
+        "experimental-bilibili://story_translucent"
+    private const val EXPERIMENTAL_STORY_URI_ROOT = "experimental-bilibili://story"
     private const val STORY_TRANSLUCENT_URI_ROOT = "bilibili://story_translucent"
+    private const val STORY_URI_ROOT = "bilibili://story"
+    private const val EXPERIMENTAL_UNITED_VIDEO_URI_ROOT = "experimental-bilibili://united_video"
+    private const val EXPERIMENTAL_VIDEO_URI_ROOT = "experimental-bilibili://video"
+    private const val UNITED_VIDEO_URI_ROOT = "bilibili://united_video"
     private const val VIDEO_URI_ROOT = "bilibili://video"
     private const val VIDEO_URI_PREFIX = "$VIDEO_URI_ROOT/"
     private const val AV_GOTO = "av"
@@ -110,14 +116,95 @@ internal object HomeVerticalDetailRoutePolicy {
                 return rewriteStoryRoute(uri, route, root)
             }
         }
-        parseUnambiguousRoute(uri, VIDEO_URI_ROOT) ?: return null
+        val videoRoot = videoRootFor(uri) ?: return null
+        parseUnambiguousRoute(uri, videoRoot) ?: return null
         return sanitizeStoryRoutingHints(uri).takeUnless { it == uri }
     }
 
+    /**
+     * 在 `BLRouter.newCall` / `BRouter.launch` 前置匹配边界规划 Story → 普通详情路由改写。
+     *
+     * 相比 `Instrumentation.execStartActivity` 事后手拼 `UnitedBizDetailsActivity` Intent，
+     * 在路由匹配与拦截器链之前改写为干净的 `bilibili://video/{id}` 能让宿主原生完成
+     * `PreloadInterceptor`（真实 `player_preload` 令牌注册）、`UnitedDetailInterceptor`
+     * 及 9.22+ `theseus2` KMP 详情页分发，同时彻底绕开 9.22+ KMP Story 的
+     * `experimental-bilibili://story` 重定向与 `VertexActivity` 缺 `data` 盲区。
+     */
+    fun planRouterRewrite(
+        snapshot: HomeVerticalRouterRequestSnapshot
+    ): HomeVerticalRouterRewriteOutcome {
+        fun skip(reason: HomeVerticalLaunchSkip) =
+            HomeVerticalRouterRewriteOutcome.Skipped(reason)
+        val original = snapshot.targetUri ?: return skip(HomeVerticalLaunchSkip.NO_DATA_URI)
+        val storyRoot = storyRootFor(original)
+        val videoRoot = if (storyRoot == null) videoRootFor(original) else null
+        val hasStoryAttr = snapshot.routerAttribute.equals("story", ignoreCase = true) ||
+            snapshot.typeAttribute.equals("story", ignoreCase = true)
+        val hasStoryQueryHint = videoRoot != null && hasStoryRoutingHintInQuery(original)
+        if (storyRoot == null && (videoRoot == null || (!hasStoryAttr && !hasStoryQueryHint))) {
+            return skip(HomeVerticalLaunchSkip.NOT_STORY_ROUTE)
+        }
+        val effectiveFromSpmid = snapshot.fromSpmid
+            ?.trim()
+            ?.takeIf(String::isNotEmpty)
+            ?: extractFromSpmid(original)
+        if (isDetailPageVerticalSwitch(effectiveFromSpmid)) {
+            return skip(HomeVerticalLaunchSkip.DETAIL_PAGE_VERTICAL_SWITCH)
+        }
+        if (original.length > MAX_ROUTE_LENGTH) {
+            return skip(HomeVerticalLaunchSkip.ROUTE_TOO_LONG)
+        }
+
+        val extraIdentities = parseIntentIdentities(
+            HomeVerticalIntentRouteSnapshot(
+                dataUri = original,
+                aid = snapshot.aid,
+                avid = snapshot.avid,
+                bvid = snapshot.bvid
+            )
+        ) ?: return skip(HomeVerticalLaunchSkip.MALFORMED_INTENT_IDENTITY)
+
+        val matchedRoot = storyRoot ?: videoRoot!!
+        val route = parseUnambiguousRoute(original, matchedRoot)
+            ?: run {
+                if (!permitsFallbackIdentity(original, matchedRoot)) {
+                    return skip(HomeVerticalLaunchSkip.MALFORMED_ROUTE)
+                }
+                val fallback = extraIdentities
+                    .singleOrNull { it.kind == CanonicalHomeVideoId.Kind.AID }
+                    ?: extraIdentities.singleOrNull()
+                    ?: return skip(HomeVerticalLaunchSkip.NO_IDENTITY)
+                ParsedRoute(fallback, setOf(fallback), rawToken = null)
+            }
+
+        val identities = linkedSetOf<CanonicalHomeVideoId>().apply {
+            addAll(route.identities)
+            addAll(extraIdentities)
+        }
+        if (identities.groupBy(CanonicalHomeVideoId::kind).any { it.value.size > 1 }) {
+            return skip(HomeVerticalLaunchSkip.IDENTITY_CONFLICT)
+        }
+
+        val detailUri = if (storyRoot != null) {
+            rewriteStoryRoute(original, route, storyRoot)
+        } else {
+            sanitizeStoryRoutingHints(original)
+        }
+        return HomeVerticalRouterRewriteOutcome.Planned(
+            HomeVerticalRouterRewritePlan(
+                detailUri = detailUri,
+                identity = route.primaryIdentity,
+                clearStoryAttributes = hasStoryAttr
+            )
+        )
+    }
 
     /**
-     * 在最终 Activity 启动边界生成完整的普通详情页契约。新版宿主优先使用 United 详情页，
-     * 旧版宿主退回 Legacy 详情页；无法证明身份或缺少 United 必需 cid 时保持原 Intent。
+     * 在最终 Activity 启动边界生成普通详情页契约（作为前置路由改写之外的兜底安全网）。
+     *
+     * 8.86–9.23+ 字节码实证（`UnitedBizDetailsActivity` 参数解析与宿主自身 Story→United 重定向）：
+     * `United` 后端原生支持 `aid` 与 `bvid`（两者有其一即可），且 `cid` 与 `player_preload` 均为可选
+     * （缺失时由详情页 View 接口补全）。不再因缺 `cid` 或 BV-only 静默放行回 Story。
      */
     fun planActivityLaunch(
         snapshot: HomeVerticalActivityLaunchSnapshot,
@@ -132,10 +219,14 @@ internal object HomeVerticalDetailRoutePolicy {
             return skip(HomeVerticalLaunchSkip.CROSS_PACKAGE)
         }
         val original = snapshot.dataUri ?: return skip(HomeVerticalLaunchSkip.NO_DATA_URI)
-        // story 与 story_translucent 都是宿主注册的竖屏路由；两者只有根不同，身份契约一致。
+        // story、story_translucent 及其 9.22+ experimental-bilibili 变体均为宿主竖屏路由，身份契约一致。
         val storyRoot = storyRootFor(original) ?: return skip(HomeVerticalLaunchSkip.NOT_STORY_ROUTE)
         // 先于长度/身份判断：来源明确时无需解析 35 KB 的 player_preload，也不该有任何改写。
-        if (isDetailPageVerticalSwitch(snapshot.fromSpmid)) {
+        val effectiveFromSpmid = snapshot.fromSpmid
+            ?.trim()
+            ?.takeIf(String::isNotEmpty)
+            ?: extractFromSpmid(original)
+        if (isDetailPageVerticalSwitch(effectiveFromSpmid)) {
             return skip(HomeVerticalLaunchSkip.DETAIL_PAGE_VERTICAL_SWITCH)
         }
         // 长度拒绝必须落在这里而不是入口门禁：门禁静默，这里才有原因可上报。
@@ -155,7 +246,7 @@ internal object HomeVerticalDetailRoutePolicy {
         ) ?: return skip(HomeVerticalLaunchSkip.MALFORMED_INTENT_IDENTITY)
 
         // 路径身份缺失时不再整体放弃：查询串身份由 parseUnambiguousRoute 直接给出，两者都
-        // 没有的裸根路由再退回 Intent 结构化字段，与卡片层 decide() 的既有语义对齐。
+        // 没有的裸根路由再退回 Intent 结构化字段，与卡片层既有语义对齐。
         val route = parseUnambiguousRoute(original, storyRoot)
             ?: run {
                 if (!permitsFallbackIdentity(original, storyRoot)) {
@@ -182,17 +273,22 @@ internal object HomeVerticalDetailRoutePolicy {
             )
 
             HomeVerticalDetailBackend.UNITED -> {
-                val identity = route.primaryIdentity
-                if (identity.kind != CanonicalHomeVideoId.Kind.AID) {
-                    return skip(HomeVerticalLaunchSkip.BV_ONLY_UNITED)
+                val aid = identities
+                    .firstOrNull { it.kind == CanonicalHomeVideoId.Kind.AID }
+                    ?.value
+                    ?.toLongOrNull()
+                    ?.takeIf { it > 0L }
+                val bvid = identities
+                    .firstOrNull { it.kind == CanonicalHomeVideoId.Kind.BV }
+                    ?.value
+                    .orEmpty()
+                if (aid == null && bvid.isEmpty()) {
+                    return skip(HomeVerticalLaunchSkip.NO_IDENTITY)
                 }
-                val aid = identity.value.toLongOrNull()?.takeIf { it > 0L }
-                    ?: return skip(HomeVerticalLaunchSkip.NO_IDENTITY)
-                val cid = snapshot.preloadCid?.takeIf { it > 0L }
-                    ?: return skip(HomeVerticalLaunchSkip.MISSING_PRELOAD_CID)
-                val targetUrl = "$UNITED_VIDEO_URI_ROOT/$aid"
-                val fromSpmid = uniqueQueryValue(original, FROM_SPMID_QUERY)
-                    ?.takeIf { it.length <= MAX_FROM_SPMID_LENGTH }
+                val routeToken = aid?.toString() ?: bvid
+                val targetUrl = "$UNITED_VIDEO_URI_ROOT/$routeToken"
+                val cid = snapshot.preloadCid?.takeIf { it > 0L } ?: extractCidQuery(original)
+                val fromSpmid = extractFromSpmid(original)
                 val detailUri = buildString {
                     append(targetUrl).append('?')
                     if (fromSpmid != null) {
@@ -201,12 +297,14 @@ internal object HomeVerticalDetailRoutePolicy {
                             .append(encodeQueryComponent(fromSpmid))
                             .append('&')
                     }
-                    append("aid=").append(aid).append("&bvid=")
+                    append("aid=").append(aid?.toString().orEmpty())
+                    append("&bvid=").append(bvid)
                 }
                 HomeVerticalActivityLaunchPlan.United(
                     detailUri = detailUri,
                     targetUrl = targetUrl,
                     aid = aid,
+                    bvid = bvid,
                     cid = cid
                 )
             }
@@ -214,28 +312,108 @@ internal object HomeVerticalDetailRoutePolicy {
         return HomeVerticalActivityLaunchOutcome.Planned(plan)
     }
 
-    /** 仅清理 IntentHandler 中强制回到 Story 的参数，不在该层改写目标页面。 */
+    /** 清理 IntentHandler 中强制进入 Story 的路由提示参数（覆盖 story 与 video 路由）。 */
     fun sanitizeIntentHandlerUri(uri: String): String? {
-        if (uri.length > MAX_ROUTE_LENGTH || storyRootFor(uri) == null) return null
+        if (uri.length > MAX_ROUTE_LENGTH) return null
+        if (storyRootFor(uri) == null && videoRootFor(uri) == null) return null
         return sanitizeStoryRoutingHints(uri).takeUnless { it == uri }
     }
 
     /**
-     * 启动边界的廉价前置门禁：只判断是不是宿主的竖屏路由根。
+     * 启动边界的廉价前置门禁：只判断是不是宿主的竖屏路由根（含 9.22+ `experimental-bilibili`）。
      *
      * 这里**刻意不设长度上限**。门禁返回 false 是完全静默的（否则每次 Activity 启动都会打
      * 日志），所以任何在此处被拒绝的情况都不可归因。实测教训：原实现在门禁上叠了
      * `length <= 4096`，而真实 Story URI 长 35,657 字符，于是每一次失败都既无 OBSERVED
      * 也无放行原因，排查时表现为"功能像是没装"。
      *
-     * 现在门禁只回答"这条路由是不是我们的"（`startsWith` 与 URI 长度无关），长度、身份、
-     * cid 等一切拒绝理由都由 [planActivityLaunch] 给出有界原因。
+     * 现在门禁只回答"这条路由是不是我们的"（`startsWith` 与 URI 长度无关），长度、身份等
+     * 一切拒绝理由都由 [planActivityLaunch] / [planRouterRewrite] 给出有界原因。
      */
     fun isStrictStoryVideoRoute(uri: String?): Boolean =
         uri != null && storyRootFor(uri) != null
 
+    /** 前置路由入口的廉价门禁：判断 URI 是否可能是 Story 路由或带 Story 提示的视频路由。 */
+    fun isPotentialStoryRouterUri(uri: String?): Boolean {
+        if (uri == null) return false
+        if (storyRootFor(uri) != null) return true
+        return videoRootFor(uri) != null && hasStoryRoutingHintFast(uri)
+    }
+
+    /** 判断是否是普通视频详情路由根（用于 `BLRouter` 仅对视频路由检查 `attributes`）。 */
+    fun isVideoDetailRoute(uri: String?): Boolean =
+        uri != null && videoRootFor(uri) != null
+
+    /**
+     * 9.22+ KMP Compose 页面容器识别：宿主的 `VertexActivity` / `UserPortraitVertexActivity` /
+     * `TranslucentVertexActivity` 启动时 `Intent.data == null`，真实路由放在 `blrouter.pureurl`。
+     */
+    fun isVertexActivityClassName(className: String?): Boolean =
+        className != null && (
+            className.startsWith(VERTEX_LAUNCHER_PACKAGE_PREFIX) ||
+                className.endsWith(VERTEX_ACTIVITY_SUFFIX)
+            )
+
+    /** 廉价提取 `from_spmid` 查询参数，不拆分整个 35 KB 查询串，也不解码无关参数。 */
+    fun extractFromSpmid(raw: String?): String? =
+        raw?.let { extractUniqueQueryParam(it, FROM_SPMID_QUERY, MAX_FROM_SPMID_LENGTH) }
+            ?.trim()
+            ?.takeIf(String::isNotEmpty)
+
+    /** 廉价提取 `cid` 查询参数，避免对整串做 split。 */
+    fun extractCidQuery(raw: String?): Long? =
+        raw?.let { extractUniqueQueryParam(it, CID_QUERY, MAX_NUMERIC_QUERY_LENGTH) }
+            ?.toLongOrNull()
+            ?.takeIf { it > 0L }
+
+    /** 廉价提取 `player_preload` 查询参数并按 JSON 快速门禁解析其中的 `cid`。 */
+    fun extractPlayerPreloadCidFromUri(raw: String?): Long? {
+        if (raw == null || raw.length > MAX_ROUTE_LENGTH) return null
+        val encoded = extractUniqueRawQueryParam(raw, PLAYER_PRELOAD_QUERY) ?: return null
+        if (encoded.length > MAX_PLAYER_PRELOAD_LENGTH * 3) return null
+        // 令牌化后的纯数字 / dionysus_player_preload:<uuid> 直接跳过 URL 解码与 JSON 解析。
+        if (!encoded.startsWith('{') && !encoded.startsWith("%7B", ignoreCase = true)) {
+            return null
+        }
+        val decoded = decodeQueryComponent(encoded) ?: return null
+        return parsePlayerPreloadCid(decoded)
+    }
+
+    /**
+     * 将需要保留的非 Story `RouteRequest.attributes` 拼回 URI 的 `-Akey=value` 查询项，
+     * 使 `RouteRequest.Builder(Uri)` 在不触碰混淆 `MutableAttributeContainer` 的前提下无损还原它们。
+     */
+    fun appendPreservedRouterAttributes(uri: String, attributes: Map<String, String>): String {
+        if (attributes.isEmpty()) return uri
+        val existingKeys = collectDecodedQueryKeys(uri)
+        val extras = mutableListOf<String>()
+        attributes.forEach { (rawKey, rawValue) ->
+            val key = rawKey.trim()
+            if (key.isEmpty()) return@forEach
+            val attrQueryKey = "-A$key"
+            if (attrQueryKey.lowercase() in existingKeys) return@forEach
+            extras += "${encodeQueryComponent(attrQueryKey)}=${encodeQueryComponent(rawValue)}"
+        }
+        if (extras.isEmpty()) return uri
+        val fragmentStart = uri.indexOf('#').takeIf { it >= 0 } ?: uri.length
+        val base = uri.substring(0, fragmentStart)
+        val fragment = if (fragmentStart < uri.length) uri.substring(fragmentStart) else ""
+        val separator = when {
+            '?' !in base -> "?"
+            base.endsWith('?') || base.endsWith('&') -> ""
+            else -> "&"
+        }
+        return base + separator + extras.joinToString("&") + fragment
+    }
+
     fun parsePlayerPreloadCid(raw: String?): Long? {
-        val json = raw?.takeIf { it.length in 2..MAX_PLAYER_PRELOAD_LENGTH } ?: return null
+        val json = raw?.trim()
+            ?.takeIf {
+                it.length in 2..MAX_PLAYER_PRELOAD_LENGTH &&
+                    it.startsWith('{') &&
+                    it.contains("\"cid\"")
+            }
+            ?: return null
         return runCatching { JSONObject(json).optLong("cid", -1L).takeIf { it > 0L } }
             .getOrNull()
     }
@@ -293,6 +471,30 @@ internal object HomeVerticalDetailRoutePolicy {
 
     private fun storyRootFor(raw: String?): String? =
         STORY_URI_ROOTS.firstOrNull { isRouteFor(raw, it) }
+
+    private fun videoRootFor(raw: String?): String? =
+        VIDEO_URI_ROOTS.firstOrNull { isRouteFor(raw, it) }
+
+    private fun hasStoryRoutingHintFast(raw: String): Boolean {
+        val queryStart = raw.indexOf('?')
+        if (queryStart < 0) return false
+        val fragmentStart = raw.indexOf('#', queryStart + 1).takeIf { it >= 0 } ?: raw.length
+        return raw.indexOf("story", startIndex = queryStart + 1, ignoreCase = true) in (queryStart + 1) until fragmentStart
+    }
+
+    private fun hasStoryRoutingHintInQuery(raw: String): Boolean {
+        if (!hasStoryRoutingHintFast(raw)) return false
+        val queryStart = raw.indexOf('?')
+        if (queryStart < 0) return false
+        val fragmentStart = raw.indexOf('#', queryStart + 1).takeIf { it >= 0 } ?: raw.length
+        var start = queryStart + 1
+        while (start < fragmentStart) {
+            val end = raw.indexOf('&', start).takeIf { it in start until fragmentStart } ?: fragmentStart
+            if (end > start && isStoryRoutingHint(raw.substring(start, end))) return true
+            start = end + 1
+        }
+        return false
+    }
 
     private fun parseIntentIdentities(
         snapshot: HomeVerticalIntentRouteSnapshot
@@ -400,21 +602,84 @@ internal object HomeVerticalDetailRoutePolicy {
     private fun encodeQueryComponent(raw: String): String =
         URLEncoder.encode(raw, Charsets.UTF_8.name()).replace("+", "%20")
 
-    private fun uniqueQueryValue(raw: String, expectedName: String): String? {
+    private fun extractUniqueRawQueryParam(raw: String, expectedName: String): String? {
         val queryStart = raw.indexOf('?')
         if (queryStart < 0) return null
         val fragmentStart = raw.indexOf('#', queryStart + 1).takeIf { it >= 0 } ?: raw.length
-        val values = raw.substring(queryStart + 1, fragmentStart)
-            .split('&')
-            .mapNotNull { component ->
-                val delimiter = component.indexOf('=')
-                if (delimiter <= 0) return@mapNotNull null
-                val name = decodeQueryComponent(component.substring(0, delimiter)) ?: return null
-                if (!name.equals(expectedName, ignoreCase = true)) return@mapNotNull null
-                decodeQueryComponent(component.substring(delimiter + 1)) ?: return null
+        var matched: String? = null
+        var start = queryStart + 1
+        while (start < fragmentStart) {
+            val end = raw.indexOf('&', start).takeIf { it in start until fragmentStart } ?: fragmentStart
+            val delimiter = raw.indexOf('=', start).takeIf { it in (start + 1) until end }
+            if (delimiter != null) {
+                val rawKey = raw.substring(start, delimiter)
+                val keyMatches = rawKey.equals(expectedName, ignoreCase = true) ||
+                    ('%' in rawKey && decodeQueryComponent(rawKey)?.equals(expectedName, ignoreCase = true) == true)
+                if (keyMatches) {
+                    val value = raw.substring(delimiter + 1, end)
+                    if (matched == null) {
+                        matched = value
+                    } else if (matched != value) {
+                        return null
+                    }
+                }
             }
-            .distinct()
-        return values.singleOrNull()
+            start = end + 1
+        }
+        return matched
+    }
+
+    private fun extractUniqueQueryParam(
+        raw: String,
+        expectedName: String,
+        maxValueLength: Int
+    ): String? {
+        val queryStart = raw.indexOf('?')
+        if (queryStart < 0) return null
+        val fragmentStart = raw.indexOf('#', queryStart + 1).takeIf { it >= 0 } ?: raw.length
+        var matched: String? = null
+        var start = queryStart + 1
+        while (start < fragmentStart) {
+            val end = raw.indexOf('&', start).takeIf { it in start until fragmentStart } ?: fragmentStart
+            val delimiter = raw.indexOf('=', start).takeIf { it in (start + 1) until end }
+            if (delimiter != null) {
+                val rawKey = raw.substring(start, delimiter)
+                val keyMatches = rawKey.equals(expectedName, ignoreCase = true) ||
+                    ('%' in rawKey && decodeQueryComponent(rawKey)?.equals(expectedName, ignoreCase = true) == true)
+                if (keyMatches) {
+                    val rawValue = raw.substring(delimiter + 1, end)
+                    if (rawValue.length > maxValueLength * 3) return null
+                    val decoded = decodeQueryComponent(rawValue) ?: return null
+                    if (decoded.length > maxValueLength) return null
+                    if (matched == null) {
+                        matched = decoded
+                    } else if (matched != decoded) {
+                        return null
+                    }
+                }
+            }
+            start = end + 1
+        }
+        return matched
+    }
+
+    private fun collectDecodedQueryKeys(raw: String): Set<String> {
+        val queryStart = raw.indexOf('?')
+        if (queryStart < 0) return emptySet()
+        val fragmentStart = raw.indexOf('#', queryStart + 1).takeIf { it >= 0 } ?: raw.length
+        val keys = hashSetOf<String>()
+        var start = queryStart + 1
+        while (start < fragmentStart) {
+            val end = raw.indexOf('&', start).takeIf { it in start until fragmentStart } ?: fragmentStart
+            val delimiter = raw.indexOf('=', start).takeIf { it in start until end } ?: end
+            if (delimiter > start) {
+                decodeQueryComponent(raw.substring(start, delimiter))
+                    ?.lowercase()
+                    ?.let(keys::add)
+            }
+            start = end + 1
+        }
+        return keys
     }
 
     private inline fun String.indexOfFirstFrom(
@@ -427,14 +692,25 @@ internal object HomeVerticalDetailRoutePolicy {
 
     private val STORY_ROUTING_QUERY_KEYS = setOf("-arouter", "-atype")
     private val VIDEO_ID_QUERY_KEYS = setOf("aid", "avid", "bvid")
-    private val STORY_URI_ROOTS = listOf(STORY_TRANSLUCENT_URI_ROOT, STORY_URI_ROOT)
-    private val STORY_ACTIVITY_CLASSES = setOf(
-        "com.bilibili.video.story.StoryVideoActivity",
-        "com.bilibili.video.story.StoryTransparentActivity"
+    private val STORY_URI_ROOTS = listOf(
+        EXPERIMENTAL_STORY_TRANSLUCENT_URI_ROOT,
+        EXPERIMENTAL_STORY_URI_ROOT,
+        STORY_TRANSLUCENT_URI_ROOT,
+        STORY_URI_ROOT
     )
-    private const val UNITED_VIDEO_URI_ROOT = "bilibili://united_video"
+    private val VIDEO_URI_ROOTS = listOf(
+        EXPERIMENTAL_UNITED_VIDEO_URI_ROOT,
+        EXPERIMENTAL_VIDEO_URI_ROOT,
+        UNITED_VIDEO_URI_ROOT,
+        VIDEO_URI_ROOT
+    )
     private const val FROM_SPMID_QUERY = "from_spmid"
+    private const val CID_QUERY = "cid"
+    private const val PLAYER_PRELOAD_QUERY = "player_preload"
     private const val MAX_FROM_SPMID_LENGTH = 512
+    private const val MAX_NUMERIC_QUERY_LENGTH = 32
+    private const val VERTEX_LAUNCHER_PACKAGE_PREFIX = "kntr.common.compose.launcher."
+    private const val VERTEX_ACTIVITY_SUFFIX = "VertexActivity"
     /**
      * 实测同一条 URI 的 `player_preload` 解码后为 **28,449** 字符。原值 8192 与
      * [MAX_ROUTE_LENGTH] 的旧值 4096 还自相矛盾——preload 是 URI 的子串，8192 的载荷永远
@@ -490,6 +766,27 @@ internal data class HomeVerticalActivityLaunchSnapshot(
  * 只用于日志与诊断，不携带任何 URI 内容、视频身份或跟踪参数。放行原因必须可枚举——静默
  * `return` 会让"有概率不生效"退化成无法定位的现象。
  */
+internal data class HomeVerticalRouterRequestSnapshot(
+    val targetUri: String?,
+    val routerAttribute: String? = null,
+    val typeAttribute: String? = null,
+    val aid: String? = null,
+    val avid: String? = null,
+    val bvid: String? = null,
+    val fromSpmid: String? = null
+)
+
+internal data class HomeVerticalRouterRewritePlan(
+    val detailUri: String,
+    val identity: CanonicalHomeVideoId,
+    val clearStoryAttributes: Boolean
+)
+
+internal sealed interface HomeVerticalRouterRewriteOutcome {
+    data class Planned(val plan: HomeVerticalRouterRewritePlan) : HomeVerticalRouterRewriteOutcome
+    data class Skipped(val reason: HomeVerticalLaunchSkip) : HomeVerticalRouterRewriteOutcome
+}
+
 internal enum class HomeVerticalLaunchSkip {
     NO_DATA_URI,
     CROSS_PACKAGE,
@@ -499,8 +796,6 @@ internal enum class HomeVerticalLaunchSkip {
     NO_IDENTITY,
     MALFORMED_INTENT_IDENTITY,
     IDENTITY_CONFLICT,
-    BV_ONLY_UNITED,
-    MISSING_PRELOAD_CID,
 
     /** 用户在普通详情页里主动点"竖屏"，宿主要进 Story——这是预期放行，不是失败。 */
     DETAIL_PAGE_VERTICAL_SWITCH
@@ -521,8 +816,9 @@ internal sealed interface HomeVerticalActivityLaunchPlan {
     data class United(
         override val detailUri: String,
         val targetUrl: String,
-        val aid: Long,
-        val cid: Long
+        val aid: Long?,
+        val bvid: String,
+        val cid: Long?
     ) : HomeVerticalActivityLaunchPlan
 }
 
