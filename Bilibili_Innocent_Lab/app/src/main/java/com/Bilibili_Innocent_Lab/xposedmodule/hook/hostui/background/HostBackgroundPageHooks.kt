@@ -7,12 +7,12 @@ import android.os.Build
 import android.os.Bundle
 import android.view.View
 import android.view.ViewGroup
-import android.view.WindowInsetsController
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.FollowFeedPoints
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HookEnvironment
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.CommentComposeViewAccess
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.commentOwnerActivity
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.chrome.matchesComposeName
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostSystemBarsAppearance
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
 
@@ -244,17 +244,11 @@ internal object HostBackgroundPageHooks {
                     }
                     // 窗口原点涵盖状态栏和原生工具栏，避免窗口白底透出；夜空预设的系统栏文字保持可读。
                     if (pages.requiresNight) {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                            window.insetsController?.setSystemBarsAppearance(
-                                0,
-                                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
-                                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-                            )
-                        } else {
-                            @Suppress("DEPRECATION")
-                            root.systemUiVisibility = root.systemUiVisibility and
-                                (View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR).inv()
-                        }
+                        HostSystemBarsAppearance.applySystemBars(
+                            view = root,
+                            lightStatusBars = false,
+                            lightNavigationBars = false
+                        )
                     }
                     pages.attach(root, HostBackgroundPagePolicy.Kind.NATIVE, window)
                 }

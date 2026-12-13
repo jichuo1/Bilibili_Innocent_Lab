@@ -28,6 +28,13 @@ class HostStatusBarContrastInstrumentedTest {
                     contrast.restore(decor)
                     assertEquals(initial, controller.isAppearanceLightStatusBars)
 
+                    controller.isAppearanceLightStatusBars = true
+                    contrast.apply(decor, darkContent = false)
+                    assertTrue(controller.isAppearanceLightStatusBars)
+                    contrast.restore(decor)
+                    assertTrue("restoring a light bar that was already light must never turn icons white",
+                        controller.isAppearanceLightStatusBars)
+
                     contrast.apply(decor, darkContent = true)
                     assertFalse(controller.isAppearanceLightStatusBars)
                     controller.isAppearanceLightStatusBars = true

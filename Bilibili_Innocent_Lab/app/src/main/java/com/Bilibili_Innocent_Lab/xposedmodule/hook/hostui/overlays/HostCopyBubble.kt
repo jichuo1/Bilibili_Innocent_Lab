@@ -22,6 +22,7 @@ import android.widget.TextView
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostSystemBarsAppearance
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
 import com.lumen.coacervation.engine.motion.LumenEasing
 import com.lumen.coacervation.engine.motion.modal.ModalBackdropBlur
@@ -196,15 +197,26 @@ internal class HostCopyBubble(private val activity: Activity, private val anchor
 
     private fun syncSystemBarsAppearance(dialogWindow: Window) {
         val hostWindow = activity.window ?: return
+        val hostDecor = hostWindow.decorView
         if (Build.VERSION.SDK_INT >= 30) {
-            val hostBars = WindowCompat.getInsetsController(hostWindow, hostWindow.decorView)
+            val mask = HostSystemBarsAppearance.readSystemBarsLightMask(hostDecor)
+            val lightStatus: Boolean
+            val lightNav: Boolean
+            if (mask >= 0) {
+                lightStatus = (mask and HostSystemBarsAppearance.MASK_LIGHT_STATUS) != 0
+                lightNav = (mask and HostSystemBarsAppearance.MASK_LIGHT_NAV) != 0
+            } else {
+                val hostBars = WindowCompat.getInsetsController(hostWindow, hostDecor)
+                lightStatus = hostBars.isAppearanceLightStatusBars
+                lightNav = hostBars.isAppearanceLightNavigationBars
+            }
             WindowCompat.getInsetsController(dialogWindow, dialogWindow.decorView).apply {
-                isAppearanceLightStatusBars = hostBars.isAppearanceLightStatusBars
-                isAppearanceLightNavigationBars = hostBars.isAppearanceLightNavigationBars
+                isAppearanceLightStatusBars = lightStatus
+                isAppearanceLightNavigationBars = lightNav
             }
         } else {
             @Suppress("DEPRECATION")
-            val hostVis = hostWindow.decorView.systemUiVisibility
+            val hostVis = hostDecor.systemUiVisibility or hostDecor.windowSystemUiVisibility
             @Suppress("DEPRECATION")
             val mask = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
             @Suppress("DEPRECATION")

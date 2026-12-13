@@ -3,10 +3,101 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.top
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.chrome.HostComposeTopTabCentering
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.chrome.HostKhomeFloatPolicy
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.chrome.HostKhomeTopFloat
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostListTopAnchorGuard
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostPreDrawCancelGuard
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostRecyclerAccess
 import org.junit.Assert.*
 import org.junit.Test
 
 class HostTopChromePoliciesTest {
+    private class StubOffsetLayoutManager {
+        var calls = 0
+        var lastPosition = -1
+        var lastOffset = -1
+
+        @Suppress("unused")
+        fun scrollToPositionWithOffset(pos: Int, offset: Int) {
+            calls++
+            lastPosition = pos
+            lastOffset = offset
+        }
+    }
+
+    private class StubAnchorRecyclerView : android.view.View(null) {
+        var manager: Any? = null
+        var throwOnGetManager: Boolean = false
+        var fallbackCalls = 0
+        var lastFallbackPosition = -1
+
+        @Suppress("unused")
+        fun getLayoutManager(): Any? {
+            if (throwOnGetManager) error("simulated host layout manager failure")
+            return manager
+        }
+
+        @Suppress("unused")
+        fun scrollToPosition(pos: Int) {
+            fallbackCalls++
+            lastFallbackPosition = pos
+        }
+    }
+
+    private class StubDynamicLayoutManager(private val reportedTop: Int) {
+        @Suppress("unused")
+        fun getPosition(child: android.view.View): Int = 0
+
+        @Suppress("unused")
+        fun getDecoratedTop(child: android.view.View): Int = reportedTop
+
+        @Suppress("unused")
+        fun getDecoratedMeasuredHeight(child: android.view.View): Int = 420
+    }
+
+    private class StubDynamicRecyclerView : android.view.ViewGroup(null) {
+        var manager: Any? = null
+        var stubChild: android.view.View? = null
+        var stubPaddingTop: Int = 0
+        var stubCanScrollUp: Boolean = false
+
+        @Suppress("unused")
+        fun getLayoutManager(): Any? = manager
+
+        override fun getChildCount(): Int = if (stubChild != null) 1 else 0
+        override fun getChildAt(index: Int): android.view.View = stubChild!!
+        override fun getPaddingTop(): Int = stubPaddingTop
+        override fun canScrollVertically(direction: Int): Boolean = direction < 0 && stubCanScrollUp
+        override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) = Unit
+    }
+
+    private class StubSwipeRefreshView : android.view.View(null) {
+        var refreshingState: Boolean = false
+        var setOffsetCalls: Int = 0
+        var lastScale: Boolean = true
+        var lastStart: Int = -1
+        var lastEnd: Int = -1
+
+        @Suppress("unused")
+        fun isRefreshing(): Boolean = refreshingState
+
+        @Suppress("unused")
+        fun setProgressViewOffset(scale: Boolean, start: Int, end: Int) {
+            setOffsetCalls++
+            lastScale = scale
+            lastStart = start
+            lastEnd = end
+        }
+    }
+
+    private fun <T : Any> allocateStub(clazz: Class<T>): T {
+        val unsafeClass = Class.forName("sun.misc.Unsafe")
+        val theUnsafe = unsafeClass.getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null)
+        @Suppress("UNCHECKED_CAST")
+        return unsafeClass.getMethod("allocateInstance", Class::class.java)
+            .invoke(theUnsafe, clazz) as T
+    }
+
+    private fun allocateStubRecyclerView(): StubAnchorRecyclerView = allocateStub(StubAnchorRecyclerView::class.java)
+
     private fun plan(
         count: Int = 2,
         dock: Int = 600,
@@ -219,6 +310,145 @@ class HostTopChromePoliciesTest {
                 hasInsets = false, statusBarTop = 0, displayCutoutTop = 0, resourceStatusBarHeight = 0, density = 3f
             )
         )
+        // 冷启动开屏暂时隐藏状态栏时，ignoringVisibilityStatusBarTop 仍给出全屏窗口真实状态栏高度，避免融合带静默失活。
+        assertEquals(
+            84,
+            HostTopBarFxController.selectStatusBarInset(
+                hasInsets = true, statusBarTop = 0, displayCutoutTop = 0,
+                legacySystemWindowInsetTop = 0, resourceStatusBarHeight = 96, density = 3f,
+                isAtLeastApi30 = true, ignoringVisibilityStatusBarTop = 84
+            )
+        )
+        assertEquals(
+            72,
+            HostTopBarFxController.selectStatusBarInset(
+                hasInsets = true, statusBarTop = 0, displayCutoutTop = 0,
+                legacySystemWindowInsetTop = 64, resourceStatusBarHeight = 96, density = 3f,
+                isAtLeastApi30 = false, ignoringVisibilityStatusBarTop = 72
+            )
+        )
+
+        // 首项被困在胶囊内边距之下（如 9.21+ WindowPaneStyleComponent 覆写 5dp 布局后恢复 56dp padding）必须被识别。
+        assertTrue(HostTopListPosition.isFirstItemTrappedUnderPadding(hasFirstItem = true, firstItemDecoratedTop = 15, paddingTop = 168))
+        assertTrue(HostTopListPosition.isFirstItemTrappedUnderPadding(hasFirstItem = true, firstItemDecoratedTop = 0, paddingTop = 168))
+        assertFalse(HostTopListPosition.isFirstItemTrappedUnderPadding(hasFirstItem = true, firstItemDecoratedTop = 168, paddingTop = 168))
+        assertFalse(HostTopListPosition.isFirstItemTrappedUnderPadding(hasFirstItem = true, firstItemDecoratedTop = 176, paddingTop = 168))
+        assertFalse(HostTopListPosition.isFirstItemTrappedUnderPadding(hasFirstItem = true, firstItemDecoratedTop = -24, paddingTop = 168))
+        assertFalse(HostTopListPosition.isFirstItemTrappedUnderPadding(hasFirstItem = false, firstItemDecoratedTop = 15, paddingTop = 168))
+        assertFalse(HostTopListPosition.isFirstItemTrappedUnderPadding(hasFirstItem = true, firstItemDecoratedTop = 15, paddingTop = 0))
+
+        // anchorRecyclerToTop 优先调用 LayoutManager.scrollToPositionWithOffset(0, 0)，缺失时回退 scrollToPosition(0)，异常时故障开放。
+        run {
+            val lmWithOffset = StubOffsetLayoutManager()
+            val rvWithOffset = allocateStubRecyclerView().apply {
+                manager = lmWithOffset
+            }
+            HostTopBarFxController.anchorRecyclerToTop(rvWithOffset)
+            assertEquals(1, lmWithOffset.calls)
+            assertEquals(0, lmWithOffset.lastPosition)
+            assertEquals(0, lmWithOffset.lastOffset)
+            assertEquals(0, rvWithOffset.fallbackCalls)
+
+            val rvFallbackOnly = allocateStubRecyclerView().apply {
+                manager = Any()
+                lastFallbackPosition = -1
+            }
+            HostTopBarFxController.anchorRecyclerToTop(rvFallbackOnly)
+            assertEquals(1, rvFallbackOnly.fallbackCalls)
+            assertEquals(0, rvFallbackOnly.lastFallbackPosition)
+
+            val rvThrowing = allocateStubRecyclerView().apply {
+                throwOnGetManager = true
+            }
+            HostTopBarFxController.anchorRecyclerToTop(rvThrowing)
+        }
+
+        // HostTopListPosition 在宿主动态替换 LayoutManager 后必须立即读取新实例，不得粘滞未 GC 的旧实例。
+        run {
+            val child = allocateStubRecyclerView()
+            val lmOld = StubDynamicLayoutManager(reportedTop = 15)
+            val lmNew = StubDynamicLayoutManager(reportedTop = 168)
+            val rv = allocateStub(StubDynamicRecyclerView::class.java).apply {
+                stubChild = child
+                stubPaddingTop = 168
+                stubCanScrollUp = false
+                manager = lmOld
+            }
+            val pos = HostTopListPosition(rv)
+            val beforeSwap = pos.edge()!!
+            assertTrue(beforeSwap.hasFirstItem)
+            assertEquals(15, beforeSwap.firstItemDecoratedTop)
+
+            rv.manager = lmNew
+            val afterSwap = pos.edge()!!
+            assertTrue(afterSwap.hasFirstItem)
+            assertEquals(168, afterSwap.firstItemDecoratedTop)
+            // 保持 lmOld 强引用，确保上述断言不依赖 GC。
+            assertNotSame(lmOld, lmNew)
+        }
+
+        // HostRecyclerAccess.setProgressViewOffsetIfIdle 在下拉刷新进行中不得打断原生转圈动画。
+        run {
+            val refresh = allocateStub(StubSwipeRefreshView::class.java).apply {
+                refreshingState = true
+                lastScale = true
+                lastStart = -1
+                lastEnd = -1
+            }
+            assertFalse(HostRecyclerAccess.setProgressViewOffsetIfIdle(refresh, false, 168, 288))
+            assertEquals(0, refresh.setOffsetCalls)
+
+            refresh.refreshingState = false
+            assertTrue(HostRecyclerAccess.setProgressViewOffsetIfIdle(refresh, false, 168, 288))
+            assertEquals(1, refresh.setOffsetCalls)
+            assertFalse(refresh.lastScale)
+            assertEquals(168, refresh.lastStart)
+            assertEquals(288, refresh.lastEnd)
+        }
+
+        // HostListTopAnchorGuard：有界重试、首项就位即解除、空列表持续等待不消耗额度。
+        run {
+            val target = allocateStubRecyclerView()
+            val guard = HostListTopAnchorGuard(maxAttempts = 2)
+            guard.arm(target)
+            assertTrue(guard.isArmed)
+            var anchorCalls = 0
+            // 空列表（未填充子项）：不触发重锚且不解除守卫。
+            assertFalse(guard.applyDecision(hasFirstItem = false, firstItemDecoratedTop = Int.MIN_VALUE, paddingTop = 168, childCount = 0) { anchorCalls++ })
+            assertTrue(guard.isArmed)
+            assertEquals(0, anchorCalls)
+            // 首项困在 5dp：最多触发 2 次后停止。
+            assertTrue(guard.applyDecision(hasFirstItem = true, firstItemDecoratedTop = 15, paddingTop = 168, childCount = 4) { anchorCalls++ })
+            assertTrue(guard.applyDecision(hasFirstItem = true, firstItemDecoratedTop = 15, paddingTop = 168, childCount = 4) { anchorCalls++ })
+            assertFalse(guard.applyDecision(hasFirstItem = true, firstItemDecoratedTop = 15, paddingTop = 168, childCount = 4) { anchorCalls++ })
+            assertEquals(2, anchorCalls)
+            // 首项正常落位（>= paddingTop）立即释放。
+            guard.arm(target)
+            assertFalse(guard.applyDecision(hasFirstItem = true, firstItemDecoratedTop = 168, paddingTop = 168, childCount = 4) { anchorCalls++ })
+            assertFalse(guard.isArmed)
+        }
+
+        // HostPreDrawCancelGuard：同目标 1 秒内超限熔断放行绘制，冷却后或切换目标/内边距自动恢复。
+        run {
+            val guard = HostPreDrawCancelGuard(limit = 3, windowMs = 1000L)
+            assertFalse(guard.isSuppressed(nowMs = 100L, targetHash = 1, expectedPadding = 168))
+            assertEquals(HostPreDrawCancelGuard.Decision.ALLOW_CANCEL, guard.record(100L, 1, 168))
+            assertEquals(HostPreDrawCancelGuard.Decision.ALLOW_CANCEL, guard.record(120L, 1, 168))
+            assertEquals(HostPreDrawCancelGuard.Decision.ALLOW_CANCEL, guard.record(140L, 1, 168))
+            assertEquals(HostPreDrawCancelGuard.Decision.TRIPPED_NOW, guard.record(160L, 1, 168))
+            assertTrue(guard.isSuppressed(200L, 1, 168))
+            assertEquals(HostPreDrawCancelGuard.Decision.SUPPRESSED, guard.record(200L, 1, 168))
+            // 冷却结束后自动恢复。
+            assertFalse(guard.isSuppressed(1160L, 1, 168))
+            assertEquals(HostPreDrawCancelGuard.Decision.ALLOW_CANCEL, guard.record(1160L, 1, 168))
+            // 再次熔断后切换目标或期望内边距立即重置。
+            assertEquals(HostPreDrawCancelGuard.Decision.ALLOW_CANCEL, guard.record(1170L, 1, 168))
+            assertEquals(HostPreDrawCancelGuard.Decision.ALLOW_CANCEL, guard.record(1180L, 1, 168))
+            assertEquals(HostPreDrawCancelGuard.Decision.TRIPPED_NOW, guard.record(1190L, 1, 168))
+            assertTrue(guard.isSuppressed(1200L, 1, 168))
+            assertFalse(guard.isSuppressed(1200L, 2, 168))
+            assertEquals(HostPreDrawCancelGuard.Decision.ALLOW_CANCEL, guard.record(1200L, 2, 168))
+        }
 
         // topFusionFadeShrinksAndTracksLiveDensity
         val tall = HostTopFusionPolicy.bandHeight(240)

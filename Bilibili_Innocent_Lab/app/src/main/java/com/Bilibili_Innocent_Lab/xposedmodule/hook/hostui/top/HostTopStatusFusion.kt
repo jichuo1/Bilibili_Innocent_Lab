@@ -76,8 +76,9 @@ internal class HostTopStatusFusionView(
     private val density: Float,
     palette: LumenPalette,
     private val backdrop: HostSurfaceScope?,
-    private val statusBarInset: Int,
-    initialHeight: Int
+    statusBarInset: Int,
+    initialHeight: Int,
+    preserveHostArtwork: Boolean = false
 ) : FrameLayout(context), HostDockLayer {
     companion object {
         private val windows = WeakHashMap<View, WeakReference<HostTopStatusFusionView>>()
@@ -100,12 +101,13 @@ internal class HostTopStatusFusionView(
 
     var bandHeight = initialHeight
         private set
+    private var statusBarInset = statusBarInset.coerceAtLeast(0)
     private var palette = palette
     private var dark = palette.background == LumenPalette.neutral(true).background
     private var fadeEnd = 1f
     private var dockingBottom = 0
     private var wallpaper = false
-    private var preserveHostArtwork = false
+    private var preserveHostArtwork = preserveHostArtwork
     private val glass = View(context)
     private val docked = View(context)
     val profile: LumenSurfaceSampling get() = options().sampling
@@ -158,6 +160,15 @@ internal class HostTopStatusFusionView(
         this.preserveHostArtwork = preserveHostArtwork
         dark = palette.background == LumenPalette.neutral(true).background
         updateSurfaces()
+    }
+
+    /** 全屏与分屏/小窗互相切换后同步实时状态栏高度，保持渐隐固持比例准确。 */
+    fun updateStatusBarInset(inset: Int): Boolean {
+        val clamped = inset.coerceAtLeast(0)
+        if (clamped == statusBarInset) return false
+        statusBarInset = clamped
+        updateSurfaces()
+        return true
     }
 
     fun updateFade(contentRestTop: Int) {

@@ -153,4 +153,175 @@ class HostDockChromeDisciplineContractTest {
         assertTrue("Regaining focus must re-arm backdrop discovery", focusBody.contains("requestBackdropRefresh()"))
         assertTrue("Regaining focus must notify content refresh after background graphics release", focusBody.contains("session?.notifyContentChanged()"))
     }
+
+    @Test
+    fun `host system bar appearance reads and writes stay unified without hijacking legacy host windows`() {
+        val contrast = SourceContract.read("hook/hostui/common/HostStatusBarContrast.kt")
+        assertTrue(
+            "HostSystemBarsAppearance must isolate API 30 WindowInsetsController calls",
+            contrast.contains("@RequiresApi(Build.VERSION_CODES.R)") &&
+                contrast.contains("private object Api30") &&
+                contrast.contains("@DoNotInline")
+        )
+        assertTrue(
+            "Api30 hot-path readAppearance must return primitive Int to avoid per-frame boxing",
+            contrast.contains("fun readAppearance(view: View, decor: View?): Int")
+        )
+        assertTrue(
+            "Per-decor controller latch must be centralized in a weak set with volatile fast path",
+            contrast.contains("Collections.newSetFromMap(WeakHashMap())") &&
+                contrast.contains("private var anyControllerLatched = false")
+        )
+        assertFalse(
+            "Must never invoke setSystemBarsAppearance(0, 0) which latches PRIVATE_FLAG_APPEARANCE_CONTROLLED",
+            contrast.contains("setSystemBarsAppearance(0, 0)")
+        )
+        val restoreBody = contrast.after("fun restore(view: View) {").before("originalLightStatus = HostSystemBarsAppearance.STATE_UNKNOWN")
+        assertTrue(
+            "restore must skip writing when original already equals current",
+            restoreBody.contains("original != current")
+        )
+
+        val fusion = SourceContract.read("hook/hostui/top/HostTopFusionBinding.kt")
+        val fusionContrast = fusion.after("band.updateDocking(dockingProgress, top)").before("return true")
+        assertTrue(
+            "Docked non-wallpaper home must leave status bar foreground to host (preserving pure colored themes and artwork)",
+            fusionContrast.contains("if (wallpaper || dockingProgress < .5f)")
+        )
+
+        val opusChrome = SourceContract.read("hook/hostui/background/HostOpusChrome.kt")
+        assertTrue(
+            "HostOpusChrome must guard statusBarDecor WeakReference against per-frame reallocation",
+            opusChrome.contains("if (statusBarDecor?.get() !== decor) statusBarDecor = WeakReference(decor)")
+        )
+
+        for (path in listOf(
+            "hook/hostui/background/HostOpusChrome.kt",
+            "hook/hostui/background/HostBackgroundPages.kt",
+            "hook/hostui/background/HostBackgroundPageHooks.kt",
+            "hook/hostui/overlays/HostCopyBubble.kt"
+        )) {
+            val src = SourceContract.read(path)
+            assertTrue("$path must delegate host bar appearance to HostSystemBarsAppearance", src.contains("HostSystemBarsAppearance."))
+            assertFalse("$path must not read raw systemBarsAppearance directly", src.contains("systemBarsAppearance"))
+            assertFalse("$path must not call raw setSystemBarsAppearance directly", src.contains("setSystemBarsAppearance"))
+        }
+
+        // 9.21–9.23 首页 WindowPaneStyleComponent 异步覆写 5dp、开屏隐藏状态栏防重叠及家族化分层回归护栏。
+        val recyclerAccess = SourceContract.read("hook/hostui/common/HostRecyclerAccess.kt")
+        assertTrue(
+            "HostRecyclerAccess must cache reflection handles via BoundedClassCache.forReflection",
+            recyclerAccess.contains("BoundedClassCache.forReflection<RecyclerMethods>") &&
+                recyclerAccess.contains("BoundedClassCache.forReflection<LayoutManagerMethods>") &&
+                recyclerAccess.contains("BoundedClassCache.forReflection<SwipeRefreshMethods>")
+        )
+        assertTrue(
+            "HostRecyclerAccess.anchorToTop must prefer scrollToPositionWithOffset before scrollToPosition fallback",
+            recyclerAccess.after("fun anchorToTop").before("fun currentItemOf").let { body ->
+                val withOffset = body.indexOf("scrollToPositionWithOffset")
+                val plain = body.indexOf(".scrollToPosition?.invoke")
+                withOffset in 0 until plain
+            }
+        )
+        assertTrue(
+            "HostRecyclerAccess.setProgressViewOffsetIfIdle must check isRefreshing before mutating spinner offset",
+            recyclerAccess.after("fun setProgressViewOffsetIfIdle").let { body ->
+                val check = body.indexOf("isRefreshing")
+                val write = body.indexOf("setter.invoke")
+                check in 0 until write
+            }
+        )
+
+        val anchorGuard = SourceContract.read("hook/hostui/common/HostListTopAnchorGuard.kt")
+        assertTrue(
+            "HostListTopAnchorGuard must hold target weakly and pair with HostPreDrawCancelGuard",
+            anchorGuard.contains("WeakReference(list)") && anchorGuard.contains("class HostPreDrawCancelGuard")
+        )
+
+        val topController = SourceContract.read("hook/hostui/top/HostTopBarFxController.kt")
+        assertTrue(
+            "resolveStatusBarInset must inspect getInsetsIgnoringVisibility(statusBars) for splash-hidden status bars",
+            topController.after("private fun resolveStatusBarInset").before("internal fun selectStatusBarInset")
+                .contains("getInsetsIgnoringVisibility(WindowInsetsCompat.Type.statusBars())")
+        )
+        assertTrue(
+            "materialPreDraw must keep guarding list paddingTop with churn circuit breaker even when fusion is null",
+            topController.after("val materialPreDraw =").before("var materialObserver").let { body ->
+                body.contains("if (fusion == null && topBarDock.isShown)") &&
+                    body.contains("fallbackCancelGuard.record(") &&
+                    body.contains("fallbackAnchorGuard.step(list)")
+            }
+        )
+        assertTrue(
+            "sanitizeRunnable must lazily attach fusion before configureOverlayConstraints and sync live statusBarInset",
+            topController.after("val sanitizeRunnable =").before("val requestSanitization =").let { body ->
+                val attachIdx = body.indexOf("attachFusionIfReady(")
+                val frontIdx = body.indexOf("configureOverlayConstraints(")
+                attachIdx in 0 until frontIdx && body.contains("fusion?.updateMetrics(currentTopPadding, currentDensity, resolveStatusBarInset(root))")
+            }
+        )
+        assertTrue(
+            "applyScrollPadding must protect active SwipeRefreshLayout spinner via setProgressViewOffsetIfIdle",
+            topController.after("internal fun applyScrollPadding").before("private fun setupViewPagerPageChangeListener")
+                .contains("HostRecyclerAccess.setProgressViewOffsetIfIdle(")
+        )
+        assertTrue(
+            "setupViewPagerPageChangeListener must also observe ViewPager2 strip layout changes",
+            topController.after("private fun setupViewPagerPageChangeListener").before("internal fun createPageChangeProxyHandler")
+                .contains("HostRecyclerAccess.isViewPager2(viewPager)")
+        )
+
+        val pageActions = SourceContract.read("hook/hostui/top/HostTopIslandPageActions.kt")
+        assertTrue(
+            "HostTopIslandPageActions.visibleList must bypass Content allocation on 120Hz hot path",
+            pageActions.after("fun visibleList()").before("fun state()").contains("findVisibleList(")
+        )
+        assertTrue(
+            "HostTopIslandPageActions must filter horizontal RecyclerViews and descend into ViewPager2 strip via HostRecyclerAccess",
+            pageActions.after("private fun findVisibleList").before("private fun findVisibleRefresh").let { body ->
+                body.contains("HostRecyclerAccess.isVerticalRecyclerView") &&
+                    body.contains("visiblePageInStrip(")
+            }
+        )
+        assertFalse(
+            "HostTopIslandPageActions must not keep a duplicate ConcurrentHashMap type cache",
+            pageActions.contains("ConcurrentHashMap")
+        )
+
+        val listPosition = SourceContract.read("hook/hostui/top/HostTopListPosition.kt")
+        assertTrue(
+            "HostTopListPosition must hold host View weakly and read live LayoutManager via HostRecyclerAccess",
+            listPosition.contains("WeakReference(view)") &&
+                listPosition.contains("HostRecyclerAccess.layoutManagerOf(currentView)")
+        )
+        assertFalse(
+            "HostTopListPosition must not pin a stale LayoutManager instance across dynamic swaps",
+            listPosition.contains("layoutManagerRef")
+        )
+
+        val statusFusion = SourceContract.read("hook/hostui/top/HostTopStatusFusion.kt")
+        assertTrue(
+            "HostTopStatusFusionView must support live statusBarInset updates across fullscreen/split-screen switches",
+            statusFusion.contains("fun updateStatusBarInset(")
+        )
+
+        assertTrue(
+            "HostTopFusionBinding must guard pre-draw cancels with HostPreDrawCancelGuard and HostListTopAnchorGuard",
+            fusion.after("fun sync()").before("band.updateDocking(dockingProgress, top)").let { body ->
+                body.contains("cancelGuard.record(") && body.contains("anchorGuard.stepWithObservedEdge(")
+            } && fusion.after("fun updateMetrics").before("fun refreshMaterial").contains("band.updateStatusBarInset(")
+        )
+
+        val khomeFloat = SourceContract.read("hook/hostui/chrome/HostKhomeTopFloat.kt")
+        assertFalse(
+            "chrome/HostKhomeTopFloat must depend on common/, never sideways on top/",
+            khomeFloat.contains("hook.hostui.top.")
+        )
+        assertTrue(
+            "HostKhomeTopFloat must detect host padding drift in pre-draw and share common anchor/recycler primitives",
+            khomeFloat.contains("hasPaddingDrift()") &&
+                khomeFloat.contains("HostRecyclerAccess.anchorToTop(list)") &&
+                khomeFloat.contains("HostListTopAnchorGuard")
+        )
+    }
 }

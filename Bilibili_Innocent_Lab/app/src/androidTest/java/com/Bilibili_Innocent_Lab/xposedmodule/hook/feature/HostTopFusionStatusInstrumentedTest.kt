@@ -64,6 +64,35 @@ class HostTopFusionStatusInstrumentedTest {
                     binding.sync()
                     assertFalse("returning to the host artwork restores its foreground",
                         controller.isAppearanceLightStatusBars)
+
+                    // 纯色彩色皮肤（如少女粉，preserveHostArtwork=false、wallpaper=false）：
+                    // 回顶保留宿主白色图标；下拉进入液态玻璃切深色图标；回顶还原白色图标。
+                    binding.refreshMaterial(colors, preserveHostArtwork = false, wallpaper = false)
+                    binding.sync()
+                    assertFalse("pure colored host theme keeps its white icons while docked at top",
+                        controller.isAppearanceLightStatusBars)
+
+                    progressField.setFloat(binding, 0f)
+                    binding.sync()
+                    assertTrue("scrolled light glass turns icons dark over pure colored theme",
+                        controller.isAppearanceLightStatusBars)
+
+                    progressField.setFloat(binding, 1f)
+                    binding.sync()
+                    assertFalse("returning to top restores white icons for pure colored theme",
+                        controller.isAppearanceLightStatusBars)
+
+                    // 简约白日间主题：下拉再回顶全程保持深色图标，不得变白。
+                    controller.isAppearanceLightStatusBars = true
+                    progressField.setFloat(binding, 0f)
+                    binding.sync()
+                    assertTrue("scrolled light glass keeps dark icons on white day theme",
+                        controller.isAppearanceLightStatusBars)
+
+                    progressField.setFloat(binding, 1f)
+                    binding.sync()
+                    assertTrue("returning to top on white day theme must never turn icons white",
+                        controller.isAppearanceLightStatusBars)
                 } finally {
                     decor.removeView(container)
                     controller.isAppearanceLightStatusBars = initial

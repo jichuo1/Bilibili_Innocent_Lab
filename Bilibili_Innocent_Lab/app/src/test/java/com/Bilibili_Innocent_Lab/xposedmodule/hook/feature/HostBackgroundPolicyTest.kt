@@ -13,6 +13,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.bottom.HostBottomBarTa
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.chrome.HomeChromeSemanticsPoint
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostChromeColors
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostStatusBarContrast
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostSystemBarsAppearance
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.overlays.HostCopyBubblePlacement
 import com.bilibili.lib.ui.util.MultipleThemeUtils
 import org.junit.Assert.*
@@ -724,6 +725,157 @@ private class HostStatusBarContrastCases {
         assertEquals(0, writes)
     }
 
+    fun noopApplyAndRestorePerformZeroWritesWhenHostAlreadyMatchesTarget() {
+        var lightStatus = true
+        var writes = 0
+        val contrast = HostStatusBarContrast({ lightStatus }, { _, light -> writes++; lightStatus = light })
+
+        contrast.apply(view, darkContent = false)
+        assertTrue(lightStatus)
+        assertEquals("已处于目标浅色状态栏时不应触发写操作", 0, writes)
+
+        contrast.restore(view)
+        assertTrue(lightStatus)
+        assertEquals("未改写宿主原始前景时 restore 也不应冗余回写", 0, writes)
+    }
+
+    fun systemBarsChannelAndReadRespectLegacyHostVisibilityOnApi30To37() {
+        val statusBit = HostSystemBarsAppearance.APPEARANCE_LIGHT_STATUS_BARS_COMPAT
+        val navBit = HostSystemBarsAppearance.APPEARANCE_LIGHT_NAVIGATION_BARS_COMPAT
+        val legacyLightStatus = HostSystemBarsAppearance.LEGACY_LIGHT_STATUS
+        val legacyLightNav = HostSystemBarsAppearance.LEGACY_LIGHT_NAV
+        val legacyLayout = HostSystemBarsAppearance.LEGACY_LAYOUT_BARS
+
+        // 复现用户现场：Android 17 (API 37) 上 B 站使用旧版 systemUiVisibility 设置白底黑字，
+        // controller.systemBarsAppearance 因 PRIVATE_FLAG_APPEARANCE_CONTROLLED == 0 恒为 0。
+        val biliDayVis = legacyLightStatus or legacyLightNav or legacyLayout
+        assertEquals(
+            HostSystemBarsAppearance.Channel.LEGACY,
+            HostSystemBarsAppearance.resolveChannel(37, true, 0, biliDayVis)
+        )
+        assertTrue(
+            HostSystemBarsAppearance.readLightBit(37, true, 0, biliDayVis, statusBit, legacyLightStatus)
+        )
+        assertTrue(
+            HostSystemBarsAppearance.readLightBit(37, true, 0, biliDayVis, navBit, legacyLightNav)
+        )
+
+        // B 站浅色主题 + 深色装扮头图：导航栏浅色、状态栏深色（白字），仍应走旧通道准确读出 false。
+        val biliDarkGarbVis = legacyLightNav or legacyLayout
+        assertEquals(
+            HostSystemBarsAppearance.Channel.LEGACY,
+            HostSystemBarsAppearance.resolveChannel(37, true, 0, biliDarkGarbVis)
+        )
+        assertFalse(
+            HostSystemBarsAppearance.readLightBit(37, true, 0, biliDarkGarbVis, statusBit, legacyLightStatus)
+        )
+        assertTrue(
+            HostSystemBarsAppearance.readLightBit(37, true, 0, biliDarkGarbVis, navBit, legacyLightNav)
+        )
+
+        // B 站深色模式：带沉浸布局位但无浅色位，保持旧通道避免误置 PRIVATE_FLAG_APPEARANCE_CONTROLLED。
+        assertEquals(
+            HostSystemBarsAppearance.Channel.LEGACY,
+            HostSystemBarsAppearance.resolveChannel(37, true, 0, legacyLayout)
+        )
+        assertFalse(
+            HostSystemBarsAppearance.readLightBit(37, true, 0, legacyLayout, statusBit, legacyLightStatus)
+        )
+
+        // 现代窗口（controller 已接管且带非零外观位）：即便旧位残留，也以 controller 为准。
+        assertEquals(
+            HostSystemBarsAppearance.Channel.CONTROLLER,
+            HostSystemBarsAppearance.resolveChannel(37, true, navBit, legacyLightStatus)
+        )
+        assertFalse(
+            HostSystemBarsAppearance.readLightBit(37, true, navBit, legacyLightStatus, statusBit, legacyLightStatus)
+        )
+        assertTrue(
+            HostSystemBarsAppearance.readLightBit(37, true, statusBit or navBit, 0, statusBit, legacyLightStatus)
+        )
+
+        // API 35+ 现代窗口双零状态（如 WindowCompat Impl35 显式清零后）：仍走 controller 通道。
+        assertEquals(
+            HostSystemBarsAppearance.Channel.CONTROLLER,
+            HostSystemBarsAppearance.resolveChannel(37, true, 0, 0)
+        )
+        assertEquals(
+            HostSystemBarsAppearance.Channel.CONTROLLER,
+            HostSystemBarsAppearance.resolveChannel(37, true, 0, legacyLightStatus, controllerLatched = true)
+        )
+
+        // API 30..34 双零状态（无旧位且无非零 controller 位，如 enableEdgeToEdge / WindowCompat 暗色窗口）
+        // 走 controller 并由 legacyAfterControllerWrite 双向镜像旧位；API 30..34 带旧布局位的宿主窗口仍走旧通道；
+        // API 29 恒走旧通道。
+        assertEquals(
+            HostSystemBarsAppearance.Channel.CONTROLLER,
+            HostSystemBarsAppearance.resolveChannel(34, true, 0, 0)
+        )
+        assertEquals(
+            HostSystemBarsAppearance.Channel.LEGACY,
+            HostSystemBarsAppearance.resolveChannel(34, true, 0, legacyLayout)
+        )
+        assertEquals(
+            HostSystemBarsAppearance.Channel.LEGACY,
+            HostSystemBarsAppearance.resolveChannel(29, false, statusBit, legacyLightStatus)
+        )
+
+        // controller 写回后的旧位同步策略：API 30..34 双向镜像，API 35+ 只清不置位。
+        assertEquals(
+            legacyLightStatus,
+            HostSystemBarsAppearance.legacyAfterControllerWrite(34, 0, legacyLightStatus, legacyLightStatus)
+        )
+        assertEquals(
+            0,
+            HostSystemBarsAppearance.legacyAfterControllerWrite(34, legacyLightStatus, legacyLightStatus, 0)
+        )
+        assertEquals(
+            0,
+            HostSystemBarsAppearance.legacyAfterControllerWrite(37, 0, legacyLightStatus, legacyLightStatus)
+        )
+        assertEquals(
+            legacyLayout,
+            HostSystemBarsAppearance.legacyAfterControllerWrite(
+                37,
+                legacyLayout or legacyLightStatus,
+                legacyLightStatus,
+                0
+            )
+        )
+
+        // 子树旧位回退至 controller 仅写单栏时，必须保留另一系统栏既有浅色位。
+        assertEquals(
+            navBit,
+            HostSystemBarsAppearance.peerLegacyLightAppearance(statusBit, legacyLightStatus or legacyLightNav)
+        )
+        assertEquals(
+            statusBit,
+            HostSystemBarsAppearance.peerLegacyLightAppearance(navBit, legacyLightStatus or legacyLightNav)
+        )
+        assertEquals(
+            0,
+            HostSystemBarsAppearance.peerLegacyLightAppearance(statusBit or navBit, legacyLightStatus or legacyLightNav)
+        )
+        assertEquals(
+            0,
+            HostSystemBarsAppearance.peerLegacyLightAppearance(statusBit, legacyLightStatus or legacyLayout)
+        )
+
+        // 集中式每窗口 controller 锁存：同一 decorView 跨组件共享，不同 decorView 互不干扰。
+        val decorA = View(null)
+        val decorB = View(null)
+        HostSystemBarsAppearance.clearDecorControllerLatchesForTest()
+        try {
+            assertFalse(HostSystemBarsAppearance.isDecorControllerLatched(decorA))
+            assertFalse(HostSystemBarsAppearance.isDecorControllerLatched(decorB))
+            HostSystemBarsAppearance.markDecorControllerLatched(decorA)
+            assertTrue(HostSystemBarsAppearance.isDecorControllerLatched(decorA))
+            assertFalse(HostSystemBarsAppearance.isDecorControllerLatched(decorB))
+        } finally {
+            HostSystemBarsAppearance.clearDecorControllerLatchesForTest()
+        }
+    }
+
     fun verifyAllCases() {
         fun runIsolated(block: (HostStatusBarContrastCases) -> Unit) {
             val s = HostStatusBarContrastCases()
@@ -731,5 +883,7 @@ private class HostStatusBarContrastCases {
         }
         runIsolated { s -> s.applyAndRestorePreserveOriginalAndAdoptLateHostChanges() }
         runIsolated { s -> s.externalOverwriteBeforeRestoreIsNotClobberedAndMissingControllerFailsOpen() }
+        runIsolated { s -> s.noopApplyAndRestorePerformZeroWritesWhenHostAlreadyMatchesTarget() }
+        runIsolated { s -> s.systemBarsChannelAndReadRespectLegacyHostVisibilityOnApi30To37() }
     }
 }

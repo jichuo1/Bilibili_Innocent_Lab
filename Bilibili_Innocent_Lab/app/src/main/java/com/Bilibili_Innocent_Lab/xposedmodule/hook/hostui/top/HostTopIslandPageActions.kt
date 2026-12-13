@@ -5,6 +5,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.AbsListView
 import android.widget.ScrollView
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostRecyclerAccess
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ModernHookLog
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
 
@@ -14,9 +15,12 @@ internal class HostTopIslandPageActions(private val root: ViewGroup, private val
     data class State(val atTop: Boolean, val refreshing: Boolean)
     enum class Action { TOP, REFRESH, BUSY, UNAVAILABLE }
     private val appBar by lazy { findAppBar(root) }
+    // 预绘制每帧在主线程调用：复用 Rect，避免每帧按节点分配临时 Rect 与集合。
+    private val viewportRect = Rect()
+    private val childRect = Rect()
 
-    /** 融合带与收岛操作使用同一个当前页，避免预加载邻页的滚动位置影响顶部。 */
-    fun visibleList(): View? = content().list
+    /** 融合带与收岛操作使用同一个当前页，避免预加载邻页的滚动位置影响顶部；热路径零分配。 */
+    fun visibleList(): View? = findVisibleList(pager ?: root)
 
     fun state(): State {
         val content = content()
@@ -53,59 +57,116 @@ internal class HostTopIslandPageActions(private val root: ViewGroup, private val
         }.onFailure { ModernHookLog.info("[BIL] 顶栏灵动岛页面操作失败: $it") }.getOrDefault(Action.UNAVAILABLE)
 
     private fun content(): Content {
+        val list = findVisibleList(pager ?: root)
         var refresh: View? = null
-        fun visit(view: View): View? {
-            if (!view.isShown) return null
-            if (hasType(view, "SwipeRefreshLayout")) refresh = view
-            if (hasType(view, "RecyclerView") || view is AbsListView || view is ScrollView) return view
-            if (view !is ViewGroup) return null
-            if (hasType(view, "ViewPager") || hasType(view, "ViewPager2")) {
-                return visiblePage(view)?.let { visit(it) }
-            }
-            for (i in 0 until view.childCount) {
-                val child = view.getChildAt(i)
-                if (child.getGlobalVisibleRect(Rect())) visit(child)?.let { return it }
-            }
-            return null
-        }
-        val list = visit(pager ?: root)
         // 找到列表后，从祖先确认刷新容器，避免其他可见控件覆盖候选。
         var ancestor = list?.parent as? View
         while (ancestor != null && ancestor !== root) {
-            if (hasType(ancestor, "SwipeRefreshLayout")) { refresh = ancestor; break }
+            if (HostRecyclerAccess.isSwipeRefresh(ancestor)) {
+                refresh = ancestor
+                break
+            }
             ancestor = ancestor.parent as? View
+        }
+        if (refresh == null) {
+            refresh = findVisibleRefresh(pager ?: root)
         }
         return Content(list, refresh)
     }
 
+    private fun findVisibleList(view: View): View? {
+        if (!view.isShown) return null
+        if (HostRecyclerAccess.isRecyclerView(view)) {
+            // 横向轮播/频道条与 ViewPager2 内部横向列表不是纵向信息流；直接跳过避免吞掉主列表。
+            return view.takeIf { HostRecyclerAccess.isVerticalRecyclerView(it) }
+        }
+        if (view is AbsListView || view is ScrollView) return view
+        if (view !is ViewGroup) return null
+        if (HostRecyclerAccess.isViewPager2(view)) {
+            val strip = (if (view.childCount > 0) view.getChildAt(0) else null) as? ViewGroup ?: return null
+            val page = visiblePageInStrip(view, strip) ?: return null
+            return findVisibleList(page)
+        }
+        if (HostRecyclerAccess.isViewPager(view)) {
+            val page = visiblePage(view) ?: return null
+            return findVisibleList(page)
+        }
+        for (i in 0 until view.childCount) {
+            val child = view.getChildAt(i)
+            if (child.getGlobalVisibleRect(childRect)) {
+                findVisibleList(child)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun findVisibleRefresh(view: View): View? {
+        if (!view.isShown) return null
+        if (HostRecyclerAccess.isSwipeRefresh(view)) return view
+        if (view !is ViewGroup) return null
+        if (HostRecyclerAccess.isViewPager2(view)) {
+            val strip = (if (view.childCount > 0) view.getChildAt(0) else null) as? ViewGroup ?: return null
+            val page = visiblePageInStrip(view, strip) ?: return null
+            return findVisibleRefresh(page)
+        }
+        if (HostRecyclerAccess.isViewPager(view)) {
+            val page = visiblePage(view) ?: return null
+            return findVisibleRefresh(page)
+        }
+        for (i in 0 until view.childCount) {
+            val child = view.getChildAt(i)
+            if (child.getGlobalVisibleRect(childRect)) {
+                findVisibleRefresh(child)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun visiblePageInStrip(pagerView: ViewGroup, strip: ViewGroup): View? {
+        if (!pagerView.getGlobalVisibleRect(viewportRect)) return null
+        var best: View? = null
+        var bestArea = -1L
+        for (i in 0 until strip.childCount) {
+            val child = strip.getChildAt(i)
+            if (!child.isShown || !child.getGlobalVisibleRect(childRect)) continue
+            if (!childRect.intersect(viewportRect)) continue
+            val area = childRect.width().toLong() * childRect.height()
+            if (area > bestArea) {
+                bestArea = area
+                best = child
+            }
+        }
+        return best
+    }
+
     private fun visiblePage(view: ViewGroup): View? {
-        val viewport = Rect()
-        if (!view.getGlobalVisibleRect(viewport)) return null
-        val pages = (0 until view.childCount).map { view.getChildAt(it) }.filter { child ->
+        if (!view.getGlobalVisibleRect(viewportRect)) return null
+        val current = HostRecyclerAccess.currentItemOf(view)
+        var best: View? = null
+        var bestArea = -1L
+        for (i in 0 until view.childCount) {
+            val child = view.getChildAt(i)
             val lp = child.layoutParams
-            KavaMemberLookup.fieldOrNull(lp.javaClass, "isDecor", true)?.get(lp) != true
+            if (HostRecyclerAccess.isDecorLayoutParams(lp)) continue
+            if (!child.isShown || !child.getGlobalVisibleRect(childRect)) continue
+            if (current != null && HostRecyclerAccess.layoutParamsPosition(lp) == current) {
+                return child
+            }
+            if (!childRect.intersect(viewportRect)) continue
+            val area = childRect.width().toLong() * childRect.height()
+            if (area > bestArea) {
+                bestArea = area
+                best = child
+            }
         }
-        val current = KavaMemberLookup.inheritedMethodOrNull(view.javaClass, "getCurrentItem")?.invoke(view)
-        if (current is Int) pages.firstOrNull { child ->
-            val lp = child.layoutParams
-            KavaMemberLookup.fieldOrNull(lp.javaClass, "position", true)?.get(lp) == current &&
-                child.isShown && child.getGlobalVisibleRect(Rect())
-        }?.let { return it }
-        return pages.filter { it.isShown && it.getGlobalVisibleRect(Rect()) }.maxByOrNull { child ->
-            val bounds = Rect()
-            if (child.isShown && child.getGlobalVisibleRect(bounds) && bounds.intersect(viewport))
-                bounds.width().toLong() * bounds.height() else 0L
-        }
+        return best
     }
 
     private fun findAppBar(view: View): View? {
-        if (hasType(view, "AppBarLayout")) return view
+        if (HostRecyclerAccess.isAppBarLayout(view)) return view
         if (view is ViewGroup) for (i in 0 until view.childCount) {
             findAppBar(view.getChildAt(i))?.let { return it }
         }
         return null
     }
-
-    private fun hasType(view: View, name: String) =
-        generateSequence(view.javaClass as Class<*>) { it.superclass }.any { it.simpleName == name }
 }

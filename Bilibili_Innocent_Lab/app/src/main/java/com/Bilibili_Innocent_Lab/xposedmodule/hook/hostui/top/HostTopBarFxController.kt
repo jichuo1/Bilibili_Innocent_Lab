@@ -8,7 +8,9 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostChromeTheme
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostChromeArtwork
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostDockLayer
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostGlowView
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostRecyclerTypes
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostListTopAnchorGuard
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostPreDrawCancelGuard
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostRecyclerAccess
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostSurfaceScope
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostSurfaceStyle
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostTouchGlowBinding
@@ -33,6 +35,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
 import io.github.jichuo1.meguviz.android.extensions.AndroidVersion
 import io.github.jichuo1.meguviz.android.extensions.parentOrNull
+import java.lang.ref.WeakReference
 import java.util.Collections
 import java.util.WeakHashMap
 import kotlin.math.roundToInt
@@ -102,7 +105,6 @@ internal object HostTopBarFxController {
         val initialDensity = liveDensity()
         val theme = HostChromeTheme(context)
         val colors = theme.read()
-        val isDark = colors.dark
         val palette = colors.palette()
 
         val barHeight = liveBarHeight(initialDensity)
@@ -210,21 +212,28 @@ internal object HostTopBarFxController {
         } else null
 
         // 5. 顶部状态栏融合带：内容一路上延到窗口顶边，在顶栏之下铺一层渐渐消隐的实时模糊
-        val fusion = if (config.liquidGlass && parent != null) {
-            HostTopFusionBinding.attach(
+        fun attachFusionIfReady(currentColors: HostChromeColors, currentTopPadding: Int, currentDensity: Float): HostTopFusionBinding? {
+            if (!config.liquidGlass || parent == null) return null
+            return HostTopFusionBinding.attach(
                 container = parent,
                 pager = viewPager,
                 pageActions = pageActions,
                 backdrop = backdrop,
-                basePadding = initialTopPadding,
-                density = initialDensity,
+                basePadding = currentTopPadding,
+                density = currentDensity,
                 statusBarInset = resolveStatusBarInset(root),
-                palette = palette,
-                isDark = isDark
+                palette = currentColors.palette(),
+                isDark = currentColors.dark,
+                preserveHostArtwork = config.backgroundPreset == HostBackgroundPreset.OFF && currentColors.garbAccent != null,
+                wallpaper = config.backgroundPreset != HostBackgroundPreset.OFF
             )
-        } else {
-            null
         }
+        var fusion: HostTopFusionBinding? = attachFusionIfReady(colors, initialTopPadding, initialDensity)
+        // 无融合带（如合法分屏/小窗 statusBarInset == 0）时，顶栏依然悬浮在 ViewPager 上方；
+        // 必须在预绘制守住列表 paddingTop 与首项锚点，并配熔断器防止宿主持续改写导致取消绘制死循环。
+        var fallbackListRef: WeakReference<View>? = null
+        val fallbackAnchorGuard = HostListTopAnchorGuard()
+        val fallbackCancelGuard = HostPreDrawCancelGuard()
 
         // 换肤可以不重建、不改变尺寸；在现有绘制帧同步颜色，不依赖布局清理触发。
         fun refreshTheme(current: HostChromeColors = theme.read()) {
@@ -258,6 +267,45 @@ internal object HostTopBarFxController {
                 (it.parent as? View)?.let { head -> if (head.background != null) head.background = null }
             }
             refreshTheme(current)
+            if (fusion == null && topBarDock.isShown) {
+                val targetDensity = liveDensity()
+                val targetPadding = liveTopPadding(targetDensity)
+                val list = pageActions.visibleList()
+                if (fallbackListRef?.get() !== list) {
+                    fallbackListRef = list?.let(::WeakReference)
+                    fallbackAnchorGuard.clear()
+                    if (list != null) fallbackAnchorGuard.armIfEmpty(list)
+                }
+                if (list != null && list.paddingTop != targetPadding) {
+                    val targetHash = System.identityHashCode(list)
+                    if (!fallbackCancelGuard.isSuppressed(now, targetHash, targetPadding)) {
+                        val wasAtTop = !list.canScrollVertically(-1)
+                        applyScrollPadding(list, targetPadding, targetDensity, targetPadding)
+                        if (list.paddingTop == targetPadding) {
+                            if (wasAtTop) fallbackAnchorGuard.arm(list)
+                            when (fallbackCancelGuard.record(now, targetHash, targetPadding)) {
+                                HostPreDrawCancelGuard.Decision.ALLOW_CANCEL -> return@call false
+                                HostPreDrawCancelGuard.Decision.TRIPPED_NOW -> {
+                                    fallbackAnchorGuard.clear()
+                                    ModernHookLog.info("[BIL] 顶栏无融合带内边距保护熔断：宿主持续改写 paddingTop，临时放行绘制")
+                                }
+                                HostPreDrawCancelGuard.Decision.SUPPRESSED -> Unit
+                            }
+                        }
+                    }
+                }
+                if (list != null && fallbackAnchorGuard.step(list)) {
+                    val targetHash = System.identityHashCode(list)
+                    when (fallbackCancelGuard.record(now, targetHash, targetPadding)) {
+                        HostPreDrawCancelGuard.Decision.ALLOW_CANCEL -> return@call false
+                        HostPreDrawCancelGuard.Decision.TRIPPED_NOW -> {
+                            fallbackAnchorGuard.clear()
+                            ModernHookLog.info("[BIL] 顶栏无融合带首项锚定熔断：宿主持续改写列表位置，临时放行绘制")
+                        }
+                        HostPreDrawCancelGuard.Decision.SUPPRESSED -> Unit
+                    }
+                }
+            }
             true
         } }
         var materialObserver: ViewTreeObserver? = null
@@ -305,6 +353,14 @@ internal object HostTopBarFxController {
                     topBarDock.layoutParams = lp
                 }
             }
+            if (fusion == null) {
+                fusion = attachFusionIfReady(theme.read(), currentTopPadding, currentDensity)
+                if (fusion != null) {
+                    fallbackListRef = null
+                    fallbackAnchorGuard.clear()
+                    fallbackCancelGuard.reset()
+                }
+            }
             configureOverlayConstraints(topBarDock, currentBarHeight, currentMarginH, currentMarginV, currentDensity)
             stripTopBarArtifacts(topBarDock, isRoot = true)
             alignTopBarContent(topBarDock, currentDensity)
@@ -312,6 +368,7 @@ internal object HostTopBarFxController {
             tabCentering?.sync()
             refreshTheme()
             island?.sync()
+            fusion?.updateMetrics(currentTopPadding, currentDensity, resolveStatusBarInset(root))
             fusion?.sync()
             val vp = (if (parent != null) findViewPager(parent) else null) ?: findViewPager(root)
             if (vp != null) {
@@ -375,6 +432,9 @@ internal object HostTopBarFxController {
                 backdrop?.detach()
                 materialObserver?.takeIf { it.isAlive }?.removeOnPreDrawListener(materialPreDraw)
                 materialObserver = null
+                fallbackListRef = null
+                fallbackAnchorGuard.clear()
+                fallbackCancelGuard.reset()
                 glowView?.resetGestureState()
             }
         })
@@ -617,6 +677,9 @@ internal object HostTopBarFxController {
         val insets = ViewCompat.getRootWindowInsets(root)
         if (insets != null) {
             val statusTop = insets.getInsets(WindowInsetsCompat.Type.statusBars()).top
+            // 冷启动开屏页会暂时隐藏状态栏导致 getInsets(statusBars).top == 0；
+            // getInsetsIgnoringVisibility 在全屏窗口仍返回真实状态栏高度，而在不重叠状态栏的分屏下屏/小窗仍为 0。
+            val ignoringVisibilityStatusTop = insets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.statusBars()).top
             val cutoutTop = insets.displayCutout?.safeInsetTop ?: 0
             @Suppress("DEPRECATION")
             val legacyTop = insets.systemWindowInsetTop
@@ -626,7 +689,8 @@ internal object HostTopBarFxController {
                 displayCutoutTop = cutoutTop,
                 legacySystemWindowInsetTop = legacyTop,
                 resourceStatusBarHeight = 0,
-                density = root.resources.displayMetrics.density
+                density = root.resources.displayMetrics.density,
+                ignoringVisibilityStatusBarTop = ignoringVisibilityStatusTop
             )
         }
         val resources = root.resources
@@ -649,18 +713,28 @@ internal object HostTopBarFxController {
         legacySystemWindowInsetTop: Int = 0,
         resourceStatusBarHeight: Int = 0,
         density: Float = 1f,
-        isAtLeastApi30: Boolean = AndroidVersion.isAtLeast(AndroidVersion.R)
+        isAtLeastApi30: Boolean = AndroidVersion.isAtLeast(AndroidVersion.R),
+        ignoringVisibilityStatusBarTop: Int = 0
     ): Int {
         if (hasInsets) {
             return if (isAtLeastApi30) {
-                maxOf(statusBarTop, displayCutoutTop).coerceAtLeast(0)
+                maxOf(statusBarTop, ignoringVisibilityStatusBarTop, displayCutoutTop).coerceAtLeast(0)
             } else {
-                maxOf(statusBarTop, displayCutoutTop, legacySystemWindowInsetTop).coerceAtLeast(0)
+                maxOf(statusBarTop, ignoringVisibilityStatusBarTop, displayCutoutTop, legacySystemWindowInsetTop).coerceAtLeast(0)
             }
         }
         if (resourceStatusBarHeight > 0) return resourceStatusBarHeight
         return (24f * density).roundToInt()
     }
+
+    internal fun isVerticalRecyclerView(view: View): Boolean = HostRecyclerAccess.isVerticalRecyclerView(view)
+
+    internal fun recyclerScrollState(view: View): Int = HostRecyclerAccess.scrollStateOf(view)
+
+    /**
+     * 将纵向列表锚定回首项起点（decoratedTop == paddingTop），委托共享的 [HostRecyclerAccess.anchorToTop]。
+     */
+    internal fun anchorRecyclerToTop(view: View) = HostRecyclerAccess.anchorToTop(view)
 
     /**
      * 顶栏之下的滚动内边距与下拉刷新参数。
@@ -677,42 +751,38 @@ internal object HostTopBarFxController {
         density: Float,
         spinnerTravelBase: Int = topPadding
     ) {
-        // 宿主 RecyclerView 属于另一份 ClassLoader，连同其子类统一按继承链识别。
-        if (HostRecyclerTypes.inherits(view.javaClass, HostRecyclerTypes.RECYCLER_VIEW, maxDepth = 24)) {
+        // 宿主 RecyclerView 属于另一份 ClassLoader，连同其子类统一经缓存类型识别。
+        if (HostRecyclerAccess.isRecyclerView(view)) {
             // 胶囊只占用纵向内容流的顶部；直播分区、轮播和横向海报不能被推到自身高度之外。
-            val vertical = runCatching {
-                val manager = KavaMemberLookup.inheritedMethodOrNull(view.javaClass, "getLayoutManager")?.invoke(view)
-                manager != null && KavaMemberLookup.inheritedMethodOrNull(manager.javaClass, "canScrollVertically")?.invoke(manager) == true
-            }.getOrDefault(false)
-            if (!vertical) return
+            // 仅当该横向 RecyclerView 是 ViewPager2 的内部页容器时继续递归进各分页。
+            if (!isVerticalRecyclerView(view)) {
+                val isPager2Strip = (view.parent as? View)?.let(HostRecyclerAccess::isViewPager2Like) == true
+                if (isPager2Strip && view is ViewGroup) {
+                    for (i in 0 until view.childCount) {
+                        applyScrollPadding(view.getChildAt(i), topPadding, density, spinnerTravelBase)
+                    }
+                }
+                return
+            }
             if (view.paddingTop != topPadding) {
                 val wasAtTop = !view.canScrollVertically(-1)
                 view.setPadding(view.paddingLeft, topPadding, view.paddingRight, view.paddingBottom)
-                // setPadding 会保留已布局卡片的旧坐标。冷启动首项可能仍停在 0，
-                // 被误判为滚动了 topPadding，连带撤掉搜索区占位。仅原本在顶部时重建首项锚点。
+                // setPadding 会保留已布局卡片的旧坐标。冷启动首项或 9.21+ WindowPaneStyleComponent 覆写后，
+                // 首项可能停在 5dp 处被胶囊遮挡并误判为已滚动。仅原本在顶部时精确重建首项锚点。
                 if (wasAtTop) {
-                    runCatching {
-                        KavaMemberLookup.inheritedMethodOrNull(
-                            view.javaClass,
-                            "scrollToPosition",
-                            Int::class.javaPrimitiveType!!
-                        )?.invoke(view, 0)
-                    }
+                    anchorRecyclerToTop(view)
                 }
             }
             (view as? ViewGroup)?.let { if (it.clipToPadding) it.clipToPadding = false }
             return
         }
-        if (view.javaClass.simpleName.contains("SwipeRefreshLayout")) {
-            runCatching {
-                KavaMemberLookup.inheritedMethodOrNull(
-                    view.javaClass,
-                    "setProgressViewOffset",
-                    Boolean::class.javaPrimitiveType!!,
-                    Int::class.javaPrimitiveType!!,
-                    Int::class.javaPrimitiveType!!
-                )?.invoke(view, false, topPadding, spinnerTravelBase + (40f * density).roundToInt())
-            }
+        if (HostRecyclerAccess.isSwipeRefresh(view)) {
+            HostRecyclerAccess.setProgressViewOffsetIfIdle(
+                view = view,
+                scale = false,
+                start = topPadding,
+                end = spinnerTravelBase + (40f * density).roundToInt()
+            )
         }
         if (view is ViewGroup) {
             for (i in 0 until view.childCount) {
@@ -730,12 +800,47 @@ internal object HostTopBarFxController {
         scrollPadding: () -> Int,
         spinnerTravelBase: () -> Int
     ): AutoCloseable? = runCatching {
+        if (HostRecyclerAccess.isViewPager2(viewPager)) {
+            val strip = (if (viewPager.childCount > 0) viewPager.getChildAt(0) else null) as? ViewGroup
+                ?: return@runCatching null
+            val pagerRef = WeakReference(viewPager)
+            val stripRef = WeakReference(strip)
+            var lastItem = HostRecyclerAccess.currentItemOf(viewPager)
+            var lastChildren = strip.childCount
+            var posted = false
+            val layoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                HostThreadGuard.run("host.top.page_layout") {
+                    val targetPager = pagerRef.get() ?: return@run
+                    val targetStrip = stripRef.get() ?: return@run
+                    val currentItem = HostRecyclerAccess.currentItemOf(targetPager)
+                    val childCount = targetStrip.childCount
+                    if (currentItem == lastItem && childCount == lastChildren) return@run
+                    lastItem = currentItem
+                    lastChildren = childCount
+                    if (posted) return@run
+                    posted = true
+                    targetPager.post(HostThreadGuard.runnable("host.top.page_padding") {
+                        posted = false
+                        applyScrollPadding(
+                            targetPager,
+                            scrollPadding(),
+                            targetPager.resources.displayMetrics.density,
+                            spinnerTravelBase()
+                        )
+                    })
+                }
+            }
+            strip.addOnLayoutChangeListener(layoutListener)
+            return@runCatching AutoCloseable {
+                stripRef.get()?.removeOnLayoutChangeListener(layoutListener)
+            }
+        }
         val listenerClass = KavaMemberLookup.classOrNull(viewPager.javaClass.classLoader, "androidx.viewpager.widget.ViewPager\$OnPageChangeListener")
             ?: return@runCatching null
         val addListenerMethod = KavaMemberLookup.inheritedMethodOrNull(viewPager.javaClass, "addOnPageChangeListener", listenerClass)
             ?: return@runCatching null
         val removeListenerMethod = KavaMemberLookup.inheritedMethodOrNull(viewPager.javaClass, "removeOnPageChangeListener", listenerClass)
-        val pagerRef = java.lang.ref.WeakReference(viewPager)
+        val pagerRef = WeakReference(viewPager)
         val handler = createPageChangeProxyHandler {
             val targetPager = pagerRef.get() ?: return@createPageChangeProxyHandler
             targetPager.post(HostThreadGuard.runnable("host.top.page_padding") {
@@ -787,7 +892,7 @@ internal object HostTopBarFxController {
     internal fun findViewPager(root: ViewGroup): ViewGroup? {
         for (i in 0 until root.childCount) {
             val child = root.getChildAt(i)
-            if (child.javaClass.simpleName.contains("ViewPager")) {
+            if (HostRecyclerAccess.isViewPagerLike(child)) {
                 return child as? ViewGroup
             }
             if (child is ViewGroup) {

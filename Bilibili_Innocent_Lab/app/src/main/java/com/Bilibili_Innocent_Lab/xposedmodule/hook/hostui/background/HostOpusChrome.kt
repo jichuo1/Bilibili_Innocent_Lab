@@ -2,12 +2,11 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.background
 
 import android.graphics.Canvas
 import android.graphics.drawable.Drawable
-import android.os.Build
 import android.view.View
 import android.view.ViewGroup
-import android.view.WindowInsetsController
 import android.widget.FrameLayout
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostMemoryPressureBridge
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostSystemBarsAppearance
 import com.lumen.coacervation.engine.host.LumenSourceAvailability
 import com.lumen.coacervation.engine.host.LumenSurfaceBinding
 import com.lumen.coacervation.engine.host.LumenSurfaceMaterial
@@ -138,30 +137,15 @@ internal class HostOpusChrome private constructor(root: ViewGroup, guide: View, 
     }
 
     private fun applyStatusBarAppearance(decor: View, lightStatusBars: Boolean) {
-        statusBarDecor = WeakReference(decor)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val controller = decor.windowInsetsController ?: return
-            val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-            val currentLight = (controller.systemBarsAppearance and mask) != 0
-            statusBarState.captureOriginalIfUnset(currentLight)
-            val targetAppearance = if (lightStatusBars) mask else 0
-            if ((controller.systemBarsAppearance and mask) != targetAppearance) {
-                controller.setSystemBarsAppearance(targetAppearance, mask)
-            }
-            statusBarState.markApplied(lightStatusBars)
-        } else {
-            @Suppress("DEPRECATION")
-            val mask = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
-            @Suppress("DEPRECATION")
-            val current = decor.systemUiVisibility
-            val currentLight = (current and mask) != 0
-            statusBarState.captureOriginalIfUnset(currentLight)
-            @Suppress("DEPRECATION")
-            val flags = if (lightStatusBars) current or mask else current and mask.inv()
-            @Suppress("DEPRECATION")
-            if (current != flags) decor.systemUiVisibility = flags
-            statusBarState.markApplied(lightStatusBars)
+        if (statusBarDecor?.get() !== decor) statusBarDecor = WeakReference(decor)
+        val currentState = HostSystemBarsAppearance.readLightStatusBarState(decor)
+        if (currentState == HostSystemBarsAppearance.STATE_UNKNOWN) return
+        val currentLight = currentState == HostSystemBarsAppearance.STATE_LIGHT
+        statusBarState.captureOriginalIfUnset(currentLight)
+        if (currentLight != lightStatusBars) {
+            HostSystemBarsAppearance.writeLightStatusBars(decor, lightStatusBars)
         }
+        statusBarState.markApplied(lightStatusBars)
     }
 
     private fun restoreStatusBarAppearance() {
@@ -171,34 +155,15 @@ internal class HostOpusChrome private constructor(root: ViewGroup, guide: View, 
             statusBarState.clear()
             return
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val controller = decor.windowInsetsController
-            if (controller != null) {
-                val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                val currentLight = (controller.systemBarsAppearance and mask) != 0
-                val restoreLight = statusBarState.consumeRestoreTarget(currentLight)
-                if (restoreLight != null) {
-                    val targetAppearance = if (restoreLight) mask else 0
-                    if ((controller.systemBarsAppearance and mask) != targetAppearance) {
-                        controller.setSystemBarsAppearance(targetAppearance, mask)
-                    }
-                }
-            } else {
-                statusBarState.clear()
+        val currentState = HostSystemBarsAppearance.readLightStatusBarState(decor)
+        if (currentState != HostSystemBarsAppearance.STATE_UNKNOWN) {
+            val currentLight = currentState == HostSystemBarsAppearance.STATE_LIGHT
+            val restoreLight = statusBarState.consumeRestoreTarget(currentLight)
+            if (restoreLight != null && restoreLight != currentLight) {
+                HostSystemBarsAppearance.writeLightStatusBars(decor, restoreLight)
             }
         } else {
-            @Suppress("DEPRECATION")
-            val mask = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
-            @Suppress("DEPRECATION")
-            val current = decor.systemUiVisibility
-            val currentLight = (current and mask) != 0
-            val restoreLight = statusBarState.consumeRestoreTarget(currentLight)
-            if (restoreLight != null) {
-                @Suppress("DEPRECATION")
-                val flags = if (restoreLight) current or mask else current and mask.inv()
-                @Suppress("DEPRECATION")
-                if (current != flags) decor.systemUiVisibility = flags
-            }
+            statusBarState.clear()
         }
     }
 

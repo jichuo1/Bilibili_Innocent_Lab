@@ -10,12 +10,10 @@ import android.graphics.drawable.Drawable
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.BoundedClassCache
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostListTopAnchorGuard
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostRecyclerAccess
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ModernHookLog
-import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup as Lookup
 import java.lang.ref.WeakReference
-import java.lang.reflect.Method
-import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.roundToInt
 
 /**
@@ -31,8 +29,6 @@ import kotlin.math.roundToInt
 internal class HostKhomeTopFloat {
     internal class Frame(val root: ViewGroup, val appBar: ViewGroup, val content: ViewGroup?, val header: View?)
 
-    private class RefreshAccess(val start: Method, val end: Method, val set: Method, val refreshing: Method)
-
     private val margins = HostChromeValueLedger<View, Int>(
         { (it.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin ?: 0 },
         { view, value -> (view.layoutParams as? ViewGroup.MarginLayoutParams)?.let { it.topMargin = value; view.layoutParams = it } })
@@ -40,9 +36,18 @@ internal class HostKhomeTopFloat {
         { view, value -> view.setPadding(view.paddingLeft, value, view.paddingRight, view.paddingBottom) })
     private val clips = HostChromeValueLedger<ViewGroup, Boolean>({ it.clipToPadding }, { view, value -> view.clipToPadding = value })
     private val refreshes = HostChromeValueLedger<View, Pair<Int, Int>>(
-        { view -> refreshAccess(view)?.let { (it.start.invoke(view) as Int) to (it.end.invoke(view) as Int) } ?: (0 to 0) },
-        { view, value -> refreshAccess(view)?.set?.invoke(view, false, value.first, value.second) },
+        { view ->
+            val methods = refreshMethods(view)
+            if (methods != null) (methods.getStart!!.invoke(view) as Int) to (methods.getEnd!!.invoke(view) as Int) else 0 to 0
+        },
+        { view, value -> refreshMethods(view)?.setProgressViewOffset?.invoke(view, false, value.first, value.second) },
         { HostKhomeFloatPolicy.restoredRefreshOffsets(it.first, it.second) })
+    private class TrackedPad(
+        val ref: WeakReference<View>,
+        var expectedTop: Int,
+        val anchorGuard: HostListTopAnchorGuard? = null
+    )
+
     private val scrim = Scrim()
     private var scrimRoot: WeakReference<ViewGroup>? = null
     private var shift = 0
@@ -50,6 +55,9 @@ internal class HostKhomeTopFloat {
     private var signature = 0L
     private val churnTracker = ChurnTracker()
     private var stopped = false
+    private val trackedPads = ArrayList<TrackedPad>(4)
+    private val previousPads = ArrayList<TrackedPad>(4)
+    private var unlaidRetries = 0
 
     var floating = false
         private set
@@ -75,10 +83,28 @@ internal class HostKhomeTopFloat {
         } || changed
         floating = true
         val current = pages(strip)
+        if (current != signature) unlaidRetries = 0
+        // 9.21+ WindowPaneStyleComponent 会在冷启动/获焦后异步覆写列表 paddingTop 为 5dp；
+        // 每帧零分配比对已托管视图的 paddingTop，在绘制前当帧修复，不等全局布局回调。
+        if (!dirty && hasPaddingDrift()) dirty = true
         if (dirty || current != signature) {
             dirty = false
             signature = current
             changed = scan(strip) || changed
+        } else if (!changed) {
+            for (index in 0 until trackedPads.size) {
+                val tracked = trackedPads[index]
+                val guard = tracked.anchorGuard ?: continue
+                if (!guard.isArmed) continue
+                val list = tracked.ref.get()
+                if (list == null) {
+                    guard.clear()
+                    continue
+                }
+                if (guard.step(list)) {
+                    changed = true
+                }
+            }
         }
         updateScrim(frame.root, appBarLp.topMargin, scrimColor)
         if (churnTracker.record(targetOffset = next, pageSignature = current, wroteLayout = changed, nowMs = SystemClock.uptimeMillis())) {
@@ -98,6 +124,9 @@ internal class HostKhomeTopFloat {
         removeScrim()
         floating = false
         shift = 0; dirty = true; signature = 0L
+        trackedPads.clear()
+        previousPads.clear()
+        unlaidRetries = 0
         churnTracker.reset()
         return changed
     }
@@ -107,12 +136,35 @@ internal class HostKhomeTopFloat {
         val changed = margins.restoreAll()
         removeScrim()
         floating = false
+        trackedPads.clear()
+        previousPads.clear()
+        unlaidRetries = 0
         churnTracker.clearBaseline()
         return changed
     }
 
+    private fun previousTracked(view: View): TrackedPad? {
+        for (index in 0 until previousPads.size) {
+            val item = previousPads[index]
+            if (item.ref.get() === view) return item
+        }
+        return null
+    }
+
+    private fun hasPaddingDrift(): Boolean {
+        for (index in 0 until trackedPads.size) {
+            val tracked = trackedPads[index]
+            val view = tracked.ref.get() ?: return true
+            if (view.paddingTop != tracked.expectedTop) return true
+        }
+        return false
+    }
+
     private fun scan(strip: ViewGroup): Boolean {
         var changed = false
+        previousPads.clear()
+        previousPads.addAll(trackedPads)
+        trackedPads.clear()
         for (index in 0 until strip.childCount) {
             val page = strip.getChildAt(index)
             // Unlaid pages change the signature once they are measured.
@@ -121,16 +173,25 @@ internal class HostKhomeTopFloat {
             if (list == null) {
                 // Compose or nested pagers: the page itself starts below the capsule, as natively.
                 changed = paddings.apply(page) { it + shift } || changed
+                trackedPads.add(TrackedPad(WeakReference(page), page.paddingTop))
+                if (unlaidRetries < 4 && hasUnlaidVerticalList(page)) {
+                    unlaidRetries++
+                    dirty = true
+                }
                 continue
             }
             changed = paddings.restore(page) || changed
             val atTop = !list.canScrollVertically(-1)
+            val guard = previousTracked(list)?.anchorGuard ?: HostListTopAnchorGuard()
             if (paddings.apply(list) { it + shift }) {
                 changed = true
                 // The first row keeps its old coordinates after setPadding; re-anchor only at the top.
-                if (atTop) Lookup.inheritedMethodOrNull(list.javaClass, "scrollToPosition", Int::class.javaPrimitiveType!!)
-                    ?.invoke(list, 0)
+                if (atTop) {
+                    HostRecyclerAccess.anchorToTop(list)
+                    guard.arm(list)
+                }
             }
+            trackedPads.add(TrackedPad(WeakReference(list), list.paddingTop, guard))
             (list as? ViewGroup)?.let { clips.apply(it) { false } }
             refreshFor(list, page)?.let { refresh ->
                 // Changing the offsets resets the spinner; never interrupt a running refresh.
@@ -138,7 +199,25 @@ internal class HostKhomeTopFloat {
                 else changed = refreshes.apply(refresh) { HostKhomeFloatPolicy.refreshOffsets(it.first, it.second, shift) } || changed
             }
         }
+        previousPads.clear()
         return changed
+    }
+
+    private fun hasUnlaidVerticalList(page: View): Boolean {
+        var seen = 0
+        fun visit(view: View, depth: Int): Boolean {
+            if (depth > 12 || ++seen > 400 || view.visibility != View.VISIBLE) return false
+            if (HostRecyclerAccess.isRecyclerView(view)) {
+                return (view.width <= 0 || view.height <= 0) && HostRecyclerAccess.isVerticalRecyclerView(view)
+            }
+            if (view is ViewGroup) {
+                for (index in 0 until view.childCount) {
+                    if (visit(view.getChildAt(index), depth + 1)) return true
+                }
+            }
+            return false
+        }
+        return visit(page, 0)
     }
 
     private fun pages(strip: ViewGroup): Long {
@@ -156,7 +235,7 @@ internal class HostKhomeTopFloat {
         var seen = 0
         fun visit(view: View, depth: Int): ViewGroup? {
             if (depth > 6 || ++seen > 96 || view.visibility != View.VISIBLE || view !is ViewGroup) return null
-            if (hasType(view, "ViewPager2")) return view
+            if (HostRecyclerAccess.isViewPager2(view)) return view
             for (index in 0 until view.childCount) visit(view.getChildAt(index), depth + 1)?.let { return it }
             return null
         }
@@ -167,9 +246,9 @@ internal class HostKhomeTopFloat {
         var seen = 0
         fun visit(view: View, depth: Int): View? {
             if (depth > 12 || ++seen > 400 || view.visibility != View.VISIBLE) return null
-            if (hasType(view, "RecyclerView")) {
+            if (HostRecyclerAccess.isRecyclerView(view)) {
                 // Horizontal lists are carousels or nested pagers; their children are not the feed.
-                return view.takeIf { vertical(it) && HostKhomeFloatPolicy.primaryList(it.width, it.height, page.width, page.height) }
+                return view.takeIf { HostRecyclerAccess.isVerticalRecyclerView(it) && HostKhomeFloatPolicy.primaryList(it.width, it.height, page.width, page.height) }
             }
             if (view is ViewGroup) for (index in 0 until view.childCount) visit(view.getChildAt(index), depth + 1)?.let { return it }
             return null
@@ -177,33 +256,24 @@ internal class HostKhomeTopFloat {
         return visit(page, 0)
     }
 
-    private fun vertical(list: View): Boolean = runCatching {
-        val manager = Lookup.inheritedMethodOrNull(list.javaClass, "getLayoutManager")?.invoke(list) ?: return false
-        Lookup.inheritedMethodOrNull(manager.javaClass, "canScrollVertically")?.invoke(manager) == true
-    }.getOrDefault(false)
-
     private fun refreshFor(list: View, page: View): View? {
         var node = list.parent as? View
         while (node != null) {
-            if (hasType(node, "SwipeRefreshLayout")) return node.takeIf { refreshAccess(it) != null }
+            if (HostRecyclerAccess.isSwipeRefresh(node)) return node.takeIf { refreshMethods(it) != null }
             if (node === page) return null
             node = node.parent as? View
         }
         return null
     }
 
-    private fun refreshAccess(view: View): RefreshAccess? {
-        val type = view.javaClass
-        val int = Int::class.javaPrimitiveType!!
-        return RefreshAccess(
-            Lookup.inheritedMethodOrNull(type, "getProgressViewStartOffset") ?: return null,
-            Lookup.inheritedMethodOrNull(type, "getProgressViewEndOffset") ?: return null,
-            Lookup.inheritedMethodOrNull(type, "setProgressViewOffset", Boolean::class.javaPrimitiveType!!, int, int) ?: return null,
-            Lookup.inheritedMethodOrNull(type, "isRefreshing") ?: return null)
+    private fun refreshMethods(view: View): HostRecyclerAccess.SwipeRefreshMethods? {
+        val methods = HostRecyclerAccess.swipeRefreshMethodsOf(view.javaClass)
+        return if (methods.getStart != null && methods.getEnd != null &&
+            methods.setProgressViewOffset != null && methods.isRefreshing != null
+        ) methods else null
     }
 
-    private fun refreshing(view: View): Boolean =
-        runCatching { refreshAccess(view)?.refreshing?.invoke(view) == true }.getOrDefault(true)
+    private fun refreshing(view: View): Boolean = HostRecyclerAccess.isRefreshing(view, defaultOnError = true)
 
     private fun updateScrim(root: ViewGroup, statusBar: Int, color: Int?) {
         if (color == null || statusBar <= 0 || root.width <= 0) { removeScrim(); return }
@@ -293,21 +363,6 @@ internal class HostKhomeTopFloat {
     }
 
     companion object {
-        private val types = BoundedClassCache<ConcurrentHashMap<String, Boolean>>(
-            maxEntries = 128,
-            tag = "host.khome.types"
-        )
-
-        private fun hasType(view: View, name: String): Boolean =
-            types.getOrPut(view.javaClass) { ConcurrentHashMap() }.getOrPut(name) {
-                generateSequence(view.javaClass as Class<*>) { it.superclass }.any { it.simpleName == name }
-            }
-
-        private fun behavior(view: View): Any? = runCatching {
-            val lp = view.layoutParams ?: return null
-            Lookup.inheritedMethodOrNull(lp.javaClass, "getBehavior")?.invoke(lp)
-        }.getOrNull()
-
         /**
          * [owner] is the AndroidComposeView of the second row (the `LocalView`), nested in its
          * ComposeView. The AppBar must be the row's direct container inside a CoordinatorLayout.
@@ -315,10 +370,10 @@ internal class HostKhomeTopFloat {
         fun locate(owner: View, headerId: Int): Frame? {
             var parent = owner.parent as? ViewGroup
             var depth = 0
-            while (parent != null && depth++ < 4 && !hasType(parent, "AppBarLayout")) parent = parent.parent as? ViewGroup
-            val appBar = parent?.takeIf { hasType(it, "AppBarLayout") } ?: return null
+            while (parent != null && depth++ < 4 && !HostRecyclerAccess.isAppBarLayout(parent)) parent = parent.parent as? ViewGroup
+            val appBar = parent?.takeIf(HostRecyclerAccess::isAppBarLayout) ?: return null
             val root = appBar.parent as? ViewGroup ?: return null
-            if (!hasType(root, "CoordinatorLayout")) return null
+            if (!HostRecyclerAccess.isCoordinatorLayout(root)) return null
             val appBarIndex = root.indexOfChild(appBar)
             var header: View? = null
             var content: ViewGroup? = null
@@ -326,12 +381,9 @@ internal class HostKhomeTopFloat {
                 val child = root.getChildAt(index)
                 if (child === appBar) continue
                 if (index < appBarIndex && headerId != 0 && child.id == headerId && child.javaClass.name.endsWith("ComposeView")) header = child
-                if (child is ViewGroup && behavior(child)?.let { hasType(it.javaClass, "ScrollingViewBehavior") } == true) content = child
+                if (child is ViewGroup && HostRecyclerAccess.behaviorOf(child)?.let(HostRecyclerAccess::isScrollingViewBehavior) == true) content = child
             }
             return Frame(root, appBar, content, header)
         }
-
-        private fun hasType(type: Class<*>, name: String): Boolean =
-            generateSequence(type as Class<*>?) { it.superclass }.any { it.simpleName == name }
     }
 }

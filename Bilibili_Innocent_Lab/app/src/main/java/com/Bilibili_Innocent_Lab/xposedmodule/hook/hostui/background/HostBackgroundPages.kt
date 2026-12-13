@@ -10,7 +10,6 @@ import android.os.Build
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
-import android.view.WindowInsetsController
 import android.view.Window
 import android.view.SurfaceView
 import android.view.TextureView
@@ -20,6 +19,7 @@ import android.widget.TextView
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.cards.HostVideoCardHostAccess
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.BoundedClassCache
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostRecyclerTypes
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostSystemBarsAppearance
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostViewResourceNames
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostViewVisibility
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
@@ -324,18 +324,11 @@ internal class HostBackgroundPages(
                 if (wallpaperSystemBars && kind == HostBackgroundPagePolicy.Kind.NATIVE && page === page.rootView) {
                     // 侧边中心默认使用白色状态栏文字；透明化后按壁纸主题同步对比度，覆盖晚到的 Compose 副作用。
                     val darkBars = night || (sideCenter?.get()?.background as? ColorDrawable)?.color == android.graphics.Color.BLACK
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-                        val appearance = if (darkBars) 0 else mask
-                        page.windowInsetsController?.let { if (it.systemBarsAppearance and mask != appearance) it.setSystemBarsAppearance(appearance, mask) }
-                    } else {
-                        @Suppress("DEPRECATION")
-                        val lightFlags = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
-                        @Suppress("DEPRECATION")
-                        val flags = if (darkBars) page.systemUiVisibility and lightFlags.inv() else page.systemUiVisibility or lightFlags
-                        @Suppress("DEPRECATION")
-                        if (flags != page.systemUiVisibility) page.systemUiVisibility = flags
-                    }
+                    HostSystemBarsAppearance.applySystemBars(
+                        view = page,
+                        lightStatusBars = !darkBars,
+                        lightNavigationBars = !darkBars
+                    )
                 }
                 if (wholePage) background.apply(page, night)
                 else for (ref in lists) ref.get()?.let { background.apply(it, night) }

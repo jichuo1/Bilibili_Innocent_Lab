@@ -1,12 +1,14 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.top
 
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostChromeColors
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostStatusBarContrast
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostSurfaceScope
-
+import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostChromeColors
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostListTopAnchorGuard
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostPreDrawCancelGuard
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostStatusBarContrast
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostSurfaceScope
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ModernHookLog
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
 import com.lumen.coacervation.engine.model.LumenPalette
@@ -26,10 +28,14 @@ internal class HostTopFusionBinding private constructor(
     private val pager: ViewGroup?,
     private val pageActions: HostTopIslandPageActions,
     private val backdrop: HostSurfaceScope?,
-    private val basePadding: Int,
-    private val density: Float,
-    isDark: Boolean
+    basePadding: Int,
+    density: Float,
+    isDark: Boolean,
+    preserveHostArtwork: Boolean,
+    wallpaper: Boolean
 ) {
+    private var basePadding = basePadding
+    private var density = density
     private val location = IntArray(2)
     private var observer: ViewTreeObserver? = null
     private var preDraw: android.view.ViewTreeObserver.OnPreDrawListener? = null
@@ -54,13 +60,15 @@ internal class HostTopFusionBinding private constructor(
     private var lastContainerHeight = 0
     private var lastWindowHeight = 0
     private var listPosition: HostTopListPosition? = null
+    private val anchorGuard = HostListTopAnchorGuard()
+    private val cancelGuard = HostPreDrawCancelGuard()
     private var dockingProgress = 1f
 
     /** 融合带当前生效的材质深浅色，见 [refreshMaterial]。 */
     private var materialDark = isDark
     private var materialColors: HostChromeColors? = null
-    private var preserveHostArtwork = false
-    private var wallpaper = false
+    private var preserveHostArtwork = preserveHostArtwork
+    private var wallpaper = wallpaper
     private val statusContrast = HostStatusBarContrast()
 
     companion object {
@@ -73,7 +81,9 @@ internal class HostTopFusionBinding private constructor(
             density: Float,
             statusBarInset: Int,
             palette: LumenPalette,
-            isDark: Boolean
+            isDark: Boolean,
+            preserveHostArtwork: Boolean = false,
+            wallpaper: Boolean = false
         ): HostTopFusionBinding? {
             if (statusBarInset <= 0) return null
             return runCatching {
@@ -84,7 +94,8 @@ internal class HostTopFusionBinding private constructor(
                     backdrop = backdrop,
                     statusBarInset = statusBarInset,
                     // 先按"容器顶边 = 状态栏下沿"这个下界建带；首次 sync 观测到真实顶边后只增不减地长高。
-                    initialHeight = HostTopFusionPolicy.bandHeight(statusBarInset + basePadding)
+                    initialHeight = HostTopFusionPolicy.bandHeight(statusBarInset + basePadding),
+                    preserveHostArtwork = preserveHostArtwork
                 )
                 // 不传 LayoutParams：让宿主自己的 ConstraintLayout 生成它那一份（跨 ClassLoader）
                 container.addView(band)
@@ -103,7 +114,10 @@ internal class HostTopFusionBinding private constructor(
                 }
                 // Z 序：低于顶栏胶囊（10f·density）、高于 ViewPager（0）——模糊永远在顶栏之下。
                 band.translationZ = 2f * density
-                HostTopFusionBinding(container, band, pager, pageActions, backdrop, basePadding, density, isDark).also {
+                HostTopFusionBinding(
+                    container, band, pager, pageActions, backdrop, basePadding, density,
+                    isDark, preserveHostArtwork, wallpaper
+                ).also {
                     it.unclipToWindowTop()
                     it.install()
                 }
@@ -146,6 +160,9 @@ internal class HostTopFusionBinding private constructor(
 
             override fun onViewDetachedFromWindow(v: View) = HostThreadGuard.run("host.top.fusion.detach") {
                 restoreStatusBar()
+                listPosition = null
+                anchorGuard.clear()
+                cancelGuard.reset()
                 unobserve(v)
             }
         })
@@ -199,17 +216,58 @@ internal class HostTopFusionBinding private constructor(
             ModernHookLog.info("[BIL] 顶栏融合带内容上延: offset=$top, scrollPadding=$scrollPadding")
         }
         val list = pageActions.visibleList()
-        if (listPosition?.view !== list) listPosition = list?.let(::HostTopListPosition)
+        if (listPosition?.view !== list) {
+            listPosition = list?.let(::HostTopListPosition)
+            anchorGuard.clear()
+            // 冷启动首次拿到尚未填充子项的空列表时预挂有界锚定守卫，防止首刷插入后首项停在 5dp 处。
+            if (list != null) anchorGuard.armIfEmpty(list)
+        }
         if (list != null && list.paddingTop != basePadding) {
-            HostTopBarFxController.applyScrollPadding(list, basePadding, density, basePadding)
-            if (list.paddingTop == basePadding) return false
+            val nowMs = SystemClock.uptimeMillis()
+            val targetHash = System.identityHashCode(list)
+            if (!cancelGuard.isSuppressed(nowMs, targetHash, basePadding)) {
+                val wasAtTop = !list.canScrollVertically(-1)
+                HostTopBarFxController.applyScrollPadding(list, basePadding, density, basePadding)
+                if (list.paddingTop == basePadding) {
+                    if (wasAtTop) anchorGuard.arm(list)
+                    when (cancelGuard.record(nowMs, targetHash, basePadding)) {
+                        HostPreDrawCancelGuard.Decision.ALLOW_CANCEL -> return false
+                        HostPreDrawCancelGuard.Decision.TRIPPED_NOW -> {
+                            anchorGuard.clear()
+                            ModernHookLog.info("[BIL] 顶栏融合带内边距保护熔断：宿主持续改写 paddingTop，临时放行绘制")
+                        }
+                        HostPreDrawCancelGuard.Decision.SUPPRESSED -> Unit
+                    }
+                }
+            }
         }
         // 宿主列表另有子项 requestLayout 时保留当前视觉进度并放行本帧，避免整窗掉帧；
         // 仅在上方刚改写 paddingTop 时取消错位的单帧绘制。
         if (list?.isLayoutRequested == true) return true
-        listPosition?.edge()?.let { edge ->
-            val range = minOf(HostTopFusionPolicy.DOCK_RANGE_DP * density, edge.firstRowExtent)
-            dockingProgress = HostTopFusionPolicy.dockingProgress(edge.distance, range)
+        val edge = listPosition?.edge()
+        if (list != null && anchorGuard.isArmed) {
+            val reanchored = anchorGuard.stepWithObservedEdge(
+                list = list,
+                edgeResolved = edge != null,
+                hasFirstItem = edge?.hasFirstItem == true,
+                firstItemDecoratedTop = edge?.firstItemDecoratedTop ?: Int.MIN_VALUE
+            )
+            if (reanchored) {
+                val nowMs = SystemClock.uptimeMillis()
+                val targetHash = System.identityHashCode(list)
+                when (cancelGuard.record(nowMs, targetHash, basePadding)) {
+                    HostPreDrawCancelGuard.Decision.ALLOW_CANCEL -> return false
+                    HostPreDrawCancelGuard.Decision.TRIPPED_NOW -> {
+                        anchorGuard.clear()
+                        ModernHookLog.info("[BIL] 顶栏融合带首项锚定熔断：宿主持续改写列表位置，临时放行绘制")
+                    }
+                    HostPreDrawCancelGuard.Decision.SUPPRESSED -> Unit
+                }
+            }
+        }
+        edge?.let { resolved ->
+            val range = minOf(HostTopFusionPolicy.DOCK_RANGE_DP * density, resolved.firstRowExtent)
+            dockingProgress = HostTopFusionPolicy.dockingProgress(resolved.distance, range)
         }
         val offset = contentOffset * dockingProgress
         if (pager != null && pager.translationY != offset) {
@@ -217,14 +275,27 @@ internal class HostTopFusionBinding private constructor(
             backdrop?.onVisualMovement()
         }
         band.updateDocking(dockingProgress, top)
-        // 回顶且保留宿主装扮图时，装扮图上的原生状态栏前景由宿主管理；模块壁纸和滚动后的
-        // 玻璃/静态材质都不知道宿主原图，必须按材质深浅接管同一块状态栏前景。
-        if (wallpaper || dockingProgress < .5f) statusContrast.apply(container, materialDark)
-        else restoreStatusBar()
+        // 回顶且无模块壁纸时，无论宿主使用纯白、纯色（如少女粉）还是装扮头图，原生状态栏前景均由宿主管理；
+        // 模块壁纸和滚动后的玻璃/静态材质都会覆盖状态栏底色，必须按材质深浅接管同一块状态栏前景。
+        if (wallpaper || dockingProgress < .5f) {
+            statusContrast.apply(container, materialDark)
+        } else {
+            restoreStatusBar()
+        }
         return true
     }
 
     private fun restoreStatusBar() = statusContrast.restore(container)
+
+    /** 旋转、分屏或密度变化后同步胶囊行内边距、密度与状态栏高度，避免融合带渐隐与列表保护使用过期像素值。 */
+    fun updateMetrics(basePadding: Int, density: Float, statusBarInset: Int = -1) {
+        val insetChanged = statusBarInset >= 0 && band.updateStatusBarInset(statusBarInset)
+        if (!insetChanged && this.basePadding == basePadding && this.density == density) return
+        this.basePadding = basePadding
+        this.density = density
+        restTop = Int.MIN_VALUE
+        cancelGuard.reset()
+    }
 
     /** 深浅色/主题切换后刷新融合带的色罩（采样纹理只带 alpha 曲线，不受影响）。 */
     fun refreshMaterial(colors: HostChromeColors, preserveHostArtwork: Boolean = false, wallpaper: Boolean = false) {
