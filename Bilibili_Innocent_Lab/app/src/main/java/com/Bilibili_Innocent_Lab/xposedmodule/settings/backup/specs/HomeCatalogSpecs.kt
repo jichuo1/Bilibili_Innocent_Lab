@@ -309,6 +309,12 @@ internal object HomeCatalogSpecs {
             FeaturePreferences.HOME_RECOMMEND_EARLY_LOAD,
             R.string.home_recommend_early_load,
             introducedCatalogVersion = 73
+        ),
+        boolSpec(
+            SettingsCatalog.ID_FEED_PREVENT_AUTO_REFRESH,
+            FeaturePreferences.FEED_PREVENT_AUTO_REFRESH,
+            R.string.home_feed_prevent_auto_refresh,
+            introducedCatalogVersion = 96
         )
     )
 }

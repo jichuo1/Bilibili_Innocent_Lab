@@ -20,6 +20,7 @@ internal fun MainActivity.bindSettingsStateMirrors() {
     mirror(FeaturePreferences.SYSTEM_MEDIA_NOTIFICATION, "write system media notification prefs failed", { systemMediaNotification }, { systemMediaNotification = it })
     mirror(FeaturePreferences.HOME_FRAME_LEGACY_LOCK, "write home frame legacy lock prefs failed", { homeFrameLegacyLock }, { homeFrameLegacyLock = it })
     mirror(FeaturePreferences.HOME_RECOMMEND_EARLY_LOAD, "write home recommend early load prefs failed", { homeRecommendEarlyLoad }, { homeRecommendEarlyLoad = it })
+    mirror(FeaturePreferences.FEED_PREVENT_AUTO_REFRESH, "write feed prevent auto refresh prefs failed", { feedPreventAutoRefresh }, { feedPreventAutoRefresh = it })
     mirror(FeaturePreferences.CLOUD_KEY_FREEZE_ENABLED, "write cloud key freeze prefs failed", { cloudKeyFreeze }, { cloudKeyFreeze = it })
     mirror(FeaturePreferences.CLOUD_KEY_FREEZE_OBSERVE, "write cloud key freeze observe prefs failed", { cloudKeyFreezeObserve }, { cloudKeyFreezeObserve = it })
     mirror(FeaturePreferences.FORCE_EXTERNAL_BROWSER, "write external browser prefs failed", { forceExternalBrowser }, { forceExternalBrowser = it })
@@ -281,7 +282,8 @@ internal fun MainActivity.executeModeledToggle(storageKey: String, requested: Bo
         }
         FeaturePreferences.SPONSORBLOCK_ENABLED,
         FeaturePreferences.SPONSORBLOCK_AUTOMATIC,
-        FeaturePreferences.SPONSORBLOCK_STORY -> {
+        FeaturePreferences.SPONSORBLOCK_STORY,
+        FeaturePreferences.SPONSORBLOCK_SEEKBAR_HIGHLIGHT -> {
             settingsState.persistBoolean(storageKey, !requested, requested, "write sponsorblock prefs failed").confirmed
         }
         FeaturePreferences.PLAYER_FRAME_INTERPOLATION -> {
@@ -331,6 +333,7 @@ internal val modeledToggleKeys = setOf(
     FeaturePreferences.SYSTEM_MEDIA_NOTIFICATION,
     FeaturePreferences.HOME_FRAME_LEGACY_LOCK,
     FeaturePreferences.HOME_RECOMMEND_EARLY_LOAD,
+    FeaturePreferences.FEED_PREVENT_AUTO_REFRESH,
     FeaturePreferences.CLOUD_KEY_FREEZE_ENABLED,
     FeaturePreferences.CLOUD_KEY_FREEZE_OBSERVE,
     FeaturePreferences.FORCE_EXTERNAL_BROWSER,
@@ -453,6 +456,7 @@ internal val modeledToggleKeys = setOf(
     FeaturePreferences.SPONSORBLOCK_ENABLED,
     FeaturePreferences.SPONSORBLOCK_AUTOMATIC,
     FeaturePreferences.SPONSORBLOCK_STORY,
+    FeaturePreferences.SPONSORBLOCK_SEEKBAR_HIGHLIGHT,
     FeaturePreferences.AI_INSIGHT_ENABLED,
     FeaturePreferences.AI_INSIGHT_AUTO_CHAPTERS,
     FeaturePreferences.PLAYER_FRAME_INTERPOLATION,

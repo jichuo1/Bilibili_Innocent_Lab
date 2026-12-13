@@ -654,6 +654,7 @@ class MainActivity : SkinnedActivity() {
     internal var systemMediaNotification = false
     internal var homeFrameLegacyLock = false
     internal var homeRecommendEarlyLoad = false
+    internal var feedPreventAutoRefresh = false
     internal var cloudKeyFreeze = false
     internal var cloudKeyFreezeRules = ""
     internal var cloudKeyFreezeObserve = false
@@ -4160,6 +4161,7 @@ class MainActivity : SkinnedActivity() {
         systemMediaNotification = uiSettings.bool(FeaturePreferences.SYSTEM_MEDIA_NOTIFICATION)
         homeFrameLegacyLock = uiSettings.bool(FeaturePreferences.HOME_FRAME_LEGACY_LOCK)
         homeRecommendEarlyLoad = uiSettings.bool(FeaturePreferences.HOME_RECOMMEND_EARLY_LOAD)
+        feedPreventAutoRefresh = uiSettings.bool(FeaturePreferences.FEED_PREVENT_AUTO_REFRESH)
         cloudKeyFreeze = uiSettings.bool(FeaturePreferences.CLOUD_KEY_FREEZE_ENABLED)
         cloudKeyFreezeRules = uiSettings.string(FeaturePreferences.CLOUD_KEY_FREEZE_RULES)
         cloudKeyFreezeObserve = uiSettings.bool(FeaturePreferences.CLOUD_KEY_FREEZE_OBSERVE)

@@ -268,6 +268,9 @@ internal object FeaturePreferences {
 
     /** 竖屏短视频（Story）也跳过商单；需要同时开启 [SPONSORBLOCK_ENABLED]，默认关。 */
     const val SPONSORBLOCK_STORY = "sponsorblock_story_enabled"
+
+    /** 播放进度条上高亮商单片段并显示可点击的起止跳转标记；需要同时开启 [SPONSORBLOCK_ENABLED]，默认开。 */
+    const val SPONSORBLOCK_SEEKBAR_HIGHLIGHT = "sponsorblock_seekbar_highlight"
     const val BLOCK_TEENAGERS_MODE_PROMPT = "block_teenagers_mode_prompt"
     const val REMOVE_COMMENT_SEARCH_LINKS = "remove_comment_search_links"
     const val REMOVE_COMMENT_EMPTY_GUIDE = "remove_comment_empty_guide"
@@ -332,6 +335,9 @@ internal object FeaturePreferences {
 
     /** 首页推荐离末尾约四行时提前请求下一页，减少滑到底停在“加载中”的等待。 */
     const val HOME_RECOMMEND_EARLY_LOAD = "home_recommend_early_load"
+
+    /** 阻止首页推荐、热门、直播与动态在窗口尺寸变化、退后台返回或切回标签等非手动场景下自动刷新。 */
+    const val FEED_PREVENT_AUTO_REFRESH = "feed_prevent_auto_refresh"
 
     /** 仅在已适配的宿主本地 Root / Hook 检测边界返回未检测到。 */
     const val BLOCK_SYSTEM_ENV_DETECTION = "block_system_env_detection"

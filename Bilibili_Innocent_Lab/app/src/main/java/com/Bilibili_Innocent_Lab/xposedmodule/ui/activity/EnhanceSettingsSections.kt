@@ -130,6 +130,31 @@ internal fun MainActivity.enhanceSystemCategory(scope: LinearSettingsScope) = wi
         textColor = colorResource(R.color.colorTextDark)
         textSize = 12f
     }
+    materialSwitch(key = "EnhanceSettingsSections:1127",
+        lparams = params(widthMatchParent = true) {
+            topMargin = 12.dp
+            bottomMargin = 5.dp
+        }
+    ) {
+        bindFavoriteSwitch(this, FeaturePreferences.FEED_PREVENT_AUTO_REFRESH, directToggle = true)
+        text = stringResource(R.string.home_feed_prevent_auto_refresh)
+        isAllCaps = false
+        textColor = colorResource(R.color.colorTextGray)
+        textSize = 15f
+        isChecked = feedPreventAutoRefresh
+        setOnCheckedChangeListener { button, checked ->
+            applyModeledToggle(FeaturePreferences.FEED_PREVENT_AUTO_REFRESH, checked, button)
+        }
+    }
+    textView(key = "EnhanceSettingsSections:1128",
+        lparams = params(widthMatchParent = true)
+    ) {
+        alpha = 0.6f
+        setLineSpacing(6f, 1f)
+        text = stringResource(R.string.home_feed_prevent_auto_refresh_tip)
+        textColor = colorResource(R.color.colorTextDark)
+        textSize = 12f
+    }
     materialSwitch(key = "EnhanceSettingsSections:1130",
         lparams = params(widthMatchParent = true) {
             topMargin = 12.dp
@@ -777,7 +802,8 @@ internal fun MainActivity.enhancePlaybackCategory(
     }
     listOf(FeaturePreferences.SPONSORBLOCK_ENABLED to R.string.sponsorblock_enabled,
         FeaturePreferences.SPONSORBLOCK_AUTOMATIC to R.string.sponsorblock_automatic,
-        FeaturePreferences.SPONSORBLOCK_STORY to R.string.sponsorblock_story_enabled).forEach { (key, label) ->
+        FeaturePreferences.SPONSORBLOCK_STORY to R.string.sponsorblock_story_enabled,
+        FeaturePreferences.SPONSORBLOCK_SEEKBAR_HIGHLIGHT to R.string.sponsorblock_seekbar_highlight).forEach { (key, label) ->
         materialSwitch(key = "setting:$key", lparams = params(widthMatchParent = true) {
             topMargin = 12.dp
             bottomMargin = 5.dp

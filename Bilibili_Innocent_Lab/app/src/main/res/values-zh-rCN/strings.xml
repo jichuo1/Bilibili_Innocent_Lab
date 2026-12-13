@@ -1932,4 +1932,8 @@
     <string name="plugin_manager_entry_title">插件管理</string>
     <string name="plugin_manager_entry_summary">安装、启用、停用和校验 .bilp 插件，或调整插件设置。</string>
     <string name="plugin_manager_back">返回</string>
+    <string name="home_feed_prevent_auto_refresh">禁止自动刷新</string>
+    <string name="home_feed_prevent_auto_refresh_tip">在窗口大小变化、平板/折叠屏布局切换、应用退到后台返回或切回标签时保持首页推荐、热门、直播首页与动态首页原内容不变；下拉刷新、主动点按标签刷新与首次加载不受影响。重启哔哩哔哩后生效。</string>
+    <string name="sponsorblock_seekbar_highlight">在播放进度条上高亮商单并标记起止点</string>
+    <string name="sponsorblock_seekbar_highlight_tip">在播放进度条上高亮显示商单片段，并在起始与结束处显示可点击标记以便快速跳转；支持详情页与竖屏短视频播放器。重启哔哩哔哩后生效。</string>
 </resources>

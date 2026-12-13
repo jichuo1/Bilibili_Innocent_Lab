@@ -15,8 +15,14 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal class SponsorBlockStoryFeatureInstaller(
     private val enabled: Boolean,
     private val automatic: Boolean,
+    private val seekBarHighlight: Boolean,
     private val repository: () -> SponsorSegmentRepository
 ) : FeatureInstaller {
+    constructor(
+        enabled: Boolean,
+        automatic: Boolean,
+        repository: () -> SponsorSegmentRepository
+    ) : this(enabled, automatic, true, repository)
     private val registrationStarted = AtomicBoolean(false)
     override val id = ID
 
@@ -35,7 +41,7 @@ internal class SponsorBlockStoryFeatureInstaller(
         }
         // 注册开始后不重放部分 Hook，也不重复创建会话。
         if (!registrationStarted.compareAndSet(false, true)) return FeatureInstallResult.Skipped("already-registered")
-        val count = StorySponsorSessions(environment, access, automatic, repository(), ID).install(lifecycle)
+        val count = StorySponsorSessions(environment, access, automatic, repository(), ID, seekBarHighlight).install(lifecycle)
         environment.reportStatus(STATUS, "success")
         return FeatureInstallResult.Installed(count)
     }

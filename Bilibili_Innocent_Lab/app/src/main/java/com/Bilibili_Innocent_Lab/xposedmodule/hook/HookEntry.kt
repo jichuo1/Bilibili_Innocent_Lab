@@ -135,6 +135,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.SplashAdFeatureInstal
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.SplashAutoNightFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.BrandSplashSkipFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.BrandSplashCustomFeatureInstaller
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FeedAutoRefreshGuardFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HomeFrameLockFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HomeRecommendEarlyLoadFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.SystemMediaNotificationFeatureInstaller
@@ -1137,15 +1138,18 @@ class HookEntry : XposedModule() {
                 SemanticJudge.submitBackground(Runnable { HostThreadGuard.run("sponsor_disk_cleanup") { sponsorStore.purge() } })
             }
             val sponsorAutomatic = hookConfig.getBoolean(FeaturePreferences.SPONSORBLOCK_AUTOMATIC, false)
+            val sponsorSeekBarHighlight = hookConfig.getBoolean(FeaturePreferences.SPONSORBLOCK_SEEKBAR_HIGHLIGHT, true)
             val sponsorInstaller = SponsorBlockFeatureInstaller(
                 enabled = sponsorEnabled,
                 automatic = sponsorAutomatic,
+                seekBarHighlight = sponsorSeekBarHighlight,
                 cachedClasses = sponsorClassesSlot::read,
                 repository = { sponsorRepository.value }
             )
             val sponsorStoryInstaller = SponsorBlockStoryFeatureInstaller(
                 enabled = sponsorEnabled && hookConfig.getBoolean(FeaturePreferences.SPONSORBLOCK_STORY, false),
                 automatic = sponsorAutomatic,
+                seekBarHighlight = sponsorSeekBarHighlight,
                 repository = { sponsorRepository.value }
             )
 
@@ -2457,6 +2461,12 @@ class HookEntry : XposedModule() {
                         )
                     ),
                     homeRecommendEarlyLoadInstaller,
+                    FeedAutoRefreshGuardFeatureInstaller(
+                        enabled = prefs.getBoolean(
+                            FeaturePreferences.FEED_PREVENT_AUTO_REFRESH,
+                            false
+                        )
+                    ),
                     CloudKeyFreezeFeatureInstaller(
                         enabled = prefs.getBoolean(
                             FeaturePreferences.CLOUD_KEY_FREEZE_ENABLED,

@@ -36,7 +36,8 @@ internal class StorySponsorSession(
     private val applied: () -> Unit,
     private val diagnostic: (String, String) -> Unit,
     /** 每个新控制器取一个会话级记录器（每个条目各记各的）；默认退回进程级的 [diagnostic]。 */
-    private val controllerDiagnostic: () -> (String, String) -> Unit = { diagnostic }
+    private val controllerDiagnostic: () -> (String, String) -> Unit = { diagnostic },
+    private val onSegmentsChanged: (List<SponsorPlaybackPolicy.Range>, Long) -> Unit = { _, _ -> }
 ) {
     private class Bound(val video: SponsorVideoId, val playableId: String, val controller: SponsorPlaybackController,
         val port: SponsorPlayerPort)
@@ -95,6 +96,10 @@ internal class StorySponsorSession(
 
     fun undo() { live?.controller?.undo() }
 
+    fun jumpToMarker(range: SponsorPlaybackPolicy.Range, isStart: Boolean, targetMs: Long) {
+        live?.controller?.jumpToMarker(range, isStart, targetMs)
+    }
+
     fun stop() {
         if (stopped) return
         stopped = true
@@ -135,7 +140,7 @@ internal class StorySponsorSession(
     private fun bind(verdict: StorySponsorVerdict.Allow) {
         val port = Port(verdict.video, verdict.playableId)
         val controller = SponsorPlaybackController(verdict.video, automatic, port, ::admitted, main, after, now,
-            hint, applied, controllerDiagnostic(), TAIL_GUARD_MS)
+            hint, applied, controllerDiagnostic(), TAIL_GUARD_MS, onSegmentsChanged)
         live = Bound(verdict.video, verdict.playableId, controller, port)
         diagnostic("session.bound", "")
         controller.start()

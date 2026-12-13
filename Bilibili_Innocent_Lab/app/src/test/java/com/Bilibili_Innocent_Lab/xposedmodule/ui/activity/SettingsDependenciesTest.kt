@@ -150,6 +150,7 @@ class SettingsDependenciesTest {
         listOf(
             FeaturePreferences.SPONSORBLOCK_ENABLED to "player.sponsorblock.automatic",
             FeaturePreferences.SPONSORBLOCK_ENABLED to "player.sponsorblock.story",
+            FeaturePreferences.SPONSORBLOCK_ENABLED to SettingsCatalog.ID_SPONSORBLOCK_SEEKBAR_HIGHLIGHT,
             FeaturePreferences.AI_INSIGHT_ENABLED to "compat.ai_insight.auto_chapters",
             FeaturePreferences.HIDE_MINE_VIP to "mine.vip.space_kept"
         ).forEach { (key, id) ->

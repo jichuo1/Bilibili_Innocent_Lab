@@ -31,7 +31,8 @@ internal class StorySponsorSessions(
     private val access: SponsorStoryAccess,
     private val automatic: Boolean,
     private val repository: SponsorSegmentRepository,
-    private val featureId: String
+    private val featureId: String,
+    private val seekBarHighlight: Boolean = true
 ) {
     private val diagnostics = SponsorRuntimeDiagnostics("sponsorblock_story_runtime", "SponsorBlock-Story") { key, message, failure ->
         if (failure) env.logError(key, message) else env.logInfo(key, message)
@@ -139,6 +140,7 @@ internal class StorySponsorSessions(
         private val progressQueued = AtomicBoolean(false)
         private val unregister = mutableListOf<Pair<Method, Any>>()
         private var overlay: SponsorHintOverlay? = null
+        private var seekBarOverlay: SponsorSeekBarOverlay? = null
         val session: StorySponsorSession
 
         init {
@@ -148,7 +150,7 @@ internal class StorySponsorSessions(
                     SponsorSegmentRepository.Ticket { handler.removeCallbacks(task) } },
                 SystemClock::uptimeMillis, ::render,
                 { env.reportRuntimeEvidence(featureId, FeatureRuntimeStage.APPLIED) }, diagnostics::record,
-                diagnostics::session)
+                diagnostics::session, ::renderSeekBar)
         }
 
         override fun alive(): Boolean = !invalid && owner.get() != null && core.get() != null &&
@@ -245,6 +247,27 @@ internal class StorySponsorSessions(
             } }
             unregister.clear()
             overlay?.hide()
+            seekBarOverlay?.clear()
+        }
+
+        private fun renderSeekBar(ranges: List<SponsorPlaybackPolicy.Range>, durationMs: Long) {
+            if (!seekBarHighlight) return
+            if (ranges.isEmpty() || durationMs <= 0L) {
+                seekBarOverlay?.clear()
+                return
+            }
+            val activity = activity.get() ?: return
+            if (invalid || session.bound == null) return
+            val view = seekBarOverlay ?: activity.findViewById<FrameLayout>(android.R.id.content)?.let { root ->
+                val weak = WeakReference(this)
+                SponsorSeekBarOverlay(root, isStory = true, tailGuardMs = StorySponsorSession.TAIL_GUARD_MS) { range, isStart, targetMs ->
+                    main {
+                        val shell = weak.get()?.takeIf { !it.invalid } ?: return@main
+                        shell.session.jumpToMarker(range, isStart, targetMs)
+                    }
+                }.also { seekBarOverlay = it }
+            } ?: return
+            view.update(ranges, durationMs, InjectedUiLocale.messages(activity))
         }
 
         private fun render(hint: SponsorPlaybackController.Hint) {

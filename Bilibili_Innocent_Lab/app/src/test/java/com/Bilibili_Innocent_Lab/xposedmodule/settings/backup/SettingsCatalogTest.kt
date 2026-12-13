@@ -35,13 +35,13 @@ class SettingsCatalogTest {
 
     @Test
     fun `current catalog satisfies global schema security and normalization invariants`() {
-        assertEquals(95, SettingsCatalog.CATALOG_VERSION)
-        assertEquals(292, SettingsCatalog.specs.size)
-        assertEquals(292, SettingsCatalog.specs.map { it.id }.distinct().size)
-        assertEquals(292, SettingsCatalog.specs.map { it.storageKey }.distinct().size)
-        assertEquals(286, SettingsCatalog.specs.count { it.restorePolicy == RestorePolicy.AUTOMATIC })
+        assertEquals(96, SettingsCatalog.CATALOG_VERSION)
+        assertEquals(294, SettingsCatalog.specs.size)
+        assertEquals(294, SettingsCatalog.specs.map { it.id }.distinct().size)
+        assertEquals(294, SettingsCatalog.specs.map { it.storageKey }.distinct().size)
+        assertEquals(288, SettingsCatalog.specs.count { it.restorePolicy == RestorePolicy.AUTOMATIC })
         assertEquals(6, SettingsCatalog.specs.count { it.restorePolicy == RestorePolicy.MANUAL })
-        assertEquals(180, SettingsCatalog.specs.count { it.type == SettingValueType.BOOLEAN })
+        assertEquals(182, SettingsCatalog.specs.count { it.type == SettingValueType.BOOLEAN })
         assertEquals(25, SettingsCatalog.specs.count { it.type == SettingValueType.INTEGER })
         assertEquals(87, SettingsCatalog.specs.count { it.type == SettingValueType.STRING })
         assertTrue(SettingsCatalog.specs.all { it.accepts(it.defaultValue) })
@@ -148,5 +148,23 @@ class SettingsCatalogTest {
         assertEquals(FeaturePreferences.VIDEO_RELATE_UGC_ONLY, ugcOnly.storageKey)
         assertEquals(SettingValue.Bool(false), ugcOnly.defaultValue)
         assertTrue(ImportEffect.RESTART_BILIBILI in ugcOnly.effects)
+
+        val added96 = SettingsCatalog.specs.filter { it.introducedCatalogVersion == 96 }.associateBy { it.id }
+        assertEquals(
+            setOf(
+                SettingsCatalog.ID_FEED_PREVENT_AUTO_REFRESH,
+                SettingsCatalog.ID_SPONSORBLOCK_SEEKBAR_HIGHLIGHT
+            ),
+            added96.keys
+        )
+        val feedGuard = added96.getValue(SettingsCatalog.ID_FEED_PREVENT_AUTO_REFRESH)
+        assertEquals(FeaturePreferences.FEED_PREVENT_AUTO_REFRESH, feedGuard.storageKey)
+        assertEquals(SettingValue.Bool(false), feedGuard.defaultValue)
+        assertTrue(ImportEffect.RESTART_BILIBILI in feedGuard.effects)
+
+        val seekBarHighlight = added96.getValue(SettingsCatalog.ID_SPONSORBLOCK_SEEKBAR_HIGHLIGHT)
+        assertEquals(FeaturePreferences.SPONSORBLOCK_SEEKBAR_HIGHLIGHT, seekBarHighlight.storageKey)
+        assertEquals(SettingValue.Bool(true), seekBarHighlight.defaultValue)
+        assertTrue(ImportEffect.RESTART_BILIBILI in seekBarHighlight.effects)
     }
 }

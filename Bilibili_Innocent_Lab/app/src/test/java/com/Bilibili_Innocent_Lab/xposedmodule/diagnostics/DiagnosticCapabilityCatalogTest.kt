@@ -15,6 +15,23 @@ import org.junit.Test
 import java.io.File
 
 class DiagnosticCapabilityCatalogTest {
+    fun `feed auto refresh guard is an independent v52 capability and sponsorblock maps seekbar highlight`() {
+        assertTrue(DiagnosticCapabilityCatalog.VERSION >= 52)
+        val added = DiagnosticCapabilityCatalog.definitions.filter { it.introducedCatalogVersion == 52 }
+        assertEquals(setOf("feed_auto_refresh_guard"), added.map { it.id }.toSet())
+        val leaf = added.single()
+        assertEquals("feed_auto_refresh_guard", leaf.parentId)
+        assertEquals(setOf(SettingsCatalog.ID_FEED_PREVENT_AUTO_REFRESH), leaf.settingIds)
+        assertEquals(2, DiagnosticCapabilityCatalog.runtimeSupport(leaf.id))
+        assertFalse(leaf.id in DiagnosticCapabilityCatalog.splitParents)
+        val descriptor = requireNotNull(DiagnosticFeatureRegistry.descriptorOrNull("feed_auto_refresh_guard"))
+        assertEquals(DiagnosticFeatureCategory.GENERAL, descriptor.category)
+        assertTrue(descriptor.runtimeEvidenceExpected)
+
+        assertTrue(SettingsCatalog.ID_SPONSORBLOCK_SEEKBAR_HIGHLIGHT in DiagnosticCapabilityCatalog.byId.getValue("sponsorblock").settingIds)
+        assertTrue(SettingsCatalog.ID_SPONSORBLOCK_SEEKBAR_HIGHLIGHT in DiagnosticCapabilityCatalog.byId.getValue("sponsorblock_story").settingIds)
+    }
+
     fun `host predictive back is an independent v44 compatibility capability`() {
         assertTrue(DiagnosticCapabilityCatalog.VERSION >= 44)
         val added = DiagnosticCapabilityCatalog.definitions.filter { it.introducedCatalogVersion == 44 }
@@ -293,6 +310,7 @@ class DiagnosticCapabilityCatalogTest {
         val landscape = DiagnosticCapabilityCatalog.childrenOf("player_landscape_elements")
         assertEquals(10, landscape.size)
         landscape.forEach { assertEquals(2, DiagnosticCapabilityCatalog.runtimeSupport(it.id)) }
+        runIsolated { s -> s.`feed auto refresh guard is an independent v52 capability and sponsorblock maps seekbar highlight`() }
         runIsolated { s -> s.`host predictive back is an independent v44 compatibility capability`() }
         runIsolated { s -> s.`system environment leaves are independent v43 compatibility capabilities under system_environment_detection`() }
         runIsolated { s -> s.`frame forced mode option has an independent catalog leaf covering both settings`() }

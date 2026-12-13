@@ -86,12 +86,28 @@ internal class SponsorHintOverlay(
         } else button.apply { background = surface(); elevation = dp(6).toFloat() }
         val story = placement == Placement.STORY
         val horizontal = if (story || hint == SponsorPlaybackController.Hint.UNDO) Gravity.CENTER_HORIZONTAL else Gravity.END
-        val inset = if (story) ViewCompat.getRootWindowInsets(root)
-            ?.getInsets(WindowInsetsCompat.Type.systemBars())?.bottom ?: 0 else 0
+        val windowInsets = ViewCompat.getRootWindowInsets(root)
+            ?.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+        val insetBottom = windowInsets?.bottom ?: 0
+        val insetLeft = windowInsets?.left ?: 0
+        val insetRight = windowInsets?.right ?: 0
+        val isRtl = root.layoutDirection == View.LAYOUT_DIRECTION_RTL
+        val landscapeDetail = !story && (
+            if (root.width > 0 && root.height > 0) root.width > root.height
+            else context.resources.displayMetrics.let { it.widthPixels > it.heightPixels }
+        )
+        val baseBottom = when {
+            story -> dp(120) + insetBottom
+            landscapeDetail -> dp(116) + insetBottom
+            else -> dp(80)
+        }
+        val extraStart = if (landscapeDetail) (if (isRtl) insetRight else insetLeft) else 0
+        val extraEnd = if (landscapeDetail) (if (isRtl) insetLeft else insetRight) else 0
         root.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or horizontal).apply {
-            marginStart = dp(16); marginEnd = dp(16)
-            bottomMargin = (if (story) dp(120) else dp(80)) + inset
+            marginStart = dp(16) + extraStart
+            marginEnd = dp(16) + extraEnd
+            bottomMargin = baseBottom
         })
         widget = WeakReference(view)
         shown = hint

@@ -266,6 +266,12 @@ internal object DiagnosticFeatureRegistry {
             labelRes = R.string.home_recommend_early_load
         ),
         DiagnosticFeatureDescriptor(
+            "feed_auto_refresh_guard",
+            DiagnosticFeatureCategory.GENERAL,
+            runtimeEvidenceExpected = true,
+            labelRes = R.string.home_feed_prevent_auto_refresh
+        ),
+        DiagnosticFeatureDescriptor(
             "cloud_key_freeze",
             DiagnosticFeatureCategory.GENERAL,
             runtimeEvidenceExpected = true,

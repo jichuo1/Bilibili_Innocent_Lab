@@ -21,8 +21,10 @@ internal object DiagnosticCapabilityCatalog {
      * 客户端是按 "比我已知的版本更新" 做增量的，
      * VERSION 涨了却没有任何条目标在新版本上，增量就是空集（有测试钉住）。
      */
-    const val VERSION = 51
+    const val VERSION = 52
     val definitions = listOf(
+        DiagnosticCapabilityDefinition("feed_auto_refresh_guard", "feed_auto_refresh_guard", R.string.home_feed_prevent_auto_refresh,
+            setOf("home.feed.prevent_auto_refresh"), introducedCatalogVersion = 52),
         DiagnosticCapabilityDefinition("video_related_ugc_only", "video_relate_filter", R.string.video_relate_ugc_only,
             setOf("video.related.ugc_only.enabled"), introducedCatalogVersion = 51),
         DiagnosticCapabilityDefinition("comments_hotspot_removed", "comment_hotspot_purify", R.string.remove_comment_hotspot,
@@ -106,9 +108,9 @@ internal object DiagnosticCapabilityCatalog {
             setOf("host.background.preset", "host.background.blur", "host.background.saturation", "host.background.veil", "host.background.asset"),
             introducedCatalogVersion = 21),
         DiagnosticCapabilityDefinition("sponsorblock", "sponsorblock", R.string.sponsorblock_enabled,
-            setOf("player.sponsorblock.enabled", "player.sponsorblock.automatic"), introducedCatalogVersion = 19),
+            setOf("player.sponsorblock.enabled", "player.sponsorblock.automatic", "player.sponsorblock.seekbar_highlight"), introducedCatalogVersion = 19),
         DiagnosticCapabilityDefinition("sponsorblock_story", "sponsorblock_story", R.string.sponsorblock_story_enabled,
-            setOf("player.sponsorblock.story"), introducedCatalogVersion = 34),
+            setOf("player.sponsorblock.story", "player.sponsorblock.seekbar_highlight"), introducedCatalogVersion = 34),
         DiagnosticCapabilityDefinition("host_video_cards", "host_video_cards", R.string.host_video_cards,
             setOf("host.video_cards.enabled", "host.video_cards.radius_dp", "host.cards.material",
                 "host.home_cards.horizontal_dp", "host.home_cards.vertical_dp",

@@ -9,9 +9,11 @@ import kotlin.math.abs
  * 短视频流里 seek 到结尾会让条目播完、循环或触发翻页，自动执行有副作用。
  */
 internal class SponsorPlaybackPolicy(private val automatic: Boolean, private val tailGuardMs: Long = 0L) {
+    enum class RequestKind { SKIP, UNDO, MARKER_START, MARKER_END }
     data class Range(val startMs: Long, val endMs: Long, val ids: Set<String>)
     data class Request(val serial: Long, val originMs: Long, val targetMs: Long,
-        val range: Range, val undo: Boolean, val deadlineMs: Long)
+        val range: Range, val undo: Boolean, val deadlineMs: Long,
+        val kind: RequestKind = if (undo) RequestKind.UNDO else RequestKind.SKIP)
     private data class Undo(val request: Request, val expiresMs: Long)
     private var segments = emptyList<SponsorSegment>()
     private var ranges = emptyList<Range>()
@@ -27,6 +29,8 @@ internal class SponsorPlaybackPolicy(private val automatic: Boolean, private val
     private var undo: Undo? = null
     var pending: Request? = null
         private set
+    val currentRanges: List<Range> get() = ranges
+    val currentDurationMs: Long get() = duration
     val currentRange: Range? get() = ranges.firstOrNull { position >= it.startMs && position < it.endMs }
 
     fun load(items: List<SponsorSegment>) {
@@ -99,7 +103,28 @@ internal class SponsorPlaybackPolicy(private val automatic: Boolean, private val
         val previous = undo!!.request
         undo = null
         block(previous.range.ids, "undo")
-        return Request(++sequence, position, previous.originMs, previous.range, true, nowMs + 4_000).also { pending = it }
+        return Request(++sequence, position, previous.originMs, previous.range, true, nowMs + 4_000, RequestKind.UNDO).also { pending = it }
+    }
+
+    /**
+     * 用户主动点击进度条上的商单起止跳转标记：
+     * - 跳往起点（[isStart] = true）时封锁该区间自动跳过，避免刚跳到起点就立刻又被自动跳过；
+     * - 跳往终点（[isStart] = false）时确认后仍保留标准 6 秒撤销入口，误点可撤回。
+     */
+    fun requestMarkerJump(targetMs: Long, range: Range, isStart: Boolean, nowMs: Long): Request? {
+        expire(nowMs)
+        if (duration <= 0L || targetMs !in 0L..duration) return null
+        if (range !in ranges) return null
+        pending?.let { if (it.range != range) block(it.range.ids, "interrupted") }
+        pending = null
+        undo = null
+        seeking = false
+        autoSuspended = false
+        block(range.ids, if (isStart) "marker-start" else "marker-end")
+        val origin = position.coerceIn(0L, duration)
+        val requestKind = if (isStart) RequestKind.MARKER_START else RequestKind.MARKER_END
+        return Request(++sequence, origin, targetMs, range, undo = isStart, deadlineMs = nowMs + 4_000, kind = requestKind)
+            .also { pending = it }
     }
 
     fun externalSeekStart(nowMs: Long) {

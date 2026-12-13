@@ -24,7 +24,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** 不轮询、不全局 Hook 触摸；只有显式归属前台详情 Activity 的普通 UGC 会话才查询。 */
 internal class SponsorPlayerSessions(private val env: HookEnvironment, private val access: SponsorPlayerAccess,
     private val seekAccess: SponsorSeekAccess, private val detail: Class<*>, private val automatic: Boolean,
-    private val repository: SponsorSegmentRepository) {
+    private val repository: SponsorSegmentRepository, private val seekBarHighlight: Boolean = true) {
     private val bindings = SponsorPlayerBindings()
     private val diagnostics = SponsorRuntimeDiagnostics { key, message, failure ->
         if (failure) env.logError(key, message) else env.logInfo(key, message)
@@ -220,6 +220,7 @@ internal class SponsorPlayerSessions(private val env: HookEnvironment, private v
         private val progressSeen = AtomicBoolean(false)
         private val unregister = mutableListOf<Pair<Method, Any>>()
         private val hintOverlay: SponsorHintOverlay
+        private val seekBarOverlay: SponsorSeekBarOverlay?
         init {
             val weak = WeakReference(this)
             hintOverlay = SponsorHintOverlay(root) { hint -> weak.get()?.let { session ->
@@ -227,12 +228,19 @@ internal class SponsorPlayerSessions(private val env: HookEnvironment, private v
                     if (hint == SponsorPlaybackController.Hint.UNDO) session.controller.undo() else session.controller.skip()
                 } }
             } }
+            seekBarOverlay = if (seekBarHighlight) {
+                SponsorSeekBarOverlay(root, isStory = false) { range, isStart, targetMs ->
+                    weak.get()?.let { session ->
+                        main { if (current === session) session.controller.jumpToMarker(range, isStart, targetMs) }
+                    }
+                }
+            } else null
         }
         val controller = SponsorPlaybackController(video, automatic, this, repository::lookup, ::main,
             { delay, block -> val task = HostThreadGuard.runnable("sponsorblock.timer", block); handler.postDelayed(task, delay)
                 SponsorSegmentRepository.Ticket { handler.removeCallbacks(task) } }, SystemClock::uptimeMillis,
             ::render, { env.reportRuntimeEvidence(SponsorBlockFeatureInstaller.ID, FeatureRuntimeStage.APPLIED) },
-            log)
+            log, onSegmentsChanged = ::renderSeekBar)
 
         override fun valid(video: SponsorVideoId): Boolean {
             val owner = owner.get() ?: return false
@@ -323,7 +331,19 @@ internal class SponsorPlayerSessions(private val env: HookEnvironment, private v
                 HostThreadGuard.run("sponsorblock.unregister") { method.invoke(target, observer) }
             } }
             unregister.clear()
+            seekBarOverlay?.clear()
             render(SponsorPlaybackController.Hint.NONE)
+        }
+
+        private fun renderSeekBar(ranges: List<SponsorPlaybackPolicy.Range>, durationMs: Long) {
+            val overlay = seekBarOverlay ?: return
+            if (ranges.isEmpty() || durationMs <= 0L) {
+                overlay.clear()
+                return
+            }
+            val activity = activity.get() ?: return
+            if (!valid(video)) return
+            overlay.update(ranges, durationMs, InjectedUiLocale.messages(activity))
         }
 
         private fun render(hint: SponsorPlaybackController.Hint) {

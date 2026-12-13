@@ -378,6 +378,13 @@ internal object PlayerCatalogSpecs {
             FeaturePreferences.SPONSORBLOCK_STORY,
             R.string.sponsorblock_story_enabled,
             introducedCatalogVersion = 68
+        ),
+        boolSpec(
+            SettingsCatalog.ID_SPONSORBLOCK_SEEKBAR_HIGHLIGHT,
+            FeaturePreferences.SPONSORBLOCK_SEEKBAR_HIGHLIGHT,
+            R.string.sponsorblock_seekbar_highlight,
+            default = true,
+            introducedCatalogVersion = 96
         )
     )
 }

@@ -142,4 +142,28 @@ class SponsorBlockWiringContractTest {
         val coordinator = SourceContract.read("plugin/runtime/HostPluginCoordinator.kt")
         assertTrue(coordinator.contains("SponsorBlockProviderBridge.markBootstrapSettled()"))
     }
+
+    @Test
+    fun `seekbar highlight overlay stays guarded, weak-referenced, and routes jumps through accurate seek`() {
+        val seekOverlay = SourceContract.read("hook/feature/sponsor/SponsorSeekBarOverlay.kt")
+        assertTrue(seekOverlay.contains("HostThreadGuard.call(\"sponsorblock.seekbar.predraw\", true)"))
+        assertTrue(seekOverlay.contains("HostThreadGuard.run(\"sponsorblock.marker.click\")"))
+        assertTrue(seekOverlay.contains("WeakReference(root)"))
+        assertTrue(seekOverlay.contains("WeakReference<AbsSeekBar>(null)"))
+        assertTrue(seekOverlay.contains("WeakReference<FrameLayout>(null)"))
+        assertTrue(seekOverlay.contains("WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()"))
+        assertTrue(seekOverlay.contains("TypedValue.COMPLEX_UNIT_DIP"))
+        assertTrue(seekOverlay.contains("findDirectChildBranchIndex(root, seekBar)"))
+        assertTrue(seekOverlay.contains("isSeekBarCurrentlyVisible(current, root)"))
+        for (forbidden in listOf("DexKit", "DexMeguviz", "DexAssist", "getDeclaredMethod", "Class.forName")) {
+            assertFalse("SponsorSeekBarOverlay must not reference $forbidden", seekOverlay.contains(forbidden))
+        }
+
+        val controller = SourceContract.read("hook/feature/sponsor/SponsorPlaybackController.kt")
+        val jumpBody = controller.after("fun jumpToMarker(").before("fun seekStarted(")
+        assertTrue(jumpBody.contains("policy.requestMarkerJump(targetMs, range, isStart, now())?.let { send(it, automatic = false) }"))
+
+        val hook = SourceContract.read("hook/HookEntry.kt")
+        assertTrue(hook.contains("FeaturePreferences.SPONSORBLOCK_SEEKBAR_HIGHLIGHT, true"))
+    }
 }

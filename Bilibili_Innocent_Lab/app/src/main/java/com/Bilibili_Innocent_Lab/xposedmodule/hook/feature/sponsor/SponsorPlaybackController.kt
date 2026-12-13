@@ -26,7 +26,8 @@ internal class SponsorPlaybackController(
     private val hint: (Hint) -> Unit,
     private val applied: () -> Unit,
     private val diagnostic: (String, String) -> Unit = { _, _ -> },
-    tailGuardMs: Long = 0L
+    tailGuardMs: Long = 0L,
+    private val onSegmentsChanged: (List<SponsorPlaybackPolicy.Range>, Long) -> Unit = { _, _ -> }
 ) {
     enum class Hint { NONE, SKIP, UNDO }
     private val policy = SponsorPlaybackPolicy(automatic, tailGuardMs)
@@ -51,6 +52,8 @@ internal class SponsorPlaybackController(
     private var externalDones = 0
     private var lastDenial: String? = null
     private var shownHint = Hint.NONE
+    private var lastEmittedRanges = emptyList<SponsorPlaybackPolicy.Range>()
+    private var lastEmittedDuration = 0L
 
     fun start() {
         if (!live() || queryAttempts != 0) return
@@ -116,6 +119,7 @@ internal class SponsorPlaybackController(
         val playing = player.playing()
         val request = policy.request(playing, now())
         if (request != null) send(request, automatic = true) else noteDenial(playing)
+        emitSegmentsIfChanged()
         render()
     }
 
@@ -139,6 +143,15 @@ internal class SponsorPlaybackController(
         if (!live()) return
         policy.progress(player.position(), player.duration(), now())
         policy.requestUndo(now())?.let { send(it, automatic = false) }
+        render()
+    }
+
+    /** 响应进度条商单起止标记的点击跳转；仍走标准精准 seek 与门禁通道。 */
+    fun jumpToMarker(range: SponsorPlaybackPolicy.Range, isStart: Boolean, targetMs: Long) {
+        if (!live()) return
+        policy.progress(player.position(), player.duration(), now())
+        policy.requestMarkerJump(targetMs, range, isStart, now())?.let { send(it, automatic = false) }
+        emitSegmentsIfChanged()
         render()
     }
 
@@ -188,9 +201,13 @@ internal class SponsorPlaybackController(
             confirmedTarget = position
             gate.set(null); deadline?.cancel(); deadline = null
             applied()
-            // 自动跳过沿用原事件名；手动跳过与撤销各用独立名字，免得会话内被先到的一种吞掉。
-            diagnostic(if (request.undo) "seek.undone" else if (pendingAutomatic) "seek.confirmed" else "seek.confirmed.manual",
-                "fromMs=${request.originMs} toMs=$position")
+            val confirmedEvent = when (request.kind) {
+                SponsorPlaybackPolicy.RequestKind.UNDO -> "seek.undone"
+                SponsorPlaybackPolicy.RequestKind.MARKER_START -> "seek.confirmed.marker_start"
+                SponsorPlaybackPolicy.RequestKind.MARKER_END -> "seek.confirmed.marker_end"
+                SponsorPlaybackPolicy.RequestKind.SKIP -> if (pendingAutomatic) "seek.confirmed" else "seek.confirmed.manual"
+            }
+            diagnostic(confirmedEvent, "fromMs=${request.originMs} toMs=$position")
             undoExpiry?.cancel()
             undoExpiry = after(6_001) { if (live()) refresh() }
         } else {
@@ -226,12 +243,33 @@ internal class SponsorPlaybackController(
         undoExpiry?.cancel(); undoExpiry = null
         seekRecovery?.cancel(); seekRecovery = null
         hint(Hint.NONE)
+        if (lastEmittedRanges.isNotEmpty() || lastEmittedDuration != 0L) {
+            lastEmittedRanges = emptyList()
+            lastEmittedDuration = 0L
+            onSegmentsChanged(emptyList(), 0L)
+        }
+    }
+
+    private fun emitSegmentsIfChanged() {
+        val nextRanges = policy.currentRanges
+        val nextDuration = policy.currentDurationMs
+        if (nextDuration == lastEmittedDuration && SponsorSeekBarLayoutPolicy.sameRanges(nextRanges, lastEmittedRanges)) {
+            return
+        }
+        lastEmittedRanges = nextRanges
+        lastEmittedDuration = nextDuration
+        onSegmentsChanged(nextRanges, nextDuration)
     }
 
     private fun live(): Boolean = alive.get() && player.valid(video)
 
     private fun send(request: SponsorPlaybackPolicy.Request, automatic: Boolean) {
-        val kind = if (request.undo) "undo" else if (automatic) "auto" else "manual"
+        val kind = when (request.kind) {
+            SponsorPlaybackPolicy.RequestKind.UNDO -> "undo"
+            SponsorPlaybackPolicy.RequestKind.MARKER_START -> "marker_start"
+            SponsorPlaybackPolicy.RequestKind.MARKER_END -> "marker_end"
+            SponsorPlaybackPolicy.RequestKind.SKIP -> if (automatic) "auto" else "manual"
+        }
         diagnostic("request.$kind", snapshot())
         pendingAutomatic = automatic
         gate.set(request)

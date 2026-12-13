@@ -452,6 +452,11 @@ internal object ReleaseHighlightsCatalog {
     ), automatic = false), ReleaseHighlightsBatch(56, listOf(
         ReleaseHighlight("video-relate-ugc-only", HighlightKind.NEW, R.string.video_relate_ugc_only_tip,
             HighlightDestination(SettingsCatalog.ID_VIDEO_RELATE_UGC_ONLY))
+    ), automatic = false), ReleaseHighlightsBatch(57, listOf(
+        ReleaseHighlight("feed-prevent-auto-refresh", HighlightKind.NEW, R.string.home_feed_prevent_auto_refresh_tip,
+            HighlightDestination(SettingsCatalog.ID_FEED_PREVENT_AUTO_REFRESH)),
+        ReleaseHighlight("sponsorblock-seekbar-highlight", HighlightKind.NEW, R.string.sponsorblock_seekbar_highlight_tip,
+            HighlightDestination(SettingsCatalog.ID_SPONSORBLOCK_SEEKBAR_HIGHLIGHT))
     ), automatic = false))
     val currentRevision: Int get() = batches.maxOf { it.revision }
     val destinations get() = batches.sortedByDescending { it.revision }.flatMap { it.entries }

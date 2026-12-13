@@ -1932,4 +1932,8 @@
     <string name="plugin_manager_entry_title">外掛管理</string>
     <string name="plugin_manager_entry_summary">安裝、啟用、停用和驗證 .bilp 外掛程式，或調整外掛程式設定。</string>
     <string name="plugin_manager_back">返回</string>
+    <string name="home_feed_prevent_auto_refresh">禁止自動重新整理</string>
+    <string name="home_feed_prevent_auto_refresh_tip">在視窗大小變化、平板/摺疊螢幕版面切換、應用程式退至背景返回或切回分頁時保留首頁推薦、熱門、直播首頁與動態首頁原內容不變；下拉重新整理、主動點按分頁重新整理與首次載入不受影響。重新啟動嗶哩嗶哩後生效。</string>
+    <string name="sponsorblock_seekbar_highlight">在播放進度條上高亮商單並標記起迄點</string>
+    <string name="sponsorblock_seekbar_highlight_tip">在播放進度條上高亮顯示商單片段，並在起始與結束處顯示可點擊標記以便快速跳轉；支援詳情頁與直式短影片播放器。重新啟動嗶哩嗶哩後生效。</string>
 </resources>
