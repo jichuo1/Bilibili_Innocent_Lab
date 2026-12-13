@@ -32,18 +32,7 @@ public final class BilMediaElf16KbCheck {
     private static final long DT_FLAGS = 30L;
     private static final long DF_TEXTREL = 0x4L;
 
-    private static final class LoadSegmentRange {
-        final long firstPage;
-        final long lastPage;
-        final int flags;
-        final int index;
-
-        LoadSegmentRange(long firstPage, long lastPage, int flags, int index) {
-            this.firstPage = firstPage;
-            this.lastPage = lastPage;
-            this.flags = flags;
-            this.index = index;
-        }
+    private record LoadSegmentRange(long firstPage, long lastPage, int flags, int index) {
     }
 
     private BilMediaElf16KbCheck() {
@@ -231,10 +220,10 @@ public final class BilMediaElf16KbCheck {
             LoadSegmentRange a = ranges.get(i);
             for (int j = i + 1; j < ranges.size(); j++) {
                 LoadSegmentRange b = ranges.get(j);
-                if (a.flags != b.flags && a.firstPage <= b.lastPage && b.firstPage <= a.lastPage) {
+                if (a.flags() != b.flags() && a.firstPage() <= b.lastPage() && b.firstPage() <= a.lastPage()) {
                     throw new IllegalStateException(
-                        label + " PT_LOAD[" + a.index + "] (flags=" + a.flags + ") and PT_LOAD[" + b.index
-                            + "] (flags=" + b.flags + ") share a " + pageLabel + " virtual page"
+                        label + " PT_LOAD[" + a.index() + "] (flags=" + a.flags() + ") and PT_LOAD[" + b.index()
+                            + "] (flags=" + b.flags() + ") share a " + pageLabel + " virtual page"
                     );
                 }
             }

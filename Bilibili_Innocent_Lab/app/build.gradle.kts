@@ -182,6 +182,28 @@ abstract class VerifyPluginRuntimeAbiDexTask : DefaultTask() {
     }
 }
 
+/** Guard pure-JVM shared modules against JDK 9-25 APIs missing on Android minSdk 27 (no coreLibraryDesugaring). */
+abstract class VerifySharedJvmAndroidApiTask : DefaultTask() {
+    @get:Classpath
+    abstract val moduleJars: ConfigurableFileCollection
+
+    @get:org.gradle.api.tasks.OutputFile
+    abstract val reportFile: RegularFileProperty
+
+    @TaskAction
+    fun verify() {
+        val jars = moduleJars.files.sortedBy { it.name }
+        val scanned = com.bilibili.innocentlab.buildlogic.BilJvmAndroidApiGuard.verifyFiles(
+            jars,
+            "shared-jvm-modules"
+        )
+        val out = reportFile.get().asFile
+        out.parentFile?.mkdirs()
+        out.writeText("verified_jars=${jars.size}\nscanned_classes=$scanned\n")
+        logger.lifecycle("Shared JVM Android minSdk 27 API guard verified $scanned class(es) across ${jars.size} module jar(s)")
+    }
+}
+
 val releaseVersionNameOverride = providers.gradleProperty("innocentLab.releaseVersionName")
     .orNull
     ?.trim()
@@ -394,6 +416,28 @@ tasks.matching { it.name == "minifyReleaseWithR8" }.configureEach {
     finalizedBy(verifyReleasePluginRuntimeAbi)
 }
 
+val sharedJvmApiGuardJars = configurations.create("sharedJvmApiGuardJars") {
+    isCanBeConsumed = false
+    isTransitive = false
+}
+dependencies.add(sharedJvmApiGuardJars.name, project(":plugin-api"))
+dependencies.add(sharedJvmApiGuardJars.name, project(":core-settings-schema"))
+dependencies.add(sharedJvmApiGuardJars.name, project(":core-agent-protocol"))
+
+val verifySharedJvmAndroidApi = tasks.register<VerifySharedJvmAndroidApiTask>(
+    "verifySharedJvmAndroidApi"
+) {
+    group = "verification"
+    description = "Inspects compiled pure-JVM shared module jars via JDK 25 Class-File API against Android minSdk 27."
+    moduleJars.from(sharedJvmApiGuardJars)
+    reportFile.set(layout.buildDirectory.file("reports/shared-jvm-android-api.txt"))
+}
+tasks.matching {
+    it.name == "assembleDebug" || it.name == "minifyReleaseWithR8" || it.name == "testDebugUnitTest"
+}.configureEach {
+    dependsOn(verifySharedJvmAndroidApi)
+}
+
 androidComponents.onVariants(androidComponents.selector().withBuildType("debug")) { variant ->
     val lintProfile = if (fastLintRequested) "fast" else "full"
     val reportTaskName = if (fastLintRequested) "exportDebugFastLintReports" else "exportDebugFullLintReports"
@@ -451,6 +495,7 @@ val sourceContractInputs = files(
     fileTree(rootDir.resolve("plugin-api/src/main")),
     fileTree(rootDir.resolve("core-settings-schema/src/main")),
     fileTree(rootDir.resolve("core-agent-protocol/src/main")),
+    fileTree(rootDir.resolve("build-logic/src/main")),
     fileTree(rootDir) {
         include(
             "settings.gradle.kts",
