@@ -42,6 +42,11 @@ internal class LiveHomePromotionFeatureInstaller(private val enabled: Boolean) :
 
         val degraded = AtomicBoolean(false)
         val applied = AtomicBoolean(false)
+        val superPowerBannerGetter = KavaMemberLookup.methodOrNull(pageClass, "getSuperPowerBanner")
+            ?.takeIf {
+                !it.isStatic && it.parameterCount == 0 && !it.returnType.isPrimitive &&
+                    it.returnType != Void.TYPE
+            }
         return runCatching {
             environment.registrar.exact(HOOK_ID, dataClass, getter.name) {
                 before {
@@ -56,12 +61,34 @@ internal class LiveHomePromotionFeatureInstaller(private val enabled: Boolean) :
                         }
                         return@before
                     }
-                    if (cardType != "banner_v2" && cardType != "topview_v2") return@before
+                    if (!isPromotionCardType(cardType)) return@before
                     result = null
                     if (applied.compareAndSet(false, true)) {
                         environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.OBSERVED)
                         environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.APPLIED)
                     }
+                }
+            }
+            if (superPowerBannerGetter != null) {
+                runCatching {
+                    environment.registrar.exact(
+                        SUPER_POWER_BANNER_HOOK_ID,
+                        pageClass,
+                        superPowerBannerGetter.name
+                    ) {
+                        before {
+                            result = null
+                            if (applied.compareAndSet(false, true)) {
+                                environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.OBSERVED)
+                                environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.APPLIED)
+                            }
+                        }
+                    }
+                }.onFailure { failure ->
+                    environment.logError(
+                        "live_home_super_power_banner_failed",
+                        "[BIL] 直播首页超级推广横幅入口注册失败，保留基础推广过滤: $failure"
+                    )
                 }
             }
             environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.ADAPTED)
@@ -77,8 +104,21 @@ internal class LiveHomePromotionFeatureInstaller(private val enabled: Boolean) :
     companion object {
         const val ID = "live_home_promotion"
         internal const val HOOK_ID = "live.home.promotion.card_data"
+        internal const val SUPER_POWER_BANNER_HOOK_ID = "live.home.promotion.super_power_banner"
         internal const val DATA_CLASS = "com.bilibili.bililive.extension.api.home.BiliLiveHomeFeedData"
         internal const val PAGE_CLASS = "com.bilibili.bililive.extension.api.home.BiliLiveHomeFeedPage"
         private const val TARGET_PACKAGE = "tv.danmaku.bili"
+        private val PROMOTION_CARD_TYPES = setOf(
+            "banner_v1",
+            "banner_v2",
+            "banner_v3",
+            "topview_v1",
+            "topview_v2",
+            "super_power_banner"
+        )
+
+        /** 精确小写卡片类型匹配：不模糊匹配大小写变体或前缀/后缀拼接，确保普通直播模块与关注栏零误伤。 */
+        internal fun isPromotionCardType(cardType: String?): Boolean =
+            cardType != null && cardType in PROMOTION_CARD_TYPES
     }
 }

@@ -514,6 +514,11 @@ internal class CommentPurifyFeatureInstaller(
             if (operationPoints.size != 2 || operationInstalled != 4) {
                 missingGroups += "operation-read-boundary"
             }
+            // 9.23.0 补充商业推广与带货商品卡（MainListReply.cm / Content.cardInfo）：作为增强通道安装，
+            // 不改变核心 2 组 Operation 覆盖分母与既有计数契约。
+            installOptionalCommercialReplyPayloads(
+                environment.forCapabilityRuntime("comments_operations_removed")
+            )
             val installedPaths = installedCount - beforeInstalled
             val expectedPaths = (expectedCount - beforeExpected).coerceAtLeast(1)
             val missingUncounted = missingGroups.size > beforeMissing && installedPaths == expectedPaths
@@ -670,6 +675,7 @@ internal class CommentPurifyFeatureInstaller(
             if (removeOperations) {
                 put("Operation", "comments_operations_removed")
                 put("OperationV2", "comments_operations_removed")
+                put("Cm", "comments_operations_removed")
             }
         }
         val appliedSink = ThreadLocal<MutableList<Pair<String, Int>>>()
@@ -678,6 +684,7 @@ internal class CommentPurifyFeatureInstaller(
             isSearchUrl = if (removeSearchLinks) ::isSearchUrlValue else null,
             clearEmptyPage = removeEmptyGuide,
             payloads = payloads,
+            clearGoodsCard = removeOperations,
             // 每个类只解析一次，所以这里天然有界；形状解析不出来时净化是空转，必须留痕。
             logSkip = { reason ->
                 environment.logInfo("comment_purify_kmoss_shape", "[BIL] 评论净化新通道：读不到 $reason，对应子项不生效")
@@ -848,6 +855,53 @@ internal class CommentPurifyFeatureInstaller(
             )
         }
         return installed
+    }
+
+    /**
+     * 9.23.0 补充商业推广（`MainListReply.cm`）与评论内嵌带货商品卡（`Content.cardInfo` / `GoodsCardInfo`）。
+     * 仅在宿主公开 protobuf getter 完整且存在 `getDefaultInstance()` 时成对挂钩；不计入主分母，保留旧版与测试桩兼容。
+     */
+    private fun installOptionalCommercialReplyPayloads(environment: HookEnvironment) {
+        val loader = environment.classLoader ?: return
+        fun resolvePoint(
+            ownerClassName: String,
+            presenceName: String,
+            contentName: String
+        ): VersionAdapter.CommentOptionalPayloadPoint? {
+            val owner = KavaMemberLookup.classOrNull(loader, ownerClassName) ?: return null
+            val presence = KavaMemberLookup.methodOrNull(owner, presenceName)?.takeIf {
+                !it.isStatic && it.parameterCount == 0 && it.returnType == classOf<Boolean>()
+            } ?: return null
+            val content = KavaMemberLookup.methodOrNull(owner, contentName)?.takeIf {
+                !it.isStatic && it.parameterCount == 0 && !it.returnType.isPrimitive &&
+                    it.returnType != Void.TYPE
+            } ?: return null
+            val defaultGetter = KavaMemberLookup.methodOrNull(content.returnType, "getDefaultInstance")?.takeIf {
+                it.isStatic && it.parameterCount == 0 && it.returnType == content.returnType
+            } ?: return null
+            return VersionAdapter.CommentOptionalPayloadPoint(
+                presenceGetter = VersionAdapter.HookPoint(owner.name, presence.name, emptyList()),
+                contentGetter = VersionAdapter.HookPoint(owner.name, content.name, emptyList()),
+                defaultInstanceGetter = VersionAdapter.HookPoint(
+                    defaultGetter.declaringClass.name,
+                    defaultGetter.name,
+                    emptyList()
+                )
+            )
+        }
+        var extraInstalled = 0
+        resolvePoint("$REPLY_PACKAGE.MainListReply", "hasCm", "getCm")?.let { point ->
+            extraInstalled += installAbsentPayload(environment, "cm", "评论商业广告", point)
+        }
+        resolvePoint("$REPLY_PACKAGE.Content", "hasCardInfo", "getCardInfo")?.let { point ->
+            extraInstalled += installAbsentPayload(environment, "goods_card", "评论带货商品卡", point)
+        }
+        if (extraInstalled > 0) {
+            environment.logInfo(
+                "comment_purify_commercial_extra",
+                "[BIL] 评论区商业广告与带货商品卡增强已安装，hooks=$extraInstalled"
+            )
+        }
     }
 
 

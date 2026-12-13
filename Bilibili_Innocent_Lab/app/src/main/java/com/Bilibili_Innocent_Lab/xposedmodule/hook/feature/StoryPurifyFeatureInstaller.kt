@@ -2,6 +2,7 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
 
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.VersionAdapter
 import java.lang.reflect.Method
+import java.lang.reflect.Modifier
 
 /** 在 Story 响应与播放器列表边界按 StoryDetail 的公开类型判断过滤。 */
 internal class StoryPurifyFeatureInstaller(
@@ -60,13 +61,14 @@ internal class StoryPurifyFeatureInstaller(
             seasonInfo = resolveOptional(environment, "season_info", adapted.seasonInfoGetter),
             seasonType = resolveOptional(environment, "season_type", adapted.seasonTypeGetter)
         )
+        val extra = ExtraAccessors.resolve(accessors.storyClass())
         val readable = capabilityIds.associateWith { capability ->
             when (capability) {
-                "story_ads_removed" -> accessors.ad != null
+                "story_ads_removed" -> accessors.ad != null || extra.hasAdSignal
                 "story_live_removed" -> accessors.live != null
-                "story_games_removed" -> accessors.game != null
+                "story_games_removed" -> accessors.game != null || extra.gameInfo != null
                 "story_bangumi_removed" -> accessors.bangumi != null
-                "story_courses_removed" -> accessors.course != null
+                "story_courses_removed" -> accessors.course != null || extra.cheeseInfo != null || extra.cheesePreview != null
                 "story_short_drama_removed" -> accessors.dramaPrompt != null
                 "story_shopping_removed" -> accessors.cartInfo != null
                 "story_music_removed" -> accessors.music != null
@@ -85,7 +87,7 @@ internal class StoryPurifyFeatureInstaller(
                     after {
                         if (hasThrowable) return@after
                         val source = result as? List<*> ?: return@after
-                        filter(source, accessors, memo)?.let { filtered -> result = filtered }
+                        filter(source, accessors, extra, memo)?.let { filtered -> result = filtered }
                     }
                 }
                 installed += 1
@@ -101,7 +103,7 @@ internal class StoryPurifyFeatureInstaller(
                 environment.registrar.adapted("story.pager.$index", point) {
                     before {
                         val source = args.firstOrNull() as? List<*> ?: return@before
-                        filter(source, accessors, memo)?.let { filtered -> args[0] = filtered }
+                        filter(source, accessors, extra, memo)?.let { filtered -> args[0] = filtered }
                     }
                 }
                 installed += 1
@@ -125,11 +127,16 @@ internal class StoryPurifyFeatureInstaller(
         return FeatureInstallResult.Installed(installed, complete)
     }
 
-    private fun filter(source: List<*>, accessors: Accessors, memo: FilteredListMemo): List<*>? {
+    private fun filter(
+        source: List<*>,
+        accessors: Accessors,
+        extra: ExtraAccessors,
+        memo: FilteredListMemo
+    ): List<*>? {
         memo.reuse(source, EMPTY_RULES)?.let { hit ->
             return hit.result.takeIf { it !== source }
         }
-        val filtered = CopyOnFilter.list(source) { item -> shouldRemoveItem(item, accessors) }
+        val filtered = CopyOnFilter.list(source) { item -> shouldRemoveItem(item, accessors, extra) }
         memo.remember(source, EMPTY_RULES, filtered)
         if (filtered !== source) {
             // 响应 getter 过滤产出的列表马上会被送入 pagerListMethods，登记自引用命中免除第二遍全量反射。
@@ -139,12 +146,19 @@ internal class StoryPurifyFeatureInstaller(
     }
 
     /** 按廉价顺序短路读取启用的字段，首个命中即停且热路径零 Signals 对象分配。 */
-    private fun shouldRemoveItem(item: Any, accessors: Accessors): Boolean {
-        if (removeAds && invokeBoolean(accessors.ad, item)) return true
+    private fun shouldRemoveItem(item: Any, accessors: Accessors, extra: ExtraAccessors): Boolean {
+        if (removeAds && isStoryAd(item, accessors, extra)) return true
         if (removeLive && invokeBoolean(accessors.live, item)) return true
-        if (removeGames && invokeBoolean(accessors.game, item)) return true
+        if (removeGames && (invokeBoolean(accessors.game, item) || invokePresent(extra.gameInfo, item))) {
+            return true
+        }
         if (removeBangumi && invokeBoolean(accessors.bangumi, item)) return true
-        if (removeCourses && invokeBoolean(accessors.course, item)) return true
+        if (removeCourses && (invokeBoolean(accessors.course, item) ||
+                invokePresent(extra.cheeseInfo, item) ||
+                invokeBoolean(extra.cheesePreview, item))
+        ) {
+            return true
+        }
         if (removeShortDrama && invokePresent(accessors.dramaPrompt, item)) return true
         if (removeShopping && invokePresent(accessors.cartInfo, item)) return true
         if (removeMusic && invokeBoolean(accessors.music, item)) return true
@@ -160,6 +174,38 @@ internal class StoryPurifyFeatureInstaller(
         }
         return false
     }
+
+    /**
+     * 9.23.0 实证：`StoryDetail.isAd()` 仅在 `getGotoIsAd() && adInfo != null` 时返回 true，
+     * 会漏掉原生伪装广告（`isNaturalAd()` / `FeedAdInfo.natureAd == 1`，其 goto 为普通 `vertical_av`）、
+     * 电商广告（`FeedAdInfo.ecomAd`）以及 `adInfo == null` 的 `vertical_ad_*` 路由广告。
+     *
+     * 严格排除 `isAdLocal()` / `isAdStock` 与裸 `adInfo != null`，避免误杀普通视频上的空广告位。
+     */
+    private fun isStoryAd(item: Any, accessors: Accessors, extra: ExtraAccessors): Boolean {
+        if (invokeBoolean(accessors.ad, item)) return true
+        if (invokeBoolean(extra.naturalAd, item)) return true
+        if (invokeBoolean(extra.gotoIsAd, item)) return true
+        if (invokeBoolean(extra.adHardAndFly, item)) return true
+        if (invokeBoolean(extra.adImage, item)) return true
+        if (invokeBoolean(extra.adLive, item)) return true
+        if (extra.adInfoInspector != null && extra.adInfo != null) {
+            val payload = invokeCompatible(extra.adInfo, item)
+            if (extra.adInfoInspector.isPositiveAd(payload)) return true
+        }
+        if (isAdToken(invokeString(extra.cardGoto, item)) || isAdToken(invokeString(extra.goTo, item))) {
+            return true
+        }
+        return false
+    }
+
+    private fun isAdToken(raw: String?): Boolean {
+        val token = HostContentSemanticClassifier.normalizedToken(raw) ?: return false
+        return HostContentSemanticClassifier.isAdvertisementToken(token)
+    }
+
+    private fun invokeString(method: Method?, target: Any): String? =
+        invokeCompatible(method, target) as? String
 
     private fun resolveOptional(
         environment: HookEnvironment,
@@ -220,7 +266,76 @@ internal class StoryPurifyFeatureInstaller(
         val dramaPrompt: Method?,
         val seasonInfo: Method?,
         val seasonType: Method?
-    )
+    ) {
+        fun storyClass(): Class<*>? =
+            ad?.declaringClass
+                ?: live?.declaringClass
+                ?: game?.declaringClass
+                ?: bangumi?.declaringClass
+                ?: course?.declaringClass
+                ?: music?.declaringClass
+                ?: cartInfo?.declaringClass
+                ?: dramaPrompt?.declaringClass
+                ?: seasonInfo?.declaringClass
+    }
+
+    /** 安装期从 StoryDetail 预解析的可选商业/伪装广告读取器，热路径零反射查找。 */
+    private class ExtraAccessors(
+        val naturalAd: Method? = null,
+        val gotoIsAd: Method? = null,
+        val adHardAndFly: Method? = null,
+        val adImage: Method? = null,
+        val adLive: Method? = null,
+        val adInfo: Method? = null,
+        val adInfoInspector: AdInfoPayloadInspector? = null,
+        val cardGoto: Method? = null,
+        val goTo: Method? = null,
+        val gameInfo: Method? = null,
+        val cheeseInfo: Method? = null,
+        val cheesePreview: Method? = null
+    ) {
+        val hasAdSignal: Boolean
+            get() = naturalAd != null || gotoIsAd != null || adHardAndFly != null ||
+                adImage != null || adLive != null || adInfoInspector != null ||
+                cardGoto != null || goTo != null
+
+        companion object {
+            private val EMPTY = ExtraAccessors()
+
+            fun resolve(storyClass: Class<*>?): ExtraAccessors {
+                if (storyClass == null) return EMPTY
+                fun zeroArg(name: String, accept: (Class<*>) -> Boolean): Method? =
+                    runCatching { storyClass.getMethod(name) }
+                        .getOrNull()
+                        ?.takeIf { !Modifier.isStatic(it.modifiers) && accept(it.returnType) }
+                        ?.apply { isAccessible = true }
+                val isBool: (Class<*>) -> Boolean = {
+                    it == Boolean::class.javaPrimitiveType || it == Boolean::class.javaObjectType
+                }
+                val isStr: (Class<*>) -> Boolean = { it == String::class.java }
+                val isObj: (Class<*>) -> Boolean = { !it.isPrimitive && it != Void.TYPE }
+                val adInfoGetter = zeroArg("getAdInfo", isObj)
+                val adInfoInspector = AdInfoPayloadInspector.resolve(
+                    adInfoGetter?.returnType,
+                    treatOpaqueAsAd = false
+                )
+                return ExtraAccessors(
+                    naturalAd = zeroArg("isNaturalAd", isBool),
+                    gotoIsAd = zeroArg("getGotoIsAd", isBool),
+                    adHardAndFly = zeroArg("isAdHardAndFly", isBool),
+                    adImage = zeroArg("isAdImage", isBool),
+                    adLive = zeroArg("isAdLive", isBool),
+                    adInfo = adInfoGetter.takeIf { adInfoInspector != null },
+                    adInfoInspector = adInfoInspector,
+                    cardGoto = zeroArg("getCardGoto", isStr),
+                    goTo = zeroArg("getGoto", isStr) ?: zeroArg("getGoTo", isStr),
+                    gameInfo = zeroArg("getGameInfo", isObj),
+                    cheeseInfo = zeroArg("getCheeseInfo", isObj),
+                    cheesePreview = zeroArg("isCheesePreviewVideo", isBool)
+                )
+            }
+        }
+    }
 
     companion object {
         const val ID = "story_purify"

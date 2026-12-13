@@ -3,9 +3,11 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.VersionAdapter
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.config.LiveHomeRules
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.ContentFilterPipeline
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
 import com.bilab.plugin.api.spi.FeedCardView
 import java.lang.reflect.Field
 import java.lang.reflect.Method
+import java.lang.reflect.Modifier
 import java.time.Instant
 import java.time.ZoneId
 import java.util.EnumSet
@@ -202,6 +204,11 @@ internal class HomeRecommendPurifyFeatureInstaller(
             author = resolveAuthor(environment, adapted),
             publishTimeGate = resolvePublishTimeGate(environment, adapted)
         )
+        val adInfoInspector = AdInfoPayloadInspector.resolve(
+            accessors.adInfo?.returnType,
+            treatOpaqueAsAd = true
+        )
+        val adFeedItem = AdFeedItemAccessor.resolve(environment.classLoader)
         var partialReason: String? = null
         val extraTypesReadable = accessors.cardType != null || accessors.cardGoto != null || accessors.goTo != null
         if (removePgc && !extraTypesReadable && accessors.uri == null) {
@@ -365,7 +372,7 @@ internal class HomeRecommendPurifyFeatureInstaller(
                         val activeDuration = live?.duration ?: durationRange
                         val activePlayCount = live?.plays ?: playCountRange
                         val batchKinds = EnumSet.noneOf(HostContentKind::class.java)
-                        val cursor = CardCursor(accessors, pluginExtra)
+                        val cursor = CardCursor(accessors, pluginExtra, adInfoInspector, adFeedItem)
                         val needsBuiltIn = itemRemovalEnabled || removeBanner || removePgc ||
                             removeSpecialCards || removeComic || tagDimensionEnabled
                         val filtered = CopyOnFilter.list(source) { item ->
@@ -920,7 +927,9 @@ internal class HomeRecommendPurifyFeatureInstaller(
     )
 
     private fun invokeString(method: Method?, target: Any): String? =
-        invokeCompatible(method, target)?.toString()
+        invokeCompatible(method, target)?.let { value ->
+            (value as? Enum<*>)?.name ?: value.toString()
+        }
 
     private fun invokeCompatible(method: Method?, target: Any): Any? {
         if (method == null || !method.declaringClass.isInstance(target)) return null
@@ -935,18 +944,33 @@ internal class HomeRecommendPurifyFeatureInstaller(
         var cmV2 = 0
     }
 
-    private fun readAdInfo(method: Method?, target: Any, counts: AdvertisementCounts?): Boolean {
+    private fun readAdInfo(
+        method: Method?,
+        target: Any,
+        counts: AdvertisementCounts?,
+        inspector: AdInfoPayloadInspector? = null,
+        adFeedItem: AdFeedItemAccessor? = null
+    ): Boolean {
         counts?.let { it.reads += 1 }
-        if (method == null || !method.declaringClass.isInstance(target)) {
-            counts?.let { it.unreadable += 1 }
-            return false
+        if (method != null && method.declaringClass.isInstance(target)) {
+            return try {
+                val payload = method.invoke(target) ?: return false
+                inspector?.isPositiveAd(payload) ?: true
+            } catch (_: Throwable) {
+                counts?.let { it.unreadable += 1 }
+                false
+            }
         }
-        return try {
-            method.invoke(target) != null
-        } catch (_: Throwable) {
-            counts?.let { it.unreadable += 1 }
-            false
+        if (adFeedItem != null && adFeedItem.itemClass.isInstance(target)) {
+            return try {
+                adFeedItem.hasPositiveAd(target)
+            } catch (_: Throwable) {
+                counts?.let { it.unreadable += 1 }
+                false
+            }
         }
+        counts?.let { it.unreadable += 1 }
+        return false
     }
 
     private fun missing(
@@ -1059,6 +1083,57 @@ internal class HomeRecommendPurifyFeatureInstaller(
         val playCountGate: Method?
     )
 
+    private class AdFeedItemAccessor(
+        val itemClass: Class<*>,
+        private val feedAdInfoGetter: Method?,
+        private val feedAdInfoInspector: AdInfoPayloadInspector?,
+        private val cmInfoGetter: Method?,
+        val feedCardTypeGetter: Method?,
+        val cardGotoGetter: Method?,
+        val goToGetter: Method?,
+        val uriGetter: Method?
+    ) {
+        fun hasPositiveAd(target: Any): Boolean {
+            val feedAdInfo = feedAdInfoGetter?.invoke(target)
+            if (feedAdInfo != null && (feedAdInfoInspector?.isPositiveAd(feedAdInfo) ?: true)) {
+                return true
+            }
+            return cmInfoGetter?.invoke(target) != null
+        }
+
+        companion object {
+            private const val AD_FEED_ITEM_CLASS = "com.bilibili.adcommon.data.model.FeedItem"
+
+            fun resolve(loader: ClassLoader?): AdFeedItemAccessor? {
+                if (loader == null) return null
+                val clazz = KavaMemberLookup.classOrNull(loader, AD_FEED_ITEM_CLASS) ?: return null
+                fun zeroArg(name: String, accept: (Class<*>) -> Boolean): Method? =
+                    runCatching { clazz.getMethod(name) }
+                        .getOrNull()
+                        ?.takeIf { !Modifier.isStatic(it.modifiers) && accept(it.returnType) }
+                        ?.apply { isAccessible = true }
+                val isObj: (Class<*>) -> Boolean = { !it.isPrimitive && it != Void.TYPE }
+                val isStr: (Class<*>) -> Boolean = { it == String::class.java }
+                val feedAdInfo = zeroArg("getFeedAdInfo", isObj)
+                val cmInfo = zeroArg("getCmInfo", isObj)
+                if (feedAdInfo == null && cmInfo == null) return null
+                return AdFeedItemAccessor(
+                    itemClass = clazz,
+                    feedAdInfoGetter = feedAdInfo,
+                    feedAdInfoInspector = AdInfoPayloadInspector.resolve(
+                        feedAdInfo?.returnType,
+                        treatOpaqueAsAd = true
+                    ),
+                    cmInfoGetter = cmInfo,
+                    feedCardTypeGetter = zeroArg("getFeedCardType", isStr),
+                    cardGotoGetter = zeroArg("getCardGoto", isStr),
+                    goToGetter = zeroArg("getGoTo", isStr),
+                    uriGetter = zeroArg("getUri", isStr)
+                )
+            }
+        }
+    }
+
     /**
      * 单批卡片复用的惰性字段游标：
      * - 同卡每个反射 getter 按位掩码记忆，至多触发一次；
@@ -1067,7 +1142,9 @@ internal class HomeRecommendPurifyFeatureInstaller(
      */
     private inner class CardCursor(
         private val accessors: Accessors,
-        private val extra: PluginExtraAccessors?
+        private val extra: PluginExtraAccessors?,
+        private val adInfoInspector: AdInfoPayloadInspector? = null,
+        private val adFeedItem: AdFeedItemAccessor? = null
     ) : FeedCardView {
         private lateinit var currentItem: Any
         private var currentKinds: EnumSet<HostContentKind>? = null
@@ -1144,6 +1221,8 @@ internal class HomeRecommendPurifyFeatureInstaller(
         fun cardType(): String? {
             if ((mask and BIT_CARD_TYPE) == 0) {
                 cardTypeVal = invokeString(accessors.cardType, currentItem)
+                    ?: adFeedItem?.takeIf { it.itemClass.isInstance(currentItem) }
+                        ?.let { invokeString(it.feedCardTypeGetter, currentItem) }
                 mask = mask or BIT_CARD_TYPE
             }
             return cardTypeVal
@@ -1152,6 +1231,8 @@ internal class HomeRecommendPurifyFeatureInstaller(
         fun cardGoto(): String? {
             if ((mask and BIT_CARD_GOTO) == 0) {
                 cardGotoVal = invokeString(accessors.cardGoto, currentItem)
+                    ?: adFeedItem?.takeIf { it.itemClass.isInstance(currentItem) }
+                        ?.let { invokeString(it.cardGotoGetter, currentItem) }
                 mask = mask or BIT_CARD_GOTO
             }
             return cardGotoVal
@@ -1160,6 +1241,8 @@ internal class HomeRecommendPurifyFeatureInstaller(
         fun goTo(): String? {
             if ((mask and BIT_GO_TO) == 0) {
                 goToVal = invokeString(accessors.goTo, currentItem)
+                    ?: adFeedItem?.takeIf { it.itemClass.isInstance(currentItem) }
+                        ?.let { invokeString(it.goToGetter, currentItem) }
                 mask = mask or BIT_GO_TO
             }
             return goToVal
@@ -1168,6 +1251,8 @@ internal class HomeRecommendPurifyFeatureInstaller(
         fun uri(): String? {
             if ((mask and BIT_URI) == 0) {
                 uriVal = invokeString(accessors.uri, currentItem)
+                    ?: adFeedItem?.takeIf { it.itemClass.isInstance(currentItem) }
+                        ?.let { invokeString(it.uriGetter, currentItem) }
                 mask = mask or BIT_URI
             }
             return uriVal
@@ -1207,7 +1292,13 @@ internal class HomeRecommendPurifyFeatureInstaller(
 
         fun hasAdInfo(counts: AdvertisementCounts?): Boolean {
             if ((mask and BIT_AD_INFO) == 0) {
-                adInfoVal = readAdInfo(accessors.adInfo, currentItem, counts)
+                adInfoVal = readAdInfo(
+                    accessors.adInfo,
+                    currentItem,
+                    counts,
+                    adInfoInspector,
+                    adFeedItem
+                )
                 mask = mask or BIT_AD_INFO
             }
             return adInfoVal

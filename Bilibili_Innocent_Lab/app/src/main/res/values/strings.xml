@@ -513,6 +513,7 @@
     <string name="comment_purify_settings">Comment content</string>
     <string name="hide_comment_section">Hide the comment section</string>
     <string name="hide_comment_section_tip">Removes the comment tab from video details while leaving the introduction and other tabs available. Restart Bilibili to apply.</string>
+    <string name="reply_topology_section_title">Reply context</string>
     <string name="reply_topology_enabled">Reply context map</string>
     <string name="comment_classic_style">Restore classic comments</string>
     <string name="comment_classic_style_tip">Restores the classic comment layout. When the reply preview is empty, it loads up to three replies, which may take a little longer. Tap to see the remaining replies. Restart Bilibili to apply.</string>

@@ -370,7 +370,9 @@ internal object VideoRelateLocator {
         val directReasonChains = listOf(
             "getRcmdReason",
             "getRcmdReasonExtra",
-            "getRcmdReasonStyle"
+            "getRcmdReasonStyle",
+            "getBadge",
+            "getBadgeStyle"
         )
             .flatMap(::itemMethods)
             .mapNotNull { reasonChain(listOf(it)) }
@@ -447,7 +449,7 @@ internal object VideoRelateLocator {
                 classOf<Long>(primitiveType = false)
             )
         }
-        val directCommercialChains = listOf("hasCm", "hasCmStock")
+        val directCommercialChains = listOf("hasCm", "hasCmStock", "hasMiniProgram")
             .flatMap(::itemMethods)
             .filter(::isBooleanMethod)
             .map { method -> BooleanMethodChain(listOf(method.toHookPoint())) }

@@ -359,11 +359,31 @@ internal object FreeCopyGestureState {
         val text = FreeCopyTextExtractor.resolveCommentTextAtInteraction(v) ?: return false
         if (!FreeCopyTextExtractor.isValidFreeCopyText(text.displayText)) return false
         commentLongPressHandled = true
+        clearPressedChain(v, commentTouchRootRef?.get())
         runCatching {
             FreeCopyPopupBridge.showFreeCopyPopup(v, text)
             FreeCopyPopupBridge.hapticFeedback(v)
         }
         return true
+    }
+
+    /** 仅清视觉按压态（不调用 cancelLongPress），防止原生评论卡片在吞掉长按抬手后滞留深色按压遮罩。 */
+    internal fun clearPressedChain(target: View, stopAt: View?) {
+        var node: View? = target
+        var depth = 0
+        while (node != null && depth < 16) {
+            try {
+                if (node.isPressed) {
+                    node.isPressed = false
+                }
+                node.background?.jumpToCurrentState()
+                node.foreground?.jumpToCurrentState()
+            } catch (_: Throwable) {
+            }
+            if (node === stopAt) break
+            node = node.parent as? View
+            depth++
+        }
     }
 
     fun handleDispatchTouchEvent(v: View, ev: MotionEvent): Boolean {
@@ -444,8 +464,12 @@ internal object FreeCopyGestureState {
                     ) {
                         handled = tryHandleActiveCommentLongPress(sessionId)
                     }
+                    val root = commentTouchRootRef?.get()
                     clearCommentTouchSession(resetHandled = !handled)
-                    if (handled && action == MotionEvent.ACTION_UP) return true
+                    if (handled && action == MotionEvent.ACTION_UP) {
+                        clearPressedChain(v, root)
+                        return true
+                    }
                 }
             }
             return false

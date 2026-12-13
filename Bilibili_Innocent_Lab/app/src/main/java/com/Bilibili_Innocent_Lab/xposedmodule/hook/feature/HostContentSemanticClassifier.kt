@@ -1,5 +1,8 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
 
+import java.lang.reflect.Method
+import java.lang.reflect.Modifier
+
 /**
  * 客户端卡片的稳定业务语义。这里只保存公开协议可交叉验证的类别，不保存宿主对象，
  * 也不在运行期扫描对象图。未知或证据不足时返回空集合，由调用方继续走原有判定或放行。
@@ -231,13 +234,19 @@ internal object HostContentSemanticClassifier {
         else -> null
     }
 
-    private fun isAdvertisementToken(token: String): Boolean =
-        token in ADVERTISEMENT_TOKENS || token.startsWith("CM_V2") || token.startsWith("AD_")
+    internal fun isAdvertisementToken(token: String): Boolean =
+        token in ADVERTISEMENT_TOKENS ||
+            token.startsWith("AD_") ||
+            token.startsWith("CM_") ||
+            token.startsWith("VERTICAL_AD_") ||
+            token.endsWith("_AD")
 
     private fun isAdvertisementUri(uri: String): Boolean =
         uri.startsWith("bilibili://ad/") ||
             uri.startsWith("https://cm.bilibili.com/") ||
-            uri.startsWith("http://cm.bilibili.com/")
+            uri.startsWith("http://cm.bilibili.com/") ||
+            uri.startsWith("https://ad.bilibili.com/") ||
+            uri.startsWith("http://ad.bilibili.com/")
 
     private fun isPictureToken(token: String): Boolean =
         token in PICTURE_TOKENS || token.startsWith("PICTURE_") || token.startsWith("OPUS_")
@@ -288,9 +297,106 @@ internal object HostContentSemanticClassifier {
     )
     private val GAME_TEXT_MARKERS = listOf("小游戏", "游戏中心", "试玩", "game")
     private const val RELATED_PROMOTION_SOURCE_TYPE = 2L
-    private val RELATED_PROMOTION_TOKENS = setOf("RESOURCE", "GAME", "CM", "SPECIAL")
-    private val RELATED_PROMOTION_TYPE_VALUES = setOf(3, 4, 5, 10)
-    private val RELATED_COMMERCIAL_TOKENS = setOf("RESOURCE")
-    private val RELATED_COMMERCIAL_TYPE_VALUES = setOf(3, 5)
+    private val RELATED_PROMOTION_TOKENS = setOf("RESOURCE", "GAME", "CM", "SPECIAL", "MINI_PROGRAM")
+    private val RELATED_PROMOTION_TYPE_VALUES = setOf(3, 4, 5, 10, 12)
+    private val RELATED_COMMERCIAL_TOKENS = setOf("RESOURCE", "MINI_PROGRAM")
+    private val RELATED_COMMERCIAL_TYPE_VALUES = setOf(3, 5, 12)
     private const val RELATED_GAME_TYPE_VALUE = 4
+}
+
+/**
+ * 预解析一次广告载荷对象（`AdInfo` / `FeedAdInfo`）的公开无参判定 getter，热路径零反射扫描。
+ *
+ * - [treatOpaqueAsAd] = true：首页 `BasePegasusData.getAdInfo()` 路径，兼容无结构化标志的旧宿主/测试桩对象，
+ *   但对明确拥有结构化标志的 `AdInfo`/`FeedAdInfo` 会放行“仅空广告位占位（如 `isAdLoc=true` 且无正向广告证据）”的正常卡片。
+ * - [treatOpaqueAsAd] = false：Story `StoryDetail.getAdInfo()` 路径，只采信明确正向广告标志
+ *   （`isAd` / `getFeedIsAd` / `getNatureAd == 1` / `getEcomAd`），绝不把 `isAdLocal`/`isAdStock` 或未知对象误判为广告。
+ */
+internal class AdInfoPayloadInspector private constructor(
+    private val targetClass: Class<*>,
+    private val isAdGetter: Method?,
+    private val feedIsAdGetter: Method?,
+    private val natureAdGetter: Method?,
+    private val ecomAdGetter: Method?,
+    private val creativeIdGetter: Method?,
+    private val feedCreativeIdGetter: Method?,
+    private val creativeContentGetter: Method?,
+    private val cmMarkGetter: Method?,
+    private val feedCmMarkGetter: Method?,
+    private val treatOpaqueAsAd: Boolean
+) {
+    private val hasStructuredFlags: Boolean =
+        isAdGetter != null ||
+            feedIsAdGetter != null ||
+            natureAdGetter != null ||
+            ecomAdGetter != null ||
+            creativeIdGetter != null ||
+            feedCreativeIdGetter != null ||
+            creativeContentGetter != null ||
+            cmMarkGetter != null ||
+            feedCmMarkGetter != null
+
+    fun isPositiveAd(payload: Any?): Boolean {
+        if (payload == null) return false
+        if (!targetClass.isInstance(payload)) return treatOpaqueAsAd
+        if (!hasStructuredFlags) return treatOpaqueAsAd
+        if (readBoolean(isAdGetter, payload)) return true
+        if (readBoolean(feedIsAdGetter, payload)) return true
+        if (readInt(natureAdGetter, payload) == 1) return true
+        if (readBoolean(ecomAdGetter, payload)) return true
+        if (treatOpaqueAsAd) {
+            if (readLong(creativeIdGetter, payload) > 0L) return true
+            if (readLong(feedCreativeIdGetter, payload) > 0L) return true
+            if (readObject(creativeContentGetter, payload) != null) return true
+            if (readInt(cmMarkGetter, payload) > 0) return true
+            if (readInt(feedCmMarkGetter, payload) > 0) return true
+        }
+        return false
+    }
+
+    private fun readBoolean(method: Method?, target: Any): Boolean =
+        method != null && runCatching { method.invoke(target) as? Boolean }.getOrNull() == true
+
+    private fun readInt(method: Method?, target: Any): Int =
+        if (method == null) 0 else runCatching { (method.invoke(target) as? Number)?.toInt() }.getOrNull() ?: 0
+
+    private fun readLong(method: Method?, target: Any): Long =
+        if (method == null) 0L else runCatching { (method.invoke(target) as? Number)?.toLong() }.getOrNull() ?: 0L
+
+    private fun readObject(method: Method?, target: Any): Any? =
+        if (method == null) null else runCatching { method.invoke(target) }.getOrNull()
+
+    companion object {
+        fun resolve(payloadClass: Class<*>?, treatOpaqueAsAd: Boolean): AdInfoPayloadInspector? {
+            if (payloadClass == null || payloadClass == Any::class.java) return null
+            fun zeroArg(name: String, accept: (Class<*>) -> Boolean): Method? =
+                runCatching { payloadClass.getMethod(name) }
+                    .getOrNull()
+                    ?.takeIf { !Modifier.isStatic(it.modifiers) && accept(it.returnType) }
+                    ?.apply { isAccessible = true }
+            val isBool: (Class<*>) -> Boolean = {
+                it == Boolean::class.javaPrimitiveType || it == Boolean::class.javaObjectType
+            }
+            val isInt: (Class<*>) -> Boolean = {
+                it == Int::class.javaPrimitiveType || it == Int::class.javaObjectType
+            }
+            val isLong: (Class<*>) -> Boolean = {
+                it == Long::class.javaPrimitiveType || it == Long::class.javaObjectType
+            }
+            val isObj: (Class<*>) -> Boolean = { !it.isPrimitive && it != Void.TYPE }
+            return AdInfoPayloadInspector(
+                targetClass = payloadClass,
+                isAdGetter = zeroArg("isAd", isBool),
+                feedIsAdGetter = zeroArg("getFeedIsAd", isBool),
+                natureAdGetter = zeroArg("getNatureAd", isInt),
+                ecomAdGetter = zeroArg("getEcomAd", isBool),
+                creativeIdGetter = if (treatOpaqueAsAd) zeroArg("getCreativeId", isLong) else null,
+                feedCreativeIdGetter = if (treatOpaqueAsAd) zeroArg("getFeedCreativeId", isLong) else null,
+                creativeContentGetter = if (treatOpaqueAsAd) zeroArg("getCreativeContent", isObj) else null,
+                cmMarkGetter = if (treatOpaqueAsAd) zeroArg("getCmMark", isInt) else null,
+                feedCmMarkGetter = if (treatOpaqueAsAd) zeroArg("getFeedCmMark", isInt) else null,
+                treatOpaqueAsAd = treatOpaqueAsAd
+            )
+        }
+    }
 }

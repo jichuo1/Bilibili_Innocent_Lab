@@ -88,6 +88,12 @@ class VipAutoClaimPolicyTest {
         assertEquals("202612", VipAutoClaimPolicy.beijingMonthKey(beforeMidnightUtc8))
         assertEquals("20270101", VipAutoClaimPolicy.beijingDayKey(atMidnightUtc8))
         assertEquals("202701", VipAutoClaimPolicy.beijingMonthKey(atMidnightUtc8))
+        assertEquals(atMidnightUtc8, VipAutoClaimPolicy.nextBeijingMidnightMs(beforeMidnightUtc8))
+        assertEquals(atMidnightUtc8, VipAutoClaimPolicy.nextBeijingMonthStartMs(beforeMidnightUtc8))
+        assertEquals(
+            Instant.parse("2027-01-31T16:00:00Z").toEpochMilli(),
+            VipAutoClaimPolicy.nextBeijingMonthStartMs(atMidnightUtc8)
+        )
     }
 
     @Test
@@ -172,6 +178,30 @@ class VipAutoClaimPolicyTest {
                 nowMs = tomorrow
             )
         )
+
+        // Non-VIP cached for the current Beijing day short-circuits and resets across Beijing midnight
+        val beforeMidnight = Instant.parse("2026-12-14T15:59:59Z").toEpochMilli()
+        val afterMidnight = Instant.parse("2026-12-14T16:00:00Z").toEpochMilli()
+        val nonVipRecord = VipAutoClaimPolicy.AccountClaimRecord(nonVipCheckedDay = today)
+        assertEquals(
+            VipAutoClaimPolicy.SkipReason.NON_VIP_TODAY,
+            VipAutoClaimPolicy.shouldSkipAttempt(
+                nonVipRecord,
+                wantExperience = true,
+                wantBcoin = true,
+                nowMs = beforeMidnight
+            )
+        )
+        assertFalse(VipAutoClaimPolicy.isExperienceDue(nonVipRecord, wantExperience = true, nowMs = beforeMidnight))
+        assertFalse(VipAutoClaimPolicy.isBcoinDue(nonVipRecord, wantBcoin = true, nowMs = beforeMidnight))
+        assertNull(
+            VipAutoClaimPolicy.shouldSkipAttempt(
+                nonVipRecord,
+                wantExperience = true,
+                wantBcoin = true,
+                nowMs = afterMidnight
+            )
+        )
     }
 
     @Test
@@ -228,6 +258,12 @@ class VipAutoClaimPolicyTest {
         ) as VipAutoClaimPolicy.PrivilegeMyResult.Ok
         assertFalse(nonVip.snapshot.isVipActive)
 
+        // Expired VIP with catalog items carrying required vip_type must still be treated as non-VIP
+        val expiredVip = VipAutoClaimPolicy.parsePrivilegeMyResponse(
+            """{"code":0,"data":{"is_vip":false,"vip_status":0,"vip_type":2,"list":[{"type":1,"state":0,"vip_type":2}]}}"""
+        ) as VipAutoClaimPolicy.PrivilegeMyResult.Ok
+        assertFalse(expiredVip.snapshot.isVipActive)
+
         assertEquals(
             VipAutoClaimPolicy.PrivilegeMyResult.AuthFailed,
             VipAutoClaimPolicy.parsePrivilegeMyResponse("""{"code":-101,"message":"not login"}""")
@@ -264,10 +300,83 @@ class VipAutoClaimPolicyTest {
     }
 
     @Test
+    fun `parseNavVipStatusResponse classifies active vip, non-vip, expired vip, and errors accurately`() {
+        val annual = VipAutoClaimPolicy.parseNavVipStatusResponse(
+            """{"code":0,"data":{"isLogin":true,"vipStatus":1,"vipType":2}}"""
+        ) as VipAutoClaimPolicy.VipStatusResult.Ok
+        assertTrue(annual.status.isVipActive)
+        assertEquals(2, annual.status.vipType)
+
+        val monthly = VipAutoClaimPolicy.parseNavVipStatusResponse(
+            """{"code":0,"data":{"isLogin":true,"vipStatus":1,"vipType":1}}"""
+        ) as VipAutoClaimPolicy.VipStatusResult.Ok
+        assertTrue(monthly.status.isVipActive)
+        assertEquals(1, monthly.status.vipType)
+
+        val nested = VipAutoClaimPolicy.parseNavVipStatusResponse(
+            """{"code":0,"data":{"isLogin":true,"vip":{"status":1,"type":2}}}"""
+        ) as VipAutoClaimPolicy.VipStatusResult.Ok
+        assertTrue(nested.status.isVipActive)
+
+        val nonVip = VipAutoClaimPolicy.parseNavVipStatusResponse(
+            """{"code":0,"data":{"isLogin":true,"vipStatus":0,"vipType":0}}"""
+        ) as VipAutoClaimPolicy.VipStatusResult.Ok
+        assertFalse(nonVip.status.isVipActive)
+
+        val expiredVip = VipAutoClaimPolicy.parseNavVipStatusResponse(
+            """{"code":0,"data":{"isLogin":true,"vipStatus":0,"vipType":2}}"""
+        ) as VipAutoClaimPolicy.VipStatusResult.Ok
+        assertFalse(expiredVip.status.isVipActive)
+
+        val zeroType = VipAutoClaimPolicy.parseNavVipStatusResponse(
+            """{"code":0,"data":{"isLogin":true,"vipStatus":1,"vipType":0}}"""
+        ) as VipAutoClaimPolicy.VipStatusResult.Ok
+        assertFalse(zeroType.status.isVipActive)
+
+        assertEquals(
+            VipAutoClaimPolicy.VipStatusResult.AuthFailed,
+            VipAutoClaimPolicy.parseNavVipStatusResponse("""{"code":0,"data":{"isLogin":false,"vipStatus":0,"vipType":0}}""")
+        )
+        assertEquals(
+            VipAutoClaimPolicy.VipStatusResult.AuthFailed,
+            VipAutoClaimPolicy.parseNavVipStatusResponse("""{"code":-101,"message":"not login"}""")
+        )
+        assertEquals(
+            VipAutoClaimPolicy.VipStatusResult.RateLimited,
+            VipAutoClaimPolicy.parseNavVipStatusResponse("""{"code":-412}""")
+        )
+        assertEquals(
+            VipAutoClaimPolicy.VipStatusResult.Error("missing_vip_fields"),
+            VipAutoClaimPolicy.parseNavVipStatusResponse("""{"code":0,"data":{"isLogin":true}}""")
+        )
+    }
+
+    @Test
+    fun `toast strings resolve localized zh-CN, zh-Hant, and en messages only when claimed`() {
+        val zhCn = VipAutoClaimToastStrings.resolve(null, "zh-CN")
+        assertNull(zhCn.messageFor(claimedExperience = false, claimedBcoin = false))
+        assertEquals("已自动领取大会员经验", zhCn.messageFor(claimedExperience = true, claimedBcoin = false))
+        assertEquals("已自动领取B币券", zhCn.messageFor(claimedExperience = false, claimedBcoin = true))
+        assertEquals("已自动领取大会员经验与B币券", zhCn.messageFor(claimedExperience = true, claimedBcoin = true))
+
+        val zhHant = VipAutoClaimToastStrings.resolve(null, "zh-Hant")
+        assertEquals("已自動領取大會員經驗", zhHant.messageFor(claimedExperience = true, claimedBcoin = false))
+        assertEquals("已自動領取B幣券", zhHant.messageFor(claimedExperience = false, claimedBcoin = true))
+        assertEquals("已自動領取大會員經驗與B幣券", zhHant.messageFor(claimedExperience = true, claimedBcoin = true))
+
+        val en = VipAutoClaimToastStrings.resolve(null, "en")
+        assertNull(en.messageFor(claimedExperience = false, claimedBcoin = false))
+        assertTrue(en.messageFor(claimedExperience = true, claimedBcoin = false)!!.contains("EXP"))
+        assertTrue(en.messageFor(claimedExperience = false, claimedBcoin = true)!!.contains("B-Coin"))
+        assertTrue(en.messageFor(claimedExperience = true, claimedBcoin = true)!!.contains("B-Coin"))
+    }
+
+    @Test
     fun `http client enforces strict HTTPS host allowlist, no redirects, bounded body, and sends exact forms`() {
         assertNull(VipAutoClaimHttpClient.verifiedUrl("http://api.bilibili.com/x/vip/privilege/my"))
         assertNull(VipAutoClaimHttpClient.verifiedUrl("https://evil.example.com/x/vip/privilege/my"))
         assertNull(VipAutoClaimHttpClient.verifiedUrl("https://api.bilibili.com:8443/x/vip/privilege/my"))
+        assertNotNull(VipAutoClaimHttpClient.verifiedUrl("https://api.bilibili.com/x/web-interface/nav"))
         assertNotNull(VipAutoClaimHttpClient.verifiedUrl("https://api.bilibili.com/x/vip/privilege/my"))
         assertNotNull(VipAutoClaimHttpClient.verifiedUrl("https://passport.bilibili.com/api/login/sso?a=1"))
 
@@ -285,6 +394,12 @@ class VipAutoClaimPolicyTest {
                             "bili_jct=csrf_val; Path=/"
                         )
                     )
+                )
+
+                url.path == VipAutoClaimHttpClient.PATH_WEB_NAV -> FakeHttpConnection(
+                    url = url,
+                    code = 200,
+                    body = """{"code":0,"data":{"isLogin":true,"vipStatus":1,"vipType":2}}"""
                 )
 
                 url.path == VipAutoClaimHttpClient.PATH_PRIVILEGE_MY -> FakeHttpConnection(
@@ -310,6 +425,10 @@ class VipAutoClaimPolicyTest {
         assertTrue(client.exchangeAccessKeyForCookies("access_key=abc#frag") is VipSsoExchangeResult.Error)
         assertTrue(client.exchangeAccessKeyForCookies("access_key=a b") is VipSsoExchangeResult.Error)
 
+        val nav = client.fetchVipStatus(sso.cookies) as VipAutoClaimPolicy.VipStatusResult.Ok
+        assertTrue(nav.status.isVipActive)
+        assertEquals("SESSDATA=s_val; bili_jct=csrf_val", captured.last().getRequestProperty("Cookie"))
+
         val priv = client.fetchMyPrivileges(sso.cookies)
         assertTrue(priv is VipAutoClaimPolicy.PrivilegeMyResult.Ok)
         assertEquals("SESSDATA=s_val; bili_jct=csrf_val", captured.last().getRequestProperty("Cookie"))
@@ -327,6 +446,7 @@ class VipAutoClaimPolicyTest {
             "host_bucket_$i" to VipAutoClaimPolicy.AccountClaimRecord(
                 expClaimedDay = "20261214",
                 bcoinClaimedMonth = "202612",
+                nonVipCheckedDay = if (i % 2 == 0) "20261214" else "",
                 updatedAtMs = i * 1000L
             )
         }
@@ -339,6 +459,10 @@ class VipAutoClaimPolicyTest {
         val decoded = SharedPreferencesVipClaimStateStorage.decodeJson(json)
         assertEquals(trimmed, decoded)
         assertTrue(SharedPreferencesVipClaimStateStorage.decodeJson("{not-json").isEmpty())
+        val legacyDecoded = SharedPreferencesVipClaimStateStorage.decodeJson(
+            """{"host_legacy":{"exp_day":"20261214","updated_at_ms":100}}"""
+        )
+        assertEquals("", legacyDecoded["host_legacy"]?.nonVipCheckedDay)
     }
 
     private class FakeHttpConnection(

@@ -56,6 +56,7 @@ internal object VipAutoClaimPolicy {
 
     enum class SkipReason {
         ALREADY_SATISFIED,
+        NON_VIP_TODAY,
         COOLDOWN,
         DAILY_CAP_REACHED
     }
@@ -78,11 +79,27 @@ internal object VipAutoClaimPolicy {
         val bcoinClaimedMonth: String = "",
         val bcoinClaimedUntilMs: Long = 0L,
         val bcoinNextAllowedAtMs: Long = 0L,
+        val nonVipCheckedDay: String = "",
         val globalBackoffUntilMs: Long = 0L,
         val attemptDay: String = "",
         val attemptCount: Int = 0,
         val updatedAtMs: Long = 0L
     )
+
+    data class VipStatusSnapshot(
+        val isLogin: Boolean,
+        val vipStatus: Int,
+        val vipType: Int
+    ) {
+        val isVipActive: Boolean get() = isLogin && vipStatus == 1 && vipType > 0
+    }
+
+    sealed interface VipStatusResult {
+        data class Ok(val status: VipStatusSnapshot) : VipStatusResult
+        data object AuthFailed : VipStatusResult
+        data object RateLimited : VipStatusResult
+        data class Error(val code: String) : VipStatusResult
+    }
 
     data class PrivilegeSnapshot(
         val isVipActive: Boolean,
@@ -143,6 +160,35 @@ internal object VipAutoClaimPolicy {
     fun beijingMonthKey(nowMs: Long): String =
         Instant.ofEpochMilli(nowMs).atOffset(BEIJING_OFFSET).format(MONTH_FORMATTER)
 
+    fun nextBeijingMidnightMs(nowMs: Long): Long =
+        Instant.ofEpochMilli(nowMs)
+            .atOffset(BEIJING_OFFSET)
+            .toLocalDate()
+            .plusDays(1)
+            .atStartOfDay()
+            .toInstant(BEIJING_OFFSET)
+            .toEpochMilli()
+
+    fun nextBeijingMonthStartMs(nowMs: Long): Long =
+        Instant.ofEpochMilli(nowMs)
+            .atOffset(BEIJING_OFFSET)
+            .toLocalDate()
+            .withDayOfMonth(1)
+            .plusMonths(1)
+            .atStartOfDay()
+            .toInstant(BEIJING_OFFSET)
+            .toEpochMilli()
+
+    fun nextPeriodBoundaryMs(
+        wantExperience: Boolean,
+        wantBcoin: Boolean,
+        nowMs: Long
+    ): Long = when {
+        wantExperience -> nextBeijingMidnightMs(nowMs)
+        wantBcoin -> nextBeijingMonthStartMs(nowMs)
+        else -> nextBeijingMidnightMs(nowMs)
+    }
+
     /** 仅存单向哈希前 16 位 hex，落盘状态绝不暴露 access_key / mid / Cookie 原文。 */
     fun accountBucket(sourceTag: String, identityMaterial: String): String {
         val digest = MessageDigest.getInstance("SHA-256")
@@ -177,13 +223,16 @@ internal object VipAutoClaimPolicy {
         return expDone && bcoinDone
     }
 
+    fun isNonVipForDay(record: AccountClaimRecord, nowMs: Long): Boolean =
+        record.nonVipCheckedDay == beijingDayKey(nowMs)
+
     fun isExperienceDue(record: AccountClaimRecord, wantExperience: Boolean, nowMs: Long): Boolean {
-        if (!wantExperience || isExperienceClaimedForDay(record, nowMs)) return false
+        if (!wantExperience || isExperienceClaimedForDay(record, nowMs) || isNonVipForDay(record, nowMs)) return false
         return nowMs >= maxOf(record.globalBackoffUntilMs, record.expNextAllowedAtMs)
     }
 
     fun isBcoinDue(record: AccountClaimRecord, wantBcoin: Boolean, nowMs: Long): Boolean {
-        if (!wantBcoin || isBcoinClaimedForPeriod(record, nowMs)) return false
+        if (!wantBcoin || isBcoinClaimedForPeriod(record, nowMs) || isNonVipForDay(record, nowMs)) return false
         return nowMs >= maxOf(record.globalBackoffUntilMs, record.bcoinNextAllowedAtMs)
     }
 
@@ -193,6 +242,12 @@ internal object VipAutoClaimPolicy {
         wantBcoin: Boolean,
         nowMs: Long
     ): Long {
+        if (isNonVipForDay(record, nowMs)) {
+            return maxOf(record.globalBackoffUntilMs, nextBeijingMidnightMs(nowMs))
+        }
+        if (isSatisfiedForCurrentPeriod(record, wantExperience, wantBcoin, nowMs)) {
+            return nextPeriodBoundaryMs(wantExperience, wantBcoin, nowMs)
+        }
         val candidates = mutableListOf<Long>()
         if (wantExperience && !isExperienceClaimedForDay(record, nowMs)) {
             candidates += maxOf(record.globalBackoffUntilMs, record.expNextAllowedAtMs)
@@ -200,7 +255,7 @@ internal object VipAutoClaimPolicy {
         if (wantBcoin && !isBcoinClaimedForPeriod(record, nowMs)) {
             candidates += maxOf(record.globalBackoffUntilMs, record.bcoinNextAllowedAtMs)
         }
-        return candidates.minOrNull() ?: (nowMs + MIN_RETRY_INTERVAL_MS)
+        return candidates.minOrNull() ?: nextPeriodBoundaryMs(wantExperience, wantBcoin, nowMs)
     }
 
     fun shouldSkipAttempt(
@@ -212,6 +267,9 @@ internal object VipAutoClaimPolicy {
         if (!wantExperience && !wantBcoin) return SkipReason.ALREADY_SATISFIED
         if (isSatisfiedForCurrentPeriod(record, wantExperience, wantBcoin, nowMs)) {
             return SkipReason.ALREADY_SATISFIED
+        }
+        if (isNonVipForDay(record, nowMs)) {
+            return SkipReason.NON_VIP_TODAY
         }
         if (!isExperienceDue(record, wantExperience, nowMs) && !isBcoinDue(record, wantBcoin, nowMs)) {
             return SkipReason.COOLDOWN
@@ -277,6 +335,45 @@ internal object VipAutoClaimPolicy {
         return WebSessionCookies(sessdata = s, biliJct = c)
     }
 
+    fun parseNavVipStatusResponse(body: String): VipStatusResult {
+        val root = runCatching { JSONObject(body) }.getOrNull()
+            ?: return VipStatusResult.Error("invalid_json")
+        if (!root.has("code")) return VipStatusResult.Error("missing_code")
+        val code = root.optInt("code", Int.MIN_VALUE)
+        when (code) {
+            0 -> Unit
+            -101, -111 -> return VipStatusResult.AuthFailed
+            -412, -352, -509, 6034007, 69800 -> return VipStatusResult.RateLimited
+            else -> return VipStatusResult.Error("api_$code")
+        }
+        val data = root.optJSONObject("data") ?: return VipStatusResult.Error("missing_data")
+        if (!data.optBoolean("isLogin", false)) {
+            return VipStatusResult.AuthFailed
+        }
+        val nestedVip = data.optJSONObject("vip")
+        val hasVipFields = data.has("vipStatus") || data.has("vipType") || nestedVip != null
+        if (!hasVipFields) {
+            return VipStatusResult.Error("missing_vip_fields")
+        }
+        val vipStatus = if (data.has("vipStatus")) {
+            data.optInt("vipStatus", 0)
+        } else {
+            nestedVip?.optInt("status", 0) ?: 0
+        }
+        val vipType = if (data.has("vipType")) {
+            data.optInt("vipType", 0)
+        } else {
+            nestedVip?.optInt("type", 0) ?: 0
+        }
+        return VipStatusResult.Ok(
+            VipStatusSnapshot(
+                isLogin = true,
+                vipStatus = vipStatus,
+                vipType = vipType
+            )
+        )
+    }
+
     fun parsePrivilegeMyResponse(body: String): PrivilegeMyResult {
         val root = runCatching { JSONObject(body) }.getOrNull()
             ?: return PrivilegeMyResult.Error("invalid_json")
@@ -312,15 +409,27 @@ internal object VipAutoClaimPolicy {
                 }
             }
         }
-        val vipType = maxOf(data.optInt("vip_type", 0), listVipType)
-        val hasExplicitVipStatus = data.has("vip_status") || data.has("is_vip") || data.has("vip_type")
-        val isVipActive = if (hasExplicitVipStatus) {
-            data.optInt("vip_status", 0) == 1 ||
-                data.optBoolean("is_vip", false) ||
-                vipType > 0
-        } else {
-            bcoinState != null || experienceState != null
+        val topVipType = data.optInt("vip_type", 0)
+        val hasVipStatus = data.has("vip_status")
+        val hasIsVip = data.has("is_vip")
+        val hasTopVipType = data.has("vip_type")
+        val isVipActive = when {
+            hasVipStatus -> {
+                val statusActive = data.optInt("vip_status", 0) == 1
+                val typeActive = if (hasTopVipType) topVipType > 0 else true
+                statusActive && typeActive
+            }
+
+            hasIsVip -> {
+                val flagActive = data.optBoolean("is_vip", false)
+                val typeActive = if (hasTopVipType) topVipType > 0 else true
+                flagActive && typeActive
+            }
+
+            hasTopVipType -> topVipType > 0
+            else -> bcoinState != null || experienceState != null
         }
+        val vipType = if (hasTopVipType) topVipType else listVipType
         return PrivilegeMyResult.Ok(
             PrivilegeSnapshot(
                 isVipActive = isVipActive,

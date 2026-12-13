@@ -437,37 +437,11 @@ internal fun MainActivity.enhanceCommentsCategory(scope: LinearSettingsScope) = 
         }
     }
     textView(key = "EnhanceSettingsSections:276",
-        lparams = params(widthMatchParent = true) {
-            bottomMargin = 12.dp
-        }
-    ) {
-        alpha = 0.6f
-        setLineSpacing(6f, 1f)
-        text = stringResource(R.string.comment_classic_style_tip)
-        textColor = colorResource(R.color.colorTextDark)
-        textSize = 12f
-    }
-    materialSwitch(key = "EnhanceSettingsSections:287",
-        lparams = params(widthMatchParent = true) {
-            bottomMargin = 5.dp
-        }
-    ) {
-        bindFavoriteSwitch(this, FeaturePreferences.REPLY_TOPOLOGY_ENABLED, directToggle = true)
-        text = stringResource(R.string.reply_topology_enabled)
-        isAllCaps = false
-        textColor = colorResource(R.color.colorTextGray)
-        textSize = 15f
-        isChecked = replyTopologyEnabled
-        setOnCheckedChangeListener { button, checked ->
-            applyModeledToggle(FeaturePreferences.REPLY_TOPOLOGY_ENABLED, checked, button)
-        }
-    }
-    textView(key = "EnhanceSettingsSections:308",
         lparams = params(widthMatchParent = true)
     ) {
         alpha = 0.6f
         setLineSpacing(6f, 1f)
-        text = stringResource(R.string.reply_topology_enabled_tip)
+        text = stringResource(R.string.comment_classic_style_tip)
         textColor = colorResource(R.color.colorTextDark)
         textSize = 12f
     }

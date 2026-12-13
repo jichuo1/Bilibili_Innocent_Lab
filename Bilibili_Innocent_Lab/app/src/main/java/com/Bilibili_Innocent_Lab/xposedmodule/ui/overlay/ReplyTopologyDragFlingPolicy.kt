@@ -1,50 +1,25 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.ui.overlay
 
-import kotlin.math.hypot
-import kotlin.math.roundToInt
-
 /**
- * 回复脉络悬浮窗标题栏拖拽松手后的边界内惯性速度裁决，无 Android 依赖以便 JVM 直测。
+ * 回复脉络悬浮窗标题栏拖拽定位策略（纯 JVM，无 Android 依赖）：
+ * - 拖动面板移动位置为纯跟手位移，松手即停，不做松手惯性滑行（fling）；
+ * - 仅执行屏幕安全边界夹紧，并抵御 NaN / Infinity / 反转边界等异常数值；
+ * - 面板内部回复列表的滑动惯性由 `RecyclerView` 原生提供，全树画布惯性由 `ReplyTopologyTreeCanvas` 独立保留。
  */
 internal object ReplyTopologyDragFlingPolicy {
 
-    data class FlingVelocity(val vx: Int, val vy: Int) {
-        val isActive: Boolean get() = vx != 0 || vy != 0
-    }
-
-    fun resolveVelocity(
-        rawVx: Float,
-        rawVy: Float,
-        currentX: Float,
-        currentY: Float,
-        minX: Float,
-        maxX: Float,
-        minY: Float,
-        maxY: Float,
-        minFlingVelocity: Float,
-        maxFlingVelocity: Float
-    ): FlingVelocity {
-        if (!rawVx.isFinite() || !rawVy.isFinite()) return ZERO
-        if (!minFlingVelocity.isFinite() || !maxFlingVelocity.isFinite()) return ZERO
-        if (minFlingVelocity < 0f || maxFlingVelocity <= 0f) return ZERO
-        if (maxX < minX || maxY < minY) return ZERO
-
-        val vx = when {
-            rawVx < 0f && currentX <= minX -> 0.0
-            rawVx > 0f && currentX >= maxX -> 0.0
-            else -> rawVx.toDouble()
+    fun clampAxis(
+        value: Float,
+        min: Float,
+        max: Float,
+        fallback: Float = min
+    ): Float {
+        if (!min.isFinite() || !max.isFinite()) {
+            return if (fallback.isFinite()) fallback else 0f
         }
-        val vy = when {
-            rawVy < 0f && currentY <= minY -> 0.0
-            rawVy > 0f && currentY >= maxY -> 0.0
-            else -> rawVy.toDouble()
-        }
-        val speed = hypot(vx, vy)
-        if (!speed.isFinite() || speed < minFlingVelocity.toDouble()) return ZERO
-        val maxSpeed = maxFlingVelocity.toDouble()
-        val scale = if (speed > maxSpeed) maxSpeed / speed else 1.0
-        return FlingVelocity((vx * scale).roundToInt(), (vy * scale).roundToInt())
+        val lower = minOf(min, max)
+        val upper = maxOf(min, max)
+        val safeFallback = if (fallback.isFinite()) fallback.coerceIn(lower, upper) else lower
+        return if (value.isFinite()) value.coerceIn(lower, upper) else safeFallback
     }
-
-    val ZERO = FlingVelocity(0, 0)
 }

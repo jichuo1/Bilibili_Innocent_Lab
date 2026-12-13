@@ -1,6 +1,7 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.vip
 
 import android.content.Context
+import androidx.core.content.edit
 import org.json.JSONObject
 
 internal interface VipClaimStateStorage {
@@ -36,9 +37,11 @@ internal class SharedPreferencesVipClaimStateStorage(
     }.getOrDefault(emptyMap())
 
     private fun saveAll(records: Map<String, VipAutoClaimPolicy.AccountClaimRecord>) {
-        runCatching {
+        try {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            prefs.edit().putString(KEY_BUCKETS, encodeJson(records)).apply()
+            prefs.edit { putString(KEY_BUCKETS, encodeJson(records)) }
+        } catch (_: Throwable) {
+            // 状态写入失败时静默降级，避免影响宿主进程。
         }
     }
 
@@ -68,6 +71,7 @@ internal class SharedPreferencesVipClaimStateStorage(
                         put("bcoin_month", record.bcoinClaimedMonth)
                         put("bcoin_until_ms", record.bcoinClaimedUntilMs)
                         put("bcoin_next_ms", record.bcoinNextAllowedAtMs)
+                        put("non_vip_day", record.nonVipCheckedDay)
                         put("global_backoff_ms", record.globalBackoffUntilMs)
                         put("attempt_day", record.attemptDay)
                         put("attempt_count", record.attemptCount)
@@ -93,6 +97,7 @@ internal class SharedPreferencesVipClaimStateStorage(
                     bcoinClaimedMonth = obj.optString("bcoin_month", ""),
                     bcoinClaimedUntilMs = obj.optLong("bcoin_until_ms", 0L).coerceAtLeast(0L),
                     bcoinNextAllowedAtMs = obj.optLong("bcoin_next_ms", 0L).coerceAtLeast(0L),
+                    nonVipCheckedDay = obj.optString("non_vip_day", ""),
                     globalBackoffUntilMs = obj.optLong("global_backoff_ms", legacyBackoff).coerceAtLeast(0L),
                     attemptDay = obj.optString("attempt_day", ""),
                     attemptCount = obj.optInt("attempt_count", 0).coerceAtLeast(0),

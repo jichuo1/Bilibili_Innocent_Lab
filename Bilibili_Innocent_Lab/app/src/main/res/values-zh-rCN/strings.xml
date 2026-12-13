@@ -513,6 +513,7 @@
     <string name="comment_purify_settings">评论内容</string>
     <string name="hide_comment_section">完全隐藏评论区</string>
     <string name="hide_comment_section_tip">开启后，移除视频详情页的评论标签，简介等其他标签不受影响。重启哔哩哔哩后生效。</string>
+    <string name="reply_topology_section_title">回复脉络</string>
     <string name="reply_topology_enabled">回复脉络图</string>
     <string name="comment_classic_style">恢复旧版评论区</string>
     <string name="comment_classic_style_tip">开启后，恢复旧版评论布局。回复预览为空时，自动加载最多三条回复，可能略微增加等待时间。可点按查看其余回复。重启哔哩哔哩后生效。</string>

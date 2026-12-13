@@ -5,9 +5,10 @@ import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup as Lookup
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 
-/** ViewEndPageReply.relates 的每一项是带位置的 ViewEndPageCard，只裁剪其中的 CM 卡片。 */
+/** ViewEndPageReply.relates 的每一项是带位置的 ViewEndPageCard，只裁剪经正向验真的 CM 商业广告卡片。 */
 internal class PlayerEndPageAdResponse private constructor(
     private val wrapper: Class<*>,
+    private val hasRelate: Method?,
     private val getRelate: Method,
     private val cardType: PlayerEndPageAdLocator.CardType,
     private val relates: PlayerEndPageRelates,
@@ -18,7 +19,10 @@ internal class PlayerEndPageAdResponse private constructor(
         check(source.size <= MAX_CARDS) { "invalid-end-page-relates" }
         if (source.isEmpty()) return null
         check(source.all(wrapper::isInstance)) { "unexpected-end-page-wrapper" }
-        val filtered = CopyOnFilter.list(source) { cardType.isAd(getRelate.invoke(it)) }
+        val filtered = CopyOnFilter.list(source) { item ->
+            if (hasRelate != null && hasRelate.invoke(item) != true) false
+            else cardType.isAd(getRelate.invoke(item))
+        }
         if (filtered === source) return null
         return relates.replace(original, source, filtered, add)
     }
@@ -38,8 +42,12 @@ internal class PlayerEndPageAdResponse private constructor(
             val loader = environment.classLoader ?: return null
             val access = PlayerEndPageRecommendLocator.resolveResponse(loader) ?: return null
             val wrapper = Lookup.classOrNull(loader, WRAPPER)
-            val type = rendererCardType ?: PlayerEndPageAdLocator.cardType(loader)
-            val policy = if (wrapper != null && type != null) resolve(access, wrapper, type) else null
+            val policy = if (wrapper != null) {
+                rendererCardType?.let { resolve(access, wrapper, it) }
+                    ?: PlayerEndPageAdLocator.cardType(loader)
+                        ?.takeIf { it.card != rendererCardType?.card }
+                        ?.let { resolve(access, wrapper, it) }
+            } else null
             val mounted = hooks.install(environment, access, wireEngine, policy?.let { it::clean })
             val expected = (if (access.javaTransportPresent) 1 else 0) + if (mounted.kotlinExpected) 1 else 0
             val installed = mounted.javaInstalled + if (mounted.kotlinInstalled) 1 else 0
@@ -53,13 +61,15 @@ internal class PlayerEndPageAdResponse private constructor(
         ): PlayerEndPageAdResponse? {
             val indexed = Lookup.methodOrNull(access.reply, "getRelates", Int::class.java)
                 ?.takeIf { !Modifier.isStatic(it.modifiers) && it.returnType == wrapper } ?: return null
+            val hasRelate = Lookup.methodOrNull(indexed.returnType, "hasRelate")
+                ?.takeIf { !Modifier.isStatic(it.modifiers) && it.returnType == Boolean::class.javaPrimitiveType }
             val getRelate = Lookup.methodOrNull(indexed.returnType, "getRelate")
                 ?.takeIf { !Modifier.isStatic(it.modifiers) && it.returnType == type.card } ?: return null
             val builder = access.plan ?: return null
             val add = builder.method("addAllRelates", Iterable::class.java)
                 ?.takeIf { it.returnType == it.declaringClass } ?: return null
             val relates = PlayerEndPageRelates.resolve(access) ?: return null
-            return PlayerEndPageAdResponse(wrapper, getRelate, type, relates, add)
+            return PlayerEndPageAdResponse(wrapper, hasRelate, getRelate, type, relates, add)
         }
     }
 }

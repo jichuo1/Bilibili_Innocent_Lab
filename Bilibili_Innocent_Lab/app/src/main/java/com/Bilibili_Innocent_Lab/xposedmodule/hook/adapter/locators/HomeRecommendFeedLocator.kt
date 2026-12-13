@@ -110,6 +110,16 @@ internal object HomeRecommendFeedLocator {
             method.name == name && method.parameterCount == 0 &&
                 method.returnType == classOf<String>() && !method.isStatic
         }.distinctBy(Method::toGenericString).singleOrNull()?.toHookPoint()
+        // 9.23.0 起 BasePegasusData.getBizType() 返回枚举 com.bilibili.pegasus.BizType（UNKNOWN/PEGASUS/AD），
+        // 旧版与测试替身返回 String；两者都接受，调用侧按 Enum.name / String 统一读取。
+        fun tokenGetter(name: String): HookPoint? = KavaMemberLookup.methods(
+            base,
+            includeSuperclasses = true,
+            makeAccessible = true
+        ) { method ->
+            method.name == name && method.parameterCount == 0 &&
+                (method.returnType == classOf<String>() || method.returnType.isEnum) && !method.isStatic
+        }.distinctBy(Method::toGenericString).singleOrNull()?.toHookPoint()
 
         val uri = stringGetter("getUri") ?: return@runCatching null
         fun objectGetterMethod(name: String): Method? = KavaMemberLookup.methods(
@@ -306,7 +316,7 @@ internal object HomeRecommendFeedLocator {
         HomeRecommendFeedPoints(
             responseItemGetters = responseGetters,
             holderTypeGetter = holderType.toHookPoint(),
-            bizTypeGetter = stringGetter("getBizType"),
+            bizTypeGetter = tokenGetter("getBizType"),
             adInfoGetter = objectGetter("getAdInfo"),
             cardTypeGetter = stringGetter("getCardType"),
             cardGotoGetter = stringGetter("getCardGoto"),

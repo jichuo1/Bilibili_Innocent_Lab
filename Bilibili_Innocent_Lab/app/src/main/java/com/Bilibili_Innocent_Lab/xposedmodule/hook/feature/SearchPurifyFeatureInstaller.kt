@@ -16,7 +16,9 @@ import java.lang.reflect.Method
  * 改返回值不触碰宿主内部集合，无命中时连副本都不创建。
  *
  * 判据：
- * - 推广卡：`Item.hasCm()` 或 `Item.hasSpecial()`，即商业广告卡与特殊运营卡。
+ * - 推广卡：`Item.hasCm()` / `Item.hasSpecial()` 及 9.23.0 实证的高置信度商业/推广卡
+ *   （`hasSpecialGuide`/`hasBanner`/`hasHotBanner`/`hasStarBanner`/`hasNpsCard` 与
+ *   `getGoto`/`getOriginGoto` 广告 token），严格放行普通视频、UP、番剧、游戏、商品搜索意图卡。
  * - 标题关键词 / 发布者：只作用于**视频卡**（`Item.hasAv()`）。番剧、直播、专栏等其它卡型
  *   的字段结构各不相同，本轮不猜测它们的作者字段，宁可少覆盖也不误删。
  *
@@ -277,6 +279,13 @@ internal class SearchPurifyFeatureInstaller(
             val commercial = members.commercial
             if (invoke(commercial.hasCm, item) as? Boolean == true) return true
             if (invoke(commercial.hasSpecial, item) as? Boolean == true) return true
+            if (invoke(commercial.hasSpecialGuide, item) as? Boolean == true) return true
+            if (invoke(commercial.hasBanner, item) as? Boolean == true) return true
+            if (invoke(commercial.hasHotBanner, item) as? Boolean == true) return true
+            if (invoke(commercial.hasStarBanner, item) as? Boolean == true) return true
+            if (invoke(commercial.hasNpsCard, item) as? Boolean == true) return true
+            if (isAdGotoToken(invoke(commercial.gotoGetter, item) as? String)) return true
+            if (isAdGotoToken(invoke(commercial.originGotoGetter, item) as? String)) return true
         }
         val video = members.videoCard ?: return false
         if (plan.keywords.isEmpty() && plan.authorRules.isEmpty()) return false
@@ -300,7 +309,31 @@ internal class SearchPurifyFeatureInstaller(
         val commercial = run {
             val hasCm = booleanNoArg(itemClass, "hasCm")
             val hasSpecial = booleanNoArg(itemClass, "hasSpecial")
-            if (hasCm == null && hasSpecial == null) null else CommercialMembers(hasCm, hasSpecial)
+            val hasSpecialGuide = booleanNoArg(itemClass, "hasSpecialGuide")
+            val hasBanner = booleanNoArg(itemClass, "hasBanner")
+            val hasHotBanner = booleanNoArg(itemClass, "hasHotBanner")
+            val hasStarBanner = booleanNoArg(itemClass, "hasStarBanner")
+            val hasNpsCard = booleanNoArg(itemClass, "hasNpsCard")
+            val gotoGetter = stringNoArg(itemClass, "getGoto")
+            val originGotoGetter = stringNoArg(itemClass, "getOriginGoto")
+            if (hasCm == null && hasSpecial == null && hasSpecialGuide == null &&
+                hasBanner == null && hasHotBanner == null && hasStarBanner == null &&
+                hasNpsCard == null && gotoGetter == null && originGotoGetter == null
+            ) {
+                null
+            } else {
+                CommercialMembers(
+                    hasCm = hasCm,
+                    hasSpecial = hasSpecial,
+                    hasSpecialGuide = hasSpecialGuide,
+                    hasBanner = hasBanner,
+                    hasHotBanner = hasHotBanner,
+                    hasStarBanner = hasStarBanner,
+                    hasNpsCard = hasNpsCard,
+                    gotoGetter = gotoGetter,
+                    originGotoGetter = originGotoGetter
+                )
+            }
         }
         val videoCard = run {
             val hasAv = booleanNoArg(itemClass, "hasAv")
@@ -322,6 +355,11 @@ internal class SearchPurifyFeatureInstaller(
         }
         if (commercial == null && videoCard == null) return null
         return Members(commercial, videoCard)
+    }
+
+    private fun isAdGotoToken(raw: String?): Boolean {
+        val token = HostContentSemanticClassifier.normalizedToken(raw) ?: return false
+        return HostContentSemanticClassifier.isAdvertisementToken(token)
     }
 
     private fun invoke(method: Method?, target: Any?): Any? {
@@ -376,7 +414,17 @@ internal class SearchPurifyFeatureInstaller(
         val videoCard: VideoCardMembers?
     )
 
-    private class CommercialMembers(val hasCm: Method?, val hasSpecial: Method?)
+    private class CommercialMembers(
+        val hasCm: Method?,
+        val hasSpecial: Method?,
+        val hasSpecialGuide: Method?,
+        val hasBanner: Method?,
+        val hasHotBanner: Method?,
+        val hasStarBanner: Method?,
+        val hasNpsCard: Method?,
+        val gotoGetter: Method?,
+        val originGotoGetter: Method?
+    )
 
     private class VideoCardMembers(
         val hasAv: Method,

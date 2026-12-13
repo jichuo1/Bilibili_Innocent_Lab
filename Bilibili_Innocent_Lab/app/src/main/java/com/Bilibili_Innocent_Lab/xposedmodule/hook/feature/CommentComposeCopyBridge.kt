@@ -274,8 +274,36 @@ internal class CommentComposeCopyBridge(
             }.onFailure { environment.logError("free_copy_compose_register_action", "[BIL] Compose 评论动作桥注册失败") }
         }
         if (renderInstalled == 0 || actionInstalled == 0) return missing("registration-failed")
-        return FeatureInstallResult.Installed(renderInstalled + actionInstalled,
+        val highlightInstalled = installLongPressHighlightGuard(environment, loader)
+        return FeatureInstallResult.Installed(renderInstalled + actionInstalled + highlightInstalled,
             complete = renderInstalled == renderExpected && actionInstalled == dispatchers.size)
+    }
+
+    internal fun installLongPressHighlightGuard(
+        environment: HookEnvironment,
+        loader: ClassLoader,
+        target: ComposeLongPressHighlightGuard.ResolvedTarget? = ComposeLongPressHighlightGuard.resolve(loader)
+    ): Int {
+        val resolved = target ?: return 0
+        return runCatching {
+            environment.registrar.exact(
+                "free.copy.compose.longpress_highlight",
+                resolved.ownerClass,
+                resolved.invokeSuspend.name,
+                *resolved.invokeSuspend.parameterTypes
+            ) {
+                before {
+                    if (!enabled()) return@before
+                    result = resolved.hostUnit
+                }
+            }
+            1
+        }.onFailure {
+            environment.logError(
+                "free_copy_compose_highlight_register",
+                "[BIL] Compose 评论长按高亮抑制桥注册失败"
+            )
+        }.getOrDefault(0)
     }
 
     private companion object {
@@ -283,5 +311,88 @@ internal class CommentComposeCopyBridge(
         const val RENDERER = "kntr.common.comment.card.renderer.comment.CommentRichTextRenderer"
         const val ACTION = "kntr.common.comment.card.action.CardAction"
         const val SOURCE = "kntr.common.comment.card.action.CardAction\$MoreButtonSource"
+    }
+}
+
+/**
+ * 9.11+ KMP/Compose 评论长按高亮抑制定位器。
+ *
+ * `CommentCardKt.onCardLongPress` 会在派发 `CardAction.MoreButton(LONG_PRESS)` 前先启动
+ * `CommentCardKt$CommentCard$onCardLongPress$1$1$<N>` 协程触发 `CardHighlightState`，
+ * 绘制 `CommentColorKey.CARD_INTERACTION_HIGHLIGHT`（深色模式表现为整条评论变黑）。
+ * 安装期按结构预解析目标协程类与宿主 `kotlin.Unit.INSTANCE`（防跨 ClassLoader 转换异常），
+ * 仅在评论自由复制启用时短路长按高亮，完整保留轻点与锚点高亮。
+ */
+internal object ComposeLongPressHighlightGuard {
+    private const val CARD_UI_PACKAGE = "kntr.common.comment.card.ui"
+    private const val ANIMATABLE_CLASS = "androidx.compose.animation.core.Animatable"
+    private val CANDIDATE_CLASSES = listOf(
+        "$CARD_UI_PACKAGE.CommentCardKt\$CommentCard\$onCardLongPress\$1\$1\$2",
+        "$CARD_UI_PACKAGE.CommentCardKt\$CommentCard\$onCardLongPress\$1\$1\$1",
+        "$CARD_UI_PACKAGE.CommentCardKt\$CommentCard\$onCardLongPress\$1\$1\$3",
+        "$CARD_UI_PACKAGE.CommentCardKt\$CommentCard\$onCardLongPress\$1\$1\$4",
+        "$CARD_UI_PACKAGE.CommentCardKt\$CommentCard\$onCardLongPress\$1\$2\$1",
+        "$CARD_UI_PACKAGE.CommentCardKt\$CommentCard\$onCardLongPress\$1\$2\$2"
+    )
+
+    internal data class ResolvedTarget(
+        val ownerClass: Class<*>,
+        val invokeSuspend: Method,
+        val hostUnit: Any
+    )
+
+    fun resolve(loader: ClassLoader): ResolvedTarget? =
+        resolve(loader, CANDIDATE_CLASSES)
+
+    internal fun resolve(
+        loader: ClassLoader,
+        candidateClassNames: List<String>,
+        animatableClassName: String = ANIMATABLE_CLASS
+    ): ResolvedTarget? {
+        val hostUnit = resolveHostUnit(loader) ?: return null
+        val matched = candidateClassNames.mapNotNull { className ->
+            val candidate = KavaMemberLookup.classOrNull(loader, className) ?: return@mapNotNull null
+            val invokeSuspend = findInvokeSuspend(candidate) ?: return@mapNotNull null
+            if (!holdsHighlightState(candidate, animatableClassName)) return@mapNotNull null
+            ResolvedTarget(candidate, invokeSuspend, hostUnit)
+        }
+        return matched.singleOrNull()
+    }
+
+    internal fun resolveHostUnit(loader: ClassLoader): Any? = runCatching {
+        val unitClass = KavaMemberLookup.classOrNull(loader, "kotlin.Unit") ?: return@runCatching null
+        KavaMemberLookup.fieldOrNull(unitClass, "INSTANCE")?.get(null)
+    }.getOrNull()
+
+    private fun findInvokeSuspend(type: Class<*>): Method? =
+        KavaMemberLookup.declaredMethods(type).singleOrNull { method ->
+            !method.isStatic &&
+                method.name == "invokeSuspend" &&
+                method.parameterCount == 1 &&
+                method.parameterTypes[0] == classOf<Any>() &&
+                method.returnType == classOf<Any>()
+        }
+
+    private fun holdsHighlightState(type: Class<*>, animatableClassName: String): Boolean {
+        val fields = KavaMemberLookup.declaredFields(type).filterNot { it.isStatic }
+        val named = fields.singleOrNull { it.name == "\$interactionHighlight" }
+        if (named != null) {
+            return isHighlightStateType(named.type, animatableClassName)
+        }
+        val stateFields = fields.filter { field ->
+            !field.type.isPrimitive &&
+                field.type != classOf<Any>() &&
+                field.type != classOf<String>() &&
+                isHighlightStateType(field.type, animatableClassName)
+        }
+        return stateFields.size == 1
+    }
+
+    private fun isHighlightStateType(type: Class<*>, animatableClassName: String): Boolean {
+        if (type.isPrimitive || type.isInterface || type.isArray) return false
+        val fields = KavaMemberLookup.declaredFields(type).filterNot { it.isStatic }
+        val hasAnimatable = fields.any { it.type.name == animatableClassName }
+        val hasDuration = fields.any { it.type == Int::class.javaPrimitiveType }
+        return hasAnimatable && hasDuration
     }
 }

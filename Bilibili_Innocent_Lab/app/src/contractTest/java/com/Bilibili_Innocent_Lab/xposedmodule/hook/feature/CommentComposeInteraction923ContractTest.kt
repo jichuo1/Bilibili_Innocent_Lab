@@ -1,0 +1,127 @@
+package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
+
+import com.Bilibili_Innocent_Lab.xposedmodule.contract.SourceContract
+import com.Bilibili_Innocent_Lab.xposedmodule.contract.after
+import com.Bilibili_Innocent_Lab.xposedmodule.contract.before
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.HookEntrySource
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * B 站 9.23.0（9230300）评论区长按防变黑与二级回复抽屉进场动画恢复的源码契约护栏：
+ * 1. `CommentComposeCopyBridge` 仅在评论自由复制启用时短路长按高亮协程并返回宿主 `kotlin.Unit.INSTANCE`，
+ *    不污染 `complete` 覆盖分母，且绝不触碰轻点/锚点高亮；
+ * 2. `FreeCopyGestureState.clearPressedChain` 仅清视觉按压态与 drawable 动画，不新增 `.cancelLongPress()`；
+ * 3. `CommentComposeSubPageAnimBridge` 挂接于 `HookEntry` 主进程块内，热路径零 DEX/反射扫描、弱引用一次性标记、
+ *    尊重 `swipeReporter` / 宿主自带动画 / `ANIMATOR_DURATION_SCALE` 且日志不泄露异常原文。
+ */
+class CommentComposeInteraction923ContractTest {
+
+    @Test
+    fun `compose long-press highlight guard preserves host unit, switch gate, and tap or anchor highlights`() {
+        val bridge = SourceContract.read("hook/feature/CommentComposeCopyBridge.kt")
+
+        val installTail = bridge
+            .after("if (renderInstalled == 0 || actionInstalled == 0) return missing(\"registration-failed\")")
+            .before("internal fun installLongPressHighlightGuard(")
+        assertTrue(installTail.contains("val highlightInstalled = installLongPressHighlightGuard(environment, loader)"))
+        assertTrue(installTail.contains("complete = renderInstalled == renderExpected && actionInstalled == dispatchers.size"))
+
+        val guardHook = bridge
+            .after("internal fun installLongPressHighlightGuard(")
+            .before("private companion object")
+        assertTrue(guardHook.contains("\"free.copy.compose.longpress_highlight\""))
+        assertTrue(guardHook.contains("if (!enabled()) return@before"))
+        assertTrue(guardHook.contains("result = resolved.hostUnit"))
+
+        val guardObject = bridge.after("internal object ComposeLongPressHighlightGuard")
+        assertTrue("覆盖 9.21-9.23 协程类名", guardObject.contains("onCardLongPress\\\$1\\\$1\\\$2"))
+        assertTrue("覆盖 9.11-9.17 协程类名", guardObject.contains("onCardLongPress\\\$1\\\$1\\\$1"))
+        assertTrue("预解析宿主 kotlin.Unit.INSTANCE 防跨 ClassLoader 异常", guardObject.contains("resolveHostUnit(loader)"))
+        assertTrue("歧义必须 fail-closed", guardObject.contains("return matched.singleOrNull()"))
+        assertTrue("结构核验 Animatable + int 时长", guardObject.contains("androidx.compose.animation.core.Animatable"))
+        assertTrue(guardObject.contains("Int::class.javaPrimitiveType"))
+        assertFalse("不得触碰轻点高亮协程", guardObject.contains("onCardTap"))
+        assertFalse("不得触碰锚点跳转高亮协程", guardObject.contains("CardContainer"))
+    }
+
+    @Test
+    fun `legacy free-copy gesture clears pressed state visually without adding cancelLongPress`() {
+        val gesture = HookEntrySource.file("hook/feature/freecopy/FreeCopyGestureState.kt")
+        val code = HookEntrySource.code(gesture)
+
+        val longPressFn = HookEntrySource.function(
+            "tryHandleActiveCommentLongPress",
+            listOf("hook/feature/freecopy/FreeCopyGestureState.kt" to gesture)
+        )
+        assertTrue(
+            "触发自由复制弹窗前先清视觉按压态",
+            longPressFn.indexOf("clearPressedChain(v, commentTouchRootRef?.get())") in
+                0 until longPressFn.indexOf("FreeCopyPopupBridge.showFreeCopyPopup(v, text)")
+        )
+
+        val clearChainFn = HookEntrySource.function(
+            "clearPressedChain",
+            listOf("hook/feature/freecopy/FreeCopyGestureState.kt" to gesture)
+        )
+        assertTrue(clearChainFn.contains("node.isPressed = false"))
+        assertTrue(clearChainFn.contains("node.background?.jumpToCurrentState()"))
+        assertTrue(clearChainFn.contains("node.foreground?.jumpToCurrentState()"))
+        assertTrue(clearChainFn.contains("depth < 16"))
+        assertFalse("禁止在清按压态链路中调用 cancelLongPress", clearChainFn.contains("cancelLongPress"))
+
+        val dispatchFn = HookEntrySource.function(
+            "handleDispatchTouchEvent",
+            listOf("hook/feature/freecopy/FreeCopyGestureState.kt" to gesture)
+        )
+        val consumedUp = dispatchFn
+            .after("val root = commentTouchRootRef?.get()")
+            .before("return false")
+        assertTrue(consumedUp.contains("clearCommentTouchSession(resetHandled = !handled)"))
+        assertTrue(consumedUp.contains("clearPressedChain(v, root)"))
+        assertEquals(
+            "FreeCopyGestureState 全文件仅保留原有 1 处 cancelLongPress",
+            1,
+            Regex("""\.cancelLongPress\(\)""").findAll(code).count()
+        )
+    }
+
+    @Test
+    fun `compose subpage enter animation bridge mounts in main process with weak one-shot and stand-down guards`() {
+        val hookEntry = HookEntrySource.hookEntry()
+        assertTrue(
+            hookEntry.contains("import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.freecopy.CommentComposeSubPageAnimBridge")
+        )
+        val mainProcessBlock = hookEntry
+            .after("RoamingCompatHook.onApplicationAttach(")
+            .after("if (processName == TARGET_PACKAGE) {")
+            .before("HostRuntimeDiagnosticsBridge.recordInstallation(")
+        assertTrue(mainProcessBlock.contains("CommentComposeSubPageAnimBridge.install(hookEnvironment)"))
+
+        val bridge = SourceContract.read("hook/feature/freecopy/CommentComposeSubPageAnimBridge.kt")
+        val code = HookEntrySource.code(bridge)
+        assertTrue(code.contains("SubPageSwipeDismissContainerKt\\\$SubPageSwipeDismissContainer\\\$3\\\$1\\\$1"))
+        assertTrue(code.contains("Collections.synchronizedMap(WeakHashMap())"))
+        assertTrue(code.contains("resolveHierarchyMethod("))
+        assertTrue(code.contains("abi.swipeReporterField != null && abi.swipeReporterField.get(dismissState) != null"))
+        assertTrue(code.contains("if (currentOffset != 0f || currentTarget != null) return false"))
+        assertTrue(code.contains("Settings.Global.ANIMATOR_DURATION_SCALE"))
+        assertTrue(code.contains("abi.releaseTargetCtor.newInstance(0f, false)"))
+        assertFalse("进场目标不得传入 shouldDismiss=true", code.contains("releaseTargetCtor.newInstance(0f, true)"))
+        assertFalse("诊断日志不得拼接原始异常文本", bridge.contains(": \$error"))
+
+        val beforeCallback = bridge.after("before {").before("FeatureInstallResult.Installed(")
+        for (forbidden in HOT_PATH_FORBIDDEN_OPS) {
+            assertFalse("热路径回调不得包含 $forbidden", beforeCallback.contains(forbidden))
+        }
+    }
+
+    private companion object {
+        val HOT_PATH_FORBIDDEN_OPS = listOf(
+            "classOrNull", "declaredFields", "declaredMethods", "getBoolean",
+            "DexKit", "DexMeguviz", "DexRefHookBridge", "DexAssist"
+        )
+    }
+}

@@ -220,8 +220,8 @@ internal class ReplyTopologySeedStore(
  */
 internal class ReplyTopologyHostAccess private constructor(
     val replyInfoClass: Class<*>,
-    val commentItemClass: Class<*>,
-    private val commentItemId: Method,
+    val commentItemClass: Class<*>?,
+    private val commentItemId: Method?,
     private val replyId: Method,
     private val replyOid: Method,
     private val replyType: Method,
@@ -260,7 +260,7 @@ internal class ReplyTopologyHostAccess private constructor(
 ) {
 
     fun readCommentItemId(commentItem: Any): Long? =
-        invokeNumber(commentItemId, commentItem)?.toLong()?.takeIf { it > 0L }
+        commentItemId?.let { method -> invokeNumber(method, commentItem)?.toLong()?.takeIf { it > 0L } }
 
     /** Mapper after-hook 的同步热路径：非根回复只读一个 getter 即返回。 */
     fun snapshotRoot(replyInfo: Any): ReplyTopologySeed? {
@@ -462,6 +462,17 @@ internal class ReplyTopologyHostAccess private constructor(
         fun resolve(
             environment: HookEnvironment,
             points: VersionAdapter.CommentTopologyPoints
+        ): ReplyTopologyHostAccess? = resolveInternal(environment, points, requireLegacyMapper = true)
+
+        fun resolveForCompose(
+            environment: HookEnvironment,
+            points: VersionAdapter.CommentTopologyPoints
+        ): ReplyTopologyHostAccess? = resolveInternal(environment, points, requireLegacyMapper = false)
+
+        private fun resolveInternal(
+            environment: HookEnvironment,
+            points: VersionAdapter.CommentTopologyPoints,
+            requireLegacyMapper: Boolean
         ): ReplyTopologyHostAccess? = runCatching {
             fun required(key: String): Method {
                 val point = points.methods[key] ?: throw NoSuchMethodException(key)
@@ -483,18 +494,27 @@ internal class ReplyTopologyHostAccess private constructor(
                 )
             }
 
-            val resolvedMappers = points.mapperMethods.mapIndexed { index, point ->
-                environment.hookPoints.resolveAdapted(
-                    "comment.topology.resolve.mapper.$index",
-                    point.className,
-                    point.methodName,
-                    point.paramClassNames
-                ) ?: throw NoSuchMethodException("comment.topology.mapper.$index")
-            }
-            val commentItemClass = resolvedMappers.firstOrNull()?.returnType
-                ?: throw NoSuchMethodException("comment.topology.mapper.empty")
-            check(resolvedMappers.all { it.returnType == commentItemClass }) {
-                "Reply topology mapper return types differ"
+            val commentItemClass: Class<*>?
+            val commentItemIdMethod: Method?
+            if (requireLegacyMapper) {
+                val resolvedMappers = points.mapperMethods.mapIndexed { index, point ->
+                    environment.hookPoints.resolveAdapted(
+                        "comment.topology.resolve.mapper.$index",
+                        point.className,
+                        point.methodName,
+                        point.paramClassNames
+                    ) ?: throw NoSuchMethodException("comment.topology.mapper.$index")
+                }
+                val resolvedCommentItem = resolvedMappers.firstOrNull()?.returnType
+                    ?: throw NoSuchMethodException("comment.topology.mapper.empty")
+                check(resolvedMappers.all { it.returnType == resolvedCommentItem }) {
+                    "Reply topology mapper return types differ"
+                }
+                commentItemClass = resolvedCommentItem
+                commentItemIdMethod = required(VersionAdapter.CommentTopologyPoints.COMMENT_ITEM_ID)
+            } else {
+                commentItemClass = null
+                commentItemIdMethod = null
             }
             val mossConstructor = environment.hookPoints.resolveConstructor(
                 "comment.topology.resolve.moss.constructor",
@@ -505,7 +525,7 @@ internal class ReplyTopologyHostAccess private constructor(
             ReplyTopologyHostAccess(
                 replyInfoClass = required(VersionAdapter.CommentTopologyPoints.REPLY_ID).declaringClass,
                 commentItemClass = commentItemClass,
-                commentItemId = required(VersionAdapter.CommentTopologyPoints.COMMENT_ITEM_ID),
+                commentItemId = commentItemIdMethod,
                 replyId = required(VersionAdapter.CommentTopologyPoints.REPLY_ID),
                 replyOid = required(VersionAdapter.CommentTopologyPoints.REPLY_OID),
                 replyType = required(VersionAdapter.CommentTopologyPoints.REPLY_TYPE),

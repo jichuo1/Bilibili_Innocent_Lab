@@ -108,6 +108,37 @@ class ReplyTopologyPanelContractTest {
         val highlights = SourceContract.read("ui/release/ReleaseHighlightsCatalog.kt")
         assertTrue(highlights.contains("reply-topology-keyword-export"))
         assertTrue(highlights.contains("HighlightDestination(\"comments.reply_topology.enabled\")"))
+
+        val enhanceLevel1 = SourceContract.read("ui/activity/SettingsCardSections.kt")
+            .after("internal fun MainActivity.enhancementSettingsCard(")
+            .before("R.string.enhancement_advanced_settings")
+        val freeCopyTitlePos = enhanceLevel1.indexOf("FeaturePreferences.FREE_COPY_TITLE_ENABLED")
+        val dividerPos = enhanceLevel1.indexOf("SettingsCardSections:replyTopologyDivider")
+        val subheaderPos = enhanceLevel1.indexOf("R.string.reply_topology_section_title")
+        val topologySwitchPos = enhanceLevel1.indexOf("FeaturePreferences.REPLY_TOPOLOGY_ENABLED")
+        assertTrue(freeCopyTitlePos in 0 until dividerPos)
+        assertTrue(dividerPos in 0 until subheaderPos)
+        assertTrue(subheaderPos in 0 until topologySwitchPos)
+        assertTrue(
+            enhanceLevel1.contains(
+                "bindFavoriteSwitch(this, FeaturePreferences.REPLY_TOPOLOGY_ENABLED, directToggle = true)"
+            )
+        )
+        assertFalse(
+            SourceContract.read("ui/activity/EnhanceSettingsSections.kt")
+                .contains("FeaturePreferences.REPLY_TOPOLOGY_ENABLED")
+        )
+        val uiCatalog = SourceContract.read("ui/activity/SettingsUiCatalog.kt")
+        assertTrue(
+            uiCatalog.contains(
+                "add(FeaturePreferences.REPLY_TOPOLOGY_ENABLED, R.string.reply_topology_enabled, 2, \"ENHANCEMENT\", true)"
+            )
+        )
+        assertFalse(
+            uiCatalog.contains(
+                "add(FeaturePreferences.REPLY_TOPOLOGY_ENABLED, R.string.reply_topology_enabled, 2, \"ENHANCEMENT_ADVANCED\", true)"
+            )
+        )
     }
 
     @Test
@@ -127,6 +158,25 @@ class ReplyTopologyPanelContractTest {
         assertFalse(item.contains("\"v0f1\""))
         assertTrue(menu.contains("!it.isSynthetic && it.parameterTypes.contentEquals(fields.map"))
         assertTrue(menu.contains("source.any { !item.isInstance(it) }"))
+
+        val locator = SourceContract.read("hook/adapter/locators/CommentTopologyLocator.kt")
+        assertTrue(locator.contains("9230300 to VerifiedCommentReplyMapper(\"vn60\", \"B\", \"rmw\")"))
+        assertTrue(locator.contains("internal fun resolveComposeHostPoints("))
+
+        val installer = SourceContract.read("hook/feature/CommentTopologyFeatureInstaller.kt")
+        assertTrue(installer.contains("ReplyTopologyComposeActionBar("))
+        assertTrue(installer.contains("CommentTopologyLocator::resolveComposeHostPoints"))
+        assertTrue(installer.contains("ReplyTopologyHostAccess.resolveForCompose("))
+
+        val actionBar = SourceContract.read("hook/feature/comment/ReplyTopologyComposeActionBar.kt")
+        assertTrue(actionBar.contains("HostThreadGuard.run(\"reply_topology.compose_action_bar_click\")"))
+        assertTrue(actionBar.contains("WeakReference(anchorView)"))
+        assertTrue(actionBar.contains("resolved.startReplaceGroup.invoke(composer, TOPOLOGY_ACTION_GROUP_KEY)"))
+        assertTrue(actionBar.contains("resolved.endReplaceGroup.invoke(composer)"))
+        assertTrue(actionBar.contains("reportRuntimeEvidence(CommentTopologyFeatureInstaller.ID, FeatureRuntimeStage.OBSERVED)"))
+        assertFalse(actionBar.contains("reportRuntimeEvidence(\"reply_topology_enabled\""))
+        assertFalse(actionBar.contains("DexAssistSession("))
+        assertFalse(actionBar.contains(".locate("))
 
         val adapter = SourceContract.read("ui/overlay/ReplyTopologyWorkflowAdapter.kt")
         assertTrue(adapter.contains("ReplyTopologyTrackLayout.resolve(w.toFloat(), density, resources.configuration.fontScale)"))
@@ -156,11 +206,17 @@ class ReplyTopologyPanelContractTest {
         assertTrue(panel.contains("showTreeExplorer(workflowAdapter.selectedNode(), path = false)"))
         assertTrue(panel.contains("treeExplorer?.submit(snapshot.graph"))
         assertTrue(panel.after("fun playExit").before("fun submit").contains("closeTreeExplorer()"))
-        assertTrue(panel.after("fun playExit").before("fun submit").contains("stopDragFling(commitPosition = false)"))
+        assertTrue(panel.after("fun playExit").before("fun submit").contains("removeCallbacks(applyMoveRunnable)"))
         assertTrue(panel.after("fun releaseResources").before("override fun onDetachedFromWindow").contains("closeTreeExplorer()"))
-        assertTrue(panel.after("fun releaseResources").before("override fun onDetachedFromWindow").contains("stopDragFling(commitPosition = false)"))
-        assertTrue(panel.contains("HostThreadGuard.runnable(\"reply_topology.drag_fling\")"))
+        assertTrue(panel.after("fun releaseResources").before("override fun onDetachedFromWindow").contains("removeCallbacks(applyMoveRunnable)"))
+        assertTrue(panel.contains("HostThreadGuard.runnable(\"reply_topology.drag_move\")"))
         assertTrue(panel.contains("HostThreadGuard.call(\"reply_topology.header_touch\", false)"))
+        assertTrue(panel.contains("ReplyTopologyDragFlingPolicy.clampAxis("))
+        assertFalse(panel.contains("reply_topology.drag_fling"))
+        assertFalse(panel.contains("OverScroller"))
+        assertFalse(panel.contains("VelocityTracker"))
+        assertFalse(panel.contains("startDragFling"))
+        assertFalse(panel.contains("onFlingListener"))
         assertTrue(panel.contains("isNestedScrollingEnabled = false"))
         assertTrue(panel.contains("overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS"))
         assertTrue(panel.contains("initialPrefetchItemCount = 8"))

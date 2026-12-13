@@ -17,6 +17,7 @@ internal sealed interface VipSsoExchangeResult {
 
 internal interface VipAutoClaimTransport {
     fun exchangeAccessKeyForCookies(signedQuery: String): VipSsoExchangeResult
+    fun fetchVipStatus(cookies: VipAutoClaimPolicy.WebSessionCookies): VipAutoClaimPolicy.VipStatusResult
     fun fetchMyPrivileges(cookies: VipAutoClaimPolicy.WebSessionCookies): VipAutoClaimPolicy.PrivilegeMyResult
     fun claimExperience(cookies: VipAutoClaimPolicy.WebSessionCookies): VipAutoClaimPolicy.ClaimActionResult
     fun claimBcoin(cookies: VipAutoClaimPolicy.WebSessionCookies): VipAutoClaimPolicy.ClaimActionResult
@@ -57,6 +58,28 @@ internal class VipAutoClaimHttpClient(
                 // 302 未下发 SESSDATA/bili_jct 通常意味着 access_key 无效或已过期。
                 VipSsoExchangeResult.AuthFailed
             }
+        }
+    }
+
+    override fun fetchVipStatus(
+        cookies: VipAutoClaimPolicy.WebSessionCookies
+    ): VipAutoClaimPolicy.VipStatusResult {
+        val url = verifiedUrl("https://$API_HOST$PATH_WEB_NAV")
+            ?: return VipAutoClaimPolicy.VipStatusResult.Error("invalid_url")
+        return executeConnection(
+            url = url,
+            method = "GET",
+            cookieHeader = cookies.cookieHeader(),
+            referer = VIP_REFERER,
+            onError = { reason -> VipAutoClaimPolicy.VipStatusResult.Error(reason) }
+        ) { conn ->
+            val status = conn.responseCode
+            if (status == 429) return@executeConnection VipAutoClaimPolicy.VipStatusResult.RateLimited
+            if (status == 401 || status == 403) return@executeConnection VipAutoClaimPolicy.VipStatusResult.AuthFailed
+            if (status !in 200..299) return@executeConnection VipAutoClaimPolicy.VipStatusResult.Error("http_$status")
+            val body = readBoundedBody(conn)
+                ?: return@executeConnection VipAutoClaimPolicy.VipStatusResult.Error("body_too_large")
+            VipAutoClaimPolicy.parseNavVipStatusResponse(body)
         }
     }
 
@@ -162,7 +185,11 @@ internal class VipAutoClaimHttpClient(
         } catch (_: Throwable) {
             onError("network")
         } finally {
-            runCatching { conn?.disconnect() }
+            try {
+                conn?.disconnect()
+            } catch (_: Throwable) {
+                // 忽略连接关闭异常。
+            }
         }
     }
 
@@ -170,6 +197,7 @@ internal class VipAutoClaimHttpClient(
         const val PASSPORT_HOST = "passport.bilibili.com"
         const val API_HOST = "api.bilibili.com"
         const val PATH_SSO = "/api/login/sso"
+        const val PATH_WEB_NAV = "/x/web-interface/nav"
         const val PATH_PRIVILEGE_MY = "/x/vip/privilege/my"
         const val PATH_EXPERIENCE_ADD = "/x/vip/experience/add"
         const val PATH_PRIVILEGE_RECEIVE = "/x/vip/privilege/receive"

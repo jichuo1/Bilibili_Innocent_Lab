@@ -160,10 +160,23 @@ internal object VideoRelateReasonMatcher {
     private const val MAX_KEYWORDS = 64
     private const val MAX_KEYWORD_LENGTH = 96
 
+    private val highConfidenceExactPromotionBadges = setOf(
+        "广告",
+        "推广",
+        "游戏推广",
+        "活动推广",
+        "直播推广",
+        "小程序"
+    )
+
     private val highConfidencePromotionPhrases = setOf(
         "创作推广",
         "商业推广",
         "广告推广",
+        "品牌推广",
+        "应用推广",
+        "商品推广",
+        "推广广告",
         "去小程序",
         "打开小程序",
         "立即下载",
@@ -172,6 +185,12 @@ internal object VideoRelateReasonMatcher {
         "游戏预约",
         "立即体验广告",
         "立即安装",
+        "立即试玩",
+        "点击试玩",
+        "领券购买",
+        "立即抢购",
+        "点击抢购",
+        "限时抢购",
         "网友期待游戏",
         "全平台预约",
         "速来预约",
@@ -214,7 +233,8 @@ internal object VideoRelateReasonMatcher {
         reasons.any(VideoRelateEngagementReasonParser::isLikeCountReason)
 
     private fun isHighConfidencePromotion(normalized: String): Boolean =
-        normalized == "广告" || highConfidencePromotionPhrases.any(normalized::contains)
+        normalized in highConfidenceExactPromotionBadges ||
+            highConfidencePromotionPhrases.any(normalized::contains)
 }
 
 /** 完整识别“数量 + 可选万/亿单位 + 可选加号 + 点赞”，不匹配包含额外正文的理由。 */

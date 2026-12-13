@@ -45,7 +45,7 @@ internal object CommentTopologyLocator {
     internal const val COMMENT_REPLY_MAPPER_PACKAGE =
         "com.bilibili.app.comment3.data.source.v1"
 
-    // 9.19–9.21 的五参 ReplyInfo -> CommentItem 根包混淆映射器逐构建验真，禁止跨构建串用。
+    // 9.19–9.23 的五参 ReplyInfo -> CommentItem 根包混淆映射器逐构建验真，禁止跨构建串用。
     internal val VERIFIED_COMMENT_REPLY_MAPPERS: Map<Int, VerifiedCommentReplyMapper> = mapOf(
         9190200 to VerifiedCommentReplyMapper("rg40", "B", "tev"),
         9190400 to VerifiedCommentReplyMapper("rg40", "B", "tev"),
@@ -54,7 +54,8 @@ internal object CommentTopologyLocator {
         9200300 to VerifiedCommentReplyMapper("l260", "B", "z8w"),
         9210100 to VerifiedCommentReplyMapper("ot50", "B", "y1w"),
         9210200 to VerifiedCommentReplyMapper("kt50", "B", "b4w"),
-        9210300 to VerifiedCommentReplyMapper("kt50", "B", "b4w")
+        9210300 to VerifiedCommentReplyMapper("kt50", "B", "b4w"),
+        9230300 to VerifiedCommentReplyMapper("vn60", "B", "rmw")
     )
 
     /**
@@ -84,6 +85,29 @@ internal object CommentTopologyLocator {
         locateWithDiagnostic(loader, hostVersionCode = hostVersionCode).points
 
     /**
+     * KMP/Compose 评论仅依赖公开稳定的 protobuf / MOSS 分页边界，不依赖旧版原生
+     * `ReplyInfo -> CommentItem` 混淆映射器。高版本映射器类名漂移且后台 DexKit 尚未回填时，
+     * 允许 Compose 脉络独立完成宿主访问解析，避免连带阻断 Compose 操作栏与三点菜单入口。
+     */
+    internal fun resolveComposeHostPoints(loader: ClassLoader): CommentTopologyPoints? = runCatching {
+        val replyInfo = CommentLocator.COMMENT_REPLY_INFO_CLASS_CANDIDATES.asSequence()
+            .mapNotNull { KavaMemberLookup.classOrNull(loader, it) }
+            .firstOrNull() ?: return@runCatching null
+        val methods = linkedMapOf<String, HookPoint>()
+        val replyMossClassName = resolvePublicReplyAndMossMethods(
+            loader = loader,
+            replyInfo = replyInfo,
+            methods = methods,
+            onStage = {}
+        ) ?: return@runCatching null
+        CommentTopologyPoints(
+            mapperMethods = emptyList(),
+            replyMossClassName = replyMossClassName,
+            methods = methods
+        )
+    }.getOrNull()
+
+    /**
      * @param assistedMethods 经 DEX 调用关系确认的映射方法。只接受这些具体成员，避免将同类的其他重载加入缓存。
      */
     internal fun locateWithDiagnostic(
@@ -96,12 +120,11 @@ internal object CommentTopologyLocator {
             val replyInfo = CommentLocator.COMMENT_REPLY_INFO_CLASS_CANDIDATES.asSequence()
                 .mapNotNull { KavaMemberLookup.classOrNull(loader, it) }
                 .firstOrNull() ?: return@runCatching null
-            val replyPackage = replyInfo.name.substringBeforeLast('.')
             stage = "comment-item-class"
             val commentItem = KavaMemberLookup.classOrNull(loader, COMMENT_ITEM_CLASS)
                 ?: return@runCatching null
             stage = "reply-mapper-methods"
-            // 9.19/9.20 builds move the five-parameter mapper to the root package; keep direct resolution exact per build.
+            // 9.19+ builds move the five-parameter mapper to the root package; keep direct resolution exact per build.
             val relocatedSpecs = when {
                 hostVersionCode > 0 -> listOfNotNull(VERIFIED_COMMENT_REPLY_MAPPERS[hostVersionCode])
                 else -> VERIFIED_COMMENT_REPLY_MAPPERS.values.distinct()
@@ -138,151 +161,22 @@ internal object CommentTopologyLocator {
                 error("too-many-reply-mappers:${mapperMethods.size}")
             }
 
-            fun publicNoArg(owner: Class<*>, name: String): Method? =
-                KavaMemberLookup.inheritedMethodOrNull(owner, name)?.takeIf { method ->
-                    !method.isStatic && method.isPublic && method.parameterCount == 0
-                }
-
-            fun publicStaticNoArg(owner: Class<*>, name: String): Method? =
-                KavaMemberLookup.declaredMethods(owner, makeAccessible = true) { method ->
-                    method.isStatic && method.isPublic && method.name == name &&
-                        method.parameterCount == 0
-                }.singleOrNull()
-
-            fun publicExact(owner: Class<*>, name: String, vararg params: Class<*>): Method? =
-                KavaMemberLookup.inheritedMethodOrNull(owner, name, *params)?.takeIf { method ->
-                    !method.isStatic && method.isPublic &&
-                        method.parameterTypes.contentEquals(params)
-                }
-
             val methods = linkedMapOf<String, HookPoint>()
-            fun add(key: String, method: Method?): Method {
-                val resolved = method ?: throw NoSuchMethodException(key)
-                methods[key] = resolved.toHookPoint()
-                return resolved
-            }
+            val commentItemId = publicNoArg(commentItem, "getId")
+                ?: throw NoSuchMethodException(CommentTopologyPoints.COMMENT_ITEM_ID)
+            methods[CommentTopologyPoints.COMMENT_ITEM_ID] = commentItemId.toHookPoint()
 
-            add(CommentTopologyPoints.REPLY_ID, publicNoArg(replyInfo, "getId"))
-            add(CommentTopologyPoints.COMMENT_ITEM_ID, publicNoArg(commentItem, "getId"))
-            add(CommentTopologyPoints.REPLY_OID, publicNoArg(replyInfo, "getOid"))
-            add(CommentTopologyPoints.REPLY_TYPE, publicNoArg(replyInfo, "getType"))
-            add(CommentTopologyPoints.REPLY_ROOT, publicNoArg(replyInfo, "getRoot"))
-            add(CommentTopologyPoints.REPLY_PARENT, publicNoArg(replyInfo, "getParent"))
-            add(CommentTopologyPoints.REPLY_DIALOG, publicNoArg(replyInfo, "getDialog"))
-            add(CommentTopologyPoints.REPLY_CTIME, publicNoArg(replyInfo, "getCtime"))
-            add(CommentTopologyPoints.REPLY_COUNT, publicNoArg(replyInfo, "getCount"))
-            add(CommentTopologyPoints.REPLY_MID, publicNoArg(replyInfo, "getMid"))
-            val contentGetter = add(
-                CommentTopologyPoints.REPLY_CONTENT,
-                publicNoArg(replyInfo, "getContent")
-            )
-            val memberGetter = publicNoArg(replyInfo, "getMember")
-            memberGetter?.let { methods[CommentTopologyPoints.REPLY_MEMBER] = it.toHookPoint() }
-            val memberV2Getter = add(
-                CommentTopologyPoints.REPLY_MEMBER_V2,
-                publicNoArg(replyInfo, "getMemberV2")
-            )
-            val parentMemberGetter = publicNoArg(replyInfo, "getParentReplyMember")
-            parentMemberGetter?.let {
-                methods[CommentTopologyPoints.REPLY_PARENT_MEMBER] = it.toHookPoint()
-            }
-            add(CommentTopologyPoints.REPLY_CHILDREN, publicNoArg(replyInfo, "getRepliesList"))
-            add(
-                CommentTopologyPoints.CONTENT_MESSAGE,
-                publicNoArg(contentGetter.returnType, "getMessage")
-            )
-            memberGetter?.let { getter ->
-                publicNoArg(getter.returnType, "getName")?.let { nameGetter ->
-                    methods[CommentTopologyPoints.MEMBER_NAME] = nameGetter.toHookPoint()
-                }
-            }
-            val memberBasicGetter = add(
-                CommentTopologyPoints.MEMBER_V2_BASIC,
-                publicNoArg(memberV2Getter.returnType, "getBasic")
-            )
-            add(
-                CommentTopologyPoints.MEMBER_BASIC_NAME,
-                publicNoArg(memberBasicGetter.returnType, "getName")
-            )
-            parentMemberGetter?.let { getter ->
-                publicNoArg(getter.returnType, "getName")?.let { nameGetter ->
-                    methods[CommentTopologyPoints.PARENT_MEMBER_NAME] = nameGetter.toHookPoint()
-                }
-            }
-
-            stage = "feed-pagination-class"
-            val pagination = FEED_PAGINATION_CLASS_CANDIDATES.asSequence()
-                .mapNotNull { KavaMemberLookup.classOrNull(loader, it) }
-                .firstOrNull() ?: return@runCatching null
-            val paginationNewBuilder = add(
-                CommentTopologyPoints.PAGINATION_NEW_BUILDER,
-                publicStaticNoArg(pagination, "newBuilder")
-            )
-            val paginationBuilder = paginationNewBuilder.returnType
-            add(
-                CommentTopologyPoints.PAGINATION_SET_OFFSET,
-                publicExact(paginationBuilder, "setOffset", classOf<String>())
-            )
-            add(CommentTopologyPoints.PAGINATION_BUILD, publicNoArg(paginationBuilder, "build"))
-
-            stage = "detail-list-request-class"
-            val detailReq = KavaMemberLookup.classOrNull(loader, "$replyPackage.DetailListReq")
-                ?: return@runCatching null
-            val detailNewBuilder = add(
-                CommentTopologyPoints.DETAIL_NEW_BUILDER,
-                publicStaticNoArg(detailReq, "newBuilder")
-            )
-            val detailBuilder = detailNewBuilder.returnType
-            add(CommentTopologyPoints.DETAIL_SET_OID, publicExact(detailBuilder, "setOid", classOf<Long>()))
-            add(CommentTopologyPoints.DETAIL_SET_TYPE, publicExact(detailBuilder, "setType", classOf<Long>()))
-            add(CommentTopologyPoints.DETAIL_SET_MODE, publicExact(detailBuilder, "setModeValue", classOf<Int>()))
-            add(
-                CommentTopologyPoints.DETAIL_SET_PAGINATION,
-                publicExact(detailBuilder, "setPagination", pagination)
-            )
-            add(CommentTopologyPoints.DETAIL_SET_ROOT, publicExact(detailBuilder, "setRoot", classOf<Long>()))
-            add(CommentTopologyPoints.DETAIL_SET_RPID, publicExact(detailBuilder, "setRpid", classOf<Long>()))
-            add(CommentTopologyPoints.DETAIL_BUILD, publicNoArg(detailBuilder, "build"))
-
-            stage = "reply-moss-class"
-            val replyMoss = KavaMemberLookup.classOrNull(loader, "$replyPackage.ReplyMoss")
-                ?: return@runCatching null
-            stage = "reply-moss-constructor"
-            if (KavaMemberLookup.constructorOrNull(replyMoss) == null) return@runCatching null
-            stage = "reply-moss-detail-list"
-            val detailCall = KavaMemberLookup.methods(
-                replyMoss,
-                includeSuperclasses = true,
-                makeAccessible = true
-            ) { method ->
-                !method.isStatic && method.isPublic && method.name == "detailList" &&
-                    method.parameterCount == 2 && method.parameterTypes[0] == detailReq &&
-                    method.returnType == Void.TYPE
-            }.distinctBy(Method::toGenericString).singleOrNull() ?: return@runCatching null
-            add(CommentTopologyPoints.MOSS_DETAIL, detailCall)
-
-            stage = "detail-list-reply-class"
-            val detailReply = KavaMemberLookup.classOrNull(loader, "$replyPackage.DetailListReply")
-                ?: return@runCatching null
-            val detailRoot = add(
-                CommentTopologyPoints.DETAIL_ROOT,
-                publicNoArg(detailReply, "getRoot")
-            )
-            stage = "detail-root-return-type"
-            if (detailRoot.returnType != replyInfo) return@runCatching null
-            val detailPagination = add(
-                CommentTopologyPoints.DETAIL_PAGINATION,
-                publicNoArg(detailReply, "getPaginationReply")
-            )
-            add(
-                CommentTopologyPoints.PAGINATION_NEXT_OFFSET,
-                publicNoArg(detailPagination.returnType, "getNextOffset")
-            )
+            val replyMossClassName = resolvePublicReplyAndMossMethods(
+                loader = loader,
+                replyInfo = replyInfo,
+                methods = methods,
+                onStage = { stage = it }
+            ) ?: return@runCatching null
 
             stage = "required-method-validation"
             CommentTopologyPoints(
                 mapperMethods = mapperMethods.map { it.toHookPoint() },
-                replyMossClassName = replyMoss.name,
+                replyMossClassName = replyMossClassName,
                 methods = methods
             ).takeIf(CommentTopologyPoints::hasRequiredMethods)
         }
@@ -296,5 +190,153 @@ internal object CommentTopologyLocator {
             } ?: "unresolved:$stage"
         }
         return CommentTopologyLocateOutcome(points, detail)
+    }
+
+    private fun publicNoArg(owner: Class<*>, name: String): Method? =
+        KavaMemberLookup.inheritedMethodOrNull(owner, name)?.takeIf { method ->
+            !method.isStatic && method.isPublic && method.parameterCount == 0
+        }
+
+    private fun publicStaticNoArg(owner: Class<*>, name: String): Method? =
+        KavaMemberLookup.declaredMethods(owner, makeAccessible = true) { method ->
+            method.isStatic && method.isPublic && method.name == name &&
+                method.parameterCount == 0
+        }.singleOrNull()
+
+    private fun publicExact(owner: Class<*>, name: String, vararg params: Class<*>): Method? =
+        KavaMemberLookup.inheritedMethodOrNull(owner, name, *params)?.takeIf { method ->
+            !method.isStatic && method.isPublic &&
+                method.parameterTypes.contentEquals(params)
+        }
+
+    private fun resolvePublicReplyAndMossMethods(
+        loader: ClassLoader,
+        replyInfo: Class<*>,
+        methods: MutableMap<String, HookPoint>,
+        onStage: (String) -> Unit
+    ): String? {
+        val replyPackage = replyInfo.name.substringBeforeLast('.')
+        fun add(key: String, method: Method?): Method {
+            val resolved = method ?: throw NoSuchMethodException(key)
+            methods[key] = resolved.toHookPoint()
+            return resolved
+        }
+
+        add(CommentTopologyPoints.REPLY_ID, publicNoArg(replyInfo, "getId"))
+        add(CommentTopologyPoints.REPLY_OID, publicNoArg(replyInfo, "getOid"))
+        add(CommentTopologyPoints.REPLY_TYPE, publicNoArg(replyInfo, "getType"))
+        add(CommentTopologyPoints.REPLY_ROOT, publicNoArg(replyInfo, "getRoot"))
+        add(CommentTopologyPoints.REPLY_PARENT, publicNoArg(replyInfo, "getParent"))
+        add(CommentTopologyPoints.REPLY_DIALOG, publicNoArg(replyInfo, "getDialog"))
+        add(CommentTopologyPoints.REPLY_CTIME, publicNoArg(replyInfo, "getCtime"))
+        add(CommentTopologyPoints.REPLY_COUNT, publicNoArg(replyInfo, "getCount"))
+        add(CommentTopologyPoints.REPLY_MID, publicNoArg(replyInfo, "getMid"))
+        val contentGetter = add(
+            CommentTopologyPoints.REPLY_CONTENT,
+            publicNoArg(replyInfo, "getContent")
+        )
+        val memberGetter = publicNoArg(replyInfo, "getMember")
+        memberGetter?.let { methods[CommentTopologyPoints.REPLY_MEMBER] = it.toHookPoint() }
+        val memberV2Getter = add(
+            CommentTopologyPoints.REPLY_MEMBER_V2,
+            publicNoArg(replyInfo, "getMemberV2")
+        )
+        val parentMemberGetter = publicNoArg(replyInfo, "getParentReplyMember")
+        parentMemberGetter?.let {
+            methods[CommentTopologyPoints.REPLY_PARENT_MEMBER] = it.toHookPoint()
+        }
+        add(CommentTopologyPoints.REPLY_CHILDREN, publicNoArg(replyInfo, "getRepliesList"))
+        add(
+            CommentTopologyPoints.CONTENT_MESSAGE,
+            publicNoArg(contentGetter.returnType, "getMessage")
+        )
+        memberGetter?.let { getter ->
+            publicNoArg(getter.returnType, "getName")?.let { nameGetter ->
+                methods[CommentTopologyPoints.MEMBER_NAME] = nameGetter.toHookPoint()
+            }
+        }
+        val memberBasicGetter = add(
+            CommentTopologyPoints.MEMBER_V2_BASIC,
+            publicNoArg(memberV2Getter.returnType, "getBasic")
+        )
+        add(
+            CommentTopologyPoints.MEMBER_BASIC_NAME,
+            publicNoArg(memberBasicGetter.returnType, "getName")
+        )
+        parentMemberGetter?.let { getter ->
+            publicNoArg(getter.returnType, "getName")?.let { nameGetter ->
+                methods[CommentTopologyPoints.PARENT_MEMBER_NAME] = nameGetter.toHookPoint()
+            }
+        }
+
+        onStage("feed-pagination-class")
+        val pagination = FEED_PAGINATION_CLASS_CANDIDATES.asSequence()
+            .mapNotNull { KavaMemberLookup.classOrNull(loader, it) }
+            .firstOrNull() ?: return null
+        val paginationNewBuilder = add(
+            CommentTopologyPoints.PAGINATION_NEW_BUILDER,
+            publicStaticNoArg(pagination, "newBuilder")
+        )
+        val paginationBuilder = paginationNewBuilder.returnType
+        add(
+            CommentTopologyPoints.PAGINATION_SET_OFFSET,
+            publicExact(paginationBuilder, "setOffset", classOf<String>())
+        )
+        add(CommentTopologyPoints.PAGINATION_BUILD, publicNoArg(paginationBuilder, "build"))
+
+        onStage("detail-list-request-class")
+        val detailReq = KavaMemberLookup.classOrNull(loader, "$replyPackage.DetailListReq")
+            ?: return null
+        val detailNewBuilder = add(
+            CommentTopologyPoints.DETAIL_NEW_BUILDER,
+            publicStaticNoArg(detailReq, "newBuilder")
+        )
+        val detailBuilder = detailNewBuilder.returnType
+        add(CommentTopologyPoints.DETAIL_SET_OID, publicExact(detailBuilder, "setOid", classOf<Long>()))
+        add(CommentTopologyPoints.DETAIL_SET_TYPE, publicExact(detailBuilder, "setType", classOf<Long>()))
+        add(CommentTopologyPoints.DETAIL_SET_MODE, publicExact(detailBuilder, "setModeValue", classOf<Int>()))
+        add(
+            CommentTopologyPoints.DETAIL_SET_PAGINATION,
+            publicExact(detailBuilder, "setPagination", pagination)
+        )
+        add(CommentTopologyPoints.DETAIL_SET_ROOT, publicExact(detailBuilder, "setRoot", classOf<Long>()))
+        add(CommentTopologyPoints.DETAIL_SET_RPID, publicExact(detailBuilder, "setRpid", classOf<Long>()))
+        add(CommentTopologyPoints.DETAIL_BUILD, publicNoArg(detailBuilder, "build"))
+
+        onStage("reply-moss-class")
+        val replyMoss = KavaMemberLookup.classOrNull(loader, "$replyPackage.ReplyMoss")
+            ?: return null
+        onStage("reply-moss-constructor")
+        if (KavaMemberLookup.constructorOrNull(replyMoss) == null) return null
+        onStage("reply-moss-detail-list")
+        val detailCall = KavaMemberLookup.methods(
+            replyMoss,
+            includeSuperclasses = true,
+            makeAccessible = true
+        ) { method ->
+            !method.isStatic && method.isPublic && method.name == "detailList" &&
+                method.parameterCount == 2 && method.parameterTypes[0] == detailReq &&
+                method.returnType == Void.TYPE
+        }.distinctBy(Method::toGenericString).singleOrNull() ?: return null
+        add(CommentTopologyPoints.MOSS_DETAIL, detailCall)
+
+        onStage("detail-list-reply-class")
+        val detailReply = KavaMemberLookup.classOrNull(loader, "$replyPackage.DetailListReply")
+            ?: return null
+        val detailRoot = add(
+            CommentTopologyPoints.DETAIL_ROOT,
+            publicNoArg(detailReply, "getRoot")
+        )
+        onStage("detail-root-return-type")
+        if (detailRoot.returnType != replyInfo) return null
+        val detailPagination = add(
+            CommentTopologyPoints.DETAIL_PAGINATION,
+            publicNoArg(detailReply, "getPaginationReply")
+        )
+        add(
+            CommentTopologyPoints.PAGINATION_NEXT_OFFSET,
+            publicNoArg(detailPagination.returnType, "getNextOffset")
+        )
+        return replyMoss.name
     }
 }

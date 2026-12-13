@@ -16,6 +16,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HostWindowBlurFeature
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HostPredictiveBackFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.SystemEnvironmentFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.asAdaptRetryable
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.freecopy.CommentComposeSubPageAnimBridge
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.freecopy.FreeCopyFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameInterpolationEntryGate
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameInterpolationFeatureInstaller
@@ -2661,6 +2662,7 @@ class HookEntry : XposedModule() {
                 adapterReset = versionAdapterResetTimestamp
             )
             if (processName == TARGET_PACKAGE) {
+                CommentComposeSubPageAnimBridge.install(hookEnvironment)
                 HostRuntimeDiagnosticsBridge.recordInstallation(
                     FeatureInstallRecord(
                         "roaming_compat",

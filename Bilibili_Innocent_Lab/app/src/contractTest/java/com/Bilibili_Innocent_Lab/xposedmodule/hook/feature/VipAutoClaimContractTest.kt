@@ -23,7 +23,8 @@ class VipAutoClaimContractTest {
             "hook/feature/vip/VipAutoClaimHttpClient.kt",
             "hook/feature/vip/VipHostCredentialReader.kt",
             "hook/feature/vip/VipAutoClaimStateStore.kt",
-            "hook/feature/vip/VipAutoClaimCoordinator.kt"
+            "hook/feature/vip/VipAutoClaimCoordinator.kt",
+            "hook/feature/vip/VipAutoClaimToastStrings.kt"
         )
         vipFiles.forEach { path ->
             val src = SourceContract.read(path)
@@ -39,11 +40,29 @@ class VipAutoClaimContractTest {
         assertTrue(http.contains("url.protocol.equals(\"https\", ignoreCase = true)"))
         assertTrue(http.contains("ALLOWED_HOSTS = setOf(PASSPORT_HOST, API_HOST)"))
         assertTrue(http.contains("MAX_RESPONSE_BYTES = 64 * 1024"))
+        assertTrue(http.contains("PATH_WEB_NAV = \"/x/web-interface/nav\""))
+        assertFalse(http.contains("runCatching { conn?.disconnect() }"))
 
         val coordinator = SourceContract.read("hook/feature/vip/VipAutoClaimCoordinator.kt")
         assertTrue(coordinator.contains("HostThreadGuard.runnable(\"vip_auto_claim.run\")"))
         assertTrue(coordinator.contains("HostThreadGuard.run(\"vip_auto_claim.resume\")"))
+        assertTrue(coordinator.contains("HostThreadGuard.runnable(\"vip_auto_claim.toast\")"))
+        assertTrue(coordinator.contains("transport.fetchVipStatus("))
+        assertTrue(coordinator.contains("private val toastNotifier:"))
         assertTrue(coordinator.contains("isDaemon = true"))
+
+        val policy = SourceContract.read("hook/feature/vip/VipAutoClaimPolicy.kt")
+        assertTrue(policy.contains("nonVipCheckedDay"))
+        assertTrue(policy.contains("NON_VIP_TODAY"))
+        assertTrue(policy.contains("fun parseNavVipStatusResponse("))
+
+        val store = SourceContract.read("hook/feature/vip/VipAutoClaimStateStore.kt")
+        assertTrue(store.contains("prefs.edit {"))
+        assertFalse(store.contains("prefs.edit().putString"))
+        assertTrue(store.contains("\"non_vip_day\""))
+
+        val toastStrings = SourceContract.read("hook/feature/vip/VipAutoClaimToastStrings.kt")
+        assertTrue(toastStrings.contains("InjectedUiLocale.resolveEffectiveTag("))
 
         val reader = SourceContract.read("hook/feature/vip/VipHostCredentialReader.kt")
         assertTrue(reader.contains("if (!authorized) return HostCurrentAccountResult.NotAuthorized"))

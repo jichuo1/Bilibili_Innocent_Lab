@@ -2,7 +2,9 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
 
 import android.view.View
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.VersionAdapter
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.locators.CommentTopologyLocator
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.ReplyTopologyAnchorBinder
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.ReplyTopologyComposeActionBar
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.ReplyTopologySeedBridge
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CommentBindingViews
@@ -144,6 +146,7 @@ internal class CommentTopologyFeatureInstaller(
     private val kmpGrpcWireEngine: VersionAdapter.HookPoint? = null
 ) : AdaptRetryableInstaller {
     private var composeMenu: ReplyTopologyComposeMenu? = null
+    private var composeActionBar: ReplyTopologyComposeActionBar? = null
     private val seedBridge = ReplyTopologySeedBridge()
     private val anchorBinder = ReplyTopologyAnchorBinder()
 
@@ -183,10 +186,12 @@ internal class CommentTopologyFeatureInstaller(
     @Volatile private var resolvedHostRef: ReplyTopologyHostAccess? = null
     @Volatile private var coordinatorRef: Lazy<ReplyTopologyCoordinator>? = null
     @Volatile private var composeMenuInstalledComplete: Boolean = false
+    @Volatile private var composeActionBarInstalled: Boolean = false
     @Volatile private var composeSeedsInstalledComplete: Boolean = false
     @Volatile private var lastBaseComplete: Boolean = false
     @Volatile private var lastInstalledCount: Int = 0
     @Volatile private var lastMenuHookCount: Int = 0
+    @Volatile private var lastActionBarHookCount: Int = 0
     @Volatile private var lastSeedHookCount: Int = 0
 
     fun updateAdaptedPoints(
@@ -265,15 +270,49 @@ internal class CommentTopologyFeatureInstaller(
             requiresAdaptationRetry = false
             return FeatureInstallResult.Skipped("non-main-process")
         }
-        val adapted = pointsRef.get() ?: run {
+        val adapted = pointsRef.get()
+        if (adapted == null) {
+            val loader = environment.classLoader
+            val composeFallbackPoints = loader?.takeIf {
+                KavaMemberLookup.hasClass(it, COMPOSE_COMMENT_MODEL)
+            }?.let(CommentTopologyLocator::resolveComposeHostPoints)
+            val composeFallbackHost = composeFallbackPoints?.let {
+                ReplyTopologyHostAccess.resolveForCompose(environment, it)
+            }
+            if (composeFallbackHost == null) {
+                requiresAdaptationRetry = !adaptedRetryConsumed.get()
+                return missing(environment, "missing-adapter-point")
+            }
+            val coordinator = coordinatorRef
+                ?: lazy(LazyThreadSafetyMode.SYNCHRONIZED) { ReplyTopologyCoordinator(composeFallbackHost, environment) }
+            val compose = installComposeTopology(environment, composeFallbackHost, coordinator)
+            if (compose.hooks == 0) {
+                requiresAdaptationRetry = !adaptedRetryConsumed.get()
+                return missing(environment, "missing-adapter-point")
+            }
+            // 旧版原生映射器尚未完成适配，保留重试机会；但 Compose 操作栏与菜单已立即生效。
             requiresAdaptationRetry = !adaptedRetryConsumed.get()
-            return missing(environment, "missing-adapter-point")
+            lastBaseComplete = false
+            lastInstalledCount = compose.hooks
+            environment.reportStatus(CHANNEL_STATUS, "partial")
+            environment.logInfo(
+                "comment_topology_compose_only",
+                "[BIL] 回复脉络 Compose 通道已独立安装，hooks=${compose.hooks}"
+            )
+            if (!requiresAdaptationRetry) {
+                installedOnce.set(true)
+            }
+            return FeatureInstallResult.Installed(
+                compose.hooks,
+                complete = false
+            ).also { lastInstallResult = it }
         }
         requiresAdaptationRetry = false
         val host = ReplyTopologyHostAccess.resolve(environment, adapted)
             ?: return missing(environment, "missing-host-access")
 
-        val coordinator = lazy(LazyThreadSafetyMode.SYNCHRONIZED) { ReplyTopologyCoordinator(host, environment) }
+        val coordinator = coordinatorRef
+            ?: lazy(LazyThreadSafetyMode.SYNCHRONIZED) { ReplyTopologyCoordinator(host, environment) }
         val legacy = installLegacyListTopology(environment, host, adapted, coordinator)
         val compose = installComposeTopology(environment, host, coordinator)
         val installed = legacy.hooks + compose.hooks
@@ -305,6 +344,8 @@ internal class CommentTopologyFeatureInstaller(
         adapted: VersionAdapter.CommentTopologyPoints,
         coordinator: Lazy<ReplyTopologyCoordinator>
     ): LegacyInstallResult {
+        val commentItemClass = host.commentItemClass
+            ?: return LegacyInstallResult(hooks = 0, baseComplete = false, failureReason = "missing-comment-item")
         val resolvedLowBindPoint = lowBindRef.get()
         val resolvedHighBindPoint = highBindRef.get()
         val expectedBindOwners = linkedSetOf<String>()
@@ -362,7 +403,7 @@ internal class CommentTopologyFeatureInstaller(
                     before {
                         if (!committed.get()) return@before
                         val stack = captures.get() ?: ArrayDeque<Any?>().also(captures::set)
-                        stack.addLast(anchorBinder.findCommentItem(host.commentItemClass, instance, args))
+                        stack.addLast(anchorBinder.findCommentItem(commentItemClass, instance, args))
                     }
                     after {
                         if (!committed.get()) {
@@ -371,7 +412,7 @@ internal class CommentTopologyFeatureInstaller(
                         }
                         val stack = captures.get()
                         val commentItem = if (stack.isNullOrEmpty()) {
-                            anchorBinder.findCommentItem(host.commentItemClass, instance, args)
+                            anchorBinder.findCommentItem(commentItemClass, instance, args)
                         } else {
                             stack.removeLast()
                         }
@@ -420,7 +461,7 @@ internal class CommentTopologyFeatureInstaller(
                     after {
                         if (!committed.get()) return@after
                         val commentItem = result ?: return@after
-                        if (!host.commentItemClass.isInstance(commentItem)) return@after
+                        if (!commentItemClass.isInstance(commentItem)) return@after
                         val replyInfo = args.firstOrNull(host.replyInfoClass::isInstance) ?: return@after
                         val seed = host.snapshotRoot(replyInfo) ?: return@after
                         seedStore.put(commentItem, seed)
@@ -454,18 +495,45 @@ internal class CommentTopologyFeatureInstaller(
         var composeComplete = true
         var installed = 0
         val loader = environment.classLoader
-        if (loader != null && KavaMemberLookup.hasClass(loader, "kntr.common.comment.card.model.comment.CommentModel")) {
+        if (loader != null && KavaMemberLookup.hasClass(loader, COMPOSE_COMMENT_MODEL)) {
             resolvedHostRef = host
             coordinatorRef = coordinator
-            val menu = ReplyTopologyComposeMenu(composeMenuPointsRef.get()) { anchor, seed ->
-                commentOwnerActivity(anchor.context)?.let { coordinator.value.open(it, seed, anchor) }
+            val menuResult = if (composeMenuInstalledComplete) {
+                FeatureInstallResult.Installed(lastMenuHookCount, complete = true)
+            } else {
+                val menu = composeMenu?.apply { updateCachedPoints(composeMenuPointsRef.get()) }
+                    ?: ReplyTopologyComposeMenu(composeMenuPointsRef.get()) { anchor, seed ->
+                        commentOwnerActivity(anchor.context)?.let { coordinator.value.open(it, seed, anchor) }
+                    }
+                menu.install(environment).also {
+                    if (it is FeatureInstallResult.Installed) composeMenu = menu
+                }
             }
-            val menuResult = menu.install(environment)
-            if (menuResult is FeatureInstallResult.Installed) composeMenu = menu
-            val capture = seedBridge.installComposeSeeds(environment, host, kmpGrpcWireRef.get())
-            lastMenuHookCount = (menuResult as? FeatureInstallResult.Installed)?.hookCount ?: 0
-            lastSeedHookCount = (capture as? FeatureInstallResult.Installed)?.hookCount ?: 0
+            val actionBarResult = if (composeActionBarInstalled) {
+                FeatureInstallResult.Installed(lastActionBarHookCount, complete = true)
+            } else {
+                val actionBar = composeActionBar ?: ReplyTopologyComposeActionBar(
+                    findSeed = seedBridge::findSeed
+                ) { anchor, seed ->
+                    commentOwnerActivity(anchor.context)?.let { coordinator.value.open(it, seed, anchor) }
+                }
+                actionBar.install(environment).also {
+                    if (it is FeatureInstallResult.Installed) {
+                        composeActionBar = actionBar
+                        composeActionBarInstalled = true
+                    }
+                }
+            }
+            val capture = if (composeSeedsInstalledComplete) {
+                FeatureInstallResult.Installed(lastSeedHookCount, complete = true)
+            } else {
+                seedBridge.installComposeSeeds(environment, host, kmpGrpcWireRef.get())
+            }
+            lastMenuHookCount = (menuResult as? FeatureInstallResult.Installed)?.hookCount ?: lastMenuHookCount
+            lastActionBarHookCount = (actionBarResult as? FeatureInstallResult.Installed)?.hookCount ?: lastActionBarHookCount
+            lastSeedHookCount = (capture as? FeatureInstallResult.Installed)?.hookCount ?: lastSeedHookCount
             installed += lastMenuHookCount
+            installed += lastActionBarHookCount
             installed += lastSeedHookCount
             composeMenuInstalledComplete = menuResult is FeatureInstallResult.Installed && menuResult.complete
             composeSeedsInstalledComplete = capture is FeatureInstallResult.Installed && capture.complete
@@ -492,7 +560,7 @@ internal class CommentTopologyFeatureInstaller(
         }
         requiresComposeAdaptationRetry = false
         val loader = environment.classLoader ?: return
-        if (!KavaMemberLookup.hasClass(loader, "kntr.common.comment.card.model.comment.CommentModel")) return
+        if (!KavaMemberLookup.hasClass(loader, COMPOSE_COMMENT_MODEL)) return
         val host = resolvedHostRef ?: return
         val coordinator = coordinatorRef ?: return
         if (!composeMenuInstalledComplete) {
@@ -507,6 +575,21 @@ internal class CommentTopologyFeatureInstaller(
                 val delta = (menuResult.hookCount - lastMenuHookCount).coerceAtLeast(0)
                 lastInstalledCount += delta
                 lastMenuHookCount = maxOf(lastMenuHookCount, menuResult.hookCount)
+            }
+        }
+        if (!composeActionBarInstalled) {
+            val actionBar = composeActionBar ?: ReplyTopologyComposeActionBar(
+                findSeed = seedBridge::findSeed
+            ) { anchor, seed ->
+                commentOwnerActivity(anchor.context)?.let { coordinator.value.open(it, seed, anchor) }
+            }
+            val actionBarResult = actionBar.install(environment)
+            if (actionBarResult is FeatureInstallResult.Installed) {
+                composeActionBar = actionBar
+                composeActionBarInstalled = true
+                val delta = (actionBarResult.hookCount - lastActionBarHookCount).coerceAtLeast(0)
+                lastInstalledCount += delta
+                lastActionBarHookCount = maxOf(lastActionBarHookCount, actionBarResult.hookCount)
             }
         }
         val engine = kmpGrpcWireRef.get()
@@ -545,5 +628,6 @@ internal class CommentTopologyFeatureInstaller(
         const val ID = "comment_topology"
         private const val TARGET_PACKAGE = "tv.danmaku.bili"
         private const val CHANNEL_STATUS = "comment_topology_status"
+        private const val COMPOSE_COMMENT_MODEL = "kntr.common.comment.card.model.comment.CommentModel"
     }
 }

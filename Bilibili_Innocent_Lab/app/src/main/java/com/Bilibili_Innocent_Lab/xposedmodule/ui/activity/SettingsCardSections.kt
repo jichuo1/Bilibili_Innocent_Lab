@@ -665,6 +665,54 @@ internal fun MainActivity.enhancementSettingsCard(
             textColor = colorResource(R.color.colorTextDark)
             textSize = 12f
         }
+        // 功能区分隔线
+        frameLayout(key = "SettingsCardSections:replyTopologyDivider",
+            lparams = params(widthMatchParent = true, height = 1.dp) {
+                topMargin = 14.dp
+                bottomMargin = 14.dp
+            },
+            init = {
+                setBackgroundColor(ColorUtils.setAlphaComponent(colorResource(R.color.colorTextGray), 0x40))
+            }
+        )
+        // 回复脉络（增强栏一级入口，与自由复制并列）
+        textView(key = "SettingsCardSections:replyTopologyTitle",
+            lparams = params(widthMatchParent = true) {
+                bottomMargin = 4.dp
+            }
+        ) {
+            alpha = 0.7f
+            isSingleLine = true
+            text = stringResource(R.string.reply_topology_section_title)
+            textColor = colorResource(R.color.colorTextGray)
+            textSize = 11f
+        }
+        materialSwitch(key = "SettingsCardSections:replyTopologySwitch",
+            lparams = params(widthMatchParent = true) {
+                bottomMargin = 5.dp
+            }
+        ) {
+            bindFavoriteSwitch(this, FeaturePreferences.REPLY_TOPOLOGY_ENABLED, directToggle = true)
+            text = stringResource(R.string.reply_topology_enabled)
+            isAllCaps = false
+            textColor = colorResource(R.color.colorTextGray)
+            textSize = 15f
+            isChecked = replyTopologyEnabled
+            setOnCheckedChangeListener { button, checked ->
+                applyModeledToggle(FeaturePreferences.REPLY_TOPOLOGY_ENABLED, checked, button)
+            }
+        }
+        textView(key = "SettingsCardSections:replyTopologyTip",
+            lparams = params(widthMatchParent = true) {
+                topMargin = 0.dp
+            }
+        ) {
+            alpha = 0.6f
+            setLineSpacing(6f, 1f)
+            text = stringResource(R.string.reply_topology_enabled_tip)
+            textColor = colorResource(R.color.colorTextDark)
+            textSize = 12f
+        }
         expandingCard(key = "SettingsCardSections:594",
             lparams = params(widthMatchParent = true) {
                 topMargin = 14.dp

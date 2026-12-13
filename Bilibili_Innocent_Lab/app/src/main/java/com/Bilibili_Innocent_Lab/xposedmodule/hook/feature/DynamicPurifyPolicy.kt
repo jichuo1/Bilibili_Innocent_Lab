@@ -9,18 +9,37 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
 internal object DynamicPurifyPolicy {
 
     /**
-     * 带货与「UP 主推荐」附加卡的枚举常量名。
+     * 带货、盲盒/魔力赏与「UP 主推荐」附加卡的枚举常量名（9.23.0 AdditionalType 实证）。
      *
-     * 运行期优先读宿主 `AdditionalType` 上的同名 `int` 常量；读不到才用
-     * [FALLBACK_PROMOTION_ADDITIONAL_TYPES]。
+     * 运行期优先读宿主 `AdditionalType` 上的同名 `int` 常量；单个读不到时按同序兜底。
      */
     val PROMOTION_ADDITIONAL_TYPE_FIELDS = listOf(
         "additional_type_goods_VALUE",
-        "additional_type_up_rcmd_VALUE"
+        "additional_type_up_rcmd_VALUE",
+        "additional_type_toy_VALUE"
     )
 
-    /** 与上面同序的兜底数值，仅在宿主常量读不出来时使用。 */
-    val FALLBACK_PROMOTION_ADDITIONAL_TYPES = setOf(2, 6)
+    /** 与上面同序的兜底数值，仅在宿主常量读不出来时按项补齐。 */
+    val FALLBACK_PROMOTION_ADDITIONAL_TYPES = setOf(2, 6, 16)
+
+    /** 9.23.0 `DynamicType` 中属于广告/Banner 推广卡片的枚举常量名（绝不含普通投稿/图文/转发）。 */
+    val PROMOTION_DYNAMIC_TYPE_FIELDS = listOf(
+        "ad_VALUE",
+        "banner_VALUE"
+    )
+    val FALLBACK_PROMOTION_DYNAMIC_TYPES = listOf(15, 19)
+
+    /** 9.23.0 `Extend.getOrigDynTypeValue()` 转发原动态为广告卡片的常量名与兜底值。 */
+    const val AD_DYNAMIC_TYPE_FIELD = "ad_VALUE"
+    const val FALLBACK_AD_DYNAMIC_TYPE = 15
+
+    /** 9.23.0 `DynModuleType` 中属于广告/潜伏伪装广告/Banner 模块的枚举常量名。 */
+    val PROMOTION_MODULE_TYPE_FIELDS = listOf(
+        "module_ad_VALUE",
+        "module_banner_VALUE",
+        "module_sneaking_ad_VALUE"
+    )
+    val FALLBACK_PROMOTION_MODULE_TYPES = listOf(14, 15, 37)
 
     /** 单条动态读出来的判定信号；null 一律表示"这次没读到"，不能当成"没有"。 */
     internal class Signals(

@@ -513,6 +513,7 @@
     <string name="comment_purify_settings">評論內容</string>
     <string name="hide_comment_section">完全隱藏評論區</string>
     <string name="hide_comment_section_tip">開啟後，移除影片詳細頁的評論分頁，簡介等其他分頁不受影響。重新啟動 Bilibili 後生效。</string>
+    <string name="reply_topology_section_title">回覆脈絡</string>
     <string name="reply_topology_enabled">回覆脈絡圖</string>
     <string name="comment_classic_style">恢復舊版評論區</string>
     <string name="comment_classic_style_tip">開啟後，恢復舊版評論版面。回覆預覽為空時，自動載入最多三則回覆，可能略微增加等待時間。可點按查看其餘回覆。重新啟動嗶哩嗶哩後生效。</string>
