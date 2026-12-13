@@ -807,6 +807,36 @@ private class RemoteHookConfigContractCases {
         assertTrue(RemoteHookConfigContract.decode(encoded + (key to "other")) is RemoteHookConfigDecodeResult.Invalid)
     }
 
+    /** 大会员自动领取的自定义 access_key 属于签名保护的运行时秘密，不进目录与备份，篡改整组拒收。 */
+    fun `vip custom access key is a signed runtime credential outside the backup catalog`() {
+        val key = RemoteHookConfigContract.KEY_VIP_CUSTOM_ACCESS_KEY
+        assertTrue(key in RemoteHookConfigContract.hookValueKeys)
+        assertTrue(key in RemoteHookConfigContract.RUNTIME_API_KEYS)
+        assertTrue(SettingsCatalog.specs.none { it.storageKey == key })
+        assertEquals("", defaultValues()[key])
+        assertEquals("", RemoteHookConfigContract.resolveSourceValues(mapOf(key to 42))[key])
+        assertEquals(
+            "",
+            RemoteHookConfigContract.resolveSourceValues(
+                mapOf(key to "x".repeat(RemoteHookConfigContract.MAX_SEMANTIC_JEV_API_KEY_LENGTH + 1))
+            )[key]
+        )
+        assertEquals("0123456789abcdef0123456789abcdef", RemoteHookConfigContract.resolveSourceValues(mapOf(key to "  0123456789abcdef0123456789abcdef  "))[key])
+        val encoded = RemoteHookConfigContract.encode(
+            generation = 1L,
+            moduleVersionCode = BuildConfig.VERSION_CODE.toLong(),
+            deliveryEnabled = true,
+            noRootRevision = 0L,
+            decision = UserTermsDecision.ACCEPTED,
+            values = RemoteHookConfigContract.resolveSourceValues(mapOf(key to "0123456789abcdef0123456789abcdef"))
+        )
+        assertEquals(
+            "0123456789abcdef0123456789abcdef",
+            (RemoteHookConfigContract.decode(encoded) as RemoteHookConfigDecodeResult.Ready).snapshot.values[key]
+        )
+        assertTrue(RemoteHookConfigContract.decode(encoded + (key to "tampered")) is RemoteHookConfigDecodeResult.Invalid)
+    }
+
     /** 插件索引摘要是受摘要保护的运行时信任锚：合法 64-hex 透传，非法类型/hex 落回空串，绝不进目录与备份。 */
     fun `plugin index digest is a signed runtime trust anchor outside the backup catalog`() {
         assertEquals(5, RemoteHookConfigContract.SCHEMA_VERSION)
@@ -848,6 +878,7 @@ private class RemoteHookConfigContractCases {
         runIsolated { s -> s.`insight tuning keys are clamped signed runtime integers outside the backup catalog`() }
         runIsolated { s -> s.`extra semantic source keys are signed runtime credentials too`() }
         runIsolated { s -> s.`ai insight api key is a signed runtime credential outside the backup catalog`() }
+        runIsolated { s -> s.`vip custom access key is a signed runtime credential outside the backup catalog`() }
         runIsolated { s -> s.`plugin index digest is a signed runtime trust anchor outside the backup catalog`() }
     }
 }

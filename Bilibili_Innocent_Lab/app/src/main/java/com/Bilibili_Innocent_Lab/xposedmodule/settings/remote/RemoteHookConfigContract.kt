@@ -96,8 +96,14 @@ internal object RemoteHookConfigContract {
      */
     const val KEY_AI_INSIGHT_API_KEY = "ai_insight_api_key"
 
-    /** 所有需要签名/校验/裁剪的运行时凭据；判定来源按编号，AI Insight 是独立的一个。 */
-    val RUNTIME_API_KEYS: List<String> = SEMANTIC_API_KEYS + KEY_AI_INSIGHT_API_KEY
+    /**
+     * 大会员自动领取的手动自定义 access_key。与 API Key 同等受摘要保护：
+     * 随 hook_config 下发至宿主、不进 SettingsCatalog、不进备份与导入预览、不进诊断。为空表示使用当前登录账号。
+     */
+    const val KEY_VIP_CUSTOM_ACCESS_KEY = "vip_custom_access_key"
+
+    /** 所有需要签名/校验/裁剪的运行时凭据；判定来源按编号，AI Insight 与大会员自定义 access_key 独立登记。 */
+    val RUNTIME_API_KEYS: List<String> = SEMANTIC_API_KEYS + KEY_AI_INSIGHT_API_KEY + KEY_VIP_CUSTOM_ACCESS_KEY
 
     /**
      * AI Insight 生成调参（Int）：随 hook_config 签名下发、受摘要保护，不进设置目录/备份/诊断。

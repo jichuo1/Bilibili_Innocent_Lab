@@ -19,6 +19,8 @@ internal object SettingsUiCatalog {
         add(FeaturePreferences.HOME_FRAME_LEGACY_LOCK, R.string.home_frame_legacy_lock, 2, "ENHANCEMENT_ADVANCED", true)
         add(FeaturePreferences.HOME_RECOMMEND_EARLY_LOAD, R.string.home_recommend_early_load, 2, "ENHANCEMENT_ADVANCED", true)
         add(FeaturePreferences.FEED_PREVENT_AUTO_REFRESH, R.string.home_feed_prevent_auto_refresh, 2, "ENHANCEMENT_ADVANCED", true)
+        add(FeaturePreferences.VIP_AUTO_CLAIM_EXPERIENCE, R.string.vip_auto_claim_experience, 2, "ENHANCEMENT_ADVANCED", true)
+        add(FeaturePreferences.VIP_AUTO_CLAIM_BCOIN, R.string.vip_auto_claim_bcoin, 2, "ENHANCEMENT_ADVANCED", true)
         add(FeaturePreferences.CLOUD_KEY_FREEZE_ENABLED, R.string.cloud_key_freeze, 2, "ENHANCEMENT_ADVANCED", true)
         add(FeaturePreferences.CLOUD_KEY_FREEZE_OBSERVE, R.string.cloud_key_freeze_observe, 2, "ENHANCEMENT_ADVANCED", true)
         add(FeaturePreferences.FORCE_EXTERNAL_BROWSER, R.string.force_external_browser, 2, "ENHANCEMENT_ADVANCED", true)

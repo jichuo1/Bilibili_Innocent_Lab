@@ -15,6 +15,25 @@ import org.junit.Test
 import java.io.File
 
 class DiagnosticCapabilityCatalogTest {
+    fun `vip auto claim leaves are independent v53 general capabilities under vip_auto_claim`() {
+        assertTrue(DiagnosticCapabilityCatalog.VERSION >= 53)
+        val added = DiagnosticCapabilityCatalog.definitions.filter { it.introducedCatalogVersion == 53 }
+        assertEquals(setOf("vip_auto_claim_experience", "vip_auto_claim_bcoin"), added.map { it.id }.toSet())
+        assertTrue("vip_auto_claim" in DiagnosticCapabilityCatalog.splitParents)
+        assertFalse("vip_auto_claim" in DiagnosticCapabilityCatalog.leafIds)
+        val expLeaf = DiagnosticCapabilityCatalog.byId.getValue("vip_auto_claim_experience")
+        assertEquals("vip_auto_claim", expLeaf.parentId)
+        assertEquals(setOf(SettingsCatalog.ID_VIP_AUTO_CLAIM_EXPERIENCE), expLeaf.settingIds)
+        assertEquals(2, DiagnosticCapabilityCatalog.runtimeSupport(expLeaf.id))
+        val bcoinLeaf = DiagnosticCapabilityCatalog.byId.getValue("vip_auto_claim_bcoin")
+        assertEquals("vip_auto_claim", bcoinLeaf.parentId)
+        assertEquals(setOf(SettingsCatalog.ID_VIP_AUTO_CLAIM_BCOIN), bcoinLeaf.settingIds)
+        assertEquals(2, DiagnosticCapabilityCatalog.runtimeSupport(bcoinLeaf.id))
+        val parent = requireNotNull(DiagnosticFeatureRegistry.descriptorOrNull("vip_auto_claim"))
+        assertEquals(DiagnosticFeatureCategory.GENERAL, parent.category)
+        assertTrue(parent.runtimeEvidenceExpected)
+    }
+
     fun `feed auto refresh guard is an independent v52 capability and sponsorblock maps seekbar highlight`() {
         assertTrue(DiagnosticCapabilityCatalog.VERSION >= 52)
         val added = DiagnosticCapabilityCatalog.definitions.filter { it.introducedCatalogVersion == 52 }
@@ -310,6 +329,7 @@ class DiagnosticCapabilityCatalogTest {
         val landscape = DiagnosticCapabilityCatalog.childrenOf("player_landscape_elements")
         assertEquals(10, landscape.size)
         landscape.forEach { assertEquals(2, DiagnosticCapabilityCatalog.runtimeSupport(it.id)) }
+        runIsolated { s -> s.`vip auto claim leaves are independent v53 general capabilities under vip_auto_claim`() }
         runIsolated { s -> s.`feed auto refresh guard is an independent v52 capability and sponsorblock maps seekbar highlight`() }
         runIsolated { s -> s.`host predictive back is an independent v44 compatibility capability`() }
         runIsolated { s -> s.`system environment leaves are independent v43 compatibility capabilities under system_environment_detection`() }

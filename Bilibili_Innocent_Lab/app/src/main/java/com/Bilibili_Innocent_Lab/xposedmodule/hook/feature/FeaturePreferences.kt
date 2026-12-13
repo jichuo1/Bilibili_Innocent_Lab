@@ -113,6 +113,12 @@ internal object FeaturePreferences {
      */
     const val BILI_ACCESS_KEY_AUTHORIZED = "bili_access_key_authorized"
 
+    /** 自动领取大会员每日经验；默认读取当前登录账号（需通用 access_key 授权），亦支持自定义 access_key。 */
+    const val VIP_AUTO_CLAIM_EXPERIENCE = "vip_auto_claim_experience"
+
+    /** 自动领取年度大会员每月 B 币券；默认读取当前登录账号（需通用 access_key 授权），亦支持自定义 access_key。 */
+    const val VIP_AUTO_CLAIM_BCOIN = "vip_auto_claim_bcoin"
+
     /**
      * 要拦截下载的组件库资源池。
      *

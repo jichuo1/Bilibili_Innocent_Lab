@@ -86,6 +86,7 @@ internal fun MainActivity.setBiliAccessKeyAuthorized(authorized: Boolean) {
     biliAccessKeySwitch?.isChecked = biliAccessKeyAuthorized
     biliAccessKeyProgrammaticSwitch = false
     updateAiStrongModeEntry()
+    updateVipAutoClaimAccountEntry()
     if (!saved) {
         toast(getString(R.string.bili_access_key_save_failed))
         return

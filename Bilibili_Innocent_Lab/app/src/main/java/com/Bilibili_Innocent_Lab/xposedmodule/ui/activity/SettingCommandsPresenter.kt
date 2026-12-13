@@ -21,6 +21,8 @@ internal fun MainActivity.bindSettingsStateMirrors() {
     mirror(FeaturePreferences.HOME_FRAME_LEGACY_LOCK, "write home frame legacy lock prefs failed", { homeFrameLegacyLock }, { homeFrameLegacyLock = it })
     mirror(FeaturePreferences.HOME_RECOMMEND_EARLY_LOAD, "write home recommend early load prefs failed", { homeRecommendEarlyLoad }, { homeRecommendEarlyLoad = it })
     mirror(FeaturePreferences.FEED_PREVENT_AUTO_REFRESH, "write feed prevent auto refresh prefs failed", { feedPreventAutoRefresh }, { feedPreventAutoRefresh = it })
+    mirror(FeaturePreferences.VIP_AUTO_CLAIM_EXPERIENCE, "write vip auto claim experience prefs failed", { vipAutoClaimExperience }, { vipAutoClaimExperience = it })
+    mirror(FeaturePreferences.VIP_AUTO_CLAIM_BCOIN, "write vip auto claim bcoin prefs failed", { vipAutoClaimBcoin }, { vipAutoClaimBcoin = it })
     mirror(FeaturePreferences.CLOUD_KEY_FREEZE_ENABLED, "write cloud key freeze prefs failed", { cloudKeyFreeze }, { cloudKeyFreeze = it })
     mirror(FeaturePreferences.CLOUD_KEY_FREEZE_OBSERVE, "write cloud key freeze observe prefs failed", { cloudKeyFreezeObserve }, { cloudKeyFreezeObserve = it })
     mirror(FeaturePreferences.FORCE_EXTERNAL_BROWSER, "write external browser prefs failed", { forceExternalBrowser }, { forceExternalBrowser = it })
@@ -334,6 +336,8 @@ internal val modeledToggleKeys = setOf(
     FeaturePreferences.HOME_FRAME_LEGACY_LOCK,
     FeaturePreferences.HOME_RECOMMEND_EARLY_LOAD,
     FeaturePreferences.FEED_PREVENT_AUTO_REFRESH,
+    FeaturePreferences.VIP_AUTO_CLAIM_EXPERIENCE,
+    FeaturePreferences.VIP_AUTO_CLAIM_BCOIN,
     FeaturePreferences.CLOUD_KEY_FREEZE_ENABLED,
     FeaturePreferences.CLOUD_KEY_FREEZE_OBSERVE,
     FeaturePreferences.FORCE_EXTERNAL_BROWSER,

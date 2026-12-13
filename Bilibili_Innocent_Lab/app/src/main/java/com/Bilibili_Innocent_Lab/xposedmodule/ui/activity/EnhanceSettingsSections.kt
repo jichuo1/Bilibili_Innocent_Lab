@@ -155,6 +155,74 @@ internal fun MainActivity.enhanceSystemCategory(scope: LinearSettingsScope) = wi
         textColor = colorResource(R.color.colorTextDark)
         textSize = 12f
     }
+    materialSwitch(key = "EnhanceSettingsSections:1140",
+        lparams = params(widthMatchParent = true) {
+            topMargin = 12.dp
+            bottomMargin = 5.dp
+        }
+    ) {
+        bindFavoriteSwitch(this, FeaturePreferences.VIP_AUTO_CLAIM_EXPERIENCE, directToggle = true)
+        text = stringResource(R.string.vip_auto_claim_experience)
+        isAllCaps = false
+        textColor = colorResource(R.color.colorTextGray)
+        textSize = 15f
+        isChecked = vipAutoClaimExperience
+        setOnCheckedChangeListener { button, checked ->
+            applyModeledToggle(FeaturePreferences.VIP_AUTO_CLAIM_EXPERIENCE, checked, button)
+        }
+    }
+    textView(key = "EnhanceSettingsSections:1141",
+        lparams = params(widthMatchParent = true)
+    ) {
+        alpha = 0.6f
+        setLineSpacing(6f, 1f)
+        text = stringResource(R.string.vip_auto_claim_experience_tip)
+        textColor = colorResource(R.color.colorTextDark)
+        textSize = 12f
+    }
+    materialSwitch(key = "EnhanceSettingsSections:1142",
+        lparams = params(widthMatchParent = true) {
+            topMargin = 12.dp
+            bottomMargin = 5.dp
+        }
+    ) {
+        bindFavoriteSwitch(this, FeaturePreferences.VIP_AUTO_CLAIM_BCOIN, directToggle = true)
+        text = stringResource(R.string.vip_auto_claim_bcoin)
+        isAllCaps = false
+        textColor = colorResource(R.color.colorTextGray)
+        textSize = 15f
+        isChecked = vipAutoClaimBcoin
+        setOnCheckedChangeListener { button, checked ->
+            applyModeledToggle(FeaturePreferences.VIP_AUTO_CLAIM_BCOIN, checked, button)
+        }
+    }
+    textView(key = "EnhanceSettingsSections:1143",
+        lparams = params(widthMatchParent = true)
+    ) {
+        alpha = 0.6f
+        setLineSpacing(6f, 1f)
+        text = stringResource(R.string.vip_auto_claim_bcoin_tip)
+        textColor = colorResource(R.color.colorTextDark)
+        textSize = 12f
+    }
+    textView(key = "EnhanceSettingsSections:1144",
+        lparams = params(widthMatchParent = true) {
+            topMargin = 4.dp
+        }
+    ) {
+        vipAutoClaimAccountSummaryView = this
+        text = vipAutoClaimAccountSummary()
+        textColor = colorResource(R.color.colorTextGray)
+        textSize = 15f
+        maxLines = 3
+        ellipsize = TextUtils.TruncateAt.END
+        setLineSpacing(5f, 1f)
+        setPadding(12.dp, 10.dp, 12.dp, 10.dp)
+        background = selfRippleBackground(10f)
+        isClickable = true
+        isFocusable = true
+        setOnClickListener { showVipCustomAccessKeyDialog(anchor = it) }
+    }
     materialSwitch(key = "EnhanceSettingsSections:1130",
         lparams = params(widthMatchParent = true) {
             topMargin = 12.dp

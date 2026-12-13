@@ -6,6 +6,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.HookEntry
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FeaturePreferences
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.RestorePolicy
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.SettingSpec
+import com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.SettingsCatalog
 
 internal object SystemAndAgentCatalogSpecs {
 
@@ -177,6 +178,24 @@ internal object SystemAndAgentCatalogSpecs {
             R.string.block_system_env_detection,
             default = false,
             introducedCatalogVersion = 85
+        )
+    )
+
+    val vipAutoClaimSpecs: List<SettingSpec> = listOf(
+        // v97：自动领取大会员每日经验与每月 B 币券；自定义 access_key 走签名运行时凭据，不进目录与备份。
+        boolSpec(
+            SettingsCatalog.ID_VIP_AUTO_CLAIM_EXPERIENCE,
+            FeaturePreferences.VIP_AUTO_CLAIM_EXPERIENCE,
+            R.string.vip_auto_claim_experience,
+            default = false,
+            introducedCatalogVersion = 97
+        ),
+        boolSpec(
+            SettingsCatalog.ID_VIP_AUTO_CLAIM_BCOIN,
+            FeaturePreferences.VIP_AUTO_CLAIM_BCOIN,
+            R.string.vip_auto_claim_bcoin,
+            default = false,
+            introducedCatalogVersion = 97
         )
     )
 }

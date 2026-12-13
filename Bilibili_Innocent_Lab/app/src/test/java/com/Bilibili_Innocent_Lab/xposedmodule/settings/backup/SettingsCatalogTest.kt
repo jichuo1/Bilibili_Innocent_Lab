@@ -35,13 +35,13 @@ class SettingsCatalogTest {
 
     @Test
     fun `current catalog satisfies global schema security and normalization invariants`() {
-        assertEquals(96, SettingsCatalog.CATALOG_VERSION)
-        assertEquals(294, SettingsCatalog.specs.size)
-        assertEquals(294, SettingsCatalog.specs.map { it.id }.distinct().size)
-        assertEquals(294, SettingsCatalog.specs.map { it.storageKey }.distinct().size)
-        assertEquals(288, SettingsCatalog.specs.count { it.restorePolicy == RestorePolicy.AUTOMATIC })
+        assertEquals(97, SettingsCatalog.CATALOG_VERSION)
+        assertEquals(296, SettingsCatalog.specs.size)
+        assertEquals(296, SettingsCatalog.specs.map { it.id }.distinct().size)
+        assertEquals(296, SettingsCatalog.specs.map { it.storageKey }.distinct().size)
+        assertEquals(290, SettingsCatalog.specs.count { it.restorePolicy == RestorePolicy.AUTOMATIC })
         assertEquals(6, SettingsCatalog.specs.count { it.restorePolicy == RestorePolicy.MANUAL })
-        assertEquals(182, SettingsCatalog.specs.count { it.type == SettingValueType.BOOLEAN })
+        assertEquals(184, SettingsCatalog.specs.count { it.type == SettingValueType.BOOLEAN })
         assertEquals(25, SettingsCatalog.specs.count { it.type == SettingValueType.INTEGER })
         assertEquals(87, SettingsCatalog.specs.count { it.type == SettingValueType.STRING })
         assertTrue(SettingsCatalog.specs.all { it.accepts(it.defaultValue) })
@@ -58,6 +58,7 @@ class SettingsCatalogTest {
         assertFalse("update_channel" in keys)
         assertFalse("selection_tag" in keys)
         assertFalse(RemoteHookConfigContract.KEY_AI_INSIGHT_API_KEY in keys)
+        assertFalse(RemoteHookConfigContract.KEY_VIP_CUSTOM_ACCESS_KEY in keys)
         assertTrue(SettingsCatalog.specs.none { "api_key" in it.id || "api_key" in it.storageKey })
 
         val quality = requireNotNull(SettingsCatalog.byId["player.default_quality.qn"])
@@ -166,5 +167,23 @@ class SettingsCatalogTest {
         assertEquals(FeaturePreferences.SPONSORBLOCK_SEEKBAR_HIGHLIGHT, seekBarHighlight.storageKey)
         assertEquals(SettingValue.Bool(true), seekBarHighlight.defaultValue)
         assertTrue(ImportEffect.RESTART_BILIBILI in seekBarHighlight.effects)
+
+        val added97 = SettingsCatalog.specs.filter { it.introducedCatalogVersion == 97 }.associateBy { it.id }
+        assertEquals(
+            setOf(
+                SettingsCatalog.ID_VIP_AUTO_CLAIM_EXPERIENCE,
+                SettingsCatalog.ID_VIP_AUTO_CLAIM_BCOIN
+            ),
+            added97.keys
+        )
+        val vipExp = added97.getValue(SettingsCatalog.ID_VIP_AUTO_CLAIM_EXPERIENCE)
+        assertEquals(FeaturePreferences.VIP_AUTO_CLAIM_EXPERIENCE, vipExp.storageKey)
+        assertEquals(SettingValue.Bool(false), vipExp.defaultValue)
+        assertTrue(ImportEffect.RESTART_BILIBILI in vipExp.effects)
+
+        val vipBcoin = added97.getValue(SettingsCatalog.ID_VIP_AUTO_CLAIM_BCOIN)
+        assertEquals(FeaturePreferences.VIP_AUTO_CLAIM_BCOIN, vipBcoin.storageKey)
+        assertEquals(SettingValue.Bool(false), vipBcoin.defaultValue)
+        assertTrue(ImportEffect.RESTART_BILIBILI in vipBcoin.effects)
     }
 }

@@ -136,6 +136,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.SplashAutoNightFeatur
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.BrandSplashSkipFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.BrandSplashCustomFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FeedAutoRefreshGuardFeatureInstaller
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.VipAutoClaimFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HomeFrameLockFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HomeRecommendEarlyLoadFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.SystemMediaNotificationFeatureInstaller
@@ -2465,6 +2466,35 @@ class HookEntry : XposedModule() {
                         enabled = prefs.getBoolean(
                             FeaturePreferences.FEED_PREVENT_AUTO_REFRESH,
                             false
+                        )
+                    ),
+                    VipAutoClaimFeatureInstaller(
+                        context = attachedContext,
+                        config = com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.vip.VipAutoClaimConfig(
+                            experienceEnabled = prefs.getBoolean(
+                                FeaturePreferences.VIP_AUTO_CLAIM_EXPERIENCE,
+                                false
+                            ),
+                            bcoinEnabled = prefs.getBoolean(
+                                FeaturePreferences.VIP_AUTO_CLAIM_BCOIN,
+                                false
+                            ),
+                            accessKeyAuthorized = prefs.getBoolean(
+                                FeaturePreferences.BILI_ACCESS_KEY_AUTHORIZED,
+                                false
+                            ),
+                            customAccessKey = prefs.getString(
+                                RemoteHookConfigContract.KEY_VIP_CUSTOM_ACCESS_KEY,
+                                ""
+                            ).orEmpty(),
+                            noLoginEnabled = prefs.getBoolean(
+                                FeaturePreferences.NO_LOGIN_ENABLED,
+                                false
+                            ),
+                            incognitoEnabled = prefs.getBoolean(
+                                FeaturePreferences.INCOGNITO_ENABLED,
+                                false
+                            )
                         )
                     ),
                     CloudKeyFreezeFeatureInstaller(

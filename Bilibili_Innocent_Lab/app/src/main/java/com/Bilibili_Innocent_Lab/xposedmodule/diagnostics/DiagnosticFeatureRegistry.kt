@@ -272,6 +272,12 @@ internal object DiagnosticFeatureRegistry {
             labelRes = R.string.home_feed_prevent_auto_refresh
         ),
         DiagnosticFeatureDescriptor(
+            "vip_auto_claim",
+            DiagnosticFeatureCategory.GENERAL,
+            runtimeEvidenceExpected = true,
+            labelRes = R.string.vip_auto_claim_title
+        ),
+        DiagnosticFeatureDescriptor(
             "cloud_key_freeze",
             DiagnosticFeatureCategory.GENERAL,
             runtimeEvidenceExpected = true,

@@ -457,6 +457,11 @@ internal object ReleaseHighlightsCatalog {
             HighlightDestination(SettingsCatalog.ID_FEED_PREVENT_AUTO_REFRESH)),
         ReleaseHighlight("sponsorblock-seekbar-highlight", HighlightKind.NEW, R.string.sponsorblock_seekbar_highlight_tip,
             HighlightDestination(SettingsCatalog.ID_SPONSORBLOCK_SEEKBAR_HIGHLIGHT))
+    ), automatic = false), ReleaseHighlightsBatch(58, listOf(
+        ReleaseHighlight("vip-auto-claim-experience", HighlightKind.NEW, R.string.vip_auto_claim_experience_tip,
+            HighlightDestination(SettingsCatalog.ID_VIP_AUTO_CLAIM_EXPERIENCE)),
+        ReleaseHighlight("vip-auto-claim-bcoin", HighlightKind.NEW, R.string.vip_auto_claim_bcoin_tip,
+            HighlightDestination(SettingsCatalog.ID_VIP_AUTO_CLAIM_BCOIN))
     ), automatic = false))
     val currentRevision: Int get() = batches.maxOf { it.revision }
     val destinations get() = batches.sortedByDescending { it.revision }.flatMap { it.entries }

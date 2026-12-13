@@ -34,6 +34,12 @@ internal fun MainActivity.requestSettingCommand(id: String, requested: Boolean, 
         requestThermalControlSetting(id, requested, anchor)
         return
     }
+    if (descriptor.storageKey == FeaturePreferences.VIP_AUTO_CLAIM_EXPERIENCE ||
+        descriptor.storageKey == FeaturePreferences.VIP_AUTO_CLAIM_BCOIN
+    ) {
+        requestVipAutoClaimSetting(id, descriptor.storageKey, requested, anchor)
+        return
+    }
     store.request(id, requested) {
         when (descriptor.storageKey) {
             HookEntry.PREF_FREE_COPY_LIGHT_MODE -> {
@@ -69,6 +75,30 @@ private fun MainActivity.requestThermalControlSetting(id: String, requested: Boo
     }
     if (requested) showFrameInterpolationThermalConfirmDialog(anchor) { save(true) }
     else save(false)
+}
+
+private fun MainActivity.requestVipAutoClaimSetting(
+    id: String,
+    storageKey: String,
+    requested: Boolean,
+    anchor: View
+) {
+    val store = settingStore ?: return
+    fun commitToggle(value: Boolean) {
+        if (isFinishing || isDestroyed) return
+        store.request(id, value) {
+            synchronizeSettingField(storageKey, store.state(id).checked)
+            executeModeledToggle(storageKey, value)
+        }
+        refreshSettingAvailability()
+        updateVipAutoClaimAccountEntry()
+    }
+    if (requested && !hasVipAutoClaimCredentialReady()) {
+        (anchor as? MaterialSwitch)?.renderModelState(store.state(id))
+        showVipAccessKeyGuideDialog(anchor) { commitToggle(true) }
+        return
+    }
+    commitToggle(requested)
 }
 
 private fun MainActivity.requestManualLightSetting(id: String, requested: Boolean, anchor: View) {

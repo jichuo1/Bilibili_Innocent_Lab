@@ -42,6 +42,7 @@ internal data class SecurityPolicySnapshot(
             "ai_insight_api_key",
             "ai_api_key",
             "access_key",
+            "vip_custom_access_key",
             "auth_token",
             "cookie",
             "session_nonce"
@@ -353,6 +354,7 @@ internal class PluginSecurityGateway(
         }
         if (lower in policy.protectedSecretKeys ||
             lower.contains("api_key") ||
+            lower.contains("access_key") ||
             lower.contains("secret") ||
             lower.contains("token") ||
             lower.contains("cookie")

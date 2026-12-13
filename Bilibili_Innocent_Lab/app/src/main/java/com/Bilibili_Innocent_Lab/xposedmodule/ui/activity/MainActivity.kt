@@ -655,6 +655,9 @@ class MainActivity : SkinnedActivity() {
     internal var homeFrameLegacyLock = false
     internal var homeRecommendEarlyLoad = false
     internal var feedPreventAutoRefresh = false
+    internal var vipAutoClaimExperience = false
+    internal var vipAutoClaimBcoin = false
+    internal var vipAutoClaimAccountSummaryView: NativeTextView? = null
     internal var cloudKeyFreeze = false
     internal var cloudKeyFreezeRules = ""
     internal var cloudKeyFreezeObserve = false
@@ -4162,6 +4165,8 @@ class MainActivity : SkinnedActivity() {
         homeFrameLegacyLock = uiSettings.bool(FeaturePreferences.HOME_FRAME_LEGACY_LOCK)
         homeRecommendEarlyLoad = uiSettings.bool(FeaturePreferences.HOME_RECOMMEND_EARLY_LOAD)
         feedPreventAutoRefresh = uiSettings.bool(FeaturePreferences.FEED_PREVENT_AUTO_REFRESH)
+        vipAutoClaimExperience = uiSettings.bool(FeaturePreferences.VIP_AUTO_CLAIM_EXPERIENCE)
+        vipAutoClaimBcoin = uiSettings.bool(FeaturePreferences.VIP_AUTO_CLAIM_BCOIN)
         cloudKeyFreeze = uiSettings.bool(FeaturePreferences.CLOUD_KEY_FREEZE_ENABLED)
         cloudKeyFreezeRules = uiSettings.string(FeaturePreferences.CLOUD_KEY_FREEZE_RULES)
         cloudKeyFreezeObserve = uiSettings.bool(FeaturePreferences.CLOUD_KEY_FREEZE_OBSERVE)

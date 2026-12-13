@@ -125,7 +125,7 @@ internal object HookEntrySource {
      */
     fun unscannedFeatureExtractions(): List<String> {
         val allowedTopFeatureDirs = setOf(
-            "audio", "comment", "danmakuwire", "freecopy", "insight", "interpolation", "privacy", "sponsor"
+            "audio", "comment", "danmakuwire", "freecopy", "insight", "interpolation", "privacy", "sponsor", "vip"
         )
         val freeCopyImplMarkers = listOf(
             "private val freeCopyLongPressRunnable",

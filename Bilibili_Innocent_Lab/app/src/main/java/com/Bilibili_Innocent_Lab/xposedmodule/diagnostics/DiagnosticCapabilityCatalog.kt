@@ -21,8 +21,12 @@ internal object DiagnosticCapabilityCatalog {
      * 客户端是按 "比我已知的版本更新" 做增量的，
      * VERSION 涨了却没有任何条目标在新版本上，增量就是空集（有测试钉住）。
      */
-    const val VERSION = 52
+    const val VERSION = 53
     val definitions = listOf(
+        DiagnosticCapabilityDefinition("vip_auto_claim_experience", "vip_auto_claim", R.string.vip_auto_claim_experience,
+            setOf("vip.auto_claim.experience.enabled"), introducedCatalogVersion = 53),
+        DiagnosticCapabilityDefinition("vip_auto_claim_bcoin", "vip_auto_claim", R.string.vip_auto_claim_bcoin,
+            setOf("vip.auto_claim.bcoin.enabled"), introducedCatalogVersion = 53),
         DiagnosticCapabilityDefinition("feed_auto_refresh_guard", "feed_auto_refresh_guard", R.string.home_feed_prevent_auto_refresh,
             setOf("home.feed.prevent_auto_refresh"), introducedCatalogVersion = 52),
         DiagnosticCapabilityDefinition("video_related_ugc_only", "video_relate_filter", R.string.video_relate_ugc_only,
@@ -427,7 +431,9 @@ internal object DiagnosticCapabilityCatalog {
         "block_component_library_download",
         "free_copy_comment_enabled",
         "free_copy_description_enabled",
-        "free_copy_title_enabled"
+        "free_copy_title_enabled",
+        "vip_auto_claim_experience",
+        "vip_auto_claim_bcoin"
     ) + PlayerLandscapeElement.entries.map { it.capabilityId }
     fun explicitRuntimeSupport(id: String): Int = when {
         id in verifiedRuntimeIds -> 2
