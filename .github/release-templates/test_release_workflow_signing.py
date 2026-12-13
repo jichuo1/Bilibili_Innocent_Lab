@@ -161,7 +161,9 @@ class ReleaseWorkflowSigningTest(unittest.TestCase):
 
         lint = constants("android-lint.yml")
         self.assertEqual(5, len(lint))
-        for name in ("canary-build.yml", "alpha-release.yml", "stable-release.yml", "advanced-verify.yml"):
+        self.assertIn("-XX:+UseCompactObjectHeaders", lint["CI_GRADLE_JVMARGS"])
+        self.assertIn("-XX:+UseCompactObjectHeaders", lint["JDK_JAVA_OPTIONS"])
+        for name in ("canary-build.yml", "alpha-release.yml", "stable-release.yml", "advanced-verify.yml", "embedded-build.yml", "build-media-plugins.yml"):
             with self.subTest(workflow=name):
                 own = constants(name)
                 self.assertTrue(own)

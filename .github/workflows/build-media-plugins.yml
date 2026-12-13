@@ -63,8 +63,8 @@ env:
   CI_BUILD_TOOLS: '37.0.0'
   CI_NDK_VERSION: '30.0.16248370'
   CI_CMAKE_VERSION: '4.1.2'
-  CI_GRADLE_JVMARGS: '-Xmx6144m -Dfile.encoding=UTF-8'
-  JDK_JAVA_OPTIONS: '-XX:MaxMetaspaceSize=1024m -XX:ReservedCodeCacheSize=512m -XX:+UseCodeCacheFlushing'
+  CI_GRADLE_JVMARGS: '-Xmx6144m -XX:+UseCompactObjectHeaders -Dfile.encoding=UTF-8'
+  JDK_JAVA_OPTIONS: '-XX:+UseCompactObjectHeaders -XX:MaxMetaspaceSize=1024m -XX:ReservedCodeCacheSize=512m -XX:+UseCodeCacheFlushing'
 
 jobs:
   build:

@@ -122,12 +122,16 @@ goto exitWithErrorLevel
 
 :execute
 @rem Setup the command line
-
-
+@rem Enable JDK 25 Compact Object Headers (JEP 519) on the launcher when running JDK 25+
+@rem so --no-daemon matches -Dorg.gradle.jvmargs and stays in-process; older JDK 17..24
+@rem launchers remain portable while the forked JDK 25 Daemon still receives the flag.
+set "BIL_COH_FLAG="
+"%JAVA_EXE%" -XX:+UseCompactObjectHeaders -version >NUL 2>&1
+if %ERRORLEVEL% equ 0 set "BIL_COH_FLAG=-XX:+UseCompactObjectHeaders"
 
 @rem Execute gradlew
 @rem Keep short TEMP/TMP inherited by Gradle and its workers until Java exits.
-"%JAVA_EXE%" %DEFAULT_JVM_OPTS% %JAVA_OPTS% %GRADLE_OPTS% "-Dorg.gradle.appname=%APP_BASE_NAME%" "-Dorg.gradle.jvmargs=-Xmx%BIL_GRADLE_HEAP% %BIL_JVM_TUNING% -Dfile.encoding=UTF-8" -jar "%APP_HOME%\gradle\wrapper\gradle-wrapper.jar" %*
+"%JAVA_EXE%" %DEFAULT_JVM_OPTS% %BIL_COH_FLAG% %JAVA_OPTS% %GRADLE_OPTS% "-Dorg.gradle.appname=%APP_BASE_NAME%" "-Dorg.gradle.jvmargs=-Xmx%BIL_GRADLE_HEAP% -XX:+UseCompactObjectHeaders %BIL_JVM_TUNING% -Dfile.encoding=UTF-8" -jar "%APP_HOME%\gradle\wrapper\gradle-wrapper.jar" %*
 endlocal & "%COMSPEC%" /c exit %ERRORLEVEL%
 goto exitWithErrorLevel
 

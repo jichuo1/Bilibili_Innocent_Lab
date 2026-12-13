@@ -25,4 +25,8 @@ subprojects {
         // 主线已移除 KavaRef；保留排除，防止其经传递依赖回流。
         exclude(group = "com.highcapable.kavaref")
     }
+    tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+        // 工具链与 CI 已锁定 JDK 25，为全部 JVM 单测进程启用 JEP 519 Compact Object Headers。
+        jvmArgs("-XX:+UseCompactObjectHeaders")
+    }
 }
