@@ -34,10 +34,10 @@ class CommentClassifierFormatDetectionTest {
             File(v30, "manifest.json").writeText("""{"version":"v3.0.0"}""")
             assertEquals(CommentModelFormat.CAC_V25_MGVZ12, UnifiedCommentOrtClassifier.detectFormat(v30))
 
-            // Plugin manifest metadata bumped to 1.1.1 (versionCode = 4).
+            // Plugin manifest metadata bumped to 1.1.2 (versionCode = 5).
             val entryManifest = CommentClassifierPluginEntry().manifest
-            assertEquals(4, entryManifest.versionCode)
-            assertEquals("1.1.1", entryManifest.versionName)
+            assertEquals(5, entryManifest.versionCode)
+            assertEquals("1.1.2", entryManifest.versionName)
 
             val v03 = File(root, "v03").apply { mkdirs() }
             File(v03, "prelude.onnx").writeBytes(byteArrayOf(1))

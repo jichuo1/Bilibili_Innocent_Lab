@@ -558,8 +558,8 @@ abstract class ValidateAudioOrtBilpTask : DefaultTask() {
 
 val packageBilp = tasks.register<PackageAudioOrtBilpTask>("packageBilp") {
     sdkDirectoryPath.set(androidComponents.sdkComponents.sdkDirectory.map { it.asFile.absolutePath })
-    pluginVersionCode.set(providers.gradleProperty("bilp.versionCode").map { it.toInt() }.orElse(1))
-    pluginVersionName.set(providers.gradleProperty("bilp.versionName").orElse("1.0.0"))
+    pluginVersionCode.set(providers.gradleProperty("bilp.versionCode").map { it.toInt() }.orElse(3))
+    pluginVersionName.set(providers.gradleProperty("bilp.versionName").orElse("1.0.2"))
     val releaseCompile = configurations.named("releaseCompileClasspath")
     val releaseRuntime = configurations.named("releaseRuntimeClasspath")
     ortAarFiles.from(

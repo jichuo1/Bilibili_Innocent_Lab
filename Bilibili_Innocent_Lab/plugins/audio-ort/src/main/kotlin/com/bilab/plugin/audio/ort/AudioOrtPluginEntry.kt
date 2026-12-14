@@ -16,8 +16,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 class AudioOrtPluginEntry : BilPlugin {
     override val manifest: PluginManifest = PluginManifest(
         id = "com.bilab.plugin.audio.ort",
-        versionCode = 1,
-        versionName = "1.0.0",
+        versionCode = 3,
+        versionName = "1.0.2",
         displayName = "GTCRN ONNX Runtime Audio Enhancer",
         tier = PluginTier.SIGNED_CODE,
         permissions = setOf(
