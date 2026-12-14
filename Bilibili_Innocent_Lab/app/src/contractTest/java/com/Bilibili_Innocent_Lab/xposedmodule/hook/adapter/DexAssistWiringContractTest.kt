@@ -29,9 +29,13 @@ class DexAssistWiringContractTest {
             assertFalse("quickLocate must not contain $forbidden", quickLocate.contains(forbidden))
         }
 
-        // BrandSplashDecoder
-        assertTrue(adapter.contains("if (brandPlanned) add(BrandSplashDecoderAdapter.query)"))
-        assertTrue(adapter.contains("BrandSplashDecoderAdapter.locate(loader, dexAssist, brandSplashCustomEnabled, previousBrand, brandPlanned)"))
+        // BrandSplashDecoder (统一由 DexFeatureRegistry 驱动规划、定位与合并)
+        assertTrue(adapt.contains("val dexPlanBundle = DexFeatureRegistry.planAll(adaptCtx)"))
+        assertTrue(adapt.contains("addAll(dexPlanBundle.queries)"))
+        assertTrue(adapt.contains("DexFeatureRegistry.executeAll(adaptCtx, dexAssist, dexPlanBundle, draft, dexDiagnostics)"))
+        assertTrue(registry.contains("BrandSplashDecoderAdapter.query"))
+        assertTrue(registry.contains("BrandSplashDecoderAdapter::needsQuery"))
+        assertTrue(registry.contains("BrandSplashDecoderAdapter::locate"))
         val decoderQuery = queries.after("DexAssistQuery.BRAND_SPLASH_DECODER ->")
             .before("DexAssistQuery.PLAYER_POPUP_FREE_DATA_GUIDE ->")
         for (mark in listOf("BrandSplashDecoderAdapter.INFO", "BrandSplashDecoderAdapter.MARK", "getThumbHash", "decodeFile", "Modifier.STATIC")) {
@@ -42,12 +46,13 @@ class DexAssistWiringContractTest {
         assertFalse(SourceContract.read("hook/feature/BrandSplashBitmapDecoder.kt").contains("DexRefHookBridge"))
 
         // FollowFeed
-        assertTrue(adapter.contains("if (followPlanned) addAll(FollowFeedAdapter.queries)"))
+        assertTrue(registry.contains("FollowFeedAdapter.queries"))
         assertTrue(FollowFeedAdapter.queries == setOf(
             com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex.DexAssistQuery.FOLLOW_FEED_STYLE,
             com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex.DexAssistQuery.FOLLOW_FEED_DECORATION_CONSTRUCTORS
         ))
-        assertTrue(adapter.contains("FollowFeedAdapter.locate(loader, dexAssist, followFeedStyleEnabled, previousFollow, followPlanned)"))
+        assertTrue(registry.contains("FollowFeedAdapter::needsQuery"))
+        assertTrue(registry.contains("FollowFeedAdapter::locate"))
         val followQuery = queries.after("DexAssistQuery.FOLLOW_FEED_STYLE ->")
             .before("DexAssistQuery.BRAND_SPLASH_DECODER ->")
         for (mark in listOf("getItemOffsets", "FollowFeedAdapter.DECORATION_SOURCE", "FollowFeedAdapter.OFFSETS_MARK", "RecyclerView")) {
@@ -62,11 +67,12 @@ class DexAssistWiringContractTest {
         assertTrue(registry.contains("BrandSplashKntrAdapter.DIAGNOSTIC"))
         assertTrue(registry.contains("CloudKeyFreezeAdapter.DIAGNOSTIC"))
         assertTrue(mergeRuntimeWithCached.contains("AdaptAssistGate.ID_PREFIX"))
+        assertTrue(mergeRuntimeWithCached.contains("DexFeatureRegistry.mergeAll(runtime, cached, draft)"))
         assertTrue(adapter.contains("DEX_ASSIST_BLOCK_UPDATE_ID = AdaptAssistGate.BLOCK_UPDATE_ID"))
-        assertTrue(adapt.contains("BrandSplashKntrAdapter.needsQuery("))
-        assertTrue(adapt.contains("CloudKeyFreezeAdapter.needsQuery("))
-        assertTrue(adapt.contains("if (brandKntrPlanned) add(BrandSplashKntrAdapter.query)"))
-        assertTrue(adapt.contains("if (cloudKeyContractPlanned) add(CloudKeyFreezeAdapter.query)"))
+        assertTrue(registry.contains("BrandSplashKntrAdapter::needsQuery"))
+        assertTrue(registry.contains("CloudKeyFreezeAdapter::needsQuery"))
+        assertTrue(registry.contains("BrandSplashKntrAdapter.query"))
+        assertTrue(registry.contains("CloudKeyFreezeAdapter.query"))
         assertTrue(adapt.contains("DexAssistAttemptGuard("))
         for (installer in listOf(
             "hook/feature/BrandSplashCustomFeatureInstaller.kt",
@@ -90,12 +96,12 @@ class DexAssistWiringContractTest {
         }
 
         // SystemEnvironment
-        assertTrue(adapt.contains("SystemEnvironmentAdapter.planned("))
-        assertTrue(adapt.contains("systemEnvPlanned.forEach { add(it.query) }"))
-        assertTrue(adapt.contains("SystemEnvironmentAdapter.locate("))
-        assertTrue(adapt.contains("SystemEnvironmentAdapter.conclusive("))
-        assertTrue(adapt.contains("\"feature-disabled:cached-attempt-preserved\""))
-        assertTrue(mergeRuntimeWithCached.contains("SystemEnvironmentAdapter.merge("))
+        assertTrue(registry.contains("SystemEnvironmentAdapter.planned("))
+        assertTrue(registry.contains("planned.forEach { out.add(it.query) }"))
+        assertTrue(registry.contains("SystemEnvironmentAdapter.locate("))
+        assertTrue(registry.contains("SystemEnvironmentAdapter.conclusive("))
+        assertTrue(registry.contains("\"feature-disabled:cached-attempt-preserved\""))
+        assertTrue(registry.contains("SystemEnvironmentAdapter::merge"))
         val rootQuery = queries.after("DexAssistQuery.SYSTEM_ENV_ROOT_RESULT ->")
             .before("DexAssistQuery.SYSTEM_ENV_HOOK_RESULT ->")
         assertTrue(rootQuery.contains("SystemEnvironmentAdapter.ENV_PARAM_SET"))
@@ -132,8 +138,8 @@ class DexAssistWiringContractTest {
         assertTrue(modeledKeys.contains("HookEntry.PREF_PREDICTIVE_BACK_ENABLED"))
 
         // WeChatShare
-        assertTrue(adapt.contains("if (weChatSharePlanned) addAll(WeChatShareCompatAccess.queries)"))
-        assertTrue(adapt.contains("WeChatShareCompatAccess.refreshCache(weChatShareEnabled,"))
+        assertTrue(registry.contains("WeChatShareCompatAccess.queries"))
+        assertTrue(registry.contains("WeChatShareCompatAccess.refreshCache("))
         val weChatInstaller = SourceContract.read("hook/feature/WeChatShareCompatFeatureInstaller.kt")
         assertFalse(weChatInstaller.contains("DexRefHookBridge"))
         assertFalse(weChatInstaller.contains("DexAssistSession("))
@@ -159,10 +165,10 @@ class DexAssistWiringContractTest {
         }
 
         // CommentClassic
-        assertTrue(adapt.contains("if (commentClassicStyleEnabled) CommentClassicStyleLocator.missing(loader)"))
-        assertTrue(adapt.contains("classicMissing.forEach { add(it.query) }"))
+        assertTrue(registry.contains("CommentClassicStyleLocator.missing(ctx.loader)"))
+        assertTrue(registry.contains("missing.forEach { out.add(it.query) }"))
         assertTrue(adapt.contains("DexAssistAttemptGuard("))
-        assertTrue(mergeRuntimeWithCached.contains("CommentClassicStyleLocator.merge(runtime.commentClassicStyle, cached.commentClassicStyle)"))
+        assertTrue(registry.contains("CommentClassicStyleLocator::merge"))
         val classicInstaller = SourceContract.read("hook/feature/CommentClassicStyleFeatureInstaller.kt")
         assertFalse(classicInstaller.contains("DexRefHookBridge"))
         assertFalse(classicInstaller.contains("DexAssistSession("))
@@ -187,8 +193,8 @@ class DexAssistWiringContractTest {
         assertTrue(defaultWordsQuery.contains("paramCount(5)"))
         assertTrue(defaultWordsQuery.contains("addInvoke"))
         assertTrue(defaultWordsQuery.contains("KotlinDefaultWordsLocator.DESCRIPTOR_GETTER"))
-        assertTrue(adapt.contains("if (defaultWordsNeedsAssist) add(DexAssistQuery.SEARCH_DEFAULT_WORDS_KOTLIN)"))
-        assertTrue(adapt.contains("if (defaultWordsNeedsAssist) locateKotlinDefaultWordsByDex(dexAssist)"))
+        assertTrue(registry.contains("if (needs) out.add(DexAssistQuery.SEARCH_DEFAULT_WORDS_KOTLIN)"))
+        assertTrue(registry.contains("if (needs) VersionAdapter.locateKotlinDefaultWordsByDex(dexAssist)"))
         val hookEnsure = hook.after("VersionAdapter.ensureAdapted(").before("}.onFailure")
         assertTrue(hookEnsure.contains("kotlinDefaultWordsEnabled = prefs.getBoolean(FeaturePreferences.HIDE_HOME_SEARCH_DEFAULT_WORD, false)"))
         val refreshFn = VersionAdapterSource.functions(ensureAdapted, "requiresFeatureRefresh").single()
@@ -207,18 +213,17 @@ class DexAssistWiringContractTest {
         assertTrue(topBarInstaller.contains("resolvedEntry = points?.kotlinDefaultWords"))
 
         // PlayerPopup
-        assertTrue(adapt.contains("if (playerPopupPromotionEnabled) PlayerPopupPromotionAdapter.missing(loader)"))
-        assertTrue(adapt.contains("popupPlanned.forEach { add(it.query) }"))
-        assertTrue(adapt.contains("PlayerPopupPromotionAdapter.planned(loader, previousPopup, previouslyMissingPopup, playerPopupPromotionEnabled)"))
-        assertTrue(adapt.contains("PlayerPopupPromotionAdapter.locate(loader, dexAssist, true, previousPopup, popupPlanned)"))
-        assertTrue(mergeRuntimeWithCached.contains("PlayerPopupPromotionAdapter.merge(runtime.playerPopupPromotion, cached.playerPopupPromotion)"))
-        val popupRefresh = registry.after("private val playerPopupPromotionAdapter =").before("private val commentClassicStyleAdapter =")
-        assertTrue(popupRefresh.contains("!value.isDiagnosticAttemptedInCache(family.diagnostic)"))
+        val popupBlock = registry.after("private val playerPopupPromotionAdapter =").before("private val commentClassicStyleAdapter =")
+        assertTrue(popupBlock.contains("PlayerPopupPromotionAdapter.missing(ctx.loader)"))
+        assertTrue(popupBlock.contains("planned.forEach { out.add(it.query) }"))
+        assertTrue(popupBlock.contains("PlayerPopupPromotionAdapter.planned(ctx.loader, ctx.previous?.playerPopupPromotion, prevMissing, en)"))
+        assertTrue(popupBlock.contains("PlayerPopupPromotionAdapter.locate(ctx.loader, dexAssist, true, prev, popupPlanned)"))
+        assertTrue(popupBlock.contains("PlayerPopupPromotionAdapter::merge"))
+        assertTrue(popupBlock.contains("!value.isDiagnosticAttemptedInCache(family.diagnostic)"))
         val inheritance = adapter.after("val usable = startup.usableCache(highCandidateExists)").before("val cached = usable?.takeUnless")
         assertTrue(inheritance.contains("val popupHistory = rawPopupHistory?.let"))
         assertTrue(inheritance.contains("AdaptDomainCatalog.staleDomains("))
-        assertTrue(inheritance.contains("previousPopup = history?.playerPopupPromotion"))
-        assertTrue(inheritance.contains("val historyDiagnosticsById = history?.diagnosticsById.orEmpty()"))
+        assertTrue(registry.contains("previous?.diagnosticsById.orEmpty()"))
         val popupInstaller = SourceContract.read("hook/feature/PlayerPopupPromotionFeatureInstaller.kt")
         assertFalse(popupInstaller.contains("DexRefHookBridge"))
         assertFalse(popupInstaller.contains("DexAssistSession("))
@@ -230,16 +235,14 @@ class DexAssistWiringContractTest {
         val popupLocator = SourceContract.read("hook/adapter/PlayerPopupPromotionAdapter.kt")
         val assisted = popupLocator.after("fun assisted(family: Family)").before("return PlayerPopupPromotionPoints(direct.freeDataGuide")
         assertTrue(assisted.before("session?.result(family.query)").contains("if (!enabled || family !in planned) return null"))
-        val diagnostics = adapter.after("val popupDiagnostics =").before("val classicUnresolved =")
-        assertTrue(diagnostics.contains("cached-attempt-preserved"))
-        assertTrue(diagnostics.contains("feature-disabled:cached-attempt-preserved"))
-        assertTrue(diagnostics.contains("playerPopupPromotionEnabled || family in previouslyMissingPopup"))
-        assertTrue(diagnostics.before("dexAssist.result(family.query)").contains("family in previouslyMissingPopup && family in popupUnresolved && family !in popupPlanned"))
+        assertTrue(popupBlock.contains("cached-attempt-preserved"))
+        assertTrue(popupBlock.contains("feature-disabled:cached-attempt-preserved"))
+        assertTrue(popupBlock.contains("en || family in prevMissing"))
+        assertTrue(popupBlock.before("dexAssist.result(family.query)").contains("family in prevMissing && family in unresolved && family !in popupPlanned"))
         val locatorEntry = popupLocator.after("fun locate(").before("val direct = direct(loader)")
         assertTrue(locatorEntry.contains("if (!enabled) return cached ?: PlayerPopupPromotionPoints()"))
-        val disabledCarry = adapter.after("val popup = if (playerPopupPromotionEnabled)").before("val popupDiagnostics =")
-        assertTrue(disabledCarry.contains("else previousPopup"))
-        assertTrue(disabledCarry.contains("if (playerPopupPromotionEnabled && popup != null)"))
+        assertTrue(popupBlock.contains("else prev"))
+        assertTrue(popupBlock.contains("if (en && popup != null)"))
 
         val guide = queries.after("DexAssistQuery.PLAYER_POPUP_FREE_DATA_GUIDE ->").before("DexAssistQuery.PLAYER_POPUP_ADVERT_FLOAT ->")
         assertTrue(guide.contains("PlayerPopupPromotionAdapter.GUIDE_FLOW_MARK"))
@@ -262,9 +265,9 @@ class DexAssistWiringContractTest {
         assertTrue(engine.contains("PlayerPopupPromotionAdapter.verifiedAdvertFloat(method)"))
 
         // PlayerSpeedCalculator & PlayerSpeedSession
-        assertTrue(adapt.contains("if (speedCalculatorPlanned) addAll(PlayerSpeedLocator.calculatorQueries)"))
-        assertTrue(adapt.contains("if (speedSessionPlanned) addAll(PlayerSpeedSessionLocator.queries)"))
-        assertTrue(adapt.contains("PlayerSpeedSessionLocator.refreshCache(playerSpeedSessionEnabled,"))
+        assertTrue(registry.contains("PlayerSpeedLocator.calculatorQueries"))
+        assertTrue(registry.contains("PlayerSpeedSessionLocator.queries"))
+        assertTrue(registry.contains("PlayerSpeedSessionLocator.refreshCache("))
         val speedInstaller = SourceContract.read("hook/feature/PlayerSpeedFeatureInstaller.kt")
         assertFalse(speedInstaller.contains("DexRefHookBridge"))
         assertFalse(speedInstaller.contains("DexAssistSession("))
@@ -276,8 +279,8 @@ class DexAssistWiringContractTest {
         assertTrue(hook.contains("playerSpeedSessionEnabled = com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerSpeedConfig.multiplier("))
 
         // Sponsor
-        assertTrue(adapt.contains("if (sponsorNeedsAssist) addAll(SponsorPlayerLocator.queries)"))
-        assertTrue(adapt.contains("sponsorBlockEnabled && SponsorPlayerLocator.needsQuery"))
+        assertTrue(registry.contains("if (needs) out.addAll(SponsorPlayerLocator.queries)"))
+        assertTrue(registry.contains("en && SponsorPlayerLocator.needsQuery("))
         val sponsorInstaller = SourceContract.read("hook/feature/SponsorBlockFeatureInstaller.kt")
         assertFalse(sponsorInstaller.contains("DexRefHookBridge"))
         assertFalse(sponsorInstaller.contains("DexAssistSession("))
@@ -303,17 +306,17 @@ class DexAssistWiringContractTest {
         assertTrue(registry.contains("KmpGrpcWireAdapter.DIAGNOSTIC"))
         assertTrue(registry.contains("PrivacyChannelAdapter.DIAGNOSTIC_IGNET"))
         assertTrue(registry.contains("PrivacyChannelAdapter.DIAGNOSTIC_KNEURON"))
-        assertTrue(mergeRuntimeWithCached.contains("CommentComposeMenuAdapter.merge("))
+        assertTrue(registry.contains("CommentComposeMenuAdapter::merge"))
         assertTrue(mergeRuntimeWithCached.contains("id in retainedQuickLocateIds"))
 
-        assertTrue(adapt.contains("CommentComposeMenuAdapter.needsQuery("))
-        assertTrue(adapt.contains("KmpGrpcWireAdapter.needsQuery("))
-        assertTrue(adapt.contains("if (composeMenuPlanned) add(CommentComposeMenuAdapter.query)"))
-        assertTrue(adapt.contains("if (kmpGrpcWirePlanned) add(KmpGrpcWireAdapter.query)"))
-        assertTrue(adapt.contains("PrivacyChannelAdapter.needsIgnetQuery("))
-        assertTrue(adapt.contains("PrivacyChannelAdapter.needsKNeuronQuery("))
-        assertTrue(adapt.contains("if (privacyIgnetPlanned) add(PrivacyChannelAdapter.queryIgnet)"))
-        assertTrue(adapt.contains("if (privacyKNeuronPlanned) add(PrivacyChannelAdapter.queryKNeuron)"))
+        assertTrue(registry.contains("CommentComposeMenuAdapter.needsQuery("))
+        assertTrue(registry.contains("KmpGrpcWireAdapter::needsQuery"))
+        assertTrue(registry.contains("CommentComposeMenuAdapter.query"))
+        assertTrue(registry.contains("KmpGrpcWireAdapter.query"))
+        assertTrue(registry.contains("PrivacyChannelAdapter::needsIgnetQuery"))
+        assertTrue(registry.contains("PrivacyChannelAdapter::needsKNeuronQuery"))
+        assertTrue(registry.contains("PrivacyChannelAdapter.queryIgnet"))
+        assertTrue(registry.contains("PrivacyChannelAdapter.queryKNeuron"))
 
         for (installer in listOf(
             "hook/feature/CommentTopologyFeatureInstaller.kt",
@@ -453,64 +456,55 @@ class DexAssistWiringContractTest {
             "DetailRelateGameAdapter.DIAGNOSTIC",
             "LegacyStoryDanmakuAdapter.DIAGNOSTIC",
             "PlayerSpeedLocator.THESEUS2_LONG_PRESS_DIAGNOSTIC",
-            "AiPlaylistDirectorAdapter.needsQuery(",
+            "AiPlaylistDirectorAdapter::needsQuery",
             "FollowUpRecommendAdapter.needsQuery(",
-            "DetailRelateGameAdapter.needsQuery(",
-            "LegacyStoryDanmakuAdapter.needsQuery(",
+            "DetailRelateGameAdapter::needsQuery",
+            "LegacyStoryDanmakuAdapter::needsQuery",
             "PlayerSpeedLocator.theseus2LongPressNeedsQuery("
         )) {
             assertTrue("DexFeatureAdapter must register $token", registry.contains(token))
         }
+        assertTrue(mergeRuntimeWithCached.contains("DexFeatureRegistry.mergeAll(runtime, cached, draft)"))
+        assertTrue(mergeRuntimeWithCached.contains("mergeCommentPurify("))
+        assertTrue(mergeRuntimeWithCached.contains("apiEntry = runtime.pause.apiEntry ?: cached.pause.apiEntry"))
         for (token in listOf(
-            "detailSpecialTagMapper",
-            "commentReplyButtonOwners",
-            "homeRecommendEarlyLoadListener",
-            "mergeCommentPurify(",
-            "brandSplashKntrExit",
-            "brandSplashKntrPage",
-            "apiEntry = runtime.pause.apiEntry ?: cached.pause.apiEntry",
-            "aiPlaylistDirector",
-            "followUpRecommendBodies",
-            "detailRelateGameComponent",
-            "legacyStoryDanmakuBind",
-            "playerSpeedTheseus2LongPress"
-        )) {
-            assertTrue("mergeRuntimeWithCached must preserve $token", mergeRuntimeWithCached.contains(token))
-        }
-
-        for (token in listOf(
+            "AdaptResult::detailSpecialTagMapper",
+            "AdaptResult::commentReplyButtonOwners",
+            "AdaptResult::homeRecommendEarlyLoadListener",
+            "AdaptResult::brandSplashKntrExit",
+            "AdaptResult::brandSplashKntrPage",
+            "AdaptResult::aiPlaylistDirector",
+            "AdaptResult::followUpRecommendBodies",
+            "AdaptResult::detailRelateGameComponent",
+            "AdaptResult::legacyStoryDanmakuBind",
+            "AdaptResult::playerSpeedTheseus2LongPress",
             "NormalQualityLocator.needsQuery(",
-            "DetailSpecialTagAdapter.needsQuery(",
+            "DetailSpecialTagAdapter::needsQuery",
             "CommentReplyButtonAdapter.needsQuery(",
-            "if (normalAutoSwitchPlanned) add(NormalQualityLocator.query)",
-            "if (detailSpecialTagPlanned) add(DetailSpecialTagAdapter.query)",
-            "if (commentReplyButtonPlanned) add(CommentReplyButtonAdapter.query)",
-            "HomeRecommendEarlyLoadAdapter.needsQuery(",
+            "NormalQualityLocator.query",
+            "DetailSpecialTagAdapter.query",
+            "CommentReplyButtonAdapter.query",
+            "HomeRecommendEarlyLoadAdapter::needsQuery",
             "HomeRecommendEarlyLoadAdapter.query",
-            "BrandSplashKntrAdapter.needsExitQuery(",
-            "BrandSplashKntrAdapter.needsPageQuery(",
+            "BrandSplashKntrAdapter::needsExitQuery",
+            "BrandSplashKntrAdapter::needsPageQuery",
             "CommentQuickReplyAdapter.needsQuery(",
             "PausedAdDexAdapter.needsCountdownQuery(",
             "PausedAdDexAdapter.needsRequestApiQuery(",
             "HomeTabResourceAdapter.needsQuery(",
-            "if (brandKntrExitPlanned) add(BrandSplashKntrAdapter.queryExit)",
-            "if (brandKntrPagePlanned) add(BrandSplashKntrAdapter.queryPage)",
-            "if (commentQuickReplyPlanned) add(CommentQuickReplyAdapter.query)",
-            "if (pausedCountdownPlanned) add(PausedAdDexAdapter.queryCountdown)",
-            "if (pausedRequestApiPlanned) add(PausedAdDexAdapter.queryRequestApi)",
-            "if (homeTabResourcePlanned) add(HomeTabResourceAdapter.query)",
-            "AiPlaylistDirectorAdapter.needsQuery(",
-            "FollowUpRecommendAdapter.needsQuery(",
-            "DetailRelateGameAdapter.needsQuery(",
-            "LegacyStoryDanmakuAdapter.needsQuery(",
-            "PlayerSpeedLocator.theseus2LongPressNeedsQuery(",
-            "if (aiPlaylistDirectorPlanned) add(AiPlaylistDirectorAdapter.query)",
-            "if (followUpPlanned) add(FollowUpRecommendAdapter.query)",
-            "if (detailRelateGamePlanned) add(DetailRelateGameAdapter.query)",
-            "if (legacyStoryDanmakuPlanned) add(LegacyStoryDanmakuAdapter.query)",
-            "if (theseus2LongPressPlanned) addAll(PlayerSpeedLocator.theseus2LongPressQueries)"
+            "BrandSplashKntrAdapter.queryExit",
+            "BrandSplashKntrAdapter.queryPage",
+            "CommentQuickReplyAdapter.query",
+            "PausedAdDexAdapter.queryCountdown",
+            "PausedAdDexAdapter.queryRequestApi",
+            "HomeTabResourceAdapter.query",
+            "AiPlaylistDirectorAdapter.query",
+            "FollowUpRecommendAdapter.query",
+            "DetailRelateGameAdapter.query",
+            "LegacyStoryDanmakuAdapter.query",
+            "PlayerSpeedLocator.theseus2LongPressQueries"
         )) {
-            assertTrue("adapt must wire $token", adapt.contains(token))
+            assertTrue("DexFeatureRegistry must wire $token", registry.contains(token))
         }
 
         val fallback = queries.after("private fun fallbackRules(query: DexAssistQuery)").before("private fun composeMenuRules(")
@@ -603,7 +597,7 @@ class DexAssistWiringContractTest {
     private companion object {
         val adapter: String by lazy { VersionAdapterSource.versionAdapter() }
         val quickLocate: String by lazy { adapter.after("fun quickLocate(").before("private fun adapt(") }
-        val adapt: String by lazy { VersionAdapterSource.function("adapt") { it.contains("previousPopup:") } }
+        val adapt: String by lazy { VersionAdapterSource.function("adapt") { it.contains("DexFeatureRegistry.planAll(") } }
         val mergeRuntimeWithCached: String by lazy {
             VersionAdapterSource.function("mergeRuntimeWithCached") { it.contains("retainedQuickLocateIds") }
         }

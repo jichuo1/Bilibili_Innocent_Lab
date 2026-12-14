@@ -146,10 +146,13 @@ class AdaptPlanAndLifecycleContractTest {
         }
 
         val diagnostics = adapter.after("internal fun buildDiagnostics(").before("fun locateMineEntry(")
-        // 候选类探测必须是惰性的：计划外的家族不能被探测。
-        assertFalse(Regex("""\n        val \w+CandidateExists = """).containsMatchIn(diagnostics))
-        assertTrue(Regex("""\n        val \w+CandidateExists by lazy""").findAll(diagnostics).count() >= 30)
+        // 候选类探测必须是惰性的：计划外与已命中的家族均不得探测候选类。
+        assertFalse(Regex("""\n\s+val \w+CandidateExists\s*=""").containsMatchIn(diagnostics))
+        assertTrue(diagnostics.contains("candidateProbe: () -> Boolean"))
         assertTrue(diagnostics.contains("if (plan.needs(family)) {"))
+        assertTrue(diagnostics.contains("found -> AdaptState.FOUND"))
+        assertTrue(diagnostics.contains("candidateProbe() -> AdaptState.MISSING"))
+        assertTrue(Regex("""\bitem\(PointFamily\.\w+,""").findAll(diagnostics).count() >= 37)
         assertTrue(diagnostics.contains("AdaptDiagnostic(id, AdaptState.NOT_APPLICABLE, PLAN_NOT_REQUESTED)"))
         assertTrue(VersionAdapterSource.file("locators/LocatorReflectUtils").contains("fun Method.toHookPoint()"))
     }
@@ -262,7 +265,7 @@ class AdaptPlanAndLifecycleContractTest {
 
     @Test
     fun `assist gate controls dex queries, skipped cache carry-over, and supplemental refresh`() {
-        val planned = adapt.after("planned = buildSet {").before("classicMissing.forEach")
+        val planned = adapt.after("planned = buildSet {").before("addAll(dexPlanBundle.queries)")
         assertTrue(planned.contains("if (blockUpdatePlanned) add(DexAssistQuery.BLOCK_UPDATE)"))
         assertTrue(planned.contains("if (playerQualityPlanned) add(DexAssistQuery.PLAYER_DEFAULT_QUALITY)"))
         assertTrue(planned.contains("if (topologyPlanned) add(DexAssistQuery.COMMENT_REPLY_MAPPER)"))
@@ -302,10 +305,9 @@ class AdaptPlanAndLifecycleContractTest {
         assertTrue(chromeAdapter.contains("val attempted = HomeChromeAdapter.families.keys.filterTo(linkedSetOf())"))
         assertTrue(chromeAdapter.contains("value.isDiagnosticAttemptedInCache(HomeChromeAdapter.diagnostic(query))"))
         assertTrue(registryFile.contains("private val homeChromeSemanticsAdapter ="))
-        val ensureHistory = ensureAdapted.after("val historyDiagnosticsById =").before("return adapt(")
-        assertTrue(ensureHistory.contains("AdaptAssistGate::isConclusiveMissing"))
-        assertTrue(adapt.contains("semanticsPlanned && dexAssist == null -> \"no-dex-source\""))
-        assertTrue(adapt.contains("query in chromePlanned && dexAssist == null -> \"no-dex-source\""))
+        assertTrue(adapt.contains("attemptedPredicate = AdaptAssistGate::isConclusiveMissing"))
+        assertTrue(registryFile.contains("planned && dexAssist == null -> \"no-dex-source\""))
+        assertTrue(registryFile.contains("query in planned && dexAssist == null -> \"no-dex-source\""))
         assertTrue(adapter.contains("val cached = usable?.takeUnless { refreshRequested || coverageMissing.isNotEmpty() || staleDomains.isNotEmpty() }"))
         // 功能关闭时 internal 判定在求值直接定位前就短路。
         val gate = SourceContract.read("hook/adapter/AdaptAssistGate.kt")
@@ -445,7 +447,7 @@ class AdaptPlanAndLifecycleContractTest {
     private companion object {
         val adapter: String by lazy { VersionAdapterSource.versionAdapter() }
         val entry: String by lazy { HookEntrySource.hookEntry() }
-        val adapt: String by lazy { VersionAdapterSource.function("adapt") { it.contains("previousPopup:") } }
+        val adapt: String by lazy { VersionAdapterSource.function("adapt") { it.contains("DexFeatureRegistry.planAll(") } }
         val ensureAdapted: String by lazy {
             VersionAdapterSource.function("ensureAdapted") { it.contains("startupCache: StartupCacheSnapshot") }
         }
