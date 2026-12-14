@@ -470,6 +470,8 @@ class DanmakuWireTest {
         assertEquals(0, flatFromScan[2 + 4])
         assertEquals(0, flatFromScan[2 + 5 + 3])
         assertEquals(0, flatFromScan[2 + 5 + 4])
-        assertEquals(scan, DanmakuWire.fromFlattened(flatFromScan))
+        val roundtrip = DanmakuWire.fromFlattened(flatFromScan)!!
+        assertEquals(scan.elems, roundtrip.elems)
+        assertEquals(scan.srcKinds, roundtrip.srcKinds)
     }
 }
