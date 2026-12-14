@@ -1,10 +1,13 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.freecopy
 
+import android.content.Context
+import android.database.ContentObserver
 import android.provider.Settings
 import android.view.View
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.CommentComposeViewAccess
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FeatureInstallResult
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HookEnvironment
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isStatic
 import java.lang.reflect.Constructor
@@ -66,8 +69,50 @@ internal object CommentComposeSubPageAnimBridge {
     )
 
     private val installed = AtomicBoolean(false)
+    private val animatorScaleObserverRegistered = AtomicBoolean(false)
+    @Volatile
+    private var cachedAnimatorScale: Float = Float.NaN
     private val seenStates: MutableMap<Any, Boolean> =
         Collections.synchronizedMap(WeakHashMap())
+
+    /**
+     * 在后台线程预热系统动画缩放并注册 ContentObserver，避免在 Compose 组合热路径中执行同步 Binder IPC。
+     */
+    fun warmAnimatorScaleCache(context: Context?) {
+        val appContext = context?.applicationContext ?: context ?: return
+        if (!animatorScaleObserverRegistered.compareAndSet(false, true)) return
+        Thread(
+            HostThreadGuard.runnable("comment.compose.subpage.anim_scale_warm") {
+                val resolver = runCatching { appContext.contentResolver }.getOrNull() ?: return@runnable
+                cachedAnimatorScale = readAnimatorDurationScale(resolver)
+                runCatching {
+                    val uri = Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE) ?: return@runCatching
+                    resolver.registerContentObserver(uri, false, object : ContentObserver(null) {
+                        override fun onChange(selfChange: Boolean) {
+                            HostThreadGuard.run("comment.compose.subpage.anim_scale_change") {
+                                cachedAnimatorScale = readAnimatorDurationScale(resolver)
+                            }
+                        }
+                    })
+                }
+            },
+            "bil-subpage-anim-scale"
+        ).apply { isDaemon = true }.start()
+    }
+
+    internal fun resetAnimatorScaleCacheForTest() {
+        cachedAnimatorScale = Float.NaN
+        animatorScaleObserverRegistered.set(false)
+    }
+
+    private fun readAnimatorDurationScale(resolver: android.content.ContentResolver): Float =
+        runCatching {
+            Settings.Global.getFloat(
+                resolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                1.0f
+            )
+        }.getOrDefault(1.0f)
 
     fun install(environment: HookEnvironment): FeatureInstallResult {
         if (environment.processName != TARGET_PACKAGE) {
@@ -241,13 +286,11 @@ internal object CommentComposeSubPageAnimBridge {
     }
 
     internal fun isSystemAnimationEnabled(view: View): Boolean {
-        val scale = runCatching {
-            Settings.Global.getFloat(
-                view.context.contentResolver,
-                Settings.Global.ANIMATOR_DURATION_SCALE,
-                1.0f
-            )
-        }.getOrDefault(1.0f)
+        val cached = cachedAnimatorScale
+        if (cached.isFinite()) return cached > 0f
+        val resolver = runCatching { view.context?.contentResolver }.getOrNull() ?: return true
+        val scale = readAnimatorDurationScale(resolver)
+        cachedAnimatorScale = scale
         return scale.isFinite() && scale > 0f
     }
 

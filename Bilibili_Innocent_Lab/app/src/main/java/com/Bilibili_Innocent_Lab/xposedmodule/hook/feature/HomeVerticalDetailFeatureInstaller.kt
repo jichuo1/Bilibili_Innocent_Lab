@@ -474,7 +474,10 @@ internal class HomeVerticalDetailFeatureInstaller(
 
     private fun resolveCandidateRouteUri(intent: Intent): String? {
         intent.data?.toString()?.let { return it }
-        if (!HomeVerticalDetailRoutePolicy.isVertexActivityClassName(intent.component?.className)) {
+        val className = intent.component?.className
+        if (!HomeVerticalDetailRoutePolicy.isVertexActivityClassName(className) &&
+            className?.substringAfterLast('.')?.startsWith("StoryVideoActivity") != true
+        ) {
             return null
         }
         return intent.extraToken(BLROUTER_PURE_URL_EXTRA)

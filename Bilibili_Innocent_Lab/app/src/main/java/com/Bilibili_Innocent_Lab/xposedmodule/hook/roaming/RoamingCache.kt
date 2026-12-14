@@ -2,6 +2,7 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.roaming
 
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
@@ -200,8 +201,12 @@ internal class RoamingCacheStore(private val directory: File) {
         val temporary = File.createTempFile("bil-roaming-", ".tmp", directory)
         try {
             temporary.outputStream().use { it.write(data); it.fd.sync() }
-            // Android API 27+ and JVM: no unsafe in-place fallback on rename failure.
-            Files.move(temporary.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            // 优先原子替换；部分文件系统/虚拟化挂载不支持 ATOMIC_MOVE 时再回退普通替换。
+            try {
+                Files.move(temporary.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(temporary.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
             true
         } finally { temporary.delete() }
     }.getOrDefault(false)

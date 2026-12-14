@@ -42,7 +42,8 @@ internal object AdaptCacheStore {
      * 模块 prefs 在部分设备（官方 LSPosed 无 DirectAccessService）不可用时，
      * 此文件承担「适配完成后快路径」的载体）。
      */
-    internal fun cacheFile(): File = TargetAppStorage.cacheFile(CACHE_FILE_NAME)
+    internal fun cacheFile(context: Context? = null): File =
+        TargetAppStorage.cacheFile(CACHE_FILE_NAME, context)
 
     /** DexMeguviz 查询进行中的标记，见 [com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex.DexAssistAttemptGuard]。 */
     internal fun dexAssistMarkerFile(context: Context? = null): File =
@@ -69,14 +70,14 @@ internal object AdaptCacheStore {
                 .remove(KEY_ADAPT_RESULT)
                 .apply()
         }
-        runCatching { cacheFile().delete() }
+        runCatching { cacheFile(context).delete() }
         // 手动重适配也给上次没查完的 DexMeguviz 一次重试机会。
         runCatching { dexAssistMarkerFile(context).delete() }
     }
 
-    internal fun writeCache(result: VersionAdapter.AdaptResult): Boolean {
+    internal fun writeCache(result: VersionAdapter.AdaptResult, context: Context? = null): Boolean {
         val payload = AdaptResultCodec.toJson(result).toString()
-        return AtomicJsonCache.write(cacheFile(), payload) { candidate ->
+        return AtomicJsonCache.write(cacheFile(context), payload) { candidate ->
             runCatching { AdaptResultCodec.fromJson(JSONObject(candidate)) != null }.getOrDefault(false)
         }
     }
@@ -95,7 +96,7 @@ internal object AdaptCacheStore {
         val resetTs = resetTimestamp.coerceAtLeast(0L)
         val candidates = ArrayList<VersionAdapter.AdaptResult>(2)
         runCatching {
-            val f = cacheFile()
+            val f = cacheFile(context)
             if (f.exists()) {
                 AdaptResultCodec.fromJson(JSONObject(f.readText()))
                     ?.takeIf { it.ts >= resetTs }
@@ -148,7 +149,7 @@ internal object AdaptCacheStore {
 
         // 文件缓存（loadApp 阶段可读）
         val fileResult = runCatching {
-            val f = cacheFile()
+            val f = cacheFile(context)
             if (!f.exists()) return@runCatching null
             AdaptResultCodec.fromJson(JSONObject(f.readText()))
                 ?: run {

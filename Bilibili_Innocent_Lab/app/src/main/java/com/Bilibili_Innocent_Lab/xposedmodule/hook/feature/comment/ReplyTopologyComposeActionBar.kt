@@ -98,7 +98,10 @@ internal class ReplyTopologyComposeActionBar(
         val fourParamButtonMethods: List<Method>,
         val modelAccess: CommentActionBarModelAccess,
         val actionButton: Method,
+        val actionComposerIndex: Int,
         val animatedActionButton: Method,
+        val animatedComposerIndex: Int,
+        val animatedHasDefaultMask: Boolean,
         val stateValueCtor: Constructor<*>,
         val emptyStateValue: Any,
         val colorPairIconField: Field,
@@ -210,8 +213,12 @@ internal class ReplyTopologyComposeActionBar(
                     val model = stack.last()
                     // MoreButton 是纯图标入口（icon != null && text == null），再次核对避免误入无关子按钮。
                     if (argOrNull(4) == null || argOrNull(6) != null) return@before
-                    val composer = argOrNull(22) ?: return@before
+                    val composer = argOrNull(resolved.actionComposerIndex) ?: return@before
                     val rawColors = argOrNull(9) ?: return@before
+                    val hostTextStyle = argOrNull(7)
+                    val hostPadding1 = argOrNull(11)
+                    val hostPadding2 = argOrNull(12)
+                    val hostPadding3 = argOrNull(13)
 
                     val rootId = resolved.modelAccess.topLevelRootId(model)
                     val seed = rootId?.let(findSeed)
@@ -227,6 +234,10 @@ internal class ReplyTopologyComposeActionBar(
                                     resolved = resolved,
                                     composer = composer,
                                     rawColors = rawColors,
+                                    hostTextStyle = hostTextStyle,
+                                    hostPadding1 = hostPadding1,
+                                    hostPadding2 = hostPadding2,
+                                    hostPadding3 = hostPadding3,
                                     seed = seed
                                 )
                             }
@@ -265,6 +276,10 @@ internal class ReplyTopologyComposeActionBar(
         resolved: ResolvedMembers,
         composer: Any,
         rawColors: Any,
+        hostTextStyle: Any?,
+        hostPadding1: Any?,
+        hostPadding2: Any?,
+        hostPadding3: Any?,
         seed: ReplyTopologySeed
     ) {
         val anchorView = resolved.viewAccess.read(composer) ?: return
@@ -291,32 +306,25 @@ internal class ReplyTopologyComposeActionBar(
                 else -> hostProxyDefaultValue(method.returnType)
             }
         }
-        resolved.animatedActionButton.invoke(
-            null,
-            onClick,
-            resolved.buttonModifier,
-            true,
-            false,
-            resolved.emptyStateValue,
-            0f,
-            labelState,
-            null,
-            resolved.textSp12,
-            textColors,
-            0f,
-            null,
-            null,
-            null,
-            false,
-            label,
-            null,
-            description,
-            null,
-            composer,
-            0,
-            0,
-            0
+        val invokeArgs = buildAnimatedButtonArgs(
+            parameterTypes = resolved.animatedActionButton.parameterTypes,
+            composerIndex = resolved.animatedComposerIndex,
+            hasDefaultMask = resolved.animatedHasDefaultMask,
+            onClick = onClick,
+            modifier = resolved.buttonModifier,
+            emptyStateValue = resolved.emptyStateValue,
+            labelState = labelState,
+            hostTextStyle = hostTextStyle,
+            textSp12 = resolved.textSp12,
+            textColors = textColors,
+            hostPadding1 = hostPadding1,
+            hostPadding2 = hostPadding2,
+            hostPadding3 = hostPadding3,
+            label = label,
+            description = description,
+            composer = composer
         )
+        resolved.animatedActionButton.invoke(null, *invokeArgs)
         environment.reportRuntimeEvidence(CommentTopologyFeatureInstaller.ID, FeatureRuntimeStage.OBSERVED)
     }
 
@@ -427,13 +435,23 @@ internal class ReplyTopologyComposeActionBar(
                 ?: modifierCompanion
             val textSp12 = resolveSp12(loader)
 
+            val actionComposerIndex = actionButton.parameterTypes.indexOfFirst { it == composerClass }
+            val animatedComposerIndex = animatedActionButton.parameterTypes.indexOfFirst { it == composerClass }
+            if (actionComposerIndex < 14 || animatedComposerIndex < 15) return@runCatching null
+            val animatedTrailingInts = animatedActionButton.parameterTypes.size - animatedComposerIndex - 1
+            val animatedChangedCount = composeChangedParamCount(animatedComposerIndex)
+            val animatedHasDefaultMask = animatedTrailingInts == animatedChangedCount + 1
+
             ResolvedMembers(
                 renderButton = renderButton,
                 moreEnum = moreEnum,
                 fourParamButtonMethods = fourParamButtonMethods,
                 modelAccess = modelAccess,
                 actionButton = actionButton,
+                actionComposerIndex = actionComposerIndex,
                 animatedActionButton = animatedActionButton,
+                animatedComposerIndex = animatedComposerIndex,
+                animatedHasDefaultMask = animatedHasDefaultMask,
                 stateValueCtor = stateValueCtor,
                 emptyStateValue = emptyStateValue,
                 colorPairIconField = colorPairFields[0],
@@ -468,13 +486,89 @@ internal class ReplyTopologyComposeActionBar(
             return matches.singleOrNull()
         }
 
-        internal fun isActionButton(method: Method, composerClass: Class<*>): Boolean {
-            if (!method.isStatic || method.isSynthetic || method.isBridge || method.returnType != Void.TYPE) {
-                return false
+        /** Compose 编译器每 10 个用户参数分配 1 个 changed 位掩码整型（至少 1 个）。 */
+        internal fun composeChangedParamCount(userParamCount: Int): Int =
+            ((userParamCount + 9) / 10).coerceAtLeast(1)
+
+        /**
+         * 构造跨版本（8.99 18 参 / 9.06 18 参 / 9.12–9.18 25 参 / 9.19–9.23 23 参）的
+         * `AnimatedActionButton` 调用实参：优先复用宿主 `MoreButton` 已传入的 `TextStyle` / `PaddingValues`，
+         * 缺省时仅当目标签名含 `defaultMask` 槽位时置入对应 bit，防止空参破坏 Compose 槽表。
+         */
+        internal fun buildAnimatedButtonArgs(
+            parameterTypes: Array<Class<*>>,
+            composerIndex: Int,
+            hasDefaultMask: Boolean,
+            onClick: Any,
+            modifier: Any,
+            emptyStateValue: Any,
+            labelState: Any,
+            hostTextStyle: Any?,
+            textSp12: Long,
+            textColors: Any,
+            hostPadding1: Any?,
+            hostPadding2: Any?,
+            hostPadding3: Any?,
+            label: String,
+            description: String,
+            composer: Any
+        ): Array<Any?> {
+            val args = arrayOfNulls<Any?>(parameterTypes.size)
+            var defaultMask = 0
+            args[0] = onClick
+            args[1] = modifier
+            args[2] = true
+            args[3] = false
+            args[4] = emptyStateValue
+            args[5] = 0f
+            args[6] = labelState
+            args[7] = hostTextStyle
+            if (hostTextStyle == null) defaultMask = defaultMask or (1 shl 7)
+            args[8] = textSp12
+            args[9] = textColors
+            args[10] = 0f
+            args[11] = hostPadding1
+            if (hostPadding1 == null) defaultMask = defaultMask or (1 shl 11)
+            args[12] = hostPadding2
+            if (hostPadding2 == null) defaultMask = defaultMask or (1 shl 12)
+            args[13] = hostPadding3
+            if (hostPadding3 == null) defaultMask = defaultMask or (1 shl 13)
+            args[14] = false
+
+            var stringAssigned = 0
+            for (idx in 15 until composerIndex) {
+                val type = parameterTypes[idx]
+                when {
+                    type == String::class.java -> {
+                        val value = when (stringAssigned++) {
+                            0 -> label
+                            1 -> description
+                            else -> null
+                        }
+                        args[idx] = value
+                        if (value == null && idx < 31) defaultMask = defaultMask or (1 shl idx)
+                    }
+                    type == java.lang.Boolean.TYPE -> args[idx] = false
+                    type == Integer.TYPE -> args[idx] = 0
+                    else -> {
+                        args[idx] = null
+                        if (idx < 31) defaultMask = defaultMask or (1 shl idx)
+                    }
+                }
             }
-            val p = method.parameterTypes
-            if (p.size != 27) return false
-            return p[0].name == FUNCTION0 &&
+            args[composerIndex] = composer
+            for (idx in (composerIndex + 1) until parameterTypes.size) {
+                args[idx] = 0
+            }
+            if (hasDefaultMask && parameterTypes.size > composerIndex + 1) {
+                args[parameterTypes.lastIndex] = defaultMask
+            }
+            return args
+        }
+
+        private fun matchesCommonPrefix(p: Array<Class<*>>): Boolean =
+            p.size >= 17 &&
+                p[0].name == FUNCTION0 &&
                 p[1].name == MODIFIER &&
                 p[2] == java.lang.Boolean.TYPE &&
                 p[3] == java.lang.Boolean.TYPE &&
@@ -487,20 +581,45 @@ internal class ReplyTopologyComposeActionBar(
                 p[10] == java.lang.Float.TYPE &&
                 p[11].name == PADDING_VALUES &&
                 p[12].name == PADDING_VALUES &&
-                p[13].name == PADDING_VALUES &&
+                p[13].name == PADDING_VALUES
+
+        private fun matchesOptionalA11yTail(p: Array<Class<*>>, start: Int, endExclusive: Int): Boolean {
+            for (i in start until endExclusive) {
+                val t = p[i]
+                if (t != String::class.java && t.name != ROLE && t != java.lang.Boolean::class.java) {
+                    return false
+                }
+            }
+            return true
+        }
+
+        private fun composerIndexIfValid(p: Array<Class<*>>, composerClass: Class<*>): Int {
+            val composerIndex = p.indexOfFirst { it == composerClass }
+            if (composerIndex < 14) return -1
+            val trailingInts = p.size - composerIndex - 1
+            val changedCount = composeChangedParamCount(composerIndex)
+            if (trailingInts !in changedCount..(changedCount + 1)) return -1
+            for (i in (composerIndex + 1) until p.size) {
+                if (p[i] != Integer.TYPE) return -1
+            }
+            return composerIndex
+        }
+
+        internal fun isActionButton(method: Method, composerClass: Class<*>): Boolean {
+            if (!method.isStatic || method.isSynthetic || method.isBridge || method.returnType != Void.TYPE) {
+                return false
+            }
+            val p = method.parameterTypes
+            if (!matchesCommonPrefix(p)) return false
+            val composerIndex = composerIndexIfValid(p, composerClass)
+            if (composerIndex < 0) return false
+            // 8.99: 14 位直接是 Composer（18 参）；9.06+: 14=Boolean, 15=Int, 16=Int，其后为可选无障碍 String/Role/Boolean（21/27/28 参）。
+            if (composerIndex == 14) return true
+            return composerIndex >= 17 &&
                 p[14] == java.lang.Boolean.TYPE &&
                 p[15] == Integer.TYPE &&
                 p[16] == Integer.TYPE &&
-                p[17] == String::class.java &&
-                p[18].name == ROLE &&
-                p[19] == String::class.java &&
-                p[20] == String::class.java &&
-                p[21] == java.lang.Boolean::class.java &&
-                p[22] == composerClass &&
-                p[23] == Integer.TYPE &&
-                p[24] == Integer.TYPE &&
-                p[25] == Integer.TYPE &&
-                p[26] == Integer.TYPE
+                matchesOptionalA11yTail(p, 17, composerIndex)
         }
 
         internal fun isAnimatedActionButton(
@@ -513,30 +632,15 @@ internal class ReplyTopologyComposeActionBar(
                 return false
             }
             val p = method.parameterTypes
-            if (p.size != 23) return false
-            return p[0].name == FUNCTION0 &&
-                p[1].name == MODIFIER &&
-                p[2] == java.lang.Boolean.TYPE &&
-                p[3] == java.lang.Boolean.TYPE &&
-                p[4] == stateValueClass &&
-                p[5] == java.lang.Float.TYPE &&
-                p[6] == stateValueClass &&
-                p[7].name == TEXT_STYLE &&
-                p[8] == java.lang.Long.TYPE &&
-                p[9] == colorPairClass &&
-                p[10] == java.lang.Float.TYPE &&
-                p[11].name == PADDING_VALUES &&
-                p[12].name == PADDING_VALUES &&
-                p[13].name == PADDING_VALUES &&
-                p[14] == java.lang.Boolean.TYPE &&
-                p[15] == String::class.java &&
-                p[16].name == ROLE &&
-                p[17] == String::class.java &&
-                p[18] == java.lang.Boolean::class.java &&
-                p[19] == composerClass &&
-                p[20] == Integer.TYPE &&
-                p[21] == Integer.TYPE &&
-                p[22] == Integer.TYPE
+            if (!matchesCommonPrefix(p)) return false
+            if (p[4] != stateValueClass || p[6] != stateValueClass || p[9] != colorPairClass) {
+                return false
+            }
+            val composerIndex = composerIndexIfValid(p, composerClass)
+            if (composerIndex < 15) return false
+            // 8.99/9.06: 14=Boolean, 15=Composer（18 参）；9.12–9.18: 25 参；9.19–9.23: 23 参。
+            return p[14] == java.lang.Boolean.TYPE &&
+                matchesOptionalA11yTail(p, 15, composerIndex)
         }
 
         private fun resolvePaddedModifier(

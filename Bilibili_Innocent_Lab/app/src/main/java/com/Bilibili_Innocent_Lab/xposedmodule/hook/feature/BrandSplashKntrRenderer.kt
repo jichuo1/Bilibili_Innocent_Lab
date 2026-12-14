@@ -194,7 +194,13 @@ internal class BrandSplashKntrRenderer(
         }
         environment.registrar.exact("brand.custom.kntr.completed", exitOwner, exitMethod.name, classOf<Any>()) {
             after {
-                if (!active.get() || hasThrowable || !exitPoint.exited(instance, result)) return@after
+                if (!active.get()) return@after
+                if (hasThrowable || exitPoint.failure?.isInstance(result) == true) {
+                    // 协程被取消（例如与开屏跳过叠加）或异常退出时同样回收全屏暂存 Bitmap，避免滞留内存。
+                    releaseTransientBitmaps()
+                    return@after
+                }
+                if (!exitPoint.exited(instance, result)) return@after
                 runtime.photo()?.let(runtime::exited)
                 releaseTransientBitmaps()
             }

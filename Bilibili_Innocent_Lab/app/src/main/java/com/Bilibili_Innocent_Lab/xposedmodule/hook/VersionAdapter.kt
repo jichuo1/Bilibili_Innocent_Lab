@@ -2274,8 +2274,8 @@ object VersionAdapter {
                 HostThreadGuard.run("adapter.dex_audit") {
                     // prefs 命中但文件缺失时补写；exists 和原子写入也属于 I/O，不能留在 attach。
                     runCatching {
-                        if (!AdaptCacheStore.cacheFile().exists()) {
-                            AdaptCacheStore.writeCache(cached)
+                        if (!AdaptCacheStore.cacheFile(context).exists()) {
+                            AdaptCacheStore.writeCache(cached, context)
                         }
                     }.onFailure { ModernHookLog.error("[BIL] 后台适配缓存维护失败", it) }
                     if (expected == DEX_SOURCE_UNAVAILABLE) return@run
@@ -2618,7 +2618,7 @@ object VersionAdapter {
                     }
                     result?.let { adapted ->
                         // 写文件缓存（loadApp 快路径载体）；校验后原子替换，旧缓存不会被半截 JSON 覆盖。
-                        val fileWritten = AdaptCacheStore.writeCache(adapted)
+                        val fileWritten = AdaptCacheStore.writeCache(adapted, context)
                         if (!fileWritten) {
                             ModernHookLog.error("[BIL] 版本适配文件缓存写入失败")
                         }

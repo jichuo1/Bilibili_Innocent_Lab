@@ -41,6 +41,9 @@ internal class HomeVerticalBLRouterBridge private constructor(
     private val bundleToBundle: Method?,
     private val mutablePutString: Method,
     private val mutablePutBundle: Method?,
+    private val mutablePutLong: Method? = null,
+    private val mutablePutInt: Method? = null,
+    private val mutablePutBoolean: Method? = null,
     private val builderUriCtor: Constructor<*>?,
     private val builderStringCtor: Constructor<*>?,
     private val builderGetExtras: Method,
@@ -177,7 +180,11 @@ internal class HomeVerticalBLRouterBridge private constructor(
     }.getOrNull()
 
     private fun readNonBlankString(extras: Any, key: String): String? =
-        (bundleGet.invoke(extras, key) as? String)?.trim()?.takeIf(String::isNotEmpty)
+        when (val value = bundleGet.invoke(extras, key)) {
+            is String -> value.trim().takeIf(String::isNotEmpty)
+            is Number -> value.toString()
+            else -> null
+        }
 
     private fun collectNonStoryAttributes(request: Any): Map<String, String> {
         val keySetMethod = attrKeySet ?: return emptyMap()
@@ -214,10 +221,25 @@ internal class HomeVerticalBLRouterBridge private constructor(
         if (keys != null) {
             keys.forEach { rawKey ->
                 val key = rawKey as? String ?: return@forEach
-                val strVal = runCatching { bundleGet.invoke(source, key) as? String }.getOrNull()
-                if (strVal != null) {
-                    if (!shouldSkipCopiedExtra(key, strVal, filterStoryKeys)) {
-                        mutablePutString.invoke(target, key, strVal)
+                val value = runCatching { bundleGet.invoke(source, key) }.getOrNull()
+                if (value != null) {
+                    if (shouldSkipCopiedExtra(key, value, filterStoryKeys)) return@forEach
+                    when (value) {
+                        is String -> mutablePutString.invoke(target, key, value)
+                        is Bundle -> mutablePutBundle?.invoke(target, key, value)
+                        is Long -> {
+                            if (mutablePutLong != null) mutablePutLong.invoke(target, key, value)
+                            else mutablePutString.invoke(target, key, value.toString())
+                        }
+                        is Int -> {
+                            if (mutablePutInt != null) mutablePutInt.invoke(target, key, value)
+                            else mutablePutString.invoke(target, key, value.toString())
+                        }
+                        is Boolean -> {
+                            if (mutablePutBoolean != null) mutablePutBoolean.invoke(target, key, value)
+                            else mutablePutString.invoke(target, key, value.toString())
+                        }
+                        is Number -> mutablePutString.invoke(target, key, value.toString())
                     }
                     return@forEach
                 }
@@ -370,6 +392,15 @@ internal class HomeVerticalBLRouterBridge private constructor(
                 mutablePutString = mutablePutString,
                 mutablePutBundle = KavaMemberLookup.methodOrNull(
                     mutableBundleClass, "put", String::class.java, Bundle::class.java
+                ),
+                mutablePutLong = KavaMemberLookup.methodOrNull(
+                    mutableBundleClass, "put", String::class.java, Long::class.javaPrimitiveType!!
+                ),
+                mutablePutInt = KavaMemberLookup.methodOrNull(
+                    mutableBundleClass, "put", String::class.java, Int::class.javaPrimitiveType!!
+                ),
+                mutablePutBoolean = KavaMemberLookup.methodOrNull(
+                    mutableBundleClass, "put", String::class.java, Boolean::class.javaPrimitiveType!!
                 ),
                 builderUriCtor = builderUriCtor,
                 builderStringCtor = builderStringCtor,

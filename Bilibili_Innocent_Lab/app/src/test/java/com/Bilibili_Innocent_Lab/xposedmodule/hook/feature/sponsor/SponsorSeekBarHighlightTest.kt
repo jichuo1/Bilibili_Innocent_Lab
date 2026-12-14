@@ -99,6 +99,11 @@ class SponsorSeekBarHighlightTest {
         )
         assertTrue(SponsorSeekBarLayoutPolicy.seekBarCandidateScore("com.bilibili.video.story.view.StorySeekBar") >= 90)
         assertTrue(SponsorSeekBarLayoutPolicy.seekBarCandidateScore("android.widget.SeekBar", "brightness_seekbar") < 0)
+        assertTrue(SponsorSeekBarLayoutPolicy.seekBarCandidateScore("android.widget.SeekBar", "light_seekbar") < 0)
+        assertTrue(SponsorSeekBarLayoutPolicy.seekBarCandidateScore("com.bilibili.widget.BackLightSeekBar") < 0)
+        // "highlight" 不得被 "light" 子串误伤为亮度滑块
+        assertTrue(SponsorSeekBarLayoutPolicy.seekBarCandidateScore("com.bilibili.player.PlayerHighlightSeekBar") > 0)
+        assertTrue(SponsorSeekBarLayoutPolicy.seekBarCandidateScore("android.widget.SeekBar", "highlight_progress_bar") > 0)
         assertTrue(SponsorSeekBarLayoutPolicy.seekBarCandidateScore("android.widget.SeekBar", "volume_slider") < 0)
         assertTrue(SponsorSeekBarLayoutPolicy.seekBarCandidateScore("android.widget.SeekBar", "danmaku_alpha_seek") < 0)
         assertTrue(SponsorSeekBarLayoutPolicy.seekBarCandidateScore("android.widget.RatingBar") < 0)

@@ -70,9 +70,17 @@ internal class FeedAutoRefreshGuardFeatureInstaller(
             totalHooks += pegasusAutoHooks
         }
 
-        // 2. 首页推荐：平板 / 折叠屏 / 自由窗口尺寸变化保流（仅在宿主存在该组件家族时计入分母）
+        // 2. 首页推荐：平板 / 折叠屏 / 自由窗口尺寸变化保流（仅在宿主存在真实可挂入口时计入分母，
+        //    避免 9.06–9.12 仅有 PegasusDDConfigKt 壳类但尚无保流开关方法时导致永久 partial）
+        val ddConfigForFamily = KavaMemberLookup.classOrNull(loader, names.pegasusDdConfig)
+        val hasDdKeepToggle = ddConfigForFamily != null && (
+            KavaMemberLookup.methodOrNull(ddConfigForFamily, "getEnableFoldKeepNotRefresh")
+                ?.takeIf { it.isStatic && it.returnType == Boolean::class.javaPrimitiveType } != null ||
+                KavaMemberLookup.methodOrNull(ddConfigForFamily, "getEnableKeepFeedsOnWideColumnSwitch")
+                    ?.takeIf { it.isStatic && it.returnType == Boolean::class.javaPrimitiveType } != null
+            )
         val hasWindowPaneFamily =
-            KavaMemberLookup.classOrNull(loader, names.pegasusDdConfig) != null ||
+            hasDdKeepToggle ||
                 KavaMemberLookup.classOrNull(loader, names.windowPaneStyleComponent) != null
         if (hasWindowPaneFamily) {
             applicableUnits++
@@ -448,10 +456,23 @@ internal class FeedAutoRefreshGuardFeatureInstaller(
     private class RecyclerItemCountAccess(
         private val recyclerClass: Class<*>,
         private val getAdapter: Method,
-        private val getItemCount: Method
+        private val getItemCount: Method,
+        private val getLayoutManager: Method?,
+        private val canScrollVertically: Method?
     ) {
         fun hasItems(view: View): Boolean {
             if (!recyclerClass.isInstance(view)) return false
+            // 动态页顶部横向 UP 头像条也是更浅层的 RecyclerView；若存在 LayoutManager 且不可纵向滚动，
+            // 说明不是主动态流，跳过以避免主动态流冷启尚未加载时被误拦首刷。
+            val lmGetter = getLayoutManager
+            if (lmGetter != null) {
+                val layoutManager = runCatching { lmGetter.invoke(view) }.getOrNull()
+                val verticalCheck = canScrollVertically
+                if (layoutManager != null && verticalCheck != null) {
+                    val vertical = runCatching { verticalCheck.invoke(layoutManager) as? Boolean }.getOrNull()
+                    if (vertical == false) return false
+                }
+            }
             val adapter = runCatching { getAdapter.invoke(view) }.getOrNull() ?: return false
             val count = runCatching { getItemCount.invoke(adapter) as? Int }.getOrNull() ?: return false
             return count > 0
@@ -467,7 +488,13 @@ internal class FeedAutoRefreshGuardFeatureInstaller(
                 val getItemCount = KavaMemberLookup.inheritedMethodOrNull(adapterClass, "getItemCount")
                     ?.takeIf { !it.isStatic && it.returnType == Int::class.javaPrimitiveType }
                     ?: return null
-                return RecyclerItemCountAccess(rv, getAdapter, getItemCount)
+                val getLayoutManager = KavaMemberLookup.inheritedMethodOrNull(rv, "getLayoutManager")
+                    ?.takeIf { !it.isStatic }
+                val canScrollVertically = getLayoutManager?.returnType?.let { lmClass ->
+                    KavaMemberLookup.inheritedMethodOrNull(lmClass, "canScrollVertically")
+                        ?.takeIf { !it.isStatic && it.returnType == Boolean::class.javaPrimitiveType }
+                }
+                return RecyclerItemCountAccess(rv, getAdapter, getItemCount, getLayoutManager, canScrollVertically)
             }
         }
     }

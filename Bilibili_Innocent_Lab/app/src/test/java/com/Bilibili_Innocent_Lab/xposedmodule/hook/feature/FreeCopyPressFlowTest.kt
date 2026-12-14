@@ -443,6 +443,16 @@ private class FullNumberFeatureInstallerCases {
         assertNull(FullNumberFeatureInstaller.rawNumberText(null))
     }
 
+    fun `preserves multi-arg zero fallback labels while formatting non-zero counts`() {
+        assertNull(FullNumberFeatureInstaller.formatOverrideText(arrayOf(0, "评论"), 2))
+        assertNull(FullNumberFeatureInstaller.formatOverrideText(arrayOf(0L, "赞"), 2))
+        assertNull(FullNumberFeatureInstaller.formatOverrideText(arrayOf("0", "转发", 0, null), 4))
+        assertEquals("0", FullNumberFeatureInstaller.formatOverrideText(arrayOf(0), 1))
+        assertEquals("0", FullNumberFeatureInstaller.formatOverrideText(arrayOf(0, ""), 2))
+        assertEquals("15", FullNumberFeatureInstaller.formatOverrideText(arrayOf(15, "评论"), 2))
+        assertEquals("12345", FullNumberFeatureInstaller.formatOverrideText(arrayOf(12345L, "赞"), 2))
+    }
+
     fun verifyAllCases() {
         fun runIsolated(block: (FullNumberFeatureInstallerCases) -> Unit) {
             val s = FullNumberFeatureInstallerCases()
@@ -450,6 +460,7 @@ private class FullNumberFeatureInstallerCases {
         }
         runIsolated { s -> s.`converts supported non-negative integers without allocation helpers`() }
         runIsolated { s -> s.`fails open for unsupported or ambiguous values`() }
+        runIsolated { s -> s.`preserves multi-arg zero fallback labels while formatting non-zero counts`() }
     }
 }
 

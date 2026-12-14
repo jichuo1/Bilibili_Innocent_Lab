@@ -705,4 +705,142 @@ class ReplyTopologyComposeActionBarTest {
 
         assertNull(CommentActionBarModelAccess.resolve(FixtureBadModel::class.java))
     }
+
+    @Suppress("unused", "UNUSED_PARAMETER")
+    object FixtureMultiVersionActionButtons {
+        // 8.99.0: ActionButton 18 参 (14 + Composer + 3 ints) / AnimatedActionButton 18 参 (15 + Composer + 2 ints)
+        @JvmStatic
+        fun a899(
+            onClick: () -> Unit, m: Modifier, e: Boolean, s: Boolean, i: FixtureStateValue?, isz: Float,
+            t: FixtureStateValue?, ts: FixtureTextStyle?, fs: Long, c: FixtureColorPair, sp: Float,
+            p1: FixturePaddingValues?, p2: FixturePaddingValues?, p3: FixturePaddingValues?,
+            composer: FixtureComposer, c1: Int, c2: Int, d: Int
+        ) = Unit
+
+        @JvmStatic
+        fun b899(
+            onClick: () -> Unit, m: Modifier, e: Boolean, s: Boolean, i: FixtureStateValue?, isz: Float,
+            t: FixtureStateValue?, ts: FixtureTextStyle?, fs: Long, c: FixtureColorPair, sp: Float,
+            p1: FixturePaddingValues?, p2: FixturePaddingValues?, p3: FixturePaddingValues?,
+            anim: Boolean, composer: FixtureComposer, c1: Int, c2: Int
+        ) = Unit
+
+        // 9.06.0: ActionButton 21 参 (17 + Composer + 3 ints)
+        @JvmStatic
+        fun a906(
+            onClick: () -> Unit, m: Modifier, e: Boolean, s: Boolean, i: FixtureStateValue?, isz: Float,
+            t: FixtureStateValue?, ts: FixtureTextStyle?, fs: Long, c: FixtureColorPair, sp: Float,
+            p1: FixturePaddingValues?, p2: FixturePaddingValues?, p3: FixturePaddingValues?,
+            anim: Boolean, i1: Int, i2: Int, composer: FixtureComposer, c1: Int, c2: Int, d: Int
+        ) = Unit
+
+        // 9.12.0–9.18.0: ActionButton 28 参 / AnimatedActionButton 25 参（末尾 3 String + Boolean）
+        @JvmStatic
+        fun a918(
+            onClick: () -> Unit, m: Modifier, e: Boolean, s: Boolean, i: FixtureStateValue?, isz: Float,
+            t: FixtureStateValue?, ts: FixtureTextStyle?, fs: Long, c: FixtureColorPair, sp: Float,
+            p1: FixturePaddingValues?, p2: FixturePaddingValues?, p3: FixturePaddingValues?,
+            anim: Boolean, i1: Int, i2: Int, cd: String?, role: FixtureRole?, s1: String?, s2: String?, s3: String?,
+            sel: Boolean?, composer: FixtureComposer, c1: Int, c2: Int, c3: Int, d: Int
+        ) = Unit
+
+        @JvmStatic
+        fun b918(
+            onClick: () -> Unit, m: Modifier, e: Boolean, s: Boolean, i: FixtureStateValue?, isz: Float,
+            t: FixtureStateValue?, ts: FixtureTextStyle?, fs: Long, c: FixtureColorPair, sp: Float,
+            p1: FixturePaddingValues?, p2: FixturePaddingValues?, p3: FixturePaddingValues?,
+            anim: Boolean, cd: String?, role: FixtureRole?, s1: String?, s2: String?, s3: String?,
+            sel: Boolean?, composer: FixtureComposer, c1: Int, c2: Int, c3: Int
+        ) = Unit
+    }
+
+    @Test
+    fun `action bar matcher covers 8_99 through 9_23 signatures and builds safe defaultMask`() {
+        val templates = linkedMapOf<String, Class<*>>(
+            "androidx.compose.runtime.Composer" to FixtureComposer::class.java,
+            "androidx.compose.ui.text.TextStyle" to FixtureTextStyle::class.java,
+            "androidx.compose.foundation.layout.PaddingValues" to FixturePaddingValues::class.java,
+            "androidx.compose.ui.semantics.Role" to FixtureRole::class.java,
+            "kntr.common.comment.common.ui.StateValue" to FixtureStateValue::class.java,
+            "kntr.common.comment.common.ui.ColorPair" to FixtureColorPair::class.java,
+            "kntr.common.comment.common.ui.MultiHost" to FixtureMultiVersionActionButtons::class.java
+        )
+        val replacements = templates.entries.associate { (target, cls) ->
+            internal(cls) to target.replace('.', '/')
+        }
+        val loader = TestRenamingClassLoader(
+            parent = requireNotNull(javaClass.classLoader),
+            templates = templates,
+            replacements = replacements
+        )
+        val composerCls = loader.loadClass("androidx.compose.runtime.Composer")
+        val stateCls = loader.loadClass("kntr.common.comment.common.ui.StateValue")
+        val colorCls = loader.loadClass("kntr.common.comment.common.ui.ColorPair")
+        val hostCls = loader.loadClass("kntr.common.comment.common.ui.MultiHost")
+        val methods = hostCls.declaredMethods.associateBy { it.name }
+
+        assertTrue(ReplyTopologyComposeActionBar.isActionButton(methods.getValue("a899"), composerCls))
+        assertTrue(ReplyTopologyComposeActionBar.isActionButton(methods.getValue("a906"), composerCls))
+        assertTrue(ReplyTopologyComposeActionBar.isActionButton(methods.getValue("a918"), composerCls))
+        assertFalse(ReplyTopologyComposeActionBar.isActionButton(methods.getValue("b899"), composerCls))
+        assertFalse(ReplyTopologyComposeActionBar.isActionButton(methods.getValue("b918"), composerCls))
+
+        assertTrue(ReplyTopologyComposeActionBar.isAnimatedActionButton(methods.getValue("b899"), stateCls, colorCls, composerCls))
+        assertTrue(ReplyTopologyComposeActionBar.isAnimatedActionButton(methods.getValue("b918"), stateCls, colorCls, composerCls))
+        assertFalse(ReplyTopologyComposeActionBar.isAnimatedActionButton(methods.getValue("a899"), stateCls, colorCls, composerCls))
+        assertFalse(ReplyTopologyComposeActionBar.isAnimatedActionButton(methods.getValue("a918"), stateCls, colorCls, composerCls))
+
+        // 9.18 (25 参: 21 用户参 + Composer + 3 changed ints, 无 defaultMask): 尾部 3 int 均为 0 且第 1/2 String 为 label/description
+        val b918 = methods.getValue("b918")
+        val b918Args = ReplyTopologyComposeActionBar.buildAnimatedButtonArgs(
+            parameterTypes = b918.parameterTypes,
+            composerIndex = 21,
+            hasDefaultMask = false,
+            onClick = "click",
+            modifier = "mod",
+            emptyStateValue = "empty",
+            labelState = "lblState",
+            hostTextStyle = "hostStyle",
+            textSp12 = 12L,
+            textColors = "colors",
+            hostPadding1 = "p1",
+            hostPadding2 = "p2",
+            hostPadding3 = "p3",
+            label = "脉络",
+            description = "查看脉络",
+            composer = "composer"
+        )
+        assertEquals(25, b918Args.size)
+        assertEquals("hostStyle", b918Args[7])
+        assertEquals("p1", b918Args[11])
+        assertEquals("脉络", b918Args[15])
+        assertEquals("查看脉络", b918Args[17])
+        assertNull(b918Args[18])
+        assertEquals("composer", b918Args[21])
+        assertEquals(0, b918Args[24])
+
+        // 9.19-9.23 (23 参: 19 用户参 + Composer + 2 changed + 1 defaultMask): 缺省参数位必须置入 defaultMask
+        val b923Types = FixtureActionButtonHost::class.java.declaredMethods.single { it.name == "b" }.parameterTypes
+        val b923Args = ReplyTopologyComposeActionBar.buildAnimatedButtonArgs(
+            parameterTypes = b923Types,
+            composerIndex = 19,
+            hasDefaultMask = true,
+            onClick = "click",
+            modifier = "mod",
+            emptyStateValue = "empty",
+            labelState = "lblState",
+            hostTextStyle = null,
+            textSp12 = 12L,
+            textColors = "colors",
+            hostPadding1 = "p1",
+            hostPadding2 = null,
+            hostPadding3 = null,
+            label = "脉络",
+            description = "查看脉络",
+            composer = "composer"
+        )
+        val mask = b923Args[22] as Int
+        val expectedMask = (1 shl 7) or (1 shl 12) or (1 shl 13) or (1 shl 16) or (1 shl 18)
+        assertEquals(expectedMask, mask)
+    }
 }

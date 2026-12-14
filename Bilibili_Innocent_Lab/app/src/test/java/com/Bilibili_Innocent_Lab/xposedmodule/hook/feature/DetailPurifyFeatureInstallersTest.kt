@@ -478,7 +478,9 @@ class DetailPurifyFeatureInstallersTest {
                 listOf(
                     "bilibili://search?from=apphotword_search_huangtiao",
                     "bilibili://search?from=app_comment_topic_search",
-                    "bilibili://search?from=whatever_comes_next"
+                    "bilibili://search?from=whatever_comes_next",
+                    "https://www.bilibili.com/blackboard/activity-123.html",
+                    "https://m.bilibili.com/blackboard/era/promo_2026.html"
                 ).forEach { url ->
                     val r = reply(listOf(Module(ModuleType.ACTIVITY_GUIDANCE_BAR_VALUE, "条", ActivityGuidanceBar(url))))
                     val u = bannerCleaner().clean(r, h.env) as UnitedViewReply

@@ -54,10 +54,9 @@ internal object SponsorSeekBarLayoutPolicy {
         val placeBelow: Boolean
     )
 
-    private val EXCLUDED_SEEKBAR_TOKENS = listOf(
+    private val EXCLUDED_SEEKBAR_SUBSTRING_TOKENS = listOf(
         "volume",
         "bright",
-        "light",
         "audio",
         "voice",
         "danmaku",
@@ -70,6 +69,38 @@ internal object SponsorSeekBarLayoutPolicy {
         "margin",
         "rating"
     )
+
+    /** 仅按词边界匹配的排除词（避免未来 "highlight" 等合法命名被 `"light"` 子串误排）。 */
+    private val EXCLUDED_SEEKBAR_WORD_TOKENS = setOf(
+        "light",
+        "backlight",
+        "daylight"
+    )
+
+    private fun hasExcludedWordToken(raw: String): Boolean {
+        if (raw.isEmpty()) return false
+        var start = -1
+        for (i in raw.indices) {
+            val ch = raw[i]
+            val isWordChar = ch in 'a'..'z' || ch in 'A'..'Z'
+            if (!isWordChar) {
+                if (start >= 0) {
+                    if (raw.substring(start, i).lowercase(Locale.ROOT) in EXCLUDED_SEEKBAR_WORD_TOKENS) return true
+                    start = -1
+                }
+            } else {
+                // 驼峰边界切词：如 BackLightSeekBar / highlightBar -> ["back", "light", "seek", "bar"] / ["highlight", "bar"]
+                if (start >= 0 && ch in 'A'..'Z' && raw[i - 1] in 'a'..'z') {
+                    if (raw.substring(start, i).lowercase(Locale.ROOT) in EXCLUDED_SEEKBAR_WORD_TOKENS) return true
+                    start = i
+                } else if (start < 0) {
+                    start = i
+                }
+            }
+        }
+        if (start >= 0 && raw.substring(start).lowercase(Locale.ROOT) in EXCLUDED_SEEKBAR_WORD_TOKENS) return true
+        return false
+    }
 
     private val PASSIVE_BAR_TOKENS = listOf(
         "bottom_progress",
@@ -85,7 +116,10 @@ internal object SponsorSeekBarLayoutPolicy {
     fun seekBarCandidateScore(className: String, resourceEntryName: String? = null): Int {
         val lowerClass = className.lowercase(Locale.ROOT)
         val lowerId = resourceEntryName?.lowercase(Locale.ROOT).orEmpty()
-        if (EXCLUDED_SEEKBAR_TOKENS.any { it in lowerClass || it in lowerId }) return -1
+        if (EXCLUDED_SEEKBAR_SUBSTRING_TOKENS.any { it in lowerClass || it in lowerId }) return -1
+        if (hasExcludedWordToken(className) || (resourceEntryName != null && hasExcludedWordToken(resourceEntryName))) {
+            return -1
+        }
         return when {
             className == "com.bilibili.playerbizcommonv2.widget.seek.v3.PlayerSeekWidget3" -> 100
             className == "com.bilibili.playerbizcommon.widget.control.HighEnergySeekWidget" -> 95

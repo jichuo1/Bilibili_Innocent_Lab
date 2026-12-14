@@ -424,7 +424,7 @@ internal class FrameInterpolationFeatureInstaller(
                             return@before
                         }
                         if (!playerProcess && !mainSurfaces.contains(display)) {
-                            if (!localClientSurfacesActive()) {
+                            if (!localClientSurfacesActive() || !display.isValid) {
                                 log("configure.skip.owner", "unowned_surface"); return@before
                             }
                             log("configure.owned.local_service", "video_decoder")
@@ -1354,6 +1354,9 @@ internal class FrameInterpolationFeatureInstaller(
 
         internal fun isRefreshRateRequestActivity(className: String): Boolean {
             if (className in REFRESH_RATE_ACTIVITIES) return true
+            if (className.startsWith("kntr.common.compose.launcher.")) {
+                return className.substringAfterLast('.').endsWith("VertexActivity")
+            }
             if (!className.startsWith("com.bilibili.")) return false
             val simple = className.substringAfterLast('.')
             return simple.startsWith("UnitedBizDetailsActivity") ||

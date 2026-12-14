@@ -366,7 +366,7 @@ internal class UnitedGuidanceBarMatch(
         if (presence.invoke(module) as? Boolean != true) return false
         val bar = getter.invoke(module) ?: return false
         val value = url.invoke(bar) as? String
-        if (DetailUnitedPresentationPurifyPolicy.isSearchJumpLabelUri(value)) return true
+        if (DetailUnitedPresentationPurifyPolicy.isPromotionalLabelUri(value)) return true
         if (!reportedUnmatched) {
             reportedUnmatched = true
             onUnmatched(value.orEmpty())

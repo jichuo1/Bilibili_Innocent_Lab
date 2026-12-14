@@ -2694,7 +2694,17 @@ class HookEntry : XposedModule() {
                 adapterReset = versionAdapterResetTimestamp
             )
             if (processName == TARGET_PACKAGE) {
-                CommentComposeSubPageAnimBridge.install(hookEnvironment)
+                runCatching {
+                    val subPageAnimResult = CommentComposeSubPageAnimBridge.install(hookEnvironment)
+                    if (subPageAnimResult is FeatureInstallResult.Installed) {
+                        CommentComposeSubPageAnimBridge.warmAnimatorScaleCache(attachedContext)
+                    }
+                }.onFailure { failure ->
+                    hookEnvironment.logError(
+                        "comment_compose_subpage_anim_install",
+                        "[BIL] 二级回复抽屉进场动画桥安装异常: ${failure.javaClass.simpleName}"
+                    )
+                }
                 HostRuntimeDiagnosticsBridge.recordInstallation(
                     FeatureInstallRecord(
                         "roaming_compat",

@@ -408,19 +408,19 @@ class AdaptPlanAndLifecycleContractTest {
         assertTrue(ensureAdapted.contains("val vc = startup.identity.versionCode"))
         assertTrue(ensureAdapted.contains("adaptPlan, history, dexSource, vc"))
         // 缓存只在整轮适配成功后写入，实时 quickLocate 的结果（版本号为 0）从不写盘。
-        assertEquals(1, Regex("""writeCache\(adapted\)""").findAll(ensureAdapted).count())
+        assertEquals(1, Regex("""writeCache\(adapted,\s*context\)""").findAll(ensureAdapted).count())
         val usable = adapter.after("fun usableCache(highCandidateExists: Boolean, plan: AdaptPlan)").before("fun missingCoverage(")
         assertTrue(usable.contains("AdaptPlanner.missing(it.coverage, plan).isEmpty()"))
 
         val hit = adapter.after("internal fun ensureAdapted(").after("if (cached != null) {")
             .before("if (!adaptationRunning.compareAndSet(false, true))")
         assertTrue(hit.contains("auditDexSourceAsync(context, cached)"))
-        for (operation in listOf("cacheFile()", "writeCache(", "exists()", "inspectHostDexSource(", "codeCacheDir")) {
+        for (operation in listOf("cacheFile(", "writeCache(", "exists()", "inspectHostDexSource(", "codeCacheDir")) {
             assertFalse(operation, hit.contains(operation))
         }
         val auditWorker = adapter.after("private fun auditDexSourceAsync(").before("fun ensureAdapted(")
         assertTrue(auditWorker.contains("HostThreadGuard.run(\"adapter.dex_audit\")"))
-        assertTrue(Regex("""if\s*\(!AdaptCacheStore\.cacheFile\(\)\.exists\(\)\)\s*\{\s*AdaptCacheStore\.writeCache\(cached\)\s*\}""").containsMatchIn(auditWorker))
+        assertTrue(Regex("""if\s*\(!AdaptCacheStore\.cacheFile\(context\)\.exists\(\)\)\s*\{\s*AdaptCacheStore\.writeCache\(cached,\s*context\)\s*\}""").containsMatchIn(auditWorker))
         assertTrue(auditWorker.contains("if (expected == DEX_SOURCE_UNAVAILABLE) return@run"))
         assertTrue(auditWorker.contains("dexAuditRunning.compareAndSet(false, true)"))
 

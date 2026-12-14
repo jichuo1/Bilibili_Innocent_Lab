@@ -80,6 +80,14 @@ internal class PlayerCodecForceFeatureInstaller(
                     nestedVod = false,
                     capability = requestCapability
                 ),
+                installRequestFamily(
+                    environment, loader,
+                    MOSS_CLASSES_PGC, REQUEST_CLASSES_PGC,
+                    setOf("executePlayView", "playView"),
+                    nestedVod = false,
+                    capability = requestCapability,
+                    hookPrefix = "pgc."
+                ),
                 installWireOrKotlinRequestFamily(
                     environment, loader, wireSurface,
                     MOSS_CLASSES_UNITE.first(), REQUEST_CLASSES_UNITE.first(),
@@ -89,6 +97,12 @@ internal class PlayerCodecForceFeatureInstaller(
                     environment, loader, wireSurface,
                     MOSS_CLASSES_LEGACY.first(), REQUEST_CLASSES_LEGACY.first(),
                     "playView", nestedVod = false, capability = requestCapability
+                ),
+                installWireOrKotlinRequestFamily(
+                    environment, loader, wireSurface,
+                    MOSS_CLASSES_PGC.first(), REQUEST_CLASSES_PGC.first(),
+                    "playView", nestedVod = false, capability = requestCapability,
+                    hookPrefix = "pgc."
                 )
             ).fold(InstallCoverage()) { total, current ->
                 InstallCoverage(total.available + current.available, total.installed + current.installed)
@@ -126,7 +140,8 @@ internal class PlayerCodecForceFeatureInstaller(
         requestCandidates: List<String>,
         methodNames: Set<String>,
         nestedVod: Boolean,
-        capability: String
+        capability: String,
+        hookPrefix: String = ""
     ): InstallCoverage = runCatching {
         val handlerClass = KavaMemberLookup.classOrNull(loader, MOSS_HANDLER)?.takeIf { it.isInterface }
         val resolved = mossCandidates.asSequence().flatMap { mossName ->
@@ -157,7 +172,7 @@ internal class PlayerCodecForceFeatureInstaller(
             if (registerRequestHook(
                     environment,
                     capability,
-                    "$ID.request.${resolved.request.simpleName}",
+                    "$ID.request.${hookPrefix}${resolved.request.simpleName}",
                     resolved.owner,
                     method,
                     access
@@ -169,7 +184,7 @@ internal class PlayerCodecForceFeatureInstaller(
             if (registerRequestHook(
                     environment,
                     capability,
-                    "$ID.request.${resolved.request.simpleName}.async",
+                    "$ID.request.${hookPrefix}${resolved.request.simpleName}.async",
                     resolved.owner,
                     method,
                     access
@@ -190,7 +205,8 @@ internal class PlayerCodecForceFeatureInstaller(
         javaRequest: String,
         rpc: String,
         nestedVod: Boolean,
-        capability: String
+        capability: String,
+        hookPrefix: String = ""
     ): InstallCoverage {
         val wireActive = java.util.concurrent.atomic.AtomicBoolean(false)
         val request = KavaMemberLookup.classOrNull(loader, javaRequest)
@@ -211,7 +227,7 @@ internal class PlayerCodecForceFeatureInstaller(
                 } catch (failure: Throwable) {
                     environment.reportRuntimeEvidence(capability, FeatureRuntimeStage.ERROR)
                     if (errorLogged.compareAndSet(false, true)) {
-                        environment.logError("$ID.wire.$rpc", "[BIL] 线格式播放请求编码偏好改写失败，保留原请求")
+                        environment.logError("$ID.wire.${hookPrefix}$rpc", "[BIL] 线格式播放请求编码偏好改写失败，保留原请求")
                     }
                     throw failure
                 }
@@ -222,7 +238,7 @@ internal class PlayerCodecForceFeatureInstaller(
                     surface = wireSurface,
                     rpcFullName = rpcFullName,
                     what = "播放器编码偏好",
-                    logKey = "$ID.wire.$rpc",
+                    logKey = "$ID.wire.${hookPrefix}$rpc",
                     transformRawRequest = transformRawRequest,
                     wireActive = wireActive
                 ) { it }
@@ -232,13 +248,13 @@ internal class PlayerCodecForceFeatureInstaller(
                     environment = environment,
                     rpcFullName = rpcFullName,
                     what = "播放器编码偏好",
-                    logKey = "$ID.wire.$rpc",
+                    logKey = "$ID.wire.${hookPrefix}$rpc",
                     transformRawRequest = transformRawRequest,
                     wireActive = wireActive
                 ) { it }
             }
         }
-        return installKotlinRequestFamily(environment, loader, javaMoss, javaRequest, rpc, nestedVod, capability, wireActive)
+        return installKotlinRequestFamily(environment, loader, javaMoss, javaRequest, rpc, nestedVod, capability, wireActive, hookPrefix)
     }
 
     /**
@@ -248,7 +264,8 @@ internal class PlayerCodecForceFeatureInstaller(
      */
     private fun installKotlinRequestFamily(environment: HookEnvironment, loader: ClassLoader,
         javaMoss: String, javaRequest: String, rpc: String, nestedVod: Boolean, capability: String,
-        wireActive: java.util.concurrent.atomic.AtomicBoolean = java.util.concurrent.atomic.AtomicBoolean(false)): InstallCoverage {
+        wireActive: java.util.concurrent.atomic.AtomicBoolean = java.util.concurrent.atomic.AtomicBoolean(false),
+        hookPrefix: String = ""): InstallCoverage {
         val owner = KotlinMossBridgeMembers.kotlinMossClassName(javaMoss)
             ?.let { KavaMemberLookup.classOrNull(loader, it) } ?: return InstallCoverage()
         val missing = InstallCoverage(1, 0)
@@ -269,7 +286,7 @@ internal class PlayerCodecForceFeatureInstaller(
         if (entry.parameterCount == 4 && members.defaultProtoBuf() == null) return missing
         val errorLogged = java.util.concurrent.atomic.AtomicBoolean(false)
         val installed = runCatching {
-            environment.registrar.exact("$ID.request.kotlin.$rpc", owner, entry.name, *entry.parameterTypes) {
+            environment.registrar.exact("$ID.request.kotlin.${hookPrefix}$rpc", owner, entry.name, *entry.parameterTypes) {
                 before {
                     if (wireActive.get()) return@before
                     val original = argOrNull(0) ?: return@before
@@ -318,65 +335,81 @@ internal class PlayerCodecForceFeatureInstaller(
     }.isSuccess
 
     private fun installDecodePaths(environment: HookEnvironment, loader: ClassLoader): InstallCoverage {
-        val owner = IJK_CLIENT_CLASSES.firstNotNullOfOrNull { KavaMemberLookup.classOrNull(loader, it) }
-            ?: return InstallCoverage()
+        val owners = IJK_CLIENT_CLASSES.mapNotNull { KavaMemberLookup.classOrNull(loader, it) }.distinct()
+        if (owners.isEmpty()) return InstallCoverage()
         var available = 0
         var installed = 0
-        val bundleMethod = KavaMemberLookup.methods(owner, includeSuperclasses = true, makeAccessible = true) {
-            it.name == "setOptionBundle" && it.parameterTypes.contentEquals(
-                arrayOf(Int::class.javaPrimitiveType, Bundle::class.java)
-            ) && !Modifier.isStatic(it.modifiers)
-        }.singleOrNull()
-        if (bundleMethod != null) {
-            available++
-            if (runCatching {
-                    environment.registrar.exact("$ID.bundle", owner, bundleMethod.name, *bundleMethod.parameterTypes) {
-                        before {
-                            if ((argOrNull(0) as? Number)?.toInt() != 4) return@before
-                            val bundle = argOrNull(1) as? Bundle ?: return@before
-                            if (!PlayerCodecForcePolicy.OPTION_KEYS.any(bundle::containsKey)) return@before
-                            environment.reportRuntimeEvidence(DECODE_CAPABILITY, FeatureRuntimeStage.OBSERVED)
-                            val rewrite = PlayerCodecForcePolicy.rewriteBundle(bundle, decodeMode)
-                                ?: return@before
-                            args[1] = rewrite.bundle
-                            environment.reportRuntimeEvidence(
-                                DECODE_CAPABILITY,
-                                FeatureRuntimeStage.APPLIED,
-                                rewrite.changed
-                            )
-                        }
-                    }
-                }.isSuccess) installed++
-        }
-
-        val optionMethods = KavaMemberLookup.declaredMethods(owner, makeAccessible = true) {
-            it.name == "_setOption" && it.parameterCount == 3 && !Modifier.isStatic(it.modifiers) &&
-                it.parameterTypes[0] == Int::class.javaPrimitiveType &&
-                it.parameterTypes[1] == String::class.java &&
-                (it.parameterTypes[2] == Long::class.javaPrimitiveType || it.parameterTypes[2] == String::class.java)
-        }.distinctBy(Method::toGenericString)
-        optionMethods.forEachIndexed { index, method ->
-            available++
-            if (runCatching {
-                    environment.registrar.exact("$ID.option.$index", owner, method.name, *method.parameterTypes) {
-                        before {
-                            if ((argOrNull(0) as? Number)?.toInt() != 4) return@before
-                            val key = argOrNull(1) as? String ?: return@before
-                            val target = PlayerCodecForcePolicy.optionValue(key, decodeMode) ?: return@before
-                            val current = argOrNull(2)
-                            environment.reportRuntimeEvidence(DECODE_CAPABILITY, FeatureRuntimeStage.OBSERVED)
-                            val currentValue = PlayerCodecForcePolicy.recognizedOptionValue(key, current)
-                                ?: return@before
-                            if (currentValue == target) return@before
-                            when (current) {
-                                is Long -> args[2] = target
-                                is String -> args[2] = target.toString()
-                                else -> return@before
+        val hookedSignatures = hashSetOf<String>()
+        for (owner in owners) {
+            val isPrimaryClient = owner.name == IJK_CLIENT_CLASSES.first()
+            val ownerTag = if (isPrimaryClient) "" else ".${owner.simpleName}"
+            val bundleMethod = KavaMemberLookup.methods(owner, includeSuperclasses = true, makeAccessible = true) {
+                it.name == "setOptionBundle" && it.parameterTypes.contentEquals(
+                    arrayOf(Int::class.javaPrimitiveType, Bundle::class.java)
+                ) && !Modifier.isStatic(it.modifiers)
+            }.singleOrNull()
+            if (bundleMethod != null && hookedSignatures.add("${bundleMethod.declaringClass.name}#${bundleMethod.toGenericString()}")) {
+                available++
+                if (runCatching {
+                        environment.registrar.exact(
+                            "$ID.bundle$ownerTag",
+                            bundleMethod.declaringClass,
+                            bundleMethod.name,
+                            *bundleMethod.parameterTypes
+                        ) {
+                            before {
+                                if ((argOrNull(0) as? Number)?.toInt() != 4) return@before
+                                val bundle = argOrNull(1) as? Bundle ?: return@before
+                                if (!PlayerCodecForcePolicy.OPTION_KEYS.any(bundle::containsKey)) return@before
+                                environment.reportRuntimeEvidence(DECODE_CAPABILITY, FeatureRuntimeStage.OBSERVED)
+                                val rewrite = PlayerCodecForcePolicy.rewriteBundle(bundle, decodeMode)
+                                    ?: return@before
+                                args[1] = rewrite.bundle
+                                environment.reportRuntimeEvidence(
+                                    DECODE_CAPABILITY,
+                                    FeatureRuntimeStage.APPLIED,
+                                    rewrite.changed
+                                )
                             }
-                            environment.reportRuntimeEvidence(DECODE_CAPABILITY, FeatureRuntimeStage.APPLIED)
                         }
-                    }
-                }.isSuccess) installed++
+                    }.isSuccess) installed++
+            }
+
+            val optionMethods = KavaMemberLookup.declaredMethods(owner, makeAccessible = true) {
+                it.name == "_setOption" && it.parameterCount == 3 && !Modifier.isStatic(it.modifiers) &&
+                    it.parameterTypes[0] == Int::class.javaPrimitiveType &&
+                    it.parameterTypes[1] == String::class.java &&
+                    (it.parameterTypes[2] == Long::class.javaPrimitiveType || it.parameterTypes[2] == String::class.java)
+            }.distinctBy(Method::toGenericString)
+            optionMethods.forEachIndexed { index, method ->
+                if (!hookedSignatures.add("${method.declaringClass.name}#${method.toGenericString()}")) return@forEachIndexed
+                available++
+                if (runCatching {
+                        environment.registrar.exact(
+                            "$ID.option$ownerTag.$index",
+                            method.declaringClass,
+                            method.name,
+                            *method.parameterTypes
+                        ) {
+                            before {
+                                if ((argOrNull(0) as? Number)?.toInt() != 4) return@before
+                                val key = argOrNull(1) as? String ?: return@before
+                                val target = PlayerCodecForcePolicy.optionValue(key, decodeMode) ?: return@before
+                                val current = argOrNull(2)
+                                environment.reportRuntimeEvidence(DECODE_CAPABILITY, FeatureRuntimeStage.OBSERVED)
+                                val currentValue = PlayerCodecForcePolicy.recognizedOptionValue(key, current)
+                                    ?: return@before
+                                if (currentValue == target) return@before
+                                when (current) {
+                                    is Long -> args[2] = target
+                                    is String -> args[2] = target.toString()
+                                    else -> return@before
+                                }
+                                environment.reportRuntimeEvidence(DECODE_CAPABILITY, FeatureRuntimeStage.APPLIED)
+                            }
+                        }
+                    }.isSuccess) installed++
+            }
         }
         return InstallCoverage(available, installed)
     }
@@ -508,8 +541,18 @@ internal class PlayerCodecForceFeatureInstaller(
             "com.bapis.bilibili.app.playurl.v1.PlayViewReq",
             "com.bapis.bilibili.app.playurl.v1.KPlayViewReq"
         )
+        private val MOSS_CLASSES_PGC = listOf(
+            "com.bapis.bilibili.pgc.gateway.player.v2.PlayURLMoss",
+            "com.bapis.bilibili.pgc.gateway.player.v2.KPlayURLMoss"
+        )
+        private val REQUEST_CLASSES_PGC = listOf(
+            "com.bapis.bilibili.pgc.gateway.player.v2.PlayViewReq",
+            "com.bapis.bilibili.pgc.gateway.player.v2.KPlayViewReq"
+        )
         private val IJK_CLIENT_CLASSES = listOf(
-            "tv.danmaku.ijk.media.player.services.IjkMediaPlayerItemClient"
+            "tv.danmaku.ijk.media.player.services.IjkMediaPlayerItemClient",
+            "tv.danmaku.ijk.media.player.IIjkMediaPlayerItem\$Stub\$Proxy",
+            "tv.danmaku.ijk.media.player.IjkMediaPlayer"
         )
 
         private fun codeValue(type: Class<*>, preference: PlayerCodecPreference): Any? {

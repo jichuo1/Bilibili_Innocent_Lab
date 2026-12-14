@@ -494,8 +494,9 @@ internal class SponsorSeekBarOverlay(
             }
 
             if (depth >= MAX_SCAN_DEPTH || view !is ViewGroup) continue
-            // 跳过模块自身挂载的标记容器
+            // 跳过模块自身挂载的标记容器与评论/推荐长列表，避免大量列表项耗尽节点预算。
             if (view === markerHostRef.get()) continue
+            if (isSkippableListContainer(view)) continue
             // 正序压栈使 LIFO 优先遍历最高 Z 序子分支（如横屏全屏播放容器与顶层控制栏），
             // 避免详情页底部简介/评论树耗尽节点预算。
             for (index in 0 until view.childCount) {
@@ -539,7 +540,7 @@ internal class SponsorSeekBarOverlay(
         val pdBounds = seekBar.progressDrawable?.bounds
         val thumbBounds = seekBar.thumb?.bounds
 
-        val exactBounds = pdBounds?.takeIf { it.width() > 0 && it.height() in 1 until contentH }
+        val exactBounds = pdBounds?.takeIf { it.width() > 0 && it.height() in 1..contentH }
         val centerY = when {
             exactBounds != null -> seekBar.paddingTop + exactBounds.exactCenterY()
             thumbBounds != null && thumbBounds.height() in 1 until seekBar.height -> {
@@ -995,11 +996,16 @@ internal class SponsorSeekBarOverlay(
         override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
     }
 
+    private fun isSkippableListContainer(view: ViewGroup): Boolean {
+        val simpleName = view.javaClass.simpleName
+        return simpleName.contains("RecyclerView") && !simpleName.contains("ViewPager")
+    }
+
     private companion object {
         private const val MIN_VISIBLE_ALPHA = 0.15f
         private const val STORY_MARKER_ALPHA = 0.88f
         private const val SCAN_THROTTLE_MS = 250L
-        private const val MAX_SCAN_NODES = 640
+        private const val MAX_SCAN_NODES = 960
         private const val MAX_SCAN_DEPTH = 26
 
         // SponsorBlock 经典翠绿色系，与 B 站原生粉/白/灰轨道及高能曲线高区分度

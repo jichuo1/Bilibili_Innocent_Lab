@@ -483,11 +483,23 @@ class FrameMediaPolicyTest {
             assertTrue(FrameInterpolationFeatureInstaller.isRefreshRateRequestActivity(
                 "com.bilibili.ogv.infra.player.OgvPlayerActivity"
             ))
+            assertTrue(FrameInterpolationFeatureInstaller.isRefreshRateRequestActivity(
+                "kntr.common.compose.launcher.VertexActivity"
+            ))
+            assertTrue(FrameInterpolationFeatureInstaller.isRefreshRateRequestActivity(
+                "kntr.common.compose.launcher.UserPortraitVertexActivity"
+            ))
+            assertTrue(FrameInterpolationFeatureInstaller.isRefreshRateRequestActivity(
+                "kntr.common.compose.launcher.TranslucentVertexActivity"
+            ))
             assertFalse(FrameInterpolationFeatureInstaller.isRefreshRateRequestActivity(
                 "tv.danmaku.bili.MainActivityV2"
             ))
             assertFalse(FrameInterpolationFeatureInstaller.isRefreshRateRequestActivity(
                 "com.example.UnitedBizDetailsActivity"
+            ))
+            assertFalse(FrameInterpolationFeatureInstaller.isRefreshRateRequestActivity(
+                "com.example.VertexActivity"
             ))
         }
 

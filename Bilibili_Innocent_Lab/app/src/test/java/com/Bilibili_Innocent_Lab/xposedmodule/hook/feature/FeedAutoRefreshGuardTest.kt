@@ -339,4 +339,71 @@ class FeedAutoRefreshGuardTest {
         assertEquals(FeatureInstallResult.Installed(hookCount = 10, complete = false), ambiguousResult)
         assertNull(ambiguousRegistrar.hooks[FeedAutoRefreshGuardFeatureInstaller.HOOK_PEGASUS_AUTO])
     }
+
+    object EmptyPegasusDdConfig906
+
+    class FakeLayoutManager(private val vertical: Boolean) {
+        fun canScrollVertically(): Boolean = vertical
+    }
+
+    class FakeOrientedRecyclerView : View(null) {
+        private var currentAdapter: FakeAdapter? = null
+        private var currentLm: FakeLayoutManager? = null
+        fun configure(adapter: FakeAdapter?, vertical: Boolean) {
+            currentAdapter = adapter
+            currentLm = FakeLayoutManager(vertical)
+        }
+        fun getAdapter(): FakeAdapter? = currentAdapter
+        fun getLayoutManager(): FakeLayoutManager? = currentLm
+    }
+
+    private fun allocateOrientedRecycler(itemCount: Int, vertical: Boolean): FakeOrientedRecyclerView {
+        val unsafeField = Unsafe::class.java.getDeclaredField("theUnsafe").apply { isAccessible = true }
+        val unsafe = unsafeField.get(null) as Unsafe
+        val rv = unsafe.allocateInstance(FakeOrientedRecyclerView::class.java) as FakeOrientedRecyclerView
+        rv.configure(FakeAdapter(itemCount), vertical)
+        return rv
+    }
+
+    @Test
+    fun `horizontal up bar recycler does not block cold start and empty 9_06 dd config keeps coverage complete`() {
+        val registrar = PlayerPortTestRegistrar()
+        val names906 = fakeNames(
+            pegasusDdConfig = EmptyPegasusDdConfig906::class.java.name,
+            windowPaneStyleComponent = "no.such.WindowPane"
+        ).copy(recyclerView = FakeOrientedRecyclerView::class.java.name)
+        val result = FeedAutoRefreshGuardFeatureInstaller(enabled = true, names = names906)
+            .install(env(registrar = registrar))
+        // 9.06–9.12 仅有空壳 PegasusDDConfigKt 时不计入 Unit 2 分母，4/4 完整覆盖。
+        assertEquals(FeatureInstallResult.Installed(hookCount = 8, complete = true), result)
+
+        // 横向 UP 头像条（canScrollVertically == false）虽有 12 项，但非主动态流，冷启必须放行首刷。
+        var refreshRuns = 0
+        val horizontalHeaderOnly = FakeDynamicHomeTabFragment(allocateOrientedRecycler(itemCount = 12, vertical = false))
+        registrar.invoke(
+            FeedAutoRefreshGuardFeatureInstaller.HOOK_DYNAMIC_SHOW_SCOPE,
+            horizontalHeaderOnly,
+            arrayOf(FakeFlag.FLAG_HIDDEN)
+        ) {
+            registrar.invoke(FeedAutoRefreshGuardFeatureInstaller.HOOK_DYNAMIC_REFRESH, horizontalHeaderOnly) {
+                refreshRuns++; null
+            }
+            null
+        }
+        assertEquals(1, refreshRuns)
+
+        // 纵向主动态流（canScrollVertically == true）已有加载内容时正常拦截自动刷新。
+        val verticalFeedLoaded = FakeDynamicHomeTabFragment(allocateOrientedRecycler(itemCount = 5, vertical = true))
+        registrar.invoke(
+            FeedAutoRefreshGuardFeatureInstaller.HOOK_DYNAMIC_SHOW_SCOPE,
+            verticalFeedLoaded,
+            arrayOf(FakeFlag.FLAG_HIDDEN)
+        ) {
+            registrar.invoke(FeedAutoRefreshGuardFeatureInstaller.HOOK_DYNAMIC_REFRESH, verticalFeedLoaded) {
+                refreshRuns++; null
+            }
+            null
+        }
+        assertEquals(1, refreshRuns)
+    }
 }
