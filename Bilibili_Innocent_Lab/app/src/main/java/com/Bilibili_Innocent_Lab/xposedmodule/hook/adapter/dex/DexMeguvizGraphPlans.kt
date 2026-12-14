@@ -5,7 +5,6 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.BrandSplashKntrAdapte
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.CommentReplyButtonAdapter
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.DetailRelateGameAdapter
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.HomeTabResourceAdapter
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.KmpGrpcWireAdapter
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.LegacyStoryDanmakuAccess
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.PausedAdDexAdapter
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.PlayerSpeedLocator
@@ -15,7 +14,6 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.StoryQualityLocator
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex.DexAssistResult.Reason
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FollowUpRecommendFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PauseRequestCoverage
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerEndPageRecommendLocator
 import io.github.jichuo1.dexmeguviz.AdvancedQuery
 import io.github.jichuo1.dexmeguviz.DecisionReason
 import io.github.jichuo1.dexmeguviz.EntityPredicate
@@ -54,42 +52,22 @@ internal sealed interface DexGraphPlan {
     val fallbackOnly: Boolean
     fun toQueryIrJson(): String
 
-    data class Entity(
-        override val tag: String,
-        val query: EntityQuery,
-        override val fallbackOnly: Boolean = false
-    ) : DexGraphPlan {
+    data class Entity(override val tag: String, val query: EntityQuery, override val fallbackOnly: Boolean = false) : DexGraphPlan {
         override fun toQueryIrJson(): String = query.toQueryIrJson()
     }
-
-    data class Graph(
-        override val tag: String,
-        val query: GraphQuery,
-        override val fallbackOnly: Boolean = false
-    ) : DexGraphPlan {
+    data class Graph(override val tag: String, val query: GraphQuery, override val fallbackOnly: Boolean = false) : DexGraphPlan {
         override fun toQueryIrJson(): String = query.toQueryIrJson()
     }
-
-    data class MethodType(
-        override val tag: String,
-        val query: MethodTypeQuery,
-        override val fallbackOnly: Boolean = false
-    ) : DexGraphPlan {
+    data class MethodType(override val tag: String, val query: MethodTypeQuery, override val fallbackOnly: Boolean = false) : DexGraphPlan {
         override fun toQueryIrJson(): String = query.toQueryIrJson()
     }
-
-    data class MethodUses(
-        override val tag: String,
-        val query: ReflectionMethodUsesQuery,
-        override val fallbackOnly: Boolean = false
-    ) : DexGraphPlan {
+    data class MethodUses(override val tag: String, val query: ReflectionMethodUsesQuery, override val fallbackOnly: Boolean = false) : DexGraphPlan {
         override fun toQueryIrJson(): String = query.toQueryIrJson()
     }
 }
 
 /**
  * 纯 JVM 可测的图结果完整性门禁。
- *
  * 单归档 [io.github.jichuo1.dexmeguviz.NativeEngine.SourceSetSnapshot] 不声称代表完整运行时 ClassLoader，
  * 因此不能拒绝 `Coverage.PARTIAL` 或 `DecisionReason.SOURCE_SCOPE_INCOMPLETE`。
  */
@@ -97,87 +75,38 @@ internal object DexGraphResultPolicy {
     const val MAX_MATCHES = DexMeguvizQueries.MAX_MATCHES
 
     fun failureForEntity(
-        expectedSnapshotId: String,
-        resultSnapshotId: String?,
-        executionStatus: Int,
-        reason: Int,
-        unknownRows: Long,
-        visitedRows: Int,
-        totalRows: Int,
-        candidateCount: Int
-    ): Reason? = commonFailure(
-        expectedSnapshotId = expectedSnapshotId,
-        resultSnapshotId = resultSnapshotId,
-        executionStatus = executionStatus,
-        reason = reason,
-        unknownRows = unknownRows,
-        count = candidateCount,
-        incomplete = visitedRows != totalRows
-    )
+        expectedSnapshotId: String, resultSnapshotId: String?, executionStatus: Int, reason: Int,
+        unknownRows: Long, visitedRows: Int, totalRows: Int, candidateCount: Int
+    ): Reason? = commonFailure(expectedSnapshotId, resultSnapshotId, executionStatus, reason, unknownRows, candidateCount, visitedRows != totalRows)
 
     fun failureForGraph(
-        expectedSnapshotId: String,
-        resultSnapshotId: String?,
-        executionStatus: Int,
-        reason: Int,
-        unknownRows: Long,
-        rowCount: Int
-    ): Reason? = commonFailure(
-        expectedSnapshotId = expectedSnapshotId,
-        resultSnapshotId = resultSnapshotId,
-        executionStatus = executionStatus,
-        reason = reason,
-        unknownRows = unknownRows,
-        count = rowCount,
-        incomplete = false
-    )
+        expectedSnapshotId: String, resultSnapshotId: String?, executionStatus: Int, reason: Int,
+        unknownRows: Long, rowCount: Int
+    ): Reason? = commonFailure(expectedSnapshotId, resultSnapshotId, executionStatus, reason, unknownRows, rowCount, incomplete = false)
 
     fun failureForMethodType(
-        expectedSnapshotId: String,
-        resultSnapshotId: String?,
-        executionStatus: Int,
-        reason: Int,
-        unknownRows: Long,
-        visitedMethods: Int,
-        totalMethods: Int,
-        rowCount: Int
-    ): Reason? = commonFailure(
-        expectedSnapshotId = expectedSnapshotId,
-        resultSnapshotId = resultSnapshotId,
-        executionStatus = executionStatus,
-        reason = reason,
-        unknownRows = unknownRows,
-        count = rowCount,
-        incomplete = visitedMethods != totalMethods
-    )
+        expectedSnapshotId: String, resultSnapshotId: String?, executionStatus: Int, reason: Int,
+        unknownRows: Long, visitedMethods: Int, totalMethods: Int, rowCount: Int
+    ): Reason? = commonFailure(expectedSnapshotId, resultSnapshotId, executionStatus, reason, unknownRows, rowCount, visitedMethods != totalMethods)
 
     fun resolveOutcomeFailure(
-        hardFailure: Reason?,
-        graphFailure: Reason?,
-        hasCandidates: Boolean,
-        bindFailures: Int
-    ): Reason? {
-        hardFailure?.let { return it }
-        if (graphFailure == Reason.TOO_MANY_MATCHES) return Reason.TOO_MANY_MATCHES
-        if (hasCandidates) return null
-        graphFailure?.let { return it }
-        return if (bindFailures > 0) Reason.QUERY_FAILED else Reason.NO_MATCH
+        hardFailure: Reason?, graphFailure: Reason?, hasCandidates: Boolean, bindFailures: Int
+    ): Reason? = when {
+        hardFailure != null -> hardFailure
+        graphFailure == Reason.TOO_MANY_MATCHES -> Reason.TOO_MANY_MATCHES
+        hasCandidates -> null
+        graphFailure != null -> graphFailure
+        bindFailures > 0 -> Reason.QUERY_FAILED
+        else -> Reason.NO_MATCH
     }
 
     private fun commonFailure(
-        expectedSnapshotId: String,
-        resultSnapshotId: String?,
-        executionStatus: Int,
-        reason: Int,
-        unknownRows: Long,
-        count: Int,
-        incomplete: Boolean
+        expectedSnapshotId: String, resultSnapshotId: String?, executionStatus: Int, reason: Int,
+        unknownRows: Long, count: Int, incomplete: Boolean
     ): Reason? = when {
         resultSnapshotId != expectedSnapshotId -> Reason.QUERY_FAILED
         reason == DecisionReason.RESULT_LIMIT.ordinal -> Reason.TOO_MANY_MATCHES
-        executionStatus != ExecutionStatus.COMPLETE.ordinal ||
-            unknownRows != 0L ||
-            incomplete ||
+        executionStatus != ExecutionStatus.COMPLETE.ordinal || unknownRows != 0L || incomplete ||
             reason == DecisionReason.UNKNOWN_ATTRIBUTE.ordinal -> Reason.QUERY_FAILED
         count > MAX_MATCHES -> Reason.TOO_MANY_MATCHES
         else -> null
@@ -196,8 +125,7 @@ internal object DexMeguvizGraphPlans {
         val json = JSONObject(query.toQueryIrJson())
         json.put("scope", JSONObject().put("slots", JSONArray(slots)))
         val caps = json.optJSONArray("required_capabilities") ?: JSONArray()
-        val hasInherited = (0 until caps.length()).any { caps.optString(it) == "inherited_fields" }
-        if (!hasInherited) caps.put("inherited_fields")
+        if ((0 until caps.length()).none { caps.optString(it) == "inherited_fields" }) caps.put("inherited_fields")
         json.put("required_capabilities", caps)
         return AdvancedQuery(json.toString())
     }
@@ -247,19 +175,35 @@ internal object DexMeguvizGraphPlans {
     const val TAG_KMP_GRPC_WIRE_ENGINE = "kmp_grpc_wire_engine_graph"
 
     private const val MAX_RESULTS = DexMeguvizQueries.MAX_MATCHES + 1
-    private val SYSTEM_DESCRIPTOR_PREFIXES = listOf(
-        "Ljava/", "Ljavax/", "Lkotlin/", "Lkotlinx/", "Landroid/", "Landroidx/"
-    )
+    private val SYSTEM_DESCRIPTOR_PREFIXES = listOf("Ljava/", "Ljavax/", "Lkotlin/", "Lkotlinx/", "Landroid/", "Landroidx/")
     private val PRIMITIVE_DESCRIPTORS = listOf("Z", "B", "S", "C", "I", "J", "F", "D", "V")
 
-    internal fun isSystemDescriptor(descriptor: String): Boolean =
-        SYSTEM_DESCRIPTOR_PREFIXES.any { descriptor.startsWith(it) }
+    private const val OBJ = "Ljava/lang/Object;"
+    private const val STR = "Ljava/lang/String;"
+    private const val LIST = "Ljava/util/List;"
+    private const val CTX = "Landroid/content/Context;"
+    private const val CONTINUATION = "Lkotlin/coroutines/Continuation;"
+    private const val FN0 = "Lkotlin/jvm/functions/Function0;"
+    private const val FN1 = "Lkotlin/jvm/functions/Function1;"
+    private const val FN2 = "Lkotlin/jvm/functions/Function2;"
+    private const val FN3 = "Lkotlin/jvm/functions/Function3;"
+    private const val FN4 = "Lkotlin/jvm/functions/Function4;"
+    private const val MODIFIER = "Landroidx/compose/ui/Modifier;"
+    private const val COMPOSER = "Landroidx/compose/runtime/Composer;"
+    private const val COMPOSABLE_LAMBDA = "Landroidx/compose/runtime/internal/ComposableLambda;"
+    private const val PADDING_VALUES = "Landroidx/compose/foundation/layout/PaddingValues;"
+    private const val PAINTER = "Landroidx/compose/ui/graphics/painter/Painter;"
+    private const val SCROLL_STATE = "Landroidx/compose/foundation/ScrollState;"
+    private const val STATE = "Landroidx/compose/runtime/State;"
+    private const val MUTABLE_STATE = "Landroidx/compose/runtime/MutableState;"
+    private const val MUTABLE_INT_STATE = "Landroidx/compose/runtime/MutableIntState;"
+    private const val SNAPSHOT_MAP = "Landroidx/compose/runtime/snapshots/SnapshotStateMap;"
+    private const val INVOKE_SUSPEND_PROTO = "(Ljava/lang/Object;)Ljava/lang/Object;"
 
+    internal fun isSystemDescriptor(descriptor: String): Boolean = SYSTEM_DESCRIPTOR_PREFIXES.any { descriptor.startsWith(it) }
     internal fun requiresArchiveSnapshot(query: DexAssistQuery): Boolean =
         query == DexAssistQuery.COMMENT_REPLY_BUTTON_NATIVE || plans(query).any { !it.fallbackOnly }
-
-    internal fun requiresArchiveSnapshot(queries: Set<DexAssistQuery>): Boolean =
-        queries.any(::requiresArchiveSnapshot)
+    internal fun requiresArchiveSnapshot(queries: Set<DexAssistQuery>): Boolean = queries.any(::requiresArchiveSnapshot)
 
     fun plans(query: DexAssistQuery): List<DexGraphPlan> = when (query) {
         DexAssistQuery.HOME_RECOMMEND_EARLY_LOAD_LISTENER -> listOf(homeEarlyLoadPlan())
@@ -269,9 +213,7 @@ internal object DexMeguvizGraphPlans {
         DexAssistQuery.SPONSOR_PLAYER_WRAPPER -> listOf(sponsorPlayerWrapperPlan())
         DexAssistQuery.PLAYER_SPEED_MENU -> listOf(speedFactory4ParamPlan(), speedCompactOpenPlan())
         DexAssistQuery.COMMENT_COMPOSE_MORE_MENU -> listOf(
-            composeGroupedFallbackPlan(),
-            composeGroupedItemFallbackPlan(),
-            composeLegacyRowFallbackPlan()
+            composeGroupedFallbackPlan(), composeGroupedItemFallbackPlan(), composeLegacyRowFallbackPlan()
         )
         DexAssistQuery.PEGASUS_DIVIDER -> listOf(pegasusDividerPlan())
         DexAssistQuery.COMMENT_REPLY_BUTTON_NATIVE -> listOf(commentReplyBindingPlan())
@@ -279,94 +221,41 @@ internal object DexMeguvizGraphPlans {
         DexAssistQuery.COMMENT_QUICK_REPLY_COLLECTOR -> listOf(commentQuickReplyPlan())
         DexAssistQuery.PAUSED_AD_COUNTDOWN -> listOf(pausedAdCountdownPlan(), pausedAdCountdownInvokePlan())
         DexAssistQuery.PAUSED_AD_REQUEST_API -> listOf(pausedAdRequestApiPlan())
-        DexAssistQuery.BRAND_SPLASH_KNTR_EXIT -> listOf(
-            brandSplashKntrExitCurrentPlan(),
-            brandSplashKntrExitLegacyPlan()
-        )
+        DexAssistQuery.BRAND_SPLASH_KNTR_EXIT -> listOf(brandSplashKntrExitCurrentPlan(), brandSplashKntrExitLegacyPlan())
         DexAssistQuery.BRAND_SPLASH_KNTR_DRAW -> listOf(brandSplashKntrDrawFallbackPlan())
-        DexAssistQuery.BRAND_SPLASH_KNTR_PAGE -> listOf(
-            brandSplashKntrPagePlan(),
-            brandSplashKntrPageFallbackPlan()
-        )
+        DexAssistQuery.BRAND_SPLASH_KNTR_PAGE -> listOf(brandSplashKntrPagePlan(), brandSplashKntrPageFallbackPlan())
         DexAssistQuery.HOME_CHROME_TOP -> listOf(homeTopPlan())
         DexAssistQuery.HOME_CHROME_TOP_LAYOUT -> listOf(homeTopLayoutPlan())
         DexAssistQuery.HOME_CHROME_TOP_BACKDROP -> listOf(homeTopBarPlan(TAG_HOME_CHROME_TOP_BACKDROP_FALLBACK))
-        DexAssistQuery.HOME_CHROME_TOP_RIGHT_ACTIONS -> listOf(
-            homeTopBarPlan(TAG_HOME_CHROME_TOP_RIGHT_ACTIONS_FALLBACK)
-        )
-        DexAssistQuery.HOME_CHROME_TOP_CONTENT -> listOf(
-            homeTopContentClosurePlan(),
-            homeTopContentStaticPlan()
-        )
+        DexAssistQuery.HOME_CHROME_TOP_RIGHT_ACTIONS -> listOf(homeTopBarPlan(TAG_HOME_CHROME_TOP_RIGHT_ACTIONS_FALLBACK))
+        DexAssistQuery.HOME_CHROME_TOP_CONTENT -> listOf(homeTopContentClosurePlan(), homeTopContentStaticPlan())
         DexAssistQuery.HOME_CHROME_BOTTOM -> listOf(homeBottomPlan())
-        DexAssistQuery.HOME_CHROME_BOTTOM_CONTENT -> listOf(
-            homeBottomContentClosurePlan(),
-            homeBottomContentStaticPlan()
-        )
+        DexAssistQuery.HOME_CHROME_BOTTOM_CONTENT -> listOf(homeBottomContentClosurePlan(), homeBottomContentStaticPlan())
         DexAssistQuery.HOME_CHROME_BOTTOM_ITEM -> listOf(homeBottomItemPlan())
         DexAssistQuery.HOME_TAB_RESOURCE -> listOf(homeTabResourcePlan(), homeTabResourceModelPlan())
         DexAssistQuery.AI_PLAYLIST_DIRECTOR -> listOf(aiPlaylistDirectorPlan())
         DexAssistQuery.FOLLOW_UP_RECOMMEND_BODY -> listOf(
-            followUpRecommendPlan(
-                TAG_FOLLOW_UP_RECOMMEND_THESEUS2,
-                FollowUpRecommendFeatureInstaller.Family.THESEUS2.repository
-            ),
-            followUpRecommendPlan(
-                TAG_FOLLOW_UP_RECOMMEND_THESEUS,
-                FollowUpRecommendFeatureInstaller.Family.THESEUS.repository
-            )
+            followUpRecommendPlan(TAG_FOLLOW_UP_RECOMMEND_THESEUS2, FollowUpRecommendFeatureInstaller.Family.THESEUS2.repository),
+            followUpRecommendPlan(TAG_FOLLOW_UP_RECOMMEND_THESEUS, FollowUpRecommendFeatureInstaller.Family.THESEUS.repository)
         )
-        DexAssistQuery.DETAIL_RELATE_GAME_COMPONENT -> listOf(
-            detailRelateGameInPkgPlan(),
-            detailRelateGameBindUsesPlan()
-        )
+        DexAssistQuery.DETAIL_RELATE_GAME_COMPONENT -> listOf(detailRelateGameInPkgPlan(), detailRelateGameBindUsesPlan())
         DexAssistQuery.LEGACY_STORY_DANMAKU_BIND -> listOf(legacyStoryDanmakuBindPlan())
-        DexAssistQuery.PLAYER_SPEED_THESEUS2_LONG_PRESS -> listOf(
-            theseus2LongPressLaunchPlan(),
-            theseus2LongPressPortPlan()
-        )
+        DexAssistQuery.PLAYER_SPEED_THESEUS2_LONG_PRESS -> listOf(theseus2LongPressLaunchPlan(), theseus2LongPressPortPlan())
         DexAssistQuery.KMP_GRPC_WIRE_ENGINE -> listOf(kmpGrpcWireEnginePlan())
         else -> emptyList()
     }
 
-    fun commentReplyMethodsForBinding(bindingDescriptor: String): EntityQuery = EntityQuery(
+    fun commentReplyMethodsForBinding(bindingDescriptor: String): EntityQuery = entityQuery(
         EntityRelation.METHOD_DEFS,
-        EntityPredicate.all(
-            EntityPredicate.normalMethod(),
-            EntityPredicate.text(EntityTextField.RETURN_TYPE, TextOperation.EXACT, "V"),
-            EntityPredicate.parameterCount(2L, 5L),
-            EntityPredicate.parameter(
-                0L,
-                TextOperation.EXACT,
-                dexType(CommentReplyButtonAdapter.COMMENT_ITEM)
-            ),
-            EntityPredicate.text(EntityTextField.PROTOTYPE, TextOperation.CONTAINS, bindingDescriptor)
-        ),
-        QueryIntent.ENUMERATE,
-        MAX_RESULTS,
-        GRAPH_MAX_WORK
+        E_NORMAL, eRet("V"), eParamCount(2, 5),
+        eParam(0, dexType(CommentReplyButtonAdapter.COMMENT_ITEM)),
+        eProto(bindingDescriptor, TextOperation.CONTAINS)
     )
 
-    private fun homeEarlyLoadPlan(): DexGraphPlan = DexGraphPlan.Entity(
+    private fun homeEarlyLoadPlan() = classEntityPlan(
         TAG_HOME_EARLY_LOAD,
-        EntityQuery(
-            EntityRelation.CLASS_DEFS,
-            EntityPredicate.all(
-                EntityPredicate.text(
-                    EntityTextField.SUPERCLASS,
-                    TextOperation.EXACT,
-                    "Landroidx/recyclerview/widget/RecyclerView\$OnScrollListener;"
-                ),
-                EntityPredicate.text(
-                    EntityTextField.DIRECT_INTERFACE,
-                    TextOperation.EXACT,
-                    "Landroidx/recyclerview/widget/RecyclerView\$OnChildAttachStateChangeListener;"
-                )
-            ),
-            QueryIntent.ENUMERATE,
-            MAX_RESULTS,
-            GRAPH_MAX_WORK
-        ),
+        eSuper("Landroidx/recyclerview/widget/RecyclerView\$OnScrollListener;"),
+        eIface("Landroidx/recyclerview/widget/RecyclerView\$OnChildAttachStateChangeListener;"),
         fallbackOnly = true
     )
 
@@ -374,1638 +263,491 @@ internal object DexMeguvizGraphPlans {
         val commentItem = dexType("com.bilibili.app.comment3.data.model.CommentItem")
         val replyInfo = dexType("com.bapis.bilibili.main.community.reply.v1.ReplyInfo")
         val replyContent = dexType("com.bapis.bilibili.main.community.reply.v1.Content")
-        return DexGraphPlan.MethodUses(
+        return usesPlan(
             TAG_COMMENT_REPLY_MAPPER,
-            ReflectionMethodUsesQuery(
-                ReflectionMethodPredicate.all(
-                    ReflectionMethodPredicate.reflectionFlags(RawFlagOperation.CONTAINS, reflectionStaticFlag()),
-                    ReflectionMethodPredicate.metadata(
-                        MethodPredicate.all(
-                            MethodPredicate.text(MethodTextField.RETURN_TYPE, TextOperation.EXACT, commentItem),
-                            MethodPredicate.parameterCount(1L, 8L),
-                            MethodPredicate.parameter(0L, TextOperation.EXACT, replyInfo)
-                        )
-                    ),
-                    ReflectionMethodPredicate.invokesAll(
-                        InvokeTarget(
-                            owner = exactText(replyInfo),
-                            name = exactText("getId"),
-                            minParameters = 0L,
-                            maxParameters = 0L
-                        ),
-                        InvokeTarget(
-                            owner = exactText(replyInfo),
-                            name = exactText("getContent"),
-                            returnType = exactText(replyContent),
-                            minParameters = 0L,
-                            maxParameters = 0L
-                        ),
-                        InvokeTarget(
-                            owner = exactText(commentItem),
-                            name = exactText("<init>"),
-                            returnType = exactText("V")
-                        )
-                    )
-                ),
-                QueryIntent.ENUMERATE,
-                MAX_RESULTS,
-                GRAPH_MAX_WORK
+            rStatic(),
+            mMeta(mRet(commentItem), mParamCount(1, 8), mParam(0, replyInfo)),
+            ReflectionMethodPredicate.invokesAll(
+                inv(replyInfo, "getId", params = 0),
+                inv(replyInfo, "getContent", ret = replyContent, params = 0),
+                inv(commentItem, "<init>", ret = "V")
             ),
             fallbackOnly = true
         )
     }
 
-    private fun sponsorRunPlayablePlan(): DexGraphPlan = DexGraphPlan.MethodUses(
+    private fun sponsorRunPlayablePlan() = usesPlan(
         TAG_SPONSOR_RUN_PLAYABLE,
-        ReflectionMethodUsesQuery(
-            ReflectionMethodPredicate.all(
-                nonStaticMethod(),
-                ReflectionMethodPredicate.metadata(
-                    MethodPredicate.all(
-                        MethodPredicate.text(MethodTextField.RETURN_TYPE, TextOperation.EXACT, "Ljava/lang/Object;"),
-                        MethodPredicate.parameterCount(2L)
-                    )
-                ),
-                ReflectionMethodPredicate.invokesAll(
-                    InvokeTarget(
-                        owner = exactText("Lkotlinx/coroutines/sync/Mutex;"),
-                        name = exactText("lock"),
-                        minParameters = 2L,
-                        maxParameters = 2L
-                    ),
-                    InvokeTarget(
-                        owner = exactText("Lkotlinx/coroutines/flow/MutableStateFlow;"),
-                        name = exactText("setValue"),
-                        minParameters = 1L,
-                        maxParameters = 1L
-                    ),
-                    InvokeTarget(
-                        owner = exactText("Lkotlin/KotlinNothingValueException;"),
-                        name = exactText("<init>"),
-                        prototype = exactText("()V")
-                    )
-                )
-            ),
-            QueryIntent.ENUMERATE,
-            MAX_RESULTS,
-            GRAPH_MAX_WORK
+        nonStaticMethod(),
+        mMeta(mRet(OBJ), mParamCount(2)),
+        ReflectionMethodPredicate.invokesAll(
+            inv("Lkotlinx/coroutines/sync/Mutex;", "lock", params = 2),
+            inv("Lkotlinx/coroutines/flow/MutableStateFlow;", "setValue", params = 1),
+            inv("Lkotlin/KotlinNothingValueException;", "<init>", proto = "()V")
         ),
         fallbackOnly = true
     )
 
-    private fun sponsorContainerScopePlan(): DexGraphPlan {
-        val classScan = entityScan(
-            EntityRelation.CLASS_DEFS,
-            EntityPredicate.text(
-                EntityTextField.SUPERCLASS,
-                TextOperation.EXACT,
-                "Lkotlin/coroutines/jvm/internal/SuspendLambda;"
-            )
-        )
-        val grouped = GraphExpression.groupByOwner(
-            inputs = listOf(
-                GraphExpression.label(
-                    entityScan(
-                        EntityRelation.FIELD_DEFS,
-                        EntityPredicate.text(EntityTextField.TYPE, TextOperation.EXACT, "Landroid/content/Context;")
-                    ),
-                    "ctx"
-                ),
-                GraphExpression.label(
-                    entityScan(
-                        EntityRelation.FIELD_DEFS,
-                        EntityPredicate.text(
-                            EntityTextField.TYPE,
-                            TextOperation.EXACT,
-                            dexType(SponsorPlayerAccess.CONTAINER_CLASS)
-                        )
-                    ),
-                    "container"
-                )
-            ),
-            minimum = 2L,
-            maximum = 64L,
-            requiredRoles = listOf("ctx", "container"),
-            rolePolicy = GraphRolePolicy.DISTINCT
-        )
-        return DexGraphPlan.Graph(
-            TAG_SPONSOR_CONTAINER_SCOPE,
-            GraphQuery(
-                GraphExpression.semiJoin(classScan, grouped, GraphJoinKey.SAME_ENTITY),
-                QueryIntent.ENUMERATE,
-                MAX_RESULTS,
-                GRAPH_MAX_WORK
-            ),
-            fallbackOnly = true
-        )
-    }
-
-    private fun sponsorPlayerWrapperPlan(): DexGraphPlan {
-        val seekMethods = entityScan(
-            EntityRelation.METHOD_DEFS,
-            EntityPredicate.all(
-                EntityPredicate.text(EntityTextField.NAME, TextOperation.EXACT, "seekTo"),
-                EntityPredicate.text(EntityTextField.PROTOTYPE, TextOperation.EXACT, "(IZ)V")
-            )
-        )
-        val grouped = GraphExpression.groupByOwner(
-            inputs = listOf(
-                GraphExpression.label(
-                    entityScan(
-                        EntityRelation.FIELD_DEFS,
-                        EntityPredicate.text(
-                            EntityTextField.TYPE,
-                            TextOperation.EXACT,
-                            dexType(SponsorPlayerAccess.CORE_CLASS)
-                        )
-                    ),
-                    "core"
-                ),
-                GraphExpression.label(
-                    entityScan(
-                        EntityRelation.FIELD_DEFS,
-                        EntityPredicate.text(
-                            EntityTextField.TYPE,
-                            TextOperation.EXACT,
-                            "Lkotlinx/coroutines/CoroutineScope;"
-                        )
-                    ),
-                    "scope"
-                )
-            ),
-            minimum = 2L,
-            maximum = 64L,
-            requiredRoles = listOf("core", "scope"),
-            rolePolicy = GraphRolePolicy.DISTINCT
-        )
-        return DexGraphPlan.Graph(
-            TAG_SPONSOR_PLAYER_WRAPPER,
-            GraphQuery(
-                GraphExpression.semiJoin(seekMethods, grouped, GraphJoinKey.LOCAL_OWNER),
-                QueryIntent.ENUMERATE,
-                MAX_RESULTS,
-                GRAPH_MAX_WORK
-            ),
-            fallbackOnly = true
-        )
-    }
-
-    private fun speedFactory4ParamPlan(): DexGraphPlan = DexGraphPlan.MethodUses(
-        TAG_SPEED_FACTORY_4PARAM,
-        ReflectionMethodUsesQuery(
-            ReflectionMethodPredicate.all(
-                ReflectionMethodPredicate.reflectionFlags(RawFlagOperation.CONTAINS, reflectionStaticFlag()),
-                ReflectionMethodPredicate.metadata(
-                    MethodPredicate.all(
-                        MethodPredicate.text(MethodTextField.RETURN_TYPE, TextOperation.EXACT, "Ljava/util/List;"),
-                        MethodPredicate.text(
-                            MethodTextField.PROTOTYPE,
-                            TextOperation.EXACT,
-                            "(${dexType(PlayerSpeedLocator.MEDIA_RESOURCE)}Ljava/lang/Integer;ZI)Ljava/util/List;"
-                        )
-                    )
-                ),
-                ReflectionMethodPredicate.invokesAll(
-                    InvokeTarget(
-                        owner = exactText("Ljava/util/ArrayList;"),
-                        name = exactText("add"),
-                        prototype = exactText("(Ljava/lang/Object;)Z")
-                    )
-                )
-            ),
-            QueryIntent.ENUMERATE,
-            MAX_RESULTS,
-            GRAPH_MAX_WORK
-        )
+    private fun sponsorContainerScopePlan() = graphPlan(
+        TAG_SPONSOR_CONTAINER_SCOPE,
+        GraphExpression.semiJoin(
+            classScan(eSuper("Lkotlin/coroutines/jvm/internal/SuspendLambda;")),
+            ownerGroup(2, 64, "ctx" to fieldType(CTX), "container" to fieldType(dexType(SponsorPlayerAccess.CONTAINER_CLASS))),
+            GraphJoinKey.SAME_ENTITY
+        ),
+        fallbackOnly = true
     )
 
-    private fun speedCompactOpenPlan(): DexGraphPlan = DexGraphPlan.MethodType(
+    private fun sponsorPlayerWrapperPlan() = graphPlan(
+        TAG_SPONSOR_PLAYER_WRAPPER,
+        GraphExpression.semiJoin(
+            methodScan(eName("seekTo"), eProto("(IZ)V")),
+            ownerGroup(2, 64, "core" to fieldType(dexType(SponsorPlayerAccess.CORE_CLASS)), "scope" to fieldType("Lkotlinx/coroutines/CoroutineScope;")),
+            GraphJoinKey.LOCAL_OWNER
+        ),
+        fallbackOnly = true
+    )
+
+    private fun speedFactory4ParamPlan() = usesPlan(
+        TAG_SPEED_FACTORY_4PARAM,
+        rStatic(),
+        mMeta(mRet(LIST), mProto("(${dexType(PlayerSpeedLocator.MEDIA_RESOURCE)}Ljava/lang/Integer;ZI)Ljava/util/List;")),
+        ReflectionMethodPredicate.invokesAll(inv("Ljava/util/ArrayList;", "add", proto = "(Ljava/lang/Object;)Z"))
+    )
+
+    private fun speedCompactOpenPlan() = DexGraphPlan.MethodType(
         TAG_SPEED_COMPACT_OPEN,
         MethodTypeQuery(
             MethodTypePredicate.all(
-                MethodTypePredicate.metadata(
-                    MethodPredicate.all(
-                        MethodPredicate.flags(RawFlagOperation.CONTAINS, staticFlag()),
-                        MethodPredicate.text(MethodTextField.RETURN_TYPE, TextOperation.EXACT, "V"),
-                        MethodPredicate.parameterCount(1L)
-                    )
-                ),
+                MethodTypePredicate.metadata(mAll(M_STATIC, mRet("V"), mParamCount(1))),
                 MethodTypePredicate.stringsAll(exactText(PlayerSpeedMenuAdapter.OPEN_MARK)),
-                MethodTypePredicate.typesAll(
-                    MethodTypeTarget(
-                        exactText(dexType(PlayerSpeedLocator.THESEUS_SPEED_WIDGET)),
-                        TypeUseOpcode.NEW_INSTANCE
-                    )
-                )
+                MethodTypePredicate.typesAll(MethodTypeTarget(exactText(dexType(PlayerSpeedLocator.THESEUS_SPEED_WIDGET)), TypeUseOpcode.NEW_INSTANCE))
             ),
-            QueryIntent.ENUMERATE,
-            MAX_RESULTS,
-            GRAPH_MAX_WORK,
-            emptyList()
+            QueryIntent.ENUMERATE, MAX_RESULTS, GRAPH_MAX_WORK, emptyList()
         )
     )
 
-    private fun composeGroupedFallbackPlan(): DexGraphPlan = DexGraphPlan.Entity(
+    private fun composeGroupedFallbackPlan() = methodEntityPlan(
         TAG_COMPOSE_GROUPED_FALLBACK,
-        EntityQuery(
-            EntityRelation.METHOD_DEFS,
-            EntityPredicate.all(
-                EntityPredicate.flags(RawFlagOperation.CONTAINS, staticFlag()),
-                EntityPredicate.text(EntityTextField.RETURN_TYPE, TextOperation.EXACT, "V"),
-                EntityPredicate.text(
-                    EntityTextField.PROTOTYPE,
-                    TextOperation.EXACT,
-                    "(Ljava/util/List;Lkotlin/jvm/functions/Function1;Landroidx/compose/ui/Modifier;Landroidx/compose/foundation/layout/PaddingValues;Landroidx/compose/runtime/Composer;II)V"
-                )
-            ),
-            QueryIntent.ENUMERATE,
-            MAX_RESULTS,
-            GRAPH_MAX_WORK
-        ),
+        E_STATIC, eRet("V"),
+        eProto("(Ljava/util/List;Lkotlin/jvm/functions/Function1;Landroidx/compose/ui/Modifier;Landroidx/compose/foundation/layout/PaddingValues;Landroidx/compose/runtime/Composer;II)V"),
         fallbackOnly = true
     )
 
-    private fun composeGroupedItemFallbackPlan(): DexGraphPlan = DexGraphPlan.Entity(
+    private fun composeGroupedItemFallbackPlan() = methodEntityPlan(
         TAG_COMPOSE_GROUPED_ITEM_FALLBACK,
-        EntityQuery(
-            EntityRelation.METHOD_DEFS,
-            EntityPredicate.all(
-                EntityPredicate.normalMethod(),
-                EntityPredicate.flags(RawFlagOperation.CONTAINS, staticFlag()),
-                EntityPredicate.text(EntityTextField.RETURN_TYPE, TextOperation.EXACT, "V"),
-                EntityPredicate.parameterCount(6L),
-                nonSystemParameter(0L),
-                EntityPredicate.parameter(1L, TextOperation.EXACT, "Landroidx/compose/foundation/layout/PaddingValues;"),
-                EntityPredicate.parameter(2L, TextOperation.EXACT, "Z"),
-                EntityPredicate.parameter(3L, TextOperation.EXACT, "Landroidx/compose/ui/Modifier;"),
-                EntityPredicate.parameter(4L, TextOperation.EXACT, "Landroidx/compose/runtime/Composer;"),
-                EntityPredicate.parameter(5L, TextOperation.EXACT, "I")
-            ),
-            QueryIntent.ENUMERATE,
-            MAX_RESULTS,
-            GRAPH_MAX_WORK
-        ),
+        *eStaticVoid(eParamCount(6), nonSystemParameter(0L), *eParams(1, PADDING_VALUES, "Z", MODIFIER, COMPOSER, "I")),
         fallbackOnly = true
     )
 
-    private fun composeLegacyRowFallbackPlan(): DexGraphPlan = DexGraphPlan.Entity(
+    private fun composeLegacyRowFallbackPlan() = methodEntityPlan(
         TAG_COMPOSE_LEGACY_ROW_FALLBACK,
-        EntityQuery(
-            EntityRelation.METHOD_DEFS,
-            EntityPredicate.all(
-                EntityPredicate.normalMethod(),
-                EntityPredicate.flags(RawFlagOperation.CONTAINS, staticFlag()),
-                EntityPredicate.text(EntityTextField.RETURN_TYPE, TextOperation.EXACT, "V"),
-                EntityPredicate.parameterCount(8L, 9L),
-                EntityPredicate.parameter(0L, TextOperation.PREFIX, "Lkntr/common/bilitheme/compose/bottomsheet/"),
-                EntityPredicate.parameter(1L, TextOperation.EXACT, "Ljava/lang/String;"),
-                EntityPredicate.parameter(2L, TextOperation.EXACT, "Landroidx/compose/ui/graphics/painter/Painter;"),
-                EntityPredicate.parameter(3L, TextOperation.EXACT, "Landroidx/compose/ui/Modifier;"),
-                EntityPredicate.parameter(4L, TextOperation.EXACT, "Landroidx/compose/ui/graphics/painter/Painter;"),
-                EntityPredicate.any(
-                    EntityPredicate.all(
-                        EntityPredicate.parameterCount(8L),
-                        EntityPredicate.parameter(5L, TextOperation.EXACT, "Landroidx/compose/runtime/Composer;"),
-                        EntityPredicate.parameter(6L, TextOperation.EXACT, "I"),
-                        EntityPredicate.parameter(7L, TextOperation.EXACT, "I")
-                    ),
-                    EntityPredicate.all(
-                        EntityPredicate.parameterCount(9L),
-                        EntityPredicate.parameter(5L, TextOperation.EXACT, "Z"),
-                        EntityPredicate.parameter(6L, TextOperation.EXACT, "Landroidx/compose/runtime/Composer;"),
-                        EntityPredicate.parameter(7L, TextOperation.EXACT, "I"),
-                        EntityPredicate.parameter(8L, TextOperation.EXACT, "I")
-                    )
-                )
-            ),
-            QueryIntent.ENUMERATE,
-            MAX_RESULTS,
-            GRAPH_MAX_WORK
+        *eStaticVoid(
+            eParamCount(8, 9),
+            eParam(0, "Lkntr/common/bilitheme/compose/bottomsheet/", TextOperation.PREFIX),
+            *eParams(1, STR, PAINTER, MODIFIER, PAINTER),
+            eAny(
+                eAll(eParamCount(8), *eParams(5, COMPOSER, "I", "I")),
+                eAll(eParamCount(9), *eParams(5, "Z", COMPOSER, "I", "I"))
+            )
         ),
         fallbackOnly = true
     )
 
-    private fun pegasusDividerPlan(): DexGraphPlan {
-        val decorationClasses = entityScan(
-            EntityRelation.CLASS_DEFS,
-            EntityPredicate.text(
-                EntityTextField.SUPERCLASS,
-                TextOperation.EXACT,
-                "Landroidx/recyclerview/widget/RecyclerView\$ItemDecoration;"
-            )
-        )
-        val grouped = GraphExpression.groupByOwner(
-            inputs = listOf(
-                GraphExpression.label(
-                    entityScan(
-                        EntityRelation.FIELD_DEFS,
-                        EntityPredicate.text(EntityTextField.TYPE, TextOperation.EXACT, "Landroid/graphics/Paint;")
-                    ),
-                    "paint"
-                ),
-                GraphExpression.label(
-                    entityScan(
-                        EntityRelation.FIELD_DEFS,
-                        EntityPredicate.text(EntityTextField.TYPE, TextOperation.EXACT, "Landroid/graphics/RectF;")
-                    ),
-                    "rect"
-                ),
-                GraphExpression.label(
-                    entityScan(
-                        EntityRelation.FIELD_DEFS,
-                        EntityPredicate.text(EntityTextField.TYPE, TextOperation.EXACT, "Landroid/content/Context;")
-                    ),
-                    "ctx"
-                ),
-                GraphExpression.label(
-                    entityScan(
-                        EntityRelation.METHOD_DEFS,
-                        EntityPredicate.all(
-                            EntityPredicate.text(EntityTextField.NAME, TextOperation.EXACT, "onDrawOver"),
-                            EntityPredicate.text(
-                                EntityTextField.PROTOTYPE,
-                                TextOperation.EXACT,
-                                "(Landroid/graphics/Canvas;Landroidx/recyclerview/widget/RecyclerView;Landroidx/recyclerview/widget/RecyclerView\$State;)V"
-                            )
-                        )
-                    ),
-                    "draw"
-                )
+    private fun pegasusDividerPlan() = graphPlan(
+        TAG_PEGASUS_DIVIDER,
+        GraphExpression.semiJoin(
+            classScan(eSuper("Landroidx/recyclerview/widget/RecyclerView\$ItemDecoration;")),
+            ownerGroup(
+                4, 64,
+                "paint" to fieldType("Landroid/graphics/Paint;"),
+                "rect" to fieldType("Landroid/graphics/RectF;"),
+                "ctx" to fieldType(CTX),
+                "draw" to methodScan(eName("onDrawOver"), eProto("(Landroid/graphics/Canvas;Landroidx/recyclerview/widget/RecyclerView;Landroidx/recyclerview/widget/RecyclerView\$State;)V"))
             ),
-            minimum = 4L,
-            maximum = 64L,
-            requiredRoles = listOf("paint", "rect", "ctx", "draw"),
-            rolePolicy = GraphRolePolicy.DISTINCT
-        )
-        return DexGraphPlan.Graph(
-            TAG_PEGASUS_DIVIDER,
-            GraphQuery(
-                GraphExpression.semiJoin(decorationClasses, grouped, GraphJoinKey.SAME_ENTITY),
-                QueryIntent.ENUMERATE,
-                MAX_RESULTS,
-                GRAPH_MAX_WORK
-            ),
-            fallbackOnly = true
-        )
-    }
+            GraphJoinKey.SAME_ENTITY
+        ),
+        fallbackOnly = true
+    )
 
-    private fun commentReplyBindingPlan(): DexGraphPlan {
-        val viewBindings = entityScan(
-            EntityRelation.CLASS_DEFS,
-            EntityPredicate.text(
-                EntityTextField.DIRECT_INTERFACE,
-                TextOperation.EXACT,
-                "Landroidx/viewbinding/ViewBinding;"
-            )
-        )
-        val grouped = GraphExpression.groupByOwner(
-            inputs = listOf(
-                GraphExpression.label(
-                    entityScan(
-                        EntityRelation.FIELD_DEFS,
-                        EntityPredicate.text(
-                            EntityTextField.TYPE,
-                            TextOperation.EXACT,
-                            "Lcom/bilibili/magicasakura/widgets/TintImageView;"
-                        )
-                    ),
-                    "img"
-                ),
-                GraphExpression.label(
-                    entityScan(
-                        EntityRelation.FIELD_DEFS,
-                        EntityPredicate.text(
-                            EntityTextField.TYPE,
-                            TextOperation.EXACT,
-                            "Lcom/bilibili/magicasakura/widgets/TintTextView;"
-                        )
-                    ),
-                    "txt"
-                ),
-                GraphExpression.label(
-                    entityScan(
-                        EntityRelation.FIELD_DEFS,
-                        EntityPredicate.any(
-                            EntityPredicate.text(
-                                EntityTextField.TYPE,
-                                TextOperation.EXACT,
-                                "Landroidx/constraintlayout/widget/ConstraintLayout;"
-                            ),
-                            EntityPredicate.text(
-                                EntityTextField.TYPE,
-                                TextOperation.EXACT,
-                                "Landroid/widget/LinearLayout;"
-                            )
-                        )
-                    ),
-                    "layout"
-                )
+    private fun commentReplyBindingPlan() = graphPlan(
+        TAG_COMMENT_REPLY_BINDING,
+        GraphExpression.semiJoin(
+            classScan(eIface("Landroidx/viewbinding/ViewBinding;")),
+            ownerGroup(
+                7, 12,
+                "img" to fieldType("Lcom/bilibili/magicasakura/widgets/TintImageView;"),
+                "txt" to fieldType("Lcom/bilibili/magicasakura/widgets/TintTextView;"),
+                "layout" to fieldScan(eAny(eType("Landroidx/constraintlayout/widget/ConstraintLayout;"), eType("Landroid/widget/LinearLayout;")))
             ),
-            minimum = 7L,
-            maximum = 12L,
-            requiredRoles = listOf("img", "txt", "layout"),
-            rolePolicy = GraphRolePolicy.DISTINCT
+            GraphJoinKey.SAME_ENTITY
         )
-        return DexGraphPlan.Graph(
-            TAG_COMMENT_REPLY_BINDING,
-            GraphQuery(
-                GraphExpression.semiJoin(viewBindings, grouped, GraphJoinKey.SAME_ENTITY),
-                QueryIntent.ENUMERATE,
-                MAX_RESULTS,
-                GRAPH_MAX_WORK
-            )
-        )
-    }
+    )
 
-    private fun storyQualityDefaultPlan(): DexGraphPlan = DexGraphPlan.MethodUses(
+    private fun storyQualityDefaultPlan() = usesPlan(
         TAG_STORY_QUALITY_DEFAULT,
-        ReflectionMethodUsesQuery(
-            ReflectionMethodPredicate.all(
-                ReflectionMethodPredicate.reflectionFlags(RawFlagOperation.CONTAINS, reflectionStaticFlag()),
-                ReflectionMethodPredicate.metadata(MethodPredicate.parameterCount(0L)),
-                ReflectionMethodPredicate.invokesAll(
-                    InvokeTarget(
-                        owner = exactText(dexType(StoryQualityLocator.DEFAULT_HELPER)),
-                        name = exactText("getDefaultQuality"),
-                        returnType = exactText("I"),
-                        minParameters = 0L,
-                        maxParameters = 0L
-                    )
-                )
-            ),
-            QueryIntent.ENUMERATE,
-            MAX_RESULTS,
-            GRAPH_MAX_WORK
+        rStatic(),
+        mMeta(mParamCount(0)),
+        ReflectionMethodPredicate.invokesAll(inv(dexType(StoryQualityLocator.DEFAULT_HELPER), "getDefaultQuality", ret = "I", params = 0)),
+        fallbackOnly = true
+    )
+
+    private fun commentQuickReplyPlan() = methodEntityPlan(
+        TAG_COMMENT_QUICK_REPLY,
+        E_NORMAL, eParamCount(2),
+        eParam(0, "PublishDialogIntent;", TextOperation.CONTAINS),
+        eParam(1, CONTINUATION), eRet(OBJ)
+    )
+
+    private fun pausedAdCountdownPlan() = graphPlan(
+        TAG_PAUSED_AD_COUNTDOWN,
+        ownerGroup(
+            4, 64,
+            "svc" to fieldType(dexType(PausedAdDexAdapter.PAUSED_SERVICE)),
+            "bar" to fieldType("Lcom/bapis/bilibili/app/viewunite/v1/KPauseBar;"),
+            "label" to fieldScan(eName("label"), eType("I")),
+            "resume" to methodScan(eName("invokeSuspend"), eProto(INVOKE_SUSPEND_PROTO))
         ),
         fallbackOnly = true
     )
 
-    private fun commentQuickReplyPlan(): DexGraphPlan = DexGraphPlan.Entity(
-        TAG_COMMENT_QUICK_REPLY,
-        EntityQuery(
-            EntityRelation.METHOD_DEFS,
-            EntityPredicate.all(
-                EntityPredicate.normalMethod(),
-                EntityPredicate.parameterCount(2L),
-                EntityPredicate.parameter(0L, TextOperation.CONTAINS, "PublishDialogIntent;"),
-                EntityPredicate.parameter(1L, TextOperation.EXACT, "Lkotlin/coroutines/Continuation;"),
-                EntityPredicate.text(EntityTextField.RETURN_TYPE, TextOperation.EXACT, "Ljava/lang/Object;")
-            ),
-            QueryIntent.ENUMERATE,
-            MAX_RESULTS,
-            GRAPH_MAX_WORK
-        )
-    )
-
-    private fun pausedAdCountdownPlan(): DexGraphPlan {
-        val grouped = GraphExpression.groupByOwner(
-            inputs = listOf(
-                GraphExpression.label(
-                    entityScan(
-                        EntityRelation.FIELD_DEFS,
-                        EntityPredicate.text(
-                            EntityTextField.TYPE,
-                            TextOperation.EXACT,
-                            dexType(PausedAdDexAdapter.PAUSED_SERVICE)
-                        )
-                    ),
-                    "svc"
-                ),
-                GraphExpression.label(
-                    entityScan(
-                        EntityRelation.FIELD_DEFS,
-                        EntityPredicate.text(
-                            EntityTextField.TYPE,
-                            TextOperation.EXACT,
-                            "Lcom/bapis/bilibili/app/viewunite/v1/KPauseBar;"
-                        )
-                    ),
-                    "bar"
-                ),
-                GraphExpression.label(
-                    entityScan(
-                        EntityRelation.FIELD_DEFS,
-                        EntityPredicate.all(
-                            EntityPredicate.text(EntityTextField.NAME, TextOperation.EXACT, "label"),
-                            EntityPredicate.text(EntityTextField.TYPE, TextOperation.EXACT, "I")
-                        )
-                    ),
-                    "label"
-                ),
-                GraphExpression.label(
-                    entityScan(
-                        EntityRelation.METHOD_DEFS,
-                        EntityPredicate.all(
-                            EntityPredicate.text(EntityTextField.NAME, TextOperation.EXACT, "invokeSuspend"),
-                            EntityPredicate.text(
-                                EntityTextField.PROTOTYPE,
-                                TextOperation.EXACT,
-                                "(Ljava/lang/Object;)Ljava/lang/Object;"
-                            )
-                        )
-                    ),
-                    "resume"
-                )
-            ),
-            minimum = 4L,
-            maximum = 64L,
-            requiredRoles = listOf("svc", "bar", "label", "resume"),
-            rolePolicy = GraphRolePolicy.DISTINCT
-        )
-        return DexGraphPlan.Graph(
-            TAG_PAUSED_AD_COUNTDOWN,
-            GraphQuery(
-                grouped,
-                QueryIntent.ENUMERATE,
-                MAX_RESULTS,
-                GRAPH_MAX_WORK
-            ),
-            fallbackOnly = true
-        )
-    }
-
-    private fun pausedAdCountdownInvokePlan(): DexGraphPlan = DexGraphPlan.MethodUses(
+    private fun pausedAdCountdownInvokePlan(): DexGraphPlan = usesPlan(
         TAG_PAUSED_AD_COUNTDOWN_USES,
-        ReflectionMethodUsesQuery(
-            ReflectionMethodPredicate.all(
-                nonStaticMethod(),
-                ReflectionMethodPredicate.metadata(
-                    MethodPredicate.all(
-                        MethodPredicate.normalMethod(),
-                        MethodPredicate.text(MethodTextField.NAME, TextOperation.EXACT, "invokeSuspend"),
-                        MethodPredicate.text(
-                            MethodTextField.PROTOTYPE,
-                            TextOperation.EXACT,
-                            "(Ljava/lang/Object;)Ljava/lang/Object;"
-                        )
-                    )
-                ),
-                ReflectionMethodPredicate.invokesAll(
-                    InvokeTarget(
-                        owner = exactText("Lcom/bilibili/gripper/api/ad/biz/videodetail/pausedpage/IVDPausedPage;"),
-                        name = exactText("getCountDownView")
-                    )
-                )
-            ),
-            QueryIntent.ENUMERATE,
-            MAX_RESULTS,
-            GRAPH_MAX_WORK
-        ),
+        nonStaticMethod(),
+        mMeta(M_NORMAL, mName("invokeSuspend"), mProto(INVOKE_SUSPEND_PROTO)),
+        ReflectionMethodPredicate.invokesAll(inv("Lcom/bilibili/gripper/api/ad/biz/videodetail/pausedpage/IVDPausedPage;", "getCountDownView")),
         fallbackOnly = true
     )
 
     private fun pausedAdRequestApiPlan(): DexGraphPlan {
-        val proto = buildString {
-            append('(')
-            PauseRequestCoverage.API_REQUEST_PARAMETERS.forEach { append(dexType(it)) }
-            append(")Ljava/lang/Object;")
-        }
-        return DexGraphPlan.Entity(
-            TAG_PAUSED_AD_REQUEST_API,
-            EntityQuery(
-                EntityRelation.METHOD_DEFS,
-                EntityPredicate.all(
-                    EntityPredicate.normalMethod(),
-                    EntityPredicate.text(EntityTextField.PROTOTYPE, TextOperation.EXACT, proto)
-                ),
-                QueryIntent.ENUMERATE,
-                MAX_RESULTS,
-                GRAPH_MAX_WORK
-            ),
-            fallbackOnly = true
-        )
+        val proto = PauseRequestCoverage.API_REQUEST_PARAMETERS.joinToString("", "(", ")Ljava/lang/Object;", transform = ::dexType)
+        return methodEntityPlan(TAG_PAUSED_AD_REQUEST_API, E_NORMAL, eProto(proto), fallbackOnly = true)
     }
 
-    private fun brandSplashKntrExitCurrentPlan(): DexGraphPlan {
-        val grouped = GraphExpression.groupByOwner(
-            inputs = listOf(
-                GraphExpression.label(
-                    entityScan(
-                        EntityRelation.FIELD_DEFS,
-                        EntityPredicate.text(
-                            EntityTextField.TYPE,
-                            TextOperation.EXACT,
-                            "Lkotlin/jvm/functions/Function0;"
-                        )
-                    ),
-                    "cb"
-                ),
-                GraphExpression.label(
-                    entityScan(
-                        EntityRelation.FIELD_DEFS,
-                        EntityPredicate.text(
-                            EntityTextField.TYPE,
-                            TextOperation.EXACT,
-                            "Landroidx/compose/runtime/MutableState;"
-                        )
-                    ),
-                    "mutable_state"
-                ),
-                GraphExpression.label(
-                    entityScan(
-                        EntityRelation.FIELD_DEFS,
-                        EntityPredicate.text(
-                            EntityTextField.TYPE,
-                            TextOperation.EXACT,
-                            "Landroidx/compose/runtime/State;"
-                        )
-                    ),
-                    "state"
-                ),
-                GraphExpression.label(
-                    entityScan(
-                        EntityRelation.FIELD_DEFS,
-                        EntityPredicate.text(EntityTextField.TYPE, TextOperation.EXACT, "I")
-                    ),
-                    "label"
-                )
-            ),
-            minimum = 4L,
-            maximum = 64L,
-            requiredRoles = listOf("cb", "mutable_state", "state", "label"),
-            rolePolicy = GraphRolePolicy.DISTINCT
-        )
-        return DexGraphPlan.Graph(
-            TAG_BRAND_SPLASH_KNTR_EXIT_CURRENT,
-            GraphQuery(
-                grouped,
-                QueryIntent.ENUMERATE,
-                MAX_RESULTS,
-                GRAPH_MAX_WORK
-            )
-        )
-    }
+    private fun brandSplashKntrExitCurrentPlan() = graphPlan(
+        TAG_BRAND_SPLASH_KNTR_EXIT_CURRENT,
+        ownerGroup(4, 64, "cb" to fieldType(FN0), "mutable_state" to fieldType(MUTABLE_STATE), "state" to fieldType(STATE), "label" to fieldType("I"))
+    )
 
-    private fun brandSplashKntrExitLegacyPlan(): DexGraphPlan = DexGraphPlan.Entity(
+    private fun brandSplashKntrExitLegacyPlan() = methodEntityPlan(
         TAG_BRAND_SPLASH_KNTR_EXIT_LEGACY,
-        EntityQuery(
-            EntityRelation.METHOD_DEFS,
-            EntityPredicate.all(
-                EntityPredicate.text(
-                    EntityTextField.OWNER,
-                    TextOperation.PREFIX,
-                    "Lkntr/srcs/app/splash/brand/startup/BrandSplashPageKt\$BrandSplashPage\$"
-                ),
-                EntityPredicate.text(EntityTextField.NAME, TextOperation.EXACT, "invokeSuspend"),
-                EntityPredicate.text(
-                    EntityTextField.PROTOTYPE,
-                    TextOperation.EXACT,
-                    "(Ljava/lang/Object;)Ljava/lang/Object;"
-                )
-            ),
-            QueryIntent.ENUMERATE,
-            MAX_RESULTS,
-            GRAPH_MAX_WORK
-        )
+        eOwner("Lkntr/srcs/app/splash/brand/startup/BrandSplashPageKt\$BrandSplashPage\$", TextOperation.PREFIX),
+        eName("invokeSuspend"), eProto(INVOKE_SUSPEND_PROTO)
     )
 
-    private fun brandSplashKntrPagePlan(): DexGraphPlan = DexGraphPlan.MethodUses(
+    private fun brandSplashKntrPageMeta(withNonSystem0: Boolean): ReflectionMethodPredicate = mMeta(
+        *buildList {
+            add(M_NORMAL); add(M_STATIC); add(mRet("V")); add(mParamCount(6, 7))
+            if (withNonSystem0) add(nonSystemMethodParameter(0L))
+            add(mParam(1, FN0)); add(mParam(2, MODIFIER))
+            add(MethodPredicate.any(mParam(3, FN0), mParam(3, STR)))
+            add(MethodPredicate.any(mParam(4, COMPOSER), mParam(5, COMPOSER)))
+        }.toTypedArray()
+    )
+
+    private fun brandSplashKntrPagePlan() = usesPlan(
         TAG_BRAND_SPLASH_KNTR_PAGE,
-        ReflectionMethodUsesQuery(
-            ReflectionMethodPredicate.all(
-                ReflectionMethodPredicate.reflectionFlags(RawFlagOperation.CONTAINS, reflectionStaticFlag()),
-                ReflectionMethodPredicate.metadata(
-                    MethodPredicate.all(
-                        MethodPredicate.normalMethod(),
-                        MethodPredicate.flags(RawFlagOperation.CONTAINS, staticFlag()),
-                        MethodPredicate.text(MethodTextField.RETURN_TYPE, TextOperation.EXACT, "V"),
-                        MethodPredicate.parameterCount(6L, 7L),
-                        MethodPredicate.parameter(1L, TextOperation.EXACT, "Lkotlin/jvm/functions/Function0;"),
-                        MethodPredicate.parameter(2L, TextOperation.EXACT, "Landroidx/compose/ui/Modifier;"),
-                        MethodPredicate.any(
-                            MethodPredicate.parameter(3L, TextOperation.EXACT, "Lkotlin/jvm/functions/Function0;"),
-                            MethodPredicate.parameter(3L, TextOperation.EXACT, "Ljava/lang/String;")
-                        ),
-                        MethodPredicate.any(
-                            MethodPredicate.parameter(4L, TextOperation.EXACT, "Landroidx/compose/runtime/Composer;"),
-                            MethodPredicate.parameter(5L, TextOperation.EXACT, "Landroidx/compose/runtime/Composer;")
-                        )
-                    )
-                ),
-                ReflectionMethodPredicate.stringsAll(
-                    StaticTextMatch(TextOperation.CONTAINS, BrandSplashKntrAdapter.PAGE_TRACE_MARK)
-                )
-            ),
-            QueryIntent.ENUMERATE,
-            MAX_RESULTS,
-            GRAPH_MAX_WORK
-        ),
+        rStatic(), brandSplashKntrPageMeta(withNonSystem0 = false),
+        ReflectionMethodPredicate.stringsAll(StaticTextMatch(TextOperation.CONTAINS, BrandSplashKntrAdapter.PAGE_TRACE_MARK)),
         fallbackOnly = true
     )
 
-    private fun brandSplashKntrPageFallbackPlan(): DexGraphPlan = DexGraphPlan.MethodUses(
+    private fun brandSplashKntrPageFallbackPlan() = usesPlan(
         TAG_BRAND_SPLASH_KNTR_PAGE_FALLBACK,
-        ReflectionMethodUsesQuery(
-            ReflectionMethodPredicate.all(
-                ReflectionMethodPredicate.reflectionFlags(RawFlagOperation.CONTAINS, reflectionStaticFlag()),
-                ReflectionMethodPredicate.metadata(
-                    MethodPredicate.all(
-                        MethodPredicate.normalMethod(),
-                        MethodPredicate.flags(RawFlagOperation.CONTAINS, staticFlag()),
-                        MethodPredicate.text(MethodTextField.RETURN_TYPE, TextOperation.EXACT, "V"),
-                        MethodPredicate.parameterCount(6L, 7L),
-                        nonSystemMethodParameter(0L),
-                        MethodPredicate.parameter(1L, TextOperation.EXACT, "Lkotlin/jvm/functions/Function0;"),
-                        MethodPredicate.parameter(2L, TextOperation.EXACT, "Landroidx/compose/ui/Modifier;"),
-                        MethodPredicate.any(
-                            MethodPredicate.parameter(3L, TextOperation.EXACT, "Lkotlin/jvm/functions/Function0;"),
-                            MethodPredicate.parameter(3L, TextOperation.EXACT, "Ljava/lang/String;")
-                        ),
-                        MethodPredicate.any(
-                            MethodPredicate.parameter(4L, TextOperation.EXACT, "Landroidx/compose/runtime/Composer;"),
-                            MethodPredicate.parameter(5L, TextOperation.EXACT, "Landroidx/compose/runtime/Composer;")
-                        )
-                    )
-                ),
-                ReflectionMethodPredicate.any(
-                    ReflectionMethodPredicate.fieldsAny(
-                        FieldTarget(type = exactText("Lkntr/srcs/app/splash/brand/model/BrandSplashMode;")),
-                        FieldTarget(type = exactText("Lkntr/srcs/app/splash/brand/model/BrandSplashSource;"))
-                    ),
-                    ReflectionMethodPredicate.invokesAny(
-                        InvokeTarget(returnType = exactText("Lkntr/srcs/app/splash/brand/model/BrandSplashMode;")),
-                        InvokeTarget(returnType = exactText("Lkntr/srcs/app/splash/brand/model/BrandSplashSource;"))
-                    )
-                )
+        rStatic(), brandSplashKntrPageMeta(withNonSystem0 = true),
+        ReflectionMethodPredicate.any(
+            ReflectionMethodPredicate.fieldsAny(
+                FieldTarget(type = exactText("Lkntr/srcs/app/splash/brand/model/BrandSplashMode;")),
+                FieldTarget(type = exactText("Lkntr/srcs/app/splash/brand/model/BrandSplashSource;"))
             ),
-            QueryIntent.ENUMERATE,
-            MAX_RESULTS,
-            GRAPH_MAX_WORK
+            ReflectionMethodPredicate.invokesAny(
+                inv(ret = "Lkntr/srcs/app/splash/brand/model/BrandSplashMode;"),
+                inv(ret = "Lkntr/srcs/app/splash/brand/model/BrandSplashSource;")
+            )
         ),
         fallbackOnly = true
     )
 
-    private fun brandSplashKntrDrawFallbackPlan(): DexGraphPlan {
-        val grouped = GraphExpression.groupByOwner(
-            inputs = listOf(
-                GraphExpression.label(
-                    entityScan(
-                        EntityRelation.METHOD_DEFS,
-                        EntityPredicate.all(
-                            EntityPredicate.normalMethod(),
-                            EntityPredicate.not(EntityPredicate.flags(RawFlagOperation.CONTAINS, staticFlag())),
-                            EntityPredicate.text(EntityTextField.NAME, TextOperation.EXACT, "invoke"),
-                            EntityPredicate.parameterCount(3L)
-                        )
-                    ),
-                    "invoke"
-                ),
-                GraphExpression.label(
-                    entityScan(
-                        EntityRelation.METHOD_DEFS,
-                        EntityPredicate.all(
-                            EntityPredicate.constructor(),
-                            EntityPredicate.text(
-                                EntityTextField.PROTOTYPE,
-                                TextOperation.CONTAINS,
-                                "Landroidx/compose/ui/unit/Density;Lorg/jetbrains/compose/resources/DrawableResource;Landroidx/compose/runtime/MutableState;"
-                            )
-                        )
-                    ),
-                    "ctor"
-                ),
-                GraphExpression.label(
-                    entityScan(
-                        EntityRelation.FIELD_DEFS,
-                        EntityPredicate.text(
-                            EntityTextField.TYPE,
-                            TextOperation.EXACT,
-                            "Landroidx/compose/ui/graphics/ImageBitmap;"
-                        )
-                    ),
-                    "bitmap"
-                )
-            ),
-            minimum = 3L,
-            maximum = 32L,
-            requiredRoles = listOf("invoke", "ctor", "bitmap"),
-            rolePolicy = GraphRolePolicy.DISTINCT
-        )
-        return DexGraphPlan.Graph(
-            TAG_BRAND_SPLASH_KNTR_DRAW_FALLBACK,
-            GraphQuery(
-                grouped,
-                QueryIntent.ENUMERATE,
-                MAX_RESULTS,
-                GRAPH_MAX_WORK
-            ),
-            fallbackOnly = true
-        )
-    }
+    private fun brandSplashKntrDrawFallbackPlan() = graphPlan(
+        TAG_BRAND_SPLASH_KNTR_DRAW_FALLBACK,
+        ownerGroup(
+            3, 32,
+            "invoke" to methodScan(E_NORMAL, E_NON_STATIC, eName("invoke"), eParamCount(3)),
+            "ctor" to methodScan(E_CTOR, eProto("Landroidx/compose/ui/unit/Density;Lorg/jetbrains/compose/resources/DrawableResource;Landroidx/compose/runtime/MutableState;", TextOperation.CONTAINS)),
+            "bitmap" to fieldType("Landroidx/compose/ui/graphics/ImageBitmap;")
+        ),
+        fallbackOnly = true
+    )
 
-    private fun homeTopPlan(): DexGraphPlan = DexGraphPlan.Entity(
+    private fun homeTopPlan() = methodEntityPlan(
         TAG_HOME_CHROME_TOP_FALLBACK,
-        EntityQuery(
-            EntityRelation.METHOD_DEFS,
-            EntityPredicate.all(
-                EntityPredicate.normalMethod(),
-                EntityPredicate.flags(RawFlagOperation.CONTAINS, staticFlag()),
-                EntityPredicate.text(EntityTextField.RETURN_TYPE, TextOperation.EXACT, "V"),
-                EntityPredicate.parameterCount(12L),
-                nonSystemParameter(0L),
-                EntityPredicate.parameter(1L, TextOperation.EXACT, "Landroidx/compose/ui/Modifier;"),
-                EntityPredicate.parameter(2L, TextOperation.EXACT, "F"),
-                EntityPredicate.parameter(3L, TextOperation.EXACT, "F"),
-                EntityPredicate.parameter(4L, TextOperation.EXACT, "F"),
-                EntityPredicate.parameter(5L, TextOperation.EXACT, "J"),
-                EntityPredicate.parameter(6L, TextOperation.EXACT, "J"),
-                EntityPredicate.any(
-                    EntityPredicate.all(
-                        EntityPredicate.parameter(7L, TextOperation.EXACT, "Z"),
-                        EntityPredicate.parameter(8L, TextOperation.EXACT, "Lkotlin/jvm/functions/Function1;"),
-                        EntityPredicate.parameter(9L, TextOperation.EXACT, "Lkotlin/jvm/functions/Function1;"),
-                        EntityPredicate.parameter(10L, TextOperation.EXACT, "Landroidx/compose/runtime/Composer;"),
-                        EntityPredicate.parameter(11L, TextOperation.EXACT, "I")
-                    ),
-                    EntityPredicate.all(
-                        EntityPredicate.parameter(7L, TextOperation.EXACT, "Lkotlin/jvm/functions/Function1;"),
-                        EntityPredicate.parameter(8L, TextOperation.EXACT, "Lkotlin/jvm/functions/Function1;"),
-                        EntityPredicate.parameter(9L, TextOperation.EXACT, "Landroidx/compose/runtime/Composer;"),
-                        EntityPredicate.parameter(10L, TextOperation.EXACT, "I"),
-                        EntityPredicate.parameter(11L, TextOperation.EXACT, "I")
-                    )
-                )
-            ),
-            QueryIntent.ENUMERATE,
-            MAX_RESULTS,
-            GRAPH_MAX_WORK
+        *eStaticVoid(
+            eParamCount(12), nonSystemParameter(0L), *eParams(1, MODIFIER, "F", "F", "F", "J", "J"),
+            eAny(
+                eAll(*eParams(7, "Z", FN1, FN1, COMPOSER, "I")),
+                eAll(*eParams(7, FN1, FN1, COMPOSER, "I", "I"))
+            )
         ),
         fallbackOnly = true
     )
 
-    private fun homeTopLayoutPlan(): DexGraphPlan = DexGraphPlan.Entity(
+    private fun homeTopLayoutPlan() = methodEntityPlan(
         TAG_HOME_CHROME_TOP_LAYOUT_FALLBACK,
-        EntityQuery(
-            EntityRelation.METHOD_DEFS,
-            EntityPredicate.all(
-                EntityPredicate.normalMethod(),
-                EntityPredicate.flags(RawFlagOperation.CONTAINS, staticFlag()),
-                EntityPredicate.text(EntityTextField.RETURN_TYPE, TextOperation.EXACT, "V"),
-                EntityPredicate.parameterCount(12L, 13L),
-                EntityPredicate.parameter(0L, TextOperation.EXACT, "I"),
-                EntityPredicate.parameter(1L, TextOperation.EXACT, "Landroidx/compose/ui/Modifier;"),
-                EntityPredicate.parameter(2L, TextOperation.EXACT, "J"),
-                EntityPredicate.parameter(3L, TextOperation.EXACT, "J"),
-                EntityPredicate.parameter(4L, TextOperation.EXACT, "F"),
-                EntityPredicate.parameter(5L, TextOperation.EXACT, "F"),
-                EntityPredicate.parameter(6L, TextOperation.EXACT, "Lkotlin/jvm/functions/Function1;"),
-                EntityPredicate.parameter(7L, TextOperation.EXACT, "Lkotlin/jvm/functions/Function3;"),
-                EntityPredicate.parameter(8L, TextOperation.EXACT, "Lkotlin/jvm/functions/Function2;"),
-                EntityPredicate.any(
-                    EntityPredicate.parameter(9L, TextOperation.EXACT, "Landroidx/compose/runtime/internal/ComposableLambda;"),
-                    EntityPredicate.parameter(9L, TextOperation.EXACT, "Lkotlin/jvm/functions/Function2;")
-                ),
-                EntityPredicate.parameter(10L, TextOperation.EXACT, "Landroidx/compose/runtime/Composer;"),
-                EntityPredicate.parameter(11L, TextOperation.EXACT, "I")
-            ),
-            QueryIntent.ENUMERATE,
-            MAX_RESULTS,
-            GRAPH_MAX_WORK
+        *eStaticVoid(
+            eParamCount(12, 13), *eParams(0, "I", MODIFIER, "J", "J", "F", "F", FN1, FN3, FN2),
+            eAny(eParam(9, COMPOSABLE_LAMBDA), eParam(9, FN2)),
+            *eParams(10, COMPOSER, "I")
         ),
         fallbackOnly = true
     )
 
-    private fun homeTopBarPlan(tag: String): DexGraphPlan {
-        val grouped = GraphExpression.groupByOwner(
-            inputs = listOf(
-                GraphExpression.label(
-                    entityScan(
-                        EntityRelation.METHOD_DEFS,
-                        EntityPredicate.all(
-                            EntityPredicate.normalMethod(),
-                            EntityPredicate.flags(RawFlagOperation.CONTAINS, staticFlag()),
-                            EntityPredicate.text(EntityTextField.RETURN_TYPE, TextOperation.EXACT, "V"),
-                            nonSystemParameter(0L),
-                            EntityPredicate.parameter(1L, TextOperation.EXACT, "Lkotlin/jvm/functions/Function1;"),
-                            EntityPredicate.parameter(2L, TextOperation.EXACT, "Landroidx/compose/runtime/Composer;"),
-                            EntityPredicate.parameter(3L, TextOperation.EXACT, "I"),
-                            EntityPredicate.any(
-                                EntityPredicate.parameterCount(4L),
-                                EntityPredicate.all(
-                                    EntityPredicate.parameterCount(5L),
-                                    EntityPredicate.parameter(4L, TextOperation.EXACT, "I")
-                                )
-                            )
-                        )
-                    ),
-                    "backdrop"
-                ),
-                GraphExpression.label(
-                    entityScan(
-                        EntityRelation.METHOD_DEFS,
-                        EntityPredicate.all(
-                            EntityPredicate.normalMethod(),
-                            EntityPredicate.flags(RawFlagOperation.CONTAINS, staticFlag()),
-                            EntityPredicate.text(EntityTextField.RETURN_TYPE, TextOperation.EXACT, "V"),
-                            nonSystemParameter(0L),
-                            EntityPredicate.parameter(1L, TextOperation.EXACT, "Landroidx/compose/ui/Modifier;"),
-                            EntityPredicate.parameter(2L, TextOperation.EXACT, "Lkotlin/jvm/functions/Function1;"),
-                            EntityPredicate.parameter(3L, TextOperation.EXACT, "Landroidx/compose/runtime/Composer;"),
-                            EntityPredicate.parameter(4L, TextOperation.EXACT, "I"),
-                            EntityPredicate.any(
-                                EntityPredicate.parameterCount(5L),
-                                EntityPredicate.all(
-                                    EntityPredicate.parameterCount(6L),
-                                    EntityPredicate.parameter(5L, TextOperation.EXACT, "I")
-                                )
-                            )
-                        )
-                    ),
-                    "actions"
-                ),
-                GraphExpression.label(
-                    entityScan(
-                        EntityRelation.METHOD_DEFS,
-                        EntityPredicate.all(
-                            EntityPredicate.normalMethod(),
-                            EntityPredicate.flags(RawFlagOperation.CONTAINS, staticFlag()),
-                            EntityPredicate.text(EntityTextField.RETURN_TYPE, TextOperation.EXACT, "V"),
-                            nonSystemParameter(0L),
-                            EntityPredicate.parameter(1L, TextOperation.EXACT, "F"),
-                            EntityPredicate.parameter(2L, TextOperation.EXACT, "Landroidx/compose/ui/Modifier;"),
-                            EntityPredicate.parameter(3L, TextOperation.EXACT, "Z"),
-                            EntityPredicate.parameter(4L, TextOperation.EXACT, "F"),
-                            EntityPredicate.parameter(5L, TextOperation.EXACT, "Lkotlin/jvm/functions/Function1;"),
-                            EntityPredicate.parameter(6L, TextOperation.EXACT, "Landroidx/compose/runtime/Composer;"),
-                            EntityPredicate.parameter(7L, TextOperation.EXACT, "I"),
-                            EntityPredicate.any(
-                                EntityPredicate.parameterCount(8L),
-                                EntityPredicate.all(
-                                    EntityPredicate.parameterCount(9L),
-                                    EntityPredicate.parameter(8L, TextOperation.EXACT, "I")
-                                )
-                            )
-                        )
-                    ),
-                    "foreground"
-                )
-            ),
-            minimum = 3L,
-            maximum = 32L,
-            requiredRoles = listOf("backdrop", "actions", "foreground"),
-            rolePolicy = GraphRolePolicy.DISTINCT
-        )
-        return DexGraphPlan.Graph(
-            tag,
-            GraphQuery(
-                grouped,
-                QueryIntent.ENUMERATE,
-                MAX_RESULTS,
-                GRAPH_MAX_WORK
-            ),
-            fallbackOnly = true
-        )
-    }
-
-    private fun homeTopContentClosurePlan(): DexGraphPlan {
-        val grouped = GraphExpression.groupByOwner(
-            inputs = listOf(
-                GraphExpression.label(
-                    entityScan(
-                        EntityRelation.FIELD_DEFS,
-                        EntityPredicate.text(
-                            EntityTextField.TYPE,
-                            TextOperation.EXACT,
-                            "Landroidx/compose/foundation/ScrollState;"
-                        )
-                    ),
-                    "scroll"
-                ),
-                GraphExpression.label(
-                    entityScan(
-                        EntityRelation.FIELD_DEFS,
-                        EntityPredicate.text(
-                            EntityTextField.TYPE,
-                            TextOperation.EXACT,
-                            "Lkotlin/jvm/functions/Function3;"
-                        )
-                    ),
-                    "f3"
-                ),
-                GraphExpression.label(
-                    entityScan(
-                        EntityRelation.FIELD_DEFS,
-                        EntityPredicate.any(
-                            EntityPredicate.text(
-                                EntityTextField.TYPE,
-                                TextOperation.EXACT,
-                                "Landroidx/compose/runtime/internal/ComposableLambda;"
-                            ),
-                            EntityPredicate.text(
-                                EntityTextField.TYPE,
-                                TextOperation.EXACT,
-                                "Landroidx/compose/runtime/MutableIntState;"
-                            )
-                        )
-                    ),
-                    "state_anchor"
-                ),
-                GraphExpression.label(
-                    entityScan(
-                        EntityRelation.METHOD_DEFS,
-                        EntityPredicate.all(
-                            EntityPredicate.normalMethod(),
-                            EntityPredicate.text(EntityTextField.NAME, TextOperation.EXACT, "invoke"),
-                            EntityPredicate.any(
-                                EntityPredicate.text(
-                                    EntityTextField.PROTOTYPE,
-                                    TextOperation.EXACT,
-                                    "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"
-                                ),
-                                EntityPredicate.text(
-                                    EntityTextField.PROTOTYPE,
-                                    TextOperation.EXACT,
-                                    "(Landroidx/compose/runtime/Composer;I)V"
-                                )
-                            )
-                        )
-                    ),
-                    "invoke"
-                )
-            ),
-            minimum = 4L,
-            maximum = 64L,
-            requiredRoles = listOf("scroll", "f3", "state_anchor", "invoke"),
-            rolePolicy = GraphRolePolicy.DISTINCT
-        )
-        return DexGraphPlan.Graph(
-            TAG_HOME_CHROME_TOP_CONTENT_CLOSURE_FALLBACK,
-            GraphQuery(
-                grouped,
-                QueryIntent.ENUMERATE,
-                MAX_RESULTS,
-                GRAPH_MAX_WORK
-            ),
-            fallbackOnly = true
-        )
-    }
-
-    private fun homeTopContentStaticPlan(): DexGraphPlan = DexGraphPlan.Entity(
-        TAG_HOME_CHROME_TOP_CONTENT_STATIC_FALLBACK,
-        EntityQuery(
-            EntityRelation.METHOD_DEFS,
-            EntityPredicate.all(
-                EntityPredicate.normalMethod(),
-                EntityPredicate.flags(RawFlagOperation.CONTAINS, staticFlag()),
-                EntityPredicate.any(
-                    EntityPredicate.text(EntityTextField.RETURN_TYPE, TextOperation.EXACT, "V"),
-                    EntityPredicate.text(EntityTextField.RETURN_TYPE, TextOperation.EXACT, "Lkotlin/Unit;")
-                ),
-                EntityPredicate.parameterCount(11L),
-                EntityPredicate.parameter(0L, TextOperation.EXACT, "Landroidx/compose/foundation/ScrollState;"),
-                EntityPredicate.parameter(1L, TextOperation.EXACT, "F"),
-                EntityPredicate.parameter(2L, TextOperation.EXACT, "Lkotlin/jvm/functions/Function2;"),
-                EntityPredicate.parameter(3L, TextOperation.EXACT, "F"),
-                EntityPredicate.parameter(4L, TextOperation.EXACT, "Landroidx/compose/runtime/State;"),
-                EntityPredicate.parameter(5L, TextOperation.EXACT, "Lkotlin/jvm/functions/Function2;"),
-                EntityPredicate.parameter(6L, TextOperation.EXACT, "Lkotlin/jvm/functions/Function3;"),
-                EntityPredicate.parameter(7L, TextOperation.EXACT, "I"),
-                EntityPredicate.parameter(8L, TextOperation.EXACT, "Landroidx/compose/runtime/MutableIntState;"),
-                EntityPredicate.parameter(9L, TextOperation.EXACT, "Landroidx/compose/runtime/Composer;"),
-                EntityPredicate.parameter(10L, TextOperation.EXACT, "I")
-            ),
-            QueryIntent.ENUMERATE,
-            MAX_RESULTS,
-            GRAPH_MAX_WORK
-        ),
-        fallbackOnly = true
-    )
-
-    private fun homeBottomPlan(): DexGraphPlan = DexGraphPlan.Entity(
-        TAG_HOME_CHROME_BOTTOM_FALLBACK,
-        EntityQuery(
-            EntityRelation.METHOD_DEFS,
-            EntityPredicate.all(
-                EntityPredicate.normalMethod(),
-                EntityPredicate.flags(RawFlagOperation.CONTAINS, staticFlag()),
-                EntityPredicate.text(EntityTextField.RETURN_TYPE, TextOperation.EXACT, "V"),
-                EntityPredicate.parameterCount(11L, 12L),
-                EntityPredicate.parameter(0L, TextOperation.EXACT, "Landroidx/compose/ui/Modifier;"),
-                EntityPredicate.parameter(1L, TextOperation.EXACT, "Ljava/util/List;"),
-                EntityPredicate.parameter(2L, TextOperation.EXACT, "Lkotlin/jvm/functions/Function1;"),
-                EntityPredicate.parameter(3L, TextOperation.EXACT, "Lkotlin/jvm/functions/Function1;"),
-                EntityPredicate.parameter(4L, TextOperation.EXACT, "Lkotlin/jvm/functions/Function4;"),
-                nonSystemParameter(5L),
-                EntityPredicate.parameter(6L, TextOperation.EXACT, "Z"),
-                EntityPredicate.parameter(7L, TextOperation.EXACT, "Lkotlin/jvm/functions/Function1;"),
-                nonSystemParameter(8L),
-                EntityPredicate.parameter(9L, TextOperation.EXACT, "Landroidx/compose/runtime/Composer;"),
-                EntityPredicate.parameter(10L, TextOperation.EXACT, "I")
-            ),
-            QueryIntent.ENUMERATE,
-            MAX_RESULTS,
-            GRAPH_MAX_WORK
-        ),
-        fallbackOnly = true
-    )
-
-    private fun homeBottomContentClosurePlan(): DexGraphPlan {
-        val grouped = GraphExpression.groupByOwner(
-            inputs = listOf(
-                GraphExpression.label(
-                    entityScan(
-                        EntityRelation.FIELD_DEFS,
-                        EntityPredicate.text(EntityTextField.TYPE, TextOperation.EXACT, "Ljava/util/List;")
-                    ),
-                    "list"
-                ),
-                GraphExpression.label(
-                    entityScan(
-                        EntityRelation.FIELD_DEFS,
-                        EntityPredicate.text(
-                            EntityTextField.TYPE,
-                            TextOperation.EXACT,
-                            "Lkotlin/jvm/functions/Function4;"
-                        )
-                    ),
-                    "f4"
-                ),
-                GraphExpression.label(
-                    entityScan(
-                        EntityRelation.FIELD_DEFS,
-                        EntityPredicate.text(
-                            EntityTextField.TYPE,
-                            TextOperation.EXACT,
-                            "Landroidx/compose/runtime/MutableState;"
-                        )
-                    ),
-                    "state"
-                ),
-                GraphExpression.label(
-                    entityScan(
-                        EntityRelation.FIELD_DEFS,
-                        EntityPredicate.text(
-                            EntityTextField.TYPE,
-                            TextOperation.EXACT,
-                            "Landroidx/compose/runtime/snapshots/SnapshotStateMap;"
-                        )
-                    ),
-                    "map"
-                ),
-                GraphExpression.label(
-                    entityScan(
-                        EntityRelation.METHOD_DEFS,
-                        EntityPredicate.all(
-                            EntityPredicate.normalMethod(),
-                            EntityPredicate.text(EntityTextField.NAME, TextOperation.EXACT, "invoke"),
-                            EntityPredicate.any(
-                                EntityPredicate.text(
-                                    EntityTextField.PROTOTYPE,
-                                    TextOperation.EXACT,
-                                    "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"
-                                ),
-                                EntityPredicate.text(
-                                    EntityTextField.PROTOTYPE,
-                                    TextOperation.EXACT,
-                                    "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"
-                                ),
-                                EntityPredicate.text(
-                                    EntityTextField.PROTOTYPE,
-                                    TextOperation.EXACT,
-                                    "(Landroidx/compose/foundation/layout/BoxWithConstraintsScope;Landroidx/compose/runtime/Composer;I)V"
-                                ),
-                                EntityPredicate.text(
-                                    EntityTextField.PROTOTYPE,
-                                    TextOperation.EXACT,
-                                    "(Landroidx/compose/runtime/Composer;I)V"
-                                )
-                            )
-                        )
-                    ),
-                    "invoke"
-                )
-            ),
-            minimum = 5L,
-            maximum = 64L,
-            requiredRoles = listOf("list", "f4", "state", "map", "invoke"),
-            rolePolicy = GraphRolePolicy.DISTINCT
-        )
-        return DexGraphPlan.Graph(
-            TAG_HOME_CHROME_BOTTOM_CONTENT_CLOSURE_FALLBACK,
-            GraphQuery(
-                grouped,
-                QueryIntent.ENUMERATE,
-                MAX_RESULTS,
-                GRAPH_MAX_WORK
-            ),
-            fallbackOnly = true
-        )
-    }
-
-    private fun homeBottomContentStaticPlan(): DexGraphPlan = DexGraphPlan.Entity(
-        TAG_HOME_CHROME_BOTTOM_CONTENT_STATIC_FALLBACK,
-        EntityQuery(
-            EntityRelation.METHOD_DEFS,
-            EntityPredicate.all(
-                EntityPredicate.normalMethod(),
-                EntityPredicate.flags(RawFlagOperation.CONTAINS, staticFlag()),
-                EntityPredicate.any(
-                    EntityPredicate.text(EntityTextField.RETURN_TYPE, TextOperation.EXACT, "V"),
-                    EntityPredicate.text(EntityTextField.RETURN_TYPE, TextOperation.EXACT, "Lkotlin/Unit;")
-                ),
-                EntityPredicate.parameterCount(12L),
-                EntityPredicate.parameter(0L, TextOperation.EXACT, "Ljava/util/List;"),
-                nonSystemParameter(1L),
-                nonSystemParameter(2L),
-                EntityPredicate.parameter(3L, TextOperation.EXACT, "Z"),
-                EntityPredicate.parameter(4L, TextOperation.EXACT, "Lkotlin/jvm/functions/Function1;"),
-                EntityPredicate.parameter(5L, TextOperation.EXACT, "Lkotlin/jvm/functions/Function1;"),
-                EntityPredicate.parameter(6L, TextOperation.EXACT, "Lkotlin/jvm/functions/Function1;"),
-                EntityPredicate.parameter(7L, TextOperation.EXACT, "Lkotlin/jvm/functions/Function4;"),
-                EntityPredicate.parameter(8L, TextOperation.EXACT, "Landroidx/compose/runtime/MutableState;"),
-                EntityPredicate.parameter(9L, TextOperation.EXACT, "Landroidx/compose/runtime/snapshots/SnapshotStateMap;"),
-                EntityPredicate.parameter(10L, TextOperation.EXACT, "Landroidx/compose/runtime/Composer;"),
-                EntityPredicate.parameter(11L, TextOperation.EXACT, "I")
-            ),
-            QueryIntent.ENUMERATE,
-            MAX_RESULTS,
-            GRAPH_MAX_WORK
-        ),
-        fallbackOnly = true
-    )
-
-    private fun homeBottomItemPlan(): DexGraphPlan = DexGraphPlan.Entity(
-        TAG_HOME_CHROME_BOTTOM_ITEM_FALLBACK,
-        EntityQuery(
-            EntityRelation.METHOD_DEFS,
-            EntityPredicate.all(
-                EntityPredicate.normalMethod(),
-                EntityPredicate.flags(RawFlagOperation.CONTAINS, staticFlag()),
-                EntityPredicate.text(EntityTextField.RETURN_TYPE, TextOperation.EXACT, "V"),
-                EntityPredicate.parameterCount(8L, 9L),
-                EntityPredicate.parameter(0L, TextOperation.EXACT, "I"),
-                nonSystemParameter(1L),
-                nonSystemParameter(2L),
-                EntityPredicate.parameter(3L, TextOperation.EXACT, "Landroidx/compose/ui/Modifier;"),
-                EntityPredicate.parameter(4L, TextOperation.EXACT, "Z"),
-                EntityPredicate.parameter(5L, TextOperation.EXACT, "Lkotlin/jvm/functions/Function3;"),
-                EntityPredicate.parameter(6L, TextOperation.EXACT, "Landroidx/compose/runtime/Composer;"),
-                EntityPredicate.parameter(7L, TextOperation.EXACT, "I")
-            ),
-            QueryIntent.ENUMERATE,
-            MAX_RESULTS,
-            GRAPH_MAX_WORK
-        ),
-        fallbackOnly = true
-    )
-
-    private fun homeTabResourcePlan(): DexGraphPlan = DexGraphPlan.Entity(
-        TAG_HOME_TAB_RESOURCE,
-        EntityQuery(
-            EntityRelation.METHOD_DEFS,
-            EntityPredicate.all(
-                EntityPredicate.normalMethod(),
-                EntityPredicate.text(
-                    EntityTextField.OWNER,
-                    TextOperation.EXACT,
-                    dexType(HomeTabResourceAdapter.HOME_FRAGMENT_V2)
-                ),
-                EntityPredicate.text(
-                    EntityTextField.PROTOTYPE,
-                    TextOperation.EXACT,
-                    "(Ljava/util/List;)Ljava/util/List;"
-                )
-            ),
-            QueryIntent.ENUMERATE,
-            MAX_RESULTS,
-            GRAPH_MAX_WORK
-        ),
-        fallbackOnly = true
-    )
-
-    private fun homeTabResourceModelPlan(): DexGraphPlan = DexGraphPlan.MethodUses(
-        TAG_HOME_TAB_RESOURCE_MODEL,
-        ReflectionMethodUsesQuery(
-            ReflectionMethodPredicate.all(
-                ReflectionMethodPredicate.reflectionFlags(RawFlagOperation.CONTAINS, reflectionPublicFlag()),
-                ReflectionMethodPredicate.metadata(
-                    MethodPredicate.all(
-                        MethodPredicate.normalMethod(),
-                        MethodPredicate.text(MethodTextField.NAME, TextOperation.EXACT, "equals"),
-                        MethodPredicate.text(MethodTextField.PROTOTYPE, TextOperation.EXACT, "(Ljava/lang/Object;)Z")
-                    )
-                ),
-                ReflectionMethodPredicate.stringsAll(exactText(HomeTabResourceAdapter.EQUALS_ANCHOR))
-            ),
-            QueryIntent.ENUMERATE,
-            MAX_RESULTS,
-            GRAPH_MAX_WORK
-        ),
-        fallbackOnly = false
-    )
-
-    private fun aiPlaylistDirectorPlan(): DexGraphPlan {
-        val grouped = GraphExpression.groupByOwner(
-            inputs = listOf(
-                GraphExpression.label(
-                    entityScan(
-                        EntityRelation.FIELD_DEFS,
-                        EntityPredicate.text(
-                            EntityTextField.TYPE,
-                            TextOperation.EXACT,
-                            dexType(AiPlaylistDirectorAdapter.SERVICE_CLASS)
-                        )
-                    ),
-                    "svc"
-                ),
-                GraphExpression.label(
-                    entityScan(
-                        EntityRelation.METHOD_DEFS,
-                        EntityPredicate.all(
-                            EntityPredicate.text(EntityTextField.NAME, TextOperation.EXACT, "switchToNext"),
-                            EntityPredicate.text(EntityTextField.PROTOTYPE, TextOperation.EXACT, "(Z)V")
-                        )
-                    ),
-                    "switch"
-                ),
-                GraphExpression.label(
-                    entityScan(
-                        EntityRelation.METHOD_DEFS,
-                        EntityPredicate.all(
-                            EntityPredicate.text(EntityTextField.NAME, TextOperation.EXACT, "hasNext"),
-                            EntityPredicate.text(EntityTextField.PROTOTYPE, TextOperation.EXACT, "(Z)Z")
-                        )
-                    ),
-                    "has_next"
-                )
-            ),
-            minimum = 3L,
-            maximum = 64L,
-            requiredRoles = listOf("svc", "switch", "has_next"),
-            rolePolicy = GraphRolePolicy.DISTINCT
-        )
-        return DexGraphPlan.Graph(
-            TAG_AI_PLAYLIST_DIRECTOR,
-            GraphQuery(
-                grouped,
-                QueryIntent.ENUMERATE,
-                MAX_RESULTS,
-                GRAPH_MAX_WORK
-            )
-        )
-    }
-
-    private fun followUpRecommendPlan(tag: String, repository: String): DexGraphPlan = DexGraphPlan.Entity(
+    private fun homeTopBarPlan(tag: String) = graphPlan(
         tag,
-        EntityQuery(
-            EntityRelation.METHOD_DEFS,
-            EntityPredicate.all(
-                EntityPredicate.constructor(),
-                EntityPredicate.parameterCount(2L, 4L),
-                EntityPredicate.parameter(0L, TextOperation.EXACT, dexType(repository)),
-                EntityPredicate.text(
-                    EntityTextField.PROTOTYPE,
-                    TextOperation.CONTAINS,
-                    "Lkotlin/coroutines/Continuation;)V"
-                )
-            ),
-            QueryIntent.ENUMERATE,
-            MAX_RESULTS,
-            GRAPH_MAX_WORK
-        )
+        ownerGroup(
+            3, 32,
+            "backdrop" to methodScan(*eStaticVoid(nonSystemParameter(0L), *eParams(1, FN1, COMPOSER, "I"), eOptTrailingInt(4))),
+            "actions" to methodScan(*eStaticVoid(nonSystemParameter(0L), *eParams(1, MODIFIER, FN1, COMPOSER, "I"), eOptTrailingInt(5))),
+            "foreground" to methodScan(*eStaticVoid(nonSystemParameter(0L), *eParams(1, "F", MODIFIER, "Z", "F", FN1, COMPOSER, "I"), eOptTrailingInt(8)))
+        ),
+        fallbackOnly = true
     )
 
-    private fun detailRelateGameInPkgPlan(): DexGraphPlan {
-        val pkgPrefix = "L${DetailRelateGameAdapter.RELATE_GAME_PACKAGE.replace('.', '/')}/"
-        return DexGraphPlan.Entity(
-            TAG_DETAIL_RELATE_GAME_IN_PKG,
-            EntityQuery(
-                EntityRelation.METHOD_DEFS,
-                EntityPredicate.all(
-                    EntityPredicate.normalMethod(),
-                    EntityPredicate.text(EntityTextField.OWNER, TextOperation.PREFIX, pkgPrefix),
-                    EntityPredicate.parameterCount(3L),
-                    EntityPredicate.parameter(0L, TextOperation.EXACT, "Landroid/content/Context;"),
-                    EntityPredicate.parameter(1L, TextOperation.EXACT, "Landroid/view/LayoutInflater;"),
-                    EntityPredicate.parameter(2L, TextOperation.EXACT, "Landroid/view/ViewGroup;")
-                ),
-                QueryIntent.ENUMERATE,
-                MAX_RESULTS,
-                GRAPH_MAX_WORK
+    private fun homeTopContentClosurePlan() = graphPlan(
+        TAG_HOME_CHROME_TOP_CONTENT_CLOSURE_FALLBACK,
+        ownerGroup(
+            4, 64,
+            "scroll" to fieldType(SCROLL_STATE),
+            "f3" to fieldType(FN3),
+            "state_anchor" to fieldScan(eAny(eType(COMPOSABLE_LAMBDA), eType(MUTABLE_INT_STATE))),
+            "invoke" to methodScan(
+                E_NORMAL, eName("invoke"),
+                eAny(eProto("(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"), eProto("(Landroidx/compose/runtime/Composer;I)V"))
             )
-        )
-    }
+        ),
+        fallbackOnly = true
+    )
 
-    private fun detailRelateGameBindUsesPlan(): DexGraphPlan = DexGraphPlan.MethodUses(
+    private fun homeTopContentStaticPlan() = methodEntityPlan(
+        TAG_HOME_CHROME_TOP_CONTENT_STATIC_FALLBACK,
+        E_NORMAL, E_STATIC, eAny(eRet("V"), eRet("Lkotlin/Unit;")), eParamCount(11),
+        *eParams(0, SCROLL_STATE, "F", FN2, "F", STATE, FN2, FN3, "I", MUTABLE_INT_STATE, COMPOSER, "I"),
+        fallbackOnly = true
+    )
+
+    private fun homeBottomPlan() = methodEntityPlan(
+        TAG_HOME_CHROME_BOTTOM_FALLBACK,
+        *eStaticVoid(
+            eParamCount(11, 12), *eParams(0, MODIFIER, LIST, FN1, FN1, FN4),
+            nonSystemParameter(5L), *eParams(6, "Z", FN1), nonSystemParameter(8L), *eParams(9, COMPOSER, "I")
+        ),
+        fallbackOnly = true
+    )
+
+    private fun homeBottomContentClosurePlan() = graphPlan(
+        TAG_HOME_CHROME_BOTTOM_CONTENT_CLOSURE_FALLBACK,
+        ownerGroup(
+            5, 64,
+            "list" to fieldType(LIST), "f4" to fieldType(FN4),
+            "state" to fieldType(MUTABLE_STATE), "map" to fieldType(SNAPSHOT_MAP),
+            "invoke" to methodScan(
+                E_NORMAL, eName("invoke"),
+                eAny(
+                    eProto("(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"),
+                    eProto("(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"),
+                    eProto("(Landroidx/compose/foundation/layout/BoxWithConstraintsScope;Landroidx/compose/runtime/Composer;I)V"),
+                    eProto("(Landroidx/compose/runtime/Composer;I)V")
+                )
+            )
+        ),
+        fallbackOnly = true
+    )
+
+    private fun homeBottomContentStaticPlan() = methodEntityPlan(
+        TAG_HOME_CHROME_BOTTOM_CONTENT_STATIC_FALLBACK,
+        E_NORMAL, E_STATIC, eAny(eRet("V"), eRet("Lkotlin/Unit;")), eParamCount(12),
+        eParam(0, LIST), nonSystemParameter(1L), nonSystemParameter(2L),
+        *eParams(3, "Z", FN1, FN1, FN1, FN4, MUTABLE_STATE, SNAPSHOT_MAP, COMPOSER, "I"),
+        fallbackOnly = true
+    )
+
+    private fun homeBottomItemPlan() = methodEntityPlan(
+        TAG_HOME_CHROME_BOTTOM_ITEM_FALLBACK,
+        *eStaticVoid(
+            eParamCount(8, 9), eParam(0, "I"), nonSystemParameter(1L), nonSystemParameter(2L),
+            *eParams(3, MODIFIER, "Z", FN3, COMPOSER, "I")
+        ),
+        fallbackOnly = true
+    )
+
+    private fun homeTabResourcePlan() = methodEntityPlan(
+        TAG_HOME_TAB_RESOURCE,
+        E_NORMAL, eOwner(dexType(HomeTabResourceAdapter.HOME_FRAGMENT_V2)), eProto("(Ljava/util/List;)Ljava/util/List;"),
+        fallbackOnly = true
+    )
+
+    private fun homeTabResourceModelPlan() = usesPlan(
+        TAG_HOME_TAB_RESOURCE_MODEL,
+        rPublic(), mMeta(M_NORMAL, mName("equals"), mProto("(Ljava/lang/Object;)Z")),
+        ReflectionMethodPredicate.stringsAll(exactText(HomeTabResourceAdapter.EQUALS_ANCHOR))
+    )
+
+    private fun aiPlaylistDirectorPlan() = graphPlan(
+        TAG_AI_PLAYLIST_DIRECTOR,
+        ownerGroup(
+            3, 64,
+            "svc" to fieldType(dexType(AiPlaylistDirectorAdapter.SERVICE_CLASS)),
+            "switch" to methodScan(eName("switchToNext"), eProto("(Z)V")),
+            "has_next" to methodScan(eName("hasNext"), eProto("(Z)Z"))
+        )
+    )
+
+    private fun followUpRecommendPlan(tag: String, repository: String) = methodEntityPlan(
+        tag, E_CTOR, eParamCount(2, 4), eParam(0, dexType(repository)),
+        eProto("Lkotlin/coroutines/Continuation;)V", TextOperation.CONTAINS)
+    )
+
+    private fun detailRelateGameInPkgPlan() = methodEntityPlan(
+        TAG_DETAIL_RELATE_GAME_IN_PKG,
+        E_NORMAL, eOwner("L${DetailRelateGameAdapter.RELATE_GAME_PACKAGE.replace('.', '/')}/", TextOperation.PREFIX),
+        eParamCount(3), *eParams(0, CTX, "Landroid/view/LayoutInflater;", "Landroid/view/ViewGroup;")
+    )
+
+    private fun detailRelateGameBindUsesPlan(): DexGraphPlan = usesPlan(
         TAG_DETAIL_RELATE_GAME_BIND_USES,
-        ReflectionMethodUsesQuery(
-            ReflectionMethodPredicate.all(
-                nonStaticMethod(),
-                ReflectionMethodPredicate.metadata(
-                    MethodPredicate.all(
-                        MethodPredicate.normalMethod(),
-                        MethodPredicate.parameterCount(2L),
-                        MethodPredicate.parameter(1L, TextOperation.EXACT, "Lkotlin/coroutines/Continuation;"),
-                        MethodPredicate.text(MethodTextField.RETURN_TYPE, TextOperation.EXACT, "Ljava/lang/Object;")
-                    )
-                ),
-                ReflectionMethodPredicate.any(
-                    ReflectionMethodPredicate.invokesAll(
-                        InvokeTarget(
-                            owner = exactText("Ltv/danmaku/bili/widget/ratingbar/ReviewRatingBar;"),
-                            name = exactText("setRating"),
-                            prototype = exactText("(F)V")
-                        )
-                    ),
-                    ReflectionMethodPredicate.stringsAll(
-                        exactText("foreign_link_from_spmid"),
-                        exactText("content_id"),
-                        exactText("from_spmid")
-                    )
-                )
-            ),
-            QueryIntent.ENUMERATE,
-            MAX_RESULTS,
-            GRAPH_MAX_WORK
+        nonStaticMethod(),
+        mMeta(M_NORMAL, mParamCount(2), mParam(1, CONTINUATION), mRet(OBJ)),
+        ReflectionMethodPredicate.any(
+            ReflectionMethodPredicate.invokesAll(inv("Ltv/danmaku/bili/widget/ratingbar/ReviewRatingBar;", "setRating", proto = "(F)V")),
+            ReflectionMethodPredicate.stringsAll(exactText("foreign_link_from_spmid"), exactText("content_id"), exactText("from_spmid"))
         )
     )
 
-    private fun nonStaticMethod(): ReflectionMethodPredicate = ReflectionMethodPredicate.not(
-        ReflectionMethodPredicate.reflectionFlags(RawFlagOperation.CONTAINS, reflectionStaticFlag())
-    )
+    private fun nonStaticMethod(): ReflectionMethodPredicate = ReflectionMethodPredicate.not(rStatic())
 
-    private fun legacyStoryDanmakuBindPlan(): DexGraphPlan = DexGraphPlan.Entity(
+    private fun legacyStoryDanmakuBindPlan(): DexGraphPlan = methodEntityPlan(
         TAG_LEGACY_STORY_DANMAKU_BIND,
-        EntityQuery(
-            EntityRelation.METHOD_DEFS,
-            EntityPredicate.all(
-                EntityPredicate.normalMethod(),
-                EntityPredicate.text(
-                    EntityTextField.OWNER,
-                    TextOperation.EXACT,
-                    dexType(LegacyStoryDanmakuAccess.OWNER)
-                ),
-                EntityPredicate.text(EntityTextField.RETURN_TYPE, TextOperation.EXACT, "V"),
-                EntityPredicate.parameterCount(2L),
-                EntityPredicate.parameter(1L, TextOperation.EXACT, "I")
-            ),
-            QueryIntent.ENUMERATE,
-            MAX_RESULTS,
-            GRAPH_MAX_WORK
-        )
+        E_NORMAL, eOwner(dexType(LegacyStoryDanmakuAccess.OWNER)), eRet("V"), eParamCount(2), eParam(1, "I")
     )
 
-    private fun theseus2LongPressLaunchPlan(): DexGraphPlan = DexGraphPlan.Entity(
+    private fun theseus2LongPressLaunchPlan() = methodEntityPlan(
         TAG_THESEUS2_LONG_PRESS_LAUNCH,
-        EntityQuery(
-            EntityRelation.METHOD_DEFS,
-            EntityPredicate.all(
-                EntityPredicate.constructor(),
-                EntityPredicate.text(
-                    EntityTextField.PROTOTYPE,
-                    TextOperation.EXACT,
-                    "(${dexType(PlayerSpeedLocator.THESEUS2_SPEED_SERVICE)}FLjava/lang/Object;Lkotlin/coroutines/Continuation;)V"
-                )
-            ),
-            QueryIntent.ENUMERATE,
-            MAX_RESULTS,
-            GRAPH_MAX_WORK
-        )
+        E_CTOR, eProto("(${dexType(PlayerSpeedLocator.THESEUS2_SPEED_SERVICE)}FLjava/lang/Object;Lkotlin/coroutines/Continuation;)V")
     )
 
     private fun theseus2LongPressPortPlan(): DexGraphPlan {
-        val serviceDesc = dexType(PlayerSpeedLocator.THESEUS2_SPEED_SERVICE)
-        val grouped = GraphExpression.groupByOwner(
-            inputs = listOf(
-                GraphExpression.label(
-                    entityScan(
-                        EntityRelation.FIELD_DEFS,
-                        EntityPredicate.text(EntityTextField.TYPE, TextOperation.EXACT, serviceDesc)
-                    ),
-                    "svc"
-                ),
-                GraphExpression.label(
-                    entityScan(
-                        EntityRelation.METHOD_DEFS,
-                        EntityPredicate.all(
-                            EntityPredicate.constructor(),
-                            EntityPredicate.text(EntityTextField.PROTOTYPE, TextOperation.EXACT, "($serviceDesc)V")
-                        )
-                    ),
-                    "ctor"
-                ),
-                GraphExpression.label(
-                    entityScan(
-                        EntityRelation.METHOD_DEFS,
-                        EntityPredicate.all(
-                            EntityPredicate.normalMethod(),
-                            EntityPredicate.text(EntityTextField.PROTOTYPE, TextOperation.EXACT, "()Ljava/lang/Float;")
-                        )
-                    ),
-                    "start"
-                )
-            ),
-            minimum = 3L,
-            maximum = 16L,
-            requiredRoles = listOf("svc", "ctor", "start"),
-            rolePolicy = GraphRolePolicy.DISTINCT
-        )
-        return DexGraphPlan.Graph(
+        val svc = dexType(PlayerSpeedLocator.THESEUS2_SPEED_SERVICE)
+        return graphPlan(
             TAG_THESEUS2_LONG_PRESS_PORT,
-            GraphQuery(
-                grouped,
-                QueryIntent.ENUMERATE,
-                MAX_RESULTS,
-                GRAPH_MAX_WORK
+            ownerGroup(
+                3, 16,
+                "svc" to fieldType(svc),
+                "ctor" to methodScan(E_CTOR, eProto("($svc)V")),
+                "start" to methodScan(E_NORMAL, eProto("()Ljava/lang/Float;"))
             )
         )
     }
 
-    private fun kmpGrpcWireEnginePlan(): DexGraphPlan {
-        val handlerInterfaces = entityScan(
-            EntityRelation.CLASS_DEFS,
-            EntityPredicate.flags(RawFlagOperation.CONTAINS, interfaceFlag())
-        )
-        val grouped = GraphExpression.groupByOwner(
-            inputs = listOf(
-                GraphExpression.label(
-                    entityScan(
-                        EntityRelation.METHOD_DEFS,
-                        EntityPredicate.all(
-                            EntityPredicate.normalMethod(),
-                            EntityPredicate.text(EntityTextField.NAME, TextOperation.EXACT, "onNext"),
-                            EntityPredicate.text(EntityTextField.PROTOTYPE, TextOperation.PREFIX, "([B)")
-                        )
-                    ),
-                    "on_next"
-                )
-            ),
-            minimum = 1L,
-            maximum = 16L,
-            requiredRoles = listOf("on_next"),
-            rolePolicy = GraphRolePolicy.DISTINCT
-        )
-        return DexGraphPlan.Graph(
-            TAG_KMP_GRPC_WIRE_ENGINE,
-            GraphQuery(
-                GraphExpression.semiJoin(handlerInterfaces, grouped, GraphJoinKey.SAME_ENTITY),
-                QueryIntent.ENUMERATE,
-                MAX_RESULTS,
-                GRAPH_MAX_WORK
-            ),
-            fallbackOnly = true
-        )
-    }
-
-    fun kmpGrpcWireMethodsForHandler(handlerDescriptor: String): EntityQuery = EntityQuery(
-        EntityRelation.METHOD_DEFS,
-        EntityPredicate.all(
-            EntityPredicate.normalMethod(),
-            EntityPredicate.flags(RawFlagOperation.CONTAINS, publicFlag()),
-            EntityPredicate.not(EntityPredicate.flags(RawFlagOperation.CONTAINS, staticFlag())),
-            EntityPredicate.text(EntityTextField.RETURN_TYPE, TextOperation.EXACT, "V"),
-            EntityPredicate.parameterCount(4L, 6L),
-            EntityPredicate.text(EntityTextField.PROTOTYPE, TextOperation.CONTAINS, "[B"),
-            EntityPredicate.text(EntityTextField.PROTOTYPE, TextOperation.CONTAINS, handlerDescriptor)
+    private fun kmpGrpcWireEnginePlan() = graphPlan(
+        TAG_KMP_GRPC_WIRE_ENGINE,
+        GraphExpression.semiJoin(
+            classScan(E_IFACE),
+            ownerGroup(1, 16, "on_next" to methodScan(E_NORMAL, eName("onNext"), eProto("([B)", TextOperation.PREFIX))),
+            GraphJoinKey.SAME_ENTITY
         ),
-        QueryIntent.ENUMERATE,
-        MAX_RESULTS,
-        GRAPH_MAX_WORK
+        fallbackOnly = true
     )
+
+    fun kmpGrpcWireMethodsForHandler(handlerDescriptor: String): EntityQuery = entityQuery(
+        EntityRelation.METHOD_DEFS,
+        E_NORMAL, E_PUBLIC, E_NON_STATIC, eRet("V"), eParamCount(4, 6),
+        eProto("[B", TextOperation.CONTAINS), eProto(handlerDescriptor, TextOperation.CONTAINS)
+    )
+
+    // --- 零额外嵌套 QueryIR DSL 辅助（产出与手写 AST 100% 字节一致的 QueryIR JSON） ---
+
+    private val E_NORMAL = EntityPredicate.normalMethod()
+    private val E_CTOR = EntityPredicate.constructor()
+    private val E_STATIC = EntityPredicate.flags(RawFlagOperation.CONTAINS, RawDexFlags(Modifier.STATIC.toLong()))
+    private val E_NON_STATIC = EntityPredicate.not(E_STATIC)
+    private val E_PUBLIC = EntityPredicate.flags(RawFlagOperation.CONTAINS, RawDexFlags(Modifier.PUBLIC.toLong()))
+    private val E_IFACE = EntityPredicate.flags(RawFlagOperation.CONTAINS, RawDexFlags(Modifier.INTERFACE.toLong()))
+    private val M_NORMAL = MethodPredicate.normalMethod()
+    private val M_STATIC = MethodPredicate.flags(RawFlagOperation.CONTAINS, RawDexFlags(Modifier.STATIC.toLong()))
+
+    private fun entityQuery(relation: EntityRelation, vararg p: EntityPredicate): EntityQuery = EntityQuery(
+        relation, if (p.size == 1) p[0] else EntityPredicate.all(*p), QueryIntent.ENUMERATE, MAX_RESULTS, GRAPH_MAX_WORK
+    )
+    private fun methodEntityPlan(tag: String, vararg p: EntityPredicate, fallbackOnly: Boolean = false) =
+        DexGraphPlan.Entity(tag, entityQuery(EntityRelation.METHOD_DEFS, *p), fallbackOnly)
+    private fun classEntityPlan(tag: String, vararg p: EntityPredicate, fallbackOnly: Boolean = false) =
+        DexGraphPlan.Entity(tag, entityQuery(EntityRelation.CLASS_DEFS, *p), fallbackOnly)
+    private fun usesPlan(tag: String, vararg p: ReflectionMethodPredicate, fallbackOnly: Boolean = false) =
+        DexGraphPlan.MethodUses(tag, ReflectionMethodUsesQuery(ReflectionMethodPredicate.all(*p), QueryIntent.ENUMERATE, MAX_RESULTS, GRAPH_MAX_WORK), fallbackOnly)
+    private fun graphPlan(tag: String, expr: GraphExpression, fallbackOnly: Boolean = false) =
+        DexGraphPlan.Graph(tag, GraphQuery(expr, QueryIntent.ENUMERATE, MAX_RESULTS, GRAPH_MAX_WORK), fallbackOnly)
 
     private fun entityScan(relation: EntityRelation, predicate: EntityPredicate): GraphExpression =
         GraphExpression.scan(relation, GraphPredicate.from(predicate))
+    private fun fieldScan(vararg p: EntityPredicate) = entityScan(EntityRelation.FIELD_DEFS, if (p.size == 1) p[0] else eAll(*p))
+    private fun fieldType(desc: String) = fieldScan(eType(desc))
+    private fun methodScan(vararg p: EntityPredicate) = entityScan(EntityRelation.METHOD_DEFS, if (p.size == 1) p[0] else eAll(*p))
+    private fun classScan(vararg p: EntityPredicate) = entityScan(EntityRelation.CLASS_DEFS, if (p.size == 1) p[0] else eAll(*p))
+    private fun ownerGroup(min: Long, max: Long, vararg roles: Pair<String, GraphExpression>): GraphExpression =
+        GraphExpression.groupByOwner(
+            inputs = roles.map { (role, expr) -> GraphExpression.label(expr, role) },
+            minimum = min, maximum = max, requiredRoles = roles.map { it.first }, rolePolicy = GraphRolePolicy.DISTINCT
+        )
+
+    private fun eAll(vararg p: EntityPredicate) = EntityPredicate.all(*p)
+    private fun eAny(vararg p: EntityPredicate) = EntityPredicate.any(*p)
+    private fun eText(f: EntityTextField, v: String, op: TextOperation = TextOperation.EXACT) = EntityPredicate.text(f, op, v)
+    private fun eName(v: String) = eText(EntityTextField.NAME, v)
+    private fun eRet(v: String) = eText(EntityTextField.RETURN_TYPE, v)
+    private fun eProto(v: String, op: TextOperation = TextOperation.EXACT) = eText(EntityTextField.PROTOTYPE, v, op)
+    private fun eOwner(v: String, op: TextOperation = TextOperation.EXACT) = eText(EntityTextField.OWNER, v, op)
+    private fun eType(v: String) = eText(EntityTextField.TYPE, v)
+    private fun eSuper(v: String) = eText(EntityTextField.SUPERCLASS, v)
+    private fun eIface(v: String) = eText(EntityTextField.DIRECT_INTERFACE, v)
+    private fun eParam(i: Int, v: String, op: TextOperation = TextOperation.EXACT) = EntityPredicate.parameter(i.toLong(), op, v)
+    private fun eParams(start: Int, vararg types: String): Array<EntityPredicate> = Array(types.size) { i -> eParam(start + i, types[i]) }
+    private fun eParamCount(n: Int) = EntityPredicate.parameterCount(n.toLong())
+    private fun eParamCount(min: Int, max: Int) = EntityPredicate.parameterCount(min.toLong(), max.toLong())
+    private fun eStaticVoid(vararg rest: EntityPredicate): Array<EntityPredicate> = arrayOf(E_NORMAL, E_STATIC, eRet("V"), *rest)
+    private fun eOptTrailingInt(baseCount: Int) = eAny(eParamCount(baseCount), eAll(eParamCount(baseCount + 1), eParam(baseCount, "I")))
+
+    private fun rStatic() = ReflectionMethodPredicate.reflectionFlags(RawFlagOperation.CONTAINS, ReflectionFlags(Modifier.STATIC.toLong()))
+    private fun rPublic() = ReflectionMethodPredicate.reflectionFlags(RawFlagOperation.CONTAINS, ReflectionFlags(Modifier.PUBLIC.toLong()))
+    private fun mAll(vararg p: MethodPredicate) = if (p.size == 1) p[0] else MethodPredicate.all(*p)
+    private fun mMeta(vararg p: MethodPredicate) = ReflectionMethodPredicate.metadata(mAll(*p))
+    private fun mName(v: String) = MethodPredicate.text(MethodTextField.NAME, TextOperation.EXACT, v)
+    private fun mRet(v: String) = MethodPredicate.text(MethodTextField.RETURN_TYPE, TextOperation.EXACT, v)
+    private fun mProto(v: String) = MethodPredicate.text(MethodTextField.PROTOTYPE, TextOperation.EXACT, v)
+    private fun mParam(i: Int, v: String) = MethodPredicate.parameter(i.toLong(), TextOperation.EXACT, v)
+    private fun mParamCount(n: Int) = MethodPredicate.parameterCount(n.toLong())
+    private fun mParamCount(min: Int, max: Int) = MethodPredicate.parameterCount(min.toLong(), max.toLong())
+    private fun inv(owner: String? = null, name: String? = null, proto: String? = null, ret: String? = null, params: Int? = null) = InvokeTarget(
+        owner = owner?.let(::exactText), name = name?.let(::exactText), prototype = proto?.let(::exactText),
+        returnType = ret?.let(::exactText), minParameters = params?.toLong(), maxParameters = params?.toLong()
+    )
 
     private fun nonSystemParameter(index: Long): EntityPredicate = EntityPredicate.not(
         EntityPredicate.any(
-            *(SYSTEM_DESCRIPTOR_PREFIXES + "[").map { prefix ->
-                EntityPredicate.parameter(index, TextOperation.PREFIX, prefix)
-            }.toTypedArray(),
-            *PRIMITIVE_DESCRIPTORS.map { desc ->
-                EntityPredicate.parameter(index, TextOperation.EXACT, desc)
-            }.toTypedArray()
+            *(SYSTEM_DESCRIPTOR_PREFIXES + "[").map { EntityPredicate.parameter(index, TextOperation.PREFIX, it) }.toTypedArray(),
+            *PRIMITIVE_DESCRIPTORS.map { EntityPredicate.parameter(index, TextOperation.EXACT, it) }.toTypedArray()
         )
     )
 
     private fun nonSystemMethodParameter(index: Long): MethodPredicate = MethodPredicate.not(
         MethodPredicate.any(
-            *(SYSTEM_DESCRIPTOR_PREFIXES + "[").map { prefix ->
-                MethodPredicate.parameter(index, TextOperation.PREFIX, prefix)
-            }.toTypedArray(),
-            *PRIMITIVE_DESCRIPTORS.map { desc ->
-                MethodPredicate.parameter(index, TextOperation.EXACT, desc)
-            }.toTypedArray()
+            *(SYSTEM_DESCRIPTOR_PREFIXES + "[").map { MethodPredicate.parameter(index, TextOperation.PREFIX, it) }.toTypedArray(),
+            *PRIMITIVE_DESCRIPTORS.map { MethodPredicate.parameter(index, TextOperation.EXACT, it) }.toTypedArray()
         )
     )
 
     private fun exactText(value: String): StaticTextMatch = StaticTextMatch(TextOperation.EXACT, value)
 
-    private fun staticFlag(): RawDexFlags = RawDexFlags(Modifier.STATIC.toLong())
-
-    private fun publicFlag(): RawDexFlags = RawDexFlags(Modifier.PUBLIC.toLong())
-
-    private fun interfaceFlag(): RawDexFlags = RawDexFlags(Modifier.INTERFACE.toLong())
-
-    private fun reflectionStaticFlag(): ReflectionFlags = ReflectionFlags(Modifier.STATIC.toLong())
-
-    private fun reflectionPublicFlag(): ReflectionFlags = ReflectionFlags(Modifier.PUBLIC.toLong())
-
     private fun dexType(type: String): String = when (type) {
-        "void" -> "V"
-        "boolean" -> "Z"
-        "int" -> "I"
-        "long" -> "J"
-        "float" -> "F"
+        "void" -> "V"; "boolean" -> "Z"; "int" -> "I"; "long" -> "J"; "float" -> "F"
         else -> "L${type.replace('.', '/')};"
     }
 }
