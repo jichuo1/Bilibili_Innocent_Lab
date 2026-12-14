@@ -7,7 +7,7 @@
 [![Platform](https://img.shields.io/badge/Android-8.1%2B-2d3a55?style=flat-square&labelColor=2d3a55)](#requirements)
 [![Framework](https://img.shields.io/badge/Xposed-LSPosed-00AEEC?style=flat-square&labelColor=2d3a55)](#requirements)
 [![Target](https://img.shields.io/badge/target-tv.danmaku.bili-FB7299?style=flat-square&labelColor=2d3a55)](https://www.bilibili.com)
-[![Telegram](https://img.shields.io/badge/Telegram-group-26A5E4?style=flat-square&logo=telegram&labelColor=2d3a55)](https://t.me/Bilibili_Innocent_Lab)
+[![Telegram](https://img.shields.io/badge/Telegram-channel-26A5E4?style=flat-square&logo=telegram&labelColor=2d3a55)](https://t.me/Bilibili_Innocent_LabRelease)
 [![Official Plugins](https://img.shields.io/badge/plugins-official%20repo-00AEEC?style=flat-square&logo=github&labelColor=2d3a55)](https://github.com/jichuo1/Bilibili_Innocent_Lab_Plugins)
 [![Plugin Standards](https://img.shields.io/badge/plugin%20dev-standards-FB7299?style=flat-square&logo=github&labelColor=2d3a55)](https://github.com/jichuo1/Bilibili_Innocent_Lab_Plugin_Standard)
 
@@ -16,7 +16,7 @@
 Clean up ads · Filter content · Free copy · Enhance playback · Visual polish<br>
 Every feature has its own toggle and targets the official client `tv.danmaku.bili`
 
-[Download releases](https://github.com/jichuo1/Bilibili_Innocent_Lab/releases) · [Report an issue](https://github.com/jichuo1/Bilibili_Innocent_Lab/issues) · [Telegram group](https://t.me/Bilibili_Innocent_Lab) · [Official plugins](https://github.com/jichuo1/Bilibili_Innocent_Lab_Plugins) · [Plugin standards](https://github.com/jichuo1/Bilibili_Innocent_Lab_Plugin_Standard)
+[Download releases](https://github.com/jichuo1/Bilibili_Innocent_Lab/releases) · [Report an issue](https://github.com/jichuo1/Bilibili_Innocent_Lab/issues) · [Telegram channel](https://t.me/Bilibili_Innocent_LabRelease) · [Official plugins](https://github.com/jichuo1/Bilibili_Innocent_Lab_Plugins) · [Plugin standards](https://github.com/jichuo1/Bilibili_Innocent_Lab_Plugin_Standard)
 
 <br>
 

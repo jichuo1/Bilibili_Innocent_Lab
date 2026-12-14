@@ -7,7 +7,7 @@
 [![平台](https://img.shields.io/badge/Android-8.1%2B-2d3a55?style=flat-square&labelColor=2d3a55)](#环境要求)
 [![框架](https://img.shields.io/badge/Xposed-LSPosed-00AEEC?style=flat-square&labelColor=2d3a55)](#环境要求)
 [![目标](https://img.shields.io/badge/%E7%9B%AE%E6%A0%87-tv.danmaku.bili-FB7299?style=flat-square&labelColor=2d3a55)](https://www.bilibili.com)
-[![交流群](https://img.shields.io/badge/Telegram-%E4%BA%A4%E6%B5%81%E7%BE%A4-26A5E4?style=flat-square&logo=telegram&labelColor=2d3a55)](https://t.me/Bilibili_Innocent_Lab)
+[![交流频道](https://img.shields.io/badge/Telegram-%E4%BA%A4%E6%B5%81%E9%A2%91%E9%81%93-26A5E4?style=flat-square&logo=telegram&labelColor=2d3a55)](https://t.me/Bilibili_Innocent_LabRelease)
 [![官方插件仓库](https://img.shields.io/badge/%E6%8F%92%E4%BB%B6-%E5%AE%98%E6%96%B9%E6%8F%92%E4%BB%B6%E4%BB%93%E5%BA%93-00AEEC?style=flat-square&logo=github&labelColor=2d3a55)](https://github.com/jichuo1/Bilibili_Innocent_Lab_Plugins)
 [![第三方插件开发标准](https://img.shields.io/badge/%E5%BC%80%E5%8F%91-%E7%AC%AC%E4%B8%89%E6%96%B9%E6%8F%92%E4%BB%B6%E6%A0%87%E5%87%86-FB7299?style=flat-square&logo=github&labelColor=2d3a55)](https://github.com/jichuo1/Bilibili_Innocent_Lab_Plugin_Standard)
 
@@ -16,7 +16,7 @@
 去广告净化 · 内容过滤 · 自由复制 · 播放增强 · 外观美化<br>
 功能独立开关、按需开启，作用于官方客户端 `tv.danmaku.bili`
 
-[下载 Release](https://github.com/jichuo1/Bilibili_Innocent_Lab/releases) · [提交问题](https://github.com/jichuo1/Bilibili_Innocent_Lab/issues) · [交流群组](https://t.me/Bilibili_Innocent_Lab) · [官方插件](https://github.com/jichuo1/Bilibili_Innocent_Lab_Plugins) · [插件开发标准](https://github.com/jichuo1/Bilibili_Innocent_Lab_Plugin_Standard)
+[下载 Release](https://github.com/jichuo1/Bilibili_Innocent_Lab/releases) · [提交问题](https://github.com/jichuo1/Bilibili_Innocent_Lab/issues) · [交流频道](https://t.me/Bilibili_Innocent_LabRelease) · [官方插件](https://github.com/jichuo1/Bilibili_Innocent_Lab_Plugins) · [插件开发标准](https://github.com/jichuo1/Bilibili_Innocent_Lab_Plugin_Standard)
 
 <br>
 
