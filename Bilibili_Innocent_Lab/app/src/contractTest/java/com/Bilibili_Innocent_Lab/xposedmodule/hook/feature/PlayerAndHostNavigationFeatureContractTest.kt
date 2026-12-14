@@ -82,4 +82,27 @@ class PlayerAndHostNavigationFeatureContractTest {
             .before("internal fun MainActivity.synchronizeSettingField")
         assertTrue(modeledKeys.contains("FeaturePreferences.HOST_PREDICTIVE_BACK_ENABLED"))
     }
+
+    @Test
+    fun `audio memory allocator closes managed domain and subtitle runtime avoids nested font wrappers`() {
+        val provider = SourceContract.read("hook/feature/audio/AudioSpeechPluginProvider.kt")
+        val allocator = provider.after("internal object AudioMemoryAllocator {")
+            .before("internal data class AudioOrtValidationResult(")
+        assertTrue(
+            "AudioMemoryAllocator.isMgmemAvailable must disable static System.loadLibrary fallback in host",
+            allocator.contains("System.setProperty(SKIP_NATIVE_LOAD_PROP, \"true\")")
+        )
+        assertTrue(
+            "AudioMemoryAllocator.allocate must close ManagedMemoryDomain via .use to avoid native domain leaks",
+            allocator.contains("ManagedMemoryDomain.system(((bytes + ALIGNMENT - 1) / ALIGNMENT) * ALIGNMENT).use { domain ->")
+        )
+
+        val subtitleRuntime = SourceContract.read("src/main/assets/subtitle/style-runtime.js")
+        val applyBody = subtitleRuntime.after("apply(renderer) {").before("color(renderer, role, fallback)")
+        assertTrue(
+            "style-runtime.js must unwrap prior __bilNativeFont to avoid unbounded closure nesting across apply() calls",
+            applyBody.contains("(renderer._fontFn && renderer._fontFn.__bilNativeFont) || renderer._fontFn") &&
+                applyBody.contains("wrappedFont.__bilNativeFont = nativeFont")
+        )
+    }
 }

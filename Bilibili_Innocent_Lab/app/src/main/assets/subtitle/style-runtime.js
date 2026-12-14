@@ -25,8 +25,8 @@ globalThis.__bilSubtitleStyle = (() => {
             renderer.__bilStyle = value;
             renderer._canvas.fakeBoldText = false;
             if (!value) return;
-            const nativeFont = renderer._fontFn;
-            renderer._fontFn = size => {
+            const nativeFont = (renderer._fontFn && renderer._fontFn.__bilNativeFont) || renderer._fontFn;
+            const wrappedFont = size => {
                 const path = value.fontPath;
                 if (typeof path !== 'string' || !/^innocent-subtitle\/font\.(ttf|otf|ttc)$/.test(path)) return nativeFont(size);
                 const key = value.font + ':' + size;
@@ -37,6 +37,8 @@ globalThis.__bilSubtitleStyle = (() => {
                 fonts.set(key, font);
                 return font;
             };
+            wrappedFont.__bilNativeFont = nativeFont;
+            renderer._fontFn = wrappedFont;
             renderer.fontSize = renderer.fontSize * value.size / 100;
             renderer._canvas.font = renderer._fontFn(renderer.fontSize * renderer.factor);
             renderer._canvas.fakeBoldText = value.bold;

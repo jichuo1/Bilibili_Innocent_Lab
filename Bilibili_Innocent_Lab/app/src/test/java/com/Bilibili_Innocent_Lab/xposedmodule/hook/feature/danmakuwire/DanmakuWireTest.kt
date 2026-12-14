@@ -448,4 +448,28 @@ class DanmakuWireTest {
         assertNull(DanmakuWire.scanElemVarintField(replyBytes, 1, 6, 1))
         assertNull(DanmakuWire.scanElemVarintField(replyBytes, 0, 6, 2))
     }
+
+    @Test
+    fun flattenMatchesScanFlatAndRustZeroDefaultsWhenContentIsAbsent() {
+        // 复现 DanmakuWirePlan.selfTest 样本：前两条弹幕不含 content，仅第三条含 content。
+        // flatten(scan) 必须与 scanFlat / Rust flatten 保持完全一致（无 content 时写 0 而非 -1），
+        // 否则启动自检会必现 native 与 JVM 基准不一致并整进程退回 JVM 扫描。
+        val reply = concat(
+            elem(9, null, null),
+            elem(null, 60001, null),
+            elem(5, 60001, "probe-text"),
+            src(60001),
+            src(null)
+        )
+        val scan = DanmakuWire.scan(reply, fields)!!
+        val flatDirect = DanmakuWire.scanFlat(reply, fields)!!.toIntArray()
+        val flatFromScan = DanmakuWire.flatten(scan)
+
+        assertArrayEquals(flatDirect, flatFromScan)
+        assertEquals(0, flatFromScan[2 + 3])
+        assertEquals(0, flatFromScan[2 + 4])
+        assertEquals(0, flatFromScan[2 + 5 + 3])
+        assertEquals(0, flatFromScan[2 + 5 + 4])
+        assertEquals(scan, DanmakuWire.fromFlattened(flatFromScan))
+    }
 }

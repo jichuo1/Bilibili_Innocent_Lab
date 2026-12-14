@@ -48,10 +48,12 @@ internal enum class AudioMemoryMode {
  */
 internal object AudioMemoryAllocator {
     private const val ALIGNMENT = 64L
+    private const val SKIP_NATIVE_LOAD_PROP = "io.github.jichuo1.meguviz.memory.skipNativeLoad"
 
     fun isMgmemAvailable(): Boolean = runCatching {
         ModuleNativeLoader.load("mgmem")
         ModuleNativeLoader.load("mgmem_pressure_jni")
+        System.setProperty(SKIP_NATIVE_LOAD_PROP, "true")
         true
     }.getOrDefault(false)
 
@@ -64,21 +66,22 @@ internal object AudioMemoryAllocator {
         if (managedAvailable()) {
             val managedBuffer = runCatching {
                 onManaged?.invoke(bytes) ?: run {
-                    val domain = ManagedMemoryDomain.system(((bytes + ALIGNMENT - 1) / ALIGNMENT) * ALIGNMENT)
-                    var out: ByteBuffer? = null
-                    domain.allocate(bytes.toLong(), ALIGNMENT).use { owner ->
-                        owner.borrowWrite().use { lease ->
-                            lease.withDirectBuffer { buf ->
-                                val copy = ByteBuffer.allocateDirect(bytes)
-                                val dup = buf.duplicate()
-                                dup.limit(bytes)
-                                copy.put(dup)
-                                copy.rewind()
-                                out = copy
+                    ManagedMemoryDomain.system(((bytes + ALIGNMENT - 1) / ALIGNMENT) * ALIGNMENT).use { domain ->
+                        var out: ByteBuffer? = null
+                        domain.allocate(bytes.toLong(), ALIGNMENT).use { owner ->
+                            owner.borrowWrite().use { lease ->
+                                lease.withDirectBuffer { buf ->
+                                    val copy = ByteBuffer.allocateDirect(bytes)
+                                    val dup = buf.duplicate()
+                                    dup.limit(bytes)
+                                    copy.put(dup)
+                                    copy.rewind()
+                                    out = copy
+                                }
                             }
                         }
+                        out
                     }
-                    out
                 }
             }.getOrNull()
             if (managedBuffer != null) {

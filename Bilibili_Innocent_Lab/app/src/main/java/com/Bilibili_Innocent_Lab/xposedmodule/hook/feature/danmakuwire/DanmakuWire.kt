@@ -123,8 +123,8 @@ internal object DanmakuWire {
             out[i] = e.weight ?: 0
             out[i + 1] = e.colorful ?: 0
             out[i + 2] = flags
-            out[i + 3] = e.contentStart
-            out[i + 4] = e.contentLen
+            out[i + 3] = if (e.hasContent) e.contentStart else 0
+            out[i + 4] = if (e.hasContent) e.contentLen else 0
             i += ELEM_STRIDE
         }
         for (s in scan.srcKinds) {
