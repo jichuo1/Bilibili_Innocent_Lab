@@ -16,6 +16,12 @@ class LumenDelegationContractTest {
             val code = LceMotionSource.read(relative)
             assertTrue("Expected non-empty Lumen source for $hostFile (${target.second})", code.isNotEmpty())
         }
-        assertTrue(LceMotionSource.engine("core/liquid/LiquidStretchViewport.kt").isNotEmpty())
+        val stretchViewport = LceMotionSource.engine("core/liquid/LiquidStretchViewport.kt")
+        assertTrue(stretchViewport.isNotEmpty())
+        assertTrue(
+            "Published Lumen LiquidStretchViewport must restore visible descendant isLaidOut after installAround reparenting (1.6.6+)",
+            stretchViewport.contains("forceLayoutVisibleSubtree(scrollTarget)") &&
+                stretchViewport.contains("viewport.requestLayout()")
+        )
     }
 }

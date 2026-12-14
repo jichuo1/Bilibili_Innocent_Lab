@@ -1,6 +1,8 @@
 # 凝光稳定版接入
 
-默认使用 [LumenCoacervationEngine 1.6.5](https://repo.maven.apache.org/maven2/io/github/jichuo1/lumen-engine/1.6.5/)，`lumen-engine`、`lumen-motion` 与 `lumen-controls` 在 `gradle/libs.versions.toml` 中共用同一个版本。普通构建直接从 Maven Central 解析官方产物（坐标 `io.github.jichuo1:lumen-engine`、`io.github.jichuo1:lumen-motion`、`io.github.jichuo1:lumen-controls`；1.5.6 及更早版本在 JitPack 的 `com.github.jichuo1.LumenCoacervationEngine` 下），不下载源码归档，也不修改依赖缓存。
+默认使用 [LumenCoacervationEngine 1.6.6](https://repo.maven.apache.org/maven2/io/github/jichuo1/lumen-engine/1.6.6/)，`lumen-engine`、`lumen-motion` 与 `lumen-controls` 在 `gradle/libs.versions.toml` 中共用同一个版本。普通构建直接从 Maven Central 解析官方产物（坐标 `io.github.jichuo1:lumen-engine`、`io.github.jichuo1:lumen-motion`、`io.github.jichuo1:lumen-controls`；1.5.6 及更早版本在 JitPack 的 `com.github.jichuo1.LumenCoacervationEngine` 下），不下载源码归档，也不修改依赖缓存。
+
+1.6.6 修复两处核心回归：`LiquidActivityRenderer` / `LiquidRealtimeCapturePolicy` 严守实时截屏三缓冲选槽与非绑定游标回退，消除反复开闭面板或透明二级 Activity 触发的并发撕裂与静止锁死；`LiquidStretchViewport.installAround` 重挂已布局过的滚动容器后递归标记可见子孙 `forceLayout()` 再请求重新布局，恢复 `PFLAG3_IS_LAID_OUT`，根治二级页手风琴首次点击无展开动画的问题。
 
 1.6.5 新增表面自身变换刷新（`LumenActivityDelegate.notifySurfaceTransformChanged`）、页面内联横向分页器（`LumenInlinePager`）、分段条连续拖动与落位方向弹动（`LumenSegmentScrubBar`）、全局长按弹性协作模式（`ElasticInteractionController.COOPERATIVE_TAG`）、拖拽排序逐帧刷新钩子（`LumenReorderCallback.onVisualMovement` / `ReorderDepthMotion.onVisualMovement` 与 `dispose()`）及手风琴景深抽牌与按长度自适应节奏；模块已在基类弹性/选中框、主导航栏、日志分段条、插件权限中心总览与分组/常用排序中接入。
 
