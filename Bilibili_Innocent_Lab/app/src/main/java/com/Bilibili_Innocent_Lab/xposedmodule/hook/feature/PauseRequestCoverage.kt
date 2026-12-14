@@ -23,7 +23,11 @@ internal object PauseRequestCoverage {
         STRING, "int", "long", "long", "int", "int")
     private val requestSuffix = listOf("java.util.List", "int", STRING, STRING, "kotlin.jvm.functions.Function2")
     private val apiRequest = requestPrefix + "boolean" + requestSuffix + CONTINUATION_IMPL
+    // 9.15–9.17 的 AdPausedPageApi 请求入口为 15 参（尚未增加 boolean 参数）：915/916 为 a#b，917 为 a#c。
+    private val apiRequest15 = requestPrefix + requestSuffix + CONTINUATION_IMPL
     internal val API_REQUEST_PARAMETERS: List<String> = apiRequest
+    internal val API_REQUEST_PARAMETERS_15: List<String> = apiRequest15
+    private val supportedApiRequests: List<List<String>> = listOf(apiRequest, apiRequest15)
     private val videoDetailRequest = requestPrefix + requestSuffix + CONTINUATION
 
     internal fun allowedApiOwnerName(name: String): Boolean = name.length in 1..512 &&
@@ -39,44 +43,58 @@ internal object PauseRequestCoverage {
         method.returnType.name == OBJECT &&
         method.parameterTypes.map(Class<*>::getName) == parameters
 
+    internal fun verifiedSupportedApiEntry(method: Method): Boolean =
+        supportedApiRequests.any { verifiedApiEntry(method, it) }
+
     internal fun resolveApiEntry(
         loader: ClassLoader,
         cached: VersionAdapter.HookPoint?,
-        parameters: List<String> = apiRequest
+        parameters: List<String>? = null
     ): Method? {
         val point = cached ?: return null
         if (point.viewField != null || !allowedApiOwnerName(point.className)) return null
-        if (point.paramClassNames != null && point.paramClassNames != parameters) return null
+        val candidates = parameters?.let(::listOf) ?: supportedApiRequests
+        if (point.paramClassNames != null && point.paramClassNames !in candidates) return null
         val owner = Lookup.classOrNull(loader, point.className)
             ?.takeIf { !it.isInterface } ?: return null
         return Lookup.declaredMethods(owner) { method ->
-            method.name == point.methodName && verifiedApiEntry(method, parameters)
+            method.name == point.methodName && candidates.any { verifiedApiEntry(method, it) }
         }.singleOrNull()
     }
 
-    /** 逐构建验真的请求入口快速提示；未登记或未命中时继续走同包 16 参结构扫描。 */
+    /** 逐构建验真的请求入口快速提示；未登记或未命中时继续走同包 15/16 参结构扫描。 */
     internal fun apiOwnerName(hostVersionCode: Int?): String? = when (hostVersionCode) {
-        9180100, 9180200, 9180300 -> AD_API + "a"
+        9150300, 9161100, 9170300, 9180100, 9180200, 9180300 -> AD_API + "a"
         // 9.20–9.22 构建远端 dexq / MeguvizDexDash 验真：请求入口仍是 b#c(16 参)Object，
         // AdPausedPageApi 内部类、KViewMoss.playPause 与 KPlayPauseReply.getBar/getData 结构同 9.19。
         9190200, 9190400, 9200100, 9200200, 9200300, 9210100, 9210200, 9210300, 9220200, 9220300 -> AD_API + "b"
         else -> null
     }
 
+    internal fun apiMethodName(hostVersionCode: Int?): String = when (hostVersionCode) {
+        9150300, 9161100 -> "b"
+        else -> "c"
+    }
+
     internal fun hasVerifiedApiEntry(
         loader: ClassLoader,
         hostVersionCode: Int?,
-        parameters: List<String> = apiRequest,
+        parameters: List<String>? = null,
         cachedApiEntry: VersionAdapter.HookPoint? = null
     ): Boolean {
+        val candidates = parameters?.let(::listOf) ?: supportedApiRequests
         val pinned = apiOwnerName(hostVersionCode)
-        if (pinned != null && entry(Lookup.classOrNull(loader, pinned), "c", OBJECT, parameters)) {
-            return true
+        val pinnedMethod = apiMethodName(hostVersionCode)
+        if (pinned != null) {
+            val pinnedOwner = Lookup.classOrNull(loader, pinned)
+            if (candidates.any { entry(pinnedOwner, pinnedMethod, OBJECT, it) }) {
+                return true
+            }
         }
         val inPkgUnique = ('a'..'z').flatMap { suffix ->
             val owner = Lookup.classOrNull(loader, "$AD_API$suffix")
                 ?.takeIf { !it.isInterface } ?: return@flatMap emptyList()
-            Lookup.declaredMethods(owner) { verifiedApiEntry(it, parameters) }
+            Lookup.declaredMethods(owner) { method -> candidates.any { verifiedApiEntry(method, it) } }
         }.size == 1
         if (inPkgUnique) return true
         return resolveApiEntry(loader, cachedApiEntry, parameters) != null
@@ -93,7 +111,7 @@ internal object PauseRequestCoverage {
         // The two request carriers enter the same API; its receive lambda calls the typed suspend
         // playPause, which delegates to the installed Kotlin callback before bar/ad UI dispatch.
         fun type(name: String) = Lookup.classOrNull(loader, name)
-        if (!hasVerifiedApiEntry(loader, hostVersionCode, apiRequest, cachedApiEntry) ||
+        if (!hasVerifiedApiEntry(loader, hostVersionCode, cachedApiEntry = cachedApiEntry) ||
             !coroutine(type(AD_API + "AdPausedPageApi\$requestPausedPage\$awaitResponse\$2\$1"), LAMBDA) ||
             !coroutine(type(AD_API + "AdPausedPageApi\$receivePausedPageResult\$2"), LAMBDA) ||
             !entry(type(PauseResponseAdapter.KOTLIN_MOSS), "playPause", OBJECT,

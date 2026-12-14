@@ -201,6 +201,24 @@ class WeChatShareCompatFeatureInstallerTest {
         assertEquals("gz0.a", WeChatShareVersionProfile.forVersion(9130500)?.legacyOwner)
         assertEquals("kntr.common.share.common.handler.wx.l", WeChatShareVersionProfile.forVersion(9170300)?.modernOwner)
         assertNull(WeChatShareVersionProfile.forVersion(9130400))
+
+        // 9.18–9.22 16-APK 实测：9.18 仍在 wx 包，9.19–9.22 modernOwner 根包扁平化（不得误拼 wx 前缀）。
+        val v918 = requireNotNull(WeChatShareVersionProfile.forVersion(9180300))
+        assertEquals("jD0.a", v918.legacyOwner)
+        assertEquals("kntr.common.share.common.handler.wx.k", v918.modernOwner)
+        mapOf(
+            9190400 to ("p5f" to "soq2"),
+            9200300 to ("imf" to "l713"),
+            9210300 to ("yhf" to "bp03"),
+            9220200 to ("tkf" to "yn23"),
+            9220300 to ("hkf" to "hq23")
+        ).forEach { (version, expected) ->
+            val profile = requireNotNull(WeChatShareVersionProfile.forVersion(version))
+            assertEquals("legacy for $version", expected.first, profile.legacyOwner)
+            assertEquals("modern for $version", expected.second, profile.modernOwner)
+            assertEquals("l", profile.legacyInitialize)
+            assertEquals("b", profile.modernInitialize)
+        }
     }
 
     class FakeNonZeroArgModernWx(

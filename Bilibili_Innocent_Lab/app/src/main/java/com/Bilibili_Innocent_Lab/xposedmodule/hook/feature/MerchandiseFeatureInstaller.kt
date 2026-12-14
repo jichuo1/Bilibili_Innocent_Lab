@@ -8,6 +8,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.classOf
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** 隐藏视频简介区的“UP 主分享好物”商品模块。 */
 internal class MerchandiseFeatureInstaller(
@@ -22,29 +23,107 @@ internal class MerchandiseFeatureInstaller(
         if (environment.processName != TARGET_PACKAGE) {
             return FeatureInstallResult.Skipped("non-main-process")
         }
-        val owner = KavaMemberLookup.classOrNull(environment.classLoader, COMPONENT_CLASS)
-            ?: return FeatureInstallResult.Skipped("missing:$COMPONENT_CLASS")
+        val loader = environment.classLoader
+        var installed = 0
 
-        environment.registrar.exact(
-            HOOK_CREATE_VIEW_ENTRY,
-            owner,
-            "createViewEntry",
-            classOf<Context>(),
-            classOf<ViewGroup>()
-        ) {
-            after {
-                val viewEntry = result ?: return@after
-                val root = runCatching {
-                    resolveGetRoot(viewEntry.javaClass)?.invoke(viewEntry) as? View
-                }.getOrNull() ?: return@after
-                runCatching { collapse(root) }
-                environment.logInfo(
-                    "merch_blocked",
-                    "[BIL] 已隐藏UP主分享好物 createViewEntry"
+        val owner = KavaMemberLookup.classOrNull(loader, COMPONENT_CLASS)
+        if (owner != null) {
+            runCatching {
+                environment.registrar.exact(
+                    HOOK_CREATE_VIEW_ENTRY,
+                    owner,
+                    "createViewEntry",
+                    classOf<Context>(),
+                    classOf<ViewGroup>()
+                ) {
+                    after {
+                        val viewEntry = result ?: return@after
+                        val root = runCatching {
+                            resolveGetRoot(viewEntry.javaClass)?.invoke(viewEntry) as? View
+                        }.getOrNull() ?: return@after
+                        runCatching { collapse(root) }
+                        environment.logInfo(
+                            "merch_blocked",
+                            "[BIL] 已隐藏UP主分享好物 createViewEntry"
+                        )
+                    }
+                }
+                installed++
+            }.onFailure { throwable ->
+                environment.logError(
+                    "merch_legacy_register",
+                    "[BIL] 商品模块旧入口 Hook 注册失败: $throwable"
                 )
             }
         }
-        return FeatureInstallResult.Installed()
+
+        val theseus2 = loader?.let(::resolveTheseus2Serializer)
+        if (theseus2 != null) {
+            val observed = AtomicBoolean(false)
+            val applied = AtomicBoolean(false)
+            runCatching {
+                environment.registrar.exact(
+                    HOOK_THESEUS2_DESERIALIZE,
+                    theseus2.serializerClass,
+                    theseus2.deserialize.name,
+                    *theseus2.deserialize.parameterTypes
+                ) {
+                    after {
+                        if (hasThrowable || result == null) return@after
+                        if (observed.compareAndSet(false, true)) {
+                            runCatching {
+                                environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.OBSERVED)
+                            }
+                        }
+                        result = theseus2.emptyData
+                        if (applied.compareAndSet(false, true)) {
+                            runCatching {
+                                environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.APPLIED)
+                            }
+                        }
+                        environment.logInfo(
+                            "merch_theseus2_blocked",
+                            "[BIL] 已清空 theseus2 UP主分享好物反序列化数据"
+                        )
+                    }
+                }
+                installed++
+            }.onFailure { throwable ->
+                environment.logError(
+                    "merch_theseus2_register",
+                    "[BIL] theseus2 商品模块 Hook 注册失败: $throwable"
+                )
+            }
+        }
+
+        if (installed == 0) {
+            return FeatureInstallResult.Skipped("missing:$COMPONENT_CLASS")
+        }
+        return FeatureInstallResult.Installed(installed)
+    }
+
+    internal data class Theseus2SerializerAccess(
+        val serializerClass: Class<*>,
+        val deserialize: Method,
+        val emptyData: Any
+    )
+
+    internal fun resolveTheseus2Serializer(loader: ClassLoader): Theseus2SerializerAccess? {
+        val serializerClass = KavaMemberLookup.classOrNull(loader, THESEUS2_SERIALIZER_CLASS) ?: return null
+        val dataClass = KavaMemberLookup.classOrNull(loader, THESEUS2_DATA_CLASS) ?: return null
+        val decoderClass = KavaMemberLookup.classOrNull(loader, DECODER_CLASS) ?: return null
+        val deserialize = KavaMemberLookup.declaredMethods(serializerClass) { method ->
+            method.name == "deserialize" &&
+                !Modifier.isStatic(method.modifiers) &&
+                !Modifier.isAbstract(method.modifiers) &&
+                method.parameterTypes.contentEquals(arrayOf(decoderClass)) &&
+                method.returnType != Void.TYPE &&
+                !method.returnType.isPrimitive
+        }.singleOrNull() ?: return null
+        val emptyData = runCatching {
+            KavaMemberLookup.constructorOrNull(dataClass)?.newInstance()
+        }.getOrNull() ?: return null
+        return Theseus2SerializerAccess(serializerClass, deserialize, emptyData)
     }
 
     internal fun resolveGetRoot(entryClass: Class<*>): Method? {
@@ -74,9 +153,15 @@ internal class MerchandiseFeatureInstaller(
         const val ID = "merchandise"
         private const val TARGET_PACKAGE = "tv.danmaku.bili"
         const val HOOK_CREATE_VIEW_ENTRY = "merchandise.create_view_entry"
+        const val HOOK_THESEUS2_DESERIALIZE = "merchandise.theseus2.deserialize"
         private const val MAX_VIEW_ENTRY_CACHE = 64
         private val MISSING_GET_ROOT = Any()
         private const val COMPONENT_CLASS =
             "com.bilibili.ship.theseus.united.page.intro.module.merchandise.MerchandiseComponent"
+        internal const val THESEUS2_DATA_CLASS =
+            "com.bilibili.ship.theseus2.united.page.intro.module.merchandise.MerchandiseData"
+        internal const val THESEUS2_SERIALIZER_CLASS =
+            "com.bilibili.ship.theseus2.united.page.intro.module.merchandise.MerchandiseData\$\$serializer"
+        private const val DECODER_CLASS = "kotlinx.serialization.encoding.Decoder"
     }
 }

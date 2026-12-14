@@ -37,7 +37,8 @@ internal object PlayerEndPageRecommendLocator {
     fun resolveResponse(loader: ClassLoader): Access? {
         val reply = KavaMemberLookup.classOrNull(loader, REPLY) ?: return null
         return resolve(reply, KavaMemberLookup.classOrNull(loader, MOSS),
-            KavaMemberLookup.classOrNull(loader, REQUEST), handler = null)
+            KavaMemberLookup.classOrNull(loader, REQUEST),
+            KavaMemberLookup.classOrNull(loader, HANDLER))
     }
 
     internal fun resolve(reply: Class<*>, moss: Class<*>?, request: Class<*>?, handler: Class<*>?,

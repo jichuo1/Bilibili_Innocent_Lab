@@ -20,8 +20,19 @@ class MerchandiseFeatureInstallerTest {
     class EntryWithoutGetRoot
 
     class MerchComponentTemplate {
-        @Suppress("unused", "UNUSED_PARAMETER")
+        @Suppress("UNUSED_PARAMETER")
         fun createViewEntry(context: Context?, parent: ViewGroup?): Any? = null
+    }
+
+    interface TemplateDecoder
+
+    class TemplateMerchandiseData(val items: List<String>) {
+        constructor() : this(emptyList())
+    }
+
+    class TemplateMerchandiseDataSerializer {
+        @Suppress("UNUSED_PARAMETER")
+        fun deserialize(decoder: TemplateDecoder): Any = TemplateMerchandiseData(listOf("promo-item"))
     }
 
     private val environment = HookEnvironment(
@@ -89,6 +100,51 @@ class MerchandiseFeatureInstallerTest {
         assertSame(entry, returned)
     }
 
+    fun `theseus2 serializer after-hook replaces deserialized MerchandiseData with empty default`() {
+        val loader = TestRenamingClassLoader(
+            parent = requireNotNull(javaClass.classLoader),
+            templates = mapOf(
+                "kotlinx.serialization.encoding.Decoder" to TemplateDecoder::class.java,
+                MerchandiseFeatureInstaller.THESEUS2_DATA_CLASS to TemplateMerchandiseData::class.java,
+                MerchandiseFeatureInstaller.THESEUS2_SERIALIZER_CLASS to TemplateMerchandiseDataSerializer::class.java
+            ),
+            replacements = mapOf(
+                TemplateDecoder::class.java.name.replace('.', '/') to "kotlinx/serialization/encoding/Decoder",
+                TemplateMerchandiseData::class.java.name.replace('.', '/') to
+                    MerchandiseFeatureInstaller.THESEUS2_DATA_CLASS.replace('.', '/')
+            )
+        )
+        val registrar = PlayerPortTestRegistrar()
+        val stages = mutableListOf<FeatureRuntimeStage>()
+        val result = MerchandiseFeatureInstaller(enabled = true).install(
+            HookEnvironment(
+                processName = "tv.danmaku.bili",
+                classLoader = loader,
+                hookPoints = HookPointRegistry(loader),
+                registrar = registrar,
+                logInfo = { _, _ -> },
+                logError = { _, _ -> },
+                reportStatus = { _, _ -> },
+                runtimeEvidence = { _, stage, _ -> stages += stage }
+            )
+        )
+        assertEquals(FeatureInstallResult.Installed(1), result)
+        assertTrue(registrar.hooks.containsKey(MerchandiseFeatureInstaller.HOOK_THESEUS2_DESERIALIZE))
+        val dataClass = loader.loadClass(MerchandiseFeatureInstaller.THESEUS2_DATA_CLASS)
+        val populated = dataClass.getDeclaredConstructor(List::class.java).newInstance(listOf("promo-item"))
+        val serializer = loader.loadClass(MerchandiseFeatureInstaller.THESEUS2_SERIALIZER_CLASS)
+            .getDeclaredConstructor().newInstance()
+        val replaced = registrar.invoke(
+            MerchandiseFeatureInstaller.HOOK_THESEUS2_DESERIALIZE,
+            serializer,
+            arrayOf(null)
+        ) { populated }
+        assertTrue(dataClass.isInstance(replaced))
+        val items = dataClass.getDeclaredMethod("getItems").invoke(replaced) as List<*>
+        assertTrue(items.isEmpty())
+        assertEquals(listOf(FeatureRuntimeStage.OBSERVED, FeatureRuntimeStage.APPLIED), stages)
+    }
+
     @org.junit.Test
     fun verifyAllCases() {
         fun runIsolated(block: (MerchandiseFeatureInstallerTest) -> Unit) {
@@ -98,5 +154,6 @@ class MerchandiseFeatureInstallerTest {
         runIsolated { s -> s.`skips cleanly when disabled`() }
         runIsolated { s -> s.`skips cleanly when host component is absent`() }
         runIsolated { s -> s.`caches getRoot method across lookups and handles null root safely`() }
+        runIsolated { s -> s.`theseus2 serializer after-hook replaces deserialized MerchandiseData with empty default`() }
     }
 }

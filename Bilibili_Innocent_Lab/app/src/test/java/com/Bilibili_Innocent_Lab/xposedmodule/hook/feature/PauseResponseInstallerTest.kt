@@ -87,8 +87,12 @@ class PauseResponseInstallerTest {
 
     fun `request entry owner is pinned per verified build and unknown builds stay closed`() {
         val ad = "kntr.app.ad.biz.videodetail.pausedpage."
-        for (version in listOf(9180100, 9180200, 9180300))
+        for (version in listOf(9150300, 9161100, 9170300, 9180100, 9180200, 9180300))
             assertEquals(ad + "a", PauseRequestCoverage.apiOwnerName(version))
+        assertEquals("b", PauseRequestCoverage.apiMethodName(9150300))
+        assertEquals("b", PauseRequestCoverage.apiMethodName(9161100))
+        assertEquals("c", PauseRequestCoverage.apiMethodName(9170300))
+        assertEquals("c", PauseRequestCoverage.apiMethodName(9180300))
         for (version in listOf(9190200, 9190400, 9200100, 9200200, 9200300, 9210100, 9210200, 9210300, 9220200, 9220300))
             assertEquals(ad + "b", PauseRequestCoverage.apiOwnerName(version))
         assertNull(PauseRequestCoverage.apiOwnerName(9190300))
@@ -560,6 +564,84 @@ class PauseResponseInstallerTest {
         assertEquals("meta", pauseDecoded.other)
     }
 
+    class TemplateApiOwner15B {
+        @Suppress("UNUSED_PARAMETER")
+        fun b(
+            a1: Long, a2: Long, a3: TemplateKTabType, a4: String, a5: Int,
+            a6: Long, a7: Long, a8: Int, a9: Int,
+            a10: List<*>, a11: Int, a12: String, a13: String,
+            a14: TemplateBaseFunction2, a15: TemplateBaseCont
+        ): Any = Unit
+    }
+
+    class TemplateApiOwner15C {
+        @Suppress("UNUSED_PARAMETER")
+        fun c(
+            a1: Long, a2: Long, a3: TemplateKTabType, a4: String, a5: Int,
+            a6: Long, a7: Long, a8: Int, a9: Int,
+            a10: List<*>, a11: Int, a12: String, a13: String,
+            a14: TemplateBaseFunction2, a15: TemplateBaseCont
+        ): Any = Unit
+    }
+
+    fun `915-917 15-param AdPausedPageApi entries are covered and 884 absent host skips as not-applicable`() {
+        fun loaderFor(ownerTemplate: Class<*>): ClassLoader {
+            val templates = linkedMapOf<String, Class<*>>(
+                "kotlin.coroutines.jvm.internal.SuspendLambda" to TemplateBaseLambda::class.java,
+                "kotlin.coroutines.jvm.internal.ContinuationImpl" to TemplateBaseCont::class.java,
+                "kotlin.jvm.functions.Function2" to TemplateBaseFunction2::class.java,
+                "kotlin.coroutines.Continuation" to TemplateBaseContinuation::class.java,
+                "com.bapis.bilibili.app.viewunite.v1.KTabType" to TemplateKTabType::class.java,
+                "com.bapis.bilibili.app.viewunite.v1.KPlayPauseReq" to TemplateKPlayPauseReq::class.java,
+                "com.bapis.bilibili.app.viewunite.v1.KPauseBar" to TemplateKPauseBar::class.java,
+                "com.bapis.bilibili.app.viewunite.v1.KPlayPauseReply\$IData" to TemplateKIData::class.java,
+                "com.bapis.bilibili.app.viewunite.v1.KPlayPauseReply" to TemplateKPlayPauseReply::class.java,
+                "com.bapis.bilibili.app.viewunite.v1.KViewMoss" to TemplateKViewMoss::class.java,
+                "kntr.app.ad.biz.videodetail.pausedpage.AdPausedPageApi\$requestPausedPage\$awaitResponse\$2\$1" to TemplateLambda::class.java,
+                "kntr.app.ad.biz.videodetail.pausedpage.AdPausedPageApi\$receivePausedPageResult\$2" to TemplateLambda::class.java,
+                "kntr.app.ad.biz.videodetail.pausedpage.AdPausedPageApi\$requestPausedPage\$1" to TemplateCont::class.java,
+                "kntr.app.ad.biz.videodetail.pausedpage.a" to ownerTemplate
+            )
+            val replacements = mapOf(
+                TemplateBaseLambda::class.java.name.replace('.', '/') to "kotlin/coroutines/jvm/internal/SuspendLambda",
+                TemplateBaseCont::class.java.name.replace('.', '/') to "kotlin/coroutines/jvm/internal/ContinuationImpl",
+                TemplateBaseFunction2::class.java.name.replace('.', '/') to "kotlin/jvm/functions/Function2",
+                TemplateBaseContinuation::class.java.name.replace('.', '/') to "kotlin/coroutines/Continuation",
+                TemplateKTabType::class.java.name.replace('.', '/') to "com/bapis/bilibili/app/viewunite/v1/KTabType",
+                TemplateKPlayPauseReq::class.java.name.replace('.', '/') to "com/bapis/bilibili/app/viewunite/v1/KPlayPauseReq",
+                TemplateKPauseBar::class.java.name.replace('.', '/') to "com/bapis/bilibili/app/viewunite/v1/KPauseBar",
+                TemplateKIData::class.java.name.replace('.', '/') to "com/bapis/bilibili/app/viewunite/v1/KPlayPauseReply\$IData",
+                TemplateKPlayPauseReply::class.java.name.replace('.', '/') to "com/bapis/bilibili/app/viewunite/v1/KPlayPauseReply",
+                TemplateKViewMoss::class.java.name.replace('.', '/') to "com/bapis/bilibili/app/viewunite/v1/KViewMoss"
+            )
+            return TestRenamingClassLoader(javaClass.classLoader!!, templates = templates, replacements = replacements)
+        }
+        val adFamilies = setOf("ad-api")
+        val loader15B = loaderFor(TemplateApiOwner15B::class.java)
+        assertTrue(PauseRequestCoverage.hasVerifiedApiEntry(loader15B, 9150300))
+        assertTrue(PauseRequestCoverage.hasVerifiedApiEntry(loader15B, 9161100))
+        assertEquals(adFamilies, PauseRequestCoverage.covered(loader15B, 9150300, adFamilies, kotlinInstalled = true))
+        val method15B = loader15B.loadClass("kntr.app.ad.biz.videodetail.pausedpage.a").declaredMethods.single { it.name == "b" }
+        assertTrue(PauseRequestCoverage.verifiedSupportedApiEntry(method15B))
+
+        val loader15C = loaderFor(TemplateApiOwner15C::class.java)
+        assertTrue(PauseRequestCoverage.hasVerifiedApiEntry(loader15C, 9170300))
+        assertEquals(adFamilies, PauseRequestCoverage.covered(loader15C, 9170300, adFamilies, kotlinInstalled = true))
+
+        // 8.84.0-like host without PlayPauseReply / AdPausedPagePanelData / PausedPageService skips cleanly.
+        val emptyLoader = object : ClassLoader(null) {}
+        val registrar = PlayerPortTestRegistrar()
+        val env = HookEnvironment("tv.danmaku.bili", emptyLoader, HookPointRegistry(emptyLoader), registrar,
+            { _, _ -> }, { _, _ -> }, { key, value -> statuses[key] = value })
+        val result = PausedAdFeatureInstaller(
+            enabled = true,
+            points = VersionAdapter.PausePoints(emptyList(), null, null, null, null),
+            hostVersionCode = 8840200
+        ).install(env)
+        assertEquals(FeatureInstallResult.Skipped("not-applicable-host"), result)
+        assertEquals("not-applicable-host", statuses["adskip_status"])
+    }
+
     @org.junit.Test
     fun verifyAllCases() {
         fun runIsolated(block: (PauseResponseInstallerTest) -> Unit) {
@@ -581,5 +663,6 @@ class PauseResponseInstallerTest {
         runIsolated { s -> s.`paused ad installer retries kmp grpc wire idempotently without re-registering java hooks`() }
         runIsolated { s -> s.`intra-class 2-method 16-param ambiguity fails closed even when another class has a single entry`() }
         runIsolated { s -> s.`wire-first cleans pause response without Java or Kotlin Moss`() }
+        runIsolated { s -> s.`915-917 15-param AdPausedPageApi entries are covered and 884 absent host skips as not-applicable`() }
     }
 }

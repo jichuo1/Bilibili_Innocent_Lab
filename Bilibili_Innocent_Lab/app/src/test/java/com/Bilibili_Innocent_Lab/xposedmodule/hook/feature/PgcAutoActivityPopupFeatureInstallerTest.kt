@@ -5,6 +5,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.HookPointRegistry
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.VersionAdapter
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.HookExceptionPolicy
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ModernMemberHookCreator
+import com.Bilibili_Innocent_Lab.xposedmodule.testsupport.TestRenamingClassLoader
 import com.bilibili.ship.theseus.ogv.activity.OgvActivityHalfScreenPopup
 import com.bilibili.ship.theseus.ogv.activity.OgvActivityVo
 import com.bilibili.ship.theseus.ogv.activity.OgvActivityVo_JsonDescriptor
@@ -205,6 +206,61 @@ class PgcAutoActivityPopupFeatureInstallerTest {
         override fun proceedWith(thisObject: Any, args: Array<Any?>): Any? = proceed(args)
     }
 
+    class TemplateTheseus2ActivityArg
+    interface TemplateDeferred
+    class TemplateTheseus2Callback
+    class TemplateTheseus2ImageDialogService {
+        var calls = 0
+        @Suppress("UNUSED_PARAMETER")
+        fun b(
+            arg: TemplateTheseus2ActivityArg,
+            deferred: TemplateDeferred,
+            action: kotlin.jvm.functions.Function3<*, *, *, *>,
+            cb: TemplateTheseus2Callback
+        ) {
+            calls++
+        }
+    }
+
+    fun `theseus2 OgvActivityImageDialogService blocks popup independently when legacy descriptor is absent`() {
+        val t2Loader = TestRenamingClassLoader(
+            parent = loader,
+            templates = mapOf(
+                "com.bilibili.ship.theseus2.ogv.activity.j" to TemplateTheseus2ActivityArg::class.java,
+                "kotlinx.coroutines.Deferred" to TemplateDeferred::class.java,
+                PgcAutoActivityPopupFeatureInstaller.THESEUS2_IMAGE_DIALOG_SERVICE to TemplateTheseus2ImageDialogService::class.java
+            ),
+            replacements = mapOf(
+                TemplateTheseus2ActivityArg::class.java.name.replace('.', '/') to "com/bilibili/ship/theseus2/ogv/activity/j",
+                TemplateDeferred::class.java.name.replace('.', '/') to "kotlinx/coroutines/Deferred"
+            )
+        )
+        val t2Registrar = PlayerPortTestRegistrar()
+        val t2Stages = mutableListOf<FeatureRuntimeStage>()
+        val t2Statuses = mutableListOf<String>()
+        val t2Env = HookEnvironment(
+            processName = "tv.danmaku.bili",
+            classLoader = t2Loader,
+            hookPoints = HookPointRegistry(t2Loader),
+            registrar = t2Registrar,
+            logInfo = { _, _ -> },
+            logError = { _, _ -> },
+            reportStatus = { _, s -> t2Statuses += s },
+            runtimeEvidence = { _, stage, _ -> t2Stages += stage }
+        )
+        val result = PgcAutoActivityPopupFeatureInstaller(true, null).install(t2Env)
+        assertEquals(FeatureInstallResult.Installed(1, complete = true), result)
+        assertEquals(listOf("success"), t2Statuses)
+        assertTrue(PgcAutoActivityPopupFeatureInstaller.HOOK_THESEUS2_IMAGE_DIALOG in t2Registrar.hooks)
+        var originalRan = false
+        t2Registrar.invoke(
+            PgcAutoActivityPopupFeatureInstaller.HOOK_THESEUS2_IMAGE_DIALOG,
+            args = arrayOf(null, null, null, null)
+        ) { originalRan = true; null }
+        assertFalse(originalRan)
+        assertEquals(listOf(FeatureRuntimeStage.OBSERVED, FeatureRuntimeStage.APPLIED), t2Stages)
+    }
+
     @org.junit.Test
     fun verifyAllCases() {
         fun runIsolated(block: (PgcAutoActivityPopupFeatureInstallerTest) -> Unit) {
@@ -218,5 +274,6 @@ class PgcAutoActivityPopupFeatureInstallerTest {
         runIsolated { s -> s.`failed or ineffective original construction is never counted as applied`() }
         runIsolated { s -> s.`diagnostic callback failure cannot affect original construction or filtering`() }
         runIsolated { s -> s.`sanitized capture replay filters one half and preserves five absent responses`() }
+        runIsolated { s -> s.`theseus2 OgvActivityImageDialogService blocks popup independently when legacy descriptor is absent`() }
     }
 }

@@ -61,10 +61,10 @@ internal class PlayerEndPageResponseHooks(private val mode: Mode) {
                 }
             }.onFailure { logInstallError(environment, "sync") }.isSuccess
         }
-        // 旧整栏过滤保留已有的 Java 回调兜底。仅广告模式的两条实际调用走 Java sync / Kotlin。
+        // 同时覆盖 Java 异步回调路径（8.84–9.14 纯 Java 异步完播请求也会走 ViewMoss.viewEndPage）。
         val async = access.async
         val handler = access.handler
-        if (cleanReply != null && mode == Mode.ALL && !asyncInstalled && async != null && handler != null) {
+        if (cleanReply != null && !asyncInstalled && async != null && handler != null) {
             asyncInstalled = runCatching {
                 environment.registrar.exact("${mode.hookPrefix}.async", async.declaringClass, async.name, *async.parameterTypes) {
                     before(ParameterAccess.MUTABLE_ARGS) {

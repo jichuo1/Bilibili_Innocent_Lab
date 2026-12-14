@@ -77,6 +77,14 @@ internal object CommentLocator {
     internal val COMMENT_MAIN_LIST_REPLY_CLASS_CANDIDATES = listOf(
         "com.bapis.bilibili.main.community.reply.v1.MainListReply"
     )
+    internal val COMMENT_EXTRA_LIST_REPLY_CLASS_CANDIDATES = listOf(
+        "com.bapis.bilibili.main.community.reply.v1.DialogListReply",
+        "com.bapis.bilibili.main.community.reply.v1.FoldListResp",
+        "com.bapis.bilibili.main.community.reply.v1.HotspotPageResp"
+    )
+    internal val COMMENT_SINGLE_REPLY_CLASS_CANDIDATES = listOf(
+        "com.bapis.bilibili.main.community.reply.v1.ReplyInfoReply"
+    )
     internal val COMMENT_REPLY_INFO_CLASS_CANDIDATES = listOf(
         "com.bapis.bilibili.main.community.reply.v1.ReplyInfo"
     )
@@ -219,7 +227,7 @@ internal object CommentLocator {
             return argumentName == replyInfo.name
         }
 
-        val listGetters = (COMMENT_MAIN_LIST_REPLY_CLASS_CANDIDATES + replyInfo.name)
+        val listGetters = (COMMENT_MAIN_LIST_REPLY_CLASS_CANDIDATES + COMMENT_EXTRA_LIST_REPLY_CLASS_CANDIDATES + replyInfo.name)
             .asSequence()
             .mapNotNull { KavaMemberLookup.classOrNull(loader, it) }
             .flatMap { owner ->
@@ -234,14 +242,21 @@ internal object CommentLocator {
             .toList()
         if (listGetters.isEmpty()) return@runCatching null
 
-        val topReplyGetters = COMMENT_MAIN_LIST_REPLY_CLASS_CANDIDATES.asSequence()
-            .mapNotNull { KavaMemberLookup.classOrNull(loader, it) }
-            .flatMap { owner ->
-                listOf("getUpTop", "getAdminTop", "getVoteTop").asSequence()
-                    .mapNotNull { name ->
-                        publicNoArg(owner, name)?.takeIf { it.returnType == replyInfo }
+        val topReplyGetters = (
+            COMMENT_MAIN_LIST_REPLY_CLASS_CANDIDATES.asSequence()
+                .mapNotNull { KavaMemberLookup.classOrNull(loader, it) }
+                .flatMap { owner ->
+                    listOf("getUpTop", "getAdminTop", "getVoteTop").asSequence()
+                        .mapNotNull { name ->
+                            publicNoArg(owner, name)?.takeIf { it.returnType == replyInfo }
+                        }
+                } +
+                COMMENT_SINGLE_REPLY_CLASS_CANDIDATES.asSequence()
+                    .mapNotNull { KavaMemberLookup.classOrNull(loader, it) }
+                    .mapNotNull { owner ->
+                        publicNoArg(owner, "getReply")?.takeIf { it.returnType == replyInfo }
                     }
-            }
+            )
             .distinctBy(Method::toGenericString)
             .map { it.toHookPoint() }
             .toList()

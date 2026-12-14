@@ -114,11 +114,12 @@ internal object VersionAdapterContract {
         // 避免全 APK 31/32 触顶；倍速菜单多适配器候选用 TheseusSpeedFunctionWidget 持有字段消歧；
         // 9.17–9.22：白名单放行 theseus2.keel.player，补齐 9170300（1参）与 9220200/9220300 长按倍速验真表。
         "player_speed" to 3,
-        "player_ui" to 1,
-        // 重新按评论模型与绑定结构识别处理器，并补齐 9220200/9220300/9230300 评论映射验真表。
-        "comment" to 4,
-        // 兼容 8.84+ BasePegasusData.getBizType() 返回枚举 com.bilibili.pegasus.BizType。
-        "home_feed" to 4,
+        // 9.15–9.17：暂停页请求入口兼容 15 参形态（无 Z 参数）及 a#b/a#c，缓存重定位。
+        "player_ui" to 2,
+        // 评论列表新增 DialogListReply/FoldListResp/HotspotPageResp 与单条 ReplyInfoReply 定位点。
+        "comment" to 5,
+        // 兼容 8.84+ BasePegasusData.getBizType() 返回枚举，并补充 9.22 顶栏 TopBarComponent$initTopMore$1$1。
+        "home_feed" to 5,
         "home_chrome" to 0,
         // 详情页推荐过滤定位器新增 9.23 卡片/字段识别规则。
         "detail_relate" to 2,

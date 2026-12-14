@@ -780,4 +780,70 @@ class PlayerEndPageAdFeatureInstallerTest {
         )
         assertEquals(listOf(FeatureRuntimeStage.OBSERVED, FeatureRuntimeStage.ERROR), errStages)
     }
+
+    interface AsyncEndPageHandler {
+        fun onNext(value: RichWireReply)
+        fun onCompleted()
+        fun onError(error: Throwable)
+    }
+
+    class AsyncRichMoss {
+        fun executeViewEndPage(request: RichRequest): RichWireReply = RichWireReply.getDefaultInstance()
+        @Suppress("UNUSED_PARAMETER")
+        fun viewEndPage(request: RichRequest, handler: AsyncEndPageHandler) = Unit
+    }
+
+    @Test fun asyncJavaViewEndPageRemovesDisguisedAdsAndPreservesNormalVideos() {
+        val bindings = mapOf(
+            PlayerEndPageRecommendLocator.REPLY to RichWireReply::class.java,
+            PlayerEndPageRecommendLocator.MOSS to AsyncRichMoss::class.java,
+            PlayerEndPageRecommendLocator.REQUEST to RichRequest::class.java,
+            PlayerEndPageRecommendLocator.HANDLER to AsyncEndPageHandler::class.java,
+            "com.bapis.bilibili.app.viewunite.v1.ViewEndPageCard" to RichEndPageCard::class.java,
+            "com.bapis.bilibili.app.viewunite.common.RelateCard" to RichRelateCard::class.java,
+            "com.bapis.bilibili.app.viewunite.common.RelateCardType" to RichCardType::class.java
+        )
+        val host = object : ClassLoader(loader) {
+            override fun loadClass(name: String, resolve: Boolean): Class<*> =
+                bindings[name] ?: super.loadClass(name, resolve)
+        }
+        val registrar = PlayerPortTestRegistrar()
+        val stages = mutableListOf<FeatureRuntimeStage>()
+        val env = HookEnvironment("tv.danmaku.bili", host, HookPointRegistry(host), registrar,
+            { _, _ -> }, { _, _ -> }, { _, _ -> },
+            runtimeEvidence = { _, stage, _ -> stages += stage })
+        val gate = requireNotNull(
+            PlayerEndPageAdLocator.access(RichAdTransformer::class.java, RichRelateCard::class.java, RichCardType::class.java)
+        )
+        val installer = PlayerEndPageAdFeatureInstaller(enabled = true, responseEnabled = true) { gate }
+        // 1 renderer gate + 1 Java sync + 1 Java async = 3 hooks, complete = true.
+        assertEquals(FeatureInstallResult.Installed(3, complete = true), installer.install(env))
+        val asyncId = "$id.response.async"
+        assertTrue(asyncId in registrar.hooks)
+
+        var delivered: RichWireReply? = null
+        var completed = 0
+        val delegate = object : AsyncEndPageHandler {
+            override fun onNext(value: RichWireReply) { delivered = value }
+            override fun onCompleted() { completed++ }
+            override fun onError(error: Throwable) = throw error
+        }
+        val av = RichEndPageCard(1, true, RichRelateCard.normalAv())
+        val ad = RichEndPageCard(2, true, RichRelateCard.disguisedAd())
+        val original = RichWireReply(listOf(av, ad), halfTag = "async-keep", endCmType = 1)
+        stages.clear()
+        registrar.invoke(asyncId, AsyncRichMoss(), arrayOf(RichRequest(), delegate)) { passed ->
+            val proxy = passed[1] as AsyncEndPageHandler
+            assertNotSame(delegate, proxy)
+            proxy.onNext(original)
+            proxy.onCompleted()
+            null
+        }
+        val received = requireNotNull(delivered)
+        assertNotSame(original, received)
+        assertEquals(listOf(av), received.getRelatesList())
+        assertEquals("async-keep", received.halfTag)
+        assertEquals(1, completed)
+        assertEquals(listOf(FeatureRuntimeStage.OBSERVED, FeatureRuntimeStage.APPLIED), stages)
+    }
 }

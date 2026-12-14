@@ -212,15 +212,20 @@ internal class PausedAdFeatureInstaller(
                 "$family=${if (family in protectedFamilies) "covered-by-kotlin-response" else "preserved-unverified"}"
             })
         environment.reportStatus(CHANNEL_STATUS, when {
+            expected == 0 && hookCount == 0 -> "not-applicable-host"
             hookCount == 0 -> "failed"
             complete -> "success"
             else -> "partial:$ready/$expected"
         })
         environment.logInfo("paused_coverage", "[BIL] 暂停广告覆盖=$ready/$expected，实际注册=$hookCount，响应=$responseInstalled/$responseExpected，请求家族=${protectedFamilies.size}/${requestFamilies.size}、载体=${requestOwners.size}")
-        return if (hookCount > 0) {
-            environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.ADAPTED)
-            FeatureInstallResult.Installed(hookCount, complete)
-        } else FeatureInstallResult.Skipped("no-safe-hook-point")
+        return when {
+            hookCount > 0 -> {
+                environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.ADAPTED)
+                FeatureInstallResult.Installed(hookCount, complete)
+            }
+            expected == 0 -> FeatureInstallResult.Skipped("not-applicable-host")
+            else -> FeatureInstallResult.Skipped("no-safe-hook-point")
+        }
     }
 
     private fun registerCountdownHook(

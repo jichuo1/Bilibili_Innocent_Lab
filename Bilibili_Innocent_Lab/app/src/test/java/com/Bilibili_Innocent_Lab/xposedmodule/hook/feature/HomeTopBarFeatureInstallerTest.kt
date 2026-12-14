@@ -355,6 +355,21 @@ class HomeTopBarFeatureInstallerTest {
         assertEquals("obfuscatedBind", entry.methodName)
     }
 
+    fun `locateHomeTopBar discovers 922 TopBarComponent initTopMore lambda when legacy TopRightComponent is absent`() {
+        val moreLambda = com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.locators.MineAndHomeUiLocator.HOME_TOP_BAR_MORE_LAMBDA_CLASS
+        val loader = TestRenamingClassLoader(
+            parent = requireNotNull(javaClass.classLoader),
+            templates = mapOf(
+                moreLambda to Class.forName("tv.danmaku.bili.home.components.topbar.TopRightComponent\$initTopRight\$1\$1")
+            ),
+            hiddenNames = setOf("tv.danmaku.bili.home.components.topbar.TopRightComponent\$initTopRight\$1\$1")
+        )
+        val points = requireNotNull(VersionAdapter.locateHomeTopBar(loader))
+        assertEquals(moreLambda, points.composeGameMenu?.className)
+        assertEquals("invoke", points.composeGameMenu?.methodName)
+        assertEquals(listOf("java.util.List", "kotlin.coroutines.Continuation"), points.composeGameMenu?.paramClassNames)
+    }
+
     @org.junit.Test
     fun verifyAllCases() {
         fun runIsolated(block: (HomeTopBarFeatureInstallerTest) -> Unit) {
@@ -378,5 +393,6 @@ class HomeTopBarFeatureInstallerTest {
         runIsolated { s -> s.`the locator picks the typed invoke and never the bridge overload`() }
         runIsolated { s -> s.`default words filter cleans reply over Wire-First`() }
         runIsolated { s -> s.`locateHomeTopBar matches default word entry with arbitrary method and interface names`() }
+        runIsolated { s -> s.`locateHomeTopBar discovers 922 TopBarComponent initTopMore lambda when legacy TopRightComponent is absent`() }
     }
 }

@@ -75,11 +75,25 @@ internal class GamePromotionFeatureInstaller(
         hookGetter("section_header", MENTIONED_SECTION_CLASS, "getHeader", { !it.isPrimitive }) { intercept() }
         hookGetter("section_fold_count", MENTIONED_SECTION_CLASS, "getFoldCount", integer) { replaceTo(0) }
 
+        val theseus2HalfDetail = KavaMemberLookup.classOrNull(environment.classLoader, THESEUS2_HALF_DETAIL_HOST)
+        if (theseus2HalfDetail != null) {
+            results["theseus2HalfDetail"] = runCatching {
+                val show = checkNotNull(resolveTheseus2HalfDetailShow(theseus2HalfDetail))
+                environment.registrar.exact(
+                    HOOK_THESEUS2_HALF_DETAIL,
+                    show.declaringClass,
+                    show.name,
+                    *show.parameterTypes
+                ) { replaceToFalse() }
+            }.isSuccess
+        }
+
         val bodyBlocked = listOf(
             "mention_cards",
             "hidden",
             "createViewEntry",
-            "section_cards"
+            "section_cards",
+            "theseus2HalfDetail"
         ).any { results[it] == true }
         val headerBlocked = listOf(
             "video_mentions_title",
@@ -198,5 +212,22 @@ internal class GamePromotionFeatureInstaller(
         private const val MENTIONED_SECTION_CLASS =
             "com.bilibili.playerbizcommonv2.videomentioned.MentionedSectionItem"
         private const val CREATE_VIEW_ENTRY = "createViewEntry"
+        const val HOOK_THESEUS2_HALF_DETAIL = "game_mentioned.theseus2_half_detail"
+        internal const val THESEUS2_HALF_DETAIL_HOST =
+            "com.bilibili.ship.theseus2.ugc.intro.videomentioned.TheseusGameHalfDetailHost"
+        private const val VIDEO_MENTIONED_CARD_CLASS =
+            "com.bilibili.playerbizcommon3.videomentioned.VideoMentionedCard"
+        private const val FUNCTION1_CLASS = "kotlin.jvm.functions.Function1"
+
+        internal fun resolveTheseus2HalfDetailShow(owner: Class<*>): Method? =
+            KavaMemberLookup.declaredMethods(owner) { method ->
+                !method.isStatic &&
+                    !method.isAbstract &&
+                    method.returnType == classOf<Boolean>() &&
+                    method.parameterCount == 5 &&
+                    method.parameterTypes[0].name == VIDEO_MENTIONED_CARD_CLASS &&
+                    method.parameterTypes[3] == classOf<String>() &&
+                    method.parameterTypes[4].name == FUNCTION1_CLASS
+            }.singleOrNull()
     }
 }

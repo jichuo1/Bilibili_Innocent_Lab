@@ -67,8 +67,21 @@ internal object HostVideoCardDividerHooks {
         }
 
         for ((key, className, method) in targets) {
-            val owner = type(className) ?: continue
-            if (!decoration.isAssignableFrom(owner)) continue
+            val legacyObfuscated = key == "feed" || key == "playlist_under" || key == "playlist_over"
+            val owner = type(className)
+            if (owner == null) {
+                if (legacyObfuscated) states[key] = "legacy-absent"
+                continue
+            }
+            if (!decoration.isAssignableFrom(owner) || Modifier.isAbstract(owner.modifiers)) {
+                if (legacyObfuscated) states[key] = "legacy-shape-mismatch"
+                continue
+            }
+            // 旧版混淆类（yn3.b / gt3.b，仅 8.84–8.90 存在）增加 Paint 字段结构核对，防止新版 R8 复用同名误挂。
+            if (legacyObfuscated && owner.declaredFields.none { !Modifier.isStatic(it.modifiers) && it.type == Paint::class.java }) {
+                states[key] = "legacy-shape-mismatch"
+                continue
+            }
             register(key, declaredDraw(owner, method, Canvas::class.java, recycler, state))
         }
         environment.logInfo("${id}_divider_layers", "[BIL] 卡片分隔线层=$ready/$expected: $states")

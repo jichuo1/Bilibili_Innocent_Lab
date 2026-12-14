@@ -2175,7 +2175,8 @@ class HookEntry : XposedModule() {
                         ugcOnlyEnabled = prefs.getBoolean(
                             FeaturePreferences.VIDEO_RELATE_UGC_ONLY,
                             false
-                        )
+                        ),
+                        kmpGrpcWireEngine = hostAdaptResult?.kmpGrpcWireEngine
                     )
                 )
             )

@@ -51,6 +51,13 @@ internal object MineAndHomeUiLocator {
      */
     internal const val HOME_TOP_RIGHT_LAMBDA_CLASS =
         "tv.danmaku.bili.home.components.topbar.TopRightComponent\$initTopRight\$1\$1"
+    /** 9.12+ Compose 顶栏右上角“更多/操作项”列表收集 lambda（9.22.0 实证 `invoke(List, Continuation) -> Object`）。 */
+    internal const val HOME_TOP_BAR_MORE_LAMBDA_CLASS =
+        "tv.danmaku.bili.home.components.topbar.TopBarComponent\$initTopMore\$1\$1"
+    internal val HOME_TOP_RIGHT_LAMBDA_CANDIDATES = listOf(
+        HOME_TOP_RIGHT_LAMBDA_CLASS,
+        HOME_TOP_BAR_MORE_LAMBDA_CLASS
+    )
     internal val HOME_BASE_FRAGMENT_CANDIDATES = listOf(
         "tv.danmaku.bili.ui.main2.basic.BaseMainFrameFragment"
     )
@@ -63,7 +70,7 @@ internal object MineAndHomeUiLocator {
         // 9.1.0–9.9.0
         "com.bilibili.app.comm.list.common.api.b"
     )
-    internal val HOME_TOP_BAR_CANDIDATES = listOf(HOME_MENU_ITEM_CLASS, HOME_TOP_RIGHT_LAMBDA_CLASS) +
+    internal val HOME_TOP_BAR_CANDIDATES = listOf(HOME_MENU_ITEM_CLASS) + HOME_TOP_RIGHT_LAMBDA_CANDIDATES +
         HOME_BASE_FRAGMENT_CANDIDATES + HOME_MAIN_FRAGMENT_CANDIDATES
     internal const val MINE_FRAGMENT_CLASS =
         "tv.danmaku.bili.ui.main2.mine.HomeUserCenterFragment"
@@ -461,14 +468,16 @@ internal object MineAndHomeUiLocator {
         // 新 Compose 路径：只认签名 `(List, Continuation) -> Object`。
         // 同名的桥接方法是 `(Object, Object) -> Object`，靠参数 0 的类型把它排除掉；
         // 命中不到就整层缺失，由安装器单独降级，绝不影响上面的老路径。
-        val composeGameMenu = KavaMemberLookup.classOrNull(loader, HOME_TOP_RIGHT_LAMBDA_CLASS)
-            ?.let { owner ->
+        val composeGameMenu = HOME_TOP_RIGHT_LAMBDA_CANDIDATES.asSequence()
+            .mapNotNull { KavaMemberLookup.classOrNull(loader, it) }
+            .mapNotNull { owner ->
                 KavaMemberLookup.declaredMethods(owner, makeAccessible = true) {
                     !it.isStatic && it.name == "invoke" && it.parameterCount == 2 &&
                         it.parameterTypes[0] == classOf<List<*>>() &&
                         it.returnType == classOf<Any>()
                 }.singleOrNull()?.toHookPoint()
             }
+            .firstOrNull()
 
         val baseOnViewCreated = HOME_BASE_FRAGMENT_CANDIDATES.asSequence()
             .mapNotNull { KavaMemberLookup.classOrNull(loader, it) }

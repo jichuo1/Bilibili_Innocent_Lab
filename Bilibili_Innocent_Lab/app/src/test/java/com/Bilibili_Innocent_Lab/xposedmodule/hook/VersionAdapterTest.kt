@@ -1954,6 +1954,35 @@ class VersionAdapterTest {
         assertTrue(points?.replyListGetters.orEmpty().all {
             it.paramClassNames == emptyList<String>()
         })
+
+        // 扩展回复载体（DialogListReply / FoldListResp / HotspotPageResp / ReplyInfoReply）存在时均应被发现。
+        val baseLoader = requireNotNull(javaClass.classLoader)
+        val expandedLoader = com.Bilibili_Innocent_Lab.xposedmodule.testsupport.TestRenamingClassLoader(
+            parent = baseLoader,
+            templates = mapOf(
+                "com.bapis.bilibili.main.community.reply.v1.DialogListReply" to TemplateExtraReplyList::class.java,
+                "com.bapis.bilibili.main.community.reply.v1.FoldListResp" to TemplateExtraReplyList::class.java,
+                "com.bapis.bilibili.main.community.reply.v1.HotspotPageResp" to TemplateExtraReplyList::class.java,
+                "com.bapis.bilibili.main.community.reply.v1.ReplyInfoReply" to TemplateSingleReplyResp::class.java
+            )
+        )
+        val expanded = requireNotNull(VersionAdapter.locateCommentFilter(expandedLoader))
+        val listOwners = expanded.replyListGetters.map { it.className }.toSet()
+        assertTrue("com.bapis.bilibili.main.community.reply.v1.DialogListReply" in listOwners)
+        assertTrue("com.bapis.bilibili.main.community.reply.v1.FoldListResp" in listOwners)
+        assertTrue("com.bapis.bilibili.main.community.reply.v1.HotspotPageResp" in listOwners)
+        assertTrue(expanded.topReplyGetters.any {
+            it.className == "com.bapis.bilibili.main.community.reply.v1.ReplyInfoReply" && it.methodName == "getReply"
+        })
+    }
+
+    class TemplateExtraReplyList {
+        fun getRepliesList(): List<com.bapis.bilibili.main.community.reply.v1.ReplyInfo> = emptyList()
+    }
+
+    class TemplateSingleReplyResp {
+        fun getReply(): com.bapis.bilibili.main.community.reply.v1.ReplyInfo =
+            com.bapis.bilibili.main.community.reply.v1.ReplyInfo.getDefaultInstance()
     }
 
     fun `locates reply topology mapper facade after obfuscated class name drifts`() {

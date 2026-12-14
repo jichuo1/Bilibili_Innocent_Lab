@@ -41,31 +41,22 @@ internal class SystemMediaNotificationFeatureInstaller(
             return FeatureInstallResult.Skipped("non-main-process")
         }
         val loader = environment.classLoader ?: return missing(environment, "missing-class-loader")
-        val owner = KavaMemberLookup.classOrNull(loader, DEVICE_DECISION_CLASS)
-            ?: return missing(environment, "missing-config-boundary")
-
-        // 同名多重载（当前版本有 (String, boolean) 与 (String, boolean, Function1) 两个），
-        // 每个都是独立的查询入口，各算一个覆盖单位。
-        val methods = KavaMemberLookup.declaredMethods(owner, makeAccessible = true) { method ->
-            !method.isStatic && method.name == DEVICE_DECISION_METHOD &&
-                method.returnType == classOf<Boolean>() &&
-                method.parameterTypes.firstOrNull() == classOf<String>()
-        }
-        if (methods.isEmpty()) return missing(environment, "missing-config-boundary")
+        val targets = collectTargets(loader)
+        if (targets.isEmpty()) return missing(environment, "missing-config-boundary")
 
         var installed = 0
-        methods.forEachIndexed { index, method ->
-            if (installKeyOverride(environment, "system.media.dd.$index", method)) {
+        targets.forEach { target ->
+            if (installKeyOverride(environment, target.hookId, target.method, target.keyIndex)) {
                 installed += 1
             }
         }
         if (installed == 0) return missing(environment, "registration-failed")
 
         environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.ADAPTED)
-        val status = if (installed == methods.size) {
+        val status = if (installed == targets.size) {
             "success"
         } else {
-            "partial:$installed/${methods.size}"
+            "partial:$installed/${targets.size}"
         }
         environment.reportStatus(CHANNEL_STATUS, status)
         if (status == "success") {
@@ -79,13 +70,94 @@ internal class SystemMediaNotificationFeatureInstaller(
                 "[BIL] 系统媒体控制通知部分安装，status=$status"
             )
         }
-        return FeatureInstallResult.Installed(installed, complete = installed == methods.size)
+        return FeatureInstallResult.Installed(installed, complete = installed == targets.size)
+    }
+
+    private data class Target(val hookId: String, val method: Method, val keyIndex: Int)
+
+    private fun collectTargets(loader: ClassLoader): List<Target> {
+        val targets = mutableListOf<Target>()
+        val seen = HashSet<Method>()
+        fun add(hookId: String, method: Method, keyIndex: Int) {
+            if (seen.add(method)) targets += Target(hookId, method, keyIndex)
+        }
+
+        val facade = KavaMemberLookup.classOrNull(loader, DEVICE_DECISION_CLASS)
+        if (facade != null) {
+            // 同名多重载（当前版本有 (String, boolean) 与 (String, boolean, Function1) 两个），
+            // 每个都是独立的查询入口，各算一个覆盖单位。
+            KavaMemberLookup.declaredMethods(facade, makeAccessible = true) { method ->
+                !method.isStatic && method.name == DEVICE_DECISION_METHOD &&
+                    method.returnType == classOf<Boolean>() &&
+                    method.parameterTypes.firstOrNull() == classOf<String>()
+            }.forEachIndexed { index, method ->
+                add("system.media.dd.$index", method, keyIndex = 0)
+            }
+        }
+        // 8.99–9.22 实证 dd_enable_system_media_control 可经 GDeviceDecision 实现类 / IDeviceDecisionKt / KConfig 读取；
+        // 按宿主实际存在的入口按需覆盖，热路径仍只做单次键名相等比较，零分配。
+        discoverDeviceDecisionImplementations(loader, facade).forEachIndexed { ownerIdx, owner ->
+            KavaMemberLookup.declaredMethods(owner, makeAccessible = true) { method ->
+                !method.isStatic && method.name == DEVICE_DECISION_METHOD &&
+                    method.returnType == classOf<Boolean>() &&
+                    method.parameterCount in 2..3 &&
+                    method.parameterTypes[0] == classOf<String>() &&
+                    method.parameterTypes[1] == classOf<Boolean>()
+            }.forEachIndexed { methodIdx, method ->
+                add("system.media.dd_impl.$ownerIdx.$methodIdx", method, keyIndex = 0)
+            }
+        }
+        KavaMemberLookup.classOrNull(loader, KOTLIN_DD_CLASS)?.let { owner ->
+            KavaMemberLookup.declaredMethods(owner, makeAccessible = true) { method ->
+                method.isStatic && method.name == KOTLIN_DD_METHOD &&
+                    method.returnType == classOf<Boolean>() &&
+                    method.parameterCount in 3..4 &&
+                    method.parameterTypes[1] == classOf<String>() &&
+                    method.parameterTypes[2] == classOf<Boolean>()
+            }.forEachIndexed { index, method ->
+                add("system.media.kotlin_dd.$index", method, keyIndex = 1)
+            }
+        }
+        KavaMemberLookup.classOrNull(loader, KCONFIG_CLASS)?.let { owner ->
+            KavaMemberLookup.declaredMethods(owner, makeAccessible = true) { method ->
+                !method.isStatic && method.name == KCONFIG_METHOD &&
+                    method.returnType == classOf<Boolean>() &&
+                    method.parameterCount == 2 &&
+                    method.parameterTypes[0] == classOf<String>() &&
+                    method.parameterTypes[1] == classOf<Boolean>()
+            }.forEachIndexed { index, method ->
+                add("system.media.kconfig.$index", method, keyIndex = 0)
+            }
+        }
+        return targets
+    }
+
+    private fun discoverDeviceDecisionImplementations(
+        loader: ClassLoader,
+        facade: Class<*>?
+    ): List<Class<*>> {
+        val contract = KavaMemberLookup.classOrNull(loader, GDEVICE_DECISION_CLASS) ?: return emptyList()
+        val declared = facade?.let { owner ->
+            KavaMemberLookup.declaredFields(owner, makeAccessible = true).mapNotNull { field ->
+                field.type.takeIf { candidate ->
+                    candidate != facade && !candidate.isInterface && !candidate.isPrimitive &&
+                        contract.isAssignableFrom(candidate)
+                }
+            }
+        }.orEmpty()
+        val scanned = ('a'..'z').mapNotNull { leaf ->
+            KavaMemberLookup.classOrNull(loader, "$DEVICE_DECISION_PACKAGE.$leaf")
+        }
+        return (declared + scanned).distinct().filter { candidate ->
+            candidate != facade && !candidate.isInterface && contract.isAssignableFrom(candidate)
+        }
     }
 
     private fun installKeyOverride(
         environment: HookEnvironment,
         id: String,
-        method: Method
+        method: Method,
+        keyIndex: Int
     ): Boolean = runCatching {
         environment.registrar.exact(
             id,
@@ -94,7 +166,7 @@ internal class SystemMediaNotificationFeatureInstaller(
             *method.parameterTypes
         ) {
             before {
-                if (argOrNull(0) != DEVICE_DECISION_KEY) return@before
+                if (argOrNull(keyIndex) != DEVICE_DECISION_KEY) return@before
                 result = true
                 environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.OBSERVED)
                 environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.APPLIED)
@@ -125,8 +197,14 @@ internal class SystemMediaNotificationFeatureInstaller(
         const val ID = "system_media_notification"
         private const val TARGET_PACKAGE = "tv.danmaku.bili"
         private const val CHANNEL_STATUS = "system_media_notification_status"
-        private const val DEVICE_DECISION_CLASS = "com.bilibili.lib.dd.DeviceDecision"
+        private const val DEVICE_DECISION_PACKAGE = "com.bilibili.lib.dd"
+        private const val DEVICE_DECISION_CLASS = "$DEVICE_DECISION_PACKAGE.DeviceDecision"
+        private const val GDEVICE_DECISION_CLASS = "$DEVICE_DECISION_PACKAGE.GDeviceDecision"
         private const val DEVICE_DECISION_METHOD = "getBoolean"
-        private const val DEVICE_DECISION_KEY = "dd_enable_system_media_control"
+        private const val KOTLIN_DD_CLASS = "kntr.base.dd.IDeviceDecisionKt"
+        private const val KOTLIN_DD_METHOD = "getBool"
+        private const val KCONFIG_CLASS = "kntr.base.config.KConfig"
+        private const val KCONFIG_METHOD = "ff"
+        internal const val DEVICE_DECISION_KEY = "dd_enable_system_media_control"
     }
 }

@@ -49,7 +49,12 @@ internal class PlayerEndPageAdResponse private constructor(
                         ?.let { resolve(access, wrapper, it) }
             } else null
             val mounted = hooks.install(environment, access, wireEngine, policy?.let { it::clean })
-            val expected = (if (access.javaTransportPresent) 1 else 0) + if (mounted.kotlinExpected) 1 else 0
+            val javaExpected = if (access.javaTransportPresent) {
+                val routes = (if (access.sync != null) 1 else 0) +
+                    (if (access.async != null && access.handler != null) 1 else 0)
+                routes.coerceAtLeast(1)
+            } else 0
+            val expected = javaExpected + if (mounted.kotlinExpected) 1 else 0
             val installed = mounted.javaInstalled + if (mounted.kotlinInstalled) 1 else 0
             return Coverage(installed, expected)
         }

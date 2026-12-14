@@ -84,6 +84,32 @@ class HostCardSemanticAdapterTest {
         val flatDivider = FlatWave1Divider::class.java.declaredMethods.single { it.name == "onDrawOver" }
         assertTrue(HostVideoCardDividerHooks.verifiedPegasus(loader, flatDivider))
         assertEquals(flatDivider, HostVideoCardDividerHooks.pegasusBoundary(loader, point(flatDivider)))
+
+        // Legacy obfuscated divider (yn3.b / gt3.b) rejects Paint-less collision classes and records absent/mismatch honestly.
+        val collisionLoader = TestRenamingClassLoader(
+            parent = loader,
+            templates = mapOf("yn3.b" to PaintlessCollisionDivider::class.java),
+            hiddenNames = setOf("gt3.b")
+        )
+        val divRegistrar = PlayerPortTestRegistrar()
+        val divEnv = HookEnvironment(
+            processName = "tv.danmaku.bili",
+            classLoader = collisionLoader,
+            hookPoints = HookPointRegistry(collisionLoader),
+            registrar = divRegistrar,
+            logInfo = { _, _ -> },
+            logError = { _, _ -> },
+            reportStatus = { _, _ -> }
+        )
+        val cov = HostVideoCardDividerHooks.install(divEnv, "test.card", { false })
+        assertEquals("legacy-shape-mismatch", cov.states["feed"])
+        assertEquals("legacy-absent", cov.states["playlist_under"])
+        assertEquals("legacy-absent", cov.states["playlist_over"])
+        assertTrue(divRegistrar.hooks.keys.none { it.contains(".feed.") })
+    }
+
+    class PaintlessCollisionDivider : androidx.recyclerview.widget.RecyclerView.ItemDecoration() {
+        override fun onDraw(c: android.graphics.Canvas, parent: androidx.recyclerview.widget.RecyclerView, state: androidx.recyclerview.widget.RecyclerView.State) = Unit
     }
 
     private fun detailRelateGameAdapterCases() {

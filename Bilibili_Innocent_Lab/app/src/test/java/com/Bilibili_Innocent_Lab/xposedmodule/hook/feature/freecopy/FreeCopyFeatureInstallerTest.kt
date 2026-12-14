@@ -188,6 +188,38 @@ class FreeCopyFeatureInstallerTest {
         assertFalse(FreeCopyGestureState.commentLongPressHandled)
     }
 
+    fun `missing lowPoint never registers hardcoded t0 fallback and topology-only observer installs once`() {
+        val registrar = CapturingRegistrar()
+        val loader = object : ClassLoader(javaClass.classLoader) {
+            override fun loadClass(name: String, resolve: Boolean): Class<*> {
+                if (name == "com.bilibili.app.comment3.ui.holder.t0") return String::class.java
+                return super.loadClass(name, resolve)
+            }
+        }
+        val env = HookEnvironment(
+            processName = FREE_COPY_TARGET_PACKAGE,
+            classLoader = loader,
+            hookPoints = HookPointRegistry(loader),
+            registrar = registrar,
+            logInfo = { _, _ -> },
+            logError = { _, _ -> },
+            reportStatus = { _, _ -> }
+        )
+        val installer = createInstaller(comment = true, desc = false, title = false, topology = false)
+        installer.install(env)
+        assertTrue(registrar.firstOwners.none { (id, _) -> id.contains("com.bilibili.app.comment3.ui.holder.t0") })
+
+        // Topology-only mode (comment free-copy off, reply topology on): repeated install calls stay idempotent.
+        val topoRegistrar = CapturingRegistrar()
+        val topoEnv = env.copy(registrar = topoRegistrar)
+        val topoInstaller = createInstaller(comment = false, desc = false, title = false, topology = true)
+        topoInstaller.install(topoEnv)
+        val countAfterFirst = topoRegistrar.exactOwners.size + topoRegistrar.firstOwners.size
+        topoInstaller.install(topoEnv)
+        val countAfterSecond = topoRegistrar.exactOwners.size + topoRegistrar.firstOwners.size
+        assertEquals(countAfterFirst, countAfterSecond)
+    }
+
     @Test
     fun verifyAllCases() {
         fun runIsolated(block: (FreeCopyFeatureInstallerTest) -> Unit) {
@@ -198,5 +230,6 @@ class FreeCopyFeatureInstallerTest {
         runIsolated { s -> s.`all FreeCopy hooks register via FeatureScopedRegistrar with capability attribution`() }
         runIsolated { s -> s.`live config updates never mutate startup only title switch`() }
         runIsolated { s -> s.`clearTouchSessions release transient weak references cleanly`() }
+        runIsolated { s -> s.`missing lowPoint never registers hardcoded t0 fallback and topology-only observer installs once`() }
     }
 }

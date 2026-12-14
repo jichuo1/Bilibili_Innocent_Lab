@@ -119,7 +119,7 @@ internal object PausedAdDexAdapter {
         return candidates.asSequence()
             .filter {
                 PauseRequestCoverage.allowedApiOwnerName(it.declaringClass.name) &&
-                    PauseRequestCoverage.verifiedApiEntry(it)
+                    PauseRequestCoverage.verifiedSupportedApiEntry(it)
             }
             .distinctBy(Method::toGenericString)
             .singleOrNull()

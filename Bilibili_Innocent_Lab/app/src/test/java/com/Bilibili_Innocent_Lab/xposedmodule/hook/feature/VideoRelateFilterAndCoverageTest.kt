@@ -1342,4 +1342,59 @@ class VideoRelateFilterAndCoverageTest {
             )
         }
     }
+
+    @Test
+    fun kmpRelatesFeedAndViewReplyCleanersFilterCopyOnChangeWithoutMutatingDefaults() {
+        val loader = requireNotNull(javaClass.classLoader)
+        val feedCleaner = requireNotNull(
+            RelatesFeedKmpCleaner.resolve(loader, aistub.v1.RelatesFeedReply::class.java.name)
+        )
+        val avCard = aistub.common.RelateCard(
+            aistub.common.RelateCardType.AV_VALUE,
+            aistub.common.CardBasicInfo(101L, "bilibili://video/101", aistub.common.Owner("up1", 1L))
+        )
+        val liveCard = aistub.common.RelateCard(
+            aistub.common.RelateCardType.LIVE_VALUE,
+            aistub.common.CardBasicInfo(202L, "https://live.bilibili.com/202", null)
+        )
+        val originalFeed = aistub.v1.RelatesFeedReply(listOf(avCard, liveCard), "next-offset")
+        assertNull(feedCleaner.clean(aistub.v1.RelatesFeedReply.getDefaultInstance()) { emptyList() })
+        assertNull(feedCleaner.clean(originalFeed) { null })
+        val feedCleaned = requireNotNull(feedCleaner.clean(originalFeed) { list ->
+            list.filterNotNull().filter { it === avCard }
+        })
+        val updatedFeed = feedCleaned.first as aistub.v1.RelatesFeedReply
+        assertNotSame(originalFeed, updatedFeed)
+        assertEquals(1, feedCleaned.second)
+        assertEquals(listOf(avCard), updatedFeed.relatesList)
+        assertEquals("next-offset", updatedFeed.offset)
+        assertEquals(2, originalFeed.relatesList.size)
+
+        val viewCleaner = requireNotNull(
+            ViewReplyRelatesKmpCleaner.resolve(loader, v1 = "aistub.v1.", common = "aistub.common.")
+        )
+        val modules = listOf(
+            aistub.common.Module(aistub.common.UgcIntroduction(null), null),
+            aistub.common.Module(null, aistub.common.Relates(listOf(avCard, liveCard)))
+        )
+        val originalView = aistub.v1.ViewReply(
+            aistub.v1.Arc(101L),
+            aistub.common.Owner("owner", 9L),
+            aistub.v1.Tab(listOf(aistub.v1.TabModule(aistub.v1.IntroductionTab(modules))))
+        )
+        assertNull(viewCleaner.clean(aistub.v1.ViewReply.getDefaultInstance()) { emptyList() })
+        assertNull(viewCleaner.clean(originalView) { null })
+        val viewCleaned = requireNotNull(viewCleaner.clean(originalView) { list ->
+            list.filterNotNull().filter { it === avCard }
+        })
+        val updatedView = viewCleaned.first as aistub.v1.ViewReply
+        assertNotSame(originalView, updatedView)
+        assertEquals(1, viewCleaned.second)
+        val updatedRelates = updatedView.tab.tabModuleList.single().introduction.modulesList
+            .single { it.hasRelates() }.relates.cardsList
+        val originalRelates = originalView.tab.tabModuleList.single().introduction.modulesList
+            .single { it.hasRelates() }.relates.cardsList
+        assertEquals(listOf(avCard), updatedRelates)
+        assertEquals(2, originalRelates.size)
+    }
 }

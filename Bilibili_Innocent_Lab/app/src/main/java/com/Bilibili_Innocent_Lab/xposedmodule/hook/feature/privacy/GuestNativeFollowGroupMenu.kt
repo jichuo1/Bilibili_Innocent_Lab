@@ -25,6 +25,9 @@ internal class GuestNativeFollowGroupMenu(
         val host: PrivacyHostAccess,
         val menu: Method,
         val menuCallback: Class<*>,
+        val groupMethod: String,
+        val unfollowMethod: String,
+        val specialMethod: String,
         val dialogCallback: Class<*>,
         val dialogCallbackField: Field,
         val dialogConstructor: java.lang.reflect.Constructor<*>,
@@ -46,10 +49,13 @@ internal class GuestNativeFollowGroupMenu(
                 method.parameterTypes[1] == String::class.java && method.parameterTypes[2].isInterface
         }.singleOrNull())
         val menuCallback = menu.parameterTypes[2]
+        require(menuCallback.enclosingClass == helper || menuCallback.name.startsWith("${helper.name}\$")) {
+            "Unexpected menuCallback owner: ${menuCallback.name}"
+        }
         val menuMethods = Lookup.declaredMethods(menuCallback, makeAccessible = true) { !Modifier.isStatic(it.modifiers) }
-        require(menuMethods.size == 3 && menuMethods.any { it.name == "a" && it.parameterCount == 0 && it.returnType == Void.TYPE } &&
-            menuMethods.any { it.name == "b" && it.parameterCount == 0 && it.returnType == Void.TYPE } &&
-            menuMethods.any { it.name == "c" && it.parameterTypes.contentEquals(arrayOf(Boolean::class.javaPrimitiveType)) && it.returnType == Void.TYPE })
+        val (groupMethod, unfollowMethod, specialMethod) = requireNotNull(resolveMenuCallbacks(menuMethods)) {
+            "Unexpected FollowFlowHelper menu callback shape: ${menuCallback.name}"
+        }
 
         val dialog = host.type("com.bilibili.relation.group.AttentionGroupDialog")
         val launcher = requireNotNull(Lookup.declaredMethods(dialog, makeAccessible = true) { method ->
@@ -58,8 +64,11 @@ internal class GuestNativeFollowGroupMenu(
                 p[0] == Context::class.java && p[1] == Long::class.javaPrimitiveType && p[2] == String::class.java && p[3].isInterface
         }.singleOrNull())
         val dialogCallback = launcher.parameterTypes[3]
+        require(dialogCallback.enclosingClass == dialog || dialogCallback.name.startsWith("${dialog.name}\$")) {
+            "Unexpected dialogCallback owner: ${dialogCallback.name}"
+        }
         val callbackMethods = Lookup.declaredMethods(dialogCallback, makeAccessible = true) { !Modifier.isStatic(it.modifiers) }
-        require(callbackMethods.size == 1 && callbackMethods.single().name == "a" &&
+        require(callbackMethods.size == 1 &&
             callbackMethods.single().parameterTypes.contentEquals(arrayOf(Boolean::class.javaPrimitiveType)) &&
             callbackMethods.single().returnType == Void.TYPE)
         val dialogField = requireNotNull(Lookup.declaredFields(dialog, makeAccessible = true) {
@@ -71,8 +80,8 @@ internal class GuestNativeFollowGroupMenu(
         val fragmentManager = host.type("androidx.fragment.app.FragmentManager")
         val getFragmentManager = requireNotNull(Lookup.inheritedMethodOrNull(fragmentActivity, "getSupportFragmentManager"))
         val show = requireNotNull(Lookup.inheritedMethodOrNull(dialog, "show", fragmentManager, String::class.java))
-        val resolved = Adapter(host, menu, menuCallback, dialogCallback, dialogField, constructor,
-            setArguments, show, fragmentActivity, getFragmentManager)
+        val resolved = Adapter(host, menu, menuCallback, groupMethod, unfollowMethod, specialMethod,
+            dialogCallback, dialogField, constructor, setArguments, show, fragmentActivity, getFragmentManager)
         relation.install(environment.registrar, GuestFollowGroupMenuRelationGuard.Types(
             host.type("com.bilibili.relation.api.RelationApiManager"), host.type("com.bilibili.okretro.BiliApiDataCallback"),
             host.type("com.bilibili.relation.api.Attention"), menuCallback))
@@ -117,9 +126,9 @@ internal class GuestNativeFollowGroupMenu(
             if (!confirmation.bound(current, uid, expected, token)) return@newProxyInstance fallback
             runCatching {
                 when (method.name) {
-                    "a" -> showDialog(target, context, uid, token, expected)
-                    "b" -> confirmation.confirmFromMenu(current, ui, uid, token, expected, announce, done)
-                    "c" -> {
+                    adapter.groupMethod -> showDialog(target, context, uid, token, expected)
+                    adapter.unfollowMethod -> confirmation.confirmFromMenu(current, ui, uid, token, expected, announce, done)
+                    adapter.specialMethod -> {
                         val special = !(args?.singleOrNull() as? Boolean ?: return@newProxyInstance fallback)
                         library.setHostSpecialFollow(token, uid, special) {
                             val updated = target.get() ?: return@setHostSpecialFollow
@@ -178,4 +187,33 @@ internal class GuestNativeFollowGroupMenu(
             "zh-Hant" -> if (special) "已設為特別關注" else "已取消特別關注"
             else -> if (special) "Added to special follows" else "Removed from special follows"
         }
+
+    internal companion object {
+        /**
+         * Resolves the three menu callbacks `(group, unfollow, special)` from `FollowFlowHelper`'s own inner interface.
+         * Prefers un-obfuscated semantic names when present; falls back to the audited `(a, b, c)` contract on
+         * obfuscated builds where `unfollow` always routes through [GuestHostFollowConfirmation.confirmFromMenu]
+         * rather than unfollowing directly.
+         */
+        internal fun resolveMenuCallbacks(methods: List<Method>): Triple<String, String, String>? {
+            if (methods.size != 3) return null
+            val special = methods.singleOrNull {
+                it.returnType == Void.TYPE && it.parameterTypes.contentEquals(arrayOf(Boolean::class.javaPrimitiveType))
+            } ?: return null
+            val zeroArgVoid = methods.filter { it !== special && it.returnType == Void.TYPE && it.parameterCount == 0 }
+            if (zeroArgVoid.size != 2) return null
+            val namedGroup = zeroArgVoid.singleOrNull { it.name.contains("group", ignoreCase = true) }
+            val namedUnfollow = zeroArgVoid.singleOrNull {
+                it !== namedGroup && (it.name.contains("unfollow", ignoreCase = true) || it.name.contains("cancel", ignoreCase = true))
+            }
+            if (namedGroup != null && namedUnfollow != null) {
+                return Triple(namedGroup.name, namedUnfollow.name, special.name)
+            }
+            val names = zeroArgVoid.map { it.name }.toSet()
+            if (names == setOf("a", "b") && special.name == "c") {
+                return Triple("a", "b", "c")
+            }
+            return null
+        }
+    }
 }

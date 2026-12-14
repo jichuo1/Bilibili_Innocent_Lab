@@ -11,6 +11,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GameMentionCompatibilityTest {
@@ -68,5 +69,52 @@ class GameMentionCompatibilityTest {
         val received = registrar.invoke("game_mentioned.component_view_entry",
             args = arrayOf(ContextWrapper(null), null)) { hostResult }
         assertSame(hostResult, received)
+    }
+
+    class TemplateVideoMentionedCard
+    class TemplateClickArea
+    class TemplateHalfEntry
+    class TemplateTheseusGameHalfDetailHost {
+        @Suppress("UNUSED_PARAMETER")
+        fun a(
+            card: TemplateVideoMentionedCard,
+            area: TemplateClickArea,
+            entry: TemplateHalfEntry,
+            source: String,
+            cb: (Boolean) -> Unit
+        ): Boolean = true
+    }
+
+    @Test fun theseus2GameHalfDetailHostIsResolvedAndDisabled() {
+        val cardName = "com.bilibili.playerbizcommon3.videomentioned.VideoMentionedCard"
+        val loader = TestRenamingClassLoader(
+            parent = javaClass.classLoader!!,
+            templates = mapOf(
+                cardName to TemplateVideoMentionedCard::class.java,
+                GamePromotionFeatureInstaller.THESEUS2_HALF_DETAIL_HOST to TemplateTheseusGameHalfDetailHost::class.java,
+                "com.bapis.bilibili.app.viewunite.common.VideoMentions" to Mentions::class.java
+            ),
+            replacements = mapOf(
+                TemplateVideoMentionedCard::class.java.name.replace('.', '/') to cardName.replace('.', '/')
+            )
+        )
+        val registrar = PlayerPortTestRegistrar()
+        val environment = HookEnvironment(
+            "tv.danmaku.bili",
+            loader,
+            HookPointRegistry(loader),
+            registrar,
+            { _, _ -> },
+            { _, _ -> },
+            { _, _ -> }
+        )
+        val result = GamePromotionFeatureInstaller(true).install(environment)
+        assertTrue(result is FeatureInstallResult.Installed)
+        assertTrue(GamePromotionFeatureInstaller.HOOK_THESEUS2_HALF_DETAIL in registrar.hooks)
+        val blocked = registrar.invoke(
+            GamePromotionFeatureInstaller.HOOK_THESEUS2_HALF_DETAIL,
+            args = arrayOf(null, null, null, "detail", null)
+        ) { true }
+        assertEquals(false, blocked)
     }
 }

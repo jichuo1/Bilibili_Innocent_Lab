@@ -69,7 +69,8 @@ internal class VideoRelateFilterFeatureInstaller(
     semanticLogDir: java.io.File? = null,
     isMainThread: () -> Boolean = { android.os.Looper.myLooper() == android.os.Looper.getMainLooper() },
     /** 仅展示 UP 主投稿视频：按白名单保留普通投稿与占位卡，过滤番剧/影视/漫画/游戏/直播/课程/推广等非投稿类型。 */
-    private val ugcOnlyEnabled: Boolean = false
+    private val ugcOnlyEnabled: Boolean = false,
+    private val kmpGrpcWireEngine: VersionAdapter.HookPoint? = null
 ) : FeatureInstaller {
 
     private val semantic = SemanticTitleFilter(semanticJudge, semanticLogDir, isMainThread, "relate")
@@ -472,6 +473,19 @@ internal class VideoRelateFilterFeatureInstaller(
             ) RelateRemovalCause.STRONG else null
         }
         val writeBackFailureLogged = AtomicBoolean(false)
+        fun filterRelateList(source: List<*>): Pair<List<Any?>, Map<RelateRemovalCause, Int>>? {
+            val semanticVerdicts = semantic.verdicts(source) { item -> SemanticTitleReader.read(item) }
+            val publishContext = publishContext()
+            val causes = linkedMapOf<RelateRemovalCause, Int>()
+            val filtered = CopyOnFilter.list(source) { item ->
+                val cause = if (semanticVerdicts?.get(item) == SemanticVerdict.BLOCK) {
+                    RelateRemovalCause.SEMANTIC
+                } else responseRemovalCause(item, publishContext)
+                if (cause != null) causes[cause] = (causes[cause] ?: 0) + 1
+                cause != null
+            }
+            return if (filtered !== source) filtered to causes else null
+        }
 
         var installed = 0
         adapted.responseItemGetters.forEachIndexed { index, point ->
@@ -482,43 +496,33 @@ internal class VideoRelateFilterFeatureInstaller(
                         if (hasThrowable || KotlinMossChannel.isRaw()) return@after
                         val source = result as? List<*> ?: return@after
                         environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.OBSERVED)
-                        val semanticVerdicts = semantic.verdicts(source) { item -> SemanticTitleReader.read(item) }
-                        val publishContext = publishContext()
-                        val causes = linkedMapOf<RelateRemovalCause, Int>()
-                        val filtered = CopyOnFilter.list(source) { item ->
-                            val cause = if (semanticVerdicts?.get(item) == SemanticVerdict.BLOCK) {
-                                RelateRemovalCause.SEMANTIC
-                            } else responseRemovalCause(item, publishContext)
-                            if (cause != null) causes[cause] = (causes[cause] ?: 0) + 1
-                            cause != null
-                        }
-                        if (filtered !== source) {
-                            result = filtered
-                            causes.forEach { (cause, count) -> reportCause(cause, FeatureRuntimeStage.OBSERVED, count) }
-                            val writebackFailed = responseListField != null && !writeBackVideoRelateItems(
-                                    target = thisObject,
-                                    field = responseListField,
-                                    items = filtered
-                                )
-                            if (writebackFailed) {
-                                causes.forEach { (cause, count) -> reportCause(cause, FeatureRuntimeStage.ERROR, count) }
-                                if (writeBackFailureLogged.compareAndSet(false, true)) environment.logError(
-                                    "video_relate_response_writeback_failed",
-                                    "[BIL] 详情页推荐响应列表写回失败，已保留返回值过滤结果"
-                                )
-                            }
-                            causes.forEach { (cause, count) -> reportCause(cause, FeatureRuntimeStage.APPLIED, count) }
-                            environment.reportRuntimeEvidence(
-                                ID,
-                                FeatureRuntimeStage.APPLIED,
-                                source.size - filtered.size
+                        val outcome = filterRelateList(source) ?: return@after
+                        val (filtered, causes) = outcome
+                        result = filtered
+                        causes.forEach { (cause, count) -> reportCause(cause, FeatureRuntimeStage.OBSERVED, count) }
+                        val writebackFailed = responseListField != null && !writeBackVideoRelateItems(
+                                target = thisObject,
+                                field = responseListField,
+                                items = filtered
                             )
-                            environment.logInfo(
-                                "video_relate_removed",
-                                "[BIL] 视频相关推荐过滤已移除 " +
-                                    "${source.size - filtered.size} 项"
+                        if (writebackFailed) {
+                            causes.forEach { (cause, count) -> reportCause(cause, FeatureRuntimeStage.ERROR, count) }
+                            if (writeBackFailureLogged.compareAndSet(false, true)) environment.logError(
+                                "video_relate_response_writeback_failed",
+                                "[BIL] 详情页推荐响应列表写回失败，已保留返回值过滤结果"
                             )
                         }
+                        causes.forEach { (cause, count) -> reportCause(cause, FeatureRuntimeStage.APPLIED, count) }
+                        environment.reportRuntimeEvidence(
+                            ID,
+                            FeatureRuntimeStage.APPLIED,
+                            source.size - filtered.size
+                        )
+                        environment.logInfo(
+                            "video_relate_removed",
+                            "[BIL] 视频相关推荐过滤已移除 " +
+                                "${source.size - filtered.size} 项"
+                        )
                     }
                 }
                 installed += 1
@@ -604,6 +608,8 @@ internal class VideoRelateFilterFeatureInstaller(
                 )
             }
         }
+        val kmpMounted = installKmpChannels(environment, ::filterRelateList, ::reportCause)
+        if (installed == 0 && kmpMounted > 0) installed = kmpMounted
         if (installed == 0) return missing(environment, "registration-failed")
         val sharedExpected = adapted.responseItemGetters.size.coerceAtLeast(1) + 1 +
             if (responseListFields.any { it == null }) 1 else 0
@@ -654,6 +660,100 @@ internal class VideoRelateFilterFeatureInstaller(
                 "customReasonKeywords=${customReasonKeywords.size}"
         )
         return FeatureInstallResult.Installed(installed, complete = partialReasons.isEmpty())
+    }
+
+    /**
+     * theseus2 / KMP 详情页（9.17+）经 `KViewMoss#view` 与 `KViewMoss#relatesFeed` 读取相关推荐，
+     * 返回 Kotlin 数据类而不经过 Java protobuf getter。这里经 [MossRpcChannel.mountKmpWireOrKotlin]
+     * 在线格式或 KotlinMoss 桥接边界复用同一套过滤判据做副本改写。
+     */
+    private fun installKmpChannels(
+        environment: HookEnvironment,
+        filterRelateList: (List<*>) -> Pair<List<Any?>, Map<RelateRemovalCause, Int>>?,
+        reportCause: (RelateRemovalCause, FeatureRuntimeStage, Int) -> Unit
+    ): Int {
+        val loader = environment.classLoader ?: return 0
+        val wireSurface = MossRpcChannel.resolveWireSurface(loader, kmpGrpcWireEngine)
+        val relatesFeedCleaner = RelatesFeedKmpCleaner.resolve(loader)
+        val viewReplyCleaner = ViewReplyRelatesKmpCleaner.resolve(loader)
+        if (relatesFeedCleaner == null && viewReplyCleaner == null) return 0
+
+        fun applyFilter(cards: List<*>, causesOut: MutableMap<RelateRemovalCause, Int>): List<Any>? {
+            if (cards.any { it == null }) return null
+            val outcome = filterRelateList(cards) ?: return null
+            val (filtered, causes) = outcome
+            causes.forEach { (cause, count) -> causesOut[cause] = (causesOut[cause] ?: 0) + count }
+            return filtered.filterNotNull()
+        }
+
+        var mounted = 0
+        if (relatesFeedCleaner != null) {
+            val result = MossRpcChannel.mountKmpWireOrKotlin(
+                environment = environment,
+                loader = loader,
+                javaMossClassName = UNITED_MOSS_CLASS,
+                rpc = RELATES_FEED_RPC,
+                javaReplyClass = relatesFeedCleaner.replyClass,
+                what = "视频相关推荐过滤",
+                logKey = KMOSS_LOG_KEY,
+                kotlinHookId = HOOK_KMOSS_RELATES_FEED,
+                wireSurface = wireSurface,
+                shareUnchangedReply = true
+            ) { original ->
+                runCatching {
+                    environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.OBSERVED)
+                    val causes = linkedMapOf<RelateRemovalCause, Int>()
+                    val cleaned = KotlinMossChannel.raw {
+                        relatesFeedCleaner.clean(original) { cards -> applyFilter(cards, causes) }
+                    } ?: return@runCatching original
+                    causes.forEach { (cause, count) ->
+                        reportCause(cause, FeatureRuntimeStage.OBSERVED, count)
+                        reportCause(cause, FeatureRuntimeStage.APPLIED, count)
+                    }
+                    environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.APPLIED, cleaned.second)
+                    environment.logInfo(
+                        "video_relate_kmoss_removed",
+                        "[BIL] 视频相关推荐 KMP 续页过滤已移除 ${cleaned.second} 项"
+                    )
+                    cleaned.first
+                }.getOrElse { original }
+            }
+            if (result.installedAny) mounted += 1
+        }
+        if (viewReplyCleaner != null) {
+            val result = MossRpcChannel.mountKmpWireOrKotlin(
+                environment = environment,
+                loader = loader,
+                javaMossClassName = UNITED_MOSS_CLASS,
+                rpc = VIEW_RPC,
+                javaReplyClass = viewReplyCleaner.replyClass,
+                what = "视频相关推荐过滤",
+                logKey = KMOSS_LOG_KEY,
+                kotlinHookId = HOOK_KMOSS_VIEW,
+                wireSurface = wireSurface,
+                shareUnchangedReply = true
+            ) { original ->
+                runCatching {
+                    environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.OBSERVED)
+                    val causes = linkedMapOf<RelateRemovalCause, Int>()
+                    val cleaned = KotlinMossChannel.raw {
+                        viewReplyCleaner.clean(original) { cards -> applyFilter(cards, causes) }
+                    } ?: return@runCatching original
+                    causes.forEach { (cause, count) ->
+                        reportCause(cause, FeatureRuntimeStage.OBSERVED, count)
+                        reportCause(cause, FeatureRuntimeStage.APPLIED, count)
+                    }
+                    environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.APPLIED, cleaned.second)
+                    environment.logInfo(
+                        "video_relate_kmoss_view_removed",
+                        "[BIL] 视频相关推荐 KMP 首屏过滤已移除 ${cleaned.second} 项"
+                    )
+                    cleaned.first
+                }.getOrElse { original }
+            }
+            if (result.installedAny) mounted += 1
+        }
+        return mounted
     }
 
     private fun resolveResponseListField(
@@ -1072,8 +1172,14 @@ internal class VideoRelateFilterFeatureInstaller(
         const val CAPABILITY_SEMANTIC = "video_related_semantic_filter_enabled"
         const val CAPABILITY_UGC_ONLY = "video_related_ugc_only"
         const val ID = "video_relate_filter"
+        const val HOOK_KMOSS_RELATES_FEED = "video.relate.kmoss.relatesFeed"
+        const val HOOK_KMOSS_VIEW = "video.relate.kmoss.view"
         private const val TARGET_PACKAGE = "tv.danmaku.bili"
         private const val CHANNEL_STATUS = "video_relate_filter_status"
+        private const val UNITED_MOSS_CLASS = "com.bapis.bilibili.app.viewunite.v1.ViewMoss"
+        private const val RELATES_FEED_RPC = "relatesFeed"
+        private const val VIEW_RPC = "view"
+        private const val KMOSS_LOG_KEY = "video_relate_kmoss"
         private const val MAX_SERVICE_TITLE_LENGTH = 256
         private const val RELATED_PROMOTION_SOURCE_TYPE = 2L
         private const val PLACEHOLDER_RELATE_TYPE_VALUE = 14
@@ -1331,3 +1437,216 @@ internal data class VideoRelateTypeEvidence(
     val fromSourceTypes: Set<Long>,
     val relateCardTypeValues: Set<Int>
 )
+
+/** KMP `viewunite.v1.ViewMoss#relatesFeed` 响应的副本改写器（排除默认实例、按需复制、改完回读）。 */
+internal class RelatesFeedKmpCleaner private constructor(
+    val replyClass: Class<*>,
+    private val defaultInstance: Any?,
+    private val relatesList: Method,
+    private val plan: ProtobufBuilderPlan,
+    private val clearRelates: Method,
+    private val addAllRelates: Method
+) {
+    fun clean(original: Any, filter: (List<*>) -> List<Any>?): Pair<Any, Int>? {
+        if (!replyClass.isInstance(original)) return null
+        if (defaultInstance != null && original === defaultInstance) return null
+        val cards = relatesList.invoke(original) as? List<*> ?: return null
+        val retained = filter(cards) ?: return null
+        val removed = cards.size - retained.size
+        if (removed <= 0) return null
+        val updated = plan.edit(original) { target ->
+            clearRelates.invoke(target)
+            addAllRelates.invoke(target, retained)
+        }
+        val readback = relatesList.invoke(updated) as? List<*>
+        if (readback == null || readback.size != retained.size) return null
+        return updated to removed
+    }
+
+    companion object {
+        const val REPLY_CLASS = "com.bapis.bilibili.app.viewunite.v1.RelatesFeedReply"
+
+        fun resolve(loader: ClassLoader, replyClassName: String = REPLY_CLASS): RelatesFeedKmpCleaner? = runCatching {
+            val reply = KavaMemberLookup.classOrNull(loader, replyClassName) ?: return null
+            val relatesList = KavaMemberLookup.methodOrNull(reply, "getRelatesList")
+                ?.takeIf { it.returnType isSubclassOf classOf<List<*>>() } ?: return null
+            val plan = ProtobufBuilderPlan.resolve(reply) ?: return null
+            RelatesFeedKmpCleaner(
+                replyClass = reply,
+                defaultInstance = runCatching {
+                    KavaMemberLookup.methodOrNull(reply, "getDefaultInstance")?.invoke(null)
+                }.getOrNull(),
+                relatesList = relatesList,
+                plan = plan,
+                clearRelates = plan.method("clearRelates") ?: return null,
+                addAllRelates = plan.method("addAllRelates", classOf<Iterable<*>>()) ?: return null
+            )
+        }.getOrNull()
+    }
+}
+
+/** KMP `viewunite.v1.ViewMoss#view` 响应内 `Relates.cards` 的六层按需副本改写器。 */
+internal class ViewReplyRelatesKmpCleaner private constructor(
+    val replyClass: Class<*>,
+    private val defaultInstance: Any?,
+    private val tabPresence: Method,
+    private val tabGetter: Method,
+    private val tabModuleList: Method,
+    private val introPresence: Method,
+    private val introGetter: Method,
+    private val modulesList: Method,
+    private val moduleClass: Class<*>,
+    private val relatesPresence: Method,
+    private val relatesGetter: Method,
+    private val cardsList: Method,
+    private val replyPlan: ProtobufBuilderPlan,
+    private val setTab: Method,
+    private val tabPlan: ProtobufBuilderPlan,
+    private val clearTabModule: Method,
+    private val addAllTabModule: Method,
+    private val tabModulePlan: ProtobufBuilderPlan,
+    private val setIntroduction: Method,
+    private val introPlan: ProtobufBuilderPlan,
+    private val clearModules: Method,
+    private val addAllModules: Method,
+    private val modulePlan: ProtobufBuilderPlan,
+    private val setRelates: Method,
+    private val relatesPlan: ProtobufBuilderPlan,
+    private val clearCards: Method,
+    private val addAllCards: Method
+) {
+    fun clean(original: Any, filter: (List<*>) -> List<Any>?): Pair<Any, Int>? {
+        if (!replyClass.isInstance(original)) return null
+        if (defaultInstance != null && original === defaultInstance) return null
+        if (tabPresence.invoke(original) != true) return null
+        val tab = tabGetter.invoke(original) ?: return null
+        val tabModules = (tabModuleList.invoke(tab) as? List<*>)?.map { it ?: return null } ?: return null
+        var beforeTotal = 0
+        var removedTotal = 0
+        var newTabModules: MutableList<Any>? = null
+        tabModules.forEachIndexed { tabIndex, tabModule ->
+            if (introPresence.invoke(tabModule) != true) return@forEachIndexed
+            val intro = introGetter.invoke(tabModule) ?: return@forEachIndexed
+            val modules = (modulesList.invoke(intro) as? List<*>)?.map { it ?: return null } ?: return@forEachIndexed
+            var newModules: MutableList<Any>? = null
+            modules.forEachIndexed { moduleIndex, module ->
+                if (!moduleClass.isInstance(module) || relatesPresence.invoke(module) != true) return@forEachIndexed
+                val relates = relatesGetter.invoke(module) ?: return@forEachIndexed
+                val cards = cardsList.invoke(relates) as? List<*> ?: return@forEachIndexed
+                beforeTotal += cards.size
+                val retained = filter(cards) ?: return@forEachIndexed
+                val removed = cards.size - retained.size
+                if (removed <= 0) return@forEachIndexed
+                removedTotal += removed
+                val newRelates = relatesPlan.edit(relates) { target ->
+                    clearCards.invoke(target)
+                    addAllCards.invoke(target, retained)
+                }
+                val newModule = modulePlan.edit(module) { target -> setRelates.invoke(target, newRelates) }
+                (newModules ?: modules.toMutableList().also { newModules = it })[moduleIndex] = newModule
+            }
+            val rebuiltModules = newModules ?: return@forEachIndexed
+            val newIntro = introPlan.edit(intro) { target ->
+                clearModules.invoke(target)
+                addAllModules.invoke(target, rebuiltModules)
+            }
+            val newTabModule = tabModulePlan.edit(tabModule) { target -> setIntroduction.invoke(target, newIntro) }
+            (newTabModules ?: tabModules.toMutableList().also { newTabModules = it })[tabIndex] = newTabModule
+        }
+        val rebuiltTabModules = newTabModules ?: return null
+        if (removedTotal <= 0) return null
+        val newTab = tabPlan.edit(tab) { target ->
+            clearTabModule.invoke(target)
+            addAllTabModule.invoke(target, rebuiltTabModules)
+        }
+        val updated = replyPlan.edit(original) { target -> setTab.invoke(target, newTab) }
+        if (countCards(updated) != beforeTotal - removedTotal) return null
+        return updated to removedTotal
+    }
+
+    private fun countCards(reply: Any): Int {
+        if (tabPresence.invoke(reply) != true) return -1
+        val tab = tabGetter.invoke(reply) ?: return -1
+        val tabModules = tabModuleList.invoke(tab) as? List<*> ?: return -1
+        var total = 0
+        tabModules.forEach { tabModule ->
+            if (tabModule == null || introPresence.invoke(tabModule) != true) return@forEach
+            val intro = introGetter.invoke(tabModule) ?: return@forEach
+            val modules = modulesList.invoke(intro) as? List<*> ?: return@forEach
+            modules.forEach { module ->
+                if (module == null || !moduleClass.isInstance(module) || relatesPresence.invoke(module) != true) {
+                    return@forEach
+                }
+                val relates = relatesGetter.invoke(module) ?: return@forEach
+                val cards = cardsList.invoke(relates) as? List<*> ?: return -1
+                total += cards.size
+            }
+        }
+        return total
+    }
+
+    companion object {
+        private const val V1 = "com.bapis.bilibili.app.viewunite.v1."
+        private const val COMMON = "com.bapis.bilibili.app.viewunite.common."
+
+        fun resolve(
+            loader: ClassLoader,
+            v1: String = V1,
+            common: String = COMMON
+        ): ViewReplyRelatesKmpCleaner? = runCatching {
+            fun cls(name: String) = KavaMemberLookup.classOrNull(loader, name)
+            fun getter(owner: Class<*>, name: String): Method? = KavaMemberLookup.methodOrNull(owner, name)
+            fun bool(owner: Class<*>, name: String): Method? =
+                getter(owner, name)?.takeIf { it.returnType == classOf<Boolean>() }
+            fun list(owner: Class<*>, name: String): Method? =
+                getter(owner, name)?.takeIf { it.returnType isSubclassOf classOf<List<*>>() }
+
+            val reply = cls(v1 + "ViewReply") ?: return null
+            val tab = cls(v1 + "Tab") ?: return null
+            val tabModule = cls(v1 + "TabModule") ?: return null
+            val intro = cls(v1 + "IntroductionTab") ?: return null
+            val module = cls(common + "Module") ?: return null
+            val relates = cls(common + "Relates") ?: return null
+
+            val replyPlan = ProtobufBuilderPlan.resolve(reply) ?: return null
+            val tabPlan = ProtobufBuilderPlan.resolve(tab) ?: return null
+            val tabModulePlan = ProtobufBuilderPlan.resolve(tabModule) ?: return null
+            val introPlan = ProtobufBuilderPlan.resolve(intro) ?: return null
+            val modulePlan = ProtobufBuilderPlan.resolve(module) ?: return null
+            val relatesPlan = ProtobufBuilderPlan.resolve(relates) ?: return null
+            val iterable = classOf<Iterable<*>>()
+
+            ViewReplyRelatesKmpCleaner(
+                replyClass = reply,
+                defaultInstance = runCatching {
+                    KavaMemberLookup.methodOrNull(reply, "getDefaultInstance")?.invoke(null)
+                }.getOrNull(),
+                tabPresence = bool(reply, "hasTab") ?: return null,
+                tabGetter = getter(reply, "getTab")?.takeIf { it.returnType == tab } ?: return null,
+                tabModuleList = list(tab, "getTabModuleList") ?: return null,
+                introPresence = bool(tabModule, "hasIntroduction") ?: return null,
+                introGetter = getter(tabModule, "getIntroduction")?.takeIf { it.returnType == intro } ?: return null,
+                modulesList = list(intro, "getModulesList") ?: return null,
+                moduleClass = module,
+                relatesPresence = bool(module, "hasRelates") ?: return null,
+                relatesGetter = getter(module, "getRelates")?.takeIf { it.returnType == relates } ?: return null,
+                cardsList = list(relates, "getCardsList") ?: return null,
+                replyPlan = replyPlan,
+                setTab = replyPlan.method("setTab", tab) ?: return null,
+                tabPlan = tabPlan,
+                clearTabModule = tabPlan.method("clearTabModule") ?: return null,
+                addAllTabModule = tabPlan.method("addAllTabModule", iterable) ?: return null,
+                tabModulePlan = tabModulePlan,
+                setIntroduction = tabModulePlan.method("setIntroduction", intro) ?: return null,
+                introPlan = introPlan,
+                clearModules = introPlan.method("clearModules") ?: return null,
+                addAllModules = introPlan.method("addAllModules", iterable) ?: return null,
+                modulePlan = modulePlan,
+                setRelates = modulePlan.method("setRelates", relates) ?: return null,
+                relatesPlan = relatesPlan,
+                clearCards = relatesPlan.method("clearCards") ?: return null,
+                addAllCards = relatesPlan.method("addAllCards", iterable) ?: return null
+            )
+        }.getOrNull()
+    }
+}

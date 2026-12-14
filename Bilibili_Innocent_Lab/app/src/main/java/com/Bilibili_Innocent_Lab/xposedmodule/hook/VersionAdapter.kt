@@ -4498,7 +4498,9 @@ object VersionAdapter {
             KavaMemberLookup.hasClass(loader, "com.bilibili.pegasus.holders.bannerv8.V8Banner")
         }
         val gameMenuCandidateExists by lazy { KavaMemberLookup.hasClass(loader, MineAndHomeUiLocator.HOME_MENU_ITEM_CLASS) }
-        val composeGameCandidateExists by lazy { KavaMemberLookup.hasClass(loader, MineAndHomeUiLocator.HOME_TOP_RIGHT_LAMBDA_CLASS) }
+        val composeGameCandidateExists by lazy {
+            MineAndHomeUiLocator.HOME_TOP_RIGHT_LAMBDA_CANDIDATES.any { KavaMemberLookup.hasClass(loader, it) }
+        }
         val searchCandidateExists by lazy {
             MineAndHomeUiLocator.HOME_MAIN_FRAGMENT_CANDIDATES.any { KavaMemberLookup.hasClass(loader, it) }
         }

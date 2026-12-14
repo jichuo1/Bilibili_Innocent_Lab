@@ -91,6 +91,7 @@ internal class FreeCopyFeatureInstaller(
 
     private val startupConfigured = AtomicBoolean(false)
     private val commentFreeCopyHooksInstalled = AtomicBoolean(false)
+    private val composeTopologyObserverInstalled = AtomicBoolean(false)
     private val commentFreeCopyBindingVerified = AtomicBoolean(false)
     private val descriptionFreeCopyHooksInstalled = AtomicBoolean(false)
     private val autoLightHookInstalled = AtomicBoolean(false)
@@ -272,8 +273,12 @@ internal class FreeCopyFeatureInstaller(
         legacyCommentCopy: CommentLegacyCopyBridge
     ) {
         if (!FreeCopyRuntimeConfig.runtimeCommentFreeCopyEnabled) {
-            runCatching { composeCommentCopy.install(commentEnv) }.onFailure {
-                commentEnv.logError("comment_topology_compose_observer", "[BIL] Compose 评论菜单观察桥安装失败")
+            // 仅开回复脉络、未开自由复制时只注册一次观察桥，避免后台 adapt 重试重复挂钩。
+            if (composeTopologyObserverInstalled.compareAndSet(false, true)) {
+                runCatching { composeCommentCopy.install(commentEnv) }.onFailure {
+                    composeTopologyObserverInstalled.set(false)
+                    commentEnv.logError("comment_topology_compose_observer", "[BIL] Compose 评论菜单观察桥安装失败")
+                }
             }
             return
         }
@@ -341,44 +346,46 @@ internal class FreeCopyFeatureInstaller(
             }
 
             var freeCopyOk = commentFreeCopyBindingVerified.get()
-            val lowHolderCls = lowPoint?.className ?: "com.bilibili.app.comment3.ui.holder.t0"
-            val lowHolderMethod = lowPoint?.methodName ?: "o0"
-            val lowKey = "$lowHolderCls#$lowHolderMethod"
-            if (lowKey !in installedLowHookKeys && classExists(lowHolderCls, loader)) {
-                if (lowPoint != null) commentFamilies.record("low", false)
-                runCatching {
-                    commentEnv.registrar.first(
-                        "free-copy:comment-low:$lowKey",
-                        lowHolderCls,
-                        lowHolderMethod
-                    ) {
-                        after {
-                            if (!FreeCopyRuntimeConfig.runtimeCommentFreeCopyEnabled) return@after
-                            val holder = instance ?: return@after
-                            val itemView = runCatching {
-                                FreeCopyBindScheduler.holderItemView(holder)
-                            }.getOrNull() ?: return@after
-                            val commentItem = argOrNull(0)
-                            val rawText = FreeCopyTextExtractor.extractRawCommentText(commentItem)
-                            FreeCopyBindScheduler.scheduleCommentBind(
-                                itemView,
-                                rawText,
-                                true,
-                                rawTrusted = true,
-                                commentItem = commentItem
-                            )
+            if (lowPoint != null) {
+                val lowHolderCls = lowPoint.className
+                val lowHolderMethod = lowPoint.methodName
+                val lowKey = "$lowHolderCls#$lowHolderMethod"
+                if (lowKey !in installedLowHookKeys && classExists(lowHolderCls, loader)) {
+                    commentFamilies.record("low", false)
+                    runCatching {
+                        commentEnv.registrar.first(
+                            "free-copy:comment-low:$lowKey",
+                            lowHolderCls,
+                            lowHolderMethod
+                        ) {
+                            after {
+                                if (!FreeCopyRuntimeConfig.runtimeCommentFreeCopyEnabled) return@after
+                                val holder = instance ?: return@after
+                                val itemView = runCatching {
+                                    FreeCopyBindScheduler.holderItemView(holder)
+                                }.getOrNull() ?: return@after
+                                val commentItem = argOrNull(0)
+                                val rawText = FreeCopyTextExtractor.extractRawCommentText(commentItem)
+                                FreeCopyBindScheduler.scheduleCommentBind(
+                                    itemView,
+                                    rawText,
+                                    true,
+                                    rawTrusted = true,
+                                    commentItem = commentItem
+                                )
+                            }
                         }
+                    }.onSuccess {
+                        installedLowHookKeys += lowKey
+                        freeCopyOk = true
+                        commentFreeCopyBindingVerified.set(true)
+                        commentFamilies.record("low", true)
+                    }.onFailure { t ->
+                        commentEnv.logInfo(
+                            "free_copy_low_skip",
+                            "[BIL] 低版本评论入口不可用，继续尝试高版本 Handler: $t"
+                        )
                     }
-                }.onSuccess {
-                    installedLowHookKeys += lowKey
-                    freeCopyOk = true
-                    commentFreeCopyBindingVerified.set(true)
-                    commentFamilies.record("low", true)
-                }.onFailure { t ->
-                    commentEnv.logInfo(
-                        "free_copy_low_skip",
-                        "[BIL] 低版本评论入口不可用，继续尝试高版本 Handler: $t"
-                    )
                 }
             }
 
