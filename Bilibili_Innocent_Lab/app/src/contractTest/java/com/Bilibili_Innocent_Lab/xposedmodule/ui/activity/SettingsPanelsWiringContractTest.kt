@@ -153,7 +153,7 @@ class SettingsPanelsWiringContractTest {
         assertTrue(returned.before("rendering = false").contains("if (!active || closing || ticket != generation)"))
         assertTrue(save.before("val config = draft.normalized()").contains("if (importing || rendering || !active || closing) return"))
 
-        val commitSuccess = save.after("}.onSuccess {").before("}.onFailure { Toast")
+        val commitSuccess = save.after("}.onSuccess {").before("}.onFailure { activity.toast")
         assertTrue(commitSuccess.before("HostBackgroundImages.cleanup").contains("importedAsset = null"))
         assertTrue(commitSuccess.contains("finally { close() }"))
         assertTrue(bgEditor.contains("private val container = activity.createModalContainer()"))

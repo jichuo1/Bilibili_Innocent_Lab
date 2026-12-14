@@ -42,17 +42,13 @@ class PluginDeveloperStandardsEntryContractTest {
     fun entryCardStaysDirectlyBelowOfficialCatalogContainerAndSurvivesCatalogRefresh() {
         val controller = SourceContract.read("plugin/ui/PluginManagementDialogController.kt")
         val renderLoaded = KotlinSourceScanner.functions(controller, "renderLoadedList").single()
-        val catalogAddIdx = renderLoaded.indexOf("bodyContainer.addView(catalogContainer,")
-        val renderCatalogIdx = renderLoaded.indexOf("renderCatalogSection(")
-        val standardsAddIdx = renderLoaded.indexOf("buildDeveloperStandardsEntryCard(")
-        val styleControlsIdx = renderLoaded.indexOf("host.stylePreparedSkinControls(bodyContainer)")
+        val afterCatalogAdd = renderLoaded.after("bodyContainer.addView(catalogContainer,")
+        val renderCatalogIdx = afterCatalogAdd.indexOf("renderCatalogSection(")
+        val standardsAddIdx = afterCatalogAdd.indexOf("buildDeveloperStandardsEntryCard(")
+        val styleControlsIdx = afterCatalogAdd.indexOf("host.stylePreparedSkinControls(bodyContainer)")
 
         assertTrue(
-            "renderLoadedList must add catalogContainer before rendering it",
-            catalogAddIdx in 0 until renderCatalogIdx
-        )
-        assertTrue(
-            "renderLoadedList must add developer standards entry directly below official catalogContainer",
+            "renderLoadedList must render catalogContainer right after adding it and before adding developer standards entry",
             renderCatalogIdx in 0 until standardsAddIdx
         )
         assertTrue(
