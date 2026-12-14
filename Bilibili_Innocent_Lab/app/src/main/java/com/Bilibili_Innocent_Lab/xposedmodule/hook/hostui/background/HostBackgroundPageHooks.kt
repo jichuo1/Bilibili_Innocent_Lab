@@ -88,19 +88,30 @@ internal object HostBackgroundPageHooks {
         val recycler = KavaMemberLookup.classOrNull(loader, "androidx.recyclerview.widget.RecyclerView") ?: return 0
         val decoration = KavaMemberLookup.classOrNull(loader, "androidx.recyclerview.widget.RecyclerView\$ItemDecoration") ?: return 0
         val comment = KavaMemberLookup.classOrNull(loader, "com.bilibili.app.comment3.data.model.CommentItem") ?: return 0
-        val header = KavaMemberLookup.classOrNull(loader, "com.bilibili.app.comment3.data.model.r")
+        val rawHeader = KavaMemberLookup.classOrNull(loader, "com.bilibili.app.comment3.data.model.r")
         val commentPackage = comment.name.substringBeforeLast('.', "")
         val commentSuper = comment.superclass?.takeIf { it != Any::class.java }
-        // 从内容层字段取得当前版本的装饰器类型，不绑定混淆后的装饰器类名；r 改名时退回同签名结构匹配。
+        // 从内容层字段取得当前版本的装饰器类型，不绑定混淆后的装饰器类名；
+        // 9.06–9.22 中 comment3.data.model.r 已被复用为富文本子类（继承 model.l$a），
+        // 绝非分区标题模型，因此必须核验它与 CommentItem 共享合法列表基类且不属于内部类分支，否则走结构匹配。
         val type = layer.declaredFields.map { it.type }.distinct().singleOrNull { decoration.isAssignableFrom(it) } ?: return 0
         val methods = type.declaredMethods.filter {
             val parameters = it.parameterTypes
             java.lang.reflect.Modifier.isPrivate(it.modifiers) && it.returnType == Void.TYPE && parameters.size == 5 &&
                 parameters[0] == Canvas::class.java && parameters[1] == recycler && parameters[2] == View::class.java &&
-                parameters[3] == parameters[4] && parameters[3].isAssignableFrom(comment) &&
-                (header == null || parameters[4].isAssignableFrom(header))
+                parameters[3] == parameters[4] && parameters[3].isAssignableFrom(comment)
         }
         for (method in methods) {
+            val itemParamType = method.parameterTypes[4]
+            val header = rawHeader?.takeIf { candidate ->
+                val superClass = candidate.superclass
+                !comment.isAssignableFrom(candidate) &&
+                    itemParamType.isAssignableFrom(candidate) &&
+                    candidate.enclosingClass == null &&
+                    (superClass == null || !superClass.name.contains('$')) &&
+                    if (commentSuper != null) commentSuper.isAssignableFrom(candidate)
+                    else superClass == Any::class.java
+            }
             environment.registrar.exact("host_background.comment_section.${method.name}", type, method.name, *method.parameterTypes) {
                 before {
                     val list = argOrNull(1) as? View ?: return@before

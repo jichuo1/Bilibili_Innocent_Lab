@@ -17,9 +17,22 @@ internal class GuestPlaybackHooks(
 ) {
     private data class Playback(val aid: Long, val cid: Long, var last: Long = -1,
         var restored: Boolean = false, var resume: Long? = null)
+    private class CoreHookSetup(
+        val host: PrivacyHostAccess,
+        val resource: Class<*>,
+        val item: Class<*>,
+        val params: Class<*>,
+        val paramsGetAvid: java.lang.reflect.Method?,
+        val paramsGetId: java.lang.reflect.Method?,
+        val stateFor: (Any) -> Playback?
+    )
     private val players = WeakHashMap<Any, Playback>()
     private val main = guardedMainHandler("guest.playback.main")
     private val diagSeen = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val installedCoreNames = java.util.Collections.synchronizedSet(hashSetOf<String>())
+    @Volatile private var coreHookSetup: CoreHookSetup? = null
+    @Volatile var playerCoreInstalled: Boolean = false
+        private set
 
     internal companion object {
         private val ITEM_ID = Regex("""(\d{1,19})\+(\d{1,19})""")
@@ -199,110 +212,20 @@ internal class GuestPlaybackHooks(
             }
             return fresh
         }
+        val setup = CoreHookSetup(host, resource, item, params, paramsGetAvid, paramsGetId, ::stateFor)
+        coreHookSetup = setup
+        val resolvedCore = GuestPlayerCoreAdapter.resolve(host.loader, cachedPlayerCore)
         val coreNames = buildList {
-            GuestPlayerCoreAdapter.resolve(host.loader, cachedPlayerCore)?.name?.let(::add)
+            resolvedCore?.name?.let(::add)
             add(GuestPlayerCoreAdapter.LEGACY_CORE_CLASS)
             add("com.bilibili.ship.theseus.united.player.oldway.playercontainer.TheseusPlayerContainerProvider\$providePlayerContainer\$playerContainer\$1\$1\$1")
         }.distinct()
         for (coreName in coreNames) {
             val core = Lookup.classOrNull(host.loader, coreName) ?: continue
-            val getDurationMethod = Lookup.methodOrNull(core, "getDuration")
-            val getRealPositionMethod = Lookup.methodOrNull(core, "getRealCurrentPosition")
-            val seekToMethod = Lookup.methodOrNull(core, "seekTo", classOf<Int>())
-            for (types in listOf(arrayOf(resource, classOf<Boolean>(), params),
-                arrayOf(item, resource, classOf<Boolean>(), params))) {
-                if (Lookup.methodOrNull(core, "setMediaResource", *types) == null) continue
-                env.registrar.exact("guest.player.bind.$coreName.${types.size}", core, "setMediaResource", *types) {
-                    before {
-                        if (!guest()) return@before
-                        diag(env, "bind-seen")
-                        runCatching {
-                            val player = instance ?: return@before
-                            val p = argOrNull(types.lastIndex) ?: return@before
-                            val aid = ((paramsGetAvid?.invoke(p) ?: host.call(p, "getAvid")) as Number).toLong()
-                            // MediaItemParams.id is the media cid, validated against numeric UGC ids.
-                            val cid = ((paramsGetId?.invoke(p) ?: host.call(p, "getId")) as? String)?.toLongOrNull() ?: return@before
-                            if (aid <= 0 || cid <= 0) return@before
-                            val state = synchronized(players) {
-                                players[player]?.takeIf { it.aid == aid && it.cid == cid }
-                                    ?: Playback(aid, cid).also { players[player] = it }
-                            }
-                            diag(env, "bind-state")
-                            val weak = WeakReference(player)
-                            library.resumePosition(aid, cid) { position ->
-                                weak.get()?.let { current ->
-                                    synchronized(players) {
-                                        if (players[current] === state && !state.restored) state.resume = position
-                                    }
-                                }
-                            }
-                        }.onFailure {
-                            env.logError("guest_player_bind:${it.javaClass.simpleName}",
-                                "[BIL] Guest player bind failed: ${it.javaClass.simpleName}: ${it.message.orEmpty().take(80)}")
-                        }
-                    }
-                }
-                count++
-            }
-            if (Lookup.methodOrNull(core, "getCurrentPosition") != null) {
-                env.registrar.exact("guest.player.progress.$coreName", core, "getCurrentPosition") {
-                    after {
-                        if (!guest() || hasThrowable) return@after
-                        val player = instance ?: return@after
-                        val position = (result as? Int)?.toLong() ?: return@after
-                        diag(env, "progress-seen")
-                        val state = stateFor(player) ?: return@after
-                        diag(env, "progress-with-state")
-                        if (position <= 0) return@after
-                        val duration = ((getDurationMethod?.invoke(player) ?: host.call(player, "getDuration")) as Number).toLong()
-                        if (duration <= 0) return@after
-                        val resume = synchronized(players) {
-                            val target = state.resume
-                            if (!state.restored && target != null) {
-                                state.restored = true
-                                if (position <= 2000 && target > 0 && target < duration) target else null
-                            } else null
-                        }
-                        if (resume != null) {
-                            val weak = WeakReference(player)
-                            main.post {
-                                weak.get()?.let { current ->
-                                    if (synchronized(players) { players[current] === state } && guest()) {
-                                        runCatching {
-                                            if (seekToMethod != null) seekToMethod.invoke(current, resume.toInt())
-                                            else host.call(current, "seekTo", resume.toInt())
-                                        }
-                                    }
-                                }
-                            }
-                            return@after
-                        }
-                        val write = synchronized(players) {
-                            if (state.last == position || state.last >= 0 && kotlin.math.abs(position - state.last) < 1000) false
-                            else { state.last = position; true }
-                        }
-                        if (write) {
-                            diag(env, "progress-write")
-                            library.recordProgress(state.aid, state.cid, position, duration)
-                        }
-                    }
-                }
-                count++
-            }
-            // Flush the final millisecond value before pause/release; hot progress writes are throttled.
-            for (name in listOf("pause", "stop", "onDestroy")) {
-                if (Lookup.methodOrNull(core, name) == null) continue
-                env.registrar.exact("guest.player.flush.$coreName.$name", core, name) {
-                    before {
-                        if (!guest()) return@before
-                        val player = instance ?: return@before
-                        val state = stateFor(player) ?: return@before
-                        val position = ((getRealPositionMethod?.invoke(player) ?: host.call(player, "getRealCurrentPosition")) as Number).toLong()
-                        val duration = ((getDurationMethod?.invoke(player) ?: host.call(player, "getDuration")) as Number).toLong()
-                        if (position > 0 && duration > 0) library.recordProgress(state.aid, state.cid, position, duration)
-                    }
-                }
-                count++
+            val added = installCoreHooks(env, core, setup)
+            count += added
+            if (resolvedCore != null && coreName == resolvedCore.name && added > 0) {
+                playerCoreInstalled = true
             }
         }
 
@@ -376,5 +299,129 @@ internal class GuestPlaybackHooks(
         val sealed = plan.apply()
         env.reportStatus("guest_playback_history", if (seal.legacyState != null) "adapted-legacy" else "adapted-modern")
         return count + sealed
+    }
+
+    /** 后台适配补全 `guestPlayerCore` 后幂等补装核心播放进度钩子，绝不重复注册已挂类。 */
+    fun retryPlayerCore(env: HookEnvironment, cachedCore: String?): Int {
+        if (playerCoreInstalled) return 0
+        val setup = coreHookSetup ?: return 0
+        val core = GuestPlayerCoreAdapter.resolve(setup.host.loader, cachedCore) ?: return 0
+        val added = installCoreHooks(env, core, setup)
+        if (added > 0 || core.name in installedCoreNames) {
+            playerCoreInstalled = true
+        }
+        return added
+    }
+
+    private fun installCoreHooks(env: HookEnvironment, core: Class<*>, setup: CoreHookSetup): Int {
+        val coreName = core.name
+        if (!installedCoreNames.add(coreName)) return 0
+        val host = setup.host
+        val resource = setup.resource
+        val item = setup.item
+        val params = setup.params
+        val paramsGetAvid = setup.paramsGetAvid
+        val paramsGetId = setup.paramsGetId
+        val stateFor = setup.stateFor
+        var count = 0
+        val getDurationMethod = Lookup.methodOrNull(core, "getDuration")
+        val getRealPositionMethod = Lookup.methodOrNull(core, "getRealCurrentPosition")
+        val seekToMethod = Lookup.methodOrNull(core, "seekTo", classOf<Int>())
+        for (types in listOf(arrayOf(resource, classOf<Boolean>(), params),
+            arrayOf(item, resource, classOf<Boolean>(), params))) {
+            if (Lookup.methodOrNull(core, "setMediaResource", *types) == null) continue
+            env.registrar.exact("guest.player.bind.$coreName.${types.size}", core, "setMediaResource", *types) {
+                before {
+                    if (!guest()) return@before
+                    diag(env, "bind-seen")
+                    runCatching {
+                        val player = instance ?: return@before
+                        val p = argOrNull(types.lastIndex) ?: return@before
+                        val aid = ((paramsGetAvid?.invoke(p) ?: host.call(p, "getAvid")) as Number).toLong()
+                        // MediaItemParams.id is the media cid, validated against numeric UGC ids.
+                        val cid = ((paramsGetId?.invoke(p) ?: host.call(p, "getId")) as? String)?.toLongOrNull() ?: return@before
+                        if (aid <= 0 || cid <= 0) return@before
+                        val state = synchronized(players) {
+                            players[player]?.takeIf { it.aid == aid && it.cid == cid }
+                                ?: Playback(aid, cid).also { players[player] = it }
+                        }
+                        diag(env, "bind-state")
+                        val weak = WeakReference(player)
+                        library.resumePosition(aid, cid) { position ->
+                            weak.get()?.let { current ->
+                                synchronized(players) {
+                                    if (players[current] === state && !state.restored) state.resume = position
+                                }
+                            }
+                        }
+                    }.onFailure {
+                        env.logError("guest_player_bind:${it.javaClass.simpleName}",
+                            "[BIL] Guest player bind failed: ${it.javaClass.simpleName}: ${it.message.orEmpty().take(80)}")
+                    }
+                }
+            }
+            count++
+        }
+        if (Lookup.methodOrNull(core, "getCurrentPosition") != null) {
+            env.registrar.exact("guest.player.progress.$coreName", core, "getCurrentPosition") {
+                after {
+                    if (!guest() || hasThrowable) return@after
+                    val player = instance ?: return@after
+                    val position = (result as? Int)?.toLong() ?: return@after
+                    diag(env, "progress-seen")
+                    val state = stateFor(player) ?: return@after
+                    diag(env, "progress-with-state")
+                    if (position <= 0) return@after
+                    val duration = ((getDurationMethod?.invoke(player) ?: host.call(player, "getDuration")) as Number).toLong()
+                    if (duration <= 0) return@after
+                    val resume = synchronized(players) {
+                        val target = state.resume
+                        if (!state.restored && target != null) {
+                            state.restored = true
+                            if (position <= 2000 && target > 0 && target < duration) target else null
+                        } else null
+                    }
+                    if (resume != null) {
+                        val weak = WeakReference(player)
+                        main.post {
+                            weak.get()?.let { current ->
+                                if (synchronized(players) { players[current] === state } && guest()) {
+                                    runCatching {
+                                        if (seekToMethod != null) seekToMethod.invoke(current, resume.toInt())
+                                        else host.call(current, "seekTo", resume.toInt())
+                                    }
+                                }
+                            }
+                        }
+                        return@after
+                    }
+                    val write = synchronized(players) {
+                        if (state.last == position || state.last >= 0 && kotlin.math.abs(position - state.last) < 1000) false
+                        else { state.last = position; true }
+                    }
+                    if (write) {
+                        diag(env, "progress-write")
+                        library.recordProgress(state.aid, state.cid, position, duration)
+                    }
+                }
+            }
+            count++
+        }
+        // Flush the final millisecond value before pause/release; hot progress writes are throttled.
+        for (name in listOf("pause", "stop", "onDestroy")) {
+            if (Lookup.methodOrNull(core, name) == null) continue
+            env.registrar.exact("guest.player.flush.$coreName.$name", core, name) {
+                before {
+                    if (!guest()) return@before
+                    val player = instance ?: return@before
+                    val state = stateFor(player) ?: return@before
+                    val position = ((getRealPositionMethod?.invoke(player) ?: host.call(player, "getRealCurrentPosition")) as Number).toLong()
+                    val duration = ((getDurationMethod?.invoke(player) ?: host.call(player, "getDuration")) as Number).toLong()
+                    if (position > 0 && duration > 0) library.recordProgress(state.aid, state.cid, position, duration)
+                }
+            }
+            count++
+        }
+        return count
     }
 }

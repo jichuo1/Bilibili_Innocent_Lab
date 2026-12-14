@@ -17,7 +17,8 @@ data class SponsorPlayerClasses(val continuation: String, val wrapper: String,
     companion object {
         private fun isAllowedClassName(name: String): Boolean =
             name.length in 1..512 && (
-                (name.startsWith("com.bilibili.ship.theseus.") &&
+                ((name.startsWith("com.bilibili.ship.theseus.") ||
+                    name.startsWith("com.bilibili.ship.theseus2.")) &&
                     name.all { c -> c.isLetterOrDigit() || c in "._$" }) ||
                     PlayerSpeedMenuAdapter.flattenedOwner(name)
                 )
@@ -34,6 +35,7 @@ data class SponsorPlayerClasses(val continuation: String, val wrapper: String,
 internal object SponsorPlayerLocator {
     const val DIAGNOSTIC = "dex.assist.sponsor_player"
     const val FAMILY = "com.bilibili.ship.theseus.keel.player"
+    const val FAMILY_V2 = "com.bilibili.ship.theseus2.keel.player"
     const val CONTAINER_PACKAGE = "com.bilibili.ship.theseus.united.player.oldway.playercontainer"
     const val COROUTINE_ERROR = "call to 'resume' before 'invoke' with coroutine"
     private const val MAX_CANDIDATES = 32

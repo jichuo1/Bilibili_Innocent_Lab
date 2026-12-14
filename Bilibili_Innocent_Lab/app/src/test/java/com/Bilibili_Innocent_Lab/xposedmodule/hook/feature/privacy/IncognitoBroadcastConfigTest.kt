@@ -186,6 +186,22 @@ class IncognitoBroadcastConfigTest {
         assertFalse(FeatureRuntimeStage.ERROR in h.stages)
     }
 
+    fun revocableGateStopsBlockingImmediatelyWhenPreflightFails() {
+        var gate = true
+        val registrar = PlayerPortTestRegistrar()
+        val loader = javaClass.classLoader!!
+        val env = HookEnvironment("tv.danmaku.bili", loader, HookPointRegistry(loader), registrar,
+            { _, _ -> }, { _, _ -> }, { _, _ -> })
+        assertEquals(3, requireNotNull(IncognitoBroadcastConfig(names, enabled = { gate }).prepare(env)).invoke())
+        assertEquals(false, registrar.invoke("incognito.broadcast.kmp", KConfig(), arrayOf("grpc_broadcast_enable", true)) { true })
+        // Preflight failed -> gate disarmed: host broadcast switches immediately return original value.
+        gate = false
+        assertEquals(true, registrar.invoke("incognito.broadcast.kmp", KConfig(), arrayOf("grpc_broadcast_enable", true)) { true })
+        val cfg = DerivedConfig()
+        assertSame(cfg, registrar.invoke("incognito.broadcast.get_cm", RuntimeHelper(cfg)) { cfg })
+        assertFalse(registrar.hooks.containsKey("incognito.broadcast.java.${ConfigImpl::class.java.name}"))
+    }
+
     @org.junit.Test
     fun verifyAllCases() {
         fun runIsolated(block: (IncognitoBroadcastConfigTest) -> Unit) {
@@ -201,5 +217,6 @@ class IncognitoBroadcastConfigTest {
         runIsolated { s -> s.unknownHostStructureRegistersNothing() }
         runIsolated { s -> s.defaultNamesMatchesCreateTunnelVariantsAndObfuscatedStreamFramesAndPrimitiveFf() }
         runIsolated { s -> s.repeatedUnrelatedNativeCallsThrottleStackInspection() }
+        runIsolated { s -> s.revocableGateStopsBlockingImmediatelyWhenPreflightFails() }
     }
 }

@@ -25,18 +25,40 @@ import java.util.WeakHashMap
 /** 视频前景和独立评论面板的语义表面。只取样壁纸，不录制播放器、文字或玻璃自身。 */
 internal class HostDetailSurfaces(panel: ViewGroup, private val owned: MutableMap<View, Drawable>) {
     private enum class Role { HEADER, BODY, DIVIDER, INPUT, OVERLAY }
-    private class Target(val role: Role, var binding: LumenSurfaceBinding? = null, var drawable: Drawable? = null,
-        var overlay: HostDetailOverlay? = null) {
+    private class Target(val role: Role) {
+        // 存于 WeakHashMap<View, Target>：binding、drawable 与 overlay 均弱持有，避免反向钉住 View 键。
+        private var bindingRef: WeakReference<LumenSurfaceBinding>? = null
+        private var drawableRef: WeakReference<Drawable>? = null
+        private var overlayRef: WeakReference<HostDetailOverlay>? = null
         var texts = emptyList<WeakReference<TextView>>()
         val contrast = HostWallpaperText()
-        fun close() { contrast.restore(); overlay?.close() ?: binding?.close(); overlay = null; binding = null }
+
+        var binding: LumenSurfaceBinding?
+            get() = bindingRef?.get()
+            set(value) { bindingRef = value?.let(::WeakReference) }
+
+        var drawable: Drawable?
+            get() = drawableRef?.get()
+            set(value) { drawableRef = value?.let(::WeakReference) }
+
+        var overlay: HostDetailOverlay?
+            get() = overlayRef?.get()
+            set(value) { overlayRef = value?.let(::WeakReference) }
+
+        fun close() {
+            contrast.restore()
+            overlay?.close() ?: binding?.close()
+            overlay = null
+            binding = null
+            drawable = null
+        }
     }
     private val panel = WeakReference(panel)
     private val targets = WeakHashMap<View, Target>()
     private val recyclerTypes = HostRecyclerTypes(maxDepth = 24)
     private var session: LumenSurfaceSession? = null
     private var dark: Boolean? = null
-    private var wallpaper: HostBackgroundDrawable? = null
+    private var wallpaper: WeakReference<HostBackgroundDrawable>? = null
     private var offset = Long.MIN_VALUE
     private var rasterReady = false
     private var width = 0
@@ -141,13 +163,15 @@ internal class HostDetailSurfaces(panel: ViewGroup, private val owned: MutableMa
             if (target.binding?.isBound != true || view.background !== target.drawable) {
                 target.close()
                 if (target.role == Role.OVERLAY) {
-                    target.overlay = HostDetailOverlay(view, active, options(target.role, night), source)
-                    target.binding = target.overlay?.binding
+                    val overlay = HostDetailOverlay(view, active, options(target.role, night), source)
+                    target.overlay = overlay
+                    target.binding = overlay.binding
                 } else target.binding = active.bindSource(view, options(target.role, night),
                     source.takeIf { frosted(target.role) })
                 target.binding?.let(HostMemoryPressureBridge::registerBinding)
-                target.drawable = view.background
-                target.drawable?.let { owned[view] = it }
+                val drawable = view.background
+                target.drawable = drawable
+                drawable?.let { owned[view] = it }
             } else if (themeChanged) {
                 target.overlay?.update(options(target.role, night)) ?: target.binding?.update(options(target.role, night))
             }
@@ -158,9 +182,11 @@ internal class HostDetailSurfaces(panel: ViewGroup, private val owned: MutableMa
         val next = panel.background as? HostBackgroundDrawable
         val nextOffset = next?.scrollOffset ?: 0L
         val ready = next?.isRasterReady == true
-        if (wallpaper !== next || offset != nextOffset || rasterReady != ready || themeChanged ||
+        val wallpaperChanged = wallpaper?.get() !== next
+        if (wallpaperChanged || offset != nextOffset || rasterReady != ready || themeChanged ||
             width != panel.width || height != panel.height) {
-            wallpaper = next; offset = nextOffset; rasterReady = ready
+            if (wallpaperChanged) wallpaper = next?.let(::WeakReference)
+            offset = nextOffset; rasterReady = ready
             width = panel.width; height = panel.height
             active.notifyContentChanged()
         }

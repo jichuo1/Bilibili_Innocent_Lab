@@ -58,7 +58,11 @@ internal object MediaQualityAndPlayerLocator {
         // （含 'quality settings:'）。9210300 与 9210200 同为 dd72 / l212。
         9210100 to ("jg72" to "t612"),
         9210200 to ("dd72" to "l212"),
-        9210300 to ("dd72" to "l212")
+        9210300 to ("dd72" to "l212"),
+        // 9.22.0 双构建远端 MeguvizDexDash 验真：block update 为 *v82#a(Context)BiliUpgradeInfo
+        // （含 'Do sync http request.' 唯一命中）；默认画质 *22#a()I（含 'quality settings:' 唯一命中）。
+        9220200 to ("uv82" to "ed22"),
+        9220300 to ("bv82" to "hc22")
     )
 
     internal val BLOCK_UPDATE_OWNER_CANDIDATES = listOf(

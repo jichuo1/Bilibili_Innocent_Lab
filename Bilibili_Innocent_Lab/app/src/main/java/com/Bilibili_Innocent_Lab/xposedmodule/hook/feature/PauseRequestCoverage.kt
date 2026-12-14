@@ -57,9 +57,9 @@ internal object PauseRequestCoverage {
     /** 逐构建验真的请求入口快速提示；未登记或未命中时继续走同包 16 参结构扫描。 */
     internal fun apiOwnerName(hostVersionCode: Int?): String? = when (hostVersionCode) {
         9180100, 9180200, 9180300 -> AD_API + "a"
-        // 9.20/9.21 构建远端 dexq 验真：请求入口仍是 b#c(16 参)Object（430 指令），
+        // 9.20–9.22 构建远端 dexq / MeguvizDexDash 验真：请求入口仍是 b#c(16 参)Object，
         // AdPausedPageApi 内部类、KViewMoss.playPause 与 KPlayPauseReply.getBar/getData 结构同 9.19。
-        9190200, 9190400, 9200100, 9200200, 9200300, 9210100, 9210200, 9210300 -> AD_API + "b"
+        9190200, 9190400, 9200100, 9200200, 9200300, 9210100, 9210200, 9210300, 9220200, 9220300 -> AD_API + "b"
         else -> null
     }
 

@@ -103,6 +103,10 @@ internal class SponsorPlayerAccess private constructor(
         const val CONTAINER_CLASS = "tv.danmaku.biliplayerv2.PlayerContainer"
         const val CONTAINER_INTERFACE = "tv.danmaku.biliplayerv2.IPlayerContainer"
         private const val FAMILY = "com.bilibili.ship.theseus.keel.player."
+        private const val FAMILY_V2 = "com.bilibili.ship.theseus2.keel.player."
+
+        internal fun isKeelPlayerClass(name: String): Boolean =
+            name.startsWith(FAMILY) || name.startsWith(FAMILY_V2)
 
         internal fun findParamsGetter(playable: Class<*>, paramsClass: Class<*>): Method? =
             Lookup.methods(playable, includeSuperclasses = true, makeAccessible = true) {
@@ -112,7 +116,7 @@ internal class SponsorPlayerAccess private constructor(
         /** 可播条目接口不锁定混淆类名：9.19/9.20 起移至根包，改按无参 GeminiCommonPlayableParams 读取契约唯一判定。 */
         internal fun isPlayableInterface(candidate: Class<*>, paramsClass: Class<*>): Boolean =
             candidate.isInterface &&
-                (candidate.name.startsWith(FAMILY) || PlayerSpeedMenuAdapter.flattenedOwner(candidate.name)) &&
+                (isKeelPlayerClass(candidate.name) || PlayerSpeedMenuAdapter.flattenedOwner(candidate.name)) &&
                 findParamsGetter(candidate, paramsClass) != null
 
         internal fun resolveRunSurface(owner: Class<*>, paramsClass: Class<*>): Triple<Method, Method, Method>? {
@@ -139,7 +143,7 @@ internal class SponsorPlayerAccess private constructor(
 
         internal fun resolveContinuationOwnerField(continuation: Class<*>, paramsClass: Class<*>): Field? =
             Lookup.declaredFields(continuation, true) {
-                !it.isStatic && it.type.name.startsWith(FAMILY) && it.type != continuation
+                !it.isStatic && isKeelPlayerClass(it.type.name) && it.type != continuation
             }.singleOrNull() ?: Lookup.declaredFields(continuation, true) {
                 !it.isStatic && !it.type.isPrimitive && !it.type.isArray && !it.type.isInterface &&
                     it.type != continuation && PlayerSpeedMenuAdapter.flattenedOwner(it.type.name) &&

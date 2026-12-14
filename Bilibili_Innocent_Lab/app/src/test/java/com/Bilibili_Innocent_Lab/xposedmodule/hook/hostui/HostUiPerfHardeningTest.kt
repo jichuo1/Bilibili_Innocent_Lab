@@ -501,6 +501,29 @@ class HostUiPerfHardeningTest {
         assertTrue("host_background.compose_night.kntr" in registrar.hooks)
         assertTrue("host_background.compose_color.kntr" in registrar.hooks)
         assertTrue(registrar.hooks.keys.any { it.startsWith("host_background.comment_section.") })
+
+        // 9.06–9.22 场景：comment3.data.model.r 存在但继承 model.l$a（富文本子类），绝非分区标题；
+        // 必须忽略该冲突类并继续通过结构匹配安装 comment_section 钩子。
+        val collidingLoader = phase5ComposeHostLoader(
+            baseLoader,
+            hideLayoutNode = false,
+            use2ParamFillMaxSize = true,
+            omitRowKt = true,
+            includeKntrTheme = true,
+            includeObfuscatedComment3 = true,
+            includeCollidingCommentModelR = true
+        )
+        val collidingRegistrar = PlayerPortTestRegistrar()
+        val collidingEnv = HookEnvironment(
+            "tv.danmaku.bili", collidingLoader, HookPointRegistry(collidingLoader), collidingRegistrar,
+            { _, _ -> }, { _, _ -> }, { id, msg -> errors += "colliding:$id:$msg" }
+        )
+        val collidingPages = HostBackgroundPages(controller, HostVideoCardHostAccess(collidingLoader)) { errors += "colliding_pages:$it" }
+        assertTrue(HostBackgroundPageHooks.install(collidingEnv, collidingPages) > 0)
+        assertTrue(
+            "colliding comment3.data.model.r (l\$a subclass) must not suppress comment_section hook",
+            collidingRegistrar.hooks.keys.any { it.startsWith("host_background.comment_section.") }
+        )
     }
 
     fun `oem predictive back inset clamping and monet wallpaper gates hold`() {
@@ -605,6 +628,7 @@ internal fun phase5ComposeHostLoader(
     omitRowKt: Boolean = false,
     includeKntrTheme: Boolean = false,
     includeObfuscatedComment3: Boolean = false,
+    includeCollidingCommentModelR: Boolean = false,
     obfuscateDrawScope: Boolean = false,
     provideGetRoot: Boolean = false,
     omitUpdater: Boolean = false
@@ -697,6 +721,11 @@ internal fun phase5ComposeHostLoader(
         templates["com.bilibili.app.comment3.data.model.CommentBase"] = TplCommentBase::class.java
         templates["com.bilibili.app.comment3.data.model.CommentItem"] = TplCommentItem::class.java
         templates["com.bilibili.app.comment3.data.model.obfuscatedR"] = TplObfuscatedSectionHeader::class.java
+        if (includeCollidingCommentModelR) {
+            templates["com.bilibili.app.comment3.data.model.l"] = TplCommentRichContainer::class.java
+            templates["com.bilibili.app.comment3.data.model.l\$a"] = TplCommentRichContainer.RichElement::class.java
+            templates["com.bilibili.app.comment3.data.model.r"] = TplCollidingRichModelR::class.java
+        }
         templates["o.SectionDecor"] = TplCommentDecoration::class.java
     }
 
@@ -709,7 +738,7 @@ internal fun phase5ComposeHostLoader(
         if (omitUpdater) add("androidx.compose.runtime.Updater")
         if (obfuscateDrawScope) add("androidx.compose.ui.node.LayoutNodeDrawScope")
         if (omitRowKt) add("androidx.compose.foundation.layout.RowKt")
-        if (includeObfuscatedComment3) add("com.bilibili.app.comment3.data.model.r")
+        if (includeObfuscatedComment3 && !includeCollidingCommentModelR) add("com.bilibili.app.comment3.data.model.r")
         if (includeKntrTheme) {
             add("com.bilibili.compose.theme.BiliThemeKt")
             add("com.bilibili.compose.theme.BiliColors")
@@ -948,6 +977,10 @@ internal class TplCommentDetailLayer(@JvmField val decor: TplCommentDecoration? 
 internal open class TplCommentBase
 internal class TplCommentItem : TplCommentBase()
 internal class TplObfuscatedSectionHeader : TplCommentBase()
+internal open class TplCommentRichContainer {
+    open class RichElement
+}
+internal class TplCollidingRichModelR : TplCommentRichContainer.RichElement()
 internal class TplCommentDecoration : TplItemDecoration() {
     @Suppress("unused")
     private fun drawSection(c: Canvas, rv: TplDummy, child: View, a: TplCommentBase, b: TplCommentBase) = Unit

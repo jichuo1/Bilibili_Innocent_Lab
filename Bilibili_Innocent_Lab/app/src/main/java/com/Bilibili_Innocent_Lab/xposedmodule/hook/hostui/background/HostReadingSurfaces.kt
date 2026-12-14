@@ -23,10 +23,23 @@ import kotlin.math.roundToInt
 internal class HostReadingSurfaces(root: ViewGroup, private val owned: MutableMap<View, Drawable>) : AutoCloseable {
     private enum class Role { READING, GROUP, MINE }
     private class Target(val role: Role) {
-        var binding: LumenSurfaceBinding? = null
-        var drawable: Drawable? = null
+        // 存于 WeakHashMap<View, Target>：binding、drawable 与 mine 均弱持有，避免通过 View 回调/overlay 形成 Value→Key 环。
+        private var bindingRef: WeakReference<LumenSurfaceBinding>? = null
+        private var drawableRef: WeakReference<Drawable>? = null
+        private var mineRef: WeakReference<HostMineReadingCard>? = null
         var spacing: Spacing? = null
-        var mine: HostMineReadingCard? = null
+
+        var binding: LumenSurfaceBinding?
+            get() = bindingRef?.get()
+            set(value) { bindingRef = value?.let(::WeakReference) }
+
+        var drawable: Drawable?
+            get() = drawableRef?.get()
+            set(value) { drawableRef = value?.let(::WeakReference) }
+
+        var mine: HostMineReadingCard?
+            get() = mineRef?.get()
+            set(value) { mineRef = value?.let(::WeakReference) }
     }
 
     private class Style(night: Boolean) {
@@ -153,8 +166,9 @@ internal class HostReadingSurfaces(root: ViewGroup, private val owned: MutableMa
             if (binding !== target.binding) {
                 target.binding = binding
                 HostMemoryPressureBridge.registerBinding(binding)
-                target.drawable = view.background
-                target.drawable?.let { owned[view] = it }
+                val drawable = view.background
+                target.drawable = drawable
+                drawable?.let { owned[view] = it }
             }
         }
     }
@@ -163,8 +177,12 @@ internal class HostReadingSurfaces(root: ViewGroup, private val owned: MutableMa
         val target = targets.remove(view) ?: return
         if (owned[view] === target.drawable) owned.remove(view)
         target.binding?.close()
+        target.binding = null
+        target.drawable = null
         target.mine?.close()
+        target.mine = null
         target.spacing?.restore()
+        target.spacing = null
     }
 
     override fun close() {

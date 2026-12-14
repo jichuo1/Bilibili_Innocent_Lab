@@ -72,9 +72,13 @@ class VipAutoClaimContractTest {
         val installer = SourceContract.read("hook/feature/VipAutoClaimFeatureInstaller.kt")
         assertTrue(installer.contains("if (config.incognitoEnabled)"))
         assertTrue(installer.contains("FeatureRuntimeStage.ADAPTED"))
+        assertTrue(installer.contains("private val application: Application? = null"))
+        assertTrue(installer.contains("coordinator.start(application ?: appContext as? Application)"))
 
         val hookEntry = SourceContract.read("hook/HookEntry.kt")
         assertTrue(hookEntry.contains("VipAutoClaimFeatureInstaller("))
+        assertTrue(hookEntry.contains("application = hostApplicationRef.get()"))
+        assertTrue(hookEntry.contains("authorizeAndInstall(args.firstOrNull() as? Context, hostApp)"))
         assertTrue(hookEntry.contains("RemoteHookConfigContract.KEY_VIP_CUSTOM_ACCESS_KEY"))
         assertTrue(hookEntry.contains("FeaturePreferences.VIP_AUTO_CLAIM_EXPERIENCE"))
         assertTrue(hookEntry.contains("FeaturePreferences.VIP_AUTO_CLAIM_BCOIN"))

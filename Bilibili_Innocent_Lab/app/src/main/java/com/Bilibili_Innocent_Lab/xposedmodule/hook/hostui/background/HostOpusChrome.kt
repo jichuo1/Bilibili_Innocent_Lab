@@ -49,12 +49,13 @@ internal class HostOpusChrome private constructor(root: ViewGroup, guide: View, 
         clipChildren = true
         clipToPadding = true
     })
-    private val bindings = WeakHashMap<View, LumenSurfaceBinding>()
+    // 弱持有 binding，避免 WeakHashMap<View, ...> 通过 binding 反向钉住栏位 View。
+    private val bindings = WeakHashMap<View, WeakReference<LumenSurfaceBinding>>()
     private val stickyTitleIds = IntArray(stickyTitleNames.size) { Int.MIN_VALUE }
     private val stickyTitleViews = Array<WeakReference<View>?>(stickyTitleNames.size) { null }
     private var session: LumenSurfaceSession? = null
     private var dark: Boolean? = null
-    private var wallpaper: Drawable? = null
+    private var wallpaper: WeakReference<Drawable>? = null
     private var samplingState = Long.MIN_VALUE
     private val statusBarState = StatusBarAppearanceState()
     private var statusBarDecor: WeakReference<View>? = null
@@ -98,8 +99,8 @@ internal class HostOpusChrome private constructor(root: ViewGroup, guide: View, 
         fun surface(view: View?, header: Boolean = false) {
             view ?: return
             val binding = if (header) session.ensureSource(view, style.header, source) else session.ensure(view, style.bottom)
-            if (binding !== bindings[view]) {
-                bindings[view] = binding
+            if (binding !== bindings[view]?.get()) {
+                bindings[view] = WeakReference(binding)
                 HostMemoryPressureBridge.registerBinding(binding)
                 view.background?.let { owned[view] = it }
             }
@@ -124,11 +125,13 @@ internal class HostOpusChrome private constructor(root: ViewGroup, guide: View, 
             }
         }
         if (sticky) surface(top, header = true)
-        else top?.let { bindings.remove(it)?.close(); owned.remove(it) }
+        else top?.let { bindings.remove(it)?.get()?.close(); owned.remove(it) }
         val background = root.background
         val state = (background as? HostBackgroundDrawable)?.samplingState ?: 0L
-        if (wallpaper !== background || samplingState != state || changed) {
-            wallpaper = background; samplingState = state
+        val wallpaperChanged = wallpaper?.get() !== background
+        if (wallpaperChanged || samplingState != state || changed) {
+            if (wallpaperChanged) wallpaper = background?.let(::WeakReference)
+            samplingState = state
             session.notifyContentChanged()
         }
         // 图文封面在状态栏以下，系统文字应按壁纸深浅显示，不跟随封面按钮的白色。
@@ -170,6 +173,9 @@ internal class HostOpusChrome private constructor(root: ViewGroup, guide: View, 
     override fun close() {
         restoreStatusBarAppearance()
         session?.close(); session = null
+        wallpaper = null
+        samplingState = Long.MIN_VALUE
+        dark = null
         for (view in bindings.keys) owned.remove(view)
         bindings.clear()
         val root = root.get() ?: return

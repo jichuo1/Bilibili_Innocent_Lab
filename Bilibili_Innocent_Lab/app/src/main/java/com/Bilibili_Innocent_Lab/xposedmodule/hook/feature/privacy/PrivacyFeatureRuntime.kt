@@ -1,6 +1,7 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.privacy
 
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.VersionAdapter
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.GuestPlayerCoreAdapter
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.KmpGrpcWireAdapter
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.PrivacyChannelAdapter
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.classOf
@@ -27,6 +28,9 @@ internal class PrivacyFeatureRuntime(
     private val adaptedRetryConsumed = AtomicBoolean(false)
     private val incognitoInstalled = AtomicBoolean(false)
     private val guestInstalled = AtomicBoolean(false)
+    private val broadcastGate = AtomicBoolean(false)
+    private val broadcastHooksRegistered = AtomicBoolean(false)
+    @Volatile private var broadcastInstalledCount = 0
 
     @Volatile private var incognitoRetryPending = false
     @Volatile private var guestRetryPending = false
@@ -48,14 +52,40 @@ internal class PrivacyFeatureRuntime(
         } else {
             val session = IncognitoSession()
             // Broadcast switches may be cached while the remaining host surfaces are resolved.
-            // Install the protective disable first, before any preflight can initialize them.
-            val broadcastPrepare = runCatching { IncognitoBroadcastConfig().prepare(env) }.getOrNull()
-            val broadcast = broadcastPrepare?.let { runCatching { it.invoke() }.getOrNull() } ?: run {
-                env.reportRuntimeEvidence("incognito_privacy", FeatureRuntimeStage.ERROR)
-                runCatching { env.reportStatus("incognito_broadcast_policy", "unavailable") }
-                0
+            // Install the protective disable first behind a revocable gate; if preflight fails,
+            // immediately disarm the gate so a skipped host build never loses broadcast permanently.
+            val broadcastMissing: Boolean
+            val broadcast: Int
+            if (broadcastHooksRegistered.get()) {
+                broadcastGate.set(true)
+                broadcastMissing = false
+                broadcast = broadcastInstalledCount
+            } else {
+                val broadcastPrepare = runCatching {
+                    IncognitoBroadcastConfig(enabled = { broadcastGate.get() }).prepare(env)
+                }.getOrNull()
+                if (broadcastPrepare != null) {
+                    broadcastGate.set(true)
+                    val installedBroadcast = runCatching { broadcastPrepare.invoke() }.getOrNull()
+                    if (installedBroadcast != null) {
+                        broadcastHooksRegistered.set(true)
+                        broadcastInstalledCount = installedBroadcast
+                        broadcast = installedBroadcast
+                        broadcastMissing = false
+                    } else {
+                        broadcastGate.set(false)
+                        env.reportRuntimeEvidence("incognito_privacy", FeatureRuntimeStage.ERROR)
+                        runCatching { env.reportStatus("incognito_broadcast_policy", "unavailable") }
+                        broadcast = 0
+                        broadcastMissing = IncognitoBroadcastConfig.hasBroadcastSurface(env.classLoader)
+                    }
+                } else {
+                    env.reportRuntimeEvidence("incognito_privacy", FeatureRuntimeStage.ERROR)
+                    runCatching { env.reportStatus("incognito_broadcast_policy", "unavailable") }
+                    broadcast = 0
+                    broadcastMissing = IncognitoBroadcastConfig.hasBroadcastSurface(env.classLoader)
+                }
             }
-            val broadcastMissing = broadcastPrepare == null && IncognitoBroadcastConfig.hasBroadcastSurface(env.classLoader)
             // Keep reads sealed until every account/identity adapter has installed. An optional
             // host API disappearing must not leave an authenticated network path open.
             val ready = AtomicBoolean(false)
@@ -75,6 +105,7 @@ internal class PrivacyFeatureRuntime(
                 allowGuestLocalRead = guestIgnetReadAllowed
             ) { ready.get() }.prepare(env)
             if (broadcastMissing || networkApply == null || accountApply == null || kmpPrepared == null || ignetApply == null) {
+                broadcastGate.set(false)
                 incognitoRetryPending = !adaptedRetryConsumed.get() && (kmpPrepared == null || ignetApply == null || accountApply == null)
                 env.reportRuntimeEvidence("incognito_privacy", FeatureRuntimeStage.ADAPTED)
                 env.reportStatus("incognito_privacy_status",
@@ -185,7 +216,9 @@ internal class PrivacyFeatureRuntime(
                 KmpGrpcWireAdapter.applicable(host.loader)
             val ignetNeedsDeferredAttach = !adaptedRetryConsumed.get() && !ignetResponses.writeHookInstalled &&
                 privacyIgnetRef.get() == null
-            if (kmpNeedsDeferredAttach || ignetNeedsDeferredAttach) {
+            val playerCoreNeedsDeferredAttach = !adaptedRetryConsumed.get() && !playbackHooks.playerCoreInstalled &&
+                guestPlayerCoreRef.get() == null && GuestPlayerCoreAdapter.applicable(host.loader)
+            if (kmpNeedsDeferredAttach || ignetNeedsDeferredAttach || playerCoreNeedsDeferredAttach) {
                 deferredGuestHost = host
                 deferredGuestCheck = guest
                 deferredGuestPlayback = playbackHooks
@@ -294,6 +327,10 @@ internal class PrivacyFeatureRuntime(
         val ignetPoint = privacyIgnetRef.get()
         if (ignetResponses != null && !ignetResponses.writeHookInstalled && ignetPoint != null) {
             runCatching { ignetResponses.retryWithCached(environment, ignetPoint) }
+        }
+        val coreClass = guestPlayerCoreRef.get()
+        if (!playbackHooks.playerCoreInstalled && coreClass != null) {
+            runCatching { playbackHooks.retryPlayerCore(environment, coreClass) }
         }
     }
 

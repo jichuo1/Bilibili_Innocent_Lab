@@ -213,6 +213,24 @@ class VersionAdapterCandidatesTest {
             VersionAdapter.locateDefaultVideoQuality(cross921, hostVersionCode = 9210300)?.defaultQualityMethod?.className
         )
 
+        // 922 verified media owners resolve per build and never leak across builds
+        val builds922 = mapOf(
+            9220200 to ("uv82" to "ed22"),
+            9220300 to ("bv82" to "hc22")
+        )
+        builds922.forEach { (version, owners) ->
+            val loader = HostLoader(
+                WrongNetwork::class.java,
+                WrongQuality::class.java,
+                mapOf(owners.first to Network::class.java, owners.second to Quality::class.java)
+            )
+            assertEquals(Network::class.java.name, VersionAdapter.locateBlockUpdate(loader, version)?.className)
+            assertEquals(
+                Quality::class.java.name,
+                VersionAdapter.locateDefaultVideoQuality(loader, hostVersionCode = version)?.defaultQualityMethod?.className
+            )
+        }
+
         // verified owner failure is reported missing not not applicable
         val plan = AdaptPlan(1L, setOf(PointFamily.BLOCK_UPDATE, PointFamily.PLAYER_QUALITY), emptySet())
         val located = VersionAdapterTest().result().copy(blockUpdate = null, playerQuality = null)
@@ -223,7 +241,11 @@ class VersionAdapterCandidatesTest {
             9210200 to VerifiedOnlyLoader(mapOf("dd72" to WrongNetwork::class.java, "l212" to WrongQuality::class.java)),
             9210200 to VerifiedOnlyLoader(emptyMap()),
             9210300 to VerifiedOnlyLoader(mapOf("dd72" to WrongNetwork::class.java, "l212" to WrongQuality::class.java)),
-            9210300 to VerifiedOnlyLoader(emptyMap())
+            9210300 to VerifiedOnlyLoader(emptyMap()),
+            9220200 to VerifiedOnlyLoader(mapOf("uv82" to WrongNetwork::class.java, "ed22" to WrongQuality::class.java)),
+            9220200 to VerifiedOnlyLoader(emptyMap()),
+            9220300 to VerifiedOnlyLoader(mapOf("bv82" to WrongNetwork::class.java, "hc22" to WrongQuality::class.java)),
+            9220300 to VerifiedOnlyLoader(emptyMap())
         )
         for ((versionCode, loader) in cases) {
             val withVersion = VersionAdapter.buildDiagnostics(loader, plan, null, located, "", versionCode)

@@ -613,6 +613,95 @@ class VipAutoClaimCoordinatorTest {
     }
 
     @Test
+    fun `transient failures allow bounded foreground retry after backoff while terminal states stay silent`() {
+        var now = Instant.parse("2026-12-14T04:00:00Z").toEpochMilli()
+        val storage = InMemoryClaimStorage()
+        var loggedIn = false
+        val credentials = object : VipHostCredentialAccess {
+            override val canReadCurrentAccount: Boolean = true
+            override val canReadLocalCookies: Boolean = true
+            override val canSignSsoQuery: Boolean = true
+            override fun readCurrentAccount(context: Context?, authorized: Boolean, nowMs: Long): HostCurrentAccountResult =
+                if (!loggedIn) HostCurrentAccountResult.NotLoggedIn
+                else HostCurrentAccountResult.Ready(
+                    accessKey = "99998888777766665555444433332222",
+                    localCookies = VipAutoClaimPolicy.WebSessionCookies("s_ok", "c_ok")
+                )
+
+            override fun signSsoQuery(accessKey: String, nowMs: Long): String = "access_key=$accessKey&sign=fake"
+        }
+        val transport = FakeTransport(
+            vipStatusSequence = ArrayDeque(
+                listOf(
+                    VipAutoClaimPolicy.VipStatusResult.Error("-500"),
+                    VipAutoClaimPolicy.VipStatusResult.Ok(
+                        VipAutoClaimPolicy.VipStatusSnapshot(isLogin = true, vipStatus = 1, vipType = 2)
+                    )
+                )
+            ),
+            privilegeResult = VipAutoClaimPolicy.PrivilegeMyResult.Ok(
+                VipAutoClaimPolicy.PrivilegeSnapshot(
+                    isVipActive = true,
+                    vipType = 2,
+                    bcoinState = VipAutoClaimPolicy.PRIVILEGE_STATE_CLAIMED,
+                    bcoinPeriodEndMs = now + 5 * 86_400_000L,
+                    experienceState = VipAutoClaimPolicy.PRIVILEGE_STATE_CLAIMABLE
+                )
+            )
+        )
+        val executor = RecordingScheduledExecutor()
+        val toasts = mutableListOf<String>()
+        val coordinator = VipAutoClaimCoordinator(
+            context = null,
+            config = VipAutoClaimConfig(
+                experienceEnabled = true,
+                bcoinEnabled = true,
+                accessKeyAuthorized = true,
+                customAccessKey = ""
+            ),
+            credentials = credentials,
+            transport = transport,
+            storage = storage,
+            clock = { now },
+            executorFactory = { executor },
+            toastNotifier = { toasts += it },
+            toastStringsProvider = { VipAutoClaimToastStrings.resolve(null, "zh-CN") }
+        )
+
+        // 1. NotLoggedIn sets bounded backoff and allows foreground retry after backoff elapses.
+        assertEquals("not_logged_in", coordinator.runOnce())
+        now += 60_000L
+        coordinator.onForegroundActivityResumed()
+        assertTrue("must not retry before MIN_RETRY_INTERVAL_MS", executor.scheduledDelays.isEmpty())
+
+        loggedIn = true
+        now += VipAutoClaimPolicy.MIN_RETRY_INTERVAL_MS
+        coordinator.onForegroundActivityResumed()
+        assertEquals(1, executor.scheduledDelays.size)
+        executor.runLast() // hits VipStatusResult.Error(-500) -> bounded backoff
+        assertEquals(1, transport.vipStatusCalls)
+        assertTrue(toasts.isEmpty())
+
+        // 2. Network/server error during nav check enforces MIN_RETRY_INTERVAL_MS before next foreground retry.
+        now += 60_000L
+        coordinator.onForegroundActivityResumed()
+        assertEquals(1, executor.scheduledDelays.size)
+
+        now += VipAutoClaimPolicy.MIN_RETRY_INTERVAL_MS
+        coordinator.onForegroundActivityResumed()
+        assertEquals(2, executor.scheduledDelays.size)
+        executor.runLast() // succeeds and claims experience
+        assertEquals(2, transport.vipStatusCalls)
+        assertEquals(1, transport.expCalls)
+        assertEquals(listOf("已自动领取大会员经验"), toasts)
+
+        // 3. Once satisfied for the current period, foreground resumes stay silent.
+        now += 60 * 60_000L
+        coordinator.onForegroundActivityResumed()
+        assertEquals(2, executor.scheduledDelays.size)
+    }
+
+    @Test
     fun `host credential reader resolves BiliAccounts and LibBili and enforces authorization gate`() {
         val reader = VipHostCredentialReader.resolve(BiliAccounts::class.java.classLoader!!)
         assertTrue(reader.canReadCurrentAccount)

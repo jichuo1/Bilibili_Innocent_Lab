@@ -233,6 +233,7 @@ class SponsorAdapterAndAccessTest {
         for ((ownerName, playableName) in listOf(
             "com.bilibili.ship.theseus.keel.player.b" to "spq2",
             "com.bilibili.ship.theseus.keel.player.b" to "bpq2",
+            "com.bilibili.ship.theseus2.keel.player.b" to "com.bilibili.ship.theseus2.keel.player.m",
             "k0" to "q9z0"
         )) {
             val l = loaderWithRelocatedNames(ownerName, playableName)

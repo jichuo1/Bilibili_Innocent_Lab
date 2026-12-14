@@ -17,6 +17,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.runtime.replytopology.ReplyTopolog
 import com.Bilibili_Innocent_Lab.xposedmodule.testsupport.TestRenamingClassLoader
 import java.lang.reflect.Proxy
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -617,6 +618,14 @@ class ReplyTopologyComposeActionBarTest {
     @Test
     fun `locator resolves 9230300 vn60 mapper directly and compose fallback installs when legacy mapper is absent`() {
         assertEquals(
+            CommentTopologyLocator.VerifiedCommentReplyMapper("mc60", "B", "zfw"),
+            CommentTopologyLocator.VERIFIED_COMMENT_REPLY_MAPPERS[9220200]
+        )
+        assertEquals(
+            CommentTopologyLocator.VerifiedCommentReplyMapper("vb60", "B", "hfw"),
+            CommentTopologyLocator.VERIFIED_COMMENT_REPLY_MAPPERS[9220300]
+        )
+        assertEquals(
             CommentTopologyLocator.VerifiedCommentReplyMapper("vn60", "B", "rmw"),
             CommentTopologyLocator.VERIFIED_COMMENT_REPLY_MAPPERS[9230300]
         )
@@ -658,6 +667,27 @@ class ReplyTopologyComposeActionBarTest {
         assertTrue((fallbackResult as FeatureInstallResult.Installed).hookCount >= 5)
         assertTrue(installer.requiresAdaptationRetry)
         assertTrue("reply.topology.compose.actionbar.emit" in recorder.hooks)
+
+        // Compose-only install (installedOnce == false) must still execute retryComposeInstallIfNeeded
+        // when background adapt finishes without legacy commentTopology but with compose/wire points.
+        assertTrue(installer.requiresComposeAdaptationRetry)
+        val composeOnlyAdapt = VersionAdapter.AdaptResult(
+            biliVersionCode = 9240100, ts = 1L, commentLow = null, commentHigh = null, mineEntry = null,
+            pause = VersionAdapter.PausePoints(emptyList(), null, null, null),
+            banner = null, homeTopBar = null, mineVip = null, blockUpdate = null, dynamicTabs = null,
+            fullNumbers = null, playerPortrait = null, playerInteractiveOverlays = null, pgcAutoActivityPopup = null,
+            playerStatusBar = null, homeRecommendFeed = null, videoRelate = null, homeTabs = null,
+            homeComponents = null, mineComponents = null, mineAccountMine = null, storyFeed = null, bottomBar = null,
+            playerQuality = null, teenagersMode = null, commentPurify = null, commentFilter = null,
+            commentTopology = null, commentSection = null, splashAds = null,
+            hostFingerprint = "fp", protocolFingerprint = "proto", diagnostics = emptyList(),
+            kmpGrpcWireEngine = VersionAdapter.HookPoint("kmp.Engine", "invoke", emptyList())
+        )
+        assertTrue(installer.prepareAdaptedRetry(composeOnlyAdapt))
+        assertFalse(installer.requiresAdaptationRetry)
+        assertTrue(installer.requiresComposeAdaptationRetry)
+        installer.retryComposeInstallIfNeeded(environment)
+        assertFalse("retryComposeInstallIfNeeded must run even when installedOnce is false", installer.requiresComposeAdaptationRetry)
     }
 
     @Test

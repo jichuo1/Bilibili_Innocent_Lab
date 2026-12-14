@@ -33,7 +33,9 @@ internal class HostBackgroundPages(
     private val host: HostVideoCardHostAccess,
     private val onError: (Throwable) -> Unit
 ) {
-    private val pages = WeakHashMap<ViewGroup, Page>()
+    // 弱持有 Page：活跃页面由 root.addOnAttachStateChangeListener(page) 强持有；
+    // 避免 Page 内部 session/Context 反向强引 root 导致未 detach 的 ViewGroup/Activity 永久泄漏。
+    private val pages = WeakHashMap<ViewGroup, WeakReference<Page>>()
     private val detailBackgrounds: MutableMap<View, Drawable> = WeakDrawableMap()
     private val recyclerTypes = HostRecyclerTypes(excludeViewPager2 = true, maxDepth = 24)
     private val materialFills = BoundedClassCache.forReflection<Pair<java.lang.reflect.Method, java.lang.reflect.Method>>(
@@ -44,7 +46,7 @@ internal class HostBackgroundPages(
     val requiresNight: Boolean get() = background.requiresNight
 
     fun dispose() {
-        pages.values.toList().forEach(Page::dispose)
+        pages.values.mapNotNull { it.get() }.forEach(Page::dispose)
         pages.clear()
         detailBackgrounds.clear()
         materialFills.close()
@@ -64,16 +66,16 @@ internal class HostBackgroundPages(
             if (parent === root) {
                 // 通用窗口不能吞掉首页/Compose/动态的专用处理；独立评论弹层保留页面边界。
                 if (kind == HostBackgroundPagePolicy.Kind.NATIVE || kind != HostBackgroundPagePolicy.Kind.COMMENT && kinds[child] == HostBackgroundPagePolicy.Kind.COMMENT) continue
-                pages.remove(child)?.dispose()
+                pages.remove(child)?.get()?.dispose()
                 kinds.remove(child)
                 background.release(child)
             }
         }
-        pages.remove(root)?.dispose()
+        pages.remove(root)?.get()?.dispose()
         kinds[root] = kind
         val page = Page(root, kind, window)
-        pages[root] = page
-        for (existing in pages.values) existing.invalidate()
+        pages[root] = WeakReference(page)
+        for (existing in pages.values) existing.get()?.invalidate()
         root.addOnAttachStateChangeListener(page)
         if (root.isAttachedToWindow) page.start()
     }
@@ -97,7 +99,7 @@ internal class HostBackgroundPages(
     fun scroll(list: ViewGroup, dy: Int): Boolean {
         var node: View? = list
         while (node != null) {
-            val page = pages[node]
+            val page = pages[node]?.get()
             if (page != null) return page.scroll(list, dy)
             node = node.parent as? View
         }
@@ -107,10 +109,11 @@ internal class HostBackgroundPages(
     private fun updateDetailWallpaper(panel: ViewGroup) {
         // 图文评论位于正文之后，继承正文已经滚过的距离；视频左右标签则各自从零开始。
         val opus = kinds[panel] == HostBackgroundPagePolicy.Kind.OPUS
-        val baseOffset = if (opus) pages[panel]?.wallpaperOffset(includeHidden = true) ?: 0L else 0L
+        val baseOffset = if (opus) pages[panel]?.get()?.wallpaperOffset(includeHidden = true) ?: 0L else 0L
         var weightedOffset = 0.0
         var visibleWidth = 0L
-        for ((root, page) in pages) {
+        for ((root, pageRef) in pages) {
+            val page = pageRef.get() ?: continue
             if (sharedWallpaperOwner(root) !== panel || !root.isShown || !root.getGlobalVisibleRect(visiblePageBounds)) continue
             val offset = page.wallpaperOffset() ?: continue
             val width = visiblePageBounds.width()
@@ -223,7 +226,7 @@ internal class HostBackgroundPages(
             stop()
             root.get()?.let {
                 it.removeOnAttachStateChangeListener(this)
-                if (pages[it] === this) {
+                if (pages[it]?.get() === this) {
                     pages.remove(it)
                     kinds.remove(it)
                 }

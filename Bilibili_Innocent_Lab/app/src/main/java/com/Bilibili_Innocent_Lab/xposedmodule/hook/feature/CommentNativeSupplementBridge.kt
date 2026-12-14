@@ -109,10 +109,14 @@ internal class CommentNativeSupplementBridge(
                 if (hooked) installed++
             }
             if (installed > 0) runCatching {
-                // 最近的宿主声明层同时覆盖直接 setText 和 setSpannableText 的虚调用。
-                // 只有宿主没有覆盖成员时才用平台兜底，避免整 App 文本更新都经过本回调。
+                // 最近的宿主声明层（通常是 RichTextView）同时覆盖直接 setText 和 setSpannableText 的虚调用。
+                // 严禁退化到平台 android.widget.TextView.setText，避免整 App 所有 TextView 文本更新都经过本回调。
                 val setter = KavaMemberLookup.inheritedMethodOrNull(bodyClass, "setText",
                     classOf<CharSequence>(), classOf<TextView.BufferType>())
+                    ?.takeIf {
+                        it.declaringClass != classOf<TextView>() &&
+                            !it.declaringClass.name.startsWith("android.widget.")
+                    }
                     ?: error("missing-image-text-setter")
                 environment.registrar.exact("free.copy.image.text", setter.declaringClass, setter.name,
                     *setter.parameterTypes) {

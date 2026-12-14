@@ -618,11 +618,18 @@ internal class CommentPurifyFeatureInstaller(
         return shouldBlockQuickReply(isReply, position)
     }
 
+    private fun resolveHostKotlinUnit(loader: ClassLoader?): Any? =
+        loader?.let { KavaMemberLookup.classOrNull(it, "kotlin.Unit") }
+            ?.let { unitClass -> KavaMemberLookup.fieldOrNull(unitClass, "INSTANCE") }
+            ?.takeIf { it.isStatic }
+            ?.let { field -> runCatching { field.get(null) }.getOrNull() }
+
     private fun registerQuickReplyMethods(
         environment: HookEnvironment,
         quickReplyPoints: List<VersionAdapter.HookPoint>
     ): Int {
         var added = 0
+        val hostUnit = resolveHostKotlinUnit(environment.classLoader)
         quickReplyPoints.forEachIndexed { index, point ->
             val key = "${point.className}#${point.methodName}#${point.paramClassNames.orEmpty().joinToString(",")}"
             if (key in installedQuickReplyKeys) return@forEachIndexed
@@ -637,7 +644,7 @@ internal class CommentPurifyFeatureInstaller(
                         val intent = args.firstOrNull() ?: return@before
                         environment.reportRuntimeEvidence("comments_quick_reply_blocked", FeatureRuntimeStage.OBSERVED)
                         if (shouldBlockQuickReply(intent)) {
-                            result = Unit
+                            result = hostUnit ?: Unit
                             environment.reportRuntimeEvidence("comments_quick_reply_blocked", FeatureRuntimeStage.APPLIED)
                         }
                     }

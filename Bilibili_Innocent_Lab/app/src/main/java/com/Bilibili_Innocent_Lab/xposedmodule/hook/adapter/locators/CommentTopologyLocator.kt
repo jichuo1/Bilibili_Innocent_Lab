@@ -55,6 +55,8 @@ internal object CommentTopologyLocator {
         9210100 to VerifiedCommentReplyMapper("ot50", "B", "y1w"),
         9210200 to VerifiedCommentReplyMapper("kt50", "B", "b4w"),
         9210300 to VerifiedCommentReplyMapper("kt50", "B", "b4w"),
+        9220200 to VerifiedCommentReplyMapper("mc60", "B", "zfw"),
+        9220300 to VerifiedCommentReplyMapper("vb60", "B", "hfw"),
         9230300 to VerifiedCommentReplyMapper("vn60", "B", "rmw")
     )
 

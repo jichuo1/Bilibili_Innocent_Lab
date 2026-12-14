@@ -123,14 +123,16 @@ class PlayerSpeedHooksAndSessionsTest {
     object CalcOwnerE { @JvmStatic fun e(playable: CalcPlayable, pace: Float?): Float = 3f }
     object CalcOwnerA { @JvmStatic fun a(playable: CalcPlayable, pace: Float?): Float = 3f }
     object CalcOwnerD { @JvmStatic fun d(playable: CalcPlayable, pace: Float?): Float = 3f }
+    object CalcOwnerJ { @JvmStatic fun j(playable: CalcPlayable, pace: Float?): Float = 3f }
+    object CalcOwnerSingleA { @JvmStatic fun a(playable: CalcPlayable): Float = 3f }
     class CalcOwnerNonStatic { fun i(playable: CalcPlayable, pace: Float?): Float = 3f }
     class CalcPlayableClass
 
     private class CalcLoader(private val owner: Class<*>, private val playable: Class<*>) :
         ClassLoader(PlayerSpeedHooksAndSessionsTest::class.java.classLoader) {
         override fun loadClass(name: String, resolve: Boolean): Class<*> = when (name) {
-            "tyg1", "h7h1", "jy0", "rv71", "n9h", "jpj", "UC0.a" -> owner
-            "mmq2", "apq2", "rpq2", "gcg2", "rbq2", "q7q2",
+            "tyg1", "h7h1", "jy0", "rv71", "n9h", "jpj", "UC0.a", "SC0.a", "fwj0", "i3i1" -> owner
+            "mmq2", "apq2", "rpq2", "gcg2", "rbq2", "q7q2", "y1s2", "t2s2",
             "com.bilibili.ship.theseus2.keel.player.m", "com.bilibili.ship.theseus2.keel.player.n" -> playable
             else -> super.loadClass(name, resolve)
         }
@@ -373,7 +375,23 @@ class PlayerSpeedHooksAndSessionsTest {
                 Triple(9200300, CalcOwnerE::class.java, "e"),
                 Triple(9210100, CalcOwnerA::class.java, "a"),
                 Triple(9210200, CalcOwnerD::class.java, "d"),
-                Triple(9210300, CalcOwnerD::class.java, "d")
+                Triple(9210300, CalcOwnerD::class.java, "d"),
+                Triple(9220200, CalcOwnerJ::class.java, "j"),
+                Triple(9220300, CalcOwnerA::class.java, "a")
+            )
+            val calc917 = PlayerSpeedLocator.theseus2LongPressCalculator(
+                CalcLoader(CalcOwnerSingleA::class.java, CalcPlayable::class.java),
+                9170300
+            )
+            assertNotNull("9170300 1-arg calculator should resolve", calc917)
+            assertEquals("a", calc917!!.name)
+            assertEquals(1, calc917.parameterCount)
+            assertNull(
+                "918+ must still reject 1-arg calculator",
+                PlayerSpeedLocator.theseus2LongPressCalculator(
+                    CalcLoader(CalcOwnerSingleA::class.java, CalcPlayable::class.java),
+                    9180300
+                )
             )
             for ((version, owner, methodName) in builds) {
                 val buildLoader = CalcLoader(owner, CalcPlayable::class.java)

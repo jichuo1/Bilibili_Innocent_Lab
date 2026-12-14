@@ -57,6 +57,7 @@ internal class VipAutoClaimCoordinator(
     @Volatile private var lastObservedDay: String = ""
     @Volatile private var lastObservedMonth: String = ""
     @Volatile private var pendingWatchRetry: Boolean = false
+    @Volatile private var hasPendingTransientRetry: Boolean = false
 
     fun start(application: Application? = context?.applicationContext as? Application) {
         if (!config.anyEnabled) return
@@ -88,7 +89,7 @@ internal class VipAutoClaimCoordinator(
         if (now < nextForegroundCheckAtMs) return
         val dayChanged = lastObservedDay.isNotEmpty() && VipAutoClaimPolicy.beijingDayKey(now) != lastObservedDay
         val monthChanged = lastObservedMonth.isNotEmpty() && VipAutoClaimPolicy.beijingMonthKey(now) != lastObservedMonth
-        if (!pendingWatchRetry && !dayChanged && !monthChanged) return
+        if (!pendingWatchRetry && !hasPendingTransientRetry && !dayChanged && !monthChanged) return
         nextForegroundCheckAtMs = now + VipAutoClaimPolicy.MIN_RETRY_INTERVAL_MS
         scheduleRun(VipAutoClaimPolicy.RESUME_TRIGGER_DELAY_MS)
     }
@@ -127,6 +128,7 @@ internal class VipAutoClaimCoordinator(
                 val reason = if (config.incognitoEnabled) "incognito_blocked" else "unauthorized"
                 onStatus(VipAutoClaimFeatureInstaller.CREDENTIAL_STATUS, reason)
                 pendingWatchRetry = false
+                hasPendingTransientRetry = false
                 nextForegroundCheckAtMs = VipAutoClaimPolicy.nextBeijingMidnightMs(now)
                 return reason
             }
@@ -139,6 +141,8 @@ internal class VipAutoClaimCoordinator(
                     accessKey = VipAutoClaimPolicy.sanitizeCustomAccessKey(config.customAccessKey)
                     if (accessKey.isEmpty()) {
                         onStatus(VipAutoClaimFeatureInstaller.CREDENTIAL_STATUS, "invalid_custom_key")
+                        pendingWatchRetry = false
+                        hasPendingTransientRetry = false
                         return "invalid_custom_key"
                     }
                     bucket = VipAutoClaimPolicy.accountBucket("custom", accessKey)
@@ -156,12 +160,15 @@ internal class VipAutoClaimCoordinator(
 
                         HostCurrentAccountResult.NotAuthorized -> {
                             onStatus(VipAutoClaimFeatureInstaller.CREDENTIAL_STATUS, "unauthorized")
+                            pendingWatchRetry = false
+                            hasPendingTransientRetry = false
                             return "unauthorized"
                         }
 
                         HostCurrentAccountResult.NotLoggedIn -> {
                             onStatus(VipAutoClaimFeatureInstaller.CREDENTIAL_STATUS, "not_logged_in")
                             pendingWatchRetry = false
+                            hasPendingTransientRetry = true
                             nextForegroundCheckAtMs = now + VipAutoClaimPolicy.MIN_RETRY_INTERVAL_MS
                             return "not_logged_in"
                         }
@@ -169,6 +176,7 @@ internal class VipAutoClaimCoordinator(
                         HostCurrentAccountResult.Expired -> {
                             onStatus(VipAutoClaimFeatureInstaller.CREDENTIAL_STATUS, "expired")
                             pendingWatchRetry = false
+                            hasPendingTransientRetry = true
                             nextForegroundCheckAtMs = now + VipAutoClaimPolicy.AUTH_FAILURE_BACKOFF_MS
                             return "expired"
                         }
@@ -176,6 +184,7 @@ internal class VipAutoClaimCoordinator(
                         HostCurrentAccountResult.Unavailable -> {
                             onStatus(VipAutoClaimFeatureInstaller.CREDENTIAL_STATUS, "account_unavailable")
                             pendingWatchRetry = false
+                            hasPendingTransientRetry = true
                             nextForegroundCheckAtMs = now + VipAutoClaimPolicy.NON_VIP_BACKOFF_MS
                             return "account_unavailable"
                         }
@@ -196,6 +205,7 @@ internal class VipAutoClaimCoordinator(
                 when (skip) {
                     VipAutoClaimPolicy.SkipReason.ALREADY_SATISFIED -> {
                         pendingWatchRetry = false
+                        hasPendingTransientRetry = false
                         reportObservedForEnabled()
                         onStatus(VipAutoClaimFeatureInstaller.RUN_STATUS, "already_satisfied")
                         nextForegroundCheckAtMs = VipAutoClaimPolicy.nextPeriodBoundaryMs(
@@ -208,6 +218,7 @@ internal class VipAutoClaimCoordinator(
 
                     VipAutoClaimPolicy.SkipReason.NON_VIP_TODAY -> {
                         pendingWatchRetry = false
+                        hasPendingTransientRetry = false
                         reportObservedForEnabled()
                         onStatus(VipAutoClaimFeatureInstaller.RUN_STATUS, "not_vip_today")
                         nextForegroundCheckAtMs = maxOf(
@@ -219,15 +230,25 @@ internal class VipAutoClaimCoordinator(
 
                     VipAutoClaimPolicy.SkipReason.DAILY_CAP_REACHED -> {
                         pendingWatchRetry = false
+                        hasPendingTransientRetry = false
                         nextForegroundCheckAtMs = VipAutoClaimPolicy.nextBeijingMidnightMs(now)
                         return "daily_cap_reached"
                     }
 
                     VipAutoClaimPolicy.SkipReason.COOLDOWN -> {
+                        val nextDue = VipAutoClaimPolicy.nextDueTimestampMs(
+                            existing,
+                            config.experienceEnabled,
+                            config.bcoinEnabled,
+                            now
+                        )
                         nextForegroundCheckAtMs = maxOf(
-                            VipAutoClaimPolicy.nextDueTimestampMs(existing, config.experienceEnabled, config.bcoinEnabled, now),
+                            nextDue,
                             now + VipAutoClaimPolicy.MIN_RETRY_INTERVAL_MS
                         )
+                        if (!pendingWatchRetry && nextDue < VipAutoClaimPolicy.nextBeijingMidnightMs(now)) {
+                            hasPendingTransientRetry = true
+                        }
                         return "cooldown"
                     }
                 }
@@ -247,6 +268,7 @@ internal class VipAutoClaimCoordinator(
                         updated = updated.copy(globalBackoffUntilMs = now + VipAutoClaimPolicy.AUTH_FAILURE_BACKOFF_MS, updatedAtMs = now)
                         storage.write(bucket, updated)
                         pendingWatchRetry = false
+                        hasPendingTransientRetry = true
                         nextForegroundCheckAtMs = updated.globalBackoffUntilMs
                         onStatus(VipAutoClaimFeatureInstaller.RUN_STATUS, "sso_auth_failed")
                         reportErrorForEnabled()
@@ -257,15 +279,20 @@ internal class VipAutoClaimCoordinator(
                         updated = updated.copy(globalBackoffUntilMs = now + VipAutoClaimPolicy.RATE_LIMIT_BACKOFF_MS, updatedAtMs = now)
                         storage.write(bucket, updated)
                         pendingWatchRetry = false
+                        hasPendingTransientRetry = true
                         nextForegroundCheckAtMs = updated.globalBackoffUntilMs
                         onStatus(VipAutoClaimFeatureInstaller.RUN_STATUS, "rate_limited")
                         return "rate_limited"
                     }
 
                     is VipSsoExchangeResult.Error -> {
-                        nextForegroundCheckAtMs = updated.globalBackoffUntilMs
+                        val backoffUntil = maxOf(updated.globalBackoffUntilMs, now + VipAutoClaimPolicy.MIN_RETRY_INTERVAL_MS)
+                        updated = updated.copy(globalBackoffUntilMs = backoffUntil, updatedAtMs = now)
+                        storage.write(bucket, updated)
+                        nextForegroundCheckAtMs = backoffUntil
                         onStatus(VipAutoClaimFeatureInstaller.RUN_STATUS, "sso_${sso.reason}")
                         pendingWatchRetry = false
+                        hasPendingTransientRetry = true
                         return "sso_${sso.reason}"
                     }
                 }
@@ -287,6 +314,7 @@ internal class VipAutoClaimCoordinator(
                         updated = updated.copy(globalBackoffUntilMs = now + VipAutoClaimPolicy.AUTH_FAILURE_BACKOFF_MS, updatedAtMs = now)
                         storage.write(bucket, updated)
                         pendingWatchRetry = false
+                        hasPendingTransientRetry = true
                         nextForegroundCheckAtMs = updated.globalBackoffUntilMs
                         onStatus(VipAutoClaimFeatureInstaller.RUN_STATUS, "auth_failed")
                         reportErrorForEnabled()
@@ -297,14 +325,19 @@ internal class VipAutoClaimCoordinator(
                         updated = updated.copy(globalBackoffUntilMs = now + VipAutoClaimPolicy.RATE_LIMIT_BACKOFF_MS, updatedAtMs = now)
                         storage.write(bucket, updated)
                         pendingWatchRetry = false
+                        hasPendingTransientRetry = true
                         nextForegroundCheckAtMs = updated.globalBackoffUntilMs
                         onStatus(VipAutoClaimFeatureInstaller.RUN_STATUS, "rate_limited")
                         return "rate_limited"
                     }
 
                     is VipSsoExchangeResult.Error -> {
+                        val backoffUntil = maxOf(updated.globalBackoffUntilMs, now + VipAutoClaimPolicy.MIN_RETRY_INTERVAL_MS)
+                        updated = updated.copy(globalBackoffUntilMs = backoffUntil, updatedAtMs = now)
+                        storage.write(bucket, updated)
                         pendingWatchRetry = false
-                        nextForegroundCheckAtMs = updated.globalBackoffUntilMs
+                        hasPendingTransientRetry = true
+                        nextForegroundCheckAtMs = backoffUntil
                         onStatus(VipAutoClaimFeatureInstaller.RUN_STATUS, "sso_${refreshed.reason}")
                         return "sso_${refreshed.reason}"
                     }
@@ -317,6 +350,7 @@ internal class VipAutoClaimCoordinator(
                     updated = updated.copy(globalBackoffUntilMs = now + VipAutoClaimPolicy.AUTH_FAILURE_BACKOFF_MS, updatedAtMs = now)
                     storage.write(bucket, updated)
                     pendingWatchRetry = false
+                    hasPendingTransientRetry = true
                     nextForegroundCheckAtMs = updated.globalBackoffUntilMs
                     onStatus(VipAutoClaimFeatureInstaller.RUN_STATUS, "auth_failed")
                     reportErrorForEnabled()
@@ -327,14 +361,19 @@ internal class VipAutoClaimCoordinator(
                     updated = updated.copy(globalBackoffUntilMs = now + VipAutoClaimPolicy.RATE_LIMIT_BACKOFF_MS, updatedAtMs = now)
                     storage.write(bucket, updated)
                     pendingWatchRetry = false
+                    hasPendingTransientRetry = true
                     nextForegroundCheckAtMs = updated.globalBackoffUntilMs
                     onStatus(VipAutoClaimFeatureInstaller.RUN_STATUS, "rate_limited")
                     return "rate_limited"
                 }
 
                 is VipAutoClaimPolicy.VipStatusResult.Error -> {
+                    val backoffUntil = maxOf(updated.globalBackoffUntilMs, now + VipAutoClaimPolicy.MIN_RETRY_INTERVAL_MS)
+                    updated = updated.copy(globalBackoffUntilMs = backoffUntil, updatedAtMs = now)
+                    storage.write(bucket, updated)
                     pendingWatchRetry = false
-                    nextForegroundCheckAtMs = updated.globalBackoffUntilMs
+                    hasPendingTransientRetry = true
+                    nextForegroundCheckAtMs = backoffUntil
                     onStatus(VipAutoClaimFeatureInstaller.RUN_STATUS, "vip_check_${res.code}")
                     return "vip_check_${res.code}"
                 }
@@ -344,6 +383,7 @@ internal class VipAutoClaimCoordinator(
                 updated = updated.copy(nonVipCheckedDay = today, updatedAtMs = now)
                 storage.write(bucket, updated)
                 pendingWatchRetry = false
+                hasPendingTransientRetry = false
                 nextForegroundCheckAtMs = maxOf(
                     updated.globalBackoffUntilMs,
                     VipAutoClaimPolicy.nextBeijingMidnightMs(now)
@@ -369,6 +409,7 @@ internal class VipAutoClaimCoordinator(
                         updated = updated.copy(globalBackoffUntilMs = now + VipAutoClaimPolicy.AUTH_FAILURE_BACKOFF_MS, updatedAtMs = now)
                         storage.write(bucket, updated)
                         pendingWatchRetry = false
+                        hasPendingTransientRetry = true
                         nextForegroundCheckAtMs = updated.globalBackoffUntilMs
                         onStatus(VipAutoClaimFeatureInstaller.RUN_STATUS, "auth_failed")
                         reportErrorForEnabled()
@@ -379,14 +420,19 @@ internal class VipAutoClaimCoordinator(
                         updated = updated.copy(globalBackoffUntilMs = now + VipAutoClaimPolicy.RATE_LIMIT_BACKOFF_MS, updatedAtMs = now)
                         storage.write(bucket, updated)
                         pendingWatchRetry = false
+                        hasPendingTransientRetry = true
                         nextForegroundCheckAtMs = updated.globalBackoffUntilMs
                         onStatus(VipAutoClaimFeatureInstaller.RUN_STATUS, "rate_limited")
                         return "rate_limited"
                     }
 
                     is VipSsoExchangeResult.Error -> {
+                        val backoffUntil = maxOf(updated.globalBackoffUntilMs, now + VipAutoClaimPolicy.MIN_RETRY_INTERVAL_MS)
+                        updated = updated.copy(globalBackoffUntilMs = backoffUntil, updatedAtMs = now)
+                        storage.write(bucket, updated)
                         pendingWatchRetry = false
-                        nextForegroundCheckAtMs = updated.globalBackoffUntilMs
+                        hasPendingTransientRetry = true
+                        nextForegroundCheckAtMs = backoffUntil
                         onStatus(VipAutoClaimFeatureInstaller.RUN_STATUS, "sso_${refreshed.reason}")
                         return "sso_${refreshed.reason}"
                     }
@@ -399,6 +445,7 @@ internal class VipAutoClaimCoordinator(
                     updated = updated.copy(globalBackoffUntilMs = now + VipAutoClaimPolicy.AUTH_FAILURE_BACKOFF_MS, updatedAtMs = now)
                     storage.write(bucket, updated)
                     pendingWatchRetry = false
+                    hasPendingTransientRetry = true
                     nextForegroundCheckAtMs = updated.globalBackoffUntilMs
                     onStatus(VipAutoClaimFeatureInstaller.RUN_STATUS, "auth_failed")
                     reportErrorForEnabled()
@@ -409,14 +456,19 @@ internal class VipAutoClaimCoordinator(
                     updated = updated.copy(globalBackoffUntilMs = now + VipAutoClaimPolicy.RATE_LIMIT_BACKOFF_MS, updatedAtMs = now)
                     storage.write(bucket, updated)
                     pendingWatchRetry = false
+                    hasPendingTransientRetry = true
                     nextForegroundCheckAtMs = updated.globalBackoffUntilMs
                     onStatus(VipAutoClaimFeatureInstaller.RUN_STATUS, "rate_limited")
                     return "rate_limited"
                 }
 
                 is VipAutoClaimPolicy.PrivilegeMyResult.Error -> {
+                    val backoffUntil = maxOf(updated.globalBackoffUntilMs, now + VipAutoClaimPolicy.MIN_RETRY_INTERVAL_MS)
+                    updated = updated.copy(globalBackoffUntilMs = backoffUntil, updatedAtMs = now)
+                    storage.write(bucket, updated)
                     pendingWatchRetry = false
-                    nextForegroundCheckAtMs = updated.globalBackoffUntilMs
+                    hasPendingTransientRetry = true
+                    nextForegroundCheckAtMs = backoffUntil
                     onStatus(VipAutoClaimFeatureInstaller.RUN_STATUS, "query_${res.code}")
                     return "query_${res.code}"
                 }
@@ -428,6 +480,7 @@ internal class VipAutoClaimCoordinator(
                 updated = updated.copy(nonVipCheckedDay = today, updatedAtMs = now)
                 storage.write(bucket, updated)
                 pendingWatchRetry = false
+                hasPendingTransientRetry = false
                 nextForegroundCheckAtMs = maxOf(
                     updated.globalBackoffUntilMs,
                     VipAutoClaimPolicy.nextBeijingMidnightMs(now)
@@ -440,6 +493,7 @@ internal class VipAutoClaimCoordinator(
             var bcoinNextAllowed = updated.bcoinNextAllowedAtMs
             var expNextAllowed = updated.expNextAllowedAtMs
             var needRetryAfterWatch = false
+            var needTransientRetry = false
             var claimedExperienceNow = false
             var claimedBcoinNow = false
             val outcomes = mutableListOf<String>()
@@ -491,11 +545,13 @@ internal class VipAutoClaimCoordinator(
 
                                 VipAutoClaimPolicy.ClaimActionResult.RateLimited -> {
                                     globalBackoff = maxOf(globalBackoff, now + VipAutoClaimPolicy.RATE_LIMIT_BACKOFF_MS)
+                                    needTransientRetry = true
                                     outcomes += "bcoin:rate_limited"
                                 }
 
                                 VipAutoClaimPolicy.ClaimActionResult.AuthFailed -> {
                                     globalBackoff = maxOf(globalBackoff, now + VipAutoClaimPolicy.AUTH_FAILURE_BACKOFF_MS)
+                                    needTransientRetry = true
                                     onStage(VipAutoClaimFeatureInstaller.CAPABILITY_BCOIN, FeatureRuntimeStage.ERROR)
                                     outcomes += "bcoin:auth_failed"
                                 }
@@ -507,6 +563,7 @@ internal class VipAutoClaimCoordinator(
 
                                 is VipAutoClaimPolicy.ClaimActionResult.NetworkError -> {
                                     bcoinNextAllowed = maxOf(bcoinNextAllowed, now + VipAutoClaimPolicy.MIN_RETRY_INTERVAL_MS)
+                                    needTransientRetry = true
                                     outcomes += "bcoin:${bcoinRes.reason}"
                                 }
                             }
@@ -562,11 +619,13 @@ internal class VipAutoClaimCoordinator(
 
                                 VipAutoClaimPolicy.ClaimActionResult.RateLimited -> {
                                     globalBackoff = maxOf(globalBackoff, now + VipAutoClaimPolicy.RATE_LIMIT_BACKOFF_MS)
+                                    needTransientRetry = true
                                     outcomes += "exp:rate_limited"
                                 }
 
                                 VipAutoClaimPolicy.ClaimActionResult.AuthFailed -> {
                                     globalBackoff = maxOf(globalBackoff, now + VipAutoClaimPolicy.AUTH_FAILURE_BACKOFF_MS)
+                                    needTransientRetry = true
                                     onStage(VipAutoClaimFeatureInstaller.CAPABILITY_EXPERIENCE, FeatureRuntimeStage.ERROR)
                                     outcomes += "exp:auth_failed"
                                 }
@@ -579,6 +638,7 @@ internal class VipAutoClaimCoordinator(
 
                                 is VipAutoClaimPolicy.ClaimActionResult.NetworkError -> {
                                     expNextAllowed = maxOf(expNextAllowed, now + VipAutoClaimPolicy.MIN_RETRY_INTERVAL_MS)
+                                    needTransientRetry = true
                                     outcomes += "exp:${expRes.reason}"
                                 }
                             }
@@ -595,12 +655,14 @@ internal class VipAutoClaimCoordinator(
                 storage.write(bucket, updated)
             }
 
-            pendingWatchRetry = needRetryAfterWatch && !VipAutoClaimPolicy.isSatisfiedForCurrentPeriod(
+            val satisfiedNow = VipAutoClaimPolicy.isSatisfiedForCurrentPeriod(
                 record = updated,
                 wantExperience = config.experienceEnabled,
                 wantBcoin = config.bcoinEnabled,
                 nowMs = now
             )
+            pendingWatchRetry = needRetryAfterWatch && !satisfiedNow
+            hasPendingTransientRetry = needTransientRetry && !satisfiedNow
             nextForegroundCheckAtMs = VipAutoClaimPolicy.nextDueTimestampMs(
                 record = updated,
                 wantExperience = config.experienceEnabled,

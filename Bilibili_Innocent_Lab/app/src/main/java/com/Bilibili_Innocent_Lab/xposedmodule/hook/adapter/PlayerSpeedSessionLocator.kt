@@ -39,6 +39,10 @@ internal object PlayerSpeedSessionLocator {
     const val ITEM = "tv.danmaku.videoplayer.coreV2.MediaItem"
     const val WRAPPER = "com.bilibili.ship.theseus.united.player.oldway.playercontainer.TheseusPlayerContainerProvider\$providePlayerContainer\$playerContainer\$1\$1\$1"
     private const val KEEL_PACKAGE = "com.bilibili.ship.theseus.keel.player."
+    private const val KEEL_PACKAGE_V2 = "com.bilibili.ship.theseus2.keel.player."
+
+    private fun isKeelPackage(name: String): Boolean =
+        name.startsWith(KEEL_PACKAGE) || name.startsWith(KEEL_PACKAGE_V2)
     private const val CONTINUATION = "kotlin.coroutines.Continuation"
     private const val CONTINUATION_IMPL = "kotlin.coroutines.jvm.internal.ContinuationImpl"
 
@@ -69,7 +73,7 @@ internal object PlayerSpeedSessionLocator {
         val params = Lookup.classOrNull(loader, PARAMS) ?: return null
         val manager = Lookup.classOrNull(loader, PlayerSpeedLocator.SPEED_MANAGER) ?: return null
         val owner = Lookup.declaredFields(continuation, true) {
-            !it.isStatic && it.type.name.startsWith(KEEL_PACKAGE) &&
+            !it.isStatic && isKeelPackage(it.type.name) &&
                 it.type != continuation
         }.singleOrNull()?.type ?: return null
         modern(owner, params, manager, Lookup.classOrNull(loader, WRAPPER))
@@ -145,7 +149,7 @@ internal object PlayerSpeedSessionLocator {
             // the same keel owner in the core wrapper before considering that relocated interface.
             val relocated = wrapper != null && continuation.name == CONTINUATION_IMPL &&
                 PlayerSpeedMenuAdapter.flattenedOwner(playable.name)
-            if (!playable.name.startsWith(KEEL_PACKAGE) && !relocated) return@mapNotNull null
+            if (!isKeelPackage(playable.name) && !relocated) return@mapNotNull null
             val active = methods.singleOrNull {
                 !it.isStatic && !it.isAbstract && !it.isBridge && it.parameterCount == 0 && it.returnType == playable
             } ?: return@mapNotNull null

@@ -258,6 +258,8 @@ internal object PlayerSpeedLocator {
     /** Exact APK builds where the start port passes this single result to both playback and UI. */
     fun theseus2LongPressCalculator(loader: ClassLoader, hostVersionCode: Int): Method? {
         val (ownerName, methodName, playableName) = when (hostVersionCode) {
+            // 9.17.0 远端 MeguvizDexDash 验真：计算器为单参静态方法 SC0.a#a(theseus2.keel.player.m)F。
+            9170300 -> Triple("SC0.a", "a", "com.bilibili.ship.theseus2.keel.player.m")
             // 9.18 计算器类是包 UC0 下的 a（二进制名 UC0.a，dexq LUC0/a;->a(playable,Float)F），
             // 类名含点本身合法；9.19 起混淆改为根包短名（rv71）。owner 与 method 始终分开登记。
             9180100, 9180300 -> Triple("UC0.a", "a", "com.bilibili.ship.theseus2.keel.player.m")
@@ -273,16 +275,32 @@ internal object PlayerSpeedLocator {
             // 不变，计算器重打包为 n9h#a(rbq2,Float)F 与 jpj#d(q7q2,Float)F（getScriptPace 唯一命中；9210300 同 9210200）。
             9210100 -> Triple("n9h", "a", "rbq2")
             9210200, 9210300 -> Triple("jpj", "d", "q7q2")
+            // 9.22.0 双构建远端 MeguvizDexDash 验真：getScriptPace 唯一命中 fwj0#j(y1s2,Float)F / i3i1#a(t2s2,Float)F。
+            9220200 -> Triple("fwj0", "j", "y1s2")
+            9220300 -> Triple("i3i1", "a", "t2s2")
             else -> return null
         }
-        return theseus2LongPressCalculator(loader, ownerName, methodName, playableName)
+        return theseus2LongPressCalculator(
+            loader,
+            ownerName,
+            methodName,
+            playableName,
+            allowSingleArg = hostVersionCode == 9170300
+        )
     }
 
-    internal fun theseus2LongPressCalculator(loader: ClassLoader, ownerName: String, methodName: String,
-                                             playableName: String): Method? {
+    internal fun theseus2LongPressCalculator(
+        loader: ClassLoader,
+        ownerName: String,
+        methodName: String,
+        playableName: String,
+        allowSingleArg: Boolean = false
+    ): Method? {
         val owner = KavaMemberLookup.classOrNull(loader, ownerName) ?: return null
         val playable = KavaMemberLookup.classOrNull(loader, playableName)?.takeIf { it.isInterface } ?: return null
-        return KavaMemberLookup.methodOrNull(owner, methodName, playable, Float::class.javaObjectType)?.takeIf {
+        val candidate = KavaMemberLookup.methodOrNull(owner, methodName, playable, Float::class.javaObjectType)
+            ?: if (allowSingleArg) KavaMemberLookup.methodOrNull(owner, methodName, playable) else null
+        return candidate?.takeIf {
             it.declaringClass === owner && it.isStatic && Modifier.isFinal(it.modifiers) &&
                 !it.isSynthetic && !it.isBridge && it.returnType == classOf<Float>()
         }

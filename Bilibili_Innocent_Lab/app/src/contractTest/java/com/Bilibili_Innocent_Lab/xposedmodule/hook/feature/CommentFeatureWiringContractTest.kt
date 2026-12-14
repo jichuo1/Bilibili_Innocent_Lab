@@ -267,8 +267,16 @@ class CommentFeatureWiringContractTest {
         assertTrue(menu.contains("if (!acceptsClick(current, menu, menuCanBeDismissed = true)) return@run"))
         assertTrue(menu.contains("takeIf { acceptsClick(current, it) }"))
 
+        val purifyFull = SourceContract.read("hook/feature/CommentPurifyFeatureInstaller.kt")
+        val quickReplyFn = purifyFull.after("private fun registerQuickReplyMethods(").before("private fun installKotlinChannel(")
+        assertTrue(
+            "CommentPurify quick-reply emit intercept must resolve host kotlin.Unit.INSTANCE",
+            quickReplyFn.contains("resolveHostKotlinUnit(environment.classLoader)") &&
+                quickReplyFn.contains("result = hostUnit ?: Unit")
+        )
         assertTrue(bridge.after("fun install(environment").before("val loader").contains("if (!enabled()) return emptyMap()"))
         assertTrue(bridge.contains("setter.declaringClass"))
+        assertTrue(bridge.contains("it.declaringClass != classOf<TextView>()"))
         assertFalse(bridge.contains("free.copy.image.spannable"))
         val installComment = HookEntrySource.function("installCommentFreeCopyHooks", HookEntrySource.freeCopyScopeFiles())
             .before("val isInitialAttempt =")

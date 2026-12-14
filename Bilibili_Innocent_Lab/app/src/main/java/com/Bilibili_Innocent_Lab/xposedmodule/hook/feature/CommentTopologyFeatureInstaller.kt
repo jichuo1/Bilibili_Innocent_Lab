@@ -179,6 +179,7 @@ internal class CommentTopologyFeatureInstaller(
 
     private val adaptedRetryConsumed = AtomicBoolean(false)
     private val installedOnce = AtomicBoolean(false)
+    private val composeInstalledOnce = AtomicBoolean(false)
     private val registeredBindKeys = hashSetOf<String>()
     private val registeredMapperKeys = hashSetOf<String>()
 
@@ -271,7 +272,8 @@ internal class CommentTopologyFeatureInstaller(
             return FeatureInstallResult.Skipped("non-main-process")
         }
         val adapted = pointsRef.get()
-        if (adapted == null) {
+        val host = adapted?.let { ReplyTopologyHostAccess.resolve(environment, it) }
+        if (adapted == null || host == null) {
             val loader = environment.classLoader
             val composeFallbackPoints = loader?.takeIf {
                 KavaMemberLookup.hasClass(it, COMPOSE_COMMENT_MODEL)
@@ -279,19 +281,21 @@ internal class CommentTopologyFeatureInstaller(
             val composeFallbackHost = composeFallbackPoints?.let {
                 ReplyTopologyHostAccess.resolveForCompose(environment, it)
             }
+            val missingReason = if (adapted == null) "missing-adapter-point" else "missing-host-access"
             if (composeFallbackHost == null) {
-                requiresAdaptationRetry = !adaptedRetryConsumed.get()
-                return missing(environment, "missing-adapter-point")
+                requiresAdaptationRetry = adapted == null && !adaptedRetryConsumed.get()
+                return missing(environment, missingReason)
             }
             val coordinator = coordinatorRef
                 ?: lazy(LazyThreadSafetyMode.SYNCHRONIZED) { ReplyTopologyCoordinator(composeFallbackHost, environment) }
             val compose = installComposeTopology(environment, composeFallbackHost, coordinator)
             if (compose.hooks == 0) {
-                requiresAdaptationRetry = !adaptedRetryConsumed.get()
-                return missing(environment, "missing-adapter-point")
+                requiresAdaptationRetry = adapted == null && !adaptedRetryConsumed.get()
+                return missing(environment, missingReason)
             }
             // 旧版原生映射器尚未完成适配，保留重试机会；但 Compose 操作栏与菜单已立即生效。
-            requiresAdaptationRetry = !adaptedRetryConsumed.get()
+            composeInstalledOnce.set(true)
+            requiresAdaptationRetry = adapted == null && !adaptedRetryConsumed.get()
             lastBaseComplete = false
             lastInstalledCount = compose.hooks
             environment.reportStatus(CHANNEL_STATUS, "partial")
@@ -308,8 +312,6 @@ internal class CommentTopologyFeatureInstaller(
             ).also { lastInstallResult = it }
         }
         requiresAdaptationRetry = false
-        val host = ReplyTopologyHostAccess.resolve(environment, adapted)
-            ?: return missing(environment, "missing-host-access")
 
         val coordinator = coordinatorRef
             ?: lazy(LazyThreadSafetyMode.SYNCHRONIZED) { ReplyTopologyCoordinator(host, environment) }
@@ -555,7 +557,9 @@ internal class CommentTopologyFeatureInstaller(
 
     @Synchronized
     fun retryComposeInstallIfNeeded(environment: HookEnvironment) {
-        if (!installedOnce.get() || !requiresComposeAdaptationRetry || !enabled || environment.processName != TARGET_PACKAGE) {
+        if ((!installedOnce.get() && !composeInstalledOnce.get() && resolvedHostRef == null) ||
+            !requiresComposeAdaptationRetry || !enabled || environment.processName != TARGET_PACKAGE
+        ) {
             return
         }
         requiresComposeAdaptationRetry = false

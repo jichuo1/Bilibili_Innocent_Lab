@@ -14,7 +14,8 @@ import java.util.concurrent.atomic.AtomicLong
 /** Use the host's own disabled-stream path, which reports unsupported instead of queuing requests. */
 internal class IncognitoBroadcastConfig(
     private val names: Names = Names(),
-    private val stack: () -> Array<StackTraceElement> = { Throwable().stackTrace }
+    private val stack: () -> Array<StackTraceElement> = { Throwable().stackTrace },
+    private val enabled: () -> Boolean = { true }
 ) {
     internal data class Names(
         val kmpConfig: String = "kntr.base.config.KConfig",
@@ -59,6 +60,7 @@ internal class IncognitoBroadcastConfig(
                     env.registrar.exact("incognito.broadcast.java.${method.declaringClass.name}",
                         method.declaringClass, method.name, *method.parameterTypes) {
                         before {
+                            if (!enabled()) return@before
                             val feature = disabledFeature(argOrNull(0)) ?: return@before
                             result = false
                             reportOnce("incognito_broadcast_java_$feature", "disabled")
@@ -70,6 +72,7 @@ internal class IncognitoBroadcastConfig(
             }
             env.registrar.exact("incognito.broadcast.kmp", config, ff.name, *ff.parameterTypes) {
                 before {
+                    if (!enabled()) return@before
                     val feature = disabledFeature(argOrNull(0)) ?: return@before
                     result = false
                     reportOnce("incognito_broadcast_kmp_$feature", "disabled")
@@ -79,7 +82,7 @@ internal class IncognitoBroadcastConfig(
             // getCm's after callback finishes before the caller can read the returned configuration.
             env.registrar.exact("incognito.broadcast.get_cm", helper, getCm.name) {
                 after {
-                    if (hasThrowable) return@after
+                    if (!enabled() || hasThrowable) return@after
                     val target = result ?: return@after
                     runCatching { applyConfigManager(target) }.onFailure {
                         env.reportRuntimeEvidence("incognito_privacy", FeatureRuntimeStage.ERROR)
@@ -94,6 +97,7 @@ internal class IncognitoBroadcastConfig(
                 val lastNegativeCheckNs = AtomicLong(0L)
                 env.registrar.exact("incognito.broadcast.observe", engine, create.name, *create.parameterTypes) {
                     before {
+                        if (!enabled()) return@before
                         // 命中一次或达到节流/预算上限后直接返回，避免每次普通 RPC 都分配 Throwable().stackTrace。
                         if ("incognito_broadcast_tunnel_attempt" in evidence) return@before
                         val total = stackChecks.get()

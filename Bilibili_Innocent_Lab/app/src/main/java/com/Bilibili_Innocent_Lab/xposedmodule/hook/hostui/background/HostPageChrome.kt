@@ -27,7 +27,11 @@ import java.util.WeakHashMap
 internal class HostPageChrome(root: ViewGroup, private val owned: MutableMap<View, Drawable>) : AutoCloseable {
     private enum class Role { TOOLBAR, SEARCH, FILTER, AUTHORS }
     private class Target(val role: Role) {
-        var binding: LumenSurfaceBinding? = null
+        // 存于 WeakHashMap<View, Target>：弱持有 binding（由 session 强管理生命周期），避免反向钉住 View 键。
+        private var bindingRef: WeakReference<LumenSurfaceBinding>? = null
+        var binding: LumenSurfaceBinding?
+            get() = bindingRef?.get()
+            set(value) { bindingRef = value?.let(::WeakReference) }
     }
 
     private class Style(night: Boolean) {

@@ -20,7 +20,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 internal class VipAutoClaimFeatureInstaller(
     private val context: Context?,
-    private val config: VipAutoClaimConfig
+    private val config: VipAutoClaimConfig,
+    private val application: Application? = null
 ) : FeatureInstaller {
 
     override val id: String = ID
@@ -98,7 +99,7 @@ internal class VipAutoClaimFeatureInstaller(
                 environment.reportStatus(key, value)
             }
         )
-        coordinator.start(appContext as? Application)
+        coordinator.start(application ?: appContext as? Application)
 
         val caps = capabilityIds
         val installResult = FeatureInstallResult.Installed(

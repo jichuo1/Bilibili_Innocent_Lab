@@ -423,14 +423,31 @@ class HostResourceRegistryAndCacheTest {
             pageClass.getDeclaredField("texts").apply { isAccessible = true }.set(it, emptyList<Any>())
             pageClass.getDeclaredField("windowBackground").apply { isAccessible = true }.set(it, WeakReference<Drawable>(null))
         }
-        pagesMap[disposedRoot] = pageRecord
+        pagesMap[disposedRoot] = WeakReference(pageRecord)
         pageClass.getDeclaredMethod("dispose").apply { isAccessible = true }.invoke(pageRecord)
         assertTrue("Page.dispose() must remove entry from pages", pagesMap.isEmpty())
 
-        pagesMap[disposedRoot] = pageRecord
+        pagesMap[disposedRoot] = WeakReference(pageRecord)
         pagesHost.dispose()
         assertTrue("HostBackgroundPages.dispose() must clear pages", pagesMap.isEmpty())
         assertEquals("HostBackgroundPages.dispose() must release materialFills registry lease", 0, HostResourceRegistry.activeCount())
+
+        // 6. Background WeakHashMap values must not retain strong View/Drawable/Binding references.
+        for (targetClassName in listOf(
+            "com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.background.HostReadingSurfaces\$Target",
+            "com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.background.HostDetailSurfaces\$Target",
+            "com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.background.HostPageChrome\$Target"
+        )) {
+            val clazz = Class.forName(targetClassName)
+            for (field in clazz.declaredFields) {
+                assertFalse("$targetClassName must not retain View strongly: ${field.name}",
+                    View::class.java.isAssignableFrom(field.type))
+                assertFalse("$targetClassName must not retain Drawable strongly: ${field.name}",
+                    Drawable::class.java.isAssignableFrom(field.type))
+                assertFalse("$targetClassName must not retain LumenSurfaceBinding strongly: ${field.name}",
+                    com.lumen.coacervation.engine.host.LumenSurfaceBinding::class.java.isAssignableFrom(field.type))
+            }
+        }
     }
 
     @Test

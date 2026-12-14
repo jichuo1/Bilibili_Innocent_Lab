@@ -674,6 +674,8 @@ class HookEntry : XposedModule() {
             val authorizationRetryPending = java.util.concurrent.atomic.AtomicBoolean(false)
             val authorizedInstallerRef =
                 java.util.concurrent.atomic.AtomicReference<((Context) -> Unit)?>(null)
+            val hostApplicationRef =
+                java.util.concurrent.atomic.AtomicReference<android.app.Application?>(null)
             val activeHookConfig =
                 java.util.concurrent.atomic.AtomicReference<HookConfigSource?>(null)
             val nPatchStartup = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -814,15 +816,44 @@ class HookEntry : XposedModule() {
                             }
                         )
                         val subprocessCoordinator = FeatureInstallCoordinator(subprocessEnv)
+                        val subprocessAdaptCache = if (processProfile.installIncognitoPrivacy ||
+                            processProfile.installComponentLibraryBlock ||
+                            processProfile.installPlayerAvAndCodecs
+                        ) {
+                            val resetTs = hookConfig.getLong(
+                                RemoteHookConfigContract.KEY_ADAPTER_RESET_TIMESTAMP,
+                                0L
+                            )
+                            runCatching {
+                                com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.AdaptCacheStore.loadCached(
+                                    attachedContext,
+                                    resetTs
+                                )
+                            }.getOrNull()
+                        } else {
+                            null
+                        }
                         if (processProfile.installIncognitoPrivacy) {
-                            val privacyRuntime = buildPrivacyRuntime(attachedContext, prefs, null, null, null, null)
+                            val privacyRuntime = buildPrivacyRuntime(
+                                attachedContext,
+                                prefs,
+                                subprocessAdaptCache?.kmpGrpcWireEngine,
+                                subprocessAdaptCache?.privacyIgnetHttp,
+                                subprocessAdaptCache?.privacyKNeuron,
+                                subprocessAdaptCache?.guestPlayerCore
+                            )
                             subprocessCoordinator.installAll(
                                 privacyRuntime.installers().filter { it.id == "incognito_privacy" }
                             )
                         }
                         if (processProfile.installComponentLibraryBlock) {
                             subprocessCoordinator.installAll(
-                                listOf(buildBlockComponentLibraryInstaller(prefs, null))
+                                listOf(
+                                    buildBlockComponentLibraryInstaller(
+                                        prefs,
+                                        subprocessAdaptCache?.kmpGrpcWireEngine
+                                    )
+                                )
                             )
                         }
                         if (processProfile.installPlayerAvAndCodecs) {
@@ -835,7 +866,7 @@ class HookEntry : XposedModule() {
                             subprocessCoordinator.installAll(
                                 listOf(
                                     buildAudioRescueInstaller(attachedContext, prefs),
-                                    buildPlayerCodecForceInstaller(prefs, null),
+                                    buildPlayerCodecForceInstaller(prefs, subprocessAdaptCache?.kmpGrpcWireEngine),
                                     buildFrameInterpolationInstaller(prefs).also(frameInterpolationInstallerRef::set)
                                 )
                             )
@@ -2496,7 +2527,8 @@ class HookEntry : XposedModule() {
                                 FeaturePreferences.INCOGNITO_ENABLED,
                                 false
                             )
-                        )
+                        ),
+                        application = hostApplicationRef.get() ?: (attachedContext as? android.app.Application)
                     ),
                     CloudKeyFreezeFeatureInstaller(
                         enabled = prefs.getBoolean(
@@ -3169,6 +3201,7 @@ class HookEntry : XposedModule() {
             }
 
             fun authorizeAndInstall(context: Context?, applicationHint: android.app.Application? = null) {
+                applicationHint?.let { hostApplicationRef.compareAndSet(null, it) }
                 if (context == null || !authorizationAttempted.compareAndSet(false, true)) return
                 val appContext = context.applicationContext ?: context
                 if (processName == TARGET_PACKAGE) {
@@ -3262,7 +3295,9 @@ class HookEntry : XposedModule() {
                     classOf<Context>()
                 ) {
                     before {
-                        authorizeAndInstall(args.firstOrNull() as? Context)
+                        val hostApp = instance as? android.app.Application
+                        hostApp?.let { hostApplicationRef.compareAndSet(null, it) }
+                        authorizeAndInstall(args.firstOrNull() as? Context, hostApp)
                     }
                     after {
                         val attachedContext = argOrNull(0) as? Context
@@ -3294,6 +3329,9 @@ class HookEntry : XposedModule() {
                     classOf<android.app.Application>()
                 ) {
                     before {
+                        (args.firstOrNull() as? android.app.Application)?.let {
+                            hostApplicationRef.compareAndSet(null, it)
+                        }
                         if (processName == TARGET_PACKAGE) {
                             (args.firstOrNull() as? android.app.Application)?.let {
                                 HostRuntimeDiagnosticsBridge.observeVersionLaunch(it)

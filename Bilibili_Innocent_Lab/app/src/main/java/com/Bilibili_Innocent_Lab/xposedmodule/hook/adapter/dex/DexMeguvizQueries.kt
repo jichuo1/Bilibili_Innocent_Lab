@@ -518,6 +518,10 @@ internal object DexMeguvizQueries {
             within(SponsorPlayerLocator.FAMILY)
             sponsorRunPlayable()
         },
+        rule {
+            within(SponsorPlayerLocator.FAMILY_V2)
+            sponsorRunPlayable()
+        },
         // 兼容未来 R8 将 TheseusKeelPlayer 扁平化至根包，以 Nothing 异常构造收紧跨包兜底。
         rule { sponsorRunPlayable(requireNothingThrow = true) }
     )

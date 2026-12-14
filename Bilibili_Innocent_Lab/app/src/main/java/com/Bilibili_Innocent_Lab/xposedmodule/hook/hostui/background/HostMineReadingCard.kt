@@ -84,6 +84,7 @@ internal class HostMineReadingCard(list: ViewGroup) : AutoCloseable {
 
     override fun close() {
         listRef.get()?.overlay?.remove(dividers)
-        for (view in backgrounds.keys.toList()) restore(view)
+        for (view in backgrounds.keys.toList()) runCatching { restore(view) }
+        backgrounds.clear()
     }
 }

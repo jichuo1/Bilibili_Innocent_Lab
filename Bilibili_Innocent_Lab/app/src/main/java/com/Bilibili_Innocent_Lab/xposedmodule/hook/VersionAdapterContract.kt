@@ -107,17 +107,21 @@ internal object VersionAdapterContract {
      * 其余 5 个未修改功能域保留基准 0 与既有热缓存。
      */
     val DOMAIN_RULE_VERSIONS: Map<String, Int> = mapOf(
-        "update" to 0,
-        "player_quality" to 2,
+        // 9.22.0 双构建（9220200 / 9220300）更新阻断与默认画质验真表补全。
+        "update" to 1,
+        "player_quality" to 3,
         // 9.23.0：SPONSOR_RUN_PLAYABLE 跨包查询加 KotlinNothingValueException 锚点与无字符串图兜底，
-        // 避免全 APK 31/32 触顶；倍速菜单多适配器候选用 TheseusSpeedFunctionWidget 持有字段消歧。
-        "player_speed" to 2,
+        // 避免全 APK 31/32 触顶；倍速菜单多适配器候选用 TheseusSpeedFunctionWidget 持有字段消歧；
+        // 9.17–9.22：白名单放行 theseus2.keel.player，补齐 9170300（1参）与 9220200/9220300 长按倍速验真表。
+        "player_speed" to 3,
         "player_ui" to 1,
-        // 重新按评论模型与绑定结构识别处理器，并按 getter 类型匹配反馈分组的 copy。
-        "comment" to 3,
-        "home_feed" to 3,
+        // 重新按评论模型与绑定结构识别处理器，并补齐 9220200/9220300/9230300 评论映射验真表。
+        "comment" to 4,
+        // 兼容 8.84+ BasePegasusData.getBizType() 返回枚举 com.bilibili.pegasus.BizType。
+        "home_feed" to 4,
         "home_chrome" to 0,
-        "detail_relate" to 1,
+        // 详情页推荐过滤定位器新增 9.23 卡片/字段识别规则。
+        "detail_relate" to 2,
         // 9.23.0：关注流装饰器构造边补入 DynamicHomeTabFragment，图文背景装饰器由 OpusDetailFragment 持有字段结构发现。
         "follow_page" to 4,
         // 旧版会员卡根视图兼容仅有 getRoot 桥接方法的 ViewBinding，重查缓存中的缺失点。

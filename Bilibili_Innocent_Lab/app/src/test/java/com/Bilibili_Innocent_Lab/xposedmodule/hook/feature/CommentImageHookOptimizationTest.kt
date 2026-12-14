@@ -51,6 +51,33 @@ class CommentImageHookOptimizationTest {
         assertNull(bridge.imageContent(view))
     }
 
+    fun refusesPlatformTextViewFallbackWhenHostBodyDoesNotOverrideSetText() {
+        // 模拟宿主 CardExpandableTextView 直接继承 android.widget.TextView 且未覆写 setText。
+        val platformOnlyLoader = object : ClassLoader(loader) {
+            override fun loadClass(name: String, resolve: Boolean): Class<*> = when (name) {
+                CardExpandableTextView::class.java.name -> android.widget.TextView::class.java
+                else -> super.loadClass(name, resolve)
+            }
+        }
+        val isolatedRecorder = PlayerPortTestRegistrar()
+        val env = HookEnvironment(
+            "tv.danmaku.bili",
+            platformOnlyLoader,
+            HookPointRegistry(platformOnlyLoader),
+            isolatedRecorder,
+            { _, _ -> },
+            { _, _ -> },
+            { _, _ -> }
+        )
+        val bridge = CommentNativeSupplementBridge({ true }, { _, _, _ -> }, { "raw" })
+        val res = bridge.install(env)["image"]
+        assertFalse(
+            "must never hook global android.widget.TextView.setText",
+            isolatedRecorder.hooks.containsKey("free.copy.image.text")
+        )
+        assertTrue(res == null || res is FeatureInstallResult.Skipped)
+    }
+
     @org.junit.Test
     fun verifyAllCases() {
         fun runIsolated(block: (CommentImageHookOptimizationTest) -> Unit) {
@@ -60,5 +87,6 @@ class CommentImageHookOptimizationTest {
         runIsolated { s -> s.disabledCopyInstallsNoTextOrConstructorCallbacks() }
         runIsolated { s -> s.imageUsesOneClosestHostSetterAndCurrentBinding() }
         runIsolated { s -> s.twoLiveOwnersOfOneBodyRemainAmbiguous() }
+        runIsolated { s -> s.refusesPlatformTextViewFallbackWhenHostBodyDoesNotOverrideSetText() }
     }
 }
