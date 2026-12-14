@@ -1,6 +1,7 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.chrome
 
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.cards.HostComposeCardPositionAccess
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostSwipeRefreshOffsetPolicy
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.top.HostTopTabCenteringPolicy
 import kotlin.math.abs
 import org.json.JSONObject
@@ -317,6 +318,30 @@ private class HostKhomeFloatCases {
         assertEquals(68 to 188, HostKhomeFloatPolicy.restoredRefreshOffsets(68, 188))
     }
 
+    fun `garb partial start reset reconciles base without double-shifting end`() {
+        val density = 3; val shift = 432
+        var offsets = (-40 * density) to (64 * density)
+        val ledger = HostChromeValueLedger<Any, Pair<Int, Int>>(
+            { offsets },
+            { _, value -> offsets = value },
+            { HostKhomeFloatPolicy.restoredRefreshOffsets(it.first, it.second) },
+            HostSwipeRefreshOffsetPolicy::reconcileBase
+        )
+        val key = Any()
+        assertTrue(ledger.apply(key) { HostKhomeFloatPolicy.refreshOffsets(it.first, it.second, shift) })
+        assertEquals(312 to 504, offsets)
+
+        // 装扮加载（SwipeRefreshLayout.i(Z)）仅覆写 mOriginalOffsetTop = -56dp，保留已下移的 end = 504。
+        offsets = (-56 * density) to offsets.second
+        assertTrue(ledger.apply(key) { HostKhomeFloatPolicy.refreshOffsets(it.first, it.second, shift) })
+        assertEquals(264 to 456, offsets)
+        assertEquals("Drag distance stays native 64dp", 64 * density, offsets.second - offsets.first)
+        assertEquals("Garb resting top stays 8dp below AppBar", shift + 8 * density, offsets.second)
+
+        assertTrue(ledger.restore(key))
+        assertEquals((-56 * density) to (8 * density), offsets)
+    }
+
     fun `only a list spanning its page is the feed`() {
         assertTrue(HostKhomeFloatPolicy.primaryList(1080, 1900, 1080, 2000))
         assertFalse("Carousel", HostKhomeFloatPolicy.primaryList(1080, 400, 1080, 2000))
@@ -336,6 +361,7 @@ private class HostKhomeFloatCases {
         runIsolated { s -> s.`content margin cancels the expanded AppBar bottom and keeps the measured bottom`() }
         runIsolated { s -> s.`refresh shift keeps the native drag distance and resting gap`() }
         runIsolated { s -> s.`a custom refresh start shifts as a pair`() }
+        runIsolated { s -> s.`garb partial start reset reconciles base without double-shifting end`() }
         runIsolated { s -> s.`only a list spanning its page is the feed`() }
     }
 }

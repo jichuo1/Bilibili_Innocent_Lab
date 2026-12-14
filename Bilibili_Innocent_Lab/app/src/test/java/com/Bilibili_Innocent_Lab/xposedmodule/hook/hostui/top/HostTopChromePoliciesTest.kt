@@ -6,6 +6,9 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.chrome.HostKhomeTopFlo
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostListTopAnchorGuard
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostPreDrawCancelGuard
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostRecyclerAccess
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostSwipeRefreshGuard
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostSwipeRefreshOffsetPolicy
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostSwipeRefreshOffsetTracker
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -85,6 +88,31 @@ class HostTopChromePoliciesTest {
             lastScale = scale
             lastStart = start
             lastEnd = end
+        }
+    }
+
+    private class StubReadableSwipeRefreshView : android.view.View(null) {
+        var refreshingState: Boolean = false
+        var startOffset: Int = -183
+        var endOffset: Int = 209
+        var setOffsetCalls: Int = 0
+        var lastScale: Boolean = true
+
+        @Suppress("unused")
+        fun isRefreshing(): Boolean = refreshingState
+
+        @Suppress("unused")
+        fun getProgressViewStartOffset(): Int = startOffset
+
+        @Suppress("unused")
+        fun getProgressViewEndOffset(): Int = endOffset
+
+        @Suppress("unused")
+        fun setProgressViewOffset(scale: Boolean, start: Int, end: Int) {
+            setOffsetCalls++
+            lastScale = scale
+            startOffset = start
+            endOffset = end
         }
     }
 
@@ -404,6 +432,118 @@ class HostTopChromePoliciesTest {
             assertFalse(refresh.lastScale)
             assertEquals(168, refresh.lastStart)
             assertEquals(288, refresh.lastEnd)
+        }
+
+        // 全版本下拉刷新（标准 40dp + 装扮 56dp）：偏移整体下移避开悬浮顶栏，保持 1.0x 原生行程，
+        // 并在 .garb.LOAD_EQUIP_CHANGE 仅覆写 mOriginalOffsetTop 时不发生二次下移。
+        run {
+            // 复现 8.90.2 density≈3.268、装扮 56dp（-183, 209）与悬浮顶栏 56dp（183px）场景。
+            val refresh = allocateStub(StubReadableSwipeRefreshView::class.java).apply {
+                startOffset = -183
+                endOffset = 209
+                refreshingState = false
+            }
+            assertTrue(HostTopBarFxController.alignSwipeRefresh(refresh, topPadding = 183, density = 3.268f, nowMs = 100L))
+            assertEquals(1, refresh.setOffsetCalls)
+            assertEquals(0, refresh.startOffset)
+            assertEquals(209, refresh.endOffset) // 64dp，距 50dp 悬浮胶囊底边净空 14dp；行程 209-0=209（64dp）
+            // 已对齐时幂等，不重复写入。
+            assertTrue(HostTopBarFxController.alignSwipeRefresh(refresh, topPadding = 183, density = 3.268f, nowMs = 400L))
+            assertEquals(1, refresh.setOffsetCalls)
+
+            // 模拟 Bilibili SwipeRefreshLayout.v/u/i(Z) 切换为标准 40dp（仅重置 mOriginalOffsetTop = -131，不改 end=209）。
+            refresh.startOffset = -131
+            assertTrue(HostTopBarFxController.alignSwipeRefresh(refresh, topPadding = 183, density = 3.268f, nowMs = 700L))
+            assertEquals(2, refresh.setOffsetCalls)
+            assertEquals(52, refresh.startOffset)
+            assertEquals(261, refresh.endOffset) // 80dp，行程 261-52=209（64dp）
+
+            // 再次模拟装扮重载回 56dp（仅覆写 mOriginalOffsetTop = -183，end 仍停留在上次写入的 261）：
+            // 必须按原基准 end=209 还原为 (0, 209)，严禁把 261 当新基准再次下移！
+            refresh.startOffset = -183
+            assertTrue(HostTopBarFxController.alignSwipeRefresh(refresh, topPadding = 183, density = 3.268f, nowMs = 1000L))
+            assertEquals(3, refresh.setOffsetCalls)
+            assertEquals(0, refresh.startOffset)
+            assertEquals(209, refresh.endOffset)
+
+            // 下拉刷新进行中即使发生漂移也不得打断转圈；刷新结束后立刻补齐。
+            refresh.startOffset = -183
+            refresh.refreshingState = true
+            assertFalse(HostTopBarFxController.alignSwipeRefresh(refresh, topPadding = 183, density = 3.268f, nowMs = 1300L))
+            assertEquals(3, refresh.setOffsetCalls)
+            refresh.refreshingState = false
+            assertTrue(HostTopBarFxController.alignSwipeRefresh(refresh, topPadding = 183, density = 3.268f, nowMs = 1600L))
+            assertEquals(4, refresh.setOffsetCalls)
+            assertEquals(0, refresh.startOffset)
+            assertEquals(209, refresh.endOffset)
+        }
+
+        // HostSwipeRefreshGuard：滚离顶部零调用、停顶 250ms 节流检测漂移、刷新中 50ms 延后重试、切页立即生效。
+        run {
+            var now = 1000L
+            var alignCalls = 0
+            var alignResult = true
+            val guard = HostSwipeRefreshGuard(clock = { now })
+            val refreshA = allocateStub(StubReadableSwipeRefreshView::class.java)
+            val refreshB = allocateStub(StubReadableSwipeRefreshView::class.java)
+
+            // 首次发现立即对齐。
+            assertTrue(guard.sync(refreshA, atTop = true, shift = 183) { _, _, _ -> alignCalls++; alignResult })
+            assertEquals(1, alignCalls)
+            // 滚离顶部且目标未变：零调用（连时钟都不消费）。
+            now = 5000L
+            assertFalse(guard.sync(refreshA, atTop = false, shift = 183) { _, _, _ -> alignCalls++; alignResult })
+            assertEquals(1, alignCalls)
+            // 停在顶部但未满 250ms：节流跳过。
+            now = 1200L
+            assertFalse(guard.sync(refreshA, atTop = true, shift = 183) { _, _, _ -> alignCalls++; alignResult })
+            assertEquals(1, alignCalls)
+            // 满 250ms 触发漂移复核。
+            now = 1250L
+            assertTrue(guard.sync(refreshA, atTop = true, shift = 183) { _, _, _ -> alignCalls++; alignResult })
+            assertEquals(2, alignCalls)
+            // 切到新 Tab（refreshB）且正在刷新：当帧尝试一次后 50ms 内节流，满 50ms 后恢复空闲立即补齐。
+            alignResult = false
+            now = 1260L
+            assertFalse(guard.sync(refreshB, atTop = true, shift = 183) { _, _, _ -> alignCalls++; alignResult })
+            assertEquals(3, alignCalls)
+            now = 1290L
+            assertFalse(guard.sync(refreshB, atTop = true, shift = 183) { _, _, _ -> alignCalls++; alignResult })
+            assertEquals(3, alignCalls)
+            alignResult = true
+            now = 1310L
+            assertTrue(guard.sync(refreshB, atTop = true, shift = 183) { _, _, _ -> alignCalls++; alignResult })
+            assertEquals(4, alignCalls)
+        }
+
+        // HostSwipeRefreshOffsetTracker：同目标在 1 秒内持续被宿主回滚时熔断，切换 shift 或冷却后自动恢复。
+        run {
+            val tracker = HostSwipeRefreshOffsetTracker(churnLimit = 3, churnWindowMs = 1000L)
+            val refresh = allocateStub(StubReadableSwipeRefreshView::class.java)
+            // 首次写入不计入抖动。
+            val first = tracker.planShiftPacked(refresh, -183, 209, 183, nowMs = 100L)
+            assertEquals(0, HostRecyclerAccess.unpackProgressStart(first))
+            assertEquals(209, HostRecyclerAccess.unpackProgressEnd(first))
+            tracker.recordApplied(refresh, -183, 209, 0, 209, nowMs = 100L)
+            // 连续 3 次同目标回滚写入后触发熔断。
+            for (step in 1..3) {
+                val ts = 100L + step * 50L
+                val planned = tracker.planShiftPacked(refresh, -183, 209, 183, nowMs = ts)
+                assertEquals(0, HostRecyclerAccess.unpackProgressStart(planned))
+                tracker.recordApplied(refresh, -183, 209, 0, 209, nowMs = ts)
+            }
+            assertEquals(
+                HostSwipeRefreshOffsetTracker.ALIGN_SUPPRESSED,
+                tracker.planShiftPacked(refresh, -183, 209, 183, nowMs = 300L)
+            )
+            // 冷却后或 shift 变更自动恢复。
+            val afterShiftChange = tracker.planShiftPacked(refresh, -183, 209, 200, nowMs = 350L)
+            assertEquals(17, HostRecyclerAccess.unpackProgressStart(afterShiftChange))
+            assertEquals(226, HostRecyclerAccess.unpackProgressEnd(afterShiftChange))
+            assertEquals(
+                -183 to 209,
+                HostSwipeRefreshOffsetPolicy.reconcileBase(-183 to 261, -131 to 209, 52 to 261)
+            )
         }
 
         // HostListTopAnchorGuard：有界重试、首项就位即解除、空列表持续等待不消耗额度。

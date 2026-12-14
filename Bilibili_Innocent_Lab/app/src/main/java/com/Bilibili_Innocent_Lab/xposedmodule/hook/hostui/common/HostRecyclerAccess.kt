@@ -266,6 +266,29 @@ internal object HostRecyclerAccess {
         }
     }
 
+    internal const val NO_PROGRESS_OFFSETS: Long = Long.MIN_VALUE
+
+    fun packProgressOffsets(start: Int, end: Int): Long =
+        (start.toLong() shl 32) or (end.toLong() and 0xFFFFFFFFL)
+
+    fun unpackProgressStart(packed: Long): Int = (packed shr 32).toInt()
+
+    fun unpackProgressEnd(packed: Long): Int = packed.toInt()
+
+    /** 读取下拉刷新当前的 `(start, end)` 像素偏移（零分配打包）；缺失 getter 或调用异常返回 [NO_PROGRESS_OFFSETS]。 */
+    fun readProgressViewOffsetsPacked(view: View): Long {
+        val methods = swipeRefreshMethodsOf(view.javaClass)
+        val getStart = methods.getStart ?: return NO_PROGRESS_OFFSETS
+        val getEnd = methods.getEnd ?: return NO_PROGRESS_OFFSETS
+        return try {
+            val start = getStart.invoke(view) as? Int ?: return NO_PROGRESS_OFFSETS
+            val end = getEnd.invoke(view) as? Int ?: return NO_PROGRESS_OFFSETS
+            packProgressOffsets(start, end)
+        } catch (_: Throwable) {
+            NO_PROGRESS_OFFSETS
+        }
+    }
+
     /** 仅在下拉刷新未进行时调整进度球偏移，避免打断正在旋转的原生刷新动画。 */
     fun setProgressViewOffsetIfIdle(view: View, scale: Boolean, start: Int, end: Int): Boolean {
         val methods = swipeRefreshMethodsOf(view.javaClass)

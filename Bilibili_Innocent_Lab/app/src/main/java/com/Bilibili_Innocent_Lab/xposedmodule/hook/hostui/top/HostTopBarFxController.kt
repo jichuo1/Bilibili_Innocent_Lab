@@ -11,6 +11,8 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostGlowView
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostListTopAnchorGuard
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostPreDrawCancelGuard
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostRecyclerAccess
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostSwipeRefreshGuard
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostSwipeRefreshOffsetTracker
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostSurfaceScope
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostSurfaceStyle
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostTouchGlowBinding
@@ -58,6 +60,7 @@ internal object HostTopBarFxController {
 
     private val attachments = HostChromeAttachments()
     private val attachedRoots = Collections.newSetFromMap(WeakHashMap<ViewGroup, Boolean>())
+    private val refreshOffsetTracker = HostSwipeRefreshOffsetTracker()
 
     internal data class TopBarHierarchy(
         val topBarDock: ViewGroup,
@@ -234,6 +237,7 @@ internal object HostTopBarFxController {
         var fallbackListRef: WeakReference<View>? = null
         val fallbackAnchorGuard = HostListTopAnchorGuard()
         val fallbackCancelGuard = HostPreDrawCancelGuard()
+        val fallbackRefreshGuard = HostSwipeRefreshGuard()
 
         // 换肤可以不重建、不改变尺寸；在现有绘制帧同步颜色，不依赖布局清理触发。
         fun refreshTheme(current: HostChromeColors = theme.read()) {
@@ -294,6 +298,11 @@ internal object HostTopBarFxController {
                         }
                     }
                 }
+                fallbackRefreshGuard.sync(
+                    refresh = pageActions.refreshFor(list),
+                    atTop = list?.canScrollVertically(-1) != true,
+                    shift = targetPadding
+                ) { refresh, shift, ts -> alignSwipeRefresh(refresh, shift, targetDensity, shift, ts) }
                 if (list != null && fallbackAnchorGuard.step(list)) {
                     val targetHash = System.identityHashCode(list)
                     when (fallbackCancelGuard.record(now, targetHash, targetPadding)) {
@@ -359,6 +368,7 @@ internal object HostTopBarFxController {
                     fallbackListRef = null
                     fallbackAnchorGuard.clear()
                     fallbackCancelGuard.reset()
+                    fallbackRefreshGuard.clear()
                 }
             }
             configureOverlayConstraints(topBarDock, currentBarHeight, currentMarginH, currentMarginV, currentDensity)
@@ -435,6 +445,7 @@ internal object HostTopBarFxController {
                 fallbackListRef = null
                 fallbackAnchorGuard.clear()
                 fallbackCancelGuard.reset()
+                fallbackRefreshGuard.clear()
                 glowView?.resetGestureState()
             }
         })
@@ -777,18 +788,57 @@ internal object HostTopBarFxController {
             return
         }
         if (HostRecyclerAccess.isSwipeRefresh(view)) {
-            HostRecyclerAccess.setProgressViewOffsetIfIdle(
-                view = view,
-                scale = false,
-                start = topPadding,
-                end = spinnerTravelBase + (40f * density).roundToInt()
-            )
+            alignSwipeRefresh(view, topPadding, density, spinnerTravelBase)
         }
         if (view is ViewGroup) {
             for (i in 0 until view.childCount) {
                 applyScrollPadding(view.getChildAt(i), topPadding, density, spinnerTravelBase)
             }
         }
+    }
+
+    /**
+     * 基于宿主当前真实起止偏移与弱引用基准账本，将下拉刷新起止点整体下移 [topPadding]：
+     * - 兼容标准 40dp 与装扮 56dp（以及任意宿主自定义起止点），保持原生 1.0x 拉动行程；
+     * - 经 [HostSwipeRefreshOffsetTracker] 识别装扮重载仅覆写 `mOriginalOffsetTop` 的半覆写态，避免二次下移；
+     * - 刷新进行中由 [HostRecyclerAccess.setProgressViewOffsetIfIdle] 延后处理，不打断原生转圈动画。
+     */
+    internal fun alignSwipeRefresh(
+        view: View,
+        topPadding: Int,
+        density: Float,
+        spinnerTravelBase: Int = topPadding,
+        nowMs: Long = 0L
+    ): Boolean {
+        val current = HostRecyclerAccess.readProgressViewOffsetsPacked(view)
+        if (current != HostRecyclerAccess.NO_PROGRESS_OFFSETS) {
+            val curStart = HostRecyclerAccess.unpackProgressStart(current)
+            val curEnd = HostRecyclerAccess.unpackProgressEnd(current)
+            val planned = refreshOffsetTracker.planShiftPacked(view, curStart, curEnd, topPadding, nowMs)
+            if (planned == HostSwipeRefreshOffsetTracker.ALIGN_ALREADY ||
+                planned == HostSwipeRefreshOffsetTracker.ALIGN_SUPPRESSED
+            ) {
+                return true
+            }
+            val targetStart = HostRecyclerAccess.unpackProgressStart(planned)
+            val targetEnd = HostRecyclerAccess.unpackProgressEnd(planned)
+            val applied = HostRecyclerAccess.setProgressViewOffsetIfIdle(
+                view = view,
+                scale = false,
+                start = targetStart,
+                end = targetEnd
+            )
+            if (applied) {
+                refreshOffsetTracker.recordApplied(view, curStart, curEnd, targetStart, targetEnd, nowMs)
+            }
+            return applied
+        }
+        return HostRecyclerAccess.setProgressViewOffsetIfIdle(
+            view = view,
+            scale = false,
+            start = topPadding,
+            end = spinnerTravelBase + (40f * density).roundToInt()
+        )
     }
 
     /**

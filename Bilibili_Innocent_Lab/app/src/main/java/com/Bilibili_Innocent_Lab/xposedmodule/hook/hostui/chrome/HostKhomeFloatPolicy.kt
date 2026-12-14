@@ -1,6 +1,6 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.chrome
 
-import kotlin.math.abs
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostSwipeRefreshOffsetPolicy
 
 /** Geometry for floating the khome capsule over its feed; all values in pixels. */
 internal object HostKhomeFloatPolicy {
@@ -25,11 +25,11 @@ internal object HostKhomeFloatPolicy {
      * the custom form keeps the native drag distance and resting gap, only `shift` lower.
      */
     fun refreshOffsets(start: Int, end: Int, shift: Int): Pair<Int, Int> =
-        if (start < 0) (start + shift) to (end - abs(start) + shift) else (start + shift) to (end + shift)
+        HostSwipeRefreshOffsetPolicy.shiftedOffsets(start, end, shift)
 
     /** setProgressViewOffset always marks the start as custom; write the equivalent of the original pair. */
     fun restoredRefreshOffsets(start: Int, end: Int): Pair<Int, Int> =
-        if (start < 0) start to (end - abs(start)) else start to end
+        HostSwipeRefreshOffsetPolicy.restoredOffsets(start, end)
 
     /** The page's own list must span it; carousels, banners and nested lists are not the feed. */
     fun primaryList(listWidth: Int, listHeight: Int, pageWidth: Int, pageHeight: Int): Boolean =

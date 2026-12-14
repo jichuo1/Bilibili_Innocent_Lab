@@ -306,10 +306,22 @@ class HostDockChromeDisciplineContractTest {
         )
 
         assertTrue(
-            "HostTopFusionBinding must guard pre-draw cancels with HostPreDrawCancelGuard and HostListTopAnchorGuard",
+            "HostTopFusionBinding must guard pre-draw cancels with HostPreDrawCancelGuard, HostListTopAnchorGuard and HostSwipeRefreshGuard",
             fusion.after("fun sync()").before("band.updateDocking(dockingProgress, top)").let { body ->
-                body.contains("cancelGuard.record(") && body.contains("anchorGuard.stepWithObservedEdge(")
+                body.contains("cancelGuard.record(") &&
+                    body.contains("anchorGuard.stepWithObservedEdge(") &&
+                    body.contains("refreshGuard.sync(") &&
+                    body.contains("pageActions.refreshFor(list)")
             } && fusion.after("fun updateMetrics").before("fun refreshMaterial").contains("band.updateStatusBarInset(")
+        )
+        assertTrue(
+            "HostTopBarFxController must reconcile SwipeRefreshLayout offsets via shared HostSwipeRefreshOffsetTracker and guard no-fusion fallback",
+            topController.after("internal fun alignSwipeRefresh").before("private fun setupViewPagerPageChangeListener").let { body ->
+                body.contains("HostRecyclerAccess.readProgressViewOffsetsPacked(view)") &&
+                    body.contains("refreshOffsetTracker.planShiftPacked(") &&
+                    body.contains("HostRecyclerAccess.setProgressViewOffsetIfIdle(")
+            } && topController.after("val materialPreDraw =").before("var materialObserver")
+                .contains("fallbackRefreshGuard.sync(")
         )
 
         val khomeFloat = SourceContract.read("hook/hostui/chrome/HostKhomeTopFloat.kt")
@@ -318,8 +330,10 @@ class HostDockChromeDisciplineContractTest {
             khomeFloat.contains("hook.hostui.top.")
         )
         assertTrue(
-            "HostKhomeTopFloat must detect host padding drift in pre-draw and share common anchor/recycler primitives",
+            "HostKhomeTopFloat must detect host padding and SwipeRefresh offset drift in pre-draw and share common anchor/refresh primitives",
             khomeFloat.contains("hasPaddingDrift()") &&
+                khomeFloat.contains("hasRefreshDrift(") &&
+                khomeFloat.contains("HostSwipeRefreshOffsetPolicy::reconcileBase") &&
                 khomeFloat.contains("HostRecyclerAccess.anchorToTop(list)") &&
                 khomeFloat.contains("HostListTopAnchorGuard")
         )

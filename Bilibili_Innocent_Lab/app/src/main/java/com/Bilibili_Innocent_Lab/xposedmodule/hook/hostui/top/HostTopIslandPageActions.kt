@@ -27,6 +27,16 @@ internal class HostTopIslandPageActions(private val root: ViewGroup, private val
         return State(isAtTop(content), content.refresh?.let { HostTopIslandRefreshAccess.isRefreshing(it) } == true)
     }
 
+    /** O(1) 沿可见列表向上查找其直接所属的 `SwipeRefreshLayout`，120Hz 预绘制热路径零分配。 */
+    fun refreshFor(list: View?): View? {
+        var ancestor = list?.parent as? View
+        while (ancestor != null && ancestor !== root) {
+            if (HostRecyclerAccess.isSwipeRefresh(ancestor)) return ancestor
+            ancestor = ancestor.parent as? View
+        }
+        return null
+    }
+
     private fun isAtTop(content: Content) =
         content.list?.canScrollVertically(-1) != true && appBar?.top?.let { it < 0 } != true
 
@@ -58,19 +68,8 @@ internal class HostTopIslandPageActions(private val root: ViewGroup, private val
 
     private fun content(): Content {
         val list = findVisibleList(pager ?: root)
-        var refresh: View? = null
         // 找到列表后，从祖先确认刷新容器，避免其他可见控件覆盖候选。
-        var ancestor = list?.parent as? View
-        while (ancestor != null && ancestor !== root) {
-            if (HostRecyclerAccess.isSwipeRefresh(ancestor)) {
-                refresh = ancestor
-                break
-            }
-            ancestor = ancestor.parent as? View
-        }
-        if (refresh == null) {
-            refresh = findVisibleRefresh(pager ?: root)
-        }
+        val refresh = refreshFor(list) ?: findVisibleRefresh(pager ?: root)
         return Content(list, refresh)
     }
 

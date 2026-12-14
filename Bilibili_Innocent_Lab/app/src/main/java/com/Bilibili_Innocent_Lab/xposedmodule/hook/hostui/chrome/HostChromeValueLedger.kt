@@ -10,7 +10,11 @@ import java.util.WeakHashMap
 internal class HostChromeValueLedger<K : Any, V>(
     private val read: (K) -> V,
     private val write: (K, V) -> Unit,
-    private val restored: (V) -> V = { it }
+    private val restored: (V) -> V = { it },
+    private val reconcileBase: (current: V, previousBase: V, previousApplied: V) -> V =
+        { current, previousBase, previousApplied ->
+            if (current == previousApplied) previousBase else current
+        }
 ) {
     private class Entry<V>(val base: V, val applied: V)
     private val entries = WeakHashMap<K, Entry<V>>()
@@ -23,7 +27,7 @@ internal class HostChromeValueLedger<K : Any, V>(
     fun apply(key: K, target: (base: V) -> V): Boolean {
         val current = read(key)
         val previous = entries[key]
-        val base = if (previous != null && current == previous.applied) previous.base else current
+        val base = if (previous != null) reconcileBase(current, previous.base, previous.applied) else current
         val next = target(base)
         // 稳定布局下 base/applied 都没变：不再每次分配相同的 Entry（所有权记账仍先于免写判断完成）。
         if (previous == null || previous.base != base || previous.applied != next) entries[key] = Entry(base, next)

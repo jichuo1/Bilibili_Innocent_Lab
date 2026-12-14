@@ -8,6 +8,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostChromeColor
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostListTopAnchorGuard
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostPreDrawCancelGuard
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostStatusBarContrast
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostSwipeRefreshGuard
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostSurfaceScope
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ModernHookLog
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
@@ -62,6 +63,7 @@ internal class HostTopFusionBinding private constructor(
     private var listPosition: HostTopListPosition? = null
     private val anchorGuard = HostListTopAnchorGuard()
     private val cancelGuard = HostPreDrawCancelGuard()
+    private val refreshGuard = HostSwipeRefreshGuard()
     private var dockingProgress = 1f
 
     /** 融合带当前生效的材质深浅色，见 [refreshMaterial]。 */
@@ -163,6 +165,7 @@ internal class HostTopFusionBinding private constructor(
                 listPosition = null
                 anchorGuard.clear()
                 cancelGuard.reset()
+                refreshGuard.clear()
                 unobserve(v)
             }
         })
@@ -241,6 +244,13 @@ internal class HostTopFusionBinding private constructor(
                 }
             }
         }
+        // 冷启动异步挂载的 SwipeRefreshLayout、切页重建或装扮重载（.garb.LOAD_EQUIP_CHANGE）重置偏移时，
+        // 沿可见列表直接定位所属刷新容器并对齐，避免刷新图标落到悬浮顶栏胶囊背后。
+        refreshGuard.sync(
+            refresh = pageActions.refreshFor(list),
+            atTop = list?.canScrollVertically(-1) != true,
+            shift = basePadding
+        ) { refresh, shift, ts -> HostTopBarFxController.alignSwipeRefresh(refresh, shift, density, shift, ts) }
         // 宿主列表另有子项 requestLayout 时保留当前视觉进度并放行本帧，避免整窗掉帧；
         // 仅在上方刚改写 paddingTop 时取消错位的单帧绘制。
         if (list?.isLayoutRequested == true) return true
@@ -295,6 +305,7 @@ internal class HostTopFusionBinding private constructor(
         this.density = density
         restTop = Int.MIN_VALUE
         cancelGuard.reset()
+        refreshGuard.clear()
     }
 
     /** 深浅色/主题切换后刷新融合带的色罩（采样纹理只带 alpha 曲线，不受影响）。 */

@@ -12,6 +12,7 @@ import android.view.View
 import android.view.ViewGroup
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostListTopAnchorGuard
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostRecyclerAccess
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostSwipeRefreshOffsetPolicy
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ModernHookLog
 import java.lang.ref.WeakReference
 import kotlin.math.roundToInt
@@ -41,11 +42,17 @@ internal class HostKhomeTopFloat {
             if (methods != null) (methods.getStart!!.invoke(view) as Int) to (methods.getEnd!!.invoke(view) as Int) else 0 to 0
         },
         { view, value -> refreshMethods(view)?.setProgressViewOffset?.invoke(view, false, value.first, value.second) },
-        { HostKhomeFloatPolicy.restoredRefreshOffsets(it.first, it.second) })
+        { HostKhomeFloatPolicy.restoredRefreshOffsets(it.first, it.second) },
+        HostSwipeRefreshOffsetPolicy::reconcileBase)
     private class TrackedPad(
         val ref: WeakReference<View>,
         var expectedTop: Int,
         val anchorGuard: HostListTopAnchorGuard? = null
+    )
+    private class TrackedRefresh(
+        val ref: WeakReference<View>,
+        val expectedStart: Int,
+        val expectedEnd: Int
     )
 
     private val scrim = Scrim()
@@ -57,6 +64,8 @@ internal class HostKhomeTopFloat {
     private var stopped = false
     private val trackedPads = ArrayList<TrackedPad>(4)
     private val previousPads = ArrayList<TrackedPad>(4)
+    private val trackedRefreshes = ArrayList<TrackedRefresh>(4)
+    private var lastRefreshDriftCheckMs = Long.MIN_VALUE
     private var unlaidRetries = 0
 
     var floating = false
@@ -87,6 +96,9 @@ internal class HostKhomeTopFloat {
         // 9.21+ WindowPaneStyleComponent 会在冷启动/获焦后异步覆写列表 paddingTop 为 5dp；
         // 每帧零分配比对已托管视图的 paddingTop，在绘制前当帧修复，不等全局布局回调。
         if (!dirty && hasPaddingDrift()) dirty = true
+        // 哔哩哔哩 SwipeRefreshLayout 在装扮加载/广播（.garb.LOAD_EQUIP_CHANGE）后会异步重置
+        // mOriginalOffsetTop；按 250ms 节流检测已托管刷新容器的偏移漂移，避免刷新图标退回胶囊背后。
+        if (!dirty && hasRefreshDrift(SystemClock.uptimeMillis())) dirty = true
         if (dirty || current != signature) {
             dirty = false
             signature = current
@@ -126,6 +138,8 @@ internal class HostKhomeTopFloat {
         shift = 0; dirty = true; signature = 0L
         trackedPads.clear()
         previousPads.clear()
+        trackedRefreshes.clear()
+        lastRefreshDriftCheckMs = Long.MIN_VALUE
         unlaidRetries = 0
         churnTracker.reset()
         return changed
@@ -138,6 +152,8 @@ internal class HostKhomeTopFloat {
         floating = false
         trackedPads.clear()
         previousPads.clear()
+        trackedRefreshes.clear()
+        lastRefreshDriftCheckMs = Long.MIN_VALUE
         unlaidRetries = 0
         churnTracker.clearBaseline()
         return changed
@@ -160,11 +176,33 @@ internal class HostKhomeTopFloat {
         return false
     }
 
+    private fun hasRefreshDrift(nowMs: Long): Boolean {
+        if (trackedRefreshes.isEmpty()) return false
+        if (lastRefreshDriftCheckMs != Long.MIN_VALUE && nowMs - lastRefreshDriftCheckMs < REFRESH_DRIFT_CHECK_MS) {
+            return false
+        }
+        lastRefreshDriftCheckMs = nowMs
+        for (index in 0 until trackedRefreshes.size) {
+            val tracked = trackedRefreshes[index]
+            val view = tracked.ref.get() ?: return true
+            if (refreshing(view)) continue
+            val packed = HostRecyclerAccess.readProgressViewOffsetsPacked(view)
+            if (packed == HostRecyclerAccess.NO_PROGRESS_OFFSETS) continue
+            if (HostRecyclerAccess.unpackProgressStart(packed) != tracked.expectedStart ||
+                HostRecyclerAccess.unpackProgressEnd(packed) != tracked.expectedEnd
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+
     private fun scan(strip: ViewGroup): Boolean {
         var changed = false
         previousPads.clear()
         previousPads.addAll(trackedPads)
         trackedPads.clear()
+        trackedRefreshes.clear()
         for (index in 0 until strip.childCount) {
             val page = strip.getChildAt(index)
             // Unlaid pages change the signature once they are measured.
@@ -195,8 +233,21 @@ internal class HostKhomeTopFloat {
             (list as? ViewGroup)?.let { clips.apply(it) { false } }
             refreshFor(list, page)?.let { refresh ->
                 // Changing the offsets resets the spinner; never interrupt a running refresh.
-                if (refreshing(refresh)) dirty = true
-                else changed = refreshes.apply(refresh) { HostKhomeFloatPolicy.refreshOffsets(it.first, it.second, shift) } || changed
+                if (refreshing(refresh)) {
+                    dirty = true
+                } else {
+                    changed = refreshes.apply(refresh) { HostKhomeFloatPolicy.refreshOffsets(it.first, it.second, shift) } || changed
+                    val currentOffsets = HostRecyclerAccess.readProgressViewOffsetsPacked(refresh)
+                    if (currentOffsets != HostRecyclerAccess.NO_PROGRESS_OFFSETS) {
+                        trackedRefreshes.add(
+                            TrackedRefresh(
+                                WeakReference(refresh),
+                                HostRecyclerAccess.unpackProgressStart(currentOffsets),
+                                HostRecyclerAccess.unpackProgressEnd(currentOffsets)
+                            )
+                        )
+                    }
+                }
             }
         }
         previousPads.clear()
@@ -363,6 +414,8 @@ internal class HostKhomeTopFloat {
     }
 
     companion object {
+        private const val REFRESH_DRIFT_CHECK_MS = 250L
+
         /**
          * [owner] is the AndroidComposeView of the second row (the `LocalView`), nested in its
          * ComposeView. The AppBar must be the row's direct container inside a CoordinatorLayout.
