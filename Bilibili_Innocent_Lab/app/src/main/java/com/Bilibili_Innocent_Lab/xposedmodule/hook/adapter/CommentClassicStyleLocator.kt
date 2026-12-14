@@ -1,6 +1,8 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter
 
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.VersionAdapter.HookPoint
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.DexTargetSupport.resolveHookMethod
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.DexTargetSupport.toHookPoint
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex.DexAssistQuery
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex.DexAssistResult
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex.DexAssistSession
@@ -18,14 +20,13 @@ data class CommentClassicStylePoints(val nativeReaders: List<HookPoint>, val kot
     companion object {
         fun fromJson(value: JSONObject): CommentClassicStylePoints? = runCatching {
             fun read(key: String): List<HookPoint> {
-                val array = value.getJSONArray(key)
-                require(array.length() <= 16)
-                return (0 until array.length()).map {
-                    val item = array.getJSONObject(it)
+                val arr = value.getJSONArray(key)
+                require(arr.length() <= 16)
+                return (0 until arr.length()).map { i ->
+                    val item = arr.getJSONObject(i)
                     require(item.getJSONArray("params").length() in 2..8)
-                    HookPoint.fromJson(item).also { point ->
-                        require(point.viewField == null && point.className.length in 1..512 &&
-                            point.methodName.length in 1..256 && point.paramClassNames!!.all { name -> name.length in 1..512 })
+                    HookPoint.fromJson(item).also { p ->
+                        require(p.viewField == null && p.className.length in 1..512 && p.methodName.length in 1..256 && p.paramClassNames!!.all { it.length in 1..512 })
                     }
                 }.distinct()
             }
@@ -43,66 +44,47 @@ internal object CommentClassicStyleLocator {
     const val COMPOSE_ENTRY = "kntr.common.comment.entry.CommentSectionComposeFragment"
     const val NATIVE_ANCHOR = "comment.next_appearance"
     const val KOTLIN_ANCHOR = "comment.kntr.enabled"
-    private const val MAX_CANDIDATES = 32
+    private val CONTAINER_KEYS = setOf(KOTLIN_ANCHOR, "comment.kntr.route.enabled", "comment.kntr.landscape.enabled", "comment.kntr.story.enabled")
 
     enum class Family(val keyIndex: Int, val query: DexAssistQuery) {
         NATIVE(0, DexAssistQuery.COMMENT_CLASSIC_NATIVE),
         KOTLIN(1, DexAssistQuery.COMMENT_CLASSIC_KOTLIN)
     }
 
-    fun matchesKey(key: Any?): Boolean = when (key) {
-        NATIVE_ANCHOR, "comment.next_appearance_experiment_3", KOTLIN_ANCHOR,
-        "comment.kntr.route.enabled", "comment.kntr.landscape.enabled", "comment.kntr.story.enabled" -> true
-        else -> false
-    }
-
-    fun isContainerKey(key: Any?): Boolean = when (key) {
-        KOTLIN_ANCHOR, "comment.kntr.route.enabled", "comment.kntr.landscape.enabled", "comment.kntr.story.enabled" -> true
-        else -> false
-    }
-
-    fun kotlinApplicable(loader: ClassLoader) = Lookup.hasClass(loader, COMPOSE_ENTRY) ||
-        Lookup.hasClass(loader, "kntr.common.comment.card.model.comment.CommentModel")
+    fun matchesKey(key: Any?): Boolean = key == NATIVE_ANCHOR || key == "comment.next_appearance_experiment_3" || key in CONTAINER_KEYS
+    fun isContainerKey(key: Any?): Boolean = key in CONTAINER_KEYS
+    fun kotlinApplicable(loader: ClassLoader) = DexTargetSupport.hasAnyClass(loader, COMPOSE_ENTRY, "kntr.common.comment.card.model.comment.CommentModel")
 
     fun verified(method: Method, family: Family): Boolean {
         if (method.returnType != Boolean::class.javaPrimitiveType || Modifier.isAbstract(method.modifiers) || method.isBridge) return false
         val p = method.parameterTypes
         return when (family) {
-            Family.NATIVE -> !Modifier.isStatic(method.modifiers) && p.size in 2..8 &&
-                p[0] == String::class.java && p[1] == Boolean::class.javaPrimitiveType
-            Family.KOTLIN -> Modifier.isStatic(method.modifiers) && p.size in listOf(4, 6) &&
-                p[0].isInterface && p[1] == String::class.java && p[2] == Boolean::class.javaPrimitiveType &&
-                !p[3].isPrimitive && (p.size == 4 || p[4] == Int::class.javaPrimitiveType && p[5] == Any::class.java)
+            Family.NATIVE -> !Modifier.isStatic(method.modifiers) && p.size in 2..8 && p[0] == String::class.java && p[1] == Boolean::class.javaPrimitiveType
+            Family.KOTLIN -> Modifier.isStatic(method.modifiers) && (p.size == 4 || p.size == 6) && p[0].isInterface &&
+                p[1] == String::class.java && p[2] == Boolean::class.javaPrimitiveType && !p[3].isPrimitive &&
+                (p.size == 4 || (p[4] == Int::class.javaPrimitiveType && p[5] == Any::class.java))
         }
     }
 
     fun direct(loader: ClassLoader, family: Family): List<Method> {
-        val owner = Lookup.classOrNull(loader, if (family == Family.NATIVE) NATIVE_OWNER else KOTLIN_OWNER)
-            ?: return emptyList()
+        val owner = Lookup.classOrNull(loader, if (family == Family.NATIVE) NATIVE_OWNER else KOTLIN_OWNER) ?: return emptyList()
         return select(Lookup.declaredMethods(owner, true) {
-            (if (family == Family.NATIVE) it.name == "getBoolean" else it.name in listOf("getBool", "getBool\$default")) && verified(it, family)
+            (if (family == Family.NATIVE) it.name == "getBoolean" else it.name == "getBool" || it.name == "getBool\$default") && verified(it, family)
         }, family)
     }
 
-    fun isDefaultDelegate(wrapper: Method, reader: Method): Boolean =
-        verified(wrapper, Family.KOTLIN) && wrapper.parameterCount == 6 && verified(reader, Family.KOTLIN) &&
-            reader.parameterCount == 4 && reader.declaringClass == wrapper.declaringClass &&
-            reader.parameterTypes.toList() == wrapper.parameterTypes.take(4)
+    fun isDefaultDelegate(wrapper: Method, reader: Method): Boolean = verified(wrapper, Family.KOTLIN) && wrapper.parameterCount == 6 &&
+        verified(reader, Family.KOTLIN) && reader.parameterCount == 4 && reader.declaringClass == wrapper.declaringClass &&
+        reader.parameterTypes.toList() == wrapper.parameterTypes.take(4)
 
     fun resolve(loader: ClassLoader, points: List<HookPoint>, family: Family): List<Method> {
         if (points.size > 16) return emptyList()
-        val methods = points.map { point ->
-            val owner = Lookup.classOrNull(loader, point.className) ?: return emptyList()
-            Lookup.declaredMethods(owner, true) {
-                it.name == point.methodName && it.parameterTypes.map(Class<*>::getName) == point.paramClassNames && verified(it, family)
-            }.singleOrNull() ?: return emptyList()
-        }
+        val methods = points.map { p -> resolveHookMethod(loader, p) { verified(it, family) } ?: return emptyList() }
         return select(methods, family)
     }
 
-    /** 多 owner 是歧义；不能把包含实验常量的合并 lambda 当作布尔读取方法。 */
     fun select(methods: Collection<Method>, family: Family): List<Method> {
-        if (methods.size > MAX_CANDIDATES) return emptyList()
+        if (methods.size > DexTargetSupport.MAX_CANDIDATES) return emptyList()
         val groups = methods.filter { verified(it, family) }.distinctBy(Method::toGenericString).groupBy { it.declaringClass }
         return groups.values.singleOrNull()?.takeIf { it.size <= 16 }?.sortedBy(Method::toGenericString).orEmpty()
     }
@@ -116,27 +98,24 @@ internal object CommentClassicStyleLocator {
     }
 
     fun locate(
-        loader: ClassLoader,
-        session: DexAssistSession?,
-        enabled: Boolean,
-        previous: CommentClassicStylePoints? = null,
-        planned: Set<Family> = if (enabled) Family.entries.toSet() else emptySet()
+        loader: ClassLoader, session: DexAssistSession?, enabled: Boolean,
+        previous: CommentClassicStylePoints? = null, planned: Set<Family> = if (enabled) Family.entries.toSet() else emptySet()
     ): CommentClassicStylePoints {
-        fun family(family: Family): List<HookPoint> {
-            if (family == Family.KOTLIN && !kotlinApplicable(loader)) return emptyList()
-            val prior = if (family == Family.NATIVE) previous?.nativeReaders.orEmpty() else previous?.kotlinReaders.orEmpty()
-            val methods = direct(loader, family)
-                .ifEmpty { if (prior.isEmpty()) emptyList() else resolve(loader, prior, family) }
-                .ifEmpty {
-                    if (!enabled || family !in planned) emptyList()
-                    else select((session?.result(family.query) as? DexAssistResult.Candidates)?.methods.orEmpty(), family)
-                }
-            return methods.map { HookPoint(it.declaringClass.name, it.name, it.parameterTypes.map(Class<*>::getName)) }
+        fun family(f: Family): List<HookPoint> {
+            if (f == Family.KOTLIN && !kotlinApplicable(loader)) return emptyList()
+            val prior = if (f == Family.NATIVE) previous?.nativeReaders.orEmpty() else previous?.kotlinReaders.orEmpty()
+            val methods = direct(loader, f).ifEmpty { if (prior.isEmpty()) emptyList() else resolve(loader, prior, f) }.ifEmpty {
+                if (!enabled || f !in planned) emptyList()
+                else select((session?.result(f.query) as? DexAssistResult.Candidates)?.methods.orEmpty(), f)
+            }
+            return methods.map { it.toHookPoint() }
         }
         return CommentClassicStylePoints(family(Family.NATIVE), family(Family.KOTLIN))
     }
 
     fun merge(live: CommentClassicStylePoints?, cached: CommentClassicStylePoints?): CommentClassicStylePoints? =
-        if (live == null) cached else CommentClassicStylePoints(live.nativeReaders.ifEmpty { cached?.nativeReaders.orEmpty() },
-            live.kotlinReaders.ifEmpty { cached?.kotlinReaders.orEmpty() })
+        if (live == null) cached else CommentClassicStylePoints(
+            live.nativeReaders.ifEmpty { cached?.nativeReaders.orEmpty() },
+            live.kotlinReaders.ifEmpty { cached?.kotlinReaders.orEmpty() }
+        )
 }

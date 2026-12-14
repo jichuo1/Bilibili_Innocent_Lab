@@ -1,10 +1,19 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter
 
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.VersionAdapter.HookPoint
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.DexTargetSupport.boundedMethods
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.DexTargetSupport.isAsciiIdentifierPart
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.DexTargetSupport.resolveHookMethod
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.DexTargetSupport.toHookPoint
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.MemberReflectSupport.INT
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.MemberReflectSupport.cls
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.MemberReflectSupport.isInstanceMethod
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.MemberReflectSupport.namedField
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.MemberReflectSupport.typedField
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.MemberReflectSupport.uniqueDeclaredMethod
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex.DexAssistQuery
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex.DexAssistResult
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex.DexAssistSession
-import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup as Lookup
 import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
@@ -27,86 +36,80 @@ internal object StoryQualityLocator {
     const val DIAGNOSTIC = "dex.assist.story_quality"
     val queries = setOf(DexAssistQuery.STORY_QUALITY_DEFAULT, DexAssistQuery.STORY_QUALITY_RESOURCE, DexAssistQuery.STORY_QUALITY_MATCH)
 
-    /** 这些成员仅表示可注册角色；真正起点、当前条目与实时准入由运行安装器另行验证。 */
-    data class HostAccess(val points: StoryQualityPoints, val owner: Class<*>, val service: Class<*>,
+    data class HostAccess(
+        val points: StoryQualityPoints, val owner: Class<*>, val service: Class<*>,
         val preference: StoryQualityPreferenceAccess, val manual: Method, val serviceField: Field,
         val onCreate: Method, val release: Method, val onDestroy: Method, val settingIntReader: Method,
-        val integerDefault: Method?, val policy: Method?, val resourceSelection: Method?, val matchPreference: Method?)
+        val integerDefault: Method?, val policy: Method?, val resourceSelection: Method?, val matchPreference: Method?
+    )
 
-    fun applicable(loader: ClassLoader): Boolean = Lookup.classOrNull(loader, SERVICE) != null
+    fun applicable(loader: ClassLoader): Boolean = loader.cls(SERVICE) != null
 
     fun direct(loader: ClassLoader): StoryQualityPoints? = runCatching {
-        val service = Lookup.classOrNull(loader, SERVICE) ?: return null
-        val owner = Lookup.classOrNull(loader, OWNER) ?: return null
-        val manual = Lookup.declaredMethods(service, true) { method ->
-            val p = method.parameterTypes
-            instance(method) && Modifier.isPublic(method.modifiers) && method.returnType == Any::class.java &&
-                p.size == 2 && preferenceType(p[0]) && p[1].name == CONTINUATION
-        }.singleOrNull() ?: return null
-        val field = Lookup.declaredFields(owner, true) { !Modifier.isStatic(it.modifiers) && it.type == service }
-            .singleOrNull() ?: return null
-        fun lifecycle(name: String, params: List<String>): Method? = Lookup.declaredMethods(owner, true) {
-            instance(it) && it.name == name && it.returnType == Void.TYPE && it.parameterTypes.map(Class<*>::getName) == params
-        }.singleOrNull()
-        StoryQualityPoints(manual.parameterTypes[0].name, point(manual), field.name,
-            point(lifecycle("onCreate", listOf(LIFECYCLE_OWNER)) ?: return null),
-            point(lifecycle("release", emptyList()) ?: return null),
-            point(lifecycle("onDestroy", listOf(LIFECYCLE_OWNER)) ?: return null))
+        val service = loader.cls(SERVICE) ?: return null
+        val owner = loader.cls(OWNER) ?: return null
+        val manual = service.uniqueDeclaredMethod { m ->
+            m.isInstanceMethod() && Modifier.isPublic(m.modifiers) && m.returnType == Any::class.java &&
+                m.parameterCount == 2 && preferenceType(m.parameterTypes[0]) && m.parameterTypes[1].name == CONTINUATION
+        } ?: return null
+        val field = owner.typedField(service) ?: return null
+        fun lifecycle(name: String, params: List<String>) = owner.uniqueDeclaredMethod {
+            it.isInstanceMethod() && it.name == name && it.returnType == Void.TYPE && it.parameterTypes.map(Class<*>::getName) == params
+        }
+        StoryQualityPoints(
+            manual.parameterTypes[0].name, manual.toHookPoint(), field.name,
+            (lifecycle("onCreate", listOf(LIFECYCLE_OWNER)) ?: return null).toHookPoint(),
+            (lifecycle("release", emptyList()) ?: return null).toHookPoint(),
+            (lifecycle("onDestroy", listOf(LIFECYCLE_OWNER)) ?: return null).toHookPoint()
+        )
     }.getOrNull()
 
     fun planned(loader: ClassLoader, cached: StoryQualityPoints?, enabled: Boolean, attempted: Boolean): Set<DexAssistQuery> {
         if (!enabled || attempted || !applicable(loader)) return emptySet()
-        val points = merge(direct(loader), validated(loader, cached)) ?: return queries
+        val pts = merge(direct(loader), validated(loader, cached)) ?: return queries
         return buildSet {
-            if (points.policyMethod == null) add(DexAssistQuery.STORY_QUALITY_DEFAULT)
-            if (points.resourceSelectionMethod == null) add(DexAssistQuery.STORY_QUALITY_RESOURCE)
-            if (points.matchPreferenceMethod == null) add(DexAssistQuery.STORY_QUALITY_MATCH)
+            if (pts.policyMethod == null) add(DexAssistQuery.STORY_QUALITY_DEFAULT)
+            if (pts.resourceSelectionMethod == null) add(DexAssistQuery.STORY_QUALITY_RESOURCE)
+            if (pts.matchPreferenceMethod == null) add(DexAssistQuery.STORY_QUALITY_MATCH)
         }
     }
 
-    fun locate(loader: ClassLoader, session: DexAssistSession?, cached: StoryQualityPoints?,
-               planned: Set<DexAssistQuery>): StoryQualityPoints? {
-        var points = merge(direct(loader), validated(loader, cached)) ?: return null
-        fun methods(query: DexAssistQuery): List<Method> = if (query !in planned) emptyList() else
-            (session?.result(query) as? DexAssistResult.Candidates)?.methods.orEmpty().takeIf { it.size <= 32 }.orEmpty()
-        val defaults = methods(DexAssistQuery.STORY_QUALITY_DEFAULT)
+    fun locate(loader: ClassLoader, session: DexAssistSession?, cached: StoryQualityPoints?, planned: Set<DexAssistQuery>): StoryQualityPoints? {
+        var pts = merge(direct(loader), validated(loader, cached)) ?: return null
+        fun methods(q: DexAssistQuery) = if (q in planned) session.boundedMethods(q).orEmpty() else emptyList()
         if (DexAssistQuery.STORY_QUALITY_DEFAULT in planned) {
-            val integer = defaults.filter(::integerAbi).distinct().singleOrNull()
-            val policy = defaults.filter { policyAbi(it, points.preferenceClassName) }.distinct().singleOrNull()
-            val resource = defaults.filter(::resourceAbi).distinct().singleOrNull()
-            if (integer == null || policy == null || integer.declaringClass == policy.declaringClass) points = points.copy(
-                integerDefaultMethod = integer?.let(::point), policyMethod = policy?.let(::point),
-                resourceSelectionMethod = resource?.takeIf { policy?.declaringClass == it.declaringClass }?.let(::point))
+            val defs = methods(DexAssistQuery.STORY_QUALITY_DEFAULT)
+            val integer = defs.filter(::integerAbi).distinct().singleOrNull()
+            val policy = defs.filter { policyAbi(it, pts.preferenceClassName) }.distinct().singleOrNull()
+            val res = defs.filter(::resourceAbi).distinct().singleOrNull()
+            if (integer == null || policy == null || integer.declaringClass == policy.declaringClass) pts = pts.copy(
+                integerDefaultMethod = integer?.toHookPoint(), policyMethod = policy?.toHookPoint(),
+                resourceSelectionMethod = res?.takeIf { policy?.declaringClass == it.declaringClass }?.toHookPoint()
+            )
         }
         if (DexAssistQuery.STORY_QUALITY_RESOURCE in planned) {
-            val resource = methods(DexAssistQuery.STORY_QUALITY_RESOURCE).filter(::resourceAbi).distinct().singleOrNull()
-            if (resource != null && (points.policyMethod == null || points.policyMethod.className == resource.declaringClass.name))
-                points = points.copy(resourceSelectionMethod = point(resource))
-        }
-        if (DexAssistQuery.STORY_QUALITY_MATCH in planned) {
-            val result = session?.result(DexAssistQuery.STORY_QUALITY_MATCH) as? DexAssistResult.Candidates
-            val candidates = methods(DexAssistQuery.STORY_QUALITY_MATCH)
-            val match = candidates.filter(::matchAbi).filter { method ->
-                result?.relatedClasses?.get(method)?.singleOrNull()?.name == points.policyMethod?.className
-            }.distinct().singleOrNull()
-            if (match != null) points = points.copy(matchPreferenceMethod = point(match))
-            if (!points.semanticComplete && result != null) {
-                points = locateFlattened(points, candidates, result.relatedClasses) ?: points
+            methods(DexAssistQuery.STORY_QUALITY_RESOURCE).filter(::resourceAbi).distinct().singleOrNull()?.let { res ->
+                if (pts.policyMethod == null || pts.policyMethod.className == res.declaringClass.name) pts = pts.copy(resourceSelectionMethod = res.toHookPoint())
             }
         }
-        return points.takeIf(StoryQualityPoints::isStructurallyValid)
+        if (DexAssistQuery.STORY_QUALITY_MATCH in planned) {
+            val res = session?.result(DexAssistQuery.STORY_QUALITY_MATCH) as? DexAssistResult.Candidates
+            val cands = methods(DexAssistQuery.STORY_QUALITY_MATCH)
+            cands.filter(::matchAbi).filter { res?.relatedClasses?.get(it)?.singleOrNull()?.name == pts.policyMethod?.className }.distinct().singleOrNull()
+                ?.let { pts = pts.copy(matchPreferenceMethod = it.toHookPoint()) }
+            if (!pts.semanticComplete && res != null) pts = locateFlattened(pts, cands, res.relatedClasses) ?: pts
+        }
+        return pts.takeIf(StoryQualityPoints::isStructurallyValid)
     }
 
-    private fun locateFlattened(points: StoryQualityPoints, candidates: List<Method>,
-                                related: Map<Method, List<Class<*>>>): StoryQualityPoints? {
-        val match = candidates.filter(::matchAbi).distinct().singleOrNull() ?: return null
+    private fun locateFlattened(pts: StoryQualityPoints, cands: List<Method>, related: Map<Method, List<Class<*>>>): StoryQualityPoints? {
+        val match = cands.filter(::matchAbi).distinct().singleOrNull() ?: return null
         val owner = related[match]?.singleOrNull()?.takeIf { flattenedQualityOwner(it.name) } ?: return null
-        val members = candidates.filter { it.declaringClass === owner }.distinct()
-        val policy = members.singleOrNull { policyAbi(it, points.preferenceClassName) } ?: return null
-        val resource = members.singleOrNull(::resourceAbi) ?: return null
-        return points.copy(integerDefaultMethod = points.integerDefaultMethod?.takeIf { it.className == owner.name },
-            policyMethod = point(policy), resourceSelectionMethod = point(resource),
-            matchPreferenceMethod = point(match))
+        val members = cands.filter { it.declaringClass === owner }.distinct()
+        val policy = members.singleOrNull { policyAbi(it, pts.preferenceClassName) } ?: return null
+        val res = members.singleOrNull(::resourceAbi) ?: return null
+        return pts.copy(integerDefaultMethod = pts.integerDefaultMethod?.takeIf { it.className == owner.name },
+            policyMethod = policy.toHookPoint(), resourceSelectionMethod = res.toHookPoint(), matchPreferenceMethod = match.toHookPoint())
     }
 
     fun merge(live: StoryQualityPoints?, cached: StoryQualityPoints?): StoryQualityPoints? {
@@ -117,79 +120,65 @@ internal object StoryQualityLocator {
         val cachedOwner = cached.policyMethod?.className ?: cached.integerDefaultMethod?.className ?: cached.resourceSelectionMethod?.className
         if (liveOwner != null && cachedOwner != null && liveOwner != cachedOwner) return live
         val policy = live.policyMethod ?: cached.policyMethod
-        val resource = live.resourceSelectionMethod ?: cached.resourceSelectionMethod
-        val integer = live.integerDefaultMethod ?: cached.integerDefaultMethod
-        return live.copy(integerDefaultMethod = integer, policyMethod = policy,
-            resourceSelectionMethod = if (policy == null || resource?.className == policy.className) resource else null,
-            matchPreferenceMethod = live.matchPreferenceMethod ?: cached.matchPreferenceMethod)
+        val res = live.resourceSelectionMethod ?: cached.resourceSelectionMethod
+        return live.copy(
+            integerDefaultMethod = live.integerDefaultMethod ?: cached.integerDefaultMethod, policyMethod = policy,
+            resourceSelectionMethod = if (policy == null || res?.className == policy.className) res else null,
+            matchPreferenceMethod = live.matchPreferenceMethod ?: cached.matchPreferenceMethod
+        )
     }
 
     fun validated(loader: ClassLoader, points: StoryQualityPoints?): StoryQualityPoints? {
-        points ?: return null
-        if (!points.isStructurallyValid()) return null
-        val direct = direct(loader) ?: return null
-        if (direct.preferenceClassName != points.preferenceClassName || direct.manualMethod != points.manualMethod ||
-            direct.serviceFieldName != points.serviceFieldName || direct.ownerOnCreate != points.ownerOnCreate ||
-            direct.ownerRelease != points.ownerRelease || direct.ownerOnDestroy != points.ownerOnDestroy) return null
-        return direct.copy(
-            integerDefaultMethod = resolvePoint(loader, points.integerDefaultMethod, ::integerAbi)?.let(::point),
-            policyMethod = resolvePoint(loader, points.policyMethod) { policyAbi(it, direct.preferenceClassName) }?.let(::point),
-            resourceSelectionMethod = resolvePoint(loader, points.resourceSelectionMethod, ::resourceAbi)?.let(::point),
-            matchPreferenceMethod = resolvePoint(loader, points.matchPreferenceMethod, ::matchAbi)?.let(::point))
-            .takeIf(StoryQualityPoints::isStructurallyValid)
+        if (points == null || !points.isStructurallyValid()) return null
+        val d = direct(loader) ?: return null
+        if (d.preferenceClassName != points.preferenceClassName || d.manualMethod != points.manualMethod ||
+            d.serviceFieldName != points.serviceFieldName || d.ownerOnCreate != points.ownerOnCreate ||
+            d.ownerRelease != points.ownerRelease || d.ownerOnDestroy != points.ownerOnDestroy) return null
+        return d.copy(
+            integerDefaultMethod = resolvePoint(loader, points.integerDefaultMethod, ::integerAbi)?.toHookPoint(),
+            policyMethod = resolvePoint(loader, points.policyMethod) { policyAbi(it, d.preferenceClassName) }?.toHookPoint(),
+            resourceSelectionMethod = resolvePoint(loader, points.resourceSelectionMethod, ::resourceAbi)?.toHookPoint(),
+            matchPreferenceMethod = resolvePoint(loader, points.matchPreferenceMethod, ::matchAbi)?.toHookPoint()
+        ).takeIf(StoryQualityPoints::isStructurallyValid)
     }
 
     fun resolve(loader: ClassLoader, points: StoryQualityPoints?): HostAccess? = runCatching {
         val valid = validated(loader, points) ?: return null
-        val owner = Lookup.classOrNull(loader, OWNER) ?: return null
-        val service = Lookup.classOrNull(loader, SERVICE) ?: return null
-        val preferenceClass = Lookup.classOrNull(loader, valid.preferenceClassName) ?: return null
-        val preference = StoryQualityPreferenceAccess.resolve(loader, preferenceClass) ?: return null
-        val field = Lookup.fieldOrNull(owner, valid.serviceFieldName)?.takeIf { it.type == service && !Modifier.isStatic(it.modifiers) }
-            ?: return null
-        val companion = Lookup.classOrNull(loader, SETTING_COMPANION) ?: return null
-        val intReader = Lookup.declaredMethods(companion, true) {
-            instance(it) && it.name == "getInt" && it.returnType == Int::class.javaPrimitiveType &&
-                it.parameterTypes.contentEquals(arrayOf(String::class.java, Int::class.javaPrimitiveType!!))
-        }.singleOrNull() ?: return null
-        HostAccess(valid, owner, service, preference,
-            resolvePoint(loader, valid.manualMethod) { instance(it) } ?: return null, field,
-            resolvePoint(loader, valid.ownerOnCreate) { instance(it) } ?: return null,
-            resolvePoint(loader, valid.ownerRelease) { instance(it) } ?: return null,
-            resolvePoint(loader, valid.ownerOnDestroy) { instance(it) } ?: return null, intReader,
+        val owner = loader.cls(OWNER) ?: return null
+        val service = loader.cls(SERVICE) ?: return null
+        val pref = StoryQualityPreferenceAccess.resolve(loader, loader.cls(valid.preferenceClassName) ?: return null) ?: return null
+        val field = owner.namedField(valid.serviceFieldName, service) ?: return null
+        val intReader = loader.cls(SETTING_COMPANION)?.uniqueDeclaredMethod {
+            it.isInstanceMethod() && it.name == "getInt" && it.returnType == INT && it.parameterTypes.contentEquals(arrayOf(String::class.java, INT))
+        } ?: return null
+        HostAccess(
+            valid, owner, service, pref,
+            resolvePoint(loader, valid.manualMethod) { it.isInstanceMethod() } ?: return null, field,
+            resolvePoint(loader, valid.ownerOnCreate) { it.isInstanceMethod() } ?: return null,
+            resolvePoint(loader, valid.ownerRelease) { it.isInstanceMethod() } ?: return null,
+            resolvePoint(loader, valid.ownerOnDestroy) { it.isInstanceMethod() } ?: return null, intReader,
             resolvePoint(loader, valid.integerDefaultMethod, ::integerAbi),
             resolvePoint(loader, valid.policyMethod) { policyAbi(it, valid.preferenceClassName) },
             resolvePoint(loader, valid.resourceSelectionMethod, ::resourceAbi),
-            resolvePoint(loader, valid.matchPreferenceMethod, ::matchAbi))
+            resolvePoint(loader, valid.matchPreferenceMethod, ::matchAbi)
+        )
     }.getOrNull()
 
-    private fun resolvePoint(loader: ClassLoader, point: HookPoint?, abi: (Method) -> Boolean): Method? {
-        point ?: return null
-        if (point.paramClassNames == null || point.viewField != null) return null
-        val owner = Lookup.classOrNull(loader, point.className) ?: return null
-        return Lookup.declaredMethods(owner, true) {
-            it.name == point.methodName && it.parameterTypes.map(Class<*>::getName) == point.paramClassNames && abi(it)
-        }.singleOrNull()
-    }
+    private fun resolvePoint(loader: ClassLoader, point: HookPoint?, abi: (Method) -> Boolean): Method? =
+        if (point?.paramClassNames == null) null else resolveHookMethod(loader, point, verify = abi)
 
-    private fun instance(method: Method) = !Modifier.isStatic(method.modifiers) && !Modifier.isAbstract(method.modifiers) && !method.isBridge
-    internal fun flattenedQualityOwner(name: String): Boolean = name.length in 1..128 &&
-        (name.first() in 'a'..'z' || name.first() in 'A'..'Z') &&
-        name.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '_' || it == '$' }
-    private fun staticQuality(method: Method, allowFlattened: Boolean = false) =
-        Modifier.isStatic(method.modifiers) && !Modifier.isAbstract(method.modifiers) && !method.isBridge &&
-            (method.declaringClass.name.startsWith("$QUALITY_PACKAGE.") ||
-                (allowFlattened && flattenedQualityOwner(method.declaringClass.name)))
-    internal fun integerAbi(method: Method) = staticQuality(method, allowFlattened = true) &&
-        method.parameterCount == 0 && method.returnType == Int::class.javaPrimitiveType
-    private fun preferenceType(type: Class<*>) = !type.isPrimitive && !type.isArray &&
-        Modifier.isAbstract(type.modifiers) &&
-        (type.name.startsWith("$PREFERENCE_PACKAGE.") || flattenedQualityOwner(type.name))
-    internal fun policyAbi(method: Method, preference: String) = staticQuality(method, allowFlattened = true) && method.parameterCount == 0 &&
+    internal fun flattenedQualityOwner(name: String): Boolean =
+        name.length in 1..128 && (name[0] in 'a'..'z' || name[0] in 'A'..'Z') && name.all(::isAsciiIdentifierPart)
+    private fun staticQuality(m: Method, allowFlattened: Boolean = false) =
+        Modifier.isStatic(m.modifiers) && !Modifier.isAbstract(m.modifiers) && !m.isBridge &&
+            (m.declaringClass.name.startsWith("$QUALITY_PACKAGE.") || (allowFlattened && flattenedQualityOwner(m.declaringClass.name)))
+    internal fun integerAbi(method: Method) = staticQuality(method, true) && method.parameterCount == 0 && method.returnType == INT
+    private fun preferenceType(t: Class<*>) = !t.isPrimitive && !t.isArray && Modifier.isAbstract(t.modifiers) &&
+        (t.name.startsWith("$PREFERENCE_PACKAGE.") || flattenedQualityOwner(t.name))
+    internal fun policyAbi(method: Method, preference: String) = staticQuality(method, true) && method.parameterCount == 0 &&
         method.returnType.name == preference && preferenceType(method.returnType)
-    internal fun resourceAbi(method: Method) = staticQuality(method, allowFlattened = true) && method.returnType == Void.TYPE &&
+    internal fun resourceAbi(method: Method) = staticQuality(method, true) && method.returnType == Void.TYPE &&
         method.parameterTypes.map(Class<*>::getName) == listOf(MEDIA_RESOURCE)
-    internal fun matchAbi(method: Method) = instance(method) && method.declaringClass.name == SERVICE &&
+    internal fun matchAbi(method: Method) = method.isInstanceMethod() && method.declaringClass.name == SERVICE &&
         method.returnType == Any::class.java && method.parameterTypes.singleOrNull()?.name in setOf(CONTINUATION, CONTINUATION_IMPL)
-    private fun point(method: Method) = HookPoint(method.declaringClass.name, method.name, method.parameterTypes.map(Class<*>::getName))
 }

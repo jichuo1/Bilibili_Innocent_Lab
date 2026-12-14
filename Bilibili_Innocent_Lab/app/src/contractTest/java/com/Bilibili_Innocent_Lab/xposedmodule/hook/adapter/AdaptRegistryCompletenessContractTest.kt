@@ -13,7 +13,7 @@ import org.junit.Test
 import java.lang.reflect.Modifier
 
 /**
- * 适配后端单一真值注册表（[DexFeatureRegistry] / [AdaptDomainCatalog] / [AdaptResultDraft]）完整性护栏：
+ * 适配后端单一真值注册表（[SyncFamilyRegistry] / [DexFeatureRegistry] / [AdaptDomainCatalog] / [AdaptResultDraft]）完整性护栏：
  *
  * 防止未来新增或调整适配项时出现「改了 `AdaptResult` 漏改编解码/校验/合并/域剥离」或「改了刷新判定漏改后台规划」的跨文件漂移。
  */
@@ -73,7 +73,16 @@ class AdaptRegistryCompletenessContractTest {
         assertEquals(DexAssistQuery.entries.toSet(), queryCounts.keys)
         assertTrue("Each DexAssistQuery must belong to exactly one AdaptDomain", queryCounts.values.all { it == 1 })
 
-        // All 29 PointFamily entries partitioned disjointly across 13 AdaptDomains
+        // All 29 PointFamily entries uniquely registered in SyncFamilyRegistry and partitioned disjointly across 13 AdaptDomains
+        val syncDescriptors = SyncFamilyRegistry.descriptors
+        assertEquals("SyncFamilyRegistry must register all 29 PointFamily entries 1:1", PointFamily.entries.size, syncDescriptors.size)
+        assertEquals(PointFamily.entries.toSet(), syncDescriptors.map { it.family }.toSet())
+        assertEquals("SyncFamilyRegistry property coverage must match syncResultFields 1:1", syncResultFields, syncDescriptors.map { it.read.name }.toSet())
+        assertEquals("SyncFamilyRegistry draft write properties must match read properties 1:1", syncDescriptors.map { it.read.name }, syncDescriptors.map { it.write.name })
+        val syncJsonKeys = syncDescriptors.map { it.family.key }
+        assertEquals("Sync PointFamily JSON keys must be unique", syncJsonKeys.size, syncJsonKeys.toSet().size)
+        assertTrue("Sync and standalone JSON keys must be disjoint", (syncJsonKeys.toSet() intersect jsonKeys.toSet()).isEmpty())
+
         val familyCounts = mutableMapOf<PointFamily, Int>()
         AdaptDomain.entries.forEach { domain ->
             AdaptDomainCatalog.pointFamiliesByDomain.getValue(domain).forEach { f ->
@@ -106,8 +115,12 @@ class AdaptRegistryCompletenessContractTest {
         assertFalse("HistorySnapshot boilerplate must remain eliminated", versionAdapter.contains("class HistorySnapshot"))
         assertTrue(versionAdapter.contains("DexFeatureRegistry.planAll("))
         assertTrue(versionAdapter.contains("DexFeatureRegistry.executeAll("))
+        assertTrue(versionAdapter.contains("SyncFamilyRegistry.hasPoint("))
+        assertTrue(versionAdapter.contains("SyncFamilyRegistry.startupFamilyMapping"))
 
         val codec = SourceContract.read("hook/adapter/AdaptResultCodec.kt")
+        assertTrue(codec.contains("SyncFamilyRegistry.encodeAll("))
+        assertTrue(codec.contains("SyncFamilyRegistry.decodeAll("))
         assertTrue(codec.contains("DexFeatureRegistry.encodeAll("))
         assertTrue(codec.contains("DexFeatureRegistry.decodeAll("))
 
@@ -115,9 +128,12 @@ class AdaptRegistryCompletenessContractTest {
         assertTrue(validator.contains("DexFeatureRegistry.validateAll("))
 
         val merger = SourceContract.read("hook/adapter/AdaptResultMerger.kt")
+        assertTrue(merger.contains("SyncFamilyRegistry.mergeAll("))
+        assertTrue(merger.contains("SyncFamilyRegistry.stripStartupExcluded("))
         assertTrue(merger.contains("DexFeatureRegistry.mergeAll("))
 
         val catalog = SourceContract.read("hook/adapter/AdaptDomainCatalog.kt")
+        assertTrue(catalog.contains("SyncFamilyRegistry.stripDomains("))
         assertTrue(catalog.contains("DexFeatureRegistry.stripDomains("))
         assertTrue(catalog.contains("DexFeatureRegistry.adapters.forEach"))
     }

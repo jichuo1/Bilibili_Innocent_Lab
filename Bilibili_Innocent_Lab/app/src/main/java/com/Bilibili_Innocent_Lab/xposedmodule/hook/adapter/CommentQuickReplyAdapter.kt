@@ -1,6 +1,10 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter
 
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.VersionAdapter.HookPoint
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.DexTargetSupport.allowedOwner
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.DexTargetSupport.isConcreteMethod
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.DexTargetSupport.resolveHookMethod
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.DexTargetSupport.toHookPoint
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex.DexAssistQuery
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex.DexAssistResult
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex.DexAssistSession
@@ -20,109 +24,60 @@ internal object CommentQuickReplyAdapter {
     private const val MAX_VERIFIED_METHODS = 8
 
     fun applicable(loader: ClassLoader): Boolean = Lookup.hasClass(loader, COMMENT_CONTAINER)
-
-    fun allowedOwnerName(name: String): Boolean = name.length in 1..512 &&
-        (name.startsWith(COMMENT3_PACKAGE) || PlayerSpeedMenuAdapter.flattenedOwner(name))
+    fun allowedOwnerName(name: String): Boolean = allowedOwner(name, COMMENT3_PACKAGE)
 
     fun verifiedIntent(intentType: Class<*>): Boolean = runCatching {
-        if (intentType.isInterface || intentType.isPrimitive || intentType.isArray ||
-            !intentType.name.endsWith(".PublishDialogIntent")
-        ) {
-            return false
-        }
+        if (intentType.isInterface || intentType.isPrimitive || intentType.isArray || !intentType.name.endsWith(".PublishDialogIntent")) return false
         val fields = Lookup.declaredFields(intentType) { !Modifier.isStatic(it.modifiers) }
-        val booleanCount = fields.count { it.type == classOf<Boolean>() }
-        val hasPosEnum = fields.any { it.type.isEnum && it.type.simpleName == "Pos" }
-        booleanCount >= 2 && hasPosEnum
+        fields.count { it.type == classOf<Boolean>() } >= 2 && fields.any { it.type.isEnum && it.type.simpleName == "Pos" }
     }.getOrDefault(false)
 
     fun verifiedMethod(method: Method): Boolean = runCatching {
-        !Modifier.isStatic(method.modifiers) &&
-            !Modifier.isAbstract(method.modifiers) &&
-            !method.isBridge &&
-            !method.isSynthetic &&
-            method.parameterCount == 2 &&
+        method.isConcreteMethod(static = false) && method.parameterCount == 2 &&
             method.parameterTypes[1].name == CONTINUATION &&
-            allowedOwnerName(method.declaringClass.name) &&
-            verifiedIntent(method.parameterTypes[0])
+            allowedOwnerName(method.declaringClass.name) && verifiedIntent(method.parameterTypes[0])
     }.getOrDefault(false)
 
     private fun capturesCommentContainer(owner: Class<*>): Boolean = runCatching {
-        Lookup.declaredFields(owner) {
-            !Modifier.isStatic(it.modifiers) && it.type.name == COMMENT_CONTAINER
-        }.isNotEmpty()
+        Lookup.declaredFields(owner) { !Modifier.isStatic(it.modifiers) && it.type.name == COMMENT_CONTAINER }.isNotEmpty()
     }.getOrDefault(false)
 
     fun resolve(loader: ClassLoader, cached: List<HookPoint>): List<HookPoint> {
         if (cached.isEmpty() || cached.size > MAX_VERIFIED_METHODS) return emptyList()
-        val verified = cached.mapNotNull { point ->
-            if (point.viewField != null || !allowedOwnerName(point.className)) return@mapNotNull null
-            val owner = Lookup.classOrNull(loader, point.className) ?: return@mapNotNull null
-            Lookup.declaredMethods(owner) { method ->
-                method.name == point.methodName &&
-                    verifiedMethod(method) &&
-                    (point.paramClassNames == null ||
-                        method.parameterTypes.map(Class<*>::getName) == point.paramClassNames)
-            }.singleOrNull()
+        val verified = cached.mapNotNull {
+            resolveHookMethod(loader, it, allowedOwner = ::allowedOwnerName, makeAccessible = false, verify = ::verifiedMethod)
         }.distinctBy(Method::toGenericString)
         return if (verified.size == cached.size) verified.map { it.toHookPoint() } else emptyList()
     }
 
     fun select(candidates: List<Method>): List<HookPoint> {
         if (candidates.size > MAX_CANDIDATES) return emptyList()
-        val verified = candidates.asSequence()
-            .filter(::verifiedMethod)
-            .distinctBy(Method::toGenericString)
-            .toList()
+        val verified = candidates.asSequence().filter(::verifiedMethod).distinctBy(Method::toGenericString).toList()
         if (verified.isEmpty()) return emptyList()
-
-        val containerPrefix = "$COMMENT_CONTAINER$"
-        val directContainer = verified.filter { it.declaringClass.name.startsWith(containerPrefix) }
-        val chosen = when {
-            directContainer.isNotEmpty() -> directContainer
-            else -> {
-                val commentPkg = verified.filter { it.declaringClass.name.startsWith(COMMENT3_PACKAGE) }
-                val pool = commentPkg.ifEmpty { verified }
-                val captured = pool.filter { capturesCommentContainer(it.declaringClass) }
-                when {
-                    captured.isNotEmpty() -> captured
-                    pool.map { it.declaringClass.name }.distinct().size == 1 -> pool
-                    else -> emptyList()
-                }
+        val directContainer = verified.filter { it.declaringClass.name.startsWith("$COMMENT_CONTAINER$") }
+        val chosen = directContainer.ifEmpty {
+            val pool = verified.filter { it.declaringClass.name.startsWith(COMMENT3_PACKAGE) }.ifEmpty { verified }
+            val captured = pool.filter { capturesCommentContainer(it.declaringClass) }
+            when {
+                captured.isNotEmpty() -> captured
+                pool.map { it.declaringClass.name }.distinct().size == 1 -> pool
+                else -> emptyList()
             }
         }
         return if (chosen.size in 1..MAX_VERIFIED_METHODS) chosen.map { it.toHookPoint() } else emptyList()
     }
 
-    fun needsQuery(
-        loader: ClassLoader,
-        directMethods: List<HookPoint>,
-        cachedMethods: List<HookPoint>,
-        enabled: Boolean,
-        attempted: Boolean
-    ): Boolean = enabled && !attempted && applicable(loader) &&
-        directMethods.isEmpty() && resolve(loader, cachedMethods).isEmpty()
+    fun needsQuery(loader: ClassLoader, directMethods: List<HookPoint>, cachedMethods: List<HookPoint>, enabled: Boolean, attempted: Boolean): Boolean =
+        enabled && !attempted && applicable(loader) && directMethods.isEmpty() && resolve(loader, cachedMethods).isEmpty()
 
     fun locate(
-        loader: ClassLoader,
-        session: DexAssistSession?,
-        enabled: Boolean,
-        directMethods: List<HookPoint>,
-        cachedMethods: List<HookPoint>,
-        planned: Boolean
+        loader: ClassLoader, session: DexAssistSession?, enabled: Boolean,
+        directMethods: List<HookPoint>, cachedMethods: List<HookPoint>, planned: Boolean
     ): List<HookPoint> {
         if (!enabled) return cachedMethods
         if (directMethods.isNotEmpty()) return directMethods
-        val resolvedCached = resolve(loader, cachedMethods)
-        if (resolvedCached.isNotEmpty()) return resolvedCached
+        resolve(loader, cachedMethods).takeIf { it.isNotEmpty() }?.let { return it }
         if (!planned) return emptyList()
-        val candidates = (session?.result(query) as? DexAssistResult.Candidates)?.methods.orEmpty()
-        return select(candidates)
+        return select((session?.result(query) as? DexAssistResult.Candidates)?.methods.orEmpty())
     }
-
-    private fun Method.toHookPoint(): HookPoint = HookPoint(
-        className = declaringClass.name,
-        methodName = name,
-        paramClassNames = parameterTypes.map(Class<*>::getName)
-    )
 }

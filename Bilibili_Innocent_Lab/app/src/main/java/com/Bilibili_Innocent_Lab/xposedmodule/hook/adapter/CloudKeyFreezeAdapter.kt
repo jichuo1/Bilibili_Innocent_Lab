@@ -1,7 +1,9 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter
 
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.DexTargetSupport.allowedOwner
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.DexTargetSupport.boundedMethodOwners
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.DexTargetSupport.hasAllClasses
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex.DexAssistQuery
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex.DexAssistResult
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex.DexAssistSession
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup as Lookup
 import java.lang.reflect.Modifier
@@ -13,14 +15,10 @@ internal object CloudKeyFreezeAdapter {
     const val BLCONFIG_INTERNAL_PACKAGE = "com.bilibili.lib.blconfig.internal."
     const val DIAGNOSTIC = "dex.assist.cloud_key_freeze_contract"
     val query = DexAssistQuery.CLOUD_KEY_FREEZE_CONTRACT
-    private const val MAX_CANDIDATES = 32
     private val LEAF_NAMES = ('a'..'z').map(Char::toString) + ('A'..'Z').map(Char::toString)
 
-    fun applicable(loader: ClassLoader): Boolean =
-        Lookup.hasClass(loader, TYPED_CONTRACT_CLASS) && Lookup.hasClass(loader, FEATURE_FLAG_CONTRACT_CLASS)
-
-    fun allowedOwnerName(name: String): Boolean = name.length in 1..512 &&
-        (name.startsWith(BLCONFIG_INTERNAL_PACKAGE) || PlayerSpeedMenuAdapter.flattenedOwner(name))
+    fun applicable(loader: ClassLoader): Boolean = hasAllClasses(loader, TYPED_CONTRACT_CLASS, FEATURE_FLAG_CONTRACT_CLASS)
+    fun allowedOwnerName(name: String): Boolean = allowedOwner(name, BLCONFIG_INTERNAL_PACKAGE)
 
     fun verified(loader: ClassLoader, owner: Class<*>): Boolean = runCatching {
         if (!allowedOwnerName(owner.name)) return false
@@ -34,38 +32,20 @@ internal object CloudKeyFreezeAdapter {
         }.size == 1
     }.getOrDefault(false)
 
-    fun direct(loader: ClassLoader): String? =
-        LEAF_NAMES.mapNotNull { Lookup.classOrNull(loader, BLCONFIG_INTERNAL_PACKAGE + it) }
-            .filter { verified(loader, it) }
-            .map { it.name }
-            .distinct()
-            .singleOrNull()
+    fun direct(loader: ClassLoader): String? = LEAF_NAMES.mapNotNull { Lookup.classOrNull(loader, BLCONFIG_INTERNAL_PACKAGE + it) }
+        .filter { verified(loader, it) }.map(Class<*>::getName).distinct().singleOrNull()
 
-    fun resolve(loader: ClassLoader, cached: String?): String? {
-        val name = cached?.takeIf(::allowedOwnerName) ?: return null
-        return Lookup.classOrNull(loader, name)?.takeIf { verified(loader, it) }?.name
-    }
+    fun resolve(loader: ClassLoader, cached: String?): String? =
+        cached?.takeIf(::allowedOwnerName)?.let { Lookup.classOrNull(loader, it) }?.takeIf { verified(loader, it) }?.name
 
     fun needsQuery(loader: ClassLoader, cached: String?, enabled: Boolean, attempted: Boolean): Boolean =
         enabled && !attempted && applicable(loader) && resolve(loader, cached) == null && direct(loader) == null
 
-    fun locate(
-        loader: ClassLoader,
-        session: DexAssistSession?,
-        enabled: Boolean,
-        cached: String?,
-        planned: Boolean
-    ): String? {
+    fun locate(loader: ClassLoader, session: DexAssistSession?, enabled: Boolean, cached: String?, planned: Boolean): String? {
         if (!enabled) return cached
         direct(loader)?.let { return it }
         resolve(loader, cached)?.let { return it }
         if (!planned) return null
-        val candidates = (session?.result(query) as? DexAssistResult.Candidates)?.methods.orEmpty()
-        if (candidates.size > MAX_CANDIDATES) return null
-        return candidates.map { it.declaringClass }
-            .distinct()
-            .filter { verified(loader, it) }
-            .map { it.name }
-            .singleOrNull()
+        return session.boundedMethodOwners(query)?.filter { verified(loader, it) }?.singleOrNull()?.name
     }
 }

@@ -31,57 +31,34 @@ import kotlin.reflect.KProperty1
 
 /** 适配刷新与 DEX 查询上下文配置开关集合。 */
 internal data class DexFeatureFlags(
-    val kotlinDefaultWordsEnabled: Boolean = false,
-    val sponsorBlockEnabled: Boolean = false,
-    val commentClassicStyleEnabled: Boolean = false,
-    val playerPopupPromotionEnabled: Boolean = false,
-    val brandSplashCustomEnabled: Boolean = false,
-    val followFeedStyleEnabled: Boolean = false,
-    val playerQualityEnabled: Boolean = false,
-    val playerSpeedMenuEnabled: Boolean = false,
-    val playerSpeedSessionEnabled: Boolean = false,
-    val playerSpeedCalculatorEnabled: Boolean = false,
-    val weChatShareEnabled: Boolean = false,
-    val searchHomeRecommendEnabled: Boolean = false,
-    val playerEndPageRecommendEnabled: Boolean = false,
-    val homeChromeEnabled: Boolean = false,
-    val homeChromeIconOnly: Boolean = false,
-    val homeTopTabCenteringEnabled: Boolean = false,
-    val systemEnvironmentEnabled: Boolean = false,
-    val blockUpdateEnabled: Boolean = false,
-    val commentTopologyEnabled: Boolean = false,
-    val kmpGrpcWireEnabled: Boolean = false,
-    val cloudKeyFreezeEnabled: Boolean = false,
-    val incognitoPrivacyEnabled: Boolean = false,
-    val detailSpecialTagEnabled: Boolean = false,
-    val commentReplyButtonEnabled: Boolean = false,
-    val guestBrowsingEnabled: Boolean = false,
-    val homeRecommendEarlyLoadEnabled: Boolean = false,
-    val commentQuickReplyEnabled: Boolean = false,
-    val pausedAdEnabled: Boolean = false,
-    val brandSplashSkipEnabled: Boolean = false,
-    val aiDeclaredVideoEnabled: Boolean = false,
-    val followUpRecommendEnabled: Boolean = false,
-    val detailRelateGameEnabled: Boolean = false,
-    val storyDanmakuToggleHidden: Boolean = false,
-    val playerSpeedLongPressEnabled: Boolean = false,
-    val splashAutoNightEnabled: Boolean = false,
-    val homeTabsRequested: Boolean = true
+    val kotlinDefaultWordsEnabled: Boolean = false, val sponsorBlockEnabled: Boolean = false,
+    val commentClassicStyleEnabled: Boolean = false, val playerPopupPromotionEnabled: Boolean = false,
+    val brandSplashCustomEnabled: Boolean = false, val followFeedStyleEnabled: Boolean = false,
+    val playerQualityEnabled: Boolean = false, val playerSpeedMenuEnabled: Boolean = false,
+    val playerSpeedSessionEnabled: Boolean = false, val playerSpeedCalculatorEnabled: Boolean = false,
+    val weChatShareEnabled: Boolean = false, val searchHomeRecommendEnabled: Boolean = false,
+    val playerEndPageRecommendEnabled: Boolean = false, val homeChromeEnabled: Boolean = false,
+    val homeChromeIconOnly: Boolean = false, val homeTopTabCenteringEnabled: Boolean = false,
+    val systemEnvironmentEnabled: Boolean = false, val blockUpdateEnabled: Boolean = false,
+    val commentTopologyEnabled: Boolean = false, val kmpGrpcWireEnabled: Boolean = false,
+    val cloudKeyFreezeEnabled: Boolean = false, val incognitoPrivacyEnabled: Boolean = false,
+    val detailSpecialTagEnabled: Boolean = false, val commentReplyButtonEnabled: Boolean = false,
+    val guestBrowsingEnabled: Boolean = false, val homeRecommendEarlyLoadEnabled: Boolean = false,
+    val commentQuickReplyEnabled: Boolean = false, val pausedAdEnabled: Boolean = false,
+    val brandSplashSkipEnabled: Boolean = false, val aiDeclaredVideoEnabled: Boolean = false,
+    val followUpRecommendEnabled: Boolean = false, val detailRelateGameEnabled: Boolean = false,
+    val storyDanmakuToggleHidden: Boolean = false, val playerSpeedLongPressEnabled: Boolean = false,
+    val splashAutoNightEnabled: Boolean = false, val homeTabsRequested: Boolean = true
 )
 
 internal data class DexFeatureRefreshContext(val loader: ClassLoader, val hostVersionCode: Int, val flags: DexFeatureFlags)
 
 /** 后台 `adapt()` 规划与执行阶段统一上下文（历史诊断 O(1) 查询，与冷启动刷新共享同套判据结构）。 */
 internal class DexAdaptContext(
-    val loader: ClassLoader,
-    val hostVersionCode: Int,
-    val flags: DexFeatureFlags,
-    val plan: AdaptPlan,
-    val previous: AdaptResult?,
-    val draft: AdaptResultDraft,
+    val loader: ClassLoader, val hostVersionCode: Int, val flags: DexFeatureFlags, val plan: AdaptPlan,
+    val previous: AdaptResult?, val draft: AdaptResultDraft,
     private val attemptedPredicate: (AdaptDiagnostic) -> Boolean,
-    val directPlayerQuality: PlayerQualityPoints? = null,
-    val isRefreshOnly: Boolean = false
+    val directPlayerQuality: PlayerQualityPoints? = null, val isRefreshOnly: Boolean = false
 ) {
     private val prevDiags: Map<String, AdaptDiagnostic> = previous?.diagnosticsById.orEmpty()
     fun wasMissing(id: String): Boolean = prevDiags[id]?.let(attemptedPredicate) == true
@@ -91,10 +68,7 @@ internal class DexAdaptContext(
 internal class DexAdaptPlanBundle(val queries: Set<DexAssistQuery>, val tokens: Map<String, Any?>)
 internal data class DexFeatureOutcome<T>(val value: T, val diagnostic: AdaptDiagnostic)
 
-/**
- * 单个 DEX 辅助定位特性的单一真值契约：统一承载域归属、查询集合、诊断 ID、JSON 编解码、
- * 结构校验、缓存合并、失效域剥离、冷启动刷新判定与后台 `adapt()` 规划执行。
- */
+/** 单个 DEX 辅助定位特性的单一真值契约。 */
 internal interface DexFeatureAdapter<T> {
     val featureId: String
     val domain: AdaptDomain
@@ -137,12 +111,9 @@ internal class StandardDexFeatureAdapter<T>(
     private val planner: ((DexAdaptContext, MutableSet<DexAssistQuery>) -> Any?)? = null,
     private val executor: ((DexAdaptContext, DexAssistSession?, Any?, AdaptResultDraft, MutableList<AdaptDiagnostic>) -> Unit)? = null
 ) : DexFeatureAdapter<T> {
-
     override fun readValue(result: AdaptResult): T = reader(result)
     override fun mergeValue(live: T, cached: T): T = merger(live, cached)
-    override fun mergeInto(live: AdaptResult, cached: AdaptResult, draft: AdaptResultDraft) {
-        draftProp?.set(draft, merger(reader(live), reader(cached)))
-    }
+    override fun mergeInto(live: AdaptResult, cached: AdaptResult, draft: AdaptResultDraft) { draftProp?.set(draft, merger(reader(live), reader(cached))) }
     override fun encodeToJson(result: AdaptResult, out: JSONObject) { encoder?.invoke(out, reader(result)) }
     override fun decodeInto(obj: JSONObject, draft: AdaptResultDraft): Boolean = decoder?.invoke(obj, draft) ?: true
     override fun validate(result: AdaptResult): Boolean = validator?.invoke(reader(result)) ?: true
@@ -153,13 +124,7 @@ internal class StandardDexFeatureAdapter<T>(
         refreshPredicate?.let { return it(context, value) }
         val p = planner ?: return false
         val out = linkedSetOf<DexAssistQuery>()
-        p(
-            DexAdaptContext(
-                context.loader, context.hostVersionCode, context.flags, AdaptPlan.full(),
-                value, AdaptResultDraft(), AdaptAssistGate::isAttemptedInCache, isRefreshOnly = true
-            ),
-            out
-        )
+        p(DexAdaptContext(context.loader, context.hostVersionCode, context.flags, AdaptPlan.full(), value, AdaptResultDraft(), AdaptAssistGate::isAttemptedInCache, isRefreshOnly = true), out)
         return out.isNotEmpty()
     }
 
@@ -169,25 +134,20 @@ internal class StandardDexFeatureAdapter<T>(
     }
 
     companion object {
+        fun disabledDetail(previouslyMissing: Boolean): String =
+            if (previouslyMissing) "feature-disabled:cached-attempt-preserved" else "feature-disabled"
+
         fun failedDexReason(dexAssist: DexAssistSession?, planned: Iterable<DexAssistQuery>): String? =
-            planned.firstNotNullOfOrNull { query ->
-                val result = dexAssist?.result(query) as? DexAssistResult.Unavailable
-                result?.reason?.takeUnless { it == DexAssistResult.Reason.NO_MATCH || it == DexAssistResult.Reason.TOO_MANY_MATCHES }
-                    ?.name?.lowercase()
+            planned.firstNotNullOfOrNull { q ->
+                (dexAssist?.result(q) as? DexAssistResult.Unavailable)?.reason
+                    ?.takeUnless { it == DexAssistResult.Reason.NO_MATCH || it == DexAssistResult.Reason.TOO_MANY_MATCHES }?.name?.lowercase()
             }
 
         inline fun buildApplicableDiagnostic(
-            diagnosticId: String,
-            enabled: Boolean,
-            applicable: Boolean,
-            directFound: Boolean,
-            ready: Boolean,
-            planned: Boolean,
-            previouslyMissing: Boolean,
-            dexAssist: DexAssistSession?,
-            query: DexAssistQuery,
+            diagnosticId: String, enabled: Boolean, applicable: Boolean, directFound: Boolean, ready: Boolean,
+            planned: Boolean, previouslyMissing: Boolean, dexAssist: DexAssistSession?, query: DexAssistQuery,
             crossinline verifiedDetail: () -> String = { "verified" },
-            disabledDetail: String = if (previouslyMissing) "feature-disabled:cached-attempt-preserved" else "feature-disabled",
+            disabledDetail: String = disabledDetail(previouslyMissing),
             crossinline candidateFailureDetail: (DexAssistResult.Candidates) -> String = { "unavailable-or-ambiguous:${it.methods.size}" }
         ): AdaptDiagnostic = AdaptDiagnostic(
             diagnosticId,
@@ -212,45 +172,31 @@ internal class StandardDexFeatureAdapter<T>(
         )
 
         inline fun <T> locateAndDiagnoseApplicable(
-            loader: ClassLoader,
-            dexAssist: DexAssistSession?,
-            diagnosticId: String,
-            enabled: Boolean,
-            planned: Boolean,
-            previouslyMissing: Boolean,
-            query: DexAssistQuery,
-            crossinline applicableCheck: (ClassLoader) -> Boolean,
-            crossinline directFoundCheck: (ClassLoader) -> Boolean,
-            crossinline locateBlock: () -> T,
-            crossinline readyCheck: (T) -> Boolean,
+            loader: ClassLoader, dexAssist: DexAssistSession?, diagnosticId: String,
+            enabled: Boolean, planned: Boolean, previouslyMissing: Boolean, query: DexAssistQuery,
+            crossinline applicableCheck: (ClassLoader) -> Boolean, crossinline directFoundCheck: (ClassLoader) -> Boolean,
+            crossinline locateBlock: () -> T, crossinline readyCheck: (T) -> Boolean,
             crossinline verifiedDetail: () -> String = { "verified" },
-            disabledDetail: String = if (previouslyMissing) "feature-disabled:cached-attempt-preserved" else "feature-disabled",
+            disabledDetail: String = disabledDetail(previouslyMissing),
             crossinline candidateFailureDetail: (DexAssistResult.Candidates) -> String = { "unavailable-or-ambiguous:${it.methods.size}" }
         ): DexFeatureOutcome<T> {
             val located = locateBlock()
             val applicable = enabled && applicableCheck(loader)
             val directFound = applicable && directFoundCheck(loader)
-            val ready = enabled && (directFound || readyCheck(located))
             return DexFeatureOutcome(
                 located,
                 buildApplicableDiagnostic(
-                    diagnosticId, enabled, applicable, directFound, ready, planned, previouslyMissing,
-                    dexAssist, query, verifiedDetail, disabledDetail, candidateFailureDetail
+                    diagnosticId, enabled, applicable, directFound, enabled && (directFound || readyCheck(located)),
+                    planned, previouslyMissing, dexAssist, query, verifiedDetail, disabledDetail, candidateFailureDetail
                 )
             )
         }
 
         inline fun <T> locateAndDiagnoseDirectOrVerified(
-            loader: ClassLoader,
-            dexAssist: DexAssistSession?,
-            diagnosticId: String,
-            enabled: Boolean,
-            planned: Boolean,
-            previouslyMissing: Boolean,
-            query: DexAssistQuery,
+            loader: ClassLoader, dexAssist: DexAssistSession?, diagnosticId: String,
+            enabled: Boolean, planned: Boolean, previouslyMissing: Boolean, query: DexAssistQuery,
             plannedFailureOverride: String? = null,
-            crossinline directFoundCheck: (ClassLoader) -> Boolean,
-            crossinline locateBlock: () -> T,
+            crossinline directFoundCheck: (ClassLoader) -> Boolean, crossinline locateBlock: () -> T,
             crossinline readyCheck: (T) -> Boolean,
             crossinline candidateFailureDetail: (DexAssistResult.Candidates) -> String = { "unavailable-or-ambiguous:${it.methods.size}" }
         ): DexFeatureOutcome<T> {
@@ -263,12 +209,9 @@ internal class StandardDexFeatureAdapter<T>(
                     diagnosticId,
                     when { ready -> AdaptState.FOUND; enabled || previouslyMissing -> AdaptState.MISSING; else -> AdaptState.NOT_APPLICABLE },
                     when {
-                        !enabled -> if (previouslyMissing) "feature-disabled:cached-attempt-preserved" else "feature-disabled"
-                        directFound -> "direct"
-                        ready -> "verified"
-                        !planned -> "cached-attempt-preserved"
-                        dexAssist == null -> "no-dex-source"
-                        plannedFailureOverride != null -> plannedFailureOverride
+                        !enabled -> disabledDetail(previouslyMissing)
+                        directFound -> "direct"; ready -> "verified"; !planned -> "cached-attempt-preserved"
+                        dexAssist == null -> "no-dex-source"; plannedFailureOverride != null -> plannedFailureOverride
                         else -> when (val o = dexAssist.result(query)) {
                             is DexAssistResult.Unavailable -> o.reason.name.lowercase()
                             is DexAssistResult.Candidates -> candidateFailureDetail(o)
@@ -280,50 +223,65 @@ internal class StandardDexFeatureAdapter<T>(
     }
 }
 
-/**
- * 全量 DEX 特性单一真值注册表（38 项）：
- * 32 项直接以同一 `planner` 统一驱动冷启动 `requiresFeatureRefresh` 与后台 `adapt()` 规划，
- * 杜绝「刷新判定与后台规划口径漂移」及「新增特性漏改编解码/校验/合并/域剥离」。
- */
+/** 全量 DEX 特性单一真值注册表（38 项）：统一驱动刷新判定、后台规划、编解码、校验、合并与域剥离。 */
 internal object DexFeatureRegistry {
 
     internal fun AdaptResult.isDiagnosticAttemptedInCache(id: String): Boolean =
         diagnosticsById[id]?.let(AdaptAssistGate::isAttemptedInCache) == true
 
-    internal fun AdaptResult.isDiagnosticFoundOrAttempted(id: String): Boolean =
-        diagnosticsById[id]?.let { it.state == AdaptState.FOUND || AdaptAssistGate.isAttemptedInCache(it) } == true
-
     private val CLASSES_FAILURE: (DexAssistResult.Candidates) -> String = { "unavailable-or-ambiguous:${it.classes.size}" }
     private val COMBINED_FAILURE: (DexAssistResult.Candidates) -> String = { "unavailable-or-ambiguous:${it.classes.size + it.methods.size}" }
     private val METHODS_FAILURE: (DexAssistResult.Candidates) -> String = { "unavailable-or-ambiguous:${it.methods.size}" }
 
-    // --- 统一构造模板（单值 / HookPoint / 直接缓存兜底 / 多家族 Map） ---
+    // --- 统一构造模板（Obj / Map / Applicable / DirectVerified / DirectCachedAssisted） ---
+
+    private fun <T : Any> objAdapter(
+        id: String, domain: AdaptDomain, diags: Set<String>, queries: Set<DexAssistQuery>, key: String,
+        read: KProperty1<AdaptResult, T?>, write: KMutableProperty1<AdaptResultDraft, T?>,
+        toJson: (T) -> JSONObject, fromJson: (JSONObject) -> T?,
+        retainMissing: Boolean = true,
+        merger: (T?, T?) -> T? = { l, c -> l ?: c },
+        validator: ((T?) -> Boolean)? = null,
+        refreshPredicate: ((DexFeatureRefreshContext, AdaptResult) -> Boolean)? = null,
+        planner: (DexAdaptContext, MutableSet<DexAssistQuery>) -> Any?,
+        executor: (DexAdaptContext, DexAssistSession?, Any?, AdaptResultDraft, MutableList<AdaptDiagnostic>) -> Unit
+    ) = StandardDexFeatureAdapter(
+        id, domain, diags, queries, key, retainMissing, reader = read::get, draftProp = write, merger = merger,
+        encoder = { o, v -> v?.let { o.put(key, toJson(it)) } },
+        decoder = { o, d -> o.decodeStrictObj(key, fromJson) { write.set(d, it) } },
+        validator = validator, refreshPredicate = refreshPredicate, planner = planner, executor = executor
+    )
+
+    private fun <V> mapAdapter(
+        id: String, domain: AdaptDomain, diags: Set<String>, queries: Set<DexAssistQuery>, key: String,
+        read: KProperty1<AdaptResult, Map<String, V>>, write: KMutableProperty1<AdaptResultDraft, Map<String, V>>,
+        toJson: (Map<String, V>) -> JSONObject, fromJson: (JSONObject) -> Map<String, V>?,
+        validator: (Map<String, V>) -> Boolean, retainMissing: Boolean = true,
+        refreshPredicate: ((DexFeatureRefreshContext, AdaptResult) -> Boolean)? = null,
+        planner: (DexAdaptContext, MutableSet<DexAssistQuery>) -> Any?,
+        executor: (DexAdaptContext, DexAssistSession?, Any?, AdaptResultDraft, MutableList<AdaptDiagnostic>) -> Unit
+    ) = StandardDexFeatureAdapter(
+        id, domain, diags, queries, key, retainMissing, reader = read::get, draftProp = write, emptyValue = emptyMap(),
+        merger = { l, c -> c + l }, encoder = { o, v -> if (v.isNotEmpty()) o.put(key, toJson(v)) },
+        decoder = { o, d -> o.decodeStrictObj(key, fromJson) { write.set(d, it) } },
+        validator = validator, refreshPredicate = refreshPredicate, planner = planner, executor = executor
+    )
 
     private fun <T> applicableFeature(
-        featureId: String,
-        domain: AdaptDomain,
-        diagnosticId: String,
-        query: DexAssistQuery,
-        jsonKey: String,
-        read: KProperty1<AdaptResult, T>,
-        write: KMutableProperty1<AdaptResultDraft, T>,
-        enabled: (DexFeatureFlags) -> Boolean,
-        encoder: (JSONObject, T) -> Unit,
-        decoder: (JSONObject, AdaptResultDraft) -> Boolean,
-        validator: (T) -> Boolean,
-        applicable: (ClassLoader) -> Boolean,
-        direct: (ClassLoader) -> Boolean,
-        resolve: (ClassLoader, T) -> Boolean,
+        id: String, domain: AdaptDomain, diag: String, query: DexAssistQuery, key: String,
+        read: KProperty1<AdaptResult, T>, write: KMutableProperty1<AdaptResultDraft, T>,
+        enabled: (DexFeatureFlags) -> Boolean, encoder: (JSONObject, T) -> Unit,
+        decoder: (JSONObject, AdaptResultDraft) -> Boolean, validator: (T) -> Boolean,
+        applicable: (ClassLoader) -> Boolean, direct: (ClassLoader) -> Boolean, resolve: (ClassLoader, T) -> Boolean,
         needsQuery: (ClassLoader, T, Boolean, Boolean) -> Boolean,
         locate: (ClassLoader, DexAssistSession?, Boolean, T, Boolean) -> T,
-        candidateFailureDetail: (DexAssistResult.Candidates) -> String = METHODS_FAILURE
-    ): StandardDexFeatureAdapter<T> = StandardDexFeatureAdapter(
-        featureId = featureId, domain = domain, diagnosticIds = setOf(diagnosticId), queries = setOf(query), jsonKey = jsonKey,
-        reader = read::get, draftProp = write, encoder = encoder, decoder = decoder, validator = validator,
+        failureDetail: (DexAssistResult.Candidates) -> String = METHODS_FAILURE
+    ) = StandardDexFeatureAdapter(
+        id, domain, setOf(diag), setOf(query), key, reader = read::get, draftProp = write,
+        encoder = encoder, decoder = decoder, validator = validator,
         planner = { ctx, out ->
             @Suppress("UNCHECKED_CAST")
-            val prev = ctx.previous?.let(read::get) as T
-            val planned = needsQuery(ctx.loader, prev, enabled(ctx.flags), ctx.wasMissing(diagnosticId))
+            val planned = needsQuery(ctx.loader, ctx.previous?.let(read::get) as T, enabled(ctx.flags), ctx.wasMissing(diag))
             if (planned) out.add(query)
             planned
         },
@@ -332,9 +290,9 @@ internal object DexFeatureRegistry {
             @Suppress("UNCHECKED_CAST")
             val prev = ctx.previous?.let(read::get) as T
             val out = StandardDexFeatureAdapter.locateAndDiagnoseApplicable(
-                ctx.loader, dexAssist, diagnosticId, en, planned, ctx.wasMissing(diagnosticId), query,
+                ctx.loader, dexAssist, diag, en, planned, ctx.wasMissing(diag), query,
                 applicable, direct, { locate(ctx.loader, dexAssist, en, prev, planned) }, { resolve(ctx.loader, it) },
-                candidateFailureDetail = candidateFailureDetail
+                candidateFailureDetail = failureDetail
             )
             write.set(draft, out.value); diags += out.diagnostic
         }
@@ -344,46 +302,39 @@ internal object DexFeatureRegistry {
         id: String, domain: AdaptDomain, diag: String, query: DexAssistQuery, key: String,
         read: KProperty1<AdaptResult, String?>, write: KMutableProperty1<AdaptResultDraft, String?>,
         enabled: (DexFeatureFlags) -> Boolean, allow: (String) -> Boolean,
-        applicable: (ClassLoader) -> Boolean, direct: (ClassLoader) -> Boolean,
-        resolve: (ClassLoader, String?) -> Boolean, needsQuery: (ClassLoader, String?, Boolean, Boolean) -> Boolean,
+        applicable: (ClassLoader) -> Boolean, direct: (ClassLoader) -> Boolean, resolve: (ClassLoader, String?) -> Boolean,
+        needsQuery: (ClassLoader, String?, Boolean, Boolean) -> Boolean,
         locate: (ClassLoader, DexAssistSession?, Boolean, String?, Boolean) -> String?,
         failureDetail: (DexAssistResult.Candidates) -> String = METHODS_FAILURE
     ) = applicableFeature(
         id, domain, diag, query, key, read, write, enabled,
-        encoder = { o, v -> v?.let { o.put(key, it) } },
-        decoder = { o, d -> o.decodeStrictStr(key, allow) { write.set(d, it) } },
-        validator = { it == null || allow(it) },
-        applicable = applicable, direct = direct, resolve = resolve, needsQuery = needsQuery, locate = locate,
-        candidateFailureDetail = failureDetail
+        encoder = { o, v -> v?.let { o.put(key, it) } }, decoder = { o, d -> o.decodeStrictStr(key, allow) { write.set(d, it) } },
+        validator = { it == null || allow(it) }, applicable = applicable, direct = direct, resolve = resolve,
+        needsQuery = needsQuery, locate = locate, failureDetail = failureDetail
     )
 
     private fun applicableHook(
         id: String, domain: AdaptDomain, diag: String, query: DexAssistQuery, key: String,
         read: KProperty1<AdaptResult, HookPoint?>, write: KMutableProperty1<AdaptResultDraft, HookPoint?>,
         enabled: (DexFeatureFlags) -> Boolean, validHook: (HookPoint) -> Boolean,
-        applicable: (ClassLoader) -> Boolean, direct: (ClassLoader) -> Boolean,
-        resolve: (ClassLoader, HookPoint?) -> Boolean, needsQuery: (ClassLoader, HookPoint?, Boolean, Boolean) -> Boolean,
+        applicable: (ClassLoader) -> Boolean, direct: (ClassLoader) -> Boolean, resolve: (ClassLoader, HookPoint?) -> Boolean,
+        needsQuery: (ClassLoader, HookPoint?, Boolean, Boolean) -> Boolean,
         locate: (ClassLoader, DexAssistSession?, Boolean, HookPoint?, Boolean) -> HookPoint?
     ) = applicableFeature(
         id, domain, diag, query, key, read, write, enabled,
-        encoder = { o, v -> v?.let { o.put(key, it.toJson()) } },
-        decoder = { o, d -> o.decodeStrictHook(key, validHook) { write.set(d, it) } },
-        validator = { it == null || validHook(it) },
-        applicable = applicable, direct = direct, resolve = resolve, needsQuery = needsQuery, locate = locate
+        encoder = { o, v -> v?.let { o.put(key, it.toJson()) } }, decoder = { o, d -> o.decodeStrictHook(key, validHook) { write.set(d, it) } },
+        validator = { it == null || validHook(it) }, applicable = applicable, direct = direct, resolve = resolve, needsQuery = needsQuery, locate = locate
     )
 
     private fun <T : Any> directVerified(
         id: String, domain: AdaptDomain, diag: String, query: DexAssistQuery, allQueries: Set<DexAssistQuery>, key: String,
         read: KProperty1<AdaptResult, T?>, write: KMutableProperty1<AdaptResultDraft, T?>,
-        enabled: (DexFeatureFlags) -> Boolean, toJson: (T) -> JSONObject,
-        decoder: (JSONObject, AdaptResultDraft) -> Boolean, validator: (T?) -> Boolean = { true },
-        direct: (ClassLoader) -> Boolean, resolve: (ClassLoader, T?) -> Boolean,
-        needsQuery: (ClassLoader, T?, Boolean, Boolean) -> Boolean,
-        locate: (ClassLoader, DexAssistSession?, Boolean, T?, Boolean) -> T?,
+        enabled: (DexFeatureFlags) -> Boolean, toJson: (T) -> JSONObject, decoder: (JSONObject, AdaptResultDraft) -> Boolean,
+        validator: (T?) -> Boolean = { true }, direct: (ClassLoader) -> Boolean, resolve: (ClassLoader, T?) -> Boolean,
+        needsQuery: (ClassLoader, T?, Boolean, Boolean) -> Boolean, locate: (ClassLoader, DexAssistSession?, Boolean, T?, Boolean) -> T?,
         failureQueries: List<DexAssistQuery>? = null
     ) = StandardDexFeatureAdapter<T?>(
-        featureId = id, domain = domain, diagnosticIds = setOf(diag), queries = allQueries, jsonKey = key,
-        reader = read::get, draftProp = write,
+        id, domain, setOf(diag), allQueries, key, reader = read::get, draftProp = write,
         encoder = { o, v -> v?.let { o.put(key, toJson(it)) } }, decoder = decoder, validator = validator,
         planner = { ctx, out ->
             val planned = needsQuery(ctx.loader, ctx.previous?.let(read::get), enabled(ctx.flags), ctx.wasMissing(diag))
@@ -401,48 +352,24 @@ internal object DexFeatureRegistry {
         }
     )
 
-    /** 统一处理「direct -> cached -> assisted + NOT_APPLICABLE/FOUND/MISSING」型特性（speedSession / calculator / weChatShare）。 */
     private fun <T : Any, D : Any> directCachedAssisted(
         id: String, domain: AdaptDomain, diag: String, primaryQuery: DexAssistQuery, queries: Collection<DexAssistQuery>, key: String,
         read: KProperty1<AdaptResult, T?>, write: KMutableProperty1<AdaptResultDraft, T?>,
-        enabled: (DexFeatureFlags) -> Boolean,
-        toJson: (T) -> JSONObject, fromJson: (JSONObject) -> T?,
-        applicable: (ClassLoader) -> Boolean,
-        directLocate: (ClassLoader, Int) -> D?,
-        directToValue: (D, Int) -> T?,
+        enabled: (DexFeatureFlags) -> Boolean, toJson: (T) -> JSONObject, fromJson: (JSONObject) -> T?,
+        applicable: (ClassLoader) -> Boolean, directLocate: (ClassLoader, Int) -> D?, directToValue: (D, Int) -> T?,
         resolveCached: (ClassLoader, T) -> Boolean,
         refreshCheck: (Boolean, () -> Boolean, () -> Boolean, () -> Boolean, () -> Boolean) -> Boolean,
-        assistedLocate: (ClassLoader, DexAssistSession?) -> T?,
-        readyDetail: String,
+        assistedLocate: (ClassLoader, DexAssistSession?) -> T?, readyDetail: String,
         refreshResolveCached: ((ClassLoader, T) -> Boolean)? = null
-    ) = StandardDexFeatureAdapter<T?>(
-        featureId = id, domain = domain, diagnosticIds = setOf(diag), queries = queries.toSet(), jsonKey = key,
-        retainMissingOnQuickLocate = false,
-        reader = read::get, draftProp = write,
-        encoder = { o, v -> v?.let { o.put(key, toJson(it)) } },
-        decoder = { o, d -> o.decodeStrictObj(key, fromJson) { write.set(d, it) } },
+    ) = objAdapter(
+        id, domain, setOf(diag), queries.toSet(), key, read, write, toJson, fromJson, retainMissing = false,
         planner = { ctx, out ->
-            val en = enabled(ctx.flags)
-            val attempted = ctx.wasMissing(diag)
-            var direct: D? = null
-            val directFound: () -> Boolean = if (ctx.isRefreshOnly) {
-                { directLocate(ctx.loader, ctx.hostVersionCode) != null }
-            } else {
-                direct = if (en) directLocate(ctx.loader, ctx.hostVersionCode) else null
-                { direct != null }
+            val en = enabled(ctx.flags); val attempted = ctx.wasMissing(diag); var direct: D? = null
+            val directFound: () -> Boolean = if (ctx.isRefreshOnly) ({ directLocate(ctx.loader, ctx.hostVersionCode) != null }) else {
+                direct = if (en) directLocate(ctx.loader, ctx.hostVersionCode) else null; { direct != null }
             }
-            val cachedCheck: (ClassLoader, T) -> Boolean = if (ctx.isRefreshOnly && refreshResolveCached != null) {
-                refreshResolveCached
-            } else {
-                resolveCached
-            }
-            val planned = refreshCheck(
-                en,
-                { applicable(ctx.loader) },
-                directFound,
-                { ctx.previous?.let(read::get)?.let { cachedCheck(ctx.loader, it) } == true },
-                { attempted }
-            )
+            val cachedCheck = if (ctx.isRefreshOnly && refreshResolveCached != null) refreshResolveCached else resolveCached
+            val planned = refreshCheck(en, { applicable(ctx.loader) }, directFound, { ctx.previous?.let(read::get)?.let { cachedCheck(ctx.loader, it) } == true }, { attempted })
             if (planned) out.addAll(queries)
             Triple(direct, planned, attempted)
         },
@@ -451,11 +378,9 @@ internal object DexFeatureRegistry {
             val (direct, planned, attempted) = token as Triple<D?, Boolean, Boolean>
             val en = enabled(ctx.flags); val prev = ctx.previous?.let(read::get)
             val located = when {
-                !en -> prev
-                direct != null -> directToValue(direct, ctx.hostVersionCode)
+                !en -> prev; direct != null -> directToValue(direct, ctx.hostVersionCode)
                 prev?.let { resolveCached(ctx.loader, it) } == true -> prev
-                planned -> assistedLocate(ctx.loader, dexAssist)
-                else -> prev
+                planned -> assistedLocate(ctx.loader, dexAssist); else -> prev
             }
             write.set(draft, located)
             val ready = en && (direct != null || located?.let { resolveCached(ctx.loader, it) } == true)
@@ -463,14 +388,10 @@ internal object DexFeatureRegistry {
                 diag,
                 when { !en || !applicable(ctx.loader) -> AdaptState.NOT_APPLICABLE; ready -> AdaptState.FOUND; planned || attempted -> AdaptState.MISSING; else -> AdaptState.NOT_APPLICABLE },
                 when {
-                    ready -> readyDetail
-                    !en -> "feature-disabled"
+                    ready -> readyDetail; !en -> "feature-disabled"
                     planned && dexAssist == null -> "no-dex-source"
                     planned -> (if (queries.size > 1) StandardDexFeatureAdapter.failedDexReason(dexAssist, queries) else null)
-                        ?: when (val o = dexAssist?.result(primaryQuery)) {
-                            is DexAssistResult.Unavailable -> o.reason.name.lowercase()
-                            else -> "missing-or-ambiguous-structure"
-                        }
+                        ?: (dexAssist?.result(primaryQuery) as? DexAssistResult.Unavailable)?.reason?.name?.lowercase() ?: "missing-or-ambiguous-structure"
                     else -> "cached-attempt"
                 }
             )
@@ -479,22 +400,14 @@ internal object DexFeatureRegistry {
 
     // --- 38 项单一真值适配器注册 ---
 
-    private val pageBoundariesAdapter = StandardDexFeatureAdapter<PageBoundaryPoints?>(
-        featureId = "page_boundaries", domain = AdaptDomain.FOLLOW_PAGE,
-        diagnosticIds = PageBoundaryAdapter.queries.mapTo(linkedSetOf(), PageBoundaryAdapter::diagnostic),
-        queries = PageBoundaryAdapter.queries, jsonKey = "page_boundaries",
-        reader = AdaptResult::pageBoundaries, draftProp = AdaptResultDraft::pageBoundaries,
-        encoder = { o, v -> v?.let { o.put("page_boundaries", it.toJson()) } },
-        decoder = { o, d -> o.decodeStrictObj("page_boundaries", PageBoundaryPoints::fromJson) { d.pageBoundaries = it } },
-        validator = { it?.isValid() != false },
+    private val pageBoundariesAdapter = objAdapter(
+        "page_boundaries", AdaptDomain.FOLLOW_PAGE, PageBoundaryAdapter.queries.mapTo(linkedSetOf(), PageBoundaryAdapter::diagnostic),
+        PageBoundaryAdapter.queries, "page_boundaries", AdaptResult::pageBoundaries, AdaptResultDraft::pageBoundaries,
+        PageBoundaryPoints::toJson, PageBoundaryPoints::fromJson, validator = { it?.isValid() != false },
         planner = { ctx, out ->
             val attempted = PageBoundaryAdapter.queries.filterTo(linkedSetOf()) { ctx.wasFoundOrMissing(PageBoundaryAdapter.diagnostic(it)) }
-            val planned = PageBoundaryAdapter.planned(
-                ctx.loader, ctx.previous?.pageBoundaries, ctx.flags.searchHomeRecommendEnabled,
-                ctx.flags.playerEndPageRecommendEnabled, attempted, styleEnabled = ctx.flags.followFeedStyleEnabled
-            )
-            out.addAll(planned)
-            planned to attempted
+            val planned = PageBoundaryAdapter.planned(ctx.loader, ctx.previous?.pageBoundaries, ctx.flags.searchHomeRecommendEnabled, ctx.flags.playerEndPageRecommendEnabled, attempted, styleEnabled = ctx.flags.followFeedStyleEnabled)
+            out.addAll(planned); planned to attempted
         },
         executor = { ctx, dexAssist, token, draft, diags ->
             @Suppress("UNCHECKED_CAST")
@@ -521,15 +434,12 @@ internal object DexFeatureRegistry {
         }
     )
 
-    private val playerPopupPromotionAdapter = StandardDexFeatureAdapter<PlayerPopupPromotionPoints?>(
-        featureId = "player_popup_promotion", domain = AdaptDomain.PLAYER_UI,
-        diagnosticIds = PlayerPopupPromotionAdapter.Family.entries.mapTo(linkedSetOf()) { it.diagnostic },
-        queries = PlayerPopupPromotionAdapter.Family.entries.mapTo(linkedSetOf()) { it.query },
-        jsonKey = "player_popup_promotion",
-        reader = AdaptResult::playerPopupPromotion, draftProp = AdaptResultDraft::playerPopupPromotion,
-        merger = PlayerPopupPromotionAdapter::merge,
-        encoder = { o, v -> v?.let { o.put("player_popup_promotion", it.toJson()) } },
-        decoder = { o, d -> o.decodeStrictObj("player_popup_promotion", PlayerPopupPromotionPoints::fromJson) { d.playerPopupPromotion = it } },
+    private val playerPopupPromotionAdapter = objAdapter(
+        "player_popup_promotion", AdaptDomain.PLAYER_UI,
+        PlayerPopupPromotionAdapter.Family.entries.mapTo(linkedSetOf()) { it.diagnostic },
+        PlayerPopupPromotionAdapter.Family.entries.mapTo(linkedSetOf()) { it.query },
+        "player_popup_promotion", AdaptResult::playerPopupPromotion, AdaptResultDraft::playerPopupPromotion,
+        PlayerPopupPromotionPoints::toJson, PlayerPopupPromotionPoints::fromJson, merger = PlayerPopupPromotionAdapter::merge,
         refreshPredicate = { ctx, value ->
             ctx.flags.playerPopupPromotionEnabled && PlayerPopupPromotionAdapter.missing(ctx.loader, value.playerPopupPromotion).any { family ->
                 !value.isDiagnosticAttemptedInCache(family.diagnostic)
@@ -545,10 +455,8 @@ internal object DexFeatureRegistry {
         },
         executor = { ctx, dexAssist, token, draft, diags ->
             @Suppress("UNCHECKED_CAST")
-            val (popupMissing, popupPlanned, prevMissing) =
-                token as Triple<Set<PlayerPopupPromotionAdapter.Family>, Set<PlayerPopupPromotionAdapter.Family>, Set<PlayerPopupPromotionAdapter.Family>>
-            val en = ctx.flags.playerPopupPromotionEnabled
-            val prev = ctx.previous?.playerPopupPromotion
+            val (popupMissing, popupPlanned, prevMissing) = token as Triple<Set<PlayerPopupPromotionAdapter.Family>, Set<PlayerPopupPromotionAdapter.Family>, Set<PlayerPopupPromotionAdapter.Family>>
+            val en = ctx.flags.playerPopupPromotionEnabled; val prev = ctx.previous?.playerPopupPromotion
             val popup = if (en) PlayerPopupPromotionAdapter.locate(ctx.loader, dexAssist, true, prev, popupPlanned) else prev
             draft.playerPopupPromotion = popup
             val unresolved = if (en && popup != null) PlayerPopupPromotionAdapter.missing(ctx.loader, popup) else emptySet()
@@ -556,38 +464,26 @@ internal object DexFeatureRegistry {
                 val found = en && family !in unresolved
                 val detail = when {
                     !en && family in prevMissing -> "feature-disabled:cached-attempt-preserved"
-                    !en -> "feature-disabled"
-                    family !in popupMissing -> "direct"
+                    !en -> "feature-disabled"; family !in popupMissing -> "direct"
                     family in prevMissing && family in unresolved && family !in popupPlanned -> "cached-attempt-preserved"
-                    family !in popupPlanned && found -> "cached-verified"
-                    found -> "verified"
-                    dexAssist == null -> "no-dex-source"
+                    family !in popupPlanned && found -> "cached-verified"; found -> "verified"; dexAssist == null -> "no-dex-source"
                     else -> when (val o = dexAssist.result(family.query)) {
                         is DexAssistResult.Unavailable -> o.reason.name.lowercase()
                         is DexAssistResult.Candidates -> "unavailable-or-ambiguous:${o.methods.size}"
                     }
                 }
-                diags += AdaptDiagnostic(
-                    family.diagnostic,
-                    if (found) AdaptState.FOUND else if (en || family in prevMissing) AdaptState.MISSING else AdaptState.NOT_APPLICABLE,
-                    detail
-                )
+                diags += AdaptDiagnostic(family.diagnostic, if (found) AdaptState.FOUND else if (en || family in prevMissing) AdaptState.MISSING else AdaptState.NOT_APPLICABLE, detail)
             }
         }
     )
 
-    private val commentClassicStyleAdapter = StandardDexFeatureAdapter<CommentClassicStylePoints?>(
-        featureId = "comment_classic_style", domain = AdaptDomain.COMMENT,
-        diagnosticIds = setOf(CommentClassicStyleLocator.DIAGNOSTIC),
-        queries = setOf(DexAssistQuery.COMMENT_CLASSIC_NATIVE, DexAssistQuery.COMMENT_CLASSIC_KOTLIN),
-        jsonKey = "comment_classic", retainMissingOnQuickLocate = false,
-        reader = AdaptResult::commentClassicStyle, draftProp = AdaptResultDraft::commentClassicStyle,
-        merger = CommentClassicStyleLocator::merge,
-        encoder = { o, v -> v?.let { o.put("comment_classic", it.toJson()) } },
-        decoder = { o, d -> o.decodeStrictObj("comment_classic", CommentClassicStylePoints::fromJson) { d.commentClassicStyle = it } },
+    private val commentClassicStyleAdapter = objAdapter(
+        "comment_classic_style", AdaptDomain.COMMENT, setOf(CommentClassicStyleLocator.DIAGNOSTIC),
+        setOf(DexAssistQuery.COMMENT_CLASSIC_NATIVE, DexAssistQuery.COMMENT_CLASSIC_KOTLIN),
+        "comment_classic", AdaptResult::commentClassicStyle, AdaptResultDraft::commentClassicStyle,
+        CommentClassicStylePoints::toJson, CommentClassicStylePoints::fromJson, retainMissing = false, merger = CommentClassicStyleLocator::merge,
         planner = { ctx, out ->
-            val en = ctx.flags.commentClassicStyleEnabled
-            val prevMissing = ctx.wasMissing(CommentClassicStyleLocator.DIAGNOSTIC)
+            val en = ctx.flags.commentClassicStyleEnabled; val prevMissing = ctx.wasMissing(CommentClassicStyleLocator.DIAGNOSTIC)
             val directMissing = if (en && !ctx.isRefreshOnly) CommentClassicStyleLocator.missing(ctx.loader) else emptySet()
             val missing = if (en && !prevMissing) CommentClassicStyleLocator.missing(ctx.loader, ctx.previous?.commentClassicStyle) else emptySet()
             missing.forEach { out.add(it.query) }
@@ -599,13 +495,12 @@ internal object DexFeatureRegistry {
             val en = ctx.flags.commentClassicStyleEnabled; val prev = ctx.previous?.commentClassicStyle
             val classic = if (en) CommentClassicStyleLocator.locate(ctx.loader, dexAssist, true, prev, missing) else prev
             draft.commentClassicStyle = classic
-            val rem = if (en && classic != null) CommentClassicStyleLocator.missing(ctx.loader, classic) else emptySet()
-            val ready = en && classic != null && rem.isEmpty()
+            val ready = en && classic != null && CommentClassicStyleLocator.missing(ctx.loader, classic).isEmpty()
             diags += AdaptDiagnostic(
                 CommentClassicStyleLocator.DIAGNOSTIC,
                 when { ready -> AdaptState.FOUND; (en && !ready) || prevMissing -> AdaptState.MISSING; else -> AdaptState.NOT_APPLICABLE },
                 when {
-                    !en -> if (prevMissing) "feature-disabled:cached-attempt-preserved" else "feature-disabled"
+                    !en -> StandardDexFeatureAdapter.disabledDetail(prevMissing)
                     ready -> if (directMissing.isEmpty()) "direct" else if (missing.isEmpty()) "cached-verified" else "verified"
                     prevMissing && missing.isEmpty() -> "cached-attempt-preserved"
                     dexAssist == null && missing.isNotEmpty() -> "no-dex-source"
@@ -616,21 +511,16 @@ internal object DexFeatureRegistry {
     )
 
     private val sponsorPlayerAdapter = StandardDexFeatureAdapter<SponsorPlayerClasses?>(
-        featureId = "sponsor_player", domain = AdaptDomain.PLAYER_SPEED,
-        diagnosticIds = setOf(SponsorPlayerLocator.DIAGNOSTIC), queries = SponsorPlayerLocator.queries.toSet(), jsonKey = "sponsor_player",
+        "sponsor_player", AdaptDomain.PLAYER_SPEED, setOf(SponsorPlayerLocator.DIAGNOSTIC), SponsorPlayerLocator.queries.toSet(), "sponsor_player",
         reader = AdaptResult::sponsorPlayer, draftProp = AdaptResultDraft::sponsorPlayer,
         encoder = { o, v -> v?.let { o.put("sponsor_player", it.toJson()) } },
         decoder = { o, d -> d.sponsorPlayer = o.optJSONObject("sponsor_player")?.let(SponsorPlayerClasses::fromJson); true },
         planner = { ctx, out ->
-            val en = ctx.flags.sponsorBlockEnabled
-            val prevMissing = ctx.wasMissing(SponsorPlayerLocator.DIAGNOSTIC)
-            if (ctx.isRefreshOnly && (!en || prevMissing)) {
-                Triple(null, null, false)
-            } else {
+            val en = ctx.flags.sponsorBlockEnabled; val prevMissing = ctx.wasMissing(SponsorPlayerLocator.DIAGNOSTIC)
+            if (ctx.isRefreshOnly && (!en || prevMissing)) Triple(null, null, false) else {
                 val direct = if (en) SponsorPlayerLocator.direct(ctx.loader) else null
                 val cached = if (en && direct == null) ctx.previous?.sponsorPlayer?.let { SponsorPlayerLocator.resolve(ctx.loader, it) } else null
-                val needs = en && SponsorPlayerLocator.needsQuery(en, SponsorPlayerLocator.applicable(ctx.loader), direct != null) &&
-                    cached == null && !prevMissing
+                val needs = en && SponsorPlayerLocator.needsQuery(en, SponsorPlayerLocator.applicable(ctx.loader), direct != null) && cached == null && !prevMissing
                 if (needs) out.addAll(SponsorPlayerLocator.queries)
                 Triple(direct, cached, needs)
             }
@@ -645,7 +535,7 @@ internal object DexFeatureRegistry {
                 SponsorPlayerLocator.DIAGNOSTIC,
                 when { en && sponsor != null -> AdaptState.FOUND; needs || prevMissing -> AdaptState.MISSING; else -> AdaptState.NOT_APPLICABLE },
                 when {
-                    !en -> if (prevMissing) "feature-disabled:cached-attempt-preserved" else "feature-disabled"
+                    !en -> StandardDexFeatureAdapter.disabledDetail(prevMissing)
                     direct != null -> "direct"; cached != null -> "cached-verified"; sponsor != null -> "verified"
                     prevMissing -> "cached-attempt-preserved"; needs && dexAssist == null -> "no-dex-source"
                     needs -> StandardDexFeatureAdapter.failedDexReason(dexAssist, SponsorPlayerLocator.queries) ?: "unavailable-or-ambiguous"
@@ -656,60 +546,39 @@ internal object DexFeatureRegistry {
     )
 
     private val playerSpeedSessionAdapter = directCachedAssisted(
-        id = "player_speed_session", domain = AdaptDomain.PLAYER_SPEED, diag = PlayerSpeedSessionLocator.DIAGNOSTIC,
-        primaryQuery = DexAssistQuery.SPONSOR_RUN_PLAYABLE, queries = PlayerSpeedSessionLocator.queries, key = "player_speed_session",
-        read = AdaptResult::playerSpeedSession, write = AdaptResultDraft::playerSpeedSession,
-        enabled = DexFeatureFlags::playerSpeedSessionEnabled,
-        toJson = PlayerSpeedSessionClasses::toJson, fromJson = PlayerSpeedSessionClasses::fromJson,
-        applicable = PlayerSpeedSessionLocator::applicable,
-        directLocate = { l, _ -> PlayerSpeedSessionLocator.modern(l) },
-        directToValue = { d, _ -> PlayerSpeedSessionClasses(d.run.declaringClass.name, d.wrapper?.declaringClass?.name) },
-        resolveCached = { l, c -> PlayerSpeedSessionLocator.resolve(l, c) != null },
-        refreshCheck = { en, a, d, c, t -> PlayerSpeedSessionLocator.refreshCache(en, a, d, c, t) },
-        assistedLocate = PlayerSpeedSessionLocator::assisted,
-        readyDetail = "verified-speed-session-owner"
+        "player_speed_session", AdaptDomain.PLAYER_SPEED, PlayerSpeedSessionLocator.DIAGNOSTIC, DexAssistQuery.SPONSOR_RUN_PLAYABLE, PlayerSpeedSessionLocator.queries, "player_speed_session",
+        AdaptResult::playerSpeedSession, AdaptResultDraft::playerSpeedSession, DexFeatureFlags::playerSpeedSessionEnabled,
+        PlayerSpeedSessionClasses::toJson, PlayerSpeedSessionClasses::fromJson, PlayerSpeedSessionLocator::applicable,
+        { l, _ -> PlayerSpeedSessionLocator.modern(l) }, { d, _ -> PlayerSpeedSessionClasses(d.run.declaringClass.name, d.wrapper?.declaringClass?.name) },
+        { l, c -> PlayerSpeedSessionLocator.resolve(l, c) != null }, { en, a, d, c, t -> PlayerSpeedSessionLocator.refreshCache(en, a, d, c, t) },
+        PlayerSpeedSessionLocator::assisted, "verified-speed-session-owner"
     )
 
     private val playerSpeedCalculatorAdapter = directCachedAssisted(
-        id = "player_speed_calculator", domain = AdaptDomain.PLAYER_SPEED, diag = PlayerSpeedLocator.CALCULATOR_DIAGNOSTIC,
-        primaryQuery = DexAssistQuery.PLAYER_SPEED_LONG_PRESS_CALCULATOR, queries = PlayerSpeedLocator.calculatorQueries, key = "player_speed_calculator",
-        read = AdaptResult::playerSpeedCalculator, write = AdaptResultDraft::playerSpeedCalculator,
-        enabled = DexFeatureFlags::playerSpeedCalculatorEnabled,
-        toJson = LongPressCalculatorPoint::toJson, fromJson = LongPressCalculatorPoint::fromJson,
-        applicable = PlayerSpeedLocator::calculatorApplicable,
-        directLocate = { l, vc -> PlayerSpeedLocator.theseus2LongPressCalculator(l, vc) },
-        directToValue = { m, _ -> LongPressCalculatorPoint(m.declaringClass.name, m.name, m.parameterTypes[0].name) },
-        resolveCached = { l, c -> PlayerSpeedLocator.resolveCalculator(l, c) != null },
-        refreshCheck = { en, a, d, c, t -> PlayerSpeedLocator.calculatorRefreshCache(en, a, d, c, t) },
-        assistedLocate = PlayerSpeedLocator::assistedCalculator,
-        readyDetail = "verified-long-press-calculator"
+        "player_speed_calculator", AdaptDomain.PLAYER_SPEED, PlayerSpeedLocator.CALCULATOR_DIAGNOSTIC, DexAssistQuery.PLAYER_SPEED_LONG_PRESS_CALCULATOR, PlayerSpeedLocator.calculatorQueries, "player_speed_calculator",
+        AdaptResult::playerSpeedCalculator, AdaptResultDraft::playerSpeedCalculator, DexFeatureFlags::playerSpeedCalculatorEnabled,
+        LongPressCalculatorPoint::toJson, LongPressCalculatorPoint::fromJson, PlayerSpeedLocator::calculatorApplicable,
+        PlayerSpeedLocator::theseus2LongPressCalculator, { m, _ -> LongPressCalculatorPoint(m.declaringClass.name, m.name, m.parameterTypes[0].name) },
+        { l, c -> PlayerSpeedLocator.resolveCalculator(l, c) != null }, { en, a, d, c, t -> PlayerSpeedLocator.calculatorRefreshCache(en, a, d, c, t) },
+        PlayerSpeedLocator::assistedCalculator, "verified-long-press-calculator"
     )
 
     private val weChatShareAdapter = directCachedAssisted(
-        id = "wechat_share", domain = AdaptDomain.PRIVACY_COMPAT, diag = WeChatShareCompatAccess.DIAGNOSTIC,
-        primaryQuery = DexAssistQuery.WECHAT_SHARE_WRAPPER_DISCOVERY, queries = WeChatShareCompatAccess.queries, key = "wechat_share",
-        read = AdaptResult::weChatShare, write = AdaptResultDraft::weChatShare,
-        enabled = DexFeatureFlags::weChatShareEnabled,
-        toJson = WeChatShareClasses::toJson, fromJson = WeChatShareClasses::fromJson,
-        applicable = { WeChatShareCompatAccess.applicable(it) },
-        directLocate = { l, vc -> WeChatShareCompatAccess.locate(l, vc)?.takeIf { it.wrappers.size == it.expectedWrappers } },
-        directToValue = { _, vc -> WeChatShareVersionProfile.forVersion(vc)?.let(WeChatShareClasses::fromProfile) },
-        resolveCached = { l, c -> WeChatShareCompatAccess.resolve(l, c) != null },
-        refreshCheck = { en, a, d, c, t -> WeChatShareCompatAccess.refreshCache(en, a, d, c, t) },
-        assistedLocate = { l, s -> WeChatShareCompatAccess.assisted(l, s) },
-        readyDetail = "verified-wechat-share-wrappers",
+        "wechat_share", AdaptDomain.PRIVACY_COMPAT, WeChatShareCompatAccess.DIAGNOSTIC, DexAssistQuery.WECHAT_SHARE_WRAPPER_DISCOVERY, WeChatShareCompatAccess.queries, "wechat_share",
+        AdaptResult::weChatShare, AdaptResultDraft::weChatShare, DexFeatureFlags::weChatShareEnabled,
+        WeChatShareClasses::toJson, WeChatShareClasses::fromJson, WeChatShareCompatAccess::applicable,
+        { l, vc -> WeChatShareCompatAccess.locate(l, vc)?.takeIf { it.wrappers.size == it.expectedWrappers } },
+        { _, vc -> WeChatShareVersionProfile.forVersion(vc)?.let(WeChatShareClasses::fromProfile) },
+        { l, c -> WeChatShareCompatAccess.resolve(l, c) != null }, { en, a, d, c, t -> WeChatShareCompatAccess.refreshCache(en, a, d, c, t) },
+        WeChatShareCompatAccess::assisted, "verified-wechat-share-wrappers",
         refreshResolveCached = { l, c -> WeChatShareCompatAccess.resolve(l, c)?.let { it.wrappers.size == it.expectedWrappers } == true }
     )
 
-    private val systemEnvironmentAdapter = StandardDexFeatureAdapter<SystemEnvironmentPoints?>(
-        featureId = "system_environment", domain = AdaptDomain.PRIVACY_COMPAT,
-        diagnosticIds = SystemEnvironmentAdapter.Family.entries.mapTo(linkedSetOf()) { it.diagnostic },
-        queries = SystemEnvironmentAdapter.Family.entries.mapTo(linkedSetOf()) { it.query }, jsonKey = "system_environment",
-        reader = AdaptResult::systemEnvironment, draftProp = AdaptResultDraft::systemEnvironment,
-        merger = SystemEnvironmentAdapter::merge,
-        encoder = { o, v -> v?.let { o.put("system_environment", it.toJson()) } },
-        decoder = { o, d -> o.decodeStrictObj("system_environment", SystemEnvironmentPoints::fromJson) { d.systemEnvironment = it } },
-        validator = { it?.isStructurallyValid() != false },
+    private val systemEnvironmentAdapter = objAdapter(
+        "system_environment", AdaptDomain.PRIVACY_COMPAT, SystemEnvironmentAdapter.Family.entries.mapTo(linkedSetOf()) { it.diagnostic },
+        SystemEnvironmentAdapter.Family.entries.mapTo(linkedSetOf()) { it.query }, "system_environment",
+        AdaptResult::systemEnvironment, AdaptResultDraft::systemEnvironment, SystemEnvironmentPoints::toJson, SystemEnvironmentPoints::fromJson,
+        merger = SystemEnvironmentAdapter::merge, validator = { it?.isStructurallyValid() != false },
         planner = { ctx, out ->
             val prevMissing = SystemEnvironmentAdapter.Family.entries.filterTo(linkedSetOf()) { ctx.wasMissing(it.diagnostic) }
             val planned = SystemEnvironmentAdapter.planned(ctx.loader, ctx.previous?.systemEnvironment, prevMissing, ctx.flags.systemEnvironmentEnabled)
@@ -731,24 +600,19 @@ internal object DexFeatureRegistry {
                     when { found -> AdaptState.FOUND; !en && f in prevMissing -> AdaptState.MISSING; !en -> AdaptState.NOT_APPLICABLE; conclusive -> AdaptState.MISSING; else -> AdaptState.NOT_APPLICABLE },
                     when {
                         found -> "verified-local-result-boundary"
-                        !en && f in prevMissing -> "feature-disabled:cached-attempt-preserved"
-                        !en -> "feature-disabled"
+                        !en -> StandardDexFeatureAdapter.disabledDetail(f in prevMissing)
                         f in prevMissing && f !in planned -> "cached-attempt-preserved"
                         outcome is DexAssistResult.Unavailable -> outcome.reason.name.lowercase()
-                        conclusive -> "no-safe-result-boundary"
-                        else -> "no-dex-source"
+                        conclusive -> "no-safe-result-boundary"; else -> "no-dex-source"
                     }
                 )
             }
         }
     )
 
-    private val playerSpeedMenuAdapter = StandardDexFeatureAdapter<PlayerSpeedMenuPoints?>(
-        featureId = "player_speed_menu", domain = AdaptDomain.PLAYER_SPEED,
-        diagnosticIds = setOf(PlayerSpeedMenuAdapter.DIAGNOSTIC), queries = setOf(PlayerSpeedMenuAdapter.query), jsonKey = "player_speed_menu",
-        reader = AdaptResult::playerSpeedMenu, draftProp = AdaptResultDraft::playerSpeedMenu,
-        encoder = { o, v -> v?.let { o.put("player_speed_menu", it.toJson()) } },
-        decoder = { o, d -> o.decodeStrictObj("player_speed_menu", PlayerSpeedMenuPoints::fromJson) { d.playerSpeedMenu = it } },
+    private val playerSpeedMenuAdapter = objAdapter(
+        "player_speed_menu", AdaptDomain.PLAYER_SPEED, setOf(PlayerSpeedMenuAdapter.DIAGNOSTIC), setOf(PlayerSpeedMenuAdapter.query), "player_speed_menu",
+        AdaptResult::playerSpeedMenu, AdaptResultDraft::playerSpeedMenu, PlayerSpeedMenuPoints::toJson, PlayerSpeedMenuPoints::fromJson,
         validator = { it?.isStructurallyValid() != false },
         planner = { ctx, out ->
             val attempted = ctx.wasFoundOrMissing(PlayerSpeedMenuAdapter.DIAGNOSTIC)
@@ -767,7 +631,7 @@ internal object DexFeatureRegistry {
                 PlayerSpeedMenuAdapter.DIAGNOSTIC,
                 if (complete) AdaptState.FOUND else if (en || attempted) AdaptState.MISSING else AdaptState.NOT_APPLICABLE,
                 when {
-                    !en -> if (attempted) "feature-disabled:cached-attempt-preserved" else "feature-disabled"
+                    !en -> StandardDexFeatureAdapter.disabledDetail(attempted)
                     complete -> "verified"; !planned -> "cached-attempt"; dexAssist == null -> "no-dex-source"
                     else -> (dexAssist.result(PlayerSpeedMenuAdapter.query) as? DexAssistResult.Unavailable)?.reason?.name?.lowercase() ?: "missing-or-ambiguous-structure"
                 }
@@ -776,14 +640,11 @@ internal object DexFeatureRegistry {
     )
 
     private val storyQualityAdapter = StandardDexFeatureAdapter<StoryQualityPoints?>(
-        featureId = "story_quality", domain = AdaptDomain.PLAYER_QUALITY,
-        diagnosticIds = setOf(StoryQualityLocator.DIAGNOSTIC),
-        queries = setOf(DexAssistQuery.STORY_QUALITY_DEFAULT, DexAssistQuery.STORY_QUALITY_RESOURCE, DexAssistQuery.STORY_QUALITY_MATCH),
+        "story_quality", AdaptDomain.PLAYER_QUALITY, setOf(StoryQualityLocator.DIAGNOSTIC), StoryQualityLocator.queries,
         reader = { it.playerQuality?.story }, merger = StoryQualityLocator::merge,
         planner = { ctx, out ->
             val planned = StoryQualityLocator.planned(ctx.loader, ctx.previous?.playerQuality?.story, ctx.flags.playerQualityEnabled, ctx.wasMissing(StoryQualityLocator.DIAGNOSTIC))
-            out.addAll(planned)
-            planned
+            out.addAll(planned); planned
         },
         executor = { ctx, dexAssist, token, draft, diags ->
             @Suppress("UNCHECKED_CAST")
@@ -791,13 +652,12 @@ internal object DexFeatureRegistry {
             val en = ctx.flags.playerQualityEnabled; val prevMissing = ctx.wasMissing(StoryQualityLocator.DIAGNOSTIC)
             val story = StoryQualityLocator.locate(ctx.loader, dexAssist, ctx.previous?.playerQuality?.story, planned)
             draft.playerQuality = draft.playerQuality?.copy(story = story) ?: story?.let { PlayerQualityPoints(null, story = it) }
-            val fail = if (planned.isEmpty() || story?.semanticComplete == true) null
-            else if (dexAssist == null) "no-dex-source" else StandardDexFeatureAdapter.failedDexReason(dexAssist, planned)
+            val fail = if (planned.isEmpty() || story?.semanticComplete == true) null else if (dexAssist == null) "no-dex-source" else StandardDexFeatureAdapter.failedDexReason(dexAssist, planned)
             diags += AdaptDiagnostic(
                 StoryQualityLocator.DIAGNOSTIC,
                 if (story?.semanticComplete == true) AdaptState.FOUND else if (en || prevMissing) AdaptState.MISSING else AdaptState.NOT_APPLICABLE,
                 when {
-                    !en -> if (prevMissing) "feature-disabled:cached-attempt-preserved" else "feature-disabled"
+                    !en -> StandardDexFeatureAdapter.disabledDetail(prevMissing)
                     story?.semanticComplete == true -> "semantic-roles-complete;runtime-requires-session-admission"
                     fail != null -> fail; story == null -> "missing-stable-owner-contract"
                     else -> "partial:policy=${story.policyMethod != null},resource=${story.resourceSelectionMethod != null},match=${story.matchPreferenceMethod != null}"
@@ -807,42 +667,30 @@ internal object DexFeatureRegistry {
     )
 
     private val normalAutoSwitchAdapter = StandardDexFeatureAdapter<HookPoint?>(
-        featureId = "normal_auto_switch", domain = AdaptDomain.PLAYER_QUALITY,
-        diagnosticIds = setOf(NormalQualityLocator.DIAGNOSTIC), queries = setOf(NormalQualityLocator.query),
+        "normal_auto_switch", AdaptDomain.PLAYER_QUALITY, setOf(NormalQualityLocator.DIAGNOSTIC), setOf(NormalQualityLocator.query),
         reader = { it.playerQuality?.normalAutoSwitch },
         refreshPredicate = { ctx, value ->
-            NormalQualityLocator.needsQuery(
-                ctx.loader, value.playerQuality?.defaultQualityMethod, value.playerQuality?.normalAutoSwitch,
-                ctx.flags.playerQualityEnabled, value.isDiagnosticAttemptedInCache(NormalQualityLocator.DIAGNOSTIC)
-            )
+            NormalQualityLocator.needsQuery(ctx.loader, value.playerQuality?.defaultQualityMethod, value.playerQuality?.normalAutoSwitch, ctx.flags.playerQualityEnabled, value.isDiagnosticAttemptedInCache(NormalQualityLocator.DIAGNOSTIC))
         },
         planner = { ctx, out ->
-            val planned = NormalQualityLocator.needsQuery(
-                ctx.loader, ctx.directPlayerQuality?.defaultQualityMethod, ctx.previous?.playerQuality?.normalAutoSwitch,
-                ctx.flags.playerQualityEnabled, ctx.wasMissing(NormalQualityLocator.DIAGNOSTIC)
-            )
-            if (planned) out.add(NormalQualityLocator.query)
-            planned
+            val planned = NormalQualityLocator.needsQuery(ctx.loader, ctx.directPlayerQuality?.defaultQualityMethod, ctx.previous?.playerQuality?.normalAutoSwitch, ctx.flags.playerQualityEnabled, ctx.wasMissing(NormalQualityLocator.DIAGNOSTIC))
+            if (planned) out.add(NormalQualityLocator.query); planned
         },
         executor = { ctx, dexAssist, token, draft, diags ->
             val planned = token == true; val en = ctx.flags.playerQualityEnabled
             val prevMissing = ctx.wasMissing(NormalQualityLocator.DIAGNOSTIC); val prevAuto = ctx.previous?.playerQuality?.normalAutoSwitch
-            val effectiveDefault = draft.playerQuality?.defaultQualityMethod ?: ctx.directPlayerQuality?.defaultQualityMethod
-            val autoSwitch = NormalQualityLocator.locateAutoSwitch(ctx.loader, dexAssist, effectiveDefault, en, prevAuto, planned)
+            val effDefault = draft.playerQuality?.defaultQualityMethod ?: ctx.directPlayerQuality?.defaultQualityMethod
+            val autoSwitch = NormalQualityLocator.locateAutoSwitch(ctx.loader, dexAssist, effDefault, en, prevAuto, planned)
             draft.playerQuality = draft.playerQuality?.copy(normalAutoSwitch = autoSwitch) ?: autoSwitch?.let { PlayerQualityPoints(null, normalAutoSwitch = it) }
             val ready = en && NormalQualityLocator.resolveAutoSwitch(ctx.loader, autoSwitch) != null
+            val applicable = NormalQualityLocator.applicableModern(ctx.loader, effDefault, prevAuto)
             diags += AdaptDiagnostic(
                 NormalQualityLocator.DIAGNOSTIC,
+                when { ready -> AdaptState.FOUND; (en && applicable && (planned || prevMissing)) || (!en && prevMissing) -> AdaptState.MISSING; else -> AdaptState.NOT_APPLICABLE },
                 when {
-                    ready -> AdaptState.FOUND
-                    en && NormalQualityLocator.applicableModern(ctx.loader, effectiveDefault, prevAuto) && (planned || prevMissing) -> AdaptState.MISSING
-                    !en && prevMissing -> AdaptState.MISSING
-                    else -> AdaptState.NOT_APPLICABLE
-                },
-                when {
-                    !en -> if (prevMissing) "feature-disabled:cached-attempt-preserved" else "feature-disabled"
-                    NormalQualityLocator.applicable(effectiveDefault) -> "legacy-hook-active"
-                    !NormalQualityLocator.applicableModern(ctx.loader, effectiveDefault, prevAuto) -> if (prevMissing) "cached-attempt-preserved" else "not-applicable-host"
+                    !en -> StandardDexFeatureAdapter.disabledDetail(prevMissing)
+                    NormalQualityLocator.applicable(effDefault) -> "legacy-hook-active"
+                    !applicable -> if (prevMissing) "cached-attempt-preserved" else "not-applicable-host"
                     ready -> "verified"; !planned -> "cached-attempt-preserved"; dexAssist == null -> "no-dex-source"
                     else -> when (val o = dexAssist.result(NormalQualityLocator.query)) {
                         is DexAssistResult.Unavailable -> o.reason.name.lowercase()
@@ -861,20 +709,12 @@ internal object DexFeatureRegistry {
         DetailSpecialTagAdapter::needsQuery, DetailSpecialTagAdapter::locate
     )
 
-    private val commentReplyButtonAdapter = StandardDexFeatureAdapter<Map<String, String>>(
-        featureId = "comment_reply_button_owners", domain = AdaptDomain.COMMENT,
-        diagnosticIds = setOf(CommentReplyButtonAdapter.DIAGNOSTIC), queries = setOf(CommentReplyButtonAdapter.query), jsonKey = "comment_reply_button_owners",
-        reader = AdaptResult::commentReplyButtonOwners, draftProp = AdaptResultDraft::commentReplyButtonOwners, emptyValue = emptyMap(),
-        merger = { live, cached -> cached + live },
-        encoder = { o, v -> if (v.isNotEmpty()) o.put("comment_reply_button_owners", CommentReplyButtonAdapter.toJson(v)) },
-        decoder = { o, d -> o.decodeStrictObj("comment_reply_button_owners", CommentReplyButtonAdapter::fromJson) { d.commentReplyButtonOwners = it } },
-        validator = CommentReplyButtonAdapter::validCache,
+    private val commentReplyButtonAdapter = mapAdapter(
+        "comment_reply_button_owners", AdaptDomain.COMMENT, setOf(CommentReplyButtonAdapter.DIAGNOSTIC), setOf(CommentReplyButtonAdapter.query), "comment_reply_button_owners",
+        AdaptResult::commentReplyButtonOwners, AdaptResultDraft::commentReplyButtonOwners, CommentReplyButtonAdapter::toJson, CommentReplyButtonAdapter::fromJson, CommentReplyButtonAdapter::validCache,
         planner = { ctx, out ->
-            val planned = CommentReplyButtonAdapter.needsQuery(
-                ctx.loader, ctx.previous?.commentReplyButtonOwners.orEmpty(), ctx.flags.commentReplyButtonEnabled, ctx.wasMissing(CommentReplyButtonAdapter.DIAGNOSTIC)
-            )
-            if (planned) out.add(CommentReplyButtonAdapter.query)
-            planned
+            val planned = CommentReplyButtonAdapter.needsQuery(ctx.loader, ctx.previous?.commentReplyButtonOwners.orEmpty(), ctx.flags.commentReplyButtonEnabled, ctx.wasMissing(CommentReplyButtonAdapter.DIAGNOSTIC))
+            if (planned) out.add(CommentReplyButtonAdapter.query); planned
         },
         executor = { ctx, dexAssist, token, draft, diags ->
             val en = ctx.flags.commentReplyButtonEnabled; val planned = token == true
@@ -885,8 +725,7 @@ internal object DexFeatureRegistry {
                 CommentReplyButtonAdapter.DIAGNOSTIC, en, CommentReplyButtonAdapter.applicable(ctx.loader),
                 CommentReplyButtonAdapter.directOwners(ctx.loader).size == CommentReplyButtonAdapter.FAMILIES.size,
                 en && resolved.size == CommentReplyButtonAdapter.FAMILIES.size, planned, ctx.wasMissing(CommentReplyButtonAdapter.DIAGNOSTIC),
-                dexAssist, CommentReplyButtonAdapter.query,
-                candidateFailureDetail = { "incomplete:families=${resolved.keys.sorted().joinToString("+")}" }
+                dexAssist, CommentReplyButtonAdapter.query, candidateFailureDetail = { "incomplete:families=${resolved.keys.sorted().joinToString("+")}" }
             )
         }
     )
@@ -932,8 +771,7 @@ internal object DexFeatureRegistry {
     )
 
     private val commentQuickReplyAdapter = StandardDexFeatureAdapter<List<HookPoint>>(
-        featureId = "comment_quick_reply", domain = AdaptDomain.COMMENT,
-        diagnosticIds = setOf(CommentQuickReplyAdapter.DIAGNOSTIC), queries = setOf(CommentQuickReplyAdapter.query),
+        "comment_quick_reply", AdaptDomain.COMMENT, setOf(CommentQuickReplyAdapter.DIAGNOSTIC), setOf(CommentQuickReplyAdapter.query),
         reader = { it.commentPurify?.quickReplyDialogMethods.orEmpty() }, merger = { live, cached -> live.ifEmpty { cached } },
         refreshPredicate = { ctx, value ->
             val cached = value.commentPurify?.quickReplyDialogMethods.orEmpty()
@@ -945,8 +783,7 @@ internal object DexFeatureRegistry {
             val en = ctx.flags.commentQuickReplyEnabled
             val direct = if (en) ctx.draft.commentPurify?.quickReplyDialogMethods?.takeIf { it.isNotEmpty() } ?: CommentLocator.locateCommentQuickReplyDirect(ctx.loader) else emptyList()
             val planned = CommentQuickReplyAdapter.needsQuery(ctx.loader, direct, ctx.previous?.commentPurify?.quickReplyDialogMethods.orEmpty(), en, ctx.wasMissing(CommentQuickReplyAdapter.DIAGNOSTIC))
-            if (planned) out.add(CommentQuickReplyAdapter.query)
-            direct to planned
+            if (planned) out.add(CommentQuickReplyAdapter.query); direct to planned
         },
         executor = { ctx, dexAssist, token, draft, diags ->
             @Suppress("UNCHECKED_CAST")
@@ -971,16 +808,12 @@ internal object DexFeatureRegistry {
     )
 
     private val pausedCountdownAdapter = StandardDexFeatureAdapter<HookPoint?>(
-        featureId = "paused_countdown", domain = AdaptDomain.PLAYER_UI,
-        diagnosticIds = setOf(PausedAdDexAdapter.DIAGNOSTIC_COUNTDOWN), queries = setOf(PausedAdDexAdapter.queryCountdown),
+        "paused_countdown", AdaptDomain.PLAYER_UI, setOf(PausedAdDexAdapter.DIAGNOSTIC_COUNTDOWN), setOf(PausedAdDexAdapter.queryCountdown),
         reader = { it.pause.countdown },
-        refreshPredicate = { ctx, value ->
-            PausedAdDexAdapter.needsCountdownQuery(ctx.loader, null, value.pause.countdown, ctx.flags.pausedAdEnabled, value.isDiagnosticAttemptedInCache(PausedAdDexAdapter.DIAGNOSTIC_COUNTDOWN))
-        },
+        refreshPredicate = { ctx, value -> PausedAdDexAdapter.needsCountdownQuery(ctx.loader, null, value.pause.countdown, ctx.flags.pausedAdEnabled, value.isDiagnosticAttemptedInCache(PausedAdDexAdapter.DIAGNOSTIC_COUNTDOWN)) },
         planner = { ctx, out ->
             val planned = PausedAdDexAdapter.needsCountdownQuery(ctx.loader, ctx.draft.pause.countdown, ctx.previous?.pause?.countdown, ctx.flags.pausedAdEnabled, ctx.wasMissing(PausedAdDexAdapter.DIAGNOSTIC_COUNTDOWN))
-            if (planned) out.add(PausedAdDexAdapter.queryCountdown)
-            planned
+            if (planned) out.add(PausedAdDexAdapter.queryCountdown); planned
         },
         executor = { ctx, dexAssist, token, draft, diags ->
             val en = ctx.flags.pausedAdEnabled; val planned = token == true
@@ -995,13 +828,11 @@ internal object DexFeatureRegistry {
     )
 
     private val pausedRequestApiAdapter = StandardDexFeatureAdapter<HookPoint?>(
-        featureId = "paused_request_api", domain = AdaptDomain.PLAYER_UI,
-        diagnosticIds = setOf(PausedAdDexAdapter.DIAGNOSTIC_REQUEST_API), queries = setOf(PausedAdDexAdapter.queryRequestApi),
+        "paused_request_api", AdaptDomain.PLAYER_UI, setOf(PausedAdDexAdapter.DIAGNOSTIC_REQUEST_API), setOf(PausedAdDexAdapter.queryRequestApi),
         reader = { it.pause.apiEntry },
         planner = { ctx, out ->
             val planned = PausedAdDexAdapter.needsRequestApiQuery(ctx.loader, ctx.hostVersionCode, ctx.previous?.pause?.apiEntry, ctx.flags.pausedAdEnabled, ctx.wasMissing(PausedAdDexAdapter.DIAGNOSTIC_REQUEST_API))
-            if (planned) out.add(PausedAdDexAdapter.queryRequestApi)
-            planned
+            if (planned) out.add(PausedAdDexAdapter.queryRequestApi); planned
         },
         executor = { ctx, dexAssist, token, draft, diags ->
             val en = ctx.flags.pausedAdEnabled; val planned = token == true
@@ -1016,8 +847,7 @@ internal object DexFeatureRegistry {
     )
 
     private val homeTabResourceAdapter = StandardDexFeatureAdapter<HomeTabPoints?>(
-        featureId = "home_tab_resource", domain = AdaptDomain.HOME_FEED,
-        diagnosticIds = setOf(HomeTabResourceAdapter.DIAGNOSTIC), queries = setOf(HomeTabResourceAdapter.query),
+        "home_tab_resource", AdaptDomain.HOME_FEED, setOf(HomeTabResourceAdapter.DIAGNOSTIC), setOf(HomeTabResourceAdapter.query),
         reader = AdaptResult::homeTabs,
         refreshPredicate = { ctx, value ->
             ctx.flags.homeTabsRequested && !value.isDiagnosticAttemptedInCache(HomeTabResourceAdapter.DIAGNOSTIC) &&
@@ -1027,8 +857,7 @@ internal object DexFeatureRegistry {
         planner = { ctx, out ->
             val direct = ctx.draft.homeTabs
             val planned = HomeTabResourceAdapter.needsQuery(ctx.loader, direct != null, ctx.previous?.homeTabs, ctx.plan.needs(PointFamily.HOME_TABS), ctx.wasMissing(HomeTabResourceAdapter.DIAGNOSTIC))
-            if (planned) out.add(HomeTabResourceAdapter.query)
-            direct to planned
+            if (planned) out.add(HomeTabResourceAdapter.query); direct to planned
         },
         executor = { ctx, dexAssist, token, draft, diags ->
             @Suppress("UNCHECKED_CAST")
@@ -1088,20 +917,12 @@ internal object DexFeatureRegistry {
         { l, s -> AiPlaylistDirectorAdapter.resolve(l, s) != null }, AiPlaylistDirectorAdapter::needsQuery, AiPlaylistDirectorAdapter::locate, CLASSES_FAILURE
     )
 
-    private val followUpRecommendAdapter = StandardDexFeatureAdapter<Map<String, String>>(
-        featureId = "follow_up_recommend_bodies", domain = AdaptDomain.DETAIL_RELATE,
-        diagnosticIds = setOf(FollowUpRecommendAdapter.DIAGNOSTIC), queries = setOf(FollowUpRecommendAdapter.query), jsonKey = "follow_up_recommend_bodies",
-        reader = AdaptResult::followUpRecommendBodies, draftProp = AdaptResultDraft::followUpRecommendBodies, emptyValue = emptyMap(),
-        merger = { live, cached -> cached + live },
-        encoder = { o, v -> if (v.isNotEmpty()) o.put("follow_up_recommend_bodies", FollowUpRecommendAdapter.toJson(v)) },
-        decoder = { o, d -> o.decodeStrictObj("follow_up_recommend_bodies", FollowUpRecommendAdapter::fromJson) { d.followUpRecommendBodies = it } },
-        validator = FollowUpRecommendAdapter::validCache,
+    private val followUpRecommendAdapter = mapAdapter(
+        "follow_up_recommend_bodies", AdaptDomain.DETAIL_RELATE, setOf(FollowUpRecommendAdapter.DIAGNOSTIC), setOf(FollowUpRecommendAdapter.query), "follow_up_recommend_bodies",
+        AdaptResult::followUpRecommendBodies, AdaptResultDraft::followUpRecommendBodies, FollowUpRecommendAdapter::toJson, FollowUpRecommendAdapter::fromJson, FollowUpRecommendAdapter::validCache,
         planner = { ctx, out ->
-            val planned = FollowUpRecommendAdapter.needsQuery(
-                ctx.loader, ctx.previous?.followUpRecommendBodies.orEmpty(), ctx.flags.followUpRecommendEnabled, ctx.wasMissing(FollowUpRecommendAdapter.DIAGNOSTIC)
-            )
-            if (planned) out.add(FollowUpRecommendAdapter.query)
-            planned
+            val planned = FollowUpRecommendAdapter.needsQuery(ctx.loader, ctx.previous?.followUpRecommendBodies.orEmpty(), ctx.flags.followUpRecommendEnabled, ctx.wasMissing(FollowUpRecommendAdapter.DIAGNOSTIC))
+            if (planned) out.add(FollowUpRecommendAdapter.query); planned
         },
         executor = { ctx, dexAssist, token, draft, diags ->
             val en = ctx.flags.followUpRecommendEnabled; val planned = token == true
@@ -1110,11 +931,9 @@ internal object DexFeatureRegistry {
             val applicable = FollowUpRecommendAdapter.applicable(ctx.loader)
             val missingAfter = if (en && applicable) FollowUpRecommendAdapter.missingFamilies(ctx.loader, bodies) else emptyList()
             diags += StandardDexFeatureAdapter.buildApplicableDiagnostic(
-                FollowUpRecommendAdapter.DIAGNOSTIC, en, applicable,
-                FollowUpRecommendAdapter.missingFamilies(ctx.loader, emptyMap()).isEmpty(),
+                FollowUpRecommendAdapter.DIAGNOSTIC, en, applicable, FollowUpRecommendAdapter.missingFamilies(ctx.loader, emptyMap()).isEmpty(),
                 en && applicable && missingAfter.isEmpty(), planned, ctx.wasMissing(FollowUpRecommendAdapter.DIAGNOSTIC),
-                dexAssist, FollowUpRecommendAdapter.query,
-                candidateFailureDetail = { "incomplete:missing=${missingAfter.joinToString("+") { f -> f.key }}" }
+                dexAssist, FollowUpRecommendAdapter.query, candidateFailureDetail = { "incomplete:missing=${missingAfter.joinToString("+") { f -> f.key }}" }
             )
         }
     )
@@ -1133,22 +952,15 @@ internal object DexFeatureRegistry {
         { l, p -> LegacyStoryDanmakuAdapter.resolve(l, p) != null }, LegacyStoryDanmakuAdapter::needsQuery, LegacyStoryDanmakuAdapter::locate
     )
 
-    private val theseus2LongPressAdapter = StandardDexFeatureAdapter<Theseus2LongPressPoint?>(
-        featureId = "player_speed_theseus2_long_press", domain = AdaptDomain.PLAYER_SPEED,
-        diagnosticIds = setOf(PlayerSpeedLocator.THESEUS2_LONG_PRESS_DIAGNOSTIC), queries = PlayerSpeedLocator.theseus2LongPressQueries.toSet(), jsonKey = "player_speed_theseus2_long_press",
-        reader = AdaptResult::playerSpeedTheseus2LongPress, draftProp = AdaptResultDraft::playerSpeedTheseus2LongPress,
-        encoder = { o, v -> v?.let { o.put("player_speed_theseus2_long_press", it.toJson()) } },
-        decoder = { o, d -> o.decodeStrictObj("player_speed_theseus2_long_press", Theseus2LongPressPoint::fromJson) { d.playerSpeedTheseus2LongPress = it } },
-        validator = {
-            it == null || (PlayerSpeedLocator.allowedTheseus2Owner(it.launchClass) && PlayerSpeedLocator.allowedTheseus2Owner(it.portClass) &&
-                it.portMethod.isNotBlank() && it.portMethod != "<init>" && it.portMethod != "<clinit>")
-        },
+    private val theseus2LongPressAdapter = objAdapter(
+        "player_speed_theseus2_long_press", AdaptDomain.PLAYER_SPEED, setOf(PlayerSpeedLocator.THESEUS2_LONG_PRESS_DIAGNOSTIC),
+        PlayerSpeedLocator.theseus2LongPressQueries.toSet(), "player_speed_theseus2_long_press",
+        AdaptResult::playerSpeedTheseus2LongPress, AdaptResultDraft::playerSpeedTheseus2LongPress,
+        Theseus2LongPressPoint::toJson, Theseus2LongPressPoint::fromJson,
+        validator = { it == null || (PlayerSpeedLocator.allowedTheseus2Owner(it.launchClass) && PlayerSpeedLocator.allowedTheseus2Owner(it.portClass) && it.portMethod.isNotBlank() && it.portMethod != "<init>" && it.portMethod != "<clinit>") },
         planner = { ctx, out ->
-            val planned = PlayerSpeedLocator.theseus2LongPressNeedsQuery(
-                ctx.loader, ctx.previous?.playerSpeedTheseus2LongPress, ctx.flags.playerSpeedLongPressEnabled, ctx.wasMissing(PlayerSpeedLocator.THESEUS2_LONG_PRESS_DIAGNOSTIC)
-            )
-            if (planned) out.addAll(PlayerSpeedLocator.theseus2LongPressQueries)
-            planned
+            val planned = PlayerSpeedLocator.theseus2LongPressNeedsQuery(ctx.loader, ctx.previous?.playerSpeedTheseus2LongPress, ctx.flags.playerSpeedLongPressEnabled, ctx.wasMissing(PlayerSpeedLocator.THESEUS2_LONG_PRESS_DIAGNOSTIC))
+            if (planned) out.addAll(PlayerSpeedLocator.theseus2LongPressQueries); planned
         },
         executor = { ctx, dexAssist, token, draft, diags ->
             val en = ctx.flags.playerSpeedLongPressEnabled; val planned = token == true
@@ -1166,32 +978,20 @@ internal object DexFeatureRegistry {
         }
     )
 
-    private val homeChromeAdapter = StandardDexFeatureAdapter<Map<String, HookPoint>>(
-        featureId = "home_chrome", domain = AdaptDomain.HOME_CHROME,
-        diagnosticIds = HomeChromeAdapter.families.keys.mapTo(linkedSetOf(), HomeChromeAdapter::diagnostic),
-        queries = HomeChromeAdapter.families.keys, jsonKey = "home_chrome", retainMissingOnQuickLocate = false,
-        reader = AdaptResult::homeChrome, draftProp = AdaptResultDraft::homeChrome, emptyValue = emptyMap(),
-        merger = { live, cached -> cached + live },
-        encoder = { o, v -> if (v.isNotEmpty()) o.put("home_chrome", HomeChromeAdapter.toJson(v)) },
-        decoder = { o, d -> o.decodeStrictObj("home_chrome", HomeChromeAdapter::fromJson) { d.homeChrome = it } },
-        validator = HomeChromeAdapter::validCache,
+    private val homeChromeAdapter = mapAdapter(
+        "home_chrome", AdaptDomain.HOME_CHROME, HomeChromeAdapter.families.keys.mapTo(linkedSetOf(), HomeChromeAdapter::diagnostic),
+        HomeChromeAdapter.families.keys, "home_chrome", AdaptResult::homeChrome, AdaptResultDraft::homeChrome,
+        HomeChromeAdapter::toJson, HomeChromeAdapter::fromJson, HomeChromeAdapter::validCache, retainMissing = false,
         refreshPredicate = { ctx, value ->
             val attempted = HomeChromeAdapter.families.keys.filterTo(linkedSetOf()) { query ->
                 value.isDiagnosticAttemptedInCache(HomeChromeAdapter.diagnostic(query))
             }
-            HomeChromeAdapter.planned(
-                ctx.loader, value.homeChrome, ctx.flags.homeChromeEnabled, attempted,
-                ctx.flags.homeChromeIconOnly, ctx.flags.homeTopTabCenteringEnabled
-            ).isNotEmpty()
+            HomeChromeAdapter.planned(ctx.loader, value.homeChrome, ctx.flags.homeChromeEnabled, attempted, ctx.flags.homeChromeIconOnly, ctx.flags.homeTopTabCenteringEnabled).isNotEmpty()
         },
         planner = { ctx, out ->
             val attempted = HomeChromeAdapter.families.keys.filterTo(linkedSetOf()) { ctx.wasMissing(HomeChromeAdapter.diagnostic(it)) }
-            val planned = HomeChromeAdapter.planned(
-                ctx.loader, ctx.previous?.homeChrome.orEmpty(), ctx.flags.homeChromeEnabled, attempted,
-                ctx.flags.homeChromeIconOnly, ctx.flags.homeTopTabCenteringEnabled
-            )
-            out.addAll(planned)
-            planned to attempted
+            val planned = HomeChromeAdapter.planned(ctx.loader, ctx.previous?.homeChrome.orEmpty(), ctx.flags.homeChromeEnabled, attempted, ctx.flags.homeChromeIconOnly, ctx.flags.homeTopTabCenteringEnabled)
+            out.addAll(planned); planned to attempted
         },
         executor = { ctx, dexAssist, token, draft, diags ->
             @Suppress("UNCHECKED_CAST")
@@ -1218,19 +1018,15 @@ internal object DexFeatureRegistry {
         }
     )
 
-    private val homeChromeSemanticsAdapter = StandardDexFeatureAdapter<HomeChromeSemanticsPoint?>(
-        featureId = "home_chrome_semantics", domain = AdaptDomain.HOME_CHROME,
-        diagnosticIds = setOf(HomeChromeAdapter.SEMANTICS_DIAGNOSTIC), queries = setOf(DexAssistQuery.HOME_CHROME_SEMANTICS),
-        jsonKey = "home_chrome_semantics", retainMissingOnQuickLocate = false,
-        reader = AdaptResult::homeChromeSemantics, draftProp = AdaptResultDraft::homeChromeSemantics,
-        encoder = { o, v -> v?.let { o.put("home_chrome_semantics", it.toJson()) } },
-        decoder = { o, d -> o.decodeStrictObj("home_chrome_semantics", HomeChromeSemanticsPoint::fromJson) { d.homeChromeSemantics = it } },
-        validator = { it?.isStructurallyValid() != false },
+    private val homeChromeSemanticsAdapter = objAdapter(
+        "home_chrome_semantics", AdaptDomain.HOME_CHROME, setOf(HomeChromeAdapter.SEMANTICS_DIAGNOSTIC),
+        setOf(DexAssistQuery.HOME_CHROME_SEMANTICS), "home_chrome_semantics",
+        AdaptResult::homeChromeSemantics, AdaptResultDraft::homeChromeSemantics,
+        HomeChromeSemanticsPoint::toJson, HomeChromeSemanticsPoint::fromJson, retainMissing = false, validator = { it?.isStructurallyValid() != false },
         planner = { ctx, out ->
             val attempted = ctx.wasMissing(HomeChromeAdapter.SEMANTICS_DIAGNOSTIC)
             val planned = HomeChromeAdapter.semanticsNeedsQuery(ctx.loader, ctx.previous?.homeChromeSemantics, ctx.flags.homeChromeEnabled, attempted, ctx.flags.homeChromeIconOnly)
-            if (planned) out.add(DexAssistQuery.HOME_CHROME_SEMANTICS)
-            planned to attempted
+            if (planned) out.add(DexAssistQuery.HOME_CHROME_SEMANTICS); planned to attempted
         },
         executor = { ctx, dexAssist, token, draft, diags ->
             @Suppress("UNCHECKED_CAST")
@@ -1254,17 +1050,13 @@ internal object DexFeatureRegistry {
         }
     )
 
-    private val commentComposeMenuAdapter = StandardDexFeatureAdapter<CommentComposeMenuPoints?>(
-        featureId = "comment_compose_menu", domain = AdaptDomain.COMMENT,
-        diagnosticIds = setOf(CommentComposeMenuAdapter.DIAGNOSTIC), queries = setOf(CommentComposeMenuAdapter.query), jsonKey = "comment_compose_menu",
-        reader = AdaptResult::commentComposeMenu, draftProp = AdaptResultDraft::commentComposeMenu, merger = CommentComposeMenuAdapter::merge,
-        encoder = { o, v -> v?.let { o.put("comment_compose_menu", it.toJson()) } },
-        decoder = { o, d -> o.decodeStrictObj("comment_compose_menu", CommentComposeMenuPoints::fromJson) { d.commentComposeMenu = it } },
-        validator = { it?.isStructurallyValid() != false },
+    private val commentComposeMenuAdapter = objAdapter(
+        "comment_compose_menu", AdaptDomain.COMMENT, setOf(CommentComposeMenuAdapter.DIAGNOSTIC), setOf(CommentComposeMenuAdapter.query), "comment_compose_menu",
+        AdaptResult::commentComposeMenu, AdaptResultDraft::commentComposeMenu, CommentComposeMenuPoints::toJson, CommentComposeMenuPoints::fromJson,
+        merger = CommentComposeMenuAdapter::merge, validator = { it?.isStructurallyValid() != false },
         planner = { ctx, out ->
             val planned = CommentComposeMenuAdapter.needsQuery(ctx.loader, ctx.previous?.commentComposeMenu, ctx.flags.commentTopologyEnabled, ctx.wasMissing(CommentComposeMenuAdapter.DIAGNOSTIC))
-            if (planned) out.add(CommentComposeMenuAdapter.query)
-            planned
+            if (planned) out.add(CommentComposeMenuAdapter.query); planned
         },
         executor = { ctx, dexAssist, token, draft, diags ->
             val en = ctx.flags.commentTopologyEnabled; val planned = token == true; val prevMissing = ctx.wasMissing(CommentComposeMenuAdapter.DIAGNOSTIC)
@@ -1275,7 +1067,7 @@ internal object DexFeatureRegistry {
                 CommentComposeMenuAdapter.DIAGNOSTIC,
                 when { !en || !applicable -> if (prevMissing) AdaptState.MISSING else AdaptState.NOT_APPLICABLE; resolved.isComplete() -> AdaptState.FOUND; planned || prevMissing -> AdaptState.MISSING; else -> AdaptState.NOT_APPLICABLE },
                 when {
-                    !en -> if (prevMissing) "feature-disabled:cached-attempt-preserved" else "feature-disabled"
+                    !en -> StandardDexFeatureAdapter.disabledDetail(prevMissing)
                     !applicable -> if (prevMissing) "cached-attempt-preserved" else "not-applicable-host"
                     resolved.isComplete() -> "bubble=${resolved.bubbleRow != null},grouped=${resolved.groupedRow != null},legacy=${resolved.legacyRow != null}"
                     !planned -> "cached-attempt-preserved"; dexAssist == null -> "no-dex-source"
@@ -1297,8 +1089,7 @@ internal object DexFeatureRegistry {
     )
 
     private val kotlinDefaultWordsAdapter = StandardDexFeatureAdapter<HookPoint?>(
-        featureId = "kotlin_default_words", domain = AdaptDomain.HOME_FEED,
-        diagnosticIds = setOf(KotlinDefaultWordsLocator.DIAGNOSTIC), queries = setOf(DexAssistQuery.SEARCH_DEFAULT_WORDS_KOTLIN),
+        "kotlin_default_words", AdaptDomain.HOME_FEED, setOf(KotlinDefaultWordsLocator.DIAGNOSTIC), setOf(DexAssistQuery.SEARCH_DEFAULT_WORDS_KOTLIN),
         retainMissingOnQuickLocate = false, reader = { it.homeTopBar?.kotlinDefaultWords },
         refreshPredicate = { ctx, value ->
             ctx.flags.kotlinDefaultWordsEnabled && KotlinDefaultWordsLocator.refreshCache(
@@ -1309,13 +1100,8 @@ internal object DexFeatureRegistry {
         planner = { ctx, out ->
             val directFound = ctx.draft.homeTopBar?.kotlinDefaultWords != null
             val carried = if (!directFound) ctx.previous?.homeTopBar?.kotlinDefaultWords?.takeIf { KotlinDefaultWordsLocator.resolve(ctx.loader, it) != null } else null
-            if (!directFound && carried != null) {
-                ctx.draft.homeTopBar = ctx.draft.homeTopBar?.copy(kotlinDefaultWords = carried) ?: HomeTopBarPoints(null, null, null, emptyList(), carried)
-            }
-            val needs = KotlinDefaultWordsLocator.refreshCache(
-                ctx.flags.kotlinDefaultWordsEnabled, KotlinDefaultWordsLocator.applicable(ctx.loader),
-                directFound, directFound || carried != null, ctx.wasMissing(KotlinDefaultWordsLocator.DIAGNOSTIC)
-            )
+            if (!directFound && carried != null) ctx.draft.homeTopBar = ctx.draft.homeTopBar?.copy(kotlinDefaultWords = carried) ?: HomeTopBarPoints(null, null, null, emptyList(), carried)
+            val needs = KotlinDefaultWordsLocator.refreshCache(ctx.flags.kotlinDefaultWordsEnabled, KotlinDefaultWordsLocator.applicable(ctx.loader), directFound, directFound || carried != null, ctx.wasMissing(KotlinDefaultWordsLocator.DIAGNOSTIC))
             if (needs) out.add(DexAssistQuery.SEARCH_DEFAULT_WORDS_KOTLIN)
             needs to (carried != null)
         },
@@ -1325,17 +1111,11 @@ internal object DexFeatureRegistry {
             val en = ctx.flags.kotlinDefaultWordsEnabled; val prevMissing = ctx.wasMissing(KotlinDefaultWordsLocator.DIAGNOSTIC)
             val assist = if (needs) VersionAdapter.locateKotlinDefaultWordsByDex(dexAssist) else {
                 val resolved = en && draft.homeTopBar?.kotlinDefaultWords != null
-                VersionAdapter.KotlinDefaultWordsDexAssist(
-                    null,
-                    AdaptDiagnostic(
-                        KotlinDefaultWordsLocator.DIAGNOSTIC,
-                        when { resolved -> AdaptState.FOUND; prevMissing -> AdaptState.MISSING; else -> AdaptState.NOT_APPLICABLE },
-                        when {
-                            !en -> if (prevMissing) "feature-disabled:cached-attempt-preserved" else "feature-disabled"
-                            resolved && carried -> "cached-verified"; resolved -> "direct"; prevMissing -> "cached-attempt-preserved"; else -> "not-required"
-                        }
-                    )
-                )
+                VersionAdapter.KotlinDefaultWordsDexAssist(null, AdaptDiagnostic(
+                    KotlinDefaultWordsLocator.DIAGNOSTIC,
+                    when { resolved -> AdaptState.FOUND; prevMissing -> AdaptState.MISSING; else -> AdaptState.NOT_APPLICABLE },
+                    when { !en -> StandardDexFeatureAdapter.disabledDetail(prevMissing); resolved && carried -> "cached-verified"; resolved -> "direct"; prevMissing -> "cached-attempt-preserved"; else -> "not-required" }
+                ))
             }
             assist.point?.let { p -> draft.homeTopBar = draft.homeTopBar?.copy(kotlinDefaultWords = p) ?: HomeTopBarPoints(null, null, null, emptyList(), p) }
             diags += assist.diagnostic
@@ -1343,23 +1123,13 @@ internal object DexFeatureRegistry {
     )
 
     private val assistGateAdapter = StandardDexFeatureAdapter<AssistHistory>(
-        featureId = "adapt_assist_gate", domain = AdaptDomain.UPDATE,
-        diagnosticIds = setOf(AdaptAssistGate.BLOCK_UPDATE_ID, AdaptAssistGate.PLAYER_QUALITY_ID, AdaptAssistGate.COMMENT_TOPOLOGY_ID),
-        queries = setOf(DexAssistQuery.BLOCK_UPDATE, DexAssistQuery.PLAYER_DEFAULT_QUALITY, DexAssistQuery.COMMENT_REPLY_MAPPER),
-        domainsByDiagnostic = mapOf(
-            AdaptAssistGate.BLOCK_UPDATE_ID to AdaptDomain.UPDATE,
-            AdaptAssistGate.PLAYER_QUALITY_ID to AdaptDomain.PLAYER_QUALITY,
-            AdaptAssistGate.COMMENT_TOPOLOGY_ID to AdaptDomain.COMMENT
-        ),
-        domainsByQuery = mapOf(
-            DexAssistQuery.BLOCK_UPDATE to AdaptDomain.UPDATE,
-            DexAssistQuery.PLAYER_DEFAULT_QUALITY to AdaptDomain.PLAYER_QUALITY,
-            DexAssistQuery.COMMENT_REPLY_MAPPER to AdaptDomain.COMMENT
-        ),
+        "adapt_assist_gate", AdaptDomain.UPDATE,
+        setOf(AdaptAssistGate.BLOCK_UPDATE_ID, AdaptAssistGate.PLAYER_QUALITY_ID, AdaptAssistGate.COMMENT_TOPOLOGY_ID),
+        setOf(DexAssistQuery.BLOCK_UPDATE, DexAssistQuery.PLAYER_DEFAULT_QUALITY, DexAssistQuery.COMMENT_REPLY_MAPPER),
+        domainsByDiagnostic = mapOf(AdaptAssistGate.BLOCK_UPDATE_ID to AdaptDomain.UPDATE, AdaptAssistGate.PLAYER_QUALITY_ID to AdaptDomain.PLAYER_QUALITY, AdaptAssistGate.COMMENT_TOPOLOGY_ID to AdaptDomain.COMMENT),
+        domainsByQuery = mapOf(DexAssistQuery.BLOCK_UPDATE to AdaptDomain.UPDATE, DexAssistQuery.PLAYER_DEFAULT_QUALITY to AdaptDomain.PLAYER_QUALITY, DexAssistQuery.COMMENT_REPLY_MAPPER to AdaptDomain.COMMENT),
         reader = AssistHistory::of, merger = { live, _ -> live },
-        refreshPredicate = { ctx, value ->
-            VersionAdapter.assistRefreshNeeded(ctx.loader, value, ctx.flags.blockUpdateEnabled, ctx.flags.playerQualityEnabled, ctx.flags.commentTopologyEnabled)
-        }
+        refreshPredicate = { ctx, value -> VersionAdapter.assistRefreshNeeded(ctx.loader, value, ctx.flags.blockUpdateEnabled, ctx.flags.playerQualityEnabled, ctx.flags.commentTopologyEnabled) }
     )
 
     internal val adapters: List<DexFeatureAdapter<*>> = listOf(
@@ -1376,7 +1146,6 @@ internal object DexFeatureRegistry {
     )
 
     internal val standaloneAdapters: List<DexFeatureAdapter<*>> by lazy(LazyThreadSafetyMode.PUBLICATION) { adapters.filter { it.jsonKey != null } }
-
     internal val quickLocateMissingRetainedDiagnosticIds: Set<String> by lazy(LazyThreadSafetyMode.PUBLICATION) {
         adapters.asSequence().filter { it.retainMissingOnQuickLocate }.flatMap { it.diagnosticIds.asSequence() }.toSet()
     }
@@ -1387,36 +1156,17 @@ internal object DexFeatureRegistry {
     internal fun planAll(ctx: DexAdaptContext): DexAdaptPlanBundle {
         val queries = linkedSetOf<DexAssistQuery>()
         val tokens = HashMap<String, Any?>(adapters.size * 2)
-        for (adapter in adapters) tokens[adapter.featureId] = adapter.plan(ctx, queries)
+        for (a in adapters) tokens[a.featureId] = a.plan(ctx, queries)
         return DexAdaptPlanBundle(queries, tokens)
     }
 
-    internal fun executeAll(
-        ctx: DexAdaptContext,
-        dexAssist: DexAssistSession?,
-        bundle: DexAdaptPlanBundle,
-        draft: AdaptResultDraft,
-        diagnostics: MutableList<AdaptDiagnostic>
-    ) {
-        for (adapter in adapters) adapter.execute(ctx, dexAssist, bundle.tokens[adapter.featureId], draft, diagnostics)
+    internal fun executeAll(ctx: DexAdaptContext, dexAssist: DexAssistSession?, bundle: DexAdaptPlanBundle, draft: AdaptResultDraft, diagnostics: MutableList<AdaptDiagnostic>) {
+        for (a in adapters) a.execute(ctx, dexAssist, bundle.tokens[a.featureId], draft, diagnostics)
     }
 
-    internal fun encodeAll(result: AdaptResult, out: JSONObject) {
-        for (adapter in standaloneAdapters) adapter.encodeToJson(result, out)
-    }
-
-    internal fun decodeAll(obj: JSONObject, draft: AdaptResultDraft): Boolean {
-        for (adapter in standaloneAdapters) if (!adapter.decodeInto(obj, draft)) return false
-        return true
-    }
-
+    internal fun encodeAll(result: AdaptResult, out: JSONObject) { for (a in standaloneAdapters) a.encodeToJson(result, out) }
+    internal fun decodeAll(obj: JSONObject, draft: AdaptResultDraft): Boolean = standaloneAdapters.all { it.decodeInto(obj, draft) }
     internal fun validateAll(result: AdaptResult): Boolean = standaloneAdapters.all { it.validate(result) }
-
-    internal fun mergeAll(live: AdaptResult, cached: AdaptResult, draft: AdaptResultDraft) {
-        for (adapter in standaloneAdapters) adapter.mergeInto(live, cached, draft)
-    }
-
-    internal fun stripDomains(stale: Set<AdaptDomain>, draft: AdaptResultDraft) {
-        for (adapter in standaloneAdapters) if (adapter.domain in stale) adapter.stripInto(draft)
-    }
+    internal fun mergeAll(live: AdaptResult, cached: AdaptResult, draft: AdaptResultDraft) { for (a in standaloneAdapters) a.mergeInto(live, cached, draft) }
+    internal fun stripDomains(stale: Set<AdaptDomain>, draft: AdaptResultDraft) { for (a in standaloneAdapters) if (a.domain in stale) a.stripInto(draft) }
 }

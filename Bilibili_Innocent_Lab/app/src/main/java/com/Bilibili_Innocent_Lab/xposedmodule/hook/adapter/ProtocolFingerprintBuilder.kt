@@ -15,40 +15,27 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.VersionAdapter.SplashAdPoints
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.VersionAdapter.SplitFileMeta
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.VersionAdapter.VideoRelatePoints
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.VersionAdapterContract
-import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
-import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.classOf
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.MemberReflectSupport.INT
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.MemberReflectSupport.cls
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup as Lookup
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isStatic
 import io.github.jichuo1.meguviz.android.extensions.versionCodeCompat
 import java.io.File
 import java.lang.reflect.Method
 import java.security.MessageDigest
 
-/**
- * 宿主指纹与协议结构指纹构建/校验/重绑定器。
- */
+/** 宿主指纹与协议结构指纹构建/校验/重绑定器。 */
 internal object ProtocolFingerprintBuilder {
 
     private val SPLITS_FINGERPRINT_SEGMENT = Regex("^splits=[0-9a-f]{16}$")
+    private val CAMEL_BOUNDARY = Regex("([a-z0-9])([A-Z])")
 
-    /** [buildProtocolStructureFingerprint] 的六个证据来源，对应的定位家族。 */
     internal val PROTOCOL_FINGERPRINT_FAMILIES = listOf(
-        PointFamily.HOME_RECOMMEND_FEED,
-        PointFamily.VIDEO_RELATE,
-        PointFamily.COMMENT_FILTER,
-        PointFamily.PLAYER_QUALITY,
-        PointFamily.SPLASH_ADS,
-        PointFamily.MINE_ACCOUNT_MINE
+        PointFamily.HOME_RECOMMEND_FEED, PointFamily.VIDEO_RELATE, PointFamily.COMMENT_FILTER,
+        PointFamily.PLAYER_QUALITY, PointFamily.SPLASH_ADS, PointFamily.MINE_ACCOUNT_MINE
     )
 
-    internal data class ProtocolFingerprint(
-        val value: String,
-        val evidenceCount: Int,
-        val liveResolvedCount: Int = 0
-    ) {
-        /**
-         * 摘要只覆盖计划内的协议家族。计划没有覆盖全部六个来源时，没有证据不是「缺失」而是未请求，
-         * 摘要也只是局部摘要，不能和全量摘要比较。
-         */
+    internal data class ProtocolFingerprint(val value: String, val evidenceCount: Int, val liveResolvedCount: Int = 0) {
         fun toDiagnostic(plan: AdaptPlan): AdaptDiagnostic = AdaptDiagnostic(
             id = "protocol.structure",
             state = when {
@@ -60,332 +47,160 @@ internal object ProtocolFingerprintBuilder {
         )
     }
 
+    private fun sha256Prefix(text: String, chars: Int): String = MessageDigest.getInstance("SHA-256")
+        .digest(text.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 0xff) }.take(chars)
+
     internal fun buildHostFingerprint(
-        versionCode: Long,
-        versionName: String,
-        baseLength: Long,
-        baseLastModified: Long,
-        splits: Collection<SplitFileMeta> = emptyList(),
-        ruleVersion: Int = VersionAdapterContract.RULE_VERSION
+        versionCode: Long, versionName: String, baseLength: Long, baseLastModified: Long,
+        splits: Collection<SplitFileMeta> = emptyList(), ruleVersion: Int = VersionAdapterContract.RULE_VERSION
     ): String {
-        if (splits.isEmpty()) {
-            return listOf(
-                "tv.danmaku.bili",
-                versionCode.toString(),
-                versionName,
-                baseLength.toString(),
-                baseLastModified.toString(),
-                ruleVersion.toString()
-            ).joinToString("|")
+        val parts = mutableListOf("tv.danmaku.bili", versionCode.toString(), versionName, baseLength.toString(), baseLastModified.toString())
+        if (splits.isNotEmpty()) {
+            val canonical = splits.sortedWith(compareBy<SplitFileMeta>({ it.name }, { it.length }, { it.lastModified }))
+                .joinToString("\n") { "${it.name}:${it.length}:${it.lastModified}" }
+            parts += "splits=${sha256Prefix(canonical, 16)}"
         }
-        val canonicalSplits = splits
-            .sortedWith(compareBy<SplitFileMeta>({ it.name }, { it.length }, { it.lastModified }))
-            .joinToString("\n") { "${it.name}:${it.length}:${it.lastModified}" }
-        val splitsHash = MessageDigest.getInstance("SHA-256")
-            .digest(canonicalSplits.toByteArray(Charsets.UTF_8))
-            .joinToString(separator = "") { byte -> "%02x".format(byte.toInt() and 0xff) }
-            .take(16)
-        return listOf(
-            "tv.danmaku.bili",
-            versionCode.toString(),
-            versionName,
-            baseLength.toString(),
-            baseLastModified.toString(),
-            "splits=$splitsHash",
-            ruleVersion.toString()
-        ).joinToString("|")
+        parts += ruleVersion.toString()
+        return parts.joinToString("|")
     }
 
     internal fun parseHostFingerprint(fingerprint: String): ParsedHostFingerprint? {
-        val parts = fingerprint.split('|')
-        if (parts.size != 6 && parts.size != 7) return null
-        if (parts[0] != "tv.danmaku.bili") return null
-        val versionCode = parts[1].toLongOrNull() ?: return null
-        val baseLength = parts[3].toLongOrNull()?.takeIf { it > 0L } ?: return null
-        val baseLastModified = parts[4].toLongOrNull()?.takeIf { it > 0L } ?: return null
-        val splitsHash = if (parts.size == 7) {
-            if (!parts[5].matches(SPLITS_FINGERPRINT_SEGMENT)) return null
-            parts[5].removePrefix("splits=")
-        } else {
-            null
-        }
-        val ruleVersion = parts.last().toIntOrNull() ?: return null
-        return ParsedHostFingerprint(
-            packageName = parts[0],
-            versionCode = versionCode,
-            versionName = parts[2],
-            baseLength = baseLength,
-            baseLastModified = baseLastModified,
-            splitsHash = splitsHash,
-            ruleVersion = ruleVersion
-        )
+        val p = fingerprint.split('|')
+        if ((p.size != 6 && p.size != 7) || p[0] != "tv.danmaku.bili") return null
+        val vc = p[1].toLongOrNull() ?: return null
+        val len = p[3].toLongOrNull()?.takeIf { it > 0L } ?: return null
+        val mtime = p[4].toLongOrNull()?.takeIf { it > 0L } ?: return null
+        val splitsHash = if (p.size == 7) p[5].takeIf(SPLITS_FINGERPRINT_SEGMENT::matches)?.removePrefix("splits=") ?: return null else null
+        val ruleVersion = p.last().toIntOrNull() ?: return null
+        return ParsedHostFingerprint(p[0], vc, p[2], len, mtime, splitsHash, ruleVersion)
     }
 
     @Suppress("DEPRECATION")
     internal fun readHostIdentity(context: Context): HostIdentity = runCatching {
         val info = context.packageManager.getPackageInfo("tv.danmaku.bili", 0)
-        val versionCode = info.versionCodeCompat
-        val appInfo = info.applicationInfo
-        val basePath = appInfo?.sourceDir?.takeIf(String::isNotBlank)
-            ?: appInfo?.publicSourceDir?.takeIf(String::isNotBlank).orEmpty()
-        val source = File(basePath)
-        val rawSplits = appInfo?.splitSourceDirs?.takeIf { it.isNotEmpty() }
-            ?: appInfo?.splitPublicSourceDirs.orEmpty()
-        val splits = rawSplits
-            .asSequence()
-            .filter { !it.isNullOrBlank() }
-            .map { path ->
-                val splitFile = File(path)
-                SplitFileMeta(splitFile.name, splitFile.length(), splitFile.lastModified())
-            }
-            .toList()
-        val fingerprint = buildHostFingerprint(
-            versionCode = versionCode,
-            versionName = info.versionName.orEmpty(),
-            baseLength = source.length(),
-            baseLastModified = source.lastModified(),
-            splits = splits
-        )
-        HostIdentity(versionCode.toInt(), fingerprint)
+        val vc = info.versionCodeCompat
+        val app = info.applicationInfo
+        val base = File(app?.sourceDir?.takeIf(String::isNotBlank) ?: app?.publicSourceDir?.takeIf(String::isNotBlank).orEmpty())
+        val rawSplits = app?.splitSourceDirs?.takeIf { it.isNotEmpty() } ?: app?.splitPublicSourceDirs.orEmpty()
+        val splits = rawSplits.asSequence().filter { !it.isNullOrBlank() }.map { File(it).let { f -> SplitFileMeta(f.name, f.length(), f.lastModified()) } }.toList()
+        HostIdentity(vc.toInt(), buildHostFingerprint(vc, info.versionName.orEmpty(), base.length(), base.lastModified(), splits))
     }.getOrElse {
-        val versionCode = AdaptCacheStore.biliVersionCode(context)
-        HostIdentity(versionCode, "tv.danmaku.bili|$versionCode|rules=${VersionAdapterContract.RULE_VERSION}")
+        val vc = AdaptCacheStore.biliVersionCode(context)
+        HostIdentity(vc, "tv.danmaku.bili|$vc|rules=${VersionAdapterContract.RULE_VERSION}")
     }
 
     internal fun buildHostFingerprint(context: Context): String = readHostIdentity(context).fingerprint
 
     internal fun resolveProtocolMethod(loader: ClassLoader, point: HookPoint): Method? {
-        val owner = KavaMemberLookup.classOrNull(loader, point.className) ?: return null
-        return KavaMemberLookup.methods(
-            owner,
-            includeSuperclasses = true,
-            makeAccessible = true
-        ) { method ->
-            method.name == point.methodName && point.paramClassNames?.let { expected ->
-                method.parameterTypes.map(Class<*>::getName) == expected
-            } != false
+        val owner = loader.cls(point.className) ?: return null
+        return Lookup.methods(owner, includeSuperclasses = true, makeAccessible = true) { m ->
+            m.name == point.methodName && point.paramClassNames?.let { m.parameterTypes.map(Class<*>::getName) == it } != false
         }.distinctBy(Method::toGenericString).singleOrNull()
     }
 
-    /**
-     * 只在适配阶段计算公开协议结构摘要。成员解析失败时跳过该项，现有 Hook 点仍可按原路径
-     * 使用；摘要本身不参与业务热路径，也不包含宿主内容或用户数据。
-     */
     internal fun buildProtocolStructureFingerprint(
-        loader: ClassLoader,
-        home: HomeRecommendFeedPoints?,
-        relate: VideoRelatePoints?,
-        comment: CommentFilterPoints?,
-        quality: PlayerQualityPoints?,
-        splash: SplashAdPoints?,
-        mine: MineAccountMinePoints?
+        loader: ClassLoader, home: HomeRecommendFeedPoints?, relate: VideoRelatePoints?,
+        comment: CommentFilterPoints?, quality: PlayerQualityPoints?, splash: SplashAdPoints?, mine: MineAccountMinePoints?
     ): ProtocolFingerprint {
         val descriptors = linkedSetOf<String>()
-        var liveResolvedCount = 0
-
+        var liveResolved = 0
         fun add(label: String, point: HookPoint?) {
-            point ?: return
-            val method = resolveProtocolMethod(loader, point) ?: return
-            liveResolvedCount++
-            val fieldNumber = method.protobufFieldNumberOrNull()?.let { "@field=$it" }.orEmpty()
-            descriptors += "$label:${method.declaringClass.name}#${method.name}(" +
-                method.parameterTypes.joinToString(",") { it.name } + ")" +
-                "->${method.returnType.name}$fieldNumber"
+            val m = point?.let { resolveProtocolMethod(loader, it) } ?: return
+            liveResolved++
+            val fieldNo = m.protobufFieldNumberOrNull()?.let { "@field=$it" }.orEmpty()
+            descriptors += "$label:${m.declaringClass.name}#${m.name}(${m.parameterTypes.joinToString(",") { it.name }})->${m.returnType.name}$fieldNo"
         }
+        fun addIndexed(prefix: String, list: List<HookPoint>) = list.forEachIndexed { i, p -> add("$prefix.$i", p) }
+        fun addSteps(prefix: String, lists: List<List<HookPoint>>) = lists.forEachIndexed { ci, s -> s.forEachIndexed { si, p -> add("$prefix.$ci.$si", p) } }
 
-        home?.let { points ->
-            points.responseItemGetters.forEachIndexed { index, point -> add("home.response.$index", point) }
-            add("home.holder", points.holderTypeGetter)
-            add("home.biz", points.bizTypeGetter)
-            add("home.ad_info", points.adInfoGetter)
-            add("home.card_type", points.cardTypeGetter)
-            add("home.card_goto", points.cardGotoGetter)
-            add("home.goto", points.goToGetter)
-            add("home.uri", points.uriGetter)
-            add("home.param", points.paramGetter)
-            add("home.player_args", points.playerArgsGetter)
-            add("home.duration", points.playerArgsDurationGetter)
-            add("home.intent_handler", points.intentHandlerOnCreate)
-            if (!points.playerArgsDurationField.isNullOrBlank()) {
-                descriptors += "home.duration_field:${points.playerArgsDurationField}"
-            }
+        home?.let { p ->
+            addIndexed("home.response", p.responseItemGetters)
+            add("home.holder", p.holderTypeGetter); add("home.biz", p.bizTypeGetter); add("home.ad_info", p.adInfoGetter)
+            add("home.card_type", p.cardTypeGetter); add("home.card_goto", p.cardGotoGetter); add("home.goto", p.goToGetter)
+            add("home.uri", p.uriGetter); add("home.param", p.paramGetter); add("home.player_args", p.playerArgsGetter)
+            add("home.duration", p.playerArgsDurationGetter); add("home.intent_handler", p.intentHandlerOnCreate)
+            if (!p.playerArgsDurationField.isNullOrBlank()) descriptors += "home.duration_field:${p.playerArgsDurationField}"
         }
-        relate?.let { points ->
-            points.responseItemGetters.forEachIndexed { index, point -> add("relate.response.$index", point) }
-            points.cardCaseGetters.forEachIndexed { index, point -> add("relate.case.$index", point) }
-            points.gotoGetters.forEachIndexed { index, point -> add("relate.goto.$index", point) }
-            points.cardTypeGetters.forEachIndexed { index, point -> add("relate.type.$index", point) }
-            points.relateCardTypeGetters.forEachIndexed { index, point ->
-                add("relate.relate_type.$index", point)
-            }
-            points.fromSourceTypeGetters.forEachIndexed { index, point ->
-                add("relate.source_type.$index", point)
-            }
-            points.fromSourceTypeChains.forEachIndexed { index, chain ->
-                add("relate.source_type_chain.$index.container", chain.itemGetter)
-                add("relate.source_type_chain.$index.value", chain.sourceTypeGetter)
-            }
-            points.relateCardTypeValueGetters.forEachIndexed { index, point ->
-                add("relate.relate_type_value.$index", point)
-            }
-            points.directDurationGetters.forEachIndexed { index, point ->
-                add("relate.duration.$index", point)
-            }
-            points.durationChains.forEachIndexed { index, chain ->
-                add("relate.chain.$index.container", chain.itemGetter)
-                add("relate.chain.$index.duration", chain.durationGetter)
-            }
-            points.reasonChains.forEachIndexed { chainIndex, chain ->
-                chain.steps.forEachIndexed { stepIndex, point ->
-                    add("relate.reason.$chainIndex.$stepIndex", point)
-                }
-            }
-            points.commercialEvidenceChains.forEachIndexed { chainIndex, chain ->
-                chain.steps.forEachIndexed { stepIndex, point ->
-                    add("relate.commercial.$chainIndex.$stepIndex", point)
-                }
-            }
-            points.publishTextChains.forEachIndexed { chainIndex, chain ->
-                chain.steps.forEachIndexed { stepIndex, point ->
-                    add("relate.publish_text.$chainIndex.$stepIndex", point)
-                }
-            }
-            points.detailRelateService?.let { service ->
-                add("relate.service.factory", service.componentFactory)
-                service.typeGetter?.let { add("relate.service.type", it) }
-                service.titleGetter?.let { add("relate.service.title", it) }
-            }
+        relate?.let { p ->
+            addIndexed("relate.response", p.responseItemGetters); addIndexed("relate.case", p.cardCaseGetters)
+            addIndexed("relate.goto", p.gotoGetters); addIndexed("relate.type", p.cardTypeGetters)
+            addIndexed("relate.relate_type", p.relateCardTypeGetters); addIndexed("relate.source_type", p.fromSourceTypeGetters)
+            p.fromSourceTypeChains.forEachIndexed { i, c -> add("relate.source_type_chain.$i.container", c.itemGetter); add("relate.source_type_chain.$i.value", c.sourceTypeGetter) }
+            addIndexed("relate.relate_type_value", p.relateCardTypeValueGetters); addIndexed("relate.duration", p.directDurationGetters)
+            p.durationChains.forEachIndexed { i, c -> add("relate.chain.$i.container", c.itemGetter); add("relate.chain.$i.duration", c.durationGetter) }
+            addSteps("relate.reason", p.reasonChains.map { it.steps })
+            addSteps("relate.commercial", p.commercialEvidenceChains.map { it.steps })
+            addSteps("relate.publish_text", p.publishTextChains.map { it.steps })
+            p.detailRelateService?.let { s -> add("relate.service.factory", s.componentFactory); add("relate.service.type", s.typeGetter); add("relate.service.title", s.titleGetter) }
         }
-        comment?.let { points ->
-            points.replyListGetters.forEachIndexed { index, point -> add("comment.list.$index", point) }
-            add("comment.content", points.contentGetter)
-            add("comment.message", points.messageGetter)
-            add("comment.member", points.memberGetter)
-            add("comment.level", points.levelGetter)
-            add("comment.member_v2", points.memberV2Getter)
-            add("comment.member_v2_basic", points.memberV2BasicGetter)
-            add("comment.member_v2_level", points.memberV2LevelGetter)
-            add("comment.at_count", points.atNameCountGetter)
-            add("comment.at_map", points.atNameMapGetter)
-            add("comment.member_name", points.memberNameGetter)
-            add("comment.member_mid", points.memberMidGetter)
-            add("comment.member_v2_name", points.memberV2NameGetter)
-            add("comment.member_v2_mid", points.memberV2MidGetter)
-            points.topReplyGetters.forEachIndexed { index, point -> add("comment.top.$index", point) }
+        comment?.let { p ->
+            addIndexed("comment.list", p.replyListGetters)
+            add("comment.content", p.contentGetter); add("comment.message", p.messageGetter); add("comment.member", p.memberGetter)
+            add("comment.level", p.levelGetter); add("comment.member_v2", p.memberV2Getter); add("comment.member_v2_basic", p.memberV2BasicGetter)
+            add("comment.member_v2_level", p.memberV2LevelGetter); add("comment.at_count", p.atNameCountGetter); add("comment.at_map", p.atNameMapGetter)
+            add("comment.member_name", p.memberNameGetter); add("comment.member_mid", p.memberMidGetter)
+            add("comment.member_v2_name", p.memberV2NameGetter); add("comment.member_v2_mid", p.memberV2MidGetter)
+            addIndexed("comment.top", p.topReplyGetters)
         }
-        splash?.let { points ->
-            points.listGetters.forEachIndexed { index, point -> add("splash.list.$index", point) }
-            points.itemSignalGetters.forEachIndexed { index, signal ->
-                add("splash.${signal.role}.$index", signal.getter)
-            }
+        splash?.let { p ->
+            addIndexed("splash.list", p.listGetters)
+            p.itemSignalGetters.forEachIndexed { i, s -> add("splash.${s.role}.$i", s.getter) }
         }
-        quality?.capabilitySignals.orEmpty().sorted().forEach { capability ->
-            descriptors += "player.capability:$capability"
-        }
+        quality?.capabilitySignals.orEmpty().sorted().forEach { descriptors += "player.capability:$it" }
         add("player.default", quality?.defaultQualityMethod)
-        quality?.story?.let { story ->
-            descriptors += "story.preference:${story.preferenceClassName}:service-field=${story.serviceFieldName}"
-            add("story.manual", story.manualMethod); add("story.create", story.ownerOnCreate)
-            add("story.release", story.ownerRelease); add("story.destroy", story.ownerOnDestroy)
-            add("story.integer", story.integerDefaultMethod); add("story.policy", story.policyMethod)
-            add("story.resource", story.resourceSelectionMethod); add("story.match", story.matchPreferenceMethod)
+        quality?.story?.let { s ->
+            descriptors += "story.preference:${s.preferenceClassName}:service-field=${s.serviceFieldName}"
+            add("story.manual", s.manualMethod); add("story.create", s.ownerOnCreate); add("story.release", s.ownerRelease)
+            add("story.destroy", s.ownerOnDestroy); add("story.integer", s.integerDefaultMethod); add("story.policy", s.policyMethod)
+            add("story.resource", s.resourceSelectionMethod); add("story.match", s.matchPreferenceMethod)
         }
-        mine?.let { points ->
-            descriptors += "mine.account:${points.accountMineClass}:" +
-                "section=${points.sectionListV2Field}:builders=${points.buildMethods.size}"
-        }
-
-        val canonical = descriptors.sorted().joinToString("\n")
-        val digest = MessageDigest.getInstance("SHA-256")
-            .digest(canonical.toByteArray(Charsets.UTF_8))
-            .joinToString(separator = "") { byte -> "%02x".format(byte.toInt() and 0xff) }
-            .take(24)
-        return ProtocolFingerprint(
-            value = "protocol-v1:${descriptors.size}:$digest",
-            evidenceCount = descriptors.size,
-            liveResolvedCount = liveResolvedCount
-        )
+        mine?.let { descriptors += "mine.account:${it.accountMineClass}:section=${it.sectionListV2Field}:builders=${it.buildMethods.size}" }
+        val digest = sha256Prefix(descriptors.sorted().joinToString("\n"), 24)
+        return ProtocolFingerprint("protocol-v1:${descriptors.size}:$digest", descriptors.size, liveResolved)
     }
 
     internal fun verifyProtocolFingerprint(loader: ClassLoader, previous: AdaptResult): String? {
         val computed = buildProtocolStructureFingerprint(
-            loader,
-            previous.homeRecommendFeed,
-            previous.videoRelate,
-            previous.commentFilter,
-            previous.playerQuality,
-            previous.splashAds,
-            previous.mineAccountMine
+            loader, previous.homeRecommendFeed, previous.videoRelate, previous.commentFilter, previous.playerQuality, previous.splashAds, previous.mineAccountMine
         )
         if (computed.evidenceCount <= 0) return null
         var liveVerified = computed.liveResolvedCount
         previous.mineAccountMine?.let { mine ->
-            val owner = KavaMemberLookup.classOrNull(loader, mine.accountMineClass) ?: return null
-            var cur: Class<*>? = owner
-            var hasSectionField = false
-            while (cur != null && !hasSectionField) {
-                hasSectionField = KavaMemberLookup.declaredFields(cur, true) { field ->
-                    !field.isStatic && field.name == mine.sectionListV2Field
-                }.isNotEmpty()
+            var cur: Class<*>? = loader.cls(mine.accountMineClass) ?: return null
+            var hasSection = false
+            while (cur != null && !hasSection) {
+                hasSection = Lookup.declaredFields(cur, true) { !it.isStatic && it.name == mine.sectionListV2Field }.isNotEmpty()
                 cur = cur.superclass
             }
-            if (!hasSectionField || mine.buildMethods.any { resolveProtocolMethod(loader, it) == null }) {
-                return null
-            }
+            if (!hasSection || mine.buildMethods.any { resolveProtocolMethod(loader, it) == null }) return null
             liveVerified++
         }
         return computed.value.takeIf { liveVerified > 0 }
     }
 
-    /** Only called on the adaptation worker after verifying both DEX source and live protocol structure; never an admission cache. */
     internal fun rebindRepackedCache(
-        previous: AdaptResult,
-        identity: HostIdentity,
-        resetTimestamp: Long,
-        actualDex: String?,
-        actualProtocol: String?
+        previous: AdaptResult, identity: HostIdentity, resetTimestamp: Long, actualDex: String?, actualProtocol: String?
     ): AdaptResult? {
-        if (previous.hostFingerprint == identity.fingerprint ||
-            previous.ts < resetTimestamp.coerceAtLeast(0L) ||
-            identity.versionCode <= 0 ||
-            previous.biliVersionCode != identity.versionCode ||
-            !AdaptResultValidator.isUsableWith(previous, previous.hostFingerprint)
-        ) return null
+        if (previous.hostFingerprint == identity.fingerprint || previous.ts < resetTimestamp.coerceAtLeast(0L) ||
+            identity.versionCode <= 0 || previous.biliVersionCode != identity.versionCode ||
+            !AdaptResultValidator.isUsableWith(previous, previous.hostFingerprint)) return null
         val prev = parseHostFingerprint(previous.hostFingerprint) ?: return null
         val curr = parseHostFingerprint(identity.fingerprint) ?: return null
-        if (prev.versionCode != identity.versionCode.toLong() ||
-            curr.versionCode != identity.versionCode.toLong() ||
-            prev.versionName != curr.versionName ||
-            prev.ruleVersion != VersionAdapterContract.RULE_VERSION ||
-            curr.ruleVersion != VersionAdapterContract.RULE_VERSION
-        ) return null
-        if (actualDex == null ||
-            !actualDex.matches(AdaptResultValidator.DEX_SOURCE_FINGERPRINT_PATTERN) ||
-            previous.dexSourceFingerprint != actualDex
-        ) return null
-        if (actualProtocol == null ||
-            !actualProtocol.matches(AdaptResultValidator.REBIND_PROTOCOL_FINGERPRINT_PATTERN) ||
-            previous.protocolFingerprint != actualProtocol
-        ) return null
-        // Preserve the original timestamp so a manual reset cannot be bypassed by renewing old results.
+        if (prev.versionCode != identity.versionCode.toLong() || curr.versionCode != identity.versionCode.toLong() ||
+            prev.versionName != curr.versionName || prev.ruleVersion != VersionAdapterContract.RULE_VERSION ||
+            curr.ruleVersion != VersionAdapterContract.RULE_VERSION) return null
+        if (actualDex == null || !actualDex.matches(AdaptResultValidator.DEX_SOURCE_FINGERPRINT_PATTERN) || previous.dexSourceFingerprint != actualDex) return null
+        if (actualProtocol == null || !actualProtocol.matches(AdaptResultValidator.REBIND_PROTOCOL_FINGERPRINT_PATTERN) || previous.protocolFingerprint != actualProtocol) return null
         return previous.copy(hostFingerprint = identity.fingerprint)
     }
 
     private fun Method.protobufFieldNumberOrNull(): Int? {
-        val stem = name.removePrefix("get").removePrefix("is")
-        if (stem.isBlank()) return null
-        val snake = stem.replace(Regex("([a-z0-9])([A-Z])"), "$1_$2").uppercase()
-        val candidates = linkedSetOf(
-            "${snake}_FIELD_NUMBER",
-            "${snake.removeSuffix("_LIST")}_FIELD_NUMBER",
-            "${snake.removeSuffix("_MAP")}_FIELD_NUMBER",
-            "${snake.removeSuffix("_VALUE")}_FIELD_NUMBER"
-        )
-        return declaringClass.fields.firstNotNullOfOrNull { field ->
-            if (field.name !in candidates || field.type != classOf<Int>()) {
-                return@firstNotNullOfOrNull null
-            }
-            runCatching { field.getInt(null) }.getOrNull()
+        val stem = name.removePrefix("get").removePrefix("is").takeIf(String::isNotBlank) ?: return null
+        val snake = stem.replace(CAMEL_BOUNDARY, "$1_$2").uppercase()
+        val candidates = linkedSetOf("${snake}_FIELD_NUMBER", "${snake.removeSuffix("_LIST")}_FIELD_NUMBER",
+            "${snake.removeSuffix("_MAP")}_FIELD_NUMBER", "${snake.removeSuffix("_VALUE")}_FIELD_NUMBER")
+        return declaringClass.fields.firstNotNullOfOrNull { f ->
+            if (f.name in candidates && f.type == INT) runCatching { f.getInt(null) }.getOrNull() else null
         }
     }
 }

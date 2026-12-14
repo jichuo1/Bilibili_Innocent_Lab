@@ -1,5 +1,12 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter
 
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.MemberReflectSupport.BOOL
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.MemberReflectSupport.INT
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.MemberReflectSupport.cls
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.MemberReflectSupport.enumConstant
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.MemberReflectSupport.exactMethod
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.MemberReflectSupport.namedField
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.MemberReflectSupport.staticFinalInt
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup as Lookup
 import java.lang.ref.WeakReference
 import java.lang.reflect.Field
@@ -32,63 +39,38 @@ internal class StoryQualityResourceAccess private constructor(
     private val identity = Any()
     private data class View(val vod: Any, val values: List<*>, val size: Int, val oldIndex: Int, val original: Any)
 
-    fun isPreloaded(resource: Any): Boolean = runCatching {
-        resourceClass.isInstance(resource) && source.invoke(resource) == flashSource
-    }.getOrDefault(false)
-
+    fun isPreloaded(resource: Any): Boolean = runCatching { resourceClass.isInstance(resource) && source.invoke(resource) == flashSource }.getOrDefault(false)
     fun currentQuality(resource: Any): Int? = runCatching {
         if (!resourceClass.isInstance(resource)) return null
-        val current = getIndex.invoke(resource)?.takeIf(indexClass::isInstance) ?: return null
-        quality.getInt(current).takeIf { it > 0 }
+        val cur = getIndex.invoke(resource)?.takeIf(indexClass::isInstance) ?: return null
+        quality.getInt(cur).takeIf { it > 0 }
     }.getOrNull()
+    fun isSpecial(resource: Any): Boolean? = runCatching { if (resourceClass.isInstance(resource)) special.any { it.invoke(resource) as Boolean } else null }.getOrNull()
+    fun currentEligible(resource: Any, login: Boolean, vip: Boolean): Boolean = runCatching { view(resource)?.let { eligible(it.original, login, vip) } == true }.getOrDefault(false)
+    fun accepted(resource: Any, target: Int, login: Boolean, vip: Boolean): Boolean = proposal(resource, target, login, vip, allowSame = true)?.let { it.index == it.oldIndex } == true
+    fun selection(resource: Any, target: Int, login: Boolean, vip: Boolean, ownVideo: Boolean = false): Candidate? = if (ownVideo) null else proposal(resource, target, login, vip, allowSame = false)
 
-    /** null 表示未知，调用方不能将其当作普通资源并触发重新解析。 */
-    fun isSpecial(resource: Any): Boolean? = runCatching {
-        if (!resourceClass.isInstance(resource)) return null
-        special.any { it.invoke(resource) as Boolean }
+    private fun proposal(resource: Any, target: Int, login: Boolean, vip: Boolean, allowSame: Boolean): Candidate? = runCatching {
+        if (target <= 0) return null
+        val (vodValue, values, size, oldIndex, original) = view(resource) ?: return null
+        if (!eligible(original, login, vip)) return null
+        var ceiling = 0
+        for (i in 0 until size) {
+            val entry = values[i]?.takeIf(indexClass::isInstance) ?: return null
+            val qn = quality.getInt(entry)
+            if (qn in 1..target && eligible(entry, login, vip) && qn > ceiling) ceiling = qn
+        }
+        if (ceiling == 0) return null
+        val pair = findAvailable.invoke(resource, ceiling) ?: return null
+        val selIdx = pairFirst.invoke(pair) as? Int ?: return null
+        val selQn = pairSecond.invoke(pair) as? Int ?: return null
+        if (values.size != size || selIdx !in 0 until size || (!allowSame && selIdx == oldIndex) || selQn !in 1..ceiling) return null
+        val selected = values[selIdx] ?: return null
+        if (quality.getInt(selected) != selQn || !eligible(selected, login, vip) ||
+            getResolved.invoke(resource) != oldIndex || getIndex.invoke(resource) !== original) return null
+        Candidate(selIdx, selQn, oldIndex, target, login, vip, identity, WeakReference(resource),
+            WeakReference(vodValue), WeakReference(values), WeakReference(selected), WeakReference(original))
     }.getOrNull()
-
-    fun currentEligible(resource: Any, login: Boolean, vip: Boolean): Boolean = runCatching {
-        val view = view(resource) ?: return false
-        eligible(view.original, login, vip)
-    }.getOrDefault(false)
-
-    /** 只证明当前已解析资源内的最佳合法档，不证明服务端没有更高画质。 */
-    fun accepted(resource: Any, target: Int, login: Boolean, vip: Boolean): Boolean =
-        proposal(resource, target, login, vip, allowSame = true)?.let { it.index == it.oldIndex } == true
-
-    /**
-     * 不改原资源；先筛权利再让宿主校准可用 index。本人视频例外保留给原 Service，不自行放宽。
-     * findMaxAvailableQuality 只检查地址/DASH，因此返回项还必须重新通过全部权利判据。
-     */
-    fun selection(resource: Any, target: Int, login: Boolean, vip: Boolean, ownVideo: Boolean = false): Candidate? =
-        if (ownVideo) null else proposal(resource, target, login, vip, allowSame = false)
-
-    private fun proposal(resource: Any, target: Int, login: Boolean, vip: Boolean, allowSame: Boolean): Candidate? =
-        runCatching {
-            if (target <= 0) return null
-            val view = view(resource) ?: return null
-            val (vodValue, values, size, oldIndex, original) = view
-            if (!eligible(original, login, vip)) return null
-            var ceiling = 0
-            for (position in 0 until size) {
-                val entry = values[position] ?: return null
-                if (!indexClass.isInstance(entry)) return null
-                val qn = quality.getInt(entry)
-                if (qn in 1..target && eligible(entry, login, vip) && qn > ceiling) ceiling = qn
-            }
-            if (ceiling == 0) return null
-            val pair = findAvailable.invoke(resource, ceiling) ?: return null
-            val selectedIndex = pairFirst.invoke(pair) as? Int ?: return null
-            val selectedQn = pairSecond.invoke(pair) as? Int ?: return null
-            if (values.size != size || selectedIndex !in 0 until size || (!allowSame && selectedIndex == oldIndex) ||
-                selectedQn !in 1..ceiling) return null
-            val selected = values[selectedIndex] ?: return null
-            if (quality.getInt(selected) != selectedQn || !eligible(selected, login, vip) ||
-                getResolved.invoke(resource) != oldIndex || getIndex.invoke(resource) !== original) return null
-            Candidate(selectedIndex, selectedQn, oldIndex, target, login, vip, identity, WeakReference(resource),
-                WeakReference(vodValue), WeakReference(values), WeakReference(selected), WeakReference(original))
-        }.getOrNull()
 
     private fun view(resource: Any): View? {
         if (!resourceClass.isInstance(resource) || isSpecial(resource) != false) return null
@@ -96,19 +78,14 @@ internal class StoryQualityResourceAccess private constructor(
         if (from != flashSource && from != normalSource) return null
         val vodValue = vod.get(resource) ?: return null
         val values = list.get(vodValue) as? List<*> ?: return null
-        val size = values.size
-        if (size == 0 || size > MAX_ITEMS) return null
-        val oldIndex = getResolved.invoke(resource) as Int
-        if (oldIndex !in 0 until size) return null
-        val original = getIndex.invoke(resource) ?: return null
-        if (!indexClass.isInstance(original) || values[oldIndex] !== original) return null
+        val size = values.size.takeIf { it in 1..MAX_ITEMS } ?: return null
+        val oldIndex = (getResolved.invoke(resource) as Int).takeIf { it in 0 until size } ?: return null
+        val original = getIndex.invoke(resource)?.takeIf { indexClass.isInstance(it) && values[oldIndex] === it } ?: return null
         return View(vodValue, values, size, oldIndex, original)
     }
 
-    /** 调用方在此之前重新核会话/账户准入；本方法再次核资源身份、权限字段及原 index，写后回读。 */
     fun apply(resource: Any, candidate: Candidate): Boolean {
-        if (candidate.access !== identity || candidate.resource.get() !== resource ||
-            !candidate.consumed.compareAndSet(false, true)) return false
+        if (candidate.access !== identity || candidate.resource.get() !== resource || !candidate.consumed.compareAndSet(false, true)) return false
         val fresh = selection(resource, candidate.target, candidate.login, candidate.vip) ?: return false
         if (fresh.index != candidate.index || fresh.qn != candidate.qn || fresh.oldIndex != candidate.oldIndex ||
             fresh.vod.get() !== candidate.vod.get() || fresh.list.get() !== candidate.list.get() ||
@@ -118,16 +95,15 @@ internal class StoryQualityResourceAccess private constructor(
             check(getResolved.invoke(resource) == candidate.index && getIndex.invoke(resource) === candidate.selected.get())
             true
         }.getOrElse {
-            // setter 可能先写入再抛错；即使 invoke 抛错也尽力恢复，失败不伪装成功。
             runCatching { setResolved.invoke(resource, candidate.oldIndex) }
             false
         }
     }
 
     private fun eligible(entry: Any, login: Boolean, vip: Boolean): Boolean {
-        if (!indexClass.isInstance(entry) || drm.get(entry) !== noDrm || quality.getInt(entry) <= 0 ||
-            quality.getInt(entry) in specialQns || (needLogin.getBoolean(entry) && !login) ||
-            (needVip.getBoolean(entry) && !vip)) return false
+        val qn = quality.getInt(entry)
+        if (!indexClass.isInstance(entry) || drm.get(entry) !== noDrm || qn <= 0 || qn in specialQns ||
+            (needLogin.getBoolean(entry) && !login) || (needVip.getBoolean(entry) && !vip)) return false
         if (playError?.get(entry) != null || invalid?.getBoolean(entry) == true) return false
         val can = canWatch?.get(entry)
         if (can != null && can !== defaultCanWatch) return false
@@ -139,68 +115,47 @@ internal class StoryQualityResourceAccess private constructor(
         private const val PREFIX = "com.bilibili.lib.media.resource."
         private const val MAX_ITEMS = 128
 
-        fun resolve(loader: ClassLoader): StoryQualityResourceAccess? {
-            val resource = Lookup.classOrNull(loader, PREFIX + "MediaResource") ?: return null
-            val vod = Lookup.classOrNull(loader, PREFIX + "VodIndex") ?: return null
-            val index = Lookup.classOrNull(loader, PREFIX + "PlayIndex") ?: return null
-            return resolve(resource, vod, index)
-        }
+        fun resolve(loader: ClassLoader): StoryQualityResourceAccess? =
+            resolve(loader.cls(PREFIX + "MediaResource") ?: return null, loader.cls(PREFIX + "VodIndex") ?: return null, loader.cls(PREFIX + "PlayIndex") ?: return null)
 
-        /** 测试使用同样的成员验真，不以 fixture 名称代替实际 ABI。 */
-        internal fun resolve(resource: Class<*>, vodIndex: Class<*>, playIndex: Class<*>): StoryQualityResourceAccess? =
-            runCatching {
-                val int = Int::class.javaPrimitiveType!!
-                val bool = Boolean::class.javaPrimitiveType!!
-                fun field(owner: Class<*>, name: String, type: Class<*>? = null): Field? =
-                    Lookup.fieldOrNull(owner, name)?.takeIf { !Modifier.isStatic(it.modifiers) && (type == null || it.type == type) }
-                fun constant(owner: Class<*>, name: String): Int? = Lookup.fieldOrNull(owner, name)?.takeIf {
-                    Modifier.isStatic(it.modifiers) && Modifier.isFinal(it.modifiers) && it.type == int
-                }?.getInt(null)
-                fun enumConstant(owner: Class<*>, name: String): Any? =
-                    Lookup.fieldOrNull(owner, name)?.takeIf {
-                        owner.isEnum && Modifier.isStatic(it.modifiers) && Modifier.isFinal(it.modifiers) && it.type == owner
-                    }?.get(null)
-                val flash = constant(resource, "SOURCE_FROM_FLASH") ?: return null
-                val normal = constant(resource, "SOURCE_FROM_NORMAL") ?: return null
-                if (flash == normal) return null
-                val getIndex = method(resource, "getPlayIndex", playIndex) ?: return null
-                val find = Lookup.methodOrNull(resource, "findMaxAvailableQuality", int)?.takeIf {
-                    !Modifier.isStatic(it.modifiers) && it.returnType.name == "kotlin.Pair"
-                } ?: return null
-                val first = method(find.returnType, "getFirst", Any::class.java) ?: return null
-                val second = method(find.returnType, "getSecond", Any::class.java) ?: return null
-                val vod = field(resource, "mVodIndex", vodIndex) ?: return null
-                val list = field(vodIndex, "mVodList")?.takeIf { List::class.java.isAssignableFrom(it.type) } ?: return null
-                val drm = field(playIndex, "mDrmType") ?: return null
-                val noDrm = enumConstant(drm.type, "No") ?: return null
-                val oldError = field(playIndex, "mPlayError")?.takeIf { !it.type.isPrimitive }
-                val invalid = field(playIndex, "qualityInvalid", bool)
-                val can = field(playIndex, "canWatchReason")
-                val limit = field(playIndex, "limitWatchReason")
-                if (oldError == null && (invalid == null || can == null || limit == null)) return null
-                if ((invalid != null || can != null || limit != null) && (invalid == null || can == null || limit == null)) return null
-                val defaultCan = can?.let { enumConstant(it.type, "CAN_WATCH_QN_REASON_DEFAULT") ?: return null }
-                val defaultLimit = limit?.let { enumConstant(it.type, "LIMIT_WATCH_QN_REASON_DEFAULT") ?: return null }
-                val specials = listOf("isHdr", "isDolbyVision", "isDrm").map { method(resource, it, bool) ?: return null }.toMutableList()
-                val vividQn = constant(resource, "QUALITY_HDRVivid")
-                val vivid = method(resource, "isHdrVivid", bool)
-                if (vivid != null) specials += vivid else if (vividQn != null) return null
-                val specialQns = listOfNotNull(constant(resource, "QUALITY_HDR"), constant(resource, "QUALITY_DOLBY"), vividQn).toSet()
-                if (specialQns.size < 2 || specialQns.any { it <= 0 }) return null
-                StoryQualityResourceAccess(resource, playIndex,
-                    method(resource, "sourceFrom", int) ?: return null, flash, normal, getIndex,
-                    method(resource, "getResolvedIndex", int) ?: return null,
-                    method(resource, "setResolvedIndex", Void.TYPE, int) ?: return null,
-                    find, first, second, specials, specialQns, vod, list,
-                    field(playIndex, "mQuality", int) ?: return null,
-                    field(playIndex, "mNeedLogin", bool) ?: return null,
-                    field(playIndex, "mNeedVip", bool) ?: return null,
-                    drm, noDrm, oldError, invalid, can, defaultCan, limit, defaultLimit)
-            }.getOrNull()
-
-        private fun method(owner: Class<*>, name: String, result: Class<*>, vararg args: Class<*>): Method? =
-            Lookup.methodOrNull(owner, name, *args)?.takeIf {
-                !Modifier.isStatic(it.modifiers) && !Modifier.isAbstract(it.modifiers) && it.returnType == result
-            }
+        internal fun resolve(resource: Class<*>, vodIndex: Class<*>, playIndex: Class<*>): StoryQualityResourceAccess? = runCatching {
+            val flash = resource.staticFinalInt("SOURCE_FROM_FLASH") ?: return null
+            val normal = resource.staticFinalInt("SOURCE_FROM_NORMAL") ?: return null
+            if (flash == normal) return null
+            val getIndex = resource.exactMethod("getPlayIndex", playIndex) ?: return null
+            val find = Lookup.methodOrNull(resource, "findMaxAvailableQuality", INT)?.takeIf {
+                !Modifier.isStatic(it.modifiers) && it.returnType.name == "kotlin.Pair"
+            } ?: return null
+            val vod = resource.namedField("mVodIndex", vodIndex) ?: return null
+            val list = vodIndex.namedField("mVodList")?.takeIf { List::class.java.isAssignableFrom(it.type) } ?: return null
+            val drm = playIndex.namedField("mDrmType") ?: return null
+            val noDrm = drm.type.enumConstant("No") ?: return null
+            val oldError = playIndex.namedField("mPlayError")?.takeIf { !it.type.isPrimitive }
+            val invalid = playIndex.namedField("qualityInvalid", BOOL)
+            val can = playIndex.namedField("canWatchReason")
+            val limit = playIndex.namedField("limitWatchReason")
+            val hasNew = invalid != null || can != null || limit != null
+            if ((oldError == null && !hasNew) || (hasNew && (invalid == null || can == null || limit == null))) return null
+            val defaultCan = can?.let { it.type.enumConstant("CAN_WATCH_QN_REASON_DEFAULT") ?: return null }
+            val defaultLimit = limit?.let { it.type.enumConstant("LIMIT_WATCH_QN_REASON_DEFAULT") ?: return null }
+            val specials = listOf("isHdr", "isDolbyVision", "isDrm").map { resource.exactMethod(it, BOOL) ?: return null }.toMutableList()
+            val vividQn = resource.staticFinalInt("QUALITY_HDRVivid")
+            val vivid = resource.exactMethod("isHdrVivid", BOOL)
+            if (vivid != null) specials += vivid else if (vividQn != null) return null
+            val specialQns = listOfNotNull(resource.staticFinalInt("QUALITY_HDR"), resource.staticFinalInt("QUALITY_DOLBY"), vividQn).toSet()
+            if (specialQns.size < 2 || specialQns.any { it <= 0 }) return null
+            StoryQualityResourceAccess(
+                resource, playIndex, resource.exactMethod("sourceFrom", INT) ?: return null, flash, normal, getIndex,
+                resource.exactMethod("getResolvedIndex", INT) ?: return null,
+                resource.exactMethod("setResolvedIndex", Void.TYPE, INT) ?: return null,
+                find, find.returnType.exactMethod("getFirst", Any::class.java) ?: return null,
+                find.returnType.exactMethod("getSecond", Any::class.java) ?: return null,
+                specials, specialQns, vod, list,
+                playIndex.namedField("mQuality", INT) ?: return null,
+                playIndex.namedField("mNeedLogin", BOOL) ?: return null,
+                playIndex.namedField("mNeedVip", BOOL) ?: return null,
+                drm, noDrm, oldError, invalid, can, defaultCan, limit, defaultLimit
+            )
+        }.getOrNull()
     }
 }
