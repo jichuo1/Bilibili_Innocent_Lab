@@ -92,6 +92,17 @@ class AdaptRegistryCompletenessContractTest {
         assertEquals(PointFamily.entries.toSet(), familyCounts.keys)
         assertTrue("Each PointFamily must belong to exactly one AdaptDomain", familyCounts.values.all { it == 1 })
 
+        val seenSyncDiags = mutableSetOf<String>()
+        syncDescriptors.forEach { d ->
+            d.diagnosticIds.forEach { diagId ->
+                assertTrue("Duplicate sync diagnosticId $diagId", seenSyncDiags.add(diagId))
+                assertTrue(
+                    "Sync $diagId must appear in AdaptDomainCatalog.diagnosticIdsByDomain[${d.domain}]",
+                    diagId in AdaptDomainCatalog.diagnosticIdsByDomain.getValue(d.domain)
+                )
+            }
+        }
+
         // All 38 adapters declare unique featureIds & diagnosticIds mapped into their AdaptDomains
         assertEquals(38, DexFeatureRegistry.adapters.size)
         val featureIds = DexFeatureRegistry.adapters.map { it.featureId }
@@ -135,7 +146,9 @@ class AdaptRegistryCompletenessContractTest {
         val catalog = SourceContract.read("hook/adapter/AdaptDomainCatalog.kt")
         assertTrue(catalog.contains("SyncFamilyRegistry.stripDomains("))
         assertTrue(catalog.contains("DexFeatureRegistry.stripDomains("))
+        assertTrue(catalog.contains("SyncFamilyRegistry.descriptors.forEach"))
         assertTrue(catalog.contains("DexFeatureRegistry.adapters.forEach"))
+        assertFalse("Sync diagnostic IDs must be derived from SyncFamilyRegistry", catalog.contains("syncDiagnosticIdsByDomain"))
     }
 
     @Test
@@ -162,7 +175,8 @@ class AdaptRegistryCompletenessContractTest {
             hostVersionCode = 9210200
         )
         assertEquals("Unrequested plan must not touch ClassLoader during buildDiagnostics", 0, loadCalls)
-        assertTrue(diags.size >= 37)
+        val expectedSyncDiagIds = SyncFamilyRegistry.descriptors.flatMapTo(linkedSetOf()) { it.diagnosticIds }
+        assertEquals("buildDiagnostics IDs must match SyncFamilyRegistry.descriptors 1:1", expectedSyncDiagIds, diags.map { it.id }.toSet())
         assertTrue(diags.all { it.state == AdaptState.NOT_APPLICABLE && it.detail == VersionAdapter.PLAN_NOT_REQUESTED })
     }
 }

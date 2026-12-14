@@ -50,13 +50,14 @@ internal enum class AdaptDomain(val key: String) {
 
 /**
  * 29 个同步 [PointFamily] 的单一真值注册表：
- * 统一承载域归属、JSON 编解码、缓存合并、失效域剥离、启动排除与点位存在性，杜绝跨文件多点漏改。
+ * 统一承载域归属、同步诊断 ID、JSON 编解码、缓存合并、失效域剥离、启动排除与点位存在性，杜绝跨文件多点漏改。
  */
 internal object SyncFamilyRegistry {
 
     internal class Descriptor<T>(
         val family: PointFamily,
         val domain: AdaptDomain,
+        val diagnosticIds: Set<String>,
         val read: KProperty1<AdaptResult, T>,
         val write: KMutableProperty1<AdaptResultDraft, T>,
         val emptyValue: T,
@@ -73,14 +74,14 @@ internal object SyncFamilyRegistry {
     }
 
     private fun <T : Any> nullable(
-        family: PointFamily, domain: AdaptDomain,
+        family: PointFamily, domain: AdaptDomain, diags: Set<String>,
         read: KProperty1<AdaptResult, T?>, write: KMutableProperty1<AdaptResultDraft, T?>,
         toJson: (T) -> JSONObject, fromJson: (JSONObject) -> T,
         strictPresence: Boolean = false,
         merge: (T?, T?) -> T? = { l, c -> l ?: c },
         startup: StartupAdapterPlan.Family? = null
     ) = Descriptor<T?>(
-        family, domain, read, write, null, { it != null },
+        family, domain, diags, read, write, null, { it != null },
         encode = { o, v -> v?.let { o.put(family.key, toJson(it)) } },
         decode = { o, d ->
             val v = if (strictPresence) { if (o.has(family.key)) fromJson(o.getJSONObject(family.key)) else null }
@@ -91,59 +92,58 @@ internal object SyncFamilyRegistry {
     )
 
     val descriptors: List<Descriptor<*>> = listOf(
-        nullable(PointFamily.COMMENT_LOW, AdaptDomain.COMMENT, AdaptResult::commentLow, AdaptResultDraft::commentLow, HookPoint::toJson, HookPoint::fromJson, strictPresence = true),
-        nullable(PointFamily.COMMENT_HIGH, AdaptDomain.COMMENT, AdaptResult::commentHigh, AdaptResultDraft::commentHigh, HookPoint::toJson, HookPoint::fromJson, strictPresence = true),
-        nullable(PointFamily.MINE_ENTRY, AdaptDomain.MINE, AdaptResult::mineEntry, AdaptResultDraft::mineEntry, MineEntryPoint::toJson, MineEntryPoint::fromJson),
+        nullable(PointFamily.COMMENT_LOW, AdaptDomain.COMMENT, setOf("comment.low"), AdaptResult::commentLow, AdaptResultDraft::commentLow, HookPoint::toJson, HookPoint::fromJson, strictPresence = true),
+        nullable(PointFamily.COMMENT_HIGH, AdaptDomain.COMMENT, setOf("comment.high"), AdaptResult::commentHigh, AdaptResultDraft::commentHigh, HookPoint::toJson, HookPoint::fromJson, strictPresence = true),
+        nullable(PointFamily.MINE_ENTRY, AdaptDomain.MINE, setOf("mine.entry"), AdaptResult::mineEntry, AdaptResultDraft::mineEntry, MineEntryPoint::toJson, MineEntryPoint::fromJson),
         Descriptor(
-            PointFamily.PAUSE, AdaptDomain.PLAYER_UI, AdaptResult::pause, AdaptResultDraft::pause, AdaptJsonCodec.EMPTY_PAUSE,
-            isPresent = { !it.isEmpty() },
+            PointFamily.PAUSE, AdaptDomain.PLAYER_UI, setOf("paused.request", "paused.panel", "paused.countdown"),
+            AdaptResult::pause, AdaptResultDraft::pause, AdaptJsonCodec.EMPTY_PAUSE, isPresent = { !it.isEmpty() },
             encode = { o, v -> o.put(PointFamily.PAUSE.key, v.toJson()) },
             decode = { o, d -> d.pause = o.optJSONObject(PointFamily.PAUSE.key)?.let(PausePoints::fromJson) ?: AdaptJsonCodec.EMPTY_PAUSE },
             merge = { l, c -> PausePoints((l.requestMethods + c.requestMethods).distinct(), l.legacyCallback ?: c.legacyCallback, l.panelShow ?: c.panelShow, l.countdown ?: c.countdown, l.apiEntry ?: c.apiEntry) }
         ),
-        nullable(PointFamily.BANNER, AdaptDomain.HOME_FEED, AdaptResult::banner, AdaptResultDraft::banner, BannerPoint::toJson, BannerPoint::fromJson),
-        nullable(PointFamily.HOME_TOP_BAR, AdaptDomain.HOME_FEED, AdaptResult::homeTopBar, AdaptResultDraft::homeTopBar, HomeTopBarPoints::toJson, HomeTopBarPoints::fromJson,
+        nullable(PointFamily.BANNER, AdaptDomain.HOME_FEED, setOf("home.banner"), AdaptResult::banner, AdaptResultDraft::banner, BannerPoint::toJson, BannerPoint::fromJson),
+        nullable(PointFamily.HOME_TOP_BAR, AdaptDomain.HOME_FEED, setOf("home.top_bar.game", "home.top_bar.game_compose", "home.top_bar.search"),
+            AdaptResult::homeTopBar, AdaptResultDraft::homeTopBar, HomeTopBarPoints::toJson, HomeTopBarPoints::fromJson,
             merge = { l, c -> l?.copy(kotlinDefaultWords = l.kotlinDefaultWords ?: c?.kotlinDefaultWords) ?: c }),
-        nullable(PointFamily.MINE_VIP, AdaptDomain.MINE, AdaptResult::mineVip, AdaptResultDraft::mineVip, MineVipPoint::toJson, MineVipPoint::fromJson),
-        nullable(PointFamily.BLOCK_UPDATE, AdaptDomain.UPDATE, AdaptResult::blockUpdate, AdaptResultDraft::blockUpdate, HookPoint::toJson, HookPoint::fromJson),
-        nullable(PointFamily.DYNAMIC_TABS, AdaptDomain.HOME_FEED, AdaptResult::dynamicTabs, AdaptResultDraft::dynamicTabs, DynamicTabsPoint::toJson, DynamicTabsPoint::fromJson, startup = StartupAdapterPlan.Family.DYNAMIC_TABS),
-        nullable(PointFamily.FULL_NUMBERS, AdaptDomain.HOME_FEED, AdaptResult::fullNumbers, AdaptResultDraft::fullNumbers, FullNumberPoints::toJson, FullNumberPoints::fromJson, startup = StartupAdapterPlan.Family.FULL_NUMBERS),
-        nullable(PointFamily.PLAYER_PORTRAIT, AdaptDomain.PLAYER_UI, AdaptResult::playerPortrait, AdaptResultDraft::playerPortrait, PlayerPortraitPoints::toJson, PlayerPortraitPoints::fromJson, startup = StartupAdapterPlan.Family.PLAYER_PORTRAIT),
-        nullable(PointFamily.PLAYER_INTERACTIVE_OVERLAYS, AdaptDomain.PLAYER_UI, AdaptResult::playerInteractiveOverlays, AdaptResultDraft::playerInteractiveOverlays, PlayerInteractiveOverlayPoints::toJson, PlayerInteractiveOverlayPoints::fromJson, startup = StartupAdapterPlan.Family.PLAYER_INTERACTIVE),
-        nullable(PointFamily.PGC_AUTO_ACTIVITY_POPUP, AdaptDomain.PLAYER_UI, AdaptResult::pgcAutoActivityPopup, AdaptResultDraft::pgcAutoActivityPopup, PgcAutoActivityPopupPoints::toJson, PgcAutoActivityPopupPoints::fromJson, startup = StartupAdapterPlan.Family.PGC_POPUP),
-        nullable(PointFamily.PLAYER_STATUS_BAR, AdaptDomain.PLAYER_UI, AdaptResult::playerStatusBar, AdaptResultDraft::playerStatusBar, PlayerStatusBarPoints::toJson, PlayerStatusBarPoints::fromJson, startup = StartupAdapterPlan.Family.PLAYER_STATUS_BAR),
-        nullable(PointFamily.HOME_RECOMMEND_FEED, AdaptDomain.HOME_FEED, AdaptResult::homeRecommendFeed, AdaptResultDraft::homeRecommendFeed, HomeRecommendFeedPoints::toJson, HomeRecommendFeedPoints::fromJson),
-        nullable(PointFamily.VIDEO_RELATE, AdaptDomain.DETAIL_RELATE, AdaptResult::videoRelate, AdaptResultDraft::videoRelate, VideoRelatePoints::toJson, VideoRelatePoints::fromJson, startup = StartupAdapterPlan.Family.VIDEO_RELATE),
-        nullable(PointFamily.HOME_TABS, AdaptDomain.HOME_FEED, AdaptResult::homeTabs, AdaptResultDraft::homeTabs, HomeTabPoints::toJson, HomeTabPoints::fromJson),
-        nullable(PointFamily.HOME_COMPONENTS, AdaptDomain.HOME_FEED, AdaptResult::homeComponents, AdaptResultDraft::homeComponents, HomeComponentPoints::toJson, HomeComponentPoints::fromJson),
-        nullable(PointFamily.MINE_COMPONENTS, AdaptDomain.MINE, AdaptResult::mineComponents, AdaptResultDraft::mineComponents, MineComponentPoints::toJson, MineComponentPoints::fromJson),
-        nullable(PointFamily.MINE_ACCOUNT_MINE, AdaptDomain.MINE, AdaptResult::mineAccountMine, AdaptResultDraft::mineAccountMine, MineAccountMinePoints::toJson, MineAccountMinePoints::fromJson),
-        nullable(PointFamily.STORY_FEED, AdaptDomain.HOME_FEED, AdaptResult::storyFeed, AdaptResultDraft::storyFeed, StoryFeedPoints::toJson, StoryFeedPoints::fromJson),
-        nullable(PointFamily.BOTTOM_BAR, AdaptDomain.HOME_CHROME, AdaptResult::bottomBar, AdaptResultDraft::bottomBar, BottomBarPoints::toJson, BottomBarPoints::fromJson),
-        nullable(PointFamily.PLAYER_QUALITY, AdaptDomain.PLAYER_QUALITY, AdaptResult::playerQuality, AdaptResultDraft::playerQuality, PlayerQualityPoints::toJson, PlayerQualityPoints::fromJson,
+        nullable(PointFamily.MINE_VIP, AdaptDomain.MINE, setOf("mine.vip"), AdaptResult::mineVip, AdaptResultDraft::mineVip, MineVipPoint::toJson, MineVipPoint::fromJson),
+        nullable(PointFamily.BLOCK_UPDATE, AdaptDomain.UPDATE, setOf("update.block"), AdaptResult::blockUpdate, AdaptResultDraft::blockUpdate, HookPoint::toJson, HookPoint::fromJson),
+        nullable(PointFamily.DYNAMIC_TABS, AdaptDomain.HOME_FEED, setOf("dynamic.tabs"), AdaptResult::dynamicTabs, AdaptResultDraft::dynamicTabs, DynamicTabsPoint::toJson, DynamicTabsPoint::fromJson, startup = StartupAdapterPlan.Family.DYNAMIC_TABS),
+        nullable(PointFamily.FULL_NUMBERS, AdaptDomain.HOME_FEED, setOf("number.full"), AdaptResult::fullNumbers, AdaptResultDraft::fullNumbers, FullNumberPoints::toJson, FullNumberPoints::fromJson, startup = StartupAdapterPlan.Family.FULL_NUMBERS),
+        nullable(PointFamily.PLAYER_PORTRAIT, AdaptDomain.PLAYER_UI, setOf("player.portrait"), AdaptResult::playerPortrait, AdaptResultDraft::playerPortrait, PlayerPortraitPoints::toJson, PlayerPortraitPoints::fromJson, startup = StartupAdapterPlan.Family.PLAYER_PORTRAIT),
+        nullable(PointFamily.PLAYER_INTERACTIVE_OVERLAYS, AdaptDomain.PLAYER_UI, setOf("player.interactive_overlay"), AdaptResult::playerInteractiveOverlays, AdaptResultDraft::playerInteractiveOverlays, PlayerInteractiveOverlayPoints::toJson, PlayerInteractiveOverlayPoints::fromJson, startup = StartupAdapterPlan.Family.PLAYER_INTERACTIVE),
+        nullable(PointFamily.PGC_AUTO_ACTIVITY_POPUP, AdaptDomain.PLAYER_UI, setOf("pgc.auto_activity_popup"), AdaptResult::pgcAutoActivityPopup, AdaptResultDraft::pgcAutoActivityPopup, PgcAutoActivityPopupPoints::toJson, PgcAutoActivityPopupPoints::fromJson, startup = StartupAdapterPlan.Family.PGC_POPUP),
+        nullable(PointFamily.PLAYER_STATUS_BAR, AdaptDomain.PLAYER_UI, setOf("player.status_bar"), AdaptResult::playerStatusBar, AdaptResultDraft::playerStatusBar, PlayerStatusBarPoints::toJson, PlayerStatusBarPoints::fromJson, startup = StartupAdapterPlan.Family.PLAYER_STATUS_BAR),
+        nullable(PointFamily.HOME_RECOMMEND_FEED, AdaptDomain.HOME_FEED, setOf("home.recommend_feed"), AdaptResult::homeRecommendFeed, AdaptResultDraft::homeRecommendFeed, HomeRecommendFeedPoints::toJson, HomeRecommendFeedPoints::fromJson),
+        nullable(PointFamily.VIDEO_RELATE, AdaptDomain.DETAIL_RELATE, setOf("video.relate"), AdaptResult::videoRelate, AdaptResultDraft::videoRelate, VideoRelatePoints::toJson, VideoRelatePoints::fromJson, startup = StartupAdapterPlan.Family.VIDEO_RELATE),
+        nullable(PointFamily.HOME_TABS, AdaptDomain.HOME_FEED, setOf("home.tabs"), AdaptResult::homeTabs, AdaptResultDraft::homeTabs, HomeTabPoints::toJson, HomeTabPoints::fromJson),
+        nullable(PointFamily.HOME_COMPONENTS, AdaptDomain.HOME_FEED, setOf("home.components"), AdaptResult::homeComponents, AdaptResultDraft::homeComponents, HomeComponentPoints::toJson, HomeComponentPoints::fromJson),
+        nullable(PointFamily.MINE_COMPONENTS, AdaptDomain.MINE, setOf("mine.components"), AdaptResult::mineComponents, AdaptResultDraft::mineComponents, MineComponentPoints::toJson, MineComponentPoints::fromJson),
+        nullable(PointFamily.MINE_ACCOUNT_MINE, AdaptDomain.MINE, emptySet(), AdaptResult::mineAccountMine, AdaptResultDraft::mineAccountMine, MineAccountMinePoints::toJson, MineAccountMinePoints::fromJson),
+        nullable(PointFamily.STORY_FEED, AdaptDomain.HOME_FEED, setOf("story.feed"), AdaptResult::storyFeed, AdaptResultDraft::storyFeed, StoryFeedPoints::toJson, StoryFeedPoints::fromJson),
+        nullable(PointFamily.BOTTOM_BAR, AdaptDomain.HOME_CHROME, setOf("home.bottom_bar"), AdaptResult::bottomBar, AdaptResultDraft::bottomBar, BottomBarPoints::toJson, BottomBarPoints::fromJson),
+        nullable(PointFamily.PLAYER_QUALITY, AdaptDomain.PLAYER_QUALITY, setOf("player.default_quality"), AdaptResult::playerQuality, AdaptResultDraft::playerQuality, PlayerQualityPoints::toJson, PlayerQualityPoints::fromJson,
             merge = AdaptResultMerger::mergePlayerQuality, startup = StartupAdapterPlan.Family.PLAYER_QUALITY),
-        nullable(PointFamily.TEENAGERS_MODE, AdaptDomain.PRIVACY_COMPAT, AdaptResult::teenagersMode, AdaptResultDraft::teenagersMode, TeenagersModePoints::toJson, TeenagersModePoints::fromJson, startup = StartupAdapterPlan.Family.TEENAGERS),
-        nullable(PointFamily.COMMENT_PURIFY, AdaptDomain.COMMENT, AdaptResult::commentPurify, AdaptResultDraft::commentPurify, CommentPurifyPoints::toJson, CommentPurifyPoints::fromJson,
+        nullable(PointFamily.TEENAGERS_MODE, AdaptDomain.PRIVACY_COMPAT, setOf("teenagers.mode"), AdaptResult::teenagersMode, AdaptResultDraft::teenagersMode, TeenagersModePoints::toJson, TeenagersModePoints::fromJson, startup = StartupAdapterPlan.Family.TEENAGERS),
+        nullable(PointFamily.COMMENT_PURIFY, AdaptDomain.COMMENT,
+            setOf("comment.purify.search", "comment.purify.empty_page", "comment.purify.vote", "comment.purify.follow", "comment.purify.qoe", "comment.purify.operation", "comment.quick_reply"),
+            AdaptResult::commentPurify, AdaptResultDraft::commentPurify, CommentPurifyPoints::toJson, CommentPurifyPoints::fromJson,
             merge = AdaptResultMerger::mergeCommentPurify, startup = StartupAdapterPlan.Family.COMMENT_PURIFY),
-        nullable(PointFamily.COMMENT_FILTER, AdaptDomain.COMMENT, AdaptResult::commentFilter, AdaptResultDraft::commentFilter, CommentFilterPoints::toJson, CommentFilterPoints::fromJson, startup = StartupAdapterPlan.Family.COMMENT_FILTER),
-        nullable(PointFamily.COMMENT_TOPOLOGY, AdaptDomain.COMMENT, AdaptResult::commentTopology, AdaptResultDraft::commentTopology, CommentTopologyPoints::toJson, CommentTopologyPoints::fromJson, startup = StartupAdapterPlan.Family.COMMENT_TOPOLOGY),
-        nullable(PointFamily.COMMENT_SECTION, AdaptDomain.COMMENT, AdaptResult::commentSection, AdaptResultDraft::commentSection, CommentSectionPoints::toJson, CommentSectionPoints::fromJson, startup = StartupAdapterPlan.Family.COMMENT_SECTION),
-        nullable(PointFamily.SPLASH_ADS, AdaptDomain.SPLASH, AdaptResult::splashAds, AdaptResultDraft::splashAds, SplashAdPoints::toJson, SplashAdPoints::fromJson, startup = StartupAdapterPlan.Family.SPLASH)
+        nullable(PointFamily.COMMENT_FILTER, AdaptDomain.COMMENT, setOf("comment.filter"), AdaptResult::commentFilter, AdaptResultDraft::commentFilter, CommentFilterPoints::toJson, CommentFilterPoints::fromJson, startup = StartupAdapterPlan.Family.COMMENT_FILTER),
+        nullable(PointFamily.COMMENT_TOPOLOGY, AdaptDomain.COMMENT, setOf("comment.topology"), AdaptResult::commentTopology, AdaptResultDraft::commentTopology, CommentTopologyPoints::toJson, CommentTopologyPoints::fromJson, startup = StartupAdapterPlan.Family.COMMENT_TOPOLOGY),
+        nullable(PointFamily.COMMENT_SECTION, AdaptDomain.COMMENT, setOf("comment.section"), AdaptResult::commentSection, AdaptResultDraft::commentSection, CommentSectionPoints::toJson, CommentSectionPoints::fromJson, startup = StartupAdapterPlan.Family.COMMENT_SECTION),
+        nullable(PointFamily.SPLASH_ADS, AdaptDomain.SPLASH, setOf("splash.ads"), AdaptResult::splashAds, AdaptResultDraft::splashAds, SplashAdPoints::toJson, SplashAdPoints::fromJson, startup = StartupAdapterPlan.Family.SPLASH)
     )
 
     private val byFamily: Map<PointFamily, Descriptor<*>> = descriptors.associateBy(Descriptor<*>::family)
-
-    val startupFamilyMapping: Map<StartupAdapterPlan.Family, PointFamily> = descriptors
-        .mapNotNull { d -> d.startupFamily?.let { it to d.family } }.toMap()
+    val startupFamilyMapping: Map<StartupAdapterPlan.Family, PointFamily> = descriptors.mapNotNull { d -> d.startupFamily?.let { it to d.family } }.toMap()
 
     fun hasPoint(result: AdaptResult, family: PointFamily): Boolean = byFamily.getValue(family).present(result)
     fun encodeAll(result: AdaptResult, out: JSONObject) { for (d in descriptors) d.encodeInto(result, out) }
     fun decodeAll(o: JSONObject, draft: AdaptResultDraft) { for (d in descriptors) d.decode(o, draft) }
     fun mergeAll(live: AdaptResult, cached: AdaptResult, draft: AdaptResultDraft) { for (d in descriptors) d.mergeInto(live, cached, draft) }
     fun stripDomains(stale: Set<AdaptDomain>, draft: AdaptResultDraft) { for (d in descriptors) if (d.domain in stale) d.strip(draft) }
-    fun stripStartupExcluded(excluded: Set<String>, draft: AdaptResultDraft) {
-        for (d in descriptors) if (d.startupFamily?.name in excluded) d.strip(draft)
-    }
+    fun stripStartupExcluded(excluded: Set<String>, draft: AdaptResultDraft) { for (d in descriptors) if (d.startupFamily?.name in excluded) d.strip(draft) }
 }
 
 internal object AdaptDomainCatalog {
@@ -151,19 +151,6 @@ internal object AdaptDomainCatalog {
     val pointFamiliesByDomain: Map<AdaptDomain, Set<PointFamily>> = AdaptDomain.entries.associateWith { domain ->
         SyncFamilyRegistry.descriptors.filter { it.domain == domain }.mapTo(linkedSetOf()) { it.family }
     }
-
-    private val syncDiagnosticIdsByDomain: Map<AdaptDomain, Set<String>> = mapOf(
-        AdaptDomain.UPDATE to setOf("update.block"),
-        AdaptDomain.PLAYER_QUALITY to setOf("player.default_quality"),
-        AdaptDomain.PLAYER_UI to setOf("paused.request", "paused.panel", "paused.countdown", "player.portrait", "player.interactive_overlay", "pgc.auto_activity_popup", "player.status_bar"),
-        AdaptDomain.COMMENT to setOf("comment.low", "comment.high", "comment.purify.search", "comment.purify.empty_page", "comment.purify.vote", "comment.purify.follow", "comment.purify.qoe", "comment.purify.operation", "comment.quick_reply", "comment.filter", "comment.topology", "comment.section"),
-        AdaptDomain.HOME_FEED to setOf("home.banner", "home.top_bar.game", "home.top_bar.game_compose", "home.top_bar.search", "home.recommend_feed", "home.tabs", "home.components", "story.feed", "dynamic.tabs", "number.full"),
-        AdaptDomain.HOME_CHROME to setOf("home.bottom_bar"),
-        AdaptDomain.DETAIL_RELATE to setOf("video.relate"),
-        AdaptDomain.MINE to setOf("mine.entry", "mine.vip", "mine.components"),
-        AdaptDomain.SPLASH to setOf("splash.ads"),
-        AdaptDomain.PRIVACY_COMPAT to setOf("teenagers.mode")
-    )
 
     val dexQueriesByDomain: Map<AdaptDomain, Set<DexAssistQuery>> by lazy(LazyThreadSafetyMode.PUBLICATION) {
         val grouped = AdaptDomain.entries.associateWith { linkedSetOf<DexAssistQuery>() }
@@ -173,7 +160,8 @@ internal object AdaptDomainCatalog {
     }
 
     val diagnosticIdsByDomain: Map<AdaptDomain, Set<String>> by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        val grouped = AdaptDomain.entries.associateWith { d -> linkedSetOf<String>().apply { addAll(syncDiagnosticIdsByDomain[d].orEmpty()) } }
+        val grouped = AdaptDomain.entries.associateWith { linkedSetOf<String>() }
+        SyncFamilyRegistry.descriptors.forEach { d -> grouped.getValue(d.domain) += d.diagnosticIds }
         DexFeatureRegistry.adapters.forEach { a -> a.domainsByDiagnostic.forEach { (id, d) -> grouped.getValue(d) += id } }
         grouped.mapValues { (_, s) -> s.toSet() }
     }

@@ -1,25 +1,6 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex
 
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.BrandSplashDecoderAdapter
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.BrandSplashKntrAdapter
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.CommentClassicStyleLocator
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.CommentComposeMenuAdapter
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.CommentReplyButtonAdapter
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.FollowFeedAdapter
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.GuestPlayerCoreAdapter
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.HomeChromeAdapter
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.HomeTabResourceAdapter
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.HostCardSemanticAdapter
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.KmpGrpcWireAdapter
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.KotlinDefaultWordsLocator
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.NormalQualityLocator
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.PlayerPopupPromotionAdapter
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.PlayerSpeedLocator
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.PlayerSpeedMenuAdapter
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.SearchHomeRecommendLocator
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.SponsorPlayerLocator
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.StoryQualityLocator
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.SystemEnvironmentAdapter
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.*
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.DetailUnitedPresentationPurifyPolicy
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PauseRequestCoverage
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PegasusLoadMoreShape
@@ -31,44 +12,40 @@ import java.lang.reflect.Modifier
 /** 静态查询只匹配当前归档中观察到的 DEX 声明和指令，调用方再验证宿主 ABI。 */
 internal object DexMeguvizQueries {
     const val MAX_MATCHES = 32
-    private const val OBJ = "java.lang.Object"
-    private const val STR = "java.lang.String"
-    private const val LIST = "java.util.List"
-    private const val RV = "androidx.recyclerview.widget.RecyclerView"
+    private const val OBJ = "java.lang.Object"; private const val STR = "java.lang.String"
+    private const val LIST = "java.util.List"; private const val RV = "androidx.recyclerview.widget.RecyclerView"
     private const val CONT = "kotlin.coroutines.Continuation"
     private const val COMPOSE_GROUPED_PARAMS = "java.util.List,kotlin.jvm.functions.Function1,androidx.compose.ui.Modifier,androidx.compose.foundation.layout.PaddingValues,androidx.compose.runtime.Composer,int,int"
 
     fun rules(query: DexAssistQuery): List<ByteArray> = when (query) {
         DexAssistQuery.PLAYER_SPEED_MENU -> speedMenuRules()
-        DexAssistQuery.WECHAT_SHARE_WRAPPER_DISCOVERY -> listOf(2, 3, 4).map { count ->
-            rule { addInvoke("com.tencent.mm.opensdk.openapi.WXAPIFactory", "createWXAPI", "com.tencent.mm.opensdk.openapi.IWXAPI") { paramCount(count) } }
+        DexAssistQuery.WECHAT_SHARE_WRAPPER_DISCOVERY -> listOf(2, 3, 4).map { n ->
+            rule { addInvoke("com.tencent.mm.opensdk.openapi.WXAPIFactory", "createWXAPI", "com.tencent.mm.opensdk.openapi.IWXAPI") { paramCount(n) } }
         }
-        DexAssistQuery.FOLLOW_FEED_DECORATION_CONSTRUCTORS -> listOf(
-            FollowFeedAdapter.FRAGMENT, FollowFeedAdapter.HOME_PAGE, FollowFeedAdapter.PERSONAL_PAGE
-        ).map { fragment ->
-            rule { owner = fragment; addInvoke(RV, "addItemDecoration") { params("$RV\$ItemDecoration") } }
+        DexAssistQuery.FOLLOW_FEED_DECORATION_CONSTRUCTORS -> listOf(FollowFeedAdapter.FRAGMENT, FollowFeedAdapter.HOME_PAGE, FollowFeedAdapter.PERSONAL_PAGE).map {
+            rule { owner = it; addInvoke(RV, "addItemDecoration") { params("$RV\$ItemDecoration") } }
         }
         DexAssistQuery.STORY_QUALITY_DEFAULT -> listOf(
             rule { modifiers(Modifier.STATIC); paramCount(0); strings(StoryQualityLocator.WIFI_KEY) },
-            rule {
-                within(StoryQualityLocator.QUALITY_PACKAGE); modifiers(Modifier.STATIC); paramCount(0)
-                addInvoke(StoryQualityLocator.DEFAULT_HELPER, "getDefaultQuality", "int") { paramCount(0) }
-            }
+            rule { within(StoryQualityLocator.QUALITY_PACKAGE); modifiers(Modifier.STATIC); paramCount(0); addInvoke(StoryQualityLocator.DEFAULT_HELPER, "getDefaultQuality", "int") { paramCount(0) } }
         )
         DexAssistQuery.COMMENT_COMPOSE_MORE_MENU -> composeMenuRules()
         DexAssistQuery.GUEST_PLAYER_CORE_SERVICE -> listOf(
             rule { name = "setMediaResource"; params(GuestPlayerCoreAdapter.MEDIA_RESOURCE, "boolean", GuestPlayerCoreAdapter.MEDIA_ITEM_PARAMS) },
             rule { name = "setMediaResource"; params(GuestPlayerCoreAdapter.MEDIA_ITEM, GuestPlayerCoreAdapter.MEDIA_RESOURCE, "boolean", GuestPlayerCoreAdapter.MEDIA_ITEM_PARAMS) }
         )
-        DexAssistQuery.SPONSOR_RUN_PLAYABLE -> sponsorRunPlayableRules()
-        DexAssistQuery.SPONSOR_PLAYER_WRAPPER -> sponsorPlayerWrapperRules()
+        DexAssistQuery.SPONSOR_RUN_PLAYABLE -> listOf(
+            rule { within(SponsorPlayerLocator.FAMILY); sponsorRunPlayable() },
+            rule { within(SponsorPlayerLocator.FAMILY_V2); sponsorRunPlayable() },
+            rule { sponsorRunPlayable(true) }
+        )
+        DexAssistQuery.SPONSOR_PLAYER_WRAPPER -> listOf(rule { within(SponsorPlayerLocator.CONTAINER_PACKAGE); sponsorPlayerWrapper() }, rule { sponsorPlayerWrapper() })
         DexAssistQuery.COMMENT_REPLY_MAPPER -> listOf(
             rule { configure(query) },
             rule {
                 returnType = "com.bilibili.app.comment3.data.model.CommentItem"; modifiers(Modifier.STATIC); paramCount(5)
-                val reply = "com.bapis.bilibili.main.community.reply.v1.ReplyInfo"
-                addInvoke(reply, "getId") { paramCount(0) }
-                addInvoke(reply, "getContent", "com.bapis.bilibili.main.community.reply.v1.Content") { paramCount(0) }
+                val r = "com.bapis.bilibili.main.community.reply.v1.ReplyInfo"
+                addInvoke(r, "getId") { paramCount(0) }; addInvoke(r, "getContent", "com.bapis.bilibili.main.community.reply.v1.Content") { paramCount(0) }
                 addInvoke("com.bilibili.app.comment3.data.model.CommentItem", "<init>", "void") {}
             }
         )
@@ -81,128 +58,68 @@ internal object DexMeguvizQueries {
     }
 
     fun ownerMembers(ownerDescriptor: String): ByteArray = rule { descriptor("owner", ownerDescriptor) }
-
-    fun declaration(ownerDescriptor: String, name: String, prototype: String): ByteArray = rule {
-        descriptor("owner", ownerDescriptor); descriptor("name", name); descriptor("prototype", prototype)
-    }
-
-    fun methodByNameAndPrototype(name: String, prototype: String): ByteArray = rule {
-        descriptor("name", name); descriptor("prototype", prototype)
-    }
+    fun declaration(ownerDescriptor: String, name: String, prototype: String): ByteArray = rule { descriptor("owner", ownerDescriptor); descriptor("name", name); descriptor("prototype", prototype) }
+    fun methodByNameAndPrototype(name: String, prototype: String): ByteArray = rule { descriptor("name", name); descriptor("prototype", prototype) }
+    fun storyResourceForOwner(ownerDescriptor: String): ByteArray = rule { descriptor("owner", ownerDescriptor); storyResource() }
+    fun graphPlans(query: DexAssistQuery): List<DexGraphPlan> = DexMeguvizGraphPlans.plans(query)
 
     private fun MethodRule.configure(query: DexAssistQuery) {
-        // 表达式 when 强制编译期穷尽：新增 DexAssistQuery 枚举而漏写分支会直接编译失败。
         val exhaustive: Unit = when (query) {
             DexAssistQuery.OGV_TRENDING_CARD, DexAssistQuery.OGV_DOUBLE_CARD, DexAssistQuery.OGV_UPCOMING_CARD -> {
-                modifiers(Modifier.STATIC); returnType = "void"; paramCount(5..6)
-                strings(HostCardSemanticAdapter.marks.getValue(query), contains = true)
+                modifiers(Modifier.STATIC); returnType = "void"; paramCount(5..6); strings(HostCardSemanticAdapter.marks.getValue(query), contains = true)
             }
-            DexAssistQuery.HOME_CHROME_SEMANTICS -> {
-                name = "<clinit>"; modifiers(Modifier.STATIC); returnType = "void"; paramCount(0)
-                strings(*HomeChromeAdapter.SEMANTICS_MARKS.toTypedArray())
+            DexAssistQuery.HOME_CHROME_SEMANTICS -> { name = "<clinit>"; modifiers(Modifier.STATIC); returnType = "void"; paramCount(0); strings(*HomeChromeAdapter.SEMANTICS_MARKS.toTypedArray()) }
+            DexAssistQuery.HOME_CHROME_TOP_CONTENT, DexAssistQuery.HOME_CHROME_BOTTOM_CONTENT -> { paramCount(2..12); strings(HomeChromeAdapter.marks.getValue(query), contains = true) }
+            DexAssistQuery.HOME_CHROME_TOP, DexAssistQuery.HOME_CHROME_TOP_LAYOUT, DexAssistQuery.HOME_CHROME_TOP_BACKDROP,
+            DexAssistQuery.HOME_CHROME_TOP_RIGHT_ACTIONS, DexAssistQuery.HOME_CHROME_BOTTOM, DexAssistQuery.HOME_CHROME_BOTTOM_ITEM -> {
+                modifiers(Modifier.STATIC); returnType = "void"; paramCount(4..20); strings(HomeChromeAdapter.marks.getValue(query), contains = true)
             }
-            DexAssistQuery.HOME_CHROME_TOP_CONTENT, DexAssistQuery.HOME_CHROME_BOTTOM_CONTENT -> {
-                paramCount(2..12); strings(HomeChromeAdapter.marks.getValue(query), contains = true)
-            }
-            DexAssistQuery.HOME_CHROME_TOP, DexAssistQuery.HOME_CHROME_TOP_LAYOUT,
-            DexAssistQuery.HOME_CHROME_TOP_BACKDROP, DexAssistQuery.HOME_CHROME_TOP_RIGHT_ACTIONS,
-            DexAssistQuery.HOME_CHROME_BOTTOM, DexAssistQuery.HOME_CHROME_BOTTOM_ITEM -> {
-                modifiers(Modifier.STATIC); returnType = "void"; paramCount(4..20)
-                strings(HomeChromeAdapter.marks.getValue(query), contains = true)
-            }
-            DexAssistQuery.PEGASUS_DIVIDER -> {
-                within("com.bilibili.pegasus.widget"); name = "onDrawOver"; returnType = "void"
-                params("android.graphics.Canvas", RV, "$RV\$State")
-            }
+            DexAssistQuery.PEGASUS_DIVIDER -> { within("com.bilibili.pegasus.widget"); name = "onDrawOver"; returnType = "void"; params("android.graphics.Canvas", RV, "$RV\$State") }
             DexAssistQuery.SEARCH_HOME_DELIVERY -> { name = "getHistoryList"; paramCount(0); returnType = LIST }
             DexAssistQuery.SEARCH_HOME_STATE -> { within(SearchHomeRecommendLocator.STATE); name = "<init>"; params(LIST) }
             DexAssistQuery.PLAYER_END_PAGE_MERGER -> { within(PlayerEndPageRecommendLocator.PACKAGE); params(LIST, LIST); returnType = LIST }
             DexAssistQuery.STORY_QUALITY_RESOURCE -> storyResource()
-            DexAssistQuery.STORY_QUALITY_MATCH -> {
-                owner = StoryQualityLocator.SERVICE; returnType = OBJ; paramCount(1)
-                strings(StoryQualityLocator.MATCH_MARK, contains = true)
-            }
+            DexAssistQuery.STORY_QUALITY_MATCH -> { owner = StoryQualityLocator.SERVICE; returnType = OBJ; paramCount(1); strings(StoryQualityLocator.MATCH_MARK, contains = true) }
             DexAssistQuery.FOLLOW_FEED_STYLE -> {
                 name = "getItemOffsets"; returnType = "void"
                 params("android.graphics.Rect", "android.view.View", "androidx.recyclerview.widget.RecyclerView", "androidx.recyclerview.widget.RecyclerView\$State")
                 strings(FollowFeedAdapter.DECORATION_SOURCE, FollowFeedAdapter.OFFSETS_MARK)
             }
             DexAssistQuery.BRAND_SPLASH_DECODER -> {
-                returnType = BrandSplashDecoderAdapter.BITMAP; params(BrandSplashDecoderAdapter.INFO)
-                modifiers(Modifier.STATIC); strings(BrandSplashDecoderAdapter.MARK)
-                addInvoke(BrandSplashDecoderAdapter.INFO, "getThumbHash") { paramCount(0) }
-                addInvoke("android.graphics.BitmapFactory", "decodeFile") { params(STR) }
+                returnType = BrandSplashDecoderAdapter.BITMAP; params(BrandSplashDecoderAdapter.INFO); modifiers(Modifier.STATIC); strings(BrandSplashDecoderAdapter.MARK)
+                addInvoke(BrandSplashDecoderAdapter.INFO, "getThumbHash") { paramCount(0) }; addInvoke("android.graphics.BitmapFactory", "decodeFile") { params(STR) }
             }
-            DexAssistQuery.PLAYER_POPUP_FREE_DATA_GUIDE -> {
-                within(PlayerPopupPromotionAdapter.NETWORK_PACKAGE)
-                returnType = "java.lang.Object"; paramCount(1)
-                strings(PlayerPopupPromotionAdapter.GUIDE_FLOW_MARK, contains = true)
-            }
+            DexAssistQuery.PLAYER_POPUP_FREE_DATA_GUIDE -> { within(PlayerPopupPromotionAdapter.NETWORK_PACKAGE); returnType = "java.lang.Object"; paramCount(1); strings(PlayerPopupPromotionAdapter.GUIDE_FLOW_MARK, contains = true) }
             DexAssistQuery.PLAYER_POPUP_ADVERT_FLOAT -> {
                 within(PlayerPopupPromotionAdapter.MODEL_PACKAGE); returnType = LIST; paramCount(0)
                 addInvoke(PlayerPopupPromotionAdapter.CARD_CLASS, "isValidCommon") { paramCount(0) }
                 addInvoke(PlayerPopupPromotionAdapter.CARD_CLASS, "isValidCommerce") { paramCount(0) }
                 addInvoke(PlayerPopupPromotionAdapter.CARD_CLASS, "isValidGuide") { paramCount(0) }
             }
-            DexAssistQuery.COMMENT_CLASSIC_NATIVE, DexAssistQuery.COMMENT_CLASSIC_KOTLIN -> strings(
-                if (query == DexAssistQuery.COMMENT_CLASSIC_NATIVE) CommentClassicStyleLocator.NATIVE_ANCHOR else CommentClassicStyleLocator.KOTLIN_ANCHOR
-            )
-            DexAssistQuery.SPONSOR_CONTAINER_SCOPE -> {
-                within(SponsorPlayerLocator.CONTAINER_PACKAGE); name = "<init>"; paramCount(3..16)
-                addInvoke("kotlin.coroutines.jvm.internal.SuspendLambda", "<init>") { params("int", CONT) }
-            }
-            DexAssistQuery.SYSTEM_ENV_ROOT_RESULT -> {
-                modifiers(Modifier.STATIC); returnType = "java.util.Map"
-                params(SystemEnvironmentAdapter.ENV_PARAM_SET); strings(*SystemEnvironmentAdapter.ENV_STRINGS.toTypedArray())
-            }
-            DexAssistQuery.SYSTEM_ENV_HOOK_RESULT -> {
-                modifiers(Modifier.STATIC); returnType = "java.util.Map"; paramCount(0)
-                strings(*SystemEnvironmentAdapter.HOOK_STRINGS.toTypedArray())
-            }
-            DexAssistQuery.BLOCK_UPDATE -> {
-                returnType = "tv.danmaku.bili.update.model.BiliUpgradeInfo"; params("android.content.Context"); strings("Do sync http request.")
-            }
+            DexAssistQuery.COMMENT_CLASSIC_NATIVE, DexAssistQuery.COMMENT_CLASSIC_KOTLIN ->
+                strings(if (query == DexAssistQuery.COMMENT_CLASSIC_NATIVE) CommentClassicStyleLocator.NATIVE_ANCHOR else CommentClassicStyleLocator.KOTLIN_ANCHOR)
+            DexAssistQuery.SPONSOR_CONTAINER_SCOPE -> { within(SponsorPlayerLocator.CONTAINER_PACKAGE); name = "<init>"; paramCount(3..16); addInvoke("kotlin.coroutines.jvm.internal.SuspendLambda", "<init>") { params("int", CONT) } }
+            DexAssistQuery.SYSTEM_ENV_ROOT_RESULT -> { modifiers(Modifier.STATIC); returnType = "java.util.Map"; params(SystemEnvironmentAdapter.ENV_PARAM_SET); strings(*SystemEnvironmentAdapter.ENV_STRINGS.toTypedArray()) }
+            DexAssistQuery.SYSTEM_ENV_HOOK_RESULT -> { modifiers(Modifier.STATIC); returnType = "java.util.Map"; paramCount(0); strings(*SystemEnvironmentAdapter.HOOK_STRINGS.toTypedArray()) }
+            DexAssistQuery.BLOCK_UPDATE -> { returnType = "tv.danmaku.bili.update.model.BiliUpgradeInfo"; params("android.content.Context"); strings("Do sync http request.") }
             DexAssistQuery.MINE_MODULE_MENU_BUILDER -> {
                 owner = "tv.danmaku.bili.ui.main2.mine.HomeUserCenterFragment"; returnType = "void"; paramCount(1..2)
-                addInvoke("$RV\$Adapter", "notifyDataSetChanged", "void") { paramCount(0) }
-                addInvoke(LIST, "add", "boolean") { params(OBJ) }
+                addInvoke("$RV\$Adapter", "notifyDataSetChanged", "void") { paramCount(0) }; addInvoke(LIST, "add", "boolean") { params(OBJ) }
             }
             DexAssistQuery.PLAYER_DEFAULT_QUALITY -> { returnType = "int"; paramCount(0); strings("quality settings:") }
-            DexAssistQuery.COMMENT_REPLY_MAPPER -> {
-                within("com.bilibili.app.comment3"); returnType = "com.bilibili.app.comment3.data.model.CommentItem"
-                modifiers(Modifier.STATIC); paramCount(1..8)
-            }
-            DexAssistQuery.SEARCH_DEFAULT_WORDS_KOTLIN -> {
-                returnType = "void"; paramCount(5); addInvoke(name = KotlinDefaultWordsLocator.DESCRIPTOR_GETTER) { paramCount(0) }
-            }
-            DexAssistQuery.PLAYER_SPEED_LONG_PRESS_CALCULATOR -> {
-                modifiers(Modifier.STATIC); returnType = "float"; paramCount(2)
-                addInvoke(name = "getScriptPace", returnType = "float") { paramCount(0) }
-            }
-            DexAssistQuery.KMP_GRPC_WIRE_ENGINE -> {
-                returnType = "void"; paramCount(4..6); strings(*KmpGrpcWireAdapter.ENTRY_MARKS.toTypedArray())
-            }
-            DexAssistQuery.BRAND_SPLASH_KNTR_DRAW -> {
-                name = "invoke"; paramCount(3); strings(BrandSplashKntrAdapter.TRACE_MARK, contains = true)
-            }
+            DexAssistQuery.COMMENT_REPLY_MAPPER -> { within("com.bilibili.app.comment3"); returnType = "com.bilibili.app.comment3.data.model.CommentItem"; modifiers(Modifier.STATIC); paramCount(1..8) }
+            DexAssistQuery.SEARCH_DEFAULT_WORDS_KOTLIN -> { returnType = "void"; paramCount(5); addInvoke(name = KotlinDefaultWordsLocator.DESCRIPTOR_GETTER) { paramCount(0) } }
+            DexAssistQuery.PLAYER_SPEED_LONG_PRESS_CALCULATOR -> { modifiers(Modifier.STATIC); returnType = "float"; paramCount(2); addInvoke(name = "getScriptPace", returnType = "float") { paramCount(0) } }
+            DexAssistQuery.KMP_GRPC_WIRE_ENGINE -> { returnType = "void"; paramCount(4..6); strings(*KmpGrpcWireAdapter.ENTRY_MARKS.toTypedArray()) }
+            DexAssistQuery.BRAND_SPLASH_KNTR_DRAW -> { name = "invoke"; paramCount(3); strings(BrandSplashKntrAdapter.TRACE_MARK, contains = true) }
             DexAssistQuery.CLOUD_KEY_FREEZE_CONTRACT -> { name = "getWithDefault"; returnType = "boolean"; params(STR, "boolean") }
             DexAssistQuery.PRIVACY_IGNET_HTTP -> { name = "execute"; paramCount(0); returnType = "com.bilibili.lib.ighttp.IgHttpResponse" }
             DexAssistQuery.PRIVACY_KNEURON -> { name = "simpleTrackT"; returnType = "void" }
-            DexAssistQuery.NORMAL_QUALITY_AUTO_SWITCH -> {
-                modifiers(Modifier.STATIC); paramCount(0); returnType = "boolean"; strings(NormalQualityLocator.AUTO_KEY)
-            }
+            DexAssistQuery.NORMAL_QUALITY_AUTO_SWITCH -> { modifiers(Modifier.STATIC); paramCount(0); returnType = "boolean"; strings(NormalQualityLocator.AUTO_KEY) }
             DexAssistQuery.DETAIL_SPECIAL_TAG_MAPPER -> { modifiers(Modifier.STATIC); params(DetailUnitedPresentationPurifyPolicy.SPECIAL_TAG_CLASS) }
-            DexAssistQuery.COMMENT_REPLY_BUTTON_NATIVE -> {
-                within(CommentReplyButtonAdapter.HOLDER_PACKAGE); returnType = "void"; paramCount(5)
-                addInvoke(CommentReplyButtonAdapter.PLANT_SEEDS_VIEW, returnType = "void") { paramCount(2) }
-            }
-            DexAssistQuery.PAUSED_AD_REQUEST_API -> {
-                returnType = OBJ; params(*PauseRequestCoverage.API_REQUEST_PARAMETERS.toTypedArray())
-            }
-            DexAssistQuery.BRAND_SPLASH_KNTR_PAGE -> {
-                modifiers(Modifier.STATIC); returnType = "void"; paramCount(6..7)
-                strings(BrandSplashKntrAdapter.PAGE_TRACE_MARK, contains = true)
-            }
+            DexAssistQuery.COMMENT_REPLY_BUTTON_NATIVE -> { within(CommentReplyButtonAdapter.HOLDER_PACKAGE); returnType = "void"; paramCount(5); addInvoke(CommentReplyButtonAdapter.PLANT_SEEDS_VIEW, returnType = "void") { paramCount(2) } }
+            DexAssistQuery.PAUSED_AD_REQUEST_API -> { returnType = OBJ; params(*PauseRequestCoverage.API_REQUEST_PARAMETERS.toTypedArray()) }
+            DexAssistQuery.BRAND_SPLASH_KNTR_PAGE -> { modifiers(Modifier.STATIC); returnType = "void"; paramCount(6..7); strings(BrandSplashKntrAdapter.PAGE_TRACE_MARK, contains = true) }
             DexAssistQuery.HOME_TAB_RESOURCE -> { owner = HomeTabResourceAdapter.HOME_FRAGMENT_V2; params(LIST); returnType = LIST }
             DexAssistQuery.COMMENT_QUICK_REPLY_COLLECTOR, DexAssistQuery.PAUSED_AD_COUNTDOWN,
             DexAssistQuery.BRAND_SPLASH_KNTR_EXIT, DexAssistQuery.AI_PLAYLIST_DIRECTOR,
@@ -217,47 +134,21 @@ internal object DexMeguvizQueries {
     }
 
     private fun fallbackRules(query: DexAssistQuery): List<ByteArray> = when (query) {
-        DexAssistQuery.PEGASUS_DIVIDER -> listOf(rule {
-            owner = "com.bilibili.pegasus.PegasusFragment"
-            addInvoke(RV, "addItemDecoration") { params("$RV\$ItemDecoration") }
-        })
-        DexAssistQuery.SEARCH_HOME_STATE -> listOf(rule {
-            owner = "com.bilibili.search2.main.MainSearchViewModel"; name = "<init>"
-            addInvoke(name = "<init>", returnType = "void") { params(LIST) }
-        })
-        DexAssistQuery.PLAYER_END_PAGE_MERGER -> listOf(rule {
-            owner = PlayerEndPageRecommendLocator.SERVICE
-            addInvoke(returnType = LIST) { params(LIST, LIST) }
-        })
-        DexAssistQuery.PLAYER_POPUP_FREE_DATA_GUIDE -> listOf(rule {
-            returnType = OBJ; paramCount(1); strings(PlayerPopupPromotionAdapter.GUIDE_FLOW_MARK, contains = true)
-        })
-        DexAssistQuery.PLAYER_POPUP_ADVERT_FLOAT -> listOf(rule {
-            returnType = LIST; paramCount(0)
-            for (m in listOf("isValidCommon", "isValidCommerce", "isValidGuide")) addInvoke(PlayerPopupPromotionAdapter.CARD_CLASS, m) { paramCount(0) }
-        })
-        DexAssistQuery.SPONSOR_CONTAINER_SCOPE -> listOf(rule {
-            owner = "com.bilibili.ship.theseus.united.player.oldway.playercontainer.TheseusPlayerContainerProvider"
-            addInvoke(name = "<init>", returnType = "void") { paramCount(3..16) }
-        })
-        DexAssistQuery.SEARCH_DEFAULT_WORDS_KOTLIN -> listOf(rule {
-            returnType = "void"; paramCount(4); addInvoke(name = KotlinDefaultWordsLocator.DESCRIPTOR_GETTER) { paramCount(0) }
-        })
-        DexAssistQuery.COMMENT_REPLY_BUTTON_NATIVE -> listOf(rule {
-            returnType = "void"; paramCount(5)
-            addInvoke(CommentReplyButtonAdapter.PLANT_SEEDS_VIEW, returnType = "void") { paramCount(2) }
-        })
+        DexAssistQuery.PEGASUS_DIVIDER -> listOf(rule { owner = "com.bilibili.pegasus.PegasusFragment"; addInvoke(RV, "addItemDecoration") { params("$RV\$ItemDecoration") } })
+        DexAssistQuery.SEARCH_HOME_STATE -> listOf(rule { owner = "com.bilibili.search2.main.MainSearchViewModel"; name = "<init>"; addInvoke(name = "<init>", returnType = "void") { params(LIST) } })
+        DexAssistQuery.PLAYER_END_PAGE_MERGER -> listOf(rule { owner = PlayerEndPageRecommendLocator.SERVICE; addInvoke(returnType = LIST) { params(LIST, LIST) } })
+        DexAssistQuery.PLAYER_POPUP_FREE_DATA_GUIDE -> listOf(rule { returnType = OBJ; paramCount(1); strings(PlayerPopupPromotionAdapter.GUIDE_FLOW_MARK, contains = true) })
+        DexAssistQuery.PLAYER_POPUP_ADVERT_FLOAT -> listOf(rule { returnType = LIST; paramCount(0); listOf("isValidCommon", "isValidCommerce", "isValidGuide").forEach { addInvoke(PlayerPopupPromotionAdapter.CARD_CLASS, it) { paramCount(0) } } })
+        DexAssistQuery.SPONSOR_CONTAINER_SCOPE -> listOf(rule { owner = "com.bilibili.ship.theseus.united.player.oldway.playercontainer.TheseusPlayerContainerProvider"; addInvoke(name = "<init>", returnType = "void") { paramCount(3..16) } })
+        DexAssistQuery.SEARCH_DEFAULT_WORDS_KOTLIN -> listOf(rule { returnType = "void"; paramCount(4); addInvoke(name = KotlinDefaultWordsLocator.DESCRIPTOR_GETTER) { paramCount(0) } })
+        DexAssistQuery.COMMENT_REPLY_BUTTON_NATIVE -> listOf(rule { returnType = "void"; paramCount(5); addInvoke(CommentReplyButtonAdapter.PLANT_SEEDS_VIEW, returnType = "void") { paramCount(2) } })
         else -> emptyList()
     }
 
     private fun composeMenuRules(): List<ByteArray> {
         val grouped = COMPOSE_GROUPED_PARAMS.split(',').toTypedArray()
         return listOf(
-            rule {
-                modifiers(Modifier.STATIC); returnType = "void"
-                params(LIST, "kotlin.jvm.functions.Function1", "androidx.compose.runtime.Composer", "int")
-                strings(CommentComposeMenuAdapter.BUBBLE_TRACE_MARK, contains = true)
-            },
+            rule { modifiers(Modifier.STATIC); returnType = "void"; params(LIST, "kotlin.jvm.functions.Function1", "androidx.compose.runtime.Composer", "int"); strings(CommentComposeMenuAdapter.BUBBLE_TRACE_MARK, contains = true) },
             rule { modifiers(Modifier.STATIC); returnType = "void"; params(*grouped); strings(CommentComposeMenuAdapter.GROUPED_TRACE_MARK, contains = true) },
             rule { within("kntr.common.comment"); modifiers(Modifier.STATIC); returnType = "void"; params(*grouped) },
             rule { modifiers(Modifier.STATIC); returnType = "void"; paramCount(6); strings(CommentComposeMenuAdapter.GROUPED_ITEM_TRACE_MARK, contains = true) },
@@ -267,36 +158,18 @@ internal object DexMeguvizQueries {
 
     private fun speedMenuRules(): List<ByteArray> =
         listOf(LIST, "java.util.ArrayList").flatMap { clearOwner ->
-            listOf(listOf("float"), listOf("float", LIST)).map { parameters ->
-                rule {
-                    returnType = "void"; params(*parameters.toTypedArray())
-                    addInvoke(clearOwner, "clear") { paramCount(0) }
-                    addInvoke("java.lang.Math", "abs", "float") { params("float") }
-                }
+            listOf(listOf("float"), listOf("float", LIST)).map { ps ->
+                rule { returnType = "void"; params(*ps.toTypedArray()); addInvoke(clearOwner, "clear") { paramCount(0) }; addInvoke("java.lang.Math", "abs", "float") { params("float") } }
             }
         } + listOf(
-            rule {
-                within(PlayerSpeedLocator.SPEED_UTILS_PKG); modifiers(Modifier.STATIC); returnType = LIST
-                params(PlayerSpeedLocator.MEDIA_RESOURCE, "java.lang.Integer", "boolean", "int")
-                addInvoke("java.util.ArrayList", "add") { params(OBJ) }
-            },
-            rule {
-                modifiers(Modifier.STATIC); returnType = LIST
-                params(PlayerSpeedLocator.MEDIA_RESOURCE, "java.lang.Integer", "int")
-                addInvoke("java.util.ArrayList", "add") { params(OBJ) }
-            },
+            rule { within(PlayerSpeedLocator.SPEED_UTILS_PKG); modifiers(Modifier.STATIC); returnType = LIST; params(PlayerSpeedLocator.MEDIA_RESOURCE, "java.lang.Integer", "boolean", "int"); addInvoke("java.util.ArrayList", "add") { params(OBJ) } },
+            rule { modifiers(Modifier.STATIC); returnType = LIST; params(PlayerSpeedLocator.MEDIA_RESOURCE, "java.lang.Integer", "int"); addInvoke("java.util.ArrayList", "add") { params(OBJ) } },
             rule { within(PlayerSpeedLocator.THESEUS_SPEED_PKG); modifiers(Modifier.STATIC); returnType = "void"; paramCount(1); strings(PlayerSpeedMenuAdapter.OPEN_MARK) },
-            rule {
-                modifiers(Modifier.STATIC); returnType = "void"; paramCount(1); strings(PlayerSpeedMenuAdapter.OPEN_MARK)
-                addInvoke(PlayerSpeedLocator.THESEUS_SPEED_WIDGET, "<init>", "void") { paramCount(9) }
-            }
+            rule { modifiers(Modifier.STATIC); returnType = "void"; paramCount(1); strings(PlayerSpeedMenuAdapter.OPEN_MARK); addInvoke(PlayerSpeedLocator.THESEUS_SPEED_WIDGET, "<init>", "void") { paramCount(9) } }
         )
 
-    fun storyResourceForOwner(ownerDescriptor: String): ByteArray = rule { descriptor("owner", ownerDescriptor); storyResource() }
-
     private fun MethodRule.storyResource() {
-        modifiers(Modifier.STATIC); returnType = "void"; params(StoryQualityLocator.MEDIA_RESOURCE)
-        strings(StoryQualityLocator.RESOURCE_MARK)
+        modifiers(Modifier.STATIC); returnType = "void"; params(StoryQualityLocator.MEDIA_RESOURCE); strings(StoryQualityLocator.RESOURCE_MARK)
         addInvoke(StoryQualityLocator.MEDIA_RESOURCE, "findMaxAvailableQuality") { params("int") }
         addInvoke(StoryQualityLocator.MEDIA_RESOURCE, "setResolvedIndex") { params("int") }
     }
@@ -308,21 +181,7 @@ internal object DexMeguvizQueries {
         if (requireNothingThrow) addInvoke("kotlin.KotlinNothingValueException", "<init>", "void") { paramCount(0) }
     }
 
-    private fun sponsorRunPlayableRules(): List<ByteArray> = listOf(
-        rule { within(SponsorPlayerLocator.FAMILY); sponsorRunPlayable() },
-        rule { within(SponsorPlayerLocator.FAMILY_V2); sponsorRunPlayable() },
-        rule { sponsorRunPlayable(requireNothingThrow = true) }
-    )
-
-    private fun MethodRule.sponsorPlayerWrapper() {
-        name = "seekTo"; returnType = "void"; params("int", "boolean")
-        addInvoke(name = "<init>") { paramCount(4) }
-    }
-
-    private fun sponsorPlayerWrapperRules(): List<ByteArray> = listOf(
-        rule { within(SponsorPlayerLocator.CONTAINER_PACKAGE); sponsorPlayerWrapper() },
-        rule { sponsorPlayerWrapper() }
-    )
+    private fun MethodRule.sponsorPlayerWrapper() { name = "seekTo"; returnType = "void"; params("int", "boolean"); addInvoke(name = "<init>") { paramCount(4) } }
 
     private fun homeRecommendEarlyLoadRules(): List<ByteArray> = listOf(
         rule {
@@ -331,54 +190,42 @@ internal object DexMeguvizQueries {
             addInvoke(RV, "addOnChildAttachStateChangeListener") { params("$RV\$OnChildAttachStateChangeListener") }
         },
         rule {
-            descriptor("owner", text("prefix", "Lcom/bilibili/pegasus/PegasusFragment\$"))
-            name = "<init>"; paramCount(3)
+            descriptor("owner", text("prefix", "Lcom/bilibili/pegasus/PegasusFragment\$")); name = "<init>"; paramCount(3)
             addInvoke("kotlin.coroutines.jvm.internal.SuspendLambda", "<init>") { params("int", CONT) }
         }
     )
 
     private fun rule(configure: MethodRule.() -> Unit): ByteArray = JSONObject()
-        .put("schema_version", 1).put("relation", "method_defs")
-        .put("where", MethodRule().apply(configure).where())
-        .put("intent", "enumerate").put("max_results", MAX_MATCHES + 1)
-        .toString().toByteArray(Charsets.UTF_8)
+        .put("schema_version", 1).put("relation", "method_defs").put("where", MethodRule().apply(configure).where())
+        .put("intent", "enumerate").put("max_results", MAX_MATCHES + 1).toString().toByteArray(Charsets.UTF_8)
 
     private class MethodRule {
-        private val fields = JSONObject()
-        private val invokes = JSONArray()
-
+        private val fields = JSONObject(); private val invokes = JSONArray()
         var name: String get() = fields.getString("name"); set(v) { fields.put("name", v) }
         var owner: String get() = fields.getString("owner"); set(v) { descriptor("owner", dexType(v)) }
         var returnType: String get() = fields.getString("return_type"); set(v) { descriptor("return_type", dexType(v)) }
-
         fun descriptor(field: String, value: Any) { fields.put(field, value) }
-        fun within(packageName: String) { fields.put("owner", text("prefix", "L${packageName.trimEnd('.').replace('.', '/')}/")) }
+        fun within(pkg: String) { fields.put("owner", text("prefix", "L${pkg.trimEnd('.').replace('.', '/')}/")) }
         fun modifiers(flags: Int) { fields.put("flags_contains", flags) }
         fun paramCount(count: Int) { fields.put("param_count", count) }
-        fun paramCount(count: IntRange) { fields.put("param_count", JSONObject().put("min", count.first).put("max", count.last)) }
+        fun paramCount(range: IntRange) { fields.put("param_count", JSONObject().put("min", range.first).put("max", range.last)) }
         fun params(vararg names: String) { fields.put("parameters", JSONArray(names.map(::dexType))) }
-        fun strings(vararg marks: String, contains: Boolean = false) {
-            fields.put("using_strings", all(JSONArray(marks.map { if (contains) text("contains", it) else it })))
-        }
+        fun strings(vararg marks: String, contains: Boolean = false) { fields.put("using_strings", all(JSONArray(marks.map { if (contains) text("contains", it) else it }))) }
         fun addInvoke(owner: String? = null, name: String? = null, returnType: String? = null, configure: MethodRule.() -> Unit) {
-            val target = MethodRule()
-            if (name != null) target.name = name
-            if (owner != null) target.owner = owner
-            if (returnType != null) target.returnType = returnType
-            invokes.put(target.apply(configure).where())
+            invokes.put(MethodRule().apply { name?.let { this.name = it }; owner?.let { this.owner = it }; returnType?.let { this.returnType = it }; configure() }.where())
         }
-        fun where(): JSONObject {
-            if (invokes.length() != 0) fields.put("invokes", all(invokes))
-            return fields
-        }
+        fun where(): JSONObject = fields.also { if (invokes.length() != 0) it.put("invokes", all(invokes)) }
     }
 
     private fun all(values: JSONArray) = JSONObject().put("all", values)
-    private fun text(operation: String, value: String) = JSONObject().put("op", operation).put("value", value)
-    private fun dexType(type: String): String = when (type) {
-        "void" -> "V"; "boolean" -> "Z"; "int" -> "I"; "long" -> "J"; "float" -> "F"
-        else -> "L${type.replace('.', '/')};"
+    private fun text(op: String, value: String) = JSONObject().put("op", op).put("value", value)
+    internal fun dexType(type: String): String {
+        val t = type.trim()
+        if (t.endsWith("[]")) return "[" + dexType(t.removeSuffix("[]"))
+        return when (t) {
+            "void", "V" -> "V"; "boolean", "Z" -> "Z"; "byte", "B" -> "B"; "short", "S" -> "S"; "char", "C" -> "C"
+            "int", "I" -> "I"; "long", "J" -> "J"; "float", "F" -> "F"; "double", "D" -> "D"
+            else -> if ((t.startsWith("L") && t.endsWith(";")) || t.startsWith("[")) t else "L${t.replace('.', '/')};"
+        }
     }
-
-    fun graphPlans(query: DexAssistQuery): List<DexGraphPlan> = DexMeguvizGraphPlans.plans(query)
 }

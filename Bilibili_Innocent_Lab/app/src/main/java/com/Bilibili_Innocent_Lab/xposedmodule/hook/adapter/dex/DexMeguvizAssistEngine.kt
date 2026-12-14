@@ -2,21 +2,10 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex
 
 import android.graphics.Canvas
 import android.widget.ImageView
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.BrandSplashKntrAdapter
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.CommentClassicStyleLocator
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.CommentReplyButtonAdapter
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.HomeTabResourceAdapter
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.KmpGrpcWireAdapter
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.LegacyStoryDanmakuAccess
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.PausedAdDexAdapter
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.PlayerPopupPromotionAdapter
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.PlayerSpeedLocator
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.PlayerSpeedMenuAdapter
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.SponsorPlayerAccess
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.SponsorPlayerLocator
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.StoryQualityLocator
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.*
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex.DexAssistResult.Reason
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex.DexMeguvizQueries.MAX_MATCHES
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex.DexMeguvizQueries.dexType
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PauseCountdownAdapter
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PegasusLoadMoreShape
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.chrome.HomeChromeComposeLocator
@@ -24,27 +13,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ModuleNativeLoader
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.makeAccessible
 import com.bilab.plugin.api.model.DexQuerySpec
-import io.github.jichuo1.dexmeguviz.AdvancedExecution
-import io.github.jichuo1.dexmeguviz.AdvancedResult
-import io.github.jichuo1.dexmeguviz.AndroidApkSources
-import io.github.jichuo1.dexmeguviz.ApkFdLimits
-import io.github.jichuo1.dexmeguviz.ApkMetadataPlan
-import io.github.jichuo1.dexmeguviz.EntityQuery
-import io.github.jichuo1.dexmeguviz.MethodBatchQuery
-import io.github.jichuo1.dexmeguviz.MethodCallsResult
-import io.github.jichuo1.dexmeguviz.MethodFactsExecution
-import io.github.jichuo1.dexmeguviz.MethodFactsRequest
-import io.github.jichuo1.dexmeguviz.MethodFactsResult
-import io.github.jichuo1.dexmeguviz.MethodTypeExecution
-import io.github.jichuo1.dexmeguviz.MethodTypeResult
-import io.github.jichuo1.dexmeguviz.NativeEngine
-import io.github.jichuo1.dexmeguviz.ParallelDexQuery
-import io.github.jichuo1.dexmeguviz.QueryExecution
-import io.github.jichuo1.dexmeguviz.RuntimeMemberBinder
-import io.github.jichuo1.dexmeguviz.RuntimeMethodBinder
-import io.github.jichuo1.dexmeguviz.TrustedApkDexSource
-import io.github.jichuo1.dexmeguviz.TypedReflectionMethodUsesExecution
-import io.github.jichuo1.dexmeguviz.TypeUseOpcode
+import io.github.jichuo1.dexmeguviz.*
 import io.github.jichuo1.meguviz.hook.dex.DexRefHookBridge
 import org.json.JSONArray
 import org.json.JSONObject
@@ -57,10 +26,7 @@ import java.util.IdentityHashMap
 /** 宿主静态 DEX 后台兜底。归档快照与调用事实只在本次适配中持有。 */
 internal interface TieredDexAssistEngine : DexAssistEngine {
     fun resolveAll(
-        queries: Set<DexAssistQuery>,
-        codePaths: List<String>,
-        classLoader: ClassLoader,
-        allowTier2: Boolean
+        queries: Set<DexAssistQuery>, codePaths: List<String>, classLoader: ClassLoader, allowTier2: Boolean
     ): Map<DexAssistQuery, DexAssistResult>
 }
 
@@ -88,10 +54,7 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
         "Lcom/bilibili/ship/theseus/united/player/oldway/playercontainer/TheseusPlayerContainerProvider;"
 
     private val WORKER_COUNT = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
-    private val limits = ApkFdLimits(
-        1024 * MIB, 512 * MIB, 512 * MIB, 512 * MIB,
-        64 * MIB, 512 * MIB, 100_000, 16 * MIB, 8 * MIB
-    )
+    private val limits = ApkFdLimits(1024 * MIB, 512 * MIB, 512 * MIB, 512 * MIB, 64 * MIB, 512 * MIB, 100_000, 16 * MIB, 8 * MIB)
     private val parallelSourceSetLimits = TrustedApkDexSource.SourceSetLimits(
         TrustedApkDexSource.Limits(WORKER_COUNT, 512, (64 * MIB).toInt(), 100_000, 512 * MIB, 512 * MIB, false),
         MAX_CODE_ARCHIVES, 512, 512 * MIB, 512 * MIB
@@ -102,9 +65,15 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
         DexAssistQuery.FOLLOW_FEED_DECORATION_CONSTRUCTORS, DexAssistQuery.COMMENT_REPLY_BUTTON_NATIVE,
         DexAssistQuery.HOME_RECOMMEND_EARLY_LOAD_LISTENER
     )
+    private val chromeFallbackFamilies = mapOf(
+        DexMeguvizGraphPlans.TAG_HOME_CHROME_TOP_BACKDROP_FALLBACK to "top_backdrop",
+        DexMeguvizGraphPlans.TAG_HOME_CHROME_TOP_RIGHT_ACTIONS_FALLBACK to "top_right_actions",
+        DexMeguvizGraphPlans.TAG_HOME_CHROME_TOP_CONTENT_CLOSURE_FALLBACK to "top_content",
+        DexMeguvizGraphPlans.TAG_HOME_CHROME_BOTTOM_CONTENT_CLOSURE_FALLBACK to "bottom_content"
+    )
+    private val homeTabFactCategories = setOf(MethodFactsResult.Category.TYPES, MethodFactsResult.Category.FIELDS)
 
-    @Volatile
-    private var nativeState = NativeState.NOT_TRIED
+    @Volatile private var nativeState = NativeState.NOT_TRIED
     private enum class NativeState { NOT_TRIED, AVAILABLE, UNAVAILABLE }
     internal enum class ScanStrategy { TIER1_THEN_OPTIONAL_TIER2, DIRECT_TIER2_SNAPSHOT }
 
@@ -137,44 +106,38 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
         val graphPlans = queries.associateWith(DexMeguvizQueries::graphPlans).filterValues { it.isNotEmpty() }
         val splitNames = DexSourceFingerprint.splitNamesFor(paths)
         val generation = Any()
-        try {
+        runSafely(onError = { outcomes.values.forEach { if (it.failure == null) it.failure = Reason.QUERY_FAILED } }) {
             if (allowTier2 && scanStrategy(queries) == ScanStrategy.DIRECT_TIER2_SNAPSHOT) {
                 runArchive(paths, splitNames, classLoader, generation, rules, graphPlans, outcomes)
             } else {
                 val tier1 = runTier1Streaming(paths, splitNames, rules, outcomes, classLoader, generation)
-                if (allowTier2) {
-                    val tier2Rules = if (tier1.completed) {
-                        rules.filter { it.query in tier1.crossDexFallbackQueries && outcomes.getValue(it.query).failure == null }
-                    } else rules
-                    if (tier1.completed) tier1.crossDexFallbackQueries.forEach { outcomes.getValue(it).resetPartial() }
-                    val tier1TooManyFallbackQueries = linkedSetOf<DexAssistQuery>()
-                    val tier2GraphPlans = buildMap {
-                        for ((query, plans) in graphPlans) {
-                            val outcome = outcomes.getValue(query)
-                            val selected = selectTier2Plans(plans, outcome.failure, outcome.hasCandidates(), query in tier1.crossDexFallbackQueries)
-                            if (selected.isEmpty()) continue
-                            if (outcome.failure == Reason.TOO_MANY_MATCHES) {
-                                tier1TooManyFallbackQueries += query
-                                outcome.resetAll()
-                            }
-                            put(query, selected)
-                        }
-                    }
-                    runArchive(paths, splitNames, classLoader, generation, tier2Rules, tier2GraphPlans, outcomes)
-                    restoreUnrescuedTooManyMatches(tier1TooManyFallbackQueries, outcomes)
-                } else {
-                    markDeferredTier2AsRetryable(
-                        queries, { rulesByQuery.getValue(it).isNotEmpty() }, graphPlans::containsKey,
-                        tier1.crossDexFallbackQueries, outcomes
-                    )
-                }
+                if (allowTier2) runTier2Supplement(paths, splitNames, classLoader, generation, rules, graphPlans, tier1, outcomes)
+                else markDeferredTier2AsRetryable(queries, { rulesByQuery.getValue(it).isNotEmpty() }, graphPlans::containsKey, tier1.crossDexFallbackQueries, outcomes)
             }
-        } catch (_: Exception) {
-            outcomes.values.forEach { if (it.failure == null) it.failure = Reason.QUERY_FAILED }
-        } catch (_: LinkageError) {
-            outcomes.values.forEach { if (it.failure == null) it.failure = Reason.QUERY_FAILED }
         }
         return outcomes.mapValues { (_, o) -> o.result() }
+    }
+
+    private fun runTier2Supplement(
+        paths: List<String>, splitNames: List<String?>, loader: ClassLoader, generation: Any,
+        rules: List<Rule>, graphPlans: Map<DexAssistQuery, List<DexGraphPlan>>, tier1: Tier1Summary, outcomes: Map<DexAssistQuery, Outcome>
+    ) {
+        val tier2Rules = if (tier1.completed) {
+            tier1.crossDexFallbackQueries.forEach { outcomes.getValue(it).resetPartial() }
+            rules.filter { it.query in tier1.crossDexFallbackQueries && outcomes.getValue(it.query).failure == null }
+        } else rules
+        val tooManyFallback = linkedSetOf<DexAssistQuery>()
+        val tier2Plans = buildMap {
+            for ((query, plans) in graphPlans) {
+                val o = outcomes.getValue(query)
+                val selected = selectTier2Plans(plans, o.failure, o.hasCandidates(), query in tier1.crossDexFallbackQueries)
+                if (selected.isEmpty()) continue
+                if (o.failure == Reason.TOO_MANY_MATCHES) { tooManyFallback += query; o.resetAll() }
+                put(query, selected)
+            }
+        }
+        runArchive(paths, splitNames, loader, generation, tier2Rules, tier2Plans, outcomes)
+        restoreUnrescuedTooManyMatches(tooManyFallback, outcomes)
     }
 
     private fun runArchive(
@@ -200,32 +163,20 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
     ): T {
         require(paths.isNotEmpty()) { "paths must not be empty" }
         require(paths.size <= MAX_CODE_ARCHIVES) { "paths count ${paths.size} exceeds MAX_CODE_ARCHIVES ($MAX_CODE_ARCHIVES)" }
-        val plan = if (paths.size == 1) {
-            ApkMetadataPlan.from(paths[0], null, null, false, null)
-        } else {
+        val plan = if (paths.size == 1) ApkMetadataPlan.from(paths[0], null, null, false, null) else {
             val splits = paths.drop(1)
-            ApkMetadataPlan.from(
-                paths[0], resolveSplitSlotNames(splits, splitNames.drop(1)),
-                splits.toTypedArray(), false, BooleanArray(splits.size) { false }
-            )
+            ApkMetadataPlan.from(paths[0], resolveSplitSlotNames(splits, splitNames.drop(1)), splits.toTypedArray(), false, BooleanArray(splits.size) { false })
         }
         return AndroidApkSources.open(plan, null, limits).use { read(it.snapshot) }
     }
 
     internal fun resolveSplitSlotNames(splitPaths: List<String>, splitNames: List<String?>): Array<String> {
         val used = HashSet<String>(splitPaths.size * 2)
-        return Array(splitPaths.size) { index ->
-            val raw = splitNames.getOrNull(index)?.takeIf(String::isNotBlank)
-                ?: File(splitPaths[index]).nameWithoutExtension.removePrefix("split_")
-            val cleaned = buildString { for (ch in raw) if (ch.code in 33..126) append(ch) }
-                .ifBlank { "s$index" }.take(MAX_SPLIT_NAME_CHARS)
-            var unique = cleaned
-            var n = index
-            while (!used.add(unique)) {
-                val suffix = "-$n"
-                unique = cleaned.take((MAX_SPLIT_NAME_CHARS - suffix.length).coerceAtLeast(1)) + suffix
-                n++
-            }
+        return Array(splitPaths.size) { idx ->
+            val raw = splitNames.getOrNull(idx)?.takeIf(String::isNotBlank) ?: File(splitPaths[idx]).nameWithoutExtension.removePrefix("split_")
+            val cleaned = buildString { for (ch in raw) if (ch.code in 33..126) append(ch) }.ifBlank { "s$idx" }.take(MAX_SPLIT_NAME_CHARS)
+            var unique = cleaned; var n = idx
+            while (!used.add(unique)) { val s = "-$n"; unique = cleaned.take((MAX_SPLIT_NAME_CHARS - s.length).coerceAtLeast(1)) + s; n++ }
             unique
         }
     }
@@ -261,7 +212,7 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
         var graphFailure: Reason? = null
         var bindFailures = 0
 
-        fun hasCandidates(): Boolean = methods.isNotEmpty() || classes.isNotEmpty()
+        fun hasCandidates() = methods.isNotEmpty() || classes.isNotEmpty()
         fun relate(method: Method, type: Class<*>) { related.getOrPut(method) { linkedSetOf() } += type }
         fun ensureWithinCap() {
             if (methods.size > MAX_MATCHES || classes.size > MAX_MATCHES || related.values.any { it.size > MAX_MATCHES }) {
@@ -270,11 +221,10 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
         }
         fun resetPartial() { methods.clear(); classes.clear(); related.clear(); bindFailures = 0 }
         fun resetAll() { resetPartial(); failure = null; graphFailure = null }
-        fun result(): DexAssistResult {
+        fun result(): DexAssistResult =
             DexGraphResultPolicy.resolveOutcomeFailure(failure, graphFailure, hasCandidates(), bindFailures)
-                ?.let { return DexAssistResult.Unavailable(it) }
-            return DexAssistResult.Candidates(methods.toList(), classes.toList(), related.mapValues { it.value.toList() })
-        }
+                ?.let(DexAssistResult::Unavailable)
+                ?: DexAssistResult.Candidates(methods.toList(), classes.toList(), related.mapValues { it.value.toList() })
     }
 
     private interface FactBackend {
@@ -304,9 +254,14 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
 
     // --- 共享查询/绑定/结果校验辅助 ---
 
-    private fun isRegularMethod(name: String): Boolean = name != "<init>" && name != "<clinit>"
+    private inline fun runSafely(onError: () -> Unit, block: () -> Unit) {
+        try { block() } catch (_: Exception) { onError() } catch (_: LinkageError) { onError() }
+    }
 
-    private fun isUserDescriptor(desc: String): Boolean =
+    private fun String.descriptorToClassName() = removePrefix("L").removeSuffix(";").replace('/', '.')
+    private fun String.descriptorInner() = removePrefix("L").removeSuffix(";")
+    private fun isRegularMethod(name: String) = name != "<init>" && name != "<clinit>"
+    private fun isUserDescriptor(desc: String) =
         desc.isNotBlank() && desc.startsWith("L") && desc.endsWith(";") && !DexMeguvizGraphPlans.isSystemDescriptor(desc)
 
     private fun queryResultFailure(result: NativeEngine.QueryResult, expectedSnapshotId: String): Reason? = when {
@@ -321,11 +276,10 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
         if (!isRegularMethod(name)) null
         else RuntimeMethodBinder.bindDescriptor(loader, generation, owner, name, prototype).method?.takeIf { it.makeAccessible() }
 
-    private fun bindOwnerShared(loader: ClassLoader, generation: Any, descriptor: String): Class<*>? {
-        if (descriptor.isBlank()) return null
-        val res = RuntimeMemberBinder.bindOwnerDescriptor(loader, generation, descriptor)
-        return if (res.status == RuntimeMemberBinder.Status.OWNER_ONLY) res.declaringClass else null
-    }
+    private fun bindOwnerShared(loader: ClassLoader, generation: Any, descriptor: String): Class<*>? =
+        descriptor.takeIf(String::isNotBlank)
+            ?.let { RuntimeMemberBinder.bindOwnerDescriptor(loader, generation, it) }
+            ?.takeIf { it.status == RuntimeMemberBinder.Status.OWNER_ONLY }?.declaringClass
 
     private fun hasStoryPolicyAbi(ownerCls: Class<*>?): Boolean =
         ownerCls == null || KavaMemberLookup.declaredMethods(ownerCls, makeAccessible = true) {
@@ -333,10 +287,8 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
         }.isNotEmpty()
 
     private fun executeBatchBisect(
-        snapshot: NativeEngine.SourceSetSnapshot,
-        payloads: List<ByteArray>,
-        onResult: (index: Int, result: NativeEngine.QueryResult) -> Unit,
-        onSingleFailure: (index: Int) -> Unit
+        snapshot: NativeEngine.SourceSetSnapshot, payloads: List<ByteArray>,
+        onResult: (Int, NativeEngine.QueryResult) -> Unit, onSingleFailure: (Int) -> Unit
     ) {
         fun runRange(from: Int, to: Int) {
             val count = to - from
@@ -347,14 +299,10 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
                 catch (_: Exception) { onSingleFailure(from) }
                 return
             }
-            val arr = Array(count) { idx -> payloads[from + idx] }
-            val batch = try {
-                MethodBatchQuery.execute(snapshot, arr, 4 * MIB, MAX_QUERY_WORK)
-            } catch (_: MethodBatchQuery.Failure) {
-                val mid = from + count / 2; runRange(from, mid); runRange(mid, to); return
-            } catch (_: NativeEngine.NativeFailure) {
-                val mid = from + count / 2; runRange(from, mid); runRange(mid, to); return
-            }
+            val arr = Array(count) { payloads[from + it] }
+            val batch = try { MethodBatchQuery.execute(snapshot, arr, 4 * MIB, MAX_QUERY_WORK) }
+            catch (_: MethodBatchQuery.Failure) { val mid = from + count / 2; runRange(from, mid); runRange(mid, to); return }
+            catch (_: NativeEngine.NativeFailure) { val mid = from + count / 2; runRange(from, mid); runRange(mid, to); return }
             for (i in 0 until count) onResult(from + i, batch.get(i))
         }
         runRange(0, payloads.size)
@@ -363,9 +311,7 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
     private fun collectAcceptedResults(
         accepted: Map<DexAssistQuery, List<NativeEngine.QueryResult>>,
         bindings: IdentityHashMap<NativeEngine.QueryResult, DexRefHookBridge.QueryBindings>,
-        collector: CandidateCollector,
-        outcomes: Map<DexAssistQuery, Outcome>,
-        onCrossDex: ((DexAssistQuery) -> Unit)? = null
+        collector: CandidateCollector, outcomes: Map<DexAssistQuery, Outcome>, onCrossDex: ((DexAssistQuery) -> Unit)? = null
     ) {
         for ((query, results) in accepted) {
             val outcome = outcomes.getValue(query)
@@ -377,15 +323,10 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
                         outcome.ensureWithinCap()
                     }
                 }
-            } catch (_: CrossDexRequired) {
-                if (onCrossDex != null) onCrossDex(query) else outcome.failure = Reason.QUERY_FAILED
-            } catch (rejected: Rejected) {
-                outcome.failure = rejected.reason
-            } catch (_: Exception) {
-                outcome.failure = Reason.QUERY_FAILED
-            } catch (_: LinkageError) {
-                outcome.failure = Reason.QUERY_FAILED
-            }
+            } catch (_: CrossDexRequired) { if (onCrossDex != null) onCrossDex(query) else outcome.failure = Reason.QUERY_FAILED }
+            catch (rejected: Rejected) { outcome.failure = rejected.reason }
+            catch (_: Exception) { outcome.failure = Reason.QUERY_FAILED }
+            catch (_: LinkageError) { outcome.failure = Reason.QUERY_FAILED }
         }
     }
 
@@ -418,11 +359,7 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
         while (i < prototype.length && prototype[i] != ')') {
             while (i < prototype.length && prototype[i] == '[') i++
             if (i >= prototype.length) return -1
-            if (prototype[i] == 'L') {
-                val end = prototype.indexOf(';', i)
-                if (end < 0) return -1
-                i = end + 1
-            } else i++
+            if (prototype[i] == 'L') { i = prototype.indexOf(';', i).takeIf { it >= 0 }?.plus(1) ?: return -1 } else i++
             count++
         }
         return if (i < prototype.length && prototype[i] == ')') count else -1
@@ -432,19 +369,12 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
         (0 until inspected.rowCount()).map(inspected::row).filter { it.targetDomain == METHOD_REFERENCE }
 
     private fun extractHomeTabFactSets(facts: MethodFactsResult): Pair<Set<String>, Set<String>> {
-        val casts = linkedSetOf<String>()
+        val casts = linkedSetOf<String>(); val fields = linkedSetOf<String>()
         if (facts.availability(MethodFactsResult.Category.TYPES) == MethodFactsResult.Availability.CHECKED) {
-            for (i in 0 until facts.typeCount()) {
-                val u = facts.type(i)
-                if (u.opcode == TypeUseOpcode.CHECK_CAST.code.toLong()) casts += u.descriptor
-            }
+            for (i in 0 until facts.typeCount()) facts.type(i).takeIf { it.opcode == TypeUseOpcode.CHECK_CAST.code.toLong() }?.let { casts += it.descriptor }
         }
-        val fields = linkedSetOf<String>()
         if (facts.availability(MethodFactsResult.Category.FIELDS) == MethodFactsResult.Availability.CHECKED) {
-            for (i in 0 until facts.fieldCount()) {
-                val f = facts.field(i)
-                if (f.typeDescriptor == "Ljava/lang/String;") fields += f.owner
-            }
+            for (i in 0 until facts.fieldCount()) facts.field(i).takeIf { it.typeDescriptor == "Ljava/lang/String;" }?.let { fields += it.owner }
         }
         return casts to fields
     }
@@ -462,14 +392,13 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
         for ((query, results) in accepted) {
             if (query in factsOnly) continue
             for (res in results) {
-                val count = res.candidateCount()
-                if (count > 0 && !seen.containsKey(res) && (0 until count).any { needsCandidateBinding(query, res.candidate(it)) }) {
+                val n = res.candidateCount()
+                if (n > 0 && !seen.containsKey(res) && (0 until n).any { needsCandidateBinding(query, res.candidate(it)) }) {
                     seen[res] = true; toBind.add(res)
                 }
             }
         }
         val out = IdentityHashMap<NativeEngine.QueryResult, DexRefHookBridge.QueryBindings>(toBind.size)
-        if (toBind.isEmpty()) return out
         for (range in calculateCandidateChunks(toBind.map { it.candidateCount() })) {
             val sub = toBind.subList(range.first, range.last + 1)
             val boundQueries = DexRefHookBridge.bindBatch(sub, loader, sub.sumOf { it.candidateCount() }.coerceIn(1, MAX_BRIDGE_CANDIDATES)).queries()
@@ -484,12 +413,11 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
     ): Tier1Summary {
         if (rules.isEmpty()) return Tier1Summary(completed = true, emptySet())
         val splitSlots = if (paths.size > 1) resolveSplitSlotNames(paths.drop(1), splitNames.drop(1)) else emptyArray()
-        val inputs = paths.mapIndexed { idx, path ->
-            TrustedApkDexSource.Input(File(path), if (idx == 0) "base" else "split.${splitSlots[idx - 1]}", false)
-        }
+        val inputs = paths.mapIndexed { idx, p -> TrustedApkDexSource.Input(File(p), if (idx == 0) "base" else "split.${splitSlots[idx - 1]}", false) }
         val scanned = linkedMapOf<DexAssistQuery, MutableList<Pair<Tier1Slice, NativeEngine.QueryResult>>>()
         val crossDexFallback = linkedSetOf<DexAssistQuery>()
-        try {
+        var streamOk = true
+        runSafely(onError = { outcomes.values.forEach(Outcome::resetAll); streamOk = false }) {
             for (chunk in rules.chunked(MAX_PARALLEL_RULES)) {
                 val result = ParallelDexQuery.mapAll(
                     inputs, TrustedApkDexSource.Policy.TRUSTED_IMMUTABLE_APK, parallelSourceSetLimits,
@@ -514,22 +442,20 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
                         }
 
                         for (idx in ruleResults.indices) {
-                            val rule = chunk[idx]
-                            val qr = ruleResults[idx].method()
-                            qrList.add(qr)
+                            val query = chunk[idx].query
+                            val qr = ruleResults[idx].method().also(qrList::add)
                             val singleErr = queryResultFailure(qr, snapId)
-                            if (singleErr != null) { sliceFailures.putIfAbsent(rule.query, singleErr); continue }
+                            if (singleErr != null) { sliceFailures.putIfAbsent(query, singleErr); continue }
                             val count = qr.candidateCount()
                             if (count == 0) continue
-                            if (rule.query == DexAssistQuery.COMMENT_REPLY_BUTTON_NATIVE) { sliceCrossDex += rule.query; continue }
-                            val callLimit = callsLimitForQuery(rule.query)
+                            if (query == DexAssistQuery.COMMENT_REPLY_BUTTON_NATIVE) { sliceCrossDex += query; continue }
+                            val callLimit = callsLimitForQuery(query)
                             try {
                                 for (cIdx in 0 until count) {
                                     val cand = qr.candidate(cIdx)
-                                    if (callLimit != null && shouldInspectCallsInTier1(rule.query, cand)) {
-                                        val rows = inspectCallsInSnapshot(cand, callLimit)
-                                        if (rows == null) { sliceFailures.putIfAbsent(rule.query, Reason.QUERY_FAILED); break }
-                                        if (rule.query == DexAssistQuery.COMMENT_CLASSIC_KOTLIN) {
+                                    if (callLimit != null && shouldInspectCallsInTier1(query, cand)) {
+                                        val rows = inspectCallsInSnapshot(cand, callLimit) ?: run { sliceFailures.putIfAbsent(query, Reason.QUERY_FAILED); break }
+                                        if (query == DexAssistQuery.COMMENT_CLASSIC_KOTLIN) {
                                             for (callee in rows) {
                                                 if (callee.name == "<init>" || countPrototypeParams(callee.prototype) != 6) continue
                                                 val key = Triple(callee.owner, callee.name, callee.prototype)
@@ -542,52 +468,35 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
                                             }
                                         }
                                     }
-                                    if (rule.query == DexAssistQuery.HOME_TAB_RESOURCE && isRegularMethod(cand.name)) {
-                                        val facts = MethodFactsExecution.inspect(
-                                            dexSnapshot, cand.methodIndex,
-                                            MethodFactsRequest(setOf(MethodFactsResult.Category.TYPES, MethodFactsResult.Category.FIELDS), MAX_EDGE_INVOKES + 1, MAX_QUERY_WORK, 0L)
-                                        )
-                                        if (facts.snapshotId == snapId && facts.methodRef == cand.methodIndex) {
-                                            homeTabMap[cand.methodIndex] = extractHomeTabFactSets(facts)
-                                        }
+                                    if (query == DexAssistQuery.HOME_TAB_RESOURCE && isRegularMethod(cand.name)) {
+                                        val facts = MethodFactsExecution.inspect(dexSnapshot, cand.methodIndex, MethodFactsRequest(homeTabFactCategories, MAX_EDGE_INVOKES + 1, MAX_QUERY_WORK, 0L))
+                                        if (facts.snapshotId == snapId && facts.methodRef == cand.methodIndex) homeTabMap[cand.methodIndex] = extractHomeTabFactSets(facts)
                                     }
-                                    if (rule.query == DexAssistQuery.STORY_QUALITY_DEFAULT && isRegularMethod(cand.name) && !storyMembersMap.containsKey(cand.owner)) {
+                                    if (query == DexAssistQuery.STORY_QUALITY_DEFAULT && isRegularMethod(cand.name) && !storyMembersMap.containsKey(cand.owner)) {
                                         val membersRes = dexSnapshot.queryMethods(DexMeguvizQueries.ownerMembers(cand.owner))
-                                        val err = queryResultFailure(membersRes, snapId)
-                                        if (err != null) {
-                                            sliceFailures.putIfAbsent(rule.query, err)
-                                        } else {
+                                        queryResultFailure(membersRes, snapId)?.let { sliceFailures.putIfAbsent(query, it) } ?: run {
                                             storyMembersMap[cand.owner] = membersRes
                                             for (mIdx in 0 until membersRes.candidateCount()) inspectCallsInSnapshot(membersRes.candidate(mIdx), MAX_INVOKES)
                                         }
                                     }
-                                    if (rule.query == DexAssistQuery.STORY_QUALITY_MATCH && isRegularMethod(cand.name)) {
-                                        if (callsMap[cand.methodIndex].orEmpty().any { row ->
-                                                row.name != "<init>" && StoryQualityLocator.flattenedQualityOwner(
-                                                    row.owner.removePrefix("L").removeSuffix(";").replace('/', '.')
-                                                )
-                                            }) sliceCrossDex += rule.query
-                                    }
+                                    if (query == DexAssistQuery.STORY_QUALITY_MATCH && isRegularMethod(cand.name) &&
+                                        callsMap[cand.methodIndex].orEmpty().any { it.name != "<init>" && StoryQualityLocator.flattenedQualityOwner(it.owner.descriptorToClassName()) }
+                                    ) sliceCrossDex += query
                                 }
-                            } catch (rejected: Rejected) { sliceFailures.putIfAbsent(rule.query, rejected.reason) }
+                            } catch (rejected: Rejected) { sliceFailures.putIfAbsent(query, rejected.reason) }
                         }
                         Tier1Slice(entry.ordinal, qrList, callsMap, homeTabMap, storyMembersMap, sameDexDeclsMap, sliceCrossDex, sliceFailures)
                     }
                 )
-                for (sourceResult in result.ordered) {
-                    val slice = sourceResult.value
+                for (sr in result.ordered) {
+                    val slice = sr.value
                     crossDexFallback += slice.crossDexQueries
-                    slice.sliceFailures.forEach { (q, reason) -> outcomes.getValue(q).let { if (it.failure == null) it.failure = reason } }
-                    slice.resultsByChunkRule.forEachIndexed { idx, qr ->
-                        scanned.getOrPut(chunk[idx].query) { mutableListOf() } += slice to qr
-                    }
+                    slice.sliceFailures.forEach { (q, r) -> outcomes.getValue(q).let { if (it.failure == null) it.failure = r } }
+                    slice.resultsByChunkRule.forEachIndexed { idx, qr -> scanned.getOrPut(chunk[idx].query) { mutableListOf() } += slice to qr }
                 }
             }
-        } catch (_: Exception) {
-            outcomes.values.forEach(Outcome::resetAll); return Tier1Summary(completed = false, emptySet())
-        } catch (_: LinkageError) {
-            outcomes.values.forEach(Outcome::resetAll); return Tier1Summary(completed = false, emptySet())
         }
+        if (!streamOk) return Tier1Summary(completed = false, emptySet())
 
         val candidateToSlice = IdentityHashMap<NativeEngine.MethodCandidate, Tier1Slice>()
         val accepted = linkedMapOf<DexAssistQuery, List<NativeEngine.QueryResult>>()
@@ -595,62 +504,69 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
             val outcome = outcomes.getValue(query)
             if (outcome.failure != null || query in crossDexFallback) continue
             val uniqueCount = slicePairs.asSequence()
-                .flatMap { (slice, qr) -> (0 until qr.candidateCount()).asSequence().map { slice.dexOrdinal to qr.candidate(it).methodIndex } }
+                .flatMap { (s, qr) -> (0 until qr.candidateCount()).asSequence().map { s.dexOrdinal to qr.candidate(it).methodIndex } }
                 .distinct().count()
             if (uniqueCount + outcome.methods.size > MAX_MATCHES) { outcome.failure = Reason.TOO_MANY_MATCHES; continue }
-            accepted[query] = slicePairs.map { (slice, qr) ->
-                for (i in 0 until qr.candidateCount()) candidateToSlice[qr.candidate(i)] = slice
-                qr
+            accepted[query] = slicePairs.map { (s, qr) ->
+                for (i in 0 until qr.candidateCount()) candidateToSlice[qr.candidate(i)] = s; qr
             }
         }
-
-        val bindings = bindMethodQueries(accepted, loader)
-        val tier1Backend = object : FactBackend {
-            private val cachedMembers = mutableMapOf<String, List<BoundCandidate>>()
-            private fun sliceOf(data: NativeEngine.MethodCandidate) = candidateToSlice[data] ?: throw CrossDexRequired()
-            override fun invokes(data: NativeEngine.MethodCandidate) = sliceOf(data).calls[data.methodIndex] ?: throw Rejected(Reason.QUERY_FAILED)
-            override fun invokesBounded(data: NativeEngine.MethodCandidate) = invokes(data)
-            override fun declarationCandidate(owner: String, name: String, prototype: String): NativeEngine.MethodCandidate? {
-                val key = Triple(owner, name, prototype)
-                for (slice in candidateToSlice.values.distinct()) {
-                    slice.sameDexDeclarations[key]?.let { candidateToSlice[it] = slice; return it }
-                }
-                throw CrossDexRequired()
-            }
-            override fun peersByNameAndProto(name: String, prototype: String) = throw CrossDexRequired()
-            override fun members(owner: String): List<BoundCandidate> = cachedMembers.getOrPut(owner) {
-                if (!hasStoryPolicyAbi(bindOwner(owner))) return@getOrPut emptyList()
-                val slice = candidateToSlice.values.firstOrNull { it.storyOwnerMemberResults.containsKey(owner) } ?: throw CrossDexRequired()
-                DexRefHookBridge.bind(slice.storyOwnerMemberResults.getValue(owner), loader, MAX_MATCHES).candidates().map { b ->
-                    candidateToSlice[b.candidate()] = slice
-                    BoundCandidate(b.candidate(), b.method())
-                }
-            }
-            override fun storyResourceMember(owner: String) = throw CrossDexRequired()
-            override fun homeTabFacts(data: NativeEngine.MethodCandidate) = sliceOf(data).homeTabFacts[data.methodIndex]
-            override fun bindMethodDescriptor(owner: String, name: String, prototype: String) = bindMethodShared(loader, generation, owner, name, prototype)
-            override fun bindOwner(descriptor: String) = bindOwnerShared(loader, generation, descriptor)
-        }
-        collectAcceptedResults(accepted, bindings, CandidateCollector(tier1Backend, loader, generation), outcomes) { crossDexFallback += it }
+        val tier1Backend = createTier1Backend(candidateToSlice, loader, generation)
+        collectAcceptedResults(accepted, bindMethodQueries(accepted, loader), CandidateCollector(tier1Backend, loader, generation), outcomes) { crossDexFallback += it }
         return Tier1Summary(completed = true, crossDexFallbackQueries = crossDexFallback)
     }
 
+    private fun createTier1Backend(
+        candidateToSlice: IdentityHashMap<NativeEngine.MethodCandidate, Tier1Slice>, loader: ClassLoader, generation: Any
+    ): FactBackend = object : FactBackend {
+        private val cachedMembers = mutableMapOf<String, List<BoundCandidate>>()
+        private fun sliceOf(data: NativeEngine.MethodCandidate) = candidateToSlice[data] ?: throw CrossDexRequired()
+        override fun invokes(data: NativeEngine.MethodCandidate) = sliceOf(data).calls[data.methodIndex] ?: throw Rejected(Reason.QUERY_FAILED)
+        override fun invokesBounded(data: NativeEngine.MethodCandidate) = invokes(data)
+        override fun declarationCandidate(owner: String, name: String, prototype: String): NativeEngine.MethodCandidate? {
+            val key = Triple(owner, name, prototype)
+            for (slice in candidateToSlice.values.distinct()) slice.sameDexDeclarations[key]?.let { candidateToSlice[it] = slice; return it }
+            throw CrossDexRequired()
+        }
+        override fun peersByNameAndProto(name: String, prototype: String) = throw CrossDexRequired()
+        override fun members(owner: String): List<BoundCandidate> = cachedMembers.getOrPut(owner) {
+            if (!hasStoryPolicyAbi(bindOwner(owner))) return@getOrPut emptyList()
+            val slice = candidateToSlice.values.firstOrNull { it.storyOwnerMemberResults.containsKey(owner) } ?: throw CrossDexRequired()
+            DexRefHookBridge.bind(slice.storyOwnerMemberResults.getValue(owner), loader, MAX_MATCHES).candidates().map { b ->
+                candidateToSlice[b.candidate()] = slice; BoundCandidate(b.candidate(), b.method())
+            }
+        }
+        override fun storyResourceMember(owner: String) = throw CrossDexRequired()
+        override fun homeTabFacts(data: NativeEngine.MethodCandidate) = sliceOf(data).homeTabFacts[data.methodIndex]
+        override fun bindMethodDescriptor(owner: String, name: String, prototype: String) = bindMethodShared(loader, generation, owner, name, prototype)
+        override fun bindOwner(descriptor: String) = bindOwnerShared(loader, generation, descriptor)
+    }
+
     private class CandidateCollector(
-        private val backend: FactBackend,
-        private val loader: ClassLoader,
-        private val generation: Any
+        private val backend: FactBackend, private val loader: ClassLoader, private val generation: Any
     ) {
         private fun invokes(data: NativeEngine.MethodCandidate) = backend.invokes(data)
         private fun invokesBounded(data: NativeEngine.MethodCandidate) = backend.invokesBounded(data)
         private fun members(owner: String) = backend.members(owner)
         private fun bindOwner(descriptor: String) = backend.bindOwner(descriptor)
+        private fun bindCtor(owner: String, proto: String): Constructor<*>? =
+            RuntimeMemberBinder.bindConstructorDescriptor(loader, generation, owner, proto).constructor
         private fun resolveInvoke(row: MethodCallsResult.Row): Method? =
             if (row.name == "<init>") null else backend.bindMethodDescriptor(row.owner, row.name, row.prototype)
-        private fun resolveConstructor(row: MethodCallsResult.Row): Constructor<*>? =
-            RuntimeMemberBinder.bindConstructorDescriptor(loader, generation, row.owner, row.prototype).constructor
+        private fun initInvokes(data: NativeEngine.MethodCandidate): List<Pair<String, String>> =
+            invokes(data).mapNotNull { if (it.name == "<init>") it.owner to it.prototype else null }
         private fun MethodCallsResult.Row.references(c: NativeEngine.MethodCandidate) = owner == c.owner && name == c.name && prototype == c.prototype
         private fun MethodCallsResult.Row.readsDefaultQuality() =
             owner == "Lcom/bilibili/playerbizcommon/utils/PlayerSettingHelper;" && name == "getDefaultQuality" && prototype == "()I"
+
+        private inline fun forEachConstructed(
+            data: NativeEngine.MethodCandidate, proto: String? = null, onMiss: () -> Unit = {}, action: (Constructor<*>) -> Unit
+        ) {
+            for (row in invokesBounded(data)) {
+                if (row.name != "<init>" || (proto != null && row.prototype != proto)) continue
+                bindCtor(row.owner, row.prototype)?.let(action) ?: onMiss()
+            }
+        }
 
         fun collectCandidate(query: DexAssistQuery, data: NativeEngine.MethodCandidate, bound: Method?, outcome: Outcome) {
             when {
@@ -659,18 +575,20 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
                 query == DexAssistQuery.COMMENT_REPLY_BUTTON_NATIVE -> { collectCommentReplyButton(data, outcome); return }
                 query == DexAssistQuery.PEGASUS_DIVIDER && data.owner == PEGASUS_FRAGMENT_DESCRIPTOR -> { collectPegasusDividerEdges(data, outcome); return }
                 query == DexAssistQuery.PLAYER_END_PAGE_MERGER && data.owner == END_PAGE_SERVICE_DESCRIPTOR -> { collectEndPageMergerEdges(data, outcome); return }
-                query == DexAssistQuery.SEARCH_HOME_STATE && data.owner == SEARCH_VIEW_MODEL_DESCRIPTOR -> { collectSearchStateEdges(data, outcome); return }
-                query == DexAssistQuery.SPONSOR_CONTAINER_SCOPE && data.owner == SPONSOR_CONTAINER_PROVIDER_DESCRIPTOR -> { collectSponsorContainerEdges(data, outcome); return }
+                query == DexAssistQuery.SEARCH_HOME_STATE && data.owner == SEARCH_VIEW_MODEL_DESCRIPTOR -> {
+                    forEachConstructed(data, "(Ljava/util/List;)V", onMiss = { outcome.bindFailures++ }) { outcome.classes += it.declaringClass }; return
+                }
+                query == DexAssistQuery.SPONSOR_CONTAINER_SCOPE && data.owner == SPONSOR_CONTAINER_PROVIDER_DESCRIPTOR -> {
+                    forEachConstructed(data) { if (isSponsorContainerScope(it.declaringClass)) outcome.classes += it.declaringClass }; return
+                }
                 query == DexAssistQuery.HOME_RECOMMEND_EARLY_LOAD_LISTENER -> { collectHomeEarlyLoadListener(data, outcome); return }
                 query == DexAssistQuery.SPONSOR_CONTAINER_SCOPE || query == DexAssistQuery.SEARCH_HOME_STATE -> {
-                    val owner = RuntimeMemberBinder.bindConstructor(loader, generation, data).constructor?.declaringClass
-                        ?: run { outcome.bindFailures++; return }
+                    val owner = RuntimeMemberBinder.bindConstructor(loader, generation, data).constructor?.declaringClass ?: run { outcome.bindFailures++; return }
                     if (query == DexAssistQuery.SPONSOR_CONTAINER_SCOPE && !isSponsorContainerScope(owner)) return
                     outcome.classes += owner; return
                 }
                 query == DexAssistQuery.HOME_CHROME_SEMANTICS -> {
-                    val resolved = bindOwner(data.owner) ?: run { outcome.bindFailures++; return }
-                    outcome.classes += resolved; return
+                    outcome.classes += bindOwner(data.owner) ?: run { outcome.bindFailures++; return }; return
                 }
             }
             if (!isRegularMethod(data.name)) return
@@ -683,19 +601,11 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
             }
             if (query == DexAssistQuery.STORY_QUALITY_MATCH && !collectStoryMatch(data, method, outcome)) return
             outcome.methods += method
-
-            if (query == DexAssistQuery.PLAYER_SPEED_MENU && PlayerSpeedMenuAdapter.factoryAbi(method)) {
-                relateSpeedOptionModels(method, invokes(data).filter { it.name == "<init>" }.map { it.owner to it.prototype }, outcome)
-            }
-            if (query == DexAssistQuery.STORY_QUALITY_DEFAULT && StoryQualityLocator.integerAbi(method)) {
-                collectStoryDefault(data, outcome)
-            }
-            if (query in SponsorPlayerLocator.queries) {
-                relateSponsorSeekClasses(method, invokes(data).filter { it.name == "<init>" }.map { it.owner to it.prototype }, outcome)
-            }
+            if (query == DexAssistQuery.PLAYER_SPEED_MENU && PlayerSpeedMenuAdapter.factoryAbi(method)) relateSpeedOptionModels(method, initInvokes(data), outcome)
+            if (query == DexAssistQuery.STORY_QUALITY_DEFAULT && StoryQualityLocator.integerAbi(method)) collectStoryDefault(data, outcome)
+            if (query in SponsorPlayerLocator.queries) relateSponsorSeekClasses(method, initInvokes(data), outcome)
             if (query == DexAssistQuery.HOME_TAB_RESOURCE && HomeTabResourceAdapter.verifiedBuildMethod(method)) {
-                val (casts, fields) = backend.homeTabFacts(data) ?: return
-                relateHomeTabDescriptors(method, casts, fields, outcome)
+                backend.homeTabFacts(data)?.let { (casts, fields) -> relateHomeTabDescriptors(method, casts, fields, outcome) }
             }
         }
 
@@ -704,18 +614,12 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
             return first in types && second in types
         }
 
-        fun isSponsorContainerScope(owner: Class<*>): Boolean =
+        fun isSponsorContainerScope(owner: Class<*>) =
             owner.superclass?.name == "kotlin.coroutines.jvm.internal.SuspendLambda" &&
                 declaresFields(owner, "android.content.Context", SponsorPlayerAccess.CONTAINER_CLASS)
 
-        fun isItemDecoration(constructed: Class<*>): Boolean {
-            var type: Class<*>? = constructed.superclass
-            while (type != null) {
-                if (type.name == "androidx.recyclerview.widget.RecyclerView\$ItemDecoration") return true
-                type = type.superclass
-            }
-            return false
-        }
+        fun isItemDecoration(constructed: Class<*>): Boolean =
+            generateSequence(constructed.superclass) { it.superclass }.any { it.name == "androidx.recyclerview.widget.RecyclerView\$ItemDecoration" }
 
         fun addPegasusDividerMethods(cls: Class<*>, recycler: Class<*>, state: Class<*>, outcome: Outcome) {
             KavaMemberLookup.declaredMethods(cls, makeAccessible = true) {
@@ -727,44 +631,19 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
         private fun collectDecorationConstructors(data: NativeEngine.MethodCandidate, outcome: Outcome) {
             val caller = backend.bindMethodDescriptor(data.owner, data.name, data.prototype) ?: return
             outcome.methods += caller
-            for (row in invokesBounded(data)) {
-                if (row.name != "<init>") continue
-                val constructed = resolveConstructor(row)?.declaringClass ?: continue
-                if (isItemDecoration(constructed)) outcome.relate(caller, constructed)
-            }
+            forEachConstructed(data) { if (isItemDecoration(it.declaringClass)) outcome.relate(caller, it.declaringClass) }
         }
 
         private fun collectPegasusDividerEdges(data: NativeEngine.MethodCandidate, outcome: Outcome) {
             val recycler = KavaMemberLookup.classOrNull(loader, "androidx.recyclerview.widget.RecyclerView") ?: return
             val state = KavaMemberLookup.classOrNull(loader, "androidx.recyclerview.widget.RecyclerView\$State") ?: return
-            for (row in invokesBounded(data)) {
-                if (row.name != "<init>") continue
-                val constructed = resolveConstructor(row)?.declaringClass ?: continue
-                if (isItemDecoration(constructed)) addPegasusDividerMethods(constructed, recycler, state, outcome)
-            }
+            forEachConstructed(data) { if (isItemDecoration(it.declaringClass)) addPegasusDividerMethods(it.declaringClass, recycler, state, outcome) }
         }
 
         private fun collectEndPageMergerEdges(data: NativeEngine.MethodCandidate, outcome: Outcome) {
             for (row in invokesBounded(data)) {
                 if (row.prototype != "(Ljava/util/List;Ljava/util/List;)Ljava/util/List;") continue
-                val method = resolveInvoke(row)
-                if (method == null) outcome.bindFailures++ else outcome.methods += method
-            }
-        }
-
-        private fun collectSearchStateEdges(data: NativeEngine.MethodCandidate, outcome: Outcome) {
-            for (row in invokesBounded(data)) {
-                if (row.name != "<init>" || row.prototype != "(Ljava/util/List;)V") continue
-                val constructed = resolveConstructor(row)?.declaringClass
-                if (constructed == null) outcome.bindFailures++ else outcome.classes += constructed
-            }
-        }
-
-        private fun collectSponsorContainerEdges(data: NativeEngine.MethodCandidate, outcome: Outcome) {
-            for (row in invokesBounded(data)) {
-                if (row.name != "<init>") continue
-                val constructed = resolveConstructor(row)?.declaringClass ?: continue
-                if (isSponsorContainerScope(constructed)) outcome.classes += constructed
+                resolveInvoke(row)?.let { outcome.methods += it } ?: outcome.bindFailures++
             }
         }
 
@@ -773,13 +652,11 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
             val attach = KavaMemberLookup.classOrNull(loader, "androidx.recyclerview.widget.RecyclerView\$OnChildAttachStateChangeListener")
                 ?.takeIf { it.isInterface } ?: return
             fun isListener(t: Class<*>) = t.superclass == scroll && attach.isAssignableFrom(t)
-            fun checkContCtor(ctor: Constructor<*>): Class<*>? = ctor.parameterTypes.takeIf {
+            fun checkContCtor(c: Constructor<*>) = c.parameterTypes.takeIf {
                 it.size == 3 && it[0].name == PegasusLoadMoreShape.PEGASUS_FRAGMENT && it[2].name == PegasusLoadMoreShape.CONTINUATION && isListener(it[1])
             }?.get(1)
             if (data.owner == PEGASUS_FRAGMENT_DESCRIPTOR) {
-                for (row in invokesBounded(data)) {
-                    if (row.name != "<init>") continue
-                    val ctor = resolveConstructor(row) ?: continue
+                forEachConstructed(data) { ctor ->
                     val cls = ctor.declaringClass
                     if (isListener(cls)) outcome.classes += cls
                     else if (cls.name.startsWith("${PegasusLoadMoreShape.PEGASUS_FRAGMENT}\$")) checkContCtor(ctor)?.let { outcome.classes += it }
@@ -798,32 +675,25 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
             for (peer in backend.peersByNameAndProto(data.name, data.prototype)) holders["${peer.owner}|${peer.name}|${peer.prototype}"] = peer
             for (holder in holders.values) {
                 for (row in invokesBounded(holder)) {
-                    if (!isRegularMethod(row.name)) continue
-                    val ownerName = row.owner.removePrefix("L").removeSuffix(";").replace('/', '.')
-                    if (!CommentReplyButtonAdapter.allowedOwnerName(ownerName)) continue
-                    val target = resolveInvoke(row) ?: continue
-                    if (isCommentReplyButtonTarget(target)) outcome.methods += target
+                    if (!isRegularMethod(row.name) || !CommentReplyButtonAdapter.allowedOwnerName(row.owner.descriptorToClassName())) continue
+                    resolveInvoke(row)?.takeIf(::isCommentReplyButtonTarget)?.let { outcome.methods += it }
                 }
             }
         }
 
-        fun isCommentReplyButtonTarget(target: Method): Boolean = !target.isBridge && !target.isSynthetic &&
-            target.returnType == Void.TYPE && target.parameterCount in 2..5 &&
-            target.parameterTypes[0].name == CommentReplyButtonAdapter.COMMENT_ITEM
+        fun isCommentReplyButtonTarget(target: Method) = !target.isBridge && !target.isSynthetic &&
+            target.returnType == Void.TYPE && target.parameterCount in 2..5 && target.parameterTypes[0].name == CommentReplyButtonAdapter.COMMENT_ITEM
 
         private fun collectClassic(query: DexAssistQuery, data: NativeEngine.MethodCandidate, outcome: Outcome) {
             val family = if (query == DexAssistQuery.COMMENT_CLASSIC_NATIVE)
                 CommentClassicStyleLocator.Family.NATIVE else CommentClassicStyleLocator.Family.KOTLIN
             for (callee in invokes(data)) {
-                val method = resolveInvoke(callee) ?: continue
-                if (!CommentClassicStyleLocator.verified(method, family)) continue
+                val method = resolveInvoke(callee)?.takeIf { CommentClassicStyleLocator.verified(it, family) } ?: continue
                 outcome.methods += method
                 if (family == CommentClassicStyleLocator.Family.KOTLIN && method.parameterCount == 6) {
-                    val wrapper = backend.declarationCandidate(callee.owner, callee.name, callee.prototype)
-                        ?: throw Rejected(Reason.QUERY_FAILED)
+                    val wrapper = backend.declarationCandidate(callee.owner, callee.name, callee.prototype) ?: throw Rejected(Reason.QUERY_FAILED)
                     invokes(wrapper).filter { it.owner == callee.owner }.mapNotNull(::resolveInvoke)
-                        .filter { CommentClassicStyleLocator.isDefaultDelegate(method, it) }
-                        .forEach { outcome.methods += it }
+                        .filter { CommentClassicStyleLocator.isDefaultDelegate(method, it) }.forEach { outcome.methods += it }
                 }
             }
         }
@@ -848,8 +718,7 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
                 } ?: return false
                 outcome.methods += policy; outcome.methods += resource
             }
-            outcome.relate(match, owner)
-            return true
+            outcome.relate(match, owner); return true
         }
 
         private fun collectStoryDefault(data: NativeEngine.MethodCandidate, outcome: Outcome) {
@@ -864,64 +733,48 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
             }.distinct().singleOrNull() ?: return
             outcome.methods += policy
 
-            val resourceOwner = "L" + StoryQualityLocator.MEDIA_RESOURCE.replace('.', '/') + ";"
+            val resourceOwner = "L${StoryQualityLocator.MEDIA_RESOURCE.replace('.', '/')};"
             members.mapNotNull { b ->
                 val candidate = b.method?.takeIf { it.makeAccessible() && StoryQualityLocator.resourceAbi(it) } ?: return@mapNotNull null
                 val calls = invokes(b.candidate)
                 if (calls.none { it.owner == resourceOwner && it.name == "findMaxAvailableQuality" } ||
                     calls.none { it.owner == resourceOwner && it.name == "setResolvedIndex" }) return@mapNotNull null
                 val readsInt = calls.any { inv ->
-                    inv.matchesTarget() || inv.owner == ownerDesc && members.any { reader ->
-                        inv.references(reader.candidate) && reader.method?.let(StoryQualityLocator::integerAbi) == true &&
-                            invokes(reader.candidate).any { it.matchesTarget() }
-                    }
+                    inv.matchesTarget() || (inv.owner == ownerDesc && members.any { r ->
+                        inv.references(r.candidate) && r.method?.let(StoryQualityLocator::integerAbi) == true && invokes(r.candidate).any { it.matchesTarget() }
+                    })
                 }
                 candidate.takeIf { readsInt }
             }.distinct().singleOrNull()?.let { outcome.methods += it }
         }
 
         fun relateSpeedOptionModels(method: Method, initInvokes: List<Pair<String, String>>, outcome: Outcome) {
-            val prefix = "L" + PlayerSpeedLocator.SPEED_UTILS_PKG.trimEnd('.').replace('.', '/') + "/"
+            val prefix = "L${PlayerSpeedLocator.SPEED_UTILS_PKG.trimEnd('.').replace('.', '/')}/"
             val flattened = PlayerSpeedMenuAdapter.flattenedOwner(method.declaringClass.name)
             initInvokes.asSequence()
-                .filter { (owner, proto) ->
-                    if (flattened) proto == "(FZ)V" && PlayerSpeedMenuAdapter.flattenedOwner(owner.removePrefix("L").removeSuffix(";"))
-                    else owner.startsWith(prefix)
-                }
-                .mapNotNull { (owner, proto) -> RuntimeMemberBinder.bindConstructorDescriptor(loader, generation, owner, proto).constructor?.declaringClass }
-                .distinct().filter { PlayerSpeedLocator.verifyOptionModel(it) != null }
-                .forEach { outcome.relate(method, it) }
+                .filter { (o, p) -> if (flattened) p == "(FZ)V" && PlayerSpeedMenuAdapter.flattenedOwner(o.descriptorInner()) else o.startsWith(prefix) }
+                .mapNotNull { (o, p) -> bindCtor(o, p)?.declaringClass }.distinct()
+                .filter { PlayerSpeedLocator.verifyOptionModel(it) != null }.forEach { outcome.relate(method, it) }
         }
 
         fun relateSponsorSeekClasses(method: Method, initInvokes: List<Pair<String, String>>, outcome: Outcome) {
             initInvokes.asSequence()
-                .filter { (owner, _) ->
-                    owner.startsWith("Lcom/bilibili/ship/theseus/") ||
-                        PlayerSpeedMenuAdapter.flattenedOwner(owner.removePrefix("L").removeSuffix(";"))
-                }
-                .mapNotNull { (owner, proto) -> RuntimeMemberBinder.bindConstructorDescriptor(loader, generation, owner, proto).constructor }
-                .filter { it.parameterCount in 2..5 }
+                .filter { (o, _) -> o.startsWith("Lcom/bilibili/ship/theseus/") || PlayerSpeedMenuAdapter.flattenedOwner(o.descriptorInner()) }
+                .mapNotNull { (o, p) -> bindCtor(o, p) }.filter { it.parameterCount in 2..5 }
                 .forEach { outcome.relate(method, it.declaringClass) }
         }
 
         fun relateHomeTabDescriptors(method: Method, castDescriptors: Set<String>, fieldDescriptors: Set<String>, outcome: Outcome) {
-            fun addVerified(descriptors: Set<String>): Int {
-                var added = 0
-                for (desc in descriptors) {
-                    if (!isUserDescriptor(desc)) continue
-                    val owner = bindOwner(desc) ?: continue
-                    if (HomeTabResourceAdapter.verifiedResourceClass(owner) != null) { outcome.relate(method, owner); added++ }
-                }
-                return added
+            fun addVerified(descs: Set<String>) = descs.count { d ->
+                isUserDescriptor(d) && bindOwner(d)?.takeIf { HomeTabResourceAdapter.verifiedResourceClass(it) != null }
+                    ?.also { outcome.relate(method, it) } != null
             }
             if (addVerified(castDescriptors) == 0) addVerified(fieldDescriptors)
         }
     }
 
     private class Archive(
-        private val snapshot: NativeEngine.SourceSetSnapshot,
-        private val loader: ClassLoader,
-        private val generation: Any = Any()
+        private val snapshot: NativeEngine.SourceSetSnapshot, private val loader: ClassLoader, private val generation: Any = Any()
     ) : FactBackend {
         private val snapshotInfo = snapshot.info()
         private val snapshotId = snapshotInfo.snapshotId
@@ -947,16 +800,15 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
                 )
             }
             val accepted = scanned.filter { (query, rows) ->
-                val outcome = outcomes.getValue(query)
-                if (outcome.failure != null) return@filter false
-                outcome.failure = rows.firstNotNullOfOrNull { queryResultFailure(it, snapshotId) }
-                if (outcome.failure == null) {
-                    val uniqueCount = rows.asSequence()
-                        .flatMap { r -> (0 until r.candidateCount()).asSequence().map { r.candidate(it) } }
+                val o = outcomes.getValue(query)
+                if (o.failure != null) return@filter false
+                o.failure = rows.firstNotNullOfOrNull { queryResultFailure(it, snapshotId) }
+                if (o.failure == null) {
+                    val unique = rows.asSequence().flatMap { r -> (0 until r.candidateCount()).asSequence().map { r.candidate(it) } }
                         .map { it.sourceIndex to it.methodIndex }.distinct().count()
-                    if (uniqueCount + outcome.methods.size > MAX_MATCHES) outcome.failure = Reason.TOO_MANY_MATCHES
+                    if (unique + o.methods.size > MAX_MATCHES) o.failure = Reason.TOO_MANY_MATCHES
                 }
-                outcome.failure == null
+                o.failure == null
             }
             collectAcceptedResults(accepted, bindMethodQueries(accepted, loader), collector, outcomes)
         }
@@ -975,18 +827,18 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
                 filterMethodCalls(inspected)
             }
 
-        private fun queryCallsSnapshot(data: NativeEngine.MethodCandidate, limit: Int): MethodCallsResult {
-            val inspected = snapshot.inspectMethodCalls(data.sourceIndex, data.methodIndex, limit + 1, MAX_QUERY_WORK, 0)
-            if (inspected.snapshotId != snapshotId || inspected.callerOwner != data.owner ||
-                inspected.callerName != data.name || inspected.callerPrototype != data.prototype) throw Rejected(Reason.QUERY_FAILED)
-            return inspected
-        }
+        private fun queryCallsSnapshot(data: NativeEngine.MethodCandidate, limit: Int): MethodCallsResult =
+            snapshot.inspectMethodCalls(data.sourceIndex, data.methodIndex, limit + 1, MAX_QUERY_WORK, 0).also {
+                if (it.snapshotId != snapshotId || it.callerOwner != data.owner || it.callerName != data.name || it.callerPrototype != data.prototype) {
+                    throw Rejected(Reason.QUERY_FAILED)
+                }
+            }
 
-        override fun declarationCandidate(owner: String, name: String, prototype: String): NativeEngine.MethodCandidate? {
-            val def = snapshot.queryMethods(DexMeguvizQueries.declaration(owner, name, prototype))
-            queryResultFailure(def, snapshotId)?.let { throw Rejected(it) }
-            return if (def.candidateCount() == 1) def.candidate(0) else null
-        }
+        private fun queryVerified(rule: ByteArray): NativeEngine.QueryResult =
+            snapshot.queryMethods(rule).also { queryResultFailure(it, snapshotId)?.let { r -> throw Rejected(r) } }
+
+        override fun declarationCandidate(owner: String, name: String, prototype: String): NativeEngine.MethodCandidate? =
+            queryVerified(DexMeguvizQueries.declaration(owner, name, prototype)).let { if (it.candidateCount() == 1) it.candidate(0) else null }
 
         override fun peersByNameAndProto(name: String, prototype: String): List<NativeEngine.MethodCandidate> {
             val peers = snapshot.queryMethods(DexMeguvizQueries.methodByNameAndPrototype(name, prototype))
@@ -996,236 +848,178 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
 
         override fun members(owner: String): List<BoundCandidate> = ownerMembers.getOrPut(owner) {
             if (!hasStoryPolicyAbi(bindOwner(owner))) return@getOrPut emptyList()
-            val result = snapshot.queryMethods(DexMeguvizQueries.ownerMembers(owner))
-            queryResultFailure(result, snapshotId)?.let { throw Rejected(it) }
-            DexRefHookBridge.bind(result, loader, MAX_MATCHES).candidates().map { BoundCandidate(it.candidate(), it.method()) }
+            DexRefHookBridge.bind(queryVerified(DexMeguvizQueries.ownerMembers(owner)), loader, MAX_MATCHES).candidates()
+                .map { BoundCandidate(it.candidate(), it.method()) }
         }
 
         override fun storyResourceMember(owner: String): BoundCandidate? {
-            val res = snapshot.queryMethods(DexMeguvizQueries.storyResourceForOwner(owner))
-            queryResultFailure(res, snapshotId)?.let { throw Rejected(it) }
+            val res = queryVerified(DexMeguvizQueries.storyResourceForOwner(owner))
             if (res.candidateCount() != 1) return null
             return DexRefHookBridge.bind(res, loader, MAX_MATCHES).candidates().singleOrNull()?.let { BoundCandidate(it.candidate(), it.method()) }
         }
 
-        override fun homeTabFacts(data: NativeEngine.MethodCandidate): Pair<Set<String>, Set<String>>? =
-            inspectFacts(data.sourceIndex, data.methodIndex, setOf(MethodFactsResult.Category.TYPES, MethodFactsResult.Category.FIELDS))
-                ?.let(::extractHomeTabFactSets)
+        override fun homeTabFacts(data: NativeEngine.MethodCandidate) =
+            inspectFacts(data.sourceIndex, data.methodIndex, homeTabFactCategories)?.let(::extractHomeTabFactSets)
 
         override fun bindMethodDescriptor(owner: String, name: String, prototype: String) = bindMethodShared(loader, generation, owner, name, prototype)
         override fun bindOwner(descriptor: String) = bindOwnerShared(loader, generation, descriptor)
 
         fun collectGraphPlans(plansByQuery: Map<DexAssistQuery, List<DexGraphPlan>>, outcomes: Map<DexAssistQuery, Outcome>) {
             for ((query, plans) in plansByQuery) {
-                val outcome = outcomes.getValue(query)
-                if (outcome.failure != null) continue
+                val o = outcomes.getValue(query)
                 for (plan in plans) {
-                    if (outcome.failure != null || (plan.fallbackOnly && outcome.hasCandidates())) continue
-                    try {
-                        executeGraphPlan(plan, outcome)
-                        outcome.ensureWithinCap()
-                    } catch (rejected: Rejected) {
-                        val (nextFailure, nextGraphFailure) = applyGraphRejection(outcome.failure, outcome.graphFailure, rejected.reason)
-                        outcome.failure = nextFailure; outcome.graphFailure = nextGraphFailure
-                    } catch (_: Exception) {
-                        if (outcome.graphFailure == null) outcome.graphFailure = Reason.QUERY_FAILED
-                    } catch (_: LinkageError) {
-                        if (outcome.graphFailure == null) outcome.graphFailure = Reason.QUERY_FAILED
-                    }
+                    if (o.failure != null || (plan.fallbackOnly && o.hasCandidates())) continue
+                    try { executeGraphPlan(plan, o); o.ensureWithinCap() }
+                    catch (r: Rejected) { val (f, gf) = applyGraphRejection(o.failure, o.graphFailure, r.reason); o.failure = f; o.graphFailure = gf }
+                    catch (_: Exception) { if (o.graphFailure == null) o.graphFailure = Reason.QUERY_FAILED }
+                    catch (_: LinkageError) { if (o.graphFailure == null) o.graphFailure = Reason.QUERY_FAILED }
                 }
             }
         }
 
-        private inline fun forEachGraphOwner(
-            result: AdvancedResult, outcome: Outcome, countBindFailure: Boolean = true, action: (Class<*>) -> Unit
-        ) {
-            for (i in 0 until result.rowCount()) {
-                val entity = result.row(i).entity
-                val desc = entity.typeDescriptor?.takeIf { it.isNotBlank() } ?: entity.owner
-                val cls = bindOwner(desc)
-                if (cls == null) { if (countBindFailure) outcome.bindFailures++ } else action(cls)
-            }
-        }
-
-        private fun executeGraphPlan(plan: DexGraphPlan, outcome: Outcome) {
-            when (plan) {
-                is DexGraphPlan.Entity -> {
-                    val result = entityCache.getOrPut(plan.toQueryIrJson()) { QueryExecution.execute(snapshot, plan.query) }
-                    failureForEntityResult(result)?.let { throw Rejected(it) }
-                    for (i in 0 until result.candidateCount()) {
-                        val c = result.candidate(i)
-                        when (plan.tag) {
-                            DexMeguvizGraphPlans.TAG_HOME_EARLY_LOAD -> {
-                                val cls = RuntimeMemberBinder.bindClass(loader, generation, c).declaringClass
-                                if (cls == null) outcome.bindFailures++ else outcome.classes += cls
-                            }
-                            DexMeguvizGraphPlans.TAG_THESEUS2_LONG_PRESS_LAUNCH,
-                            DexMeguvizGraphPlans.TAG_FOLLOW_UP_RECOMMEND_THESEUS2,
-                            DexMeguvizGraphPlans.TAG_FOLLOW_UP_RECOMMEND_THESEUS -> {
-                                val ctor = RuntimeMemberBinder.bindConstructorDescriptor(loader, generation, c.owner, c.prototype).constructor
-                                if (ctor == null) outcome.bindFailures++ else outcome.classes += ctor.declaringClass
-                            }
-                            else -> {
-                                val method = bindMethodDescriptor(c.owner, c.name, c.prototype)
-                                if (method == null) outcome.bindFailures++
-                                else if (plan.tag != DexMeguvizGraphPlans.TAG_LEGACY_STORY_DANMAKU_BIND ||
-                                    isLegacyStoryDanmakuBindCandidate(method, c.sourceIndex, c.referenceIndex)
-                                ) {
-                                    outcome.methods += method
-                                    if (plan.tag == DexMeguvizGraphPlans.TAG_HOME_TAB_RESOURCE && HomeTabResourceAdapter.verifiedBuildMethod(method)) {
-                                        relateHomeTabResourceTypes(method, c.sourceIndex, c.referenceIndex, outcome)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                is DexGraphPlan.MethodUses -> {
-                    val result = methodUsesCache.getOrPut(plan.toQueryIrJson()) { TypedReflectionMethodUsesExecution.execute(snapshot, plan.query) }
-                    failureForEntityResult(result)?.let { throw Rejected(it) }
-                    for (i in 0 until result.candidateCount()) {
-                        val c = result.candidate(i)
-                        val method = bindMethodDescriptor(c.owner, c.name, c.prototype) ?: run { outcome.bindFailures++; continue }
-                        when (plan.tag) {
-                            DexMeguvizGraphPlans.TAG_SPONSOR_RUN_PLAYABLE -> {
-                                outcome.methods += method
-                                collector.relateSponsorSeekClasses(method, factInitInvokes(c.sourceIndex, c.referenceIndex), outcome)
-                            }
-                            DexMeguvizGraphPlans.TAG_SPEED_FACTORY_4PARAM -> {
-                                if (!PlayerSpeedMenuAdapter.factoryAbi(method)) continue
-                                outcome.methods += method
-                                collector.relateSpeedOptionModels(method, factInitInvokes(c.sourceIndex, c.referenceIndex), outcome)
-                            }
-                            DexMeguvizGraphPlans.TAG_STORY_QUALITY_DEFAULT -> {
-                                outcome.methods += method
-                                if (StoryQualityLocator.integerAbi(method)) collector.collectStoryDefaultForDescriptor(c.owner, c.name, c.prototype, outcome)
-                            }
-                            DexMeguvizGraphPlans.TAG_HOME_TAB_RESOURCE_MODEL -> {
-                                if (HomeTabResourceAdapter.verifiedResourceClass(method.declaringClass) != null) outcome.classes += method.declaringClass
-                            }
-                            DexMeguvizGraphPlans.TAG_PAUSED_AD_COUNTDOWN_USES -> {
-                                val service = KavaMemberLookup.classOrNull(loader, PausedAdDexAdapter.PAUSED_SERVICE) ?: continue
-                                PauseCountdownAdapter.resolve(loader, method.declaringClass, service)?.entry?.let { outcome.methods += it }
-                            }
-                            else -> outcome.methods += method
-                        }
-                    }
-                }
-                is DexGraphPlan.MethodType -> {
-                    val result = methodTypeCache.getOrPut(plan.toQueryIrJson()) { MethodTypeExecution.execute(snapshot, plan.query) }
-                    failureForMethodTypeResult(result)?.let { throw Rejected(it) }
-                    for (i in 0 until result.rowCount()) {
-                        val row = result.row(i)
-                        val method = bindMethodDescriptor(row.owner, row.name, row.prototype)
-                        if (method == null) outcome.bindFailures++ else outcome.methods += method
-                    }
-                }
-                is DexGraphPlan.Graph -> {
-                    val result = graphCache.getOrPut(plan.toQueryIrJson()) {
-                        AdvancedExecution.execute(snapshot, DexMeguvizGraphPlans.scopedAdvancedGraphQuery(plan.query, snapshotSlots))
-                    }
-                    failureForAdvancedResult(result)?.let { throw Rejected(it) }
-                    when (plan.tag) {
-                        DexMeguvizGraphPlans.TAG_SPONSOR_CONTAINER_SCOPE ->
-                            forEachGraphOwner(result, outcome) { if (collector.isSponsorContainerScope(it)) outcome.classes += it }
-                        DexMeguvizGraphPlans.TAG_SPONSOR_PLAYER_WRAPPER -> {
-                            for (i in 0 until result.rowCount()) {
-                                val entity = result.row(i).entity
-                                val method = bindMethodDescriptor(entity.owner, entity.name, entity.prototype) ?: run { outcome.bindFailures++; continue }
-                                if (!collector.declaresFields(method.declaringClass, SponsorPlayerAccess.CORE_CLASS, "kotlinx.coroutines.CoroutineScope")) continue
-                                outcome.methods += method
-                                collector.relateSponsorSeekClasses(method, factInitInvokes(entity.sourceIndex, entity.referenceIndex), outcome)
-                            }
-                        }
-                        DexMeguvizGraphPlans.TAG_PEGASUS_DIVIDER -> {
-                            val recycler = KavaMemberLookup.classOrNull(loader, "androidx.recyclerview.widget.RecyclerView") ?: return
-                            val state = KavaMemberLookup.classOrNull(loader, "androidx.recyclerview.widget.RecyclerView\$State") ?: return
-                            forEachGraphOwner(result, outcome, countBindFailure = false) { cls ->
-                                if (collector.isItemDecoration(cls)) collector.addPegasusDividerMethods(cls, recycler, state, outcome)
-                            }
-                        }
-                        DexMeguvizGraphPlans.TAG_COMMENT_REPLY_BINDING -> collectCommentReplyButtonGraph(result, outcome)
-                        DexMeguvizGraphPlans.TAG_PAUSED_AD_COUNTDOWN -> {
-                            val service = KavaMemberLookup.classOrNull(loader, PausedAdDexAdapter.PAUSED_SERVICE) ?: return
-                            forEachGraphOwner(result, outcome) { PauseCountdownAdapter.resolve(loader, it, service)?.entry?.let { e -> outcome.methods += e } }
-                        }
-                        DexMeguvizGraphPlans.TAG_BRAND_SPLASH_KNTR_EXIT_CURRENT,
-                        DexMeguvizGraphPlans.TAG_AI_PLAYLIST_DIRECTOR,
-                        DexMeguvizGraphPlans.TAG_THESEUS2_LONG_PRESS_PORT ->
-                            forEachGraphOwner(result, outcome) { outcome.classes += it }
-                        DexMeguvizGraphPlans.TAG_HOME_CHROME_TOP_BACKDROP_FALLBACK -> collectChromeMethods(result, "top_backdrop", outcome)
-                        DexMeguvizGraphPlans.TAG_HOME_CHROME_TOP_RIGHT_ACTIONS_FALLBACK -> collectChromeMethods(result, "top_right_actions", outcome)
-                        DexMeguvizGraphPlans.TAG_HOME_CHROME_TOP_CONTENT_CLOSURE_FALLBACK -> collectChromeMethods(result, "top_content", outcome)
-                        DexMeguvizGraphPlans.TAG_HOME_CHROME_BOTTOM_CONTENT_CLOSURE_FALLBACK -> collectChromeMethods(result, "bottom_content", outcome)
-                        DexMeguvizGraphPlans.TAG_BRAND_SPLASH_KNTR_DRAW_FALLBACK -> forEachGraphOwner(result, outcome) { cls ->
-                            if (BrandSplashKntrAdapter.verified(loader, cls)) {
-                                KavaMemberLookup.declaredMethods(cls, makeAccessible = true) {
-                                    !Modifier.isStatic(it.modifiers) && !Modifier.isAbstract(it.modifiers) && it.name == "invoke" && it.parameterCount == 3
-                                }.forEach { outcome.methods += it }
-                            }
-                        }
-                        DexMeguvizGraphPlans.TAG_KMP_GRPC_WIRE_ENGINE -> collectKmpGrpcWireGraph(result, outcome)
-                    }
-                }
-            }
-        }
-
-        private fun collectEntityMethods(query: EntityQuery, outcome: Outcome, accept: (Method) -> Boolean) {
-            val methodResult = QueryExecution.execute(snapshot, query)
-            failureForEntityResult(methodResult)?.let { throw Rejected(it) }
-            for (j in 0 until methodResult.candidateCount()) {
-                val mc = methodResult.candidate(j)
-                val method = bindMethodDescriptor(mc.owner, mc.name, mc.prototype) ?: run { outcome.bindFailures++; continue }
-                if (accept(method)) outcome.methods += method
-            }
-        }
-
-        private fun collectKmpGrpcWireGraph(result: AdvancedResult, outcome: Outcome) {
-            val handlers = linkedSetOf<String>()
+        private inline fun forEachGraphOwner(result: AdvancedResult, outcome: Outcome, countBindFailure: Boolean = true, action: (Class<*>) -> Unit) {
             for (i in 0 until result.rowCount()) {
                 val e = result.row(i).entity
-                val desc = e.typeDescriptor?.takeIf { it.isNotBlank() } ?: e.owner
-                if (isUserDescriptor(desc)) handlers += desc
-            }
-            for (desc in handlers) {
-                collectEntityMethods(DexMeguvizGraphPlans.kmpGrpcWireMethodsForHandler(desc), outcome) { KmpGrpcWireAdapter.inspectEntry(it) != null }
+                val desc = e.typeDescriptor?.takeIf(String::isNotBlank) ?: e.owner
+                val cls = bindOwner(desc)
+                if (cls != null) action(cls) else if (countBindFailure) outcome.bindFailures++
             }
         }
 
-        private fun collectChromeMethods(result: AdvancedResult, family: String, outcome: Outcome) =
-            forEachGraphOwner(result, outcome) { cls ->
-                KavaMemberLookup.declaredMethods(cls, makeAccessible = true) {
-                    HomeChromeComposeLocator.verified(loader, family, it)
-                }.forEach { outcome.methods += it }
+        private fun executeGraphPlan(plan: DexGraphPlan, outcome: Outcome) = when (plan) {
+            is DexGraphPlan.Entity -> executeEntityPlan(plan, outcome)
+            is DexGraphPlan.MethodUses -> executeMethodUsesPlan(plan, outcome)
+            is DexGraphPlan.MethodType -> {
+                val result = methodTypeCache.getOrPut(plan.toQueryIrJson()) { MethodTypeExecution.execute(snapshot, plan.query) }
+                failureForMethodTypeResult(result)?.let { throw Rejected(it) }
+                for (i in 0 until result.rowCount()) {
+                    val r = result.row(i)
+                    bindMethodDescriptor(r.owner, r.name, r.prototype)?.let { outcome.methods += it } ?: outcome.bindFailures++
+                }
+            }
+            is DexGraphPlan.Graph -> executeAdvancedGraphPlan(plan, outcome)
+        }
+
+        private inline fun forEachEntity(result: NativeEngine.EntityResult, action: (NativeEngine.EntityCandidate) -> Unit) {
+            failureForEntityResult(result)?.let { throw Rejected(it) }
+            for (i in 0 until result.candidateCount()) action(result.candidate(i))
+        }
+
+        private fun bindEntityMethod(c: NativeEngine.EntityCandidate, outcome: Outcome): Method? =
+            bindMethodDescriptor(c.owner, c.name, c.prototype) ?: run { outcome.bindFailures++; null }
+
+        private fun executeEntityPlan(plan: DexGraphPlan.Entity, outcome: Outcome) =
+            forEachEntity(entityCache.getOrPut(plan.toQueryIrJson()) { QueryExecution.execute(snapshot, plan.query) }) { c ->
+                when (plan.tag) {
+                    DexMeguvizGraphPlans.TAG_HOME_EARLY_LOAD ->
+                        RuntimeMemberBinder.bindClass(loader, generation, c).declaringClass?.let { outcome.classes += it } ?: outcome.bindFailures++
+                    DexMeguvizGraphPlans.TAG_THESEUS2_LONG_PRESS_LAUNCH,
+                    DexMeguvizGraphPlans.TAG_FOLLOW_UP_RECOMMEND_THESEUS2,
+                    DexMeguvizGraphPlans.TAG_FOLLOW_UP_RECOMMEND_THESEUS ->
+                        RuntimeMemberBinder.bindConstructorDescriptor(loader, generation, c.owner, c.prototype).constructor?.declaringClass
+                            ?.let { outcome.classes += it } ?: outcome.bindFailures++
+                    else -> {
+                        val method = bindEntityMethod(c, outcome) ?: return@forEachEntity
+                        if (plan.tag == DexMeguvizGraphPlans.TAG_LEGACY_STORY_DANMAKU_BIND &&
+                            !isLegacyStoryDanmakuBindCandidate(method, c.sourceIndex, c.referenceIndex)) return@forEachEntity
+                        outcome.methods += method
+                        if (plan.tag == DexMeguvizGraphPlans.TAG_HOME_TAB_RESOURCE && HomeTabResourceAdapter.verifiedBuildMethod(method)) {
+                            relateHomeTabResourceTypes(method, c.sourceIndex, c.referenceIndex, outcome)
+                        }
+                    }
+                }
             }
 
-        private fun collectCommentReplyButtonGraph(result: AdvancedResult, outcome: Outcome) {
-            val verifiedBindings = linkedSetOf<String>()
-            forEachGraphOwner(result, outcome, countBindFailure = false) { cls ->
-                if (CommentReplyButtonAdapter.bindingShape(cls) != null) verifiedBindings += "L${cls.name.replace('.', '/')};"
+        private fun executeMethodUsesPlan(plan: DexGraphPlan.MethodUses, outcome: Outcome) =
+            forEachEntity(methodUsesCache.getOrPut(plan.toQueryIrJson()) { TypedReflectionMethodUsesExecution.execute(snapshot, plan.query) }) { c ->
+                val method = bindEntityMethod(c, outcome) ?: return@forEachEntity
+                when (plan.tag) {
+                    DexMeguvizGraphPlans.TAG_SPONSOR_RUN_PLAYABLE -> {
+                        outcome.methods += method; collector.relateSponsorSeekClasses(method, factInitInvokes(c.sourceIndex, c.referenceIndex), outcome)
+                    }
+                    DexMeguvizGraphPlans.TAG_SPEED_FACTORY_4PARAM -> if (PlayerSpeedMenuAdapter.factoryAbi(method)) {
+                        outcome.methods += method; collector.relateSpeedOptionModels(method, factInitInvokes(c.sourceIndex, c.referenceIndex), outcome)
+                    }
+                    DexMeguvizGraphPlans.TAG_STORY_QUALITY_DEFAULT -> {
+                        outcome.methods += method
+                        if (StoryQualityLocator.integerAbi(method)) collector.collectStoryDefaultForDescriptor(c.owner, c.name, c.prototype, outcome)
+                    }
+                    DexMeguvizGraphPlans.TAG_HOME_TAB_RESOURCE_MODEL ->
+                        if (HomeTabResourceAdapter.verifiedResourceClass(method.declaringClass) != null) outcome.classes += method.declaringClass
+                    DexMeguvizGraphPlans.TAG_PAUSED_AD_COUNTDOWN_USES ->
+                        KavaMemberLookup.classOrNull(loader, PausedAdDexAdapter.PAUSED_SERVICE)
+                            ?.let { PauseCountdownAdapter.resolve(loader, method.declaringClass, it)?.entry }?.let { outcome.methods += it }
+                    else -> outcome.methods += method
+                }
             }
-            for (desc in verifiedBindings) {
-                collectEntityMethods(DexMeguvizGraphPlans.commentReplyMethodsForBinding(desc), outcome) { m ->
-                    collector.isCommentReplyButtonTarget(m) && CommentReplyButtonAdapter.allowedOwnerName(m.declaringClass.name)
+
+        private fun executeAdvancedGraphPlan(plan: DexGraphPlan.Graph, outcome: Outcome) {
+            val result = graphCache.getOrPut(plan.toQueryIrJson()) {
+                AdvancedExecution.execute(snapshot, DexMeguvizGraphPlans.scopedAdvancedGraphQuery(plan.query, snapshotSlots))
+            }
+            failureForAdvancedResult(result)?.let { throw Rejected(it) }
+            chromeFallbackFamilies[plan.tag]?.let { family ->
+                forEachGraphOwner(result, outcome) { cls ->
+                    KavaMemberLookup.declaredMethods(cls, makeAccessible = true) { HomeChromeComposeLocator.verified(loader, family, it) }
+                        .forEach { outcome.methods += it }
+                }
+                return
+            }
+            when (plan.tag) {
+                DexMeguvizGraphPlans.TAG_SPONSOR_CONTAINER_SCOPE ->
+                    forEachGraphOwner(result, outcome) { if (collector.isSponsorContainerScope(it)) outcome.classes += it }
+                DexMeguvizGraphPlans.TAG_SPONSOR_PLAYER_WRAPPER -> for (i in 0 until result.rowCount()) {
+                    val e = result.row(i).entity
+                    val m = bindMethodDescriptor(e.owner, e.name, e.prototype) ?: run { outcome.bindFailures++; continue }
+                    if (!collector.declaresFields(m.declaringClass, SponsorPlayerAccess.CORE_CLASS, "kotlinx.coroutines.CoroutineScope")) continue
+                    outcome.methods += m; collector.relateSponsorSeekClasses(m, factInitInvokes(e.sourceIndex, e.referenceIndex), outcome)
+                }
+                DexMeguvizGraphPlans.TAG_PEGASUS_DIVIDER -> {
+                    val recycler = KavaMemberLookup.classOrNull(loader, "androidx.recyclerview.widget.RecyclerView") ?: return
+                    val state = KavaMemberLookup.classOrNull(loader, "androidx.recyclerview.widget.RecyclerView\$State") ?: return
+                    forEachGraphOwner(result, outcome, countBindFailure = false) { if (collector.isItemDecoration(it)) collector.addPegasusDividerMethods(it, recycler, state, outcome) }
+                }
+                DexMeguvizGraphPlans.TAG_COMMENT_REPLY_BINDING -> {
+                    val verifiedBindings = linkedSetOf<String>()
+                    forEachGraphOwner(result, outcome, countBindFailure = false) { if (CommentReplyButtonAdapter.bindingShape(it) != null) verifiedBindings += "L${it.name.replace('.', '/')};" }
+                    for (desc in verifiedBindings) collectEntityMethods(DexMeguvizGraphPlans.commentReplyMethodsForBinding(desc), outcome) { m ->
+                        collector.isCommentReplyButtonTarget(m) && CommentReplyButtonAdapter.allowedOwnerName(m.declaringClass.name)
+                    }
+                }
+                DexMeguvizGraphPlans.TAG_PAUSED_AD_COUNTDOWN -> {
+                    val svc = KavaMemberLookup.classOrNull(loader, PausedAdDexAdapter.PAUSED_SERVICE) ?: return
+                    forEachGraphOwner(result, outcome) { PauseCountdownAdapter.resolve(loader, it, svc)?.entry?.let { e -> outcome.methods += e } }
+                }
+                DexMeguvizGraphPlans.TAG_BRAND_SPLASH_KNTR_EXIT_CURRENT, DexMeguvizGraphPlans.TAG_AI_PLAYLIST_DIRECTOR,
+                DexMeguvizGraphPlans.TAG_THESEUS2_LONG_PRESS_PORT -> forEachGraphOwner(result, outcome) { outcome.classes += it }
+                DexMeguvizGraphPlans.TAG_BRAND_SPLASH_KNTR_DRAW_FALLBACK -> forEachGraphOwner(result, outcome) { cls ->
+                    if (BrandSplashKntrAdapter.verified(loader, cls)) KavaMemberLookup.declaredMethods(cls, makeAccessible = true) {
+                        !Modifier.isStatic(it.modifiers) && !Modifier.isAbstract(it.modifiers) && it.name == "invoke" && it.parameterCount == 3
+                    }.forEach { outcome.methods += it }
+                }
+                DexMeguvizGraphPlans.TAG_KMP_GRPC_WIRE_ENGINE -> {
+                    val handlers = (0 until result.rowCount()).mapNotNullTo(linkedSetOf()) { i ->
+                        val e = result.row(i).entity; (e.typeDescriptor?.takeIf(String::isNotBlank) ?: e.owner).takeIf(::isUserDescriptor)
+                    }
+                    for (desc in handlers) collectEntityMethods(DexMeguvizGraphPlans.kmpGrpcWireMethodsForHandler(desc), outcome) { KmpGrpcWireAdapter.inspectEntry(it) != null }
                 }
             }
         }
 
-        private fun failureForEntityResult(r: NativeEngine.EntityResult) = DexGraphResultPolicy.failureForEntity(
-            snapshotId, r.snapshotId, r.executionStatus, r.reason, r.unknownRows, r.visitedRows, r.totalRows, r.candidateCount()
-        )
-        private fun failureForAdvancedResult(r: AdvancedResult) = DexGraphResultPolicy.failureForGraph(
-            snapshotId, r.snapshotId, r.executionStatus, r.reason, r.unknownRows, r.rowCount()
-        )
-        private fun failureForMethodTypeResult(r: MethodTypeResult) = DexGraphResultPolicy.failureForMethodType(
-            snapshotId, r.snapshotId, r.executionStatus, r.reason, r.unknownRows, r.visitedMethods, r.totalMethods, r.rowCount()
-        )
+        private fun collectEntityMethods(query: EntityQuery, outcome: Outcome, accept: (Method) -> Boolean) =
+            forEachEntity(QueryExecution.execute(snapshot, query)) { mc -> bindEntityMethod(mc, outcome)?.takeIf(accept)?.let { outcome.methods += it } }
+
+        private fun failureForEntityResult(r: NativeEngine.EntityResult) =
+            DexGraphResultPolicy.failureForEntity(snapshotId, r.snapshotId, r.executionStatus, r.reason, r.unknownRows, r.visitedRows, r.totalRows, r.candidateCount())
+        private fun failureForAdvancedResult(r: AdvancedResult) =
+            DexGraphResultPolicy.failureForGraph(snapshotId, r.snapshotId, r.executionStatus, r.reason, r.unknownRows, r.rowCount())
+        private fun failureForMethodTypeResult(r: MethodTypeResult) =
+            DexGraphResultPolicy.failureForMethodType(snapshotId, r.snapshotId, r.executionStatus, r.reason, r.unknownRows, r.visitedMethods, r.totalMethods, r.rowCount())
 
         private fun inspectFacts(sourceIndex: Int, methodRef: Long, categories: Set<MethodFactsResult.Category>): MethodFactsResult? {
             if (methodRef < 0L) return null
             val request = MethodFactsRequest(categories, MAX_EDGE_INVOKES + 1, MAX_QUERY_WORK, 0L)
-            val mask = categories.fold(0) { acc, c -> acc or c.mask }
-            return methodFacts.getOrPut(Triple(sourceIndex, methodRef, mask)) {
+            return methodFacts.getOrPut(Triple(sourceIndex, methodRef, categories.fold(0) { acc, c -> acc or c.mask })) {
                 MethodFactsExecution.inspect(snapshot, sourceIndex, methodRef, request).also {
                     if (it.snapshotId != snapshotId || it.methodRef != methodRef) throw Rejected(Reason.QUERY_FAILED)
                 }
@@ -1236,34 +1030,30 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
             val r = inspectFacts(sourceIndex, methodRef, setOf(MethodFactsResult.Category.INVOKES)) ?: return emptyList()
             if (r.availability(MethodFactsResult.Category.INVOKES) != MethodFactsResult.Availability.CHECKED) return emptyList()
             if (r.invokeCount() > MAX_EDGE_INVOKES) throw Rejected(Reason.TOO_MANY_MATCHES)
-            return (0 until r.invokeCount()).map(r::invoke)
-                .filter { it.targetDomain == METHOD_REFERENCE && it.name == "<init>" }
-                .map { it.owner to it.prototype }
+            return (0 until r.invokeCount()).map(r::invoke).filter { it.targetDomain == METHOD_REFERENCE && it.name == "<init>" }.map { it.owner to it.prototype }
         }
 
         private fun relateHomeTabResourceTypes(method: Method, sourceIndex: Int, methodRef: Long, outcome: Outcome) {
-            val facts = inspectFacts(sourceIndex, methodRef, setOf(MethodFactsResult.Category.TYPES, MethodFactsResult.Category.FIELDS)) ?: return
-            val (casts, fields) = extractHomeTabFactSets(facts)
-            collector.relateHomeTabDescriptors(method, casts, fields, outcome)
+            inspectFacts(sourceIndex, methodRef, homeTabFactCategories)?.let {
+                val (casts, fields) = extractHomeTabFactSets(it); collector.relateHomeTabDescriptors(method, casts, fields, outcome)
+            }
         }
 
         private fun isLegacyStoryDanmakuBindCandidate(method: Method, sourceIndex: Int, methodRef: Long): Boolean {
             val player = LegacyStoryDanmakuAccess.resolvePlayerType(method.declaringClass, ImageView::class.java) ?: return false
             if (!LegacyStoryDanmakuAccess.matchesBindCandidate(method, player)) return false
             val facts = inspectFacts(sourceIndex, methodRef, setOf(MethodFactsResult.Category.FIELDS, MethodFactsResult.Category.INVOKES)) ?: return false
-            val hasField = facts.availability(MethodFactsResult.Category.FIELDS) == MethodFactsResult.Availability.CHECKED &&
-                (0 until facts.fieldCount()).any { facts.field(it).name == "mDanmakuToggle" }
-            if (hasField) return true
-            return facts.availability(MethodFactsResult.Category.INVOKES) == MethodFactsResult.Availability.CHECKED &&
-                (0 until facts.invokeCount()).any { facts.invoke(it).name.let { n -> n == "getMDanmakuToggle" || n == "setMDanmakuToggle" } }
+            return (facts.availability(MethodFactsResult.Category.FIELDS) == MethodFactsResult.Availability.CHECKED &&
+                (0 until facts.fieldCount()).any { facts.field(it).name == "mDanmakuToggle" }) ||
+                (facts.availability(MethodFactsResult.Category.INVOKES) == MethodFactsResult.Availability.CHECKED &&
+                    (0 until facts.invokeCount()).any { facts.invoke(it).name.let { n -> n == "getMDanmakuToggle" || n == "setMDanmakuToggle" } })
         }
     }
 
     /** 单趟解析经过校验的插件 [DexQuerySpec]，强制唯一命中语义。 */
     @JvmOverloads
     fun resolvePluginDexQueries(
-        apkPaths: List<File>,
-        queries: List<DexQuerySpec>,
+        apkPaths: List<File>, queries: List<DexQuerySpec>,
         classLoader: ClassLoader = DexMeguvizAssistEngine::class.java.classLoader ?: ClassLoader.getSystemClassLoader()
     ): Map<String, Method?> {
         if (queries.isEmpty()) return emptyMap()
@@ -1275,14 +1065,13 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
             results[spec.queryId] = null
             if (validSpecs.size < DexQuerySpec.MAX_TOTAL_PLUGIN_QUERIES && spec.validate().isEmpty() && spec.uniqueOnly) validSpecs += spec
         }
-        if (validSpecs.isEmpty()) return results
         val resolvedPaths = apkPaths.asSequence().filter { it.isFile && it.canRead() }.map(File::getAbsolutePath).distinct().take(MAX_CODE_ARCHIVES).toList()
-        if (resolvedPaths.isEmpty() || !ensureNativeLoaded()) return results
+        if (validSpecs.isEmpty() || resolvedPaths.isEmpty() || !ensureNativeLoaded()) return results
         val ruleEntries = validSpecs.flatMap { spec -> buildPluginDexQueryPayloads(spec).map { spec to it } }
         if (ruleEntries.isEmpty()) return results
 
         val uniqueCandidates = LinkedHashMap<String, MutableMap<Pair<Int, Long>, NativeEngine.MethodCandidate>>()
-        val ambiguousQueries = HashSet<String>()
+        val ambiguous = HashSet<String>()
         val completed = runCatching {
             withArchiveSnapshot(resolvedPaths) { snapshot ->
                 val snapshotId = snapshot.info().snapshotId
@@ -1291,16 +1080,14 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
                     executeBatchBisect(snapshot, chunk.map { it.second }, { i, r -> batchResults[i] = r }, {})
                     for (i in chunk.indices) {
                         val qid = chunk[i].first.queryId
-                        if (qid in ambiguousQueries) continue
+                        if (qid in ambiguous) continue
                         val qr = batchResults[i]
-                        if (qr == null || queryResultFailure(qr, snapshotId) != null || qr.candidateCount() > 1) {
-                            ambiguousQueries += qid; continue
-                        }
+                        if (qr == null || queryResultFailure(qr, snapshotId) != null || qr.candidateCount() > 1) { ambiguous += qid; continue }
                         if (qr.candidateCount() == 1) {
                             val c = qr.candidate(0)
                             val bucket = uniqueCandidates.getOrPut(qid) { linkedMapOf() }
                             bucket[c.sourceIndex to c.methodIndex] = c
-                            if (bucket.size > 1) ambiguousQueries += qid
+                            if (bucket.size > 1) ambiguous += qid
                         }
                     }
                 }
@@ -1310,12 +1097,12 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
         if (!completed) return results
 
         val generation = Any()
-        for ((queryId, bucket) in uniqueCandidates) {
-            if (queryId in ambiguousQueries || bucket.size != 1) continue
+        for ((qid, bucket) in uniqueCandidates) {
+            if (qid in ambiguous || bucket.size != 1) continue
             val c = bucket.values.single()
             if (!isRegularMethod(c.name)) continue
             val bound = runCatching { RuntimeMethodBinder.bind(classLoader, generation, c) }.getOrNull() ?: continue
-            if (bound.status == RuntimeMethodBinder.Status.BOUND) results[queryId] = bound.method?.takeIf { it.makeAccessible() }
+            if (bound.status == RuntimeMethodBinder.Status.BOUND) results[qid] = bound.method?.takeIf { it.makeAccessible() }
         }
         return results
     }
@@ -1326,13 +1113,11 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
             val where = JSONObject()
             pkgPrefix?.let { where.put("owner", JSONObject().put("op", "prefix").put("value", it)) }
             spec.methodName?.takeIf(String::isNotBlank)?.let { where.put("name", it) }
-            spec.returnType?.takeIf(String::isNotBlank)?.let { where.put("return_type", toPluginDexDescriptor(it)) }
-            spec.parameterTypes?.let { where.put("parameters", JSONArray(it.map(::toPluginDexDescriptor))) }
-            spec.requiredStrings.filter(String::isNotEmpty).takeIf { it.isNotEmpty() }?.let {
-                where.put("using_strings", JSONObject().put("all", JSONArray(it)))
-            }
-            val invokesArray = JSONArray().apply { spec.invokedMethods.mapNotNull(::parsePluginInvokeSpec).forEach(::put) }
-            if (invokesArray.length() > 0) where.put("invokes", JSONObject().put("all", invokesArray))
+            spec.returnType?.takeIf(String::isNotBlank)?.let { where.put("return_type", dexType(it)) }
+            spec.parameterTypes?.let { where.put("parameters", JSONArray(it.map(::dexType))) }
+            spec.requiredStrings.filter(String::isNotEmpty).takeIf { it.isNotEmpty() }?.let { where.put("using_strings", JSONObject().put("all", JSONArray(it))) }
+            val invokesArr = JSONArray().apply { spec.invokedMethods.mapNotNull(::parsePluginInvokeSpec).forEach(::put) }
+            if (invokesArr.length() > 0) where.put("invokes", JSONObject().put("all", invokesArr))
             JSONObject().put("schema_version", 1).put("relation", "method_defs").put("where", where)
                 .put("intent", "enumerate").put("max_results", 2).toString().toByteArray(Charsets.UTF_8)
         }
@@ -1340,34 +1125,21 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
 
     private fun parsePluginInvokeSpec(raw: String): JSONObject? {
         val trimmed = raw.trim().ifEmpty { return null }
-        val arrowIdx = trimmed.indexOf("->")
-        val hashIdx = trimmed.indexOf('#')
+        val arrowIdx = trimmed.indexOf("->"); val hashIdx = trimmed.indexOf('#')
         val (ownerPart, memberPart) = when {
             arrowIdx >= 0 -> trimmed.substring(0, arrowIdx).trim().ifEmpty { null } to trimmed.substring(arrowIdx + 2).trim()
             hashIdx >= 0 -> trimmed.substring(0, hashIdx).trim().ifEmpty { null } to trimmed.substring(hashIdx + 1).trim()
             else -> null to trimmed
         }
         val obj = JSONObject()
-        ownerPart?.let { obj.put("owner", toPluginDexDescriptor(it)) }
+        ownerPart?.let { obj.put("owner", dexType(it)) }
         val parenIdx = memberPart.indexOf('(')
         if (parenIdx >= 0) {
             memberPart.substring(0, parenIdx).trim().takeIf(String::isNotEmpty)?.let { obj.put("name", it) }
             val closeIdx = memberPart.indexOf(')', parenIdx + 1)
-            if (closeIdx > parenIdx) {
-                memberPart.substring(closeIdx + 1).trim().takeIf(String::isNotEmpty)?.let { obj.put("return_type", toPluginDexDescriptor(it)) }
-            }
+            if (closeIdx > parenIdx) memberPart.substring(closeIdx + 1).trim().takeIf(String::isNotEmpty)?.let { obj.put("return_type", dexType(it)) }
         } else if (memberPart.isNotEmpty()) obj.put("name", memberPart)
         return obj.takeIf { it.length() > 0 }
-    }
-
-    private fun toPluginDexDescriptor(type: String): String {
-        val trimmed = type.trim()
-        if (trimmed.endsWith("[]")) return "[" + toPluginDexDescriptor(trimmed.removeSuffix("[]"))
-        return when (trimmed) {
-            "void", "V" -> "V"; "boolean", "Z" -> "Z"; "byte", "B" -> "B"; "short", "S" -> "S"; "char", "C" -> "C"
-            "int", "I" -> "I"; "long", "J" -> "J"; "float", "F" -> "F"; "double", "D" -> "D"
-            else -> if ((trimmed.startsWith("L") && trimmed.endsWith(";")) || trimmed.startsWith("[")) trimmed else "L${trimmed.replace('.', '/')};"
-        }
     }
 
     internal fun applyGraphRejection(currentFailure: Reason?, currentGraphFailure: Reason?, rejectedReason: Reason): Pair<Reason?, Reason?> =
@@ -1377,8 +1149,7 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
     internal fun selectTier2Plans(plans: List<DexGraphPlan>, tier1Failure: Reason?, hasCandidates: Boolean, isCrossDex: Boolean): List<DexGraphPlan> = when {
         tier1Failure == Reason.TOO_MANY_MATCHES -> plans.filter { it.fallbackOnly }
         tier1Failure != null -> emptyList()
-        isCrossDex -> plans
-        plans.any { !it.fallbackOnly || !hasCandidates } -> plans
+        isCrossDex || plans.any { !it.fallbackOnly || !hasCandidates } -> plans
         else -> emptyList()
     }
 
@@ -1394,34 +1165,24 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
     }
 
     private fun restoreUnrescuedTooManyMatches(queries: Set<DexAssistQuery>, outcomes: Map<DexAssistQuery, Outcome>) {
-        for (query in queries) {
-            val o = outcomes.getValue(query)
-            o.failure = resolveTooManyMatchesFallbackFailure(o.hasCandidates(), o.failure, o.graphFailure)
-        }
+        for (q in queries) outcomes.getValue(q).let { it.failure = resolveTooManyMatchesFallbackFailure(it.hasCandidates(), it.failure, it.graphFailure) }
     }
 
     private fun markDeferredTier2AsRetryable(
         queries: Set<DexAssistQuery>, hasRules: (DexAssistQuery) -> Boolean, hasGraphPlans: (DexAssistQuery) -> Boolean,
         crossDexQueries: Set<DexAssistQuery>, outcomes: Map<DexAssistQuery, Outcome>
     ) {
-        for (query in queries) {
-            val o = outcomes.getValue(query)
-            o.failure = resolveDeferredTier2Failure(
-                hasRules(query), hasGraphPlans(query), query in crossDexQueries, o.hasCandidates(), o.failure ?: o.graphFailure
-            ) ?: o.failure
+        for (q in queries) outcomes.getValue(q).let { o ->
+            o.failure = resolveDeferredTier2Failure(hasRules(q), hasGraphPlans(q), q in crossDexQueries, o.hasCandidates(), o.failure ?: o.graphFailure) ?: o.failure
         }
     }
 
     private fun ensureNativeLoaded(): Boolean {
-        if (nativeState == NativeState.NOT_TRIED) {
-            synchronized(this) {
-                if (nativeState == NativeState.NOT_TRIED) {
-                    nativeState = try {
-                        ModuleNativeLoader.load(NATIVE_LIBRARY_NAME)
-                        if (NativeEngine.abiVersion() == 1) NativeState.AVAILABLE else NativeState.UNAVAILABLE
-                    } catch (_: Throwable) { NativeState.UNAVAILABLE }
-                }
-            }
+        if (nativeState == NativeState.NOT_TRIED) synchronized(this) {
+            if (nativeState == NativeState.NOT_TRIED) nativeState = try {
+                ModuleNativeLoader.load(NATIVE_LIBRARY_NAME)
+                if (NativeEngine.abiVersion() == 1) NativeState.AVAILABLE else NativeState.UNAVAILABLE
+            } catch (_: Throwable) { NativeState.UNAVAILABLE }
         }
         return nativeState == NativeState.AVAILABLE
     }
