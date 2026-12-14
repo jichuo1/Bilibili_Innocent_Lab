@@ -11,9 +11,14 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.Outline
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import io.github.jichuo1.meguviz.drawable.android.RecipeDrawable
+import io.github.jichuo1.meguviz.drawable.model.DrawingRecipe
+import io.github.jichuo1.meguviz.drawable.model.FillSpec
+import io.github.jichuo1.meguviz.drawable.model.Length
+import io.github.jichuo1.meguviz.drawable.model.ShapeSpec
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -1021,18 +1026,24 @@ class SettingsBackupActivity : SkinnedActivity(),
         )
     }
 
-    private fun rounded(color: Int, radiusDp: Float): GradientDrawable = GradientDrawable().apply {
-        cornerRadius = dp(radiusDp)
-        setColor(color)
-    }
+    private fun rounded(color: Int, radiusDp: Float): RecipeDrawable = RecipeDrawable(
+        DrawingRecipe.of(ShapeSpec.roundRect(Length.dp(radiusDp)), FillSpec.solid(color)),
+        resources.displayMetrics.density
+    )
 
     private fun ripple(color: Int, radiusDp: Float): RippleDrawable {
+        val radiusPx = dp(radiusDp)
         val mask = rounded(0xFFFFFFFF.toInt(), radiusDp)
-        return RippleDrawable(
+        return object : RippleDrawable(
             ColorStateList.valueOf(ColorUtils.setAlphaComponent(monetColors.primary, 0x33)),
             rounded(color, radiusDp),
             mask
-        )
+        ) {
+            override fun getOutline(outline: Outline) {
+                if (bounds.isEmpty) outline.setEmpty()
+                else outline.setRoundRect(bounds, radiusPx)
+            }
+        }
     }
 
     private fun <T : View> T.withTopMargin(marginDp: Int): T = apply {

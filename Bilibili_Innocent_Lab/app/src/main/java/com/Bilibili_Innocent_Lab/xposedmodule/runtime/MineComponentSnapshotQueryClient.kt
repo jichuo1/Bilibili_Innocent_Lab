@@ -1,12 +1,11 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.runtime
 
 import android.content.Context
-import android.os.Handler
-import android.os.Looper
 import com.Bilibili_Innocent_Lab.xposedmodule.BuildConfig
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.MineComponentSnapshot
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.MineComponentSnapshotCodec
 import io.github.jichuo1.meguviz.android.extensions.versionCodeCompat
+import io.github.jichuo1.meguviz.android.runtime.platform.MainThreadDispatcher
 
 /** 有界实时查询；Binder 与广播共享校验。持久化历史不参与在线判定。 */
 internal object MineComponentSnapshotQueryClient {
@@ -17,6 +16,7 @@ internal object MineComponentSnapshotQueryClient {
         val failure: ReceiptQueryFailure = ReceiptQueryFailure.NONE
     )
     private val validationExecutor = HostReceiptWire.executor("bil-scan-validate")
+    private val main by lazy { MainThreadDispatcher() }
 
     /**
      * @param wakeHost 取不到时是否允许把宿主主进程拉起来再试一次。
@@ -31,7 +31,6 @@ internal object MineComponentSnapshotQueryClient {
         callback: (Result) -> Unit
     ) {
         val app = context.applicationContext ?: context
-        val main = Handler(Looper.getMainLooper())
         fun deliver(result: Result) {
             ReceiptQueryLog.failure("scan", result.failure)
             main.post { callback(result) }

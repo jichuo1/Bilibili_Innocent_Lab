@@ -4,6 +4,8 @@ import com.Bilibili_Innocent_Lab.xposedmodule.R
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.CloudKeyFreezeRules
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.CloudKeyScan
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.MineComponentScanEntry
+import com.lumen.coacervation.engine.motion.morph.ContainerMorphCoordinateMapper
+import com.lumen.coacervation.engine.motion.morph.ContainerMorphOrigin
 import org.junit.Assert.*
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -362,7 +364,7 @@ private class DiagnosticsTransitionMotionCases {
         )
 
         val mapped = requireNotNull(
-            DiagnosticsTransitionCoordinateMapper.map(
+            ContainerMorphCoordinateMapper.map(
                 origin = origin,
                 destinationWindowWidth = 1080,
                 destinationWindowHeight = 2160,
@@ -385,7 +387,7 @@ private class DiagnosticsTransitionMotionCases {
         )
 
         val mapped = requireNotNull(
-            DiagnosticsTransitionCoordinateMapper.map(
+            ContainerMorphCoordinateMapper.map(
                 origin = origin,
                 destinationWindowWidth = 1080,
                 destinationWindowHeight = 2160,
@@ -420,7 +422,7 @@ private class DiagnosticsTransitionMotionCases {
         localEntry: SettingsBackupMotionRect,
         localTitle: SettingsBackupMotionRect,
         sourceWindowTopOnScreen: Float
-    ): DiagnosticsTransitionOrigin = DiagnosticsTransitionOrigin(
+    ): ContainerMorphOrigin = ContainerMorphOrigin(
         entryBoundsOnScreen = entryBounds.offsetBy(dy = sourceWindowTopOnScreen),
         titleBoundsOnScreen = entryTitle.offsetBy(dy = sourceWindowTopOnScreen),
         entryBoundsInSourceWindow = localEntry,

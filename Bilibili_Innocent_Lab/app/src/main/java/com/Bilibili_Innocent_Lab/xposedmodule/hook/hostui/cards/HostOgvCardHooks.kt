@@ -364,9 +364,9 @@ internal object HostOgvCardHooks {
             fun resolve(loader: ClassLoader, material: HostCardMaterial, onApplied: () -> Unit, onError: (Throwable) -> Unit): Api? = runCatching {
                 fun type(name: String) = requireNotNull(KavaMemberLookup.classOrNull(loader, name))
                 fun method(ownerName: String, base: String, result: Class<*>, vararg params: Class<*>) =
-                    type(ownerName).declaredMethods.single {
+                    KavaMemberLookup.declaredMethods(type(ownerName)) {
                         matchesComposeName(it.name, base) && it.returnType == result && it.parameterTypes.contentEquals(params)
-                    }
+                    }.single()
                 val modifier = type("androidx.compose.ui.Modifier")
                 val shape = type("androidx.compose.ui.graphics.Shape")
                 val rounded = KavaMemberLookup.classOrNull(loader, "androidx.compose.foundation.shape.RoundedCornerShape")
@@ -378,11 +378,13 @@ internal object HostOgvCardHooks {
                 val long = Long::class.javaPrimitiveType!!
                 val bool = Boolean::class.javaPrimitiveType!!
                 val empty = requireNotNull(requireNotNull(KavaMemberLookup.fieldOrNull(modifier, "Companion")).get(null))
-                val roundedShapeFactory = type("androidx.compose.foundation.shape.RoundedCornerShapeKt").declaredMethods.single {
+                val roundedShapeFactory = KavaMemberLookup.declaredMethods(
+                    type("androidx.compose.foundation.shape.RoundedCornerShapeKt")
+                ) {
                     matchesComposeName(it.name, "RoundedCornerShape") &&
                         (it.returnType == rounded || it.returnType == shape) &&
                         it.parameterTypes.contentEquals(arrayOf(float))
-                }
+                }.single()
                 val composerType = KavaMemberLookup.classOrNull(loader, "androidx.compose.runtime.Composer")
                 val compositeKeyHash = composerType?.let {
                     KavaMemberLookup.methodOrNull(it, "getCurrentCompositeKeyHash")

@@ -2,8 +2,7 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.os.Handler
-import android.os.Looper
+import io.github.jichuo1.meguviz.android.runtime.platform.MainThreadDispatcher
 import java.lang.ref.WeakReference
 import java.lang.reflect.Method
 import java.util.WeakHashMap
@@ -34,7 +33,7 @@ internal class BrandSplashImageCache(
     private val photo = AtomicReference<Photo?>()
     private val desiredSignature = AtomicReference("")
     private val scopes = ArrayList<Scope>()
-    private val main = Handler(Looper.getMainLooper())
+    private val main by lazy { MainThreadDispatcher() }
     private val lock = Any()
     private var pending: ScheduledFuture<*>? = null
     private var requestToken = 0L

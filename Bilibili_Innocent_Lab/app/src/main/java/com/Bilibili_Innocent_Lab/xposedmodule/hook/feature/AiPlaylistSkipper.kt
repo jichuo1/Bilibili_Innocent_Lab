@@ -1,12 +1,11 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
 
-import android.os.Handler
-import android.os.Looper
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.AiPlaylistDirectorAdapter
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.classOf
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isStatic
+import io.github.jichuo1.meguviz.android.runtime.platform.MainThreadDispatcher
 import java.lang.ref.WeakReference
 import java.lang.reflect.Field
 import java.lang.reflect.Method
@@ -60,6 +59,7 @@ internal class AiPlaylistSkipper private constructor(
 
     /** 每个描述器类的 `attr` / `id` 下标；按类缓存，只在首次构造时读一次属性表。 */
     private val slots = java.util.concurrent.ConcurrentHashMap<Class<*>, IntArray>()
+    private val mainDispatcher by lazy { MainThreadDispatcher() }
 
     fun onDirectorCreated(instance: Any) {
         director = WeakReference(instance)
@@ -89,7 +89,7 @@ internal class AiPlaylistSkipper private constructor(
         if (hasNext.invoke(target, false) as? Boolean != true) return false
         // 连播的调度协程跑在主线程作用域上；从 Moss 回调线程直接调也会被 launch 派发，
         // 但统一 post 到主线程，避免在响应交付之前就切走当前条目。
-        Handler(Looper.getMainLooper()).post(HostThreadGuard.runnable("ai_declared.playlist_next") {
+        mainDispatcher.post(HostThreadGuard.runnable("ai_declared.playlist_next") {
             activeDirector()?.let { switchToNext.invoke(it, false) }
         })
         return true
@@ -154,7 +154,7 @@ internal class AiPlaylistSkipper private constructor(
         internal fun resolveDirector(loader: ClassLoader, directorClassName: String): AiPlaylistSkipper? = runCatching {
             fun cls(name: String) = KavaMemberLookup.classOrNull(loader, name)
             val director = cls(directorClassName)?.takeIf {
-                !it.isInterface && !Modifier.isAbstract(it.modifiers) && it.declaredConstructors.isNotEmpty()
+                !it.isInterface && !Modifier.isAbstract(it.modifiers) && KavaMemberLookup.declaredConstructors(it).isNotEmpty()
             } ?: return null
             val service = cls(SERVICE_CLASS) ?: return null
             val scope = cls(SCOPE_CLASS) ?: return null

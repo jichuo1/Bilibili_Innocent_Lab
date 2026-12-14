@@ -256,15 +256,17 @@ internal object HomeFrameTabLocator {
             fun load(loader: ClassLoader): Serialization? {
                 val serializer = KavaMemberLookup.classOrNull(loader, K_SERIALIZER) ?: return null
                 val descriptor = KavaMemberLookup.classOrNull(loader, SERIAL_DESCRIPTOR) ?: return null
-                return runCatching {
-                    Serialization(
-                        kSerializer = serializer,
-                        getDescriptor = serializer.getMethod("getDescriptor"),
-                        getSerialName = descriptor.getMethod("getSerialName"),
-                        getElementsCount = descriptor.getMethod("getElementsCount"),
-                        getElementName = descriptor.getMethod("getElementName", classOf<Int>())
-                    )
-                }.getOrNull()
+                val getDescriptor = KavaMemberLookup.publicMethodOrNull(serializer, "getDescriptor") ?: return null
+                val getSerialName = KavaMemberLookup.publicMethodOrNull(descriptor, "getSerialName") ?: return null
+                val getElementsCount = KavaMemberLookup.publicMethodOrNull(descriptor, "getElementsCount") ?: return null
+                val getElementName = KavaMemberLookup.publicMethodOrNull(descriptor, "getElementName", classOf<Int>()) ?: return null
+                return Serialization(
+                    kSerializer = serializer,
+                    getDescriptor = getDescriptor,
+                    getSerialName = getSerialName,
+                    getElementsCount = getElementsCount,
+                    getElementName = getElementName
+                )
             }
         }
     }

@@ -2,8 +2,6 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.insight
 
 import android.app.Activity
 import android.app.Instrumentation
-import android.os.Handler
-import android.os.Looper
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.SponsorPlayerLocator
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HookEnvironment
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.sponsor.SponsorPlayerBindings
@@ -12,6 +10,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup as Lookup
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.commentOwnerActivity
 import android.content.Context
+import io.github.jichuo1.meguviz.android.runtime.platform.MainThreadDispatcher
 import java.lang.ref.WeakReference
 
 internal class InsightPlayerSession(val video: InsightVideo, val valid: () -> Boolean, val seek: (Int) -> Boolean)
@@ -21,10 +20,10 @@ internal class InsightPlayerBridge(private val environment: HookEnvironment,
     private val resolved: SponsorPlayerLocator.Resolved, private val changed: (Activity, InsightPlayerSession?) -> Unit) {
     private val bindings = SponsorPlayerBindings()
     private val guard = SponsorSeekGuard()
-    private val handler = Handler(Looper.getMainLooper())
+    private val mainDispatcher by lazy { MainThreadDispatcher() }
     private var foreground = WeakReference<Activity>(null)
     private val access get() = resolved.player
-    private fun main(block: () -> Unit) { handler.post(HostThreadGuard.runnable("insight.player", block)) }
+    private fun main(block: () -> Unit) { mainDispatcher.post(HostThreadGuard.runnable("insight.player", block)) }
 
     fun current(activity: Activity): InsightPlayerSession? {
         if (foreground.get() !== activity || activity.isFinishing || activity.isDestroyed) return null

@@ -201,9 +201,9 @@ internal class DanmakuWirePlan private constructor(
             plan
         }.getOrNull()
 
-        /** `toByteArray` 声明在 AbstractMessageLite，必须走含继承的 `getMethod`（真机教训）。 */
+        /** `toByteArray` 声明在 AbstractMessageLite，必须走含继承与接口的公开查找（真机教训）。 */
         private fun toByteArrayOf(owner: Class<*>): Method? =
-            runCatching { owner.getMethod("toByteArray") }.getOrNull()
+            KavaMemberLookup.publicMethodOrNull(owner, "toByteArray")
                 ?.takeIf { !it.isStatic && it.returnType == classOf<ByteArray>() }
 
         /** 单字段探针消息：edit + 自定义变更 + 序列化，一步到位。 */

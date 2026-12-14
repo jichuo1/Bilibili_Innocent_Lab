@@ -610,7 +610,7 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
         }
 
         fun declaresFields(owner: Class<*>, first: String, second: String): Boolean {
-            val types = owner.declaredFields.mapTo(hashSetOf()) { it.type.name }
+            val types = KavaMemberLookup.declaredFields(owner).mapTo(hashSetOf()) { it.type.name }
             return first in types && second in types
         }
 

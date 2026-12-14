@@ -43,6 +43,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.StartupTrace
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.classOf
+import io.github.jichuo1.meguviz.android.extensions.toast
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isAbstract
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isStatic
 import org.json.JSONArray
@@ -1287,8 +1288,8 @@ object VersionAdapter {
     fun showAdaptToast(context: Context, text: String) {
         runCatching {
             val looper = android.os.Looper.getMainLooper()
-            if (android.os.Looper.myLooper() == looper) Toast.makeText(context, text, Toast.LENGTH_LONG).show()
-            else android.os.Handler(looper).post(HostThreadGuard.runnable("adapter.toast") { Toast.makeText(context, text, Toast.LENGTH_LONG).show() })
+            if (android.os.Looper.myLooper() == looper) context.toast(text, Toast.LENGTH_LONG)
+            else android.os.Handler(looper).post(HostThreadGuard.runnable("adapter.toast") { context.toast(text, Toast.LENGTH_LONG) })
         }
     }
 }

@@ -11,6 +11,7 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
 import io.github.jichuo1.meguviz.android.extensions.child
+import io.github.jichuo1.meguviz.android.extensions.removeSelf
 import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -101,7 +102,7 @@ internal class ReplyTopologyPanelController : ReplyTopologyPanelHost {
             panelRef = null
             parentRef = null
             runCatching { panel.releaseResources() }
-            runCatching { (panel.parent as? ViewGroup)?.removeView(panel) }
+            runCatching { panel.removeSelf() }
             null
         }
     }
@@ -242,7 +243,7 @@ internal class ReplyTopologyPanelController : ReplyTopologyPanelHost {
             reason != ReplyTopologyPanelCloseReason.PROGRAMMATIC
         ) {
             val listener = panel.releaseResources()
-            runCatching { (panel.parent as? ViewGroup)?.removeView(panel) }
+            runCatching { panel.removeSelf() }
             listener?.onClosed(reason)
             return
         }
@@ -267,11 +268,11 @@ internal class ReplyTopologyPanelController : ReplyTopologyPanelHost {
         if (!exiting.finished.compareAndSet(false, true)) return
         if (exitingPanel === exiting) exitingPanel = null
         if (exiting.panel.isReleased) {
-            runCatching { (exiting.panel.parent as? ViewGroup)?.removeView(exiting.panel) }
+            runCatching { exiting.panel.removeSelf() }
             return
         }
         val listener = exiting.panel.releaseResources()
-        runCatching { (exiting.panel.parent as? ViewGroup)?.removeView(exiting.panel) }
+        runCatching { exiting.panel.removeSelf() }
         listener?.onClosed(exiting.reason)
     }
 

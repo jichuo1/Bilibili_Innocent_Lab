@@ -66,14 +66,14 @@ internal class KotlinMossBridgeMembers private constructor(
 
         companion object {
             /**
-             * 用 [Class.getMethod]（含继承的公开方法）而不是"只看本类声明"的查找：Java protobuf 消息的
+             * 用 [KavaMemberLookup.publicMethodOrNull]（含父类与接口的公开方法）而不是"只看本类声明"的查找：Java protobuf 消息的
              * `toByteArray()` 声明在父类 `AbstractMessageLite` 里，本类只声明静态 `parseFrom(byte[])`。
              * 2026-10-01 真机上因为只查本类，两处 Kotlin 通道都静默没装上；单测夹具把两个方法声明在同一个类里，没能暴露。
              */
             fun resolve(javaReplyClass: Class<*>): JavaReplyCodec? {
-                val parse = runCatching { javaReplyClass.getMethod("parseFrom", classOf<ByteArray>()) }.getOrNull()
+                val parse = KavaMemberLookup.publicMethodOrNull(javaReplyClass, "parseFrom", classOf<ByteArray>())
                     ?.takeIf { it.isStatic && it.returnType isSubclassOf javaReplyClass }
-                val bytes = runCatching { javaReplyClass.getMethod("toByteArray") }.getOrNull()
+                val bytes = KavaMemberLookup.publicMethodOrNull(javaReplyClass, "toByteArray")
                     ?.takeIf { !it.isStatic && it.returnType == classOf<ByteArray>() }
                 return if (parse != null && bytes != null) JavaReplyCodec(parse, bytes) else null
             }
@@ -81,7 +81,8 @@ internal class KotlinMossBridgeMembers private constructor(
     }
 
     /** 宿主的默认 `ProtoBuf` 实例（`ProtoBuf.Default`）；自检用，取不到返回 null。 */
-    fun defaultProtoBuf(): Any? = runCatching { protoBufClass.getField("Default").get(null) }.getOrNull()
+    fun defaultProtoBuf(): Any? = KavaMemberLookup.publicFieldOrNull(protoBufClass, "Default")
+        ?.let { runCatching { it.get(null) }.getOrNull() }
         ?.takeIf(protoBufClass::isInstance)
 
     fun encodeKotlin(protoBuf: Any, serializer: Any, value: Any): ByteArray =

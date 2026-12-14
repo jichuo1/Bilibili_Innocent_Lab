@@ -5,7 +5,6 @@ package com.Bilibili_Innocent_Lab.xposedmodule.ui.activity
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.meguviz.LinearSettingsScope
 
 import android.app.Dialog
-import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
@@ -34,7 +33,9 @@ import com.lumen.coacervation.engine.widget.LumenSliderShape
 import com.lumen.coacervation.engine.widget.LumenSliderSlideListener
 import com.lumen.coacervation.engine.widget.LumenSliderValueFormatter
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.prefs
+import io.github.jichuo1.meguviz.android.extensions.isUiInNightMode
 import io.github.jichuo1.meguviz.android.extensions.textColor
+import io.github.jichuo1.meguviz.android.extensions.toast
 import kotlin.math.roundToInt
 
 internal fun MainActivity.readHostBackground(): HostBackgroundConfig {
@@ -109,7 +110,7 @@ internal class HostBackgroundEditor(private val activity: MainActivity, private 
     private var rendering = false
     private var saved = false
     private var importedAsset: String? = null
-    private val night get() = activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+    private val night get() = activity.resources.configuration.isUiInNightMode
     private fun dp(value: Int) = (value * activity.resources.displayMetrics.density).toInt()
     private fun label(text: String, size: Float = 14f) = TextView(activity).apply {
         this.text = text; textSize = size; textColor = activity.getColor(R.color.colorTextDark)
@@ -178,7 +179,7 @@ internal class HostBackgroundEditor(private val activity: MainActivity, private 
                 val opened = tryLaunchPicker {
                     activity.hostBackgroundPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                 }
-                if (!opened) Toast.makeText(activity, R.string.liquid_background_picker_unavailable, Toast.LENGTH_SHORT).show()
+                if (!opened) activity.toast(activity.getString(R.string.liquid_background_picker_unavailable))
             }
         })
         useSaved = activity.createGitHubMenuRow(
@@ -307,7 +308,7 @@ internal class HostBackgroundEditor(private val activity: MainActivity, private 
                             LiquidBackgroundImportFailure.UNSUPPORTED_IMAGE.name -> R.string.liquid_background_unsupported
                             else -> R.string.host_background_import_failed
                         }
-                        Toast.makeText(activity, message, Toast.LENGTH_LONG).show(); refresh()
+                        activity.toast(activity.getString(message), Toast.LENGTH_LONG); refresh()
                     }
                 }
             }
@@ -339,7 +340,7 @@ internal class HostBackgroundEditor(private val activity: MainActivity, private 
         if (importing || rendering || !active || closing) return
         val config = draft.normalized()
         if (config.preset == HostBackgroundPreset.CUSTOM && rendered == null) {
-            Toast.makeText(activity, R.string.host_background_missing, Toast.LENGTH_LONG).show(); return
+            activity.toast(activity.getString(R.string.host_background_missing), Toast.LENGTH_LONG); return
         }
         runCatching {
             HostBackgroundImages.grant(activity, config.asset)
@@ -359,10 +360,10 @@ internal class HostBackgroundEditor(private val activity: MainActivity, private 
                         }
                     }
                     onSaved()
-                    Toast.makeText(activity, R.string.host_background_saved, Toast.LENGTH_LONG).show()
+                    activity.toast(activity.getString(R.string.host_background_saved), Toast.LENGTH_LONG)
                 }.onFailure { android.util.Log.w("BilibiliInnocentLab", "host background finalization failed", it) }
             } finally { close() }
-        }.onFailure { Toast.makeText(activity, R.string.host_background_save_failed, Toast.LENGTH_LONG).show() }
+        }.onFailure { activity.toast(activity.getString(R.string.host_background_save_failed), Toast.LENGTH_LONG) }
     }
 
     fun close(animate: Boolean = true) {

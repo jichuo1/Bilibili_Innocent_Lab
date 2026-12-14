@@ -11,8 +11,14 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Rect
-import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import io.github.jichuo1.meguviz.android.extensions.removeSelf
+import io.github.jichuo1.meguviz.android.extensions.toast
+import io.github.jichuo1.meguviz.drawable.android.RecipeDrawable
+import io.github.jichuo1.meguviz.drawable.model.DrawingRecipe
+import io.github.jichuo1.meguviz.drawable.model.FillSpec
+import io.github.jichuo1.meguviz.drawable.model.Length
+import io.github.jichuo1.meguviz.drawable.model.ShapeSpec
 import android.text.TextUtils
 import android.text.Editable
 import android.text.TextWatcher
@@ -25,7 +31,6 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.widget.Toast
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.overlays.HostOverlaySurfaces
@@ -792,7 +797,7 @@ internal class ReplyTopologyPanelView(
         val current = expected ?: return
         if (treeExplorer === current) treeExplorer = null
         current.release()
-        runCatching { (current.parent as? ViewGroup)?.removeView(current) }
+        runCatching { current.removeSelf() }
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -871,9 +876,9 @@ internal class ReplyTopologyPanelView(
         if (isReleased || exitTouchTransparent) return
         when (val exported = workflowAdapter.exportText()) {
             ReplyTopologyExportText.Result.Empty ->
-                Toast.makeText(context, strings.exportEmpty, Toast.LENGTH_SHORT).show()
+                context.toast(strings.exportEmpty)
             ReplyTopologyExportText.Result.TooLarge ->
-                Toast.makeText(context, strings.exportTooLarge, Toast.LENGTH_SHORT).show()
+                context.toast(strings.exportTooLarge)
             is ReplyTopologyExportText.Result.Ready -> {
                 val copied = runCatching {
                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -882,7 +887,7 @@ internal class ReplyTopologyPanelView(
                     ReplyTopologyClipboardWrite.write(clip) { clipboard.setPrimaryClip(clip) }
                 }.isSuccess
                 val message = if (copied) strings.exportSuccess.format(exported.count) else strings.exportFailed
-                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                context.toast(message)
             }
         }
     }
@@ -1071,19 +1076,19 @@ internal class ReplyTopologyPanelView(
     }
 
     private fun circleRipple(): RippleDrawable {
-        val mask = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(Color.WHITE)
-        }
+        val mask = RecipeDrawable.forView(
+            this,
+            DrawingRecipe.of(ShapeSpec.ellipse(), FillSpec.solid(Color.WHITE))
+        )
         return RippleDrawable(ColorStateList.valueOf(theme.rippleColor), null, mask)
     }
 
     private fun styleChip(view: View) {
         surfaces.chip(view, withAlpha(theme.accentColor, 0.10f))
-        val mask = GradientDrawable().apply {
-            cornerRadius = dp(12).toFloat()
-            setColor(Color.WHITE)
-        }
+        val mask = RecipeDrawable.forView(
+            view,
+            DrawingRecipe.of(ShapeSpec.roundRect(Length.dp(12f)), FillSpec.solid(Color.WHITE))
+        )
         view.foreground = RippleDrawable(ColorStateList.valueOf(theme.rippleColor), null, mask)
     }
 

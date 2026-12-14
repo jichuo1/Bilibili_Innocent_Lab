@@ -10,7 +10,11 @@ import com.Bilibili_Innocent_Lab.xposedmodule.ui.meguviz.segmentScrubRow
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.compat.CommunicationCompatibilityStore
 import android.content.Intent
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
+import io.github.jichuo1.meguviz.drawable.android.RecipeDrawable
+import io.github.jichuo1.meguviz.drawable.model.DrawingRecipe
+import io.github.jichuo1.meguviz.drawable.model.FillSpec
+import io.github.jichuo1.meguviz.drawable.model.Length
+import io.github.jichuo1.meguviz.drawable.model.ShapeSpec
 import android.util.Log
 import android.text.TextUtils
 import android.view.Gravity
@@ -1963,10 +1967,10 @@ internal fun MainActivity.logSettingsCard(scope: LinearSettingsScope) = with(sco
                     highlight = monetColors.primary
                 ),
                 thumbBackground = logLevelThumbBg(),
-                trackBackground = GradientDrawable().apply {
-                    cornerRadius = resources.displayMetrics.density * 10f
-                    setColor(monetColors.background)
-                },
+                trackBackground = RecipeDrawable(
+                    DrawingRecipe.of(ShapeSpec.roundRect(Length.dp(10f)), FillSpec.solid(monetColors.background)),
+                    resources.displayMetrics.density
+                ),
                 selectedIndex = if (logVerbose) 1 else 0,
                 onSelect = ::commitLogLevel
             )

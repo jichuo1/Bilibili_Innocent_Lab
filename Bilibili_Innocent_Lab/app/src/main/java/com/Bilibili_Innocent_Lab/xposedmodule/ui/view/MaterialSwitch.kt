@@ -7,8 +7,12 @@ import android.content.ContextWrapper
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
-import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import io.github.jichuo1.meguviz.drawable.android.RecipeDrawable
+import io.github.jichuo1.meguviz.drawable.model.DrawingRecipe
+import io.github.jichuo1.meguviz.drawable.model.FillSpec
+import io.github.jichuo1.meguviz.drawable.model.Length
+import io.github.jichuo1.meguviz.drawable.model.ShapeSpec
 import android.text.TextUtils
 import android.util.AttributeSet
 import android.util.TypedValue
@@ -140,10 +144,10 @@ class MaterialSwitch(context: Context, attrs: AttributeSet?) : SwitchCompat(cont
         // 的窗口里，那一次根本不会来，已开启的开关于是停在未选中的灰色配色。
         refreshDrawableState()
         // 整行按压涟漪：primary 低透明度 + 圆角 mask，按压时光晕铺满整个控件而非只有轨道。
-        val rippleMask = GradientDrawable().apply {
-            cornerRadius = 10f * density
-            setColor(Color.WHITE)
-        }
+        val rippleMask = RecipeDrawable.forView(
+            this,
+            DrawingRecipe.of(ShapeSpec.roundRect(Length.dp(10f)), FillSpec.solid(Color.WHITE))
+        )
         background = RippleDrawable(
             ColorStateList.valueOf(ColorUtils.setAlphaComponent(palette.primary, 0x33)),
             ColorDrawable(Color.TRANSPARENT),

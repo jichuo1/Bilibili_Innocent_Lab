@@ -2,7 +2,6 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
 
 import android.app.AlertDialog
 import android.content.Context
-import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -19,6 +18,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.graphics.withTranslation
+import io.github.jichuo1.meguviz.android.extensions.isUiInNightMode
 import io.github.jichuo1.meguviz.android.extensions.toast
 import io.github.jichuo1.meguviz.android.extensions.textToString
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
@@ -57,8 +57,7 @@ internal object SubtitleStyleDialog {
         Thread(runnable, "BIL-SubtitleSave").apply { isDaemon = true }
     }
     private fun sliderPalette(context: Context): LumenPalette {
-        val dark = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-            Configuration.UI_MODE_NIGHT_YES
+        val dark = context.resources.configuration.isUiInNightMode
         val accent = 0xFFFB7299.toInt()
         return if (dark) {
             LumenPalette(

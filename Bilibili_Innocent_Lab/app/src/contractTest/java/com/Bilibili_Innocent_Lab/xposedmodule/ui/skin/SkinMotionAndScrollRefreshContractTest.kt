@@ -1,6 +1,7 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.ui.skin
 
 import com.Bilibili_Innocent_Lab.xposedmodule.contract.KotlinSourceScanner
+import com.Bilibili_Innocent_Lab.xposedmodule.contract.LceMotionSource
 import com.Bilibili_Innocent_Lab.xposedmodule.contract.SourceContract
 import com.Bilibili_Innocent_Lab.xposedmodule.contract.after
 import com.Bilibili_Innocent_Lab.xposedmodule.contract.before
@@ -141,7 +142,7 @@ class SkinMotionAndScrollRefreshContractTest {
 
     @Test
     fun scrollObserversAndStretchDispatchForwardSynchronouslyToLumenSession() {
-        val scroll = SourceContract.read("ui/activity/SettingsHomeScrollView.kt")
+        val scroll = LceMotionSource.read("ui/activity/SettingsHomeScrollView.kt")
         assertTrue(scroll.contains("LiquidStretchGestureObserver"))
         val scrollDispatch = KotlinSourceScanner.functions(scroll, "dispatchTouchEvent").single()
         assertTrue(

@@ -9,7 +9,6 @@ import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.classOf
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isAbstract
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isStatic
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isSubclassOf
-import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.makeAccessible
 import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.util.concurrent.ConcurrentHashMap
@@ -299,10 +298,9 @@ internal class DetailAppPromotionFeatureInstaller(
         val gameComponent = resolvedPair.gameComponent
         val simpleViewEntry = KavaMemberLookup.classOrNull(loader, GEMINI_SIMPLE_VIEW_ENTRY)
             ?: return missing("no-simple-view-entry")
-        val simpleViewEntryConstructor = simpleViewEntry.declaredConstructors
-            .filter { it.parameterTypes.contentEquals(arrayOf(classOf<View>())) }
-            .singleOrNull()
-            ?.apply { makeAccessible() }
+        val simpleViewEntryConstructor = KavaMemberLookup.declaredConstructors(simpleViewEntry, makeAccessible = true) {
+            it.parameterTypes.contentEquals(arrayOf(classOf<View>()))
+        }.singleOrNull()
             ?: return missing("no-simple-view-constructor")
         val createViewEntry = KavaMemberLookup.methods(
             baseComponent,

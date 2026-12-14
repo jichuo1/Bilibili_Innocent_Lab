@@ -2,7 +2,11 @@ package com.Bilibili_Innocent_Lab.xposedmodule.ui.activity
 
 import android.app.Dialog
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
+import io.github.jichuo1.meguviz.drawable.android.RecipeDrawable
+import io.github.jichuo1.meguviz.drawable.model.DrawingRecipe
+import io.github.jichuo1.meguviz.drawable.model.FillSpec
+import io.github.jichuo1.meguviz.drawable.model.Length
+import io.github.jichuo1.meguviz.drawable.model.ShapeSpec
 import android.provider.OpenableColumns
 import android.text.TextUtils
 import android.util.Log
@@ -988,23 +992,23 @@ private fun MainActivity.formatModelSizeText(sizeBytes: Long): String =
 private fun MainActivity.createHorizontalProgressStrip(pct: Int, heightDp: Int): View {
     val density = resources.displayMetrics.density
     val clamped = pct.coerceIn(0, 100)
-    val radiusPx = (heightDp * density) / 2f
+    val radiusDp = heightDp / 2f
     val trackColor = (getColor(R.color.colorTextGray) and 0x00FFFFFF) or 0x26000000
     val track = NativeLinearLayout(this).apply {
         orientation = NativeLinearLayout.HORIZONTAL
         weightSum = 100f
-        background = GradientDrawable().apply {
-            cornerRadius = radiusPx
-            setColor(trackColor)
-        }
+        background = RecipeDrawable.forView(
+            this,
+            DrawingRecipe.of(ShapeSpec.roundRect(Length.dp(radiusDp)), FillSpec.solid(trackColor))
+        )
     }
     if (clamped > 0) {
         track.addView(
             View(this).apply {
-                background = GradientDrawable().apply {
-                    cornerRadius = radiusPx
-                    setColor(monetColors.primary)
-                }
+                background = RecipeDrawable.forView(
+                    this,
+                    DrawingRecipe.of(ShapeSpec.roundRect(Length.dp(radiusDp)), FillSpec.solid(monetColors.primary))
+                )
             },
             NativeLinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, clamped.toFloat())
         )

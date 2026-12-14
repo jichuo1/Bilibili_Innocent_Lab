@@ -11,6 +11,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostMemoryPress
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostRecyclerTypes
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostViewResourceNames
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.top.HostTopStatusFusionView
+import io.github.jichuo1.meguviz.android.extensions.removeSelf
 import io.github.jichuo1.meguviz.android.extensions.rootStatusBarInsetTopOrNull
 import com.lumen.coacervation.engine.host.LumenSurfaceBinding
 import com.lumen.coacervation.engine.host.LumenSurfaceMaterial
@@ -222,7 +223,7 @@ internal class HostPageChrome(root: ViewGroup, private val owned: MutableMap<Vie
 
     override fun close() {
         hideStatusBar()
-        statusBand?.get()?.let { (it.parent as? ViewGroup)?.removeView(it) }
+        statusBand?.get()?.removeSelf()
         statusBand = null
         for ((view, target) in targets) {
             target.binding?.close()

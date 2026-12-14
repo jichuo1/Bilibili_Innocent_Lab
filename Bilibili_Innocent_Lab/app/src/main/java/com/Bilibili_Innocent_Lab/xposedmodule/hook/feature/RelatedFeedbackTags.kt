@@ -77,7 +77,7 @@ internal class RelatedFeedbackTags private constructor(
             val signature = arrayOf(Long::class.javaPrimitiveType, Long::class.javaPrimitiveType,
                 Long::class.javaPrimitiveType, Int::class.javaPrimitiveType, String::class.java)
             val candidates = paths.filter { (_, element) ->
-                element.declaredConstructors.any { it.parameterTypes.contentEquals(signature) } &&
+                KavaMemberLookup.declaredConstructors(element).any { it.parameterTypes.contentEquals(signature) } &&
                     fields(element).map { it.type }.groupingBy { it }.eachCount() == mapOf(
                         Long::class.javaPrimitiveType to 3, Int::class.javaPrimitiveType to 1,
                         String::class.java to 1

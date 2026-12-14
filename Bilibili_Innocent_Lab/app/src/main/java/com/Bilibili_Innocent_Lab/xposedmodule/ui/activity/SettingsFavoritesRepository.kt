@@ -1,8 +1,7 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.ui.activity
 
 import android.content.Context
-import android.os.Handler
-import android.os.Looper
+import io.github.jichuo1.meguviz.android.runtime.platform.MainThreadDispatcher
 import java.lang.ref.WeakReference
 import java.util.concurrent.Executors
 
@@ -25,7 +24,7 @@ internal object SettingsFavoritesRepository {
             Thread(task, "BIL-Favorites").apply { isDaemon = true }
         })
     }
-    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+    private val mainDispatcher by lazy { MainThreadDispatcher() }
 
     fun read(context: Context, observer: Observer) = submit(context, null, observer)
 
@@ -46,7 +45,7 @@ internal object SettingsFavoritesRepository {
                 }.getOrDefault(false)
             }
             val result = Result(SettingsFavoritesStore.read(application), saved)
-            mainHandler.post { recipient.get()?.onFavoritesResult(result) }
+            mainDispatcher.post { recipient.get()?.onFavoritesResult(result) }
         }
     }
 }

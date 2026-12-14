@@ -72,6 +72,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import io.github.jichuo1.meguviz.android.extensions.isUiInNightMode
+import io.github.jichuo1.meguviz.android.extensions.toast
 import io.github.jichuo1.meguviz.android.runtime.core.Registration
 import io.github.jichuo1.meguviz.drawable.android.RecipeDrawable
 import io.github.jichuo1.meguviz.drawable.model.DrawingRecipe
@@ -252,11 +253,9 @@ class DiagnosticsActivity : SkinnedActivity(),
                 openPluginDocumentLauncher.launch(arrayOf("*/*"))
             }.onFailure {
                 pickerOpen = false
-                Toast.makeText(
-                    this@DiagnosticsActivity,
-                    PluginManagementDialogController.importPickerFailedMessage(this@DiagnosticsActivity),
-                    Toast.LENGTH_SHORT
-                ).show()
+                this@DiagnosticsActivity.toast(
+                    PluginManagementDialogController.importPickerFailedMessage(this@DiagnosticsActivity)
+                )
             }
         }
     }
@@ -290,7 +289,7 @@ class DiagnosticsActivity : SkinnedActivity(),
         // 后台刷新在用户停留文件选择器期间失败时快照会被清空：静默丢弃会让用户
         // 以为已导出。给一条明确提示，导出按钮此时本就已随失败态禁用。
         if (snapshot == null) {
-            Toast.makeText(this, R.string.diagnostics_export_snapshot_stale, Toast.LENGTH_LONG).show()
+            toast(getString(R.string.diagnostics_export_snapshot_stale), Toast.LENGTH_LONG)
             return@registerForActivityResult
         }
         viewModel.export(applicationContext, uri, snapshot)
@@ -303,7 +302,7 @@ class DiagnosticsActivity : SkinnedActivity(),
         if (uri == null) return@registerForActivityResult
         val snapshot = currentSnapshot
         if (snapshot == null) {
-            Toast.makeText(this, R.string.diagnostics_export_snapshot_stale, Toast.LENGTH_LONG).show()
+            toast(getString(R.string.diagnostics_export_snapshot_stale), Toast.LENGTH_LONG)
             return@registerForActivityResult
         }
         viewModel.export(applicationContext, uri, snapshot, supportBundle = true)
@@ -343,9 +342,7 @@ class DiagnosticsActivity : SkinnedActivity(),
             ColorUtils.setAlphaComponent(monetColors.surface, 0x28)
         } else monetColors.background
         val sourceNeutralColor = getColor(R.color.colorTextGray)
-        val darkTheme = (resources.configuration.uiMode and
-            android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
-            android.content.res.Configuration.UI_MODE_NIGHT_YES
+        val darkTheme = resources.configuration.isUiInNightMode
         val collapsedSurfaceColor = DiagnosticsEntryVisualSpec.surfaceColor(
             darkTheme, sourceNeutralColor, monetColors.surface
         )
@@ -604,25 +601,13 @@ class DiagnosticsActivity : SkinnedActivity(),
             exportButton.isEnabled = !running && currentSnapshot != null
             supportExportButton?.isEnabled = !running && currentSnapshot != null
             when (state) {
-                DiagnosticsExportState.Running -> Toast.makeText(
-                    this,
-                    R.string.diagnostics_export_running,
-                    Toast.LENGTH_SHORT
-                ).show()
+                DiagnosticsExportState.Running -> toast(getString(R.string.diagnostics_export_running))
                 is DiagnosticsExportState.Finished -> {
-                    Toast.makeText(
-                        this,
-                        R.string.diagnostics_export_success,
-                        Toast.LENGTH_LONG
-                    ).show()
+                    toast(getString(R.string.diagnostics_export_success), Toast.LENGTH_LONG)
                     viewModel.consumeExportResult()
                 }
                 is DiagnosticsExportState.Failed -> {
-                    Toast.makeText(
-                        this,
-                        R.string.diagnostics_export_failed,
-                        Toast.LENGTH_LONG
-                    ).show()
+                    toast(getString(R.string.diagnostics_export_failed), Toast.LENGTH_LONG)
                     viewModel.consumeExportResult()
                 }
                 DiagnosticsExportState.Idle -> Unit
@@ -812,7 +797,10 @@ class DiagnosticsActivity : SkinnedActivity(),
                     addView(actionButtonRow(actionButton(getString(R.string.npatch_open_manager), getString(R.string.npatch_open_manager)) {
                         val intent = FrameworkManagerLauncher.resolvePackage(this@DiagnosticsActivity, "top.nkbe.npatch")
                         if (intent == null || runCatching { startActivity(intent) }.isFailure) {
-                            Toast.makeText(this@DiagnosticsActivity, R.string.npatch_manager_launch_failed, Toast.LENGTH_LONG).show()
+                            this@DiagnosticsActivity.toast(
+                                getString(R.string.npatch_manager_launch_failed),
+                                Toast.LENGTH_LONG
+                            )
                         }
                     }), linearMatch())
                 }, cardParams())
@@ -1423,10 +1411,10 @@ class DiagnosticsActivity : SkinnedActivity(),
             else createDocumentLauncher.launch("BILab_Diagnostics_$timestamp.json")
         } catch (_: ActivityNotFoundException) {
             pickerOpen = false
-            Toast.makeText(this, R.string.diagnostics_export_failed, Toast.LENGTH_LONG).show()
+            toast(getString(R.string.diagnostics_export_failed), Toast.LENGTH_LONG)
         } catch (_: RuntimeException) {
             pickerOpen = false
-            Toast.makeText(this, R.string.diagnostics_export_failed, Toast.LENGTH_LONG).show()
+            toast(getString(R.string.diagnostics_export_failed), Toast.LENGTH_LONG)
         }
     }
 

@@ -1,5 +1,6 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.ui.activity
 
+import com.Bilibili_Innocent_Lab.xposedmodule.contract.LceMotionSource
 import com.Bilibili_Innocent_Lab.xposedmodule.contract.SourceContract
 import com.Bilibili_Innocent_Lab.xposedmodule.contract.after
 import com.Bilibili_Innocent_Lab.xposedmodule.contract.before
@@ -248,13 +249,15 @@ class SettingsHomeAndNavigationContractTest {
         assertTrue(collect.contains("settingsHome?.searchRoots"))
         val reveal = SettingsUiSource.function("revealSettingsSearchTarget")
         assertTrue(reveal.indexOf("cancelSettingsReveal()") < reveal.indexOf("revealPageFor"))
-        assertTrue(reveal.indexOf("revealPageFor") < reveal.indexOf("offsetDescendantRectToMyCoords"))
-        assertTrue(reveal.contains("settingsRevealRequest.owns(token)"))
-        assertTrue(reveal.contains("scrollView.isLayoutRequested"))
+        assertTrue(reveal.indexOf("revealPageFor") < reveal.indexOf("requireSettingsReveal().reveal("))
         assertTrue(reveal.contains("target.view.isSameOrDescendantOf(scrollView)"))
-        assertTrue(reveal.contains("scrollView.scrollY == destinationY"))
         assertFalse(reveal.contains("postDelayed"))
         assertFalse(reveal.contains("revealPageFor(target.view) ?: settingsSearchScrollView"))
+
+        val revealFactory = SettingsUiSource.function("requireSettingsReveal")
+        assertTrue(revealFactory.contains("current?.cancel()"))
+        assertTrue(revealFactory.contains("LumenReveal("))
+        assertTrue(revealFactory.contains("setHorizontalScrollMotionStopper(LumenControls::stopScroll)"))
 
         val home = SettingsUiSource.file("SettingsHomePresenter")
         assertTrue(home.contains("searchRoots: List<ViewGroup> get() = contents.drop(1)"))
@@ -265,11 +268,10 @@ class SettingsHomeAndNavigationContractTest {
             .after("internal fun revealSettingsSearchTarget(")
             .before("internal fun launchSettingsBackup()")
         assertTrue(revealSection.contains("home?.currentHeaderInset"))
-        assertTrue(revealSection.indexOf("val topOffset") < revealSection.indexOf("val desiredY"))
+        assertTrue(revealSection.indexOf("val topOffset") < revealSection.indexOf("topOffsetPx = topOffset"))
 
         val cancel = SettingsUiSource.function("cancelSettingsReveal")
-        assertTrue(cancel.contains("settingsRevealRequest.cancel()"))
-        assertTrue(cancel.contains("clearSettingsSearchTargetHighlight()"))
+        assertTrue(cancel.contains("settingsReveal?.cancel()"))
         assertTrue(cancel.contains("highlightNavigationGeneration++"))
         assertTrue(cancel.contains("highlightNavigationInFlight = false"))
         assertTrue(cancel.contains("if (!keepPendingHighlight) pendingHighlightDestination = null"))
@@ -278,16 +280,25 @@ class SettingsHomeAndNavigationContractTest {
         assertTrue(highlight.indexOf("cancelSettingsReveal()") < highlight.indexOf("highlightNavigationInFlight = true"))
         assertTrue(highlight.contains("fromHighlight = true"))
         val install = SettingsUiSource.function("installSettingsHome")
-        assertTrue(install.contains("if (settingsRevealRequest.isActive) cancelSettingsReveal()"))
+        assertTrue(install.contains("if (settingsReveal?.isActive == true) cancelSettingsReveal()"))
         val scroll = SettingsUiSource.file("SettingsHomeScrollView")
         val down = scroll.after("MotionEvent.ACTION_DOWN ->").before("MotionEvent.ACTION_MOVE ->")
         assertTrue(down.contains("onContentTouch()"))
-        val release = reveal.after("token = settingsRevealRequest.begin {").before("observer.addOnPreDrawListener")
+
+        val lumenReveal = LceMotionSource.engine("motion/reveal/LumenReveal.kt")
+        assertTrue(lumenReveal.contains("request.owns(token)"))
+        assertTrue(lumenReveal.contains("scrollView.isLayoutRequested"))
+        assertTrue(lumenReveal.contains("target.isSameOrDescendantOf(scrollView)"))
+        assertTrue(lumenReveal.contains("scrollView.scrollY == destinationY"))
+        val lumenCancel = lumenReveal.after("public fun cancel()").before("public fun highlight(")
+        assertTrue(lumenCancel.contains("request.cancel()"))
+        assertTrue(lumenCancel.contains("clearHighlight()"))
+        val release = lumenReveal.after("token = request.begin {").before("observer.addOnPreDrawListener")
         assertTrue(release.contains("removeOnPreDrawListener(listener)"))
         assertTrue(release.contains("scrollMotion.cancel()"))
         assertTrue(release.contains("scrollAnimator?.cancel()"))
         assertFalse(release.contains("smoothScrollTo"))
-        assertTrue(reveal.contains("scrollMotion.frame(scrollToken, it.animatedFraction)"))
+        assertTrue(lumenReveal.contains("scrollMotion.frame(scrollToken, it.animatedFraction)"))
     }
 
     private fun constantValues(): Map<String, String> {

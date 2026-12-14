@@ -9,6 +9,7 @@ import android.content.ActivityNotFoundException
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.Outline
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
@@ -34,6 +35,11 @@ import com.lumen.coacervation.engine.background.LiquidBackgroundStore
 import io.github.jichuo1.meguviz.android.extensions.AndroidVersion
 import io.github.jichuo1.meguviz.android.extensions.textColor
 import io.github.jichuo1.meguviz.android.extensions.toast
+import io.github.jichuo1.meguviz.drawable.android.RecipeDrawable
+import io.github.jichuo1.meguviz.drawable.model.DrawingRecipe
+import io.github.jichuo1.meguviz.drawable.model.FillSpec
+import io.github.jichuo1.meguviz.drawable.model.Length
+import io.github.jichuo1.meguviz.drawable.model.ShapeSpec
 import android.widget.LinearLayout as NativeLinearLayout
 import android.widget.TextView as NativeTextView
 
@@ -358,21 +364,26 @@ internal fun MainActivity.showLiquidRealtimeCaptureConfirmDialog() {
                 (11 * density).toInt()
             )
             val radius = 20 * density
-            val content = GradientDrawable().apply {
-                cornerRadius = radius
-                setColor(monetColors.primary)
-            }
-            val rippleMask = GradientDrawable().apply {
-                cornerRadius = radius
-                setColor(Color.WHITE)
-            }
-            background = RippleDrawable(
+            val content = RecipeDrawable.forView(
+                this,
+                DrawingRecipe.of(ShapeSpec.roundRect(Length.dp(20f)), FillSpec.solid(monetColors.primary))
+            )
+            val rippleMask = RecipeDrawable.forView(
+                this,
+                DrawingRecipe.of(ShapeSpec.roundRect(Length.dp(20f)), FillSpec.solid(Color.WHITE))
+            )
+            background = object : RippleDrawable(
                 ColorStateList.valueOf(
                     ColorUtils.setAlphaComponent(monetColors.onPrimary, 0x33)
                 ),
                 content,
                 rippleMask
-            )
+            ) {
+                override fun getOutline(outline: Outline) {
+                    if (bounds.isEmpty) outline.setEmpty()
+                    else outline.setRoundRect(bounds, radius)
+                }
+            }
             skinActionButton(this, filled = true)
             isClickable = true
             isFocusable = true

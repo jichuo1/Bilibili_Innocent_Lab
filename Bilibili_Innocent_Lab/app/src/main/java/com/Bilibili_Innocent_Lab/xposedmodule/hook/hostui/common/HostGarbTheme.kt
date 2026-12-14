@@ -15,8 +15,8 @@ internal object HostGarbTheme {
         private val current = manager?.let { KavaMemberLookup.inheritedMethodOrNull(it, "getCurGarb") }
         private val equipped = manager?.let { KavaMemberLookup.inheritedMethodOrNull(it, "getGarbWithNightMode", Context::class.java) }
         private val garb = KavaMemberLookup.classOrNull(loader, "com.bilibili.lib.ui.garb.Garb")
-        // 门面只走类继承链；Garb 的实例方法是否全在类上无法静态确认，保留 getMethod 的接口查找范围。
-        private fun method(name: String) = runCatching { garb?.getMethod(name) }.getOrNull()
+        // 走 MeguvizRef JAVA_PUBLIC 公开成员表（含类继承链与接口）并复用正负缓存。
+        private fun method(name: String) = garb?.let { KavaMemberLookup.publicMethodOrNull(it, name) }
         private val pure = method("isPure")
         private val selected = method("getTailSelectedColor")
         private val secondary = method("getSecondaryPageColor")

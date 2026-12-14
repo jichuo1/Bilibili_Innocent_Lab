@@ -17,6 +17,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.InjectedUiLocale
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ModuleNativeLoader
+import io.github.jichuo1.meguviz.android.extensions.toast
 import java.io.File
 import java.lang.ref.WeakReference
 import java.nio.ByteBuffer
@@ -122,9 +123,9 @@ internal class FrameInterpolationFeatureInstaller(
         ModuleNativeLoader.registerModuleApk(apk.path)
         this.environment = environment
         playerProcess = environment.processName == PLAYER_PROCESS
-        val adapter = runCatching { Class.forName(ADAPTER, false, loader) }.getOrNull()
+        val adapter = KavaMemberLookup.classOrNull(loader, ADAPTER)
         if (adapter == null && !playerProcess) return skipped(environment, "missing-adapter")
-        val player = runCatching { Class.forName(PLAYER, false, loader) }.getOrNull()
+        val player = KavaMemberLookup.classOrNull(loader, PLAYER)
             ?: return skipped(environment, "missing-player")
         var hooks = 0
         val installedRoles = HashSet<String>()
@@ -182,10 +183,16 @@ internal class FrameInterpolationFeatureInstaller(
                         resetDisplayLimit("display.resume")
                         displayProbes.remove(activity)?.let { runCatching { it.close() } }
                         if (verificationAllowed) runCatching {
-                            Class.forName("com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameHostDisplayProbe",
-                                false, FrameInterpolationFeatureInstaller::class.java.classLoader)
-                                .getMethod("acquire", Activity::class.java, Int::class.javaPrimitiveType)
-                                .invoke(null, activity, target) as? AutoCloseable
+                            val probe = KavaMemberLookup.classOrNull(
+                                FrameInterpolationFeatureInstaller::class.java.classLoader,
+                                "com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameHostDisplayProbe"
+                            ) ?: return@runCatching null
+                            KavaMemberLookup.publicMethodOrNull(
+                                probe,
+                                "acquire",
+                                Activity::class.java,
+                                Int::class.javaPrimitiveType!!
+                            )?.invoke(null, activity, target) as? AutoCloseable
                         }.onSuccess { if (it != null) displayProbes[activity] = it }
                             .onFailure { log("display.probe", it.cause?.toString() ?: it.toString()) }
                         log("display.request", "$target mode=${attributes.preferredDisplayModeId}")
@@ -213,14 +220,16 @@ internal class FrameInterpolationFeatureInstaller(
         }
         if (adapter != null) {
             hook("display") {
-                val videoDisplay = Class.forName("tv.danmaku.videoplayer.coreV2.VideoDisplay", false, loader)
+                val videoDisplay = KavaMemberLookup.classOrNull(loader, "tv.danmaku.videoplayer.coreV2.VideoDisplay")
+                    ?: throw ClassNotFoundException("tv.danmaku.videoplayer.coreV2.VideoDisplay")
                 registrar.exact("$ID.display", adapter, "setVideoDisPlay", videoDisplay) {
                     before { inMainDisplay.enter() }
                     after { inMainDisplay.leave() }
                 }
             }
             hook("op") {
-                val ops = Class.forName("tv.danmaku.videoplayer.coreV2.adapter.IMediaPlayAdapter\$Ops", false, loader)
+                val ops = KavaMemberLookup.classOrNull(loader, "tv.danmaku.videoplayer.coreV2.adapter.IMediaPlayAdapter\$Ops")
+                    ?: throw ClassNotFoundException("tv.danmaku.videoplayer.coreV2.adapter.IMediaPlayAdapter\$Ops")
                 registrar.exact("$ID.op", adapter, "invokeOp", ops, Any::class.java) {
                     before { inMainOp.enter() }
                     after { inMainOp.leave() }
@@ -228,8 +237,8 @@ internal class FrameInterpolationFeatureInstaller(
             }
         }
         runCatching {
-            val contextImpl = Class.forName(MEDIA_PLAY_CONTEXT, false, loader)
-            val videoDisplay = Class.forName("tv.danmaku.videoplayer.coreV2.VideoDisplay", false, loader)
+            val contextImpl = KavaMemberLookup.classOrNull(loader, MEDIA_PLAY_CONTEXT) ?: return@runCatching
+            val videoDisplay = KavaMemberLookup.classOrNull(loader, "tv.danmaku.videoplayer.coreV2.VideoDisplay") ?: return@runCatching
             if (KavaMemberLookup.methodOrNull(contextImpl, "setVideoDisPlay", videoDisplay) != null) {
                 hook("context.display") {
                     registrar.exact("$ID.context.display", contextImpl, "setVideoDisPlay", videoDisplay) {
@@ -284,10 +293,10 @@ internal class FrameInterpolationFeatureInstaller(
                 before { instance?.let(mainSurfaces::release) }
             }
         }
-        val client = runCatching { Class.forName(CLIENT, false, loader) }.getOrNull()
+        val client = KavaMemberLookup.classOrNull(loader, CLIENT)
         if (client != null) {
             if (verificationAllowed) hook("clock.client") {
-                client.declaredConstructors.forEach { constructor ->
+                KavaMemberLookup.declaredConstructors(client).forEach { constructor ->
                     registrar.constructor("$ID.clock.client", constructor) {
                         after { if (!hasThrowable) instance?.let { if (clockProbeEnabled() && activate(apk)) playerClocks.attach(it) } }
                     }
@@ -379,7 +388,7 @@ internal class FrameInterpolationFeatureInstaller(
             }
         }
         hook("configure") {
-            val shapes = MediaCodec::class.java.declaredMethods.filter { it.name == "configure" }
+            val shapes = KavaMemberLookup.declaredMethods(MediaCodec::class.java) { it.name == "configure" }
                 .mapNotNull { method ->
                     FrameCodecConfigureShape.cryptoIndex(method.parameterTypes.map { it.name })?.let { method to it }
                 }.toMap()
@@ -1230,7 +1239,7 @@ internal class FrameInterpolationFeatureInstaller(
         }
         runCatching {
             android.os.Handler(android.os.Looper.getMainLooper()).post(HostThreadGuard.runnable("frame.status") {
-                android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_SHORT).show()
+                context.toast(text)
             })
         }
     }

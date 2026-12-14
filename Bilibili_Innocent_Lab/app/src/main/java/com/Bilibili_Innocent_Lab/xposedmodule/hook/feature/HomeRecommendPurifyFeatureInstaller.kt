@@ -1108,10 +1108,8 @@ internal class HomeRecommendPurifyFeatureInstaller(
                 if (loader == null) return null
                 val clazz = KavaMemberLookup.classOrNull(loader, AD_FEED_ITEM_CLASS) ?: return null
                 fun zeroArg(name: String, accept: (Class<*>) -> Boolean): Method? =
-                    runCatching { clazz.getMethod(name) }
-                        .getOrNull()
+                    KavaMemberLookup.publicMethodOrNull(clazz, name)
                         ?.takeIf { !Modifier.isStatic(it.modifiers) && accept(it.returnType) }
-                        ?.apply { isAccessible = true }
                 val isObj: (Class<*>) -> Boolean = { !it.isPrimitive && it != Void.TYPE }
                 val isStr: (Class<*>) -> Boolean = { it == String::class.java }
                 val feedAdInfo = zeroArg("getFeedAdInfo", isObj)

@@ -13,7 +13,7 @@ import android.view.ViewGroup
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.widget.Toast
+import io.github.jichuo1.meguviz.android.extensions.toast
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.overlays.HostOverlaySurfaces
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.replytopology.ReplyTopologyGraph
@@ -114,7 +114,7 @@ internal class ReplyTopologyTreeExplorer(
             HostThreadGuard.run("reply_topology.tree_locate") {
                 val rpid = selectedRpid ?: return@run
                 if (locate?.invoke(rpid) == true) close?.invoke(this)
-                else Toast.makeText(context, strings.treeFilteredTarget, Toast.LENGTH_SHORT).show()
+                else context.toast(strings.treeFilteredTarget)
             }
         }
         textButton.setOnClickListener {

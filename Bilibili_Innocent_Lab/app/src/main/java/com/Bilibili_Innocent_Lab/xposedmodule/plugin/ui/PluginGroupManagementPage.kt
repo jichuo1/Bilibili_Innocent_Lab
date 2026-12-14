@@ -47,6 +47,7 @@ import com.lumen.coacervation.engine.controls.LumenReorderCallback
 import com.lumen.coacervation.engine.controls.ReorderMotion
 import com.lumen.coacervation.engine.motion.reorder.ReorderDepthMotion
 import io.github.jichuo1.meguviz.android.extensions.isUiInNightMode
+import io.github.jichuo1.meguviz.android.extensions.toast
 
 internal data class PluginGroupMember(val entry: PluginIndexEntry, val name: String, val quarantined: Boolean)
 internal data class PluginGroupManagementState(val groups: List<PluginGroup>, val installed: List<PluginGroupMember>)
@@ -512,7 +513,7 @@ internal class PluginGroupManagementPage(
         PluginManagementDialogController.editPluginGroups(host, edit) { success ->
             if (closed) return@editPluginGroups
             if (!success) {
-                Toast.makeText(activity, R.string.plugin_groups_edit_failed, Toast.LENGTH_LONG).show()
+                activity.toast(activity.getString(R.string.plugin_groups_edit_failed), Toast.LENGTH_LONG)
                 render()
             }
             loadGroupState(afterEdit = true)

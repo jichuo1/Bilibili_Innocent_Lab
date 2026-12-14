@@ -107,8 +107,11 @@ internal object HostOgvCardAdapter {
             Family("operable", model != null, emptyList(), "missing-compose-abi")))
         val families = ArrayList<Family>()
         val legacy = listOf("com.bilibili.ogv.operation3.module.operablecard.OperableCardUi", "hf3.x")
-            .mapNotNull(type).filter { owner -> model != null && owner.declaredFields.any {
-                !Modifier.isStatic(it.modifiers) && it.type == model } }
+            .mapNotNull(type).filter { owner ->
+                model != null && KavaMemberLookup.firstDeclaredFieldOrNull(owner) {
+                    !Modifier.isStatic(it.modifiers) && it.type == model
+                } != null
+            }
         val legacyPoints = legacy.mapNotNull { legacy(it, modifier, composer) }
         families += Family("operable_legacy", legacy.isNotEmpty(), legacyPoints.takeIf { it.size == 1 }.orEmpty())
         val followCapture = type(FOLLOW_CAPTURE)
@@ -144,7 +147,7 @@ internal object HostOgvCardAdapter {
             // 9.15 完整 raw：这三族已变为 LazyItemScope / BoxWithConstraintsScope，均无传入 Modifier。
             val inline = type(when (id) { "trending" -> "Eo0.l"; "double" -> "Fo0.t"; else -> "Go0.d" })
             val inlinePresent = inline?.let { renderer ->
-                val fields = renderer.declaredFields.filter { !Modifier.isStatic(it.modifiers) }
+                val fields = KavaMemberLookup.declaredFields(renderer) { !Modifier.isStatic(it.modifiers) }
                 fields.any { it.type == List::class.java } && renderer.interfaces.any {
                     it.name == if (id == "upcoming") "kotlin.jvm.functions.Function3" else "kotlin.jvm.functions.Function4"
                 }
@@ -171,7 +174,7 @@ internal object HostOgvCardAdapter {
         val field = KavaMemberLookup.declaredFields(owner, makeAccessible = true) {
             !Modifier.isStatic(it.modifiers) && it.type == model
         }.singleOrNull() ?: return null
-        if (owner.declaredConstructors.none { follow != null && it.parameterTypes.contentEquals(arrayOf(model, follow)) ||
+        if (KavaMemberLookup.declaredConstructors(owner).none { follow != null && it.parameterTypes.contentEquals(arrayOf(model, follow)) ||
             it.parameterTypes.contentEquals(arrayOf(model)) }) return null
         val entry = methods(owner) { it.name == "invoke" && it.returnType == Any::class.java &&
             it.parameterTypes.contentEquals(arrayOf(Any::class.java, Any::class.java, Any::class.java)) }.singleOrNull() ?: return null

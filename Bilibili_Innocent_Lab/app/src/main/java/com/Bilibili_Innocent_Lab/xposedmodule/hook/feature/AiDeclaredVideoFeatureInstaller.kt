@@ -482,7 +482,7 @@ internal class AiDeclaredVideoFeatureInstaller(
         return runCatching {
             val director = skipper.directorClass
             val descriptor = checkNotNull(KavaMemberLookup.classOrNull(loader, AiPlaylistSkipper.MEDIA_DESCRIPTOR_CLASS))
-            director.declaredConstructors.forEachIndexed { index, constructor ->
+            KavaMemberLookup.declaredConstructors(director).forEachIndexed { index, constructor ->
                 environment.registrar.constructor("ai_declared.playlist.director.$index", constructor) {
                     after { thisObject?.let(skipper::onDirectorCreated) }
                 }

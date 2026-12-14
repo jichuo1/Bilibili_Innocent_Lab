@@ -4,9 +4,15 @@ import android.app.Dialog
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.Outline
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import io.github.jichuo1.meguviz.drawable.android.RecipeDrawable
+import io.github.jichuo1.meguviz.drawable.model.DrawingRecipe
+import io.github.jichuo1.meguviz.drawable.model.FillSpec
+import io.github.jichuo1.meguviz.drawable.model.Length
+import io.github.jichuo1.meguviz.drawable.model.ShapeSpec
+import io.github.jichuo1.meguviz.drawable.model.StrokeSpec
 import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
@@ -44,17 +50,33 @@ internal fun MainActivity.createRestartActionButton(@StringRes label: Int): Nati
 
 internal fun MainActivity.styleRestartActionButton(button: TextView, primary: Boolean) {
     val radius = 20 * resources.displayMetrics.density
-    val surface = GradientDrawable().apply {
-        cornerRadius = radius
-        setColor(if (primary) monetColors.primary else Color.TRANSPARENT)
-        if (!primary) setStroke(resources.displayMetrics.density.toInt().coerceAtLeast(1),
-            ColorUtils.setAlphaComponent(monetColors.primary, 0x66))
+    val surfaceRecipe = DrawingRecipe.of(
+        ShapeSpec.roundRect(Length.dp(20f)),
+        FillSpec.solid(if (primary) monetColors.primary else Color.TRANSPARENT)
+    ).let { recipe ->
+        if (primary) recipe
+        else recipe.withStroke(
+            StrokeSpec(Length.dp(1f), ColorUtils.setAlphaComponent(monetColors.primary, 0x66))
+        )
     }
+    val surface = RecipeDrawable.forView(button, surfaceRecipe)
+    val mask = RecipeDrawable.forView(
+        button,
+        DrawingRecipe.of(ShapeSpec.roundRect(Length.dp(20f)), FillSpec.solid(Color.WHITE))
+    )
     button.textColor = if (primary) monetColors.onPrimary else monetColors.primary
     button.typeface = Typeface.create(Typeface.DEFAULT, if (primary) Typeface.BOLD else Typeface.NORMAL)
     button.foreground = null
-    button.background = RippleDrawable(ColorStateList.valueOf(ColorUtils.setAlphaComponent(monetColors.primary, 0x33)),
-        surface, GradientDrawable().apply { cornerRadius = radius; setColor(Color.WHITE) })
+    button.background = object : RippleDrawable(
+        ColorStateList.valueOf(ColorUtils.setAlphaComponent(monetColors.primary, 0x33)),
+        surface,
+        mask
+    ) {
+        override fun getOutline(outline: Outline) {
+            if (bounds.isEmpty) outline.setEmpty()
+            else outline.setRoundRect(bounds, radius)
+        }
+    }
     skinActionButton(button, filled = primary)
 }
 

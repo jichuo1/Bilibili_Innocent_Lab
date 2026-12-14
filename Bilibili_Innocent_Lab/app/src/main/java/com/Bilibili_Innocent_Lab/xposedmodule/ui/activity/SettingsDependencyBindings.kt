@@ -1,12 +1,11 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.ui.activity
 
 import android.content.SharedPreferences
-import android.os.Handler
-import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.ModuleUiSettings
 import io.github.jichuo1.meguviz.android.extensions.child
+import io.github.jichuo1.meguviz.android.runtime.platform.MainThreadDispatcher
 
 /** Activity-owned bindings; preferences are observed only until disposal. */
 internal class SettingsDependencyBindings {
@@ -19,7 +18,7 @@ internal class SettingsDependencyBindings {
         var available: Boolean? = null
     }
     private val rows = linkedMapOf<View, Row>()
-    private val handler = Handler(Looper.getMainLooper())
+    private val main by lazy { MainThreadDispatcher() }
     private var preferences: SharedPreferences? = null
     private var disposed = false
     private var started = false
@@ -37,8 +36,8 @@ internal class SettingsDependencyBindings {
     private val refresh = Runnable { if (!disposed) apply(ModuleUiSettings.read(preferences)) }
     private val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == null || key in SettingsDependencies.parentKeys) {
-            if (Looper.myLooper() == Looper.getMainLooper()) refresh.run()
-            else { handler.removeCallbacks(refresh); handler.post(refresh) }
+            if (main.isOwnerThread()) refresh.run()
+            else { main.remove(refresh); main.post(refresh) }
         }
     }
 
@@ -92,7 +91,7 @@ internal class SettingsDependencyBindings {
         disposed = true
         preferences?.unregisterOnSharedPreferenceChangeListener(listener)
         preferences = null
-        handler.removeCallbacks(refresh)
+        main.remove(refresh)
         rows.clear()
     }
 }

@@ -1,6 +1,7 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
 
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.VersionAdapter
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 
@@ -305,10 +306,8 @@ internal class StoryPurifyFeatureInstaller(
             fun resolve(storyClass: Class<*>?): ExtraAccessors {
                 if (storyClass == null) return EMPTY
                 fun zeroArg(name: String, accept: (Class<*>) -> Boolean): Method? =
-                    runCatching { storyClass.getMethod(name) }
-                        .getOrNull()
+                    KavaMemberLookup.publicMethodOrNull(storyClass, name)
                         ?.takeIf { !Modifier.isStatic(it.modifiers) && accept(it.returnType) }
-                        ?.apply { isAccessible = true }
                 val isBool: (Class<*>) -> Boolean = {
                     it == Boolean::class.javaPrimitiveType || it == Boolean::class.javaObjectType
                 }

@@ -5,22 +5,23 @@ package com.Bilibili_Innocent_Lab.xposedmodule.ui.activity
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.meguviz.settingsComponent
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.meguviz.setMeguvizContentView
 
+import com.lumen.coacervation.engine.controls.LumenControls
 import com.lumen.coacervation.engine.motion.LumenAnimator
 import com.lumen.coacervation.engine.motion.morph.ContainerMorphLauncher
+import com.lumen.coacervation.engine.motion.reveal.LumenReveal
 
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.cards.HostVideoCardStyleSpec
 
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.compat.CommunicationCompatibilityStore
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
-import android.animation.ValueAnimator
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
-import android.graphics.Rect
+import android.graphics.Outline
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -81,13 +82,19 @@ import io.github.jichuo1.meguviz.android.extensions.enableComponent
 import io.github.jichuo1.meguviz.android.extensions.isActivityComponentEnabled
 import io.github.jichuo1.meguviz.android.extensions.versionCodeCompat
 import io.github.jichuo1.meguviz.android.extensions.AndroidVersion
-import io.github.jichuo1.meguviz.android.extensions.firstChildOrNull
+import io.github.jichuo1.meguviz.android.extensions.isUiInNightMode
 import io.github.jichuo1.meguviz.android.extensions.parentOrNull
 import io.github.jichuo1.meguviz.android.extensions.textColor
 import io.github.jichuo1.meguviz.android.extensions.textToString
 import io.github.jichuo1.meguviz.android.extensions.toast
 import io.github.jichuo1.meguviz.android.extensions.updateMargins
 import io.github.jichuo1.meguviz.android.extensions.updatePadding
+import io.github.jichuo1.meguviz.drawable.android.RecipeDrawable
+import io.github.jichuo1.meguviz.drawable.model.DrawingRecipe
+import io.github.jichuo1.meguviz.drawable.model.FillSpec
+import io.github.jichuo1.meguviz.drawable.model.Length
+import io.github.jichuo1.meguviz.drawable.model.ShapeSpec
+import io.github.jichuo1.meguviz.drawable.model.StrokeSpec
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.startActivityOrElse
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.ModuleUiSettings
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.prefs
@@ -1050,11 +1057,8 @@ class MainActivity : SkinnedActivity() {
             refreshSettingAvailability()
         }
     }
-    private val settingsRevealRequest = SettingsRevealRequest()
-    private var settingsSearchHighlightView: View? = null
-    private var settingsSearchHighlightDrawable: GradientDrawable? = null
-    private var settingsSearchHighlightAnimator: ValueAnimator? = null
-    private var settingsSearchHighlightRunnable: Runnable? = null
+    private var settingsRevealAccentColor: Int? = null
+    private var settingsReveal: LumenReveal? = null
 
     /** 用户条款决定与等待 API 102 同步状态；授权完成后随 recreate 进入主界面。 */
     internal var userTermsDecision = UserTermsDecision.UNDECIDED
@@ -1164,18 +1168,16 @@ class MainActivity : SkinnedActivity() {
     internal val secondaryCollapseInterpolator = LumenEasing.secondaryCollapse()
 
     /** 生成圆角背景（应用 Monet 动态色） */
-    private fun roundedColor(color: Int): GradientDrawable =
-        GradientDrawable().apply {
-            cornerRadius = resources.displayMetrics.density * 15f
-            setColor(color)
-        }
+    private fun roundedColor(color: Int): RecipeDrawable = RecipeDrawable(
+        DrawingRecipe.of(ShapeSpec.roundRect(Length.dp(15f)), FillSpec.solid(color)),
+        resources.displayMetrics.density
+    )
 
     /** 生成滑动滑块背景（primary 圆角，随选中项滑动） */
-    internal fun logLevelThumbBg(): GradientDrawable =
-        GradientDrawable().apply {
-            cornerRadius = resources.displayMetrics.density * 10f
-            setColor(monetColors.primary)
-        }
+    internal fun logLevelThumbBg(): RecipeDrawable = RecipeDrawable(
+        DrawingRecipe.of(ShapeSpec.roundRect(Length.dp(10f)), FillSpec.solid(monetColors.primary)),
+        resources.displayMetrics.density
+    )
 
     /**
      * 切换日志详细度档位：写偏好 + 描述联动。
@@ -1429,9 +1431,7 @@ class MainActivity : SkinnedActivity() {
         val activated = displayState == ActivationDisplayState.ACTIVE_LSPOSED ||
             displayState == ActivationDisplayState.ACTIVE_LSPATCH ||
             displayState == ActivationDisplayState.ACTIVE_NPATCH
-        val darkTheme = (resources.configuration.uiMode and
-            android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
-            android.content.res.Configuration.UI_MODE_NIGHT_YES
+        val darkTheme = resources.configuration.isUiInNightMode
         val accentColor = DiagnosticStatusPalette.color(
             ActivationCardVisualSpec.tone(displayState),
             darkTheme
@@ -1594,9 +1594,7 @@ class MainActivity : SkinnedActivity() {
             setTextColor(
                 DiagnosticStatusPalette.color(
                     statusTone,
-                    darkTheme = (resources.configuration.uiMode and
-                        android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
-                        android.content.res.Configuration.UI_MODE_NIGHT_YES
+                    darkTheme = resources.configuration.isUiInNightMode
                 )
             )
             diagnosticsEntryView?.contentDescription = buildString {
@@ -1915,21 +1913,26 @@ class MainActivity : SkinnedActivity() {
             )
             background = if (filled) {
                 val radius = 20 * density
-                val content = GradientDrawable().apply {
-                    cornerRadius = radius
-                    setColor(monetColors.primary)
-                }
-                val mask = GradientDrawable().apply {
-                    cornerRadius = radius
-                    setColor(Color.WHITE)
-                }
-                RippleDrawable(
+                val content = RecipeDrawable.forView(
+                    this,
+                    DrawingRecipe.of(ShapeSpec.roundRect(Length.dp(20f)), FillSpec.solid(monetColors.primary))
+                )
+                val mask = RecipeDrawable.forView(
+                    this,
+                    DrawingRecipe.of(ShapeSpec.roundRect(Length.dp(20f)), FillSpec.solid(Color.WHITE))
+                )
+                object : RippleDrawable(
                     ColorStateList.valueOf(
                         ColorUtils.setAlphaComponent(monetColors.onPrimary, 0x33)
                     ),
                     content,
                     mask
-                )
+                ) {
+                    override fun getOutline(outline: Outline) {
+                        if (bounds.isEmpty) outline.setEmpty()
+                        else outline.setRoundRect(bounds, radius)
+                    }
+                }
             } else {
                 selfRippleBackground(14f)
             }
@@ -3069,10 +3072,10 @@ class MainActivity : SkinnedActivity() {
                         view(key = "category:${category.name}:accent", lparams = params(
                             (3f * density).toInt().coerceAtLeast(1), (18f * density).toInt()
                         ) { marginEnd = (10f * density).toInt() }) {
-                            background = GradientDrawable().apply {
-                                cornerRadius = 2f * density
-                                setColor(monetColors.primary)
-                            }
+                            background = RecipeDrawable.forView(
+                                this,
+                                DrawingRecipe.of(ShapeSpec.roundRect(Length.dp(2f)), FillSpec.solid(monetColors.primary))
+                            )
                             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                         }
                         advancedCategoryMarkers[category] = textView(key = "category:${category.name}:title",
@@ -3443,85 +3446,37 @@ class MainActivity : SkinnedActivity() {
         return targets
     }
 
-    private fun clearSettingsSearchTargetHighlight() {
-        val highlightView = settingsSearchHighlightView
-        val highlightDrawable = settingsSearchHighlightDrawable
-        val highlightAnimator = settingsSearchHighlightAnimator
-        val highlightRunnable = settingsSearchHighlightRunnable
-        settingsSearchHighlightView = null
-        settingsSearchHighlightDrawable = null
-        settingsSearchHighlightAnimator = null
-        settingsSearchHighlightRunnable = null
-        if (highlightRunnable != null) highlightView?.removeCallbacks(highlightRunnable)
-        highlightAnimator?.cancel()
-        if (highlightDrawable != null) highlightView?.overlay?.remove(highlightDrawable)
+    private fun requireSettingsReveal(): LumenReveal {
+        val accent = monetColors.primary
+        val current = settingsReveal
+        if (current != null && settingsRevealAccentColor == accent) return current
+        current?.cancel()
+        return LumenReveal(
+            accentColor = accent,
+            highlightDelayMs = SETTINGS_SEARCH_HIGHLIGHT_DELAY_MS,
+            highlightDurationMs = SETTINGS_SEARCH_HIGHLIGHT_DURATION_MS
+        ).apply {
+            setHorizontalScrollMotionStopper(LumenControls::stopScroll)
+        }.also {
+            settingsReveal = it
+            settingsRevealAccentColor = accent
+        }
     }
 
     /** All navigation sources share cancellation, including a replacement on the same page. */
     private fun cancelSettingsReveal(keepPendingHighlight: Boolean = false) {
-        settingsRevealRequest.cancel()
-        clearSettingsSearchTargetHighlight()
+        settingsReveal?.cancel()
         highlightNavigationGeneration++
         highlightNavigationInFlight = false
         if (!keepPendingHighlight) pendingHighlightDestination = null
     }
 
     internal fun scheduleSettingsSearchTargetHighlight(targetView: View) {
-        clearSettingsSearchTargetHighlight()
-        settingsSearchHighlightView = targetView
-        val highlightRunnable = object : Runnable {
-            override fun run() {
-                if (settingsSearchHighlightRunnable !== this) return
-                settingsSearchHighlightRunnable = null
-                if (!updateUiResumed || isFinishing || isDestroyed || !targetView.isAttachedToWindow ||
-                    targetView.width <= 0 || targetView.height <= 0
-                ) {
-                    clearSettingsSearchTargetHighlight()
-                    return
-                }
-
-                val density = resources.displayMetrics.density
-                val highlightDrawable = GradientDrawable().apply {
-                    cornerRadius = 12f * density
-                    setColor(ColorUtils.setAlphaComponent(monetColors.primary, 0x42))
-                    setStroke(
-                        (2f * density).toInt().coerceAtLeast(1),
-                        ColorUtils.setAlphaComponent(monetColors.primary, 0xD0)
-                    )
-                    bounds = Rect(0, 0, targetView.width, targetView.height)
-                    alpha = 0
-                }
-                targetView.overlay.add(highlightDrawable)
-                settingsSearchHighlightDrawable = highlightDrawable
-
-                val highlightAnimator = LumenAnimator.ofFloat(0f, 1f, 0f).apply {
-                    duration = SETTINGS_SEARCH_HIGHLIGHT_DURATION_MS
-                    interpolator = emphasizedDecelerate
-                    addUpdateListener { animator ->
-                        highlightDrawable.alpha =
-                            (255f * (animator.animatedValue as Float)).toInt()
-                    }
-                    addListener(object : AnimatorListenerAdapter() {
-                        private fun finish(animation: Animator) {
-                            targetView.overlay.remove(highlightDrawable)
-                            if (settingsSearchHighlightAnimator === animation) {
-                                settingsSearchHighlightAnimator = null
-                                settingsSearchHighlightDrawable = null
-                                settingsSearchHighlightView = null
-                            }
-                        }
-
-                        override fun onAnimationEnd(animation: Animator) = finish(animation)
-
-                        override fun onAnimationCancel(animation: Animator) = finish(animation)
-                    })
-                }
-                settingsSearchHighlightAnimator = highlightAnimator
-                highlightAnimator.start()
-            }
+        if (!updateUiResumed || isFinishing || isDestroyed) {
+            settingsReveal?.cancel()
+            return
         }
-        settingsSearchHighlightRunnable = highlightRunnable
-        targetView.postDelayed(highlightRunnable, SETTINGS_SEARCH_HIGHLIGHT_DELAY_MS)
+        requireSettingsReveal().highlight(targetView)
     }
 
     internal fun revealSettingsSearchTarget(
@@ -3538,8 +3493,7 @@ class MainActivity : SkinnedActivity() {
             return
         }
         if (fromHighlight) {
-            settingsRevealRequest.cancel()
-            clearSettingsSearchTargetHighlight()
+            settingsReveal?.cancel()
         } else cancelSettingsReveal()
         if (!updateUiResumed || isFinishing || isDestroyed) {
             cancelSettingsReveal(keepPendingHighlight = fromHighlight)
@@ -3568,86 +3522,16 @@ class MainActivity : SkinnedActivity() {
         val expanding = listOfNotNull(purificationAdvancedContent, enhancementAdvancedContent,
             appearanceContent, compatibilityContent) + advancedCategorySections.values.map { it.content }
         val targetSections = expanding.filter { target.view.isSameOrDescendantOf(it) }
-        val rect = Rect()
-        var destinationY: Int? = null
-        var scrollAnimator: ValueAnimator? = null
-        val scrollMotion = SettingsRevealScrollMotion(
-            currentPosition = { scrollView.scrollY },
-            setPosition = { y -> scrollView.scrollTo(0, y) }
+        // 目标停靠点在顶部悬浮栏之下：栏高 + 常规留白，避免定位到的控件被栏盖住。
+        val topOffset = (home?.currentHeaderInset ?: 0) +
+            (28 * resources.displayMetrics.density).toInt()
+        requireSettingsReveal().reveal(
+            scrollView = scrollView,
+            target = target.view,
+            settling = targetSections,
+            topOffsetPx = topOffset,
+            afterReveal = afterReveal
         )
-        var token = 0L
-        val observer = scrollView.viewTreeObserver
-        val listener = android.view.ViewTreeObserver.OnPreDrawListener {
-            if (!settingsRevealRequest.owns(token)) return@OnPreDrawListener true
-            if (!updateUiResumed || isFinishing || isDestroyed || !target.view.isAttachedToWindow ||
-                !scrollView.isAttachedToWindow || !target.view.isSameOrDescendantOf(scrollView)) {
-                cancelSettingsReveal(keepPendingHighlight = fromHighlight && !updateUiResumed)
-                return@OnPreDrawListener true
-            }
-            // Wait for the real expansion geometry and final transform, independent of animation scale.
-            if (!scrollView.isLaidOut || scrollView.isLayoutRequested || target.view.isLayoutRequested ||
-                target.view.width <= 0 || target.view.height <= 0 ||
-                targetSections.any { it.isLayoutRequested || it.alpha != 1f || it.translationY != 0f }) {
-                return@OnPreDrawListener true
-            }
-            if (!target.view.isShown) {
-                cancelSettingsReveal()
-                return@OnPreDrawListener true
-            }
-            target.view.getDrawingRect(rect)
-            scrollView.offsetDescendantRectToMyCoords(target.view, rect)
-            val child = scrollView.firstChildOrNull<View>()
-            if (child == null) {
-                cancelSettingsReveal()
-                return@OnPreDrawListener true
-            }
-            val margins = child.layoutParams as? ViewGroup.MarginLayoutParams
-            val range = (child.height + (margins?.topMargin ?: 0) + (margins?.bottomMargin ?: 0) -
-                (scrollView.height - scrollView.paddingTop - scrollView.paddingBottom)).coerceAtLeast(0)
-            // 目标停靠点在顶部悬浮栏之下：栏高 + 常规留白，避免定位到的控件被栏盖住。
-            val topOffset = (home?.currentHeaderInset ?: 0) +
-                (28 * resources.displayMetrics.density).toInt()
-            val desiredY = (rect.top - topOffset).coerceIn(0, range)
-            if (destinationY != desiredY) {
-                // Async module status text can change the page height while navigation is in progress.
-                scrollAnimator?.cancel()
-                if (destinationY == null) {
-                    // End any preceding native fling before this request takes scroll ownership.
-                    scrollView.smoothScrollTo(scrollView.scrollX, scrollView.scrollY, 0)
-                }
-                destinationY = desiredY
-                val scrollToken = scrollMotion.retarget(desiredY)
-                if (!ValueAnimator.areAnimatorsEnabled() || scrollView.scrollY == desiredY) {
-                    scrollMotion.frame(scrollToken, 1f)
-                } else {
-                    scrollAnimator = LumenAnimator.ofFloat(0f, 1f).apply {
-                        duration = 250L
-                        interpolator = android.view.animation.DecelerateInterpolator()
-                        addUpdateListener {
-                            if (settingsRevealRequest.owns(token)) {
-                                scrollMotion.frame(scrollToken, it.animatedFraction)
-                            }
-                        }
-                        start()
-                    }
-                }
-            }
-            // A clamped end-of-list target is complete at its actual scroll position, not after a timer.
-            if (scrollView.scrollY == destinationY && settingsRevealRequest.complete(token)) {
-                scheduleSettingsSearchTargetHighlight(target.view)
-                afterReveal?.invoke()
-            }
-            true
-        }
-        token = settingsRevealRequest.begin {
-            if (observer.isAlive) observer.removeOnPreDrawListener(listener)
-            else scrollView.viewTreeObserver.removeOnPreDrawListener(listener)
-            scrollMotion.cancel()
-            scrollAnimator?.cancel()
-            scrollAnimator = null
-        }
-        observer.addOnPreDrawListener(listener)
-        scrollView.postInvalidateOnAnimation()
     }
 
     internal fun launchSettingsBackup() = launchSettingsBackup(useEntryTransition = true)
@@ -3784,7 +3668,8 @@ class MainActivity : SkinnedActivity() {
         finishPreparedLiquidStretch(liquidStretchViewport)
         liquidStretchViewport = null
         liquidStretchScrollTarget = null
-        clearSettingsSearchTargetHighlight()
+        settingsReveal = null
+        settingsRevealAccentColor = null
         settingsSearchRoot = null
         settingsSearchScrollView = null
         // Activity 销毁时主动关闭弹窗，避免 WindowLeaked（Activity has leaked window）
@@ -4564,11 +4449,8 @@ class MainActivity : SkinnedActivity() {
                     init = {
                         orientation = LinearLayout.VERTICAL
                         gravity = Gravity.CENTER
-                        val density = resources.displayMetrics.density
                         val neutralColor = colorResource(R.color.colorTextGray)
-                        val darkTheme = (resources.configuration.uiMode and
-                            android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
-                            android.content.res.Configuration.UI_MODE_NIGHT_YES
+                        val darkTheme = resources.configuration.isUiInNightMode
                         val surfaceColor = DiagnosticsEntryVisualSpec.surfaceColor(
                             darkTheme, neutralColor, monetColors.surface
                         )
@@ -4576,19 +4458,21 @@ class MainActivity : SkinnedActivity() {
                             surfaceColor,
                             DiagnosticsEntryVisualSpec.CORNER_RADIUS_DP
                         )
-                        val outline = GradientDrawable().apply {
-                            cornerRadius = DiagnosticsEntryVisualSpec.CORNER_RADIUS_DP * density
-                            setColor(android.graphics.Color.TRANSPARENT)
-                            setStroke(
-                                (DiagnosticsEntryVisualSpec.STROKE_WIDTH_DP * density)
-                                    .toInt()
-                                    .coerceAtLeast(2),
-                                ColorUtils.setAlphaComponent(
-                                    neutralColor,
-                                    DiagnosticsEntryVisualSpec.STROKE_ALPHA
+                        val outline = RecipeDrawable.forView(
+                            this,
+                            DrawingRecipe.of(
+                                ShapeSpec.roundRect(Length.dp(DiagnosticsEntryVisualSpec.CORNER_RADIUS_DP)),
+                                FillSpec.solid(Color.TRANSPARENT)
+                            ).withStroke(
+                                StrokeSpec(
+                                    Length.dp(DiagnosticsEntryVisualSpec.STROKE_WIDTH_DP),
+                                    ColorUtils.setAlphaComponent(
+                                        neutralColor,
+                                        DiagnosticsEntryVisualSpec.STROKE_ALPHA
+                                    )
                                 )
                             )
-                        }
+                        )
                         foreground = android.graphics.drawable.LayerDrawable(
                             arrayOf(
                                 outline,
@@ -4785,7 +4669,7 @@ class MainActivity : SkinnedActivity() {
                 cancelSettingsReveal()
             },
             navigationTouched = {
-                if (settingsRevealRequest.isActive) cancelSettingsReveal()
+                if (settingsReveal?.isActive == true) cancelSettingsReveal()
             },
             prewarmSession = { meguvizSession },
             skinSurfaceTransformChanged = { notifyPreparedSkinSurfaceTransformChanged(it) }

@@ -3,9 +3,9 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.privacy
 import android.content.Context
 import android.net.Uri
 import android.os.Bundle
-import android.widget.Toast
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HookEnvironment
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup as Lookup
+import io.github.jichuo1.meguviz.android.extensions.toast
 import org.json.JSONObject
 import java.lang.ref.WeakReference
 import java.lang.reflect.Method
@@ -57,7 +57,7 @@ internal class GuestVideoFavoriteHooks(
     private val notify: (Context?, Boolean) -> Unit = { context, saved ->
         if (context != null) {
             val strings = GuestLibraryStrings.resolve(context)
-            Toast.makeText(context, if (saved) strings.saved else strings.failure, Toast.LENGTH_SHORT).show()
+            context.toast(if (saved) strings.saved else strings.failure)
         }
     },
     /** Asks which folders to save into; null (or a picker that cannot show) means the video goes to the default folder. */
@@ -75,7 +75,7 @@ internal class GuestVideoFavoriteHooks(
     /** Reuses the host's own success snackbar and cancel toast for one-click favorites. */
     private val hostSnackbar: HostSnackbar? = null,
     private val notifyRemoved: (Context?) -> Unit = { context ->
-        if (context != null) Toast.makeText(context, GuestLibraryStrings.resolve(context).favoriteRemoved, Toast.LENGTH_SHORT).show()
+        if (context != null) context.toast(GuestLibraryStrings.resolve(context).favoriteRemoved)
     },
     /** Whether a call stack belongs to the Story player's favorite star; replaceable for the same reason. */
     private val isStoryStar: (Array<StackTraceElement>) -> Boolean = ::fromStoryFavoriteWidget

@@ -1,10 +1,9 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.runtime
 
 import android.content.Context
-import android.os.Handler
-import android.os.Looper
 import com.Bilibili_Innocent_Lab.xposedmodule.BuildConfig
 import io.github.jichuo1.meguviz.android.extensions.versionCodeCompat
+import io.github.jichuo1.meguviz.android.runtime.platform.MainThreadDispatcher
 
 /** 有界实时查询；Binder 与广播共享校验。持久化历史不参与在线判定。 */
 internal object HostRuntimeDiagnosticsQueryClient {
@@ -16,10 +15,10 @@ internal object HostRuntimeDiagnosticsQueryClient {
         val failure: ReceiptQueryFailure = ReceiptQueryFailure.NONE
     )
     private val validationExecutor = HostReceiptWire.executor("bil-diagnostics-validate")
+    private val main by lazy { MainThreadDispatcher() }
 
     fun query(context: Context, callback: (Result) -> Unit) {
         val app = context.applicationContext ?: context
-        val main = Handler(Looper.getMainLooper())
         fun deliver(result: Result) {
             ReceiptQueryLog.failure("diagnostics", result.failure)
             main.post { callback(result) }

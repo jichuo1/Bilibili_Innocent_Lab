@@ -94,8 +94,8 @@ internal object HostBackgroundPageHooks {
         // 从内容层字段取得当前版本的装饰器类型，不绑定混淆后的装饰器类名；
         // 9.06–9.22 中 comment3.data.model.r 已被复用为富文本子类（继承 model.l$a），
         // 绝非分区标题模型，因此必须核验它与 CommentItem 共享合法列表基类且不属于内部类分支，否则走结构匹配。
-        val type = layer.declaredFields.map { it.type }.distinct().singleOrNull { decoration.isAssignableFrom(it) } ?: return 0
-        val methods = type.declaredMethods.filter {
+        val type = KavaMemberLookup.declaredFields(layer).map { it.type }.distinct().singleOrNull { decoration.isAssignableFrom(it) } ?: return 0
+        val methods = KavaMemberLookup.declaredMethods(type) {
             val parameters = it.parameterTypes
             java.lang.reflect.Modifier.isPrivate(it.modifiers) && it.returnType == Void.TYPE && parameters.size == 5 &&
                 parameters[0] == Canvas::class.java && parameters[1] == recycler && parameters[2] == View::class.java &&
@@ -152,14 +152,14 @@ internal object HostBackgroundPageHooks {
                 val strategy = KavaMemberLookup.classOrNull(loader, "$pkg.ThemeStrategy") ?: return@runCatching 0
                 // 安装发生在 Application.attach；这里只解析字段，不能触发依赖 Foundation 的主题枚举初始化。
                 val night = KavaMemberLookup.fieldOrNull(strategy, "ForceNight") ?: return@runCatching 0
-                val method = owner.declaredMethods.singleOrNull {
+                val method = KavaMemberLookup.declaredMethods(owner) {
                     it.name == "BiliTheme" && it.parameterCount == 6 && it.parameterTypes[0] == strategy
-                } ?: owner.declaredMethods.singleOrNull {
+                }.singleOrNull() ?: KavaMemberLookup.declaredMethods(owner) {
                     it.name == "BiliTheme" && !it.name.endsWith("\$default") && it.parameterCount >= 4 &&
                         it.parameterTypes[0] == strategy &&
                         (composer == null || composer in it.parameterTypes) &&
                         it.parameterTypes.takeLast(2) == listOf(Int::class.javaPrimitiveType!!, Int::class.javaPrimitiveType!!)
-                } ?: return@runCatching 0
+                }.singleOrNull() ?: return@runCatching 0
                 val composerIdx = if (composer != null) method.parameterTypes.indexOf(composer).takeIf { it >= 0 } ?: 3 else 3
                 val changedIdx = method.parameterCount - 2
                 val defaultsIdx = method.parameterCount - 1
@@ -199,7 +199,7 @@ internal object HostBackgroundPageHooks {
             val root = KavaMemberLookup.declaredMethods(layer, makeAccessible = true) {
                 it.parameterCount == 0 && it.returnType == View::class.java
             }.singleOrNull() ?: continue
-            for (constructor in layer.declaredConstructors) {
+            for (constructor in KavaMemberLookup.declaredConstructors(layer)) {
                 environment.registrar.constructor("host_background.comment_layer.$name.${constructor.parameterCount}", constructor) {
                     after {
                         if (hasThrowable) return@after
@@ -278,9 +278,9 @@ internal object HostBackgroundPageHooks {
         ).mapNotNull { (className, hookId) ->
             runCatching {
                 val colorsClass = KavaMemberLookup.classOrNull(loader, className) ?: return@runCatching null
-                val method = colorsClass.declaredMethods.singleOrNull {
+                val method = KavaMemberLookup.declaredMethods(colorsClass) {
                     matchesComposeName(it.name, "getBg1") && it.parameterCount == 0 && it.returnType == Long::class.javaPrimitiveType
-                } ?: return@runCatching null
+                }.singleOrNull() ?: return@runCatching null
                 hookId to method
             }.getOrNull()
         }
@@ -321,7 +321,9 @@ internal object HostBackgroundPageHooks {
                 val style = argOrNull(4)?.javaClass ?: return@before
                 // Fill 在宿主中会被混淆；它是无实例字段的单例，Stroke 则携带线宽等实例字段。
                 if (!fillTypes.getOrPut(style) {
-                        style.superclass == access.draw.parameterTypes[4] && style.declaredFields.all { java.lang.reflect.Modifier.isStatic(it.modifiers) }
+                        val fields = KavaMemberLookup.declaredFieldsOrNull(style)
+                        style.superclass == access.draw.parameterTypes[4] &&
+                            fields != null && fields.all { java.lang.reflect.Modifier.isStatic(it.modifiers) }
                     }) return@before
                 val color = argOrNull(0) as? Long ?: return@before
                 // 侧边中心用 Bg2 铺页面，Bg1 绘制内容面板：圆角顶盖和矩形正文是独立节点。

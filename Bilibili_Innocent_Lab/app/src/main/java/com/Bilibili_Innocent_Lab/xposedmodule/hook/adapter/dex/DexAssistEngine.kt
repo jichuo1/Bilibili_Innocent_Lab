@@ -1,5 +1,6 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex
 
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
 import java.lang.reflect.Method
 
 /** 后台 DEX 辅助查询最小输入；仅允许强结构特征且可运行时二次验真的条目入表。 */
@@ -69,7 +70,9 @@ internal object DexAssistCandidateSelector {
     fun selectUniqueLeaf(methods: Collection<Method>): Method? =
         methods.distinctBy(Method::toGenericString).groupBy(Method::getDeclaringClass).values.mapNotNull { group ->
             val owner = group.firstOrNull()?.declaringClass ?: return@mapNotNull null
-            val ifaceSigs = inheritedInterfaces(owner).flatMap { c -> c.declaredMethods.map { it.name to it.parameterTypes.toList() } }.toSet()
+            val ifaceSigs = inheritedInterfaces(owner)
+                .flatMap { c -> KavaMemberLookup.declaredMethods(c).map { it.name to it.parameterTypes.toList() } }
+                .toSet()
             group.filter { (it.name to it.parameterTypes.toList()) !in ifaceSigs }.singleOrNull() ?: group.singleOrNull()
         }.singleOrNull()
 

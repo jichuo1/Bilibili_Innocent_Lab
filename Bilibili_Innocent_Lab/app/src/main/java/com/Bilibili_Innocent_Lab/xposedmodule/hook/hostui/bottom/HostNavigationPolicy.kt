@@ -1,6 +1,5 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.bottom
 
-import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
@@ -52,41 +51,5 @@ internal object HostNavigationMotion {
     fun lensScaleY(press: Float): Float = 1f + .07f * press.coerceIn(0f, 1f)
 }
 
-internal enum class HostNavigationIntent { NONE, SCRUB, ELASTIC }
-
-/** DOWN only previews. Cancellation, multi-touch and vertical elastic movement never select a page. */
-internal class HostNavigationGesture {
-    private var active = false
-    private var downIndex = -1
-    private var canScrub = false
-    var intent = HostNavigationIntent.NONE
-        private set
-
-    fun begin(index: Int, allowScrub: Boolean) {
-        active = true
-        downIndex = index
-        canScrub = allowScrub
-        intent = HostNavigationIntent.NONE
-    }
-
-    fun move(dx: Float, dy: Float, slop: Float): Boolean {
-        if (!active || intent != HostNavigationIntent.NONE || !dx.isFinite() || !dy.isFinite()) return false
-        if (dx * dx + dy * dy <= slop * slop) return false
-        intent = if (canScrub && abs(dx) > abs(dy) * 1.15f) HostNavigationIntent.SCRUB
-            else HostNavigationIntent.ELASTIC
-        return true
-    }
-
-    fun finish(cancelled: Boolean, progress: Float, releaseIndex: Int, count: Int): Int? {
-        if (!active) return null
-        active = false
-        if (cancelled) return null
-        return when (intent) {
-            HostNavigationIntent.SCRUB -> HostNavigationMotion.nearestPage(progress, count)
-            HostNavigationIntent.NONE -> downIndex.takeIf { it == releaseIndex && it in 0 until count }
-            HostNavigationIntent.ELASTIC -> null
-        }
-    }
-
-    fun cancel() { active = false }
-}
+internal typealias HostNavigationIntent = com.lumen.coacervation.engine.widget.NavigationBarIntent
+internal typealias HostNavigationGesture = com.lumen.coacervation.engine.widget.NavigationBarGesture

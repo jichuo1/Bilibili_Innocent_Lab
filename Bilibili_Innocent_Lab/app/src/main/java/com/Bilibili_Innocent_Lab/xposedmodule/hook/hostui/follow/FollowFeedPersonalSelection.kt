@@ -5,6 +5,7 @@ import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.view.View
 import android.view.ViewGroup
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
 import com.lumen.coacervation.engine.model.LumenPalette
 import java.lang.ref.WeakReference
 import java.lang.reflect.Field
@@ -73,13 +74,17 @@ internal class FollowFeedPersonalSelection private constructor(
 
     companion object {
         fun create(list: ViewGroup): FollowFeedPersonalSelection? = runCatching {
-            val adapter = list.javaClass.getMethod("getAdapter")
+            val adapter = KavaMemberLookup.publicMethodOrNull(list.javaClass, "getAdapter") ?: return null
             val nativeAdapter = adapter.invoke(list) ?: return null
-            val target = nativeAdapter.javaClass.getMethod("getTarget")
-                .takeIf { it.returnType == Int::class.javaPrimitiveType } ?: return null
-            val holder = list.javaClass.getMethod("findViewHolderForAdapterPosition", Int::class.javaPrimitiveType)
-            val item = holder.returnType.getField("itemView")
-                .takeIf { it.type == View::class.java } ?: return null
+            val target = KavaMemberLookup.publicMethodOrNull(nativeAdapter.javaClass, "getTarget")
+                ?.takeIf { it.returnType == Int::class.javaPrimitiveType } ?: return null
+            val holder = KavaMemberLookup.publicMethodOrNull(
+                list.javaClass,
+                "findViewHolderForAdapterPosition",
+                Int::class.javaPrimitiveType!!
+            ) ?: return null
+            val item = KavaMemberLookup.publicFieldOrNull(holder.returnType, "itemView")
+                ?.takeIf { it.type == View::class.java } ?: return null
             val avatarId = list.resources.getIdentifier("avatar_container", "id", list.context.packageName)
                 .takeIf { it != 0 } ?: return null
             FollowFeedPersonalSelection(list, adapter, target, holder, item, avatarId)

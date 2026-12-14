@@ -78,7 +78,7 @@ internal object HostVideoCardDividerHooks {
                 continue
             }
             // 旧版混淆类（yn3.b / gt3.b，仅 8.84–8.90 存在）增加 Paint 字段结构核对，防止新版 R8 复用同名误挂。
-            if (legacyObfuscated && owner.declaredFields.none { !Modifier.isStatic(it.modifiers) && it.type == Paint::class.java }) {
+            if (legacyObfuscated && KavaMemberLookup.firstDeclaredFieldOrNull(owner) { !Modifier.isStatic(it.modifiers) && it.type == Paint::class.java } == null) {
                 states[key] = "legacy-shape-mismatch"
                 continue
             }
@@ -116,13 +116,13 @@ internal object HostVideoCardDividerHooks {
     internal fun pegasus(owner: Class<*>, decoration: Class<*>, canvas: Class<*>, recycler: Class<*>,
         state: Class<*>, context: Class<*>, paint: Class<*>, rect: Class<*>): Method? {
         if (!decoration.isAssignableFrom(owner)) return null
-        val fields = owner.declaredFields.filter { !Modifier.isStatic(it.modifiers) }
+        val fields = KavaMemberLookup.declaredFields(owner) { !Modifier.isStatic(it.modifiers) }
         // The general c decorator has two Lazy dimensions. Its paint counts otherwise
         // collide with the real Pegasus bottom-line layer.
         if (fields.any { it.type.name == "kotlin.Lazy" }) return null
         if (fields.count { it.type == paint } != 2 || fields.count { it.type == rect } != 1 ||
             fields.count { it.type == context } != 1 || fields.count { it.type == Boolean::class.javaPrimitiveType } != 1) return null
-        if (owner.declaredConstructors.none { constructor ->
+        if (KavaMemberLookup.declaredConstructors(owner).none { constructor ->
                 val parameters = constructor.parameterTypes
                 parameters.contentEquals(arrayOf(context)) || parameters.size == 2 &&
                     parameters[0] == context && parameters[1].name == "androidx.window.core.layout.WindowSizeClass"

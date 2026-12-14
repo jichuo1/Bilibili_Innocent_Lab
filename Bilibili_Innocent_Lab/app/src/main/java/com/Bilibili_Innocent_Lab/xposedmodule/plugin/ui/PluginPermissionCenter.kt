@@ -4,7 +4,6 @@ import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
-import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.text.TextUtils
 import android.view.Gravity
@@ -31,6 +30,7 @@ import com.lumen.coacervation.engine.motion.pager.LumenPageScrollView
 import com.lumen.coacervation.engine.widget.LumenSegmentScrubBar
 import com.lumen.coacervation.engine.widget.NavigationBarColors
 import io.github.jichuo1.meguviz.android.extensions.isUiInNightMode
+import io.github.jichuo1.meguviz.android.extensions.toast
 import io.github.jichuo1.meguviz.drawable.android.RecipeDrawable
 import io.github.jichuo1.meguviz.drawable.model.DrawingRecipe
 import io.github.jichuo1.meguviz.drawable.model.FillSpec
@@ -285,10 +285,10 @@ internal class PluginPermissionCenter(
                     highlight = host.monetColors.primary
                 ),
                 thumbBackground = selectionThumbBackground(12f),
-                trackBackground = GradientDrawable().apply {
-                    cornerRadius = dp(12).toFloat()
-                    setColor(Color.TRANSPARENT)
-                },
+                trackBackground = RecipeDrawable(
+                    DrawingRecipe.of(ShapeSpec.roundRect(Length.dp(12f)), FillSpec.solid(Color.TRANSPARENT)),
+                    activity.resources.displayMetrics.density
+                ),
                 selectedIndex = if (byPlugin) 1 else 0
             ) { index ->
                 if (settledByScrub) {
@@ -344,10 +344,13 @@ internal class PluginPermissionCenter(
 
     private fun selectionThumbBackground(radiusDp: Float): Drawable {
         val sample = View(activity).also { host.skinSelectionControl(it, radiusDp, selected = true) }
-        return sample.background ?: GradientDrawable().apply {
-            cornerRadius = radiusDp * activity.resources.displayMetrics.density
-            setColor(ColorUtils.setAlphaComponent(host.monetColors.primary, 0x26))
-        }
+        return sample.background ?: RecipeDrawable.forView(
+            sample,
+            DrawingRecipe.of(
+                ShapeSpec.roundRect(Length.dp(radiusDp)),
+                FillSpec.solid(ColorUtils.setAlphaComponent(host.monetColors.primary, 0x26))
+            )
+        )
     }
 
     private fun summaryTextView(value: String): TextView = TextView(activity).apply {
@@ -614,7 +617,7 @@ internal class PluginPermissionCenter(
                             authorize -> R.string.plugin_permission_authorized
                             else -> R.string.plugin_permission_revoked
                         }
-                        Toast.makeText(activity, message, Toast.LENGTH_LONG).show()
+                        activity.toast(activity.getString(message), Toast.LENGTH_LONG)
                         load(afterChange = true)
                     }
                 }

@@ -3,7 +3,11 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.ui.activity
 
 import android.app.Dialog
-import android.graphics.drawable.GradientDrawable
+import io.github.jichuo1.meguviz.drawable.android.RecipeDrawable
+import io.github.jichuo1.meguviz.drawable.model.DrawingRecipe
+import io.github.jichuo1.meguviz.drawable.model.FillSpec
+import io.github.jichuo1.meguviz.drawable.model.Length
+import io.github.jichuo1.meguviz.drawable.model.ShapeSpec
 import android.text.InputFilter
 import android.text.InputType
 import android.util.Log
@@ -80,10 +84,10 @@ internal fun MainActivity.showPlayerBufferDialog(anchor: View? = null) {
             setHintTextColor(getColor(R.color.colorTextGray))
             textSize = 15f
             setPadding((12 * density).toInt(), (10 * density).toInt(), (12 * density).toInt(), (10 * density).toInt())
-            background = GradientDrawable().apply {
-                cornerRadius = 12 * density
-                setColor(monetColors.surfaceVariant)
-            }
+            background = RecipeDrawable.forView(
+                this,
+                DrawingRecipe.of(ShapeSpec.roundRect(Length.dp(12f)), FillSpec.solid(monetColors.surfaceVariant))
+            )
             body.addView(this, LinearLayout.LayoutParams(-1, -2).apply { topMargin = (4 * density).toInt() })
             body.addView(TextView(this@showPlayerBufferDialog).apply {
                 text = getString(R.string.player_buffer_range, range.first, range.last)

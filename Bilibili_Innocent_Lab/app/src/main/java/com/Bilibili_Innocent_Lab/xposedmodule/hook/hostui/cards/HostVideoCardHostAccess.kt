@@ -1,10 +1,10 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.cards
 
 import android.content.Context
-import android.content.res.Configuration
 import android.os.SystemClock
 import android.view.View
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
+import io.github.jichuo1.meguviz.android.extensions.isUiInNightMode
 import java.lang.reflect.Field
 import java.lang.reflect.Modifier
 import java.util.WeakHashMap
@@ -38,7 +38,8 @@ internal class HostVideoCardHostAccess(
 
     fun isNight(context: Context): Boolean {
         val now = clock()
-        val uiMode = context.resources?.configuration?.uiMode ?: 0
+        val configuration = context.resources?.configuration
+        val uiMode = configuration?.uiMode ?: 0
         val cacheActive = isCacheActive(now)
         if (cacheActive) {
             synchronized(nightLock) {
@@ -48,7 +49,7 @@ internal class HostVideoCardHostAccess(
             }
         }
         val hostNight = runCatching { nightTheme?.invoke(null, context) as? Boolean }.getOrNull()
-        val resolved = hostNight ?: (uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES)
+        val resolved = hostNight ?: (configuration?.isUiInNightMode == true)
         synchronized(nightLock) {
             cachedNight = resolved
             cachedNightUiMode = uiMode

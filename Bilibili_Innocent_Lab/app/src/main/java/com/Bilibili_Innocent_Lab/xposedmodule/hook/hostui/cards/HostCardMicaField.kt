@@ -5,13 +5,12 @@ import android.graphics.ColorFilter
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.drawable.Drawable
-import android.os.Handler
-import android.os.Looper
 import android.view.View
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.background.HostBackgroundDrawable
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostLatestWorkQueue
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostUiExecutors
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
+import io.github.jichuo1.meguviz.android.runtime.platform.MainThreadDispatcher
 import com.lumen.coacervation.engine.host.LumenMicaBackdrop
 import com.lumen.coacervation.engine.host.LumenMicaImage
 import com.lumen.coacervation.engine.host.LumenMicaLayer
@@ -94,7 +93,7 @@ internal class HostCardMicaField(private val owner: View, private val field: Vie
     }
 
     companion object {
-        private val main by lazy { Handler(Looper.getMainLooper()) }
+        private val main by lazy { MainThreadDispatcher() }
         internal val worker = HostUiExecutors.newSingleThreadPool("host-card-mica")
     }
 }

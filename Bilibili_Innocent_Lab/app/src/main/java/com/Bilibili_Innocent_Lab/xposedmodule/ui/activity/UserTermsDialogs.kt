@@ -6,7 +6,12 @@ import com.lumen.coacervation.engine.motion.LumenAnimator
 
 import android.app.Dialog
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
+import io.github.jichuo1.meguviz.drawable.android.RecipeDrawable
+import io.github.jichuo1.meguviz.drawable.model.DrawingRecipe
+import io.github.jichuo1.meguviz.drawable.model.FillSpec
+import io.github.jichuo1.meguviz.drawable.model.Length
+import io.github.jichuo1.meguviz.drawable.model.ShapeSpec
+import io.github.jichuo1.meguviz.drawable.model.StrokeSpec
 import android.text.method.LinkMovementMethod
 import android.text.util.Linkify
 import android.util.Log
@@ -578,20 +583,24 @@ private fun MainActivity.createTermsDiagnosticsCard(): NativeLinearLayout {
             (14 * density).toInt(),
             (12 * density).toInt()
         )
-        background = GradientDrawable().apply {
-            cornerRadius = 14 * density
-            setColor(
-                ColorUtils.blendARGB(
-                    monetColors.surfaceVariant,
-                    monetColors.background,
-                    0.14f
+        background = RecipeDrawable.forView(
+            this,
+            DrawingRecipe.of(
+                ShapeSpec.roundRect(Length.dp(14f)),
+                FillSpec.solid(
+                    ColorUtils.blendARGB(
+                        monetColors.surfaceVariant,
+                        monetColors.background,
+                        0.14f
+                    )
+                )
+            ).withStroke(
+                StrokeSpec(
+                    Length.dp(1f),
+                    ColorUtils.setAlphaComponent(monetColors.primary, 0x66)
                 )
             )
-            setStroke(
-                density.toInt().coerceAtLeast(1),
-                ColorUtils.setAlphaComponent(monetColors.primary, 0x66)
-            )
-        }
+        )
         addView(
             NativeTextView(activity).apply {
                 text = getString(R.string.user_terms_diagnostics_title)
@@ -710,10 +719,10 @@ private fun MainActivity.createTermsManagerLauncher(): NativeTextView {
         textColor = monetColors.primary
         textSize = 14f
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        background = GradientDrawable().apply {
-            cornerRadius = 12 * density
-            setColor(monetColors.surfaceVariant)
-        }
+        background = RecipeDrawable.forView(
+            this,
+            DrawingRecipe.of(ShapeSpec.roundRect(Length.dp(12f)), FillSpec.solid(monetColors.surfaceVariant))
+        )
         foreground = selfRippleBackground(12f)
         setPadding(
             (14 * density).toInt(),

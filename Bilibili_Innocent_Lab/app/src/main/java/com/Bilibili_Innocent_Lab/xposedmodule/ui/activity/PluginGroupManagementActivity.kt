@@ -17,7 +17,6 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.ViewCompat
@@ -41,6 +40,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.ui.theme.MonetColors
 import com.lumen.coacervation.engine.liquid.LiquidStaticBackdropHost
 import com.lumen.coacervation.engine.motion.morph.ContainerMorphController
 import com.lumen.coacervation.engine.motion.morph.ContainerMorphOrigin
+import io.github.jichuo1.meguviz.android.extensions.toast
 import io.github.jichuo1.meguviz.android.runtime.core.Registration
 
 /** 独立「插件组管理」三级页面：经容器形变展开与回落，承接分组排序、跨组拖拽与导入导出。 */
@@ -240,7 +240,7 @@ class PluginGroupManagementActivity : SkinnedActivity(),
         pickerOpen = true
         runCatching { openPluginGroupLauncher.launch(arrayOf("*/*")) }.onFailure {
             pickerOpen = false
-            Toast.makeText(this, R.string.plugin_groups_picker_failed, Toast.LENGTH_SHORT).show()
+            toast(getString(R.string.plugin_groups_picker_failed))
         }
     }
 
@@ -252,7 +252,7 @@ class PluginGroupManagementActivity : SkinnedActivity(),
         runCatching { createPluginGroupLauncher.launch("$name.${PluginGroupArchive.FILE_EXTENSION}") }.onFailure {
             pendingGroupExportId = null
             pickerOpen = false
-            Toast.makeText(this, R.string.plugin_groups_picker_failed, Toast.LENGTH_SHORT).show()
+            toast(getString(R.string.plugin_groups_picker_failed))
         }
     }
 

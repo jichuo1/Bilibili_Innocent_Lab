@@ -1,6 +1,5 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
 
-import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Bundle
 import android.view.View
@@ -10,6 +9,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.ComposeChangedM
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.classOf
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isStatic
+import io.github.jichuo1.meguviz.android.extensions.isUiInNightMode
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -168,8 +168,7 @@ internal class SplashAutoNightFeatureInstaller(
     }
 
     private fun isNightMode(view: View): Boolean =
-        view.resources.configuration.uiMode and
-            Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        view.resources.configuration.isUiInNightMode
 
     /** @return 是否真的写了背景色。 */
     private fun applyNightBackground(root: View): Boolean {

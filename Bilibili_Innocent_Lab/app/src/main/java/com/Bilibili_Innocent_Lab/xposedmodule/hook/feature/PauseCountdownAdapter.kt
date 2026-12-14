@@ -37,7 +37,7 @@ internal object PauseCountdownAdapter {
         val active = KavaMemberLookup.inheritedMethodOrNull(job, "ensureActive", contextType)
             ?.takeIf { Modifier.isStatic(it.modifiers) && it.returnType == Void.TYPE } ?: return null
         val unitType = KavaMemberLookup.classOrNull(loader, "kotlin.Unit") ?: return null
-        val unit = unitType.getField("INSTANCE").get(null) ?: return null
+        val unit = KavaMemberLookup.publicFieldOrNull(unitType, "INSTANCE")?.get(null) ?: return null
         resolve(owner, service, source, reportable, contextType, active, unit)
     }.getOrNull()
 

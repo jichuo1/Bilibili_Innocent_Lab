@@ -5,9 +5,15 @@ package com.Bilibili_Innocent_Lab.xposedmodule.ui.activity
 import android.app.Dialog
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.Outline
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import io.github.jichuo1.meguviz.drawable.android.RecipeDrawable
+import io.github.jichuo1.meguviz.drawable.model.DrawingRecipe
+import io.github.jichuo1.meguviz.drawable.model.FillSpec
+import io.github.jichuo1.meguviz.drawable.model.Length
+import io.github.jichuo1.meguviz.drawable.model.ShapeSpec
+import io.github.jichuo1.meguviz.drawable.model.StrokeSpec
 import android.text.Editable
 import android.text.InputFilter
 import android.text.InputType
@@ -961,14 +967,18 @@ internal fun MainActivity.showRecommendVideoDurationRangeDialog(anchor: View? = 
                 (14 * density).toInt(),
                 (12 * density).toInt()
             )
-            background = GradientDrawable().apply {
-                cornerRadius = 14 * density
-                setColor(monetColors.surfaceVariant)
-                setStroke(
-                    density.toInt().coerceAtLeast(1),
-                    ColorUtils.setAlphaComponent(getColor(R.color.colorTextGray), 0x38)
+            background = RecipeDrawable.forView(
+                this,
+                DrawingRecipe.of(
+                    ShapeSpec.roundRect(Length.dp(14f)),
+                    FillSpec.solid(monetColors.surfaceVariant)
+                ).withStroke(
+                    StrokeSpec(
+                        Length.dp(1f),
+                        ColorUtils.setAlphaComponent(getColor(R.color.colorTextGray), 0x38)
+                    )
                 )
-            }
+            )
             container.addView(
                 this,
                 NativeLinearLayout.LayoutParams(
@@ -1061,21 +1071,26 @@ internal fun MainActivity.showRecommendVideoDurationRangeDialog(anchor: View? = 
                 (11 * density).toInt()
             )
             val radius = 20 * density
-            val content = GradientDrawable().apply {
-                cornerRadius = radius
-                setColor(monetColors.primary)
-            }
-            val rippleMask = GradientDrawable().apply {
-                cornerRadius = radius
-                setColor(Color.WHITE)
-            }
-            background = RippleDrawable(
+            val content = RecipeDrawable.forView(
+                this,
+                DrawingRecipe.of(ShapeSpec.roundRect(Length.dp(20f)), FillSpec.solid(monetColors.primary))
+            )
+            val rippleMask = RecipeDrawable.forView(
+                this,
+                DrawingRecipe.of(ShapeSpec.roundRect(Length.dp(20f)), FillSpec.solid(Color.WHITE))
+            )
+            background = object : RippleDrawable(
                 ColorStateList.valueOf(
                     ColorUtils.setAlphaComponent(monetColors.onPrimary, 0x33)
                 ),
                 content,
                 rippleMask
-            )
+            ) {
+                override fun getOutline(outline: Outline) {
+                    if (bounds.isEmpty) outline.setEmpty()
+                    else outline.setRoundRect(bounds, radius)
+                }
+            }
             skinActionButton(this, filled = true)
             isClickable = true
             isFocusable = true
@@ -1192,14 +1207,18 @@ internal fun MainActivity.showRecommendVideoPlayCountRangeDialog(anchor: View? =
                 (14 * density).toInt(),
                 (12 * density).toInt()
             )
-            background = GradientDrawable().apply {
-                cornerRadius = 14 * density
-                setColor(monetColors.surfaceVariant)
-                setStroke(
-                    density.toInt().coerceAtLeast(1),
-                    ColorUtils.setAlphaComponent(getColor(R.color.colorTextGray), 0x38)
+            background = RecipeDrawable.forView(
+                this,
+                DrawingRecipe.of(
+                    ShapeSpec.roundRect(Length.dp(14f)),
+                    FillSpec.solid(monetColors.surfaceVariant)
+                ).withStroke(
+                    StrokeSpec(
+                        Length.dp(1f),
+                        ColorUtils.setAlphaComponent(getColor(R.color.colorTextGray), 0x38)
+                    )
                 )
-            }
+            )
             container.addView(
                 this,
                 NativeLinearLayout.LayoutParams(
@@ -1292,21 +1311,26 @@ internal fun MainActivity.showRecommendVideoPlayCountRangeDialog(anchor: View? =
                 (11 * density).toInt()
             )
             val radius = 20 * density
-            val content = GradientDrawable().apply {
-                cornerRadius = radius
-                setColor(monetColors.primary)
-            }
-            val rippleMask = GradientDrawable().apply {
-                cornerRadius = radius
-                setColor(Color.WHITE)
-            }
-            background = RippleDrawable(
+            val content = RecipeDrawable.forView(
+                this,
+                DrawingRecipe.of(ShapeSpec.roundRect(Length.dp(20f)), FillSpec.solid(monetColors.primary))
+            )
+            val rippleMask = RecipeDrawable.forView(
+                this,
+                DrawingRecipe.of(ShapeSpec.roundRect(Length.dp(20f)), FillSpec.solid(Color.WHITE))
+            )
+            background = object : RippleDrawable(
                 ColorStateList.valueOf(
                     ColorUtils.setAlphaComponent(monetColors.onPrimary, 0x33)
                 ),
                 content,
                 rippleMask
-            )
+            ) {
+                override fun getOutline(outline: Outline) {
+                    if (bounds.isEmpty) outline.setEmpty()
+                    else outline.setRoundRect(bounds, radius)
+                }
+            }
             skinActionButton(this, filled = true)
             isClickable = true
             isFocusable = true

@@ -17,6 +17,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.InjectedUiMessages
+import io.github.jichuo1.meguviz.android.extensions.removeSelf
 import java.lang.ref.WeakReference
 
 /**
@@ -37,7 +38,7 @@ internal class SponsorHintOverlay(
 
     fun hide() {
         if (shown == SponsorPlaybackController.Hint.NONE && widget.get() == null) return
-        widget.get()?.let { (it.parent as? ViewGroup)?.removeView(it) }
+        widget.get()?.removeSelf()
         widget = WeakReference(null)
         shown = SponsorPlaybackController.Hint.NONE
     }

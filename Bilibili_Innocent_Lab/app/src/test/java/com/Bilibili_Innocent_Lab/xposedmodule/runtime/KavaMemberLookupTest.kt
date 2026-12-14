@@ -412,6 +412,60 @@ class KavaMemberLookupTest {
         assertEquals(hitsBeforeRetry + 2, KavaMemberLookup.diagnostics().cacheHits)
     }
 
+    private interface SuperContract {
+        fun contractValue(): CharSequence
+        companion object {
+            const val SUPER_TOKEN: String = "super"
+        }
+    }
+
+    private interface SubContract : SuperContract
+
+    private open class PublicFieldBase {
+        @JvmField
+        val inheritedPublic: Int = 7
+        @Suppress("unused")
+        private val inheritedPrivate: Int = 9
+    }
+
+    private class CovariantImpl : PublicFieldBase(), SubContract {
+        override fun contractValue(): String = "specific"
+        @Suppress("unused")
+        private fun hiddenMethod(): String = "hidden"
+    }
+
+    fun `public lookup covers interfaces, covariant overrides, public fields, and fail-closed declared helpers`() {
+        val ifaceMethod = requireNotNull(KavaMemberLookup.publicMethodOrNull(SubContract::class.java, "contractValue"))
+        assertEquals(CharSequence::class.java, ifaceMethod.returnType)
+
+        val implMethod = requireNotNull(KavaMemberLookup.publicMethodOrNull(CovariantImpl::class.java, "contractValue"))
+        assertFalse(implMethod.isBridge)
+        assertEquals(String::class.java, implMethod.returnType)
+        assertEquals("specific", implMethod.invoke(CovariantImpl()))
+
+        assertNull(KavaMemberLookup.publicMethodOrNull(CovariantImpl::class.java, "hiddenMethod"))
+        assertNull(KavaMemberLookup.publicMethodOrNull(CovariantImpl::class.java, "missingPublicMethod"))
+
+        val publicField = requireNotNull(KavaMemberLookup.publicFieldOrNull(CovariantImpl::class.java, "inheritedPublic"))
+        assertEquals(7, publicField.getInt(CovariantImpl()))
+        val ifaceField = requireNotNull(KavaMemberLookup.publicFieldOrNull(SubContract::class.java, "SUPER_TOKEN"))
+        assertEquals("super", ifaceField.get(null))
+        assertNull(KavaMemberLookup.publicFieldOrNull(CovariantImpl::class.java, "inheritedPrivate"))
+        assertNull(KavaMemberLookup.publicFieldOrNull(CovariantImpl::class.java, "missingPublicField"))
+
+        val hitsBefore = KavaMemberLookup.diagnostics().cacheHits
+        assertSame(implMethod, KavaMemberLookup.publicMethodOrNull(CovariantImpl::class.java, "contractValue"))
+        assertNull(KavaMemberLookup.publicMethodOrNull(CovariantImpl::class.java, "missingPublicMethod"))
+        assertSame(publicField, KavaMemberLookup.publicFieldOrNull(CovariantImpl::class.java, "inheritedPublic"))
+        assertNull(KavaMemberLookup.publicFieldOrNull(CovariantImpl::class.java, "missingPublicField"))
+        assertEquals(hitsBefore + 4L, KavaMemberLookup.diagnostics().cacheHits)
+
+        val methods = requireNotNull(KavaMemberLookup.declaredMethodsOrNull(CovariantImpl::class.java))
+        assertTrue(methods.any { it.name == "hiddenMethod" })
+        val fields = requireNotNull(KavaMemberLookup.declaredFieldsOrNull(PublicFieldBase::class.java))
+        assertTrue(fields.any { it.name == "inheritedPublic" })
+    }
+
     private fun assertFalse(condition: Boolean) = org.junit.Assert.assertFalse(condition)
 
     @org.junit.Test
@@ -439,5 +493,6 @@ class KavaMemberLookupTest {
         runIsolated { s -> s.`registered host loader uses volatile fast path and keeps third party child loaders out of cache`() }
         runIsolated { s -> s.`isolated and url class loaders bypass persistent loaderCaches and remain collectable`() }
         runIsolated { s -> s.`negative cache separation preserves positive hits when clearNegativeCaches runs`() }
+        runIsolated { s -> s.`public lookup covers interfaces, covariant overrides, public fields, and fail-closed declared helpers`() }
     }
 }

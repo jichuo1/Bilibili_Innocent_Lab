@@ -2,10 +2,9 @@ package com.Bilibili_Innocent_Lab.xposedmodule.runtime.noroot
 
 import android.content.Context
 import android.content.Intent
-import android.os.Handler
-import android.os.Looper
 import android.os.SystemClock
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.CrossAppBroadcastCompat
+import io.github.jichuo1.meguviz.android.runtime.platform.MainThreadDispatcher
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
@@ -25,8 +24,8 @@ internal object HostRuntimeProbeClient {
     internal const val VERIFY_TIMEOUT_MS = 15_000L
 
     private val lock = Any()
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private val session = HostRuntimeProbeSession(SystemClock::elapsedRealtime) { mainHandler.post(it) }
+    private val main by lazy { MainThreadDispatcher() }
+    private val session = HostRuntimeProbeSession(SystemClock::elapsedRealtime) { main.post(it) }
     private val scheduler: ScheduledExecutorService =
         Executors.newSingleThreadScheduledExecutor { runnable ->
             Thread(runnable, "BIL-HostRuntimeProbe").apply { isDaemon = true }

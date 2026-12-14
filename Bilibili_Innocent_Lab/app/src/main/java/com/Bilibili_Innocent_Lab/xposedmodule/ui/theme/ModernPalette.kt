@@ -1,13 +1,13 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.ui.theme
 
 import android.content.Context
-import android.content.res.Configuration
+import io.github.jichuo1.meguviz.android.extensions.isUiInNightMode
 
 /** Module windows use the selected accents and keep large surfaces neutral and readable. */
 internal object ModernPalette {
     fun resolve(context: Context, source: ModulePaletteSource = ModuleBackgroundSeed.selection(context)): MonetColors = from(
         MonetColors.fromModuleSource(context, source),
-        context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        context.resources.configuration.isUiInNightMode
     )
 
     fun from(accent: MonetColors, dark: Boolean): MonetColors = MonetColors(

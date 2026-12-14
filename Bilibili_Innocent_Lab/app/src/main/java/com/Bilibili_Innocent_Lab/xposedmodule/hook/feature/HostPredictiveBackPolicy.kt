@@ -3,6 +3,7 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
 import java.util.concurrent.ConcurrentHashMap
 
 /** 宿主页面是否允许开启预见式返回的判定结果分类。 */
@@ -84,7 +85,12 @@ internal class HostPredictiveBackPolicy(
                 ) {
                     break
                 }
-                for (method in cls.declaredMethods) {
+                val methods = KavaMemberLookup.declaredMethodsOrNull(cls)
+                    ?: return HostPredictiveBackDecision(
+                        eligible = false,
+                        reason = HostPredictiveBackReason.HIERARCHY_UNVERIFIED
+                    )
+                for (method in methods) {
                     when (method.name) {
                         METHOD_ON_BACK_PRESSED -> {
                             if (onBackPressedOwner == null && method.parameterCount == 0) {

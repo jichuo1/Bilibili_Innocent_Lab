@@ -3,8 +3,6 @@ package com.Bilibili_Innocent_Lab.xposedmodule.plugin.ui
 import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
-import android.os.Handler
-import android.os.Looper
 import android.view.View
 import android.widget.Toast
 import com.Bilibili_Innocent_Lab.xposedmodule.R
@@ -17,7 +15,9 @@ import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostRuntimeDiagnosticsQuer
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.payload.SecurePayloadStore
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.modulePreferences
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.remote.RemoteHookConfigContract
+import io.github.jichuo1.meguviz.android.extensions.toast
 import io.github.jichuo1.meguviz.android.extensions.versionCodeCompat
+import io.github.jichuo1.meguviz.android.runtime.platform.MainThreadDispatcher
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
@@ -26,7 +26,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** SAF transfers are module-side and never publish permissions before the review is confirmed. */
 internal object PluginGroupTransfers {
     private val worker = HostReceiptWire.executor("bil-plugin-group")
-    private val main = Handler(Looper.getMainLooper())
+    private val main by lazy { MainThreadDispatcher() }
 
     fun importGroup(host: PluginModalHost, uri: Uri, anchor: View? = null, onFinished: (changed: Boolean) -> Unit = {}) {
         val activity = host.activity
@@ -126,9 +126,12 @@ internal object PluginGroupTransfers {
         if (!host.isLive()) return
         fun finish(success: Boolean) {
             if (!host.isLive()) return
-            Toast.makeText(host.activity,
-                if (success) R.string.plugin_group_export_success else R.string.plugin_group_export_failed,
-                Toast.LENGTH_LONG).show()
+            host.activity.toast(
+                host.activity.getString(
+                    if (success) R.string.plugin_group_export_success else R.string.plugin_group_export_failed
+                ),
+                Toast.LENGTH_LONG
+            )
             onFinished()
         }
         val submitted = runCatching { worker.execute {
@@ -145,7 +148,7 @@ internal object PluginGroupTransfers {
             }.isSuccess
             main.post { finish(success) }
         } }.isSuccess
-        if (submitted) Toast.makeText(host.activity, R.string.plugin_group_export_progress, Toast.LENGTH_SHORT).show()
+        if (submitted) host.activity.toast(host.activity.getString(R.string.plugin_group_export_progress))
         else finish(false)
     }
 

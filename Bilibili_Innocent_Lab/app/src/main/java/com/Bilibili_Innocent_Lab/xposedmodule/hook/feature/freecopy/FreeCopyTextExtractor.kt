@@ -188,7 +188,7 @@ internal object FreeCopyTextExtractor {
             var found: Field? = null
             var cls: Class<*>? = viewClass
             while (found == null && cls != null && cls != classOf<TextView>() && cls != Any::class.java) {
-                val charSequenceFields = cls.declaredFields.filter {
+                val charSequenceFields = KavaMemberLookup.declaredFields(cls) {
                     !Modifier.isStatic(it.modifiers) && it.type == classOf<CharSequence>()
                 }
                 val index = TitleFreeCopyPolicy.originFieldIndex(charSequenceFields.map { it.name })

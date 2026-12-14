@@ -7,6 +7,7 @@ import android.widget.FrameLayout
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HookEnvironment
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup as Lookup
+import io.github.jichuo1.meguviz.android.extensions.removeSelf
 import io.github.jichuo1.meguviz.android.extensions.toPx
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isStatic
 import java.lang.ref.WeakReference
@@ -179,7 +180,7 @@ internal class InsightScrollMount(private val owner: View, private val list: Vie
         val inset = 8.toPx(context); setPadding(inset, inset, inset, inset)
     } }, contract.bind.name) { container ->
         if (!closed && card.parent !== container) {
-            (card.parent as? ViewGroup)?.removeView(card)
+            card.removeSelf()
             container.removeAllViews(); container.addView(card, ViewGroup.LayoutParams(-1, -2))
         }
     }
@@ -202,6 +203,6 @@ internal class InsightScrollMount(private val owner: View, private val list: Vie
     override fun close() {
         if (closed) return
         closed = true; owner.removeOnAttachStateChangeListener(attachment)
-        card.dispose(); (card.parent as? ViewGroup)?.removeView(card)
+        card.dispose(); card.removeSelf()
     }
 }

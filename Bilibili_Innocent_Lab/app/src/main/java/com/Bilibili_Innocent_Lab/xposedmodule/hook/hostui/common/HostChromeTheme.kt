@@ -1,10 +1,10 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common
 
 import android.content.Context
-import android.content.res.Configuration
 import android.os.SystemClock
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
 import com.lumen.coacervation.engine.model.LumenPalette
+import io.github.jichuo1.meguviz.android.extensions.isUiInNightMode
 import kotlin.math.pow
 
 /** 宿主换肤独立于系统 uiMode；栏的材质与前景必须消费同一份宿主主题。 */
@@ -37,13 +37,14 @@ internal class HostChromeTheme(
     /** 逐帧只读换肤值；反射方法和资源 id 在绑定时解析一次，不跑壁纸取色/HCT，并在 TTL 内复用同配置读数。 */
     fun read(): HostChromeColors {
         val now = clock()
-        val uiMode = context.resources.configuration?.uiMode ?: 0
+        val configuration = context.resources.configuration
+        val uiMode = configuration?.uiMode ?: 0
         val cacheActive = isCacheActive(now)
         if (cacheActive && hasCachedColors && uiMode == cachedUiMode && now >= cachedAt && now - cachedAt < cacheTtlMs) {
-            return previous ?: readUncached(uiMode)
+            return previous ?: readUncached(configuration?.isUiInNightMode == true)
         }
         val prev = previous
-        val resolved = readUncached(uiMode)
+        val resolved = readUncached(configuration?.isUiInNightMode == true)
         if (uiMode != cachedUiMode || resolved != prev) {
             // 主题或系统夜间配置变化时同步失效页底色缓存，避免跨明暗短暂沿用旧 Ga1。
             hasPageBaseCache = false
@@ -54,9 +55,8 @@ internal class HostChromeTheme(
         return resolved
     }
 
-    private fun readUncached(uiMode: Int): HostChromeColors {
+    private fun readUncached(systemDark: Boolean): HostChromeColors {
         val hostDark = runCatching { nightTheme?.invoke(null, context) as? Boolean }.getOrNull()
-        val systemDark = uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
         val accent = if (accentId == 0) null else {
             runCatching { hostColor?.invoke(null, context, accentId) as? Int }.getOrNull()
                 ?: runCatching { context.getColor(accentId) }.getOrNull()

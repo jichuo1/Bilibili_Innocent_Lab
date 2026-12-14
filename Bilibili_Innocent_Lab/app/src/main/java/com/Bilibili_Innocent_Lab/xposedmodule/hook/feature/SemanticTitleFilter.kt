@@ -1,5 +1,6 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
 
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.classOf
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isStatic
 import java.io.File
@@ -136,13 +137,13 @@ internal object SemanticTitleReader {
         return null
     }
 
-    private fun titleGetter(type: Class<*>): Method? = runCatching { type.getMethod(TITLE) }.getOrNull()
+    private fun titleGetter(type: Class<*>): Method? = KavaMemberLookup.publicMethodOrNull(type, TITLE)
         ?.takeIf { !it.isStatic && it.returnType == classOf<String>() }
 
     private fun resolve(type: Class<*>): List<List<Method>> {
         titleGetter(type)?.let { return listOf(listOf(it)) }
         return CHILD_WHITELIST.mapNotNull { name ->
-            val child = runCatching { type.getMethod(name) }.getOrNull()
+            val child = KavaMemberLookup.publicMethodOrNull(type, name)
                 ?.takeIf { !it.isStatic && it.parameterCount == 0 } ?: return@mapNotNull null
             titleGetter(child.returnType)?.let { listOf(child, it) }
         }

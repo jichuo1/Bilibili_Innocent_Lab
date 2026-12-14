@@ -1,5 +1,6 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
 
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 
@@ -370,10 +371,8 @@ internal class AdInfoPayloadInspector private constructor(
         fun resolve(payloadClass: Class<*>?, treatOpaqueAsAd: Boolean): AdInfoPayloadInspector? {
             if (payloadClass == null || payloadClass == Any::class.java) return null
             fun zeroArg(name: String, accept: (Class<*>) -> Boolean): Method? =
-                runCatching { payloadClass.getMethod(name) }
-                    .getOrNull()
+                KavaMemberLookup.publicMethodOrNull(payloadClass, name)
                     ?.takeIf { !Modifier.isStatic(it.modifiers) && accept(it.returnType) }
-                    ?.apply { isAccessible = true }
             val isBool: (Class<*>) -> Boolean = {
                 it == Boolean::class.javaPrimitiveType || it == Boolean::class.javaObjectType
             }

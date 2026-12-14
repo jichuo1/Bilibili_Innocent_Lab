@@ -237,9 +237,9 @@ internal class GuestOnboardingHooks(private val isGuest: () -> Boolean) {
             fun walkable(type: Class<*>) = !type.isPrimitive && !type.isArray && !type.isInterface &&
                 listOf("java.", "javax.", "kotlin.", "kotlinx.", "android.", "androidx.").none { type.name.startsWith(it) }
             val found = linkedSetOf<Method>()
-            for (runtimeField in session.declaredFields) {
+            for (runtimeField in Lookup.declaredFields(session)) {
                 val runtime = runtimeField.type.takeIf(::walkable) ?: continue
-                for (entryField in runtime.declaredFields) {
+                for (entryField in Lookup.declaredFields(runtime)) {
                     val entry = entryField.type.takeIf(::walkable) ?: continue
                     PrivacyStructuralResolver.uniqueMethod(entry) { m ->
                         !Modifier.isStatic(m.modifiers) && m.returnType == java.lang.Boolean.TYPE &&

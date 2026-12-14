@@ -2,6 +2,7 @@ package com.Bilibili_Innocent_Lab.xposedmodule.runtime
 
 import com.Bilibili_Innocent_Lab.xposedmodule.BuildConfig
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginApiBridgeClassLoader
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isPublic
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.loadClassOrNull
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.makeAccessible
 import io.github.jichuo1.meguviz.ref.api.descriptor.MemberKind
@@ -43,18 +44,18 @@ internal object KavaMemberLookup {
     private data class ZeroArgMethodKey(
         val declaringClass: Class<*>,
         val name: String,
-        val includeSuperclasses: Boolean
+        val hierarchy: Hierarchy
     )
     private data class MethodKey(
         val declaringClass: Class<*>,
         val name: String,
         val parameterTypes: List<Class<*>>,
-        val includeSuperclasses: Boolean
+        val hierarchy: Hierarchy
     )
     private data class FieldKey(
         val declaringClass: Class<*>,
         val name: String,
-        val includeSuperclasses: Boolean
+        val hierarchy: Hierarchy
     )
     private data class ConstructorKey(
         val declaringClass: Class<*>,
@@ -293,11 +294,11 @@ internal object KavaMemberLookup {
         cache.putIfAbsent(key, resolved) ?: resolved
     }
 
-    private fun <K, V> cachedList(
+    private fun <K, V> cachedListOrNull(
         cache: ConcurrentHashMap<K, List<V>>,
         key: K,
         resolver: () -> List<V>
-    ): List<V> = StartupTrace.measure("lookup.list") {
+    ): List<V>? = StartupTrace.measure("lookup.list") {
         cache[key]?.let {
             cacheHits.incrementAndGet()
             return@measure it
@@ -308,10 +309,16 @@ internal object KavaMemberLookup {
         } catch (failure: Throwable) {
             if (failure is VirtualMachineError) throw failure
             lookupFailures.incrementAndGet()
-            return@measure emptyList()
+            return@measure null
         }
         cache.putIfAbsent(key, resolved) ?: resolved
     }
+
+    private fun <K, V> cachedList(
+        cache: ConcurrentHashMap<K, List<V>>,
+        key: K,
+        resolver: () -> List<V>
+    ): List<V> = cachedListOrNull(cache, key, resolver) ?: emptyList()
 
     /** 通过指定宿主 ClassLoader 加载类，不触发类初始化；版本漂移时返回 null。 */
     fun classOrNull(classLoader: ClassLoader?, name: String): Class<*>? {
@@ -331,39 +338,49 @@ internal object KavaMemberLookup {
         declaringClass: Class<*>,
         name: String,
         vararg parameterTypes: Class<*>
-    ): Method? = resolveMethod(declaringClass, name, parameterTypes, includeSuperclasses = false)
+    ): Method? = resolveMethod(declaringClass, name, parameterTypes, Hierarchy.DECLARED)
 
     /** 精确定位类或其父类声明的指定方法。 */
     fun inheritedMethodOrNull(
         declaringClass: Class<*>,
         name: String,
         vararg parameterTypes: Class<*>
-    ): Method? = resolveMethod(declaringClass, name, parameterTypes, includeSuperclasses = true)
+    ): Method? = resolveMethod(declaringClass, name, parameterTypes, Hierarchy.SUPERCLASSES)
+
+    /** 精确定位类、父类及接口上的公开方法（语义对齐 [Class.getMethod]，走 MeguvizRef JAVA_PUBLIC 与正负缓存）。 */
+    fun publicMethodOrNull(
+        declaringClass: Class<*>,
+        name: String,
+        vararg parameterTypes: Class<*>
+    ): Method? = resolveMethod(declaringClass, name, parameterTypes, Hierarchy.JAVA_PUBLIC)
 
     private fun resolveMethod(
         declaringClass: Class<*>,
         name: String,
         parameterTypes: Array<out Class<*>>,
-        includeSuperclasses: Boolean
+        hierarchy: Hierarchy
     ): Method? {
         val bucket = loaderCache(declaringClass.classLoader)
+        val allowPublicFallback = hierarchy == Hierarchy.JAVA_PUBLIC
         if (parameterTypes.isEmpty()) {
             return cachedValue(
                 bucket.zeroArgMethods,
                 bucket.negativeZeroArgMethods,
-                ZeroArgMethodKey(declaringClass, name, includeSuperclasses)
+                ZeroArgMethodKey(declaringClass, name, hierarchy)
             ) {
-                firstMember(declaringClass, MemberKind.METHOD, name, EMPTY_CLASS_ARRAY, includeSuperclasses)
-                    ?.let { it as Method }?.takeIf { it.makeAccessible() }
+                firstMember(declaringClass, MemberKind.METHOD, name, EMPTY_CLASS_ARRAY, hierarchy)
+                    ?.let { it as Method }
+                    ?.takeIf { it.ensureAccessible(allowPublicFallback) }
             }
         }
         return cachedValue(
             bucket.methods,
             bucket.negativeMethods,
-            MethodKey(declaringClass, name, parameterTypes.toList(), includeSuperclasses)
+            MethodKey(declaringClass, name, parameterTypes.toList(), hierarchy)
         ) {
-            firstMember(declaringClass, MemberKind.METHOD, name, parameterTypes, includeSuperclasses)
-                ?.let { it as Method }?.takeIf { it.makeAccessible() }
+            firstMember(declaringClass, MemberKind.METHOD, name, parameterTypes, hierarchy)
+                ?.let { it as Method }
+                ?.takeIf { it.ensureAccessible(allowPublicFallback) }
         }
     }
 
@@ -409,6 +426,14 @@ internal object KavaMemberLookup {
             if (predicate(candidate) && (!makeAccessible || candidate.makeAccessible())) return candidate
         }
         return null
+    }
+
+    /** 解析当前类声明的方法集合；失败（如 LinkageError 或覆盖不完整）时返回 null，供 fail-closed 策略使用。 */
+    fun declaredMethodsOrNull(declaringClass: Class<*>): List<Method>? = cachedListOrNull(
+        loaderCache(declaringClass.classLoader).methodCollections,
+        MethodCollectionKey(declaringClass, includeSuperclasses = false)
+    ) {
+        rawMembers(declaringClass, MemberKind.METHOD).map { it as Method }
     }
 
     fun firstDeclaredMethodOrNull(
@@ -459,14 +484,33 @@ internal object KavaMemberLookup {
         declaringClass: Class<*>,
         name: String,
         includeSuperclasses: Boolean = false
+    ): Field? = resolveField(
+        declaringClass,
+        name,
+        if (includeSuperclasses) Hierarchy.SUPERCLASSES else Hierarchy.DECLARED
+    )
+
+    /** 精确定位类、父类及接口上的公开字段（语义对齐 [Class.getField]，走 MeguvizRef JAVA_PUBLIC 与正负缓存）。 */
+    fun publicFieldOrNull(
+        declaringClass: Class<*>,
+        name: String
+    ): Field? = resolveField(declaringClass, name, Hierarchy.JAVA_PUBLIC)
+
+    private fun resolveField(
+        declaringClass: Class<*>,
+        name: String,
+        hierarchy: Hierarchy
     ): Field? {
         val bucket = loaderCache(declaringClass.classLoader)
+        val allowPublicFallback = hierarchy == Hierarchy.JAVA_PUBLIC
         return cachedValue(
             bucket.fields,
             bucket.negativeFields,
-            FieldKey(declaringClass, name, includeSuperclasses)
+            FieldKey(declaringClass, name, hierarchy)
         ) {
-            firstMember(declaringClass, MemberKind.FIELD, name, includeSuperclasses = includeSuperclasses)?.let { it as Field }?.takeIf { it.makeAccessible() }
+            firstMember(declaringClass, MemberKind.FIELD, name, hierarchy = hierarchy)
+                ?.let { it as Field }
+                ?.takeIf { it.ensureAccessible(allowPublicFallback) }
         }
     }
 
@@ -506,6 +550,14 @@ internal object KavaMemberLookup {
             if (predicate(candidate) && (!makeAccessible || candidate.makeAccessible())) return candidate
         }
         return null
+    }
+
+    /** 解析当前类声明的字段集合；失败（如 LinkageError 或覆盖不完整）时返回 null，供 fail-closed 策略使用。 */
+    fun declaredFieldsOrNull(declaringClass: Class<*>): List<Field>? = cachedListOrNull(
+        loaderCache(declaringClass.classLoader).fieldCollections,
+        FieldCollectionKey(declaringClass, includeSuperclasses = false)
+    ) {
+        rawMembers(declaringClass, MemberKind.FIELD).map { it as Field }
     }
 
     fun firstDeclaredFieldOrNull(
@@ -587,16 +639,48 @@ internal object KavaMemberLookup {
 
     private class IncompleteMemberLookup(status: ResolutionStatus) : IllegalStateException("Incomplete member lookup: $status")
 
+    private fun Member.ensureAccessible(allowPublicFallback: Boolean): Boolean =
+        makeAccessible() || (allowPublicFallback && isPublic && declaringClass.isPublic)
+
+    private fun selectMostSpecificMethod(members: List<Member>): Method? {
+        if (members.isEmpty()) return null
+        if (members.size == 1) return members[0] as Method
+        var best = members[0] as Method
+        for (index in 1 until members.size) {
+            val candidate = members[index] as Method
+            if (best.isBridge && !candidate.isBridge) {
+                best = candidate
+            } else if (best.isBridge == candidate.isBridge &&
+                best.returnType != candidate.returnType &&
+                best.returnType.isAssignableFrom(candidate.returnType)
+            ) {
+                best = candidate
+            }
+        }
+        return best
+    }
+
     private fun firstMember(
         owner: Class<*>,
         kind: MemberKind,
         name: String? = null,
         parameterTypes: Array<out Class<*>>? = null,
-        includeSuperclasses: Boolean = false
+        hierarchy: Hierarchy = Hierarchy.DECLARED
     ): Member? {
         if (Thread.currentThread().isInterrupted) throw IncompleteMemberLookup(ResolutionStatus.CANCELLED)
         if (BuildConfig.MEGUVIZ_LEGACY_LOOKUP) {
-            val owners = if (includeSuperclasses) generateSequence(owner) { it.superclass } else sequenceOf(owner)
+            if (hierarchy == Hierarchy.JAVA_PUBLIC) {
+                return when (kind) {
+                    MemberKind.METHOD -> runCatching {
+                        owner.getMethod(name ?: return null, *(parameterTypes ?: EMPTY_CLASS_ARRAY))
+                    }.getOrNull()
+                    MemberKind.FIELD -> runCatching {
+                        owner.getField(name ?: return null)
+                    }.getOrNull()
+                    MemberKind.CONSTRUCTOR -> null
+                }
+            }
+            val owners = if (hierarchy == Hierarchy.SUPERCLASSES) generateSequence(owner) { it.superclass } else sequenceOf(owner)
             for (type in owners) {
                 val found = platformMembers(type, kind).firstOrNull { member ->
                     (name == null || member.name == name) && (parameterTypes == null || when (member) {
@@ -610,10 +694,24 @@ internal object KavaMemberLookup {
             return null
         }
         return withMemberScope(owner.classLoader) { scope ->
+            if (hierarchy == Hierarchy.JAVA_PUBLIC && kind == MemberKind.METHOD) {
+                val query = QuerySpec.builder(owner, kind)
+                    .hierarchy(Hierarchy.JAVA_PUBLIC)
+                    .selection(Selection.ALL)
+                    .resultLimit(16384)
+                name?.let(query::name)
+                parameterTypes?.let { query.parameters(*it) }
+                val result = scope.resolveRaw(query.build())
+                return@withMemberScope when (result.status()) {
+                    ResolutionStatus.ALL_MATCHES, ResolutionStatus.RESOLVED -> selectMostSpecificMethod(result.members())
+                    ResolutionStatus.NOT_FOUND_IN_VISIBLE_UNIVERSE, ResolutionStatus.UNAVAILABLE -> null
+                    else -> throw IncompleteMemberLookup(result.status())
+                }
+            }
             val query = QuerySpec.builder(owner, kind).selection(Selection.FIRST)
             name?.let(query::name)
             parameterTypes?.let { query.parameters(*it) }
-            if (includeSuperclasses) query.hierarchy(Hierarchy.SUPERCLASSES)
+            if (hierarchy != Hierarchy.DECLARED) query.hierarchy(hierarchy)
             val result = scope.resolveRaw(query.build())
             when (result.status()) {
                 ResolutionStatus.RESOLVED -> result.members().single()

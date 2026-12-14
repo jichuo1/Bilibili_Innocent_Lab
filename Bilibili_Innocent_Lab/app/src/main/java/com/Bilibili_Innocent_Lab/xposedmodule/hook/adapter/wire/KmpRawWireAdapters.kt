@@ -1,6 +1,7 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.wire
 
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.wire.ProtobufWireCodec.WIRE_TYPE_LENGTH_DELIMITED
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
 import java.lang.reflect.Modifier
 
 /**
@@ -349,10 +350,10 @@ internal object KmpWireSchemaProber {
         try { Scope(loader).block() } catch (_: Throwable) { fallback }
 
     private class Scope(private val loader: ClassLoader) {
-        fun cls(name: String): Class<*>? = runCatching { loader.loadClass(name) }.getOrNull()
+        fun cls(name: String): Class<*>? = KavaMemberLookup.classOrNull(loader, name)
         fun Class<*>?.num(stem: String, defaultValue: Int): Int {
             if (this == null) return defaultValue
-            val f = runCatching { getField("${stem}_FIELD_NUMBER") }.getOrNull() ?: return defaultValue
+            val f = KavaMemberLookup.publicFieldOrNull(this, "${stem}_FIELD_NUMBER") ?: return defaultValue
             if (!Modifier.isStatic(f.modifiers) || !Modifier.isFinal(f.modifiers) || f.type != Int::class.javaPrimitiveType) throw Abort()
             return runCatching { f.getInt(null) }.getOrNull()?.takeIf { it in 1..MAX_PROTO_FIELD_NUMBER } ?: throw Abort()
         }

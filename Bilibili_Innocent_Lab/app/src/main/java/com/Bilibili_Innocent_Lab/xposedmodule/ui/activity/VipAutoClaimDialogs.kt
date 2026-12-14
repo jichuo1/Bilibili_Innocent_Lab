@@ -2,7 +2,12 @@ package com.Bilibili_Innocent_Lab.xposedmodule.ui.activity
 
 import android.app.Dialog
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
+import io.github.jichuo1.meguviz.drawable.android.RecipeDrawable
+import io.github.jichuo1.meguviz.drawable.model.DrawingRecipe
+import io.github.jichuo1.meguviz.drawable.model.FillSpec
+import io.github.jichuo1.meguviz.drawable.model.Length
+import io.github.jichuo1.meguviz.drawable.model.ShapeSpec
+import io.github.jichuo1.meguviz.drawable.model.StrokeSpec
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
@@ -226,14 +231,18 @@ internal fun MainActivity.showVipCustomAccessKeyDialog(
         minLines = 1
         maxLines = 3
         setPadding(dp(14), dp(10), dp(14), dp(10))
-        background = GradientDrawable().apply {
-            cornerRadius = 14 * density
-            setColor(monetColors.surfaceVariant)
-            setStroke(
-                density.toInt().coerceAtLeast(1),
-                ColorUtils.setAlphaComponent(getColor(R.color.colorTextGray), 0x38)
+        background = RecipeDrawable.forView(
+            this,
+            DrawingRecipe.of(
+                ShapeSpec.roundRect(Length.dp(14f)),
+                FillSpec.solid(monetColors.surfaceVariant)
+            ).withStroke(
+                StrokeSpec(
+                    Length.dp(1f),
+                    ColorUtils.setAlphaComponent(getColor(R.color.colorTextGray), 0x38)
+                )
             )
-        }
+        )
     }
     body.addView(
         keyField,

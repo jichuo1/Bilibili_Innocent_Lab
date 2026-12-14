@@ -115,12 +115,16 @@ internal class MineSerializedFields(
                         }.singleOrNull() ?: return@firstNotNullOfOrNull null
                         field.get(null)?.let { factory.invoke(it) }
                     } ?: return@runCatching null
-                val descriptor = serializerType.getMethod("getDescriptor").invoke(serializer) ?: return@runCatching null
-                val serialName = descriptorType.getMethod("getSerialName").invoke(descriptor) as? String
+                val descriptor = Lookup.publicMethodOrNull(serializerType, "getDescriptor")
+                    ?.invoke(serializer) ?: return@runCatching null
+                val serialName = Lookup.publicMethodOrNull(descriptorType, "getSerialName")
+                    ?.invoke(descriptor) as? String
                 if (serialName.isNullOrBlank() || (expectedSerialName != null && serialName != expectedSerialName)) return@runCatching null
-                val count = descriptorType.getMethod("getElementsCount").invoke(descriptor) as Int
+                val count = Lookup.publicMethodOrNull(descriptorType, "getElementsCount")
+                    ?.invoke(descriptor) as? Int ?: return@runCatching null
                 if (count !in 1..128) return@runCatching null
-                val getName = descriptorType.getMethod("getElementName", Int::class.javaPrimitiveType)
+                val getName = Lookup.publicMethodOrNull(descriptorType, "getElementName", Int::class.javaPrimitiveType!!)
+                    ?: return@runCatching null
                 val names = (0 until count).associateWith { normalize(getName.invoke(descriptor, it) as String) }
                 if (names.values.distinct().size != count) return@runCatching null
                 val serialize = Lookup.methods(serializer.javaClass, includeSuperclasses = true, makeAccessible = true) {

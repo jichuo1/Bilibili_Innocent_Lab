@@ -25,6 +25,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.InjectedUiMessages
+import io.github.jichuo1.meguviz.android.extensions.removeSelf
 import java.lang.ref.WeakReference
 import kotlin.math.roundToInt
 
@@ -174,7 +175,7 @@ internal class SponsorSeekBarOverlay(
     private fun removeMarkerHost() {
         val host = markerHostRef.get()
         if (host != null) {
-            runCatching { (host.parent as? ViewGroup)?.removeView(host) }
+            runCatching { host.removeSelf() }
         }
         markerHostRef = WeakReference(null)
     }

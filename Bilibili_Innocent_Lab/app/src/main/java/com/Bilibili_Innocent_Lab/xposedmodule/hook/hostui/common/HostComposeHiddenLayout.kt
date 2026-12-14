@@ -51,10 +51,18 @@ internal class HostComposeHiddenLayout private constructor(
                 it.name.startsWith("unbox-") && it.returnType == Long::class.javaPrimitiveType &&
                     it.parameterCount == 0
             }
-            val layout = scope.getMethod("layout", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType,
-                Map::class.java, f1).also { check(it.returnType == result) }
-            val width = placeable.getMethod("getWidth")
-            val height = placeable.getMethod("getHeight")
+            val layout = requireNotNull(
+                Lookup.publicMethodOrNull(
+                    scope,
+                    "layout",
+                    Int::class.javaPrimitiveType!!,
+                    Int::class.javaPrimitiveType!!,
+                    Map::class.java,
+                    f1
+                )
+            ).also { check(it.returnType == result) }
+            val width = requireNotNull(Lookup.publicMethodOrNull(placeable, "getWidth"))
+            val height = requireNotNull(Lookup.publicMethodOrNull(placeable, "getHeight"))
             val unit = requireNotNull(Lookup.fieldOrNull(type("kotlin.Unit"), "INSTANCE")).get(null)!!
             val placement = function(f1, "MineVipUnplaced") { unit }
             val block = function(f3, "MineVipMeasure") { args ->
@@ -70,7 +78,9 @@ internal class HostComposeHiddenLayout private constructor(
                         emptyMap<Any, Any>(), placement))
                 }.also { runCatching(onApplied) }
             }
-            val factory = type("androidx.compose.ui.layout.LayoutModifierKt").getMethod("layout", modifier, f3)
+            val factory = requireNotNull(
+                Lookup.publicMethodOrNull(type("androidx.compose.ui.layout.LayoutModifierKt"), "layout", modifier, f3)
+            )
             check(factory.returnType == modifier)
             HostComposeHiddenLayout(modifier, requireNotNull(Lookup.fieldOrNull(modifier, "Companion")).get(null)!!,
                 factory, block)

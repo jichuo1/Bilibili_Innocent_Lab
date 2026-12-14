@@ -185,7 +185,9 @@ internal class FishAccountActivity {
                 val item = KavaMemberLookup.classOrNull(loader, BASE + "DynamicItem") ?: return null
                 val module = KavaMemberLookup.classOrNull(loader, BASE + "Module") ?: return null
                 val dynamicType = KavaMemberLookup.classOrNull(loader, BASE + "DynamicType") ?: return null
-                val wordType = dynamicType.getField("word_VALUE").getInt(null).takeIf { it > 0 } ?: return null
+                val wordType = KavaMemberLookup.publicFieldOrNull(dynamicType, "word_VALUE")
+                    ?.let { runCatching { it.getInt(null) }.getOrNull() }
+                    ?.takeIf { it > 0 } ?: return null
                 val extend = hostGetter(item, "getExtend") ?: return null
                 val author = hostGetter(module, "getModuleAuthor") ?: return null
                 val desc = hostGetter(module, "getModuleDesc") ?: return null

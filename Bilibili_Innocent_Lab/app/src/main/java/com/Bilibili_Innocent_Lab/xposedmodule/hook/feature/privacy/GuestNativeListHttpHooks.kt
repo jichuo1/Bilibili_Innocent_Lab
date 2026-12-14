@@ -238,7 +238,8 @@ internal class GuestNativeListHttpHooks(
                 !java.lang.reflect.Modifier.isStatic(it.modifiers) && it.type.name == LAZY
             }) {
                 val lazy = field.get(viewModel) ?: continue
-                val value = runCatching { field.type.getMethod("getValue").invoke(lazy) }.getOrNull() ?: continue
+                val getValue = Lookup.publicMethodOrNull(field.type, "getValue") ?: continue
+                val value = runCatching { getValue.invoke(lazy) }.getOrNull() ?: continue
                 if (!value.javaClass.name.startsWith(cachePackage)) continue
                 val empty = java.lang.reflect.Proxy.newProxyInstance(field.type.classLoader, arrayOf(field.type)) { proxy, method, args ->
                     when (method.name) {

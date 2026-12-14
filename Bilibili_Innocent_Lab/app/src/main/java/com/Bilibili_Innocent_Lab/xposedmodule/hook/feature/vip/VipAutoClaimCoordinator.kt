@@ -6,10 +6,10 @@ import android.content.Context
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.widget.Toast
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FeatureRuntimeStage
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.VipAutoClaimFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
+import io.github.jichuo1.meguviz.android.extensions.toast
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -723,7 +723,7 @@ internal class VipAutoClaimCoordinator(
                 Handler(mainLooper).post(
                     HostThreadGuard.runnable("vip_auto_claim.toast") {
                         try {
-                            Toast.makeText(appContext, message, Toast.LENGTH_SHORT).show()
+                            appContext.toast(message)
                         } catch (_: Throwable) {
                             // Toast 展示异常静默兜底。
                         }

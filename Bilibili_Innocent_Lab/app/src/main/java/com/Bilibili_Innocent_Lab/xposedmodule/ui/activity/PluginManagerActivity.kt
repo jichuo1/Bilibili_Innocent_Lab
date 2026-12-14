@@ -16,7 +16,6 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.ViewCompat
@@ -39,6 +38,7 @@ import com.lumen.coacervation.engine.liquid.LiquidStaticBackdropHost
 import com.lumen.coacervation.engine.motion.morph.ContainerMorphController
 import com.lumen.coacervation.engine.motion.morph.ContainerMorphLauncher
 import com.lumen.coacervation.engine.motion.morph.ContainerMorphOrigin
+import io.github.jichuo1.meguviz.android.extensions.toast
 import io.github.jichuo1.meguviz.android.runtime.core.Registration
 import java.lang.ref.WeakReference
 
@@ -155,11 +155,9 @@ class PluginManagerActivity : SkinnedActivity(),
                 openPluginDocumentLauncher.launch(arrayOf("*/*"))
             }.onFailure {
                 pickerOpen = false
-                Toast.makeText(
-                    this@PluginManagerActivity,
-                    PluginManagementDialogController.importPickerFailedMessage(this@PluginManagerActivity),
-                    Toast.LENGTH_SHORT
-                ).show()
+                this@PluginManagerActivity.toast(
+                    PluginManagementDialogController.importPickerFailedMessage(this@PluginManagerActivity)
+                )
             }
         }
     }

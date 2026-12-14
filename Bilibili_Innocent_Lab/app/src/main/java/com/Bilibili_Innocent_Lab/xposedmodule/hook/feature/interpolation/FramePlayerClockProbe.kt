@@ -1,5 +1,6 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation
 
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
 import java.lang.ref.WeakReference
 import java.lang.reflect.Method
 import java.util.WeakHashMap
@@ -29,10 +30,14 @@ internal class FramePlayerClockProbe(private val log: (String, String) -> Unit, 
     @Synchronized fun attach(player: Any) {
         if (sources.containsKey(player)) return
         val type = player.javaClass
-        val position = runCatching { type.getMethod("getCurrentPosition") }.getOrNull() ?: return
-        val playing = runCatching { type.getMethod("isPlaying") }.getOrNull() ?: return
-        val speed = runCatching { type.getMethod("getPropertyFloat", Int::class.javaPrimitiveType, Float::class.javaPrimitiveType) }
-            .getOrNull() ?: return
+        val position = KavaMemberLookup.publicMethodOrNull(type, "getCurrentPosition") ?: return
+        val playing = KavaMemberLookup.publicMethodOrNull(type, "isPlaying") ?: return
+        val speed = KavaMemberLookup.publicMethodOrNull(
+            type,
+            "getPropertyFloat",
+            Int::class.javaPrimitiveType!!,
+            Float::class.javaPrimitiveType!!
+        ) ?: return
         if (position.returnType != Long::class.javaPrimitiveType || playing.returnType != Boolean::class.javaPrimitiveType ||
             speed.returnType != Float::class.javaPrimitiveType) return
         val source = Source(player, position, playing, speed)
@@ -59,8 +64,12 @@ internal class FramePlayerClockProbe(private val log: (String, String) -> Unit, 
         private var samples = 0L
         private var failures = 0L
         private var jumps = 0L
-        private val property = runCatching { position.declaringClass.getMethod("getPropertyLong", Int::class.javaPrimitiveType,
-            Long::class.javaPrimitiveType) }.getOrNull()
+        private val property = KavaMemberLookup.publicMethodOrNull(
+            position.declaringClass,
+            "getPropertyLong",
+            Int::class.javaPrimitiveType!!,
+            Long::class.javaPrimitiveType!!
+        )
 
         fun start() {
             task = executor.scheduleWithFixedDelay(::sample, 0, 16, TimeUnit.MILLISECONDS)

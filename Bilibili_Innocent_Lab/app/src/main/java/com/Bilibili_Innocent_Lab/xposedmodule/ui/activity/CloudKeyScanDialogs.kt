@@ -4,7 +4,7 @@ package com.Bilibili_Innocent_Lab.xposedmodule.ui.activity
 
 import android.app.Dialog
 import android.content.Context
-import android.graphics.drawable.GradientDrawable
+import android.graphics.Color
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
@@ -27,6 +27,12 @@ import com.Bilibili_Innocent_Lab.xposedmodule.settings.prefs
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.skin.activity.SkinnedActivity
 import io.github.jichuo1.meguviz.android.extensions.textColor
 import io.github.jichuo1.meguviz.android.extensions.toast
+import io.github.jichuo1.meguviz.drawable.android.RecipeDrawable
+import io.github.jichuo1.meguviz.drawable.model.DrawingRecipe
+import io.github.jichuo1.meguviz.drawable.model.FillSpec
+import io.github.jichuo1.meguviz.drawable.model.Length
+import io.github.jichuo1.meguviz.drawable.model.ShapeSpec
+import io.github.jichuo1.meguviz.drawable.model.StrokeSpec
 import android.widget.EditText as NativeEditText
 import android.widget.LinearLayout as NativeLinearLayout
 import android.widget.TextView as NativeTextView
@@ -171,14 +177,18 @@ internal fun MainActivity.showCloudKeyScanDialog(snapshot: MineComponentSnapshot
         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         isSingleLine = true
         setPadding((14 * density).toInt(), (10 * density).toInt(), (14 * density).toInt(), (10 * density).toInt())
-        background = GradientDrawable().apply {
-            cornerRadius = 14 * density
-            setColor(monetColors.surfaceVariant)
-            setStroke(
-                density.toInt().coerceAtLeast(1),
-                ColorUtils.setAlphaComponent(getColor(R.color.colorTextGray), 0x38)
+        background = RecipeDrawable.forView(
+            this,
+            DrawingRecipe.of(
+                ShapeSpec.roundRect(Length.dp(14f)),
+                FillSpec.solid(monetColors.surfaceVariant)
+            ).withStroke(
+                StrokeSpec(
+                    Length.dp(1f),
+                    ColorUtils.setAlphaComponent(getColor(R.color.colorTextGray), 0x38)
+                )
             )
-        }
+        )
         addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
@@ -314,10 +324,18 @@ private class CloudKeyRowView(context: Context) : NativeLinearLayout(context) {
         pin.textSize = 13f
         pin.setTextColor(context.getColor(R.color.colorTextDark))
         pin.setPadding((10 * density).toInt(), (6 * density).toInt(), (10 * density).toInt(), (6 * density).toInt())
-        pin.background = GradientDrawable().apply {
-            cornerRadius = 12 * density
-            setStroke(density.toInt().coerceAtLeast(1), ColorUtils.setAlphaComponent(context.getColor(R.color.colorTextGray), 0x66))
-        }
+        pin.background = RecipeDrawable.forView(
+            pin,
+            DrawingRecipe.of(
+                ShapeSpec.roundRect(Length.dp(12f)),
+                FillSpec.solid(Color.TRANSPARENT)
+            ).withStroke(
+                StrokeSpec(
+                    Length.dp(1f),
+                    ColorUtils.setAlphaComponent(context.getColor(R.color.colorTextGray), 0x66)
+                )
+            )
+        )
         (context as? SkinnedActivity)?.let { pin.foreground = it.skinSelfRippleBackground(12f) }
         pin.isClickable = true
         addView(pin, LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))

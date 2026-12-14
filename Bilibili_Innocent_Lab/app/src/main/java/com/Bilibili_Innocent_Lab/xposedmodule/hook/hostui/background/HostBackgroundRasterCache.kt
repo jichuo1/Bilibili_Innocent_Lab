@@ -2,10 +2,9 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.background
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.os.Handler
-import android.os.Looper
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostUiExecutors
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
+import io.github.jichuo1.meguviz.android.runtime.platform.MainThreadDispatcher
 import io.github.jichuo1.meguviz.drawable.android.BitmapWeigher
 import io.github.jichuo1.meguviz.drawable.cache.FlightCache
 import java.lang.ref.WeakReference
@@ -53,7 +52,7 @@ internal object HostBackgroundRasterCache {
         }
     }
     internal val worker = HostUiExecutors.newSingleThreadPool("host-background-raster")
-    private val main by lazy { Handler(Looper.getMainLooper()) }
+    private val main by lazy { MainThreadDispatcher() }
     internal class Queue(private val worker: Executor, private val main: FlightCache.OwnerPoster, render: (Key) -> Bitmap) {
         private class Raster(val bitmap: Bitmap, val bytes: Long)
         private val cacheLock = Any()

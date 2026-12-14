@@ -2,13 +2,12 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.background
 
 import android.graphics.Bitmap
 import android.content.Context
-import android.os.Handler
-import android.os.Looper
 import android.view.ViewGroup
 import android.view.View
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostRecyclerTypes
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostUiExecutors
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
+import io.github.jichuo1.meguviz.android.runtime.platform.MainThreadDispatcher
 import java.util.WeakHashMap
 
 /** 挂在已识别的内容列表或页面根容器，不插入叠层、不修改 Fragment 可见性。 */
@@ -131,7 +130,7 @@ internal class HostBackgroundController(private val config: HostBackgroundConfig
         private const val MAX_RECYCLER_TYPES = 128
         private val controllerLock = Any()
         private val liveControllers = WeakHashMap<HostBackgroundController, Unit>()
-        private val main by lazy { Handler(Looper.getMainLooper()) }
+        private val main by lazy { MainThreadDispatcher() }
         internal val worker by lazy { HostUiExecutors.newSingleThreadPool("host-background") }
 
         fun trimAllCaches() {

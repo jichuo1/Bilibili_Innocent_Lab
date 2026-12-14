@@ -251,7 +251,8 @@ internal class GuestMineFollowEntry(private val isGuest: () -> Boolean, private 
     private fun fromAttentionClick(stack: Array<StackTraceElement>, loader: ClassLoader): Boolean = stack.any { frame ->
         frame.className.startsWith(MINE_PACKAGE) && '$' in frame.className &&
             clicks.getOrPut(frame.className) {
-                runCatching { isAttentionClick(loader.loadClass(frame.className)) }.getOrDefault(false)
+                Lookup.classOrNull(loader, frame.className)
+                    ?.let { runCatching { isAttentionClick(it) }.getOrDefault(false) } ?: false
             }
     }
 

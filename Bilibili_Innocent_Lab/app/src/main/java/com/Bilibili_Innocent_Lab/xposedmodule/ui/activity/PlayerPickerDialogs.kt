@@ -3,7 +3,11 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.ui.activity
 
 import android.app.Dialog
-import android.graphics.drawable.GradientDrawable
+import io.github.jichuo1.meguviz.drawable.android.RecipeDrawable
+import io.github.jichuo1.meguviz.drawable.model.DrawingRecipe
+import io.github.jichuo1.meguviz.drawable.model.FillSpec
+import io.github.jichuo1.meguviz.drawable.model.Length
+import io.github.jichuo1.meguviz.drawable.model.ShapeSpec
 import android.text.InputFilter
 import android.text.InputType
 import android.util.Log
@@ -482,10 +486,10 @@ internal fun MainActivity.showPlayerSpeedDialog(
         setHintTextColor(getColor(R.color.colorTextGray))
         textSize = 16f
         setPadding((14 * density).toInt(), (12 * density).toInt(), (14 * density).toInt(), (12 * density).toInt())
-        background = GradientDrawable().apply {
-            cornerRadius = 14 * density
-            setColor(monetColors.surfaceVariant)
-        }
+        background = RecipeDrawable.forView(
+            this,
+            DrawingRecipe.of(ShapeSpec.roundRect(Length.dp(14f)), FillSpec.solid(monetColors.surfaceVariant))
+        )
     }
     container.addView(editor, NativeLinearLayout.LayoutParams(-1, -2).apply { topMargin = (14 * density).toInt() })
     fun save(percent: Int) {
@@ -589,10 +593,10 @@ internal fun MainActivity.showPlayerSpeedMenuDialog(
         setHintTextColor(getColor(R.color.colorTextGray))
         textSize = 16f
         setPadding((14 * density).toInt(), (12 * density).toInt(), (14 * density).toInt(), (12 * density).toInt())
-        background = GradientDrawable().apply {
-            cornerRadius = 14 * density
-            setColor(monetColors.surfaceVariant)
-        }
+        background = RecipeDrawable.forView(
+            this,
+            DrawingRecipe.of(ShapeSpec.roundRect(Length.dp(14f)), FillSpec.solid(monetColors.surfaceVariant))
+        )
     }
     container.addView(editor, NativeLinearLayout.LayoutParams(-1, -2).apply { topMargin = (14 * density).toInt() })
     fun save(percents: List<Int>) {
