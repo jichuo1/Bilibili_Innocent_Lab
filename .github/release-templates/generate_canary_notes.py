@@ -5,7 +5,7 @@ import argparse
 import re
 import subprocess
 from pathlib import Path
-from release_note_common import escape_markdown_text, is_build_maintenance, translate_subject
+from release_note_common import escape_markdown_text, is_build_maintenance, plugin_ecosystem_footer, translate_subject
 
 TAG = re.compile(r"^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-canary\.(0|[1-9]\d*)$")
 SHA = re.compile(r"^[0-9a-fA-F]{40}$")
@@ -28,7 +28,7 @@ def generate(repo: Path, tag: str, commit: str, before: str = "") -> str:
     if not entries:
         entries = ["本次主要验证构建与集成状态。"]
     body = "\n".join("- " + escape_markdown_text(entry) for entry in entries[:12])
-    return f"# {tag}\n\nCanary 开发构建，来源提交 `{commit}`。\n\n{body}\n"
+    return f"# {tag}\n\nCanary 开发构建，来源提交 `{commit}`。\n\n{body}\n\n{plugin_ecosystem_footer(markdown=True)}\n"
 
 def main() -> None:
     parser=argparse.ArgumentParser()

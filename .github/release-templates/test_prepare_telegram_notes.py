@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import llm_providers
 import prepare_telegram_notes as telegram_notes
+import publish_telegram
 from prepare_telegram_notes import generate, generate_announcement
 
 
@@ -201,6 +202,38 @@ class TelegramNotesTest(unittest.TestCase):
         self.assertEqual(generate(self.repo, "v1.2.1-canary.3", current, self.before), output.read_text(encoding="utf-8"))
         self.assertIn("规则版", report.read_text(encoding="utf-8"))
         self.assertEqual(report.read_bytes(), summary.read_bytes())
+
+    def test_canary_telegram_footer_present_in_rule_and_ai_modes_without_polluting_caption_or_embedded(self):
+        current = self.commit("fix: comments")
+        official_url = "https://github.com/jichuo1/Bilibili_Innocent_Lab_Plugins"
+        standard_url = "https://github.com/jichuo1/Bilibili_Innocent_Lab_Plugin_Standard"
+        rule_result = generate_announcement(self.repo, "v1.2.1-canary.3", current, self.before, use_llm=False)
+        empty_result = generate_announcement(self.repo, "v1.2.1-canary.3", current, current)
+        with patch.object(llm_providers, "complete", return_value=payload([current])):
+            ai_result = generate_announcement(self.repo, "v1.2.1-canary.3", current, self.before,
+                                              config=CONFIG, slots=[SLOT])
+        for notes_text in (rule_result.changelog, empty_result.changelog, ai_result.changelog):
+            self.assertTrue(notes_text.rstrip().endswith(
+                "面向开发者的插件开发规范、架构说明、API 与权限能力、.bilp 打包与插件组格式文档）"
+            ))
+            self.assertIn("插件生态", notes_text)
+            self.assertIn(official_url, notes_text)
+            self.assertIn(standard_url, notes_text)
+            caption_text = publish_telegram.caption(
+                "v1.2.1-canary.3", current, "b" * 64,
+                "https://github.com/jichuo1/Bilibili_Innocent_Lab/actions/runs/123", notes_text,
+            )
+            self.assertNotIn("官方插件仓库", caption_text)
+            self.assertNotIn("第三方插件开发标准仓库", caption_text)
+            messages = publish_telegram.announcement_messages(notes_text)
+            self.assertIn(official_url, messages[-1])
+            self.assertIn(standard_url, messages[-1])
+
+        with patch.object(llm_providers, "complete", return_value=payload([current])):
+            embedded_result = generate_announcement(self.repo, "v1.2.1-embedded.3", current, self.before,
+                                                    config=CONFIG, slots=[SLOT])
+        self.assertNotIn(official_url, embedded_result.changelog)
+        self.assertNotIn(standard_url, embedded_result.changelog)
 
     def test_embedded_outputs_only_ai_summary_and_categories_from_confirmed_baseline(self):
         source = self.repo / "src/feature.txt"

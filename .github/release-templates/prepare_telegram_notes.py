@@ -12,7 +12,7 @@ import generate_release_notes as release_notes
 import llm_providers
 from generate_canary_notes import SHA, TAG
 from release_context import build_context, load_config
-from release_note_common import translate_subject
+from release_note_common import plugin_ecosystem_footer, translate_subject
 from telegram_delivery_state import previous_commit
 
 MAX_NOTES_BYTES = 256 * 1024
@@ -57,9 +57,10 @@ def generate(repo: Path, tag: str, commit: str, before: str = "") -> str:
     start = f"上一次成功发布到 Telegram 的源码：{before}。" if before else "首次发布到 Telegram，包含所选源码的完整提交历史。"
     notes = f"{tag}\n\n{start}\n本次源码：{commit}。\n本次共 {len(entries)} 个提交。\n\n"
     notes += "\n".join(entries) if entries else "本次没有新增提交，仅重新发布所选构建。"
+    notes += f"\n\n{plugin_ecosystem_footer(markdown=False)}\n"
     if len(notes.encode("utf-8")) > MAX_NOTES_BYTES:
         raise ValueError("Complete Telegram announcement exceeds the delivery budget; no entries were truncated")
-    return notes + "\n"
+    return notes
 
 
 def generate_announcement(repo: Path, tag: str, commit: str, before: str = "", *,

@@ -8,13 +8,15 @@
 [![Framework](https://img.shields.io/badge/Xposed-LSPosed-00AEEC?style=flat-square&labelColor=2d3a55)](#requirements)
 [![Target](https://img.shields.io/badge/target-tv.danmaku.bili-FB7299?style=flat-square&labelColor=2d3a55)](https://www.bilibili.com)
 [![Telegram](https://img.shields.io/badge/Telegram-group-26A5E4?style=flat-square&logo=telegram&labelColor=2d3a55)](https://t.me/Bilibili_Innocent_Lab)
+[![Official Plugins](https://img.shields.io/badge/plugins-official%20repo-00AEEC?style=flat-square&logo=github&labelColor=2d3a55)](https://github.com/jichuo1/Bilibili_Innocent_Lab_Plugins)
+[![Plugin Standards](https://img.shields.io/badge/plugin%20dev-standards-FB7299?style=flat-square&logo=github&labelColor=2d3a55)](https://github.com/jichuo1/Bilibili_Innocent_Lab_Plugin_Standard)
 
 ### UI cleanup and enhancement module for the official Android Bilibili client
 
 Clean up ads · Filter content · Free copy · Enhance playback · Visual polish<br>
 Every feature has its own toggle and targets the official client `tv.danmaku.bili`
 
-[Download releases](https://github.com/jichuo1/Bilibili_Innocent_Lab/releases) · [Report an issue](https://github.com/jichuo1/Bilibili_Innocent_Lab/issues) · [Telegram group](https://t.me/Bilibili_Innocent_Lab)
+[Download releases](https://github.com/jichuo1/Bilibili_Innocent_Lab/releases) · [Report an issue](https://github.com/jichuo1/Bilibili_Innocent_Lab/issues) · [Telegram group](https://t.me/Bilibili_Innocent_Lab) · [Official plugins](https://github.com/jichuo1/Bilibili_Innocent_Lab_Plugins) · [Plugin standards](https://github.com/jichuo1/Bilibili_Innocent_Lab_Plugin_Standard)
 
 <br>
 
@@ -367,7 +369,7 @@ Works alongside an enabled **BiliRoaming** module (provides no accounts, keys, p
 
 View live Xposed/LSPosed framework status, restart Bilibili via Root / Shizuku / guided manual stop, export and preview-validate local settings backups (secrets & consent stay excluded), inspect read-only Diagnostics & concise/full logs, check Stable / Preview (Alpha) / Canary updates, hide launcher icon, switch app language (`Follow system / 简体中文 / 繁體中文 / English`) and toggle Predictive Back (Android 14–15; system-managed on Android 16+).
 
-**Plugin management** installs plugins from the official repository or imports local plugins and groups. When installing a group, you can review each plugin's permissions and choose which to enable. Search and drag installed plugins to regroup or reorder them, or open the permission and quarantine pages. Update checks and the plugin repository try GitHub first, then use preset mirrors if needed.
+**Plugin management** installs plugins from the [official repository](https://github.com/jichuo1/Bilibili_Innocent_Lab_Plugins) or imports local plugins and groups (see the [third-party plugin development standards](https://github.com/jichuo1/Bilibili_Innocent_Lab_Plugin_Standard) for `.bilp` and plugin group specs). When installing a group, you can review each plugin's permissions and choose which to enable. Search and drag installed plugins to regroup or reorder them, or open the permission and quarantine pages. Update checks and the plugin repository try GitHub first, then use preset mirrors if needed.
 
 #### Re-adapting after a Bilibili update
 
@@ -617,7 +619,7 @@ If you cannot accept these risks, do not install, enable or continue to use this
 
 ## For developers
 
-Technical notes for contributors, builders and maintainers.
+Technical notes for contributors, builders and maintainers. For building external `.bilp` extensions and plugin groups, see the [Third-Party Plugin Development Standards](https://github.com/jichuo1/Bilibili_Innocent_Lab_Plugin_Standard) and [Official Plugins Repository](https://github.com/jichuo1/Bilibili_Innocent_Lab_Plugins).
 
 <details>
 <summary><b>Building and local verification gates</b></summary>

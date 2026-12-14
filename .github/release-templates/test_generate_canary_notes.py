@@ -73,6 +73,21 @@ class GenerateCanaryNotesTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             generate(root, TAG, "not-a-sha")
 
+    def test_canary_notes_end_with_plugin_ecosystem_footer(self) -> None:
+        root = self.repository()
+        before = self.git(root, "rev-parse", "HEAD")
+        head = self.commit(root, "feat(player): improve playback")
+        notes = generate(root, TAG, head, before)
+        self.assertIn("### 🧩 插件生态", notes)
+        self.assertIn("https://github.com/jichuo1/Bilibili_Innocent_Lab_Plugins", notes)
+        self.assertIn("https://github.com/jichuo1/Bilibili_Innocent_Lab_Plugin_Standard", notes)
+        self.assertIn("官方签名的语音增强、视频插帧、AI 评论分类、商单跳过等 `.bilp` 扩展包及在线目录", notes)
+        self.assertIn("面向开发者的插件开发规范、架构说明、API 与权限能力、`.bilp` 打包与插件组格式文档", notes)
+        tail = notes.rstrip().rsplit("\n---\n", 1)[-1]
+        self.assertIn("https://github.com/jichuo1/Bilibili_Innocent_Lab_Plugins", tail)
+        self.assertIn("https://github.com/jichuo1/Bilibili_Innocent_Lab_Plugin_Standard", tail)
+        self.assertEqual(1, sum(line.startswith("- ") for line in notes.splitlines()))
+
 
 if __name__ == "__main__":
     unittest.main()

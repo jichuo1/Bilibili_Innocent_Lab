@@ -3,7 +3,9 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.plugin.ui
 
 import android.app.Dialog
+import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Outline
@@ -1653,9 +1655,100 @@ internal object PluginManagementDialogController {
             loadedState = state,
             forceRefresh = forceCatalogRefresh
         )
+        bodyContainer.addView(
+            buildDeveloperStandardsEntryCard(
+                host = host,
+                lang = lang,
+                density = density
+            ),
+            matchWrap().apply { topMargin = (12 * density).toInt() }
+        )
 
         host.stylePreparedSkinControls(bodyContainer)
         host.notifyPreparedSkinPositionChanged()
+    }
+
+    private fun buildDeveloperStandardsEntryCard(
+        host: PluginModalHost,
+        lang: PluginUiStrings,
+        density: Float
+    ): View {
+        val activity = host.activity
+        fun dp(value: Int) = (value * density).toInt()
+        val title = lang.developerStandardsTitle
+        val subtitle = lang.developerStandardsSubtitle
+        return LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(60)
+            clipChildren = false
+            clipToPadding = false
+            setPaddingRelative(dp(15), dp(12), dp(14), dp(12))
+            background = host.skinCardBackground(host.monetColors.surfaceVariant, 15f)
+            foreground = activity.skinSelfRippleBackground(15f)
+            isClickable = true
+            isFocusable = true
+            contentDescription = "$title · $subtitle"
+            ViewCompat.setScreenReaderFocusable(this, true)
+            addView(ImageView(activity).apply {
+                setImageResource(R.mipmap.ic_github)
+                imageTintList = ColorStateList.valueOf(activity.getColor(R.color.colorTextGray))
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, LinearLayout.LayoutParams(dp(24), dp(24)).apply { marginEnd = dp(12) })
+            addView(LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                clipChildren = false
+                clipToPadding = false
+                addView(TextView(activity).apply {
+                    text = title
+                    textSize = 15f
+                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                    maxLines = 2
+                    ellipsize = TextUtils.TruncateAt.END
+                    setTextColor(activity.getColor(R.color.colorTextGray))
+                }, matchWrap())
+                addView(TextView(activity).apply {
+                    text = subtitle
+                    textSize = 12.5f
+                    alpha = 0.74f
+                    maxLines = 2
+                    ellipsize = TextUtils.TruncateAt.END
+                    setTextColor(activity.getColor(R.color.colorTextDark))
+                }, matchWrap().apply { topMargin = dp(3) })
+            }, LinearLayout.LayoutParams(0, wrapContent, 1f))
+            addView(ImageView(activity).apply {
+                setImageResource(R.drawable.ic_plugin_permission_forward)
+                imageTintList = ColorStateList.valueOf(activity.getColor(R.color.colorTextDark))
+                alpha = 0.72f
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginStart = dp(10) })
+            setOnClickListener {
+                openExternalHttpsUrl(activity, OfficialPluginCatalogConfig.THIRD_PARTY_STANDARDS_REPOSITORY_URL)
+            }
+        }
+    }
+
+    private fun openExternalHttpsUrl(activity: SkinnedActivity, rawUrl: String) {
+        val trimmed = rawUrl.trim()
+        if (!OfficialPluginCatalogConfig.isAllowedExternalHttpsUrl(trimmed)) {
+            Toast.makeText(activity, R.string.open_link_failed, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val uri = Uri.parse(trimmed)
+        if (!uri.scheme.equals("https", ignoreCase = true) || uri.host.isNullOrBlank()) {
+            Toast.makeText(activity, R.string.open_link_failed, Toast.LENGTH_SHORT).show()
+            return
+        }
+        try {
+            activity.startActivity(
+                Intent(Intent.ACTION_VIEW, uri).apply {
+                    addCategory(Intent.CATEGORY_BROWSABLE)
+                }
+            )
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(activity, R.string.open_link_failed, Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun renderGroupedInstalled(
@@ -4640,6 +4733,8 @@ internal object PluginManagementDialogController {
         val cancelDownloadAction: String
         val downloadBusyToast: String
         val downloadCancelledToast: String
+        val developerStandardsTitle: String
+        val developerStandardsSubtitle: String
 
         fun liveConnected(processName: String, count: Int): String
         fun tierLabel(tier: PluginTier): String
@@ -4728,6 +4823,8 @@ internal object PluginManagementDialogController {
             override val cancelDownloadAction = "取消下载"
             override val downloadBusyToast = "已有正在进行的下载任务"
             override val downloadCancelledToast = "已取消下载"
+            override val developerStandardsTitle = "第三方插件开发标准"
+            override val developerStandardsSubtitle = "开发规范、架构说明、.bilp 与插件组格式"
 
             override fun liveConnected(processName: String, count: Int) =
                 "实时宿主已连接（$processName），上报 $count 项运行时记录"
@@ -4890,6 +4987,8 @@ internal object PluginManagementDialogController {
             override val cancelDownloadAction = "取消下載"
             override val downloadBusyToast = "目前已有下載任務進行中"
             override val downloadCancelledToast = "已取消下載"
+            override val developerStandardsTitle = "第三方外掛程式開發標準"
+            override val developerStandardsSubtitle = "開發規範、架構說明、.bilp 與外掛程式組格式"
 
             override fun liveConnected(processName: String, count: Int) =
                 "即時宿主已連線（$processName），上報 $count 筆執行階段記錄"
@@ -5052,6 +5151,8 @@ internal object PluginManagementDialogController {
             override val cancelDownloadAction = "Cancel"
             override val downloadBusyToast = "Another plugin download is already in progress"
             override val downloadCancelledToast = "Download cancelled"
+            override val developerStandardsTitle = "Third-Party Plugin Standards"
+            override val developerStandardsSubtitle = "Developer guide, architecture, .bilp & plugin group specs"
 
             override fun liveConnected(processName: String, count: Int) =
                 "Live host ($processName): $count runtime record(s)"

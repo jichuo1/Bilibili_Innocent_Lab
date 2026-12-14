@@ -14,6 +14,8 @@ import java.util.Locale
 internal object OfficialPluginCatalogConfig {
     const val DEFAULT_REPOSITORY = "jichuo1/Bilibili_Innocent_Lab_Plugins"
     const val REPOSITORY_URL = "https://github.com/jichuo1/Bilibili_Innocent_Lab_Plugins"
+    const val THIRD_PARTY_STANDARDS_REPOSITORY = "jichuo1/Bilibili_Innocent_Lab_Plugin_Standard"
+    const val THIRD_PARTY_STANDARDS_REPOSITORY_URL = "https://github.com/jichuo1/Bilibili_Innocent_Lab_Plugin_Standard"
     const val CATALOG_PATH = "catalog.json"
     const val MAX_CATALOG_BYTES = 512 * 1024
     const val USER_AGENT = "Bilibili-Innocent-Lab-PluginStore/1"
@@ -39,6 +41,13 @@ internal object OfficialPluginCatalogConfig {
 
     fun isAllowedRedirectUrl(url: URL): Boolean =
         isAllowedHttpsUrl(url) && url.host.lowercase(Locale.ROOT) in ALLOWED_REDIRECT_HOSTS
+
+    fun isAllowedExternalHttpsUrl(rawUrl: String): Boolean {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) return false
+        val parsed = runCatching { URL(trimmed) }.getOrNull() ?: return false
+        return isAllowedHttpsUrl(parsed) && parsed.host.isNotBlank()
+    }
 
     fun isAllowedOfficialDownloadUrl(
         rawUrl: String,

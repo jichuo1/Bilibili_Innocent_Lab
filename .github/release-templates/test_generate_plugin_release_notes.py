@@ -81,6 +81,20 @@ class PluginWorkflowContractTest(unittest.TestCase):
         self.assertIn('--notes-file "$dist_dir/RELEASE_NOTES.md"', text)
         self.assertNotIn('--notes-file "$dist_dir/SHA256SUMS.txt"', text)
 
+        self.assertIn("plugin-repo-checkout/scripts/sync_readme.py", text)
+        self.assertIn('--standards-repo "jichuo1/Bilibili_Innocent_Lab_Plugin_Standard"', text)
+        self.assertIn("--check", text)
+        self.assertIn("sync_files=(catalog.json)", text)
+        self.assertIn("sync_files+=(README.md)", text)
+        self.assertLess(
+            text.index("merge_catalog.py \\\n            --validate"),
+            text.index("plugin-repo-checkout/scripts/sync_readme.py"),
+        )
+        self.assertLess(
+            text.index("plugin-repo-checkout/scripts/sync_readme.py"),
+            text.index('git -C plugin-repo-checkout add -- "${sync_files[@]}"'),
+        )
+
         self.assertIn('release_tag="comment-classifier-$release_tag"', text)
         self.assertIn('release_tag="audio-ort-$release_tag"', text)
         self.assertIn('release_tag="sponsorblock-$release_tag"', text)
@@ -285,6 +299,8 @@ class PluginReleaseNotesGenerationTest(unittest.TestCase):
             assets_table=assets_table,
         )
         self.assertIn("## 🧩 Bilibili Innocent Lab Plugins v1.1.0", rendered)
+        self.assertIn("https://github.com/jichuo1/Bilibili_Innocent_Lab_Plugins", rendered)
+        self.assertIn("https://github.com/jichuo1/Bilibili_Innocent_Lab_Plugin_Standard", rendered)
         self.assertIn(f"<!-- bilab-plugin-source-commit: {self.rife_feat_sha} -->", rendered)
         self.assertIn("bilab-audio-ort-v1.1.0.bilp", rendered)
         self.assertIn("a" * 64, rendered)

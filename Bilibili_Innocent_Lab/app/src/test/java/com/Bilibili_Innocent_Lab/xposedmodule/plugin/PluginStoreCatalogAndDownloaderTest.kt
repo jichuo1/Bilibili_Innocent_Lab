@@ -102,6 +102,57 @@ class PluginStoreCatalogAndDownloaderTest {
     }
 
     @Test
+    fun thirdPartyStandardsRepositoryConstantsAndExternalHttpsGuard() {
+        assertEquals(
+            "jichuo1/Bilibili_Innocent_Lab_Plugins",
+            OfficialPluginCatalogConfig.DEFAULT_REPOSITORY
+        )
+        assertEquals(
+            "https://github.com/jichuo1/Bilibili_Innocent_Lab_Plugins",
+            OfficialPluginCatalogConfig.REPOSITORY_URL
+        )
+        assertEquals(
+            "jichuo1/Bilibili_Innocent_Lab_Plugin_Standard",
+            OfficialPluginCatalogConfig.THIRD_PARTY_STANDARDS_REPOSITORY
+        )
+        assertEquals(
+            "https://github.com/jichuo1/Bilibili_Innocent_Lab_Plugin_Standard",
+            OfficialPluginCatalogConfig.THIRD_PARTY_STANDARDS_REPOSITORY_URL
+        )
+
+        assertTrue(
+            OfficialPluginCatalogConfig.isAllowedExternalHttpsUrl(
+                OfficialPluginCatalogConfig.THIRD_PARTY_STANDARDS_REPOSITORY_URL
+            )
+        )
+        assertTrue(
+            OfficialPluginCatalogConfig.isAllowedExternalHttpsUrl(
+                OfficialPluginCatalogConfig.REPOSITORY_URL
+            )
+        )
+
+        val rejectedUrls = listOf(
+            "",
+            "   ",
+            "http://github.com/jichuo1/Bilibili_Innocent_Lab_Plugin_Standard",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "intent://github.com/jichuo1/Bilibili_Innocent_Lab_Plugin_Standard#Intent;end",
+            "https:///jichuo1/Bilibili_Innocent_Lab_Plugin_Standard",
+            "https://user:pass@github.com/jichuo1/Bilibili_Innocent_Lab_Plugin_Standard",
+            "https://github.com:8443/jichuo1/Bilibili_Innocent_Lab_Plugin_Standard",
+            "https://github.com/jichuo1/Bilibili_Innocent_Lab_Plugin_Standard#section",
+            "not-a-url"
+        )
+        for (url in rejectedUrls) {
+            assertFalse(
+                "External HTTPS guard must reject unsafe URL: $url",
+                OfficialPluginCatalogConfig.isAllowedExternalHttpsUrl(url)
+            )
+        }
+    }
+
+    @Test
     fun catalogCodecRoundtripLocalizationCompatibilityAndFailClosedValidation() {
         val sampleHash = "a".repeat(64)
         val entry = OfficialPluginCatalogEntry(

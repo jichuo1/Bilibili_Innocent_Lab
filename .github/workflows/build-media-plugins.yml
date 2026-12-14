@@ -35,7 +35,7 @@ on:
         default: 'jichuo1/Bilibili_Innocent_Lab_Plugins'
         type: string
       publish_to_plugin_repo:
-        description: Upload signed .bilp assets to independent plugin repo Release & update catalog.json (requires PLUGIN_REPO_TOKEN secret)
+        description: Upload signed .bilp assets to independent plugin repo Release & sync catalog.json / README.md (requires PLUGIN_REPO_TOKEN secret)
         required: false
         default: false
         type: boolean
@@ -488,12 +488,30 @@ jobs:
             --validate plugin-repo-checkout/catalog.json \
             --repository "$INPUT_PLUGIN_REPO"
 
+          sync_files=(catalog.json)
+          if [[ -f plugin-repo-checkout/scripts/sync_readme.py ]]; then
+            python3 plugin-repo-checkout/scripts/sync_readme.py \
+              --catalog plugin-repo-checkout/catalog.json \
+              --readme plugin-repo-checkout/README.md \
+              --repository "$INPUT_PLUGIN_REPO" \
+              --standards-repo "jichuo1/Bilibili_Innocent_Lab_Plugin_Standard"
+            python3 plugin-repo-checkout/scripts/sync_readme.py \
+              --check \
+              --catalog plugin-repo-checkout/catalog.json \
+              --readme plugin-repo-checkout/README.md \
+              --repository "$INPUT_PLUGIN_REPO" \
+              --standards-repo "jichuo1/Bilibili_Innocent_Lab_Plugin_Standard"
+            sync_files+=(README.md)
+          else
+            echo "::notice::plugin-repo-checkout/scripts/sync_readme.py not found; skipping README.md sync"
+          fi
+
           git -C plugin-repo-checkout config user.name "github-actions[bot]"
           git -C plugin-repo-checkout config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if ! git -C plugin-repo-checkout diff --quiet catalog.json; then
-            git -C plugin-repo-checkout add catalog.json
+          if [[ -n "$(git -C plugin-repo-checkout status --porcelain -- "${sync_files[@]}")" ]]; then
+            git -C plugin-repo-checkout add -- "${sync_files[@]}"
             git -C plugin-repo-checkout commit -m "chore(catalog): publish ${release_tag} plugins"
             git -C plugin-repo-checkout push origin HEAD:main
           else
-            echo "catalog.json is already up to date"
+            echo "catalog.json and README.md are already up to date"
           fi

@@ -8,13 +8,15 @@
 [![框架](https://img.shields.io/badge/Xposed-LSPosed-00AEEC?style=flat-square&labelColor=2d3a55)](#环境要求)
 [![目标](https://img.shields.io/badge/%E7%9B%AE%E6%A0%87-tv.danmaku.bili-FB7299?style=flat-square&labelColor=2d3a55)](https://www.bilibili.com)
 [![交流群](https://img.shields.io/badge/Telegram-%E4%BA%A4%E6%B5%81%E7%BE%A4-26A5E4?style=flat-square&logo=telegram&labelColor=2d3a55)](https://t.me/Bilibili_Innocent_Lab)
+[![官方插件仓库](https://img.shields.io/badge/%E6%8F%92%E4%BB%B6-%E5%AE%98%E6%96%B9%E6%8F%92%E4%BB%B6%E4%BB%93%E5%BA%93-00AEEC?style=flat-square&logo=github&labelColor=2d3a55)](https://github.com/jichuo1/Bilibili_Innocent_Lab_Plugins)
+[![第三方插件开发标准](https://img.shields.io/badge/%E5%BC%80%E5%8F%91-%E7%AC%AC%E4%B8%89%E6%96%B9%E6%8F%92%E4%BB%B6%E6%A0%87%E5%87%86-FB7299?style=flat-square&logo=github&labelColor=2d3a55)](https://github.com/jichuo1/Bilibili_Innocent_Lab_Plugin_Standard)
 
 ### 面向 Android 官方哔哩哔哩的净化与增强模块
 
 去广告净化 · 内容过滤 · 自由复制 · 播放增强 · 外观美化<br>
 功能独立开关、按需开启，作用于官方客户端 `tv.danmaku.bili`
 
-[下载 Release](https://github.com/jichuo1/Bilibili_Innocent_Lab/releases) · [提交问题](https://github.com/jichuo1/Bilibili_Innocent_Lab/issues) · [交流群组](https://t.me/Bilibili_Innocent_Lab)
+[下载 Release](https://github.com/jichuo1/Bilibili_Innocent_Lab/releases) · [提交问题](https://github.com/jichuo1/Bilibili_Innocent_Lab/issues) · [交流群组](https://t.me/Bilibili_Innocent_Lab) · [官方插件](https://github.com/jichuo1/Bilibili_Innocent_Lab_Plugins) · [插件开发标准](https://github.com/jichuo1/Bilibili_Innocent_Lab_Plugin_Standard)
 
 <br>
 
@@ -485,7 +487,7 @@ Bilibili Innocent Lab 是一个面向 Android 官方哔哩哔哩客户端的开�
 | 功能 | 说明 |
 | --- | --- |
 | 激活状态 / 一键重启 | 直观查看当前 Xposed 环境、API 版本与作用域状态；修改配置后可一键通过 Root / Shizuku 或引导系统强停重开哔哩哔哩 |
-| 插件管理 | 从官方仓库安装插件，或导入本地插件及家庭组。安装家庭组时可逐个查看权限、选择启用状态。安装后可搜索、拖动分组和排序，权限与隔离状态也有独立管理入口 |
+| 插件管理 | 从[官方插件仓库](https://github.com/jichuo1/Bilibili_Innocent_Lab_Plugins)安装插件，或导入本地插件及家庭组（开发与 `.bilp` / 插件组规范见[第三方插件开发标准](https://github.com/jichuo1/Bilibili_Innocent_Lab_Plugin_Standard)）。安装家庭组时可逐个查看权限、选择启用状态。安装后可搜索、拖动分组和排序，权限与隔离状态也有独立管理入口 |
 | 设置备份与恢复 | 将个人开关规则导出为本地文件，恢复前可先预览兼容变更条目再写入（语言、渠道、条款状态与敏感密钥不随备份迁移） |
 | 诊断中心与日志级别 | 只读展示各功能适配和运行命中状态（不包含视频链接、账号、密码和具体规则文本）；日志支持「精简 / 完整」两档 |
 | 更新检查与频道选择 | 低频检查 Stable / Alpha（Preview）/ Canary 三个通道。检查更新和读取插件仓库时优先连接 GitHub，连接失败后会尝试预设镜像。更新由用户确认安装 |
@@ -750,7 +752,7 @@ README、Release 说明、已验证版本列表、截图、日志和测试结果
 
 ## 面向开发者
 
-本节面向希望二次开发、排查构建或了解底层实现机理的开发者。
+本节面向希望二次开发、排查构建或了解底层实现机理的开发者；插件扩展开发请参阅独立的[第三方插件开发标准仓库](https://github.com/jichuo1/Bilibili_Innocent_Lab_Plugin_Standard)，官方扩展包与目录见[官方插件仓库](https://github.com/jichuo1/Bilibili_Innocent_Lab_Plugins)。
 
 <details>
 <summary><b>构建与本地门禁</b></summary>
