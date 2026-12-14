@@ -5,10 +5,14 @@ import java.nio.charset.StandardCharsets
 import java.text.Normalizer
 import java.util.Locale
 import java.util.regex.Pattern
+import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.exp
+import kotlin.math.floor
 import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 import kotlin.math.tanh
 
@@ -33,7 +37,11 @@ internal object CacV25FeatureExtractor {
     const val M7_SURF_DIM = 8
     const val M7_UISR_DIM = 64
     const val QUOTE_SCOPE_DIM = 4
+    const val TOK_SIDE_V25_DIM = 12
+    const val TOK_SIDE_V320_DIM = 20
     const val META_V22_DIM = 32
+    const val META_V24_DIM = 36
+    const val META_V25_DIM = 40
     const val META_V22_GROUPS = 5
 
     data class CanonMeta(
@@ -69,9 +77,10 @@ internal object CacV25FeatureExtractor {
     )
 
     data class MetaV22Batch(
-        val meta32: FloatArray,     // [N * 32]
+        val meta32: FloatArray,     // [N * featDim] (32 for Meta-V2.2/2.3, 36 for V2.4, 40 for V2.5)
         val groupMask5: FloatArray, // [N * 5]
-        val textLen: FloatArray     // [N]
+        val textLen: FloatArray,    // [N]
+        val featDim: Int = META_V22_DIM
     )
 
     // -----------------------------------------------------------------------
@@ -209,6 +218,15 @@ internal object CacV25FeatureExtractor {
     private val OPENSOURCE_URL_RE = Pattern.compile("(?:github\\.com|gitee\\.com|arxiv\\.org|huggingface\\.co|docs\\.python\\.org|pytorch\\.org|wikipedia\\.org|zhihu\\.com/question|stackoverflow\\.com|开源仓库|开源项目|官方文档)", UI_FLAGS)
     private val COMMERCE_URL_RE = Pattern.compile("(?:taobao\\.com|tmall\\.com|jd\\.com|pinduoduo\\.com|yangkeduo\\.com|goofish\\.com|1688\\.com|tb\\.cn|u\\.jd\\.com|pan\\.quark\\.cn|pan\\.baidu\\.com|拼多多|京东自营|淘宝搜|天猫超市|闲鱼同款)", UI_FLAGS)
     private val META_PUNCT_STRIP_RE = Pattern.compile("[\\s，。！？!?,\\.\\-—「」『』\\[\\]()（）~～:：;；\"'“”‘’·、/\\\\]+", U_FLAGS)
+    private val V320_ENUM_MARKER_RE = Pattern.compile(
+        "(?:^|[\\s\\n，。；])(?:\\d{1,2}[\\.、\\)]|[一二三四五六七八九十]+、|首先|其次|再次|最后|总结|综上|第一|第二|第三|此外|另外|核心|关键)",
+        U_FLAGS
+    )
+    private val V320_CONTACT_MODEL_RE = Pattern.compile(
+        "(?:私信|主页|置顶|vx|v❤|徽信|小绿书|矢口乎|扣1|领券|团购|合集|BV1[0-9A-Za-z]{6,}|https?://|[A-Za-z]{1,4}[-_]?\\d{2,5}[A-Za-z]?|\\d+(?:\\.\\d+)?(?:元|块|W|GB|TB|Hz))",
+        UI_FLAGS
+    )
+    private val META_V24_CLAUSE_SPLIT_RE = Pattern.compile("[，,。！？!?;；：:\\n]+|\\s{1,}", U_FLAGS)
 
     fun canonicalizeV230(text: String?): String {
         var t = trimUnicodeWhitespace(text.orEmpty())
@@ -1219,16 +1237,251 @@ internal object CacV25FeatureExtractor {
     }
 
     // -----------------------------------------------------------------------
-    // 6. Meta-V2.3 Page-Level Cohort & Context Feature Extractor (`meta32`, `group_mask5`)
+    // 5b. MeguvizCAC v3.2.0 Arch-2 (`tok_side12 -> tok_side20`) & Arch-5 (`3-zone fovea`)
+    // -----------------------------------------------------------------------
+
+    /**
+     * Deterministically expands `[B, L, 12]` -> `[B, L, 20]` with strict `P1 === 0.0` pad invariance,
+     * aligned 1:1 with `meguviz_cac/v320_spec.py` (`augment_tok_side12_to_20`).
+     */
+    fun augmentTokSide12To20(
+        ts12: FloatArray,
+        attnMask: FloatArray,
+        batchSize: Int,
+        seqLen: Int,
+        cleanTexts: List<String>? = null
+    ): FloatArray {
+        val out = FloatArray(batchSize * seqLen * TOK_SIDE_V320_DIM)
+        if (batchSize <= 0 || seqLen <= 0) return out
+
+        val ppl = FloatArray(seqLen)
+        val validMask = BooleanArray(seqLen)
+
+        for (i in 0 until batchSize) {
+            val rowMaskOff = i * seqLen
+            val rowInOff = rowMaskOff * TOK_SIDE_V25_DIM
+            val rowOutOff = rowMaskOff * TOK_SIDE_V320_DIM
+
+            var validLen = 0
+            var pplSum64 = 0.0
+            for (t in 0 until seqLen) {
+                val isValid = attnMask[rowMaskOff + t] > 0.5f
+                validMask[t] = isValid
+                if (isValid) {
+                    validLen++
+                    val srcOff = rowInOff + t * TOK_SIDE_V25_DIM
+                    val dstOff = rowOutOff + t * TOK_SIDE_V320_DIM
+                    System.arraycopy(ts12, srcOff, out, dstOff, TOK_SIDE_V25_DIM)
+                    val p0 = out[dstOff]
+                    ppl[t] = p0
+                    pplSum64 += p0.toDouble()
+                } else {
+                    ppl[t] = 0.0f
+                }
+            }
+
+            val lastValid = max(0, validLen - 1)
+            val mu = (pplSum64 / max(1.0, validLen.toDouble())).toFloat()
+
+            for (t in 0 until seqLen) {
+                if (!validMask[t]) continue
+                val dstOff = rowOutOff + t * TOK_SIDE_V320_DIM
+
+                // ch12: 1st-order surprisal velocity, 0 at t=0
+                if (t >= 1) {
+                    out[dstOff + 12] = (ppl[t] - ppl[t - 1]).coerceIn(-8.0f, 8.0f)
+                }
+
+                // ch13: 2nd-order surprisal acceleration, strictly inside [1, validLen - 1)
+                if (t >= 1 && t < validLen - 1) {
+                    out[dstOff + 13] = (ppl[t + 1] - 2.0f * ppl[t] + ppl[t - 1]).coerceIn(-10.0f, 10.0f)
+                }
+
+                // ch14 & ch15: 5-token local surprisal std & range (valid-prefix edge-replicated -> P1 === 0)
+                if (validLen >= 2) {
+                    val w0 = ppl[min(max(0, t - 2), lastValid)]
+                    val w1 = ppl[min(max(0, t - 1), lastValid)]
+                    val w2 = ppl[min(t, lastValid)]
+                    val w3 = ppl[min(t + 1, lastValid)]
+                    val w4 = ppl[min(t + 2, lastValid)]
+                    val wMu = (w0 + w1 + w2 + w3 + w4) * 0.2f
+                    val d0 = w0 - wMu
+                    val d1 = w1 - wMu
+                    val d2 = w2 - wMu
+                    val d3 = w3 - wMu
+                    val d4 = w4 - wMu
+                    val wVar = (d0 * d0 + d1 * d1 + d2 * d2 + d3 * d3 + d4 * d4) * 0.2f
+                    out[dstOff + 14] = sqrt(max(0.0f, wVar)).coerceIn(0.0f, 8.0f)
+                    val wMax = max(max(max(w0, w1), max(w2, w3)), w4)
+                    val wMin = min(min(min(w0, w1), min(w2, w3)), w4)
+                    out[dstOff + 15] = (wMax - wMin).coerceIn(0.0f, 10.0f)
+                }
+
+                // ch16: DC-centered surprisal deviation (float64 sum guarantees exact P1 === 0)
+                out[dstOff + 16] = (ppl[t] - mu).coerceIn(-8.0f, 8.0f)
+            }
+
+            // ch17..ch19: O(#spans) exact codepoint-space projection onto valid token bins
+            if (cleanTexts != null && i < cleanTexts.size && validLen > 0) {
+                val txt = cleanTexts[i]
+                if (txt.isNotEmpty()) {
+                    val nCh = txt.codePointCount(0, txt.length)
+                    val u16ToCp = if (nCh == txt.length) null else buildUtf16ToCodePointMap(txt)
+
+                    val enumSpans = findPatternCodePointSpans(V320_ENUM_MARKER_RE, txt, nCh, u16ToCp)
+                    val nlSpans = findNewlineCodePointSpans(txt, nCh, u16ToCp)
+                    val cmSpans = findPatternCodePointSpans(V320_CONTACT_MODEL_RE, txt, nCh, u16ToCp)
+
+                    if (enumSpans.isNotEmpty() || nlSpans.isNotEmpty() || cmSpans.isNotEmpty()) {
+                        if (validLen == 1 || nCh <= 1) {
+                            if (enumSpans.isNotEmpty()) out[rowOutOff + 17] = 1.0f
+                            if (nlSpans.isNotEmpty()) out[rowOutOff + 18] = 1.0f
+                            if (cmSpans.isNotEmpty()) out[rowOutOff + 19] = 1.0f
+                        } else {
+                            val aArr = IntArray(validLen)
+                            val bArr = IntArray(validLen)
+                            val step = nCh.toDouble() / validLen.toDouble()
+                            var prevEdge = 0
+                            for (t in 0 until validLen) {
+                                val nextEdge = if (t + 1 == validLen) nCh else ((t + 1).toDouble() * step).toInt()
+                                aArr[t] = prevEdge
+                                bArr[t] = max(prevEdge + 1, nextEdge)
+                                prevEdge = nextEdge
+                            }
+                            projectSpansToChannel(out, rowOutOff, aArr, bArr, 17, enumSpans)
+                            projectSpansToChannel(out, rowOutOff, aArr, bArr, 18, nlSpans)
+                            projectSpansToChannel(out, rowOutOff, aArr, bArr, 19, cmSpans)
+                        }
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    /**
+     * Character-level (Unicode codepoint exact) mirror of Arch-5 3-zone foveated windowing
+     * (`[Head 224 | R0-Foveated Mid 160 | Tail 128]`), aligned 1:1 with `v320_spec.py`.
+     */
+    fun assembleFoveated3ZoneText(
+        cleanText: String,
+        maxChars: Int = 512,
+        headC: Int = 224,
+        midC: Int = 160,
+        tailC: Int = 128,
+        r0AiPeakRel: Double? = null,
+        r0PrPeakRel: Double? = null,
+        prSuspWeight: Double = 0.0
+    ): String {
+        val cps = ZeroUnkWordPieceTokenizerV210.stringToCodePoints(cleanText)
+        val n = cps.size
+        if (n <= maxChars) return cleanText
+        val idxs = selectFoveated3ZoneIndices(
+            seqLen = n,
+            maxLen = maxChars,
+            headLen = headC,
+            midLen = midC,
+            tailLen = tailC,
+            r0AiPeakRel = r0AiPeakRel,
+            r0PrPeakRel = r0PrPeakRel,
+            prSuspWeight = prSuspWeight
+        )
+        val sb = StringBuilder(maxChars)
+        for (idx in idxs) {
+            sb.appendCodePoint(cps[idx])
+        }
+        return sb.toString()
+    }
+
+    internal fun selectFoveated3ZoneIndices(
+        seqLen: Int,
+        maxLen: Int = 512,
+        headLen: Int = 224,
+        midLen: Int = 160,
+        tailLen: Int = 128,
+        r0AiPeakRel: Double? = null,
+        r0PrPeakRel: Double? = null,
+        aiSuspWeight: Double = 1.0,
+        prSuspWeight: Double = 0.0
+    ): IntArray {
+        require(headLen + midLen + tailLen == maxLen) { "3-zone sum must equal maxLen" }
+        if (seqLen <= maxLen) return IntArray(seqLen) { it }
+
+        val midLo = headLen
+        val midHi = seqLen - tailLen
+        val midAvail = midHi - midLo
+        if (midAvail <= midLen) return IntArray(maxLen) { it }
+
+        fun clampRel(v: Double?): Double? =
+            if (v == null || !v.isFinite()) null else v.coerceIn(0.0, 1.0)
+
+        fun windowAround(rel: Double, width: Int, lo: Int, hi: Int): Pair<Int, Int> {
+            val center = (rel * seqLen.toDouble()).roundToInt()
+            val s = max(lo, min(hi - width, center - width / 2))
+            return s to (s + width)
+        }
+
+        val pAi = clampRel(r0AiPeakRel)
+        val pPr = clampRel(r0PrPeakRel)
+        val useDual = pAi != null &&
+            pPr != null &&
+            prSuspWeight > 0.25 &&
+            abs(pAi - pPr) >= 0.18 &&
+            midAvail >= midLen + 16
+
+        val out = IntArray(maxLen)
+        var outPos = 0
+        for (k in 0 until headLen) out[outPos++] = k
+        if (useDual) {
+            val halfW = midLen / 2
+            val (r1, r2) = if (pAi!! <= pPr!!) pAi to pPr else pPr to pAi
+            val (s1, e1) = windowAround(r1, halfW, midLo, midHi - halfW)
+            var (s2, e2) = windowAround(r2, halfW, max(e1, midLo), midHi)
+            if (e2 - s2 < halfW) {
+                s2 = max(e1, midHi - halfW)
+                e2 = s2 + halfW
+            }
+            for (k in s1 until e1) out[outPos++] = k
+            for (k in s2 until e2) out[outPos++] = k
+        } else {
+            val rel = when {
+                pAi != null && pPr != null ->
+                    (aiSuspWeight * pAi + prSuspWeight * pPr) / max(1e-6, aiSuspWeight + prSuspWeight)
+                pAi != null -> pAi
+                pPr != null -> pPr
+                else -> 0.5
+            }
+            val (s, e) = windowAround(rel, midLen, midLo, midHi)
+            for (k in s until e) out[outPos++] = k
+        }
+        for (k in midHi until seqLen) out[outPos++] = k
+        return out
+    }
+
+    // -----------------------------------------------------------------------
+    // 6. Meta-V2.2 / V2.4 / V2.5 Page-Level Cohort & Context Feature Extractor
+    //    (`meta32` / `meta36` / `meta40`, `group_mask5`)
     // -----------------------------------------------------------------------
 
     fun extractMetaV22Batch(
         items: List<PluginCommentPageItem>,
         peerProbs: DoubleArray,
         useCohort: Boolean = true
+    ): MetaV22Batch = extractMetaBatch(items, peerProbs, featDim = META_V22_DIM, useCohort = useCohort)
+
+    fun extractMetaBatch(
+        items: List<PluginCommentPageItem>,
+        peerProbs: DoubleArray,
+        featDim: Int = META_V22_DIM,
+        useCohort: Boolean = true
     ): MetaV22Batch {
+        val stride = when {
+            featDim >= META_V25_DIM -> META_V25_DIM
+            featDim >= META_V24_DIM -> META_V24_DIM
+            else -> META_V22_DIM
+        }
         val n = items.size
-        val x = FloatArray(n * META_V22_DIM)
+        val x = FloatArray(n * stride)
         val m = FloatArray(n * META_V22_GROUPS)
         val l = FloatArray(n)
 
@@ -1246,7 +1499,7 @@ internal object CacV25FeatureExtractor {
             tris[i] = metaNgrams(txt, 3)
             bis[i] = metaNgrams(txt, 2)
 
-            val xOff = i * META_V22_DIM
+            val xOff = i * stride
             val mOff = i * META_V22_GROUPS
 
             // Group 0: clock (UTC+8 CST)
@@ -1307,6 +1560,12 @@ internal object CacV25FeatureExtractor {
 
         // Group 4: strictly Leave-One-Out within-video cohort cascade & temporal-burst
         if (useCohort) {
+            val cvecs = if (stride >= META_V24_DIM && n >= 2) {
+                Array(n) { i -> cadenceVec8V24(items[i].text) }
+            } else {
+                null
+            }
+
             for ((_, idxs) in vidIdx) {
                 val nv = idxs.size
                 if (nv < 2) continue
@@ -1317,7 +1576,7 @@ internal object CacV25FeatureExtractor {
                 val idxsS = IntArray(nv) { idxs[ordPos[it]] }
                 val pv = DoubleArray(nv) { peerProbs[idxsS[it]] }
                 val pHard = DoubleArray(nv) { max(0.0, pv[it] - 0.30) / 0.70 }
-                val isTopV = BooleanArray(nv) { x[idxsS[it] * META_V22_DIM + 5] > 0.5f }
+                val isTopV = BooleanArray(nv) { x[idxsS[it] * stride + 5] > 0.5f }
                 val topPositions = ArrayList<Int>(nv)
                 val topPosMap = HashMap<Int, Int>(nv)
                 for (pos in 0 until nv) {
@@ -1335,7 +1594,7 @@ internal object CacV25FeatureExtractor {
 
                 for (a in 0 until nv) {
                     val i = idxsS[a]
-                    val xOff = i * META_V22_DIM
+                    val xOff = i * stride
                     m[i * META_V22_GROUPS + 4] = 1.0f
                     val np = (nv - 1).toDouble()
                     val eb = (pSum - pv[a] + 8.0 * 0.05) / (np + 8.0)
@@ -1360,7 +1619,7 @@ internal object CacV25FeatureExtractor {
                             val tb = tsArr[idxsS[b]]
                             if (tb == Long.MIN_VALUE) continue
                             hasPeerTs = true
-                            val dt = kotlin.math.abs((tb - ti).toDouble())
+                            val dt = abs((tb - ti).toDouble())
                             val k5 = exp(-dt / 300.0)
                             val k30 = exp(-dt / 1800.0)
                             val k2h = exp(-dt / 7200.0)
@@ -1389,7 +1648,7 @@ internal object CacV25FeatureExtractor {
                             if (b in 0 until nv && tsArr[idxsS[b]] != Long.MIN_VALUE) {
                                 nb4Cnt++
                                 nb4PSum += pv[b]
-                                val dt = kotlin.math.abs((tsArr[idxsS[b]] - ti).toDouble())
+                                val dt = abs((tsArr[idxsS[b]] - ti).toDouble())
                                 val w = 1.0 / (1.0 + dt / 3600.0)
                                 nb4Dot += pv[b] * w
                                 nb4WSum += w
@@ -1413,7 +1672,7 @@ internal object CacV25FeatureExtractor {
                                     val tb = tsArr[idxsS[pos]]
                                     if (tb != Long.MIN_VALUE) {
                                         tnbCnt++
-                                        val dt = kotlin.math.abs((tb - ti).toDouble())
+                                        val dt = abs((tb - ti).toDouble())
                                         val w = 1.0 / (1.0 + dt / 3600.0)
                                         tnbDot += pv[pos] * w
                                         tnbWSum += w
@@ -1428,7 +1687,7 @@ internal object CacV25FeatureExtractor {
                         var nb2Max = Double.NEGATIVE_INFINITY
                         for (b in intArrayOf(a - 1, a + 1)) {
                             if (b in 0 until nv && tsArr[idxsS[b]] != Long.MIN_VALUE) {
-                                val dt = kotlin.math.abs((tsArr[idxsS[b]] - ti).toDouble())
+                                val dt = abs((tsArr[idxsS[b]] - ti).toDouble())
                                 val w = 1.0 / (1.0 + dt / 3600.0)
                                 val v = pHard[b] * w
                                 if (v > nb2Max) nb2Max = v
@@ -1447,7 +1706,7 @@ internal object CacV25FeatureExtractor {
                             if (b == a) continue
                             val mb = minArr[idxsS[b]]
                             if (mb < 0) continue
-                            val dRaw = kotlin.math.abs(mb - mi).toDouble()
+                            val dRaw = abs(mb - mi).toDouble()
                             val md = min(dRaw, 60.0 - dRaw)
                             if (md <= 2.0) {
                                 sumSync += pHard[b]
@@ -1495,10 +1754,178 @@ internal object CacV25FeatureExtractor {
                     x[xOff + 30] = (cePos * max(x[xOff + 1].toDouble(), x[xOff + 26].toDouble())).toFloat()
                     x[xOff + 31] = (x[xOff + 21].toDouble() * x[xOff + 28].toDouble()).toFloat()
                 }
+
+                // Meta-V2.4 cols 32..35: Zero-PII LOO Section-Timeline Cadence (requires nv >= 4)
+                if (stride >= META_V24_DIM && nv >= 4 && cvecs != null) {
+                    val lv = DoubleArray(nv) { l[idxsS[it]].toDouble() }
+                    val globIqr = max(8.0, numpyPercentile(lv, 75.0) - numpyPercentile(lv, 25.0))
+                    for (a in 0 until nv) {
+                        val i = idxsS[a]
+                        val xOff = i * stride
+                        val nb8Lo = max(0, a - 4)
+                        val nb8Hi = min(nv, a + 5)
+                        val nb8Count = (nb8Hi - nb8Lo) - 1
+                        if (nb8Count >= 3) {
+                            val locL = DoubleArray(nb8Count)
+                            var locPSum = 0.0
+                            var k = 0
+                            for (b in nb8Lo until nb8Hi) {
+                                if (b == a) continue
+                                locL[k++] = lv[b]
+                                locPSum += pv[b]
+                            }
+                            val locIqr = numpyPercentile(locL, 75.0) - numpyPercentile(locL, 25.0)
+                            val locMed = numpyMedian(locL)
+                            val iqrShrink = max(0.0, 1.0 - locIqr / globIqr)
+                            val lenMatch = exp(-abs(lv[a] - locMed) / max(12.0, locIqr + 4.0))
+                            x[xOff + 32] = (iqrShrink * lenMatch * (locPSum / nb8Count.toDouble())).toFloat()
+
+                            val nb6Lo = max(0, a - 3)
+                            val nb6Hi = min(nv, a + 4)
+                            val ti = tsArr[i]
+                            val cva = cvecs[i]
+                            var cadDot = 0.0
+                            var w6Sum = 0.0
+                            for (b in nb6Lo until nb6Hi) {
+                                if (b == a) continue
+                                val j = idxsS[b]
+                                val cosVal = dotFloat8(cvecs[j], cva).coerceIn(0.0, 1.0)
+                                val w = if (ti != Long.MIN_VALUE) {
+                                    val tb = tsArr[j]
+                                    val dt = if (tb == Long.MIN_VALUE) 7200.0 else abs((tb - ti).toDouble())
+                                    1.0 / (1.0 + dt / 3600.0)
+                                } else {
+                                    1.0
+                                }
+                                val cadSim = max(0.0, cosVal - 0.72) / 0.28
+                                cadDot += cadSim * pv[b] * w
+                                w6Sum += w
+                            }
+                            x[xOff + 33] = (cadDot / (w6Sum + 0.5)).toFloat()
+
+                            val leftLo = max(0, a - 4)
+                            var ml = 0.0
+                            if (a > leftLo) {
+                                var s = 0.0
+                                for (b in leftLo until a) s += pv[b]
+                                ml = s / (a - leftLo).toDouble()
+                            }
+                            val rightHi = min(nv, a + 5)
+                            var mr = 0.0
+                            if (rightHi > a + 1) {
+                                var s = 0.0
+                                for (b in (a + 1) until rightHi) s += pv[b]
+                                mr = s / (rightHi - (a + 1)).toDouble()
+                            }
+                            x[xOff + 34] = (abs(mr - ml) * max(ml, mr)).toFloat()
+                            x[xOff + 35] = (x[xOff + 33].toDouble() * max(x[xOff + 16].toDouble(), x[xOff + 21].toDouble())).toFloat()
+                        }
+                    }
+                }
+
+                // Meta-V2.5 cols 36..39: Zero-PII Zero-Retention LOO Cohort Features (strictly zero-anchored on clean videos)
+                if (stride >= META_V25_DIM && cvecs != null) {
+                    val pvClip = DoubleArray(nv) { peerProbs[idxs[it]].coerceIn(1e-4, 1.0 - 1e-4) }
+                    val zv = DoubleArray(nv) { k -> ln(pvClip[k] / (1.0 - pvClip[k])) }
+                    val phClip = DoubleArray(nv) { k -> max(0.0, pvClip[k] - 0.30) / 0.70 }
+                    var phClipSum = 0.0
+                    for (v in phClip) phClipSum += v
+                    val bk = IntArray(nv) { k -> metaLenBucketV25(l[idxs[k]].toDouble()) }
+
+                    for (a in 0 until nv) {
+                        val i = idxs[a]
+                        if (m[i * META_V22_GROUPS + 4] <= 0.5f) continue
+                        val otherPhSum = max(0.0, phClipSum - phClip[a])
+                        if (otherPhSum <= 1e-6) continue
+
+                        val xOff = i * stride
+
+                        // col 36: z_page_rel_mad — LOO residual vs bottom-60% clean background median/MAD
+                        val zOth = DoubleArray(nv - 1)
+                        var oz = 0
+                        for (b in 0 until nv) {
+                            if (b != a) zOth[oz++] = zv[b]
+                        }
+                        zOth.sort()
+                        val nBg = max(1, ceil(0.60 * zOth.size.toDouble()).toInt())
+                        val zBg = zOth.copyOfRange(0, nBg)
+                        val bgMed = numpyMedian(zBg)
+                        val absDev = DoubleArray(nBg) { k -> abs(zBg[k] - bgMed) }
+                        val bgMad = max(0.35, numpyMedian(absDev) * 1.4826)
+                        val relZ = max(0.0, (zv[a] - bgMed) / bgMad - 0.5)
+                        val raidGate = tanh(otherPhSum / 2.0)
+                        x[xOff + 36] = (tanh(relZ / 3.0) * raidGate).toFloat()
+
+                        // col 37: peer_template_sim_max — LOO max char 3-gram Jaccard vs high-risk (p_hard > 0) peers
+                        val tiSet = tris[i]
+                        var bestTpl = 0.0
+                        if (tiSet.isNotEmpty()) {
+                            for (b in 0 until nv) {
+                                if (b == a || phClip[b] <= 0.0) continue
+                                val tjSet = tris[idxs[b]]
+                                if (tjSet.isEmpty()) continue
+                                val inter = countSetIntersection(tiSet, tjSet)
+                                if (inter >= 2) {
+                                    val union = tiSet.size + tjSet.size - inter
+                                    val sc = (inter.toDouble() / union.toDouble()) * phClip[b]
+                                    if (sc > bestTpl) bestTpl = sc
+                                }
+                            }
+                        }
+                        x[xOff + 37] = bestTpl.toFloat()
+
+                        // col 38: burst_local_density — LOO +-30min high-risk peer cluster density
+                        val tiTs = tsArr[i]
+                        if (tiTs != Long.MIN_VALUE) {
+                            var ph30 = 0.0
+                            var cnt30 = 0
+                            for (b in 0 until nv) {
+                                if (b == a) continue
+                                val tb = tsArr[idxs[b]]
+                                if (tb == Long.MIN_VALUE) continue
+                                if (abs((tb - tiTs).toDouble()) <= 1800.0) {
+                                    ph30 += phClip[b]
+                                    cnt30++
+                                }
+                            }
+                            if (cnt30 > 0) {
+                                x[xOff + 38] = (tanh(ph30 / 2.0) * (ph30 / (cnt30.toDouble() + 2.0))).toFloat()
+                            }
+                        }
+
+                        // col 39: len_norm_cadence_dev — LOO same-length-bucket AI-peer vs clean-peer cadence alignment
+                        val bka = bk[a]
+                        val cva = cvecs[i]
+                        var wAiSum = 0.0
+                        var cosAiDot = 0.0
+                        var cosClSum = 0.0
+                        var cosClCnt = 0
+                        for (b in 0 until nv) {
+                            if (b == a || bk[b] != bka) continue
+                            val isAiPeer = phClip[b] > 0.0
+                            val isClPeer = pvClip[b] <= 0.25
+                            if (!isAiPeer && !isClPeer) continue
+                            val cosVal = dotFloat8(cvecs[idxs[b]], cva).coerceIn(0.0, 1.0)
+                            if (isAiPeer) {
+                                cosAiDot += cosVal * phClip[b]
+                                wAiSum += phClip[b]
+                            }
+                            if (isClPeer) {
+                                cosClSum += cosVal
+                                cosClCnt++
+                            }
+                        }
+                        if (wAiSum > 0.0) {
+                            val cosAi = cosAiDot / max(1e-6, wAiSum)
+                            val cosCl = if (cosClCnt > 0) cosClSum / cosClCnt.toDouble() else 0.70
+                            x[xOff + 39] = (max(0.0, cosAi - cosCl) * tanh(wAiSum / 1.5)).toFloat()
+                        }
+                    }
+                }
             }
         }
 
-        return MetaV22Batch(x, m, l)
+        return MetaV22Batch(x, m, l, stride)
     }
 
     // -----------------------------------------------------------------------
@@ -1807,4 +2234,180 @@ internal object CacV25FeatureExtractor {
         }
         return Character.isWhitespace(cp) || Character.isSpaceChar(cp)
     }
+
+    private fun buildUtf16ToCodePointMap(s: String): IntArray {
+        val map = IntArray(s.length + 1)
+        var cpIdx = 0
+        var i = 0
+        while (i < s.length) {
+            map[i] = cpIdx
+            val cc = Character.charCount(s.codePointAt(i))
+            if (cc == 2 && i + 1 < s.length) {
+                map[i + 1] = cpIdx
+            }
+            i += cc
+            cpIdx++
+        }
+        map[s.length] = cpIdx
+        return map
+    }
+
+    private fun findPatternCodePointSpans(
+        pattern: Pattern,
+        txt: String,
+        nCh: Int,
+        u16ToCp: IntArray?
+    ): IntArray {
+        val matcher = pattern.matcher(txt)
+        var buf: IntArray? = null
+        var count = 0
+        while (matcher.find()) {
+            val s = if (u16ToCp == null) matcher.start() else u16ToCp[matcher.start()]
+            val e = min(nCh, if (u16ToCp == null) matcher.end() else u16ToCp[matcher.end()])
+            if (e <= s) continue
+            if (buf == null) buf = IntArray(8)
+            if (count + 2 > buf.size) buf = buf.copyOf(buf.size * 2)
+            buf[count++] = s
+            buf[count++] = e
+        }
+        return if (buf == null) IntArray(0) else buf.copyOf(count)
+    }
+
+    private fun findNewlineCodePointSpans(txt: String, nCh: Int, u16ToCp: IntArray?): IntArray {
+        var idx = txt.indexOf('\n')
+        if (idx < 0) return IntArray(0)
+        var buf = IntArray(8)
+        var count = 0
+        while (idx >= 0) {
+            val cpPos = if (u16ToCp == null) idx else u16ToCp[idx]
+            val s = max(0, cpPos - 1)
+            val e = min(nCh, cpPos + 2)
+            if (count + 2 > buf.size) buf = buf.copyOf(buf.size * 2)
+            buf[count++] = s
+            buf[count++] = e
+            idx = txt.indexOf('\n', idx + 1)
+        }
+        return buf.copyOf(count)
+    }
+
+    private fun projectSpansToChannel(
+        out: FloatArray,
+        rowOutOff: Int,
+        aArr: IntArray,
+        bArr: IntArray,
+        chIdx: Int,
+        spans: IntArray
+    ) {
+        var p = 0
+        while (p < spans.size) {
+            val s = spans[p]
+            val e = spans[p + 1]
+            p += 2
+            if (e <= s) continue
+            val tLo = upperBound(bArr, s)
+            val tHi = lowerBound(aArr, e)
+            for (t in tLo until tHi) {
+                out[rowOutOff + t * TOK_SIDE_V320_DIM + chIdx] = 1.0f
+            }
+        }
+    }
+
+    private fun upperBound(arr: IntArray, target: Int): Int {
+        var lo = 0
+        var hi = arr.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (arr[mid] <= target) lo = mid + 1 else hi = mid
+        }
+        return lo
+    }
+
+    private fun lowerBound(arr: IntArray, target: Int): Int {
+        var lo = 0
+        var hi = arr.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (arr[mid] < target) lo = mid + 1 else hi = mid
+        }
+        return lo
+    }
+
+    private fun cadenceVec8V24(text: String): FloatArray {
+        val s = trimUnicodeWhitespace(text)
+        val cps = ZeroUnkWordPieceTokenizerV210.stringToCodePoints(s)
+        val n = max(1, cps.size)
+        val rawParts = META_V24_CLAUSE_SPLIT_RE.split(s)
+        val partLens = ArrayList<Double>(rawParts.size.coerceAtLeast(1))
+        for (p in rawParts) {
+            if (trimUnicodeWhitespace(p).isNotEmpty()) {
+                partLens += p.codePointCount(0, p.length).toDouble()
+            }
+        }
+        if (partLens.isEmpty()) partLens += n.toDouble()
+        val pa = DoubleArray(partLens.size) { partLens[it] }
+        val nCl = pa.size
+        var muSum = 0.0
+        for (v in pa) muSum += v
+        val muCl = muSum / nCl.toDouble()
+        val iqrCl = if (nCl >= 2) numpyPercentile(pa, 75.0) - numpyPercentile(pa, 25.0) else 0.0
+
+        var nComma = 0
+        var nPer = 0
+        var nSp = 0
+        var nEx = 0
+        for (cp in cps) {
+            when (cp) {
+                '，'.code, ','.code -> nComma++
+                '。'.code, '.'.code, '！'.code, '!'.code, '？'.code, '?'.code -> nPer++
+                ' '.code -> nSp++
+            }
+            if (cp > 0x1F000 || cp == '！'.code || cp == '？'.code || cp == '!'.code || cp == '?'.code || cp == '~'.code || cp == '～'.code) {
+                nEx++
+            }
+        }
+        val nD = n.toDouble()
+        val v = doubleArrayOf(
+            ln(1.0 + nD) / 5.0,
+            ln(1.0 + nCl.toDouble()) / 3.0,
+            min(3.0, muCl / 20.0),
+            min(3.0, iqrCl / 15.0),
+            min(1.0, nComma.toDouble() / max(1.0, nD / 15.0)),
+            min(1.0, nPer.toDouble() / max(1.0, nD / 25.0)),
+            min(1.0, nSp.toDouble() / max(1.0, nD / 15.0)),
+            min(1.0, nEx.toDouble() / 4.0)
+        )
+        var normSq = 0.0
+        for (x in v) normSq += x * x
+        val denom = max(1e-6, sqrt(normSq))
+        return FloatArray(8) { idx -> (v[idx] / denom).toFloat() }
+    }
+
+    private fun dotFloat8(a: FloatArray, b: FloatArray): Double {
+        var s = 0.0
+        for (k in 0 until 8) {
+            s += a[k].toDouble() * b[k].toDouble()
+        }
+        return s
+    }
+
+    private fun metaLenBucketV25(chLen: Double): Int = when {
+        chLen <= 24.0 -> 0
+        chLen <= 96.0 -> 1
+        else -> 2
+    }
+
+    private fun numpyPercentile(values: DoubleArray, q: Double): Double {
+        val n = values.size
+        if (n == 0) return 0.0
+        if (n == 1) return values[0]
+        val sorted = values.copyOf()
+        sorted.sort()
+        val pos = (q / 100.0) * (n - 1).toDouble()
+        val lo = floor(pos).toInt().coerceIn(0, n - 1)
+        val hi = ceil(pos).toInt().coerceIn(0, n - 1)
+        val frac = pos - lo.toDouble()
+        return sorted[lo] + frac * (sorted[hi] - sorted[lo])
+    }
+
+    private fun numpyMedian(values: DoubleArray): Double = numpyPercentile(values, 50.0)
 }

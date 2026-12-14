@@ -395,6 +395,304 @@ class CacV25Mgvz12ParityTest {
         }
     }
 
+    @Test
+    fun `v320 tok_side20 augmentation satisfies P1 pad invariance and astral codepoint span projection`() {
+        // 7 valid tokens padded to L=8 vs L=16 with adversarial noise in padding positions
+        val validPpl = floatArrayOf(1.2f, 2.5f, 0.8f, 3.1f, 2.9f, 1.0f, 4.4f)
+        fun runWithPad(seqLen: Int): FloatArray {
+            val ts12 = FloatArray(seqLen * 12) { idx -> if (idx / 12 >= validPpl.size) 77.5f else 0.25f }
+            val msk = FloatArray(seqLen) { t -> if (t < validPpl.size) 1.0f else 0.0f }
+            for (t in validPpl.indices) ts12[t * 12] = validPpl[t]
+            val txt = "🚀🔥首先，这个模型支持\n1. 多维评测，联系 vx 199元！"
+            return CacV25FeatureExtractor.augmentTokSide12To20(ts12, msk, 1, seqLen, listOf(txt))
+        }
+        val out8 = runWithPad(8)
+        val out16 = runWithPad(16)
+        // Strict P1 === 0.0f across all 20 channels for every valid token
+        for (t in validPpl.indices) {
+            for (c in 0 until 20) {
+                assertEquals("P1 mismatch at t=$t c=$c", out8[t * 20 + c], out16[t * 20 + c], 0.0f)
+            }
+        }
+        // Padding tokens must stay exact 0.0f across all 20 channels
+        for (t in validPpl.size until 16) {
+            for (c in 0 until 20) {
+                assertEquals("Pad bleed at t=$t c=$c", 0.0f, out16[t * 20 + c], 0.0f)
+            }
+        }
+        // Structural masks ch17 (enum: "首先"/"1."), ch18 (newline), ch19 (contact/price: "vx"/"199元") all fire
+        assertTrue((0 until validPpl.size).any { t -> out8[t * 20 + 17] == 1.0f })
+        assertTrue((0 until validPpl.size).any { t -> out8[t * 20 + 18] == 1.0f })
+        assertTrue((0 until validPpl.size).any { t -> out8[t * 20 + 19] == 1.0f })
+        // ch12 velocity at t=0 is 0; ch13 accel at t=0 and t=validLen-1 is 0
+        assertEquals(0.0f, out8[12], 0.0f)
+        assertEquals(0.0f, out8[13], 0.0f)
+        assertEquals(0.0f, out8[(validPpl.size - 1) * 20 + 13], 0.0f)
+    }
+
+    @Test
+    fun `v320 arch5 foveated 3-zone windowing produces sorted duplicate-free exact indices`() {
+        val idxsShort = CacV25FeatureExtractor.selectFoveated3ZoneIndices(300)
+        assertEquals(300, idxsShort.size)
+        assertEquals(0, idxsShort.first())
+        assertEquals(299, idxsShort.last())
+
+        val idxsSingle = CacV25FeatureExtractor.selectFoveated3ZoneIndices(
+            seqLen = 900,
+            r0AiPeakRel = 0.55,
+            r0PrPeakRel = 0.50,
+            prSuspWeight = 0.10
+        )
+        assertEquals(512, idxsSingle.size)
+        for (k in 1 until idxsSingle.size) {
+            assertTrue("Indices must be strictly increasing", idxsSingle[k] > idxsSingle[k - 1])
+        }
+
+        val idxsDual = CacV25FeatureExtractor.selectFoveated3ZoneIndices(
+            seqLen = 1000,
+            r0AiPeakRel = 0.35,
+            r0PrPeakRel = 0.72,
+            prSuspWeight = 0.85
+        )
+        assertEquals(512, idxsDual.size)
+        for (k in 1 until idxsDual.size) {
+            assertTrue("Dual-peak indices must be strictly increasing", idxsDual[k] > idxsDual[k - 1])
+        }
+
+        val longAstral = "🚀".repeat(600) + "尾"
+        val assembled = CacV25FeatureExtractor.assembleFoveated3ZoneText(longAstral, r0AiPeakRel = 0.5)
+        assertEquals(512, assembled.codePointCount(0, assembled.length))
+        assertTrue(assembled.endsWith("尾"))
+    }
+
+    @Test
+    fun `v320 meta40 feature extractor matches python golden matrix and zero-anchors clean videos`() {
+        val goldenStream = javaClass.classLoader!!.getResourceAsStream("cac_v320_golden_20.json")
+        assertNotNull("Missing test resource cac_v320_golden_20.json", goldenStream)
+        val goldenRoot = JSONObject(goldenStream!!.bufferedReader(StandardCharsets.UTF_8).readText())
+        val pageArr = goldenRoot.getJSONArray("page_fusion")
+        val n = pageArr.length()
+        assertTrue(n >= 4)
+
+        val items = List(n) { idx ->
+            val o = pageArr.getJSONObject(idx)
+            PluginCommentPageItem(
+                text = o.getString("text"),
+                postedEpochSec = o.getLong("posted_ts"),
+                isTop = o.getBoolean("is_top"),
+                replyCount = o.getInt("thread_reply_count"),
+                videoTitle = o.getString("video_title"),
+                videoId = o.getString("video_id")
+            )
+        }
+        val peerProbs = DoubleArray(n) { idx ->
+            val pc = pageArr.getJSONObject(idx).getDouble("base_prob_ai").coerceIn(1e-5, 1.0 - 1e-5)
+            val z = kotlin.math.ln(pc / (1.0 - pc))
+            1.0 / (1.0 + kotlin.math.exp(-(z / 1.6).coerceIn(-30.0, 30.0)))
+        }
+
+        val batch = CacV25FeatureExtractor.extractMetaBatch(
+            items = items,
+            peerProbs = peerProbs,
+            featDim = CacV25FeatureExtractor.META_V25_DIM,
+            useCohort = true
+        )
+        assertEquals(40, batch.featDim)
+        var maxFeatDiff = 0.0
+        for (i in 0 until n) {
+            val expectedMeta40 = pageArr.getJSONObject(i).getJSONArray("meta40")
+            assertEquals(40, expectedMeta40.length())
+            for (c in 0 until 40) {
+                val actual = batch.meta32[i * 40 + c].toDouble()
+                val expected = expectedMeta40.getDouble(c)
+                val diff = abs(actual - expected)
+                if (diff > maxFeatDiff) maxFeatDiff = diff
+                assertTrue(
+                    "meta40[$i,$c] diff=$diff > 1e-4 (got=$actual, expected=$expected)",
+                    diff <= 1e-4
+                )
+            }
+        }
+        println(String.format("META40 GOLDEN FEATURE PARITY PASS: maxFeatDiff=%.2e (8x40=320 values)", maxFeatDiff))
+
+        // Clean-section zero-anchor check: when all peers have prob <= 0.20 (p_hard == 0), cols 36..39 must be exact 0.0f
+        val cleanPeers = DoubleArray(n) { 0.05 }
+        val cleanBatch = CacV25FeatureExtractor.extractMetaBatch(items, cleanPeers, featDim = 40, useCohort = true)
+        for (i in 0 until n) {
+            for (c in 36 until 40) {
+                assertEquals("Clean video meta40[$i,$c] must be zero-anchored", 0.0f, cleanBatch.meta32[i * 40 + c], 0.0f)
+            }
+        }
+    }
+
+    @Test
+    fun `end to end golden numerical parity against certified v320 bootable zip`() {
+        val zipPath = System.getProperty("bilab.cacV320BootZip")
+            ?.takeIf { it.isNotBlank() }
+            ?: System.getenv("BILAB_CAC_V320_BOOT_ZIP")?.takeIf { it.isNotBlank() }
+        assumeTrue("Set BILAB_CAC_V320_BOOT_ZIP to run certified v3.2.0 bootable zip parity", zipPath != null)
+        val bootZip = File(zipPath!!)
+        assumeTrue("Certified MeguvizCAC v3.2.0 bootable zip not present at $zipPath", bootZip.isFile)
+
+        val goldenStream = javaClass.classLoader!!.getResourceAsStream("cac_v320_golden_20.json")
+        assertNotNull("Missing test resource cac_v320_golden_20.json", goldenStream)
+        val goldenRoot = JSONObject(goldenStream!!.bufferedReader(StandardCharsets.UTF_8).readText())
+        val samplesArr = goldenRoot.getJSONArray("samples")
+        val benchArr = goldenRoot.getJSONArray("benchmark_20")
+        assertEquals(20, samplesArr.length())
+        assertEquals(20, benchArr.length())
+
+        val texts = List(samplesArr.length()) { samplesArr.getJSONObject(it).getString("text") }
+        val expectedLogits = DoubleArray(samplesArr.length()) { samplesArr.getJSONObject(it).getDouble("logit_ai") }
+        val expectedProbsAi = DoubleArray(samplesArr.length()) { samplesArr.getJSONObject(it).getDouble("prob_ai") }
+        val expectedProbsPromo = DoubleArray(samplesArr.length()) { samplesArr.getJSONObject(it).getDouble("prob_promo") }
+
+        val benchTexts = List(benchArr.length()) { benchArr.getJSONObject(it).getString("text") }
+        val benchExpectedLogits = DoubleArray(benchArr.length()) { benchArr.getJSONObject(it).getDouble("logit_ai") }
+        val benchExpectedProbsAi = DoubleArray(benchArr.length()) { benchArr.getJSONObject(it).getDouble("prob_ai") }
+        val benchExpectedProbsPromo = DoubleArray(benchArr.length()) { benchArr.getJSONObject(it).getDouble("prob_promo") }
+
+        val workDir = Files.createTempDirectory("cac_v320_golden_e2e").toFile()
+        try {
+            val modelDir = File(workDir, "model").apply { mkdirs() }
+            ZipFile(bootZip).use { zf ->
+                val entries = zf.entries()
+                while (entries.hasMoreElements()) {
+                    val e = entries.nextElement()
+                    if (!e.isDirectory) {
+                        val out = File(modelDir, e.name.substringAfterLast('/'))
+                        zf.getInputStream(e).use { inp -> out.outputStream().use { inp.copyTo(it) } }
+                    }
+                }
+            }
+            assertEquals(CommentModelFormat.CAC_V25_MGVZ12, UnifiedCommentOrtClassifier.detectFormat(modelDir))
+
+            val env = OrtEnvironment.getEnvironment()
+            val tColdStart = System.nanoTime()
+            val coldBackend = CacV25Mgvz12OrtBackend.open(
+                env = env,
+                modelDir = modelDir,
+                modelId = "meguvizcac_v3_2_0_aegisprism_zenith_crown_bootable_v12",
+                intraOpThreads = 2
+            )
+            val coldMs = (System.nanoTime() - tColdStart) / 1_000_000.0
+            try {
+                assertFalse("First open must hydrate skeletons (cache miss)", coldBackend.hydratedCacheHit)
+
+                val tInfer = System.nanoTime()
+                val score = coldBackend.predictBatch(texts)
+                val inferMs = (System.nanoTime() - tInfer) / 1_000_000.0
+                val calProbs = requireNotNull(score.calibratedProbs)
+                val promoProbs = requireNotNull(score.promoProbs)
+
+                var maxLogitDiff = 0.0
+                var maxProbAiDiff = 0.0
+                var maxProbPromoDiff = 0.0
+                for (i in texts.indices) {
+                    val dL = abs(score.logits[i].toDouble() - expectedLogits[i])
+                    val dP = abs(calProbs[i].toDouble() - expectedProbsAi[i])
+                    val dPr = abs(promoProbs[i].toDouble() - expectedProbsPromo[i])
+                    if (dL > maxLogitDiff) maxLogitDiff = dL
+                    if (dP > maxProbAiDiff) maxProbAiDiff = dP
+                    if (dPr > maxProbPromoDiff) maxProbPromoDiff = dPr
+                    assertTrue(
+                        "v3.2.0 Sample[$i] logit diff $dL > 1e-4 (got=${score.logits[i]}, expected=${expectedLogits[i]})",
+                        dL <= 1e-4
+                    )
+                    assertTrue(
+                        "v3.2.0 Sample[$i] prob_ai diff $dP > 1e-4 (got=${calProbs[i]}, expected=${expectedProbsAi[i]})",
+                        dP <= 1e-4
+                    )
+                    assertTrue(
+                        "v3.2.0 Sample[$i] prob_promo diff $dPr > 1e-4 (got=${promoProbs[i]}, expected=${expectedProbsPromo[i]})",
+                        dPr <= 1e-4
+                    )
+                }
+
+                // Exact 20-comment CommentModelLocalBenchmark suite parity
+                val benchScore = coldBackend.predictBatch(benchTexts)
+                val benchCalProbs = requireNotNull(benchScore.calibratedProbs)
+                val benchPromoProbs = requireNotNull(benchScore.promoProbs)
+                var maxBenchDiff = 0.0
+                for (i in benchTexts.indices) {
+                    val dL = abs(benchScore.logits[i].toDouble() - benchExpectedLogits[i])
+                    val dP = abs(benchCalProbs[i].toDouble() - benchExpectedProbsAi[i])
+                    val dPr = abs(benchPromoProbs[i].toDouble() - benchExpectedProbsPromo[i])
+                    val m = maxOf(dL, dP, dPr)
+                    if (m > maxBenchDiff) maxBenchDiff = m
+                    assertTrue("v3.2.0 Benchmark[$i] diff $m > 1e-4", m <= 1e-4)
+                }
+
+                // Meta-V2.5 (meta40) page-batch golden numerical parity
+                val pageArr = goldenRoot.getJSONArray("page_fusion")
+                val pageItems = List(pageArr.length()) { idx ->
+                    val o = pageArr.getJSONObject(idx)
+                    PluginCommentPageItem(
+                        text = o.getString("text"),
+                        postedEpochSec = o.getLong("posted_ts"),
+                        isTop = o.getBoolean("is_top"),
+                        replyCount = o.getInt("thread_reply_count"),
+                        videoTitle = o.getString("video_title"),
+                        videoId = o.getString("video_id")
+                    )
+                }
+                val pageScore = coldBackend.predictPageBatch(pageItems)
+                val pageProbs = requireNotNull(pageScore.calibratedProbs)
+                var maxMetaLogitDiff = 0.0
+                var maxMetaProbDiff = 0.0
+                for (i in pageItems.indices) {
+                    val o = pageArr.getJSONObject(i)
+                    val dMl = abs(pageScore.logits[i].toDouble() - o.getDouble("fused_logit_ai"))
+                    val dMp = abs(pageProbs[i].toDouble() - o.getDouble("fused_prob_ai"))
+                    if (dMl > maxMetaLogitDiff) maxMetaLogitDiff = dMl
+                    if (dMp > maxMetaProbDiff) maxMetaProbDiff = dMp
+                    assertTrue("Meta-V2.5 page[$i] logit diff $dMl > 1e-4", dMl <= 1e-4)
+                    assertTrue("Meta-V2.5 page[$i] prob diff $dMp > 1e-4", dMp <= 1e-4)
+                }
+
+                // Zero-mask zero-drift check on predictPageBatch
+                val bareTexts = texts.take(4)
+                val bareBase = coldBackend.predictBatch(bareTexts)
+                val bareBaseProbs = requireNotNull(bareBase.calibratedProbs)
+                val barePage = coldBackend.predictPageBatch(bareTexts.map { PluginCommentPageItem(text = it) })
+                val bareProbs = requireNotNull(barePage.calibratedProbs)
+                for (i in 0 until 4) {
+                    assertEquals(bareBaseProbs[i], bareProbs[i], 0.0f)
+                }
+
+                println(
+                    String.format(
+                        "CAC v3.2.0 GOLDEN PARITY PASS: maxLogitDiff=%.2e maxProbAiDiff=%.2e maxProbPromoDiff=%.2e " +
+                            "maxBenchDiff=%.2e maxMetaLogitDiff=%.2e maxMetaProbDiff=%.2e coldOpenMs=%.1f infer20Ms=%.1f",
+                        maxLogitDiff, maxProbAiDiff, maxProbPromoDiff, maxBenchDiff,
+                        maxMetaLogitDiff, maxMetaProbDiff, coldMs, inferMs
+                    )
+                )
+            } finally {
+                coldBackend.close()
+            }
+
+            // Warm start cache hit check
+            val warmBackend = CacV25Mgvz12OrtBackend.open(
+                env = env,
+                modelDir = modelDir,
+                modelId = "meguvizcac_v3_2_0_aegisprism_zenith_crown_bootable_v12",
+                intraOpThreads = 2
+            )
+            try {
+                assertTrue("Second v3.2.0 open must hit hydrated disk cache", warmBackend.hydratedCacheHit)
+                val warmScore = warmBackend.predictBatch(texts.take(3))
+                for (i in 0 until 3) {
+                    assertEquals(expectedProbsAi[i], warmScore.calibratedProbs!![i].toDouble(), 1e-4)
+                }
+            } finally {
+                warmBackend.close()
+            }
+        } finally {
+            workDir.deleteRecursively()
+        }
+    }
+
     private fun floatToFp16Bits(value: Float): Int {
         val fbits = java.lang.Float.floatToIntBits(value)
         val sign = (fbits ushr 16) and 0x8000

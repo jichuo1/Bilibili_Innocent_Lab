@@ -20,8 +20,8 @@ class CommentClassifierPluginEntry : BilPlugin {
 
     override val manifest: PluginManifest = PluginManifest(
         id = "com.bilab.plugin.comment.classifier",
-        versionCode = 5,
-        versionName = "1.1.2",
+        versionCode = 6,
+        versionName = "1.1.3",
         displayName = "AI 评论分类器运行时（OjinjinNet + MeguvizCAC）",
         tier = PluginTier.SIGNED_CODE,
         minApiLevel = 2,

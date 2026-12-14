@@ -153,7 +153,8 @@ internal object CommentModelLocalBenchmark {
             val out = provider.predictBatch(BENCHMARK_SAMPLE_COMMENTS, mode)
             val elapsedNs = (System.nanoTime() - startNs).coerceAtLeast(1_000L)
             if (out == null || out.logits.size != BENCHMARK_SAMPLE_COMMENTS.size) {
-                return LocalBenchmarkOutcome.Failed("predict_failed")
+                val detail = provider.lastPredictFailureCause()?.takeIf { it.isNotBlank() }
+                return LocalBenchmarkOutcome.Failed(if (detail != null) "predict_failed:$detail" else "predict_failed")
             }
             val pageLatencyMs = elapsedNs / 1_000_000.0
             val count = BENCHMARK_SAMPLE_COMMENTS.size

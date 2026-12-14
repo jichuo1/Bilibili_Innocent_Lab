@@ -60,8 +60,10 @@ internal class CacV25Mgvz12OrtBackend private constructor(
         val r0B3: Int,
         val engramBuckets: Int,
         val useTokSide12: Boolean,
+        val tokSideDim: Int,
         val useEngram: Boolean,
         val useR0Seam: Boolean,
+        val useR0DualFovea: Boolean,
         val tempAi: Double,
         val tempPromo: Double,
         val lutAiR0: SplineLut?,
@@ -84,6 +86,10 @@ internal class CacV25Mgvz12OrtBackend private constructor(
     private var metaInitialized: Boolean = false
     @Volatile
     private var metaPeerOodTemp: Double = 1.6
+    @Volatile
+    private var metaInputName: String = "meta32"
+    @Volatile
+    private var metaFeatureDim: Int = CacV25FeatureExtractor.META_V22_DIM
 
     fun predictBatch(texts: List<String>): PluginCommentBatchScore =
         predictBatchInternal(texts, maxBatch = 32, forceFull = false, allowFocal = true)
@@ -113,7 +119,12 @@ internal class CacV25Mgvz12OrtBackend private constructor(
             peerProbs[i] = sigmoid((z / effT).coerceIn(-30.0, 30.0))
         }
 
-        val metaFeats = CacV25FeatureExtractor.extractMetaV22Batch(items, peerProbs, useCohort = true)
+        val metaFeats = CacV25FeatureExtractor.extractMetaBatch(
+            items = items,
+            peerProbs = peerProbs,
+            featDim = metaFeatureDim,
+            useCohort = true
+        )
         var anyMask = false
         for (mv in metaFeats.groupMask5) {
             if (mv > 0.0f) {
@@ -128,7 +139,7 @@ internal class CacV25Mgvz12OrtBackend private constructor(
         val tMeta = OnnxTensor.createTensor(
             env,
             FloatBuffer.wrap(metaFeats.meta32),
-            longArrayOf(n.toLong(), CacV25FeatureExtractor.META_V22_DIM.toLong())
+            longArrayOf(n.toLong(), metaFeats.featDim.toLong())
         )
         val tMask = OnnxTensor.createTensor(
             env,
@@ -141,7 +152,7 @@ internal class CacV25Mgvz12OrtBackend private constructor(
                     mapOf(
                         "logit_ai_text" to tLogit,
                         "text_len" to tLen,
-                        "meta32" to tMeta,
+                        metaInputName to tMeta,
                         "group_mask5" to tMask
                     )
                 ).use { res ->
@@ -260,7 +271,7 @@ internal class CacV25Mgvz12OrtBackend private constructor(
 
             // Stage 1: Run 12L-256 ApexPrism Deep ONNX session for non-exited items
             if (needDeep.isNotEmpty()) {
-                val deepOut = runDeep(base, r0Res, needDeep)
+                val deepOut = runDeep(base, r0Res, needDeep, pPrR0)
                 val tAi = max(0.05, cfg.tempAi)
                 val tPr = max(0.05, cfg.tempPromo)
                 for (k in needDeep.indices) {
@@ -337,7 +348,8 @@ internal class CacV25Mgvz12OrtBackend private constructor(
         val zCharDim: Int,
         val pApdSafe: FloatArray,
         val r0Local4: FloatArray?,  // [B * 4]
-        val r0PeakRel: FloatArray?
+        val r0PeakRel: FloatArray?,
+        val r0PrPeakRel: FloatArray?
     )
 
     private fun runR0(base: CacV25FeatureExtractor.R0BatchTensors): R0Outputs {
@@ -387,7 +399,8 @@ internal class CacV25Mgvz12OrtBackend private constructor(
                 val apd = readTensor1dFloat(res, 3, n)
                 val loc4 = if (res.size() >= 5) readTensor2dFloat(res, 4, n).first else null
                 val pkRel = if (res.size() >= 6) readTensor1dFloat(res, 5, n) else null
-                return R0Outputs(la, lp, zFlat, zDim, apd, loc4, pkRel)
+                val prPkRel = if (res.size() >= 7) readTensor1dFloat(res, 6, n) else null
+                return R0Outputs(la, lp, zFlat, zDim, apd, loc4, pkRel, prPkRel)
             }
         } finally {
             tC1.close(); tC2.close(); tC3.close(); tCm.close()
@@ -403,46 +416,85 @@ internal class CacV25Mgvz12OrtBackend private constructor(
     private fun runDeep(
         base: CacV25FeatureExtractor.R0BatchTensors,
         r0: R0Outputs,
-        needDeep: List<Int>
+        needDeep: List<Int>,
+        pPrR0: FloatArray
     ): DeepOutputs {
         val nd = needDeep.size
         val tensors = ArrayList<OnnxTensor>(12)
         try {
             val feed = HashMap<String, OnnxTensor>(12)
 
+            // Optional Arch-5: R0 Dual-Channel 3-Zone Foveated Windowing for ultra-long comments (>maxLen)
+            var baseUse = base
+            var ndUse = needDeep
+            if (cfg.useR0DualFovea && needDeep.any { base.cleanCodePoints[it].size > cfg.maxLen }) {
+                val headC = if (cfg.maxLen == 512) 224 else (cfg.maxLen * 7) / 16
+                val tailC = if (cfg.maxLen == 512) 128 else cfg.maxLen / 4
+                val midC = cfg.maxLen - headC - tailC
+                val subNdFov = List(nd) { k ->
+                    val origBi = needDeep[k]
+                    val txtI = base.cleanTexts[origBi]
+                    if (base.cleanCodePoints[origBi].size > cfg.maxLen) {
+                        CacV25FeatureExtractor.assembleFoveated3ZoneText(
+                            cleanText = txtI,
+                            maxChars = cfg.maxLen,
+                            headC = headC,
+                            midC = midC,
+                            tailC = tailC,
+                            r0AiPeakRel = r0.r0PeakRel?.getOrNull(origBi)?.toDouble(),
+                            r0PrPeakRel = r0.r0PrPeakRel?.getOrNull(origBi)?.toDouble(),
+                            prSuspWeight = pPrR0[origBi].toDouble()
+                        )
+                    } else {
+                        txtI
+                    }
+                }
+                baseUse = CacV25FeatureExtractor.extractR0AndBaseBatch(
+                    rawCleanTexts = subNdFov,
+                    tokenizer = tokenizer,
+                    charLm = charLm,
+                    maxLen = cfg.maxLen,
+                    headLen = cfg.headLen,
+                    engramBuckets = cfg.engramBuckets,
+                    r0B2 = cfg.r0B2,
+                    r0B3 = cfg.r0B3
+                )
+                ndUse = List(nd) { it }
+            }
+
             if (cfg.useTokSide12) {
                 var maxRs = 2
-                for (localI in needDeep) {
-                    val rl = base.fullTokenIds[localI].size
+                for (localI in ndUse) {
+                    val rl = baseUse.fullTokenIds[localI].size
                     if (rl > maxRs) maxRs = rl
                 }
                 val lNd = min(cfg.maxPos, max(8, ((max(1, maxRs - 2) + 7) / 8) * 8))
                 val ids = LongArray(nd * lNd)
                 val msk = FloatArray(nd * lNd)
-                val ts12 = FloatArray(nd * lNd * 12)
+                val ts12 = FloatArray(nd * lNd * CacV25FeatureExtractor.TOK_SIDE_V25_DIM)
                 val egIds = if (cfg.useEngram) LongArray(nd * lNd) else null
 
                 for (k in 0 until nd) {
-                    val localI = needDeep[k]
-                    val fullIds = base.fullTokenIds[localI]
-                    val fullOffs = base.fullTokenOffsets[localI]
-                    val fullEg = base.fullEngramIds[localI]
+                    val localI = ndUse[k]
+                    val fullIds = baseUse.fullTokenIds[localI]
+                    val fullOffs = baseUse.fullTokenOffsets[localI]
+                    val fullEg = baseUse.fullEngramIds[localI]
                     val rl = fullIds.size
                     val loc8 = charLm?.extractTokenLocal8ch(
-                        base.cleanTexts[localI],
-                        base.cleanCodePoints[localI],
+                        baseUse.cleanTexts[localI],
+                        baseUse.cleanCodePoints[localI],
                         fullOffs,
                         rl,
-                        precomputed = base.charLmCaches.getOrNull(localI)
+                        precomputed = baseUse.charLmCaches.getOrNull(localI)
                     ) ?: FloatArray(rl * 8)
                     val qsc4 = CacV25FeatureExtractor.extractQuoteScope4d(
-                        base.cleanCodePoints[localI],
+                        baseUse.cleanCodePoints[localI],
                         fullOffs,
                         rl
                     )
 
                     val rowIdOff = k * lNd
-                    val rowTsOff = k * lNd * 12
+                    val rowTsOff = k * lNd * CacV25FeatureExtractor.TOK_SIDE_V25_DIM
                     val ln: Int
                     val srcShift: Int
                     if (rl >= 3 && fullIds[0] == tokenizer.bosId && fullIds[rl - 1] == tokenizer.eosId) {
@@ -459,7 +511,7 @@ internal class CacV25Mgvz12OrtBackend private constructor(
                         for (t in 0 until ln) {
                             val srcT = srcShift + t
                             ids[rowIdOff + t] = fullIds[srcT].toLong()
-                            val tsDst = rowTsOff + t * 12
+                            val tsDst = rowTsOff + t * CacV25FeatureExtractor.TOK_SIDE_V25_DIM
                             System.arraycopy(loc8, srcT * 8, ts12, tsDst, 8)
                             System.arraycopy(qsc4, srcT * 4, ts12, tsDst + 8, 4)
                             if (egIds != null) {
@@ -472,12 +524,20 @@ internal class CacV25Mgvz12OrtBackend private constructor(
                     }
                 }
 
+                val (tsFeed, tsDim) = if (cfg.tokSideDim >= CacV25FeatureExtractor.TOK_SIDE_V320_DIM) {
+                    val subNdClean = List(nd) { k -> baseUse.cleanTexts[ndUse[k]] }
+                    CacV25FeatureExtractor.augmentTokSide12To20(ts12, msk, nd, lNd, subNdClean) to
+                        CacV25FeatureExtractor.TOK_SIDE_V320_DIM
+                } else {
+                    ts12 to CacV25FeatureExtractor.TOK_SIDE_V25_DIM
+                }
+
                 val tIds = OnnxTensor.createTensor(env, LongBuffer.wrap(ids), longArrayOf(nd.toLong(), lNd.toLong())).also { tensors += it }
                 val tMsk = OnnxTensor.createTensor(env, FloatBuffer.wrap(msk), longArrayOf(nd.toLong(), lNd.toLong())).also { tensors += it }
-                val tTs12 = OnnxTensor.createTensor(env, FloatBuffer.wrap(ts12), longArrayOf(nd.toLong(), lNd.toLong(), 12L)).also { tensors += it }
+                val tTs = OnnxTensor.createTensor(env, FloatBuffer.wrap(tsFeed), longArrayOf(nd.toLong(), lNd.toLong(), tsDim.toLong())).also { tensors += it }
                 feed["input_ids"] = tIds
                 feed["attn_mask"] = tMsk
-                feed["tok_side12"] = tTs12
+                feed["tok_side12"] = tTs
                 if (egIds != null) {
                     val tEg = OnnxTensor.createTensor(env, LongBuffer.wrap(egIds), longArrayOf(nd.toLong(), lNd.toLong())).also { tensors += it }
                     feed["eg_ids"] = tEg
@@ -487,7 +547,7 @@ internal class CacV25Mgvz12OrtBackend private constructor(
                 val headLen = (cfg.maxPos * 0.68).toInt()
                 val tailLen = cfg.maxPos - headLen
                 val seqs = Array(nd) { k ->
-                    val raw = tokenizer.encode(base.cleanTexts[needDeep[k]])
+                    val raw = tokenizer.encode(baseUse.cleanTexts[ndUse[k]])
                     when {
                         raw.isEmpty() -> intArrayOf(0)
                         raw.size > cfg.maxPos -> IntArray(cfg.maxPos).apply {
@@ -620,9 +680,28 @@ internal class CacV25Mgvz12OrtBackend private constructor(
                         if (t.isFinite() && t >= 1.0) metaPeerOodTemp = t
                     }
                 }
-                metaSession = runCatching {
+                val opened = runCatching {
                     OrtTensorCompat.openSession(env, metaFile, threads = 1, workers = OrtWorkers.PRIVATE_SLEEPING)
                 }.getOrNull()
+                if (opened != null) {
+                    val inNames = opened.inputNames
+                    val detectedName = when {
+                        "meta40" in inNames -> "meta40"
+                        "meta36" in inNames -> "meta36"
+                        "meta32" in inNames -> "meta32"
+                        else -> inNames.firstOrNull { it.startsWith("meta") } ?: "meta32"
+                    }
+                    val detectedDim = (opened.inputInfo[detectedName]?.info as? TensorInfo)
+                        ?.shape?.getOrNull(1)?.toInt()?.takeIf { it >= CacV25FeatureExtractor.META_V22_DIM }
+                        ?: when (detectedName) {
+                            "meta40" -> CacV25FeatureExtractor.META_V25_DIM
+                            "meta36" -> CacV25FeatureExtractor.META_V24_DIM
+                            else -> CacV25FeatureExtractor.META_V22_DIM
+                        }
+                    metaInputName = detectedName
+                    metaFeatureDim = detectedDim
+                }
+                metaSession = opened
             }
             metaInitialized = true
             return metaSession
@@ -752,8 +831,14 @@ internal class CacV25Mgvz12OrtBackend private constructor(
             val arch = manifest.optString("arch", "prism_electra_hybrid_tok12_engram_r0seam_12l_256_v240")
             val deepInputs = deepSess.inputNames
             val useTokSide12 = "tok_side12" in deepInputs
+            val inferredTokSideDim = (deepSess.inputInfo["tok_side12"]?.info as? TensorInfo)
+                ?.shape?.getOrNull(2)?.toInt()?.takeIf { it >= CacV25FeatureExtractor.TOK_SIDE_V25_DIM }
+            val tokSideDim = inferredTokSideDim
+                ?: manifest.optInt("tok_side_dim", CacV25FeatureExtractor.TOK_SIDE_V25_DIM)
+                    .coerceAtLeast(CacV25FeatureExtractor.TOK_SIDE_V25_DIM)
             val useEngram = "eg_ids" in deepInputs
             val useR0Seam = "r0_local4" in deepInputs && r0Sess.outputNames.size >= 6
+            val useR0DualFovea = manifest.optBoolean("enable_r0_dual_fovea_inference", false)
             val maxLen = manifest.optInt("max_len", 512).coerceIn(64, 2048)
             val defaultMaxPos = if ("electra_hybrid" in arch) 512 else 1024
             val maxPos = manifest.optInt("max_pos", defaultMaxPos).coerceIn(64, 2048)
@@ -786,8 +871,10 @@ internal class CacV25Mgvz12OrtBackend private constructor(
                 r0B3 = manifest.optInt("r0_b3", 24576).coerceAtLeast(1024),
                 engramBuckets = manifest.optInt("engram_buckets", 4096).coerceAtLeast(256),
                 useTokSide12 = useTokSide12,
+                tokSideDim = tokSideDim,
                 useEngram = useEngram,
                 useR0Seam = useR0Seam,
+                useR0DualFovea = useR0DualFovea,
                 tempAi = manifest.optDouble("temp_ai", 1.0),
                 tempPromo = manifest.optDouble("temp_promo", 1.0),
                 lutAiR0 = parseLut(manifest.optJSONObject("lut_ai_r0")),

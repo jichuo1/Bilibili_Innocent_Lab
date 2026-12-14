@@ -26,7 +26,7 @@ import java.util.Locale
  */
 internal object OnnxSkeletonHydrator {
 
-    private const val CACHE_SCHEMA_VERSION = "v1"
+    private const val CACHE_SCHEMA_VERSION = "v2"
     private const val PROTO_FLOAT_DTYPE = 1
     private const val CACHE_DIR_NAME = ".cac_v25_hydrated_cache"
 
@@ -296,6 +296,20 @@ internal object OnnxSkeletonHydrator {
                 }
                 val candidate = base.joinToString(".") + ".weight"
                 entries[candidate]?.let { return HydrationBinding(it, transpose2d = true) }
+                // PyTorch ONNX exporter emits repeated parent prefixes for nested nn.Sequential
+                // modules (e.g. `/ai_head/blk_cp/blk_ffn/blk_ffn.0/MatMul` -> `ai_head.blk_cp.blk_ffn.0.weight`).
+                val dedup = ArrayList<String>(base.size)
+                for (part in base) {
+                    if (dedup.isNotEmpty() && part.startsWith(dedup.last() + ".")) {
+                        dedup[dedup.lastIndex] = part
+                    } else {
+                        dedup += part
+                    }
+                }
+                val dedupCandidate = dedup.joinToString(".") + ".weight"
+                if (dedupCandidate != candidate) {
+                    entries[dedupCandidate]?.let { return HydrationBinding(it, transpose2d = true) }
+                }
             }
         }
         throw IllegalStateException(
