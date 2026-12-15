@@ -1,5 +1,6 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
 
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CommentPageContextTracker
 import kotlin.math.floor
 import kotlin.math.roundToInt
 
@@ -339,7 +340,7 @@ internal object FishScorePolicy {
     }
 
     private fun calibratedProbToScore(prob: Float, tier: String): Int =
-        if (tier.startsWith("meguvizcac_v2_") || tier.startsWith("meguvizcac_v3_") || ":cac_v25" in tier) {
+        if (CommentPageContextTracker.isCacV25PlusTier(tier)) {
             probabilityToScore(prob.toDouble(), STRICT_CAC_V2_PROB, STANDARD_CAC_V2_PROB, LOOSE_CAC_V2_PROB)
         } else {
             (prob.coerceIn(0f, 1f) * 100f).roundToInt()

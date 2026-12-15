@@ -8,9 +8,19 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FishScorePolicy
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FishVideoMetadata
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HookEnvironment
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HookRegistrar
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.OjinjinEngineMode
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.OjinjinFusionWeights
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerPortTestRegistrar
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CommentClassifierPluginProvider
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CommentClassifierProviderState
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CommentClassifierRuntimeCoordinator
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.HookExceptionPolicy
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ModernMemberHookCreator
+import com.bilab.plugin.api.spi.PluginCommentBatchScore
+import com.bilab.plugin.api.spi.PluginCommentPageItem
+import java.io.File
+import java.util.concurrent.AbstractExecutorService
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -38,7 +48,9 @@ class CommentFishRootEchoHookTest {
         private val type: Long = 1L,
         private val id: Long = 0L,
         private val mid: Long = 0L,
-        private val root: Long = 0L
+        private val root: Long = 0L,
+        private val ctime: Long = 0L,
+        private val count: Long = replies.size.toLong()
     ) {
         fun getContent() = EchoContent(text)
         fun getMember() = EchoMember(who, lv)
@@ -49,11 +61,20 @@ class CommentFishRootEchoHookTest {
         fun getMid() = mid
         fun getRoot() = root
         fun getParent() = root
+        fun getCtime() = ctime
+        fun getCount() = count
     }
 
     /** 主楼响应：它的列表挂在响应上，不挂在某条评论上，没有主评论可对照。 */
     class EchoMainList(private val replies: List<EchoReply>) {
         fun getRepliesList(): List<EchoReply> = replies
+    }
+
+    /** 详情页响应：根评论挂在单条槽位，并附带无关列表 getter（验证不会误触非 ReplyInfo 列表）。 */
+    class EchoDetailList(private val root: EchoReply?) {
+        fun hasRoot(): Boolean = root != null
+        fun getRoot(): EchoReply = root ?: error("root absent")
+        fun getPicturesList(): List<String> = error("must not invoke unrelated list getters")
     }
 
     private fun point(owner: Class<*>, name: String) = VersionAdapter.HookPoint(owner.name, name, emptyList())
@@ -169,6 +190,241 @@ class CommentFishRootEchoHookTest {
         assertEquals(listOf(other, nonVideo), judge(main, replies, "comment.filter.list.1"))
     }
 
+    fun `neural page fusion receives ctime, structure, reply count, video title, and filters standard threshold replies`() {
+        val observedBatches = mutableListOf<List<PluginCommentPageItem>>()
+        val provider = object : CommentClassifierPluginProvider {
+            override val state: CommentClassifierProviderState = CommentClassifierProviderState.READY
+            override fun isReadyFor(mode: OjinjinEngineMode): Boolean = true
+            override fun prepareForMode(
+                mode: OjinjinEngineMode,
+                hostCodeCache: File,
+                runtimeAbi: String?,
+                log: (String, String) -> Unit
+            ): CommentClassifierProviderState = CommentClassifierProviderState.READY
+
+            override fun predictBatch(texts: List<String>, mode: OjinjinEngineMode): PluginCommentBatchScore {
+                error("CAC v3.2.0 with page metadata must call predictPageBatch, not predictBatch")
+            }
+
+            override fun predictPageBatch(
+                items: List<PluginCommentPageItem>,
+                mode: OjinjinEngineMode
+            ): PluginCommentBatchScore {
+                observedBatches += items
+                val probs = FloatArray(items.size) { i ->
+                    val item = items[i]
+                    if (item.videoTitle?.contains("5060ti") == true && item.text.contains("5060ti")) 0.51f else 0.01f
+                }
+                return PluginCommentBatchScore(
+                    logits = FloatArray(items.size) { 4.07f },
+                    usedTiers = Array(items.size) { mode.id },
+                    escalatedCount = items.size,
+                    calibratedProbs = probs
+                )
+            }
+
+            override fun fusionWeights(tier: String): OjinjinFusionWeights? = null
+            override fun releaseIfIdle(): Boolean = true
+        }
+        val directExecutor = object : AbstractExecutorService() {
+            override fun shutdown() = Unit
+            override fun shutdownNow(): List<Runnable> = emptyList()
+            override fun isShutdown(): Boolean = false
+            override fun isTerminated(): Boolean = false
+            override fun awaitTermination(timeout: Long, unit: TimeUnit): Boolean = true
+            override fun execute(command: Runnable) = command.run()
+        }
+        val coord = CommentClassifierRuntimeCoordinator(
+            providerLookup = { provider },
+            abiResolver = { "arm64-v8a" },
+            backgroundExecutor = directExecutor
+        )
+        val metadata = FishVideoMetadata().apply {
+            remember(99L, "修一张5060ti 16G显卡", null)
+        }
+        val modeId = "meguvizcac_v3_2_0_aegisprism_zenith_crown_bootable_v12"
+        val installer = CommentFilterFeatureInstaller(
+            keywordFilterEnabled = false,
+            rawKeywords = "",
+            minimumLevelFilterEnabled = false,
+            minimumLevel = 3,
+            points = points,
+            fishFilter = FishScorePolicy.Config(
+                enabled = true,
+                sensitivityId = "standard",
+                protectHighLevel = false,
+                engineModeId = modeId
+            ),
+            isMainThread = { false },
+            fishVideoMetadata = metadata,
+            hostCodeCacheDir = File("build"),
+            ojinjinCoordinator = coord
+        )
+        assertTrue(installer.install(env) is FeatureInstallResult.Installed)
+
+        val aiSub = EchoReply(
+            text = "5060ti 16G 版确实值得等，8G 位宽卡早晚得掉帧。",
+            who = "スーパーヒーロー-",
+            lv = 2,
+            oid = 99L,
+            type = 1L,
+            id = 202L,
+            mid = 2L,
+            root = 200L,
+            ctime = 1795674000L,
+            count = 0L
+        )
+        val humanSub = EchoReply(
+            text = "16g板子很缺货",
+            who = "季伯檬",
+            lv = 5,
+            oid = 99L,
+            type = 1L,
+            id = 203L,
+            mid = 3L,
+            root = 200L,
+            ctime = 1795674060L,
+            count = 0L
+        )
+        val rootReply = EchoReply(
+            text = "是不是手贱刷了vbios呢",
+            who = "楼主",
+            lv = 6,
+            replies = listOf(aiSub, humanSub),
+            oid = 99L,
+            type = 1L,
+            id = 200L,
+            mid = 1L,
+            root = 0L,
+            ctime = 1795673820L,
+            count = 2L
+        )
+        val mainList = EchoMainList(listOf(rootReply))
+        assertSame(mainList, recorded.invoke("comment.semantic.sync.mainList", ReplyMoss(), arrayOf(mainList)) { mainList })
+
+        assertEquals(1, observedBatches.size)
+        val batch = observedBatches.single()
+        assertEquals(3, batch.size)
+        val rootItem = batch.first { it.text == "是不是手贱刷了vbios呢" }
+        assertEquals(true, rootItem.isTop)
+        assertEquals(2, rootItem.replyCount)
+        assertEquals(1795673820L, rootItem.postedEpochSec)
+        assertEquals("修一张5060ti 16G显卡", rootItem.videoTitle)
+        assertEquals("1:99", rootItem.videoId)
+
+        val subItem = batch.first { it.text.contains("5060ti") }
+        assertEquals(false, subItem.isTop)
+        assertEquals(0, subItem.replyCount)
+        assertEquals(1795674000L, subItem.postedEpochSec)
+        assertEquals("修一张5060ti 16G显卡", subItem.videoTitle)
+        assertEquals("1:99", subItem.videoId)
+
+        // At standard sensitivity (threshold 60), meta-fused prob 0.51 -> score 60 -> aiSub is filtered, humanSub stays!
+        assertEquals(listOf(humanSub), judge(rootReply, listOf(aiSub, humanSub)))
+    }
+
+    @Test
+    fun `detail response single-slot visitor extracts root and subreplies without invoking unrelated list getters`() {
+        val observedBatches = mutableListOf<List<PluginCommentPageItem>>()
+        val provider = object : CommentClassifierPluginProvider {
+            override val state: CommentClassifierProviderState = CommentClassifierProviderState.READY
+            override fun isReadyFor(mode: OjinjinEngineMode): Boolean = true
+            override fun prepareForMode(
+                mode: OjinjinEngineMode,
+                hostCodeCache: File,
+                runtimeAbi: String?,
+                log: (String, String) -> Unit
+            ): CommentClassifierProviderState = CommentClassifierProviderState.READY
+
+            override fun predictBatch(texts: List<String>, mode: OjinjinEngineMode): PluginCommentBatchScore =
+                error("CAC v3 detail response should invoke predictPageBatch")
+
+            override fun predictPageBatch(
+                items: List<PluginCommentPageItem>,
+                mode: OjinjinEngineMode
+            ): PluginCommentBatchScore {
+                observedBatches += items
+                return PluginCommentBatchScore(
+                    logits = FloatArray(items.size) { 0f },
+                    usedTiers = Array(items.size) { mode.id },
+                    escalatedCount = 0,
+                    calibratedProbs = FloatArray(items.size) { 0.05f }
+                )
+            }
+
+            override fun fusionWeights(tier: String): OjinjinFusionWeights? = null
+            override fun releaseIfIdle(): Boolean = true
+        }
+        val directExecutor = object : AbstractExecutorService() {
+            override fun shutdown() = Unit
+            override fun shutdownNow(): List<Runnable> = emptyList()
+            override fun isShutdown(): Boolean = false
+            override fun isTerminated(): Boolean = false
+            override fun awaitTermination(timeout: Long, unit: TimeUnit): Boolean = true
+            override fun execute(command: Runnable) = command.run()
+        }
+        val coord = CommentClassifierRuntimeCoordinator(
+            providerLookup = { provider },
+            abiResolver = { "arm64-v8a" },
+            backgroundExecutor = directExecutor
+        )
+        val metadata = FishVideoMetadata().apply {
+            remember(188L, "跨容器详情页标题", null)
+        }
+        val installer = CommentFilterFeatureInstaller(
+            keywordFilterEnabled = false,
+            rawKeywords = "",
+            minimumLevelFilterEnabled = false,
+            minimumLevel = 3,
+            points = points,
+            fishFilter = FishScorePolicy.Config(
+                enabled = true,
+                sensitivityId = "standard",
+                protectHighLevel = false,
+                engineModeId = "meguvizcac_v3_2_0_aegisprism_zenith_crown_bootable_v12"
+            ),
+            isMainThread = { false },
+            fishVideoMetadata = metadata,
+            hostCodeCacheDir = File("build"),
+            ojinjinCoordinator = coord
+        )
+        assertTrue(installer.install(env) is FeatureInstallResult.Installed)
+
+        val child = EchoReply(
+            text = "这是详情页楼中楼子回复",
+            who = "路人",
+            lv = 4,
+            oid = 188L,
+            type = 1L,
+            id = 502L,
+            mid = 22L,
+            root = 500L,
+            ctime = 1795680100L,
+            count = 0L
+        )
+        val root = EchoReply(
+            text = "这是详情页主楼根评论",
+            who = "楼主",
+            lv = 5,
+            replies = listOf(child),
+            oid = 188L,
+            type = 1L,
+            id = 500L,
+            mid = 11L,
+            root = 0L,
+            ctime = 1795680000L,
+            count = 1L
+        )
+        val detail = EchoDetailList(root)
+        assertSame(detail, recorded.invoke("comment.semantic.sync.detailList", ReplyMoss(), arrayOf(detail)) { detail })
+
+        assertEquals(1, observedBatches.size)
+        val batch = observedBatches.single()
+        assertEquals(2, batch.size)
+        assertTrue(batch.any { it.text == "这是详情页主楼根评论" && it.isTop == true && it.videoTitle == "跨容器详情页标题" })
+        assertTrue(batch.any { it.text == "这是详情页楼中楼子回复" && it.isTop == false && it.videoId == "1:188" })
+    }
+
     @org.junit.Test
     fun verifyAllCases() {
         fun runIsolated(block: (CommentFishRootEchoHookTest) -> Unit) {
@@ -181,10 +437,13 @@ class CommentFishRootEchoHookTest {
         runIsolated { s -> s.`the verdict is reused for the same list instance`() }
         runIsolated { s -> s.`the same list is reconsidered after matching video metadata arrives`() }
         runIsolated { s -> s.`a peer snapshot changes only the matching video reply verdict`() }
+        runIsolated { s -> s.`neural page fusion receives ctime, structure, reply count, video title, and filters standard threshold replies`() }
+        runIsolated { s -> s.`detail response single-slot visitor extracts root and subreplies without invoking unrelated list getters`() }
     }
 }
 
 /** 与测试评论同包，让安装器走真实的 Java Moss 响应观察路径。 */
 class ReplyMoss {
     fun executeMainList(response: CommentFishRootEchoHookTest.EchoMainList) = response
+    fun executeDetailList(response: CommentFishRootEchoHookTest.EchoDetailList) = response
 }

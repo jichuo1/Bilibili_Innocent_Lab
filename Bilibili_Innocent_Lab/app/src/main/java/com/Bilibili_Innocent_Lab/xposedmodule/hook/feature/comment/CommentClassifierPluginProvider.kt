@@ -43,7 +43,6 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.ZipInputStream
 
 internal const val OFFICIAL_COMMENT_CLASSIFIER_PLUGIN_ID = CoreFeatureConflictCatalog.COMMENT_CLASSIFIER_PLUGIN_ID
@@ -74,6 +73,8 @@ internal interface CommentClassifierPluginProvider {
     fun predictBatch(texts: List<String>, mode: OjinjinEngineMode): PluginCommentBatchScore?
     fun predictPageBatch(items: List<PluginCommentPageItem>, mode: OjinjinEngineMode): PluginCommentBatchScore? =
         predictBatch(items.map { it.text }, mode)
+    fun supportsPageContext(mode: OjinjinEngineMode): Boolean =
+        CommentPageContextTracker.supportsPageCohortFusion(mode)
     fun lastPredictFailureCause(): String? = null
     fun fusionWeights(tier: String): OjinjinFusionWeights?
     fun releaseIfIdle(): Boolean
@@ -261,7 +262,7 @@ internal fun defaultClassifierThreads(mode: OjinjinEngineMode, availableProcesso
     return when (mode) {
         OjinjinEngineMode.CASCADE, OjinjinEngineMode.NANO, OjinjinEngineMode.LITE, OjinjinEngineMode.PRO -> 4
         else -> if (mode.id.startsWith("ojinjin_") || mode.id.startsWith("ojinjinnet_") ||
-            mode.id.startsWith("meguvizcac_v2_") || mode.id.startsWith("meguvizcac_v3_")
+            CommentPageContextTracker.isCacV25PlusId(mode.id)
         ) 4 else 2
     }
 }
@@ -296,6 +297,7 @@ internal class BilpCommentClassifierPluginProvider(
     private val modelsExtractRoot = File(pluginCacheRoot, "comment_classifier_models")
     private val preparedModelDirs = LinkedHashMap<String, File>(8)
     private val preparedModeSlots = HashMap<String, Set<String>>(4)
+    private val pageContextSupportedModes = HashMap<String, Boolean>(4)
     private val loadedFusionWeights = HashMap<String, OjinjinFusionWeights>(4)
 
     @Volatile
@@ -407,6 +409,7 @@ internal class BilpCommentClassifierPluginProvider(
             }
 
             val neededSlots = LinkedHashSet<String>(resolved.modelMappings.size)
+            var modeSupportsPageContext = false
             for ((slotKey, actualModelId) in resolved.modelMappings) {
                 val expectedRecord = remoteIndex[actualModelId]
                 val expectedSha = expectedRecord?.sha256
@@ -419,6 +422,9 @@ internal class BilpCommentClassifierPluginProvider(
                 val alreadyCached = preparedModelDirs[slotKey]
                 val expectedDirName = "${actualModelId}_$expectedSha"
                 if (alreadyCached != null && alreadyCached.name == expectedDirName && alreadyCached.isDirectory) {
+                    if (supportsPageContextForArtifact(expectedRecord, alreadyCached)) {
+                        modeSupportsPageContext = true
+                    }
                     neededSlots += slotKey
                     continue
                 }
@@ -434,10 +440,14 @@ internal class BilpCommentClassifierPluginProvider(
                     log("comment_classifier.models", "materialize_failed model=$actualModelId")
                     return currentState
                 }
+                if (supportsPageContextForArtifact(expectedRecord, materializedDir)) {
+                    modeSupportsPageContext = true
+                }
                 preparedModelDirs[slotKey] = materializedDir
                 neededSlots += slotKey
             }
             preparedModeSlots[mode.id] = neededSlots
+            pageContextSupportedModes[mode.id] = modeSupportsPageContext
 
             val eligibleGroup = cachedEligibleGroup ?: SharedPluginRuntimeRegistry.computeEligibleGroupForCapability(
                 storeRoot = sharedNativeRoot,
@@ -657,10 +667,35 @@ internal class BilpCommentClassifierPluginProvider(
     override fun predictPageBatch(items: List<PluginCommentPageItem>, mode: OjinjinEngineMode): PluginCommentBatchScore? = synchronized(lock) {
         val classifier = activeClassifier ?: return@synchronized null
         if (currentState != CommentClassifierProviderState.READY || items.isEmpty()) return@synchronized null
-        runCatching { classifier.predictPageBatch(items, mode.id) }
+        runCatching {
+            try {
+                classifier.predictPageBatch(items, mode.id)
+            } catch (_: AbstractMethodError) {
+                classifier.predictBatch(items.map { it.text }, mode.id)
+            } catch (_: NoSuchMethodError) {
+                classifier.predictBatch(items.map { it.text }, mode.id)
+            } catch (_: IncompatibleClassChangeError) {
+                classifier.predictBatch(items.map { it.text }, mode.id)
+            }
+        }
             .onSuccess { lastPredictFailure = null }
             .onFailure { failure -> lastPredictFailure = formatFailureClassOnly(failure) }
             .getOrNull()
+    }
+
+    override fun supportsPageContext(mode: OjinjinEngineMode): Boolean = synchronized(lock) {
+        pageContextSupportedModes[mode.id] ?: CommentPageContextTracker.supportsPageCohortFusion(mode)
+    }
+
+    private fun supportsPageContextForArtifact(record: InstalledCommentModelRecord, modelDir: File): Boolean {
+        if (CommentPageContextTracker.isCacV25PlusId(record.formatHint)) return true
+        val files = modelDir.listFiles() ?: return false
+        return files.any { file ->
+            if (!file.isFile) return@any false
+            val name = file.name.lowercase(Locale.ROOT)
+            name.endsWith(".mgvz") ||
+                ("meta" in name && "fusion" in name && (name.endsWith(".onnx") || name.endsWith(".json")))
+        }
     }
 
     override fun lastPredictFailureCause(): String? = lastPredictFailure
@@ -802,11 +837,30 @@ internal class CommentClassifierRuntimeCoordinator(
 ) {
     data class CachedPrediction(val score: OjinjinNeuralScore, val weights: OjinjinFusionWeights?)
 
+    private data class ScoreCacheKey(val videoId: String?, val text: String)
+
+    private data class CachedEntry(
+        val prediction: CachedPrediction,
+        val hasTitle: Boolean,
+        val cohortSize: Int,
+        val hasMeta: Boolean,
+        val hasCrossVideoDup: Boolean
+    ) {
+        fun isRicherOrEqual(other: CachedEntry): Boolean {
+            if (hasMeta != other.hasMeta) return hasMeta
+            if (hasTitle != other.hasTitle) return hasTitle
+            if (hasCrossVideoDup != other.hasCrossVideoDup) return hasCrossVideoDup
+            return cohortSize >= other.cohortSize
+        }
+    }
+
     private data class Work(
         val provider: CommentClassifierPluginProvider,
         val mode: OjinjinEngineMode,
         val hostCodeCache: File,
-        val texts: List<String>,
+        val items: List<PluginCommentPageItem>,
+        val targetCount: Int,
+        val hasMeta: Boolean,
         val completed: CountDownLatch?,
         val log: (String, String) -> Unit
     )
@@ -818,13 +872,15 @@ internal class CommentClassifierRuntimeCoordinator(
     )
 
     private val cacheLock = Any()
-    private val scoreCache = object : LinkedHashMap<String, CachedPrediction>(256, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedPrediction>?): Boolean =
+    private val scoreCache = object : LinkedHashMap<ScoreCacheKey, CachedEntry>(256, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<ScoreCacheKey, CachedEntry>?): Boolean =
             size > MAX_CACHED_SCORES
     }
+    private val pageContext = CommentPageContextTracker()
+    private val pendingLock = Any()
+    private val pendingQueue = ArrayDeque<Work>(MAX_PENDING_WORKS + 1)
     private var active: Active? = null
     private val cacheGeneration = AtomicInteger(0)
-    private val pending = AtomicReference<Work?>(null)
     private val workerScheduled = AtomicBoolean(false)
     @Volatile
     private var lastLoggedFailureKey: String? = null
@@ -835,11 +891,14 @@ internal class CommentClassifierRuntimeCoordinator(
         activeFor(mode)
     }
 
-    fun lookupCached(text: String, mode: OjinjinEngineMode): CachedPrediction? {
+    fun lookupCached(text: String, mode: OjinjinEngineMode, videoId: String? = null): CachedPrediction? {
         val key = text.trim()
         if (key.isEmpty()) return null
+        val normalizedVideoId = videoId?.trim()?.takeIf(String::isNotEmpty)
         return synchronized(cacheLock) {
-            if (activeFor(mode)) scoreCache[key] else null
+            if (!activeFor(mode)) return null
+            val scoped = normalizedVideoId?.let { scoreCache[ScoreCacheKey(it, key)] }
+            (scoped ?: scoreCache[ScoreCacheKey(null, key)])?.prediction
         }
     }
 
@@ -856,16 +915,65 @@ internal class CommentClassifierRuntimeCoordinator(
         awaitActiveModel: Boolean = false,
         log: (String, String) -> Unit = { _, _ -> }
     ) {
-        if (mode == OjinjinEngineMode.RULES_ONLY || hostCodeCache == null || texts.isEmpty()) return
+        if (texts.isEmpty()) return
+        prewarmPageBatch(
+            items = texts.map { PluginCommentPageItem(text = it) },
+            mode = mode,
+            hostCodeCache = hostCodeCache,
+            awaitActiveModel = awaitActiveModel,
+            log = log
+        )
+    }
+
+    fun prewarmPageBatch(
+        items: List<PluginCommentPageItem>,
+        mode: OjinjinEngineMode,
+        hostCodeCache: File?,
+        awaitActiveModel: Boolean = false,
+        log: (String, String) -> Unit = { _, _ -> }
+    ) {
+        if (mode == OjinjinEngineMode.RULES_ONLY || hostCodeCache == null || items.isEmpty()) return
         val provider = providerLookup() ?: return
-        val missing = synchronized(cacheLock) {
+        val fusionCapable = provider.supportsPageContext(mode)
+        val prepared = pageContext.prepareInputs(items, computeDigests = fusionCapable)
+        if (prepared.isEmpty()) return
+
+        val workItems: List<PluginCommentPageItem>
+        val targetCount: Int
+        val hasMeta: Boolean
+        synchronized(cacheLock) {
             val cacheUsable = activeFor(mode)
-            texts.asSequence().map { it.trim() }.filter { it.isNotEmpty() && (!cacheUsable || it !in scoreCache) }
-                .distinct().take(MAX_BATCH_SIZE).toList()
+            val usePageFusion = fusionCapable && prepared.any { CommentPageContextTracker.hasPageMeta(it.item) }
+            if (!usePageFusion) {
+                val missingTexts = prepared.asSequence()
+                    .map { it.item.text }
+                    .distinct()
+                    .filter { !cacheUsable || ScoreCacheKey(null, it) !in scoreCache }
+                    .take(CommentPageContextTracker.MAX_BATCH_SIZE)
+                    .map { PluginCommentPageItem(text = it) }
+                    .toList()
+                if (missingTexts.isEmpty()) return
+                workItems = missingTexts
+                targetCount = missingTexts.size
+                hasMeta = false
+            } else {
+                val assembled = pageContext.assembleLocked(prepared)
+                if (cacheUsable && targetsSatisfiedLocked(
+                        assembled.items,
+                        assembled.targetCount,
+                        assembled.cohortCountByVid
+                    )
+                ) {
+                    return
+                }
+                workItems = assembled.items
+                targetCount = assembled.targetCount
+                hasMeta = true
+            }
         }
-        if (missing.isEmpty()) return
+
         val completed = if (awaitActiveModel && ruleSuppressed(mode)) CountDownLatch(1) else null
-        pending.getAndSet(Work(provider, mode, hostCodeCache, missing, completed, log))?.completed?.countDown()
+        enqueueWork(Work(provider, mode, hostCodeCache, workItems, targetCount, hasMeta, completed, log))
         scheduleWorker()
         if (completed != null) {
             // KMP 的响应只改写一次。仅后台回调为已接管的模型等待一小段时间，超时照常交付。
@@ -877,12 +985,64 @@ internal class CommentClassifierRuntimeCoordinator(
         }
     }
 
+    private fun targetsSatisfiedLocked(
+        items: List<PluginCommentPageItem>,
+        targetCount: Int,
+        cohortByVid: Map<String, Int>
+    ): Boolean {
+        for (i in 0 until minOf(targetCount, items.size)) {
+            val item = items[i]
+            val cached = scoreCache[ScoreCacheKey(item.videoId, item.text)] ?: return false
+            if (!cached.hasMeta && CommentPageContextTracker.hasPageMeta(item)) return false
+            if (!cached.hasTitle && item.videoTitle != null) return false
+            if (!cached.hasCrossVideoDup && item.crossVideoExactDupCount >= 2) return false
+            val plannedCohort = item.videoId?.let(cohortByVid::get) ?: 1
+            if (cached.cohortSize < CommentPageContextTracker.MIN_RICH_COHORT_SIZE &&
+                plannedCohort >= CommentPageContextTracker.MIN_RICH_COHORT_SIZE
+            ) {
+                return false
+            }
+        }
+        return true
+    }
+
+    private fun enqueueWork(work: Work) {
+        synchronized(pendingLock) {
+            // 非阻塞预热（例如列表滚动触发）按最新一次合并，防止同一批次在队列里堆积重复推理。
+            if (work.completed == null) {
+                val existingPrefetch = pendingQueue.indexOfFirst { it.completed == null && it.mode == work.mode }
+                if (existingPrefetch >= 0) {
+                    pendingQueue[existingPrefetch] = work
+                    return
+                }
+            }
+            while (pendingQueue.size >= MAX_PENDING_WORKS) {
+                val nonAwaitedIndex = pendingQueue.indexOfFirst { it.completed == null }
+                val evicted = if (nonAwaitedIndex >= 0) {
+                    pendingQueue.removeAt(nonAwaitedIndex)
+                } else {
+                    pendingQueue.removeFirst()
+                }
+                evicted.completed?.countDown()
+            }
+            pendingQueue.addLast(work)
+        }
+    }
+
+    private fun pollWork(): Work? = synchronized(pendingLock) {
+        pendingQueue.removeFirstOrNull()
+    }
+
+    private fun hasPendingWork(): Boolean = synchronized(pendingLock) {
+        pendingQueue.isNotEmpty()
+    }
+
     private fun scheduleWorker() {
         if (!workerScheduled.compareAndSet(false, true)) return
         backgroundExecutor.execute {
             try {
                 while (true) {
-                    val work = pending.getAndSet(null) ?: break
+                    val work = pollWork() ?: break
                     try {
                         runCatching { evaluate(work) }.onFailure { err ->
                             logFailureOnce(work, "worker", err.javaClass.simpleName.ifEmpty { "Throwable" })
@@ -894,7 +1054,7 @@ internal class CommentClassifierRuntimeCoordinator(
                 }
             } finally {
                 workerScheduled.set(false)
-                if (pending.get() != null) scheduleWorker()
+                if (hasPendingWork()) scheduleWorker()
             }
         }
     }
@@ -902,6 +1062,18 @@ internal class CommentClassifierRuntimeCoordinator(
     private fun evaluate(work: Work) {
         val provider = work.provider
         if (providerLookup() !== provider) return
+        val cohortByVid = if (work.hasMeta) CommentPageContextTracker.countByVideoId(work.items) else emptyMap()
+        // 非阻塞预热在排队期间若已被前一批推理覆盖满足，则直接跳过冗余 ONNX 计算。
+        if (work.completed == null) {
+            val alreadySatisfied = synchronized(cacheLock) {
+                activeFor(work.mode) && if (work.hasMeta) {
+                    targetsSatisfiedLocked(work.items, work.targetCount, cohortByVid)
+                } else {
+                    work.items.all { ScoreCacheKey(null, it.text) in scoreCache }
+                }
+            }
+            if (alreadySatisfied) return
+        }
         if (!provider.isReadyFor(work.mode)) {
             val state = provider.prepareForMode(work.mode, work.hostCodeCache, abiResolver(), work.log)
             if (state != CommentClassifierProviderState.READY) {
@@ -909,15 +1081,19 @@ internal class CommentClassifierRuntimeCoordinator(
                 return
             }
         }
-        val batch = provider.predictBatch(work.texts, work.mode)
+        val batch = if (work.hasMeta) {
+            provider.predictPageBatch(work.items, work.mode)
+        } else {
+            provider.predictBatch(work.items.map { it.text }, work.mode)
+        }
         val calibrated = batch?.calibratedProbs
-        if (batch == null || batch.logits.size != work.texts.size || batch.usedTiers.size != work.texts.size ||
-            (calibrated != null && calibrated.size != work.texts.size)
+        if (batch == null || batch.logits.size != work.items.size || batch.usedTiers.size != work.items.size ||
+            (calibrated != null && calibrated.size != work.items.size)
         ) {
             val cause = if (batch == null) {
                 provider.lastPredictFailureCause() ?: "null_batch"
             } else {
-                "size_mismatch:${batch.logits.size}/${work.texts.size}"
+                "size_mismatch:${batch.logits.size}/${work.items.size}"
             }
             logFailureOnce(work, "predict", cause)
             deactivate(work)
@@ -925,18 +1101,31 @@ internal class CommentClassifierRuntimeCoordinator(
         }
         lastLoggedFailureKey = null
         val weightsByTier = batch.usedTiers.toSet().associateWith(provider::fusionWeights)
-        val predictions = work.texts.indices.mapNotNull { index ->
+        val entries = ArrayList<Triple<ScoreCacheKey, CachedEntry, Boolean>>(work.items.size)
+        for (index in work.items.indices) {
             val logit = batch.logits[index]
             val probability = calibrated?.get(index)
-            if (!logit.isFinite() || probability?.isFinite() == false) return@mapNotNull null
+            if (!logit.isFinite() || probability?.isFinite() == false) continue
             val tier = batch.usedTiers[index]
+            val item = work.items[index]
             val score = OjinjinNeuralScore(logit, tier, probability)
-            work.texts[index] to CachedPrediction(score, weightsByTier[tier])
+            val key = ScoreCacheKey(item.videoId, item.text)
+            val entry = CachedEntry(
+                prediction = CachedPrediction(score, weightsByTier[tier]),
+                hasTitle = item.videoTitle != null,
+                cohortSize = item.videoId?.let(cohortByVid::get) ?: 1,
+                hasMeta = work.hasMeta && CommentPageContextTracker.hasPageMeta(item),
+                hasCrossVideoDup = item.crossVideoExactDupCount >= 2
+            )
+            entries += Triple(key, entry, index < work.targetCount)
         }
-        if (predictions.isEmpty()) {
+        if (entries.isEmpty()) {
             logFailureOnce(work, "predict", "empty_finite_predictions")
             deactivate(work)
             return
+        }
+        if (work.hasMeta) {
+            logPageFusionActiveOnce(work, cohortByVid)
         }
         synchronized(cacheLock) {
             if (providerLookup() !== provider) return
@@ -953,9 +1142,43 @@ internal class CommentClassifierRuntimeCoordinator(
                 }
                 active = Active(provider, work.mode, lease)
             }
-            scoreCache.putAll(predictions)
+            val batchWinners = HashMap<ScoreCacheKey, Pair<CachedEntry, Boolean>>(entries.size)
+            for ((key, entry, isTarget) in entries) {
+                val prev = batchWinners[key]
+                if (prev == null) {
+                    batchWinners[key] = entry to isTarget
+                } else {
+                    val prevProb = prev.first.prediction.score.calibratedProb ?: prev.first.prediction.score.logit
+                    val curProb = entry.prediction.score.calibratedProb ?: entry.prediction.score.logit
+                    if (curProb >= prevProb || (isTarget && !prev.second)) {
+                        batchWinners[key] = entry to (isTarget || prev.second)
+                    }
+                }
+            }
+            for ((key, winner) in batchWinners) {
+                val (entry, isTarget) = winner
+                val existing = scoreCache[key]
+                if (existing == null || isTarget || entry.isRicherOrEqual(existing)) {
+                    scoreCache[key] = entry
+                }
+            }
             cacheGeneration.incrementAndGet()
         }
+    }
+
+    private fun logPageFusionActiveOnce(work: Work, cohortByVid: Map<String, Int>) {
+        val summary = CommentPageContextTracker.summarizeMetaGroups(work.items, cohortByVid)
+        val logTag = if (summary.titleCount > 0) {
+            "comment_classifier.page_fusion_titled"
+        } else {
+            "comment_classifier.page_fusion_active"
+        }
+        work.log(
+            logTag,
+            "mode=${work.mode.id} batch=${work.items.size} targets=${work.targetCount} " +
+                "clock=${summary.clockCount} struct=${summary.structCount} reply=${summary.replyCount} " +
+                "title=${summary.titleCount} cohort=${summary.cohortCount}"
+        )
     }
 
     private fun logFailureOnce(work: Work, stage: String, cause: String) {
@@ -978,9 +1201,9 @@ internal class CommentClassifierRuntimeCoordinator(
     }
 
     companion object {
-        private const val READY_REPLY_BUDGET_MS = 350L
-        private const val MAX_BATCH_SIZE = 80
+        private const val READY_REPLY_BUDGET_MS = 500L
         private const val MAX_CACHED_SCORES = 2048
+        private const val MAX_PENDING_WORKS = 3
 
         private val sharedExecutor: ExecutorService by lazy {
             Executors.newSingleThreadExecutor { runnable ->

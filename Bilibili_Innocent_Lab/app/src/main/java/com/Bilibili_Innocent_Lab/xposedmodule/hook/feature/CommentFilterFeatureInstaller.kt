@@ -10,6 +10,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.ContentFilterPipeli
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isStatic
 import com.bilab.plugin.api.spi.CommentView
+import com.bilab.plugin.api.spi.PluginCommentPageItem
 import java.io.File
 import java.lang.reflect.Method
 import java.util.concurrent.ConcurrentHashMap
@@ -396,11 +397,14 @@ internal class CommentFilterFeatureInstaller(
         val coord = ojinjinCoordinator
         val fish = plan.fish
         if (coord != null && fish != null && fish.engineMode != OjinjinEngineMode.RULES_ONLY && accessors.hasMessagePath) {
-            val texts = source.mapNotNull { reply ->
-                reply?.let { messageOf(it, accessors) }?.takeIf(String::isNotEmpty)
-            }
-            if (texts.isNotEmpty()) {
-                coord.prewarmBatch(texts, fish.engineMode, hostCodeCacheDir)
+            val items = buildPageItemsFromList(
+                source = source,
+                accessors = accessors,
+                videos = snapshots.videos,
+                fallbackIsTop = if (root != null) false else null
+            )
+            if (items.isNotEmpty()) {
+                coord.prewarmPageBatch(items, fish.engineMode, hostCodeCacheDir)
             }
         }
         val verdicts = java.util.IdentityHashMap<Any, Boolean>(source.size)
@@ -468,20 +472,28 @@ internal class CommentFilterFeatureInstaller(
         }
         val handlerClass = KavaMemberLookup.classOrNull(loader, MOSS_HANDLER_CLASS)
         val readers = ConcurrentHashMap<Class<*>, List<Method>>()
+        val pageVisitor = if (coord != null) ProtobufReplyTreeVisitor(replyInfoClass) else null
         fun observe(response: Any) {
             observePeers(response, accessors, peerSource)
             if (judge == null && coord == null) return
-            // 收正文必须走原始读取：这里的列表 getter 正是本安装器挂钩的那些，嵌套调用
-            // 会让 after 回调抢先以 PREFETCH 认领全部 key，observe 自己的 WAIT 拿到空
+            // 收正文与页级零 PII 上下文必须走原始读取：这里的列表 getter 正是本安装器挂钩的那些，
+            // 嵌套调用会让 after 回调抢先以 PREFETCH 认领全部 key，observe 自己的 WAIT 拿到空
             // claimedKeys 直接返回全 UNKNOWN，"首屏等待"永远空转。与 prewarmSemantic 同口径。
-            val texts = KotlinMossChannel.raw { collectReplyTexts(response, replyInfoClass, accessors, readers) }
-            if (texts.isEmpty()) return
-            if (judge != null) {
-                val mode = if (judge.waitFirstScreen && !isMainThread()) SemanticMode.WAIT else SemanticMode.PREFETCH
-                judge.evaluate(texts, mode, onReport = reportTo("comment-moss"))
+            val pageItems = if (coord != null && ojinjinMode != null && pageVisitor != null) {
+                collectReplyPageItems(response, pageVisitor, accessors, fishVideoMetadata?.snapshot.orEmpty())
+            } else {
+                null
             }
-            if (coord != null && ojinjinMode != null) {
-                coord.prewarmBatch(texts, ojinjinMode, hostCodeCacheDir, awaitActiveModel = !isMainThread()) { tag, msg ->
+            if (judge != null) {
+                val texts = pageItems?.asSequence()?.map { it.text }?.distinct()?.toList()
+                    ?: KotlinMossChannel.raw { collectReplyTexts(response, replyInfoClass, accessors, readers) }
+                if (texts.isNotEmpty()) {
+                    val mode = if (judge.waitFirstScreen && !isMainThread()) SemanticMode.WAIT else SemanticMode.PREFETCH
+                    judge.evaluate(texts, mode, onReport = reportTo("comment-moss"))
+                }
+            }
+            if (coord != null && ojinjinMode != null && !pageItems.isNullOrEmpty()) {
+                coord.prewarmPageBatch(pageItems, ojinjinMode, hostCodeCacheDir, awaitActiveModel = !isMainThread()) { tag, msg ->
                     environment.logInfo(tag, msg)
                 }
             }
@@ -550,19 +562,27 @@ internal class CommentFilterFeatureInstaller(
         val rewriter = kotlinRewriter(replyInfoClass, "mainList")
         val singleRewriter = kotlinRewriter(replyInfoClass, "replyInfo")
         val readers = ConcurrentHashMap<Class<*>, List<Method>>()
+        val pageVisitor = if (ojinjinCoordinator != null) ProtobufReplyTreeVisitor(replyInfoClass) else null
         fun transformFor(rpcRewriter: ProtobufReplyTreeRewriter): (Any) -> KotlinMossResponseHandlerProxy.ConfirmedReply = { javaReply ->
             observePeers(javaReply, accessors, peerSource)
             val needsSemanticPrewarm = semanticJudge != null && plan.semanticEnabled
             val needsNeuralPrewarm = ojinjinCoordinator != null &&
                 plan.fish?.engineMode?.let { it != OjinjinEngineMode.RULES_ONLY } == true
-            // 语义预热与神经分类器预热同开时只遍历一次评论树，共用同一份正文列表。
-            val sharedTexts = if (needsSemanticPrewarm && needsNeuralPrewarm) {
-                KotlinMossChannel.raw { collectReplyTexts(javaReply, replyInfoClass, accessors, readers) }
+            // 神经分类器需要完整页级上下文（时间、楼层结构、视频标题、同页群组）；同开语义预热时共用正文列表，仅遍历一次树。
+            val pageItems = if (needsNeuralPrewarm && pageVisitor != null) {
+                collectReplyPageItems(javaReply, pageVisitor, accessors, fishVideoMetadata?.snapshot.orEmpty())
+            } else {
+                null
+            }
+            val sharedTexts = if (needsSemanticPrewarm && pageItems != null) {
+                pageItems.asSequence().map { it.text }.distinct().toList()
             } else {
                 null
             }
             if (needsSemanticPrewarm) prewarmSemantic(javaReply, replyInfoClass, accessors, plan, readers, sharedTexts)
-            if (needsNeuralPrewarm) prewarmOjinjinNeural(environment, javaReply, replyInfoClass, accessors, plan, readers, sharedTexts)
+            if (needsNeuralPrewarm && pageVisitor != null) {
+                prewarmOjinjinNeural(environment, javaReply, pageVisitor, accessors, plan, pageItems)
+            }
             val snapshots = plan.fish?.let { fishSnapshots(it.engineMode) }
             val result = rpcRewriter.rewrite(javaReply) { replies, owner ->
                 kotlinDecide(environment, replies, accessors, plan, owner, videoIdentity, peerSource, snapshots)
@@ -659,18 +679,17 @@ internal class CommentFilterFeatureInstaller(
     private fun prewarmOjinjinNeural(
         environment: HookEnvironment,
         javaReply: Any,
-        replyInfoClass: Class<*>,
+        pageVisitor: ProtobufReplyTreeVisitor,
         accessors: Accessors,
         plan: JudgementPlan,
-        readers: ConcurrentHashMap<Class<*>, List<Method>>,
-        precollectedTexts: List<String>? = null
+        precollectedItems: List<PluginCommentPageItem>? = null
     ) {
         val coord = ojinjinCoordinator ?: return
         val mode = plan.fish?.engineMode?.takeIf { it != OjinjinEngineMode.RULES_ONLY } ?: return
-        val texts = precollectedTexts
-            ?: KotlinMossChannel.raw { collectReplyTexts(javaReply, replyInfoClass, accessors, readers) }
-        if (texts.isEmpty()) return
-        coord.prewarmBatch(texts, mode, hostCodeCacheDir, awaitActiveModel = !isMainThread()) { tag, msg ->
+        val items = precollectedItems
+            ?: collectReplyPageItems(javaReply, pageVisitor, accessors, fishVideoMetadata?.snapshot.orEmpty())
+        if (items.isEmpty()) return
+        coord.prewarmPageBatch(items, mode, hostCodeCacheDir, awaitActiveModel = !isMainThread()) { tag, msg ->
             environment.logInfo(tag, msg)
         }
     }
@@ -742,6 +761,66 @@ internal class CommentFilterFeatureInstaller(
             }
         }
         return out.toList()
+    }
+
+    /** 复用 [ProtobufReplyTreeVisitor] 按精确 `List<ReplyInfo>` / `has<Single>` 形状采集零 PII 页级上下文，覆盖全部评论响应家族且不触发无关列表 getter。 */
+    private fun collectReplyPageItems(
+        response: Any,
+        visitor: ProtobufReplyTreeVisitor,
+        accessors: Accessors,
+        videos: Map<Long, FishRootEcho.Video>
+    ): List<PluginCommentPageItem> {
+        val meta = accessors.pageMeta
+        val out = ArrayList<PluginCommentPageItem>(32)
+        val seenIds = HashSet<Long>(32)
+        val seenRefs = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Any, Boolean>())
+        visitor.visit(response, MOSS_MAX_TEXTS) { reply ->
+            if (out.size >= MOSS_MAX_TEXTS || !seenRefs.add(reply)) return@visit
+            val replyId = meta?.replyId(reply)
+            if (replyId != null && !seenIds.add(replyId)) return@visit
+            val text = messageOf(reply, accessors)
+            if (text.isNotEmpty()) {
+                out += buildPageItem(reply, text, meta, videos, fallbackIsTop = null)
+            }
+        }
+        return out
+    }
+
+    private fun buildPageItemsFromList(
+        source: List<*>,
+        accessors: Accessors,
+        videos: Map<Long, FishRootEcho.Video>,
+        fallbackIsTop: Boolean?
+    ): List<PluginCommentPageItem> {
+        val meta = accessors.pageMeta
+        val out = ArrayList<PluginCommentPageItem>(minOf(source.size, MOSS_MAX_TEXTS))
+        for (reply in source) {
+            if (out.size >= MOSS_MAX_TEXTS) break
+            if (reply == null) continue
+            val text = messageOf(reply, accessors)
+            if (text.isEmpty()) continue
+            out += buildPageItem(reply, text, meta, videos, fallbackIsTop)
+        }
+        return out
+    }
+
+    private fun buildPageItem(
+        reply: Any,
+        text: String,
+        meta: PageMetaAccessors?,
+        videos: Map<Long, FishRootEcho.Video>,
+        fallbackIsTop: Boolean?
+    ): PluginCommentPageItem {
+        val videoId = meta?.videoId(reply)
+        val videoTitle = meta?.videoAid(reply)?.let(videos::get)?.title?.takeIf(String::isNotBlank)
+        return PluginCommentPageItem(
+            text = text,
+            postedEpochSec = meta?.postedEpochSec(reply),
+            isTop = meta?.isTop(reply, fallbackIsTop),
+            replyCount = meta?.replyCount(reply),
+            videoTitle = videoTitle,
+            videoId = videoId
+        )
     }
 
     private fun reportTo(source: String): ((SemanticBatchReport, List<String>, List<SemanticVerdict>) -> Unit)? {
@@ -817,7 +896,8 @@ internal class CommentFilterFeatureInstaller(
         val ruleSuppressed = snapshots?.builtInRuleSuppressed == true ||
             (snapshots == null && fish != null && ojinjinCoordinator?.ruleSuppressed(fish.engineMode) == true)
         val prediction = if (ruleSuppressed && fish != null && !message.isNullOrBlank()) {
-            ojinjinCoordinator?.lookupCached(message.trim(), fish.engineMode)
+            val videoId = accessors.pageMeta?.videoId(reply) ?: videoIdentity?.aid(reply)?.let { "1:$it" }
+            ojinjinCoordinator?.lookupCached(message.trim(), fish.engineMode, videoId)
         } else {
             null
         }
@@ -1089,6 +1169,76 @@ internal class CommentFilterFeatureInstaller(
         }
     }
 
+    private class PageMetaAccessors(
+        private val id: Method?,
+        private val ctime: Method?,
+        private val root: Method?,
+        private val parent: Method?,
+        private val count: Method?,
+        private val type: Method?,
+        private val oid: Method?
+    ) {
+        fun replyId(reply: Any): Long? = readLong(id, reply)?.takeIf { it > 0L }
+
+        fun postedEpochSec(reply: Any): Long? = readLong(ctime, reply)?.takeIf { it > MIN_VALID_EPOCH_SEC }
+
+        fun isTop(reply: Any, fallback: Boolean?): Boolean? {
+            if (root == null && parent == null) return fallback
+            val rootId = readLong(root, reply)
+            val parentId = readLong(parent, reply)
+            if (rootId == null && parentId == null) return fallback
+            return (rootId ?: 0L) == 0L && (parentId ?: 0L) == 0L
+        }
+
+        fun replyCount(reply: Any): Int? =
+            readLong(count, reply)?.takeIf { it >= 0L }?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt()
+
+        fun videoAid(reply: Any): Long? {
+            if (readLong(type, reply) != VIDEO_REPLY_TYPE) return null
+            return readLong(oid, reply)?.takeIf { it > 0L }
+        }
+
+        fun videoId(reply: Any): String? {
+            val replyOid = readLong(oid, reply)?.takeIf { it > 0L } ?: return null
+            val replyType = readLong(type, reply) ?: return null
+            return "$replyType:$replyOid"
+        }
+
+        private fun readLong(method: Method?, target: Any): Long? {
+            if (method == null || !method.declaringClass.isInstance(target)) return null
+            return (runCatching { method.invoke(target) }.getOrNull() as? Number)?.toLong()
+        }
+
+        companion object {
+            private const val VIDEO_REPLY_TYPE = 1L
+            private const val MIN_VALID_EPOCH_SEC = 1_000_000_000L
+
+            fun resolve(reply: Class<*>): PageMetaAccessors? {
+                fun numGetter(name: String): Method? = KavaMemberLookup.methodOrNull(reply, name)?.takeIf {
+                    !it.isStatic && (
+                        it.returnType == Long::class.javaPrimitiveType ||
+                            it.returnType == Long::class.javaObjectType ||
+                            it.returnType == Int::class.javaPrimitiveType ||
+                            it.returnType == Int::class.javaObjectType
+                        )
+                }
+                val id = numGetter("getId")
+                val ctime = numGetter("getCtime")
+                val root = numGetter("getRoot")
+                val parent = numGetter("getParent")
+                val count = numGetter("getCount") ?: numGetter("getRcount")
+                val type = numGetter("getType")
+                val oid = numGetter("getOid")
+                if (id == null && ctime == null && root == null && parent == null &&
+                    count == null && type == null && oid == null
+                ) {
+                    return null
+                }
+                return PageMetaAccessors(id, ctime, root, parent, count, type, oid)
+            }
+        }
+    }
+
     private data class Accessors(
         val content: Method?,
         val message: Method?,
@@ -1108,6 +1258,7 @@ internal class CommentFilterFeatureInstaller(
     ) {
         private val replyClass: Class<*>? =
             content?.declaringClass ?: member?.declaringClass ?: memberV2?.declaringClass
+        val pageMeta: PageMetaAccessors? = replyClass?.takeIf { readReplyMid }?.let(PageMetaAccessors::resolve)
         val replyMid: Method? = replyClass?.takeIf { readReplyMid }
             ?.let { KavaMemberLookup.methodOrNull(it, "getMid") }
             ?.takeIf { !it.isStatic && it.returnType == classOf<Long>() }

@@ -1,14 +1,18 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.plugin
 
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FishScorePolicy
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.OjinjinEngineMode
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.OjinjinFusionWeights
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.OjinjinNeuralScore
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.BilpCommentClassifierPluginProvider
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CAPABILITY_CLASSIFIER_RUNTIME
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CommentClassifierAtomicValidator
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CommentClassifierModelCatalog
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CommentClassifierPluginProvider
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CommentClassifierProviderBridge
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CommentClassifierProviderState
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CommentClassifierRuntimeCoordinator
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CommentPageContextTracker
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CommentModelProfile
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CommentModelRoleHint
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CommentModelRepo
@@ -56,6 +60,7 @@ import com.bilab.plugin.api.model.PluginTier
 import com.bilab.plugin.api.spi.BilPlugin
 import com.bilab.plugin.api.spi.PluginCommentBatchScore
 import com.bilab.plugin.api.spi.PluginCommentClassifier
+import com.bilab.plugin.api.spi.PluginCommentPageItem
 import com.bilab.plugin.api.spi.PluginHostContext
 import com.bilab.plugin.api.spi.PluginSession
 import com.bilab.testfixtures.TestElf16KbBuilder
@@ -1489,6 +1494,307 @@ class CommentClassifierPluginProviderTest {
             CommentClassifierProviderState.HASH_MISMATCH,
             CommentClassifierAtomicValidator.validateBundle(tampered, "arm64-v8a", enforcePinnedOrtSpec = true).state
         )
+    }
+
+    @Test
+    fun `coordinator routes meguvizcac v3 through predictPageBatch with cohort peers, title upgrade, and cross-video isolation`() {
+        val v320Mode = OjinjinEngineMode.fromId("meguvizcac_v3_2_0_aegisprism_zenith_crown_bootable_v12")
+        val pageCalls = mutableListOf<List<PluginCommentPageItem>>()
+        val textCalls = mutableListOf<List<String>>()
+        val provider = object : CommentClassifierPluginProvider {
+            override var state: CommentClassifierProviderState = CommentClassifierProviderState.READY
+            override fun isReadyFor(mode: OjinjinEngineMode): Boolean = true
+            override fun prepareForMode(
+                mode: OjinjinEngineMode,
+                hostCodeCache: File,
+                runtimeAbi: String?,
+                log: (String, String) -> Unit
+            ): CommentClassifierProviderState = CommentClassifierProviderState.READY
+
+            override fun predictBatch(texts: List<String>, mode: OjinjinEngineMode): PluginCommentBatchScore {
+                textCalls += texts
+                return PluginCommentBatchScore(
+                    logits = FloatArray(texts.size) { 0.5f },
+                    usedTiers = Array(texts.size) { mode.id },
+                    escalatedCount = texts.size,
+                    calibratedProbs = FloatArray(texts.size) { 0.25f }
+                )
+            }
+
+            override fun predictPageBatch(
+                items: List<PluginCommentPageItem>,
+                mode: OjinjinEngineMode
+            ): PluginCommentBatchScore {
+                pageCalls += items
+                val probs = FloatArray(items.size) { idx ->
+                    val item = items[idx]
+                    when {
+                        item.crossVideoExactDupCount >= 2 -> 0.88f
+                        item.videoTitle?.contains("5060ti") == true && item.text.contains("5060ti") -> 0.52f
+                        else -> 0.497f
+                    }
+                }
+                return PluginCommentBatchScore(
+                    logits = FloatArray(items.size) { 4.07f },
+                    usedTiers = Array(items.size) { mode.id },
+                    escalatedCount = items.size,
+                    calibratedProbs = probs
+                )
+            }
+
+            override fun fusionWeights(tier: String): OjinjinFusionWeights? = null
+            override fun releaseIfIdle(): Boolean = true
+        }
+        val directExecutor = object : AbstractExecutorService() {
+            override fun shutdown() = Unit
+            override fun shutdownNow(): List<Runnable> = emptyList()
+            override fun isShutdown(): Boolean = false
+            override fun isTerminated(): Boolean = false
+            override fun awaitTermination(timeout: Long, unit: TimeUnit): Boolean = true
+            override fun execute(command: Runnable) = command.run()
+        }
+        val coordinator = CommentClassifierRuntimeCoordinator(
+            providerLookup = { provider },
+            abiResolver = { "arm64-v8a" },
+            backgroundExecutor = directExecutor
+        )
+        val cacheRoot = tempFolder.newFolder("page_fusion_cache")
+        val logs = mutableListOf<Pair<String, String>>()
+        val targetText = "给矿老板组 20 多张卡，这手艺是真硬。5060ti 16G 版确实值得等，8G 位宽卡在高分辨率下早晚得掉帧。"
+
+        // 1. MainList arrives BEFORE View/View (videoTitle == null): scores without title.
+        coordinator.prewarmPageBatch(
+            items = listOf(
+                PluginCommentPageItem("主楼一", 1795673820L, true, 3, null, "1:100"),
+                PluginCommentPageItem("主楼二", 1795673880L, true, 0, null, "1:100"),
+                PluginCommentPageItem("主楼三", 1795673940L, true, 1, null, "1:100"),
+                PluginCommentPageItem(targetText, 1795674000L, false, 0, null, "1:100")
+            ),
+            mode = v320Mode,
+            hostCodeCache = cacheRoot,
+            log = { tag, msg -> logs += tag to msg }
+        )
+        assertEquals(1, pageCalls.size)
+        assertTrue(textCalls.isEmpty())
+        assertEquals(0.497f, coordinator.lookupCached(targetText, v320Mode, "1:100")!!.score.calibratedProb!!, 1e-5f)
+        // Video-scoped cache must NOT leak into another video.
+        assertNull(coordinator.lookupCached(targetText, v320Mode, "1:200"))
+
+        // 2. DetailList arrives AFTER View/View (videoTitle present) with only 2 items:
+        //    must upgrade cached score with title AND pull unbiased MainList peers without duplicating targetText!
+        coordinator.prewarmPageBatch(
+            items = listOf(
+                PluginCommentPageItem("是不是手贱刷了16G的vbios呢", 1795673900L, false, 0, "修一张5060ti 16G显卡", "1:100"),
+                PluginCommentPageItem(targetText, 1795674000L, false, 0, "修一张5060ti 16G显卡", "1:100")
+            ),
+            mode = v320Mode,
+            hostCodeCache = cacheRoot,
+            log = { tag, msg -> logs += tag to msg }
+        )
+        assertEquals(2, pageCalls.size)
+        val detailBatch = pageCalls[1]
+        assertEquals("DetailList targets + 3 unique MainList peers", 5, detailBatch.size)
+        assertEquals("Target must not be duplicated into its own LOO cohort", 1, detailBatch.count { it.text == targetText })
+        assertTrue("Peers should be backfilled with newly arrived video title", detailBatch.all { it.videoTitle == "修一张5060ti 16G显卡" })
+        assertEquals(0.52f, coordinator.lookupCached(targetText, v320Mode, "1:100")!!.score.calibratedProb!!, 1e-5f)
+        assertTrue(logs.any { it.first == "comment_classifier.page_fusion_titled" && "title=5" in it.second })
+
+        // 3. Same comment seen on a second distinct video triggers crossVideoExactDupCount >= 2.
+        coordinator.prewarmPageBatch(
+            items = listOf(
+                PluginCommentPageItem(targetText, 1795675000L, true, 0, "另一个视频", "1:200")
+            ),
+            mode = v320Mode,
+            hostCodeCache = cacheRoot
+        )
+        assertEquals(3, pageCalls.size)
+        assertEquals(2, pageCalls[2].single().crossVideoExactDupCount)
+        assertEquals(0.88f, coordinator.lookupCached(targetText, v320Mode, "1:200")!!.score.calibratedProb!!, 1e-5f)
+        assertEquals("Video 1:100 score remains isolated", 0.52f, coordinator.lookupCached(targetText, v320Mode, "1:100")!!.score.calibratedProb!!, 1e-5f)
+
+        // 4. Non-CAC OjinjinNet mode stays on lightweight text-only predictBatch without peer expansion.
+        coordinator.prewarmPageBatch(
+            items = listOf(
+                PluginCommentPageItem("普通测试评论", 1795675000L, true, 0, "标题", "1:300")
+            ),
+            mode = OjinjinEngineMode.NANO,
+            hostCodeCache = cacheRoot
+        )
+        assertEquals(1, textCalls.size)
+        assertEquals(listOf("普通测试评论"), textCalls.single())
+
+        // 5. Rapid non-awaited scroll prefetches coalesce into a single worker execution instead of piling up duplicates.
+        val deferredQueue = ArrayDeque<Runnable>()
+        val deferredExecutor = object : AbstractExecutorService() {
+            override fun shutdown() = Unit
+            override fun shutdownNow(): List<Runnable> = emptyList()
+            override fun isShutdown(): Boolean = false
+            override fun isTerminated(): Boolean = false
+            override fun awaitTermination(timeout: Long, unit: TimeUnit): Boolean = true
+            override fun execute(command: Runnable) {
+                deferredQueue.addLast(command)
+            }
+        }
+        val coalescedCalls = mutableListOf<List<PluginCommentPageItem>>()
+        val coalescingProvider = object : CommentClassifierPluginProvider by provider {
+            override fun predictPageBatch(
+                items: List<PluginCommentPageItem>,
+                mode: OjinjinEngineMode
+            ): PluginCommentBatchScore {
+                coalescedCalls += items
+                return provider.predictPageBatch(items, mode)
+            }
+        }
+        val coalescingCoord = CommentClassifierRuntimeCoordinator(
+            providerLookup = { coalescingProvider },
+            abiResolver = { "arm64-v8a" },
+            backgroundExecutor = deferredExecutor
+        )
+        coalescingCoord.prewarmPageBatch(
+            listOf(PluginCommentPageItem("滚动评论甲", 1795676000L, true, 0, "标题A", "1:400")),
+            v320Mode,
+            cacheRoot
+        )
+        coalescingCoord.prewarmPageBatch(
+            listOf(PluginCommentPageItem("滚动评论乙", 1795676060L, true, 0, "标题A", "1:400")),
+            v320Mode,
+            cacheRoot
+        )
+        while (deferredQueue.isNotEmpty()) {
+            deferredQueue.removeFirst().run()
+        }
+        assertEquals("Coalesced prefetches should execute once with latest batch", 1, coalescedCalls.size)
+        assertTrue(coalescedCalls.single().any { it.text == "滚动评论乙" })
+    }
+
+    @Test
+    fun `family capability routing resolves page fusion across model generations and artifact layouts`() {
+        val futureV4Mode = OjinjinEngineMode.fromId("meguvizcac_v4_0_0_next")
+        assertTrue(CommentPageContextTracker.isCacV25PlusId("meguvizcac_v2_5_0_aegisprism"))
+        assertTrue(CommentPageContextTracker.isCacV25PlusId("meguvizcac_v3_2_0_aegisprism_zenith_crown_bootable_v12"))
+        assertTrue(CommentPageContextTracker.isCacV25PlusId(futureV4Mode.id))
+        assertTrue(CommentPageContextTracker.isCacV25PlusId("cac_v25"))
+        assertTrue(CommentPageContextTracker.isCacV25PlusId("cac_v30"))
+        assertFalse(CommentPageContextTracker.isCacV25PlusId("meguvizcac_v0_3_0_loop_2x4_e192"))
+        assertFalse(CommentPageContextTracker.isCacV25PlusId("meguvizcac_v1_0_0"))
+        assertFalse(CommentPageContextTracker.isCacV25PlusId("cac_v03"))
+        assertFalse(CommentPageContextTracker.isCacV25PlusId("ojinjin_pro"))
+
+        assertTrue(CommentPageContextTracker.isCacV25PlusTier("custom_local:cac_v25"))
+        assertTrue(CommentPageContextTracker.isCacV25PlusTier("custom_local:cac_v30"))
+        assertTrue(CommentPageContextTracker.isCacV25PlusTier(futureV4Mode.id))
+        assertFalse(CommentPageContextTracker.isCacV25PlusTier("custom_local:ojinjin"))
+        assertFalse(CommentPageContextTracker.isCacV25PlusTier("custom_local:cac_v03"))
+
+        assertEquals(4, defaultClassifierThreads(futureV4Mode, availableProcessors = 8))
+        assertEquals(2, defaultClassifierThreads(OjinjinEngineMode.fromId("meguvizcac_v0_3_0_loop_2x4_e192"), availableProcessors = 8))
+
+        val standardPlan = FishScorePolicy.Config(enabled = true, sensitivityId = "standard").plan()!!
+        val v4Verdict = FishScorePolicy.score(
+            plan = standardPlan,
+            name = "测试",
+            level = 2,
+            message = "测试评论",
+            neural = OjinjinNeuralScore(4.0f, "custom_local:cac_v30", 0.51f)
+        )
+        val ojinjinVerdict = FishScorePolicy.score(
+            plan = standardPlan,
+            name = "测试",
+            level = 2,
+            message = "测试评论",
+            neural = OjinjinNeuralScore(4.0f, "custom_local:ojinjin", 0.51f)
+        )
+        assertEquals(60, v4Verdict)
+        assertEquals(51, ojinjinVerdict)
+
+        val (signer, privateKey) = createEcdsaKeyPair("family-cap-key")
+        val registry = TrustedSignerRegistry(listOf(signer))
+        val minimalDex = ByteArray(128) { idx -> if (idx < 4) "dex\n"[idx].code.toByte() else idx.toByte() }
+        val arm64Elf = TestElf16KbBuilder.buildElf64(16384L)
+        val pkgFile = tempFolder.newFile("family-cap.bilp")
+        writeV2Package(
+            pkgFile,
+            OFFICIAL_COMMENT_CLASSIFIER_PLUGIN_ID,
+            signer,
+            privateKey,
+            listOf(
+                "payloads/$CAPABILITY_CLASSIFIER_RUNTIME/comment_classifier.dex" to Triple(
+                    CAPABILITY_CLASSIFIER_RUNTIME, null to BilpPayloadKind.DEX, minimalDex
+                ),
+                "payloads/$CAPABILITY_CLASSIFIER_RUNTIME/arm64-v8a/libonnxruntime.so" to Triple(
+                    CAPABILITY_CLASSIFIER_RUNTIME, "arm64-v8a" to BilpPayloadKind.NATIVE_LIB, arm64Elf
+                ),
+                "payloads/$CAPABILITY_CLASSIFIER_RUNTIME/arm64-v8a/libonnxruntime4j_jni.so" to Triple(
+                    CAPABILITY_CLASSIFIER_RUNTIME, "arm64-v8a" to BilpPayloadKind.NATIVE_LIB, arm64Elf
+                )
+            )
+        )
+        val bundle = BilpPackageVerifier.verify(pkgFile, HOST_VERSION, registry)
+
+        fun prepareCustomAndCheckFusion(zipEntries: Map<String, ByteArray>, tag: String): Boolean {
+            val storeDir = tempFolder.newFolder("family_store_$tag")
+            val store = CommentClassifierModelStore(storeDir)
+            store.importCustomModelZip(ByteArrayInputStream(buildZipBytes(zipEntries)), "$tag.zip")
+            val source = object : CommentModelSource {
+                override fun fetchModelIndexJson(): String? = store.exportIndexJson()
+                override fun openModelZip(modelId: String): InputStream? =
+                    store.installedModelFile(modelId)?.inputStream()
+            }
+            val provider = BilpCommentClassifierPluginProvider(
+                bundle = bundle,
+                packageFile = pkgFile,
+                pluginCacheRoot = tempFolder.newFolder("family_cache_$tag"),
+                enforcePosixPermissions = false,
+                modelSourceLookup = { source },
+                classifierLoader = { _, _, dirs ->
+                    object : PluginCommentClassifier {
+                        override fun availableModes(): Set<String> = dirs.keys
+                        override fun predictBatch(texts: List<String>, mode: String) = PluginCommentBatchScore(
+                            logits = FloatArray(texts.size),
+                            usedTiers = Array(texts.size) { mode },
+                            escalatedCount = 0
+                        )
+                    }
+                }
+            )
+            assertEquals(
+                CommentClassifierProviderState.READY,
+                provider.prepareForMode(OjinjinEngineMode.CUSTOM_LOCAL, tempFolder.newFolder("hc_$tag"), "arm64-v8a")
+            )
+            return provider.supportsPageContext(OjinjinEngineMode.CUSTOM_LOCAL)
+        }
+
+        val plainOjinjinFusion = prepareCustomAndCheckFusion(
+            mapOf(
+                "vocab.txt" to "[PAD]\n[UNK]\n".toByteArray(),
+                "model_int8.onnx" to byteArrayOf(1, 2, 3)
+            ),
+            tag = "ojinjin"
+        )
+        assertFalse("Plain OjinjinNet custom zip must not report page-fusion capability", plainOjinjinFusion)
+
+        val futureMetaFusion = prepareCustomAndCheckFusion(
+            mapOf(
+                "manifest.json" to """{"name":"FutureCAC"}""".toByteArray(),
+                "vocab.txt" to "[PAD]\n[UNK]\n".toByteArray(),
+                "v240_backbone.onnx" to byteArrayOf(4, 5, 6),
+                "v240_meta_v25_fusion.onnx" to byteArrayOf(7, 8, 9)
+            ),
+            tag = "future_meta_onnx"
+        )
+        assertTrue("Future meta-fusion ONNX layout must report page-fusion capability", futureMetaFusion)
+
+        val futureMgvzFusion = prepareCustomAndCheckFusion(
+            mapOf(
+                "manifest.json" to """{"name":"FutureMGVZ"}""".toByteArray(),
+                "tokenizer.json" to """{}""".toByteArray(),
+                "v240_r0.skel.onnx" to byteArrayOf(1),
+                "v240_deep.skel.onnx" to byteArrayOf(2),
+                "bundle_v13_future.mgvz" to byteArrayOf(3, 4)
+            ),
+            tag = "future_mgvz"
+        )
+        assertTrue("Future MGVZ bundle layout must report page-fusion capability", futureMgvzFusion)
     }
 
     private companion object {
