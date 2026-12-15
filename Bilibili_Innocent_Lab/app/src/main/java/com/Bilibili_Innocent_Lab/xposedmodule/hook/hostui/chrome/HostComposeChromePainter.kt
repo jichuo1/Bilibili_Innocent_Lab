@@ -57,7 +57,8 @@ internal class HostComposeChromePainter(
     private val appearance: HostChromeAppearance, private val bottom: HostBottomBarFxConfig?, private val api: HostComposeChromeApi,
     private val onApplied: () -> Unit, private val onError: (Throwable) -> Unit,
     private val uptimeMs: () -> Long = SystemClock::uptimeMillis,
-    private val viewWidth: (View) -> Int = View::getWidth
+    private val viewWidth: (View) -> Int = View::getWidth,
+    private val layoutObserverFactory: ((View, ViewTreeObserver.OnGlobalLayoutListener) -> AutoCloseable?)? = null
 ) {
     private class Target(owner: View) : View(owner.context), HostDockLayer {
         private val owner = WeakReference(owner)
@@ -74,6 +75,11 @@ internal class HostComposeChromePainter(
     private val compositionSignal by lazy(LazyThreadSafetyMode.NONE) { api.signal() }
     private var compositionObserved = false
     private var compositionDirty = false
+    private val layoutSignal by lazy(LazyThreadSafetyMode.NONE) { api.signal() }
+    private var layoutObserved = false
+    private var layoutDirty = false
+    private var hasMeasuredWidth = false
+    private var measuredWidthPx = -1
     private data class Original(val value: Any, val layer: HostChromeLayer)
     private val modifiers = mutableMapOf<HostChromeLayer, WeakHashMap<Any, WeakReference<Any>>>()
     private val originals = WeakHashMap<Any, Original>()
@@ -126,6 +132,8 @@ internal class HostComposeChromePainter(
     private var colors = theme.read()
     private var glow: HostGlowView? = null
     private var observer: ViewTreeObserver? = null
+    private var layoutLease: AutoCloseable? = null
+    private var layoutLeaseTree: ViewTreeObserver? = null
     private var focusObserver: ViewTreeObserver? = null
     private var version: Long? = null
     private var paused = false
@@ -159,6 +167,7 @@ internal class HostComposeChromePainter(
         guarded("host.chrome.wake") {
             this.owner.get()?.takeIf { it.isAttachedToWindow }?.let {
                 if (compositionDirty) { compositionDirty = false; compositionSignal.invalidate() }
+                if (layoutDirty) { layoutDirty = false; layoutSignal.invalidate() }
                 signal.invalidate(); it.invalidate()
             }
         }
@@ -168,12 +177,13 @@ internal class HostComposeChromePainter(
         guarded("host.chrome.backdrop") { wake() }
     }
     private val layoutChanged = ViewTreeObserver.OnGlobalLayoutListener {
+        if (!glass || failed) return@OnGlobalLayoutListener
         guarded("host.chrome.dock") {
-            float?.markDirty()
+            if (target != null) float?.markDirty()
             this.owner.get()?.let(::syncBottom)
             refreshDockLayout()
         }
-        guarded("host.chrome.layout") { requestBackdropRefresh() }
+        if (target != null) guarded("host.chrome.layout") { requestBackdropRefresh() }
     }
     private val scrollChanged = ViewTreeObserver.OnScrollChangedListener {
         guarded("host.chrome.scroll") { requestBackdropRefresh() }
@@ -259,9 +269,14 @@ internal class HostComposeChromePainter(
     }
     private val attach = object : View.OnAttachStateChangeListener {
         override fun onViewAttachedToWindow(v: View) = guarded("host.chrome.attach") {
+            if (failed) return@guarded
+            dockInsetsSeen = false
+            hasMeasuredWidth = false
+            measuredWidthPx = -1
             ensureRuntimeObservers(v)
             theme.invalidate()
             syncBottom(v)
+            refreshDockLayout()
             requestBackdropRefresh()
             hasWindowFocus = v.hasWindowFocus()
             if (hasWindowFocus) {
@@ -308,6 +323,7 @@ internal class HostComposeChromePainter(
         degradeBreaker.resolveAppearance(appearance.compatible(Build.VERSION.SDK_INT))
 
     private fun ensureRuntimeObservers(view: View) {
+        if (failed) return
         if (pressureLease == null) {
             pressureLease = HostUiSurfaceRuntime.registerSurfacePressureObserver("host.chrome.painter") { severity, thermal ->
                 HostThreadGuard.run("host.chrome.pressure") {
@@ -315,17 +331,40 @@ internal class HostComposeChromePainter(
                 }
             }
         }
-        val tree = view.viewTreeObserver
-        if (tree.isAlive && focusObserver !== tree) {
+        val tree: ViewTreeObserver? = view.viewTreeObserver
+        if (tree != null && tree.isAlive && focusObserver !== tree) {
             focusObserver?.takeIf { it.isAlive }?.removeOnWindowFocusChangeListener(windowFocusChanged)
             focusObserver = tree
+            tree.removeOnWindowFocusChangeListener(windowFocusChanged)
             tree.addOnWindowFocusChangeListener(windowFocusChanged)
+        }
+        if (glass) {
+            val custom = layoutObserverFactory
+            if (custom != null) {
+                if (layoutLease == null) layoutLease = custom(view, layoutChanged)
+            } else if (tree != null && tree.isAlive && layoutLeaseTree !== tree) {
+                layoutLease?.close()
+                layoutLeaseTree = tree
+                // 先清当前活树上的同名监听，避免 FloatingTreeObserver merge 后重复残留导致 detach 泄漏。
+                tree.removeOnGlobalLayoutListener(layoutChanged)
+                tree.addOnGlobalLayoutListener(layoutChanged)
+                val treeRef = WeakReference(tree)
+                val ownerRef = owner
+                layoutLease = AutoCloseable {
+                    treeRef.get()?.takeIf { it.isAlive }?.removeOnGlobalLayoutListener(layoutChanged)
+                    ownerRef.get()?.viewTreeObserver?.takeIf { it.isAlive }?.removeOnGlobalLayoutListener(layoutChanged)
+                }
+            }
         }
     }
 
     private fun releaseRuntimeObservers() {
         val oldFocus = focusObserver; focusObserver = null
         oldFocus?.takeIf { it.isAlive }?.removeOnWindowFocusChangeListener(windowFocusChanged)
+        owner.get()?.viewTreeObserver?.takeIf { it.isAlive }?.removeOnWindowFocusChangeListener(windowFocusChanged)
+        layoutLeaseTree = null
+        val oldLayout = layoutLease; layoutLease = null
+        oldLayout?.close()
         val lease = pressureLease; pressureLease = null
         lease?.close()
     }
@@ -457,32 +496,71 @@ internal class HostComposeChromePainter(
     }
 
     fun updateTabs(count: Int) {
-        tabCount = count.coerceAtLeast(1)
+        val nextTabs = count.coerceAtLeast(1)
+        val tabsChanged = nextTabs != layoutTabs
+        tabCount = nextTabs
         val view = owner.get() ?: return
         val currentWidth = viewWidth(view)
-        if (currentWidth != layoutWidth || tabCount != layoutTabs) {
-            layoutWidth = currentWidth; layoutTabs = tabCount
+        if (api.hasDynamicLayout) {
+            layoutWidth = currentWidth
+            if (tabsChanged) {
+                layoutTabs = nextTabs
+                if (layoutObserved) {
+                    layoutDirty = true
+                    wake()
+                }
+            }
+            return
+        }
+        if (currentWidth != layoutWidth || tabsChanged) {
+            layoutWidth = currentWidth; layoutTabs = nextTabs
             modifiers.values.forEach { it.clear() }
         }
     }
 
     fun layout(): HostComposeDockLayout? = computeDockLayout().also { dockLayout = it; dockLayoutRead = true }
 
+    internal fun currentDensity(): Float = owner.get()?.resources?.displayMetrics?.density ?: 0f
+
+    internal fun measureLayout(constraintWidthPx: Int?): HostComposeDockLayout? {
+        if (glass && !failed) {
+            layoutObserved = true
+            layoutSignal.read()
+        }
+        hasMeasuredWidth = true
+        measuredWidthPx = constraintWidthPx ?: -1
+        return computeDockLayout(constraintWidthPx).also {
+            dockLayout = it
+            dockLayoutRead = true
+        }
+    }
+
     /**
      * The khome bottom content never consumes navigation insets itself (9.16.11), so the
      * strip and handle are measured below this ComposeView. Native-height rows keep their
      * height and only gain margins and lift; compact/icon rows also take the fitted height.
      */
-    private fun computeDockLayout(): HostComposeDockLayout? {
-        if (!glass) return null
+    private fun computeDockLayout(constraintWidthPx: Int? = null): HostComposeDockLayout? {
+        if (!glass || failed) return null
         val owner = owner.get() ?: return null
-        if (owner.rootWindowInsets != null) dockInsetsSeen = true
+        val ownerWidth = viewWidth(owner)
+        if (owner.rootWindowInsets != null) {
+            val layoutSynced = ownerWidth > 0 && owner.height > 0 && (constraintWidthPx == null || constraintWidthPx == ownerWidth)
+            if (layoutSynced) dockInsetsSeen = true
+        }
+        if (constraintWidthPx != null && constraintWidthPx <= 0) return null
         val density = owner.resources.displayMetrics.density
-        val available = viewWidth(owner).takeIf { it > 0 } ?: owner.resources.displayMetrics.widthPixels
+        if (!density.isFinite() || density <= 0f) return null
+        val available = constraintWidthPx ?: ownerWidth.takeIf { it > 0 } ?: owner.resources.displayMetrics.widthPixels
+        if (available <= 0) return null
+        val widthDp = available / density
+        // 至少保留 1px 内容区，防止异常 cutout 或瞬态指标将内层压成 0 宽而跳过 draw/build。
+        val maxSafeMarginDp = ((widthDp - 1f / density).coerceAtLeast(0f)) / 2f
         val config = bottom ?: run {
             // Top row: the host keeps its own width on phones; only wide windows and side cutouts
             // narrow it, and a null layout leaves the native modifier chain untouched.
-            val margin = HostTopCapsuleWidthPolicy.marginDp(available / density, 0f, HostDockClearanceReader.sideDp(owner))
+            val margin = HostTopCapsuleWidthPolicy.marginDp(widthDp, 0f, HostDockClearanceReader.sideDp(owner, constraintWidthPx))
+                .coerceIn(0f, maxSafeMarginDp)
             return if (margin > 0f) HostComposeDockLayout(null, margin, 0f) else null
         }
         // khome 底栏（WindowAwareComposeView）已由 HostKhomeBottomFloat 在 View 层托管胶囊几何，
@@ -490,16 +568,24 @@ internal class HostComposeChromePainter(
         if (managesBottomHost(owner)) return null
         val fontScale = owner.resources.configuration.fontScale
         val isRtl = owner.layoutDirection == View.LAYOUT_DIRECTION_RTL
-        val fit = HostDockFitPolicy.fit(config, available / density, tabCount, HostDockClearanceReader.read(owner, HostDockFitPolicy::bottomDp), fontScale, isRtl)
-        return HostComposeDockLayout(fit.heightDp.takeIf { config.compact || config.iconOnly }, fit.marginDp, fit.bottomDp)
+        val fit = HostDockFitPolicy.fit(config, widthDp, tabCount, HostDockClearanceReader.read(owner, HostDockFitPolicy::bottomDp, constraintWidthPx), fontScale, isRtl)
+        val margin = fit.marginDp.coerceIn(0f, maxSafeMarginDp)
+        return HostComposeDockLayout(fit.heightDp.takeIf { config.compact || config.iconOnly }, margin, fit.bottomDp)
     }
 
-    /** Navigation mode, rotation or a host strip changed: rebuild the outer modifier once. */
+    /** Navigation mode, rotation or a host strip changed: invalidate measure or rebuild the modifier once. */
     private fun refreshDockLayout() {
         if (failed || !dockLayoutRead) return
-        val next = computeDockLayout()
+        if (hasMeasuredWidth && measuredWidthPx == 0) return
+        val widthForRefresh = if (hasMeasuredWidth) measuredWidthPx.takeIf { it > 0 } else null
+        val next = computeDockLayout(widthForRefresh)
         if (next == dockLayout) return
         dockLayout = next
+        if (api.hasDynamicLayout && layoutObserved) {
+            layoutDirty = true
+            wake()
+            return
+        }
         modifiers[if (bottom == null) HostChromeLayer.SURFACE else HostChromeLayer.BOTTOM_OUTER]?.clear()
         if (compositionObserved) { compositionDirty = true; wake() }
     }
@@ -802,7 +888,7 @@ internal class HostComposeChromePainter(
             //    从后台恢复时当帧即可完成 resume() 与录屏，避免停留在静态不透明回退帧。
             target.wake = ::wake
             observer = owner.viewTreeObserver.takeIf { it.isAlive }?.also {
-                it.addOnPreDrawListener(preDraw); it.addOnGlobalLayoutListener(layoutChanged)
+                it.addOnPreDrawListener(preDraw)
                 it.addOnScrollChangedListener(scrollChanged)
             }
             source = HostChromeContentSource(content ?: owner, sampleBase(),
@@ -920,6 +1006,7 @@ internal class HostComposeChromePainter(
         if (failed) return
         failed = true
         backdropRecovery.clear()
+        owner.get()?.let { runCatching { it.removeOnAttachStateChangeListener(attach) } }.let { }
         release(dispose = true)?.takeUnless { it === error }?.let { runCatching { error.addSuppressed(it) } }
         val owned = nativeOwners.drain()
         // The surface and every native backdrop keep separate identity leases.
@@ -977,7 +1064,6 @@ internal class HostComposeChromePainter(
         if (hadProbe) close { currentOwner?.removeCallbacks(backdropProbe) }
         close { currentOwner?.removeCallbacks(frameWake) }
         close { oldObserver?.takeIf { it.isAlive }?.removeOnPreDrawListener(preDraw) }
-        close { oldObserver?.takeIf { it.isAlive }?.removeOnGlobalLayoutListener(layoutChanged) }
         close { oldObserver?.takeIf { it.isAlive }?.removeOnScrollChangedListener(scrollChanged) }
         close { oldPrism?.close() }
         close { oldBinding?.close() }
@@ -987,6 +1073,13 @@ internal class HostComposeChromePainter(
         close { oldTarget?.let { oldOverlay?.overlay?.remove(it) } }
         close { glow?.resetGestureState() }
         if (dispose) {
+            dockInsetsSeen = false
+            hasMeasuredWidth = false
+            measuredWidthPx = -1
+            layoutObserved = false
+            layoutDirty = false
+            dockLayout = null
+            dockLayoutRead = false
             close { releaseRuntimeObservers() }
             close { header.restore() }
             close { float?.restore() }

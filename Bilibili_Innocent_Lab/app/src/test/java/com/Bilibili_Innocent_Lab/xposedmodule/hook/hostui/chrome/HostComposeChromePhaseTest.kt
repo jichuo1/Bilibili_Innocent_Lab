@@ -244,13 +244,17 @@ class HostComposeChromePhaseTest {
         set("viewWidth", { _: View -> 1080 })
         set("signal", api.signal())
         set("compositionSignal\$delegate", lazy(LazyThreadSafetyMode.NONE) { api.signal() })
+        set("layoutSignal\$delegate", lazy(LazyThreadSafetyMode.NONE) { api.signal() })
         set("modifiers", mutableMapOf<HostChromeLayer, WeakHashMap<Any, WeakReference<Any>>>())
         set("originals", WeakHashMap<Any, Any>())
         set("nativeOwners", HostChromeModifierOwnership())
         set("backdropRecovery", HostChromeBackdropRecovery<android.view.ViewGroup>())
+        set("theme", alloc(com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostChromeTheme::class.java))
+        set("coalescer", alloc(com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.ContentRefreshCoalescer::class.java))
         set("tabCount", 4)
         set("layoutWidth", -1)
         set("layoutTabs", -1)
+        set("measuredWidthPx", -1)
 
         @Suppress("UNCHECKED_CAST")
         val paintersMap = HostComposeChromeHooks::class.java.getDeclaredField("painters").apply { isAccessible = true }
@@ -896,9 +900,222 @@ class HostComposeChromePhaseTest {
         assertEquals("Recovering from critical pressure must resume backdrop suppression", 1, drawContentCalls)
         assertTrue("Unexpected errors: $errors", errors.isEmpty())
     }
+
+    @Test
+    fun `dynamic dock layout measures live parallel pane constraints despite stale tablet View width`() {
+        val loader = dynamicTwoPhaseComposeHostLoader(requireNotNull(javaClass.classLoader))
+        val errors = mutableListOf<Throwable>()
+        val api = requireNotNull(HostComposeChromeApi.resolve(loader) { errors += it })
+        assertTrue("Host Compose ABI must resolve HostComposeDynamicDockLayout", api.hasDynamicLayout)
+
+        var reportedViewWidth = 3840 // 平板横屏 WideScreenRow 遗留的 1280dp @ 3x 宽度
+        val ownerView = newFakeView(density = 3f, widthPixels = 1140)
+        val painter = seedPainter(ownerView, "top", api, bottom = null, onError = { errors += it })
+        HostComposeChromePainter::class.java.getDeclaredField("viewWidth").apply { isAccessible = true }
+            .set(painter, { _: View -> reportedViewWidth })
+
+        val phaseModCtor = loader.loadClass("renamed.compose.PhaseModifier").getDeclaredConstructor(List::class.java)
+        val rowOrig = phaseModCtor.newInstance(listOf("second-row-fillMaxWidth"))
+        val decorated = painter.modifier(rowOrig, HostChromeLayer.SURFACE)
+        val f3Cls = loader.loadClass("kotlin.jvm.functions.Function3")
+        val layoutBlock = modifierCallbacks(decorated).first { f3Cls.isInstance(it) }
+        val invokeMeasure = layoutBlock.javaClass.getMethod("invoke", Any::class.java, Any::class.java, Any::class.java)
+
+        val scope = loader.loadClass("androidx.compose.ui.layout.MeasureScope").getDeclaredConstructor().newInstance()
+        val measurableClass = loader.loadClass("androidx.compose.ui.layout.Measurable")
+        val measurable = measurableClass.getDeclaredConstructor().newInstance()
+        val childMaxWidthField = measurableClass.getDeclaredField("lastMaxWidth").apply { isAccessible = true }
+        val childMinHeightField = measurableClass.getDeclaredField("lastMinHeight").apply { isAccessible = true }
+        val childMaxHeightField = measurableClass.getDeclaredField("lastMaxHeight").apply { isAccessible = true }
+
+        val constraintsCls = loader.loadClass("androidx.compose.ui.unit.Constraints")
+        val constraintsKt = loader.loadClass("androidx.compose.ui.unit.ConstraintsKt")
+        val boxConstraints = constraintsCls.getMethod("box-impl", Long::class.javaPrimitiveType)
+        val packConstraints = constraintsKt.getMethod(
+            "Constraints",
+            Int::class.javaPrimitiveType,
+            Int::class.javaPrimitiveType,
+            Int::class.javaPrimitiveType,
+            Int::class.javaPrimitiveType
+        )
+        val heightField = loader.loadClass("androidx.compose.ui.layout.MeasureResult").getDeclaredField("outerHeight").apply { isAccessible = true }
+        val widthField = loader.loadClass("androidx.compose.ui.layout.MeasureResult").getDeclaredField("outerWidth").apply { isAccessible = true }
+        val placeXField = loader.loadClass("androidx.compose.ui.layout.MeasureResult").getDeclaredField("placedX").apply { isAccessible = true }
+
+        fun measureAt(maxW: Int, maxH: Int = 108): Pair<Int, Int> {
+            val packed = packConstraints.invoke(null, 0, maxW, 0, maxH) as Long
+            val result = invokeMeasure.invoke(layoutBlock, scope, measurable, boxConstraints.invoke(null, packed))
+            return (childMaxWidthField.getInt(measurable)) to (placeXField.getInt(result))
+        }
+
+        // 1. 首次从 WideScreenRow 切到平行视界左半屏（380dp = 1140px）：owner.width 仍为 3840px 时绝不折叠成 0px。
+        val (narrowInnerW, narrowX) = measureAt(1140)
+        assertEquals(1140, narrowInnerW)
+        assertEquals(0, narrowX)
+        assertNull("380dp parallel pane must keep zero capsule margin", painter.measureLayout(1140))
+
+        // 2. 同一 Modifier 在不重建、不重组的条件下直接拉宽至 650dp（1950px）：立即居中至 560dp（1680px）。
+        val (wideInnerW, wideX) = measureAt(1950)
+        assertEquals(1680, wideInnerW)
+        assertEquals(135, wideX)
+
+        // 3. 再次拖回平行视界窄窗 380dp（1140px）：同帧测量立即恢复全宽，无残余内缩。
+        val (shrunkInnerW, shrunkX) = measureAt(1140)
+        assertEquals(1140, shrunkInnerW)
+        assertEquals(0, shrunkX)
+
+        // 4. 若父约束显式传入 maxW = 0，保持 0 而不回退读取过时的 viewWidth(3840)。
+        val zeroResult = invokeMeasure.invoke(
+            layoutBlock, scope, measurable,
+            boxConstraints.invoke(null, packConstraints.invoke(null, 0, 0, 0, 108) as Long)
+        )
+        assertEquals(0, childMaxWidthField.getInt(measurable))
+        assertEquals(0, widthField.getInt(zeroResult))
+
+        // 5. 底栏非托管回退在 Measure 期同样跟随实时约束缩放高度与左右边距，并保持 outerHeight 计入 bottomDp。
+        val bottomCfg = HostBottomBarFxConfig(liquidGlass = true, compact = true, iconOnly = true)
+        val bottomPainter = seedPainter(ownerView, "bottom", api, bottom = bottomCfg, onError = { errors += it })
+        val bottomOrig = phaseModCtor.newInstance(listOf("bottom-outer"))
+        val bottomMod = bottomPainter.modifier(bottomOrig, HostChromeLayer.BOTTOM_OUTER)
+        val bottomBlock = modifierCallbacks(bottomMod).first { f3Cls.isInstance(it) }
+        val bottomRes = invokeMeasure.invoke(
+            bottomBlock, scope, measurable,
+            boxConstraints.invoke(null, packConstraints.invoke(null, 0, 1200, 0, Int.MAX_VALUE) as Long)
+        )
+        assertTrue(childMaxWidthField.getInt(measurable) in 1 until 1200)
+        assertEquals(childMinHeightField.getInt(measurable), childMaxHeightField.getInt(measurable))
+        assertTrue(childMaxHeightField.getInt(measurable) > 0)
+        assertTrue(placeXField.getInt(bottomRes) > 0)
+        assertTrue(heightField.getInt(bottomRes) > childMaxHeightField.getInt(measurable))
+
+        // 6. 紧高度约束（maxH == 1px / 20px < bottomDp）：固定高度底栏仍必须至少留出 1px 内容区，绝不压成 0px。
+        invokeMeasure.invoke(
+            bottomBlock, scope, measurable,
+            boxConstraints.invoke(null, packConstraints.invoke(null, 0, 1200, 0, 20) as Long)
+        )
+        assertTrue("Tight bounded height must still preserve >= 1px inner height", childMaxHeightField.getInt(measurable) >= 1)
+        invokeMeasure.invoke(
+            bottomBlock, scope, measurable,
+            boxConstraints.invoke(null, packConstraints.invoke(null, 0, 1200, 0, 1) as Long)
+        )
+        assertEquals(1, childMaxHeightField.getInt(measurable))
+
+        // 7. 无界宽度（hasBoundedW == false）与 updateTabs 在动态布局下宽度变化时不误清 modifiers 缓存。
+        val unboundedRes = invokeMeasure.invoke(
+            layoutBlock, scope, measurable,
+            boxConstraints.invoke(null, packConstraints.invoke(null, 0, Int.MAX_VALUE, 0, 108) as Long)
+        )
+        assertTrue(widthField.getInt(unboundedRes) > 0)
+        bottomPainter.updateTabs(4) // 宽度变化（1080 -> 3840）、tabCount 不变：动态布局下必须保留修饰器身份。
+        assertSame("Dynamic dock layout must retain BOTTOM_OUTER modifier identity across width updates",
+            bottomMod, bottomPainter.modifier(bottomOrig, HostChromeLayer.BOTTOM_OUTER))
+        assertTrue("Unexpected errors: $errors", errors.isEmpty())
+
+        // 8. 延迟 Placement 抛异常（且为 InvocationTargetException 语义）时必须在代理内隔离并触发 failure，绝不向宿主逃逸。
+        val psCls = loader.loadClass("androidx.compose.ui.layout.Placeable\$PlacementScope")
+        val ps = psCls.getDeclaredConstructor().newInstance()
+        psCls.getDeclaredField("throwOnPlace").apply { isAccessible = true }.setBoolean(ps, true)
+        val deferPlacementField = scope.javaClass.getDeclaredField("deferPlacement").apply { isAccessible = true }
+        val deferred = mutableListOf<Function1<Any?, Any?>>()
+        deferPlacementField.set(scope, deferred)
+        val deferredResult = invokeMeasure.invoke(
+            bottomBlock, scope, measurable,
+            boxConstraints.invoke(null, packConstraints.invoke(null, 0, 1200, 0, Int.MAX_VALUE) as Long)
+        )
+        assertNotNull(deferredResult)
+        try {
+            deferred.single().invoke(ps).let { }
+        } finally {
+            deferPlacementField.set(scope, null)
+        }
+        assertEquals("Placement failure must be reported cleanly to painter.failure without crashing host", 1, errors.size)
+        val failedField = HostComposeChromePainter::class.java.getDeclaredField("failed").apply { isAccessible = true }
+        assertTrue(failedField.getBoolean(bottomPainter))
+    }
+
+    @Test
+    fun `fallback observer attaches before build and recovers stale PaddingKt layout without deadlock`() {
+        val loader = twoPhaseComposeHostLoader(requireNotNull(javaClass.classLoader))
+        val errors = mutableListOf<Throwable>()
+        val api = requireNotNull(HostComposeChromeApi.resolve(loader) { errors += it })
+        assertFalse(api.hasDynamicLayout)
+
+        var attached = true
+        var viewW = 3840 // 未 layout 前的过时平板宽度
+        var postWakeCount = 0
+        val res = newFakeResources(density = 3f, widthPixels = 1140)
+        val view = object : View(null) {
+            override fun getResources(): Resources = res
+            override fun isAttachedToWindow(): Boolean = attached
+            override fun hasWindowFocus(): Boolean = false
+            override fun getRootWindowInsets(): WindowInsets? = null
+            override fun getLayoutDirection(): Int = LAYOUT_DIRECTION_LTR
+            override fun getViewTreeObserver(): android.view.ViewTreeObserver? = null
+            override fun postOnAnimation(action: Runnable?) { postWakeCount++ }
+        }
+        val activeListeners = mutableListOf<android.view.ViewTreeObserver.OnGlobalLayoutListener?>()
+        val ensureFn = HostComposeChromePainter::class.java.getDeclaredMethod("ensureRuntimeObservers", View::class.java).apply {
+            isAccessible = true
+        }
+        val refreshFn = HostComposeChromePainter::class.java.getDeclaredMethod("refreshDockLayout").apply {
+            isAccessible = true
+        }
+        val releaseFn = HostComposeChromePainter::class.java.getDeclaredMethod("release", Boolean::class.javaPrimitiveType).apply {
+            isAccessible = true
+        }
+        val painter = seedPainter(view, "top", api, bottom = null, onError = { errors += it })
+        HostComposeChromePainter::class.java.getDeclaredField("viewWidth").apply { isAccessible = true }
+            .set(painter, { _: View -> viewW })
+        HostComposeChromePainter::class.java.getDeclaredField("layoutObserverFactory").apply { isAccessible = true }
+            .set(painter, { _: View, listener: android.view.ViewTreeObserver.OnGlobalLayoutListener ->
+                activeListeners += listener
+                AutoCloseable { activeListeners -= listener }
+            })
+        ensureFn.invoke(painter, view)
+
+        val layoutLeaseField = HostComposeChromePainter::class.java.getDeclaredField("layoutLease").apply { isAccessible = true }
+        assertNotNull("ensureRuntimeObservers must register global layout lease before build()", layoutLeaseField.get(painter))
+        assertEquals(1, activeListeners.size)
+
+        // 模拟回退分支首帧按过时 3840px 读取 dockLayout（仍被夹紧保留 >0 内容，不会 0px 卡死），随后 View.layout 变为 1140px。
+        val phaseModCtor = loader.loadClass("renamed.compose.PhaseModifier").getDeclaredConstructor(List::class.java)
+        val orig = phaseModCtor.newInstance(listOf("second-row-fillMaxWidth"))
+        val firstDock = painter.layout()
+        assertNotNull(firstDock)
+        assertTrue("Even stale fallback margin must keep >0 inner width", firstDock!!.marginDp * 2f < 3840f / 3f)
+        painter.modifier(orig, HostChromeLayer.SURFACE)
+
+        viewW = 1140 // View.layout 落地为平行视界半屏 380dp
+        refreshFn.invoke(painter)
+
+        val dockLayoutField = HostComposeChromePainter::class.java.getDeclaredField("dockLayout").apply { isAccessible = true }
+        val dirtyField = HostComposeChromePainter::class.java.getDeclaredField("compositionDirty").apply { isAccessible = true }
+        assertNull("Global layout refresh must clear stale dockLayout once View settles to 380dp", dockLayoutField.get(painter))
+        assertTrue("Refreshing fallback dock layout must mark compositionDirty", dirtyField.getBoolean(painter))
+        assertTrue("Refreshing fallback dock layout must wake frame to trigger recomposition", postWakeCount > 0)
+
+        attached = false
+        releaseFn.invoke(painter, true)
+        assertNull("Dispose must release layoutLease cleanly", layoutLeaseField.get(painter))
+        assertTrue("Dispose must remove registered global layout listener", activeListeners.isEmpty())
+
+        // 校验 dispose 后重置 hasMeasuredWidth/dockInsetsSeen，且 failed == true 后再次 ensureRuntimeObservers 不复活监听。
+        val insetsSeenField = HostComposeChromePainter::class.java.getDeclaredField("dockInsetsSeen").apply { isAccessible = true }
+        val hasMeasuredField = HostComposeChromePainter::class.java.getDeclaredField("hasMeasuredWidth").apply { isAccessible = true }
+        assertFalse(insetsSeenField.getBoolean(painter))
+        assertFalse(hasMeasuredField.getBoolean(painter))
+        HostComposeChromePainter::class.java.getDeclaredField("failed").apply { isAccessible = true }.setBoolean(painter, true)
+        ensureFn.invoke(painter, view)
+        assertNull("Failed painter must never resurrect layoutLease on re-attach", layoutLeaseField.get(painter))
+        assertTrue(activeListeners.isEmpty())
+        assertTrue("Unexpected errors: $errors", errors.isEmpty())
+    }
 }
 
-private fun twoPhaseComposeHostLoader(baseLoader: ClassLoader): ClassLoader {
+private fun twoPhaseComposeHostLoader(
+    baseLoader: ClassLoader,
+    extraTemplates: Map<String, Class<*>> = emptyMap()
+): ClassLoader {
     val templates = linkedMapOf<String, Class<*>>(
         "androidx.compose.ui.Modifier" to TplPhaseModifier::class.java,
         "androidx.compose.ui.Modifier\$Companion" to TplPhaseModifier.Companion::class.java,
@@ -966,7 +1183,7 @@ private fun twoPhaseComposeHostLoader(baseLoader: ClassLoader): ClassLoader {
         "tv.danmaku.bili.khome.widget.topbar.CustomScrollableTabRowKt" to TplPhaseCustomScrollableTabRowKt::class.java,
         "tv.danmaku.bili.khome.widget.bottomtab.HomeBottomTabContainerKt" to TplPhaseHomeBottomTabContainerKt::class.java,
         "tv.danmaku.bili.khome.widget.bottomtab.HomeBottomTabItemViewKt" to TplPhaseHomeBottomTabItemViewKt::class.java
-    )
+    ).apply { putAll(extraTemplates) }
     val replacements = templates.entries.associate { (targetName, srcCls) ->
         srcCls.name.replace('.', '/') to targetName.replace('.', '/')
     }
@@ -977,6 +1194,21 @@ private fun twoPhaseComposeHostLoader(baseLoader: ClassLoader): ClassLoader {
         hiddenNames = setOf("androidx.compose.ui.node.LayoutNode")
     )
 }
+
+private fun dynamicTwoPhaseComposeHostLoader(baseLoader: ClassLoader): ClassLoader = twoPhaseComposeHostLoader(
+    baseLoader,
+    mapOf(
+        "androidx.compose.ui.layout.LayoutModifierKt" to TplPhaseLayoutModifierKt::class.java,
+        "androidx.compose.ui.layout.MeasureScope" to TplPhaseMeasureScope::class.java,
+        "androidx.compose.ui.layout.Measurable" to TplPhaseMeasurable::class.java,
+        "androidx.compose.ui.layout.Placeable" to TplPhasePlaceable::class.java,
+        "androidx.compose.ui.layout.Placeable\$PlacementScope" to TplPhasePlacementScope::class.java,
+        "androidx.compose.ui.layout.MeasureResult" to TplPhaseMeasureResult::class.java,
+        "androidx.compose.ui.unit.Constraints" to TplPhaseConstraints::class.java,
+        "androidx.compose.ui.unit.Constraints\$Companion" to TplPhaseConstraints.Companion::class.java,
+        "androidx.compose.ui.unit.ConstraintsKt" to TplPhaseConstraintsKt::class.java
+    )
+)
 
 internal interface TplPhaseModifier {
     fun foldIn(initial: Any?, operation: Function2<Any?, Any?, Any?>): Any?
@@ -1085,7 +1317,7 @@ internal interface TplPhaseIntState { fun getIntValue(): Int }
 internal interface TplPhaseMutableIntState : TplPhaseIntState { fun setIntValue(v: Int) }
 internal class TplPhaseMutableIntStateImpl(private var v: Int) : TplPhaseMutableIntState {
     override fun getIntValue(): Int = v
-    override fun setIntValue(value: Int) { v = value }
+    override fun setIntValue(v: Int) { this.v = v }
 }
 internal object TplPhaseSnapshotIntStateKt {
     @JvmStatic fun mutableIntStateOf(init: Int): TplPhaseMutableIntState = TplPhaseMutableIntStateImpl(init)
@@ -1205,4 +1437,91 @@ internal object TplPhaseHomeBottomTabItemViewKt {
         idx: Int, model: TplPhaseBottomItemModel, style: TplPhaseItemStyle, mod: TplPhaseModifier,
         selected: Boolean, badge: Function3<Any?, Any?, Any?, Any?>, c: TplPhaseComposer, changed: Int
     ) = Unit
+}
+
+internal object TplPhaseLayoutModifierKt {
+    @JvmStatic fun layout(mod: TplPhaseModifier, measure: Function3<Any?, Any?, Any?, Any?>): TplPhaseModifier =
+        mod.then(TplPhaseWrappedModifier(listOf("layout"), listOf(measure)))
+}
+
+internal class TplPhaseConstraints(private val value: Long) {
+    fun `unbox-impl`(): Long = value
+
+    companion object {
+        @JvmStatic fun `box-impl`(v: Long): TplPhaseConstraints = TplPhaseConstraints(v)
+        @JvmStatic fun `getMinWidth-impl`(v: Long): Int = ((v ushr 48) and 0xFFFFL).toInt()
+        @JvmStatic fun `getMaxWidth-impl`(v: Long): Int = ((v ushr 32) and 0xFFFFL).toInt().let { if (it == 0xFFFF) Int.MAX_VALUE else it }
+        @JvmStatic fun `getHasBoundedWidth-impl`(v: Long): Boolean = ((v ushr 32) and 0xFFFFL).toInt() != 0xFFFF
+        @JvmStatic fun `getMinHeight-impl`(v: Long): Int = ((v ushr 16) and 0xFFFFL).toInt()
+        @JvmStatic fun `getMaxHeight-impl`(v: Long): Int = (v and 0xFFFFL).toInt().let { if (it == 0xFFFF) Int.MAX_VALUE else it }
+        @JvmStatic fun `getHasBoundedHeight-impl`(v: Long): Boolean = (v and 0xFFFFL).toInt() != 0xFFFF
+    }
+}
+
+internal object TplPhaseConstraintsKt {
+    @JvmStatic fun Constraints(minW: Int, maxW: Int, minH: Int, maxH: Int): Long {
+        val ew = if (maxW == Int.MAX_VALUE) 0xFFFFL else maxW.toLong()
+        val eh = if (maxH == Int.MAX_VALUE) 0xFFFFL else maxH.toLong()
+        return ((minW.toLong() and 0xFFFFL) shl 48) or
+            ((ew and 0xFFFFL) shl 32) or
+            ((minH.toLong() and 0xFFFFL) shl 16) or
+            (eh and 0xFFFFL)
+    }
+}
+
+internal class TplPhasePlaceable(
+    private val w: Int,
+    private val h: Int
+) {
+    fun getWidth(): Int = w
+    fun getHeight(): Int = h
+}
+
+internal class TplPhaseMeasurable {
+    @JvmField var lastMinWidth: Int = -1
+    @JvmField var lastMaxWidth: Int = -1
+    @JvmField var lastMinHeight: Int = -1
+    @JvmField var lastMaxHeight: Int = -1
+
+    fun `measure-BRTryo0`(packed: Long): TplPhasePlaceable {
+        lastMinWidth = TplPhaseConstraints.`getMinWidth-impl`(packed)
+        lastMaxWidth = TplPhaseConstraints.`getMaxWidth-impl`(packed)
+        lastMinHeight = TplPhaseConstraints.`getMinHeight-impl`(packed)
+        lastMaxHeight = TplPhaseConstraints.`getMaxHeight-impl`(packed)
+        val cw = if (lastMaxWidth == Int.MAX_VALUE) 1080 else lastMaxWidth
+        val ch = if (lastMaxHeight == Int.MAX_VALUE) 144 else lastMaxHeight
+        return TplPhasePlaceable(cw, ch)
+    }
+}
+
+internal class TplPhasePlacementScope {
+    @JvmField var placedX: Int = 0
+    @JvmField var placedY: Int = 0
+    @JvmField var throwOnPlace: Boolean = false
+    fun placeRelative(placeable: TplPhasePlaceable, x: Int, y: Int, zIndex: Float) {
+        if (throwOnPlace) error("simulated placement failure")
+        placedX = x
+        placedY = y
+    }
+}
+
+internal class TplPhaseMeasureResult(
+    @JvmField val outerWidth: Int,
+    @JvmField val outerHeight: Int,
+    @JvmField val placedX: Int,
+    @JvmField val placedY: Int
+)
+
+internal class TplPhaseMeasureScope {
+    @JvmField var deferPlacement: MutableList<Function1<Any?, Any?>>? = null
+    fun layout(width: Int, height: Int, alignmentLines: Map<*, *>, placement: Function1<Any?, Any?>): TplPhaseMeasureResult {
+        val deferred = deferPlacement
+        if (deferred != null) {
+            deferred += placement
+            return TplPhaseMeasureResult(width, height, 0, 0)
+        }
+        val ps = TplPhasePlacementScope()
+        placement.invoke(ps).let { }
+        return TplPhaseMeasureResult(width, height, ps.placedX, ps.placedY)
+    }
 }

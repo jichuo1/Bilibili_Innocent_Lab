@@ -19,9 +19,12 @@ internal class HostComposeChromeApi private constructor(
     val backdropLeaves: List<BackdropLeaf>, val backdropImagesReady: Boolean,
     private val behind: Method, private val withContent: Method, private val drawContent: Method, val rowPolicy: Method?, private val height: Method, private val padding: Method, private val f1: Class<*>, private val f2: Class<*>, private val unit: Any,
     private val size: Method, private val context: Method, private val canvas: Method, private val native: Method,
-    private val position: HostComposeCardPositionAccess
+    private val position: HostComposeCardPositionAccess,
+    private val dynamicLayout: HostComposeDynamicDockLayout?
 ) {
     internal data class BackdropLeaf(val method: Method, val modifierIndex: Int)
+
+    val hasDynamicLayout: Boolean get() = dynamicLayout != null
 
     /** Match the host's own fillMaxSize element, never a guessed R8 class or an image URL. */
     fun fillsBackdrop(original: Any): Boolean {
@@ -40,10 +43,14 @@ internal class HostComposeChromeApi private constructor(
             }
         }
         // Replace only the scoped root's opaque fill. All layout, clip, click and pointer elements survive.
-        val base = (if (layer == HostChromeLayer.BOTTOM_ROW) null else painter.layout())?.let { dock ->
-            val padded = padding.invoke(null, empty, dock.marginDp, 0f, dock.marginDp, dock.bottomDp)!!
-            then.invoke(dock.heightDp?.let { height.invoke(null, padded, it) } ?: padded, original)!!
-        } ?: original
+        val base = when {
+            layer == HostChromeLayer.BOTTOM_ROW || !painter.glass -> original
+            dynamicLayout != null -> dynamicLayout.wrap(original, painter)
+            else -> painter.layout()?.let { dock ->
+                val padded = padding.invoke(null, empty, dock.marginDp, 0f, dock.marginDp, dock.bottomDp)!!
+                then.invoke(dock.heightDp?.let { height.invoke(null, padded, it) } ?: padded, original)!!
+            } ?: original
+        }
         if (layer == HostChromeLayer.BOTTOM_OUTER) {
             if (!painter.glass) return base
             val clipped = function(f1, "HostChromeOuterClip") { args ->
@@ -179,8 +186,10 @@ internal class HostComposeChromeApi private constructor(
                 probeShape
             )
             val f2 = type("kotlin.jvm.functions.Function2")
+            val f3 = Lookup.classOrNull(loader, "kotlin.jvm.functions.Function3")
             val composer = type("androidx.compose.runtime.Composer")
             val obj = Any::class.java
+            val thenMethod = exact(modifier, "then", modifier, modifier)
             val sizeKt = type("androidx.compose.foundation.layout.SizeKt")
             val sizeKtMethods = Lookup.declaredMethods(sizeKt, makeAccessible = true)
             val wholeArea = sizeKtMethods.singleOrNull {
@@ -199,6 +208,7 @@ internal class HostComposeChromeApi private constructor(
             val drawScope = type("androidx.compose.ui.graphics.drawscope.DrawScope")
             val drawContext = type("androidx.compose.ui.graphics.drawscope.DrawContext")
             val hostCanvas = type("androidx.compose.ui.graphics.Canvas")
+            val unit = requireNotNull(Lookup.fieldOrNull(type("kotlin.Unit"), "INSTANCE")).get(null)!!
             val image = Lookup.classOrNull(loader, "kntr.base.imageloader.BiliImageKt")
             val imageRequest = Lookup.classOrNull(loader, "kntr.base.imageloader.ImmutableImageRequest")
             val imageLeaf = image?.let {
@@ -220,9 +230,10 @@ internal class HostComposeChromeApi private constructor(
                     Int::class.javaPrimitiveType!!
                 )
             }.getOrNull()
+            val dynamicLayout = f3?.let { HostComposeDynamicDockLayout.resolve(loader, modifier, empty, thenMethod, f1, it, unit, onError) }
             HostComposeChromeApi(modifier, compositionUpdater.updater, compositionUpdater.setter, applyModifier, exact(node, "getModifier", modifier),
                 empty,
-                exact(modifier, "foldIn", obj, obj, f2), exact(modifier, "then", modifier, modifier), fill, wholeArea,
+                exact(modifier, "foldIn", obj, obj, f2), thenMethod, fill, wholeArea,
                 listOf("BoxKt" to "Box", "SpacerKt" to "Spacer").mapNotNull { (owner, name) ->
                     runCatching { exact(type("androidx.compose.foundation.layout.$owner"), name, Void.TYPE,
                         modifier, composer, Int::class.javaPrimitiveType!!).also { check(Modifier.isStatic(it.modifiers)) } }
@@ -235,11 +246,12 @@ internal class HostComposeChromeApi private constructor(
                 exact(sizeKt, "height", modifier, modifier, Float::class.javaPrimitiveType!!),
                 exact(type("androidx.compose.foundation.layout.PaddingKt"), "padding", modifier, modifier,
                     Float::class.javaPrimitiveType!!, Float::class.javaPrimitiveType!!, Float::class.javaPrimitiveType!!, Float::class.javaPrimitiveType!!), f1, f2,
-                requireNotNull(Lookup.fieldOrNull(type("kotlin.Unit"), "INSTANCE")).get(null)!!,
+                unit,
                 exact(drawScope, "getSize", Long::class.javaPrimitiveType!!),
                 exact(drawScope, "getDrawContext", drawContext), exact(drawContext, "getCanvas", hostCanvas),
                 exact(type("androidx.compose.ui.graphics.AndroidCanvas_androidKt"), "getNativeCanvas", Canvas::class.java, hostCanvas),
-                requireNotNull(HostComposeCardPositionAccess.resolve(loader)))
+                requireNotNull(HostComposeCardPositionAccess.resolve(loader)),
+                dynamicLayout)
         }.onFailure { runCatching { onError(it) } }.getOrNull()
     }
 }

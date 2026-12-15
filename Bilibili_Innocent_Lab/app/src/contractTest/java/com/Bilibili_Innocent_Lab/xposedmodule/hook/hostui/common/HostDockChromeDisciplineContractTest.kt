@@ -152,6 +152,46 @@ class HostDockChromeDisciplineContractTest {
         val focusBody = painter.after("private val windowFocusChanged =").before("init {")
         assertTrue("Regaining focus must re-arm backdrop discovery", focusBody.contains("requestBackdropRefresh()"))
         assertTrue("Regaining focus must notify content refresh after background graphics release", focusBody.contains("session?.notifyContentChanged()"))
+
+        // 平行视界/分屏热切换防 0px 死锁与异常安全契约：
+        // 1. ensureRuntimeObservers 在 failed 后拒重挂并先去重再注册 layoutChanged，release(dispose=true) 清理 lease；
+        // 2. HostComposeDynamicDockLayout 保留 >=1px 内容高度、使用 nativeCall 解包且在 placement 内吞掉模块故障；
+        // 3. updateTabs 在动态布局路径下禁止因宽度变化清空全部 modifier 缓存；
+        // 4. HostDockClearanceReader 在 pre-layout 未同步时拒绝用过时 width/height 虚扣保留区。
+        val attachBody = painter.after("override fun onViewAttachedToWindow(").before("override fun onViewDetachedFromWindow(")
+        val observersBody = painter.after("private fun ensureRuntimeObservers(").before("private fun releaseRuntimeObservers()")
+        val releaseObserversBody = painter.after("private fun releaseRuntimeObservers()").before("private fun onPressureNotification(")
+        val updateTabsBody = painter.after("fun updateTabs(").before("fun layout():")
+        val dockLayoutBody = painter.after("private fun computeDockLayout(").before("private fun refreshDockLayout()")
+        assertTrue("onViewAttachedToWindow must short-circuit when failed and reset dockInsetsSeen on re-attach",
+            attachBody.contains("if (failed) return@guarded") && attachBody.contains("dockInsetsSeen = false"))
+        assertTrue("ensureRuntimeObservers must guard failed and deduplicate TreeObserver global layout listeners",
+            observersBody.contains("if (failed) return") &&
+                observersBody.contains("removeOnGlobalLayoutListener(layoutChanged)") &&
+                observersBody.contains("addOnGlobalLayoutListener(layoutChanged)"))
+        assertTrue("releaseRuntimeObservers must close global layout lease on dispose", releaseObserversBody.contains("oldLayout?.close()"))
+        assertTrue("updateTabs must return before clearing modifiers on width change when hasDynamicLayout is active",
+            updateTabsBody.indexOf("if (api.hasDynamicLayout)") in 0 until updateTabsBody.indexOf("modifiers.values.forEach { it.clear() }"))
+        assertTrue("computeDockLayout must latch dockInsetsSeen only when View layout is synced and clamp margin for >=1px width",
+            dockLayoutBody.contains("layoutSynced") && dockLayoutBody.contains("1f / density") && dockLayoutBody.contains("coerceIn(0f, maxSafeMarginDp)"))
+
+        val apiSrc = SourceContract.read("hook/hostui/chrome/HostComposeChromeApi.kt")
+        assertTrue("HostComposeChromeApi.decorate must prefer measure-time dynamicLayout over static padding",
+            apiSrc.after("fun decorate(").before("if (layer == HostChromeLayer.BOTTOM_OUTER)").contains("dynamicLayout != null -> dynamicLayout.wrap"))
+
+        val dynamicSrc = SourceContract.read("hook/hostui/chrome/HostComposeDynamicDockLayout.kt")
+        val planBody = dynamicSrc.after("private fun plan(").before("companion object")
+        val placementBody = dynamicSrc.after("private fun safePlacement(").before("private fun safeScopeLayout(")
+        assertTrue("Dynamic dock layout must clamp both bounded height and bottom margin to retain >=1px content",
+            planBody.contains("(maxH - 1).coerceAtLeast(0)") && planBody.contains("coerceAtLeast(minContentH)"))
+        assertTrue("Dynamic dock placement must isolate module exceptions inside runCatching + nativeCall",
+            placementBody.contains("runCatching") && placementBody.contains("nativeCall") && placementBody.contains("painter.failure"))
+        assertTrue("Dynamic dock layout must unwrap InvocationTargetException on reflection calls",
+            dynamicSrc.contains("catch (failure: InvocationTargetException)") && dynamicSrc.contains("throw failure.targetException"))
+
+        val clearanceSrc = SourceContract.read("hook/hostui/common/HostDockClearance.kt")
+        assertTrue("HostDockClearanceReader must skip pre-layout origin/reserved deductions when layout is not synced",
+            clearanceSrc.contains("isLayoutSynced(container, expectedWidthPx)"))
     }
 
     @Test

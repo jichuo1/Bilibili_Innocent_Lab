@@ -43,19 +43,22 @@ internal object HostDockClearanceReader {
      * [container] 是底栏布局所在的容器（View 底栏的父布局、Compose 底栏的 ComposeView）。
      * [liftDp] 给出胶囊最终离容器底部的距离，圆角侵入量按胶囊下沿的高度取样。
      */
-    fun read(container: View, liftDp: (HostDockClearance) -> Float): HostDockClearance =
-        HostThreadGuard.call("host.dock.clearance", HostDockClearance()) { measure(container, liftDp) }
+    fun read(container: View, liftDp: (HostDockClearance) -> Float, expectedWidthPx: Int? = null): HostDockClearance =
+        HostThreadGuard.call("host.dock.clearance", HostDockClearance()) { measure(container, liftDp, expectedWidthPx) }
 
     /**
      * 顶栏用：刘海与侧边导航栏在 [container] 左右的侵入量（dp，取两侧较大者），扣除容器已让出的空间。
      * 顶栏胶囊在状态栏之下，顶部圆角在该高度几乎不侵入，不计。
      */
-    fun sideDp(container: View): Float = HostThreadGuard.call("host.dock.side", 0f) {
+    fun sideDp(container: View, expectedWidthPx: Int? = null): Float = HostThreadGuard.call("host.dock.side", 0f) {
         val insets = ViewCompat.getRootWindowInsets(container) ?: return@call 0f
         val density = container.resources.displayMetrics.density
-        if (density <= 0f) return@call 0f
-        layoutOrigin(container, origin)
+        if (!density.isFinite() || density <= 0f) return@call 0f
         readSides(insets, sides)
+        if (!isLayoutSynced(container, expectedWidthPx)) {
+            return@call max(sides[0], sides[1]) / density
+        }
+        layoutOrigin(container, origin)
         val side = max(sides[0] - reservedLeft(container), sides[1] - reservedRight(container)).coerceAtLeast(0)
         side / density
     }
@@ -79,20 +82,30 @@ internal object HostDockClearanceReader {
         return value * 31 + root.height
     }
 
-    private fun measure(container: View, liftDp: (HostDockClearance) -> Float): HostDockClearance {
+    private fun measure(container: View, liftDp: (HostDockClearance) -> Float, expectedWidthPx: Int?): HostDockClearance {
         val insets = ViewCompat.getRootWindowInsets(container) ?: return HostDockClearance()
         val density = container.resources.displayMetrics.density
-        if (density <= 0f) return HostDockClearance()
+        if (!density.isFinite() || density <= 0f) return HostDockClearance()
+        readSides(insets, sides)
+        val navDp = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom / density
+        val tapDp = insets.getInsets(WindowInsetsCompat.Type.tappableElement()).bottom / density
+        if (!isLayoutSynced(container, expectedWidthPx)) {
+            // onMeasure 期尚未完成 layout 时，origin/height/rootView.width 仍为 0 或旧尺寸，不能误扣。
+            return HostDockClearance(
+                reservedBelowDp = 0f,
+                navigationDp = navDp,
+                tappableDp = tapDp,
+                sideLeftDp = sides[0] / density,
+                sideRightDp = sides[1] / density
+            )
+        }
         layoutOrigin(container, origin)
         val originX = origin[0]
         val originY = origin[1]
         // 容器自身的底部内边距同样把底栏抬离窗口底边（宿主用 padding 让导航栏时）。
         val containerBottom = originY + container.height - container.paddingBottom
         val reserved = (container.rootView.height - containerBottom).coerceAtLeast(0)
-        val vertical = HostDockClearance(reserved / density,
-            insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom / density,
-            insets.getInsets(WindowInsetsCompat.Type.tappableElement()).bottom / density)
-        readSides(insets, sides)
+        val vertical = HostDockClearance(reserved / density, navDp, tapDp)
         if (AndroidVersion.isAtLeast(AndroidVersion.S)) {
             HostDockCornerApi31.bottomIntrusion(container, containerBottom - liftDp(vertical) * density, sides)
         }
@@ -101,6 +114,13 @@ internal object HostDockClearanceReader {
             sideRightDp = (sides[1] - reservedRight(container, originX)).coerceAtLeast(0) / density
         )
     }
+
+    private fun isLayoutSynced(container: View, expectedWidthPx: Int?): Boolean =
+        container.width > 0 &&
+            container.height > 0 &&
+            container.rootView.width > 0 &&
+            container.rootView.height > 0 &&
+            (expectedWidthPx == null || expectedWidthPx == container.width)
 
     /** 刘海与侧边导航栏（横屏三键导航）的左右侵入量，像素。 */
     private fun readSides(insets: WindowInsetsCompat, out: IntArray) {

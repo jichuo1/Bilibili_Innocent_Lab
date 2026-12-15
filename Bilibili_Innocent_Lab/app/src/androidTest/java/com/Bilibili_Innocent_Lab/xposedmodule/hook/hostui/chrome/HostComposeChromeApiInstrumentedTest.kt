@@ -42,5 +42,11 @@ class HostComposeChromeApiInstrumentedTest {
         assertFalse("Xposed cannot hook the abstract ComposeUiNode interface method", Modifier.isAbstract(method.modifiers))
         assertFalse(method.declaringClass.isInterface)
         assertTrue(uiNode.isAssignableFrom(method.declaringClass))
+        val layoutModifierClass = runCatching {
+            Class.forName("androidx.compose.ui.layout.LayoutModifierKt", false, loader)
+        }.getOrNull()
+        if (layoutModifierClass != null) {
+            assertTrue("Installed host with LayoutModifierKt must expose measure-time DynamicDockLayout ABI", resolved.hasDynamicLayout)
+        }
     }
 }
