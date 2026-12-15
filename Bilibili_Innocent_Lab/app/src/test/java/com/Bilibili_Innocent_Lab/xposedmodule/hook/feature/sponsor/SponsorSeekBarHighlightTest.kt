@@ -239,6 +239,14 @@ class SponsorSeekBarHighlightTest {
         assertTrue(portrait.maxSegments < landscape.maxSegments)
         assertEquals(3, portrait.maxSegments)
         assertEquals(SponsorSeekBarLayoutPolicy.MAX_INTERACTIVE_SEGMENTS, landscape.maxSegments)
+        // 极简视觉尺寸控制在 16~18dp 级别，透明触摸热区水平外扩严格不与相邻标重叠
+        assertEquals(16f * density, portrait.chipWidthPx, 0.01f)
+        assertEquals(13f * density, portrait.chipHeightPx, 0.01f)
+        assertEquals(18f * density, landscape.chipWidthPx, 0.01f)
+        assertEquals(14f * density, landscape.chipHeightPx, 0.01f)
+        assertTrue(portrait.touchPadHorizontalPx * 2f < portrait.minGapPx)
+        assertTrue(landscape.touchPadHorizontalPx * 2f < landscape.minGapPx)
+        assertTrue(landscape.touchPadOuterPx > landscape.touchPadInnerPx)
 
         // 2. 拖动中、锁屏禁用态、常驻极细底边进度条不浮出起止胶囊，普通交互进度条正常显示
         assertTrue(

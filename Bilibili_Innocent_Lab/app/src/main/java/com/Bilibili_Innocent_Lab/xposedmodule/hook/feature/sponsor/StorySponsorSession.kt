@@ -96,6 +96,8 @@ internal class StorySponsorSession(
 
     fun undo() { live?.controller?.undo() }
 
+    fun dismissHint() { live?.controller?.dismissHint() }
+
     fun jumpToMarker(range: SponsorPlaybackPolicy.Range, isStart: Boolean, targetMs: Long) {
         live?.controller?.jumpToMarker(range, isStart, targetMs)
     }

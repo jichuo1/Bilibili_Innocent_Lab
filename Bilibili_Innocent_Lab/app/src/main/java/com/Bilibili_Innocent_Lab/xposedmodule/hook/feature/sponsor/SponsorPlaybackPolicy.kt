@@ -27,13 +27,17 @@ internal class SponsorPlaybackPolicy(private val automatic: Boolean, private val
     /** 区间编号 → 首次被封锁的原因；只用于诊断，判定仍只看是否在表里。 */
     private val blocked = hashMapOf<String, String>()
     private var undo: Undo? = null
+    /** 用户手动点叉关闭「跳过商单」提示的区间；离开该区间或主动 seek 后自动解除。 */
+    private var dismissedSkipRange: Range? = null
     var pending: Request? = null
         private set
     val currentRanges: List<Range> get() = ranges
     val currentDurationMs: Long get() = duration
     val currentRange: Range? get() = ranges.firstOrNull { position >= it.startMs && position < it.endMs }
+    val canShowSkipHint: Boolean get() = currentRange?.let { it != dismissedSkipRange } == true
 
     fun load(items: List<SponsorSegment>) {
+        dismissedSkipRange = null
         segments = items.take(512).sortedBy { it.startMs }
         rebuild()
     }
@@ -41,6 +45,9 @@ internal class SponsorPlaybackPolicy(private val automatic: Boolean, private val
     fun progress(positionMs: Long, durationMs: Long, nowMs: Long) {
         position = positionMs
         if (duration != durationMs) { duration = durationMs; rebuild() }
+        if (dismissedSkipRange != null && currentRange != dismissedSkipRange) {
+            dismissedSkipRange = null
+        }
         expire(nowMs)
     }
 
@@ -48,6 +55,7 @@ internal class SponsorPlaybackPolicy(private val automatic: Boolean, private val
         expire(nowMs)
         val range = currentRange ?: return null
         if (denial(playing, manual, range) != null) return null
+        dismissedSkipRange = null
         return Request(++sequence, position, range.endMs, range, false, nowMs + 4_000).also { pending = it; undo = null }
     }
 
@@ -102,8 +110,23 @@ internal class SponsorPlaybackPolicy(private val automatic: Boolean, private val
         if (!canUndo(nowMs)) return null
         val previous = undo!!.request
         undo = null
+        dismissedSkipRange = null
         block(previous.range.ids, "undo")
         return Request(++sequence, position, previous.originMs, previous.range, true, nowMs + 4_000, RequestKind.UNDO).also { pending = it }
+    }
+
+    /** 用户主动关闭当前提示条：撤销态直接结束本次撤销窗口；跳过态在离开当前商单段前不再复现。 */
+    fun dismissHint(undoHint: Boolean, nowMs: Long): Boolean {
+        expire(nowMs)
+        if (undoHint) {
+            if (!canUndo(nowMs)) return false
+            undo = null
+            return true
+        }
+        val range = currentRange ?: return false
+        if (dismissedSkipRange == range) return false
+        dismissedSkipRange = range
+        return true
     }
 
     /**
@@ -118,6 +141,7 @@ internal class SponsorPlaybackPolicy(private val automatic: Boolean, private val
         pending?.let { if (it.range != range) block(it.range.ids, "interrupted") }
         pending = null
         undo = null
+        dismissedSkipRange = null
         seeking = false
         autoSuspended = false
         block(range.ids, if (isStart) "marker-start" else "marker-end")
@@ -131,6 +155,7 @@ internal class SponsorPlaybackPolicy(private val automatic: Boolean, private val
         pending?.let { block(it.range.ids, "interrupted") }
         pending = null
         undo = null
+        dismissedSkipRange = null
         seeking = true
         seekDeadline = nowMs + 4_000
     }
@@ -169,6 +194,7 @@ internal class SponsorPlaybackPolicy(private val automatic: Boolean, private val
             } else merged += Range(segment.startMs, segment.endMs, setOf(segment.uuid))
         }
         ranges = merged
+        if (dismissedSkipRange != null && dismissedSkipRange !in ranges) dismissedSkipRange = null
         userTarget?.let { target -> ranges.firstOrNull { target >= it.startMs && target < it.endMs }?.let { block(it.ids, "external-seek") } }
         if (pending?.let { it.targetMs !in 0..duration || it.range !in ranges } == true) pending?.let { fail(it.serial) }
     }

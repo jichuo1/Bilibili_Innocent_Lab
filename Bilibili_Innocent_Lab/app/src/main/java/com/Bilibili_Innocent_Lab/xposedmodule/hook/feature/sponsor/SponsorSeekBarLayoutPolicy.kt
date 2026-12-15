@@ -41,11 +41,22 @@ internal object SponsorSeekBarLayoutPolicy {
     )
 
     data class MarkerMetrics(
+        /** 极简起止标视觉宽度（不含四周透明扩展触摸热区）。 */
         val chipWidthPx: Float,
+        /** 极简起止标视觉高度（含指向针，不含四周透明扩展触摸热区）。 */
         val chipHeightPx: Float,
+        /** 相邻视觉标记的最小水平间距。 */
         val minGapPx: Float,
+        /** 视觉标记（指向针尖端）与进度条轨道的垂直间距。 */
         val gapToTrackPx: Float,
-        val textSizeDp: Float,
+        /** 底部/顶部微小指向针高度。 */
+        val pointerHeightPx: Float,
+        /** 左右单侧透明触摸热区外扩（小于 minGapPx/2，确保邻近标记热区互不重叠）。 */
+        val touchPadHorizontalPx: Float,
+        /** 远离进度条一侧的透明触摸热区外扩（提升手指点选成功率且零新增视觉遮挡）。 */
+        val touchPadOuterPx: Float,
+        /** 靠近进度条一侧的透明触摸热区外扩（克制留白，不抢占进度条拖动）。 */
+        val touchPadInnerPx: Float,
         val maxSegments: Int
     )
 
@@ -175,9 +186,9 @@ internal object SponsorSeekBarLayoutPolicy {
     }
 
     /**
-     * 按场景与实际轨道宽度自适应起止胶囊规格（使用 dp 字号避免系统大字体裁切）：
-     * - 竖屏半屏窄轨（< 280dp）切紧凑档并限制最多 3 对胶囊，避免遮满画面底边字幕；
-     * - 横屏全屏宽轨使用舒展尺寸与间距，支持最多 8 对商单快速跳转。
+     * 按场景与实际轨道宽度自适应极简起止标记规格（纯矢量图标自绘，免疫系统字体放大与 ROM Emoji 替换）：
+     * - 视觉尺寸大幅收窄至 16~18dp 级别（较旧版大胶囊面积缩小 72%~77%），尽量降低对视频与字幕遮挡；
+     * - 通过透明外延触摸热区保持手指易点性，且水平外扩严格小于 `minGapPx / 2`、轨道侧克制留白。
      */
     fun resolveMarkerMetrics(
         trackWidthPx: Float,
@@ -189,35 +200,47 @@ internal object SponsorSeekBarLayoutPolicy {
         val trackWidthDp = trackWidthPx / safeDensity
         return when {
             isStory -> MarkerMetrics(
-                chipWidthPx = 34f * safeDensity,
-                chipHeightPx = 22f * safeDensity,
-                minGapPx = 3f * safeDensity,
-                gapToTrackPx = 3.5f * safeDensity,
-                textSizeDp = 9.5f,
+                chipWidthPx = 16f * safeDensity,
+                chipHeightPx = 13f * safeDensity,
+                minGapPx = 5f * safeDensity,
+                gapToTrackPx = 2.0f * safeDensity,
+                pointerHeightPx = 1.6f * safeDensity,
+                touchPadHorizontalPx = 2.2f * safeDensity,
+                touchPadOuterPx = 6.0f * safeDensity,
+                touchPadInnerPx = 1.2f * safeDensity,
                 maxSegments = 4
             )
             !isLandscape && trackWidthDp < 280f -> MarkerMetrics(
-                chipWidthPx = 34f * safeDensity,
-                chipHeightPx = 22f * safeDensity,
-                minGapPx = 3f * safeDensity,
-                gapToTrackPx = 3.5f * safeDensity,
-                textSizeDp = 9.5f,
+                chipWidthPx = 16f * safeDensity,
+                chipHeightPx = 13f * safeDensity,
+                minGapPx = 5f * safeDensity,
+                gapToTrackPx = 2.0f * safeDensity,
+                pointerHeightPx = 1.6f * safeDensity,
+                touchPadHorizontalPx = 2.2f * safeDensity,
+                touchPadOuterPx = 6.0f * safeDensity,
+                touchPadInnerPx = 1.2f * safeDensity,
                 maxSegments = 3
             )
             !isLandscape && trackWidthDp < 440f -> MarkerMetrics(
-                chipWidthPx = 38f * safeDensity,
-                chipHeightPx = 24f * safeDensity,
-                minGapPx = 4f * safeDensity,
-                gapToTrackPx = 4.5f * safeDensity,
-                textSizeDp = 10f,
+                chipWidthPx = 17f * safeDensity,
+                chipHeightPx = 13.5f * safeDensity,
+                minGapPx = 5.5f * safeDensity,
+                gapToTrackPx = 2.2f * safeDensity,
+                pointerHeightPx = 1.7f * safeDensity,
+                touchPadHorizontalPx = 2.4f * safeDensity,
+                touchPadOuterPx = 6.0f * safeDensity,
+                touchPadInnerPx = 1.4f * safeDensity,
                 maxSegments = 6
             )
             else -> MarkerMetrics(
-                chipWidthPx = 42f * safeDensity,
-                chipHeightPx = 26f * safeDensity,
-                minGapPx = 6f * safeDensity,
-                gapToTrackPx = 5.5f * safeDensity,
-                textSizeDp = 10.5f,
+                chipWidthPx = 18f * safeDensity,
+                chipHeightPx = 14f * safeDensity,
+                minGapPx = 6.0f * safeDensity,
+                gapToTrackPx = 2.5f * safeDensity,
+                pointerHeightPx = 1.8f * safeDensity,
+                touchPadHorizontalPx = 2.6f * safeDensity,
+                touchPadOuterPx = 6.5f * safeDensity,
+                touchPadInnerPx = 1.5f * safeDensity,
                 maxSegments = MAX_INTERACTIVE_SEGMENTS
             )
         }

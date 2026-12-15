@@ -223,13 +223,24 @@ internal class SponsorPlayerSessions(private val env: HookEnvironment, private v
         private val seekBarOverlay: SponsorSeekBarOverlay?
         init {
             val weak = WeakReference(this)
-            hintOverlay = SponsorHintOverlay(root) { hint -> weak.get()?.let { session ->
+            hintOverlay = SponsorHintOverlay(
+                root = root,
+                onDismiss = {
+                    weak.get()?.let { session ->
+                        main { if (current === session) session.controller.dismissHint() }
+                    }
+                }
+            ) { hint -> weak.get()?.let { session ->
                 main { if (current === session) {
                     if (hint == SponsorPlaybackController.Hint.UNDO) session.controller.undo() else session.controller.skip()
                 } }
             } }
             seekBarOverlay = if (seekBarHighlight) {
-                SponsorSeekBarOverlay(root, isStory = false) { range, isStart, targetMs ->
+                SponsorSeekBarOverlay(
+                    root = root,
+                    isStory = false,
+                    onActiveOverlayTopChanged = { topPx -> hintOverlay.updateSeekBarClearTop(topPx) }
+                ) { range, isStart, targetMs ->
                     weak.get()?.let { session ->
                         main { if (current === session) session.controller.jumpToMarker(range, isStart, targetMs) }
                     }

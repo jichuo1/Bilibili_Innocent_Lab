@@ -277,7 +277,16 @@ internal class StorySponsorSessions(
             // 内容根视图在 StoryPlayer.onCreate 时可能还没建好，首次显示时再取。
             val view = overlay ?: activity.findViewById<FrameLayout>(android.R.id.content)?.let { root ->
                 val weak = WeakReference(this)
-                SponsorHintOverlay(root, SponsorHintOverlay.Placement.STORY) { clicked ->
+                SponsorHintOverlay(
+                    root = root,
+                    placement = SponsorHintOverlay.Placement.STORY,
+                    onDismiss = {
+                        main {
+                            val shell = weak.get()?.takeIf { !it.invalid } ?: return@main
+                            shell.session.dismissHint()
+                        }
+                    }
+                ) { clicked ->
                     main {
                         val shell = weak.get()?.takeIf { !it.invalid } ?: return@main
                         if (clicked == SponsorPlaybackController.Hint.UNDO) shell.session.undo() else shell.session.skip()

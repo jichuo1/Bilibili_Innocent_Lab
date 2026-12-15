@@ -20,6 +20,12 @@ class SponsorBlockWiringContractTest {
     fun `detail and story host stack entries stay guarded and proxies return typed defaults`() {
         val overlay = SourceContract.read("hook/feature/sponsor/SponsorHintOverlay.kt")
         assertTrue(overlay.contains("setOnClickListener { HostThreadGuard.run(\"sponsorblock.hint.click\")"))
+        assertTrue(overlay.contains("setOnClickListener { HostThreadGuard.run(\"sponsorblock.hint.dismiss\")"))
+        assertTrue(overlay.contains("HostThreadGuard.run(\"sponsorblock.hint.layout\")"))
+        assertTrue(overlay.contains("SponsorHintLayoutPolicy.resolve("))
+        assertTrue(overlay.contains("findPortraitVideoBottomInRoot(root)"))
+        assertTrue(overlay.contains("fun updateSeekBarClearTop("))
+        assertTrue(overlay.contains("detachLayoutListener()"))
         assertFalse(overlay.contains("setOnClickListener { if (shown == hint) action(hint) }"))
 
         for (path in listOf("hook/feature/sponsor/SponsorPlayerSessions.kt", "hook/feature/sponsor/StorySponsorSessions.kt")) {
@@ -34,6 +40,7 @@ class SponsorBlockWiringContractTest {
         assertTrue(sessions.contains("HostThreadGuard.runnable(\"sponsorblock.timer\""))
         assertTrue(sessions.contains("HostThreadGuard.run(\"sponsorblock.observer\")"))
         assertTrue(sessions.contains("HostThreadGuard.run(\"sponsorblock.unregister\")"))
+        assertTrue(sessions.contains("session.controller.dismissHint()"))
         assertFalse(sessions.contains("handler.post {"))
         assertFalse(sessions.contains("Runnable(block)"))
 
@@ -87,6 +94,7 @@ class SponsorBlockWiringContractTest {
         assertTrue(sessions.contains("HostThreadGuard.runnable(\"sponsorblock_story.timer\""))
         assertTrue(sessions.contains("HostThreadGuard.run(\"sponsorblock_story.observer\")"))
         assertTrue(sessions.contains("HostThreadGuard.run(\"sponsorblock_story.unregister\")"))
+        assertTrue(sessions.contains("shell.session.dismissHint()"))
         assertFalse(sessions.contains("handler.post { "))
         assertFalse(sessions.contains("handler.post(Runnable"))
 
@@ -152,7 +160,9 @@ class SponsorBlockWiringContractTest {
         assertTrue(seekOverlay.contains("WeakReference<AbsSeekBar>(null)"))
         assertTrue(seekOverlay.contains("WeakReference<FrameLayout>(null)"))
         assertTrue(seekOverlay.contains("WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()"))
-        assertTrue(seekOverlay.contains("TypedValue.COMPLEX_UNIT_DIP"))
+        assertTrue(seekOverlay.contains("CornerPathEffect("))
+        assertTrue(seekOverlay.contains("MarkerRippleMaskDrawable"))
+        assertFalse(seekOverlay.contains("android.widget.TextView"))
         assertTrue(seekOverlay.contains("findDirectChildBranchIndex(root, seekBar)"))
         assertTrue(seekOverlay.contains("isSeekBarCurrentlyVisible(current, root)"))
         for (forbidden in listOf("DexKit", "DexMeguviz", "DexAssist", "getDeclaredMethod", "Class.forName")) {

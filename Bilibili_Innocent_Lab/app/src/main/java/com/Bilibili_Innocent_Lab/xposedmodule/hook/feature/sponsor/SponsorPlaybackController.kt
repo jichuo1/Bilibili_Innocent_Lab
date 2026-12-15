@@ -146,6 +146,23 @@ internal class SponsorPlaybackController(
         render()
     }
 
+    /** 用户手动点叉关闭当前商单提示条。 */
+    fun dismissHint() {
+        if (!live()) return
+        val nowMs = now()
+        policy.progress(player.position(), player.duration(), nowMs)
+        val active = currentHint(nowMs)
+        if (active == Hint.NONE) return
+        if (policy.dismissHint(active == Hint.UNDO, nowMs)) {
+            if (active == Hint.UNDO) {
+                undoExpiry?.cancel()
+                undoExpiry = null
+            }
+            diagnostic("hint.dismissed", if (active == Hint.UNDO) "undo" else "skip")
+            render()
+        }
+    }
+
     /** 响应进度条商单起止标记的点击跳转；仍走标准精准 seek 与门禁通道。 */
     fun jumpToMarker(range: SponsorPlaybackPolicy.Range, isStart: Boolean, targetMs: Long) {
         if (!live()) return
@@ -292,13 +309,15 @@ internal class SponsorPlaybackController(
         }
     }
 
+    private fun currentHint(nowMs: Long): Hint = when {
+        !live() || policy.pending != null -> Hint.NONE
+        policy.canUndo(nowMs) -> Hint.UNDO
+        policy.canShowSkipHint -> Hint.SKIP
+        else -> Hint.NONE
+    }
+
     private fun render() {
-        val next = when {
-            !live() || policy.pending != null -> Hint.NONE
-            policy.canUndo(now()) -> Hint.UNDO
-            policy.currentRange != null -> Hint.SKIP
-            else -> Hint.NONE
-        }
+        val next = currentHint(now())
         if (next != shownHint) {
             // 用户看到手动提示的那一刻：连同没有自动跳过的原因一起记下；none 表示本来可以自动跳。
             if (next == Hint.SKIP) {

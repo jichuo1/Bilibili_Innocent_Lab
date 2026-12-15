@@ -5,22 +5,20 @@ import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorFilter
+import android.graphics.CornerPathEffect
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.RectF
-import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.RippleDrawable
 import android.os.SystemClock
-import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.widget.FrameLayout
 import android.widget.AbsSeekBar
-import android.widget.TextView
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
@@ -30,15 +28,15 @@ import java.lang.ref.WeakReference
 import kotlin.math.roundToInt
 
 /**
- * 商单进度条高亮与可点击起止跳转标记覆盖层。
+ * 商单进度条高亮与可点击极简起止跳转标记覆盖层（B 站暖金与品牌粉风格）。
  *
  * 采用双层分离方案：
- * 1. **轨道高亮层（`seekBar.overlay`）**：直接叠加在宿主 SeekBar 的 `ViewOverlay` 上绘制半透明翠绿胶囊高亮带
- *    与起止刻度竖线。不替换宿主 `progressDrawable` / `PlayerSeekWidget3` 自定义轨道 / 高能曲线，
+ * 1. **轨道高亮层（`seekBar.overlay`）**：直接叠加在宿主 SeekBar 的 `ViewOverlay` 上绘制半透明 B 站暖金高亮带
+ *    与起止细刻度竖线。不替换宿主 `progressDrawable` / `PlayerSeekWidget3` 自定义轨道 / 高能曲线，
  *    且天然与控制栏的淡入淡出 (`alpha`)、平移、裁剪及旋转同帧同步。
- * 2. **可点击起止标记层（`root` 顶部锚定轻量胶囊）**：仅在视频存在有效商单且当前 SeekBar 可见时激活；
- *    紧贴进度条上方渲染带精确指向针的「▸起 / 终⏭」点击标签，不拦截进度条自身拖动与空白区手势，
- *    控制栏隐藏时立即切为 `View.GONE`。
+ * 2. **可点击极简矢量起止标记层（`root` 顶部锚定暗夜微胶囊）**：仅在视频存在有效商单且当前 SeekBar 可见时激活；
+ *    紧贴进度条上方渲染纯矢量抗锯齿起止图标（起点暖浅金圆角三角、终点 B 站粉快进到尾 `▸|`），
+ *    视觉极小降遮挡并通过透明外延区保持手指易点性，控制栏隐藏时立即切为 `View.GONE`。
  *
  * 所有宿主线程回调均经 [HostThreadGuard] 隔离，预绘制回调故障开放返回 `true`，不强持有宿主 View。
  */
@@ -46,6 +44,7 @@ internal class SponsorSeekBarOverlay(
     root: FrameLayout,
     private val isStory: Boolean = false,
     private val tailGuardMs: Long = 0L,
+    private val onActiveOverlayTopChanged: ((Int?) -> Unit)? = null,
     private val onMarkerClick: (SponsorPlaybackPolicy.Range, Boolean, Long) -> Unit
 ) {
     private data class MarkerClickTarget(
@@ -102,6 +101,7 @@ internal class SponsorSeekBarOverlay(
     private var lastShowMarkers = false
     private var lastAlphaBucket = -1
     private var lastAppliedGeneration = -1
+    private var lastReportedOverlayTopPx: Int? = null
 
     fun update(
         newRanges: List<SponsorPlaybackPolicy.Range>,
@@ -133,6 +133,7 @@ internal class SponsorSeekBarOverlay(
         detachPreDraw()
         detachHighlightFromCurrentSeekBar()
         removeMarkerHost()
+        reportOverlayTop(null)
         resetSnapshot()
     }
 
@@ -368,9 +369,11 @@ internal class SponsorSeekBarOverlay(
         resolveTrackVerticalBounds(seekBar, density)
         highlightDrawable.update(spans, resolvedTrackTop, resolvedTrackBottom, w, h, density, isRtl)
 
-        // 2. 更新可点击起止跳转标记（拖动预览期/常驻底部细条/禁用态仅保留高亮带，不遮挡缩略图或字幕）
+        // 2. 更新可点击极简起止跳转标记（拖动预览期/常驻底部细条/禁用态仅保留高亮带，不遮挡缩略图或字幕）
         if (!showMarkers) {
-            hideMarkerHostOnly()
+            hideMarkerHostOnly(
+                keepOverlayTopPx = if (seekBar.isPressed) (relY + resolvedTrackTop).roundToInt() else null
+            )
             return
         }
         updateMarkers(
@@ -535,8 +538,8 @@ internal class SponsorSeekBarOverlay(
     }
 
     private fun resolveTrackVerticalBounds(seekBar: AbsSeekBar, density: Float) {
-        val minBand = (if (isStory) 2.5f else 3.0f) * density
-        val maxBand = (if (isStory) 6.0f else 8.5f) * density
+        val minBand = (if (isStory) 2.2f else 2.6f) * density
+        val maxBand = (if (isStory) 4.8f else 6.0f) * density
         val contentH = (seekBar.height - seekBar.paddingTop - seekBar.paddingBottom).coerceAtLeast(1)
         val pdBounds = seekBar.progressDrawable?.bounds
         val thumbBounds = seekBar.thumb?.bounds
@@ -562,10 +565,17 @@ internal class SponsorSeekBarOverlay(
         resolvedTrackBottom = (centerY + half).coerceAtMost(seekBar.height.toFloat())
     }
 
-    private fun hideMarkerHostOnly() {
+    private fun hideMarkerHostOnly(keepOverlayTopPx: Int? = null) {
         markerHostRef.get()?.let { host ->
             if (host.visibility != View.GONE) host.visibility = View.GONE
         }
+        reportOverlayTop(keepOverlayTopPx)
+    }
+
+    private fun reportOverlayTop(topPx: Int?) {
+        if (lastReportedOverlayTopPx == topPx) return
+        lastReportedOverlayTopPx = topPx
+        onActiveOverlayTopChanged?.invoke(topPx)
     }
 
     private fun findDirectChildBranchIndex(root: FrameLayout, target: View): Int {
@@ -688,14 +698,15 @@ internal class SponsorSeekBarOverlay(
         val markerTopPx = vertical.topPx.roundToInt()
         val chipWInt = metrics.chipWidthPx.roundToInt()
         val chipHInt = metrics.chipHeightPx.roundToInt()
+        reportOverlayTop(minOf((seekRelY + trackTopInSeek).roundToInt(), markerTopPx))
 
         // 复用或按需补充标记子 View，避免重排时反复销毁重建
         while (host.childCount < markers.size) {
-            host.addView(createMarkerChip(root.context, metrics.textSizeDp))
+            host.addView(createMarkerChip(root.context))
         }
         for (index in markers.indices) {
             val placement = markers[index]
-            val chip = host.getChildAt(index) as TextView
+            val chip = host.getChildAt(index)
             bindMarkerChip(
                 chip = chip,
                 placement = placement,
@@ -703,10 +714,12 @@ internal class SponsorSeekBarOverlay(
                 seekRelX = seekRelX,
                 safeLeftPx = safeLeftPx,
                 safeRightPx = safeRightPx,
+                rootWidth = root.width,
+                rootHeight = root.height,
                 markerTopPx = markerTopPx,
                 chipWidthPx = chipWInt,
                 chipHeightPx = chipHInt,
-                textSizeDp = metrics.textSizeDp,
+                metrics = metrics,
                 placeBelow = vertical.placeBelow,
                 density = density
             )
@@ -717,12 +730,7 @@ internal class SponsorSeekBarOverlay(
         }
     }
 
-    private fun createMarkerChip(context: Context, textSizeDp: Float): TextView = TextView(context).apply {
-        gravity = Gravity.CENTER
-        includeFontPadding = false
-        maxLines = 1
-        setTextSize(TypedValue.COMPLEX_UNIT_DIP, textSizeDp)
-        typeface = Typeface.DEFAULT_BOLD
+    private fun createMarkerChip(context: Context): View = View(context).apply {
         isClickable = true
         isFocusable = true
         setOnClickListener { view ->
@@ -734,53 +742,76 @@ internal class SponsorSeekBarOverlay(
     }
 
     private fun bindMarkerChip(
-        chip: TextView,
+        chip: View,
         placement: SponsorSeekBarLayoutPolicy.MarkerPlacement,
         msg: InjectedUiMessages,
         seekRelX: Int,
         safeLeftPx: Float,
         safeRightPx: Float,
+        rootWidth: Int,
+        rootHeight: Int,
         markerTopPx: Int,
         chipWidthPx: Int,
         chipHeightPx: Int,
-        textSizeDp: Float,
+        metrics: SponsorSeekBarLayoutPolicy.MarkerMetrics,
         placeBelow: Boolean,
         density: Float
     ) {
         val isStart = placement.kind == SponsorSeekBarLayoutPolicy.MarkerKind.START
-        val label = if (isStart) msg.sponsorMarkerStart else msg.sponsorMarkerEnd
-        if (chip.text != label) chip.text = label
-        chip.setTextColor(if (isStart) COLOR_START_TEXT else COLOR_END_TEXT)
-        val expectedTextPx = textSizeDp * density
-        if (!SponsorSeekBarLayoutPolicy.almostEqual(chip.textSize, expectedTextPx)) {
-            chip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, textSizeDp)
-        }
-
+        val fallbackLabel = if (isStart) msg.sponsorMarkerStart else msg.sponsorMarkerEnd
         val timeText = SponsorSeekBarLayoutPolicy.formatTimestamp(placement.targetMs)
         val descTemplate = if (isStart) msg.sponsorMarkerStartDesc else msg.sponsorMarkerEndDesc
-        chip.contentDescription = runCatching { String.format(descTemplate, timeText) }.getOrDefault(label)
+        chip.contentDescription = runCatching { String.format(descTemplate, timeText) }.getOrDefault(fallbackLabel)
 
-        val leftInRoot = SponsorSeekBarLayoutPolicy.clampMarkerLeft(
+        val visualLeftInRoot = SponsorSeekBarLayoutPolicy.clampMarkerLeft(
             centerInRootPx = seekRelX + placement.centerXPx,
             chipWidthPx = chipWidthPx.toFloat(),
             safeLeftPx = safeLeftPx,
             safeRightPx = safeRightPx
         ).roundToInt()
-        val pointerOffsetInChip = (seekRelX + placement.anchorXPx) - leftInRoot
 
-        val pointerPx = (3.5f * density).roundToInt()
-        val padTop = if (placeBelow) pointerPx else 0
-        val padBottom = if (placeBelow) 0 else pointerPx
-        if (chip.paddingTop != padTop || chip.paddingBottom != padBottom) {
-            chip.setPadding(0, padTop, 0, padBottom)
-        }
+        // 透明外延点击热区：仅扩大可点击边界而不改变视觉胶囊的实际位置和尺寸。
+        val padH = metrics.touchPadHorizontalPx.roundToInt().coerceAtLeast(0)
+        val padTopReq = (if (placeBelow) metrics.touchPadInnerPx else metrics.touchPadOuterPx).roundToInt().coerceAtLeast(0)
+        val padBottomReq = (if (placeBelow) metrics.touchPadOuterPx else metrics.touchPadInnerPx).roundToInt().coerceAtLeast(0)
 
-        val existingBg = (chip.background as? RippleDrawable)?.getDrawable(0) as? MarkerChipDrawable
-        if (existingBg != null) {
+        val viewLeft = (visualLeftInRoot - padH).coerceAtLeast(0)
+        val viewRight = (visualLeftInRoot + chipWidthPx + padH).coerceAtMost(rootWidth)
+        val viewTop = (markerTopPx - padTopReq).coerceAtLeast(0)
+        val viewBottom = (markerTopPx + chipHeightPx + padBottomReq).coerceAtMost(rootHeight)
+
+        val viewW = (viewRight - viewLeft).coerceAtLeast(chipWidthPx)
+        val viewH = (viewBottom - viewTop).coerceAtLeast(chipHeightPx)
+        val insetL = (visualLeftInRoot - viewLeft).toFloat().coerceAtLeast(0f)
+        val insetT = (markerTopPx - viewTop).toFloat().coerceAtLeast(0f)
+        val insetR = (viewW - insetL - chipWidthPx).coerceAtLeast(0f)
+        val insetB = (viewH - insetT - chipHeightPx).coerceAtLeast(0f)
+        val pointerXInView = (seekRelX + placement.anchorXPx) - viewLeft
+
+        val rippleColor = ColorStateList.valueOf(if (isStart) COLOR_RIPPLE_START else COLOR_RIPPLE_END)
+        val existingRipple = chip.background as? RippleDrawable
+        val existingBg = existingRipple?.getDrawable(0) as? MarkerChipDrawable
+        val existingMask = existingRipple?.getDrawable(1) as? MarkerRippleMaskDrawable
+        if (existingRipple != null && existingBg != null && existingMask != null) {
+            existingRipple.setColor(rippleColor)
             existingBg.configure(
                 isStart = isStart,
-                pointerX = pointerOffsetInChip,
+                pointerXInView = pointerXInView,
                 pointerOnTop = placeBelow,
+                insetLeft = insetL,
+                insetTop = insetT,
+                insetRight = insetR,
+                insetBottom = insetB,
+                pointerHeightPx = metrics.pointerHeightPx,
+                density = density
+            )
+            existingMask.configure(
+                pointerOnTop = placeBelow,
+                insetLeft = insetL,
+                insetTop = insetT,
+                insetRight = insetR,
+                insetBottom = insetB,
+                pointerHeightPx = metrics.pointerHeightPx,
                 density = density
             )
             chip.invalidate()
@@ -788,28 +819,40 @@ internal class SponsorSeekBarOverlay(
             val content = MarkerChipDrawable().apply {
                 configure(
                     isStart = isStart,
-                    pointerX = pointerOffsetInChip,
+                    pointerXInView = pointerXInView,
                     pointerOnTop = placeBelow,
+                    insetLeft = insetL,
+                    insetTop = insetT,
+                    insetRight = insetR,
+                    insetBottom = insetB,
+                    pointerHeightPx = metrics.pointerHeightPx,
                     density = density
                 )
             }
-            chip.background = RippleDrawable(
-                ColorStateList.valueOf(COLOR_RIPPLE),
-                content,
-                null
-            )
+            val mask = MarkerRippleMaskDrawable().apply {
+                configure(
+                    pointerOnTop = placeBelow,
+                    insetLeft = insetL,
+                    insetTop = insetT,
+                    insetRight = insetR,
+                    insetBottom = insetB,
+                    pointerHeightPx = metrics.pointerHeightPx,
+                    density = density
+                )
+            }
+            chip.background = RippleDrawable(rippleColor, content, mask)
         }
 
         val lp = (chip.layoutParams as? FrameLayout.LayoutParams)
-            ?: FrameLayout.LayoutParams(chipWidthPx, chipHeightPx, Gravity.TOP or Gravity.START)
-        if (lp.width != chipWidthPx || lp.height != chipHeightPx ||
-            lp.leftMargin != leftInRoot || lp.topMargin != markerTopPx
+            ?: FrameLayout.LayoutParams(viewW, viewH, Gravity.TOP or Gravity.START)
+        if (lp.width != viewW || lp.height != viewH ||
+            lp.leftMargin != viewLeft || lp.topMargin != viewTop
         ) {
-            lp.width = chipWidthPx
-            lp.height = chipHeightPx
+            lp.width = viewW
+            lp.height = viewH
             lp.gravity = Gravity.TOP or Gravity.START
-            lp.leftMargin = leftInRoot
-            lp.topMargin = markerTopPx
+            lp.leftMargin = viewLeft
+            lp.topMargin = viewTop
             chip.layoutParams = lp
         }
 
@@ -864,7 +907,7 @@ internal class SponsorSeekBarOverlay(
             trackBottom = bottom
             density = newDensity
             isRtl = rtl
-            strokePaint.strokeWidth = 0.75f * newDensity
+            strokePaint.strokeWidth = 0.5f * newDensity
             setBounds(0, 0, width, height)
             invalidateSelf()
         }
@@ -872,9 +915,9 @@ internal class SponsorSeekBarOverlay(
         override fun draw(canvas: Canvas) {
             if (spans.isEmpty() || trackBottom <= trackTop) return
             val radius = (trackBottom - trackTop) * 0.5f
-            val tickWidth = (if (isStory) 1.5f else 2.0f) * density
+            val tickWidth = (if (isStory) 1.2f else 1.4f) * density
             val tickHalfW = tickWidth * 0.5f
-            val tickOverhang = (if (isStory) 1.8f else 2.5f) * density
+            val tickOverhang = (if (isStory) 1.0f else 1.2f) * density
             val tickTop = (trackTop - tickOverhang).coerceAtLeast(0f)
             val tickBottom = (trackBottom + tickOverhang).coerceAtMost(bounds.height().toFloat())
 
@@ -887,18 +930,18 @@ internal class SponsorSeekBarOverlay(
                 }
                 val startX = if (isRtl) span.rightPx else span.leftPx
                 val endX = if (isRtl) span.leftPx else span.rightPx
-                // 起点高亮刻度
+                // 起点暖浅金刻度
                 tickRect.set(startX - tickHalfW, tickTop, startX + tickHalfW, tickBottom)
                 canvas.drawRoundRect(tickRect, tickHalfW, tickHalfW, startTickPaint)
-                // 终点高亮刻度
+                // 终点 B 站粉刻度
                 tickRect.set(endX - tickHalfW, tickTop, endX + tickHalfW, tickBottom)
                 canvas.drawRoundRect(tickRect, tickHalfW, tickHalfW, endTickPaint)
             }
         }
 
         override fun setAlpha(alpha: Int) {
-            fillPaint.alpha = (alpha * 0xD9) / 255
-            strokePaint.alpha = (alpha * 0xB8) / 255
+            fillPaint.alpha = (alpha * 0xE0) / 255
+            strokePaint.alpha = (alpha * 0x6B) / 255
             startTickPaint.alpha = alpha
             endTickPaint.alpha = alpha
             invalidateSelf()
@@ -916,81 +959,231 @@ internal class SponsorSeekBarOverlay(
         override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
     }
 
-    /** 带精确时间指向小三角的圆角胶囊背景 Drawable。 */
+    /**
+     * B 站风格极简暗夜微胶囊 + 纯 Canvas 抗锯齿矢量图标 Drawable：
+     * - 视觉只绘于透明触摸热区内部，避免文字缩放与 ROM Emoji 劫持；
+     * - 起点绘制暖浅金圆角实心播放三角；终点绘制 B 站品牌粉圆角「快进到尾」(`▸|`)。
+     */
     private class MarkerChipDrawable : Drawable() {
         private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
         private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        private val iconTriPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        private val iconBarPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
         private val pillRect = RectF()
+        private val barRect = RectF()
         private val pointerPath = Path()
+        private val iconPath = Path()
 
-        private var pointerX = 0f
+        private var isStart = true
+        private var pointerXInView = 0f
         private var pointerOnTop = false
+        private var insetLeft = 0f
+        private var insetTop = 0f
+        private var insetRight = 0f
+        private var insetBottom = 0f
+        private var pointerHeightPx = 0f
         private var density = 1f
+        private var cachedEffectDensity = -1f
 
-        fun configure(isStart: Boolean, pointerX: Float, pointerOnTop: Boolean, density: Float) {
-            fillPaint.color = if (isStart) COLOR_START_FILL else COLOR_END_FILL
+        fun configure(
+            isStart: Boolean,
+            pointerXInView: Float,
+            pointerOnTop: Boolean,
+            insetLeft: Float,
+            insetTop: Float,
+            insetRight: Float,
+            insetBottom: Float,
+            pointerHeightPx: Float,
+            density: Float
+        ) {
+            this.isStart = isStart
+            fillPaint.color = COLOR_CHIP_BG
             borderPaint.color = if (isStart) COLOR_START_BORDER else COLOR_END_BORDER
-            borderPaint.strokeWidth = 1f * density
-            this.pointerX = pointerX
+            borderPaint.strokeWidth = (if (isStart) 0.75f else 0.85f) * density
+            val iconColor = if (isStart) COLOR_START_ICON else COLOR_END_ICON
+            iconTriPaint.color = iconColor
+            iconBarPaint.color = iconColor
+            if (cachedEffectDensity != density) {
+                cachedEffectDensity = density
+                iconTriPaint.pathEffect = CornerPathEffect(0.65f * density)
+            }
+            this.pointerXInView = pointerXInView
             this.pointerOnTop = pointerOnTop
+            this.insetLeft = insetLeft
+            this.insetTop = insetTop
+            this.insetRight = insetRight
+            this.insetBottom = insetBottom
+            this.pointerHeightPx = pointerHeightPx
             this.density = density
             invalidateSelf()
         }
 
         override fun draw(canvas: Canvas) {
-            val w = bounds.width().toFloat()
-            val h = bounds.height().toFloat()
+            val viewW = bounds.width().toFloat()
+            val viewH = bounds.height().toFloat()
+            val vLeft = insetLeft
+            val vTop = insetTop
+            val vRight = viewW - insetRight
+            val vBottom = viewH - insetBottom
+            val w = vRight - vLeft
+            val h = vBottom - vTop
             if (w <= 0f || h <= 0f) return
-            val strokeInset = borderPaint.strokeWidth * 0.5f
-            val pointerH = 3.5f * density
-            val pointerHalfW = 3.2f * density
-            val bodyTop = if (pointerOnTop) pointerH else strokeInset
-            val bodyBottom = if (pointerOnTop) h - strokeInset else h - pointerH
-            if (bodyBottom <= bodyTop) return
 
-            val radius = (bodyBottom - bodyTop) * 0.5f
-            pillRect.set(strokeInset, bodyTop, w - strokeInset, bodyBottom)
+            val strokeInset = borderPaint.strokeWidth * 0.5f
+            val pointerH = pointerHeightPx.coerceIn(1.2f * density, h * 0.35f)
+            val pointerHalfW = 1.9f * density
+            val bodyTop = if (pointerOnTop) vTop + pointerH else vTop + strokeInset
+            val bodyBottom = if (pointerOnTop) vBottom - strokeInset else vBottom - pointerH
+            val bodyH = bodyBottom - bodyTop
+            if (bodyH <= 0f) return
+
+            val radius = (4.0f * density).coerceAtMost(bodyH * 0.45f)
+            pillRect.set(vLeft + strokeInset, bodyTop, vRight - strokeInset, bodyBottom)
             canvas.drawRoundRect(pillRect, radius, radius, fillPaint)
             canvas.drawRoundRect(pillRect, radius, radius, borderPaint)
 
-            val safeMargin = (radius * 0.7f + pointerHalfW).coerceAtMost(w * 0.5f)
-            val tipX = pointerX.coerceIn(safeMargin, (w - safeMargin).coerceAtLeast(safeMargin))
+            val safeMargin = (radius * 0.65f + pointerHalfW).coerceAtMost(w * 0.45f)
+            val tipX = pointerXInView.coerceIn(vLeft + safeMargin, (vRight - safeMargin).coerceAtLeast(vLeft + safeMargin))
             pointerPath.reset()
             if (pointerOnTop) {
-                pointerPath.moveTo(tipX, strokeInset)
+                pointerPath.moveTo(tipX, vTop + strokeInset)
                 pointerPath.lineTo(tipX - pointerHalfW, bodyTop + strokeInset)
                 pointerPath.lineTo(tipX + pointerHalfW, bodyTop + strokeInset)
             } else {
-                pointerPath.moveTo(tipX, h - strokeInset)
+                pointerPath.moveTo(tipX, vBottom - strokeInset)
                 pointerPath.lineTo(tipX - pointerHalfW, bodyBottom - strokeInset)
                 pointerPath.lineTo(tipX + pointerHalfW, bodyBottom - strokeInset)
             }
             pointerPath.close()
             canvas.drawPath(pointerPath, fillPaint)
-            // 仅描指针两条斜边（不封底边），在亮/暗视频背景下都与胶囊主体平滑衔接且清晰可见。
+
+            // 仅描指针两条斜边（不封底边），与微胶囊平滑衔接
             pointerPath.reset()
             if (pointerOnTop) {
                 pointerPath.moveTo(tipX - pointerHalfW, bodyTop)
-                pointerPath.lineTo(tipX, strokeInset)
+                pointerPath.lineTo(tipX, vTop + strokeInset)
                 pointerPath.lineTo(tipX + pointerHalfW, bodyTop)
             } else {
                 pointerPath.moveTo(tipX - pointerHalfW, bodyBottom)
-                pointerPath.lineTo(tipX, h - strokeInset)
+                pointerPath.lineTo(tipX, vBottom - strokeInset)
                 pointerPath.lineTo(tipX + pointerHalfW, bodyBottom)
             }
             canvas.drawPath(pointerPath, borderPaint)
+
+            // 胶囊内部纯矢量图标（光学居中）
+            val cx = (vLeft + vRight) * 0.5f
+            val cy = (bodyTop + bodyBottom) * 0.5f
+            if (isStart) {
+                // 起点：圆角播放小三角（光学重心右偏 0.35dp）
+                val iconH = (bodyH * 0.52f).coerceAtLeast(4.5f * density)
+                val iconW = iconH * 0.86f
+                val triLeft = cx - iconW * 0.5f + 0.35f * density
+                iconPath.reset()
+                iconPath.moveTo(triLeft, cy - iconH * 0.5f)
+                iconPath.lineTo(triLeft + iconW, cy)
+                iconPath.lineTo(triLeft, cy + iconH * 0.5f)
+                iconPath.close()
+                canvas.drawPath(iconPath, iconTriPaint)
+            } else {
+                // 终点：B 站风格圆角快进到尾 `▸|`（圆角三角 + 圆头细竖杠）
+                val iconH = (bodyH * 0.48f).coerceAtLeast(4.4f * density)
+                val triW = iconH * 0.78f
+                val gap = 0.85f * density
+                val barW = 1.25f * density
+                val totalW = triW + gap + barW
+                val startX = cx - totalW * 0.5f
+                iconPath.reset()
+                iconPath.moveTo(startX, cy - iconH * 0.5f)
+                iconPath.lineTo(startX + triW, cy)
+                iconPath.lineTo(startX, cy + iconH * 0.5f)
+                iconPath.close()
+                canvas.drawPath(iconPath, iconTriPaint)
+
+                val barLeft = startX + triW + gap
+                barRect.set(barLeft, cy - iconH * 0.48f, barLeft + barW, cy + iconH * 0.48f)
+                canvas.drawRoundRect(barRect, barW * 0.5f, barW * 0.5f, iconBarPaint)
+            }
         }
 
         override fun setAlpha(alpha: Int) {
-            fillPaint.alpha = alpha
+            fillPaint.alpha = (alpha * 0xD4) / 255
             borderPaint.alpha = alpha
+            iconTriPaint.alpha = alpha
+            iconBarPaint.alpha = alpha
             invalidateSelf()
         }
 
         override fun setColorFilter(colorFilter: ColorFilter?) {
             fillPaint.colorFilter = colorFilter
             borderPaint.colorFilter = colorFilter
+            iconTriPaint.colorFilter = colorFilter
+            iconBarPaint.colorFilter = colorFilter
             invalidateSelf()
+        }
+
+        @Deprecated("Deprecated in Java")
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+    }
+
+    /** 将按压水波纹裁剪在视觉小胶囊范围内，避免露出外圈透明扩展点击热区。 */
+    private class MarkerRippleMaskDrawable : Drawable() {
+        private val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = Color.WHITE
+        }
+        private val rect = RectF()
+        private var pointerOnTop = false
+        private var insetLeft = 0f
+        private var insetTop = 0f
+        private var insetRight = 0f
+        private var insetBottom = 0f
+        private var pointerHeightPx = 0f
+        private var density = 1f
+
+        fun configure(
+            pointerOnTop: Boolean,
+            insetLeft: Float,
+            insetTop: Float,
+            insetRight: Float,
+            insetBottom: Float,
+            pointerHeightPx: Float,
+            density: Float
+        ) {
+            this.pointerOnTop = pointerOnTop
+            this.insetLeft = insetLeft
+            this.insetTop = insetTop
+            this.insetRight = insetRight
+            this.insetBottom = insetBottom
+            this.pointerHeightPx = pointerHeightPx
+            this.density = density
+            invalidateSelf()
+        }
+
+        override fun draw(canvas: Canvas) {
+            val viewW = bounds.width().toFloat()
+            val viewH = bounds.height().toFloat()
+            val vLeft = insetLeft
+            val vTop = insetTop
+            val vRight = viewW - insetRight
+            val vBottom = viewH - insetBottom
+            val h = vBottom - vTop
+            if (vRight <= vLeft || h <= 0f) return
+            val pointerH = pointerHeightPx.coerceIn(1.2f * density, h * 0.35f)
+            val bodyTop = if (pointerOnTop) vTop + pointerH else vTop
+            val bodyBottom = if (pointerOnTop) vBottom else vBottom - pointerH
+            val bodyH = bodyBottom - bodyTop
+            if (bodyH <= 0f) return
+            val radius = (4.0f * density).coerceAtMost(bodyH * 0.45f)
+            rect.set(vLeft, bodyTop, vRight, bodyBottom)
+            canvas.drawRoundRect(rect, radius, radius, maskPaint)
+        }
+
+        override fun setAlpha(alpha: Int) {
+            maskPaint.alpha = alpha
+        }
+
+        override fun setColorFilter(colorFilter: ColorFilter?) {
+            maskPaint.colorFilter = colorFilter
         }
 
         @Deprecated("Deprecated in Java")
@@ -1004,25 +1197,25 @@ internal class SponsorSeekBarOverlay(
 
     private companion object {
         private const val MIN_VISIBLE_ALPHA = 0.15f
-        private const val STORY_MARKER_ALPHA = 0.88f
+        private const val STORY_MARKER_ALPHA = 0.90f
         private const val SCAN_THROTTLE_MS = 250L
         private const val MAX_SCAN_NODES = 960
         private const val MAX_SCAN_DEPTH = 26
 
-        // SponsorBlock 经典翠绿色系，与 B 站原生粉/白/灰轨道及高能曲线高区分度
-        private const val COLOR_BAND_FILL = 0xD900D67D.toInt()
-        private const val COLOR_BAND_STROKE = 0xB89CFFD2.toInt()
-        private const val COLOR_START_TICK = 0xFF6BFFB8.toInt()
-        private const val COLOR_END_TICK = 0xFF00E676.toInt()
+        // B 站暖金商单轨道高亮 + 哔哩粉终点强调，与原粉/灰轨清晰区分且视觉统一
+        private const val COLOR_BAND_FILL = 0xE0FFB838.toInt()
+        private const val COLOR_BAND_STROKE = 0x6BFFE094.toInt()
+        private const val COLOR_START_TICK = 0xFFFFD580.toInt()
+        private const val COLOR_END_TICK = 0xFFFB7299.toInt()
 
-        private const val COLOR_START_FILL = 0xE611261D.toInt()
-        private const val COLOR_START_BORDER = 0xFF5EFFB3.toInt()
-        private const val COLOR_START_TEXT = 0xFF7DFFC0.toInt()
+        // B 站暗夜微胶囊极简起止标配色
+        private const val COLOR_CHIP_BG = 0xD418191C.toInt()
+        private const val COLOR_START_BORDER = 0x42FFFFFF
+        private const val COLOR_START_ICON = 0xFFFFD580.toInt()
+        private const val COLOR_END_BORDER = 0xA6FB7299.toInt()
+        private const val COLOR_END_ICON = 0xFFFB7299.toInt()
 
-        private const val COLOR_END_FILL = 0xEB00B86B.toInt()
-        private const val COLOR_END_BORDER = 0xCCF0FFF7.toInt()
-        private const val COLOR_END_TEXT = Color.WHITE
-
-        private const val COLOR_RIPPLE = 0x44FFFFFF
+        private const val COLOR_RIPPLE_START = 0x33FFFFFF
+        private const val COLOR_RIPPLE_END = 0x44FB7299
     }
 }
