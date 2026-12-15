@@ -15,6 +15,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.TestHookRegistrar
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ModernMemberHookCreator
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.invoke
 import io.github.libxposed.api.XposedInterface
+import java.lang.ref.WeakReference
 import java.lang.reflect.Executable
 import java.util.WeakHashMap
 import org.junit.Assert.assertEquals
@@ -200,7 +201,11 @@ class CommentComposeInteraction923Test {
             fun setValue(value: Any?)
         }
 
-        interface FakeMutableIntState
+        interface FakeIntState {
+            fun getIntValue(): Int
+        }
+
+        interface FakeMutableIntState : FakeIntState
 
         class FloatStateImpl(private var value: Float = 0f) : FakeMutableFloatState {
             override fun getFloatValue(): Float = value
@@ -216,16 +221,163 @@ class CommentComposeInteraction923Test {
             }
         }
 
-        class IntStateImpl : FakeMutableIntState
+        class IntStateImpl(var value: Int = 0) : FakeMutableIntState {
+            override fun getIntValue(): Int = value
+        }
     }
 
     class FakeSwipeReporter
     class FakeExtraObject
     class FakeModifier
     class FakeComposer
-    class FakeFunction0
+    interface FakeFunction0 {
+        fun invoke(): Any?
+    }
+    class FakeDetailDismissLambda(val onInvoke: () -> Unit = {}) : FakeFunction0 {
+        override fun invoke(): Any? {
+            onInvoke()
+            return FakeKotlinUnit.INSTANCE
+        }
+    }
+    class FakeDialogDismissLambda(val onInvoke: () -> Unit = {}) : FakeFunction0 {
+        override fun invoke(): Any? {
+            onInvoke()
+            return FakeKotlinUnit.INSTANCE
+        }
+    }
     class FakeFunction3
     class FakeComposableLambda
+
+    class FakeKotlinUnit private constructor() {
+        companion object {
+            @JvmField
+            val INSTANCE = FakeKotlinUnit()
+        }
+    }
+
+    class FakeSnapshot {
+        companion object {
+            var applyCount: Int = 0
+            fun sendApplyNotifications() {
+                applyCount++
+            }
+        }
+    }
+
+    interface FakeSectionAction
+
+    class FakeCloseDetailAction : FakeSectionAction {
+        override fun toString(): String = CommentComposeSubPageAnimBridge.CLOSE_ACTION_DETAIL
+    }
+
+    class FakeCloseDialogAction : FakeSectionAction {
+        override fun toString(): String = CommentComposeSubPageAnimBridge.CLOSE_ACTION_DIALOG
+    }
+
+    class FakeLikeAction : FakeSectionAction {
+        override fun toString(): String = "LikeComment(rpid=1)"
+    }
+
+    class FakeSectionStore {
+        val dispatched = mutableListOf<FakeSectionAction>()
+        fun l(action: FakeSectionAction) {
+            dispatched += action
+        }
+    }
+
+    class FakeSectionDispatchCoroutine(
+        @JvmField val store: FakeSectionStore,
+        @JvmField val intent: FakeSectionAction
+    )
+
+    private class FakeMotionDriver : CommentComposeSubPageAnimBridge.DrawerMotionDriver {
+        class PendingMeasure(
+            val readMeasuredHeight: () -> Int,
+            val fallbackStartOffset: Float,
+            val onReady: (Float) -> Unit,
+            val onAbort: () -> Unit
+        ) {
+            var cancelled: Boolean = false
+            fun triggerReadyWithMeasured() {
+                if (cancelled) return
+                val measured = readMeasuredHeight()
+                onReady(if (measured > 0) measured.toFloat() else fallbackStartOffset)
+            }
+        }
+
+        class ActiveAnim(
+            val fromOffset: Float,
+            val toOffset: Float,
+            val durationMs: Long,
+            val isEnter: Boolean,
+            val onUpdate: (Float) -> Boolean,
+            val onEnd: (Boolean) -> Unit
+        ) {
+            var cancelled: Boolean = false
+            var ended: Boolean = false
+            fun step(offset: Float): Boolean {
+                if (cancelled || ended) return false
+                val keep = onUpdate(offset)
+                if (!keep) {
+                    cancelled = true
+                }
+                return keep
+            }
+
+            fun finish() {
+                if (cancelled || ended) return
+                ended = true
+                if (onUpdate(toOffset)) {
+                    onEnd(true)
+                } else {
+                    onEnd(false)
+                }
+            }
+        }
+
+        val pendingMeasures = mutableListOf<PendingMeasure>()
+        val animations = mutableListOf<ActiveAnim>()
+        val detachCallbacks = mutableListOf<() -> Unit>()
+
+        override fun awaitMeasureAndStartEnter(
+            anchorView: View,
+            readMeasuredHeight: () -> Int,
+            fallbackStartOffset: Float,
+            onReady: (Float) -> Unit,
+            onAbort: () -> Unit
+        ): CommentComposeSubPageAnimBridge.MotionHandle {
+            val pending = PendingMeasure(readMeasuredHeight, fallbackStartOffset, onReady, onAbort)
+            pendingMeasures += pending
+            return object : CommentComposeSubPageAnimBridge.MotionHandle {
+                override fun cancel() {
+                    pending.cancelled = true
+                }
+            }
+        }
+
+        override fun animateOffset(
+            anchorView: View,
+            fromOffset: Float,
+            toOffset: Float,
+            durationMs: Long,
+            isEnter: Boolean,
+            onUpdate: (Float) -> Boolean,
+            onEnd: (Boolean) -> Unit
+        ): CommentComposeSubPageAnimBridge.MotionHandle {
+            val anim = ActiveAnim(fromOffset, toOffset, durationMs, isEnter, onUpdate, onEnd)
+            animations += anim
+            return object : CommentComposeSubPageAnimBridge.MotionHandle {
+                override fun cancel() {
+                    anim.cancelled = true
+                }
+            }
+        }
+
+        override fun observeDetach(anchorView: View, onDetach: () -> Unit): () -> Unit {
+            detachCallbacks += onDetach
+            return { detachCallbacks.remove(onDetach) }
+        }
+    }
 
     class FakeReleaseTarget923(
         @JvmField val targetOffset: Float,
@@ -291,6 +443,18 @@ class CommentComposeInteraction923Test {
             composer: FakeComposer,
             changed: Int
         ) = Unit
+
+        @JvmStatic
+        @Suppress("UNUSED_PARAMETER")
+        fun b(
+            title: String,
+            onDismiss: FakeFunction0,
+            modifier: FakeModifier,
+            addStatusBarPadding: Boolean,
+            dismissState: FakeDismissState923,
+            composer: FakeComposer,
+            changed: Int
+        ) = Unit
     }
 
     object FakeContainer923Duplicate {
@@ -320,18 +484,36 @@ class CommentComposeInteraction923Test {
             changed: Int,
             defaultBits: Int
         ) = Unit
+
+        @JvmStatic
+        @Suppress("UNUSED_PARAMETER")
+        fun b(
+            title: String,
+            onDismiss: FakeFunction0,
+            modifier: FakeModifier,
+            addStatusBarPadding: Boolean,
+            dismissState: FakeDismissState911,
+            composer: FakeComposer,
+            changed: Int
+        ) = Unit
     }
 
     private fun fakeAbiNames(anchorClass: Class<*>) = CommentComposeSubPageAnimBridge.AbiNames(
         anchorCoroutine = anchorClass.name,
         mutableFloatState = FakeRuntime.FakeMutableFloatState::class.java.name,
+        mutableIntState = FakeRuntime.FakeMutableIntState::class.java.name,
         mutableState = FakeRuntime.FakeMutableState::class.java.name,
         modifier = FakeModifier::class.java.name,
         composer = FakeComposer::class.java.name,
         function0 = FakeFunction0::class.java.name,
         function3 = FakeFunction3::class.java.name,
         composableLambda = FakeComposableLambda::class.java.name,
-        composeRuntimePrefix = "${FakeRuntime::class.java.name}\$"
+        composeRuntimePrefix = "${FakeRuntime::class.java.name}\$",
+        sectionStore = FakeSectionStore::class.java.name,
+        sectionDispatchCoroutine = FakeSectionDispatchCoroutine::class.java.name,
+        kotlinUnit = FakeKotlinUnit::class.java.name,
+        snapshotClass = FakeSnapshot::class.java.name,
+        snapshotCompanion = FakeSnapshot.Companion::class.java.name
     )
 
     // ---- 问题 1 测试：Compose 长按高亮短路 + 原生 View 按压态清理 ------------
@@ -512,10 +694,10 @@ class CommentComposeInteraction923Test {
         assertTrue(throwingView.pressedState)
     }
 
-    // ---- 问题 2 测试：Compose 二级回复抽屉进场动画恢复 -----------------------
+    // ---- 问题 2 测试：Compose 二级回复抽屉双向过渡动画恢复 -------------------
 
     @Test
-    fun `subPageAnimBridge resolves 922_923 Function3 ABI with superinterface getters and swipeReporter`() {
+    fun `subPageAnimBridge resolves 922_923 Function3 ABI with height, topBar, sectionStore, and snapshot apply`() {
         val dummyView = allocateStub(FakePressView::class.java)
         val abi = CommentComposeSubPageAnimBridge.resolveAbi(
             loader = javaClass.classLoader!!,
@@ -532,11 +714,22 @@ class CommentComposeInteraction923Test {
         assertEquals(5, abi.composerIndex)
         assertNotNull("9.22-9.23 应识别 swipeReporter 字段", abi.swipeReporterField)
         assertEquals("c", abi.swipeReporterField!!.name)
+        assertNotNull("应解析真实容器高度 MutableIntState 字段", abi.heightField)
+        assertEquals("e", abi.heightField!!.name)
+        assertEquals(FakeRuntime.FakeIntState::class.java, abi.getIntValue?.declaringClass)
         // 验证通过 BFS 从父接口解析到 FloatState.getFloatValue 与 State.getValue。
         assertEquals(FakeRuntime.FakeFloatState::class.java, abi.getFloatValue.declaringClass)
         assertEquals(FakeRuntime.FakeMutableFloatState::class.java, abi.setFloatValue.declaringClass)
         assertEquals(FakeRuntime.FakeState::class.java, abi.getStateValue.declaringClass)
         assertEquals(FakeRuntime.FakeMutableState::class.java, abi.setStateValue.declaringClass)
+        // 验证关闭链路：同属主 TopBar + SectionStore.l + 宿主 Unit + Snapshot.sendApplyNotifications。
+        assertEquals("b", abi.topBarMethod?.name)
+        assertEquals(FakeFunction0::class.java, abi.hostFunction0Class)
+        assertSame(FakeKotlinUnit.INSTANCE, abi.hostUnit)
+        assertEquals(FakeSectionStore::class.java, abi.sectionDispatchMethod?.declaringClass)
+        assertEquals("l", abi.sectionDispatchMethod?.name)
+        assertSame(FakeSnapshot.Companion, abi.snapshotCompanion)
+        assertEquals("sendApplyNotifications", abi.sendApplyNotifications?.name)
     }
 
     @Test
@@ -553,6 +746,9 @@ class CommentComposeInteraction923Test {
         assertEquals(FakeContainer911::class.java, abi.containerMethod.declaringClass)
         assertEquals(8, abi.containerMethod.parameterCount)
         assertNull("9.11-9.17 无 swipeReporter 字段应为 null", abi.swipeReporterField)
+        assertNotNull(abi.heightField)
+        assertEquals("b", abi.topBarMethod?.name)
+        assertEquals("l", abi.sectionDispatchMethod?.name)
     }
 
     @Test
@@ -595,7 +791,8 @@ class CommentComposeInteraction923Test {
     }
 
     @Test
-    fun `prepareEnterAnimation seeds start offset and non-dismissing zero target once per state`() {
+    fun `prepareEnterAnimation hides first frame, waits for measured container height, and settles smoothly once per state`() {
+        FakeSnapshot.Companion.applyCount = 0
         val dummyView = allocateStub(FakePressView::class.java)
         val abi = requireNotNull(
             CommentComposeSubPageAnimBridge.resolveAbi(
@@ -605,56 +802,366 @@ class CommentComposeInteraction923Test {
                 viewReader = { dummyView }
             )
         )
-        val seen = WeakHashMap<Any, Boolean>()
+        val sessionsMap = WeakHashMap<Any, CommentComposeSubPageAnimBridge.DrawerSession>()
+        val activeList = mutableListOf<WeakReference<CommentComposeSubPageAnimBridge.DrawerSession>>()
+        val driver = FakeMotionDriver()
         val composer = FakeComposer()
 
         val offsetState = FakeRuntime.FloatStateImpl(0f)
+        val heightState = FakeRuntime.IntStateImpl(0)
         val targetState = FakeRuntime.ObjectStateImpl(null)
-        val firstDrawer = FakeDismissState923(null, offsetState, FakeRuntime.IntStateImpl(), targetState)
+        val firstDrawer = FakeDismissState923(null, offsetState, heightState, targetState)
 
-        // 首次进入：写入起点位移 1400f 与目标 ReleaseTarget(0f, shouldDismiss=false)。
+        // 首次进入（首帧测量前）：先置屏外估算高度 2400f 防首帧闪烁，并等待 onSizeChanged 写入真实容器高度。
         val started = CommentComposeSubPageAnimBridge.prepareEnterAnimation(
             abi = abi,
             dismissState = firstDrawer,
             composer = composer,
-            seen = seen,
+            sessionsMap = sessionsMap,
+            onDismiss = FakeDetailDismissLambda(),
+            activeList = activeList,
             animationEnabledProvider = { true },
-            startOffsetProvider = { 1400f }
+            startOffsetProvider = { 2400f },
+            motionDriver = driver,
+            viewInteractiveCheck = { true },
+            mainThreadCheck = { true }
         )
         assertTrue(started)
-        assertEquals(1400f, offsetState.getFloatValue(), 0.001f)
-        val seededTarget = targetState.getValue() as? FakeReleaseTarget923
-        assertNotNull(seededTarget)
-        assertEquals(0f, seededTarget!!.targetOffset, 0.001f)
-        assertFalse("进场动画不得触发 onDismiss 关闭回调", seededTarget.shouldDismiss)
+        assertEquals(2400f, offsetState.getFloatValue(), 0.001f)
+        assertNull("进场改由自定义平滑驱动器负责，不写宿主刚性 target", targetState.getValue())
+        assertEquals(1, driver.pendingMeasures.size)
 
-        // 模拟重组（动画已进行到 420f）：同一 dismissState 必须一次性跳过，绝不重置位移。
-        offsetState.setFloatValue(420f)
-        val repeated = CommentComposeSubPageAnimBridge.prepareEnterAnimation(
+        // 模拟同帧 layout 完成：真实评论容器高度仅 1420px（低于 16:9 播放器）。
+        heightState.value = 1420
+        driver.pendingMeasures.single().triggerReadyWithMeasured()
+        assertEquals(1, driver.animations.size)
+        val enterAnim = driver.animations.single()
+        assertTrue(enterAnim.isEnter)
+        assertEquals(1420f, enterAnim.fromOffset, 0.001f)
+        assertEquals(0f, enterAnim.toOffset, 0.001f)
+        assertEquals(CommentComposeSubPageAnimBridge.ENTER_DURATION_MS, enterAnim.durationMs)
+        assertEquals(1420f, offsetState.getFloatValue(), 0.001f)
+
+        // 推进至中段 420f 并触发 Compose 重组：同一 dismissState 必须跳过，不重置进度。
+        assertTrue(enterAnim.step(420f))
+        assertEquals(420f, offsetState.getFloatValue(), 0.001f)
+        assertTrue("每帧更新应刷新 Snapshot 通知避免 1 帧滞后", FakeSnapshot.Companion.applyCount > 0)
+        val repeated = CommentComposeSubPageAnimBridge.onContainerCompose(
             abi = abi,
             dismissState = firstDrawer,
             composer = composer,
-            seen = seen,
+            sessionsMap = sessionsMap,
+            activeList = activeList,
             animationEnabledProvider = { true },
-            startOffsetProvider = { 1400f }
+            startOffsetProvider = { 2400f },
+            motionDriver = driver,
+            viewInteractiveCheck = { true },
+            mainThreadCheck = { true }
         )
         assertFalse(repeated)
         assertEquals(420f, offsetState.getFloatValue(), 0.001f)
 
-        // 用户关闭后再重新点开二级回复：新的 dismissState 实例应重新执行进场动画。
+        // 完成进场：落位 0f，状态转为 OPEN。
+        enterAnim.finish()
+        assertEquals(0f, offsetState.getFloatValue(), 0.001f)
+        assertEquals(CommentComposeSubPageAnimBridge.SessionPhase.OPEN, sessionsMap[firstDrawer]?.phase)
+
+        // 关闭重开新实例且已有测量高度：直接从真实高度 1280f 起跑。
         val secondOffset = FakeRuntime.FloatStateImpl(0f)
+        val secondHeight = FakeRuntime.IntStateImpl(1280)
         val secondTarget = FakeRuntime.ObjectStateImpl(null)
-        val secondDrawer = FakeDismissState923(null, secondOffset, FakeRuntime.IntStateImpl(), secondTarget)
+        val secondDrawer = FakeDismissState923(null, secondOffset, secondHeight, secondTarget)
         val reopened = CommentComposeSubPageAnimBridge.prepareEnterAnimation(
             abi = abi,
             dismissState = secondDrawer,
             composer = composer,
-            seen = seen,
+            sessionsMap = sessionsMap,
+            onDismiss = FakeDetailDismissLambda(),
+            activeList = activeList,
             animationEnabledProvider = { true },
-            startOffsetProvider = { 1280f }
+            startOffsetProvider = { 2400f },
+            motionDriver = driver,
+            viewInteractiveCheck = { true },
+            mainThreadCheck = { true }
         )
         assertTrue(reopened)
-        assertEquals(1280f, secondOffset.getFloatValue(), 0.001f)
+        assertEquals(2, driver.animations.size)
+        assertEquals(1280f, driver.animations.last().fromOffset, 0.001f)
+    }
+
+    @Test
+    fun `enter animation yields immediately when user gesture or host target takes over`() {
+        val dummyView = allocateStub(FakePressView::class.java)
+        val abi = requireNotNull(
+            CommentComposeSubPageAnimBridge.resolveAbi(
+                loader = javaClass.classLoader!!,
+                names = fakeAbiNames(FakeAnchorCoroutine923::class.java),
+                candidateOwners = listOf(FakeContainer923::class.java.name),
+                viewReader = { dummyView }
+            )
+        )
+        val sessionsMap = WeakHashMap<Any, CommentComposeSubPageAnimBridge.DrawerSession>()
+        val activeList = mutableListOf<WeakReference<CommentComposeSubPageAnimBridge.DrawerSession>>()
+        val driver = FakeMotionDriver()
+        val offsetState = FakeRuntime.FloatStateImpl(0f)
+        val heightState = FakeRuntime.IntStateImpl(1400)
+        val targetState = FakeRuntime.ObjectStateImpl(null)
+        val drawer = FakeDismissState923(null, offsetState, heightState, targetState)
+
+        assertTrue(
+            CommentComposeSubPageAnimBridge.prepareEnterAnimation(
+                abi = abi,
+                dismissState = drawer,
+                composer = FakeComposer(),
+                sessionsMap = sessionsMap,
+                activeList = activeList,
+                animationEnabledProvider = { true },
+                startOffsetProvider = { 1400f },
+                motionDriver = driver,
+                viewInteractiveCheck = { true },
+                mainThreadCheck = { true }
+            )
+        )
+        val enterAnim = driver.animations.single()
+        assertTrue(enterAnim.step(900f))
+
+        // 模拟用户手指介入下拉，直接改写宿主位移为 650f -> 进场动画立刻取消让位。
+        offsetState.setFloatValue(650f)
+        assertFalse(enterAnim.step(700f))
+        assertTrue(enterAnim.cancelled)
+        assertEquals(650f, offsetState.getFloatValue(), 0.001f)
+        assertEquals(CommentComposeSubPageAnimBridge.SessionPhase.OPEN, sessionsMap[drawer]?.phase)
+    }
+
+    @Test
+    fun `topBar dismiss proxy is cached per session, animates coherently, and absorbs duplicate taps`() {
+        val dummyView = allocateStub(FakePressView::class.java)
+        val abi = requireNotNull(
+            CommentComposeSubPageAnimBridge.resolveAbi(
+                loader = javaClass.classLoader!!,
+                names = fakeAbiNames(FakeAnchorCoroutine923::class.java),
+                candidateOwners = listOf(FakeContainer923::class.java.name),
+                viewReader = { dummyView }
+            )
+        )
+        val sessionsMap = WeakHashMap<Any, CommentComposeSubPageAnimBridge.DrawerSession>()
+        val activeList = mutableListOf<WeakReference<CommentComposeSubPageAnimBridge.DrawerSession>>()
+        val driver = FakeMotionDriver()
+        val offsetState = FakeRuntime.FloatStateImpl(0f)
+        val heightState = FakeRuntime.IntStateImpl(1400)
+        val targetState = FakeRuntime.ObjectStateImpl(null)
+        val drawer = FakeDismissState923(null, offsetState, heightState, targetState)
+
+        assertTrue(
+            CommentComposeSubPageAnimBridge.prepareEnterAnimation(
+                abi = abi,
+                dismissState = drawer,
+                composer = FakeComposer(),
+                sessionsMap = sessionsMap,
+                onDismiss = FakeDetailDismissLambda(),
+                activeList = activeList,
+                animationEnabledProvider = { true },
+                startOffsetProvider = { 1400f },
+                motionDriver = driver,
+                viewInteractiveCheck = { true },
+                mainThreadCheck = { true }
+            )
+        )
+        driver.animations.single().finish()
+
+        var originalDismissCalls = 0
+        val originalOnDismiss = FakeDetailDismissLambda { originalDismissCalls++ }
+
+        val wrapped1 = CommentComposeSubPageAnimBridge.wrapTopBarDismissIfNeeded(
+            abi = abi,
+            dismissState = drawer,
+            originalOnDismiss = originalOnDismiss,
+            sessionsMap = sessionsMap,
+            activeList = activeList,
+            animationEnabledProvider = { true },
+            startOffsetProvider = { 1400f },
+            motionDriver = driver,
+            viewInteractiveCheck = { true },
+            mainThreadCheck = { true }
+        ) as FakeFunction0
+        val wrapped2 = CommentComposeSubPageAnimBridge.wrapTopBarDismissIfNeeded(
+            abi = abi,
+            dismissState = drawer,
+            originalOnDismiss = originalOnDismiss,
+            sessionsMap = sessionsMap,
+            activeList = activeList,
+            animationEnabledProvider = { true },
+            startOffsetProvider = { 1400f },
+            motionDriver = driver,
+            viewInteractiveCheck = { true },
+            mainThreadCheck = { true }
+        )
+        assertSame("同会话同回调必须复用代理实例，避免额外 Compose 重组", wrapped1, wrapped2)
+
+        // 点击顶栏 ×：启动收回动画，期间不提前调用原关闭回调；连点吸收。
+        assertSame(FakeKotlinUnit.INSTANCE, wrapped1.invoke())
+        assertEquals(0, originalDismissCalls)
+        assertEquals(2, driver.animations.size)
+        val exitAnim = driver.animations.last()
+        assertFalse(exitAnim.isEnter)
+        assertEquals(0f, exitAnim.fromOffset, 0.001f)
+        assertEquals(1400f, exitAnim.toOffset, 0.001f)
+        assertEquals(CommentComposeSubPageAnimBridge.EXIT_DURATION_MS, exitAnim.durationMs)
+
+        // 连点第二次 ×：保持同一收回动画，不重开也不提前提交。
+        assertSame(FakeKotlinUnit.INSTANCE, wrapped1.invoke())
+        assertEquals(2, driver.animations.size)
+        assertEquals(0, originalDismissCalls)
+
+        // 收回动画结束：精准提交一次原关闭回调。
+        exitAnim.step(900f)
+        assertEquals(900f, offsetState.getFloatValue(), 0.001f)
+        exitAnim.finish()
+        assertEquals(1400f, offsetState.getFloatValue(), 0.001f)
+        assertEquals(1, originalDismissCalls)
+        assertEquals(CommentComposeSubPageAnimBridge.SessionPhase.DISMISSED, sessionsMap[drawer]?.phase)
+    }
+
+    @Test
+    fun `sectionStore close handles back press, mid-enter reversal, nested drawers, gesture pass-through, and detach safety`() {
+        CommentComposeSubPageAnimBridge.clearRuntimeStateForTest()
+        val dummyView = allocateStub(FakePressView::class.java)
+        val abi = requireNotNull(
+            CommentComposeSubPageAnimBridge.resolveAbi(
+                loader = javaClass.classLoader!!,
+                names = fakeAbiNames(FakeAnchorCoroutine923::class.java),
+                candidateOwners = listOf(FakeContainer923::class.java.name),
+                viewReader = { dummyView }
+            )
+        )
+        val sessionsMap = WeakHashMap<Any, CommentComposeSubPageAnimBridge.DrawerSession>()
+        val activeList = mutableListOf<WeakReference<CommentComposeSubPageAnimBridge.DrawerSession>>()
+        val driver = FakeMotionDriver()
+        val store = FakeSectionStore()
+
+        // 1. 非关闭动作不拦截。
+        assertEquals(
+            CommentComposeSubPageAnimBridge.CLOSE_KIND_OTHER,
+            CommentComposeSubPageAnimBridge.classifyCloseAction(FakeLikeAction())
+        )
+        assertEquals(
+            CommentComposeSubPageAnimBridge.CLOSE_KIND_DETAIL,
+            CommentComposeSubPageAnimBridge.classifyCloseAction(FakeCloseDetailAction())
+        )
+        assertEquals(
+            CommentComposeSubPageAnimBridge.CLOSE_KIND_DIALOG,
+            CommentComposeSubPageAnimBridge.classifyCloseAction(FakeCloseDialogAction())
+        )
+
+        // 2. 进场中途（仅展开一半 700/1400）按系统返回键：无缝从 700f 反向收回至 1400f，时长按剩余比例缩短为 110ms。
+        val detailOffset = FakeRuntime.FloatStateImpl(0f)
+        val detailHeight = FakeRuntime.IntStateImpl(1400)
+        val detailTarget = FakeRuntime.ObjectStateImpl(null)
+        val detailDrawer = FakeDismissState923(null, detailOffset, detailHeight, detailTarget)
+        assertTrue(
+            CommentComposeSubPageAnimBridge.prepareEnterAnimation(
+                abi = abi,
+                dismissState = detailDrawer,
+                composer = FakeComposer(),
+                sessionsMap = sessionsMap,
+                onDismiss = FakeDetailDismissLambda(),
+                activeList = activeList,
+                animationEnabledProvider = { true },
+                startOffsetProvider = { 1400f },
+                motionDriver = driver,
+                viewInteractiveCheck = { true },
+                mainThreadCheck = { true }
+            )
+        )
+        val enterAnim = driver.animations.last()
+        enterAnim.step(700f)
+        assertEquals(700f, detailOffset.getFloatValue(), 0.001f)
+
+        val closeDetailAction = FakeCloseDetailAction()
+        assertTrue(
+            CommentComposeSubPageAnimBridge.interceptSectionClose(
+                abi = abi,
+                sectionStore = store,
+                action = closeDetailAction,
+                closeKind = CommentComposeSubPageAnimBridge.CLOSE_KIND_DETAIL,
+                activeList = activeList,
+                animationEnabledProvider = { true },
+                startOffsetProvider = { 1400f },
+                motionDriver = driver,
+                viewInteractiveCheck = { true },
+                mainThreadCheck = { true }
+            )
+        )
+        assertTrue("进场动画应被优雅取消并无缝接管", enterAnim.cancelled)
+        assertEquals(0, store.dispatched.size)
+        val reverseAnim = driver.animations.last()
+        assertFalse(reverseAnim.isEnter)
+        assertEquals(700f, reverseAnim.fromOffset, 0.001f)
+        assertEquals(1400f, reverseAnim.toOffset, 0.001f)
+        assertEquals(CommentComposeSubPageAnimBridge.MIN_EXIT_DURATION_MS, reverseAnim.durationMs)
+        reverseAnim.finish()
+        assertEquals(listOf<FakeSectionAction>(closeDetailAction), store.dispatched)
+
+        // 3. 嵌套抽屉（先开 Detail，再叠开 Dialog）：按返回先收 Dialog，再按返回收 Detail。
+        store.dispatched.clear()
+        val nestedDetailOffset = FakeRuntime.FloatStateImpl(0f)
+        val nestedDetail = FakeDismissState923(null, nestedDetailOffset, FakeRuntime.IntStateImpl(1400), FakeRuntime.ObjectStateImpl(null))
+        val nestedDialogOffset = FakeRuntime.FloatStateImpl(0f)
+        val nestedDialog = FakeDismissState923(null, nestedDialogOffset, FakeRuntime.IntStateImpl(1400), FakeRuntime.ObjectStateImpl(null))
+
+        CommentComposeSubPageAnimBridge.prepareEnterAnimation(
+            abi, nestedDetail, FakeComposer(), sessionsMap, FakeDetailDismissLambda(), activeList,
+            { true }, { 1400f }, driver, { true }, { true }
+        )
+        driver.animations.last().finish()
+        CommentComposeSubPageAnimBridge.prepareEnterAnimation(
+            abi, nestedDialog, FakeComposer(), sessionsMap, FakeDialogDismissLambda(), activeList,
+            { true }, { 1400f }, driver, { true }, { true }
+        )
+        driver.animations.last().finish()
+
+        val closeDialogAction = FakeCloseDialogAction()
+        assertTrue(
+            CommentComposeSubPageAnimBridge.interceptSectionClose(
+                abi, store, closeDialogAction, CommentComposeSubPageAnimBridge.CLOSE_KIND_DIALOG,
+                activeList, { true }, { 1400f }, driver, { true }, { true }
+            )
+        )
+        driver.animations.last().finish()
+        assertEquals(1400f, nestedDialogOffset.getFloatValue(), 0.001f)
+        assertEquals("底层 Detail 不得被误移动", 0f, nestedDetailOffset.getFloatValue(), 0.001f)
+        assertEquals(listOf<FakeSectionAction>(closeDialogAction), store.dispatched)
+
+        // 再关底层 Detail，并模拟动画中途离窗：必须立即提交一次关闭，绝不卡死。
+        assertTrue(
+            CommentComposeSubPageAnimBridge.interceptSectionClose(
+                abi, store, closeDetailAction, CommentComposeSubPageAnimBridge.CLOSE_KIND_DETAIL,
+                activeList, { true }, { 1400f }, driver, { true }, { true }
+            )
+        )
+        assertEquals(1, store.dispatched.size)
+        driver.detachCallbacks.last().invoke()
+        assertEquals(2, store.dispatched.size)
+        assertSame(closeDetailAction, store.dispatched.last())
+
+        // 4. 宿主手势下滑完成（target != null）：直接放行不二次动画。
+        val swipeOffset = FakeRuntime.FloatStateImpl(0f)
+        val swipeTarget = FakeRuntime.ObjectStateImpl(null)
+        val swipeDrawer = FakeDismissState923(null, swipeOffset, FakeRuntime.IntStateImpl(1400), swipeTarget)
+        CommentComposeSubPageAnimBridge.prepareEnterAnimation(
+            abi, swipeDrawer, FakeComposer(), sessionsMap, FakeDetailDismissLambda(), activeList,
+            { true }, { 1400f }, driver, { true }, { true }
+        )
+        driver.animations.last().finish()
+        swipeTarget.setValue(FakeReleaseTarget923(1400f, true))
+        swipeOffset.setFloatValue(1400f)
+        assertFalse(
+            "宿主手势已持有 releaseTarget 时必须直接放行",
+            CommentComposeSubPageAnimBridge.interceptSectionClose(
+                abi, store, closeDetailAction, CommentComposeSubPageAnimBridge.CLOSE_KIND_DETAIL,
+                activeList, { true }, { 1400f }, driver, { true }, { true }
+            )
+        )
     }
 
     @Test
@@ -668,7 +1175,9 @@ class CommentComposeInteraction923Test {
                 viewReader = { dummyView }
             )
         )
-        val seen = WeakHashMap<Any, Boolean>()
+        val sessionsMap = WeakHashMap<Any, CommentComposeSubPageAnimBridge.DrawerSession>()
+        val activeList = mutableListOf<WeakReference<CommentComposeSubPageAnimBridge.DrawerSession>>()
+        val driver = FakeMotionDriver()
         val composer = FakeComposer()
 
         // 1. 存在外部 swipeReporter（如独立 DetailScene）：让位，避免向外部容器上报伪下滑进度。
@@ -682,7 +1191,7 @@ class CommentComposeInteraction923Test {
         )
         assertFalse(
             CommentComposeSubPageAnimBridge.prepareEnterAnimation(
-                abi, reportedState, composer, seen, { true }, { 1200f }
+                abi, reportedState, composer, sessionsMap, null, activeList, { true }, { 1200f }, driver, { true }, { true }
             )
         )
         assertEquals(0f, reportedOffset.getFloatValue(), 0.001f)
@@ -694,7 +1203,7 @@ class CommentComposeInteraction923Test {
         val preOffsetState = FakeDismissState923(null, preOffset, FakeRuntime.IntStateImpl(), preOffsetTarget)
         assertFalse(
             CommentComposeSubPageAnimBridge.prepareEnterAnimation(
-                abi, preOffsetState, composer, seen, { true }, { 1200f }
+                abi, preOffsetState, composer, sessionsMap, null, activeList, { true }, { 1200f }, driver, { true }, { true }
             )
         )
         assertEquals(600f, preOffset.getFloatValue(), 0.001f)
@@ -707,7 +1216,7 @@ class CommentComposeInteraction923Test {
         val preTargetState = FakeDismissState923(null, preTargetOffset, FakeRuntime.IntStateImpl(), preTargetVal)
         assertFalse(
             CommentComposeSubPageAnimBridge.prepareEnterAnimation(
-                abi, preTargetState, composer, seen, { true }, { 1200f }
+                abi, preTargetState, composer, sessionsMap, null, activeList, { true }, { 1200f }, driver, { true }, { true }
             )
         )
         assertEquals(0f, preTargetOffset.getFloatValue(), 0.001f)
@@ -719,7 +1228,7 @@ class CommentComposeInteraction923Test {
         val disabledAnimState = FakeDismissState923(null, disabledAnimOffset, FakeRuntime.IntStateImpl(), disabledAnimTarget)
         assertFalse(
             CommentComposeSubPageAnimBridge.prepareEnterAnimation(
-                abi, disabledAnimState, composer, seen, { false }, { 1200f }
+                abi, disabledAnimState, composer, sessionsMap, null, activeList, { false }, { 1200f }, driver, { true }, { true }
             )
         )
         assertEquals(0f, disabledAnimOffset.getFloatValue(), 0.001f)
@@ -732,21 +1241,35 @@ class CommentComposeInteraction923Test {
             val badState = FakeDismissState923(null, badOffset, FakeRuntime.IntStateImpl(), badTarget)
             assertFalse(
                 CommentComposeSubPageAnimBridge.prepareEnterAnimation(
-                    abi, badState, composer, seen, { true }, { invalid }
+                    abi, badState, composer, sessionsMap, null, activeList, { true }, { invalid }, driver, { true }, { true }
                 )
             )
             assertEquals(0f, badOffset.getFloatValue(), 0.001f)
             assertNull(badTarget.getValue())
         }
+        assertTrue("全部让位场景不得启动任何动画", driver.animations.isEmpty())
     }
 
     @Test
-    fun `resolveStartOffsetPx and install guards handle heights, subprocesses, and non-compose hosts`() {
+    fun `resolveStartOffsetPx, computeCloseDurationMs, and install guards handle heights, subprocesses, and non-compose hosts`() {
         assertEquals(1200f, CommentComposeSubPageAnimBridge.resolveStartOffsetPx(1200, 2400)!!, 0.001f)
         assertEquals(2400f, CommentComposeSubPageAnimBridge.resolveStartOffsetPx(3000, 2400)!!, 0.001f)
         assertEquals(1300f, CommentComposeSubPageAnimBridge.resolveStartOffsetPx(0, 2000)!!, 0.001f)
         assertNull(CommentComposeSubPageAnimBridge.resolveStartOffsetPx(0, 0))
         assertNull(CommentComposeSubPageAnimBridge.resolveStartOffsetPx(-10, -20))
+
+        assertEquals(
+            CommentComposeSubPageAnimBridge.EXIT_DURATION_MS,
+            CommentComposeSubPageAnimBridge.computeCloseDurationMs(0f, 1400f)
+        )
+        assertEquals(
+            CommentComposeSubPageAnimBridge.MIN_EXIT_DURATION_MS,
+            CommentComposeSubPageAnimBridge.computeCloseDurationMs(1200f, 1400f)
+        )
+        assertEquals(
+            154L,
+            CommentComposeSubPageAnimBridge.computeCloseDurationMs(420f, 1400f)
+        )
 
         val subProcessResult = CommentComposeSubPageAnimBridge.install(
             testEnv(processName = "tv.danmaku.bili:web")
