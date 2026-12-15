@@ -5,8 +5,10 @@ import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.Context
 import android.database.ContentObserver
+import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.view.Choreographer
 import android.view.View
 import android.view.ViewTreeObserver
 import android.view.animation.PathInterpolator
@@ -16,6 +18,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HookEnvironment
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isStatic
+import com.lumen.coacervation.engine.widget.LumenSpring
 import java.lang.ref.WeakReference
 import java.lang.reflect.Constructor
 import java.lang.reflect.Field
@@ -45,31 +48,69 @@ import kotlin.math.roundToLong
  *      `SectionStore.l(CloseDetailPage/CloseDialogPage)` 0ms 卸载抽屉，无收回过渡。
  *
  * 优化方案：
- * - **流畅进场**：首次组合隐藏首帧防闪烁，待 `OnPreDraw` 读取宿主 `onSizeChanged` 写入的真实容器高度
- *   （`MutableIntState`）后，直接以 `ValueAnimator`（280ms，加速起步柔和减速曲线）驱动 `offsetField`
- *   并在每帧触发宿主 `Snapshot.sendApplyNotifications()` 零延迟刷新 `graphicsLayer.translationY`；
- *   若用户中途拖动或宿主接管，立即让位。
+ * - **背景视口稳态补偿（消除 44dp 上下跳变）**：在 Theseus 宿主通过叠加层重挂载（reparent）将评论
+ *   `ComposeView` 上移覆盖 TabBar 期间，于 `CommentPageKt`（仅主评论页：`defaultBits & 0x08 != 0`，
+ *   不触碰 `SubPageRoute` 抽屉自身）及多 Tab 场景 `CommentSectionPager` 注入按 `(anchorView, origInsets)`
+ *   缓存的 `WindowInsets` 代理，并监听 `anchorView` 祖先链变化与布局回调；重挂载至更高叠层瞬间同步以
+ *   宿主 `MutableIntState` + `Snapshot.sendApplyNotifications()` 叠加顶部几何差值，归位时同步归零，
+ *   使背后主评论列表与底栏全程像素级静止，TabBar 自然显露并由抽屉平滑覆盖/揭开；不重挂载的宿主
+ *   （如 Theseus2 纯 Compose）差值恒为 0，零开销透明直通。
+ * - **物理弹簧进退场与连续打断**：基于 `LumenSpring`（`Choreographer` VSync 帧时钟驱动、遵循系统
+ *   `ANIMATOR_DURATION_SCALE`）替代僵硬 Bezier 曲线；首帧测量完成即步进初始弹簧帧消除启动死帧；
+ *   进场中途反向关闭时无缝承接实时速度（C1 连续）并平滑滑出底边；离窗监听采用主线程 1-hop 复核，
+ *   彻底避免宿主同步 `removeView + addView` 重挂载误杀进场或提前提交关闭。
  * - **连贯收回**：在 `SubPageTopBar`（复用每会话缓存的宿主 ClassLoader `Function0` 代理，不触发额外重组）
  *   与 `SectionStore` 分发入口（仅对 `CloseDetailPage` / `CloseDialogPage` 生效，按类缓存 O(1) 判定）
- *   拦截非手势关闭，从当前实时位移（支持进场中途无缝打断反转）平滑收回至容器底部后，再以
- *   `ThreadLocal` 放行守卫提交原关闭动作；任何异常、离窗或宿主手势已收起时 fail-open 立即放行，绝不卡死。
+ *   拦截非手势关闭，收回至容器底边后再以 `ThreadLocal` 放行守卫提交原关闭动作；任何异常、真实离窗或
+ *   宿主手势已收起时 fail-open 立即放行，绝不卡死。
  */
 internal object CommentComposeSubPageAnimBridge {
     private const val TARGET_PACKAGE = "tv.danmaku.bili"
     private const val PAGE_UI_PACKAGE = "kntr.common.comment.page.ui"
+    private const val SECTION_UI_PACKAGE = "kntr.common.comment.section.ui"
     private const val SECTION_STORE_CLASS = "kntr.common.comment.section.store.SectionStore"
     private const val SECTION_DISPATCH_COROUTINE = "$SECTION_STORE_CLASS\$dispatch\$1"
     private const val SNAPSHOT_COMPANION_CLASS = "androidx.compose.runtime.snapshots.Snapshot\$Companion"
     private const val SNAPSHOT_CLASS = "androidx.compose.runtime.snapshots.Snapshot"
+    private const val COMMENT_PAGE_KT_CLASS = "$PAGE_UI_PACKAGE.CommentPageKt"
+    private const val COMMENT_SECTION_PAGER_ANCHOR =
+        "$SECTION_UI_PACKAGE.CommentSectionPagerKt\$CommentSectionPager\$4\$1"
+    private const val WINDOW_INSETS_CLASS = "androidx.compose.foundation.layout.WindowInsets"
+    private const val SNAPSHOT_INT_STATE_KT_CLASS = "androidx.compose.runtime.SnapshotIntStateKt"
     private const val FALLBACK_HEIGHT_FRACTION = 0.65f
     private const val GESTURE_TAKEOVER_SLOP_PX = 2f
     private const val OFF_SCREEN_TOLERANCE_PX = 2f
     private const val MAX_PRE_DRAW_MEASURE_WAIT_FRAMES = 3
     private const val MAX_ACTION_CLASS_CACHE_SIZE = 256
+    private const val MAX_ANCESTOR_DEPTH = 32
+    private const val MAX_VIEWPORT_COMP_HEIGHT_FRACTION = 0.35f
+    private const val MAX_VIEWPORT_COMP_FALLBACK_PX = 600
+    private const val MIN_FIRST_FRAME_STEP_NANOS = 4_000_000L
+    private const val MAX_FIRST_FRAME_STEP_NANOS = 33_000_000L
+    private const val MIN_ANIMATOR_SCALE = 0.05f
+    private const val MAX_ANIMATOR_SCALE = 10f
+
+    internal const val COMMENT_PAGE_INSETS_DEFAULT_BIT = 0x04
+    internal const val COMMENT_PAGE_TOPBAR_DEFAULT_BIT = 0x08
+    internal const val COMPOSE_ARG2_CHANGED_MASK = 0x180
 
     internal const val ENTER_DURATION_MS = 280L
     internal const val EXIT_DURATION_MS = 220L
     internal const val MIN_EXIT_DURATION_MS = 110L
+
+    internal const val ENTER_SPRING_STIFFNESS = 420f
+    internal const val EXIT_SPRING_STIFFNESS = 480f
+    internal const val SHEET_SPRING_DAMPING_RATIO = 0.95f
+    internal const val EXIT_TARGET_OVERSHOOT_FACTOR = 1.06f
+    internal const val MIN_EXIT_OVERSHOOT_PX = 36f
+    internal const val ENTER_INITIAL_STEP_SECONDS = 0.012f
+    internal const val EXIT_INITIAL_STEP_SECONDS = 0.010f
+    internal const val SETTLE_POSITION_EPSILON_PX = 0.5f
+    internal const val SETTLE_VELOCITY_EPSILON_PX_PER_SEC = 40f
+    internal const val MAX_ENTER_DURATION_MS = 520L
+    internal const val MAX_EXIT_DURATION_MS = 380L
+    internal const val REVERSAL_VELOCITY_CARRYOVER = 0.35f
+    internal const val MAX_REVERSAL_VELOCITY_PX_PER_SEC = 2400f
 
     internal const val ENTER_CTRL_X1 = 0.20f
     internal const val ENTER_CTRL_Y1 = 0.90f
@@ -92,6 +133,8 @@ internal object CommentComposeSubPageAnimBridge {
     internal const val HOOK_ID = "comment.compose.subpage.enter_anim"
     internal const val TOP_BAR_HOOK_ID = "comment.compose.subpage.topbar_close_anim"
     internal const val SECTION_CLOSE_HOOK_ID = "comment.compose.subpage.section_close_anim"
+    internal const val COMMENT_PAGE_VIEWPORT_HOOK_ID = "comment.compose.subpage.viewport_comp"
+    internal const val COMMENT_PAGER_VIEWPORT_HOOK_ID = "comment.compose.subpage.pager_viewport_comp"
     internal const val ANCHOR_COROUTINE =
         "$PAGE_UI_PACKAGE.SubPageSwipeDismissContainerKt\$SubPageSwipeDismissContainer\$3\$1\$1"
 
@@ -103,6 +146,7 @@ internal object CommentComposeSubPageAnimBridge {
         val modifier: String = "androidx.compose.ui.Modifier",
         val composer: String = "androidx.compose.runtime.Composer",
         val function0: String = "kotlin.jvm.functions.Function0",
+        val function2: String = "kotlin.jvm.functions.Function2",
         val function3: String = "kotlin.jvm.functions.Function3",
         val composableLambda: String = "androidx.compose.runtime.internal.ComposableLambda",
         val composeRuntimePrefix: String = "androidx.compose.runtime.",
@@ -110,7 +154,11 @@ internal object CommentComposeSubPageAnimBridge {
         val sectionDispatchCoroutine: String = SECTION_DISPATCH_COROUTINE,
         val kotlinUnit: String = "kotlin.Unit",
         val snapshotClass: String = SNAPSHOT_CLASS,
-        val snapshotCompanion: String = SNAPSHOT_COMPANION_CLASS
+        val snapshotCompanion: String = SNAPSHOT_COMPANION_CLASS,
+        val commentPageKt: String = COMMENT_PAGE_KT_CLASS,
+        val commentSectionPagerAnchor: String = COMMENT_SECTION_PAGER_ANCHOR,
+        val windowInsets: String = WINDOW_INSETS_CLASS,
+        val snapshotIntStateKt: String = SNAPSHOT_INT_STATE_KT_CLASS
     )
 
     internal class ResolvedAbi(
@@ -136,8 +184,34 @@ internal object CommentComposeSubPageAnimBridge {
         val hostUnit: Any? = null,
         val sectionDispatchMethod: Method? = null,
         val snapshotCompanion: Any? = null,
-        val sendApplyNotifications: Method? = null
-    )
+        val sendApplyNotifications: Method? = null,
+        val commentPageMethod: Method? = null,
+        val commentPageInsetsIndex: Int = 2,
+        val commentPageComposerIndex: Int = 12,
+        val commentPageChangedIndex: Int = 13,
+        val commentPageDefaultBitsIndex: Int = 15,
+        val commentSectionPagerMethod: Method? = null,
+        val commentPagerInsetsIndex: Int = 2,
+        val commentPagerComposerIndex: Int = 12,
+        val commentPagerChangedIndex: Int = 13,
+        val windowInsetsClass: Class<*>? = null,
+        val windowInsetsGetLeft: Method? = null,
+        val windowInsetsGetTop: Method? = null,
+        val windowInsetsGetRight: Method? = null,
+        val windowInsetsGetBottom: Method? = null,
+        val mutableIntStateOfMethod: Method? = null,
+        val setIntValue: Method? = null
+    ) {
+        fun hasViewportCompensationAbi(): Boolean =
+            windowInsetsClass != null &&
+                windowInsetsGetLeft != null &&
+                windowInsetsGetTop != null &&
+                windowInsetsGetRight != null &&
+                windowInsetsGetBottom != null &&
+                mutableIntStateOfMethod != null &&
+                getIntValue != null &&
+                setIntValue != null
+    }
 
     internal enum class SessionPhase {
         PENDING_ENTER,
@@ -145,6 +219,55 @@ internal object CommentComposeSubPageAnimBridge {
         OPEN,
         CLOSING,
         DISMISSED
+    }
+
+    internal data class SpringSample(
+        val offsetPx: Float,
+        val velocityPxPerSec: Float,
+        val settled: Boolean
+    )
+
+    internal class SheetSpringMotion(
+        val fromOffset: Float,
+        val logicalTargetOffset: Float,
+        val springTargetOffset: Float,
+        val isEnter: Boolean,
+        val initialVelocityPxPerSec: Float,
+        val maxDurationSec: Float
+    ) {
+        private val spring = LumenSpring(
+            start = fromOffset,
+            target = springTargetOffset,
+            velocity = initialVelocityPxPerSec,
+            stiffness = if (isEnter) ENTER_SPRING_STIFFNESS else EXIT_SPRING_STIFFNESS,
+            dampingRatio = SHEET_SPRING_DAMPING_RATIO
+        )
+
+        fun sample(elapsedSec: Float): SpringSample {
+            val t = if (elapsedSec.isFinite()) elapsedSec.coerceAtLeast(0f) else maxDurationSec
+            val rawPos = spring.value(t)
+            val rawVel = spring.velocity(t)
+            if (!rawPos.isFinite() || !rawVel.isFinite() || t >= maxDurationSec) {
+                return SpringSample(
+                    offsetPx = logicalTargetOffset,
+                    velocityPxPerSec = 0f,
+                    settled = true
+                )
+            }
+            return if (isEnter) {
+                val settled = abs(rawPos - logicalTargetOffset) <= SETTLE_POSITION_EPSILON_PX &&
+                    abs(rawVel) <= SETTLE_VELOCITY_EPSILON_PX_PER_SEC
+                val pos = if (settled) logicalTargetOffset else rawPos.coerceAtLeast(0f)
+                SpringSample(pos, if (settled) 0f else rawVel, settled)
+            } else {
+                val crossedBottom = rawPos >= logicalTargetOffset - OFF_SCREEN_TOLERANCE_PX && rawVel >= 0f
+                val settled = crossedBottom ||
+                    (abs(rawPos - springTargetOffset) <= SETTLE_POSITION_EPSILON_PX &&
+                        abs(rawVel) <= SETTLE_VELOCITY_EPSILON_PX_PER_SEC)
+                val pos = if (settled) logicalTargetOffset else rawPos.coerceIn(0f, logicalTargetOffset)
+                SpringSample(pos, if (settled) rawVel.coerceAtLeast(0f) else rawVel, settled)
+            }
+        }
     }
 
     internal interface MotionHandle {
@@ -166,11 +289,59 @@ internal object CommentComposeSubPageAnimBridge {
             toOffset: Float,
             durationMs: Long,
             isEnter: Boolean,
-            onUpdate: (Float) -> Boolean,
+            initialVelocityPxPerSec: Float = 0f,
+            onUpdate: (offsetPx: Float, velocityPxPerSec: Float) -> Boolean,
             onEnd: (completedNormally: Boolean) -> Unit
         ): MotionHandle
 
         fun observeDetach(anchorView: View, onDetach: () -> Unit): () -> Unit
+    }
+
+    internal interface ViewportGeometryReader {
+        fun collectAncestors(view: View): List<View>
+        fun readScreenTopY(view: View): Int?
+        fun isLaidOutAttached(view: View): Boolean
+        fun readPaddingTop(view: View): Int
+        fun readDisplayHeightPx(view: View): Int
+    }
+
+    internal class AncestorSnapshot(
+        val viewRef: WeakReference<View>,
+        val offsetInAncestorPx: Int
+    )
+
+    internal class ViewportCompensationTracker(
+        val topCompIntState: Any
+    ) {
+        @Volatile
+        var listenersAttached: Boolean = false
+
+        @Volatile
+        var lastWrittenCompPx: Int = 0
+
+        @Volatile
+        var lastNormalAnchorTopPx: Int = Int.MIN_VALUE
+
+        @Volatile
+        var reparented: Boolean = false
+
+        @Volatile
+        var reparentedFromParentRef: WeakReference<View>? = null
+
+        @Volatile
+        var reparentedOffsetInParentPx: Int = 0
+
+        @Volatile
+        var normalAncestors: List<AncestorSnapshot> = emptyList()
+
+        @Volatile
+        var cachedOrigInsetsRef: WeakReference<Any>? = null
+
+        @Volatile
+        var cachedProxyRef: WeakReference<Any>? = null
+
+        @Volatile
+        var cachedNullOrigProxyRef: WeakReference<Any>? = null
     }
 
     internal class DrawerSession(
@@ -181,6 +352,9 @@ internal object CommentComposeSubPageAnimBridge {
         @Volatile var lastWrittenOffset: Float,
         val dismissLambdaClass: Class<*>? = null
     ) {
+        @Volatile
+        var lastVelocityPxPerSec: Float = 0f
+
         @Volatile
         var activeMotion: MotionHandle? = null
 
@@ -220,11 +394,14 @@ internal object CommentComposeSubPageAnimBridge {
         Collections.synchronizedMap(WeakHashMap())
     private val activeSessions: MutableList<WeakReference<DrawerSession>> =
         Collections.synchronizedList(ArrayList())
+    private val viewportTrackers: MutableMap<View, ViewportCompensationTracker> =
+        Collections.synchronizedMap(WeakHashMap())
     private val closeActionCache = ConcurrentHashMap<Class<*>, Int>()
     private val dismissLambdaKindCache = ConcurrentHashMap<Class<*>, Int>()
     private val bypassCloseIntercept = ThreadLocal<Boolean>()
 
     private val defaultMotionDriver: DrawerMotionDriver = AndroidDrawerMotionDriver
+    private val defaultGeometryReader: ViewportGeometryReader = AndroidViewportGeometryReader
 
     /**
      * 在后台线程预热系统动画缩放并注册 ContentObserver，避免在 Compose 组合热路径中执行同步 Binder IPC。
@@ -265,6 +442,7 @@ internal object CommentComposeSubPageAnimBridge {
             sessions.clear()
         }
         synchronized(activeSessions) { activeSessions.clear() }
+        synchronized(viewportTrackers) { viewportTrackers.clear() }
         closeActionCache.clear()
         dismissLambdaKindCache.clear()
         bypassCloseIntercept.remove()
@@ -437,6 +615,108 @@ internal object CommentComposeSubPageAnimBridge {
             if (sectionInstalled) installedCount++
         }
 
+        val commentPageMethod = abi.commentPageMethod
+        if (commentPageMethod != null && abi.hasViewportCompensationAbi()) {
+            expectedCount++
+            val pageViewportInstalled = runCatching {
+                environment.registrar.exact(
+                    COMMENT_PAGE_VIEWPORT_HOOK_ID,
+                    commentPageMethod.declaringClass,
+                    commentPageMethod.name,
+                    *commentPageMethod.parameterTypes
+                ) {
+                    before {
+                        runCatching {
+                            val defaultBits = (argOrNull(abi.commentPageDefaultBitsIndex) as? Int) ?: 0
+                            // 仅补偿未传 topBar 的主评论页（defaultBits & 0x08 != 0）；
+                            // SubPageRoute 抽屉必传 SubPageTopBar，多 Tab 内部页必传空 lambda，均不受影响。
+                            if (!shouldCompensateCommentPage(defaultBits)) return@runCatching
+                            val composer = argOrNull(abi.commentPageComposerIndex) ?: return@runCatching
+                            val anchorView = abi.viewReader(composer) ?: return@runCatching
+                            val originalInsets = argOrNull(abi.commentPageInsetsIndex)
+                            val wrapped = wrapViewportWindowInsetsIfNeeded(
+                                abi = abi,
+                                anchorView = anchorView,
+                                originalInsets = originalInsets,
+                                trackersMap = viewportTrackers
+                            ) ?: return@runCatching
+                            if (wrapped !== originalInsets) {
+                                setArg(abi.commentPageInsetsIndex, wrapped)
+                                val clearedDefaults = clearInsetsDefaultBit(defaultBits)
+                                if (clearedDefaults != defaultBits) {
+                                    setArg(abi.commentPageDefaultBitsIndex, clearedDefaults)
+                                }
+                                val changed = (argOrNull(abi.commentPageChangedIndex) as? Int) ?: 0
+                                val clearedChanged = clearInsetsChangedBits(changed)
+                                if (clearedChanged != changed) {
+                                    setArg(abi.commentPageChangedIndex, clearedChanged)
+                                }
+                            }
+                        }.onFailure {
+                            environment.logError(
+                                "comment_compose_subpage_viewport_runtime",
+                                "[BIL] 评论主列表视口补偿挂接失败，已安全回退宿主默认布局"
+                            )
+                        }
+                    }
+                }
+                true
+            }.onFailure {
+                environment.logError(
+                    "comment_compose_subpage_viewport_register",
+                    "[BIL] 评论主列表视口补偿桥注册失败"
+                )
+            }.getOrDefault(false)
+            if (pageViewportInstalled) installedCount++
+        }
+
+        val commentPagerMethod = abi.commentSectionPagerMethod
+        if (commentPagerMethod != null && abi.hasViewportCompensationAbi()) {
+            expectedCount++
+            val pagerViewportInstalled = runCatching {
+                environment.registrar.exact(
+                    COMMENT_PAGER_VIEWPORT_HOOK_ID,
+                    commentPagerMethod.declaringClass,
+                    commentPagerMethod.name,
+                    *commentPagerMethod.parameterTypes
+                ) {
+                    before {
+                        runCatching {
+                            val composer = argOrNull(abi.commentPagerComposerIndex) ?: return@runCatching
+                            val anchorView = abi.viewReader(composer) ?: return@runCatching
+                            val originalInsets = argOrNull(abi.commentPagerInsetsIndex) ?: return@runCatching
+                            val wrapped = wrapViewportWindowInsetsIfNeeded(
+                                abi = abi,
+                                anchorView = anchorView,
+                                originalInsets = originalInsets,
+                                trackersMap = viewportTrackers
+                            ) ?: return@runCatching
+                            if (wrapped !== originalInsets) {
+                                setArg(abi.commentPagerInsetsIndex, wrapped)
+                                val changed = (argOrNull(abi.commentPagerChangedIndex) as? Int) ?: 0
+                                val clearedChanged = clearInsetsChangedBits(changed)
+                                if (clearedChanged != changed) {
+                                    setArg(abi.commentPagerChangedIndex, clearedChanged)
+                                }
+                            }
+                        }.onFailure {
+                            environment.logError(
+                                "comment_compose_subpage_pager_viewport_runtime",
+                                "[BIL] 多标签评论区视口补偿挂接失败，已安全回退宿主默认布局"
+                            )
+                        }
+                    }
+                }
+                true
+            }.onFailure {
+                environment.logError(
+                    "comment_compose_subpage_pager_viewport_register",
+                    "[BIL] 多标签评论区视口补偿桥注册失败"
+                )
+            }.getOrDefault(false)
+            if (pagerViewportInstalled) installedCount++
+        }
+
         return FeatureInstallResult.Installed(installedCount, complete = installedCount == expectedCount)
     }
 
@@ -444,6 +724,7 @@ internal object CommentComposeSubPageAnimBridge {
         loader: ClassLoader,
         names: AbiNames = AbiNames(),
         candidateOwners: List<String>? = null,
+        candidatePagerOwners: List<String>? = null,
         viewReader: (Any) -> View?
     ): ResolvedAbi? = runCatching {
         val anchorClass = KavaMemberLookup.classOrNull(loader, names.anchorCoroutine)
@@ -486,9 +767,14 @@ internal object CommentComposeSubPageAnimBridge {
             "setFloatValue",
             Float::class.javaPrimitiveType!!
         ) ?: return@runCatching null
-        val getIntValue = heightField?.let { field ->
-            resolveHierarchyMethod(field.type, "getIntValue")
+        val mutableIntStateClass = heightField?.type
+            ?: KavaMemberLookup.classOrNull(loader, names.mutableIntState)
+        val getIntValue = mutableIntStateClass?.let { cls ->
+            resolveHierarchyMethod(cls, "getIntValue")
                 ?.takeIf { it.returnType == Int::class.javaPrimitiveType }
+        }
+        val setIntValue = mutableIntStateClass?.let { cls ->
+            resolveHierarchyMethod(cls, "setIntValue", Int::class.javaPrimitiveType!!)
         }
         val getStateValue = resolveHierarchyMethod(targetField.type, "getValue")
             ?: return@runCatching null
@@ -519,6 +805,16 @@ internal object CommentComposeSubPageAnimBridge {
         val hostUnit = resolveHostUnit(loader, names.kotlinUnit)
         val sectionDispatchMethod = resolveSectionDispatchMethod(loader, names)
         val snapshotApply = resolveSnapshotApplyNotifications(loader, names)
+        val commentPageMethod = resolveCommentPageMethod(loader, names)
+        val commentSectionPagerMethod = resolveCommentSectionPagerMethod(
+            loader = loader,
+            names = names,
+            explicitOwners = candidatePagerOwners
+        )
+        val windowInsetsAbi = resolveWindowInsetsAbi(loader, names)
+        val mutableIntStateOfMethod = mutableIntStateClass?.let { cls ->
+            resolveMutableIntStateOf(loader, names, cls)
+        }
 
         ResolvedAbi(
             containerMethod = containerMethod,
@@ -543,7 +839,16 @@ internal object CommentComposeSubPageAnimBridge {
             hostUnit = hostUnit,
             sectionDispatchMethod = sectionDispatchMethod,
             snapshotCompanion = snapshotApply?.first,
-            sendApplyNotifications = snapshotApply?.second
+            sendApplyNotifications = snapshotApply?.second,
+            commentPageMethod = commentPageMethod,
+            commentSectionPagerMethod = commentSectionPagerMethod,
+            windowInsetsClass = windowInsetsAbi?.insetsClass,
+            windowInsetsGetLeft = windowInsetsAbi?.getLeft,
+            windowInsetsGetTop = windowInsetsAbi?.getTop,
+            windowInsetsGetRight = windowInsetsAbi?.getRight,
+            windowInsetsGetBottom = windowInsetsAbi?.getBottom,
+            mutableIntStateOfMethod = mutableIntStateOfMethod,
+            setIntValue = setIntValue
         )
     }.getOrNull()
 
@@ -739,6 +1044,7 @@ internal object CommentComposeSubPageAnimBridge {
 
         session.phase = SessionPhase.ENTERING
         session.lastWrittenOffset = startOffsetPx
+        session.lastVelocityPxPerSec = 0f
         writeOffset(abi, offsetState, startOffsetPx, flush = true)
 
         val handle = motionDriver.animateOffset(
@@ -747,7 +1053,8 @@ internal object CommentComposeSubPageAnimBridge {
             toOffset = 0f,
             durationMs = ENTER_DURATION_MS,
             isEnter = true,
-            onUpdate = { animatedOffset ->
+            initialVelocityPxPerSec = 0f,
+            onUpdate = { animatedOffset, velocityPxPerSec ->
                 if (session.phase != SessionPhase.ENTERING) return@animateOffset false
                 val liveState = session.dismissStateRef.get()
                 val liveView = session.anchorViewRef.get()
@@ -759,6 +1066,7 @@ internal object CommentComposeSubPageAnimBridge {
                     if (settleOffsetState != null) {
                         runSafely {
                             session.lastWrittenOffset = 0f
+                            session.lastVelocityPxPerSec = 0f
                             writeOffset(abi, settleOffsetState, 0f, flush = true)
                         }
                     }
@@ -785,17 +1093,20 @@ internal object CommentComposeSubPageAnimBridge {
                 ) {
                     // 用户手势拖动或宿主自身已接管位移，立即让位。
                     session.phase = SessionPhase.OPEN
+                    session.lastVelocityPxPerSec = 0f
                     session.activeMotion = null
                     return@animateOffset false
                 }
                 val clamped = animatedOffset.coerceAtLeast(0f)
                 session.lastWrittenOffset = clamped
+                session.lastVelocityPxPerSec = if (velocityPxPerSec.isFinite()) velocityPxPerSec else 0f
                 writeOffset(abi, liveOffsetState, clamped, flush = true)
                 true
             },
             onEnd = { completedNormally ->
                 if (session.phase != SessionPhase.ENTERING) return@animateOffset
                 session.activeMotion = null
+                session.lastVelocityPxPerSec = 0f
                 if (completedNormally) {
                     val liveState = session.dismissStateRef.get()
                     val liveOffsetState = liveState?.let { runCatching { abi.offsetField.get(it) }.getOrNull() }
@@ -1043,7 +1354,9 @@ internal object CommentComposeSubPageAnimBridge {
             return false
         }
 
-        // 中途打断进场动画时无缝衔接当前位移，不跳帧、不回弹。
+        // 中途打断进场动画时无缝衔接当前位移与速度（C1 连续），不跳帧、不生硬折返。
+        val previousPhase = session.phase
+        val reversalVelocity = computeReversalInitialVelocity(previousPhase, session.lastVelocityPxPerSec)
         session.cancelActiveMotion()
         session.clearDetachCleanup()
         session.phase = SessionPhase.CLOSING
@@ -1054,6 +1367,7 @@ internal object CommentComposeSubPageAnimBridge {
         val commitOnce: () -> Unit = {
             if (committed.compareAndSet(false, true)) {
                 session.activeMotion = null
+                session.lastVelocityPxPerSec = 0f
                 session.clearDetachCleanup()
                 session.phase = SessionPhase.DISMISSED
                 removeActiveSession(activeList, session)
@@ -1073,7 +1387,8 @@ internal object CommentComposeSubPageAnimBridge {
                 toOffset = exitTargetOffset,
                 durationMs = durationMs,
                 isEnter = false,
-                onUpdate = { animatedOffset ->
+                initialVelocityPxPerSec = reversalVelocity,
+                onUpdate = { animatedOffset, velocityPxPerSec ->
                     if (session.phase != SessionPhase.CLOSING) return@animateOffset false
                     val liveState = session.dismissStateRef.get()
                     val liveView = session.anchorViewRef.get()
@@ -1086,18 +1401,23 @@ internal object CommentComposeSubPageAnimBridge {
                         commitOnce()
                         return@animateOffset false
                     }
-                    val clamped = animatedOffset.coerceIn(0f, exitTargetOffset)
+                    val liveBottom = maxOf(exitTargetOffset, readMeasuredHeightPx(abi, liveState).toFloat())
+                    val clamped = animatedOffset.coerceIn(0f, liveBottom)
                     session.lastWrittenOffset = clamped
+                    session.lastVelocityPxPerSec = if (velocityPxPerSec.isFinite()) velocityPxPerSec else 0f
                     writeOffset(abi, liveOffsetState, clamped, flush = true)
                     true
                 },
                 onEnd = { _ ->
-                    val liveState = session.dismissStateRef.get()
-                    val liveOffsetState = liveState?.let { runCatching { abi.offsetField.get(it) }.getOrNull() }
-                    if (liveOffsetState != null) {
-                        runSafely {
-                            session.lastWrittenOffset = exitTargetOffset
-                            writeOffset(abi, liveOffsetState, exitTargetOffset, flush = true)
+                    if (session.phase == SessionPhase.CLOSING) {
+                        val liveState = session.dismissStateRef.get()
+                        val liveOffsetState = liveState?.let { runCatching { abi.offsetField.get(it) }.getOrNull() }
+                        if (liveOffsetState != null) {
+                            val liveBottom = maxOf(exitTargetOffset, readMeasuredHeightPx(abi, liveState).toFloat())
+                            runSafely {
+                                session.lastWrittenOffset = liveBottom
+                                writeOffset(abi, liveOffsetState, liveBottom, flush = true)
+                            }
                         }
                     }
                     commitOnce()
@@ -1128,6 +1448,409 @@ internal object CommentComposeSubPageAnimBridge {
         return (EXIT_DURATION_MS * remainingFraction)
             .roundToLong()
             .coerceIn(MIN_EXIT_DURATION_MS, EXIT_DURATION_MS)
+    }
+
+    internal fun computeReversalInitialVelocity(
+        previousPhase: SessionPhase,
+        lastVelocityPxPerSec: Float
+    ): Float {
+        if (previousPhase != SessionPhase.ENTERING || !lastVelocityPxPerSec.isFinite()) return 0f
+        return (lastVelocityPxPerSec * REVERSAL_VELOCITY_CARRYOVER)
+            .coerceIn(-MAX_REVERSAL_VELOCITY_PX_PER_SEC, MAX_REVERSAL_VELOCITY_PX_PER_SEC)
+    }
+
+    internal fun createSheetSpringMotion(
+        fromOffset: Float,
+        toOffset: Float,
+        isEnter: Boolean,
+        initialVelocityPxPerSec: Float = 0f
+    ): SheetSpringMotion {
+        val safeFrom = if (fromOffset.isFinite()) fromOffset.coerceAtLeast(0f) else 0f
+        val safeTo = if (toOffset.isFinite()) toOffset.coerceAtLeast(0f) else 0f
+        val safeVel = if (initialVelocityPxPerSec.isFinite()) initialVelocityPxPerSec else 0f
+        val springTarget = if (isEnter) {
+            safeTo
+        } else {
+            val overshoot = maxOf(
+                safeTo * (EXIT_TARGET_OVERSHOOT_FACTOR - 1f),
+                MIN_EXIT_OVERSHOOT_PX
+            )
+            safeTo + overshoot
+        }
+        val maxDurationSec = (if (isEnter) MAX_ENTER_DURATION_MS else MAX_EXIT_DURATION_MS) / 1000f
+        return SheetSpringMotion(
+            fromOffset = safeFrom,
+            logicalTargetOffset = safeTo,
+            springTargetOffset = springTarget,
+            isEnter = isEnter,
+            initialVelocityPxPerSec = safeVel,
+            maxDurationSec = maxDurationSec
+        )
+    }
+
+    internal fun shouldCompensateCommentPage(defaultBits: Int): Boolean =
+        (defaultBits and COMMENT_PAGE_TOPBAR_DEFAULT_BIT) != 0
+
+    internal fun clearInsetsDefaultBit(defaultBits: Int): Int =
+        defaultBits and COMMENT_PAGE_INSETS_DEFAULT_BIT.inv()
+
+    internal fun clearInsetsChangedBits(changed: Int): Int =
+        changed and COMPOSE_ARG2_CHANGED_MASK.inv()
+
+    internal fun computeOverlayTopCompensationPx(
+        normalTopPx: Int,
+        overlayTopPx: Int,
+        displayHeightPx: Int
+    ): Int {
+        val rawDelta = normalTopPx - overlayTopPx
+        if (rawDelta <= 0) return 0
+        val maxComp = if (displayHeightPx > 0) {
+            (displayHeightPx * MAX_VIEWPORT_COMP_HEIGHT_FRACTION).toInt().coerceAtLeast(1)
+        } else {
+            MAX_VIEWPORT_COMP_FALLBACK_PX
+        }
+        return rawDelta.coerceAtMost(maxComp)
+    }
+
+    internal fun wrapViewportWindowInsetsIfNeeded(
+        abi: ResolvedAbi,
+        anchorView: View,
+        originalInsets: Any?,
+        trackersMap: MutableMap<View, ViewportCompensationTracker> = viewportTrackers,
+        geometry: ViewportGeometryReader = defaultGeometryReader,
+        attachListeners: Boolean = true
+    ): Any? {
+        if (!abi.hasViewportCompensationAbi()) return null
+        val insetsClass = abi.windowInsetsClass ?: return null
+        val getLeft = abi.windowInsetsGetLeft ?: return null
+        val getTop = abi.windowInsetsGetTop ?: return null
+        val getRight = abi.windowInsetsGetRight ?: return null
+        val getBottom = abi.windowInsetsGetBottom ?: return null
+        val getIntValue = abi.getIntValue ?: return null
+        val mutableIntStateOf = abi.mutableIntStateOfMethod ?: return null
+
+        val tracker = synchronized(trackersMap) { trackersMap[anchorView] } ?: run {
+            val intState = runCatching { mutableIntStateOf.invoke(null, 0) }.getOrNull()
+                ?: return null
+            val created = ViewportCompensationTracker(intState)
+            synchronized(trackersMap) {
+                trackersMap[anchorView] ?: created.also { trackersMap[anchorView] = it }
+            }
+        }
+
+        if (!tracker.reparented && tracker.normalAncestors.isEmpty()) {
+            captureViewportNormalBaseline(tracker, anchorView, geometry)
+        }
+        if (attachListeners && !tracker.listenersAttached) {
+            attachViewportListeners(abi, anchorView, tracker, geometry)
+        }
+
+        if (originalInsets == null) {
+            tracker.cachedNullOrigProxyRef?.get()?.let { return it }
+        } else {
+            val cachedOrig = tracker.cachedOrigInsetsRef?.get()
+            val cachedProxy = tracker.cachedProxyRef?.get()
+            if (cachedOrig === originalInsets && cachedProxy != null) {
+                return cachedProxy
+            }
+        }
+
+        val topCompState = tracker.topCompIntState
+        // 注意：Proxy 仅捕获宿主原始 WindowInsets、纯数值 MutableIntState 与预解析 Method，
+        // 绝不捕获 anchorView 或 tracker，避免与 WeakHashMap<View, ViewportCompensationTracker> 形成强引用环。
+        val proxy = Proxy.newProxyInstance(
+            insetsClass.classLoader,
+            arrayOf(insetsClass)
+        ) { proxyInstance, method, args ->
+            when (method.name) {
+                "getTop" -> {
+                    val baseTop = if (originalInsets != null && args != null && args.isNotEmpty()) {
+                        (runCatching { getTop.invoke(originalInsets, args[0]) as? Int }.getOrNull()) ?: 0
+                    } else {
+                        0
+                    }
+                    val compTop = (runCatching { getIntValue.invoke(topCompState) as? Int }.getOrNull()) ?: 0
+                    if (compTop > 0) baseTop + compTop else baseTop
+                }
+                "getLeft" -> if (originalInsets != null && args != null && args.size >= 2) {
+                    (runCatching { getLeft.invoke(originalInsets, args[0], args[1]) as? Int }.getOrNull()) ?: 0
+                } else {
+                    0
+                }
+                "getRight" -> if (originalInsets != null && args != null && args.size >= 2) {
+                    (runCatching { getRight.invoke(originalInsets, args[0], args[1]) as? Int }.getOrNull()) ?: 0
+                } else {
+                    0
+                }
+                "getBottom" -> if (originalInsets != null && args != null && args.isNotEmpty()) {
+                    (runCatching { getBottom.invoke(originalInsets, args[0]) as? Int }.getOrNull()) ?: 0
+                } else {
+                    0
+                }
+                "equals" -> proxyInstance === args?.getOrNull(0)
+                "hashCode" -> System.identityHashCode(proxyInstance)
+                "toString" -> "BilCommentViewportCompensatingWindowInsets"
+                else -> 0
+            }
+        }
+
+        if (originalInsets == null) {
+            tracker.cachedNullOrigProxyRef = WeakReference(proxy)
+        } else {
+            tracker.cachedOrigInsetsRef = WeakReference(originalInsets)
+            tracker.cachedProxyRef = WeakReference(proxy)
+        }
+        return proxy
+    }
+
+    private fun attachViewportListeners(
+        abi: ResolvedAbi,
+        anchorView: View,
+        tracker: ViewportCompensationTracker,
+        geometry: ViewportGeometryReader
+    ) {
+        synchronized(tracker) {
+            if (tracker.listenersAttached) return
+            tracker.listenersAttached = true
+        }
+        val trackerRef = WeakReference(tracker)
+        val attachListener = object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {
+                val liveTracker = trackerRef.get() ?: return
+                HostThreadGuard.run("comment.compose.subpage.viewport_attach") {
+                    onViewportAttached(abi, liveTracker, v, geometry)
+                }
+            }
+
+            override fun onViewDetachedFromWindow(v: View) {
+                val liveTracker = trackerRef.get() ?: return
+                HostThreadGuard.run("comment.compose.subpage.viewport_detach") {
+                    onViewportDetached(liveTracker, v, geometry)
+                }
+            }
+        }
+        val layoutListener = View.OnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+            val liveTracker = trackerRef.get() ?: return@OnLayoutChangeListener
+            HostThreadGuard.run("comment.compose.subpage.viewport_layout") {
+                onViewportLayoutChanged(abi, liveTracker, v, geometry)
+            }
+        }
+        runSafely { anchorView.addOnAttachStateChangeListener(attachListener) }
+        runSafely { anchorView.addOnLayoutChangeListener(layoutListener) }
+    }
+
+    internal fun captureViewportNormalBaseline(
+        tracker: ViewportCompensationTracker,
+        anchorView: View,
+        geometry: ViewportGeometryReader = defaultGeometryReader
+    ) {
+        if (!geometry.isLaidOutAttached(anchorView)) return
+        val anchorTop = geometry.readScreenTopY(anchorView) ?: return
+        val ancestors = geometry.collectAncestors(anchorView)
+        if (ancestors.isEmpty()) return
+        val snapshots = ArrayList<AncestorSnapshot>(ancestors.size)
+        for (ancestor in ancestors) {
+            val ancTop = geometry.readScreenTopY(ancestor)
+            val offset = if (ancTop != null) anchorTop - ancTop else 0
+            snapshots.add(AncestorSnapshot(WeakReference(ancestor), offset))
+        }
+        tracker.normalAncestors = snapshots
+        tracker.lastNormalAnchorTopPx = anchorTop
+    }
+
+    internal fun onViewportDetached(
+        tracker: ViewportCompensationTracker,
+        anchorView: View,
+        geometry: ViewportGeometryReader = defaultGeometryReader
+    ) {
+        if (tracker.reparented || tracker.lastWrittenCompPx != 0) return
+        if (geometry.isLaidOutAttached(anchorView)) {
+            geometry.readScreenTopY(anchorView)?.let { liveTop ->
+                tracker.lastNormalAnchorTopPx = liveTop
+                return
+            }
+        }
+        for (entry in tracker.normalAncestors) {
+            val anc = entry.viewRef.get() ?: continue
+            if (geometry.isLaidOutAttached(anc)) {
+                val ancTop = geometry.readScreenTopY(anc) ?: continue
+                tracker.lastNormalAnchorTopPx = ancTop + entry.offsetInAncestorPx
+                return
+            }
+        }
+    }
+
+    internal fun onViewportAttached(
+        abi: ResolvedAbi,
+        tracker: ViewportCompensationTracker,
+        anchorView: View,
+        geometry: ViewportGeometryReader = defaultGeometryReader
+    ) {
+        val currentAncestors = geometry.collectAncestors(anchorView)
+        if (currentAncestors.isEmpty()) return
+
+        if (tracker.reparented) {
+            val origParent = tracker.reparentedFromParentRef?.get()
+            if (origParent != null && currentAncestors.any { it === origParent }) {
+                tracker.reparented = false
+                tracker.reparentedFromParentRef = null
+                tracker.reparentedOffsetInParentPx = 0
+                applyViewportTopCompensation(abi, tracker, 0)
+                return
+            }
+        }
+
+        val normalAncestors = tracker.normalAncestors
+        if (normalAncestors.isEmpty()) {
+            captureViewportNormalBaseline(tracker, anchorView, geometry)
+            applyViewportTopCompensation(abi, tracker, 0)
+            return
+        }
+
+        var divergeIndex = -1
+        val minLen = minOf(currentAncestors.size, normalAncestors.size)
+        for (i in 0 until minLen) {
+            if (currentAncestors[i] !== normalAncestors[i].viewRef.get()) {
+                divergeIndex = i
+                break
+            }
+        }
+        if (divergeIndex < 0) {
+            tracker.reparented = false
+            tracker.reparentedFromParentRef = null
+            tracker.reparentedOffsetInParentPx = 0
+            applyViewportTopCompensation(abi, tracker, 0)
+            return
+        }
+
+        val normalParentEntry = normalAncestors[divergeIndex]
+        val normalParent = normalParentEntry.viewRef.get()
+        val expectedNormalTop = resolveExpectedNormalTopPx(
+            normalParent = normalParent,
+            offsetInParentPx = normalParentEntry.offsetInAncestorPx,
+            fallbackNormalTopPx = tracker.lastNormalAnchorTopPx,
+            geometry = geometry
+        )
+        if (expectedNormalTop == Int.MIN_VALUE) {
+            applyViewportTopCompensation(abi, tracker, 0)
+            return
+        }
+
+        val overlayHostTop = resolveOverlayHostTopPx(
+            currentAncestors = currentAncestors,
+            startIndex = divergeIndex,
+            anchorView = anchorView,
+            geometry = geometry
+        ) ?: return
+
+        val deltaPx = computeOverlayTopCompensationPx(
+            normalTopPx = expectedNormalTop,
+            overlayTopPx = overlayHostTop,
+            displayHeightPx = geometry.readDisplayHeightPx(anchorView)
+        )
+        if (deltaPx > 0) {
+            tracker.reparented = true
+            tracker.reparentedFromParentRef = normalParent?.let(::WeakReference)
+            tracker.reparentedOffsetInParentPx = normalParentEntry.offsetInAncestorPx
+            applyViewportTopCompensation(abi, tracker, deltaPx)
+        } else {
+            tracker.reparented = false
+            tracker.reparentedFromParentRef = null
+            tracker.reparentedOffsetInParentPx = 0
+            applyViewportTopCompensation(abi, tracker, 0)
+            if (geometry.isLaidOutAttached(anchorView)) {
+                captureViewportNormalBaseline(tracker, anchorView, geometry)
+            }
+        }
+    }
+
+    internal fun onViewportLayoutChanged(
+        abi: ResolvedAbi,
+        tracker: ViewportCompensationTracker,
+        anchorView: View,
+        geometry: ViewportGeometryReader = defaultGeometryReader
+    ) {
+        if (!geometry.isLaidOutAttached(anchorView)) return
+        val currentAncestors = geometry.collectAncestors(anchorView)
+        if (tracker.reparented) {
+            val origParent = tracker.reparentedFromParentRef?.get()
+            if (origParent != null && currentAncestors.any { it === origParent }) {
+                tracker.reparented = false
+                tracker.reparentedFromParentRef = null
+                tracker.reparentedOffsetInParentPx = 0
+                applyViewportTopCompensation(abi, tracker, 0)
+                captureViewportNormalBaseline(tracker, anchorView, geometry)
+                return
+            }
+            val actualAnchorTop = geometry.readScreenTopY(anchorView) ?: return
+            val expectedNormalTop = resolveExpectedNormalTopPx(
+                normalParent = origParent,
+                offsetInParentPx = tracker.reparentedOffsetInParentPx,
+                fallbackNormalTopPx = tracker.lastNormalAnchorTopPx,
+                geometry = geometry
+            )
+            if (expectedNormalTop != Int.MIN_VALUE) {
+                val exactDelta = computeOverlayTopCompensationPx(
+                    normalTopPx = expectedNormalTop,
+                    overlayTopPx = actualAnchorTop,
+                    displayHeightPx = geometry.readDisplayHeightPx(anchorView)
+                )
+                applyViewportTopCompensation(abi, tracker, exactDelta)
+            }
+        } else {
+            if (tracker.lastWrittenCompPx != 0) {
+                applyViewportTopCompensation(abi, tracker, 0)
+            }
+            captureViewportNormalBaseline(tracker, anchorView, geometry)
+        }
+    }
+
+    private fun resolveExpectedNormalTopPx(
+        normalParent: View?,
+        offsetInParentPx: Int,
+        fallbackNormalTopPx: Int,
+        geometry: ViewportGeometryReader
+    ): Int {
+        if (normalParent != null && geometry.isLaidOutAttached(normalParent)) {
+            val parentTop = geometry.readScreenTopY(normalParent)
+            if (parentTop != null) return parentTop + offsetInParentPx
+        }
+        return fallbackNormalTopPx
+    }
+
+    private fun resolveOverlayHostTopPx(
+        currentAncestors: List<View>,
+        startIndex: Int,
+        anchorView: View,
+        geometry: ViewportGeometryReader
+    ): Int? {
+        for (i in startIndex until currentAncestors.size) {
+            val host = currentAncestors[i]
+            if (geometry.isLaidOutAttached(host)) {
+                val top = geometry.readScreenTopY(host) ?: continue
+                return top + geometry.readPaddingTop(host)
+            }
+        }
+        if (geometry.isLaidOutAttached(anchorView)) {
+            return geometry.readScreenTopY(anchorView)
+        }
+        return null
+    }
+
+    private fun applyViewportTopCompensation(
+        abi: ResolvedAbi,
+        tracker: ViewportCompensationTracker,
+        compPx: Int
+    ): Boolean {
+        val clamped = compPx.coerceAtLeast(0)
+        if (clamped == tracker.lastWrittenCompPx) return false
+        val setter = abi.setIntValue ?: return false
+        runSafely {
+            setter.invoke(tracker.topCompIntState, clamped)
+            tracker.lastWrittenCompPx = clamped
+            flushSnapshot(abi)
+        }
+        return true
     }
 
     internal fun classifyCloseAction(action: Any): Int {
@@ -1161,6 +1884,13 @@ internal object CommentComposeSubPageAnimBridge {
         val scale = readAnimatorDurationScale(resolver)
         cachedAnimatorScale = scale
         return scale.isFinite() && scale > 0f
+    }
+
+    private fun currentAnimatorScaleForMotion(): Float {
+        val cached = cachedAnimatorScale
+        if (!cached.isFinite()) return 1.0f
+        if (cached <= 0f) return 0f
+        return cached.coerceIn(MIN_ANIMATOR_SCALE, MAX_ANIMATOR_SCALE)
     }
 
     private fun runWithCloseBypass(block: () -> Unit) {
@@ -1292,11 +2022,15 @@ internal object CommentComposeSubPageAnimBridge {
     private fun writeOffset(abi: ResolvedAbi, offsetState: Any, value: Float, flush: Boolean) {
         abi.setFloatValue.invoke(offsetState, value)
         if (flush) {
-            val companion = abi.snapshotCompanion
-            val applyMethod = abi.sendApplyNotifications
-            if (companion != null && applyMethod != null) {
-                runSafely { applyMethod.invoke(companion) }
-            }
+            flushSnapshot(abi)
+        }
+    }
+
+    private fun flushSnapshot(abi: ResolvedAbi) {
+        val companion = abi.snapshotCompanion
+        val applyMethod = abi.sendApplyNotifications
+        if (companion != null && applyMethod != null) {
+            runSafely { applyMethod.invoke(companion) }
         }
     }
 
@@ -1523,6 +2257,172 @@ internal object CommentComposeSubPageAnimBridge {
         companionInstance to method
     }.getOrNull()
 
+    private class WindowInsetsAbi(
+        val insetsClass: Class<*>,
+        val getLeft: Method,
+        val getTop: Method,
+        val getRight: Method,
+        val getBottom: Method
+    )
+
+    private fun resolveWindowInsetsAbi(
+        loader: ClassLoader,
+        names: AbiNames
+    ): WindowInsetsAbi? = runCatching {
+        val cls = KavaMemberLookup.classOrNull(loader, names.windowInsets)
+            ?.takeIf { it.isInterface }
+            ?: return@runCatching null
+        val methods = KavaMemberLookup.declaredMethods(cls)
+        val getLeft = methods.singleOrNull {
+            it.name == "getLeft" && it.parameterCount == 2 && it.returnType == Int::class.javaPrimitiveType
+        } ?: return@runCatching null
+        val getTop = methods.singleOrNull {
+            it.name == "getTop" && it.parameterCount == 1 && it.returnType == Int::class.javaPrimitiveType
+        } ?: return@runCatching null
+        val getRight = methods.singleOrNull {
+            it.name == "getRight" && it.parameterCount == 2 && it.returnType == Int::class.javaPrimitiveType
+        } ?: return@runCatching null
+        val getBottom = methods.singleOrNull {
+            it.name == "getBottom" && it.parameterCount == 1 && it.returnType == Int::class.javaPrimitiveType
+        } ?: return@runCatching null
+        WindowInsetsAbi(cls, getLeft, getTop, getRight, getBottom)
+    }.getOrNull()
+
+    private fun resolveMutableIntStateOf(
+        loader: ClassLoader,
+        names: AbiNames,
+        mutableIntStateClass: Class<*>
+    ): Method? = runCatching {
+        val ktClass = KavaMemberLookup.classOrNull(loader, names.snapshotIntStateKt)
+            ?: return@runCatching null
+        KavaMemberLookup.declaredMethods(ktClass).singleOrNull { method ->
+            method.isStatic &&
+                !method.isBridge &&
+                !method.isSynthetic &&
+                method.name == "mutableIntStateOf" &&
+                method.parameterCount == 1 &&
+                method.parameterTypes[0] == Int::class.javaPrimitiveType &&
+                mutableIntStateClass.isAssignableFrom(method.returnType)
+        }
+    }.getOrNull()
+
+    private fun resolveCommentPageMethod(loader: ClassLoader, names: AbiNames): Method? = runCatching {
+        val owner = KavaMemberLookup.classOrNull(loader, names.commentPageKt)
+            ?: return@runCatching null
+        KavaMemberLookup.declaredMethods(owner)
+            .filter { method -> matchesCommentPageMethod(method, names) }
+            .singleOrNull()
+    }.getOrNull()
+
+    private fun matchesCommentPageMethod(method: Method, names: AbiNames): Boolean {
+        if (!method.isStatic || method.isBridge || method.isSynthetic) return false
+        if (method.returnType != Void.TYPE) return false
+        val params = method.parameterTypes
+        if (params.size != 16) return false
+        return params[1].name == names.modifier &&
+            params[2].name == names.windowInsets &&
+            params[3].name == names.function2 &&
+            params[4] == Boolean::class.javaPrimitiveType &&
+            params[5] == Boolean::class.javaPrimitiveType &&
+            params[12].name == names.composer &&
+            params[13] == Int::class.javaPrimitiveType &&
+            params[14] == Int::class.javaPrimitiveType &&
+            params[15] == Int::class.javaPrimitiveType
+    }
+
+    private fun resolveCommentSectionPagerMethod(
+        loader: ClassLoader,
+        names: AbiNames,
+        explicitOwners: List<String>?
+    ): Method? = runCatching {
+        if (explicitOwners != null) {
+            return@runCatching findUniqueCommentPagerMethod(loader, explicitOwners, names)
+        }
+        val anchorClass = KavaMemberLookup.classOrNull(loader, names.commentSectionPagerAnchor)
+        val directOwners = buildList {
+            anchorClass?.enclosingClass?.name?.let(::add)
+            add("$SECTION_UI_PACKAGE.CommentSectionPagerKt")
+        }.distinct()
+        findUniqueCommentPagerMethod(loader, directOwners, names)?.let { return@runCatching it }
+
+        val singleLetters = buildList {
+            for (c in 'a'..'z') add("$SECTION_UI_PACKAGE.$c")
+            for (c in 'A'..'Z') add("$SECTION_UI_PACKAGE.$c")
+        }
+        findUniqueCommentPagerMethod(loader, singleLetters, names)?.let { return@runCatching it }
+
+        val commonTwoChar = buildList {
+            for (digit in '0'..'2') {
+                for (c in 'a'..'z') add("$SECTION_UI_PACKAGE.$c$digit")
+                for (c in 'A'..'Z') add("$SECTION_UI_PACKAGE.$c$digit")
+            }
+        }
+        findUniqueCommentPagerMethod(loader, commonTwoChar, names)
+    }.getOrNull()
+
+    private fun findUniqueCommentPagerMethod(
+        loader: ClassLoader,
+        ownerClassNames: List<String>,
+        names: AbiNames
+    ): Method? {
+        val matches = ownerClassNames.flatMap { className ->
+            val owner = KavaMemberLookup.classOrNull(loader, className) ?: return@flatMap emptyList()
+            KavaMemberLookup.declaredMethods(owner).filter { method ->
+                matchesCommentSectionPagerMethod(method, names)
+            }
+        }
+        return matches.singleOrNull()
+    }
+
+    private fun matchesCommentSectionPagerMethod(method: Method, names: AbiNames): Boolean {
+        if (!method.isStatic || method.isBridge || method.isSynthetic) return false
+        if (method.returnType != Void.TYPE) return false
+        val params = method.parameterTypes
+        if (params.size !in 15..16) return false
+        return params[0] == List::class.java &&
+            params[2].name == names.windowInsets &&
+            params[6].name == names.modifier &&
+            params[7].name == names.function2 &&
+            params[8] == Boolean::class.javaPrimitiveType &&
+            params[9] == Boolean::class.javaPrimitiveType &&
+            params[12].name == names.composer &&
+            params[13] == Int::class.javaPrimitiveType &&
+            params[14] == Int::class.javaPrimitiveType &&
+            (params.size == 15 || params[15] == Int::class.javaPrimitiveType)
+    }
+
+    private object AndroidViewportGeometryReader : ViewportGeometryReader {
+        private val screenLocationScratch = ThreadLocal.withInitial { IntArray(2) }
+
+        override fun collectAncestors(view: View): List<View> {
+            val result = ArrayList<View>(8)
+            var current = runCatching { view.parent }.getOrNull()
+            var depth = 0
+            while (current is View && depth < MAX_ANCESTOR_DEPTH) {
+                result.add(current)
+                current = runCatching { current.parent }.getOrNull()
+                depth++
+            }
+            return result
+        }
+
+        override fun readScreenTopY(view: View): Int? = runCatching {
+            val loc = screenLocationScratch.get() ?: IntArray(2)
+            view.getLocationOnScreen(loc)
+            loc[1]
+        }.getOrNull()
+
+        override fun isLaidOutAttached(view: View): Boolean = runCatching {
+            view.isAttachedToWindow && view.visibility != View.GONE && (view.height > 0 || view.width > 0)
+        }.getOrDefault(false)
+
+        override fun readPaddingTop(view: View): Int =
+            runCatching { view.paddingTop.coerceAtLeast(0) }.getOrDefault(0)
+
+        override fun readDisplayHeightPx(view: View): Int =
+            runCatching { view.resources?.displayMetrics?.heightPixels ?: 0 }.getOrDefault(0)
+    }
+
     private inline fun runSafely(block: () -> Unit) {
         try {
             block()
@@ -1532,6 +2432,7 @@ internal object CommentComposeSubPageAnimBridge {
     }
 
     private object AndroidDrawerMotionDriver : DrawerMotionDriver {
+        private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
         private val enterInterpolator by lazy {
             PathInterpolator(ENTER_CTRL_X1, ENTER_CTRL_Y1, ENTER_CTRL_X2, ENTER_CTRL_Y2)
         }
@@ -1549,19 +2450,34 @@ internal object CommentComposeSubPageAnimBridge {
             val done = AtomicBoolean(false)
             val viewRef = WeakReference(anchorView)
             var preDrawListener: ViewTreeObserver.OnPreDrawListener? = null
+            var registeredVtoRef: WeakReference<ViewTreeObserver>? = null
             var attachListener: View.OnAttachStateChangeListener? = null
             var fallbackRunnable: Runnable? = null
+            var pendingDetachCheck: Runnable? = null
             var remainingWaitFrames = MAX_PRE_DRAW_MEASURE_WAIT_FRAMES
 
+            fun cancelPendingDetachCheck() {
+                pendingDetachCheck?.let { check ->
+                    runSafely { mainHandler.removeCallbacks(check) }
+                }
+                pendingDetachCheck = null
+            }
+
             fun detachAll() {
+                cancelPendingDetachCheck()
                 val view = viewRef.get()
                 preDrawListener?.let { listener ->
+                    val registeredVto = registeredVtoRef?.get()
+                    if (registeredVto != null && registeredVto.isAlive) {
+                        runSafely { registeredVto.removeOnPreDrawListener(listener) }
+                    }
                     val vto = view?.viewTreeObserver
-                    if (vto != null && vto.isAlive) {
+                    if (vto != null && vto !== registeredVto && vto.isAlive) {
                         runSafely { vto.removeOnPreDrawListener(listener) }
                     }
                 }
                 preDrawListener = null
+                registeredVtoRef = null
                 attachListener?.let { listener ->
                     if (view != null) {
                         runSafely { view.removeOnAttachStateChangeListener(listener) }
@@ -1569,6 +2485,7 @@ internal object CommentComposeSubPageAnimBridge {
                 }
                 attachListener = null
                 fallbackRunnable?.let { runnable ->
+                    runSafely { mainHandler.removeCallbacks(runnable) }
                     if (view != null) {
                         runSafely { view.removeCallbacks(runnable) }
                     }
@@ -1592,15 +2509,6 @@ internal object CommentComposeSubPageAnimBridge {
                 }
             }
 
-            val attach = object : View.OnAttachStateChangeListener {
-                override fun onViewAttachedToWindow(v: View) = Unit
-                override fun onViewDetachedFromWindow(v: View) {
-                    triggerAbort()
-                }
-            }
-            attachListener = attach
-            runSafely { anchorView.addOnAttachStateChangeListener(attach) }
-
             val preDraw = ViewTreeObserver.OnPreDrawListener {
                 if (done.get()) return@OnPreDrawListener true
                 val measured = runCatching { readMeasuredHeight() }.getOrDefault(0)
@@ -1612,19 +2520,55 @@ internal object CommentComposeSubPageAnimBridge {
                 true
             }
             preDrawListener = preDraw
+
+            val attach = object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) {
+                    // 宿主同步 removeView + addView 重挂载叠层容器时，取消待定离窗判定，避免误杀进场动画。
+                    cancelPendingDetachCheck()
+                    if (done.get()) return
+                    val currentVto = runCatching { v.viewTreeObserver }.getOrNull()
+                    if (currentVto != null && currentVto.isAlive && currentVto !== registeredVtoRef?.get()) {
+                        registeredVtoRef = WeakReference(currentVto)
+                        runSafely { currentVto.addOnPreDrawListener(preDraw) }
+                    }
+                }
+
+                override fun onViewDetachedFromWindow(v: View) {
+                    if (done.get()) return
+                    cancelPendingDetachCheck()
+                    val check = Runnable {
+                        pendingDetachCheck = null
+                        if (done.get()) return@Runnable
+                        val liveView = viewRef.get()
+                        val stillAttached = liveView != null &&
+                            runCatching { liveView.isAttachedToWindow }.getOrDefault(false)
+                        if (!stillAttached) {
+                            triggerAbort()
+                        }
+                    }
+                    pendingDetachCheck = check
+                    if (runCatching { mainHandler.post(check) }.getOrDefault(false) == false) {
+                        triggerAbort()
+                    }
+                }
+            }
+            attachListener = attach
+            runSafely { anchorView.addOnAttachStateChangeListener(attach) }
+
             val vto = runCatching { anchorView.viewTreeObserver }.getOrNull()
             if (vto != null && vto.isAlive) {
+                registeredVtoRef = WeakReference(vto)
                 runSafely { vto.addOnPreDrawListener(preDraw) }
             }
 
-            // 兜底：若某些宿主容器未触发 PreDraw，仍在下一动画帧启动进场，防止滞留屏外。
+            // 兜底：若某些宿主容器未触发 PreDraw（或同步重挂载吞掉 View 队列），仍在 48ms 内启动进场，防止滞留屏外。
             val fallback = Runnable {
                 if (done.get()) return@Runnable
                 val measured = runCatching { readMeasuredHeight() }.getOrDefault(0)
                 triggerReady(if (measured > 0) measured.toFloat() else fallbackStartOffset)
             }
             fallbackRunnable = fallback
-            if (runCatching { anchorView.postOnAnimationDelayed(fallback, 48L) }.isFailure) {
+            if (runCatching { mainHandler.postDelayed(fallback, 48L) }.getOrDefault(false) == false) {
                 triggerReady(fallbackStartOffset)
             }
 
@@ -1643,7 +2587,121 @@ internal object CommentComposeSubPageAnimBridge {
             toOffset: Float,
             durationMs: Long,
             isEnter: Boolean,
-            onUpdate: (Float) -> Boolean,
+            initialVelocityPxPerSec: Float,
+            onUpdate: (offsetPx: Float, velocityPxPerSec: Float) -> Boolean,
+            onEnd: (completedNormally: Boolean) -> Unit
+        ): MotionHandle {
+            val scale = currentAnimatorScaleForMotion()
+            if (scale <= 0f) {
+                HostThreadGuard.run("comment.compose.subpage.anim_instant") {
+                    val keep = onUpdate(toOffset, 0f)
+                    onEnd(keep)
+                }
+                return object : MotionHandle {
+                    override fun cancel() = Unit
+                }
+            }
+
+            val choreographer = runCatching { Choreographer.getInstance() }.getOrNull()
+                ?: return animateOffsetWithValueAnimatorFallback(
+                    fromOffset = fromOffset,
+                    toOffset = toOffset,
+                    durationMs = durationMs,
+                    isEnter = isEnter,
+                    onUpdate = onUpdate,
+                    onEnd = onEnd
+                )
+
+            val springMotion = createSheetSpringMotion(
+                fromOffset = fromOffset,
+                toOffset = toOffset,
+                isEnter = isEnter,
+                initialVelocityPxPerSec = initialVelocityPxPerSec
+            )
+            val cancelled = AtomicBoolean(false)
+            val ended = AtomicBoolean(false)
+            val initialStepSec = (if (isEnter) ENTER_INITIAL_STEP_SECONDS else EXIT_INITIAL_STEP_SECONDS) / scale
+            var elapsedSpringSec = initialStepSec
+            var lastFrameTimeNanos = 0L
+            val startWallNanos = System.nanoTime()
+
+            fun finishOnce(completedNormally: Boolean) {
+                if (!ended.compareAndSet(false, true)) return
+                HostThreadGuard.run("comment.compose.subpage.anim_end") {
+                    onEnd(completedNormally)
+                }
+            }
+
+            // 首帧立即步进初始弹簧位姿，消除点击/PreDraw 后的 1-2 帧启动死区。
+            var finishedSynchronously = false
+            HostThreadGuard.run("comment.compose.subpage.anim_tick") {
+                val initialSample = springMotion.sample(elapsedSpringSec)
+                val keepGoing = onUpdate(initialSample.offsetPx, initialSample.velocityPxPerSec)
+                if (!keepGoing) {
+                    cancelled.set(true)
+                    finishedSynchronously = true
+                    finishOnce(completedNormally = false)
+                } else if (initialSample.settled) {
+                    finishedSynchronously = true
+                    finishOnce(completedNormally = true)
+                }
+            }
+            if (finishedSynchronously) {
+                return object : MotionHandle {
+                    override fun cancel() = Unit
+                }
+            }
+
+            val frameCallback = object : Choreographer.FrameCallback {
+                override fun doFrame(frameTimeNanos: Long) {
+                    if (cancelled.get() || ended.get()) return
+                    val stepNanos = if (lastFrameTimeNanos == 0L) {
+                        (frameTimeNanos - startWallNanos).coerceIn(
+                            MIN_FIRST_FRAME_STEP_NANOS,
+                            MAX_FIRST_FRAME_STEP_NANOS
+                        )
+                    } else {
+                        (frameTimeNanos - lastFrameTimeNanos).coerceAtLeast(1L)
+                    }
+                    lastFrameTimeNanos = frameTimeNanos
+                    elapsedSpringSec += (stepNanos / 1_000_000_000f) / scale
+
+                    var continueAnimating = false
+                    HostThreadGuard.run("comment.compose.subpage.anim_tick") {
+                        val sample = springMotion.sample(elapsedSpringSec)
+                        val keepGoing = onUpdate(sample.offsetPx, sample.velocityPxPerSec)
+                        if (!keepGoing) {
+                            cancelled.set(true)
+                            finishOnce(completedNormally = false)
+                        } else if (sample.settled) {
+                            finishOnce(completedNormally = true)
+                        } else {
+                            continueAnimating = true
+                        }
+                    }
+                    if (continueAnimating && !cancelled.get() && !ended.get()) {
+                        runSafely { choreographer.postFrameCallback(this) }
+                    }
+                }
+            }
+
+            runSafely { choreographer.postFrameCallback(frameCallback) }
+
+            return object : MotionHandle {
+                override fun cancel() {
+                    if (cancelled.compareAndSet(false, true)) {
+                        runSafely { choreographer.removeFrameCallback(frameCallback) }
+                    }
+                }
+            }
+        }
+
+        private fun animateOffsetWithValueAnimatorFallback(
+            fromOffset: Float,
+            toOffset: Float,
+            durationMs: Long,
+            isEnter: Boolean,
+            onUpdate: (offsetPx: Float, velocityPxPerSec: Float) -> Boolean,
             onEnd: (completedNormally: Boolean) -> Unit
         ): MotionHandle {
             val animator = ValueAnimator.ofFloat(fromOffset, toOffset)
@@ -1656,7 +2714,7 @@ internal object CommentComposeSubPageAnimBridge {
                 if (cancelled.get()) return@addUpdateListener
                 HostThreadGuard.run("comment.compose.subpage.anim_tick") {
                     val value = anim.animatedValue as? Float ?: return@run
-                    val keepGoing = onUpdate(value)
+                    val keepGoing = onUpdate(value, 0f)
                     if (!keepGoing && cancelled.compareAndSet(false, true)) {
                         anim.cancel()
                     }
@@ -1688,19 +2746,54 @@ internal object CommentComposeSubPageAnimBridge {
         override fun observeDetach(anchorView: View, onDetach: () -> Unit): () -> Unit {
             val fired = AtomicBoolean(false)
             val viewRef = WeakReference(anchorView)
+            var pendingDetachCheck: Runnable? = null
+
+            fun cancelPendingCheck() {
+                pendingDetachCheck?.let { check ->
+                    runSafely { mainHandler.removeCallbacks(check) }
+                }
+                pendingDetachCheck = null
+            }
+
             val listener = object : View.OnAttachStateChangeListener {
-                override fun onViewAttachedToWindow(v: View) = Unit
+                override fun onViewAttachedToWindow(v: View) {
+                    cancelPendingCheck()
+                }
+
                 override fun onViewDetachedFromWindow(v: View) {
-                    if (!fired.compareAndSet(false, true)) return
-                    runSafely { v.removeOnAttachStateChangeListener(this) }
-                    HostThreadGuard.run("comment.compose.subpage.detach_commit") {
-                        onDetach()
+                    if (fired.get()) return
+                    cancelPendingCheck()
+                    val selfListener = this
+                    val check = Runnable {
+                        pendingDetachCheck = null
+                        if (fired.get()) return@Runnable
+                        val liveView = viewRef.get()
+                        val stillAttached = liveView != null &&
+                            runCatching { liveView.isAttachedToWindow }.getOrDefault(false)
+                        if (!stillAttached && fired.compareAndSet(false, true)) {
+                            if (liveView != null) {
+                                runSafely { liveView.removeOnAttachStateChangeListener(selfListener) }
+                            }
+                            HostThreadGuard.run("comment.compose.subpage.detach_commit") {
+                                onDetach()
+                            }
+                        }
+                    }
+                    pendingDetachCheck = check
+                    if (runCatching { mainHandler.post(check) }.getOrDefault(false) == false) {
+                        if (fired.compareAndSet(false, true)) {
+                            runSafely { v.removeOnAttachStateChangeListener(selfListener) }
+                            HostThreadGuard.run("comment.compose.subpage.detach_commit") {
+                                onDetach()
+                            }
+                        }
                     }
                 }
             }
             runSafely { anchorView.addOnAttachStateChangeListener(listener) }
             return {
                 fired.set(true)
+                cancelPendingCheck()
                 val view = viewRef.get()
                 if (view != null) {
                     runSafely { view.removeOnAttachStateChangeListener(listener) }

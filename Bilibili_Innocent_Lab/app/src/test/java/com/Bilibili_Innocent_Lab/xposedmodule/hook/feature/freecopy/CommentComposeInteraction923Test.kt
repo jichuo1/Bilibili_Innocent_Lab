@@ -205,7 +205,9 @@ class CommentComposeInteraction923Test {
             fun getIntValue(): Int
         }
 
-        interface FakeMutableIntState : FakeIntState
+        interface FakeMutableIntState : FakeIntState {
+            fun setIntValue(value: Int)
+        }
 
         class FloatStateImpl(private var value: Float = 0f) : FakeMutableFloatState {
             override fun getFloatValue(): Float = value
@@ -223,16 +225,52 @@ class CommentComposeInteraction923Test {
 
         class IntStateImpl(var value: Int = 0) : FakeMutableIntState {
             override fun getIntValue(): Int = value
+            override fun setIntValue(value: Int) {
+                this.value = value
+            }
         }
+    }
+
+    interface FakeWindowInsets {
+        fun getLeft(density: Any, layoutDirection: Any): Int
+        fun getTop(density: Any): Int
+        fun getRight(density: Any, layoutDirection: Any): Int
+        fun getBottom(density: Any): Int
+    }
+
+    class FakeWindowInsetsImpl(
+        private val left: Int,
+        private val top: Int,
+        private val right: Int,
+        private val bottom: Int
+    ) : FakeWindowInsets {
+        override fun getLeft(density: Any, layoutDirection: Any): Int = left
+        override fun getTop(density: Any): Int = top
+        override fun getRight(density: Any, layoutDirection: Any): Int = right
+        override fun getBottom(density: Any): Int = bottom
+    }
+
+    object FakeSnapshotIntStateKt {
+        @JvmStatic
+        fun mutableIntStateOf(value: Int): FakeRuntime.FakeMutableIntState =
+            FakeRuntime.IntStateImpl(value)
     }
 
     class FakeSwipeReporter
     class FakeExtraObject
     class FakeModifier
     class FakeComposer
+    class FakePageViewModel
+    class FakePageViewModel917
+    class FakeSectionConfig
+    class FakeNestedScrollConnection
+    class FakeScrollHandle
+    class FakeLazyListState
     interface FakeFunction0 {
         fun invoke(): Any?
     }
+    interface FakeFunction1
+    interface FakeFunction2
     class FakeDetailDismissLambda(val onInvoke: () -> Unit = {}) : FakeFunction0 {
         override fun invoke(): Any? {
             onInvoke()
@@ -247,6 +285,97 @@ class CommentComposeInteraction923Test {
     }
     class FakeFunction3
     class FakeComposableLambda
+
+    object FakeCommentPageKt923 {
+        @JvmStatic
+        @Suppress("UNUSED_PARAMETER")
+        fun a(
+            viewModel: FakePageViewModel,
+            modifier: FakeModifier,
+            windowInsets: FakeWindowInsets,
+            topBar: FakeFunction2,
+            hasInput: Boolean,
+            hasOverlay: Boolean,
+            nestedScroll: FakeNestedScrollConnection,
+            scrollHandle: FakeScrollHandle,
+            headerSlot: FakeFunction1,
+            listState: FakeLazyListState,
+            itemClick: FakeFunction3,
+            itemLongClick: FakeFunction2,
+            composer: FakeComposer,
+            changed: Int,
+            changed1: Int,
+            defaultBits: Int
+        ) = Unit
+    }
+
+    object FakeCommentPageKt917 {
+        @JvmStatic
+        @Suppress("UNUSED_PARAMETER")
+        fun a(
+            viewModel: FakePageViewModel917,
+            modifier: FakeModifier,
+            windowInsets: FakeWindowInsets,
+            topBar: FakeFunction2,
+            hasInput: Boolean,
+            hasOverlay: Boolean,
+            nestedScroll: FakeNestedScrollConnection,
+            scrollHandle: FakeScrollHandle,
+            headerSlot: FakeFunction1,
+            listState: FakeLazyListState,
+            itemClick: FakeFunction3,
+            itemLongClick: FakeFunction2,
+            composer: FakeComposer,
+            changed: Int,
+            changed1: Int,
+            defaultBits: Int
+        ) = Unit
+    }
+
+    object FakeCommentSectionPager923 {
+        @JvmStatic
+        @Suppress("UNUSED_PARAMETER")
+        fun a(
+            tabs: List<Any>,
+            config: FakeSectionConfig,
+            windowInsets: FakeWindowInsets,
+            vmProvider: FakeFunction1,
+            onTabSelect: FakeFunction1,
+            onTabExpose: FakeFunction1,
+            modifier: FakeModifier,
+            topBar: FakeFunction2,
+            hasInput: Boolean,
+            hasOverlay: Boolean,
+            nestedScroll: FakeNestedScrollConnection,
+            scrollHandle: FakeScrollHandle,
+            composer: FakeComposer,
+            changed: Int,
+            changed1: Int
+        ) = Unit
+    }
+
+    private class FakeViewportGeometryReader(
+        var displayHeightPx: Int = 2400
+    ) : CommentComposeSubPageAnimBridge.ViewportGeometryReader {
+        val ancestorsByView = mutableMapOf<View, List<View>>()
+        val screenTopByView = mutableMapOf<View, Int>()
+        val laidOutByView = mutableMapOf<View, Boolean>()
+        val paddingTopByView = mutableMapOf<View, Int>()
+
+        override fun collectAncestors(view: View): List<View> =
+            ancestorsByView[view].orEmpty()
+
+        override fun readScreenTopY(view: View): Int? =
+            screenTopByView[view]
+
+        override fun isLaidOutAttached(view: View): Boolean =
+            laidOutByView[view] ?: false
+
+        override fun readPaddingTop(view: View): Int =
+            paddingTopByView[view] ?: 0
+
+        override fun readDisplayHeightPx(view: View): Int = displayHeightPx
+    }
 
     class FakeKotlinUnit private constructor() {
         companion object {
@@ -310,14 +439,15 @@ class CommentComposeInteraction923Test {
             val toOffset: Float,
             val durationMs: Long,
             val isEnter: Boolean,
-            val onUpdate: (Float) -> Boolean,
+            val initialVelocityPxPerSec: Float,
+            val onUpdate: (Float, Float) -> Boolean,
             val onEnd: (Boolean) -> Unit
         ) {
             var cancelled: Boolean = false
             var ended: Boolean = false
-            fun step(offset: Float): Boolean {
+            fun step(offset: Float, velocityPxPerSec: Float = 0f): Boolean {
                 if (cancelled || ended) return false
-                val keep = onUpdate(offset)
+                val keep = onUpdate(offset, velocityPxPerSec)
                 if (!keep) {
                     cancelled = true
                 }
@@ -327,7 +457,7 @@ class CommentComposeInteraction923Test {
             fun finish() {
                 if (cancelled || ended) return
                 ended = true
-                if (onUpdate(toOffset)) {
+                if (onUpdate(toOffset, 0f)) {
                     onEnd(true)
                 } else {
                     onEnd(false)
@@ -361,10 +491,19 @@ class CommentComposeInteraction923Test {
             toOffset: Float,
             durationMs: Long,
             isEnter: Boolean,
-            onUpdate: (Float) -> Boolean,
+            initialVelocityPxPerSec: Float,
+            onUpdate: (Float, Float) -> Boolean,
             onEnd: (Boolean) -> Unit
         ): CommentComposeSubPageAnimBridge.MotionHandle {
-            val anim = ActiveAnim(fromOffset, toOffset, durationMs, isEnter, onUpdate, onEnd)
+            val anim = ActiveAnim(
+                fromOffset = fromOffset,
+                toOffset = toOffset,
+                durationMs = durationMs,
+                isEnter = isEnter,
+                initialVelocityPxPerSec = initialVelocityPxPerSec,
+                onUpdate = onUpdate,
+                onEnd = onEnd
+            )
             animations += anim
             return object : CommentComposeSubPageAnimBridge.MotionHandle {
                 override fun cancel() {
@@ -498,7 +637,12 @@ class CommentComposeInteraction923Test {
         ) = Unit
     }
 
-    private fun fakeAbiNames(anchorClass: Class<*>) = CommentComposeSubPageAnimBridge.AbiNames(
+    private fun fakeAbiNames(
+        anchorClass: Class<*>,
+        commentPageKt: String = "non.existent.CommentPageKt",
+        windowInsets: String = "non.existent.WindowInsets",
+        snapshotIntStateKt: String = "non.existent.SnapshotIntStateKt"
+    ) = CommentComposeSubPageAnimBridge.AbiNames(
         anchorCoroutine = anchorClass.name,
         mutableFloatState = FakeRuntime.FakeMutableFloatState::class.java.name,
         mutableIntState = FakeRuntime.FakeMutableIntState::class.java.name,
@@ -506,6 +650,7 @@ class CommentComposeInteraction923Test {
         modifier = FakeModifier::class.java.name,
         composer = FakeComposer::class.java.name,
         function0 = FakeFunction0::class.java.name,
+        function2 = FakeFunction2::class.java.name,
         function3 = FakeFunction3::class.java.name,
         composableLambda = FakeComposableLambda::class.java.name,
         composeRuntimePrefix = "${FakeRuntime::class.java.name}\$",
@@ -513,7 +658,21 @@ class CommentComposeInteraction923Test {
         sectionDispatchCoroutine = FakeSectionDispatchCoroutine::class.java.name,
         kotlinUnit = FakeKotlinUnit::class.java.name,
         snapshotClass = FakeSnapshot::class.java.name,
-        snapshotCompanion = FakeSnapshot.Companion::class.java.name
+        snapshotCompanion = FakeSnapshot.Companion::class.java.name,
+        commentPageKt = commentPageKt,
+        commentSectionPagerAnchor = "non.existent.CommentSectionPagerAnchor",
+        windowInsets = windowInsets,
+        snapshotIntStateKt = snapshotIntStateKt
+    )
+
+    private fun fakeFullViewportAbiNames(
+        anchorClass: Class<*>,
+        commentPageClass: Class<*> = FakeCommentPageKt923::class.java
+    ) = fakeAbiNames(
+        anchorClass = anchorClass,
+        commentPageKt = commentPageClass.name,
+        windowInsets = FakeWindowInsets::class.java.name,
+        snapshotIntStateKt = FakeSnapshotIntStateKt::class.java.name
     )
 
     // ---- 问题 1 测试：Compose 长按高亮短路 + 原生 View 按压态清理 ------------
@@ -1074,7 +1233,7 @@ class CommentComposeInteraction923Test {
             )
         )
         val enterAnim = driver.animations.last()
-        enterAnim.step(700f)
+        enterAnim.step(700f, velocityPxPerSec = -3600f)
         assertEquals(700f, detailOffset.getFloatValue(), 0.001f)
 
         val closeDetailAction = FakeCloseDetailAction()
@@ -1099,6 +1258,14 @@ class CommentComposeInteraction923Test {
         assertEquals(700f, reverseAnim.fromOffset, 0.001f)
         assertEquals(1400f, reverseAnim.toOffset, 0.001f)
         assertEquals(CommentComposeSubPageAnimBridge.MIN_EXIT_DURATION_MS, reverseAnim.durationMs)
+        assertEquals(
+            CommentComposeSubPageAnimBridge.computeReversalInitialVelocity(
+                CommentComposeSubPageAnimBridge.SessionPhase.ENTERING,
+                -3600f
+            ),
+            reverseAnim.initialVelocityPxPerSec,
+            0.001f
+        )
         reverseAnim.finish()
         assertEquals(listOf<FakeSectionAction>(closeDetailAction), store.dispatched)
 
@@ -1280,5 +1447,288 @@ class CommentComposeInteraction923Test {
             testEnv(processName = "tv.danmaku.bili")
         )
         assertEquals(FeatureInstallResult.Skipped("not-applicable-host"), missingAnchorResult)
+    }
+
+    @Test
+    fun `viewport compensation ABI resolves 917_923 CommentPageKt and CommentSectionPager shapes and degrades cleanly`() {
+        val dummyView = allocateStub(FakePressView::class.java)
+        val loader = javaClass.classLoader!!
+
+        val full923 = requireNotNull(
+            CommentComposeSubPageAnimBridge.resolveAbi(
+                loader = loader,
+                names = fakeFullViewportAbiNames(FakeAnchorCoroutine923::class.java, FakeCommentPageKt923::class.java),
+                candidateOwners = listOf(FakeContainer923::class.java.name),
+                candidatePagerOwners = listOf(FakeCommentSectionPager923::class.java.name),
+                viewReader = { dummyView }
+            )
+        )
+        assertTrue("完整形状应启用背景视口补偿 ABI", full923.hasViewportCompensationAbi())
+        assertEquals(FakeCommentPageKt923::class.java, full923.commentPageMethod?.declaringClass)
+        assertEquals(FakeCommentSectionPager923::class.java, full923.commentSectionPagerMethod?.declaringClass)
+        assertEquals(FakeWindowInsets::class.java, full923.windowInsetsClass)
+        assertEquals("mutableIntStateOf", full923.mutableIntStateOfMethod?.name)
+        assertEquals("setIntValue", full923.setIntValue?.name)
+
+        // 9.17 变体：viewmodel/b 类型不同仍按结构匹配解析。
+        val full917 = requireNotNull(
+            CommentComposeSubPageAnimBridge.resolveAbi(
+                loader = loader,
+                names = fakeFullViewportAbiNames(FakeAnchorCoroutine911::class.java, FakeCommentPageKt917::class.java),
+                candidateOwners = listOf(FakeContainer911::class.java.name),
+                candidatePagerOwners = emptyList(),
+                viewReader = { dummyView }
+            )
+        )
+        assertTrue(full917.hasViewportCompensationAbi())
+        assertEquals(FakeCommentPageKt917::class.java, full917.commentPageMethod?.declaringClass)
+        assertNull("无多 Tab Pager 类时可选字段安全降级为 null", full917.commentSectionPagerMethod)
+
+        // 缺少 WindowInsets / CommentPageKt 时基础抽屉动画 ABI 仍完整可用。
+        val minimal = requireNotNull(
+            CommentComposeSubPageAnimBridge.resolveAbi(
+                loader = loader,
+                names = fakeAbiNames(FakeAnchorCoroutine923::class.java),
+                candidateOwners = listOf(FakeContainer923::class.java.name),
+                viewReader = { dummyView }
+            )
+        )
+        assertFalse(minimal.hasViewportCompensationAbi())
+        assertNull(minimal.commentPageMethod)
+    }
+
+    @Test
+    fun `viewport compensation proxy caches per view and tracks multi-level reparenting synchronously without jump`() {
+        FakeSnapshot.Companion.applyCount = 0
+        val anchorView = allocateStub(FakePressView::class.java)
+        val composeView = allocateStub(FakePressView::class.java)
+        val normalParent = allocateStub(FakePressView::class.java)
+        val viewPager = allocateStub(FakePressView::class.java)
+        val decorView = allocateStub(FakePressView::class.java)
+        val overlayWrapper = allocateStub(FakePressView::class.java)
+        val overlayContainer = allocateStub(FakePressView::class.java)
+
+        val abi = requireNotNull(
+            CommentComposeSubPageAnimBridge.resolveAbi(
+                loader = javaClass.classLoader!!,
+                names = fakeFullViewportAbiNames(FakeAnchorCoroutine923::class.java),
+                candidateOwners = listOf(FakeContainer923::class.java.name),
+                candidatePagerOwners = listOf(FakeCommentSectionPager923::class.java.name),
+                viewReader = { anchorView }
+            )
+        )
+
+        val geometry = FakeViewportGeometryReader(displayHeightPx = 3168)
+        geometry.ancestorsByView[anchorView] = listOf(composeView, normalParent, viewPager, decorView)
+        geometry.screenTopByView[anchorView] = 942
+        geometry.screenTopByView[composeView] = 942
+        geometry.screenTopByView[normalParent] = 942
+        geometry.screenTopByView[viewPager] = 942
+        geometry.screenTopByView[decorView] = 0
+        geometry.laidOutByView[anchorView] = true
+        geometry.laidOutByView[composeView] = true
+        geometry.laidOutByView[normalParent] = true
+        geometry.laidOutByView[viewPager] = true
+        geometry.laidOutByView[decorView] = true
+
+        val trackers = WeakHashMap<View, CommentComposeSubPageAnimBridge.ViewportCompensationTracker>()
+        val origInsets = FakeWindowInsetsImpl(left = 4, top = 12, right = 6, bottom = 28)
+        val density = Any()
+        val dir = Any()
+
+        val proxy1 = CommentComposeSubPageAnimBridge.wrapViewportWindowInsetsIfNeeded(
+            abi = abi,
+            anchorView = anchorView,
+            originalInsets = origInsets,
+            trackersMap = trackers,
+            geometry = geometry,
+            attachListeners = false
+        ) as FakeWindowInsets
+        val proxy2 = CommentComposeSubPageAnimBridge.wrapViewportWindowInsetsIfNeeded(
+            abi = abi,
+            anchorView = anchorView,
+            originalInsets = origInsets,
+            trackersMap = trackers,
+            geometry = geometry,
+            attachListeners = false
+        ) as FakeWindowInsets
+        assertSame("同 View 同原始 WindowInsets 必须复用代理实例，避免额外 Compose 重组", proxy1, proxy2)
+
+        // 正常状态：四边原样透传（补偿为 0）。
+        assertEquals(4, proxy1.getLeft(density, dir))
+        assertEquals(12, proxy1.getTop(density))
+        assertEquals(6, proxy1.getRight(density, dir))
+        assertEquals(28, proxy1.getBottom(density))
+
+        // null 原始 insets 同样可生成稳定代理并按 0 基底叠加补偿。
+        val nullProxy1 = CommentComposeSubPageAnimBridge.wrapViewportWindowInsetsIfNeeded(
+            abi = abi,
+            anchorView = anchorView,
+            originalInsets = null,
+            trackersMap = trackers,
+            geometry = geometry,
+            attachListeners = false
+        ) as FakeWindowInsets
+        val nullProxy2 = CommentComposeSubPageAnimBridge.wrapViewportWindowInsetsIfNeeded(
+            abi = abi,
+            anchorView = anchorView,
+            originalInsets = null,
+            trackersMap = trackers,
+            geometry = geometry,
+            attachListeners = false
+        ) as FakeWindowInsets
+        assertSame(nullProxy1, nullProxy2)
+        assertEquals(0, nullProxy1.getTop(density))
+
+        val tracker = requireNotNull(trackers[anchorView])
+
+        // 模拟打开二级回复前页面微滚了 18px（normalParent 与 anchorView 均下移到 960px），
+        // 随后宿主 Liss2.invoke(true) 将 composeView 移入尚未 layout 的 Ltss2(overlayWrapper) -> overlayContainer(810px)。
+        geometry.screenTopByView[anchorView] = 960
+        geometry.screenTopByView[normalParent] = 960
+        CommentComposeSubPageAnimBridge.onViewportDetached(tracker, anchorView, geometry)
+        assertEquals(960, tracker.lastNormalAnchorTopPx)
+
+        geometry.ancestorsByView[anchorView] = listOf(composeView, overlayWrapper, overlayContainer, decorView)
+        geometry.laidOutByView[anchorView] = false
+        geometry.laidOutByView[composeView] = false
+        geometry.laidOutByView[overlayWrapper] = false
+        geometry.laidOutByView[overlayContainer] = true
+        geometry.screenTopByView[overlayContainer] = 810
+        geometry.paddingTopByView[overlayContainer] = 0
+
+        val appliesBeforeAttach = FakeSnapshot.Companion.applyCount
+        CommentComposeSubPageAnimBridge.onViewportAttached(abi, tracker, anchorView, geometry)
+        assertTrue("重挂载瞬间须同步刷新 Snapshot，零延迟补偿", FakeSnapshot.Companion.applyCount > appliesBeforeAttach)
+        assertEquals("原 top(12) + 差值(960-810=150) = 162", 162, proxy1.getTop(density))
+        assertEquals(150, nullProxy1.getTop(density))
+        assertEquals("其余三边保持不变", 28, proxy1.getBottom(density))
+
+        // 叠层完成真实 layout（假设 overlayWrapper 有 6px 顶边距，anchorView 实际位于 816px）：自动精确自校正至 144px。
+        geometry.laidOutByView[anchorView] = true
+        geometry.laidOutByView[composeView] = true
+        geometry.laidOutByView[overlayWrapper] = true
+        geometry.screenTopByView[anchorView] = 816
+        CommentComposeSubPageAnimBridge.onViewportLayoutChanged(abi, tracker, anchorView, geometry)
+        assertEquals(12 + 144, proxy1.getTop(density))
+
+        // 叠层状态下再发生 detach（如关闭抽屉开始归位）不得把 816px 误写为正常基线。
+        CommentComposeSubPageAnimBridge.onViewportDetached(tracker, anchorView, geometry)
+        assertEquals(960, tracker.lastNormalAnchorTopPx)
+
+        // 宿主 Liss2.invoke(false) 将 composeView 归位回 normalParent：同步归零补偿，无跳变。
+        geometry.ancestorsByView[anchorView] = listOf(composeView, normalParent, viewPager, decorView)
+        geometry.screenTopByView[anchorView] = 960
+        val appliesBeforeReturn = FakeSnapshot.Companion.applyCount
+        CommentComposeSubPageAnimBridge.onViewportAttached(abi, tracker, anchorView, geometry)
+        assertTrue(FakeSnapshot.Companion.applyCount > appliesBeforeReturn)
+        assertEquals(12, proxy1.getTop(density))
+        assertEquals(0, nullProxy1.getTop(density))
+        assertFalse(tracker.reparented)
+
+        // 边界钳制与位掩码判定测试：
+        // - 单 Tab 主评论页（0xf08）启用补偿，SubPageRoute 抽屉（0x380）与多 Tab 内页（0xf02）精准放行不补偿；
+        assertTrue(CommentComposeSubPageAnimBridge.shouldCompensateCommentPage(0xf08))
+        assertFalse(CommentComposeSubPageAnimBridge.shouldCompensateCommentPage(0x380))
+        assertFalse(CommentComposeSubPageAnimBridge.shouldCompensateCommentPage(0xf02))
+        assertEquals(0xf08, CommentComposeSubPageAnimBridge.clearInsetsDefaultBit(0xf0c))
+        assertEquals(0x1000008, CommentComposeSubPageAnimBridge.clearInsetsChangedBits(0x1000188))
+        // - 同高/下移（如 Theseus2 纯 Compose 无重挂载）恒为 0；超大异常差值按屏高 35% 钳制。
+        assertEquals(0, CommentComposeSubPageAnimBridge.computeOverlayTopCompensationPx(942, 942, 3168))
+        assertEquals(0, CommentComposeSubPageAnimBridge.computeOverlayTopCompensationPx(800, 942, 3168))
+        assertEquals(132, CommentComposeSubPageAnimBridge.computeOverlayTopCompensationPx(942, 810, 3168))
+        assertEquals(
+            (2000 * 0.35f).toInt(),
+            CommentComposeSubPageAnimBridge.computeOverlayTopCompensationPx(1800, 0, 2000)
+        )
+    }
+
+    @Test
+    fun `lumenSpring sheet motion provides smooth enter launch, crisp exit, C1 reversal, and safety cap`() {
+        // 1. 进场弹簧：首帧初始步进消除死帧且不过冲、不出现旧版 43% 首帧跳变，平滑落位 0f。
+        val enter = CommentComposeSubPageAnimBridge.createSheetSpringMotion(
+            fromOffset = 1400f,
+            toOffset = 0f,
+            isEnter = true
+        )
+        val enterLaunch = enter.sample(CommentComposeSubPageAnimBridge.ENTER_INITIAL_STEP_SECONDS)
+        val launchProgress = (1400f - enterLaunch.offsetPx) / 1400f
+        assertTrue("进场首帧步进应自然起步（1%~10%），实际=${launchProgress}", launchProgress in 0.01f..0.10f)
+        assertTrue("进场首帧速度应向上（< 0）", enterLaunch.velocityPxPerSec < 0f)
+        assertFalse(enterLaunch.settled)
+
+        var prevOffset = enterLaunch.offsetPx
+        var settledAtSec = -1f
+        for (ms in 16..520 step 8) {
+            val s = enter.sample(ms / 1000f)
+            assertTrue("进场位移不得越过顶边(<0f)", s.offsetPx >= 0f)
+            assertTrue("进场位移应平滑单调逼近 0f", s.offsetPx <= prevOffset + 0.5f)
+            prevOffset = s.offsetPx
+            if (s.settled) {
+                settledAtSec = ms / 1000f
+                assertEquals(0f, s.offsetPx, 0.001f)
+                break
+            }
+        }
+        assertTrue("进场弹簧应在 0.45s 内自然落位，实际=$settledAtSec", settledAtSec in 0.18f..0.45f)
+
+        // 2. 退场弹簧：16ms 立即响应（无旧版 44ms 僵直），带自然向下动量在 ~200ms 内利落滑出底边。
+        val exit = CommentComposeSubPageAnimBridge.createSheetSpringMotion(
+            fromOffset = 0f,
+            toOffset = 1400f,
+            isEnter = false
+        )
+        val exit16ms = exit.sample(0.016f)
+        assertTrue("退场 16ms 应已有明显起步位移(>40px)，实际=${exit16ms.offsetPx}", exit16ms.offsetPx > 40f)
+        assertTrue(exit16ms.velocityPxPerSec > 0f)
+
+        var exitSettledAtSec = -1f
+        for (ms in 16..380 step 8) {
+            val s = exit.sample(ms / 1000f)
+            if (s.settled) {
+                exitSettledAtSec = ms / 1000f
+                assertEquals(1400f, s.offsetPx, 0.001f)
+                assertTrue("滑出底边时保持自然向下动量", s.velocityPxPerSec >= 0f)
+                break
+            }
+        }
+        assertTrue("退场弹簧应在 0.14s~0.28s 利落滑出，实际=$exitSettledAtSec", exitSettledAtSec in 0.14f..0.28f)
+
+        // 3. 进场中途折返：C1 速度连续承接（阻尼折返），不卡死且顺利落位底边。
+        val carryVel = CommentComposeSubPageAnimBridge.computeReversalInitialVelocity(
+            CommentComposeSubPageAnimBridge.SessionPhase.ENTERING,
+            -4000f
+        )
+        assertEquals(-1400f, carryVel, 0.001f)
+        assertEquals(
+            0f,
+            CommentComposeSubPageAnimBridge.computeReversalInitialVelocity(
+                CommentComposeSubPageAnimBridge.SessionPhase.OPEN,
+                -4000f
+            ),
+            0.001f
+        )
+        val reversal = CommentComposeSubPageAnimBridge.createSheetSpringMotion(
+            fromOffset = 700f,
+            toOffset = 1400f,
+            isEnter = false,
+            initialVelocityPxPerSec = carryVel
+        )
+        val zeroVelReversal = CommentComposeSubPageAnimBridge.createSheetSpringMotion(
+            fromOffset = 700f,
+            toOffset = 1400f,
+            isEnter = false,
+            initialVelocityPxPerSec = 0f
+        )
+        val revAt0 = reversal.sample(0f)
+        assertEquals("t=0 须精确承接连续初始速度（C1 连续）", carryVel, revAt0.velocityPxPerSec, 1f)
+        val revAt2ms = reversal.sample(0.002f)
+        assertTrue("折返初期（2ms）顺势平滑减速而非瞬时跳变", revAt2ms.offsetPx < 700f && revAt2ms.offsetPx >= 0f)
+        val revAt16ms = reversal.sample(0.016f)
+        val zeroAt16ms = zeroVelReversal.sample(0.016f)
+        assertTrue("携带向上余速折返在 16ms 位移更柔和", revAt16ms.offsetPx < zeroAt16ms.offsetPx)
+        val revEnd = reversal.sample(CommentComposeSubPageAnimBridge.MAX_EXIT_DURATION_MS / 1000f)
+        assertTrue(revEnd.settled)
+        assertEquals(1400f, revEnd.offsetPx, 0.001f)
     }
 }
