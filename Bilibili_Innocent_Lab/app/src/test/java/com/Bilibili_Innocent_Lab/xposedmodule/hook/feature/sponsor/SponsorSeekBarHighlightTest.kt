@@ -114,6 +114,264 @@ class SponsorSeekBarHighlightTest {
     }
 
     @Test
+    fun `seekbar candidate policy blocks obfuscated brightness volume and setting sliders across host generations`() {
+        val density = 3f
+        val rootWidth = 1080
+
+        // 1. 详情页编程式混淆亮度/音量 HUD（8.84~9.22：b0/e0、ws0.v/y、Fu0.D/G、pqq1/dpr1、of12/td22）：
+        // 内部仅含无 ID 的 SeekBar / AppCompatSeekBar（120dp x 2dp，无 thumb，父容器为 [ImageView + SeekBar]）。
+        val detailBrightnessHud = SponsorSeekBarLayoutPolicy.SeekBarCandidateContext(
+            classHierarchy = listOf("android.widget.SeekBar"),
+            resourceEntryName = null,
+            ancestorClassNames = listOf("pqq1", "android.widget.FrameLayout"),
+            widthPx = (120f * density).toInt(),
+            heightPx = (2f * density).toInt(),
+            rootWidthPx = rootWidth,
+            density = density,
+            isEnabled = true,
+            hasThumb = false,
+            hasCompactIconSiblingHudParent = true
+        )
+        assertTrue(
+            "Detail brightness HUD SeekBar must be rejected",
+            SponsorSeekBarLayoutPolicy.seekBarCandidatePriority(detailBrightnessHud) < 0
+        )
+
+        val detailVolumeHud = SponsorSeekBarLayoutPolicy.SeekBarCandidateContext(
+            classHierarchy = listOf("androidx.appcompat.widget.AppCompatSeekBar", "android.widget.SeekBar"),
+            resourceEntryName = null,
+            ancestorClassNames = listOf("dpr1", "android.widget.FrameLayout"),
+            widthPx = (120f * density).toInt(),
+            heightPx = (2f * density).toInt(),
+            rootWidthPx = rootWidth,
+            density = density,
+            isEnabled = true,
+            hasThumb = false,
+            hasCompactIconSiblingHudParent = true
+        )
+        assertTrue(
+            "Detail volume HUD AppCompatSeekBar must be rejected",
+            SponsorSeekBarLayoutPolicy.seekBarCandidatePriority(detailVolumeHud) < 0
+        )
+
+        // 即使未来某版不再满足紧凑父容器，裸无 ID 或裸 seekbar/seek_bar/progress 的通用滑块也必须一律拒绝
+        for (genericId in listOf(null, "seekbar", "seek_bar", "progress", "progressbar", "progress_bar")) {
+            assertTrue(
+                "Generic SeekBar with id=$genericId must be rejected",
+                SponsorSeekBarLayoutPolicy.seekBarCandidateScore("androidx.appcompat.widget.AppCompatSeekBar", genericId) < 0
+            )
+        }
+
+        // 2. Story 亮度/音量浮层（story_brightness / story_volume：AppCompatSeekBar id="seekbar"，祖先为 StoryPlayerBrightnessWidget / VolumeWidget）
+        val storyBrightnessHud = SponsorSeekBarLayoutPolicy.SeekBarCandidateContext(
+            classHierarchy = listOf("androidx.appcompat.widget.AppCompatSeekBar", "android.widget.SeekBar"),
+            resourceEntryName = "seekbar",
+            ancestorClassNames = listOf(
+                "androidx.constraintlayout.widget.ConstraintLayout",
+                "com.bilibili.video.story.action.volumeAndBright.StoryPlayerBrightnessWidget"
+            ),
+            ancestorResourceEntryNames = listOf("story_landscape_Bright_layout"),
+            widthPx = (120f * density).toInt(),
+            heightPx = (2f * density).toInt(),
+            rootWidthPx = rootWidth,
+            density = density,
+            isEnabled = true,
+            hasThumb = true,
+            isStory = true,
+            hasCompactIconSiblingHudParent = true
+        )
+        assertTrue(
+            "Story brightness HUD must be rejected",
+            SponsorSeekBarLayoutPolicy.seekBarCandidatePriority(storyBrightnessHud) < 0
+        )
+
+        val storyVolumeHud = storyBrightnessHud.copy(
+            ancestorClassNames = listOf(
+                "androidx.constraintlayout.widget.ConstraintLayout",
+                "com.bilibili.video.story.action.volumeAndBright.StoryPlayerVolumeWidget"
+            ),
+            ancestorResourceEntryNames = listOf("story_landscape_volume_layout")
+        )
+        assertTrue(
+            "Story volume HUD must be rejected",
+            SponsorSeekBarLayoutPolicy.seekBarCandidatePriority(storyVolumeHud) < 0
+        )
+
+        // 即使未来 Story 亮度/音量容器里的内部滑块被赋予带 story/seek 的 ID，祖先拦截仍必须挡住
+        assertTrue(
+            "Brightness ancestor must override playback-like child ID",
+            SponsorSeekBarLayoutPolicy.seekBarCandidatePriority(
+                storyBrightnessHud.copy(resourceEntryName = "story_ctrl_seekbar")
+            ) < 0
+        )
+
+        // 3. xplayer_media_level_bar233（volume_level / brightness_level）
+        assertTrue(
+            SponsorSeekBarLayoutPolicy.seekBarCandidatePriority(
+                SponsorSeekBarLayoutPolicy.SeekBarCandidateContext(
+                    classHierarchy = listOf("android.widget.SeekBar"),
+                    resourceEntryName = "brightness_level",
+                    ancestorClassNames = listOf("android.widget.LinearLayout", "android.widget.RelativeLayout"),
+                    ancestorResourceEntryNames = listOf("brightness_bar", "vertically_bars_group"),
+                    widthPx = (120f * density).toInt(),
+                    heightPx = (2f * density).toInt(),
+                    rootWidthPx = rootWidth,
+                    density = density,
+                    hasThumb = false,
+                    hasCompactIconSiblingHudParent = true
+                )
+            ) < 0
+        )
+
+        // 4. 弹幕/播放设置滑块（8.84~9.22 混淆子类 v2b0 / a3d0 位于 LabelSeekbar / PlayerMinMaxLabelSeekBar 内）
+        assertTrue(
+            "Obfuscated LabelSeekbar inner slider must be rejected",
+            SponsorSeekBarLayoutPolicy.seekBarCandidatePriority(
+                SponsorSeekBarLayoutPolicy.SeekBarCandidateContext(
+                    classHierarchy = listOf("v2b0", "androidx.appcompat.widget.AppCompatSeekBar"),
+                    resourceEntryName = null,
+                    ancestorClassNames = listOf("com.bilibili.bplus.baseplus.widget.LabelSeekbar"),
+                    widthPx = (240f * density).toInt(),
+                    heightPx = (32f * density).toInt(),
+                    rootWidthPx = rootWidth,
+                    density = density
+                )
+            ) < 0
+        )
+
+        // 5. 其他非主播放进度条：浮窗尺寸、信息流内联、剪辑页、评分条、通用播放器非进度条类
+        assertTrue(SponsorSeekBarLayoutPolicy.seekBarCandidateScore("tv.danmaku.bili.ui.floatvideo.SectionedSeekBar", "seekbar") < 0)
+        assertTrue(SponsorSeekBarLayoutPolicy.seekBarCandidateScore("com.bilibili.app.comm.list.common.inline.view.InlineGestureSeekBar", "gesture_seek") < 0)
+        assertTrue(SponsorSeekBarLayoutPolicy.seekBarCandidateScore("com.bilibili.studio.videoeditor.widgets.PlayerSeekBar", "seek_bar") < 0)
+        assertTrue(
+            SponsorSeekBarLayoutPolicy.seekBarCandidateScore(
+                SponsorSeekBarLayoutPolicy.SeekBarCandidateContext(
+                    classHierarchy = listOf("ux8"),
+                    isRatingBar = true
+                )
+            ) < 0
+        )
+        assertTrue(
+            "Generic player package non-seek class must not match via broad package substring",
+            SponsorSeekBarLayoutPolicy.seekBarCandidateScore("com.bilibili.playerbizcommon.widget.SomeCustomBar", null) < 0
+        )
+    }
+
+    @Test
+    fun `seekbar candidate policy preserves all legitimate detail story legacy listen and persistent playback seekbars`() {
+        val density = 3f
+
+        // 1. PlayerSeekWidget3（含混淆父类 t0r1 / dp12 乃至极端混淆名 vol，且位于 tv.danmaku.biliplayerv2.PlayerContainer 下）
+        val detailWidget3 = SponsorSeekBarLayoutPolicy.SeekBarCandidateContext(
+            classHierarchy = listOf(
+                "com.bilibili.playerbizcommonv2.widget.seek.v3.PlayerSeekWidget3",
+                "vol",
+                "androidx.appcompat.widget.AppCompatSeekBar",
+                "android.widget.SeekBar"
+            ),
+            resourceEntryName = "gemini_halfscreen_seekbar",
+            ancestorClassNames = listOf(
+                "com.bilibili.app.gemini.player.widget.HalfControlContainerWidget",
+                "tv.danmaku.biliplayerv2.PlayerContainer"
+            ),
+            ancestorResourceEntryNames = listOf("gemini_halfscreen_container"),
+            widthPx = (320f * density).toInt(),
+            heightPx = (28f * density).toInt(),
+            rootWidthPx = 1080,
+            density = density,
+            isEnabled = true,
+            hasThumb = true
+        )
+        assertEquals(200, SponsorSeekBarLayoutPolicy.seekBarCandidatePriority(detailWidget3))
+
+        // 2. 9.22.0 真实混淆子类 w6j -> PlayerSeekWidget：通过继承链识别为专用播放进度条
+        val obfuscatedPlayerSeekSubclass = SponsorSeekBarLayoutPolicy.SeekBarCandidateContext(
+            classHierarchy = listOf(
+                "w6j",
+                "com.bilibili.playerbizcommon.widget.control.PlayerSeekWidget",
+                "androidx.appcompat.widget.AppCompatSeekBar"
+            ),
+            resourceEntryName = null,
+            widthPx = (300f * density).toInt(),
+            heightPx = (24f * density).toInt(),
+            rootWidthPx = 1080,
+            density = density
+        )
+        assertEquals(190, SponsorSeekBarLayoutPolicy.seekBarCandidatePriority(obfuscatedPlayerSeekSubclass))
+
+        // 3. Story 竖屏/横屏 StorySeekBar
+        val storySeekBar = SponsorSeekBarLayoutPolicy.SeekBarCandidateContext(
+            classHierarchy = listOf(
+                "com.bilibili.video.story.view.StorySeekBar",
+                "androidx.appcompat.widget.AppCompatSeekBar"
+            ),
+            resourceEntryName = "story_landscape_ctrl_seekbar",
+            ancestorClassNames = listOf("com.bilibili.video.story.module.StorySeekbarModule"),
+            ancestorResourceEntryNames = listOf("story_ctrl_seekbar_layer"),
+            widthPx = (600f * density).toInt(),
+            heightPx = (44f * density).toInt(),
+            rootWidthPx = 2400,
+            density = density,
+            isStory = true
+        )
+        assertEquals(200, SponsorSeekBarLayoutPolicy.seekBarCandidatePriority(storySeekBar))
+
+        // 4. Bangumi / 一起看 BangumiSeekBarWidget（即使使用通用 seek_bar ID 也靠专用类命中）
+        assertEquals(
+            185,
+            SponsorSeekBarLayoutPolicy.seekBarCandidatePriority(
+                className = "com.bilibili.bangumi.ui.player.seek.BangumiSeekBarWidget",
+                resourceEntryName = "seek_bar",
+                heightPx = (24f * density).toInt(),
+                density = density,
+                isEnabled = true
+            )
+        )
+
+        // 5. 听视频面板（player_listen_mode_panel 的 listen_card_progress 通用 SeekBar）
+        val listenBar = SponsorSeekBarLayoutPolicy.SeekBarCandidateContext(
+            classHierarchy = listOf("android.widget.SeekBar"),
+            resourceEntryName = "listen_card_progress",
+            ancestorClassNames = listOf("com.bilibili.magicasakura.widgets.TintConstraintLayout"),
+            widthPx = (260f * density).toInt(),
+            heightPx = (22f * density).toInt(),
+            rootWidthPx = 1080,
+            density = density,
+            isEnabled = true,
+            hasThumb = true
+        )
+        assertEquals(140, SponsorSeekBarLayoutPolicy.seekBarCandidatePriority(listenBar))
+
+        // 6. 全宽 / 平板分屏常驻底部细进度条（无 thumb、4dp 高，但非紧凑 HUD 且具播放域 ID）
+        val persistentPhoneBottom = SponsorSeekBarLayoutPolicy.SeekBarCandidateContext(
+            classHierarchy = listOf("android.widget.SeekBar"),
+            resourceEntryName = "player_bottom_progress",
+            widthPx = 1080,
+            heightPx = (4f * density).toInt(),
+            rootWidthPx = 1080,
+            density = density,
+            isEnabled = true,
+            hasThumb = false,
+            hasCompactIconSiblingHudParent = false
+        )
+        assertEquals(40, SponsorSeekBarLayoutPolicy.seekBarCandidatePriority(persistentPhoneBottom))
+
+        val persistentTabletSplitBottom = persistentPhoneBottom.copy(
+            widthPx = (380f * density).toInt(),
+            rootWidthPx = (800f * density).toInt()
+        )
+        assertEquals(40, SponsorSeekBarLayoutPolicy.seekBarCandidatePriority(persistentTabletSplitBottom))
+
+        // 7. 同名播放域 ID 在非 Story 场景通过、但若被误放进紧凑无滑块亮度/音量浮层结构仍被拦截
+        val disguisedHud = persistentPhoneBottom.copy(
+            widthPx = (120f * density).toInt(),
+            heightPx = (2f * density).toInt(),
+            hasCompactIconSiblingHudParent = true
+        )
+        assertTrue(SponsorSeekBarLayoutPolicy.seekBarCandidatePriority(disguisedHud) < 0)
+    }
+
+    @Test
     fun `clicking start marker blocks auto re-skip and clicking end marker keeps undo support`() {
         val video = SponsorVideoId("BV1xx411c7mD", 101L)
         val range = SponsorPlaybackPolicy.Range(20_000L, 40_000L, setOf("seg-1"))

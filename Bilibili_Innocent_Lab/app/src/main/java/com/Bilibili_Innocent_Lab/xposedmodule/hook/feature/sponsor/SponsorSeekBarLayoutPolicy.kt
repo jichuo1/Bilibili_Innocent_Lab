@@ -65,12 +65,33 @@ internal object SponsorSeekBarLayoutPolicy {
         val placeBelow: Boolean
     )
 
+    data class SeekBarCandidateContext(
+        /** 从目标 View 自身起逐级向上到 AbsSeekBar（不含）的类名链，兼容宿主混淆子类。 */
+        val classHierarchy: List<String>,
+        val resourceEntryName: String? = null,
+        /** 近邻祖先容器类名（由近及远，不含根内容容器）。 */
+        val ancestorClassNames: List<String> = emptyList(),
+        /** 近邻祖先容器资源 ID 名（由近及远，已排除 NO_ID）。 */
+        val ancestorResourceEntryNames: List<String> = emptyList(),
+        val widthPx: Int = 0,
+        val heightPx: Int = 0,
+        val rootWidthPx: Int = 0,
+        val density: Float = 1f,
+        val isEnabled: Boolean = true,
+        val hasThumb: Boolean = true,
+        val isRatingBar: Boolean = false,
+        val isStory: Boolean = false,
+        /** 直接父容器是否为紧凑图标+滑块 HUD 形态（如 1 个可见 ImageView 图标 + 1 个滑块）。 */
+        val hasCompactIconSiblingHudParent: Boolean = false
+    )
+
     private val EXCLUDED_SEEKBAR_SUBSTRING_TOKENS = listOf(
         "volume",
         "bright",
         "audio",
         "voice",
         "danmaku",
+        "danmu",
         "alpha",
         "opacity",
         "speed",
@@ -78,14 +99,85 @@ internal object SponsorSeekBarLayoutPolicy {
         "font",
         "size",
         "margin",
-        "rating"
+        "rating",
+        "gesture",
+        "level",
+        "sectioned",
+        "floatvideo",
+        "inline",
+        "projection",
+        "studio",
+        "editor",
+        "medal",
+        "experience",
+        "preference",
+        "setting",
+        "labelseekbar",
+        "minmaxlabel",
+        "podcast",
+        "beauty",
+        "exposure"
     )
 
-    /** 仅按词边界匹配的排除词（避免未来 "highlight" 等合法命名被 `"light"` 子串误排）。 */
+    /** 仅按词边界匹配的排除词（避免 "highlight" 等合法命名被 `"light"` 子串误排）。 */
     private val EXCLUDED_SEEKBAR_WORD_TOKENS = setOf(
         "light",
         "backlight",
-        "daylight"
+        "daylight",
+        "vol",
+        "lum",
+        "luma"
+    )
+
+    /** 近邻祖先容器的高置信非播放滑块特征（避免误伤通用播放器容器）。 */
+    private val EXCLUDED_ANCESTOR_SUBSTRING_TOKENS = listOf(
+        "volume",
+        "bright",
+        "backlight",
+        "danmaku",
+        "danmu",
+        "labelseekbar",
+        "minmaxlabel",
+        "sectionedseekbar",
+        "level_bar",
+        "levelbar",
+        "vertically_bars",
+        "media_level",
+        "gesture_level",
+        "floatvideo",
+        "float_window_size",
+        "playersetting",
+        "player_setting",
+        "setting_panel",
+        "settings_panel",
+        "setting_drawer",
+        "preference"
+    )
+
+    /** 通用系统 SeekBar 兜底时必须具备的正向播放域资源 ID 限定词（拒绝裸 `seekbar`/`seek_bar`/`progress` 或 `NO_ID`）。 */
+    private val PLAYBACK_ID_QUALIFIER_TOKENS = listOf(
+        "player",
+        "bbplayer",
+        "gemini",
+        "theseus",
+        "story",
+        "video",
+        "play_",
+        "_play",
+        "playback",
+        "ctrl",
+        "control",
+        "fullscreen",
+        "halfscreen",
+        "bottom_progress",
+        "mini_progress",
+        "simple_progress",
+        "tiny_progress",
+        "listen_card",
+        "media_progress",
+        "media_seek",
+        "highlight_progress",
+        "highlight_seek"
     )
 
     private fun hasExcludedWordToken(raw: String): Boolean {
@@ -121,50 +213,171 @@ internal object SponsorSeekBarLayoutPolicy {
         "indicator"
     )
 
-    /**
-     * 为视图树中探测到的 SeekBar 候选评分；返回值 < 0 表示明确排除（如亮度/音量/弹幕透明度滑块）。
-     */
-    fun seekBarCandidateScore(className: String, resourceEntryName: String? = null): Int {
-        val lowerClass = className.lowercase(Locale.ROOT)
-        val lowerId = resourceEntryName?.lowercase(Locale.ROOT).orEmpty()
-        if (EXCLUDED_SEEKBAR_SUBSTRING_TOKENS.any { it in lowerClass || it in lowerId }) return -1
-        if (hasExcludedWordToken(className) || (resourceEntryName != null && hasExcludedWordToken(resourceEntryName))) {
-            return -1
-        }
-        return when {
-            className == "com.bilibili.playerbizcommonv2.widget.seek.v3.PlayerSeekWidget3" -> 100
-            className == "com.bilibili.playerbizcommon.widget.control.HighEnergySeekWidget" -> 95
-            className == "com.bilibili.playerbizcommon.widget.control.PlayerSeekWidget" -> 90
-            className == "com.bilibili.video.story.view.StorySeekBar" -> 90
-            "playerseek" in lowerClass || "storyseek" in lowerClass -> 80
-            "seekwidget" in lowerClass || "player" in lowerClass -> 60
-            "seek" in lowerId || "progress" in lowerId -> 40
-            else -> 10
-        }
+    private fun isShortObfuscatedClassName(raw: String): Boolean =
+        '.' !in raw && raw.length <= 5
+
+    private fun isExcludedSelfClass(raw: String?): Boolean {
+        if (raw.isNullOrEmpty() || isShortObfuscatedClassName(raw)) return false
+        // 剥离宿主根命名空间 `tv.danmaku.`，避免其包前缀被 `"danmaku"` 误判为弹幕设置滑块。
+        val normalized = raw.removePrefix("tv.danmaku.")
+        return isExcludedSelfToken(normalized)
     }
+
+    private fun isExcludedSelfToken(raw: String?): Boolean {
+        if (raw.isNullOrEmpty()) return false
+        val lower = raw.lowercase(Locale.ROOT)
+        if (EXCLUDED_SEEKBAR_SUBSTRING_TOKENS.any { it in lower }) return true
+        return hasExcludedWordToken(raw)
+    }
+
+    private fun isExcludedAncestorClass(raw: String?): Boolean {
+        if (raw.isNullOrEmpty() || isShortObfuscatedClassName(raw)) return false
+        return isExcludedAncestorToken(raw.removePrefix("tv.danmaku."))
+    }
+
+    private fun isExcludedAncestorToken(raw: String?): Boolean {
+        if (raw.isNullOrEmpty()) return false
+        val lower = raw.lowercase(Locale.ROOT)
+        return EXCLUDED_ANCESTOR_SUBSTRING_TOKENS.any { it in lower }
+    }
+
+    /**
+     * 识别宿主专用视频播放进度条控件家族（逐级检查继承链，兼容混淆派生类与跨代控件家族）。
+     * 返回值 > 0 表示确认属于播放进度条家族；0 表示通用/未知 SeekBar，需走严格正向兜底与 HUD 过滤。
+     */
+    private fun dedicatedPlaybackWidgetScore(classHierarchy: List<String>, isStory: Boolean): Int {
+        var best = 0
+        for (fullName in classHierarchy) {
+            val simpleLower = fullName.substringAfterLast('.').lowercase(Locale.ROOT)
+            val fullLower = fullName.lowercase(Locale.ROOT)
+            val score = when {
+                fullName == "com.bilibili.playerbizcommonv2.widget.seek.v3.PlayerSeekWidget3" -> 100
+                fullName == "com.bilibili.playerbizcommon.widget.control.HighEnergySeekWidget" -> 95
+                fullName == "com.bilibili.playerbizcommon.widget.control.PlayerSeekWidget" -> 90
+                fullName == "com.bilibili.video.story.view.StorySeekBar" -> if (isStory) 100 else 90
+                fullName == "com.bilibili.bangumi.ui.player.seek.BangumiSeekBarWidget" -> 85
+                "storyseek" in simpleLower -> if (isStory) 95 else 80
+                "playerseek" in simpleLower -> 85
+                "highenergyseek" in simpleLower || "bangumiseek" in simpleLower || "videoseek" in simpleLower -> 80
+                "seekwidget" in simpleLower -> 75
+                ("player" in fullLower || "story" in fullLower || "video" in fullLower) &&
+                    ("seekbar" in simpleLower || ("seek" in simpleLower && "bar" in simpleLower)) -> 70
+                else -> 0
+            }
+            if (score > best) best = score
+        }
+        return best
+    }
+
+    /**
+     * 判定非专用通用 SeekBar 是否命中亮度/音量等瞬态浮层 HUD 几何与容器结构特征：
+     * - 直接父容器为 `[ImageView + 细条/无滑块]` 胶囊浮层（覆盖 B 站详情页混淆编程式亮度/音量条与 Story 亮度/音量浮层）；
+     * - 无滑块且极细窄的纯展示条（宽度 <= 180dp 或不足根视口 55%，排除真正的全宽常驻底边进度条）。
+     */
+    internal fun isLikelyTransientLevelHud(candidate: SeekBarCandidateContext): Boolean {
+        val safeDensity = candidate.density.coerceAtLeast(0.5f)
+        if (candidate.hasCompactIconSiblingHudParent) {
+            val isThinBar = candidate.heightPx in 1 until (14f * safeDensity).toInt()
+            if (!candidate.hasThumb || isThinBar) return true
+        }
+        val isVeryThin = candidate.heightPx in 1 until (10f * safeDensity).toInt()
+        if (!candidate.hasThumb && isVeryThin && candidate.widthPx > 0) {
+            val isNarrowDp = candidate.widthPx <= (180f * safeDensity)
+            val isNarrowRelativeToRoot = candidate.rootWidthPx <= 0 || candidate.widthPx < (candidate.rootWidthPx * 0.55f)
+            if (isNarrowDp && isNarrowRelativeToRoot) return true
+        }
+        return false
+    }
+
+    private fun isPlaybackQualifiedResourceId(resourceEntryName: String?, isStory: Boolean): Boolean {
+        if (resourceEntryName.isNullOrBlank()) return false
+        val lowerId = resourceEntryName.lowercase(Locale.ROOT)
+        val hasSeekOrProgress = "seek" in lowerId || "progress" in lowerId || "timeline" in lowerId
+        if (!hasSeekOrProgress) return false
+        if (isStory) {
+            return "story" in lowerId
+        }
+        return PLAYBACK_ID_QUALIFIER_TOKENS.any { it in lowerId }
+    }
+
+    /**
+     * 为视图树中探测到的 SeekBar 候选评分；返回值 < 0 表示明确排除。
+     *
+     * 采用「专用播放进度条家族正向准入 + 祖先/自身负面拦截 + 紧凑亮度/音量 HUD 结构过滤 + 播放域 ID 严格兜底」：
+     * 彻底杜绝详情页无 ID 混淆亮度/音量条、Story 裸 `seekbar` 亮度/音量条及弹幕/设置滑块被误命中。
+     */
+    fun seekBarCandidateScore(candidate: SeekBarCandidateContext): Int {
+        if (candidate.isRatingBar) return -1
+        if (candidate.classHierarchy.isEmpty()) return -1
+        for (cls in candidate.classHierarchy) {
+            if (isExcludedSelfClass(cls)) return -1
+        }
+        if (isExcludedSelfToken(candidate.resourceEntryName)) return -1
+        for (ancestorCls in candidate.ancestorClassNames) {
+            if (isExcludedAncestorClass(ancestorCls)) return -1
+        }
+        for (ancestorId in candidate.ancestorResourceEntryNames) {
+            if (isExcludedAncestorToken(ancestorId)) return -1
+        }
+
+        val dedicatedScore = dedicatedPlaybackWidgetScore(candidate.classHierarchy, candidate.isStory)
+        if (dedicatedScore > 0) return dedicatedScore
+
+        if (isLikelyTransientLevelHud(candidate)) return -1
+        if (isPlaybackQualifiedResourceId(candidate.resourceEntryName, candidate.isStory)) {
+            return 40
+        }
+        return -1
+    }
+
+    /** 便捷重载：供单类名场景与单测直接复用同一评分真源。 */
+    fun seekBarCandidateScore(
+        className: String,
+        resourceEntryName: String? = null,
+        isStory: Boolean = false
+    ): Int = seekBarCandidateScore(
+        SeekBarCandidateContext(
+            classHierarchy = listOf(className),
+            resourceEntryName = resourceEntryName,
+            isStory = isStory
+        )
+    )
 
     /**
      * 结合可交互性（启用状态、触控高度、非底部常驻细条）计算候选总优先级：
      * 竖屏同时存在「210dp 可交互主进度条」与「全宽 4dp 底部常驻细条」时，确保可交互主进度条始终胜出。
      */
+    fun seekBarCandidatePriority(candidate: SeekBarCandidateContext): Int {
+        val base = seekBarCandidateScore(candidate)
+        if (base < 0) return -1
+        val interactive = shouldShowInteractiveMarkers(
+            heightPx = candidate.heightPx,
+            density = candidate.density,
+            isEnabled = candidate.isEnabled,
+            isPressed = false,
+            resourceEntryName = candidate.resourceEntryName
+        )
+        return if (interactive) base + 100 else base
+    }
+
+    /** 便捷重载：供既有调用方与单测复用同一优先级计算真源。 */
     fun seekBarCandidatePriority(
         className: String,
         resourceEntryName: String? = null,
         heightPx: Int,
         density: Float,
-        isEnabled: Boolean
-    ): Int {
-        val base = seekBarCandidateScore(className, resourceEntryName)
-        if (base < 0) return -1
-        val interactive = shouldShowInteractiveMarkers(
+        isEnabled: Boolean,
+        isStory: Boolean = false
+    ): Int = seekBarCandidatePriority(
+        SeekBarCandidateContext(
+            classHierarchy = listOf(className),
+            resourceEntryName = resourceEntryName,
             heightPx = heightPx,
             density = density,
             isEnabled = isEnabled,
-            isPressed = false,
-            resourceEntryName = resourceEntryName
+            isStory = isStory
         )
-        return if (interactive) base + 100 else base
-    }
+    )
 
     /**
      * 决定当前 SeekBar 是否应显示可点击起止胶囊：

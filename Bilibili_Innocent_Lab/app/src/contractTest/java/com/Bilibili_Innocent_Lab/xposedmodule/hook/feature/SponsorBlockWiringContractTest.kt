@@ -165,9 +165,28 @@ class SponsorBlockWiringContractTest {
         assertFalse(seekOverlay.contains("android.widget.TextView"))
         assertTrue(seekOverlay.contains("findDirectChildBranchIndex(root, seekBar)"))
         assertTrue(seekOverlay.contains("isSeekBarCurrentlyVisible(current, root)"))
+        assertTrue(seekOverlay.contains("view !is RatingBar"))
+        assertTrue(seekOverlay.contains("collectClassHierarchy(view, candidateClassChain)"))
+        assertTrue(seekOverlay.contains("collectAncestorContext("))
+        assertTrue(seekOverlay.contains("isCompactIconSiblingHudParent("))
+        assertTrue(seekOverlay.contains("resolveCachedResourceEntryName("))
+        assertTrue(seekOverlay.contains("highlightDrawable.clearSpans()"))
+        assertTrue(seekOverlay.contains("SponsorSeekBarLayoutPolicy.SeekBarCandidateContext("))
         for (forbidden in listOf("DexKit", "DexMeguviz", "DexAssist", "getDeclaredMethod", "Class.forName")) {
             assertFalse("SponsorSeekBarOverlay must not reference $forbidden", seekOverlay.contains(forbidden))
         }
+
+        val seekPolicy = SourceContract.read("hook/feature/sponsor/SponsorSeekBarLayoutPolicy.kt")
+        assertTrue(seekPolicy.contains("data class SeekBarCandidateContext("))
+        assertTrue(seekPolicy.contains("dedicatedPlaybackWidgetScore("))
+        assertTrue(seekPolicy.contains("isLikelyTransientLevelHud("))
+        assertTrue(seekPolicy.contains("isPlaybackQualifiedResourceId("))
+        assertTrue(seekPolicy.contains("removePrefix(\"tv.danmaku.\")"))
+        assertTrue(seekPolicy.contains("isShortObfuscatedClassName("))
+        val scoreBody = seekPolicy.after("fun seekBarCandidateScore(candidate: SeekBarCandidateContext): Int").before("fun seekBarCandidateScore(")
+        assertTrue(scoreBody.contains("return -1"))
+        assertFalse("seekBarCandidateScore must not fall back to unconditional acceptance", scoreBody.contains("else -> 10"))
+        assertFalse("seekBarCandidateScore must not match broad package substring 'player'", seekPolicy.contains("\"player\" in lowerClass"))
 
         val controller = SourceContract.read("hook/feature/sponsor/SponsorPlaybackController.kt")
         val jumpBody = controller.after("fun jumpToMarker(").before("fun seekStarted(")

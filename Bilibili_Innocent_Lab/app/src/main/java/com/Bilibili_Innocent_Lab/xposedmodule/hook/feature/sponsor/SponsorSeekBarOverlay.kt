@@ -17,8 +17,10 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
-import android.widget.FrameLayout
 import android.widget.AbsSeekBar
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.RatingBar
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
@@ -62,6 +64,9 @@ internal class SponsorSeekBarOverlay(
     private val seekLoc = IntArray(2)
     private val scanStack = ArrayList<View>(32)
     private val scanDepth = ArrayList<Int>(32)
+    private val candidateClassChain = ArrayList<String>(8)
+    private val candidateAncestorClasses = ArrayList<String>(8)
+    private val candidateAncestorIds = ArrayList<String>(8)
 
     private var ranges: List<SponsorPlaybackPolicy.Range> = emptyList()
     private var durationMs: Long = 0L
@@ -72,6 +77,10 @@ internal class SponsorSeekBarOverlay(
     private var preDrawAttached = false
     private var lastScanUptimeMs = 0L
     private var hadVisibleSeekBarLastFrame = false
+    private var activeSeekBarIsPassive = false
+    private var cachedEntryIdentity = 0
+    private var cachedEntryViewId = View.NO_ID
+    private var cachedEntryName: String? = null
 
     // 复用原始浮点字段返回轨道上下边界，避免热路径分配 Pair。
     private var resolvedTrackTop = 0f
@@ -121,6 +130,8 @@ internal class SponsorSeekBarOverlay(
         if (changed) {
             rangesGeneration++
             lastAppliedGeneration = -1
+            // 清空旧视频/旧片段残影，避免隐藏态进度条淡入首帧闪现上一视频高亮。
+            highlightDrawable.clearSpans()
         }
         ensurePreDrawAttached()
         syncNow(forceScan = true)
@@ -183,6 +194,10 @@ internal class SponsorSeekBarOverlay(
 
     private fun resetSnapshot() {
         hadVisibleSeekBarLastFrame = false
+        activeSeekBarIsPassive = false
+        cachedEntryIdentity = 0
+        cachedEntryViewId = View.NO_ID
+        cachedEntryName = null
         lastSeekBarIdentity = 0
         lastSeekX = Int.MIN_VALUE
         lastSeekY = Int.MIN_VALUE
@@ -273,7 +288,8 @@ internal class SponsorSeekBarOverlay(
         val insetB = windowInsets?.bottom ?: 0
         val isRtl = seekBar.layoutDirection == View.LAYOUT_DIRECTION_RTL
         val density = seekBar.resources.displayMetrics.density
-        val entryName = resolveResourceEntryName(seekBar)
+        val identity = System.identityHashCode(seekBar)
+        val entryName = resolveCachedResourceEntryName(seekBar, identity)
         val showMarkers = SponsorSeekBarLayoutPolicy.shouldShowInteractiveMarkers(
             heightPx = h,
             density = density,
@@ -281,8 +297,8 @@ internal class SponsorSeekBarOverlay(
             isPressed = seekBar.isPressed,
             resourceEntryName = entryName
         )
+        activeSeekBarIsPassive = !showMarkers && !seekBar.isPressed
         val alphaBucket = (effectiveAlpha * 50f).roundToInt().coerceIn(0, 50)
-        val identity = System.identityHashCode(seekBar)
 
         if (identity == lastSeekBarIdentity &&
             relX == lastSeekX &&
@@ -402,13 +418,15 @@ internal class SponsorSeekBarOverlay(
         rootStructureChanged: Boolean
     ): AbsSeekBar? {
         val current = activeSeekBarRef.get()
+        val now = SystemClock.uptimeMillis()
         if (!forceScan && !rootStructureChanged && current != null && isSeekBarCurrentlyVisible(current, root)) {
             hadVisibleSeekBarLastFrame = true
-            return current
+            if (!activeSeekBarIsPassive || now - lastScanUptimeMs < SCAN_THROTTLE_MS) {
+                return current
+            }
         }
         val justBecameHidden = hadVisibleSeekBarLastFrame
         hadVisibleSeekBarLastFrame = false
-        val now = SystemClock.uptimeMillis()
         // 横竖屏尺寸/容器层级变化或活跃 SeekBar 刚失活的当帧立即重扫（0 帧切换）；持续隐藏态按节流跳过。
         val immediateRescan = forceScan || rootStructureChanged || justBecameHidden
         if (!immediateRescan && now - lastScanUptimeMs < SCAN_THROTTLE_MS) {
@@ -422,13 +440,15 @@ internal class SponsorSeekBarOverlay(
                 activeSeekBarRef = WeakReference(found)
                 runCatching { found.overlay.add(highlightDrawable) }
                 lastSeekBarIdentity = 0
+                activeSeekBarIsPassive = false
             }
             hadVisibleSeekBarLastFrame = true
             return found
         }
-        if (current != null && !current.isAttachedToWindow) {
+        if (current != null && (!current.isAttachedToWindow || isSeekBarCurrentlyVisible(current, root))) {
             detachHighlightFromCurrentSeekBar()
             lastSeekBarIdentity = 0
+            activeSeekBarIsPassive = false
         }
         return null
     }
@@ -466,54 +486,145 @@ internal class SponsorSeekBarOverlay(
         var bestWidth = -1
         var visited = 0
 
-        while (scanStack.isNotEmpty() && visited < MAX_SCAN_NODES) {
-            val lastIdx = scanStack.size - 1
-            val view = scanStack.removeAt(lastIdx)
-            val depth = scanDepth.removeAt(lastIdx)
-            visited++
-            if (view.visibility != View.VISIBLE || view.alpha < MIN_VISIBLE_ALPHA) continue
+        try {
+            while (scanStack.isNotEmpty() && visited < MAX_SCAN_NODES) {
+                val lastIdx = scanStack.size - 1
+                val view = scanStack.removeAt(lastIdx)
+                val depth = scanDepth.removeAt(lastIdx)
+                visited++
+                if (view.visibility != View.VISIBLE || view.alpha < MIN_VISIBLE_ALPHA) continue
 
-            if (view is AbsSeekBar && view.isAttachedToWindow && view.isShown && view.width > 0 && view.height > 0) {
-                view.getLocationInWindow(seekLoc)
-                val relX = seekLoc[0] - rootLoc[0]
-                val relY = seekLoc[1] - rootLoc[1]
-                if (SponsorSeekBarLayoutPolicy.isRectIntersectingViewport(relX, relY, view.width, view.height, rootW, rootH) &&
-                    computeEffectiveAlpha(view, root) >= MIN_VISIBLE_ALPHA
-                ) {
-                    val entryName = resolveResourceEntryName(view)
-                    val priority = SponsorSeekBarLayoutPolicy.seekBarCandidatePriority(
-                        className = view.javaClass.name,
-                        resourceEntryName = entryName,
-                        heightPx = view.height,
-                        density = density,
-                        isEnabled = view.isEnabled
-                    )
-                    if (priority >= 0 && (priority > bestPriority || (priority == bestPriority && view.width > bestWidth))) {
-                        best = view
-                        bestPriority = priority
-                        bestWidth = view.width
+                if (view is AbsSeekBar && view.isAttachedToWindow && view.isShown && view.width > 0 && view.height > 0) {
+                    if (view !is RatingBar) {
+                        view.getLocationInWindow(seekLoc)
+                        val relX = seekLoc[0] - rootLoc[0]
+                        val relY = seekLoc[1] - rootLoc[1]
+                        if (SponsorSeekBarLayoutPolicy.isRectIntersectingViewport(relX, relY, view.width, view.height, rootW, rootH) &&
+                            computeEffectiveAlpha(view, root) >= MIN_VISIBLE_ALPHA
+                        ) {
+                            val entryName = resolveResourceEntryName(view)
+                            collectClassHierarchy(view, candidateClassChain)
+                            val hasCompactIconHudParent = collectAncestorContext(
+                                seekBar = view,
+                                root = root,
+                                outClasses = candidateAncestorClasses,
+                                outIds = candidateAncestorIds
+                            )
+                            val priority = SponsorSeekBarLayoutPolicy.seekBarCandidatePriority(
+                                SponsorSeekBarLayoutPolicy.SeekBarCandidateContext(
+                                    classHierarchy = candidateClassChain,
+                                    resourceEntryName = entryName,
+                                    ancestorClassNames = candidateAncestorClasses,
+                                    ancestorResourceEntryNames = candidateAncestorIds,
+                                    widthPx = view.width,
+                                    heightPx = view.height,
+                                    rootWidthPx = rootW,
+                                    density = density,
+                                    isEnabled = view.isEnabled,
+                                    hasThumb = view.thumb != null,
+                                    isRatingBar = false,
+                                    isStory = isStory,
+                                    hasCompactIconSiblingHudParent = hasCompactIconHudParent
+                                )
+                            )
+                            if (priority >= 0 && (priority > bestPriority || (priority == bestPriority && view.width > bestWidth))) {
+                                best = view
+                                bestPriority = priority
+                                bestWidth = view.width
+                            }
+                        }
+                    }
+                    continue
+                }
+
+                if (depth >= MAX_SCAN_DEPTH || view !is ViewGroup) continue
+                // 跳过模块自身挂载的标记容器与评论/推荐长列表，避免大量列表项耗尽节点预算。
+                if (view === markerHostRef.get()) continue
+                if (isSkippableListContainer(view)) continue
+                // 正序压栈使 LIFO 优先遍历最高 Z 序子分支（如横屏全屏播放容器与顶层控制栏），
+                // 避免详情页底部简介/评论树耗尽节点预算。
+                for (index in 0 until view.childCount) {
+                    val child = view.getChildAt(index) ?: continue
+                    if (child.visibility == View.VISIBLE && child.alpha >= MIN_VISIBLE_ALPHA) {
+                        scanStack.add(child)
+                        scanDepth.add(depth + 1)
                     }
                 }
-                continue
             }
+        } finally {
+            scanStack.clear()
+            scanDepth.clear()
+            candidateClassChain.clear()
+            candidateAncestorClasses.clear()
+            candidateAncestorIds.clear()
+        }
+        return best
+    }
 
-            if (depth >= MAX_SCAN_DEPTH || view !is ViewGroup) continue
-            // 跳过模块自身挂载的标记容器与评论/推荐长列表，避免大量列表项耗尽节点预算。
-            if (view === markerHostRef.get()) continue
-            if (isSkippableListContainer(view)) continue
-            // 正序压栈使 LIFO 优先遍历最高 Z 序子分支（如横屏全屏播放容器与顶层控制栏），
-            // 避免详情页底部简介/评论树耗尽节点预算。
-            for (index in 0 until view.childCount) {
-                val child = view.getChildAt(index) ?: continue
-                if (child.visibility == View.VISIBLE && child.alpha >= MIN_VISIBLE_ALPHA) {
-                    scanStack.add(child)
-                    scanDepth.add(depth + 1)
-                }
+    private fun collectClassHierarchy(seekBar: AbsSeekBar, out: ArrayList<String>) {
+        out.clear()
+        var cls: Class<*>? = seekBar.javaClass
+        var hops = 0
+        while (cls != null &&
+            cls != AbsSeekBar::class.java &&
+            AbsSeekBar::class.java.isAssignableFrom(cls) &&
+            hops < MAX_CLASS_HIERARCHY_HOPS
+        ) {
+            out.add(cls.name)
+            cls = cls.superclass
+            hops++
+        }
+    }
+
+    private fun collectAncestorContext(
+        seekBar: AbsSeekBar,
+        root: FrameLayout,
+        outClasses: ArrayList<String>,
+        outIds: ArrayList<String>
+    ): Boolean {
+        outClasses.clear()
+        outIds.clear()
+        val directParent = seekBar.parent as? ViewGroup
+        val hasCompactIconHudParent = isCompactIconSiblingHudParent(directParent, seekBar)
+        var cur: View? = directParent
+        var hops = 0
+        while (cur != null && cur !== root && hops < MAX_ANCESTOR_CHECK_HOPS) {
+            outClasses.add(cur.javaClass.name)
+            resolveResourceEntryName(cur)?.let { outIds.add(it) }
+            cur = cur.parent as? View
+            hops++
+        }
+        return hasCompactIconHudParent
+    }
+
+    private fun isCompactIconSiblingHudParent(parent: ViewGroup?, seekBar: AbsSeekBar): Boolean {
+        if (parent == null) return false
+        var visibleSiblings = 0
+        var hasImageSibling = false
+        var hasOtherSibling = false
+        for (i in 0 until parent.childCount) {
+            val child = parent.getChildAt(i) ?: continue
+            if (child === seekBar || child.visibility == View.GONE) continue
+            visibleSiblings++
+            if (child is ImageView) {
+                hasImageSibling = true
+            } else {
+                hasOtherSibling = true
             }
         }
-        scanStack.clear()
-        scanDepth.clear()
-        return best
+        return visibleSiblings == 1 && hasImageSibling && !hasOtherSibling
+    }
+
+    private fun resolveCachedResourceEntryName(seekBar: AbsSeekBar, identity: Int): String? {
+        val viewId = seekBar.id
+        if (identity == cachedEntryIdentity && viewId == cachedEntryViewId) {
+            return cachedEntryName
+        }
+        val resolved = resolveResourceEntryName(seekBar)
+        cachedEntryIdentity = identity
+        cachedEntryViewId = viewId
+        cachedEntryName = resolved
+        return resolved
     }
 
     private fun resolveResourceEntryName(view: View): String? {
@@ -893,6 +1004,12 @@ internal class SponsorSeekBarOverlay(
         private var density = 1f
         private var isRtl = false
 
+        fun clearSpans() {
+            if (spans.isEmpty()) return
+            spans = emptyList()
+            invalidateSelf()
+        }
+
         fun update(
             newSpans: List<SponsorSeekBarLayoutPolicy.SegmentSpan>,
             top: Float,
@@ -1201,6 +1318,8 @@ internal class SponsorSeekBarOverlay(
         private const val SCAN_THROTTLE_MS = 250L
         private const val MAX_SCAN_NODES = 960
         private const val MAX_SCAN_DEPTH = 26
+        private const val MAX_CLASS_HIERARCHY_HOPS = 8
+        private const val MAX_ANCESTOR_CHECK_HOPS = 6
 
         // B 站暖金商单轨道高亮 + 哔哩粉终点强调，与原粉/灰轨清晰区分且视觉统一
         private const val COLOR_BAND_FILL = 0xE0FFB838.toInt()
