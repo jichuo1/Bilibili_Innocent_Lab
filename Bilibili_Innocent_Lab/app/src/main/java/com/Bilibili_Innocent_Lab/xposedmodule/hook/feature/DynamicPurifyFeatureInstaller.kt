@@ -26,9 +26,9 @@ import java.util.IdentityHashMap
  * 两个标签页里含义一致，分开配置只会让人困惑。
  *
  * 判据（逐条动态）：
- * - 正文关键词：模块正文 + 转发原动态正文 + 本条正文，**逐段匹配**，命中即停。
- * - 发布者：`Extend.origName` / `Extend.uid`，与评论区共用 [AuthorRuleSet] 的全等语义。
- * - 推广附加卡：任一模块带 `ModuleAdditional`，且类型是带货或 UP 主推荐。
+ * - 正文关键词：模块正文 + Opus 图文标题/摘要/段落 + 视频/专栏/通用卡片标题 + 附加卡文案 + 转发原动态正文，**逐段匹配**，命中即停。
+ * - 发布者：优先 `Extend.origName` / `Extend.uid`，缺失时回退 `ModuleAuthor`，与评论区共用 [AuthorRuleSet] 的全等语义。
+ * - 推广与带货净化：广告/推荐横幅卡、带货/`UP 主推荐` 附加卡、Opus 图文带货卡片与商品蓝链、正文内联商品/淘宝蓝链、图片内嵌商品标签、以及转发的带货/广告动态；潜伏广告槽 `ModuleSneakingAd` 仅做模块级 copy-on-write 剔除，绝不整条误删正常 UP 动态，同时保留 UP 主预约（`AdditionUP`）与互动小玩具（`AdditionToy`）。
  * - 未解锁的充电专属：`Extend.onlyFansProperty.hasPrivilege == false`。
  *
  * 整份响应级：话题栏 `clearTopicList()`；顶部 UP 栏按 `liveStateValue > 0` 剔除直播中条目，
@@ -117,8 +117,10 @@ internal class DynamicPurifyFeatureInstaller(
         ) null else resolveItemMembers(loader)
         val plan = DynamicPurifyPolicy.Plan(
             keywords = if (itemMembers?.hasTextSource == true) keywords else emptySet(),
-            authorRules = authorRules.available(itemMembers?.hasAuthorSource == true && itemMembers.author?.origName != null,
-                itemMembers?.hasAuthorSource == true && itemMembers.author?.uid != null),
+            authorRules = authorRules.available(
+                itemMembers?.hasAuthorSource == true && itemMembers.author?.hasNameSource == true,
+                itemMembers?.hasAuthorSource == true && itemMembers.author?.hasMidSource == true
+            ),
             removePromotion = removePromotion && itemMembers?.promotion != null,
             removeLockedChargeOnly = removeLockedChargeOnly && itemMembers?.chargeOnly != null,
             semanticEnabled = semanticJudge != null && itemMembers?.hasTextSource == true
@@ -190,8 +192,7 @@ internal class DynamicPurifyFeatureInstaller(
         }
         val covered = installKotlinMoss(environment, loader, wireSurface, feeds, itemMembers, plan, specs)
         feeds.forEach { feed ->
-            val rpc = specs.first { it.replyClassName == feed.replyClass.name }.asyncName
-            if (rpc in covered) {
+            if (feed.spec.asyncName in covered) {
                 installed++
                 pathsByFeed[feed] = (pathsByFeed[feed] ?: 0) + 1
             }
@@ -199,12 +200,12 @@ internal class DynamicPurifyFeatureInstaller(
         if (installed == 0) return missing(environment, "registration-failed")
         val javaRoutesPerSpec = if (mossClass != null) 2 else 0
         val sharedExpected = specs.size * javaRoutesPerSpec + kotlinExpected.size
-        val mainFeeds = feeds.filter { !it.rootList && it.avatarPage == null && it.replyClass.name != GUEST_FEED.replyClassName }
+        val mainFeeds = feeds.filter { !it.rootList && it.avatarPage == null && it.spec.replyClassName != GUEST_FEED.replyClassName }
         val avatarExpected = if (avatarApplicable) javaRoutesPerSpec + (if (AVATAR_PAGE.asyncName in kotlinExpected) 1 else 0) else 0
         val mainExpected = FEED_METHODS.size * javaRoutesPerSpec + FEED_METHODS.count { it.asyncName in kotlinExpected } + avatarExpected
         val avatarComplete = !avatarApplicable || feeds.any { it.avatarPage != null }
         val topicReplyClasses = topicSpecs.mapTo(hashSetOf()) { it.replyClassName }
-        val topicFeeds = mainFeeds.filter { it.replyClass.name in topicReplyClasses && it.clearTopicList != null }
+        val topicFeeds = mainFeeds.filter { it.spec.replyClassName in topicReplyClasses && it.clearTopicList != null }
         val topicDataComplete = topicFeeds.size == topicSpecs.size
         val topicExpected = topicSpecs.size * javaRoutesPerSpec + topicSpecs.count { it.asyncName in kotlinExpected }
         for (capability in capabilityIds) {
@@ -375,7 +376,7 @@ internal class DynamicPurifyFeatureInstaller(
         val installed = mutableSetOf<String>()
         val wireActiveByRpc = HashMap<String, java.util.concurrent.atomic.AtomicBoolean>(specs.size)
         specs.forEach { spec ->
-            val feed = feeds.firstOrNull { it.replyClass.name == spec.replyClassName } ?: run {
+            val feed = feeds.firstOrNull { it.spec === spec } ?: run {
                 if (wireSurface != null) {
                     environment.logInfo(
                         "dynamic_kmoss_filter_skip_${spec.asyncName}",
@@ -439,7 +440,7 @@ internal class DynamicPurifyFeatureInstaller(
                 "dynamic_kmoss_filter_skip_${spec.asyncName}",
                 "[BIL] 动态页新通道过滤跳过 ${spec.asyncName}: $reason"
             )
-            val feed = feeds.firstOrNull { it.replyClass.name == spec.replyClassName } ?: return@forEach skip("no-java-feed")
+            val feed = feeds.firstOrNull { it.spec === spec } ?: return@forEach skip("no-java-feed")
             val codec = KotlinMossBridgeMembers.JavaReplyCodec.resolve(feed.replyClass) ?: return@forEach skip("no-java-codec")
             val entry = KotlinMossBridgeMembers.callbackEntry(kotlinMoss, spec.asyncName)
                 ?: KotlinMossBridgeMembers.legacyCallbackEntry(kotlinMoss, spec.asyncName)
@@ -594,15 +595,30 @@ internal class DynamicPurifyFeatureInstaller(
         val items = invoke(feed.listGetter, dynamicList) as? List<*> ?: return null
         if (items.isEmpty()) return null
         val semantic = if (plan.semanticEnabled) semanticVerdicts(items, itemMembers) else null
-        val retained = ProtobufListRetention.retainOrNull(items) { item ->
-            val semanticBlocked = semantic?.get(item) == SemanticVerdict.BLOCK
-            if (plan.hasAnyItemJudgement &&
-                DynamicPurifyPolicy.shouldRemove(readSignals(item, itemMembers, plan, semanticBlocked), plan)
-            ) {
-                return@retainOrNull false
+        val promotion = itemMembers.promotion
+        var updated: ArrayList<Any>? = null
+        fun ensureUpdated(copyUntil: Int): ArrayList<Any> {
+            updated?.let { return it }
+            val target = ArrayList<Any>(items.size)
+            for (copyIndex in 0 until copyUntil) {
+                items[copyIndex]?.let(target::add)
             }
-            if (pipeline == null) return@retainOrNull true
-            !pipeline.shouldDropDynamic(
+            updated = target
+            return target
+        }
+        items.forEachIndexed { index, item ->
+            if (item == null) {
+                ensureUpdated(index)
+                return@forEachIndexed
+            }
+            var sneakingModules: List<*>? = null
+            val semanticBlocked = semantic?.get(item) == SemanticVerdict.BLOCK
+            val dropByBuiltIn = plan.hasAnyItemJudgement &&
+                DynamicPurifyPolicy.shouldRemove(
+                    DynamicItemProtoInspector.readSignals(item, itemMembers.delegate, plan, semanticBlocked) { sneakingModules = it },
+                    plan
+                )
+            val dropByPlugin = !dropByBuiltIn && pipeline != null && pipeline.shouldDropDynamic(
                 HostDynamicItemView(
                     item = item,
                     members = itemMembers,
@@ -611,12 +627,25 @@ internal class DynamicPurifyFeatureInstaller(
                     knownNotChargeOnly = plan.removeLockedChargeOnly
                 )
             )
-        } ?: return null
-        val removed = items.size - retained.size
-        if (removed <= 0) return null
+            if (dropByBuiltIn || dropByPlugin) {
+                ensureUpdated(index)
+                return@forEachIndexed
+            }
+            val deliveredItem = if (plan.removePromotion && promotion != null && sneakingModules != null) {
+                DynamicItemProtoInspector.stripSneakingAdModules(item, sneakingModules, itemMembers.delegate, promotion)
+            } else {
+                item
+            }
+            if (deliveredItem !== item) {
+                ensureUpdated(index).add(deliveredItem)
+            } else {
+                updated?.add(item)
+            }
+        }
+        val finalItems = updated ?: return null
         return listBuilder.edit(dynamicList) { builder ->
             clearList.invoke(builder)
-            addAllList.invoke(builder, retained)
+            addAllList.invoke(builder, finalItems)
         }
     }
 
@@ -697,19 +726,10 @@ internal class DynamicPurifyFeatureInstaller(
 
     /** 送判文本：同一条动态的各段正文按行拼接（这里是给模型读的，不做关键词匹配，拼接无假命中问题）。 */
     private fun semanticText(item: Any, members: ItemMembers): String {
-        val extend = members.extendGetter?.let { invoke(it, item) }
-        val modules = members.modulesGetter?.let { invoke(it, item) as? List<*> }
-        return semanticTextFrom(extend, modules, members)
-    }
-
-    private fun semanticTextFrom(extend: Any?, modules: List<*>?, members: ItemMembers): String {
-        val parts = LinkedHashSet<String>()
-        streamText(members, extend, modules) { fragment ->
-            val trimmed = fragment.trim()
-            if (trimmed.isNotEmpty()) parts += trimmed
-            false
-        }
-        return if (parts.isEmpty()) "" else parts.joinToString("\n")
+        val delegate = members.delegate
+        val extend = delegate.extendGetter?.let { invoke(it, item) }
+        val modules = delegate.modulesGetter?.let { invoke(it, item) as? List<*> }
+        return DynamicItemProtoInspector.semanticTextFrom(item, extend, modules, delegate)
     }
 
     private fun logSemanticBatch(
@@ -734,135 +754,8 @@ internal class DynamicPurifyFeatureInstaller(
         members: ItemMembers,
         plan: DynamicPurifyPolicy.Plan,
         semanticBlocked: Boolean = false
-    ): DynamicPurifyPolicy.Signals {
-        // 语义判定自己读正文（semanticText），这里只在配了关键词时读，避免每条多几次反射。
-        val needsKeywordText = plan.keywords.isNotEmpty()
-        val promotion = members.promotion
-        if (plan.removePromotion && promotion != null && isPromotionItemHeader(item, promotion)) {
-            return PROMOTION
-        }
-        val extend = if (needsKeywordText || plan.needsAuthor || plan.removeLockedChargeOnly ||
-            (plan.removePromotion && promotion?.origDynTypeValue != null)
-        ) {
-            members.extendGetter?.let { invoke(it, item) }
-        } else {
-            null
-        }
-        // All criteria are ORed. An explicitly locked card never needs its module list.
-        if (plan.removeLockedChargeOnly && extend != null &&
-            members.chargeOnly?.let { isLockedChargeOnly(extend, it) } == true) return LOCKED_CHARGE
-        if (plan.removePromotion && extend != null && promotion != null &&
-            isRepostedAdExtend(extend, promotion)) return PROMOTION
-        val modules = if (needsKeywordText || (plan.removePromotion && promotion?.hasModuleChecks == true)) {
-            members.modulesGetter?.let { invoke(it, item) as? List<*> }
-        } else {
-            null
-        }
-
-        if (plan.removePromotion && modules != null &&
-            promotion?.let { promo -> modules.any { isPromotionModule(it, promo) } } == true) return PROMOTION
-        if (!needsKeywordText && !plan.needsAuthor && !semanticBlocked) return NO_ITEM_MATCH
-
-        var authorName: String? = null
-        var authorMid: Long? = null
-        if (plan.needsAuthor && extend != null) {
-            authorName = (invoke(members.author?.origName, extend) as? String)
-                ?.takeIf(String::isNotBlank)
-            authorMid = (invoke(members.author?.uid, extend) as? Number)?.toLong()
-                ?.takeIf { it > 0L }
-        }
-
-        return DynamicPurifyPolicy.Signals(
-            authorName = authorName,
-            authorMid = authorMid,
-            semanticBlocked = semanticBlocked,
-            textFragments = { matches -> streamText(members, extend, modules, matches) }
-        )
-    }
-
-    /** 逐段回调正文；任一段命中立即返回 true，不再继续读后面的段落。 */
-    private fun streamText(
-        members: ItemMembers,
-        extend: Any?,
-        modules: List<*>?,
-        matches: (String) -> Boolean
-    ): Boolean {
-        val text = members.text ?: return false
-        if (modules != null && text.moduleDescText != null) {
-            modules.forEach { module ->
-                module ?: return@forEach
-                if (text.hasModuleDesc != null &&
-                    invoke(text.hasModuleDesc, module) as? Boolean != true
-                ) {
-                    return@forEach
-                }
-                val desc = invoke(text.moduleDescGetter, module) ?: return@forEach
-                val value = invoke(text.moduleDescText, desc) as? String
-                if (!value.isNullOrEmpty() && matches(value)) return true
-            }
-        }
-        if (extend == null || text.descOrigText == null) return false
-        if (streamDescriptionList(text.origDescList, extend, text.descOrigText, matches)) return true
-        return streamDescriptionList(text.descList, extend, text.descOrigText, matches)
-    }
-
-    private fun streamDescriptionList(
-        getter: Method?,
-        extend: Any,
-        descOrigText: Method,
-        matches: (String) -> Boolean
-    ): Boolean {
-        if (getter == null) return false
-        val descriptions = invoke(getter, extend) as? List<*> ?: return false
-        for (index in descriptions.indices) {
-            val description = descriptions[index] ?: continue
-            val value = invoke(descOrigText, description) as? String
-            if (!value.isNullOrEmpty() && matches(value)) return true
-        }
-        return false
-    }
-
-    private fun isPromotionItemHeader(item: Any, promotion: PromotionMembers): Boolean {
-        val cardType = (invoke(promotion.cardTypeValue, item) as? Number)?.toInt()
-        if (cardType != null && cardType in promotion.promotedDynamicTypes) return true
-        val itemType = (invoke(promotion.itemTypeValue, item) as? Number)?.toInt()
-        return itemType != null && itemType in promotion.promotedDynamicTypes
-    }
-
-    private fun isRepostedAdExtend(extend: Any, promotion: PromotionMembers): Boolean {
-        val origType = (invoke(promotion.origDynTypeValue, extend) as? Number)?.toInt()
-        return origType != null && origType == promotion.adDynamicType
-    }
-
-    private fun isPromotionModule(module: Any?, promotion: PromotionMembers): Boolean {
-        module ?: return false
-        val moduleType = (invoke(promotion.moduleTypeValue, module) as? Number)?.toInt()
-        if (moduleType != null && moduleType in promotion.promotedModuleTypes) return true
-        if (invoke(promotion.hasModuleAd, module) as? Boolean == true) return true
-        if (invoke(promotion.hasModuleSneakingAd, module) as? Boolean == true) return true
-        if (invoke(promotion.hasModuleBanner, module) as? Boolean == true) return true
-        if (promotion.recommendAdCount != null &&
-            invoke(promotion.hasModuleRecommend, module) as? Boolean == true
-        ) {
-            val recommend = invoke(promotion.moduleRecommendGetter, module)
-            val adCount = (invoke(promotion.recommendAdCount, recommend) as? Number)?.toInt() ?: 0
-            if (adCount > 0) return true
-        }
-        if (invoke(promotion.hasAdditional, module) as? Boolean != true) return false
-        val additional = invoke(promotion.additionalGetter, module) ?: return false
-        val type = (invoke(promotion.typeValue, additional) as? Number)?.toInt()
-        if (type != null && type in promotion.promotedTypes) return true
-        return (invoke(promotion.hasAdditionalGoods, additional) as? Boolean == true) ||
-            (invoke(promotion.hasAdditionalUp, additional) as? Boolean == true) ||
-            (invoke(promotion.hasAdditionalToy, additional) as? Boolean == true)
-    }
-
-    private fun isLockedChargeOnly(extend: Any, charge: ChargeOnlyMembers): Boolean {
-        if (invoke(charge.hasProperty, extend) as? Boolean != true) return false
-        val property = invoke(charge.propertyGetter, extend) ?: return false
-        // 只删明确"没有观看权限"的；读不出来时保留。
-        return invoke(charge.hasPrivilege, property) as? Boolean == false
-    }
+    ): DynamicPurifyPolicy.Signals =
+        DynamicItemProtoInspector.readSignals(item, members.delegate, plan, semanticBlocked)
 
     private fun invoke(method: Method?, target: Any?): Any? {
         if (method == null || target == null || !method.declaringClass.isInstance(target)) {
@@ -924,6 +817,7 @@ internal class DynamicPurifyFeatureInstaller(
         val wholeUpList = if (!spec.rootList && hideFrequentVisits) resolveWholeUpList(replyClass, builder) else null
 
         return FeedMembers(
+            spec = spec,
             replyClass = replyClass,
             rootList = spec.rootList,
             builder = builder,
@@ -992,189 +886,8 @@ internal class DynamicPurifyFeatureInstaller(
         )
     }
 
-    private fun resolveItemMembers(loader: ClassLoader): ItemMembers? {
-        val itemClass = KavaMemberLookup.classOrNull(loader, DYNAMIC_ITEM_CLASS) ?: return null
-        val extendGetter = objectGetter(itemClass, "getExtend")
-        val modulesGetter = listGetter(itemClass, "getModulesList")
-        val moduleClass = KavaMemberLookup.classOrNull(loader, MODULE_CLASS)
-        val descriptionClass = KavaMemberLookup.classOrNull(loader, DESCRIPTION_CLASS)
-
-        val text = run {
-            val moduleDescGetter = moduleClass?.let { objectGetter(it, "getModuleDesc") }
-            val moduleDescText = moduleDescGetter?.returnType?.let { stringNoArg(it, "getText") }
-            val descOrigText = descriptionClass?.let { stringNoArg(it, "getOrigText") }
-            val origDescList = extendGetter?.returnType?.let { listGetter(it, "getOrigDescList") }
-            val descList = extendGetter?.returnType?.let { listGetter(it, "getDescList") }
-            val hasModuleSource = modulesGetter != null && moduleDescGetter != null &&
-                moduleDescText != null
-            val hasExtendSource = descOrigText != null && (origDescList != null || descList != null)
-            if (!hasModuleSource && !hasExtendSource) {
-                null
-            } else {
-                TextMembers(
-                    hasModuleDesc = moduleClass?.let { booleanNoArg(it, "hasModuleDesc") },
-                    moduleDescGetter = moduleDescGetter?.takeIf { hasModuleSource },
-                    moduleDescText = moduleDescText?.takeIf { hasModuleSource },
-                    origDescList = origDescList?.takeIf { hasExtendSource },
-                    descList = descList?.takeIf { hasExtendSource },
-                    descOrigText = descOrigText?.takeIf { hasExtendSource }
-                )
-            }
-        }
-
-        val author = extendGetter?.returnType?.let { extendClass ->
-            val origName = stringNoArg(extendClass, "getOrigName")
-            val uid = longNoArg(extendClass, "getUid")
-            if (origName == null && uid == null) null else AuthorMembers(origName, uid)
-        }
-
-        val promotion = run {
-            val cardTypeValue = intNoArg(itemClass, "getCardTypeValue")
-            val itemTypeValue = intNoArg(itemClass, "getItemTypeValue")
-            val origDynTypeValue = extendGetter?.returnType?.let { intNoArg(it, "getOrigDynTypeValue") }
-            val moduleTypeValue = moduleClass?.let { intNoArg(it, "getModuleTypeValue") }
-            val hasModuleAd = moduleClass?.let { booleanNoArg(it, "hasModuleAd") }
-            val hasModuleSneakingAd = moduleClass?.let { booleanNoArg(it, "hasModuleSneakingAd") }
-            val hasModuleBanner = moduleClass?.let { booleanNoArg(it, "hasModuleBanner") }
-            val hasModuleRecommend = moduleClass?.let { booleanNoArg(it, "hasModuleRecommend") }
-            val moduleRecommendGetter = moduleClass?.let { objectGetter(it, "getModuleRecommend") }
-            val recommendAdCount = moduleRecommendGetter?.returnType?.let { intNoArg(it, "getAdCount") }
-            val hasAdditional = moduleClass?.let { booleanNoArg(it, "hasModuleAdditional") }
-            val additionalGetter = moduleClass?.let { objectGetter(it, "getModuleAdditional") }
-            val additionalClass = additionalGetter?.returnType
-            val typeValue = additionalClass?.let { intNoArg(it, "getTypeValue") }
-            val hasAdditionalGoods = additionalClass?.let { booleanNoArg(it, "hasGoods") }
-            val hasAdditionalUp = additionalClass?.let { booleanNoArg(it, "hasUp") }
-            val hasAdditionalToy = additionalClass?.let { booleanNoArg(it, "hasToy") }
-            val hasAdditionalSource = modulesGetter != null && hasAdditional != null &&
-                additionalGetter != null &&
-                (typeValue != null || hasAdditionalGoods != null || hasAdditionalUp != null || hasAdditionalToy != null)
-            val hasModuleSource = modulesGetter != null && (
-                hasAdditionalSource ||
-                    moduleTypeValue != null ||
-                    hasModuleAd != null ||
-                    hasModuleSneakingAd != null ||
-                    hasModuleBanner != null ||
-                    (hasModuleRecommend != null && moduleRecommendGetter != null && recommendAdCount != null)
-                )
-            val hasItemSource = cardTypeValue != null || itemTypeValue != null || origDynTypeValue != null
-            if (!hasModuleSource && !hasItemSource) {
-                null
-            } else {
-                PromotionMembers(
-                    cardTypeValue = cardTypeValue,
-                    itemTypeValue = itemTypeValue,
-                    origDynTypeValue = origDynTypeValue,
-                    promotedDynamicTypes = resolveIntConstants(
-                        loader,
-                        DYNAMIC_TYPE_CLASS,
-                        DynamicPurifyPolicy.PROMOTION_DYNAMIC_TYPE_FIELDS,
-                        DynamicPurifyPolicy.FALLBACK_PROMOTION_DYNAMIC_TYPES
-                    ),
-                    adDynamicType = resolveSingleIntConstant(
-                        loader,
-                        DYNAMIC_TYPE_CLASS,
-                        DynamicPurifyPolicy.AD_DYNAMIC_TYPE_FIELD,
-                        DynamicPurifyPolicy.FALLBACK_AD_DYNAMIC_TYPE
-                    ),
-                    moduleTypeValue = moduleTypeValue.takeIf { modulesGetter != null },
-                    promotedModuleTypes = resolveIntConstants(
-                        loader,
-                        DYN_MODULE_TYPE_CLASS,
-                        DynamicPurifyPolicy.PROMOTION_MODULE_TYPE_FIELDS,
-                        DynamicPurifyPolicy.FALLBACK_PROMOTION_MODULE_TYPES
-                    ),
-                    hasModuleAd = hasModuleAd.takeIf { modulesGetter != null },
-                    hasModuleSneakingAd = hasModuleSneakingAd.takeIf { modulesGetter != null },
-                    hasModuleBanner = hasModuleBanner.takeIf { modulesGetter != null },
-                    hasModuleRecommend = hasModuleRecommend.takeIf {
-                        modulesGetter != null && moduleRecommendGetter != null && recommendAdCount != null
-                    },
-                    moduleRecommendGetter = moduleRecommendGetter.takeIf {
-                        modulesGetter != null && hasModuleRecommend != null && recommendAdCount != null
-                    },
-                    recommendAdCount = recommendAdCount.takeIf {
-                        modulesGetter != null && hasModuleRecommend != null && moduleRecommendGetter != null
-                    },
-                    hasAdditional = hasAdditional.takeIf { hasAdditionalSource },
-                    additionalGetter = additionalGetter.takeIf { hasAdditionalSource },
-                    typeValue = typeValue.takeIf { hasAdditionalSource },
-                    hasAdditionalGoods = hasAdditionalGoods.takeIf { hasAdditionalSource },
-                    hasAdditionalUp = hasAdditionalUp.takeIf { hasAdditionalSource },
-                    hasAdditionalToy = hasAdditionalToy.takeIf { hasAdditionalSource },
-                    promotedTypes = resolvePromotedTypes(loader),
-                    hasModuleChecks = hasModuleSource
-                )
-            }
-        }
-
-        val chargeOnly = extendGetter?.returnType?.let { extendClass ->
-            val hasProperty = booleanNoArg(extendClass, "hasOnlyFansProperty")
-            val propertyGetter = objectGetter(extendClass, "getOnlyFansProperty")
-            val hasPrivilege = propertyGetter?.returnType?.let {
-                booleanNoArg(it, "getHasPrivilege")
-            }
-            if (hasProperty == null || propertyGetter == null || hasPrivilege == null) {
-                null
-            } else {
-                ChargeOnlyMembers(hasProperty, propertyGetter, hasPrivilege)
-            }
-        }
-
-        val dynIdStrGetter = if (pluginPipeline != null) extendGetter?.returnType?.let { stringNoArg(it, "getDynIdStr") } else null
-        val cardTypeGetter = if (pluginPipeline != null) {
-            objectGetter(itemClass, "getCardType") ?: intNoArg(itemClass, "getCardTypeValue")
-        } else null
-
-        return ItemMembers(
-            extendGetter = extendGetter,
-            modulesGetter = modulesGetter,
-            text = text,
-            author = author,
-            promotion = promotion,
-            chargeOnly = chargeOnly,
-            dynIdStrGetter = dynIdStrGetter,
-            cardTypeGetter = cardTypeGetter
-        )
-    }
-
-    /** 优先按项读宿主 `AdditionalType` 上的具名常量，单个缺失时退回对应文档值。 */
-    private fun resolvePromotedTypes(loader: ClassLoader): Set<Int> = resolveIntConstants(
-        loader,
-        ADDITIONAL_TYPE_CLASS,
-        DynamicPurifyPolicy.PROMOTION_ADDITIONAL_TYPE_FIELDS,
-        DynamicPurifyPolicy.FALLBACK_PROMOTION_ADDITIONAL_TYPES
-    )
-
-    private fun resolveIntConstants(
-        loader: ClassLoader,
-        className: String,
-        fieldNames: List<String>,
-        fallbacks: Collection<Int>
-    ): Set<Int> {
-        val fallbackList = fallbacks.toList()
-        val typeClass = KavaMemberLookup.classOrNull(loader, className)
-            ?: return fallbackList.toSet()
-        return fieldNames.mapIndexed { index, name ->
-            KavaMemberLookup.fieldOrNull(typeClass, name)
-                ?.takeIf { it.isStatic && it.type == classOf<Int>() }
-                ?.let { runCatching { it.getInt(null) }.getOrNull() }
-                ?: fallbackList[index]
-        }.toSet()
-    }
-
-    private fun resolveSingleIntConstant(
-        loader: ClassLoader,
-        className: String,
-        fieldName: String,
-        fallback: Int
-    ): Int {
-        val typeClass = KavaMemberLookup.classOrNull(loader, className) ?: return fallback
-        return KavaMemberLookup.fieldOrNull(typeClass, fieldName)
-            ?.takeIf { it.isStatic && it.type == classOf<Int>() }
-            ?.let { runCatching { it.getInt(null) }.getOrNull() }
-            ?: fallback
-    }
+    private fun resolveItemMembers(loader: ClassLoader): ItemMembers? =
+        DynamicItemProtoInspector.resolve(loader, includePluginMeta = pluginPipeline != null)?.let(::ItemMembers)
 
     private fun defaultInstance(owner: Class<*>): Any? =
         KavaMemberLookup.methodOrNull(owner, "getDefaultInstance")
@@ -1191,11 +904,6 @@ internal class DynamicPurifyFeatureInstaller(
             !it.isStatic && it.parameterCount == 0 && it.returnType isSubclassOf classOf<List<*>>()
         }
 
-    private fun stringNoArg(owner: Class<*>, name: String): Method? =
-        KavaMemberLookup.methodOrNull(owner, name)?.takeIf {
-            !it.isStatic && it.parameterCount == 0 && it.returnType == classOf<String>()
-        }
-
     private fun booleanNoArg(owner: Class<*>, name: String): Method? =
         KavaMemberLookup.methodOrNull(owner, name)?.takeIf {
             !it.isStatic && it.parameterCount == 0 && it.returnType == classOf<Boolean>()
@@ -1204,11 +912,6 @@ internal class DynamicPurifyFeatureInstaller(
     private fun intNoArg(owner: Class<*>, name: String): Method? =
         KavaMemberLookup.methodOrNull(owner, name)?.takeIf {
             !it.isStatic && it.parameterCount == 0 && it.returnType == classOf<Int>()
-        }
-
-    private fun longNoArg(owner: Class<*>, name: String): Method? =
-        KavaMemberLookup.methodOrNull(owner, name)?.takeIf {
-            !it.isStatic && it.parameterCount == 0 && it.returnType == classOf<Long>()
         }
 
     private fun missing(
@@ -1236,6 +939,7 @@ internal class DynamicPurifyFeatureInstaller(
     }
 
     private class FeedMembers(
+        val spec: FeedSpec,
         val replyClass: Class<*>,
         val rootList: Boolean,
         val builder: ProtobufBuilderPlan,
@@ -1277,114 +981,65 @@ internal class DynamicPurifyFeatureInstaller(
         private val knownNotPromoted: Boolean = false,
         private val knownNotChargeOnly: Boolean = false
     ) : DynamicItemView {
+        private val delegate = members.delegate
         private val extend: Any? by lazy(LazyThreadSafetyMode.NONE) {
-            members.extendGetter?.let { owner.invoke(it, item) }
+            delegate.extendGetter?.let { owner.invoke(it, item) }
         }
         private val modules: List<*>? by lazy(LazyThreadSafetyMode.NONE) {
-            members.modulesGetter?.let { owner.invoke(it, item) as? List<*> }
+            delegate.modulesGetter?.let { owner.invoke(it, item) as? List<*> }
         }
         override val dynamicId: String by lazy(LazyThreadSafetyMode.NONE) {
-            extend?.let { owner.invoke(members.dynIdStrGetter, it) as? String }.orEmpty()
+            extend?.let { owner.invoke(delegate.dynIdStrGetter, it) as? String }.orEmpty()
         }
         override val cardType: String by lazy(LazyThreadSafetyMode.NONE) {
-            members.cardTypeGetter?.let { owner.invoke(it, item)?.toString() }.orEmpty()
+            delegate.cardTypeGetter?.let { owner.invoke(it, item)?.toString() }.orEmpty()
         }
         override val authorName: String by lazy(LazyThreadSafetyMode.NONE) {
-            extend?.let { owner.invoke(members.author?.origName, it) as? String }.orEmpty()
+            val fromExtend = extend?.let { owner.invoke(delegate.author?.origName, it) as? String }
+                ?.takeIf(String::isNotBlank)
+            if (fromExtend != null) return@lazy fromExtend
+            val authorMembers = delegate.author ?: return@lazy ""
+            modules?.let { DynamicItemProtoInspector.readAuthorFromModules(it, authorMembers).first }.orEmpty()
         }
         override val authorId: Long by lazy(LazyThreadSafetyMode.NONE) {
-            extend?.let {
-                (owner.invoke(members.author?.uid, it) as? Number)?.toLong()?.takeIf { id -> id > 0L }
-            } ?: 0L
+            val fromExtend = extend?.let {
+                (owner.invoke(delegate.author?.uid, it) as? Number)?.toLong()?.takeIf { id -> id > 0L }
+            }
+            if (fromExtend != null) return@lazy fromExtend
+            val authorMembers = delegate.author ?: return@lazy 0L
+            modules?.let { DynamicItemProtoInspector.readAuthorFromModules(it, authorMembers).second } ?: 0L
         }
         override val text: String by lazy(LazyThreadSafetyMode.NONE) {
-            owner.semanticTextFrom(extend, modules, members)
+            DynamicItemProtoInspector.semanticTextFrom(item, extend, modules, delegate)
         }
         override val isPromoted: Boolean by lazy(LazyThreadSafetyMode.NONE) {
             if (knownNotPromoted) return@lazy false
-            val promo = members.promotion ?: return@lazy false
-            if (owner.isPromotionItemHeader(item, promo)) return@lazy true
-            if (extend?.let { owner.isRepostedAdExtend(it, promo) } == true) return@lazy true
-            promo.hasModuleChecks && modules?.any { owner.isPromotionModule(it, promo) } == true
+            val promo = delegate.promotion ?: return@lazy false
+            DynamicItemProtoInspector.isPromotionItem(item, extend, modules, delegate, promo, depth = 0)
         }
         override val isChargeOnly: Boolean by lazy(LazyThreadSafetyMode.NONE) {
             if (knownNotChargeOnly) return@lazy false
             val ext = extend ?: return@lazy false
-            members.chargeOnly?.let { owner.isLockedChargeOnly(ext, it) } == true
+            delegate.chargeOnly?.let { DynamicItemProtoInspector.isLockedChargeOnly(ext, it) } == true
         }
     }
 
-    private class ItemMembers(
-        val extendGetter: Method?,
-        val modulesGetter: Method?,
-        val text: TextMembers?,
-        val author: AuthorMembers?,
-        val promotion: PromotionMembers?,
-        val chargeOnly: ChargeOnlyMembers?,
-        val dynIdStrGetter: Method? = null,
-        val cardTypeGetter: Method? = null
-    ) {
-        val hasTextSource: Boolean get() = text != null
-        val hasAuthorSource: Boolean get() = extendGetter != null && author != null
+    private class ItemMembers(val delegate: DynamicItemProtoInspector.Members) {
+        val hasTextSource: Boolean get() = delegate.hasTextSource
+        val hasAuthorSource: Boolean get() = delegate.hasAuthorSource
+        val author: DynamicItemProtoInspector.AuthorMembers? get() = delegate.author
+        val promotion: DynamicItemProtoInspector.PromotionMembers? get() = delegate.promotion
+        val chargeOnly: DynamicItemProtoInspector.ChargeOnlyMembers? get() = delegate.chargeOnly
     }
-
-    private class TextMembers(
-        val hasModuleDesc: Method?,
-        val moduleDescGetter: Method?,
-        val moduleDescText: Method?,
-        val origDescList: Method?,
-        val descList: Method?,
-        val descOrigText: Method?
-    )
-
-    private class AuthorMembers(val origName: Method?, val uid: Method?)
-
-    private class PromotionMembers(
-        val cardTypeValue: Method?,
-        val itemTypeValue: Method?,
-        val origDynTypeValue: Method?,
-        val promotedDynamicTypes: Set<Int>,
-        val adDynamicType: Int,
-        val moduleTypeValue: Method?,
-        val promotedModuleTypes: Set<Int>,
-        val hasModuleAd: Method?,
-        val hasModuleSneakingAd: Method?,
-        val hasModuleBanner: Method?,
-        val hasModuleRecommend: Method?,
-        val moduleRecommendGetter: Method?,
-        val recommendAdCount: Method?,
-        val hasAdditional: Method?,
-        val additionalGetter: Method?,
-        val typeValue: Method?,
-        val hasAdditionalGoods: Method?,
-        val hasAdditionalUp: Method?,
-        val hasAdditionalToy: Method?,
-        val promotedTypes: Set<Int>,
-        val hasModuleChecks: Boolean
-    )
-
-    private class ChargeOnlyMembers(
-        val hasProperty: Method,
-        val propertyGetter: Method,
-        val hasPrivilege: Method
-    )
 
     companion object {
         const val ID = "dynamic_purify"
-        private val LOCKED_CHARGE = DynamicPurifyPolicy.Signals(lockedChargeOnly = true)
-        private val PROMOTION = DynamicPurifyPolicy.Signals(promotion = true)
-        private val NO_ITEM_MATCH = DynamicPurifyPolicy.Signals()
         private const val TARGET_PACKAGE = "tv.danmaku.bili"
         private const val CHANNEL_STATUS = "dynamic_purify_status"
         private const val MAX_KEYWORDS = 64
         private const val DYNAMIC_PACKAGE = "com.bapis.bilibili.app.dynamic.v2"
         private const val DYNAMIC_MOSS_CLASS = "$DYNAMIC_PACKAGE.DynamicMoss"
         private const val DYNAMIC_ITEM_CLASS = "$DYNAMIC_PACKAGE.DynamicItem"
-        private const val MODULE_CLASS = "$DYNAMIC_PACKAGE.Module"
-        private const val DESCRIPTION_CLASS = "$DYNAMIC_PACKAGE.Description"
-        private const val ADDITIONAL_TYPE_CLASS = "$DYNAMIC_PACKAGE.AdditionalType"
-        private const val DYNAMIC_TYPE_CLASS = "$DYNAMIC_PACKAGE.DynamicType"
-        private const val DYN_MODULE_TYPE_CLASS = "$DYNAMIC_PACKAGE.DynModuleType"
         private const val UP_LIST_ITEM_CLASS = "$DYNAMIC_PACKAGE.UpListItem"
         private const val MOSS_HANDLER_CLASS = "com.bilibili.lib.moss.api.MossResponseHandler"
 

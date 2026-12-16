@@ -121,16 +121,16 @@ internal object SemanticPresets {
             keepExamples = listOf("这期卡池又歪了，抽了90发")
         ),
         SemanticRule(
-            "goods", "带货：以成交为目的的商品推荐、购物链接、团购或优惠券推广",
+            "goods", "带货：以成交为目的的商品推荐、购物链接、团购、橱窗/蓝链或优惠券推广",
             notFor = "与商品无利益相关的讨论、测评、吐槽",
-            examples = listOf("链接放评论区啦", "点击小黄车，今天下单立减50"),
-            keepExamples = listOf("这耳机用了半年，降噪一般，不推荐")
+            examples = listOf("链接放评论区啦", "点击小黄车/蓝链，今天下单立减50", "好物抄作业清单，点下方商品卡直接领券"),
+            keepExamples = listOf("这耳机用了半年，降噪一般，不推荐", "自己买来用了三个月，分享下优缺点")
         ),
         SemanticRule(
-            "sponsored", "商单恰饭：品牌合作、软广植入或推广口播",
-            notFor = "自发分享喜欢的产品、吐槽别人的广告",
-            examples = listOf("本期内容由XX品牌赞助", "感谢XX的支持，评论区抽送同款"),
-            keepExamples = listOf("又恰饭了，不过这次广告挺有意思")
+            "sponsored", "商单恰饭：品牌合作、软广植入、商业定制内容、游戏/App推广或口播推广",
+            notFor = "自发分享喜欢的作品或产品、吐槽别人的广告、普通游戏实况或客观评测",
+            examples = listOf("本期内容由XX品牌赞助", "感谢XX的支持，评论区抽送同款", "新版本上线啦，点击下方链接下载即领限定福利"),
+            keepExamples = listOf("又恰饭了，不过这次广告挺有意思", "这款新游戏玩了一晚上，剧情比想象中好")
         ),
         SemanticRule(
             "traffic", "引流：导流到其他平台、加群、私信领取资料",

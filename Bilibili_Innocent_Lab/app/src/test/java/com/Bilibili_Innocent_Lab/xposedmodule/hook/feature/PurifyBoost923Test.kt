@@ -304,16 +304,20 @@ class PurifyBoost923Test {
     // ---- 4. 动态流（Dynamic v2） -------------------------------------------
 
     @Test
-    fun `dynamic purify detects 9230300 sneaking ad module ad banner toy and adCount while keeping organic dynamics`() {
+    fun `dynamic purify detects ad banner goods and adCount while preserving sneaking slot reservation and interactive toy`() {
         assertEquals(
             DynamicPurifyPolicy.PROMOTION_ADDITIONAL_TYPE_FIELDS.size,
             DynamicPurifyPolicy.FALLBACK_PROMOTION_ADDITIONAL_TYPES.size
         )
-        assertTrue(16 in DynamicPurifyPolicy.FALLBACK_PROMOTION_ADDITIONAL_TYPES)
+        assertEquals(setOf(2, 6), DynamicPurifyPolicy.FALLBACK_PROMOTION_ADDITIONAL_TYPES)
         assertEquals(listOf(15, 19), DynamicPurifyPolicy.FALLBACK_PROMOTION_DYNAMIC_TYPES)
-        assertEquals(listOf(14, 15, 37), DynamicPurifyPolicy.FALLBACK_PROMOTION_MODULE_TYPES)
+        assertEquals(listOf(14, 15), DynamicPurifyPolicy.FALLBACK_PROMOTION_MODULE_TYPES)
+        assertEquals(37, DynamicPurifyPolicy.FALLBACK_SNEAKING_AD_MODULE_TYPE)
+        assertEquals(listOf(6, 14), DynamicPurifyPolicy.FALLBACK_PROMOTION_DESC_TYPES)
+        assertEquals(listOf(7, 26, 27, 35), DynamicPurifyPolicy.FALLBACK_PROMOTION_LINK_NODE_TYPES)
+        assertEquals(2, DynamicPurifyPolicy.FALLBACK_GOODS_DRAW_TAG_TYPE)
 
-        // 4A. 端到端 copy-on-write：验证已有 DynamicV2Fixtures 中 toy(16) 被移除而投票(3)/UP预约(8)保留。
+        // 4A. 端到端 copy-on-write：验证 DynamicV2Fixtures 中带货(2)/UP推荐(6)被移除，投票(3)/UP预约(8)/互动小玩具(16)保留。
         val defaultLoader = requireNotNull(javaClass.classLoader)
         val e2eRegistrar = PlayerPortTestRegistrar()
         val e2eEnv = environment(defaultLoader, e2eRegistrar)
@@ -328,16 +332,18 @@ class PurifyBoost923Test {
             removeLiveUpEntries = false
         )
         assertTrue(e2eInstaller.install(e2eEnv) is FeatureInstallResult.Installed)
-        val toyPromo = DynamicItem(text = "魔力赏盲盒", promotion = 16)
+        val goodsPromo = DynamicItem(text = "带货商品卡", promotion = 2)
+        val upRcmdPromo = DynamicItem(text = "UP 推荐卡", promotion = 6)
+        val toyOrganic = DynamicItem(text = "UP 互动小玩具", promotion = 16)
         val voteOrganic = DynamicItem(text = "UP 投票动态", promotion = 3)
         val reserveOrganic = DynamicItem(text = "UP 直播预约", promotion = 8)
-        val originalReply = DynAllReply(items = DynamicList(listOf(toyPromo, voteOrganic, reserveOrganic)))
+        val originalReply = DynAllReply(items = DynamicList(listOf(goodsPromo, upRcmdPromo, toyOrganic, voteOrganic, reserveOrganic)))
         val filteredReply = e2eRegistrar.invoke("dynamic.purify.sync.executeDynAll") { originalReply } as DynAllReply
         assertNotSame(originalReply, filteredReply)
-        assertEquals(listOf(voteOrganic, reserveOrganic), filteredReply.items.items)
-        assertEquals(3, originalReply.items.items.size)
+        assertEquals(listOf(toyOrganic, voteOrganic, reserveOrganic), filteredReply.items.items)
+        assertEquals(5, originalReply.items.items.size)
 
-        // 4B. 9.23.0 完整字段解析与逐条信号判定（DynamicType.ad/banner、origDynType=ad、module_sneaking_ad、adCount>0、hasToy）。
+        // 4B. 9.23.0 完整字段解析与逐条信号判定（确认防误删边界：sneaking_ad 不整条删除，hasUp 预约与 toy 互动玩具放行）。
         val loader923 = aliasingLoader(
             "com.bapis.bilibili.app.dynamic.v2.DynamicItem" to Fake923DynamicItem::class.java,
             "com.bapis.bilibili.app.dynamic.v2.Module" to Fake923DynamicModule::class.java,
@@ -377,20 +383,23 @@ class PurifyBoost923Test {
         assertTrue(isRemoved(Fake923DynamicItem(cardTypeValue = 19)))
         assertTrue(isRemoved(Fake923DynamicItem(itemTypeValue = 15)))
         assertTrue(isRemoved(Fake923DynamicItem(extend = Fake923DynamicExtend(origDynTypeValue = 15))))
-        assertTrue(isRemoved(Fake923DynamicItem(modules = listOf(Fake923DynamicModule(hasSneakingAd = true)))))
-        assertTrue(isRemoved(Fake923DynamicItem(modules = listOf(Fake923DynamicModule(moduleTypeValue = 37)))))
         assertTrue(isRemoved(Fake923DynamicItem(modules = listOf(Fake923DynamicModule(hasAd = true)))))
         assertTrue(isRemoved(Fake923DynamicItem(modules = listOf(Fake923DynamicModule(hasBanner = true)))))
         assertTrue(isRemoved(Fake923DynamicItem(modules = listOf(Fake923DynamicModule(recommendAdCount = 1)))))
-        assertTrue(isRemoved(Fake923DynamicItem(modules = listOf(Fake923DynamicModule(additional = Fake923DynamicAdditional(typeValue = 16))))))
-        assertTrue(isRemoved(Fake923DynamicItem(modules = listOf(Fake923DynamicModule(additional = Fake923DynamicAdditional(hasToy = true))))))
+        assertTrue(isRemoved(Fake923DynamicItem(modules = listOf(Fake923DynamicModule(additional = Fake923DynamicAdditional(typeValue = 2))))))
+        assertTrue(isRemoved(Fake923DynamicItem(modules = listOf(Fake923DynamicModule(additional = Fake923DynamicAdditional(typeValue = 6))))))
+        assertTrue(isRemoved(Fake923DynamicItem(modules = listOf(Fake923DynamicModule(additional = Fake923DynamicAdditional(hasGoods = true))))))
 
-        // 负向放行（易混淆正常动态）
+        // 负向放行（易混淆正常动态：sneaking slot 不触发整条删除、hasUp 为 UP 主预约、toy 为互动小玩具、itemType=19 不误伤）
         assertFalse(isRemoved(Fake923DynamicItem(cardTypeValue = 8, itemTypeValue = 8)))
+        assertFalse(isRemoved(Fake923DynamicItem(cardTypeValue = 8, itemTypeValue = 19)))
+        assertFalse(isRemoved(Fake923DynamicItem(modules = listOf(Fake923DynamicModule(hasSneakingAd = true)))))
+        assertFalse(isRemoved(Fake923DynamicItem(modules = listOf(Fake923DynamicModule(moduleTypeValue = 37)))))
         assertFalse(isRemoved(Fake923DynamicItem(modules = listOf(Fake923DynamicModule(moduleTypeValue = 4, recommendAdCount = 0)))))
         assertFalse(isRemoved(Fake923DynamicItem(modules = listOf(Fake923DynamicModule(additional = Fake923DynamicAdditional(typeValue = 3))))))
-        assertFalse(isRemoved(Fake923DynamicItem(modules = listOf(Fake923DynamicModule(additional = Fake923DynamicAdditional(typeValue = 8))))))
+        assertFalse(isRemoved(Fake923DynamicItem(modules = listOf(Fake923DynamicModule(additional = Fake923DynamicAdditional(typeValue = 8, hasUp = true))))))
         assertFalse(isRemoved(Fake923DynamicItem(modules = listOf(Fake923DynamicModule(additional = Fake923DynamicAdditional(typeValue = 10))))))
+        assertFalse(isRemoved(Fake923DynamicItem(modules = listOf(Fake923DynamicModule(additional = Fake923DynamicAdditional(typeValue = 16, hasToy = true))))))
     }
 
     // ---- 5. 视频详情与关联推荐（Relate + Reason + Blackboard URI） ----------

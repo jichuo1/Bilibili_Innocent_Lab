@@ -1143,7 +1143,7 @@
     <string name="dynamic_author_filter_rules_current">当前：%1$s</string>
     <string name="dynamic_author_filter_dialog_hint">每项写一个 UID 或用户名，用逗号、分号或换行分隔；用户名需完全一致。</string>
     <string name="remove_dynamic_promotions">隐藏带货与推荐附加卡</string>
-    <string name="remove_dynamic_promotions_tip">开启后，隐藏带有带货或“UP 主推荐”附加卡的动态，按卡片类型判断。重启哔哩哔哩后生效。</string>
+    <string name="remove_dynamic_promotions_tip">开启后，隐藏动态页广告、推荐横幅，以及带货附加卡、图文商品卡/蓝链、图片商品标签和转发带货动态（保留正常动态与 UP 主预约），按协议结构判断。重启哔哩哔哩后生效。</string>
     <string name="remove_dynamic_charge_only">隐藏未解锁的充电专属动态</string>
     <string name="remove_dynamic_charge_only_tip">开启后，隐藏未解锁的充电专属动态；已解锁或权限不明的动态保留。重启哔哩哔哩后生效。</string>
     <string name="hide_dynamic_topic_list">隐藏动态页话题栏</string>

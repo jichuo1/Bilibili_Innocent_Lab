@@ -1143,7 +1143,7 @@
     <string name="dynamic_author_filter_rules_current">目前：%1$s</string>
     <string name="dynamic_author_filter_dialog_hint">每項填寫一個 UID 或使用者名稱，以逗號、分號或換行分隔；使用者名稱需完全一致。</string>
     <string name="remove_dynamic_promotions">隱藏帶貨與推薦附加卡</string>
-    <string name="remove_dynamic_promotions_tip">開啟後，隱藏帶有帶貨或「UP 主推薦」附加卡的動態，依卡片類型判斷。重新啟動嗶哩嗶哩後生效。</string>
+    <string name="remove_dynamic_promotions_tip">開啟後，隱藏動態頁廣告、推薦橫幅，以及帶貨附加卡、圖文商品卡/藍鏈、圖片商品標籤與轉發帶貨動態（保留正常動態與 UP 主預約），依協議結構判斷。重新啟動嗶哩嗶哩後生效。</string>
     <string name="remove_dynamic_charge_only">隱藏未解鎖的充電專屬動態</string>
     <string name="remove_dynamic_charge_only_tip">開啟後，隱藏未解鎖的充電專屬動態；已解鎖或權限不明的動態保留。重新啟動嗶哩嗶哩後生效。</string>
     <string name="hide_dynamic_topic_list">隱藏動態頁話題欄</string>

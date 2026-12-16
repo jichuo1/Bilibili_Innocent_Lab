@@ -1143,7 +1143,7 @@
     <string name="dynamic_author_filter_rules_current">Current: %1$s</string>
     <string name="dynamic_author_filter_dialog_hint">One UID or user name per entry; separate with commas, semicolons, or new lines. Names must match exactly.</string>
     <string name="remove_dynamic_promotions">Hide shopping and recommendation cards</string>
-    <string name="remove_dynamic_promotions_tip">Hides dynamics carrying a shopping card or an "recommended UP" attachment. The judgement uses the attachment type sent by Bilibili, not the wording. Restart Bilibili to apply.</string>
+    <string name="remove_dynamic_promotions_tip">Hides dynamic ads, recommendation banners, and dynamics carrying shopping cards, Opus goods cards or links, image shopping tags, or reposted shopping cards (keeps organic dynamics and UP reservations). Judged strictly by Bilibili protocol fields, not wording. Restart Bilibili to apply.</string>
     <string name="remove_dynamic_charge_only">Hide locked charge-only dynamics</string>
     <string name="remove_dynamic_charge_only_tip">Hides charge-only dynamics you have no access to. Dynamics you already unlocked stay, and so do any whose access state cannot be read. Restart Bilibili to apply.</string>
     <string name="hide_dynamic_topic_list">Hide the topic bar</string>

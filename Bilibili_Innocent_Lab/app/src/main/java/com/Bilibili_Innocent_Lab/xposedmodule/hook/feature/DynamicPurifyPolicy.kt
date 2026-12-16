@@ -9,37 +9,69 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
 internal object DynamicPurifyPolicy {
 
     /**
-     * 带货、盲盒/魔力赏与「UP 主推荐」附加卡的枚举常量名（9.23.0 AdditionalType 实证）。
+     * 带货商品卡与「UP 主推荐」附加卡的枚举常量名（8.84–9.24 跨代矩阵实证）。
      *
-     * 运行期优先读宿主 `AdditionalType` 上的同名 `int` 常量；单个读不到时按同序兜底。
+     * 严禁包含 `additional_type_up_reservation`（8，对应 `hasUp()` / `AdditionUP`，UP 主预约）
+     * 与 `additional_type_toy`（16，对应 `AdditionToy` / `ContentToyCard`，UP 主互动小玩具），
+     * 避免误杀正常动态。运行期优先读宿主 `AdditionalType` 上的同名 `int` 常量；单个读不到时按同序兜底。
      */
     val PROMOTION_ADDITIONAL_TYPE_FIELDS = listOf(
         "additional_type_goods_VALUE",
-        "additional_type_up_rcmd_VALUE",
-        "additional_type_toy_VALUE"
+        "additional_type_up_rcmd_VALUE"
     )
 
     /** 与上面同序的兜底数值，仅在宿主常量读不出来时按项补齐。 */
-    val FALLBACK_PROMOTION_ADDITIONAL_TYPES = setOf(2, 6, 16)
+    val FALLBACK_PROMOTION_ADDITIONAL_TYPES = setOf(2, 6)
 
-    /** 9.23.0 `DynamicType` 中属于广告/Banner 推广卡片的枚举常量名（绝不含普通投稿/图文/转发）。 */
+    /** `DynamicType` 中属于独立广告/Banner 推荐卡片的枚举常量名（仅用于 `cardTypeValue`，不含普通投稿/图文/转发）。 */
     val PROMOTION_DYNAMIC_TYPE_FIELDS = listOf(
         "ad_VALUE",
         "banner_VALUE"
     )
     val FALLBACK_PROMOTION_DYNAMIC_TYPES = listOf(15, 19)
 
-    /** 9.23.0 `Extend.getOrigDynTypeValue()` 转发原动态为广告卡片的常量名与兜底值。 */
+    /** `DynamicType.ad` 常量名与兜底值：用于 `itemTypeValue` 与 `Extend.getOrigDynTypeValue()` 转发广告原卡。 */
     const val AD_DYNAMIC_TYPE_FIELD = "ad_VALUE"
     const val FALLBACK_AD_DYNAMIC_TYPE = 15
 
-    /** 9.23.0 `DynModuleType` 中属于广告/潜伏伪装广告/Banner 模块的枚举常量名。 */
+    /**
+     * `DynModuleType` 中可整条移除的独立广告/Banner 推荐模块常量名。
+     *
+     * `module_sneaking_ad`（37）会挂在正常 UP 动态中作为潜伏广告挂载槽，绝不能触发整条删除，
+     * 只能走 [SNEAKING_AD_MODULE_TYPE_FIELD] 对保留条目做模块级 copy-on-write 剔除。
+     */
     val PROMOTION_MODULE_TYPE_FIELDS = listOf(
         "module_ad_VALUE",
-        "module_banner_VALUE",
-        "module_sneaking_ad_VALUE"
+        "module_banner_VALUE"
     )
-    val FALLBACK_PROMOTION_MODULE_TYPES = listOf(14, 15, 37)
+    val FALLBACK_PROMOTION_MODULE_TYPES = listOf(14, 15)
+
+    /** 潜伏广告槽模块类型（`ModuleSneakingAd`）：仅剥离该模块，保留宿主正常动态本体。 */
+    const val SNEAKING_AD_MODULE_TYPE_FIELD = "module_sneaking_ad_VALUE"
+    const val FALLBACK_SNEAKING_AD_MODULE_TYPE = 37
+
+    /** `DescType` 中属于正文内联带货/淘宝商品蓝链的枚举常量名（不含普通网页链接 `desc_type_web=13`）。 */
+    val PROMOTION_DESC_TYPE_FIELDS = listOf(
+        "desc_type_goods_VALUE",
+        "desc_type_taobao_VALUE"
+    )
+    val FALLBACK_PROMOTION_DESC_TYPES = listOf(6, 14)
+
+    /**
+     * `LinkNodeType` 中属于图文（Opus）带货商品卡片与内联带货蓝链的枚举常量名
+     * （刻意排除演出票务 `MEMBER_TICKET=31`、普通外链 `URL=16`、预约 `RESERVE=2` 与互动玩具 `TOY`）。
+     */
+    val PROMOTION_LINK_NODE_TYPE_FIELDS = listOf(
+        "GOODS_VALUE",
+        "MEMBER_GOODS_VALUE",
+        "OPENMALL_UP_ITEMS_VALUE",
+        "ARTICLE_GOODS_VALUE"
+    )
+    val FALLBACK_PROMOTION_LINK_NODE_TYPES = listOf(7, 26, 27, 35)
+
+    /** `MdlDynDrawTagType` 中图片内嵌带货小黄车商品标签（不含普通文字/用户/话题/地点标签）。 */
+    const val GOODS_DRAW_TAG_TYPE_FIELD = "mdl_draw_tag_goods_VALUE"
+    const val FALLBACK_GOODS_DRAW_TAG_TYPE = 2
 
     /** 单条动态读出来的判定信号；null 一律表示"这次没读到"，不能当成"没有"。 */
     internal class Signals(
