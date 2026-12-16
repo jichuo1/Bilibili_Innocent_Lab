@@ -16,6 +16,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ModernMemberHookCreato
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.invoke
 import io.github.libxposed.api.XposedInterface
 import java.lang.ref.WeakReference
+import java.lang.reflect.Constructor
 import java.lang.reflect.Executable
 import java.util.WeakHashMap
 import org.junit.Assert.assertEquals
@@ -59,6 +60,17 @@ class CommentComposeInteraction923Test {
             val creator = ModernMemberHookCreator(method).apply(block)
             exactHooks += RecordedExactHook(id, method, creator)
             TestHookRegistrar.exact(id, owner, methodName, *parameterTypes, block = block)
+        }
+
+        override fun constructor(
+            id: String,
+            constructor: Constructor<*>,
+            block: ModernMemberHookCreator.() -> Unit
+        ) {
+            if (failNext) error("simulated registrar failure")
+            val creator = ModernMemberHookCreator(constructor).apply(block)
+            exactHooks += RecordedExactHook(id, constructor, creator)
+            TestHookRegistrar.constructor(id, constructor, block = block)
         }
     }
 
@@ -445,6 +457,11 @@ class CommentComposeInteraction923Test {
         ) {
             var cancelled: Boolean = false
             var ended: Boolean = false
+            var retargetCount: Int = 0
+            var lastRetargetOffset: Float? = null
+            var lastRetargetVelocity: Float? = null
+            var retargetHandler: ((Float, Float) -> CommentComposeSubPageAnimBridge.SpringSample?)? = null
+
             fun step(offset: Float, velocityPxPerSec: Float = 0f): Boolean {
                 if (cancelled || ended) return false
                 val keep = onUpdate(offset, velocityPxPerSec)
@@ -465,9 +482,19 @@ class CommentComposeInteraction923Test {
             }
         }
 
+        class EnterSyncRecord(
+            val onPreDraw: () -> Unit,
+            val onConfirmedDetach: () -> Unit
+        ) {
+            var detachVerifyRequests: Int = 0
+            var disposed: Boolean = false
+        }
+
         val pendingMeasures = mutableListOf<PendingMeasure>()
         val animations = mutableListOf<ActiveAnim>()
         val detachCallbacks = mutableListOf<() -> Unit>()
+        val enterSyncs = mutableListOf<EnterSyncRecord>()
+        var failNextAnimate: Boolean = false
 
         override fun awaitMeasureAndStartEnter(
             anchorView: View,
@@ -495,6 +522,10 @@ class CommentComposeInteraction923Test {
             onUpdate: (Float, Float) -> Boolean,
             onEnd: (Boolean) -> Unit
         ): CommentComposeSubPageAnimBridge.MotionHandle {
+            if (failNextAnimate) {
+                failNextAnimate = false
+                error("simulated animateOffset failure")
+            }
             val anim = ActiveAnim(
                 fromOffset = fromOffset,
                 toOffset = toOffset,
@@ -509,12 +540,50 @@ class CommentComposeInteraction923Test {
                 override fun cancel() {
                     anim.cancelled = true
                 }
+
+                override fun retarget(
+                    newOffsetPx: Float,
+                    newVelocityPxPerSec: Float
+                ): CommentComposeSubPageAnimBridge.SpringSample? {
+                    if (anim.cancelled || anim.ended) return null
+                    anim.retargetCount++
+                    anim.lastRetargetOffset = newOffsetPx
+                    anim.lastRetargetVelocity = newVelocityPxPerSec
+                    val custom = anim.retargetHandler?.invoke(newOffsetPx, newVelocityPxPerSec)
+                    if (custom != null) return custom
+                    val settled = anim.isEnter &&
+                        newOffsetPx <= CommentComposeSubPageAnimBridge.SETTLE_POSITION_EPSILON_PX &&
+                        newVelocityPxPerSec <= 0f
+                    return CommentComposeSubPageAnimBridge.SpringSample(
+                        offsetPx = if (settled) 0f else newOffsetPx.coerceAtLeast(0f),
+                        velocityPxPerSec = if (settled) 0f else newVelocityPxPerSec,
+                        settled = settled
+                    )
+                }
             }
         }
 
         override fun observeDetach(anchorView: View, onDetach: () -> Unit): () -> Unit {
             detachCallbacks += onDetach
             return { detachCallbacks.remove(onDetach) }
+        }
+
+        override fun observeEnterFrameSync(
+            anchorView: View,
+            onPreDraw: () -> Unit,
+            onConfirmedDetach: () -> Unit
+        ): CommentComposeSubPageAnimBridge.EnterSyncHandle {
+            val record = EnterSyncRecord(onPreDraw, onConfirmedDetach)
+            enterSyncs += record
+            return object : CommentComposeSubPageAnimBridge.EnterSyncHandle {
+                override fun requestDetachVerify() {
+                    record.detachVerifyRequests++
+                }
+
+                override fun dispose() {
+                    record.disposed = true
+                }
+            }
         }
     }
 
@@ -1044,6 +1113,8 @@ class CommentComposeInteraction923Test {
             mainThreadCheck = { true }
         )
         assertTrue(reopened)
+        assertEquals("组合期不得直起，应统一待 onPreDraw 起跑", 1, driver.animations.size)
+        driver.pendingMeasures.last().triggerReadyWithMeasured()
         assertEquals(2, driver.animations.size)
         assertEquals(1280f, driver.animations.last().fromOffset, 0.001f)
     }
@@ -1081,6 +1152,7 @@ class CommentComposeInteraction923Test {
                 mainThreadCheck = { true }
             )
         )
+        driver.pendingMeasures.single().triggerReadyWithMeasured()
         val enterAnim = driver.animations.single()
         assertTrue(enterAnim.step(900f))
 
@@ -1126,6 +1198,7 @@ class CommentComposeInteraction923Test {
                 mainThreadCheck = { true }
             )
         )
+        driver.pendingMeasures.single().triggerReadyWithMeasured()
         driver.animations.single().finish()
 
         var originalDismissCalls = 0
@@ -1232,6 +1305,7 @@ class CommentComposeInteraction923Test {
                 mainThreadCheck = { true }
             )
         )
+        driver.pendingMeasures.last().triggerReadyWithMeasured()
         val enterAnim = driver.animations.last()
         enterAnim.step(700f, velocityPxPerSec = -3600f)
         assertEquals(700f, detailOffset.getFloatValue(), 0.001f)
@@ -1280,11 +1354,13 @@ class CommentComposeInteraction923Test {
             abi, nestedDetail, FakeComposer(), sessionsMap, FakeDetailDismissLambda(), activeList,
             { true }, { 1400f }, driver, { true }, { true }
         )
+        driver.pendingMeasures.last().triggerReadyWithMeasured()
         driver.animations.last().finish()
         CommentComposeSubPageAnimBridge.prepareEnterAnimation(
             abi, nestedDialog, FakeComposer(), sessionsMap, FakeDialogDismissLambda(), activeList,
             { true }, { 1400f }, driver, { true }, { true }
         )
+        driver.pendingMeasures.last().triggerReadyWithMeasured()
         driver.animations.last().finish()
 
         val closeDialogAction = FakeCloseDialogAction()
@@ -1319,6 +1395,7 @@ class CommentComposeInteraction923Test {
             abi, swipeDrawer, FakeComposer(), sessionsMap, FakeDetailDismissLambda(), activeList,
             { true }, { 1400f }, driver, { true }, { true }
         )
+        driver.pendingMeasures.last().triggerReadyWithMeasured()
         driver.animations.last().finish()
         swipeTarget.setValue(FakeReleaseTarget923(1400f, true))
         swipeOffset.setFloatValue(1400f)
@@ -1730,5 +1807,1666 @@ class CommentComposeInteraction923Test {
         val revEnd = reversal.sample(CommentComposeSubPageAnimBridge.MAX_EXIT_DURATION_MS / 1000f)
         assertTrue(revEnd.settled)
         assertEquals(1400f, revEnd.offsetPx, 0.001f)
+    }
+
+    // ---- 瑕疵 A（A1–A8）与瑕疵 B（B1–B7）新增夹具与确定性行为测试 ------------
+
+    private class TestViewportGeometry(
+        var displayHeightPx: Int = 2400
+    ) : CommentComposeSubPageAnimBridge.ViewportGeometryReader {
+        val ancestorsByView = mutableMapOf<View, List<View>>()
+        val screenTopByView = mutableMapOf<View, Int>()
+        val laidOutByView = mutableMapOf<View, Boolean>()
+        val paddingTopByView = mutableMapOf<View, Int>()
+        val windowRoots = mutableSetOf<View>()
+
+        override fun collectAncestors(view: View): List<View> = ancestorsByView[view].orEmpty()
+        override fun readScreenTopY(view: View): Int? = screenTopByView[view]
+        override fun isLaidOutAttached(view: View): Boolean = laidOutByView[view] ?: false
+        override fun readPaddingTop(view: View): Int = paddingTopByView[view] ?: 0
+        override fun readDisplayHeightPx(view: View): Int = displayHeightPx
+        override fun isWindowRoot(view: View): Boolean = view in windowRoots
+    }
+
+    private class RecordingFrameScheduler(
+        var currentNanos: Long = 100_000_000L
+    ) : CommentComposeSubPageAnimBridge.FrameScheduler {
+        val events = mutableListOf<String>()
+        var cancelledCount: Int = 0
+        private var pendingCallback: ((Long) -> Unit)? = null
+
+        val hasPendingFrame: Boolean
+            get() = pendingCallback != null
+
+        override fun postFrame(callback: (Long) -> Unit): () -> Unit {
+            events += "POST_FRAME"
+            pendingCallback = callback
+            return {
+                if (pendingCallback === callback) {
+                    pendingCallback = null
+                    cancelledCount++
+                }
+            }
+        }
+
+        override fun nowNanos(): Long = currentNanos
+
+        fun dispatchNextFrame(deltaNanos: Long) {
+            currentNanos += deltaNanos
+            val cb = pendingCallback ?: return
+            pendingCallback = null
+            cb(currentNanos)
+        }
+    }
+
+    enum class FakePageType { LIST, DETAIL, DIALOG }
+
+    class FakePageInfo(@JvmField val pageType: FakePageType)
+
+    class FakePageStore(@JvmField val pageInfo: FakePageInfo)
+
+    enum class FakeCardType { ROOT, HEADER, SUB_REPLY }
+
+    interface FakeCardModel {
+        fun getType(): FakeCardType
+        fun c(): Long
+    }
+
+    class FakeCardModelImpl(
+        private val cardType: FakeCardType,
+        private val id: Long
+    ) : FakeCardModel {
+        override fun getType(): FakeCardType = cardType
+        override fun c(): Long = id
+    }
+
+    enum class FakeDividerStyle { NONE }
+    enum class FakeBackgroundShape { RECT }
+    enum class FakeHighlightAnim { NONE }
+
+    /** 精确复刻 9.11–9.24 DecoratedCard 6 字段形状，含干扰字段 `e: Long`（非 cardId）。 */
+    class FakeDecoratedCard(
+        @JvmField val a: FakeCardModel,
+        @JvmField val b: FakeDividerStyle = FakeDividerStyle.NONE,
+        @JvmField val c: FakeBackgroundShape = FakeBackgroundShape.RECT,
+        @JvmField val d: FakeHighlightAnim = FakeHighlightAnim.NONE,
+        @JvmField val e: Long = 999999L,
+        @JvmField val f: Boolean = false
+    )
+
+    interface FakePageState {
+        fun a(): List<FakeDecoratedCard>
+    }
+
+    class FakeDetailPageState(
+        private val cards: List<FakeDecoratedCard>
+    ) : FakePageState {
+        override fun a(): List<FakeDecoratedCard> = cards
+    }
+
+    interface FakeContinuation
+
+    class FakeContinuationImpl : FakeContinuation
+
+    class FakeSnapshotWithReadGuard {
+        companion object Companion {
+            var applyCount: Int = 0
+            var withoutReadCount: Int = 0
+            var inWithoutRead: Boolean = false
+            var currentDepth: Int = 0
+            var maxDepth: Int = 0
+
+            fun reset() {
+                applyCount = 0
+                withoutReadCount = 0
+                inWithoutRead = false
+                currentDepth = 0
+                maxDepth = 0
+            }
+
+            fun sendApplyNotifications() {
+                applyCount++
+            }
+
+            fun withoutReadObservation(block: FakeFunction0): Any? {
+                withoutReadCount++
+                currentDepth++
+                if (currentDepth > maxDepth) maxDepth = currentDepth
+                val prev = inWithoutRead
+                inWithoutRead = true
+                return try {
+                    block.invoke()
+                } finally {
+                    inWithoutRead = prev
+                    currentDepth--
+                }
+            }
+        }
+    }
+
+    class FakeSnapshotMissingWithoutRead {
+        companion object Companion {
+            fun sendApplyNotifications() = Unit
+        }
+    }
+
+    class FakeAnchorLazyListState(
+        var firstIndex: Int = 0,
+        var firstOffset: Int = 0,
+        var scrolling: Boolean = false,
+        var requireWithoutReadObservation: Boolean = false,
+        var shortListPullBackToZero: Boolean = false
+    ) {
+        val requestedScrolls = mutableListOf<Pair<Int, Int>>()
+
+        fun getFirstVisibleItemIndex(): Int {
+            if (requireWithoutReadObservation) {
+                assertTrue(
+                    "getFirstVisibleItemIndex 须在 withoutReadObservation 内调用",
+                    FakeSnapshotWithReadGuard.inWithoutRead
+                )
+            }
+            return firstIndex
+        }
+
+        fun getFirstVisibleItemScrollOffset(): Int {
+            if (requireWithoutReadObservation) {
+                assertTrue(
+                    "getFirstVisibleItemScrollOffset 须在 withoutReadObservation 内调用",
+                    FakeSnapshotWithReadGuard.inWithoutRead
+                )
+            }
+            return firstOffset
+        }
+
+        fun isScrollInProgress(): Boolean {
+            if (requireWithoutReadObservation) {
+                assertTrue(
+                    "isScrollInProgress 须在 withoutReadObservation 内调用",
+                    FakeSnapshotWithReadGuard.inWithoutRead
+                )
+            }
+            return scrolling
+        }
+
+        fun requestScrollToItem(index: Int, scrollOffset: Int) {
+            if (requireWithoutReadObservation) {
+                assertTrue(
+                    "requestScrollToItem 须在 withoutReadObservation 内调用",
+                    FakeSnapshotWithReadGuard.inWithoutRead
+                )
+            }
+            requestedScrolls += index to scrollOffset
+            if (!shortListPullBackToZero) {
+                firstIndex = index
+                firstOffset = scrollOffset
+            }
+        }
+    }
+
+    class FakeLazyListStateMissingRequestScroll(
+        var firstIndex: Int = 0,
+        var firstOffset: Int = 0,
+        var scrolling: Boolean = false
+    ) {
+        fun getFirstVisibleItemIndex(): Int = firstIndex
+        fun getFirstVisibleItemScrollOffset(): Int = firstOffset
+        fun isScrollInProgress(): Boolean = scrolling
+    }
+
+    class FakeBooleanMutableState(
+        private var flag: Boolean,
+        private val requireWithoutReadObservation: Boolean = false
+    ) : FakeRuntime.FakeMutableState {
+        override fun getValue(): Any {
+            if (requireWithoutReadObservation) {
+                assertTrue(
+                    "hasLocatedAnchor 须在 withoutReadObservation 内读取",
+                    FakeSnapshotWithReadGuard.inWithoutRead
+                )
+            }
+            return flag
+        }
+
+        override fun setValue(value: Any?) {
+            flag = (value as? Boolean) ?: false
+        }
+    }
+
+    class FakeCommentListPaneCoroutine923(
+        @JvmField val `$anchorCardIdValue`: Long?,
+        @JvmField val `$hasLocatedAnchor$delegate`: FakeRuntime.FakeMutableState,
+        @JvmField val `$listState`: FakeAnchorLazyListState,
+        @JvmField val `$store`: FakePageStore,
+        @JvmField val `$pageState`: FakePageState,
+        @Suppress("UNUSED_PARAMETER") continuation: FakeContinuation?
+    )
+
+    class FakeCommentListPaneCoroutine924(
+        @JvmField val `$anchorCardIdValue`: Long?,
+        @JvmField val `$hasLocatedAnchor$delegate`: FakeRuntime.FakeMutableState,
+        @JvmField val `$listState`: FakeAnchorLazyListState,
+        @JvmField val `$store`: FakePageStore,
+        @JvmField val `$pageState`: FakePageState,
+        @Suppress("UNUSED_PARAMETER") continuation: FakeContinuation?
+    )
+
+    class FakeCommentListPaneCoroutineFuture(
+        @JvmField val `$anchorCardIdValue`: Long?,
+        @JvmField val `$hasLocatedAnchor$delegate`: FakeRuntime.FakeMutableState,
+        @JvmField val `$listState`: FakeAnchorLazyListState,
+        @JvmField val `$store`: FakePageStore,
+        @JvmField val `$pageState`: FakePageState,
+        @Suppress("UNUSED_PARAMETER") continuation: FakeContinuation?
+    )
+
+    class FakeCommentListPaneCoroutineMissingRequest(
+        @JvmField val `$anchorCardIdValue`: Long?,
+        @JvmField val `$hasLocatedAnchor$delegate`: FakeRuntime.FakeMutableState,
+        @JvmField val `$listState`: FakeLazyListStateMissingRequestScroll,
+        @JvmField val `$store`: FakePageStore,
+        @JvmField val `$pageState`: FakePageState,
+        @Suppress("UNUSED_PARAMETER") continuation: FakeContinuation?
+    )
+
+    private fun fakeAnchorAbiNames(
+        snapshotClass: Class<*> = FakeSnapshotWithReadGuard::class.java,
+        snapshotCompanion: Class<*> = FakeSnapshotWithReadGuard.Companion::class.java,
+        lazyListStateClass: Class<*> = FakeAnchorLazyListState::class.java
+    ) = CommentComposeSubPageAnimBridge.AbiNames(
+        anchorCoroutine = FakeAnchorCoroutine923::class.java.name,
+        mutableFloatState = FakeRuntime.FakeMutableFloatState::class.java.name,
+        mutableIntState = FakeRuntime.FakeMutableIntState::class.java.name,
+        mutableState = FakeRuntime.FakeMutableState::class.java.name,
+        modifier = FakeModifier::class.java.name,
+        composer = FakeComposer::class.java.name,
+        function0 = FakeFunction0::class.java.name,
+        function2 = FakeFunction2::class.java.name,
+        function3 = FakeFunction3::class.java.name,
+        composableLambda = FakeComposableLambda::class.java.name,
+        composeRuntimePrefix = "${FakeRuntime::class.java.name}\$",
+        sectionStore = FakeSectionStore::class.java.name,
+        sectionDispatchCoroutine = FakeSectionDispatchCoroutine::class.java.name,
+        kotlinUnit = FakeKotlinUnit::class.java.name,
+        snapshotClass = snapshotClass.name,
+        snapshotCompanion = snapshotCompanion.name,
+        commentPageKt = "non.existent.CommentPageKt",
+        commentSectionPagerAnchor = "non.existent.CommentSectionPagerAnchor",
+        windowInsets = "non.existent.WindowInsets",
+        snapshotIntStateKt = "non.existent.SnapshotIntStateKt",
+        decoratedCardClass = FakeDecoratedCard::class.java.name,
+        cardTypeClass = FakeCardType::class.java.name,
+        pageTypeClass = FakePageType::class.java.name,
+        lazyListStateClass = lazyListStateClass.name,
+        continuationClass = FakeContinuation::class.java.name
+    )
+
+    @Test
+    fun `A1 enter preDraw screen-top sync preserves C0 position and C1 velocity across mid-enter reparent`() {
+        val anchorView = allocateStub(FakePressView::class.java)
+        val geometry = TestViewportGeometry(displayHeightPx = 2400).apply {
+            laidOutByView[anchorView] = true
+            screenTopByView[anchorView] = 960
+        }
+        val abi = requireNotNull(
+            CommentComposeSubPageAnimBridge.resolveAbi(
+                loader = javaClass.classLoader!!,
+                names = fakeAbiNames(FakeAnchorCoroutine923::class.java),
+                candidateOwners = listOf(FakeContainer923::class.java.name),
+                viewReader = { anchorView }
+            )
+        )
+        val sessionsMap = WeakHashMap<Any, CommentComposeSubPageAnimBridge.DrawerSession>()
+        val activeList = mutableListOf<WeakReference<CommentComposeSubPageAnimBridge.DrawerSession>>()
+        val driver = FakeMotionDriver()
+        val offsetState = FakeRuntime.FloatStateImpl(0f)
+        val heightState = FakeRuntime.IntStateImpl(1400)
+        val targetState = FakeRuntime.ObjectStateImpl(null)
+        val drawer = FakeDismissState923(null, offsetState, heightState, targetState)
+
+        assertTrue(
+            CommentComposeSubPageAnimBridge.prepareEnterAnimation(
+                abi = abi,
+                dismissState = drawer,
+                composer = FakeComposer(),
+                sessionsMap = sessionsMap,
+                activeList = activeList,
+                animationEnabledProvider = { true },
+                startOffsetProvider = { 1400f },
+                motionDriver = driver,
+                viewInteractiveCheck = { true },
+                mainThreadCheck = { true },
+                geometry = geometry,
+                viewAttachedCheck = { true }
+            )
+        )
+        driver.pendingMeasures.single().triggerReadyWithMeasured()
+        val enterAnim = driver.animations.single()
+        val syncRecord = driver.enterSyncs.single()
+        assertTrue(enterAnim.step(700f, velocityPxPerSec = -2400f))
+        val screenTopBefore = 960f + offsetState.getFloatValue()
+
+        // 模拟 Theseus Liss2(true) 在 ENTERING 中途将 ComposeView 顶边上移 132px（960 -> 828）。
+        geometry.screenTopByView[anchorView] = 828
+        val appliesBefore = FakeSnapshot.Companion.applyCount
+        syncRecord.onPreDraw()
+
+        assertEquals(1, enterAnim.retargetCount)
+        assertEquals(832f, enterAnim.lastRetargetOffset!!, 0.001f)
+        assertEquals(-2400f, enterAnim.lastRetargetVelocity!!, 0.001f)
+        assertEquals(832f, offsetState.getFloatValue(), 0.001f)
+        assertEquals("屏幕绝对顶边须严格 C0 连续（误差 <= 1px）", screenTopBefore, 828f + offsetState.getFloatValue(), 1f)
+        assertTrue("同帧重映射须 flushSnapshot", FakeSnapshot.Companion.applyCount > appliesBefore)
+
+        // 同坐标再次 onPreDraw 应为空操作，不重复重映射。
+        syncRecord.onPreDraw()
+        assertEquals(1, enterAnim.retargetCount)
+    }
+
+    @Test
+    fun `A2 retarget keeps monotonic global budget, settles immediately on negative-clamped zero, and ignores IME or detached spikes`() {
+        // 1. 反复 retarget 不得无限续命：segmentElapsed 重置而 totalElapsed 单调受 maxDurationSec 约束。
+        val motion = CommentComposeSubPageAnimBridge.createSheetSpringMotion(
+            fromOffset = 1400f,
+            toOffset = 0f,
+            isEnter = true
+        )
+        var settledAtStep = -1
+        for (i in 1..20) {
+            val s = motion.advance(0.05f)
+            if (s.settled) {
+                settledAtStep = i
+                assertEquals(0f, s.offsetPx, 0.001f)
+                break
+            }
+            val retargeted = motion.retarget(newOffsetPx = 500f, newVelocityPxPerSec = -600f)
+            assertEquals("retarget 后局部段时长清零", 0f, motion.segmentElapsedSeconds, 0.0001f)
+            assertTrue("全局总时长保持单调累计", motion.totalElapsedSeconds >= i * 0.05f - 0.001f)
+            if (retargeted.settled) {
+                settledAtStep = i
+                break
+            }
+        }
+        assertTrue("多次 retarget 必须在 maxDurationSec(0.52s) 内收敛，实际步数=$settledAtStep", settledAtStep in 1..12)
+
+        // 2. 容器下移把 offset 钳为 0 且速度继续向上（<= 0）时立刻落定，不入负半轴空转。
+        val negClamp = CommentComposeSubPageAnimBridge.createSheetSpringMotion(
+            fromOffset = 600f,
+            toOffset = 0f,
+            isEnter = true
+        )
+        negClamp.advance(0.032f)
+        val clamped = negClamp.retarget(newOffsetPx = -40f, newVelocityPxPerSec = -1800f)
+        assertTrue("钳至 0 且负速须立即 settle", clamped.settled)
+        assertEquals(0f, clamped.offsetPx, 0.001f)
+        assertEquals(0f, clamped.velocityPxPerSec, 0.001f)
+
+        // 3. 键盘 IME（top 不变）与离窗/超大异常 top 跳变（> 45% 屏高）须全部忽略。
+        val anchorView = allocateStub(FakePressView::class.java)
+        val geometry = TestViewportGeometry(displayHeightPx = 2400).apply {
+            laidOutByView[anchorView] = true
+            screenTopByView[anchorView] = 960
+        }
+        val abi = requireNotNull(
+            CommentComposeSubPageAnimBridge.resolveAbi(
+                loader = javaClass.classLoader!!,
+                names = fakeAbiNames(FakeAnchorCoroutine923::class.java),
+                candidateOwners = listOf(FakeContainer923::class.java.name),
+                viewReader = { anchorView }
+            )
+        )
+        val sessionsMap = WeakHashMap<Any, CommentComposeSubPageAnimBridge.DrawerSession>()
+        val activeList = mutableListOf<WeakReference<CommentComposeSubPageAnimBridge.DrawerSession>>()
+        val driver = FakeMotionDriver()
+        val drawer = FakeDismissState923(
+            null,
+            FakeRuntime.FloatStateImpl(0f),
+            FakeRuntime.IntStateImpl(1400),
+            FakeRuntime.ObjectStateImpl(null)
+        )
+        CommentComposeSubPageAnimBridge.prepareEnterAnimation(
+            abi, drawer, FakeComposer(), sessionsMap, null, activeList,
+            { true }, { 1400f }, driver, { true }, { true }, geometry, { true }
+        )
+        driver.pendingMeasures.single().triggerReadyWithMeasured()
+        val enterAnim = driver.animations.single()
+        enterAnim.step(500f, -1500f)
+        val session = requireNotNull(sessionsMap[drawer])
+
+        // IME 仅改底高，top 仍为 960 -> 不触发。
+        assertFalse(CommentComposeSubPageAnimBridge.syncEnterScreenTopOnPreDraw(abi, session, geometry, activeList))
+        // 离窗瞬间 screenTop = 0（delta = 960），isLaidOutAttached = false -> 不触发。
+        geometry.laidOutByView[anchorView] = false
+        geometry.screenTopByView[anchorView] = 0
+        assertFalse(CommentComposeSubPageAnimBridge.syncEnterScreenTopOnPreDraw(abi, session, geometry, activeList))
+        // 即使 laidOut=true，超过 45% 屏高（1080px）的异常跳变也不触发。
+        geometry.laidOutByView[anchorView] = true
+        geometry.screenTopByView[anchorView] = -300
+        assertFalse(CommentComposeSubPageAnimBridge.syncEnterScreenTopOnPreDraw(abi, session, geometry, activeList))
+        assertEquals(0, enterAnim.retargetCount)
+    }
+
+    @Test
+    fun `A3 late overlay reparent in OPEN phase absorbs once without hijacking active user drag`() {
+        val anchorView = allocateStub(FakePressView::class.java)
+        val geometry = TestViewportGeometry(displayHeightPx = 2400).apply {
+            laidOutByView[anchorView] = true
+            screenTopByView[anchorView] = 960
+        }
+        val abi = requireNotNull(
+            CommentComposeSubPageAnimBridge.resolveAbi(
+                loader = javaClass.classLoader!!,
+                names = fakeAbiNames(FakeAnchorCoroutine923::class.java),
+                candidateOwners = listOf(FakeContainer923::class.java.name),
+                viewReader = { anchorView }
+            )
+        )
+        val sessionsMap = WeakHashMap<Any, CommentComposeSubPageAnimBridge.DrawerSession>()
+        val activeList = mutableListOf<WeakReference<CommentComposeSubPageAnimBridge.DrawerSession>>()
+        val driver = FakeMotionDriver()
+        val offsetState = FakeRuntime.FloatStateImpl(0f)
+        val targetState = FakeRuntime.ObjectStateImpl(null)
+        val drawer = FakeDismissState923(null, offsetState, FakeRuntime.IntStateImpl(1400), targetState)
+
+        CommentComposeSubPageAnimBridge.prepareEnterAnimation(
+            abi, drawer, FakeComposer(), sessionsMap, null, activeList,
+            { true }, { 1400f }, driver, { true }, { true }, geometry, { true }
+        )
+        driver.pendingMeasures.single().triggerReadyWithMeasured()
+        driver.animations.single().finish()
+        assertEquals(CommentComposeSubPageAnimBridge.SessionPhase.OPEN, sessionsMap[drawer]?.phase)
+
+        // 1. 首次后置 reparent 落入 OPEN（无手势、offset==0）：一次性短弹簧吸收 132px -> 0f。
+        geometry.screenTopByView[anchorView] = 828
+        assertTrue(
+            CommentComposeSubPageAnimBridge.notifyLateOverlayReparent(
+                abi = abi,
+                anchorView = anchorView,
+                deltaPx = 132,
+                expectedOverlayTopPx = 828,
+                activeList = activeList,
+                animationEnabledProvider = { true },
+                motionDriver = driver,
+                viewInteractiveCheck = { true },
+                mainThreadCheck = { true },
+                geometry = geometry,
+                viewAttachedCheck = { true }
+            )
+        )
+        assertEquals(2, driver.animations.size)
+        assertEquals(132f, driver.animations.last().fromOffset, 0.001f)
+        assertEquals(0f, driver.animations.last().toOffset, 0.001f)
+        driver.animations.last().finish()
+        assertEquals(0f, offsetState.getFloatValue(), 0.001f)
+
+        // 2. 同一会话第二次 reparent 通知不再重复触发。
+        assertFalse(
+            CommentComposeSubPageAnimBridge.notifyLateOverlayReparent(
+                abi = abi,
+                anchorView = anchorView,
+                deltaPx = 132,
+                expectedOverlayTopPx = 828,
+                activeList = activeList,
+                animationEnabledProvider = { true },
+                motionDriver = driver,
+                viewInteractiveCheck = { true },
+                mainThreadCheck = { true },
+                geometry = geometry,
+                viewAttachedCheck = { true }
+            )
+        )
+
+        // 3. 新会话用户已开始下拉拖拽（offset = 64f > slop）：绝不劫持手势。
+        val dragOffset = FakeRuntime.FloatStateImpl(0f)
+        val dragDrawer = FakeDismissState923(null, dragOffset, FakeRuntime.IntStateImpl(1400), FakeRuntime.ObjectStateImpl(null))
+        CommentComposeSubPageAnimBridge.prepareEnterAnimation(
+            abi, dragDrawer, FakeComposer(), sessionsMap, null, activeList,
+            { true }, { 1400f }, driver, { true }, { true }, geometry, { true }
+        )
+        driver.pendingMeasures.last().triggerReadyWithMeasured()
+        driver.animations.last().finish()
+        dragOffset.setFloatValue(64f)
+        assertFalse(
+            CommentComposeSubPageAnimBridge.notifyLateOverlayReparent(
+                abi = abi,
+                anchorView = anchorView,
+                deltaPx = 132,
+                expectedOverlayTopPx = 828,
+                activeList = activeList,
+                animationEnabledProvider = { true },
+                motionDriver = driver,
+                viewInteractiveCheck = { true },
+                mainThreadCheck = { true },
+                geometry = geometry,
+                viewAttachedCheck = { true }
+            )
+        )
+        assertEquals(64f, dragOffset.getFloatValue(), 0.001f)
+    }
+
+    @Test
+    fun `A4 provisional offscreen offset hides header above stale height and all abnormal exits fail-open to zero`() {
+        // 1. 首帧藏屏外高度不小于 displayHeight，防止 reparent 前旧高度 H_normal 露出抽屉顶栏。
+        assertEquals(
+            2400f,
+            CommentComposeSubPageAnimBridge.resolveProvisionalOffscreenOffsetPx(0, 1400f, 2400)!!,
+            0.001f
+        )
+        assertEquals(
+            2400f,
+            CommentComposeSubPageAnimBridge.resolveProvisionalOffscreenOffsetPx(1400, 1400f, 2400)!!,
+            0.001f
+        )
+        assertEquals(
+            2600f,
+            CommentComposeSubPageAnimBridge.resolveProvisionalOffscreenOffsetPx(2600, 1400f, 2400)!!,
+            0.001f
+        )
+
+        val anchorView = allocateStub(FakePressView::class.java)
+        val geometry = TestViewportGeometry(displayHeightPx = 2400).apply {
+            laidOutByView[anchorView] = true
+            screenTopByView[anchorView] = 960
+        }
+        val abi = requireNotNull(
+            CommentComposeSubPageAnimBridge.resolveAbi(
+                loader = javaClass.classLoader!!,
+                names = fakeAbiNames(FakeAnchorCoroutine923::class.java),
+                candidateOwners = listOf(FakeContainer923::class.java.name),
+                viewReader = { anchorView }
+            )
+        )
+        val sessionsMap = WeakHashMap<Any, CommentComposeSubPageAnimBridge.DrawerSession>()
+        val activeList = mutableListOf<WeakReference<CommentComposeSubPageAnimBridge.DrawerSession>>()
+        val driver = FakeMotionDriver()
+
+        // 2. pendingMeasure onAbort -> 归零 0f。
+        val abortOffset = FakeRuntime.FloatStateImpl(0f)
+        val abortDrawer = FakeDismissState923(null, abortOffset, FakeRuntime.IntStateImpl(0), FakeRuntime.ObjectStateImpl(null))
+        assertTrue(
+            CommentComposeSubPageAnimBridge.prepareEnterAnimation(
+                abi, abortDrawer, FakeComposer(), sessionsMap, null, activeList,
+                { true }, { 1400f }, driver, { true }, { true }, geometry, { true }
+            )
+        )
+        assertEquals("等待测量期抽屉须完整藏在屏底外", 2400f, abortOffset.getFloatValue(), 0.001f)
+        driver.pendingMeasures.last().onAbort()
+        assertEquals("abortPendingEnter 必须 fail-open 归零防隐身抽屉", 0f, abortOffset.getFloatValue(), 0.001f)
+
+        // 3. animateOffset 抛异常 -> 归零 0f。
+        val failOffset = FakeRuntime.FloatStateImpl(0f)
+        val failDrawer = FakeDismissState923(null, failOffset, FakeRuntime.IntStateImpl(1400), FakeRuntime.ObjectStateImpl(null))
+        assertTrue(
+            CommentComposeSubPageAnimBridge.prepareEnterAnimation(
+                abi, failDrawer, FakeComposer(), sessionsMap, null, activeList,
+                { true }, { 1400f }, driver, { true }, { true }, geometry, { true }
+            )
+        )
+        driver.failNextAnimate = true
+        driver.pendingMeasures.last().triggerReadyWithMeasured()
+        assertEquals("animateOffset 异常必须 fail-open 归零", 0f, failOffset.getFloatValue(), 0.001f)
+
+        // 4. 同槽驱逐（新抽屉替换仍在 PENDING_ENTER 的旧抽屉）-> 被驱逐旧抽屉须归零 0f。
+        val staleOffset = FakeRuntime.FloatStateImpl(0f)
+        val staleDrawer = FakeDismissState923(null, staleOffset, FakeRuntime.IntStateImpl(0), FakeRuntime.ObjectStateImpl(null))
+        assertTrue(
+            CommentComposeSubPageAnimBridge.prepareEnterAnimation(
+                abi, staleDrawer, FakeComposer(), sessionsMap, FakeDetailDismissLambda(), activeList,
+                { true }, { 1400f }, driver, { true }, { true }, geometry, { true }
+            )
+        )
+        assertEquals(2400f, staleOffset.getFloatValue(), 0.001f)
+        val freshOffset = FakeRuntime.FloatStateImpl(0f)
+        val freshDrawer = FakeDismissState923(null, freshOffset, FakeRuntime.IntStateImpl(1400), FakeRuntime.ObjectStateImpl(null))
+        assertTrue(
+            CommentComposeSubPageAnimBridge.prepareEnterAnimation(
+                abi, freshDrawer, FakeComposer(), sessionsMap, FakeDetailDismissLambda(), activeList,
+                { true }, { 1400f }, driver, { true }, { true }, geometry, { true }
+            )
+        )
+        assertEquals("被同槽驱逐的旧 PENDING_ENTER 会话须归零", 0f, staleOffset.getFloatValue(), 0.001f)
+    }
+
+    @Test
+    fun `A5 runSpringMotionLoop posts frame before flush on every frame, clamps jank dt before scale, and honors wall cap`() {
+        // 1. 刷新率、dt 夹紧与 scale 先后顺序、墙钟硬上限。
+        assertEquals(1f / 120f, CommentComposeSubPageAnimBridge.computeVsyncPeriodSeconds(120f), 0.0001f)
+        assertEquals(1f / 60f, CommentComposeSubPageAnimBridge.computeVsyncPeriodSeconds(0f), 0.0001f)
+        assertEquals(1f / 240f, CommentComposeSubPageAnimBridge.computeVsyncPeriodSeconds(480f), 0.0001f)
+        assertEquals(1f / 30f, CommentComposeSubPageAnimBridge.computeVsyncPeriodSeconds(15f), 0.0001f)
+
+        assertEquals(
+            CommentComposeSubPageAnimBridge.MAX_FRAME_STEP_SEC,
+            CommentComposeSubPageAnimBridge.computeNextSpringStepSeconds(0.150f, 1.0f),
+            0.0001f
+        )
+        assertEquals(
+            CommentComposeSubPageAnimBridge.MAX_FRAME_STEP_SEC / 0.5f,
+            CommentComposeSubPageAnimBridge.computeNextSpringStepSeconds(0.150f, 0.5f),
+            0.0001f
+        )
+        assertEquals(
+            CommentComposeSubPageAnimBridge.MAX_FRAME_STEP_SEC / 2.0f,
+            CommentComposeSubPageAnimBridge.computeNextSpringStepSeconds(0.150f, 2.0f),
+            0.0001f
+        )
+        assertEquals(1500L, CommentComposeSubPageAnimBridge.computeWallSafetyCapMs(520L, 1.0f))
+        assertEquals(2600L, CommentComposeSubPageAnimBridge.computeWallSafetyCapMs(520L, 2.0f))
+
+        // 2. 全帧 V_0..V_N 先 POST_FRAME 再 ON_UPDATE（彻底消灭 Choreographer FIFO 倒挂）且 150ms 卡顿不瞬砸 0f。
+        val scheduler = RecordingFrameScheduler()
+        val offsets = mutableListOf<Float>()
+        var endedNormally: Boolean? = null
+        CommentComposeSubPageAnimBridge.runSpringMotionLoop(
+            fromOffset = 1400f,
+            toOffset = 0f,
+            isEnter = true,
+            initialVelocityPxPerSec = 0f,
+            durationScale = 1.0f,
+            refreshRateHz = 60f,
+            frameScheduler = scheduler,
+            onUpdate = { offsetPx, _ ->
+                scheduler.events += "ON_UPDATE"
+                offsets += offsetPx
+                true
+            },
+            onEnd = { endedNormally = it }
+        )
+        // V_0：先 POST_FRAME 再 ON_UPDATE。
+        assertEquals(listOf("POST_FRAME", "ON_UPDATE"), scheduler.events)
+        // V_1（16ms）
+        scheduler.dispatchNextFrame(16_666_667L)
+        assertEquals(listOf("POST_FRAME", "ON_UPDATE", "POST_FRAME", "ON_UPDATE"), scheduler.events)
+        // V_2 模拟 150ms 曝光循环主线程卡顿：应被夹至 34ms，绝不单帧砸到 0f。
+        scheduler.dispatchNextFrame(150_000_000L)
+        assertTrue("150ms 卡顿后位移应平滑未瞬砸 0f，实际=${offsets.last()}", offsets.last() > 100f)
+        assertNull(endedNormally)
+        // V_2 依然严格保持 POST_FRAME 在 ON_UPDATE 之前。
+        assertEquals(
+            listOf("POST_FRAME", "ON_UPDATE", "POST_FRAME", "ON_UPDATE", "POST_FRAME", "ON_UPDATE"),
+            scheduler.events
+        )
+
+        // 3. 墙钟超过硬上限（1500ms）：即使只经过少量低帧率帧也必须落位 0f 并正常结束。
+        scheduler.dispatchNextFrame(2_000_000_000L)
+        assertEquals(true, endedNormally)
+        assertEquals(0f, offsets.last(), 0.001f)
+        assertFalse(scheduler.hasPendingFrame)
+
+        // 4. onUpdate 返回 false（手势接管）时必须立刻取消已预排的下一帧回调。
+        val cancelScheduler = RecordingFrameScheduler()
+        var cancelEnd: Boolean? = null
+        var stepCount = 0
+        CommentComposeSubPageAnimBridge.runSpringMotionLoop(
+            fromOffset = 1400f,
+            toOffset = 0f,
+            isEnter = true,
+            initialVelocityPxPerSec = 0f,
+            durationScale = 1.0f,
+            refreshRateHz = 60f,
+            frameScheduler = cancelScheduler,
+            onUpdate = { _, _ ->
+                stepCount++
+                stepCount < 2
+            },
+            onEnd = { cancelEnd = it }
+        )
+        cancelScheduler.dispatchNextFrame(16_666_667L)
+        assertEquals(false, cancelEnd)
+        assertFalse("手势接管后不得遗留待执行帧回调", cancelScheduler.hasPendingFrame)
+        assertTrue(cancelScheduler.cancelledCount >= 1)
+    }
+
+    @Test
+    fun `A6 enter 1-hop detach guard survives transient reparent, cleans up on true detach, and falls back when backgrounded`() {
+        val anchorView = allocateStub(FakePressView::class.java)
+        val geometry = TestViewportGeometry(displayHeightPx = 2400).apply {
+            laidOutByView[anchorView] = true
+            screenTopByView[anchorView] = 960
+        }
+        val abi = requireNotNull(
+            CommentComposeSubPageAnimBridge.resolveAbi(
+                loader = javaClass.classLoader!!,
+                names = fakeAbiNames(FakeAnchorCoroutine923::class.java),
+                candidateOwners = listOf(FakeContainer923::class.java.name),
+                viewReader = { anchorView }
+            )
+        )
+        val sessionsMap = WeakHashMap<Any, CommentComposeSubPageAnimBridge.DrawerSession>()
+        val activeList = mutableListOf<WeakReference<CommentComposeSubPageAnimBridge.DrawerSession>>()
+        val driver = FakeMotionDriver()
+        val offsetState = FakeRuntime.FloatStateImpl(0f)
+        val drawer = FakeDismissState923(null, offsetState, FakeRuntime.IntStateImpl(1400), FakeRuntime.ObjectStateImpl(null))
+        var attached = true
+        var interactive = true
+
+        CommentComposeSubPageAnimBridge.prepareEnterAnimation(
+            abi, drawer, FakeComposer(), sessionsMap, null, activeList,
+            { true }, { 1400f }, driver, { interactive }, { true }, geometry, { attached }
+        )
+        driver.pendingMeasures.single().triggerReadyWithMeasured()
+        val enterAnim = driver.animations.single()
+        val syncRecord = driver.enterSyncs.single()
+        assertTrue(enterAnim.step(800f, -2000f))
+
+        // 1. 瞬态重挂载离窗（attached=false, interactive=false）：不硬置 0f，继续保活并请求 1-hop 复核。
+        attached = false
+        interactive = false
+        assertTrue("瞬态 detach 不得立刻截断进场动画", enterAnim.step(740f, -1900f))
+        assertEquals(1, syncRecord.detachVerifyRequests)
+        assertEquals("瞬态 detach 期间不得硬写 0f", 800f, offsetState.getFloatValue(), 0.001f)
+
+        // 同步重挂载完成恢复 attached=true：继续流畅滑行。
+        attached = true
+        interactive = true
+        assertTrue(enterAnim.step(600f, -1800f))
+        assertEquals(600f, offsetState.getFloatValue(), 0.001f)
+
+        // 2. 1-hop 确认真离窗：取消动画、释放 sync 监听、归零 0f 并标记 DISMISSED。
+        attached = false
+        interactive = false
+        syncRecord.onConfirmedDetach()
+        assertTrue(enterAnim.cancelled)
+        assertTrue(syncRecord.disposed)
+        assertEquals(0f, offsetState.getFloatValue(), 0.001f)
+        assertEquals(CommentComposeSubPageAnimBridge.SessionPhase.DISMISSED, sessionsMap[drawer]?.phase)
+
+        // 3. 仍在窗口但不可交互（退后台：attached=true, interactive=false）-> 立即落 0f 转 OPEN。
+        val bgOffset = FakeRuntime.FloatStateImpl(0f)
+        val bgDrawer = FakeDismissState923(null, bgOffset, FakeRuntime.IntStateImpl(1400), FakeRuntime.ObjectStateImpl(null))
+        attached = true
+        interactive = true
+        CommentComposeSubPageAnimBridge.prepareEnterAnimation(
+            abi, bgDrawer, FakeComposer(), sessionsMap, null, activeList,
+            { true }, { 1400f }, driver, { interactive }, { true }, geometry, { attached }
+        )
+        driver.pendingMeasures.last().triggerReadyWithMeasured()
+        val bgAnim = driver.animations.last()
+        assertTrue(bgAnim.step(900f, -1500f))
+        interactive = false
+        assertFalse(bgAnim.step(850f, -1400f))
+        assertEquals(0f, bgOffset.getFloatValue(), 0.001f)
+        assertEquals(CommentComposeSubPageAnimBridge.SessionPhase.OPEN, sessionsMap[bgDrawer]?.phase)
+    }
+
+    @Test
+    fun `A7 viewportCompensationTracker uses inclusive LCA on tablet landscape without piercing window root or poisoning baseline`() {
+        val anchorView = allocateStub(FakePressView::class.java)
+        val composeView = allocateStub(FakePressView::class.java)
+        val normalParent = allocateStub(FakePressView::class.java)
+        val viewPager = allocateStub(FakePressView::class.java)
+        val overlayLcaContainer = allocateStub(FakePressView::class.java)
+        val tss2Wrapper = allocateStub(FakePressView::class.java)
+        val contentRoot = allocateStub(FakePressView::class.java)
+        val decorView = allocateStub(FakePressView::class.java)
+
+        val abi = requireNotNull(
+            CommentComposeSubPageAnimBridge.resolveAbi(
+                loader = javaClass.classLoader!!,
+                names = fakeFullViewportAbiNames(FakeAnchorCoroutine923::class.java),
+                candidateOwners = listOf(FakeContainer923::class.java.name),
+                viewReader = { anchorView }
+            )
+        )
+        val geometry = TestViewportGeometry(displayHeightPx = 2400).apply {
+            windowRoots += setOf(contentRoot, decorView)
+            ancestorsByView[anchorView] = listOf(composeView, normalParent, viewPager, overlayLcaContainer, contentRoot, decorView)
+            listOf(anchorView, composeView, normalParent, viewPager, overlayLcaContainer, contentRoot, decorView).forEach {
+                laidOutByView[it] = true
+            }
+            screenTopByView[anchorView] = 942
+            screenTopByView[composeView] = 942
+            screenTopByView[normalParent] = 942
+            screenTopByView[viewPager] = 942
+            screenTopByView[overlayLcaContainer] = 810
+            screenTopByView[contentRoot] = 0
+            screenTopByView[decorView] = 0
+        }
+        val trackers = WeakHashMap<View, CommentComposeSubPageAnimBridge.ViewportCompensationTracker>()
+        val proxy = CommentComposeSubPageAnimBridge.wrapViewportWindowInsetsIfNeeded(
+            abi = abi,
+            anchorView = anchorView,
+            originalInsets = FakeWindowInsetsImpl(0, 10, 0, 20),
+            trackersMap = trackers,
+            geometry = geometry,
+            attachListeners = false
+        ) as FakeWindowInsets
+        val tracker = requireNotNull(trackers[anchorView])
+        val originalNormalCount = tracker.normalAncestors.size
+
+        // 1. 平板/横屏/播单拓扑：overlayLcaContainer 本身即 LCA，闭区间须命中并立刻补偿 132px + 触发回调。
+        CommentComposeSubPageAnimBridge.onViewportDetached(tracker, anchorView, geometry)
+        geometry.ancestorsByView[anchorView] = listOf(composeView, tss2Wrapper, overlayLcaContainer, contentRoot, decorView)
+        geometry.laidOutByView[anchorView] = false
+        geometry.laidOutByView[composeView] = false
+        geometry.laidOutByView[tss2Wrapper] = false
+        val reparentEvents = mutableListOf<Pair<Int, Int>>()
+        CommentComposeSubPageAnimBridge.onViewportAttached(abi, tracker, anchorView, geometry) { delta, top ->
+            reparentEvents += delta to top
+        }
+        assertTrue(tracker.reparented)
+        assertEquals(10 + 132, proxy.getTop(Any()))
+        assertEquals(listOf(132 to 810), reparentEvents)
+
+        // 2. 若 LCA 也尚未 layout：绝不穿透至 top=0 的 contentRoot/decorView 过补，且祖先已分叉时绝不覆写 normalAncestors。
+        val tracker2 = CommentComposeSubPageAnimBridge.ViewportCompensationTracker(FakeRuntime.IntStateImpl(0))
+        geometry.ancestorsByView[anchorView] = listOf(composeView, normalParent, viewPager, overlayLcaContainer, contentRoot, decorView)
+        geometry.laidOutByView[anchorView] = true
+        geometry.laidOutByView[overlayLcaContainer] = true
+        geometry.screenTopByView[anchorView] = 942
+        CommentComposeSubPageAnimBridge.onViewportLayoutChanged(abi, tracker2, anchorView, geometry)
+        assertEquals(originalNormalCount, tracker2.normalAncestors.size)
+        CommentComposeSubPageAnimBridge.onViewportDetached(tracker2, anchorView, geometry)
+
+        geometry.ancestorsByView[anchorView] = listOf(composeView, tss2Wrapper, overlayLcaContainer, contentRoot, decorView)
+        geometry.laidOutByView[anchorView] = false
+        geometry.laidOutByView[composeView] = false
+        geometry.laidOutByView[tss2Wrapper] = false
+        geometry.laidOutByView[overlayLcaContainer] = false
+        CommentComposeSubPageAnimBridge.onViewportAttached(abi, tracker2, anchorView, geometry)
+        assertEquals("未 layout 叠层绝不能穿透窗口根容器产生过补", 0, tracker2.lastWrittenCompPx)
+        assertEquals("分叉后绝不能覆写 normalAncestors 基线", originalNormalCount, tracker2.normalAncestors.size)
+
+        // layout 完成后即使之前 reparented=false，检测到已分叉仍能精准补算 132px 而不污染基线。
+        geometry.laidOutByView[anchorView] = true
+        geometry.laidOutByView[overlayLcaContainer] = true
+        geometry.screenTopByView[anchorView] = 810
+        CommentComposeSubPageAnimBridge.onViewportLayoutChanged(abi, tracker2, anchorView, geometry)
+        assertTrue(tracker2.reparented)
+        assertEquals(132, tracker2.lastWrittenCompPx)
+        assertEquals(originalNormalCount, tracker2.normalAncestors.size)
+    }
+
+    @Test
+    fun `A8 rapid open close reopen and mid-enter reversal keep clean session isolation`() {
+        val anchorView = allocateStub(FakePressView::class.java)
+        val geometry = TestViewportGeometry(displayHeightPx = 2400).apply {
+            laidOutByView[anchorView] = true
+            screenTopByView[anchorView] = 960
+        }
+        val abi = requireNotNull(
+            CommentComposeSubPageAnimBridge.resolveAbi(
+                loader = javaClass.classLoader!!,
+                names = fakeAbiNames(FakeAnchorCoroutine923::class.java),
+                candidateOwners = listOf(FakeContainer923::class.java.name),
+                viewReader = { anchorView }
+            )
+        )
+        val sessionsMap = WeakHashMap<Any, CommentComposeSubPageAnimBridge.DrawerSession>()
+        val activeList = mutableListOf<WeakReference<CommentComposeSubPageAnimBridge.DrawerSession>>()
+        val driver = FakeMotionDriver()
+        val store = FakeSectionStore()
+
+        // 第 1 次极速打开未及测量就被第 2 次打开顶掉 -> 第 1 次归零，第 2 次正常起跑。
+        val o1 = FakeRuntime.FloatStateImpl(0f)
+        val d1 = FakeDismissState923(null, o1, FakeRuntime.IntStateImpl(0), FakeRuntime.ObjectStateImpl(null))
+        CommentComposeSubPageAnimBridge.prepareEnterAnimation(
+            abi, d1, FakeComposer(), sessionsMap, FakeDetailDismissLambda(), activeList,
+            { true }, { 1400f }, driver, { true }, { true }, geometry, { true }
+        )
+        val o2 = FakeRuntime.FloatStateImpl(0f)
+        val d2 = FakeDismissState923(null, o2, FakeRuntime.IntStateImpl(1400), FakeRuntime.ObjectStateImpl(null))
+        CommentComposeSubPageAnimBridge.prepareEnterAnimation(
+            abi, d2, FakeComposer(), sessionsMap, FakeDetailDismissLambda(), activeList,
+            { true }, { 1400f }, driver, { true }, { true }, geometry, { true }
+        )
+        assertEquals(0f, o1.getFloatValue(), 0.001f)
+        driver.pendingMeasures.last().triggerReadyWithMeasured()
+        val anim2 = driver.animations.last()
+        anim2.step(640f, velocityPxPerSec = -3000f)
+
+        // 中途反向关闭 -> C1 速度衔接并收尾提交关闭，再立刻第 3 次打开互不串扰。
+        val closeAction = FakeCloseDetailAction()
+        assertTrue(
+            CommentComposeSubPageAnimBridge.interceptSectionClose(
+                abi, store, closeAction, CommentComposeSubPageAnimBridge.CLOSE_KIND_DETAIL,
+                activeList, { true }, { 1400f }, driver, { true }, { true }
+            )
+        )
+        assertTrue(anim2.cancelled)
+        val reverseAnim = driver.animations.last()
+        assertEquals(640f, reverseAnim.fromOffset, 0.001f)
+        assertTrue(reverseAnim.initialVelocityPxPerSec < 0f)
+        reverseAnim.finish()
+        assertEquals(1, store.dispatched.size)
+
+        val o3 = FakeRuntime.FloatStateImpl(0f)
+        val d3 = FakeDismissState923(null, o3, FakeRuntime.IntStateImpl(1400), FakeRuntime.ObjectStateImpl(null))
+        assertTrue(
+            CommentComposeSubPageAnimBridge.prepareEnterAnimation(
+                abi, d3, FakeComposer(), sessionsMap, FakeDetailDismissLambda(), activeList,
+                { true }, { 1400f }, driver, { true }, { true }, geometry, { true }
+            )
+        )
+        driver.pendingMeasures.last().triggerReadyWithMeasured()
+        driver.animations.last().finish()
+        assertEquals(0f, o3.getFloatValue(), 0.001f)
+        assertEquals(CommentComposeSubPageAnimBridge.SessionPhase.OPEN, sessionsMap[d3]?.phase)
+    }
+
+    @Test
+    fun `B1 anchor pre-align locates detail target inside withoutReadObservation ignoring decoy DecoratedCard long field`() {
+        FakeSnapshotWithReadGuard.reset()
+        val dummyView = allocateStub(FakePressView::class.java)
+        val abi = requireNotNull(
+            CommentComposeSubPageAnimBridge.resolveAbi(
+                loader = javaClass.classLoader!!,
+                names = fakeAnchorAbiNames(),
+                candidateOwners = listOf(FakeContainer923::class.java.name),
+                viewReader = { dummyView },
+                candidateAnchorCoroutines = listOf(FakeCommentListPaneCoroutine923::class.java.name)
+            )
+        )
+        val anchorAbi = requireNotNull(abi.anchorPreAlignAbi)
+
+        val cards = listOf(
+            // 干扰：card[0].e == 555L，但真实 CardModel ID 为 100L！绝不能误中 index 0。
+            FakeDecoratedCard(FakeCardModelImpl(FakeCardType.ROOT, 100L), e = 555L),
+            FakeDecoratedCard(FakeCardModelImpl(FakeCardType.HEADER, -100L), e = 555L),
+            // 目标：card[2] 真实 CardModel ID 为 555L，e 为干扰值 111L。
+            FakeDecoratedCard(FakeCardModelImpl(FakeCardType.SUB_REPLY, 555L), e = 111L)
+        )
+        val listState = FakeAnchorLazyListState(requireWithoutReadObservation = true)
+        val hasLocated = FakeBooleanMutableState(false, requireWithoutReadObservation = true)
+        val coroutine = FakeCommentListPaneCoroutine923(
+            `$anchorCardIdValue` = 555L,
+            `$hasLocatedAnchor$delegate` = hasLocated,
+            `$listState` = listState,
+            `$store` = FakePageStore(FakePageInfo(FakePageType.DETAIL)),
+            `$pageState` = FakeDetailPageState(cards),
+            continuation = null
+        )
+        val preAlignedMap = WeakHashMap<Any, Long>()
+
+        assertTrue(
+            CommentComposeSubPageAnimBridge.preAlignDetailAnchorIfNeeded(
+                abi = anchorAbi,
+                coroutineInstance = coroutine,
+                continuationArg = null,
+                preAlignedMap = preAlignedMap,
+                mainThreadCheck = { true }
+            )
+        )
+        assertEquals("须经 Snapshot.withoutReadObservation 包裹防 RecomposeScope 污染", 1, FakeSnapshotWithReadGuard.withoutReadCount)
+        assertFalse("退出 withoutReadObservation 后标志须恢复", FakeSnapshotWithReadGuard.inWithoutRead)
+        assertEquals(listOf(2 to 0), listState.requestedScrolls)
+        assertEquals(555L, preAlignedMap[listState])
+
+        // 同步验证 install() 通过 HookRegistrar.constructor 注册了 ANCHOR_PRE_ALIGN_HOOK_ID。
+        CommentComposeSubPageAnimBridge.clearRuntimeStateForTest()
+        try {
+            val registrar = CapturingExactRegistrar()
+            val installResult = CommentComposeSubPageAnimBridge.install(
+                environment = testEnv(registrar = registrar),
+                abi = abi
+            )
+            assertTrue(installResult is FeatureInstallResult.Installed)
+            val ctorHook = registrar.exactHooks.firstOrNull { it.id == CommentComposeSubPageAnimBridge.ANCHOR_PRE_ALIGN_HOOK_ID }
+            assertNotNull("应通过 constructor 注册 B2-Pre 锚点预定位挂钩", ctorHook)
+        } finally {
+            CommentComposeSubPageAnimBridge.clearRuntimeStateForTest()
+        }
+    }
+
+    @Test
+    fun `B2 anchor pre-align skips empty skeleton without poisoning dedup map, skips missing anchor and index zero`() {
+        FakeSnapshotWithReadGuard.reset()
+        val dummyView = allocateStub(FakePressView::class.java)
+        val anchorAbi = requireNotNull(
+            CommentComposeSubPageAnimBridge.resolveAbi(
+                loader = javaClass.classLoader!!,
+                names = fakeAnchorAbiNames(),
+                candidateOwners = listOf(FakeContainer923::class.java.name),
+                viewReader = { dummyView },
+                candidateAnchorCoroutines = listOf(FakeCommentListPaneCoroutine923::class.java.name)
+            )?.anchorPreAlignAbi
+        )
+        val listState = FakeAnchorLazyListState(requireWithoutReadObservation = true)
+        val hasLocated = FakeBooleanMutableState(false, requireWithoutReadObservation = true)
+        val store = FakePageStore(FakePageInfo(FakePageType.DETAIL))
+        val preAlignedMap = WeakHashMap<Any, Long>()
+
+        // 1. 骨架空态：跳过且严禁写入去重表。
+        val emptyCoro = FakeCommentListPaneCoroutine923(555L, hasLocated, listState, store, FakeDetailPageState(emptyList()), null)
+        assertFalse(CommentComposeSubPageAnimBridge.preAlignDetailAnchorIfNeeded(anchorAbi, emptyCoro, null, preAlignedMap) { true })
+        assertTrue("骨架空态不得污染去重表", preAlignedMap.isEmpty())
+        assertEquals("空列表须在进 withoutReadObservation 前短路", 0, FakeSnapshotWithReadGuard.withoutReadCount)
+
+        // 2. 目标被删（index == -1）：静默跳过不抛错。
+        val missingCards = listOf(
+            FakeDecoratedCard(FakeCardModelImpl(FakeCardType.ROOT, 100L)),
+            FakeDecoratedCard(FakeCardModelImpl(FakeCardType.SUB_REPLY, 200L))
+        )
+        val missingCoro = FakeCommentListPaneCoroutine923(999L, hasLocated, listState, store, FakeDetailPageState(missingCards), null)
+        assertFalse(CommentComposeSubPageAnimBridge.preAlignDetailAnchorIfNeeded(anchorAbi, missingCoro, null, preAlignedMap) { true })
+        assertTrue(listState.requestedScrolls.isEmpty())
+
+        // 3. 目标就在 index == 0：无需滚动。
+        val zeroCoro = FakeCommentListPaneCoroutine923(100L, hasLocated, listState, store, FakeDetailPageState(missingCards), null)
+        assertFalse(CommentComposeSubPageAnimBridge.preAlignDetailAnchorIfNeeded(anchorAbi, zeroCoro, null, preAlignedMap) { true })
+        assertTrue(listState.requestedScrolls.isEmpty())
+
+        // 4. 随后真实数据到达（index == 2）：成功对齐。
+        val loadedCards = listOf(
+            FakeDecoratedCard(FakeCardModelImpl(FakeCardType.ROOT, 100L)),
+            FakeDecoratedCard(FakeCardModelImpl(FakeCardType.HEADER, -100L)),
+            FakeDecoratedCard(FakeCardModelImpl(FakeCardType.SUB_REPLY, 555L))
+        )
+        val loadedCoro = FakeCommentListPaneCoroutine923(555L, hasLocated, listState, store, FakeDetailPageState(loadedCards), null)
+        assertTrue(CommentComposeSubPageAnimBridge.preAlignDetailAnchorIfNeeded(anchorAbi, loadedCoro, null, preAlignedMap) { true })
+        assertEquals(listOf(2 to 0), listState.requestedScrolls)
+    }
+
+    @Test
+    fun `B3 anchor pre-align handles both slow 2s network arrival and 0ms cached first frame without blocking drawer enter`() {
+        FakeSnapshotWithReadGuard.reset()
+        val anchorView = allocateStub(FakePressView::class.java)
+        val geometry = TestViewportGeometry(displayHeightPx = 2400).apply {
+            laidOutByView[anchorView] = true
+            screenTopByView[anchorView] = 960
+        }
+        val abi = requireNotNull(
+            CommentComposeSubPageAnimBridge.resolveAbi(
+                loader = javaClass.classLoader!!,
+                names = fakeAnchorAbiNames(),
+                candidateOwners = listOf(FakeContainer923::class.java.name),
+                viewReader = { anchorView },
+                candidateAnchorCoroutines = listOf(FakeCommentListPaneCoroutine923::class.java.name)
+            )
+        )
+        val anchorAbi = requireNotNull(abi.anchorPreAlignAbi)
+        val sessionsMap = WeakHashMap<Any, CommentComposeSubPageAnimBridge.DrawerSession>()
+        val activeList = mutableListOf<WeakReference<CommentComposeSubPageAnimBridge.DrawerSession>>()
+        val driver = FakeMotionDriver()
+        val store = FakePageStore(FakePageInfo(FakePageType.DETAIL))
+        val loadedCards = listOf(
+            FakeDecoratedCard(FakeCardModelImpl(FakeCardType.ROOT, 100L)),
+            FakeDecoratedCard(FakeCardModelImpl(FakeCardType.HEADER, -100L)),
+            FakeDecoratedCard(FakeCardModelImpl(FakeCardType.SUB_REPLY, 200L)),
+            FakeDecoratedCard(FakeCardModelImpl(FakeCardType.SUB_REPLY, 300L)),
+            FakeDecoratedCard(FakeCardModelImpl(FakeCardType.SUB_REPLY, 400L))
+        )
+
+        // 场景 1：慢网（2 秒后到达）—— 抽屉先独立完成进场（绝不阻塞等网络），数据到达首帧即直达 index=4。
+        val slowOffset = FakeRuntime.FloatStateImpl(0f)
+        val slowDrawer = FakeDismissState923(null, slowOffset, FakeRuntime.IntStateImpl(1400), FakeRuntime.ObjectStateImpl(null))
+        val slowList = FakeAnchorLazyListState(requireWithoutReadObservation = true)
+        val slowMap = WeakHashMap<Any, Long>()
+        assertTrue(
+            CommentComposeSubPageAnimBridge.prepareEnterAnimation(
+                abi, slowDrawer, FakeComposer(), sessionsMap, null, activeList,
+                { true }, { 1400f }, driver, { true }, { true }, geometry, { true }
+            )
+        )
+        val skeletonCoro = FakeCommentListPaneCoroutine923(400L, FakeBooleanMutableState(false), slowList, store, FakeDetailPageState(emptyList()), null)
+        assertFalse(CommentComposeSubPageAnimBridge.preAlignDetailAnchorIfNeeded(anchorAbi, skeletonCoro, null, slowMap) { true })
+        driver.pendingMeasures.last().triggerReadyWithMeasured()
+        driver.animations.last().finish()
+        assertEquals(0f, slowOffset.getFloatValue(), 0.001f)
+        // 2 秒后网络到达：直接定位到 index=4。
+        val arrivedCoro = FakeCommentListPaneCoroutine923(400L, FakeBooleanMutableState(false, true), slowList, store, FakeDetailPageState(loadedCards), null)
+        assertTrue(CommentComposeSubPageAnimBridge.preAlignDetailAnchorIfNeeded(anchorAbi, arrivedCoro, null, slowMap) { true })
+        assertEquals(listOf(4 to 0), slowList.requestedScrolls)
+
+        // 场景 2：0ms 缓存命中 —— 抽屉在 PENDING_ENTER 期即预对齐至 index=4，滑出即见目标回复。
+        val fastOffset = FakeRuntime.FloatStateImpl(0f)
+        val fastDrawer = FakeDismissState923(null, fastOffset, FakeRuntime.IntStateImpl(1400), FakeRuntime.ObjectStateImpl(null))
+        val fastList = FakeAnchorLazyListState(requireWithoutReadObservation = true)
+        val fastMap = WeakHashMap<Any, Long>()
+        assertTrue(
+            CommentComposeSubPageAnimBridge.prepareEnterAnimation(
+                abi, fastDrawer, FakeComposer(), sessionsMap, null, activeList,
+                { true }, { 1400f }, driver, { true }, { true }, geometry, { true }
+            )
+        )
+        val cachedCoro = FakeCommentListPaneCoroutine923(400L, FakeBooleanMutableState(false, true), fastList, store, FakeDetailPageState(loadedCards), null)
+        assertTrue(CommentComposeSubPageAnimBridge.preAlignDetailAnchorIfNeeded(anchorAbi, cachedCoro, null, fastMap) { true })
+        assertEquals(listOf(4 to 0), fastList.requestedScrolls)
+        driver.pendingMeasures.last().triggerReadyWithMeasured()
+        driver.animations.last().finish()
+        assertEquals(0f, fastOffset.getFloatValue(), 0.001f)
+    }
+
+    @Test
+    fun `B4 anchor pre-align deduplicates short-list pullback and yields to create continuation, located, or user scroll`() {
+        FakeSnapshotWithReadGuard.reset()
+        val dummyView = allocateStub(FakePressView::class.java)
+        val anchorAbi = requireNotNull(
+            CommentComposeSubPageAnimBridge.resolveAbi(
+                loader = javaClass.classLoader!!,
+                names = fakeAnchorAbiNames(),
+                candidateOwners = listOf(FakeContainer923::class.java.name),
+                viewReader = { dummyView },
+                candidateAnchorCoroutines = listOf(FakeCommentListPaneCoroutine923::class.java.name)
+            )?.anchorPreAlignAbi
+        )
+        val store = FakePageStore(FakePageInfo(FakePageType.DETAIL))
+        val cards = listOf(
+            FakeDecoratedCard(FakeCardModelImpl(FakeCardType.ROOT, 100L)),
+            FakeDecoratedCard(FakeCardModelImpl(FakeCardType.HEADER, -100L)),
+            FakeDecoratedCard(FakeCardModelImpl(FakeCardType.SUB_REPLY, 555L)),
+            FakeDecoratedCard(FakeCardModelImpl(FakeCardType.SUB_REPLY, 777L))
+        )
+
+        // 1. 短列表底对齐回拉 firstVisibleItemIndex=0 后再次重组：WeakHashMap 去重绝不二次调用；切到新 anchor 则允许一次。
+        val shortList = FakeAnchorLazyListState(requireWithoutReadObservation = true, shortListPullBackToZero = true)
+        val preAlignedMap = WeakHashMap<Any, Long>()
+        val hasLocated = FakeBooleanMutableState(false, requireWithoutReadObservation = true)
+        val coro555 = FakeCommentListPaneCoroutine923(555L, hasLocated, shortList, store, FakeDetailPageState(cards), null)
+        assertTrue(CommentComposeSubPageAnimBridge.preAlignDetailAnchorIfNeeded(anchorAbi, coro555, null, preAlignedMap) { true })
+        assertEquals("模拟短列表被 Compose 拉回 0", 0, shortList.firstIndex)
+        assertFalse(CommentComposeSubPageAnimBridge.preAlignDetailAnchorIfNeeded(anchorAbi, coro555, null, preAlignedMap) { true })
+        assertEquals(listOf(2 to 0), shortList.requestedScrolls)
+
+        val coro777 = FakeCommentListPaneCoroutine923(777L, hasLocated, shortList, store, FakeDetailPageState(cards), null)
+        assertTrue(CommentComposeSubPageAnimBridge.preAlignDetailAnchorIfNeeded(anchorAbi, coro777, null, preAlignedMap) { true })
+        assertEquals(listOf(2 to 0, 3 to 0), shortList.requestedScrolls)
+
+        // 2. create() 构造传非空 continuation -> O(1) 前置短路不进 withoutReadObservation。
+        val callsBeforeCreate = FakeSnapshotWithReadGuard.withoutReadCount
+        val freshList = FakeAnchorLazyListState(requireWithoutReadObservation = true)
+        val createCoro = FakeCommentListPaneCoroutine923(555L, hasLocated, freshList, store, FakeDetailPageState(cards), FakeContinuationImpl())
+        assertFalse(CommentComposeSubPageAnimBridge.preAlignDetailAnchorIfNeeded(anchorAbi, createCoro, FakeContinuationImpl(), WeakHashMap()) { true })
+        assertEquals(callsBeforeCreate, FakeSnapshotWithReadGuard.withoutReadCount)
+
+        // 3. 已定位（hasLocatedAnchor=true）-> 跳过。
+        val locatedCoro = FakeCommentListPaneCoroutine923(555L, FakeBooleanMutableState(true, true), freshList, store, FakeDetailPageState(cards), null)
+        assertFalse(CommentComposeSubPageAnimBridge.preAlignDetailAnchorIfNeeded(anchorAbi, locatedCoro, null, WeakHashMap()) { true })
+
+        // 4. 用户已手动滚动（index != 0 / offset != 0 / isScrollInProgress）-> 全部让权不抢滚。
+        val scrolledIndex = FakeAnchorLazyListState(firstIndex = 1, requireWithoutReadObservation = true)
+        assertFalse(
+            CommentComposeSubPageAnimBridge.preAlignDetailAnchorIfNeeded(
+                anchorAbi,
+                FakeCommentListPaneCoroutine923(555L, hasLocated, scrolledIndex, store, FakeDetailPageState(cards), null),
+                null,
+                WeakHashMap()
+            ) { true }
+        )
+        val scrolledOffset = FakeAnchorLazyListState(firstOffset = 24, requireWithoutReadObservation = true)
+        assertFalse(
+            CommentComposeSubPageAnimBridge.preAlignDetailAnchorIfNeeded(
+                anchorAbi,
+                FakeCommentListPaneCoroutine923(555L, hasLocated, scrolledOffset, store, FakeDetailPageState(cards), null),
+                null,
+                WeakHashMap()
+            ) { true }
+        )
+        val inProgress = FakeAnchorLazyListState(scrolling = true, requireWithoutReadObservation = true)
+        assertFalse(
+            CommentComposeSubPageAnimBridge.preAlignDetailAnchorIfNeeded(
+                anchorAbi,
+                FakeCommentListPaneCoroutine923(555L, hasLocated, inProgress, store, FakeDetailPageState(cards), null),
+                null,
+                WeakHashMap()
+            ) { true }
+        )
+    }
+
+    @Test
+    fun `B5 anchor pre-align strictly isolates LIST deep-links, DIALOG conversations, and null-anchor reply opens`() {
+        FakeSnapshotWithReadGuard.reset()
+        val dummyView = allocateStub(FakePressView::class.java)
+        val anchorAbi = requireNotNull(
+            CommentComposeSubPageAnimBridge.resolveAbi(
+                loader = javaClass.classLoader!!,
+                names = fakeAnchorAbiNames(),
+                candidateOwners = listOf(FakeContainer923::class.java.name),
+                viewReader = { dummyView },
+                candidateAnchorCoroutines = listOf(FakeCommentListPaneCoroutine923::class.java.name)
+            )?.anchorPreAlignAbi
+        )
+        val cards = listOf(
+            FakeDecoratedCard(FakeCardModelImpl(FakeCardType.ROOT, 100L)),
+            FakeDecoratedCard(FakeCardModelImpl(FakeCardType.SUB_REPLY, 555L))
+        )
+        val hasLocated = FakeBooleanMutableState(false, requireWithoutReadObservation = true)
+        val listState = FakeAnchorLazyListState(requireWithoutReadObservation = true)
+
+        // 1. PageType.LIST（主评论页深链/通知）-> 前置短路不进 withoutReadObservation。
+        val listCoro = FakeCommentListPaneCoroutine923(555L, hasLocated, listState, FakePageStore(FakePageInfo(FakePageType.LIST)), FakeDetailPageState(cards), null)
+        assertFalse(CommentComposeSubPageAnimBridge.preAlignDetailAnchorIfNeeded(anchorAbi, listCoro, null, WeakHashMap()) { true })
+
+        // 2. PageType.DIALOG（查看对话）-> 前置短路。
+        val dialogCoro = FakeCommentListPaneCoroutine923(555L, hasLocated, listState, FakePageStore(FakePageInfo(FakePageType.DIALOG)), FakeDetailPageState(cards), null)
+        assertFalse(CommentComposeSubPageAnimBridge.preAlignDetailAnchorIfNeeded(anchorAbi, dialogCoro, null, WeakHashMap()) { true })
+
+        // 3. 普通「查看共 N 条回复」（anchor == null）-> 前置短路。
+        val nullAnchorCoro = FakeCommentListPaneCoroutine923(null, hasLocated, listState, FakePageStore(FakePageInfo(FakePageType.DETAIL)), FakeDetailPageState(cards), null)
+        assertFalse(CommentComposeSubPageAnimBridge.preAlignDetailAnchorIfNeeded(anchorAbi, nullAnchorCoro, null, WeakHashMap()) { true })
+
+        assertEquals("非目标场景须全部 O(1) 前置短路，零 withoutReadObservation 调用", 0, FakeSnapshotWithReadGuard.withoutReadCount)
+        assertTrue(listState.requestedScrolls.isEmpty())
+    }
+
+    @Test
+    fun `B6 anchor pre-align resolves across 923 924 and future drifted coroutine names, fails closed on ambiguity, and degrades gracefully`() {
+        val dummyView = allocateStub(FakePressView::class.java)
+        val loader = javaClass.classLoader!!
+
+        // 1. 9.11-9.23 ($5$1)、9.24 ($6$1)、未来版 ($11$1) 均按结构唯一解析成功。
+        for (coroClass in listOf(
+            FakeCommentListPaneCoroutine923::class.java,
+            FakeCommentListPaneCoroutine924::class.java,
+            FakeCommentListPaneCoroutineFuture::class.java
+        )) {
+            val resolved = CommentComposeSubPageAnimBridge.resolveAbi(
+                loader = loader,
+                names = fakeAnchorAbiNames(),
+                candidateOwners = listOf(FakeContainer923::class.java.name),
+                viewReader = { dummyView },
+                candidateAnchorCoroutines = listOf("non.existent.Candidate", coroClass.name)
+            )
+            assertNotNull(resolved)
+            assertTrue("应唯一解析 ${coroClass.simpleName}", resolved!!.hasAnchorPreAlignAbi())
+        }
+
+        // 2. 双候选歧义 -> fail-closed 降级，不影响主抽屉动画 ABI。
+        val ambiguous = CommentComposeSubPageAnimBridge.resolveAbi(
+            loader = loader,
+            names = fakeAnchorAbiNames(),
+            candidateOwners = listOf(FakeContainer923::class.java.name),
+            viewReader = { dummyView },
+            candidateAnchorCoroutines = listOf(
+                FakeCommentListPaneCoroutine923::class.java.name,
+                FakeCommentListPaneCoroutine924::class.java.name
+            )
+        )
+        assertNotNull("锚点歧义不得破坏主抽屉 ABI", ambiguous)
+        assertFalse("多候选歧义必须 fail-closed", ambiguous!!.hasAnchorPreAlignAbi())
+
+        // 3. 缺少 requestScrollToItem -> 优雅降级。
+        val missingScroll = CommentComposeSubPageAnimBridge.resolveAbi(
+            loader = loader,
+            names = fakeAnchorAbiNames(lazyListStateClass = FakeLazyListStateMissingRequestScroll::class.java),
+            candidateOwners = listOf(FakeContainer923::class.java.name),
+            viewReader = { dummyView },
+            candidateAnchorCoroutines = listOf(FakeCommentListPaneCoroutineMissingRequest::class.java.name)
+        )
+        assertNotNull(missingScroll)
+        assertFalse(missingScroll!!.hasAnchorPreAlignAbi())
+
+        // 4. 缺少 Snapshot.withoutReadObservation -> 优雅降级。
+        val missingSnapshot = CommentComposeSubPageAnimBridge.resolveAbi(
+            loader = loader,
+            names = fakeAnchorAbiNames(
+                snapshotClass = FakeSnapshotMissingWithoutRead::class.java,
+                snapshotCompanion = FakeSnapshotMissingWithoutRead.Companion::class.java
+            ),
+            candidateOwners = listOf(FakeContainer923::class.java.name),
+            viewReader = { dummyView },
+            candidateAnchorCoroutines = listOf(FakeCommentListPaneCoroutine923::class.java.name)
+        )
+        assertNotNull(missingSnapshot)
+        assertFalse(missingSnapshot!!.hasAnchorPreAlignAbi())
+    }
+
+    @Test
+    fun `B7 anchor pre-align still eliminates index-zero flash when ANIMATOR_DURATION_SCALE is zero and supports nested withoutReadObservation`() {
+        FakeSnapshotWithReadGuard.reset()
+        val anchorView = allocateStub(FakePressView::class.java)
+        val abi = requireNotNull(
+            CommentComposeSubPageAnimBridge.resolveAbi(
+                loader = javaClass.classLoader!!,
+                names = fakeAnchorAbiNames(),
+                candidateOwners = listOf(FakeContainer923::class.java.name),
+                viewReader = { anchorView },
+                candidateAnchorCoroutines = listOf(FakeCommentListPaneCoroutine923::class.java.name)
+            )
+        )
+        val anchorAbi = requireNotNull(abi.anchorPreAlignAbi)
+        val sessionsMap = WeakHashMap<Any, CommentComposeSubPageAnimBridge.DrawerSession>()
+        val activeList = mutableListOf<WeakReference<CommentComposeSubPageAnimBridge.DrawerSession>>()
+        val driver = FakeMotionDriver()
+        val offsetState = FakeRuntime.FloatStateImpl(0f)
+        val drawer = FakeDismissState923(null, offsetState, FakeRuntime.IntStateImpl(1400), FakeRuntime.ObjectStateImpl(null))
+
+        // 1. 系统动画关闭（scale = 0）：抽屉直接 0f 让权，同时 B2-Pre 仍消除 index=0 闪现。
+        assertFalse(
+            CommentComposeSubPageAnimBridge.prepareEnterAnimation(
+                abi, drawer, FakeComposer(), sessionsMap, null, activeList,
+                { false }, { 1400f }, driver, { true }, { true }
+            )
+        )
+        assertEquals(0f, offsetState.getFloatValue(), 0.001f)
+
+        val cards = listOf(
+            FakeDecoratedCard(FakeCardModelImpl(FakeCardType.ROOT, 100L)),
+            FakeDecoratedCard(FakeCardModelImpl(FakeCardType.HEADER, -100L)),
+            FakeDecoratedCard(FakeCardModelImpl(FakeCardType.SUB_REPLY, 555L))
+        )
+        val listState = FakeAnchorLazyListState(requireWithoutReadObservation = true)
+        val coro = FakeCommentListPaneCoroutine923(
+            555L,
+            FakeBooleanMutableState(false, true),
+            listState,
+            FakePageStore(FakePageInfo(FakePageType.DETAIL)),
+            FakeDetailPageState(cards),
+            null
+        )
+
+        // 2. 嵌套 withoutReadObservation 重入保护：外层套内层调用，退出后外层仍保持活跃且最终深度归零。
+        var innerSucceeded = false
+        FakeSnapshotWithReadGuard.withoutReadObservation(object : FakeFunction0 {
+            override fun invoke(): Any {
+                innerSucceeded = CommentComposeSubPageAnimBridge.preAlignDetailAnchorIfNeeded(
+                    abi = anchorAbi,
+                    coroutineInstance = coro,
+                    continuationArg = null,
+                    preAlignedMap = WeakHashMap(),
+                    mainThreadCheck = { true }
+                )
+                assertTrue("内层退出后外层 withoutReadObservation 必须保持生效", FakeSnapshotWithReadGuard.inWithoutRead)
+                return FakeKotlinUnit.INSTANCE
+            }
+        })
+        assertTrue(innerSucceeded)
+        assertEquals(listOf(2 to 0), listState.requestedScrolls)
+        assertEquals(2, FakeSnapshotWithReadGuard.maxDepth)
+        assertFalse(FakeSnapshotWithReadGuard.inWithoutRead)
+        assertEquals(0, FakeSnapshotWithReadGuard.currentDepth)
+    }
+
+    // ---- #28 审查项专项回归测试（#28-1 / #28-2 / #28-4 / #28-5） --------------
+
+    class FakeMutableTargetDismissState(
+        @JvmField val c: FakeSwipeReporter?,
+        @JvmField val d: FakeRuntime.FakeMutableFloatState,
+        @JvmField val e: FakeRuntime.FakeMutableIntState,
+        @JvmField var f: FakeRuntime.FakeMutableState?
+    )
+
+    class FakeAnchorCoroutineMutableTarget(
+        @JvmField val dismissState: FakeMutableTargetDismissState,
+        @JvmField val target: FakeReleaseTarget923
+    )
+
+    object FakeContainerMutableTarget {
+        @JvmStatic
+        @Suppress("UNUSED_PARAMETER")
+        fun a(
+            onDismiss: FakeFunction0,
+            bgColor: Long,
+            dismissState: FakeMutableTargetDismissState,
+            modifier: FakeModifier,
+            content: FakeFunction3,
+            composer: FakeComposer,
+            changed: Int
+        ) = Unit
+    }
+
+    private class ThrowingFrameScheduler(
+        private val failOnPostCall: Int
+    ) : CommentComposeSubPageAnimBridge.FrameScheduler {
+        var now: Long = 100_000_000L
+        var postCalls: Int = 0
+        private var pending: ((Long) -> Unit)? = null
+
+        override fun postFrame(callback: (Long) -> Unit): () -> Unit {
+            postCalls++
+            if (postCalls == failOnPostCall) {
+                error("simulated choreographer failure at call #$postCalls")
+            }
+            pending = callback
+            return {
+                if (pending === callback) pending = null
+            }
+        }
+
+        override fun nowNanos(): Long = now
+
+        fun step(deltaNanos: Long) {
+            now += deltaNanos
+            val cb = pending ?: return
+            pending = null
+            cb(now)
+        }
+    }
+
+    @Test
+    fun `regression 28_1 runSpringMotionLoop fails open to logical target when postFrame throws on V0 or mid-flight`() {
+        // 1. V_0 首次排帧直接抛异常 -> 立刻落位 0f 并调用 onEnd(true)，绝不冻结在屏外。
+        val v0Offsets = mutableListOf<Float>()
+        var v0Ended: Boolean? = null
+        CommentComposeSubPageAnimBridge.runSpringMotionLoop(
+            fromOffset = 1400f,
+            toOffset = 0f,
+            isEnter = true,
+            initialVelocityPxPerSec = 0f,
+            durationScale = 1.0f,
+            refreshRateHz = 60f,
+            frameScheduler = ThrowingFrameScheduler(failOnPostCall = 1),
+            onUpdate = { offset, _ ->
+                v0Offsets += offset
+                true
+            },
+            onEnd = { v0Ended = it }
+        )
+        assertEquals(listOf(0f), v0Offsets)
+        assertEquals(true, v0Ended)
+
+        // 2. V_1 中途排下一帧抛异常 -> 立刻降级落位 0f 并调用 onEnd(true)，绝不卡死半空。
+        val midScheduler = ThrowingFrameScheduler(failOnPostCall = 2)
+        val midOffsets = mutableListOf<Float>()
+        var midEnded: Boolean? = null
+        CommentComposeSubPageAnimBridge.runSpringMotionLoop(
+            fromOffset = 1400f,
+            toOffset = 0f,
+            isEnter = true,
+            initialVelocityPxPerSec = 0f,
+            durationScale = 1.0f,
+            refreshRateHz = 60f,
+            frameScheduler = midScheduler,
+            onUpdate = { offset, _ ->
+                midOffsets += offset
+                true
+            },
+            onEnd = { midEnded = it }
+        )
+        assertTrue("V_0 应正常步进中段位移", midOffsets.single() > 0f)
+        assertNull(midEnded)
+        midScheduler.step(16_666_667L)
+        assertEquals("V_1 postFrame 失败后必须立即落位 0f", 0f, midOffsets.last(), 0.001f)
+        assertEquals(true, midEnded)
+    }
+
+    @Test
+    fun `regression 28_2 startEnterMotion resets offset to zero when targetState becomes null at entry or during onUpdate`() {
+        val anchorView = allocateStub(FakePressView::class.java)
+        val geometry = TestViewportGeometry(displayHeightPx = 2400).apply {
+            laidOutByView[anchorView] = true
+            screenTopByView[anchorView] = 960
+        }
+        val abi = requireNotNull(
+            CommentComposeSubPageAnimBridge.resolveAbi(
+                loader = javaClass.classLoader!!,
+                names = fakeAbiNames(FakeAnchorCoroutineMutableTarget::class.java),
+                candidateOwners = listOf(FakeContainerMutableTarget::class.java.name),
+                viewReader = { anchorView }
+            )
+        )
+        val sessionsMap = WeakHashMap<Any, CommentComposeSubPageAnimBridge.DrawerSession>()
+        val activeList = mutableListOf<WeakReference<CommentComposeSubPageAnimBridge.DrawerSession>>()
+        val driver = FakeMotionDriver()
+
+        // 1. startEnterMotion 首入口遇到 targetState == null -> 走 abortPendingEnter 写回 0f。
+        val entryOffset = FakeRuntime.FloatStateImpl(0f)
+        val entryDrawer = FakeMutableTargetDismissState(
+            null, entryOffset, FakeRuntime.IntStateImpl(1400), FakeRuntime.ObjectStateImpl(null)
+        )
+        assertTrue(
+            CommentComposeSubPageAnimBridge.prepareEnterAnimation(
+                abi, entryDrawer, FakeComposer(), sessionsMap, null, activeList,
+                { true }, { 1400f }, driver, { true }, { true }, geometry, { true }
+            )
+        )
+        assertEquals(2400f, entryOffset.getFloatValue(), 0.001f)
+        entryDrawer.f = null
+        driver.pendingMeasures.last().triggerReadyWithMeasured()
+        assertEquals("入口 targetState == null 必须归零防隐身", 0f, entryOffset.getFloatValue(), 0.001f)
+        assertTrue(
+            "入口 targetState == null 不得滞留 PENDING_ENTER/ENTERING",
+            sessionsMap[entryDrawer]?.phase == CommentComposeSubPageAnimBridge.SessionPhase.DISMISSED ||
+                sessionsMap[entryDrawer]?.phase == CommentComposeSubPageAnimBridge.SessionPhase.OPEN
+        )
+        assertTrue(driver.animations.isEmpty())
+
+        // 2. ENTERING onUpdate 中途遇到 liveTargetState == null -> 写回 0f、释放 sync、转 OPEN 并中止。
+        val midOffset = FakeRuntime.FloatStateImpl(0f)
+        val midDrawer = FakeMutableTargetDismissState(
+            null, midOffset, FakeRuntime.IntStateImpl(1400), FakeRuntime.ObjectStateImpl(null)
+        )
+        assertTrue(
+            CommentComposeSubPageAnimBridge.prepareEnterAnimation(
+                abi, midDrawer, FakeComposer(), sessionsMap, null, activeList,
+                { true }, { 1400f }, driver, { true }, { true }, geometry, { true }
+            )
+        )
+        driver.pendingMeasures.last().triggerReadyWithMeasured()
+        val anim = driver.animations.last()
+        val sync = driver.enterSyncs.last()
+        assertTrue(anim.step(900f, -1500f))
+        assertEquals(900f, midOffset.getFloatValue(), 0.001f)
+        midDrawer.f = null
+        assertFalse(anim.step(800f, -1400f))
+        assertEquals("onUpdate targetState == null 必须写回 0f", 0f, midOffset.getFloatValue(), 0.001f)
+        assertTrue(sync.disposed)
+        assertEquals(CommentComposeSubPageAnimBridge.SessionPhase.OPEN, sessionsMap[midDrawer]?.phase)
+    }
+
+    @Test
+    fun `regression 28_4 resolveOverlayHostTopPx does not fall back to stale ComposeView when startIndex wrapper is unlaid out`() {
+        val anchorView = allocateStub(FakePressView::class.java)
+        val composeView = allocateStub(FakePressView::class.java)
+        val normalParent = allocateStub(FakePressView::class.java)
+        val viewPager = allocateStub(FakePressView::class.java)
+        val overlayLcaContainer = allocateStub(FakePressView::class.java)
+        val tss2Wrapper = allocateStub(FakePressView::class.java)
+        val contentRoot = allocateStub(FakePressView::class.java)
+        val decorView = allocateStub(FakePressView::class.java)
+
+        val abi = requireNotNull(
+            CommentComposeSubPageAnimBridge.resolveAbi(
+                loader = javaClass.classLoader!!,
+                names = fakeFullViewportAbiNames(FakeAnchorCoroutine923::class.java),
+                candidateOwners = listOf(FakeContainer923::class.java.name),
+                viewReader = { anchorView }
+            )
+        )
+        val geometry = TestViewportGeometry(displayHeightPx = 2400).apply {
+            windowRoots += setOf(contentRoot, decorView)
+            ancestorsByView[anchorView] = listOf(composeView, normalParent, viewPager, overlayLcaContainer, contentRoot, decorView)
+            listOf(anchorView, composeView, normalParent, viewPager, overlayLcaContainer, contentRoot, decorView).forEach {
+                laidOutByView[it] = true
+            }
+            screenTopByView[anchorView] = 942
+            screenTopByView[composeView] = 942
+            screenTopByView[normalParent] = 942
+            screenTopByView[viewPager] = 942
+            screenTopByView[overlayLcaContainer] = 810
+            screenTopByView[contentRoot] = 0
+            screenTopByView[decorView] = 0
+        }
+        val tracker = CommentComposeSubPageAnimBridge.ViewportCompensationTracker(FakeRuntime.IntStateImpl(0))
+        CommentComposeSubPageAnimBridge.onViewportLayoutChanged(abi, tracker, anchorView, geometry)
+        val baselineSize = tracker.normalAncestors.size
+        CommentComposeSubPageAnimBridge.onViewportDetached(tracker, anchorView, geometry)
+
+        // 重挂载瞬间：composeView[0] 仍保留旧宽高（laidOut=true），anchorView 也暂报告 0，
+        // 但分叉点 tss2Wrapper[startIndex=1] 与 overlayLcaContainer 尚未 layout（laidOut=false）。
+        // 严禁误把 composeView[0] 当作已 layout 而读取 anchorView 假坐标 0 产生 840px 过补！
+        geometry.ancestorsByView[anchorView] = listOf(composeView, tss2Wrapper, overlayLcaContainer, contentRoot, decorView)
+        geometry.laidOutByView[anchorView] = true
+        geometry.laidOutByView[composeView] = true
+        geometry.laidOutByView[tss2Wrapper] = false
+        geometry.laidOutByView[overlayLcaContainer] = false
+        geometry.screenTopByView[anchorView] = 0
+
+        CommentComposeSubPageAnimBridge.onViewportAttached(abi, tracker, anchorView, geometry)
+        assertEquals("startIndex 未 layout 时不得回退读假坐标 0 导致过补", 0, tracker.lastWrittenCompPx)
+        assertFalse(tracker.reparented)
+        assertEquals("未 layout 分叉期不得污染 normalAncestors", baselineSize, tracker.normalAncestors.size)
+
+        // 真实 layout 完成后由 onViewportLayoutChanged 精准补齐 132px。
+        geometry.laidOutByView[tss2Wrapper] = true
+        geometry.laidOutByView[overlayLcaContainer] = true
+        geometry.screenTopByView[anchorView] = 810
+        CommentComposeSubPageAnimBridge.onViewportLayoutChanged(abi, tracker, anchorView, geometry)
+        assertTrue(tracker.reparented)
+        assertEquals(132, tracker.lastWrittenCompPx)
+    }
+
+    @Test
+    fun `regression 28_5 anchor pre-align rejects non-positive synthetic ids and detached enter onEnd marks DISMISSED`() {
+        FakeSnapshotWithReadGuard.reset()
+        val anchorView = allocateStub(FakePressView::class.java)
+        val geometry = TestViewportGeometry(displayHeightPx = 2400).apply {
+            laidOutByView[anchorView] = true
+            screenTopByView[anchorView] = 960
+        }
+        val abi = requireNotNull(
+            CommentComposeSubPageAnimBridge.resolveAbi(
+                loader = javaClass.classLoader!!,
+                names = fakeAnchorAbiNames(),
+                candidateOwners = listOf(FakeContainer923::class.java.name),
+                viewReader = { anchorView },
+                candidateAnchorCoroutines = listOf(FakeCommentListPaneCoroutine923::class.java.name)
+            )
+        )
+        val anchorAbi = requireNotNull(abi.anchorPreAlignAbi)
+        val store = FakePageStore(FakePageInfo(FakePageType.DETAIL))
+        val cards = listOf(
+            FakeDecoratedCard(FakeCardModelImpl(FakeCardType.ROOT, 100L)),
+            // 合成排序头 ID 为负值 -100L，以及极端 0L 占位卡。
+            FakeDecoratedCard(FakeCardModelImpl(FakeCardType.HEADER, -100L)),
+            FakeDecoratedCard(FakeCardModelImpl(FakeCardType.SUB_REPLY, 0L))
+        )
+        val listState = FakeAnchorLazyListState(requireWithoutReadObservation = true)
+        val hasLocated = FakeBooleanMutableState(false, requireWithoutReadObservation = true)
+
+        assertFalse(
+            "anchorId == 0L 必须前置拦截",
+            CommentComposeSubPageAnimBridge.preAlignDetailAnchorIfNeeded(
+                anchorAbi,
+                FakeCommentListPaneCoroutine923(0L, hasLocated, listState, store, FakeDetailPageState(cards), null),
+                null,
+                WeakHashMap()
+            ) { true }
+        )
+        assertFalse(
+            "负值合成头 ID (-100L) 必须前置拦截",
+            CommentComposeSubPageAnimBridge.preAlignDetailAnchorIfNeeded(
+                anchorAbi,
+                FakeCommentListPaneCoroutine923(-100L, hasLocated, listState, store, FakeDetailPageState(cards), null),
+                null,
+                WeakHashMap()
+            ) { true }
+        )
+        assertEquals(0, FakeSnapshotWithReadGuard.withoutReadCount)
+        assertTrue(listState.requestedScrolls.isEmpty())
+
+        // onEnd 撞上已离窗（!interactive && !attached）：必须归入 DISMISSED 并从 activeList 摘除。
+        val sessionsMap = WeakHashMap<Any, CommentComposeSubPageAnimBridge.DrawerSession>()
+        val activeList = mutableListOf<WeakReference<CommentComposeSubPageAnimBridge.DrawerSession>>()
+        val driver = FakeMotionDriver()
+        val drawer = FakeDismissState923(
+            null,
+            FakeRuntime.FloatStateImpl(0f),
+            FakeRuntime.IntStateImpl(1400),
+            FakeRuntime.ObjectStateImpl(null)
+        )
+        var attached = true
+        var interactive = true
+        CommentComposeSubPageAnimBridge.prepareEnterAnimation(
+            abi, drawer, FakeComposer(), sessionsMap, null, activeList,
+            { true }, { 1400f }, driver, { interactive }, { true }, geometry, { attached }
+        )
+        driver.pendingMeasures.last().triggerReadyWithMeasured()
+        val anim = driver.animations.last()
+        attached = false
+        interactive = false
+        anim.onEnd(true)
+        assertEquals(CommentComposeSubPageAnimBridge.SessionPhase.DISMISSED, sessionsMap[drawer]?.phase)
+        assertTrue("离窗收尾后不得在 activeList 留存僵尸会话", activeList.none { it.get() === sessionsMap[drawer] })
     }
 }

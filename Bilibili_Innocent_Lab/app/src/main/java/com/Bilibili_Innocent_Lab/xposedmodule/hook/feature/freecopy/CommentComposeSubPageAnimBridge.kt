@@ -77,6 +77,15 @@ internal object CommentComposeSubPageAnimBridge {
         "$SECTION_UI_PACKAGE.CommentSectionPagerKt\$CommentSectionPager\$4\$1"
     private const val WINDOW_INSETS_CLASS = "androidx.compose.foundation.layout.WindowInsets"
     private const val SNAPSHOT_INT_STATE_KT_CLASS = "androidx.compose.runtime.SnapshotIntStateKt"
+    private const val COMMENT_LIST_PANE_COROUTINE_PREFIX =
+        "$PAGE_UI_PACKAGE.CommentListPaneKt\$CommentListPane\$"
+    private const val COMMENT_LIST_PANE_COROUTINE_MAX_INDEX = 16
+    private const val DECORATED_CARD_CLASS = "kntr.common.comment.card.model.DecoratedCard"
+    private const val CARD_TYPE_CLASS = "kntr.common.comment.card.model.CardType"
+    private const val PAGE_TYPE_CLASS = "kntr.common.comment.common.model.PageType"
+    private const val PAGE_TYPE_DETAIL = "DETAIL"
+    private const val LAZY_LIST_STATE_CLASS = "androidx.compose.foundation.lazy.LazyListState"
+    private const val CONTINUATION_CLASS = "kotlin.coroutines.Continuation"
     private const val FALLBACK_HEIGHT_FRACTION = 0.65f
     private const val GESTURE_TAKEOVER_SLOP_PX = 2f
     private const val OFF_SCREEN_TOLERANCE_PX = 2f
@@ -85,8 +94,10 @@ internal object CommentComposeSubPageAnimBridge {
     private const val MAX_ANCESTOR_DEPTH = 32
     private const val MAX_VIEWPORT_COMP_HEIGHT_FRACTION = 0.35f
     private const val MAX_VIEWPORT_COMP_FALLBACK_PX = 600
-    private const val MIN_FIRST_FRAME_STEP_NANOS = 4_000_000L
-    private const val MAX_FIRST_FRAME_STEP_NANOS = 33_000_000L
+    private const val MAX_RETARGET_DELTA_HEIGHT_FRACTION = 0.45f
+    private const val MIN_REFRESH_RATE_HZ = 30f
+    private const val MAX_REFRESH_RATE_HZ = 240f
+    private const val DEFAULT_REFRESH_RATE_HZ = 60f
     private const val MIN_ANIMATOR_SCALE = 0.05f
     private const val MAX_ANIMATOR_SCALE = 10f
 
@@ -105,6 +116,10 @@ internal object CommentComposeSubPageAnimBridge {
     internal const val MIN_EXIT_OVERSHOOT_PX = 36f
     internal const val ENTER_INITIAL_STEP_SECONDS = 0.012f
     internal const val EXIT_INITIAL_STEP_SECONDS = 0.010f
+    internal const val MIN_FRAME_STEP_SEC = 0.001f
+    internal const val MAX_FRAME_STEP_SEC = 0.034f
+    internal const val MIN_WALL_SAFETY_CAP_MS = 1500L
+    internal const val WALL_SAFETY_CAP_MULTIPLIER = 2.5f
     internal const val SETTLE_POSITION_EPSILON_PX = 0.5f
     internal const val SETTLE_VELOCITY_EPSILON_PX_PER_SEC = 40f
     internal const val MAX_ENTER_DURATION_MS = 520L
@@ -135,6 +150,7 @@ internal object CommentComposeSubPageAnimBridge {
     internal const val SECTION_CLOSE_HOOK_ID = "comment.compose.subpage.section_close_anim"
     internal const val COMMENT_PAGE_VIEWPORT_HOOK_ID = "comment.compose.subpage.viewport_comp"
     internal const val COMMENT_PAGER_VIEWPORT_HOOK_ID = "comment.compose.subpage.pager_viewport_comp"
+    internal const val ANCHOR_PRE_ALIGN_HOOK_ID = "comment.compose.subpage.anchor_pre_align"
     internal const val ANCHOR_COROUTINE =
         "$PAGE_UI_PACKAGE.SubPageSwipeDismissContainerKt\$SubPageSwipeDismissContainer\$3\$1\$1"
 
@@ -158,7 +174,38 @@ internal object CommentComposeSubPageAnimBridge {
         val commentPageKt: String = COMMENT_PAGE_KT_CLASS,
         val commentSectionPagerAnchor: String = COMMENT_SECTION_PAGER_ANCHOR,
         val windowInsets: String = WINDOW_INSETS_CLASS,
-        val snapshotIntStateKt: String = SNAPSHOT_INT_STATE_KT_CLASS
+        val snapshotIntStateKt: String = SNAPSHOT_INT_STATE_KT_CLASS,
+        val commentListPaneCoroutinePrefix: String = COMMENT_LIST_PANE_COROUTINE_PREFIX,
+        val decoratedCardClass: String = DECORATED_CARD_CLASS,
+        val cardTypeClass: String = CARD_TYPE_CLASS,
+        val pageTypeClass: String = PAGE_TYPE_CLASS,
+        val lazyListStateClass: String = LAZY_LIST_STATE_CLASS,
+        val continuationClass: String = CONTINUATION_CLASS
+    )
+
+    internal class AnchorPreAlignAbi(
+        val coroutineConstructor: Constructor<*>,
+        val continuationArgIndex: Int,
+        val anchorCardIdField: Field,
+        val hasLocatedAnchorDelegateField: Field,
+        val listStateField: Field,
+        val storeField: Field,
+        val pageStateField: Field,
+        val pageInfoField: Field,
+        val pageTypeField: Field,
+        val detailPageTypeEnum: Any,
+        val pageStateCardsMethod: Method,
+        val decoratedCardClass: Class<*>,
+        val cardModelField: Field,
+        val cardModelIdMethod: Method,
+        val requestScrollToItemMethod: Method,
+        val getFirstVisibleItemIndexMethod: Method,
+        val getFirstVisibleItemScrollOffsetMethod: Method,
+        val isScrollInProgressMethod: Method,
+        val getStateValueMethod: Method,
+        val snapshotCompanion: Any,
+        val withoutReadObservationMethod: Method,
+        val withoutReadProxy: Any
     )
 
     internal class ResolvedAbi(
@@ -200,7 +247,8 @@ internal object CommentComposeSubPageAnimBridge {
         val windowInsetsGetRight: Method? = null,
         val windowInsetsGetBottom: Method? = null,
         val mutableIntStateOfMethod: Method? = null,
-        val setIntValue: Method? = null
+        val setIntValue: Method? = null,
+        val anchorPreAlignAbi: AnchorPreAlignAbi? = null
     ) {
         fun hasViewportCompensationAbi(): Boolean =
             windowInsetsClass != null &&
@@ -211,6 +259,8 @@ internal object CommentComposeSubPageAnimBridge {
                 mutableIntStateOfMethod != null &&
                 getIntValue != null &&
                 setIntValue != null
+
+        fun hasAnchorPreAlignAbi(): Boolean = anchorPreAlignAbi != null
     }
 
     internal enum class SessionPhase {
@@ -235,19 +285,97 @@ internal object CommentComposeSubPageAnimBridge {
         val initialVelocityPxPerSec: Float,
         val maxDurationSec: Float
     ) {
-        private val spring = LumenSpring(
+        private val stiffness: Float = if (isEnter) ENTER_SPRING_STIFFNESS else EXIT_SPRING_STIFFNESS
+        private var spring = LumenSpring(
             start = fromOffset,
             target = springTargetOffset,
             velocity = initialVelocityPxPerSec,
-            stiffness = if (isEnter) ENTER_SPRING_STIFFNESS else EXIT_SPRING_STIFFNESS,
+            stiffness = stiffness,
             dampingRatio = SHEET_SPRING_DAMPING_RATIO
         )
+        private var segmentElapsedSec: Float = 0f
+        private var totalSpringElapsedSec: Float = 0f
+        private var settledImmediately: Boolean = false
+
+        internal val totalElapsedSeconds: Float
+            get() = totalSpringElapsedSec
+
+        internal val segmentElapsedSeconds: Float
+            get() = segmentElapsedSec
 
         fun sample(elapsedSec: Float): SpringSample {
+            if (settledImmediately) {
+                return SpringSample(
+                    offsetPx = logicalTargetOffset,
+                    velocityPxPerSec = 0f,
+                    settled = true
+                )
+            }
             val t = if (elapsedSec.isFinite()) elapsedSec.coerceAtLeast(0f) else maxDurationSec
-            val rawPos = spring.value(t)
-            val rawVel = spring.velocity(t)
-            if (!rawPos.isFinite() || !rawVel.isFinite() || t >= maxDurationSec) {
+            return evaluateAt(segmentSec = t, totalSec = t)
+        }
+
+        fun advance(dtSpringSec: Float): SpringSample {
+            if (settledImmediately) {
+                return SpringSample(
+                    offsetPx = logicalTargetOffset,
+                    velocityPxPerSec = 0f,
+                    settled = true
+                )
+            }
+            val safeDt = if (dtSpringSec.isFinite() && dtSpringSec > 0f) dtSpringSec else 0f
+            segmentElapsedSec += safeDt
+            totalSpringElapsedSec += safeDt
+            val sample = evaluateAt(segmentSec = segmentElapsedSec, totalSec = totalSpringElapsedSec)
+            if (sample.settled) {
+                settledImmediately = true
+            }
+            return sample
+        }
+
+        /**
+         * 屏幕空间 C0 位置 + C1 速度连续解析重定向：仅重置局部段时长 [segmentElapsedSec]，
+         * 保留单调累计总时长 [totalSpringElapsedSec] 受全局截止上限约束；
+         * 当容器下移把位移钳至 0 且继续上冲时立即落定，避免负半轴钳平空转。
+         */
+        fun retarget(newOffsetPx: Float, newVelocityPxPerSec: Float): SpringSample {
+            if (settledImmediately || totalSpringElapsedSec >= maxDurationSec) {
+                settledImmediately = true
+                return SpringSample(
+                    offsetPx = logicalTargetOffset,
+                    velocityPxPerSec = 0f,
+                    settled = true
+                )
+            }
+            val safeOffset = if (newOffsetPx.isFinite()) newOffsetPx.coerceAtLeast(0f) else logicalTargetOffset
+            val safeVel = if (newVelocityPxPerSec.isFinite()) newVelocityPxPerSec else 0f
+            if (isEnter && safeOffset <= SETTLE_POSITION_EPSILON_PX && safeVel <= 0f) {
+                settledImmediately = true
+                return SpringSample(
+                    offsetPx = logicalTargetOffset,
+                    velocityPxPerSec = 0f,
+                    settled = true
+                )
+            }
+            spring = LumenSpring(
+                start = safeOffset,
+                target = springTargetOffset,
+                velocity = safeVel,
+                stiffness = stiffness,
+                dampingRatio = SHEET_SPRING_DAMPING_RATIO
+            )
+            segmentElapsedSec = 0f
+            return SpringSample(
+                offsetPx = safeOffset,
+                velocityPxPerSec = safeVel,
+                settled = false
+            )
+        }
+
+        private fun evaluateAt(segmentSec: Float, totalSec: Float): SpringSample {
+            val rawPos = spring.value(segmentSec)
+            val rawVel = spring.velocity(segmentSec)
+            if (!rawPos.isFinite() || !rawVel.isFinite() || totalSec >= maxDurationSec) {
                 return SpringSample(
                     offsetPx = logicalTargetOffset,
                     velocityPxPerSec = 0f,
@@ -255,8 +383,10 @@ internal object CommentComposeSubPageAnimBridge {
                 )
             }
             return if (isEnter) {
-                val settled = abs(rawPos - logicalTargetOffset) <= SETTLE_POSITION_EPSILON_PX &&
-                    abs(rawVel) <= SETTLE_VELOCITY_EPSILON_PX_PER_SEC
+                val crossedTop = rawPos <= 0f && rawVel <= 0f
+                val settled = crossedTop ||
+                    (abs(rawPos - logicalTargetOffset) <= SETTLE_POSITION_EPSILON_PX &&
+                        abs(rawVel) <= SETTLE_VELOCITY_EPSILON_PX_PER_SEC)
                 val pos = if (settled) logicalTargetOffset else rawPos.coerceAtLeast(0f)
                 SpringSample(pos, if (settled) 0f else rawVel, settled)
             } else {
@@ -272,6 +402,17 @@ internal object CommentComposeSubPageAnimBridge {
 
     internal interface MotionHandle {
         fun cancel()
+        fun retarget(newOffsetPx: Float, newVelocityPxPerSec: Float): SpringSample? = null
+    }
+
+    internal interface EnterSyncHandle {
+        fun requestDetachVerify()
+        fun dispose()
+    }
+
+    internal interface FrameScheduler {
+        fun postFrame(callback: (frameTimeNanos: Long) -> Unit): () -> Unit
+        fun nowNanos(): Long
     }
 
     internal interface DrawerMotionDriver {
@@ -295,6 +436,12 @@ internal object CommentComposeSubPageAnimBridge {
         ): MotionHandle
 
         fun observeDetach(anchorView: View, onDetach: () -> Unit): () -> Unit
+
+        fun observeEnterFrameSync(
+            anchorView: View,
+            onPreDraw: () -> Unit,
+            onConfirmedDetach: () -> Unit
+        ): EnterSyncHandle? = null
     }
 
     internal interface ViewportGeometryReader {
@@ -303,6 +450,7 @@ internal object CommentComposeSubPageAnimBridge {
         fun isLaidOutAttached(view: View): Boolean
         fun readPaddingTop(view: View): Int
         fun readDisplayHeightPx(view: View): Int
+        fun isWindowRoot(view: View): Boolean = false
     }
 
     internal class AncestorSnapshot(
@@ -356,7 +504,16 @@ internal object CommentComposeSubPageAnimBridge {
         var lastVelocityPxPerSec: Float = 0f
 
         @Volatile
+        var lastAnchorScreenTopY: Int = Int.MIN_VALUE
+
+        @Volatile
+        var lateReparentAbsorbed: Boolean = false
+
+        @Volatile
         var activeMotion: MotionHandle? = null
+
+        @Volatile
+        var enterSyncHandle: EnterSyncHandle? = null
 
         @Volatile
         var detachCleanup: (() -> Unit)? = null
@@ -374,6 +531,12 @@ internal object CommentComposeSubPageAnimBridge {
             val handle = activeMotion
             activeMotion = null
             runSafely { handle?.cancel() }
+        }
+
+        fun clearEnterSyncHandle() {
+            val handle = enterSyncHandle
+            enterSyncHandle = null
+            runSafely { handle?.dispose() }
         }
 
         fun clearDetachCleanup() {
@@ -396,9 +559,12 @@ internal object CommentComposeSubPageAnimBridge {
         Collections.synchronizedList(ArrayList())
     private val viewportTrackers: MutableMap<View, ViewportCompensationTracker> =
         Collections.synchronizedMap(WeakHashMap())
+    private val preAlignedAnchors: MutableMap<Any, Long> =
+        Collections.synchronizedMap(WeakHashMap())
     private val closeActionCache = ConcurrentHashMap<Class<*>, Int>()
     private val dismissLambdaKindCache = ConcurrentHashMap<Class<*>, Int>()
     private val bypassCloseIntercept = ThreadLocal<Boolean>()
+    private val withoutReadObservationBlock = ThreadLocal<(() -> Unit)?>()
 
     private val defaultMotionDriver: DrawerMotionDriver = AndroidDrawerMotionDriver
     private val defaultGeometryReader: ViewportGeometryReader = AndroidViewportGeometryReader
@@ -434,18 +600,22 @@ internal object CommentComposeSubPageAnimBridge {
     }
 
     internal fun clearRuntimeStateForTest() {
+        installed.set(false)
         synchronized(sessions) {
             sessions.values.forEach { session ->
                 session.cancelActiveMotion()
+                session.clearEnterSyncHandle()
                 session.clearDetachCleanup()
             }
             sessions.clear()
         }
         synchronized(activeSessions) { activeSessions.clear() }
         synchronized(viewportTrackers) { viewportTrackers.clear() }
+        synchronized(preAlignedAnchors) { preAlignedAnchors.clear() }
         closeActionCache.clear()
         dismissLambdaKindCache.clear()
         bypassCloseIntercept.remove()
+        withoutReadObservationBlock.remove()
     }
 
     private fun readAnimatorDurationScale(resolver: android.content.ContentResolver): Float =
@@ -477,7 +647,17 @@ internal object CommentComposeSubPageAnimBridge {
             installed.set(false)
             return FeatureInstallResult.Skipped("missing-subpage-abi")
         }
+        val result = install(environment = environment, abi = abi)
+        if (result !is FeatureInstallResult.Installed) {
+            installed.set(false)
+        }
+        return result
+    }
 
+    internal fun install(
+        environment: HookEnvironment,
+        abi: ResolvedAbi
+    ): FeatureInstallResult {
         var installedCount = 0
         var expectedCount = 1
 
@@ -511,7 +691,6 @@ internal object CommentComposeSubPageAnimBridge {
             }
             true
         }.onFailure {
-            installed.set(false)
             environment.logError(
                 "comment_compose_subpage_anim_register",
                 "[BIL] 二级回复抽屉进场动画桥注册失败"
@@ -717,6 +896,45 @@ internal object CommentComposeSubPageAnimBridge {
             if (pagerViewportInstalled) installedCount++
         }
 
+        val anchorPreAlignAbi = abi.anchorPreAlignAbi
+        if (anchorPreAlignAbi != null) {
+            expectedCount++
+            val anchorPreAlignInstalled = runCatching {
+                environment.registrar.constructor(
+                    ANCHOR_PRE_ALIGN_HOOK_ID,
+                    anchorPreAlignAbi.coroutineConstructor
+                ) {
+                    after {
+                        runCatching {
+                            val instance = thisObject ?: return@runCatching
+                            val continuationArg = argOrNull(anchorPreAlignAbi.continuationArgIndex)
+                            if (continuationArg != null) return@runCatching
+                            HostThreadGuard.run("comment.compose.subpage.anchor_pre_align") {
+                                preAlignDetailAnchorIfNeeded(
+                                    abi = anchorPreAlignAbi,
+                                    coroutineInstance = instance,
+                                    continuationArg = null,
+                                    preAlignedMap = preAlignedAnchors
+                                )
+                            }
+                        }.onFailure {
+                            environment.logError(
+                                "comment_compose_subpage_anchor_pre_align_runtime",
+                                "[BIL] 二级回复锚点首帧预对齐失败，已安全回退宿主默认定位"
+                            )
+                        }
+                    }
+                }
+                true
+            }.onFailure {
+                environment.logError(
+                    "comment_compose_subpage_anchor_pre_align_register",
+                    "[BIL] 二级回复锚点首帧预对齐桥注册失败"
+                )
+            }.getOrDefault(false)
+            if (anchorPreAlignInstalled) installedCount++
+        }
+
         return FeatureInstallResult.Installed(installedCount, complete = installedCount == expectedCount)
     }
 
@@ -725,7 +943,8 @@ internal object CommentComposeSubPageAnimBridge {
         names: AbiNames = AbiNames(),
         candidateOwners: List<String>? = null,
         candidatePagerOwners: List<String>? = null,
-        viewReader: (Any) -> View?
+        viewReader: (Any) -> View?,
+        candidateAnchorCoroutines: List<String>? = null
     ): ResolvedAbi? = runCatching {
         val anchorClass = KavaMemberLookup.classOrNull(loader, names.anchorCoroutine)
             ?: return@runCatching null
@@ -797,14 +1016,16 @@ internal object CommentComposeSubPageAnimBridge {
             dismissStateClass = dismissStateClass,
             names = names
         )
-        val hostFunction0Class = topBarMethod?.parameterTypes?.getOrNull(1)
+        val topBarFunction0Class = topBarMethod?.parameterTypes?.getOrNull(1)
             ?.takeIf { it.isInterface }
-        val hostFunction0Invoke = hostFunction0Class?.let { iface ->
+        val hostFunction0Class = topBarFunction0Class
+            ?: KavaMemberLookup.classOrNull(loader, names.function0)?.takeIf { it.isInterface }
+        val hostFunction0Invoke = topBarFunction0Class?.let { iface ->
             resolveHierarchyMethod(iface, "invoke")
         }
         val hostUnit = resolveHostUnit(loader, names.kotlinUnit)
         val sectionDispatchMethod = resolveSectionDispatchMethod(loader, names)
-        val snapshotApply = resolveSnapshotApplyNotifications(loader, names)
+        val snapshotCompanionAbi = resolveSnapshotCompanionAbi(loader, names)
         val commentPageMethod = resolveCommentPageMethod(loader, names)
         val commentSectionPagerMethod = resolveCommentSectionPagerMethod(
             loader = loader,
@@ -815,6 +1036,15 @@ internal object CommentComposeSubPageAnimBridge {
         val mutableIntStateOfMethod = mutableIntStateClass?.let { cls ->
             resolveMutableIntStateOf(loader, names, cls)
         }
+        val anchorPreAlignAbi = resolveAnchorPreAlignAbi(
+            loader = loader,
+            names = names,
+            snapshotCompanionAbi = snapshotCompanionAbi,
+            hostFunction0Class = hostFunction0Class,
+            hostUnit = hostUnit,
+            getStateValue = getStateValue,
+            explicitCandidates = candidateAnchorCoroutines
+        )
 
         ResolvedAbi(
             containerMethod = containerMethod,
@@ -834,12 +1064,12 @@ internal object CommentComposeSubPageAnimBridge {
             topBarMethod = topBarMethod,
             topBarOnDismissIndex = 1,
             topBarDismissStateIndex = 4,
-            hostFunction0Class = hostFunction0Class,
+            hostFunction0Class = topBarFunction0Class,
             hostFunction0Invoke = hostFunction0Invoke,
             hostUnit = hostUnit,
             sectionDispatchMethod = sectionDispatchMethod,
-            snapshotCompanion = snapshotApply?.first,
-            sendApplyNotifications = snapshotApply?.second,
+            snapshotCompanion = snapshotCompanionAbi?.companionInstance,
+            sendApplyNotifications = snapshotCompanionAbi?.sendApplyNotifications,
             commentPageMethod = commentPageMethod,
             commentSectionPagerMethod = commentSectionPagerMethod,
             windowInsetsClass = windowInsetsAbi?.insetsClass,
@@ -848,7 +1078,8 @@ internal object CommentComposeSubPageAnimBridge {
             windowInsetsGetRight = windowInsetsAbi?.getRight,
             windowInsetsGetBottom = windowInsetsAbi?.getBottom,
             mutableIntStateOfMethod = mutableIntStateOfMethod,
-            setIntValue = setIntValue
+            setIntValue = setIntValue,
+            anchorPreAlignAbi = anchorPreAlignAbi
         )
     }.getOrNull()
 
@@ -863,7 +1094,9 @@ internal object CommentComposeSubPageAnimBridge {
         startOffsetProvider: (View) -> Float? = ::resolveViewStartOffsetPx,
         motionDriver: DrawerMotionDriver = defaultMotionDriver,
         viewInteractiveCheck: (View) -> Boolean = ::isViewInteractive,
-        mainThreadCheck: () -> Boolean = ::isOnMainThread
+        mainThreadCheck: () -> Boolean = ::isOnMainThread,
+        geometry: ViewportGeometryReader = defaultGeometryReader,
+        viewAttachedCheck: (View) -> Boolean = ::isViewAttached
     ): Boolean {
         val existing = sessionsMap[dismissState]
         if (existing != null) {
@@ -885,7 +1118,9 @@ internal object CommentComposeSubPageAnimBridge {
             startOffsetProvider = startOffsetProvider,
             motionDriver = motionDriver,
             viewInteractiveCheck = viewInteractiveCheck,
-            mainThreadCheck = mainThreadCheck
+            mainThreadCheck = mainThreadCheck,
+            geometry = geometry,
+            viewAttachedCheck = viewAttachedCheck
         )
     }
 
@@ -900,7 +1135,9 @@ internal object CommentComposeSubPageAnimBridge {
         startOffsetProvider: (View) -> Float? = ::resolveViewStartOffsetPx,
         motionDriver: DrawerMotionDriver = defaultMotionDriver,
         viewInteractiveCheck: (View) -> Boolean = ::isViewInteractive,
-        mainThreadCheck: () -> Boolean = ::isOnMainThread
+        mainThreadCheck: () -> Boolean = ::isOnMainThread,
+        geometry: ViewportGeometryReader = defaultGeometryReader,
+        viewAttachedCheck: (View) -> Boolean = ::isViewAttached
     ): Boolean {
         if (sessionsMap.containsKey(dismissState)) return false
         if (abi.swipeReporterField != null && abi.swipeReporterField.get(dismissState) != null) {
@@ -924,13 +1161,22 @@ internal object CommentComposeSubPageAnimBridge {
 
         val measuredNow = readMeasuredHeightPx(abi, dismissState)
         val fallbackOffset = startOffsetProvider(anchorView)
-        val provisionalOffset = when {
+        val displayHeightPx = geometry.readDisplayHeightPx(anchorView)
+        val readyFallbackOffset = when {
             measuredNow > 0 -> measuredNow.toFloat()
             fallbackOffset != null && fallbackOffset.isFinite() && fallbackOffset > 0f -> fallbackOffset
             else -> {
                 sessionsMap.putIfAbsent(dismissState, dismissedSentinel(dismissState))
                 return false
             }
+        }
+        val provisionalOffset = resolveProvisionalOffscreenOffsetPx(
+            measuredHeightPx = measuredNow,
+            fallbackStartOffsetPx = readyFallbackOffset,
+            displayHeightPx = displayHeightPx
+        ) ?: run {
+            sessionsMap.putIfAbsent(dismissState, dismissedSentinel(dismissState))
+            return false
         }
 
         val dismissLambdaClass = onDismiss?.javaClass
@@ -943,62 +1189,59 @@ internal object CommentComposeSubPageAnimBridge {
             dismissLambdaClass = dismissLambdaClass
         )
         if (sessionsMap.putIfAbsent(dismissState, session) != null) return false
-        evictStaleSameSlotSessions(activeList, anchorView, dismissLambdaClass)
+        evictStaleSameSlotSessions(abi, activeList, anchorView, dismissLambdaClass)
         addActiveSession(activeList, session)
 
-        // 首帧组合阶段立刻将位移置到屏幕外，消除首次绘制的 1 帧 y=0 闪烁。
+        // 首帧组合阶段立刻将位移置到严格屏底外（>= displayHeight），避免重挂载前旧高偏小导致底边露头。
         writeOffset(abi, offsetState, provisionalOffset, flush = false)
 
         if (!mainThreadCheck()) {
             // 非主线程异常场景：直接恢复 0f 防抽屉滞留屏外。
-            writeOffset(abi, offsetState, 0f, flush = false)
+            writeOffset(abi, offsetState, 0f, flush = true)
             session.lastWrittenOffset = 0f
             session.phase = SessionPhase.OPEN
             return true
         }
 
-        if (measuredNow > 0) {
-            startEnterMotion(
-                abi = abi,
-                session = session,
+        // 统一交由同帧 OnPreDraw 在 layout（含 tss2.onLayout）完成后起跑，避免在组合期重入 flushSnapshot
+        // 或读到重挂载前的旧容器高度；因首帧严格藏于屏底外且遮罩全透明，放行绘制不会露头也不阻塞视频。
+        val handle = runCatching {
+            motionDriver.awaitMeasureAndStartEnter(
                 anchorView = anchorView,
-                startOffsetPx = measuredNow.toFloat(),
-                activeList = activeList,
-                motionDriver = motionDriver,
-                viewInteractiveCheck = viewInteractiveCheck
+                readMeasuredHeight = {
+                    val state = session.dismissStateRef.get() ?: return@awaitMeasureAndStartEnter 0
+                    readMeasuredHeightPx(abi, state)
+                },
+                fallbackStartOffset = readyFallbackOffset,
+                onReady = { resolvedStartPx ->
+                    if (session.phase != SessionPhase.PENDING_ENTER) return@awaitMeasureAndStartEnter
+                    val liveView = session.anchorViewRef.get()
+                    if (liveView == null) {
+                        abortPendingEnter(abi, session, activeList)
+                        return@awaitMeasureAndStartEnter
+                    }
+                    startEnterMotion(
+                        abi = abi,
+                        session = session,
+                        anchorView = liveView,
+                        startOffsetPx = resolvedStartPx,
+                        activeList = activeList,
+                        motionDriver = motionDriver,
+                        viewInteractiveCheck = viewInteractiveCheck,
+                        geometry = geometry,
+                        viewAttachedCheck = viewAttachedCheck
+                    )
+                },
+                onAbort = {
+                    abortPendingEnter(abi, session, activeList)
+                }
             )
+        }.onFailure {
+            abortPendingEnter(abi, session, activeList)
+        }.getOrNull()
+        if (handle == null) {
             return true
         }
-
-        // 等待同帧或下一帧 layout 触发 onSizeChanged 写入真实评论抽屉容器高度，再从真实底边起跑。
-        val handle = motionDriver.awaitMeasureAndStartEnter(
-            anchorView = anchorView,
-            readMeasuredHeight = {
-                val state = session.dismissStateRef.get() ?: return@awaitMeasureAndStartEnter 0
-                readMeasuredHeightPx(abi, state)
-            },
-            fallbackStartOffset = provisionalOffset,
-            onReady = { resolvedStartPx ->
-                if (session.phase != SessionPhase.PENDING_ENTER) return@awaitMeasureAndStartEnter
-                val liveView = session.anchorViewRef.get()
-                if (liveView == null) {
-                    abortPendingEnter(abi, session, activeList)
-                    return@awaitMeasureAndStartEnter
-                }
-                startEnterMotion(
-                    abi = abi,
-                    session = session,
-                    anchorView = liveView,
-                    startOffsetPx = resolvedStartPx,
-                    activeList = activeList,
-                    motionDriver = motionDriver,
-                    viewInteractiveCheck = viewInteractiveCheck
-                )
-            },
-            onAbort = {
-                abortPendingEnter(abi, session, activeList)
-            }
-        )
         if (session.phase == SessionPhase.PENDING_ENTER) {
             session.activeMotion = handle
         } else {
@@ -1014,29 +1257,40 @@ internal object CommentComposeSubPageAnimBridge {
         startOffsetPx: Float,
         activeList: MutableList<WeakReference<DrawerSession>>,
         motionDriver: DrawerMotionDriver,
-        viewInteractiveCheck: (View) -> Boolean
+        viewInteractiveCheck: (View) -> Boolean,
+        geometry: ViewportGeometryReader = defaultGeometryReader,
+        viewAttachedCheck: (View) -> Boolean = ::isViewAttached,
+        initialAnchorScreenTopY: Int = Int.MIN_VALUE
     ) {
         if (session.phase != SessionPhase.PENDING_ENTER) return
         val dismissState = session.dismissStateRef.get() ?: run {
+            session.clearEnterSyncHandle()
             session.phase = SessionPhase.DISMISSED
             removeActiveSession(activeList, session)
             return
         }
-        val offsetState = runCatching { abi.offsetField.get(dismissState) }.getOrNull() ?: return
-        val targetState = runCatching { abi.targetField.get(dismissState) }.getOrNull() ?: return
+        val offsetState = runCatching { abi.offsetField.get(dismissState) }.getOrNull()
+        val targetState = runCatching { abi.targetField.get(dismissState) }.getOrNull()
+        if (offsetState == null || targetState == null) {
+            abortPendingEnter(abi, session, activeList)
+            return
+        }
         val currentTarget = runCatching { abi.getStateValue.invoke(targetState) }.getOrNull()
         val currentOffset = runCatching { abi.getFloatValue.invoke(offsetState) as? Float }.getOrNull()
         if (currentTarget != null ||
             currentOffset == null ||
             abs(currentOffset - session.lastWrittenOffset) > GESTURE_TAKEOVER_SLOP_PX
         ) {
+            session.clearEnterSyncHandle()
             session.phase = SessionPhase.OPEN
             session.activeMotion = null
             return
         }
         if (!startOffsetPx.isFinite() || startOffsetPx <= 0f) {
+            session.clearEnterSyncHandle()
             writeOffset(abi, offsetState, 0f, flush = true)
             session.lastWrittenOffset = 0f
+            session.lastVelocityPxPerSec = 0f
             session.phase = SessionPhase.OPEN
             session.activeMotion = null
             return
@@ -1045,84 +1299,305 @@ internal object CommentComposeSubPageAnimBridge {
         session.phase = SessionPhase.ENTERING
         session.lastWrittenOffset = startOffsetPx
         session.lastVelocityPxPerSec = 0f
-        writeOffset(abi, offsetState, startOffsetPx, flush = true)
+        session.lastAnchorScreenTopY = when {
+            initialAnchorScreenTopY != Int.MIN_VALUE -> initialAnchorScreenTopY
+            geometry.isLaidOutAttached(anchorView) -> geometry.readScreenTopY(anchorView) ?: Int.MIN_VALUE
+            else -> Int.MIN_VALUE
+        }
+        // 不在此处提前 flushSnapshot：避免与首帧 animateOffset 形成双次全局快照刷新及 Choreographer FIFO 倒挂。
+        writeOffset(abi, offsetState, startOffsetPx, flush = false)
 
-        val handle = motionDriver.animateOffset(
-            anchorView = anchorView,
-            fromOffset = startOffsetPx,
-            toOffset = 0f,
-            durationMs = ENTER_DURATION_MS,
-            isEnter = true,
-            initialVelocityPxPerSec = 0f,
-            onUpdate = { animatedOffset, velocityPxPerSec ->
-                if (session.phase != SessionPhase.ENTERING) return@animateOffset false
-                val liveState = session.dismissStateRef.get()
-                val liveView = session.anchorViewRef.get()
-                if (liveState == null || liveView == null || !viewInteractiveCheck(liveView)) {
-                    // 退后台或宿主窗口不可见时立刻落位 0f，避免恢复前台后抽屉停在半空中。
-                    val settleOffsetState = liveState?.let {
-                        runCatching { abi.offsetField.get(it) }.getOrNull()
+        val enterSync = runCatching {
+            motionDriver.observeEnterFrameSync(
+                anchorView = anchorView,
+                onPreDraw = {
+                    syncEnterScreenTopOnPreDraw(
+                        abi = abi,
+                        session = session,
+                        geometry = geometry,
+                        activeList = activeList
+                    )
+                },
+                onConfirmedDetach = {
+                    handleConfirmedEnterDetach(abi, session, activeList)
+                }
+            )
+        }.getOrNull()
+        session.clearEnterSyncHandle()
+        session.enterSyncHandle = enterSync
+
+        val handle = runCatching {
+            motionDriver.animateOffset(
+                anchorView = anchorView,
+                fromOffset = startOffsetPx,
+                toOffset = 0f,
+                durationMs = ENTER_DURATION_MS,
+                isEnter = true,
+                initialVelocityPxPerSec = 0f,
+                onUpdate = { animatedOffset, velocityPxPerSec ->
+                    if (session.phase != SessionPhase.ENTERING) return@animateOffset false
+                    val liveState = session.dismissStateRef.get()
+                    val liveView = session.anchorViewRef.get()
+                    if (liveState == null || liveView == null) {
+                        session.clearEnterSyncHandle()
+                        session.activeMotion = null
+                        session.lastVelocityPxPerSec = 0f
+                        session.phase = SessionPhase.DISMISSED
+                        removeActiveSession(activeList, session)
+                        return@animateOffset false
                     }
-                    if (settleOffsetState != null) {
+                    if (!viewInteractiveCheck(liveView)) {
+                        val stillAttached = viewAttachedCheck(liveView)
+                        val liveSync = session.enterSyncHandle
+                        if (!stillAttached && liveSync != null) {
+                            // 可能是 Theseus1 同步 removeView + addView 重挂载叠层：走 1-hop 复核防误杀。
+                            liveSync.requestDetachVerify()
+                            return@animateOffset true
+                        }
+                        // 退后台（仍附着但不可见）或无同步器保护时立刻落位 0f，避免恢复前台后抽屉停在半空中。
+                        val settleOffsetState = runCatching { abi.offsetField.get(liveState) }.getOrNull()
+                        if (settleOffsetState != null) {
+                            runSafely {
+                                session.lastWrittenOffset = 0f
+                                session.lastVelocityPxPerSec = 0f
+                                writeOffset(abi, settleOffsetState, 0f, flush = true)
+                            }
+                        }
+                        session.clearEnterSyncHandle()
+                        session.activeMotion = null
+                        if (stillAttached) {
+                            session.phase = SessionPhase.OPEN
+                        } else {
+                            session.phase = SessionPhase.DISMISSED
+                            removeActiveSession(activeList, session)
+                        }
+                        return@animateOffset false
+                    }
+                    val liveOffsetState = runCatching { abi.offsetField.get(liveState) }.getOrNull() ?: run {
+                        session.clearEnterSyncHandle()
+                        session.phase = SessionPhase.OPEN
+                        session.lastVelocityPxPerSec = 0f
+                        session.activeMotion = null
+                        return@animateOffset false
+                    }
+                    val liveTargetState = runCatching { abi.targetField.get(liveState) }.getOrNull() ?: run {
                         runSafely {
                             session.lastWrittenOffset = 0f
                             session.lastVelocityPxPerSec = 0f
-                            writeOffset(abi, settleOffsetState, 0f, flush = true)
+                            writeOffset(abi, liveOffsetState, 0f, flush = true)
+                        }
+                        session.clearEnterSyncHandle()
+                        session.phase = SessionPhase.OPEN
+                        session.activeMotion = null
+                        return@animateOffset false
+                    }
+                    val hostTarget = runCatching { abi.getStateValue.invoke(liveTargetState) }.getOrNull()
+                    val actualOffset = runCatching { abi.getFloatValue.invoke(liveOffsetState) as? Float }.getOrNull()
+                    if (hostTarget != null ||
+                        actualOffset == null ||
+                        abs(actualOffset - session.lastWrittenOffset) > GESTURE_TAKEOVER_SLOP_PX
+                    ) {
+                        // 用户手势拖动或宿主自身已接管位移，立即让位。
+                        session.clearEnterSyncHandle()
+                        session.phase = SessionPhase.OPEN
+                        session.lastVelocityPxPerSec = 0f
+                        session.activeMotion = null
+                        return@animateOffset false
+                    }
+                    val clamped = animatedOffset.coerceAtLeast(0f)
+                    session.lastWrittenOffset = clamped
+                    session.lastVelocityPxPerSec = if (velocityPxPerSec.isFinite()) velocityPxPerSec else 0f
+                    writeOffset(abi, liveOffsetState, clamped, flush = true)
+                    true
+                },
+                onEnd = { completedNormally ->
+                    if (session.phase != SessionPhase.ENTERING) return@animateOffset
+                    session.clearEnterSyncHandle()
+                    session.activeMotion = null
+                    session.lastVelocityPxPerSec = 0f
+                    val liveState = session.dismissStateRef.get()
+                    val liveView = session.anchorViewRef.get()
+                    if (completedNormally) {
+                        val liveOffsetState = liveState?.let { runCatching { abi.offsetField.get(it) }.getOrNull() }
+                        if (liveOffsetState != null) {
+                            session.lastWrittenOffset = 0f
+                            writeOffset(abi, liveOffsetState, 0f, flush = true)
                         }
                     }
-                    session.activeMotion = null
-                    val stillAttached = liveView != null &&
-                        runCatching { liveView.isAttachedToWindow }.getOrDefault(false)
-                    if (liveState != null && stillAttached) {
-                        session.phase = SessionPhase.OPEN
-                    } else {
+                    if (liveState == null || liveView == null || (!viewInteractiveCheck(liveView) && !viewAttachedCheck(liveView))) {
                         session.phase = SessionPhase.DISMISSED
                         removeActiveSession(activeList, session)
-                    }
-                    return@animateOffset false
-                }
-                val liveOffsetState = runCatching { abi.offsetField.get(liveState) }.getOrNull()
-                    ?: return@animateOffset false
-                val liveTargetState = runCatching { abi.targetField.get(liveState) }.getOrNull()
-                    ?: return@animateOffset false
-                val hostTarget = runCatching { abi.getStateValue.invoke(liveTargetState) }.getOrNull()
-                val actualOffset = runCatching { abi.getFloatValue.invoke(liveOffsetState) as? Float }.getOrNull()
-                if (hostTarget != null ||
-                    actualOffset == null ||
-                    abs(actualOffset - session.lastWrittenOffset) > GESTURE_TAKEOVER_SLOP_PX
-                ) {
-                    // 用户手势拖动或宿主自身已接管位移，立即让位。
-                    session.phase = SessionPhase.OPEN
-                    session.lastVelocityPxPerSec = 0f
-                    session.activeMotion = null
-                    return@animateOffset false
-                }
-                val clamped = animatedOffset.coerceAtLeast(0f)
-                session.lastWrittenOffset = clamped
-                session.lastVelocityPxPerSec = if (velocityPxPerSec.isFinite()) velocityPxPerSec else 0f
-                writeOffset(abi, liveOffsetState, clamped, flush = true)
-                true
-            },
-            onEnd = { completedNormally ->
-                if (session.phase != SessionPhase.ENTERING) return@animateOffset
-                session.activeMotion = null
-                session.lastVelocityPxPerSec = 0f
-                if (completedNormally) {
-                    val liveState = session.dismissStateRef.get()
-                    val liveOffsetState = liveState?.let { runCatching { abi.offsetField.get(it) }.getOrNull() }
-                    if (liveOffsetState != null) {
-                        session.lastWrittenOffset = 0f
-                        writeOffset(abi, liveOffsetState, 0f, flush = true)
+                    } else {
+                        session.phase = SessionPhase.OPEN
                     }
                 }
-                session.phase = SessionPhase.OPEN
-            }
-        )
+            )
+        }.onFailure {
+            session.clearEnterSyncHandle()
+            session.activeMotion = null
+            session.lastWrittenOffset = 0f
+            session.lastVelocityPxPerSec = 0f
+            runSafely { writeOffset(abi, offsetState, 0f, flush = true) }
+            session.phase = SessionPhase.OPEN
+        }.getOrNull()
+        if (handle == null) return
         if (session.phase == SessionPhase.ENTERING) {
             session.activeMotion = handle
         } else {
+            session.clearEnterSyncHandle()
             handle.cancel()
         }
+    }
+
+    /**
+     * 进场途中同帧 OnPreDraw 屏幕坐标守恒：在全部 layout（含 `tss2.c()` 二次 layout）完成之后、
+     * 本帧 `performDraw()` 之前单次检测 `anchorView` 顶边位移 `Δtop = oldTop - liveTop`，
+     * 对 `LumenSpring` 做 C0 位置 + C1 速度解析重定向并更新 Draw 阶段 `graphicsLayer.translationY`。
+     */
+    internal fun syncEnterScreenTopOnPreDraw(
+        abi: ResolvedAbi,
+        session: DrawerSession,
+        geometry: ViewportGeometryReader = defaultGeometryReader,
+        activeList: MutableList<WeakReference<DrawerSession>> = activeSessions
+    ): Boolean {
+        if (session.phase != SessionPhase.ENTERING) return false
+        val liveView = session.anchorViewRef.get() ?: return false
+        val liveState = session.dismissStateRef.get() ?: run {
+            markDismissedAndCleanup(session, activeList)
+            return false
+        }
+        if (!geometry.isLaidOutAttached(liveView)) return false
+        val liveTop = geometry.readScreenTopY(liveView) ?: return false
+        val prevTop = session.lastAnchorScreenTopY
+        if (prevTop == Int.MIN_VALUE) {
+            session.lastAnchorScreenTopY = liveTop
+            return false
+        }
+        val deltaTop = prevTop - liveTop
+        if (deltaTop == 0) return false
+
+        val displayHeight = geometry.readDisplayHeightPx(liveView)
+        val maxDelta = if (displayHeight > 0) {
+            (displayHeight * MAX_RETARGET_DELTA_HEIGHT_FRACTION).toInt().coerceAtLeast(1)
+        } else {
+            MAX_VIEWPORT_COMP_FALLBACK_PX
+        }
+        if (abs(deltaTop) > maxDelta) {
+            session.lastAnchorScreenTopY = liveTop
+            return false
+        }
+
+        val offsetState = runCatching { abi.offsetField.get(liveState) }.getOrNull() ?: return false
+        val targetState = runCatching { abi.targetField.get(liveState) }.getOrNull() ?: return false
+        val hostTarget = runCatching { abi.getStateValue.invoke(targetState) }.getOrNull()
+        val actualOffset = runCatching { abi.getFloatValue.invoke(offsetState) as? Float }.getOrNull()
+        if (hostTarget != null ||
+            actualOffset == null ||
+            abs(actualOffset - session.lastWrittenOffset) > GESTURE_TAKEOVER_SLOP_PX
+        ) {
+            session.lastAnchorScreenTopY = liveTop
+            return false
+        }
+
+        val remappedOffset = (session.lastWrittenOffset + deltaTop).coerceAtLeast(0f)
+        val carryVel = session.lastVelocityPxPerSec
+        session.lastAnchorScreenTopY = liveTop
+
+        val retargeted = session.activeMotion?.retarget(remappedOffset, carryVel) ?: return false
+        val nextOffset = retargeted.offsetPx.coerceAtLeast(0f)
+        session.lastWrittenOffset = nextOffset
+        session.lastVelocityPxPerSec = if (retargeted.settled) 0f else retargeted.velocityPxPerSec
+        writeOffset(abi, offsetState, nextOffset, flush = true)
+        if (retargeted.settled) {
+            session.clearEnterSyncHandle()
+            session.cancelActiveMotion()
+            session.phase = SessionPhase.OPEN
+        }
+        return true
+    }
+
+    private fun handleConfirmedEnterDetach(
+        abi: ResolvedAbi,
+        session: DrawerSession,
+        activeList: MutableList<WeakReference<DrawerSession>>
+    ) {
+        if (session.phase != SessionPhase.ENTERING) return
+        session.clearEnterSyncHandle()
+        session.cancelActiveMotion()
+        val liveState = session.dismissStateRef.get()
+        val liveOffsetState = liveState?.let { runCatching { abi.offsetField.get(it) }.getOrNull() }
+        if (liveOffsetState != null) {
+            runSafely {
+                session.lastWrittenOffset = 0f
+                session.lastVelocityPxPerSec = 0f
+                writeOffset(abi, liveOffsetState, 0f, flush = true)
+            }
+        }
+        session.phase = SessionPhase.DISMISSED
+        removeActiveSession(activeList, session)
+    }
+
+    /**
+     * `OPEN` 态延迟 reparent 一次性吸收：若宿主叠层重挂载晚于进场落定（`!wasReparented -> isReparented`），
+     * 复接 `ViewportCompensationTracker` 回调，在无手势（`target == null && offset ≈ 0`）时复用 `startEnterMotion`
+     * 平滑吸收顶边上移 `deltaPx`，绝不劫持用户拖拽或响应后续播放器缩放。
+     */
+    internal fun notifyLateOverlayReparent(
+        abi: ResolvedAbi,
+        anchorView: View,
+        deltaPx: Int,
+        expectedOverlayTopPx: Int = Int.MIN_VALUE,
+        activeList: MutableList<WeakReference<DrawerSession>> = activeSessions,
+        animationEnabledProvider: (View) -> Boolean = ::isSystemAnimationEnabled,
+        motionDriver: DrawerMotionDriver = defaultMotionDriver,
+        viewInteractiveCheck: (View) -> Boolean = ::isViewInteractive,
+        mainThreadCheck: () -> Boolean = ::isOnMainThread,
+        geometry: ViewportGeometryReader = defaultGeometryReader,
+        viewAttachedCheck: (View) -> Boolean = ::isViewAttached
+    ): Boolean {
+        if (deltaPx <= 0 || !mainThreadCheck() || !animationEnabledProvider(anchorView)) return false
+        val candidates = synchronized(activeList) {
+            pruneActiveSessionsLocked(activeList)
+            activeList.mapNotNull { ref ->
+                val session = ref.get() ?: return@mapNotNull null
+                if (session.anchorViewRef.get() === anchorView &&
+                    session.phase == SessionPhase.OPEN &&
+                    !session.lateReparentAbsorbed
+                ) {
+                    session
+                } else {
+                    null
+                }
+            }
+        }
+        var absorbedAny = false
+        for (session in candidates) {
+            val state = session.dismissStateRef.get() ?: continue
+            val offsetState = runCatching { abi.offsetField.get(state) }.getOrNull() ?: continue
+            val targetState = runCatching { abi.targetField.get(state) }.getOrNull() ?: continue
+            val hostTarget = runCatching { abi.getStateValue.invoke(targetState) }.getOrNull()
+            val actualOffset = runCatching { abi.getFloatValue.invoke(offsetState) as? Float }.getOrNull()
+            if (hostTarget != null || actualOffset == null || abs(actualOffset) > GESTURE_TAKEOVER_SLOP_PX) {
+                continue
+            }
+            session.lateReparentAbsorbed = true
+            session.lastWrittenOffset = actualOffset
+            session.phase = SessionPhase.PENDING_ENTER
+            startEnterMotion(
+                abi = abi,
+                session = session,
+                anchorView = anchorView,
+                startOffsetPx = deltaPx.toFloat(),
+                activeList = activeList,
+                motionDriver = motionDriver,
+                viewInteractiveCheck = viewInteractiveCheck,
+                geometry = geometry,
+                viewAttachedCheck = viewAttachedCheck,
+                initialAnchorScreenTopY = expectedOverlayTopPx
+            )
+            absorbedAny = true
+        }
+        return absorbedAny
     }
 
     private fun abortPendingEnter(
@@ -1131,12 +1606,14 @@ internal object CommentComposeSubPageAnimBridge {
         activeList: MutableList<WeakReference<DrawerSession>>
     ) {
         if (session.phase != SessionPhase.PENDING_ENTER) return
+        session.clearEnterSyncHandle()
         session.activeMotion = null
         val liveState = session.dismissStateRef.get()
         val liveOffsetState = liveState?.let { runCatching { abi.offsetField.get(it) }.getOrNull() }
         if (liveOffsetState != null) {
             runSafely {
                 session.lastWrittenOffset = 0f
+                session.lastVelocityPxPerSec = 0f
                 writeOffset(abi, liveOffsetState, 0f, flush = true)
             }
         }
@@ -1293,6 +1770,7 @@ internal object CommentComposeSubPageAnimBridge {
             SessionPhase.DISMISSED -> return false
             SessionPhase.PENDING_ENTER -> {
                 // 抽屉首帧尚未入屏，无需浪费收回时长，直接清理并放行立即关闭。
+                session.clearEnterSyncHandle()
                 session.cancelActiveMotion()
                 session.clearDetachCleanup()
                 session.phase = SessionPhase.DISMISSED
@@ -1357,6 +1835,7 @@ internal object CommentComposeSubPageAnimBridge {
         // 中途打断进场动画时无缝衔接当前位移与速度（C1 连续），不跳帧、不生硬折返。
         val previousPhase = session.phase
         val reversalVelocity = computeReversalInitialVelocity(previousPhase, session.lastVelocityPxPerSec)
+        session.clearEnterSyncHandle()
         session.cancelActiveMotion()
         session.clearDetachCleanup()
         session.phase = SessionPhase.CLOSING
@@ -1684,7 +2163,17 @@ internal object CommentComposeSubPageAnimBridge {
         abi: ResolvedAbi,
         tracker: ViewportCompensationTracker,
         anchorView: View,
-        geometry: ViewportGeometryReader = defaultGeometryReader
+        geometry: ViewportGeometryReader = defaultGeometryReader,
+        onOverlayReparented: ((deltaPx: Int, expectedOverlayTopPx: Int) -> Unit)? = { deltaPx, expectedOverlayTopPx ->
+            notifyLateOverlayReparent(
+                abi = abi,
+                anchorView = anchorView,
+                deltaPx = deltaPx,
+                expectedOverlayTopPx = expectedOverlayTopPx,
+                activeList = activeSessions,
+                geometry = geometry
+            )
+        }
     ) {
         val currentAncestors = geometry.collectAncestors(anchorView)
         if (currentAncestors.isEmpty()) return
@@ -1707,14 +2196,7 @@ internal object CommentComposeSubPageAnimBridge {
             return
         }
 
-        var divergeIndex = -1
-        val minLen = minOf(currentAncestors.size, normalAncestors.size)
-        for (i in 0 until minLen) {
-            if (currentAncestors[i] !== normalAncestors[i].viewRef.get()) {
-                divergeIndex = i
-                break
-            }
-        }
+        val divergeIndex = findAncestorDivergeIndex(currentAncestors, normalAncestors)
         if (divergeIndex < 0) {
             tracker.reparented = false
             tracker.reparentedFromParentRef = null
@@ -1736,31 +2218,40 @@ internal object CommentComposeSubPageAnimBridge {
             return
         }
 
+        val lcaIndex = findLcaIndex(currentAncestors, normalAncestors, divergeIndex)
         val overlayHostTop = resolveOverlayHostTopPx(
             currentAncestors = currentAncestors,
             startIndex = divergeIndex,
+            endIndexInclusive = lcaIndex,
             anchorView = anchorView,
             geometry = geometry
-        ) ?: return
+        ) ?: run {
+            // 祖先已分叉但叠层容器尚未 layout：保留原正常基线，待 onViewportLayoutChanged 补算，绝不污染 normalAncestors。
+            tracker.reparentedFromParentRef = normalParent?.let(::WeakReference)
+            tracker.reparentedOffsetInParentPx = normalParentEntry.offsetInAncestorPx
+            return
+        }
 
         val deltaPx = computeOverlayTopCompensationPx(
             normalTopPx = expectedNormalTop,
             overlayTopPx = overlayHostTop,
             displayHeightPx = geometry.readDisplayHeightPx(anchorView)
         )
+        val wasReparented = tracker.reparented
         if (deltaPx > 0) {
             tracker.reparented = true
             tracker.reparentedFromParentRef = normalParent?.let(::WeakReference)
             tracker.reparentedOffsetInParentPx = normalParentEntry.offsetInAncestorPx
             applyViewportTopCompensation(abi, tracker, deltaPx)
-        } else {
-            tracker.reparented = false
-            tracker.reparentedFromParentRef = null
-            tracker.reparentedOffsetInParentPx = 0
-            applyViewportTopCompensation(abi, tracker, 0)
-            if (geometry.isLaidOutAttached(anchorView)) {
-                captureViewportNormalBaseline(tracker, anchorView, geometry)
+            if (!wasReparented) {
+                onOverlayReparented?.invoke(deltaPx, expectedNormalTop - deltaPx)
             }
+        } else {
+            // 祖先已分叉但暂未出现正向顶边上移：归零补偿但严禁覆写 normalAncestors 基线。
+            tracker.reparented = false
+            tracker.reparentedFromParentRef = normalParent?.let(::WeakReference)
+            tracker.reparentedOffsetInParentPx = normalParentEntry.offsetInAncestorPx
+            applyViewportTopCompensation(abi, tracker, 0)
         }
     }
 
@@ -1768,7 +2259,17 @@ internal object CommentComposeSubPageAnimBridge {
         abi: ResolvedAbi,
         tracker: ViewportCompensationTracker,
         anchorView: View,
-        geometry: ViewportGeometryReader = defaultGeometryReader
+        geometry: ViewportGeometryReader = defaultGeometryReader,
+        onOverlayReparented: ((deltaPx: Int, expectedOverlayTopPx: Int) -> Unit)? = { deltaPx, expectedOverlayTopPx ->
+            notifyLateOverlayReparent(
+                abi = abi,
+                anchorView = anchorView,
+                deltaPx = deltaPx,
+                expectedOverlayTopPx = expectedOverlayTopPx,
+                activeList = activeSessions,
+                geometry = geometry
+            )
+        }
     ) {
         if (!geometry.isLaidOutAttached(anchorView)) return
         val currentAncestors = geometry.collectAncestors(anchorView)
@@ -1797,12 +2298,76 @@ internal object CommentComposeSubPageAnimBridge {
                 )
                 applyViewportTopCompensation(abi, tracker, exactDelta)
             }
-        } else {
-            if (tracker.lastWrittenCompPx != 0) {
-                applyViewportTopCompensation(abi, tracker, 0)
-            }
-            captureViewportNormalBaseline(tracker, anchorView, geometry)
+            return
         }
+
+        val normalAncestors = tracker.normalAncestors
+        if (normalAncestors.isNotEmpty() && currentAncestors.isNotEmpty()) {
+            val divergeIndex = findAncestorDivergeIndex(currentAncestors, normalAncestors)
+            if (divergeIndex >= 0) {
+                // 祖先仍处于分叉状态（例如 onViewportAttached 时叠层未 layout）：按实测坐标补算且绝不覆写 normalAncestors。
+                val normalParentEntry = normalAncestors[divergeIndex]
+                val normalParent = normalParentEntry.viewRef.get()
+                val actualAnchorTop = geometry.readScreenTopY(anchorView) ?: return
+                val expectedNormalTop = resolveExpectedNormalTopPx(
+                    normalParent = normalParent,
+                    offsetInParentPx = normalParentEntry.offsetInAncestorPx,
+                    fallbackNormalTopPx = tracker.lastNormalAnchorTopPx,
+                    geometry = geometry
+                )
+                if (expectedNormalTop != Int.MIN_VALUE) {
+                    val exactDelta = computeOverlayTopCompensationPx(
+                        normalTopPx = expectedNormalTop,
+                        overlayTopPx = actualAnchorTop,
+                        displayHeightPx = geometry.readDisplayHeightPx(anchorView)
+                    )
+                    if (exactDelta > 0) {
+                        tracker.reparented = true
+                        tracker.reparentedFromParentRef = normalParent?.let(::WeakReference)
+                        tracker.reparentedOffsetInParentPx = normalParentEntry.offsetInAncestorPx
+                        applyViewportTopCompensation(abi, tracker, exactDelta)
+                        onOverlayReparented?.invoke(exactDelta, actualAnchorTop)
+                    } else {
+                        applyViewportTopCompensation(abi, tracker, 0)
+                    }
+                }
+                return
+            }
+        }
+
+        if (tracker.lastWrittenCompPx != 0) {
+            applyViewportTopCompensation(abi, tracker, 0)
+        }
+        captureViewportNormalBaseline(tracker, anchorView, geometry)
+    }
+
+    private fun findAncestorDivergeIndex(
+        currentAncestors: List<View>,
+        normalAncestors: List<AncestorSnapshot>
+    ): Int {
+        val minLen = minOf(currentAncestors.size, normalAncestors.size)
+        for (i in 0 until minLen) {
+            if (currentAncestors[i] !== normalAncestors[i].viewRef.get()) {
+                return i
+            }
+        }
+        return -1
+    }
+
+    private fun findLcaIndex(
+        currentAncestors: List<View>,
+        normalAncestors: List<AncestorSnapshot>,
+        divergeIndex: Int
+    ): Int {
+        for (i in divergeIndex until currentAncestors.size) {
+            val candidate = currentAncestors[i]
+            for (j in normalAncestors.indices) {
+                if (normalAncestors[j].viewRef.get() === candidate) {
+                    return i
+                }
+            }
+        }
+        return currentAncestors.lastIndex
     }
 
     private fun resolveExpectedNormalTopPx(
@@ -1818,20 +2383,29 @@ internal object CommentComposeSubPageAnimBridge {
         return fallbackNormalTopPx
     }
 
+    /**
+     * 在闭区间 `[startIndex, endIndexInclusive]`（含最低公共祖先 LCA，排除根窗/`android.R.id.content`）
+     * 内寻找首个已 layout 的叠层宿主顶边，兼容竖屏兄弟叠层与平板/横屏/播单 LCA 复用容器，绝不穿透至 `top=0` 根窗。
+     */
     private fun resolveOverlayHostTopPx(
         currentAncestors: List<View>,
         startIndex: Int,
+        endIndexInclusive: Int,
         anchorView: View,
         geometry: ViewportGeometryReader
     ): Int? {
-        for (i in startIndex until currentAncestors.size) {
+        val clampedEnd = endIndexInclusive.coerceAtMost(currentAncestors.lastIndex)
+        for (i in startIndex..clampedEnd) {
             val host = currentAncestors[i]
+            if (geometry.isWindowRoot(host)) continue
             if (geometry.isLaidOutAttached(host)) {
                 val top = geometry.readScreenTopY(host) ?: continue
                 return top + geometry.readPaddingTop(host)
             }
         }
-        if (geometry.isLaidOutAttached(anchorView)) {
+        val divergedParentLaidOut = currentAncestors.isEmpty() ||
+            (startIndex in currentAncestors.indices && geometry.isLaidOutAttached(currentAncestors[startIndex]))
+        if (divergedParentLaidOut && geometry.isLaidOutAttached(anchorView)) {
             return geometry.readScreenTopY(anchorView)
         }
         return null
@@ -1851,6 +2425,311 @@ internal object CommentComposeSubPageAnimBridge {
             flushSnapshot(abi)
         }
         return true
+    }
+
+    /**
+     * 瑕疵 B（B2-Pre）核心：在 `CommentListPane` 锚点定位协程的 Composition 构造期（`continuation == null`，
+     * 早于 `LazyColumn` 首帧 measure/draw），于 `Snapshot.withoutReadObservation` 内将 `LazyListState`
+     * 直接预对齐到目标预览子回复（`forceRemeasure = false`），彻底消灭先渲染 1 帧主评论再 0ms 硬切的闪现，
+     * 且不污染 `CommentListPane` 的 `RecomposeScope` 滚动订阅、不影响主评论深链（`LIST`）与 `DialogPage`。
+     */
+    internal fun preAlignDetailAnchorIfNeeded(
+        abi: AnchorPreAlignAbi,
+        coroutineInstance: Any,
+        continuationArg: Any?,
+        preAlignedMap: MutableMap<Any, Long> = preAlignedAnchors,
+        mainThreadCheck: () -> Boolean = ::isOnMainThread
+    ): Boolean {
+        if (continuationArg != null) return false
+        if (!mainThreadCheck()) return false
+
+        val anchorId = (runCatching { abi.anchorCardIdField.get(coroutineInstance) }.getOrNull() as? Long)
+            ?: return false
+        if (anchorId <= 0L) return false
+        val listState = runCatching { abi.listStateField.get(coroutineInstance) }.getOrNull()
+            ?: return false
+        if (synchronized(preAlignedMap) { preAlignedMap[listState] } == anchorId) {
+            return false
+        }
+
+        val store = runCatching { abi.storeField.get(coroutineInstance) }.getOrNull()
+            ?: return false
+        val pageInfo = runCatching { abi.pageInfoField.get(store) }.getOrNull()
+            ?: return false
+        val pageType = runCatching { abi.pageTypeField.get(pageInfo) }.getOrNull()
+        if (pageType !== abi.detailPageTypeEnum) return false
+
+        val pageState = runCatching { abi.pageStateField.get(coroutineInstance) }.getOrNull()
+            ?: return false
+        val cards = (runCatching { abi.pageStateCardsMethod.invoke(pageState) }.getOrNull() as? List<*>)
+            ?: return false
+        if (cards.isEmpty()) return false
+
+        val hasLocatedDelegate = runCatching {
+            abi.hasLocatedAnchorDelegateField.get(coroutineInstance)
+        }.getOrNull() ?: return false
+
+        var aligned = false
+        runWithoutReadObservation(abi) {
+            val hasLocated = (runCatching {
+                abi.getStateValueMethod.invoke(hasLocatedDelegate)
+            }.getOrNull() as? Boolean) == true
+            if (hasLocated) return@runWithoutReadObservation
+
+            val scrolling = (runCatching {
+                abi.isScrollInProgressMethod.invoke(listState)
+            }.getOrNull() as? Boolean) == true
+            if (scrolling) return@runWithoutReadObservation
+
+            val firstIndex = (runCatching {
+                abi.getFirstVisibleItemIndexMethod.invoke(listState)
+            }.getOrNull() as? Int) ?: return@runWithoutReadObservation
+            val firstOffset = (runCatching {
+                abi.getFirstVisibleItemScrollOffsetMethod.invoke(listState)
+            }.getOrNull() as? Int) ?: return@runWithoutReadObservation
+            if (firstIndex != 0 || firstOffset != 0) return@runWithoutReadObservation
+
+            var targetIndex = -1
+            for (i in 0 until cards.size) {
+                val card = cards[i] ?: continue
+                if (!abi.decoratedCardClass.isInstance(card)) continue
+                val model = runCatching { abi.cardModelField.get(card) }.getOrNull() ?: continue
+                val id = runCatching { abi.cardModelIdMethod.invoke(model) }.getOrNull() as? Long
+                    ?: continue
+                if (id == anchorId) {
+                    targetIndex = i
+                    break
+                }
+            }
+            if (targetIndex <= 0) return@runWithoutReadObservation
+
+            // 先写去重表再请求滚动，防止短列表 Compose 自动底对齐把 firstVisibleItemIndex 拉回 0 引发二次调用。
+            synchronized(preAlignedMap) {
+                preAlignedMap[listState] = anchorId
+            }
+            abi.requestScrollToItemMethod.invoke(listState, targetIndex, 0)
+            aligned = true
+        }
+        return aligned
+    }
+
+    private fun runWithoutReadObservation(abi: AnchorPreAlignAbi, block: () -> Unit) {
+        val prev = withoutReadObservationBlock.get()
+        withoutReadObservationBlock.set(block)
+        try {
+            abi.withoutReadObservationMethod.invoke(abi.snapshotCompanion, abi.withoutReadProxy)
+        } finally {
+            if (prev == null) {
+                withoutReadObservationBlock.remove()
+            } else {
+                withoutReadObservationBlock.set(prev)
+            }
+        }
+    }
+
+    internal fun resolveProvisionalOffscreenOffsetPx(
+        measuredHeightPx: Int,
+        fallbackStartOffsetPx: Float?,
+        displayHeightPx: Int
+    ): Float? {
+        val measured = if (measuredHeightPx > 0) measuredHeightPx.toFloat() else 0f
+        val fallback = if (fallbackStartOffsetPx != null &&
+            fallbackStartOffsetPx.isFinite() &&
+            fallbackStartOffsetPx > 0f
+        ) {
+            fallbackStartOffsetPx
+        } else {
+            0f
+        }
+        val display = if (displayHeightPx > 0) displayHeightPx.toFloat() else 0f
+        val maxOffset = maxOf(measured, fallback, display)
+        return maxOffset.takeIf { it.isFinite() && it > 0f }
+    }
+
+    internal fun computeVsyncPeriodSeconds(refreshRateHz: Float): Float {
+        val rate = if (refreshRateHz.isFinite() && refreshRateHz > 0f) {
+            refreshRateHz.coerceIn(MIN_REFRESH_RATE_HZ, MAX_REFRESH_RATE_HZ)
+        } else {
+            DEFAULT_REFRESH_RATE_HZ
+        }
+        return 1f / rate
+    }
+
+    internal fun computeNextSpringStepSeconds(wallDtSec: Float, durationScale: Float): Float {
+        val safeScale = if (durationScale.isFinite() && durationScale > 0f) {
+            durationScale.coerceIn(MIN_ANIMATOR_SCALE, MAX_ANIMATOR_SCALE)
+        } else {
+            1.0f
+        }
+        val clampedWall = if (wallDtSec.isFinite()) {
+            wallDtSec.coerceIn(MIN_FRAME_STEP_SEC, MAX_FRAME_STEP_SEC)
+        } else {
+            MAX_FRAME_STEP_SEC
+        }
+        return clampedWall / safeScale
+    }
+
+    internal fun computeWallSafetyCapMs(maxDurationMs: Long, durationScale: Float): Long {
+        val safeBase = maxDurationMs.coerceAtLeast(1L)
+        val safeScale = if (durationScale.isFinite() && durationScale > 0f) {
+            durationScale.coerceIn(MIN_ANIMATOR_SCALE, MAX_ANIMATOR_SCALE)
+        } else {
+            1.0f
+        }
+        val scaled = (safeBase * safeScale * WALL_SAFETY_CAP_MULTIPLIER).roundToLong()
+        return maxOf(scaled, MIN_WALL_SAFETY_CAP_MS)
+    }
+
+    /**
+     * 物理弹簧帧驱动核心循环（`AndroidDrawerMotionDriver` 与确定性 JVM 测试共用）：
+     * - `V_0..V_N` 每帧严格先 `postFrame` 再调用 `onUpdate`（刷新 Snapshot），杜绝 `Choreographer` FIFO 倒挂；
+     * - 统一按 `display.refreshRate` 步进 Frame 0/1，Frame ≥ 2 先将墙钟 `dt` 夹紧至 `MAX_FRAME_STEP_SEC` 再除以 `scale`；
+     * - 同时受 `SheetSpringMotion` 单调总春时与墙钟硬上限双兜底，支持运行中 C0+C1 解析重定向。
+     */
+    internal fun runSpringMotionLoop(
+        fromOffset: Float,
+        toOffset: Float,
+        isEnter: Boolean,
+        initialVelocityPxPerSec: Float,
+        durationScale: Float,
+        refreshRateHz: Float,
+        frameScheduler: FrameScheduler,
+        onUpdate: (offsetPx: Float, velocityPxPerSec: Float) -> Boolean,
+        onEnd: (completedNormally: Boolean) -> Unit
+    ): MotionHandle {
+        if (!durationScale.isFinite() || durationScale <= 0f) {
+            val keep = onUpdate(toOffset, 0f)
+            onEnd(keep)
+            return object : MotionHandle {
+                override fun cancel() = Unit
+            }
+        }
+        val safeScale = durationScale.coerceIn(MIN_ANIMATOR_SCALE, MAX_ANIMATOR_SCALE)
+        val springMotion = createSheetSpringMotion(
+            fromOffset = fromOffset,
+            toOffset = toOffset,
+            isEnter = isEnter,
+            initialVelocityPxPerSec = initialVelocityPxPerSec
+        )
+        val vsyncPeriodSec = computeVsyncPeriodSeconds(refreshRateHz)
+        val maxDurationMs = if (isEnter) MAX_ENTER_DURATION_MS else MAX_EXIT_DURATION_MS
+        val wallSafetyCapNanos = computeWallSafetyCapMs(maxDurationMs, safeScale) * 1_000_000L
+        val startWallNanos = frameScheduler.nowNanos()
+        var lastFrameTimeNanos = 0L
+        var pendingCancelFrame: (() -> Unit)? = null
+        val cancelled = AtomicBoolean(false)
+        val ended = AtomicBoolean(false)
+
+        fun cancelPendingFrame() {
+            val cancelFn = pendingCancelFrame
+            pendingCancelFrame = null
+            runSafely { cancelFn?.invoke() }
+        }
+
+        fun finishOnce(completedNormally: Boolean) {
+            if (!ended.compareAndSet(false, true)) return
+            cancelPendingFrame()
+            onEnd(completedNormally)
+        }
+
+        lateinit var frameStep: (Long) -> Unit
+        frameStep = { frameTimeNanos ->
+            pendingCancelFrame = null
+            if (!cancelled.get() && !ended.get()) {
+                val wallDtSec = if (lastFrameTimeNanos == 0L) {
+                    vsyncPeriodSec
+                } else {
+                    ((frameTimeNanos - lastFrameTimeNanos) / 1_000_000_000f)
+                        .coerceIn(MIN_FRAME_STEP_SEC, MAX_FRAME_STEP_SEC)
+                }
+                lastFrameTimeNanos = frameTimeNanos
+                val wallExceeded = (frameScheduler.nowNanos() - startWallNanos) >= wallSafetyCapNanos
+                val sample = if (wallExceeded) {
+                    SpringSample(springMotion.logicalTargetOffset, 0f, settled = true)
+                } else {
+                    springMotion.advance(wallDtSec / safeScale)
+                }
+
+                // 关键顺序：先排下一帧回调，再通知 onUpdate 刷新 Compose Snapshot，保证始终早于 AndroidUiFrameClock；
+                // 若下一帧调度失败，本帧立即 fail-open 落位目标，防止抽屉冻结在屏外或半空。
+                var effectiveSample = sample
+                if (!effectiveSample.settled && !cancelled.get() && !ended.get()) {
+                    val cancelNext = runCatching { frameScheduler.postFrame(frameStep) }.getOrNull()
+                    if (cancelNext != null) {
+                        pendingCancelFrame = cancelNext
+                    } else {
+                        effectiveSample = SpringSample(springMotion.logicalTargetOffset, 0f, settled = true)
+                    }
+                }
+                val keepGoing = try {
+                    onUpdate(effectiveSample.offsetPx, effectiveSample.velocityPxPerSec)
+                } catch (t: Throwable) {
+                    cancelPendingFrame()
+                    cancelled.set(true)
+                    finishOnce(completedNormally = false)
+                    throw t
+                }
+                if (!keepGoing) {
+                    cancelPendingFrame()
+                    cancelled.set(true)
+                    finishOnce(completedNormally = false)
+                } else if (effectiveSample.settled) {
+                    cancelPendingFrame()
+                    finishOnce(completedNormally = true)
+                }
+            }
+        }
+
+        var effectiveInitialSample = springMotion.advance(vsyncPeriodSec / safeScale)
+        if (!effectiveInitialSample.settled) {
+            val cancelNext = runCatching { frameScheduler.postFrame(frameStep) }.getOrNull()
+            if (cancelNext != null) {
+                pendingCancelFrame = cancelNext
+            } else {
+                effectiveInitialSample = SpringSample(springMotion.logicalTargetOffset, 0f, settled = true)
+            }
+        }
+        val keepInitial = try {
+            onUpdate(effectiveInitialSample.offsetPx, effectiveInitialSample.velocityPxPerSec)
+        } catch (t: Throwable) {
+            cancelPendingFrame()
+            cancelled.set(true)
+            finishOnce(completedNormally = false)
+            throw t
+        }
+        if (!keepInitial) {
+            cancelPendingFrame()
+            cancelled.set(true)
+            finishOnce(completedNormally = false)
+            return object : MotionHandle {
+                override fun cancel() = Unit
+            }
+        }
+        if (effectiveInitialSample.settled) {
+            cancelPendingFrame()
+            finishOnce(completedNormally = true)
+            return object : MotionHandle {
+                override fun cancel() = Unit
+            }
+        }
+
+        return object : MotionHandle {
+            override fun cancel() {
+                if (cancelled.compareAndSet(false, true)) {
+                    cancelPendingFrame()
+                }
+            }
+
+            override fun retarget(newOffsetPx: Float, newVelocityPxPerSec: Float): SpringSample? {
+                if (cancelled.get() || ended.get()) return null
+                val sample = springMotion.retarget(newOffsetPx, newVelocityPxPerSec)
+                if (sample.settled) {
+                    cancelPendingFrame()
+                    ended.set(true)
+                }
+                return sample
+            }
+        }
     }
 
     internal fun classifyCloseAction(action: Any): Int {
@@ -1911,6 +2790,7 @@ internal object CommentComposeSubPageAnimBridge {
         session: DrawerSession,
         activeList: MutableList<WeakReference<DrawerSession>>
     ) {
+        session.clearEnterSyncHandle()
         session.cancelActiveMotion()
         session.clearDetachCleanup()
         session.phase = SessionPhase.DISMISSED
@@ -1927,11 +2807,13 @@ internal object CommentComposeSubPageAnimBridge {
         )
 
     private fun evictStaleSameSlotSessions(
+        abi: ResolvedAbi,
         activeList: MutableList<WeakReference<DrawerSession>>,
         anchorView: View,
         dismissLambdaClass: Class<*>?
     ) {
         if (dismissLambdaClass == null) return
+        val evictedPendingOrEntering = ArrayList<DrawerSession>(2)
         synchronized(activeList) {
             val iterator = activeList.iterator()
             while (iterator.hasNext()) {
@@ -1943,11 +2825,30 @@ internal object CommentComposeSubPageAnimBridge {
                 if (item.anchorViewRef.get() === anchorView &&
                     item.dismissLambdaClass == dismissLambdaClass
                 ) {
+                    val prevPhase = item.phase
+                    item.clearEnterSyncHandle()
                     item.cancelActiveMotion()
                     item.clearDetachCleanup()
                     item.phase = SessionPhase.DISMISSED
                     iterator.remove()
+                    if (prevPhase == SessionPhase.PENDING_ENTER || prevPhase == SessionPhase.ENTERING) {
+                        evictedPendingOrEntering.add(item)
+                    }
                 }
+            }
+        }
+        for (evicted in evictedPendingOrEntering) {
+            val liveState = evicted.dismissStateRef.get() ?: continue
+            val liveTarget = runCatching {
+                val targetState = abi.targetField.get(liveState) ?: return@runCatching null
+                abi.getStateValue.invoke(targetState)
+            }.getOrNull()
+            if (liveTarget != null) continue
+            val liveOffsetState = runCatching { abi.offsetField.get(liveState) }.getOrNull() ?: continue
+            runSafely {
+                evicted.lastWrittenOffset = 0f
+                evicted.lastVelocityPxPerSec = 0f
+                writeOffset(abi, liveOffsetState, 0f, flush = true)
             }
         }
     }
@@ -2044,6 +2945,9 @@ internal object CommentComposeSubPageAnimBridge {
     private fun isViewInteractive(view: View): Boolean =
         runCatching { view.isAttachedToWindow && view.windowVisibility == View.VISIBLE }
             .getOrDefault(false)
+
+    private fun isViewAttached(view: View): Boolean =
+        runCatching { view.isAttachedToWindow }.getOrDefault(false)
 
     private fun isOnMainThread(): Boolean =
         runCatching { Looper.myLooper() == Looper.getMainLooper() }.getOrDefault(false)
@@ -2241,10 +3145,16 @@ internal object CommentComposeSubPageAnimBridge {
             ?.get(null)
     }.getOrNull()
 
-    private fun resolveSnapshotApplyNotifications(
+    private class SnapshotCompanionAbi(
+        val companionInstance: Any,
+        val companionClass: Class<*>,
+        val sendApplyNotifications: Method
+    )
+
+    private fun resolveSnapshotCompanionAbi(
         loader: ClassLoader,
         names: AbiNames
-    ): Pair<Any, Method>? = runCatching {
+    ): SnapshotCompanionAbi? = runCatching {
         val snapshotClass = KavaMemberLookup.classOrNull(loader, names.snapshotClass) ?: return@runCatching null
         val companionClass = KavaMemberLookup.classOrNull(loader, names.snapshotCompanion)
             ?: return@runCatching null
@@ -2254,7 +3164,242 @@ internal object CommentComposeSubPageAnimBridge {
             ?: return@runCatching null
         val method = KavaMemberLookup.methodOrNull(companionClass, "sendApplyNotifications")
             ?: return@runCatching null
-        companionInstance to method
+        SnapshotCompanionAbi(companionInstance, companionClass, method)
+    }.getOrNull()
+
+    private fun resolveHierarchyHasNoArgMethodReturning(
+        root: Class<*>,
+        returnType: Class<*>
+    ): Boolean {
+        val queue = ArrayDeque<Class<*>>()
+        val visited = HashSet<Class<*>>()
+        queue.add(root)
+        while (queue.isNotEmpty()) {
+            val current = queue.removeFirst()
+            if (!visited.add(current) || current == Any::class.java) continue
+            val matched = KavaMemberLookup.declaredMethods(current).any { method ->
+                !method.isStatic &&
+                    !method.isBridge &&
+                    !method.isSynthetic &&
+                    method.parameterCount == 0 &&
+                    method.returnType == returnType
+            }
+            if (matched) return true
+            current.superclass?.let(queue::addLast)
+            current.interfaces.forEach(queue::addLast)
+        }
+        return false
+    }
+
+    private fun resolveHierarchyUniqueNoArgMethodReturning(
+        root: Class<*>,
+        returnType: Class<*>
+    ): Method? {
+        val queue = ArrayDeque<Class<*>>()
+        val visited = HashSet<Class<*>>()
+        val byName = LinkedHashMap<String, Method>()
+        queue.add(root)
+        while (queue.isNotEmpty()) {
+            val current = queue.removeFirst()
+            if (!visited.add(current) || current == Any::class.java) continue
+            for (method in KavaMemberLookup.declaredMethods(current)) {
+                if (!method.isStatic &&
+                    !method.isBridge &&
+                    !method.isSynthetic &&
+                    method.parameterCount == 0 &&
+                    method.returnType == returnType
+                ) {
+                    byName.putIfAbsent(method.name, method)
+                }
+            }
+            current.superclass?.let(queue::addLast)
+            current.interfaces.forEach(queue::addLast)
+        }
+        val unique = byName.values.singleOrNull() ?: return null
+        runSafely { unique.isAccessible = true }
+        return unique
+    }
+
+    /**
+     * 安装期纯结构化解析 `B2-Pre` 锚点首帧预对齐 ABI（无 DexKit、无 `$5$1`/`$6$1` 或混淆字段名硬编码）。
+     * 任一关键成员缺失或候选不唯一时 fail-closed 返回 `null`，优雅降级且绝不影响主抽屉进退场动画。
+     */
+    private fun resolveAnchorPreAlignAbi(
+        loader: ClassLoader,
+        names: AbiNames,
+        snapshotCompanionAbi: SnapshotCompanionAbi?,
+        hostFunction0Class: Class<*>?,
+        hostUnit: Any?,
+        getStateValue: Method,
+        explicitCandidates: List<String>? = null
+    ): AnchorPreAlignAbi? = runCatching {
+        val resolvedFunction0Class = KavaMemberLookup.classOrNull(loader, names.function0)
+            ?.takeIf { it.isInterface }
+            ?: hostFunction0Class
+        if (snapshotCompanionAbi == null || resolvedFunction0Class == null || hostUnit == null) {
+            return@runCatching null
+        }
+        val withoutReadObservationMethod = resolveHierarchyMethod(
+            snapshotCompanionAbi.companionClass,
+            "withoutReadObservation",
+            resolvedFunction0Class
+        ) ?: return@runCatching null
+
+        val lazyListStateClass = KavaMemberLookup.classOrNull(loader, names.lazyListStateClass)
+            ?: return@runCatching null
+        val requestScrollToItemMethod = resolveHierarchyMethod(
+            lazyListStateClass,
+            "requestScrollToItem",
+            Int::class.javaPrimitiveType!!,
+            Int::class.javaPrimitiveType!!
+        ) ?: return@runCatching null
+        val getFirstVisibleItemIndexMethod = resolveHierarchyMethod(
+            lazyListStateClass,
+            "getFirstVisibleItemIndex"
+        )?.takeIf { it.returnType == Int::class.javaPrimitiveType } ?: return@runCatching null
+        val getFirstVisibleItemScrollOffsetMethod = resolveHierarchyMethod(
+            lazyListStateClass,
+            "getFirstVisibleItemScrollOffset"
+        )?.takeIf { it.returnType == Int::class.javaPrimitiveType } ?: return@runCatching null
+        val isScrollInProgressMethod = resolveHierarchyMethod(
+            lazyListStateClass,
+            "isScrollInProgress"
+        )?.takeIf { it.returnType == Boolean::class.javaPrimitiveType } ?: return@runCatching null
+
+        val pageTypeClass = KavaMemberLookup.classOrNull(loader, names.pageTypeClass)
+            ?: return@runCatching null
+        val detailPageTypeEnum = pageTypeClass.enumConstants
+            ?.singleOrNull { (it as? Enum<*>)?.name == PAGE_TYPE_DETAIL }
+            ?: return@runCatching null
+
+        val decoratedCardClass = KavaMemberLookup.classOrNull(loader, names.decoratedCardClass)
+            ?: return@runCatching null
+        val cardTypeClass = KavaMemberLookup.classOrNull(loader, names.cardTypeClass)
+            ?: return@runCatching null
+        // 严禁读取 DecoratedCard.e: J（非 cardId 干扰字段）；按全跨度唯一 CardModel 接口解析 ()J。
+        val cardModelField = KavaMemberLookup.declaredFields(decoratedCardClass, makeAccessible = true)
+            .filter { field ->
+                !field.isStatic &&
+                    field.type.isInterface &&
+                    resolveHierarchyHasNoArgMethodReturning(field.type, cardTypeClass)
+            }
+            .singleOrNull()
+            ?: return@runCatching null
+        val cardModelIdMethod = resolveHierarchyUniqueNoArgMethodReturning(
+            cardModelField.type,
+            Long::class.javaPrimitiveType!!
+        ) ?: return@runCatching null
+
+        val candidateNames = explicitCandidates ?: (1..COMMENT_LIST_PANE_COROUTINE_MAX_INDEX).map { idx ->
+            "${names.commentListPaneCoroutinePrefix}${idx}\$1"
+        }
+
+        val matches = candidateNames.mapNotNull { className ->
+            val candidateClass = KavaMemberLookup.classOrNull(loader, className) ?: return@mapNotNull null
+            val fields = KavaMemberLookup.declaredFields(candidateClass, makeAccessible = true)
+                .filterNot { it.isStatic }
+            val anchorCardIdField = fields.singleOrNull { field ->
+                field.name == "\$anchorCardIdValue" &&
+                    (field.type == Long::class.javaObjectType || field.type == Long::class.javaPrimitiveType)
+            } ?: return@mapNotNull null
+            val hasLocatedAnchorDelegateField = fields.singleOrNull { field ->
+                field.name == "\$hasLocatedAnchor\$delegate" && field.type.name == names.mutableState
+            } ?: return@mapNotNull null
+            val listStateField = fields.singleOrNull { field ->
+                field.name == "\$listState" && lazyListStateClass.isAssignableFrom(field.type)
+            } ?: return@mapNotNull null
+            val storeField = fields.singleOrNull { field ->
+                field.name == "\$store" && !field.type.isPrimitive
+            } ?: return@mapNotNull null
+            val pageStateField = fields.singleOrNull { field ->
+                field.name == "\$pageState" && !field.type.isPrimitive
+            } ?: return@mapNotNull null
+
+            val pageInfoMatches = KavaMemberLookup.declaredFields(storeField.type, makeAccessible = false)
+                .filter { infoField ->
+                    val type = infoField.type
+                    val typeName = type.name
+                    !infoField.isStatic &&
+                        !type.isPrimitive &&
+                        !type.isEnum &&
+                        !type.isArray &&
+                        !typeName.startsWith("java.") &&
+                        !typeName.startsWith("javax.") &&
+                        !typeName.startsWith("kotlin.") &&
+                        !typeName.startsWith("kotlinx.") &&
+                        !typeName.startsWith("android.") &&
+                        !typeName.startsWith("androidx.")
+                }
+                .mapNotNull { infoField ->
+                    val infoDeclaredFields = runCatching {
+                        KavaMemberLookup.declaredFields(infoField.type, makeAccessible = false)
+                    }.getOrNull() ?: return@mapNotNull null
+                    val typeField = infoDeclaredFields
+                        .singleOrNull { !it.isStatic && it.type == pageTypeClass }
+                        ?: return@mapNotNull null
+                    runSafely { infoField.isAccessible = true }
+                    runSafely { typeField.isAccessible = true }
+                    infoField to typeField
+                }
+            val (pageInfoField, pageTypeField) = pageInfoMatches.singleOrNull() ?: return@mapNotNull null
+
+            val pageStateCardsMethod = resolveHierarchyUniqueNoArgMethodReturning(
+                pageStateField.type,
+                List::class.java
+            ) ?: return@mapNotNull null
+
+            val coroutineConstructor = candidateClass.declaredConstructors
+                .filter { ctor ->
+                    !ctor.isSynthetic &&
+                        ctor.parameterCount >= 1 &&
+                        ctor.parameterTypes.last().name == names.continuationClass
+                }
+                .singleOrNull()
+                ?.also { runSafely { it.isAccessible = true } }
+                ?: return@mapNotNull null
+
+            val withoutReadProxy = Proxy.newProxyInstance(
+                resolvedFunction0Class.classLoader,
+                arrayOf(resolvedFunction0Class)
+            ) { proxyInstance, method, args ->
+                when (method.name) {
+                    "invoke" -> {
+                        withoutReadObservationBlock.get()?.invoke()
+                        hostUnit
+                    }
+                    "equals" -> proxyInstance === args?.getOrNull(0)
+                    "hashCode" -> System.identityHashCode(proxyInstance)
+                    "toString" -> "BilCommentWithoutReadObservationProxy"
+                    else -> null
+                }
+            }
+
+            AnchorPreAlignAbi(
+                coroutineConstructor = coroutineConstructor,
+                continuationArgIndex = coroutineConstructor.parameterCount - 1,
+                anchorCardIdField = anchorCardIdField,
+                hasLocatedAnchorDelegateField = hasLocatedAnchorDelegateField,
+                listStateField = listStateField,
+                storeField = storeField,
+                pageStateField = pageStateField,
+                pageInfoField = pageInfoField,
+                pageTypeField = pageTypeField,
+                detailPageTypeEnum = detailPageTypeEnum,
+                pageStateCardsMethod = pageStateCardsMethod,
+                decoratedCardClass = decoratedCardClass,
+                cardModelField = cardModelField,
+                cardModelIdMethod = cardModelIdMethod,
+                requestScrollToItemMethod = requestScrollToItemMethod,
+                getFirstVisibleItemIndexMethod = getFirstVisibleItemIndexMethod,
+                getFirstVisibleItemScrollOffsetMethod = getFirstVisibleItemScrollOffsetMethod,
+                isScrollInProgressMethod = isScrollInProgressMethod,
+                getStateValueMethod = getStateValue,
+                snapshotCompanion = snapshotCompanionAbi.companionInstance,
+                withoutReadObservationMethod = withoutReadObservationMethod,
+                withoutReadProxy = withoutReadProxy
+            )
+        }
+        matches.singleOrNull()
     }.getOrNull()
 
     private class WindowInsetsAbi(
@@ -2421,6 +3566,10 @@ internal object CommentComposeSubPageAnimBridge {
 
         override fun readDisplayHeightPx(view: View): Int =
             runCatching { view.resources?.displayMetrics?.heightPixels ?: 0 }.getOrDefault(0)
+
+        override fun isWindowRoot(view: View): Boolean = runCatching {
+            view.parent !is View || view.id == android.R.id.content
+        }.getOrDefault(true)
     }
 
     private inline fun runSafely(block: () -> Unit) {
@@ -2527,7 +3676,13 @@ internal object CommentComposeSubPageAnimBridge {
                     cancelPendingDetachCheck()
                     if (done.get()) return
                     val currentVto = runCatching { v.viewTreeObserver }.getOrNull()
-                    if (currentVto != null && currentVto.isAlive && currentVto !== registeredVtoRef?.get()) {
+                    val previousVto = registeredVtoRef?.get()
+                    if (currentVto != null && currentVto.isAlive && currentVto !== previousVto) {
+                        if (previousVto != null && previousVto.isAlive) {
+                            runSafely { previousVto.removeOnPreDrawListener(preDraw) }
+                        }
+                        // Android dispatchAttachedToWindow 会先 merge 浮空 VTO 再回调此方法，先移除去重防重复注册泄漏。
+                        runSafely { currentVto.removeOnPreDrawListener(preDraw) }
                         registeredVtoRef = WeakReference(currentVto)
                         runSafely { currentVto.addOnPreDrawListener(preDraw) }
                     }
@@ -2581,6 +3736,131 @@ internal object CommentComposeSubPageAnimBridge {
             }
         }
 
+        override fun observeEnterFrameSync(
+            anchorView: View,
+            onPreDraw: () -> Unit,
+            onConfirmedDetach: () -> Unit
+        ): EnterSyncHandle {
+            val disposed = AtomicBoolean(false)
+            val pendingDetachVerify = AtomicBoolean(false)
+            val viewRef = WeakReference(anchorView)
+            var registeredVtoRef: WeakReference<ViewTreeObserver>? = null
+            var pendingDetachCheck: Runnable? = null
+
+            fun cancelPendingDetachCheck() {
+                pendingDetachCheck?.let { check ->
+                    runSafely { mainHandler.removeCallbacks(check) }
+                }
+                pendingDetachCheck = null
+                pendingDetachVerify.set(false)
+            }
+
+            val preDraw = ViewTreeObserver.OnPreDrawListener {
+                if (disposed.get()) return@OnPreDrawListener true
+                HostThreadGuard.run("comment.compose.subpage.enter_predraw") {
+                    onPreDraw()
+                }
+                true
+            }
+
+            lateinit var attachListener: View.OnAttachStateChangeListener
+
+            fun disposeAll() {
+                if (!disposed.compareAndSet(false, true)) return
+                cancelPendingDetachCheck()
+                val view = viewRef.get()
+                val registeredVto = registeredVtoRef?.get()
+                if (registeredVto != null && registeredVto.isAlive) {
+                    runSafely { registeredVto.removeOnPreDrawListener(preDraw) }
+                }
+                val liveVto = view?.viewTreeObserver
+                if (liveVto != null && liveVto !== registeredVto && liveVto.isAlive) {
+                    runSafely { liveVto.removeOnPreDrawListener(preDraw) }
+                }
+                registeredVtoRef = null
+                if (view != null) {
+                    runSafely { view.removeOnAttachStateChangeListener(attachListener) }
+                }
+            }
+
+            fun scheduleDetachVerify() {
+                if (disposed.get()) return
+                if (!pendingDetachVerify.compareAndSet(false, true)) return
+                val check = Runnable {
+                    pendingDetachCheck = null
+                    pendingDetachVerify.set(false)
+                    if (disposed.get()) return@Runnable
+                    val liveView = viewRef.get()
+                    val stillAttached = liveView != null &&
+                        runCatching { liveView.isAttachedToWindow }.getOrDefault(false)
+                    if (!stillAttached) {
+                        disposeAll()
+                        HostThreadGuard.run("comment.compose.subpage.enter_detach_confirmed") {
+                            onConfirmedDetach()
+                        }
+                    }
+                }
+                pendingDetachCheck = check
+                if (runCatching { mainHandler.post(check) }.getOrDefault(false) == false) {
+                    pendingDetachCheck = null
+                    pendingDetachVerify.set(false)
+                    disposeAll()
+                    HostThreadGuard.run("comment.compose.subpage.enter_detach_confirmed") {
+                        onConfirmedDetach()
+                    }
+                }
+            }
+
+            attachListener = object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) {
+                    cancelPendingDetachCheck()
+                    if (disposed.get()) return
+                    val currentVto = runCatching { v.viewTreeObserver }.getOrNull()
+                    val previousVto = registeredVtoRef?.get()
+                    if (currentVto != null && currentVto.isAlive && currentVto !== previousVto) {
+                        if (previousVto != null && previousVto.isAlive) {
+                            runSafely { previousVto.removeOnPreDrawListener(preDraw) }
+                        }
+                        // Android dispatchAttachedToWindow 会先 merge 浮空 VTO 再回调此方法，先移除去重防重复注册泄漏。
+                        runSafely { currentVto.removeOnPreDrawListener(preDraw) }
+                        registeredVtoRef = WeakReference(currentVto)
+                        runSafely { currentVto.addOnPreDrawListener(preDraw) }
+                    }
+                }
+
+                override fun onViewDetachedFromWindow(v: View) {
+                    scheduleDetachVerify()
+                }
+            }
+
+            runSafely { anchorView.addOnAttachStateChangeListener(attachListener) }
+            val initialVto = runCatching { anchorView.viewTreeObserver }.getOrNull()
+            if (initialVto != null && initialVto.isAlive) {
+                registeredVtoRef = WeakReference(initialVto)
+                runSafely { initialVto.addOnPreDrawListener(preDraw) }
+            }
+
+            return object : EnterSyncHandle {
+                override fun requestDetachVerify() {
+                    scheduleDetachVerify()
+                }
+
+                override fun dispose() {
+                    disposeAll()
+                }
+            }
+        }
+
+        private fun readViewRefreshRateHz(view: View): Float = runCatching {
+            @Suppress("DEPRECATION")
+            val rate = view.display?.refreshRate ?: DEFAULT_REFRESH_RATE_HZ
+            if (rate.isFinite() && rate > 0f) {
+                rate.coerceIn(MIN_REFRESH_RATE_HZ, MAX_REFRESH_RATE_HZ)
+            } else {
+                DEFAULT_REFRESH_RATE_HZ
+            }
+        }.getOrDefault(DEFAULT_REFRESH_RATE_HZ)
+
         override fun animateOffset(
             anchorView: View,
             fromOffset: Float,
@@ -2612,88 +3892,43 @@ internal object CommentComposeSubPageAnimBridge {
                     onEnd = onEnd
                 )
 
-            val springMotion = createSheetSpringMotion(
-                fromOffset = fromOffset,
-                toOffset = toOffset,
-                isEnter = isEnter,
-                initialVelocityPxPerSec = initialVelocityPxPerSec
-            )
-            val cancelled = AtomicBoolean(false)
-            val ended = AtomicBoolean(false)
-            val initialStepSec = (if (isEnter) ENTER_INITIAL_STEP_SECONDS else EXIT_INITIAL_STEP_SECONDS) / scale
-            var elapsedSpringSec = initialStepSec
-            var lastFrameTimeNanos = 0L
-            val startWallNanos = System.nanoTime()
-
-            fun finishOnce(completedNormally: Boolean) {
-                if (!ended.compareAndSet(false, true)) return
-                HostThreadGuard.run("comment.compose.subpage.anim_end") {
-                    onEnd(completedNormally)
-                }
-            }
-
-            // 首帧立即步进初始弹簧位姿，消除点击/PreDraw 后的 1-2 帧启动死区。
-            var finishedSynchronously = false
-            HostThreadGuard.run("comment.compose.subpage.anim_tick") {
-                val initialSample = springMotion.sample(elapsedSpringSec)
-                val keepGoing = onUpdate(initialSample.offsetPx, initialSample.velocityPxPerSec)
-                if (!keepGoing) {
-                    cancelled.set(true)
-                    finishedSynchronously = true
-                    finishOnce(completedNormally = false)
-                } else if (initialSample.settled) {
-                    finishedSynchronously = true
-                    finishOnce(completedNormally = true)
-                }
-            }
-            if (finishedSynchronously) {
-                return object : MotionHandle {
-                    override fun cancel() = Unit
-                }
-            }
-
-            val frameCallback = object : Choreographer.FrameCallback {
-                override fun doFrame(frameTimeNanos: Long) {
-                    if (cancelled.get() || ended.get()) return
-                    val stepNanos = if (lastFrameTimeNanos == 0L) {
-                        (frameTimeNanos - startWallNanos).coerceIn(
-                            MIN_FIRST_FRAME_STEP_NANOS,
-                            MAX_FIRST_FRAME_STEP_NANOS
-                        )
-                    } else {
-                        (frameTimeNanos - lastFrameTimeNanos).coerceAtLeast(1L)
-                    }
-                    lastFrameTimeNanos = frameTimeNanos
-                    elapsedSpringSec += (stepNanos / 1_000_000_000f) / scale
-
-                    var continueAnimating = false
-                    HostThreadGuard.run("comment.compose.subpage.anim_tick") {
-                        val sample = springMotion.sample(elapsedSpringSec)
-                        val keepGoing = onUpdate(sample.offsetPx, sample.velocityPxPerSec)
-                        if (!keepGoing) {
-                            cancelled.set(true)
-                            finishOnce(completedNormally = false)
-                        } else if (sample.settled) {
-                            finishOnce(completedNormally = true)
-                        } else {
-                            continueAnimating = true
+            val scheduler = object : FrameScheduler {
+                override fun postFrame(callback: (Long) -> Unit): () -> Unit {
+                    val frameCallback = Choreographer.FrameCallback { frameTimeNanos ->
+                        HostThreadGuard.run("comment.compose.subpage.anim_tick") {
+                            callback(frameTimeNanos)
                         }
                     }
-                    if (continueAnimating && !cancelled.get() && !ended.get()) {
-                        runSafely { choreographer.postFrameCallback(this) }
-                    }
-                }
-            }
-
-            runSafely { choreographer.postFrameCallback(frameCallback) }
-
-            return object : MotionHandle {
-                override fun cancel() {
-                    if (cancelled.compareAndSet(false, true)) {
+                    choreographer.postFrameCallback(frameCallback)
+                    return {
                         runSafely { choreographer.removeFrameCallback(frameCallback) }
                     }
                 }
+
+                override fun nowNanos(): Long = System.nanoTime()
             }
+
+            return runSpringMotionLoop(
+                fromOffset = fromOffset,
+                toOffset = toOffset,
+                isEnter = isEnter,
+                initialVelocityPxPerSec = initialVelocityPxPerSec,
+                durationScale = scale,
+                refreshRateHz = readViewRefreshRateHz(anchorView),
+                frameScheduler = scheduler,
+                onUpdate = { offsetPx, velocityPxPerSec ->
+                    var keep = false
+                    HostThreadGuard.run("comment.compose.subpage.anim_tick") {
+                        keep = onUpdate(offsetPx, velocityPxPerSec)
+                    }
+                    keep
+                },
+                onEnd = { completedNormally ->
+                    HostThreadGuard.run("comment.compose.subpage.anim_end") {
+                        onEnd(completedNormally)
+                    }
+                }
+            )
         }
 
         private fun animateOffsetWithValueAnimatorFallback(
