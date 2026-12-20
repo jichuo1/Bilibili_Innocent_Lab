@@ -4,7 +4,7 @@
     <string name="player_toolbar_elements_enabled">Hide portrait/half-screen player top bar elements</string>
     <string name="player_toolbar_elements_tip">When enabled, portrait/half-screen video players (including paused state) hide the selected top bar buttons such as Listen, TV cast, Home, and Mini player. Back, more menu, and playback controls remain available. Restart Bilibili to apply.</string>
     <string name="player_toolbar_elements_hidden">Choose player top bar elements to hide</string>
-    <string name="player_toolbar_elements_dialog_tip">Select top bar buttons to hide in portrait/half-screen video players (including when paused). Back and the more menu remain available, and features remain accessible inside the more menu. Save and restart Bilibili to apply.</string>
+    <string name="player_toolbar_elements_dialog_tip">Select top bar buttons to hide in portrait/half-screen video players (including when paused). Back and the more menu remain available, and features like Listen, TV cast, and Mini player remain accessible inside the more menu. Save and restart Bilibili to apply.</string>
     <string name="player_toolbar_elements_none">No elements selected</string>
     <string name="player_toolbar_elements_selected" tools:ignore="PluralsCandidate">%1$d of %2$d selected</string>
     <string name="player_toolbar_elements_save">Save</string>

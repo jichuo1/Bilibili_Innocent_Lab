@@ -787,7 +787,6 @@ internal fun MainActivity.purifyPlaybackCategory(scope: LinearSettingsScope) = w
         isSingleLine = false
         maxLines = 2
         bindFavoriteSwitch(this, FeaturePreferences.PLAYER_TOOLBAR_ELEMENTS_ENABLED)
-        bindSettingDestination(this, FeaturePreferences.PLAYER_TOOLBAR_ELEMENTS_ENABLED)
         isChecked = playerToolbarElementsEnabled
         setOnCheckedChangeListener { button, checked ->
             applyModeledToggle(FeaturePreferences.PLAYER_TOOLBAR_ELEMENTS_ENABLED, checked, button)

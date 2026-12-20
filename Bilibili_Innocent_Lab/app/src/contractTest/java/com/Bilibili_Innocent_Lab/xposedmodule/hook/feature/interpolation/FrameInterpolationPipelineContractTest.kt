@@ -233,6 +233,7 @@ class FrameInterpolationPipelineContractTest {
         assertTrue(installer.contains("DisplayRequestPolicy.planResume("))
         assertTrue(installer.contains("DisplayRequestPolicy.planPause("))
         assertTrue(installer.contains("recordObservedDisplayMode("))
+        assertTrue(installer.contains("refreshTrackedWindowsOnDisplayChange()"))
 
         val ahbClose = read("FrameAhbProbeSurface.kt").after("override fun close()")
         assertFalse(ahbClose.contains("check("))
@@ -247,5 +248,6 @@ class FrameInterpolationPipelineContractTest {
         val audioBefore = audioRescue.after("before {").before("after {")
         assertTrue(audioBefore.indexOf("val pending = try {") in 0 until audioBefore.indexOf("session.reset()"))
         assertTrue(audioBefore.indexOf("session.reset()") in 0 until audioBefore.indexOf("session.faulted = true"))
+        assertTrue(audioRescue.contains("Session.create("))
     }
 }

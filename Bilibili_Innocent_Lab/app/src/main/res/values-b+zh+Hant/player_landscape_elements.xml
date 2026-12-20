@@ -24,4 +24,5 @@
     <string name="player_landscape_element_bgm">背景音樂掛件</string>
     <string name="player_landscape_element_watch_point">看點圖示與文字</string>
     <string name="player_landscape_element_battery_time">電量與時間（頂部）</string>
+    <string name="player_landscape_elements_expanded_tip">橫向播放器元件隱藏擴展至 16 項，新增收藏、在線人數、評論、背景音樂、看點及電量與時間勾選項。</string>
 </resources>

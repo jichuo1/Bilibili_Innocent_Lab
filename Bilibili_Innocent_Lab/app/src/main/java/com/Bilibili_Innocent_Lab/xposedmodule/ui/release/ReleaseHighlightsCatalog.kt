@@ -470,6 +470,8 @@ internal object ReleaseHighlightsCatalog {
             HighlightDestination(SettingsCatalog.ID_LIVE_PIP_EDGE_HIDE)),
         ReleaseHighlight("player-toolbar-elements", HighlightKind.NEW, R.string.player_toolbar_elements_tip,
             HighlightDestination(SettingsCatalog.ID_PLAYER_TOOLBAR_ELEMENTS_ENABLED, alsoCovers = setOf(SettingsCatalog.ID_PLAYER_TOOLBAR_ELEMENTS_HIDDEN))),
+        ReleaseHighlight("player-landscape-elements-expanded", HighlightKind.IMPROVED, R.string.player_landscape_elements_expanded_tip,
+            HighlightDestination(SettingsCatalog.ID_PLAYER_LANDSCAPE_ELEMENTS_HIDDEN)),
         ReleaseHighlight("comment-dislike-no-auto-fold", HighlightKind.NEW, R.string.disable_comment_dislike_auto_fold_tip,
             HighlightDestination(SettingsCatalog.ID_COMMENT_DISLIKE_AUTO_FOLD_DISABLED)),
         ReleaseHighlight("comment-report-default-unblock", HighlightKind.NEW, R.string.disable_comment_report_default_blacklist_tip,

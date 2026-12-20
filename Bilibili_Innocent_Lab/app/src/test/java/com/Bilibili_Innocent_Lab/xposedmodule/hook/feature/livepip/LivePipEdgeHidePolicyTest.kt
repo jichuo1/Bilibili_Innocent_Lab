@@ -1,9 +1,21 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.livepip
 
+import android.content.Context
+import android.content.res.Configuration
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.ViewGroup
+import android.view.WindowManager
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.HookPointRegistry
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FeatureInstallResult
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HookEnvironment
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.LivePipEdgeHideFeatureInstaller
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerPortTestRegistrar
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.livepip.LivePipEdgeHidePolicy.EdgeSide
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.livepip.LivePipEdgeHidePolicy.HandleReleaseAction
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.livepip.LivePipEdgeHidePolicy.WindowBounds
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -247,5 +259,131 @@ class LivePipEdgeHidePolicyTest {
             tracker.addSample(i * 16L, i * 32f)
         }
         assertEquals(2000f, tracker.velocityPxPerSec(), 1f)
+    }
+
+    @Test
+    fun `cutout shift, compact handle height, gravity guard, and no-limits Y restoration stay exact`() {
+        // 横屏挖孔侧（safeLeft=96）收起时额外移出挖孔宽度，防止画面在刘海区露边。
+        assertEquals(-(peekPx + 96).toFloat(), LivePipEdgeHidePolicy.childShiftDeltaX(EdgeSide.LEFT, peekPx, 0f, cutoutInsetPx = 96), 0.001f)
+        assertEquals((peekPx + 64).toFloat(), LivePipEdgeHidePolicy.childShiftDeltaX(EdgeSide.RIGHT, peekPx, 0f, cutoutInsetPx = 64), 0.001f)
+        assertEquals(0f, LivePipEdgeHidePolicy.childShiftDeltaX(EdgeSide.LEFT, peekPx, 0.35f, cutoutInsetPx = 96), 0.001f)
+
+        // 拉手高度限制在 112dp（336px@3x）并居中，100% 落于 160dp（480px@3x）手势豁免区内。
+        assertEquals(336, LivePipEdgeHidePolicy.handleHeight(windowHeight = 900, maxHandleHeightPx = 336))
+        assertEquals(282f, LivePipEdgeHidePolicy.handleLocalY(windowHeight = 900, handleHeightPx = 336), 0.001f)
+        assertEquals(220, LivePipEdgeHidePolicy.handleHeight(windowHeight = 220, maxHandleHeightPx = 336))
+        assertEquals(0f, LivePipEdgeHidePolicy.handleLocalY(windowHeight = 220, handleHeightPx = 220), 0.001f)
+
+        // Gravity 坐标守卫：仅允许 TOP + 绝对 LEFT（含 LTR START / RTL END）。
+        assertTrue(LivePipEdgeHidePolicy.isTopLeftGravity(Gravity.TOP or Gravity.LEFT, isRtl = false))
+        assertTrue(LivePipEdgeHidePolicy.isTopLeftGravity(Gravity.TOP or Gravity.START, isRtl = false))
+        assertFalse(LivePipEdgeHidePolicy.isTopLeftGravity(Gravity.TOP or Gravity.START, isRtl = true))
+        assertTrue(LivePipEdgeHidePolicy.isTopLeftGravity(Gravity.TOP or Gravity.END, isRtl = true))
+        assertFalse(LivePipEdgeHidePolicy.isTopLeftGravity(Gravity.TOP or Gravity.RIGHT, isRtl = false))
+        assertFalse(LivePipEdgeHidePolicy.isTopLeftGravity(Gravity.BOTTOM or Gravity.LEFT, isRtl = false))
+        assertFalse(LivePipEdgeHidePolicy.isTopLeftGravity(Gravity.CENTER, isRtl = false))
+
+        // NO_LIMITS / IN_SCREEN 标志判定与 Y 坐标无跳变还原（含旋屏后 safeTop 变化）。
+        val noLimits = WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+        val inScreen = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+        assertTrue(LivePipEdgeHidePolicy.needsStatusBarOriginOffset(0, noLimits, inScreen))
+        assertFalse(LivePipEdgeHidePolicy.needsStatusBarOriginOffset(noLimits, noLimits, inScreen))
+        assertFalse(LivePipEdgeHidePolicy.needsStatusBarOriginOffset(inScreen, noLimits, inScreen))
+        assertFalse(LivePipEdgeHidePolicy.needsStatusBarOriginOffset(noLimits or inScreen, noLimits, inScreen))
+
+        // 原窗口 Y=36（距状态栏底 36px）-> NO_LIMITS 屏幕 Y=108+36=144 -> 还原后必须仍为 36，零状态栏双倍下跳！
+        val restoredPortraitY = LivePipEdgeHidePolicy.screenYToWindowY(
+            screenY = portraitBounds.safeTop + vertMarginPx,
+            windowHeight = windowH,
+            bounds = portraitBounds,
+            verticalMarginPx = vertMarginPx
+        )
+        assertEquals(vertMarginPx, restoredPortraitY)
+
+        // 贴边期间旋屏至横屏（safeTop=0）：应以当前横屏 safeTop=0 换算，无负值或旧状态栏残余偏移。
+        val restoredLandscapeY = LivePipEdgeHidePolicy.screenYToWindowY(
+            screenY = 200,
+            windowHeight = windowH,
+            bounds = landscapeCutoutLeftBounds,
+            verticalMarginPx = vertMarginPx
+        )
+        assertEquals(200, restoredLandscapeY)
+    }
+
+    private interface FakeTouchHandler
+    private open class FakeLivePlayerWindowView(context: Context) : ViewGroup(context) {
+        private var touchHandler: FakeTouchHandler? = null
+        fun setOnTouchHandler(handler: FakeTouchHandler?) { touchHandler = handler }
+        override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) = Unit
+        override fun onTouchEvent(event: MotionEvent?): Boolean = false
+        override fun onConfigurationChanged(newConfig: Configuration?) = Unit
+        override fun onDetachedFromWindow() = Unit
+    }
+
+    private class FakeWindowRootLayout(context: Context) : ViewGroup(context) {
+        override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) = Unit
+        override fun onAttachedToWindow() = Unit
+    }
+
+    @Test
+    fun `installer resolves touchHandler field without obfuscated names and preserves fixed coverage denominator`() {
+        val field = requireNotNull(LivePipEdgeHideFeatureInstaller.findTouchHandlerField(FakeLivePlayerWindowView::class.java))
+        assertEquals(FakeTouchHandler::class.java, field.type)
+
+        fun loaderWith(mapping: Map<String, Class<*>>): ClassLoader = object : ClassLoader(javaClass.classLoader) {
+            override fun loadClass(name: String, resolve: Boolean): Class<*> =
+                mapping[name] ?: if (name.startsWith("com.bilibili.bililive.")) throw ClassNotFoundException(name)
+                else super.loadClass(name, resolve)
+        }
+
+        // 全部 4 个钩子（attach/touch/config/detach）到位 -> 4/4 complete=true
+        val fullCov = mutableListOf<Pair<String, FeatureInstallResult>>()
+        val fullStatus = mutableMapOf<String, String>()
+        val fullLoader = loaderWith(
+            mapOf(
+                LivePipEdgeHideFeatureInstaller.LIVE_PLAYER_WINDOW_CLASS to FakeLivePlayerWindowView::class.java,
+                LivePipEdgeHideFeatureInstaller.WINDOW_ROOT_LAYOUT_CLASS to FakeWindowRootLayout::class.java
+            )
+        )
+        val fullEnv = HookEnvironment(
+            processName = "tv.danmaku.bili",
+            classLoader = fullLoader,
+            hookPoints = HookPointRegistry(fullLoader),
+            registrar = PlayerPortTestRegistrar(),
+            logInfo = { _, _ -> },
+            logError = { _, _ -> },
+            reportStatus = { k, v -> fullStatus[k] = v },
+            postToMain = { it() },
+            capabilityEvidence = { id, res -> fullCov += id to res }
+        )
+        val fullRes = LivePipEdgeHideFeatureInstaller(enabled = true).install(fullEnv)
+        assertTrue(fullRes is FeatureInstallResult.Installed && fullRes.complete && fullRes.hookCount == 4)
+        assertEquals("success", fullStatus["live_pip_edge_hide_status"])
+        assertEquals(listOf(LivePipEdgeHideFeatureInstaller.ID to FeatureInstallResult.Installed(4, complete = true)), fullCov)
+
+        // 缺失 WindowRootConstraintLayout 时分母仍固定为 4（报 partial:3/4，严禁缩分母伪装 success）
+        val partialCov = mutableListOf<Pair<String, FeatureInstallResult>>()
+        val partialStatus = mutableMapOf<String, String>()
+        val partialLoader = loaderWith(
+            mapOf(LivePipEdgeHideFeatureInstaller.LIVE_PLAYER_WINDOW_CLASS to FakeLivePlayerWindowView::class.java)
+        )
+        val partialEnv = HookEnvironment(
+            processName = "tv.danmaku.bili",
+            classLoader = partialLoader,
+            hookPoints = HookPointRegistry(partialLoader),
+            registrar = PlayerPortTestRegistrar(),
+            logInfo = { _, _ -> },
+            logError = { _, _ -> },
+            reportStatus = { k, v -> partialStatus[k] = v },
+            postToMain = { it() },
+            capabilityEvidence = { id, res -> partialCov += id to res }
+        )
+        val partialRes = LivePipEdgeHideFeatureInstaller(enabled = true).install(partialEnv)
+        assertTrue(partialRes is FeatureInstallResult.Installed && !partialRes.complete && partialRes.hookCount == 3)
+        assertEquals("partial:3/4", partialStatus["live_pip_edge_hide_status"])
+        assertEquals(listOf(LivePipEdgeHideFeatureInstaller.ID to FeatureInstallResult.Installed(3, complete = false)), partialCov)
+
+        // 关闭开关或非主进程跳过安装。
+        assertTrue(LivePipEdgeHideFeatureInstaller(enabled = false).install(fullEnv) is FeatureInstallResult.Skipped)
     }
 }

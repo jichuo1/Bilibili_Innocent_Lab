@@ -39,19 +39,34 @@ class LivePipEdgeHideContractTest {
         val sections = SourceContract.read("ui/activity/EnhanceSettingsSections.kt")
         assertTrue(sections.contains("FeaturePreferences.LIVE_PIP_EDGE_HIDE"))
 
+        val uiCatalog = SourceContract.read("ui/activity/SettingsUiCatalog.kt")
+        assertTrue(uiCatalog.contains("FeaturePreferences.LIVE_PIP_EDGE_HIDE"))
+        val presenter = SourceContract.read("ui/activity/SettingCommandsPresenter.kt")
+        assertTrue(presenter.contains("FeaturePreferences.LIVE_PIP_EDGE_HIDE"))
+        val mainActivity = SourceContract.read("ui/activity/MainActivity.kt")
+        assertTrue(mainActivity.contains("FeaturePreferences.LIVE_PIP_EDGE_HIDE"))
+        val highlights = SourceContract.read("ui/release/ReleaseHighlightsCatalog.kt")
+        assertTrue(highlights.contains("ID_LIVE_PIP_EDGE_HIDE"))
+
         val installerRaw = SourceContract.read("hook/feature/LivePipEdgeHideFeatureInstaller.kt")
-        val installer = KotlinSourceScanner.masked(installerRaw)
+        val installer = KotlinSourceScanner.code(installerRaw)
         assertFalse("禁止对 setOnTouchHandler 使用动态 Proxy（9.24 R8 会强转内联类）", installer.contains("Proxy"))
         assertFalse("禁止硬编码宿主版本码", Regex("""\b[789]\d{4}00L?\b""").containsMatchIn(installer))
+        assertTrue("覆盖分母必须固定以防缺失类掩盖部分失败", installer.contains("private const val EXPECTED_HOOKS = 4"))
 
         val controllerRaw = SourceContract.read("hook/feature/livepip/LivePipEdgeController.kt")
-        val controller = KotlinSourceScanner.masked(controllerRaw)
+        val controller = KotlinSourceScanner.code(controllerRaw)
         assertTrue("控制器静态表必须是 WeakHashMap 防泄漏", controller.contains("WeakHashMap<ViewGroup, LivePipEdgeController>"))
         assertTrue("必须通过 WeakReference 持有根视图避免反向强引用", controller.contains("WeakReference(root)"))
         assertTrue("必须通过通用 ViewGroup.LayoutParams 挂载拉手避免跨 ClassLoader 引用宿主 ConstraintLayout",
             controller.contains("ViewGroup.LayoutParams("))
         assertFalse("禁止在控制器中直接引用 ConstraintLayout", controller.contains("ConstraintLayout"))
         assertTrue("必须基于 rawX 估算速度避免随窗平移导致速度归零", controller.contains("RawHorizontalVelocityTracker"))
-        assertTrue("必须清理 systemGestureExclusionRects", controller.contains("emptyList()"))
+        assertTrue("拉手必须绑定 OnClickListener 保证 TalkBack 无障碍点击展开",
+            controller.after("private fun ensureHandleView(").before("private fun layoutHandleView(").contains("setOnClickListener"))
+        assertFalse("严禁在视觉进度更新中禁用拉手 View 导致拖动死锁",
+            controller.after("private fun applyVisualProgress(").before("private fun restoreHostChildren(").contains("isEnabled ="))
+        assertTrue("必须清理 systemGestureExclusionRects",
+            controller.after("private fun clearGestureExclusion(").before("private fun resolveBounds(").contains("emptyList()"))
     }
 }

@@ -877,6 +877,18 @@ class HookEntry : XposedModule() {
                             )
                             hostPlugins.onMediaCoreInstalled(attachedContext)
                         }
+                        if (processProfile.role == StartupAdapterPlan.ProcessRole.WEB) {
+                            subprocessCoordinator.installAll(
+                                listOf(
+                                    CommentReportUnblockFeatureInstaller(
+                                        enabled = prefs.getBoolean(
+                                            FeaturePreferences.DISABLE_COMMENT_REPORT_DEFAULT_BLACKLIST,
+                                            false
+                                        )
+                                    )
+                                )
+                            )
+                        }
                     }
                 }
             }

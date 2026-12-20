@@ -10,7 +10,8 @@ internal data class NPatchExitEvidence(
     val status: Int,
     val importance: Int,
     val pssMb: Int,
-    val rssMb: Int
+    val rssMb: Int,
+    val role: String = "CURRENT"
 )
 internal data class NPatchSupportEvidence(
     val crashState: String = "NOT_QUERIED",
@@ -29,6 +30,7 @@ internal object NPatchSupportCodec {
     private const val MAX_EXIT_MB = 131_072
     val states = setOf("NOT_QUERIED", "AVAILABLE", "EMPTY", "UNAVAILABLE", "INVALID")
     private val kinds = setOf("NULL", "STATE", "ARGUMENT", "IO", "REFLECTION", "MEMORY", "OTHER")
+    private val exitRoles = setOf("CURRENT", "IJK_SERVICE", "WEB", "DOWNLOAD", "OTHER")
     private val exitReasons = setOf(
         "UNKNOWN",
         "EXIT_SELF",
@@ -71,6 +73,14 @@ internal object NPatchSupportCodec {
         else -> "UNKNOWN"
     }
 
+    fun exitProcessRole(exitProcessName: String?, packageName: String, queriedProcessName: String): String = when {
+        exitProcessName == queriedProcessName -> "CURRENT"
+        exitProcessName == "$packageName:ijkservice" -> "IJK_SERVICE"
+        exitProcessName == "$packageName:web" -> "WEB"
+        exitProcessName == "$packageName:download" -> "DOWNLOAD"
+        else -> "OTHER"
+    }
+
     fun encode(value: NPatchSupportEvidence): JSONObject {
         require(value.crashState in states && value.mediaState in states && value.exitState in states)
         require(value.crashes.size <= 3 && value.mediaLines.size <= 40 && value.exits.size <= MAX_EXITS)
@@ -88,13 +98,16 @@ internal object NPatchSupportCodec {
             json.put("exitState", value.exitState)
             json.put("exits", JSONArray().apply { value.exits.forEach { exit ->
                 require(exit.at > 0 && exit.reason in exitReasons &&
+                    exit.role in exitRoles &&
                     exit.status in 0..MAX_EXIT_STATUS &&
                     exit.importance in 0..MAX_EXIT_IMPORTANCE &&
                     exit.pssMb in 0..MAX_EXIT_MB &&
                     exit.rssMb in 0..MAX_EXIT_MB)
-                put(JSONObject().put("at", exit.at).put("reason", exit.reason)
+                val row = JSONObject().put("at", exit.at).put("reason", exit.reason)
                     .put("status", exit.status).put("importance", exit.importance)
-                    .put("pssMb", exit.pssMb).put("rssMb", exit.rssMb))
+                    .put("pssMb", exit.pssMb).put("rssMb", exit.rssMb)
+                if (exit.role != "CURRENT") row.put("role", exit.role)
+                put(row)
             } })
         }
         return json
@@ -113,14 +126,18 @@ internal object NPatchSupportCodec {
             require(array.length() <= MAX_EXITS)
             List(array.length()) { index ->
                 val row = array.getJSONObject(index)
-                require(row.length() == 6)
+                val hasRole = row.has("role")
+                require(row.length() == if (hasRole) 7 else 6)
+                val role = if (hasRole) row.get("role") as String else "CURRENT"
+                require(role in exitRoles && (!hasRole || role != "CURRENT"))
                 NPatchExitEvidence(
                     at = row.strictLong("at"),
                     reason = row.get("reason") as String,
                     status = row.strictLong("status").also { require(it in 0..MAX_EXIT_STATUS) }.toInt(),
                     importance = row.strictLong("importance").also { require(it in 0..MAX_EXIT_IMPORTANCE) }.toInt(),
                     pssMb = row.strictLong("pssMb").also { require(it in 0..MAX_EXIT_MB) }.toInt(),
-                    rssMb = row.strictLong("rssMb").also { require(it in 0..MAX_EXIT_MB) }.toInt()
+                    rssMb = row.strictLong("rssMb").also { require(it in 0..MAX_EXIT_MB) }.toInt(),
+                    role = role
                 )
             }
         } else {

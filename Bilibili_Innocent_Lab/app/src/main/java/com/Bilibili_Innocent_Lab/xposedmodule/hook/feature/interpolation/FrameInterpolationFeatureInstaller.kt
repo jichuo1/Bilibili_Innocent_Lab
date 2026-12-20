@@ -177,6 +177,7 @@ internal class FrameInterpolationFeatureInstaller(
                         val decor = if (android.os.Build.VERSION.SDK_INT >= 35) window.decorView else null
                         val currentRequestedFrameRate = if (android.os.Build.VERSION.SDK_INT >= 35) decor?.requestedFrameRate else null
                         val targetRequestedFrameRate = if (android.os.Build.VERSION.SDK_INT >= 35) targetRefreshRate else null
+                        val supportedModeIds = supportedModes?.map { it.modeId }?.toSet().orEmpty()
                         val existing = synchronized(displayRequests) { displayRequests[activity] }
                         val plan = DisplayRequestPolicy.planResume(
                             existing = existing,
@@ -186,16 +187,19 @@ internal class FrameInterpolationFeatureInstaller(
                             currentRequestedFrameRate = currentRequestedFrameRate,
                             targetModeId = targetModeId,
                             targetRefreshRate = targetRefreshRate,
-                            targetRequestedFrameRate = targetRequestedFrameRate
+                            targetRequestedFrameRate = targetRequestedFrameRate,
+                            supportedModeIds = supportedModeIds
                         )
                         synchronized(displayRequests) { displayRequests[activity] = plan.baseline }
                         if (plan.writeWindowAttributes) {
                             attributes.preferredDisplayModeId = targetModeId
                             attributes.preferredRefreshRate = targetRefreshRate
-                            window.attributes = attributes
+                            runCatching { window.attributes = attributes }
+                                .onFailure { log("display.request.failed", it.javaClass.simpleName) }
                         }
                         if (plan.writeRequestedFrameRate && android.os.Build.VERSION.SDK_INT >= 35 && decor != null) {
-                            decor.requestedFrameRate = targetRefreshRate
+                            runCatching { decor.requestedFrameRate = targetRefreshRate }
+                                .onFailure { log("display.frame_rate.failed", it.javaClass.simpleName) }
                         }
                         if (existing == null || plan.displayChanged || plan.writeWindowAttributes) {
                             resetDisplayLimit("display.resume")
@@ -246,10 +250,13 @@ internal class FrameInterpolationFeatureInstaller(
                             if (plan.writeWindowAttributes) {
                                 attributes.preferredDisplayModeId = plan.restoreModeId
                                 attributes.preferredRefreshRate = plan.restoreRefreshRate
-                                window.attributes = attributes
+                                runCatching { window.attributes = attributes }
+                                    .onFailure { log("display.release.failed", it.javaClass.simpleName) }
                             }
-                            if (plan.writeRequestedFrameRate && android.os.Build.VERSION.SDK_INT >= 35 && decor != null) {
-                                decor.requestedFrameRate = plan.restoreRequestedFrameRate!!
+                            val restoreFrameRate = plan.restoreRequestedFrameRate
+                            if (plan.writeRequestedFrameRate && restoreFrameRate != null && android.os.Build.VERSION.SDK_INT >= 35 && decor != null) {
+                                runCatching { decor.requestedFrameRate = restoreFrameRate }
+                                    .onFailure { log("display.release_rate.failed", it.javaClass.simpleName) }
                             }
                             if (plan.writeWindowAttributes || plan.writeRequestedFrameRate) {
                                 log("display.release", activity.javaClass.simpleName)
@@ -1364,11 +1371,79 @@ internal class FrameInterpolationFeatureInstaller(
                     if (changed && displayId == activeDisplayId) {
                         resetDisplayLimit("display.mode:$displayId:${mode.modeId}:${mode.refreshRate.toInt()}Hz")
                     }
+                    if (changed) {
+                        refreshTrackedWindowsOnDisplayChange()
+                    }
                 }
             }
             manager.registerDisplayListener(listener, android.os.Handler(android.os.Looper.getMainLooper()))
         }.onFailure {
             displayListenerRegistered.set(false)
+        }
+    }
+
+    /**
+     * Foldable panel transitions with `configChanges` may fire `onDisplayChanged` without `onPause`/`onResume`.
+     * Reconcile tracked window attributes on the main thread so panel A's `preferredDisplayModeId` never lingers on panel B.
+     */
+    private fun refreshTrackedWindowsOnDisplayChange() {
+        val snapshot = synchronized(displayRequests) {
+            displayRequests.entries.map { it.key to it.value }
+        }
+        if (snapshot.isEmpty()) return
+        val target = verificationTarget() ?: maxFps.takeIf { it > 60 }
+        for ((activity, existing) in snapshot) {
+            if (activity.isDestroyed || activity.isFinishing) continue
+            val window = activity.window ?: continue
+            val display = currentDisplay(activity) ?: continue
+            val currentMode = display.mode ?: continue
+            val currentKey = DisplayRequestKey(display.displayId, currentMode.physicalWidth, currentMode.physicalHeight)
+            if (existing.key == null || existing.key == currentKey) continue
+            activeDisplayId = display.displayId
+            val attributes = window.attributes ?: continue
+            val supportedModes = display.supportedModes
+            val supportedModeIds = supportedModes?.map { it.modeId }?.toSet().orEmpty()
+            val targetModeId = if (target != null && supportedModes != null) {
+                selectPreferredDisplayModeId(
+                    supportedModes.map {
+                        DisplayModeCandidate(it.modeId, it.physicalWidth, it.physicalHeight, it.refreshRate)
+                    },
+                    currentMode.physicalWidth,
+                    currentMode.physicalHeight,
+                    target
+                )
+            } else 0
+            val targetRefreshRate = target?.toFloat() ?: 0f
+            val decor = if (android.os.Build.VERSION.SDK_INT >= 35) window.peekDecorView() else null
+            val currentRequestedFrameRate = if (android.os.Build.VERSION.SDK_INT >= 35) decor?.requestedFrameRate else null
+            val targetRequestedFrameRate = if (android.os.Build.VERSION.SDK_INT >= 35 && target != null) targetRefreshRate else null
+            val plan = DisplayRequestPolicy.planResume(
+                existing = existing,
+                currentKey = currentKey,
+                currentModeId = attributes.preferredDisplayModeId,
+                currentRefreshRate = attributes.preferredRefreshRate,
+                currentRequestedFrameRate = currentRequestedFrameRate,
+                targetModeId = targetModeId,
+                targetRefreshRate = targetRefreshRate,
+                targetRequestedFrameRate = targetRequestedFrameRate,
+                supportedModeIds = supportedModeIds
+            )
+            synchronized(displayRequests) {
+                if (displayRequests.containsKey(activity)) {
+                    displayRequests[activity] = plan.baseline
+                }
+            }
+            if (plan.writeWindowAttributes) {
+                attributes.preferredDisplayModeId = targetModeId
+                attributes.preferredRefreshRate = targetRefreshRate
+                runCatching { window.attributes = attributes }
+                    .onFailure { log("display.fold_reconcile.failed", it.javaClass.simpleName) }
+            }
+            if (plan.writeRequestedFrameRate && targetRequestedFrameRate != null && android.os.Build.VERSION.SDK_INT >= 35 && decor != null) {
+                runCatching { decor.requestedFrameRate = targetRequestedFrameRate }
+                    .onFailure { log("display.fold_rate.failed", it.javaClass.simpleName) }
+            }
+            resetDisplayLimit("display.fold:${display.displayId}:mode=$targetModeId")
         }
     }
 
@@ -1423,24 +1498,30 @@ internal class FrameInterpolationFeatureInstaller(
             currentRequestedFrameRate: Float?,
             targetModeId: Int,
             targetRefreshRate: Float,
-            targetRequestedFrameRate: Float?
+            targetRequestedFrameRate: Float?,
+            supportedModeIds: Set<Int> = emptySet()
         ): DisplayResumePlan {
+            val modeValidOnCurrentDisplay = supportedModeIds.isEmpty() || currentModeId == 0 || currentModeId in supportedModeIds
+            val safeCurrentModeId = if (modeValidOnCurrentDisplay) currentModeId else 0
+            val safeCurrentRefreshRate = if (modeValidOnCurrentDisplay) currentRefreshRate else 0f
             val displayChanged = existing?.key != null && currentKey != null && existing.key != currentKey
             val base = when {
                 existing == null -> DisplayRequestBaseline(
                     key = currentKey,
-                    previousModeId = currentModeId,
-                    previousRefreshRate = currentRefreshRate,
+                    previousModeId = safeCurrentModeId,
+                    previousRefreshRate = safeCurrentRefreshRate,
                     previousRequestedFrameRate = currentRequestedFrameRate
                 )
                 displayChanged -> DisplayRequestBaseline(
                     key = currentKey,
                     // Folding/switching panels retains WindowManager layout params; never latch our own or old panel's mode.
                     previousModeId = if (
+                        !modeValidOnCurrentDisplay ||
                         (existing.appliedModeId != 0 && currentModeId == existing.appliedModeId) ||
                         (existing.previousModeId != 0 && currentModeId == existing.previousModeId)
                     ) 0 else currentModeId,
                     previousRefreshRate = if (
+                        !modeValidOnCurrentDisplay ||
                         (existing.appliedRefreshRate > 0f && currentRefreshRate == existing.appliedRefreshRate) ||
                         (existing.previousRefreshRate > 0f && currentRefreshRate == existing.previousRefreshRate)
                     ) 0f else currentRefreshRate,

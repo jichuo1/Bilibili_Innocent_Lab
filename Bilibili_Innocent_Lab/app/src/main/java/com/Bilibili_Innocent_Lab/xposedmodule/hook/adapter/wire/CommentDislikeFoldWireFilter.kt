@@ -66,7 +66,8 @@ internal class CommentDislikeFoldWireFilter(
     private fun readMergedControlState(bytes: ByteArray, offset: Int, length: Int): Pair<Long, Long> {
         var action = 0L
         var folded = 0L
-        var valid = ProtobufWireCodec.forEachField(bytes, offset, length) { slice ->
+        var innerOk = true
+        val valid = ProtobufWireCodec.forEachField(bytes, offset, length) { slice ->
             if (slice.isDelimited(replyControlField)) {
                 val ok = ProtobufWireCodec.forEachField(bytes, slice.payloadStart, slice.payloadLength) { f ->
                     when {
@@ -75,12 +76,13 @@ internal class CommentDislikeFoldWireFilter(
                     }
                     true
                 }
+                if (!ok) innerOk = false
                 ok
             } else {
                 true
             }
         }
-        return if (valid) action to folded else 0L to 0L
+        return if (valid && innerOk) action to folded else 0L to 0L
     }
 
     private fun clearFoldFlag(bytes: ByteArray, offset: Int, length: Int): ByteArray? =

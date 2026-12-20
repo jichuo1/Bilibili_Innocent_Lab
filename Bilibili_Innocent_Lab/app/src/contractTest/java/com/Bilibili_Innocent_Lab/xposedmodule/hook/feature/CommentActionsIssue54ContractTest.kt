@@ -1,6 +1,8 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
 
 import com.Bilibili_Innocent_Lab.xposedmodule.contract.SourceContract
+import com.Bilibili_Innocent_Lab.xposedmodule.contract.after
+import com.Bilibili_Innocent_Lab.xposedmodule.contract.before
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -31,6 +33,7 @@ class CommentActionsIssue54ContractTest {
         assertTrue(installer.contains("KotlinMossChannel.install"))
         assertTrue(installer.contains("DislikeResponse"))
         assertTrue(installer.contains("getIsFoldedReply"))
+        assertTrue(installer.after("getIsFolded.name").before("javaReloadInstalled = true").contains("KotlinMossChannel.isRaw()"))
     }
 
     @Test
@@ -70,6 +73,7 @@ class CommentActionsIssue54ContractTest {
         }
         assertTrue(entry.contains("CommentDislikeFoldFeatureInstaller("))
         assertTrue(entry.contains("CommentReportUnblockFeatureInstaller("))
+        assertTrue(entry.after("StartupAdapterPlan.ProcessRole.WEB").contains("CommentReportUnblockFeatureInstaller("))
         assertTrue(catalog.contains("ID_COMMENT_DISLIKE_AUTO_FOLD_DISABLED"))
         assertTrue(catalog.contains("ID_COMMENT_REPORT_DEFAULT_UNBLOCK"))
         assertTrue(specs.contains("ID_COMMENT_DISLIKE_AUTO_FOLD_DISABLED"))

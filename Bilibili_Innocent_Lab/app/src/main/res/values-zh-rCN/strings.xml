@@ -1843,7 +1843,7 @@
     <string name="npatch_support_title">NPatch 支持包</string>
     <string name="npatch_support_description">将诊断报告、补丁档案、已观测启动样本和脱敏崩溃及 Media 证据导出为 ZIP。</string>
     <string name="npatch_support_export">导出支持包</string>
-    <string name="npatch_support_preview">ZIP 包含原诊断报告、补丁与进程档案、已采集启动耗时、每个响应进程最多三份脱敏 Java 崩溃记录和 Media 白名单事件。不包含异常消息、路径、凭据、偏好值或原始日志。选择本地保存位置后才采集；无响应保持未知，不会自动发送内容。</string>
+    <string name="npatch_support_preview">ZIP 包含原诊断报告、补丁与进程档案、已采集启动耗时、每个响应进程最多三份脱敏 Java 崩溃记录、Media 白名单事件与受限进程退出原因摘要（仅原因码与内存区间，不含退出描述、PID 或 UID）。不包含异常消息、路径、凭据、偏好值或原始日志。选择本地保存位置后才采集；无响应保持未知，不会自动发送内容。</string>
 
     <string name="no_root_restart_resume_title">打开哔哩哔哩并验证？</string>
     <string name="no_root_restart_resume_message">请确认已强制停止哔哩哔哩，打开仍在运行的应用不会重启它。打开前会再保存一次配置，收到匹配的回执才算生效。</string>

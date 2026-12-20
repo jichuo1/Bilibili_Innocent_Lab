@@ -34,7 +34,8 @@ internal object LivePipEdgeHidePolicy {
         val bottom: Int
     )
 
-    const val PEEK_WIDTH_DP = 26f
+    const val PEEK_WIDTH_DP = 34f
+    const val MAX_HANDLE_HEIGHT_DP = 112f
     const val EDGE_MARGIN_DP = 12f
     const val VERTICAL_MARGIN_DP = 12f
     const val CORNER_RADIUS_DP = 14f
@@ -42,6 +43,7 @@ internal object LivePipEdgeHidePolicy {
     const val CHEVRON_STROKE_DP = 2.0f
     const val CHEVRON_HALF_WIDTH_DP = 4.0f
     const val CHEVRON_HALF_HEIGHT_DP = 8.0f
+    const val LIVE_DOT_RADIUS_DP = 2.25f
     const val MIN_RESTORED_VISIBLE_DP = 40f
     const val MAX_GESTURE_EXCLUSION_HEIGHT_DP = 160f
 
@@ -209,19 +211,62 @@ internal object LivePipEdgeHidePolicy {
     }
 
     /**
-     * 收起期间将宿主子视图额外水平移出屏幕安全边界，防止 SurfaceView/关闭按钮透过半透明拉手露边。
+     * 收起期间将宿主子视图额外水平移出屏幕安全边界（含横屏挖孔/刘海侧 [cutoutInsetPx]），
+     * 防止 SurfaceView / 关闭按钮透过拉手或挖孔条带露边。
      */
     fun childShiftDeltaX(
         side: EdgeSide,
         peekWidthPx: Int,
-        progress: Float
+        progress: Float,
+        cutoutInsetPx: Int = 0
     ): Float {
         val factor = 1f - visualReveal(progress)
-        val shift = peekWidthPx.coerceAtLeast(0) * factor
+        val totalShift = (peekWidthPx.coerceAtLeast(0) + cutoutInsetPx.coerceAtLeast(0)) * factor
         return when (side) {
-            EdgeSide.LEFT -> -shift
-            EdgeSide.RIGHT -> shift
+            EdgeSide.LEFT -> -totalShift
+            EdgeSide.RIGHT -> totalShift
         }
+    }
+
+    /** 拉手胶囊高度：上限 112dp 并始终位于 160dp 系统手势豁免区内，避免竖屏长窗拉手两端被系统返回手势劫持。 */
+    fun handleHeight(windowHeight: Int, maxHandleHeightPx: Int): Int {
+        if (windowHeight <= 0) return 1
+        return minOf(windowHeight, maxHandleHeightPx.coerceAtLeast(1)).coerceAtLeast(1)
+    }
+
+    /** 拉手在窗口内的垂直居中偏移。 */
+    fun handleLocalY(windowHeight: Int, handleHeightPx: Int): Float =
+        ((windowHeight - handleHeightPx) / 2f).coerceAtLeast(0f)
+
+    /** 仅在 `Gravity.TOP` + 绝对 `LEFT`（含 LTR 下 `START` / RTL 下 `END`）坐标系下接管窗口坐标，避免符号反转错乱。 */
+    fun isTopLeftGravity(gravity: Int, isRtl: Boolean): Boolean {
+        val vertical = gravity and 0x70
+        if (vertical != 0x30) return false // Gravity.TOP = 0x30
+        val relative = (gravity and 0x00800000) != 0
+        val rawHorizontal = gravity and 0x07
+        return if (relative) {
+            if (isRtl) rawHorizontal == 0x05 else rawHorizontal == 0x03
+        } else {
+            rawHorizontal == 0x03 // Gravity.LEFT = 0x03
+        }
+    }
+
+    /** 仅当原窗口既无 `FLAG_LAYOUT_NO_LIMITS` 又无 `FLAG_LAYOUT_IN_SCREEN` 时，窗口 Y 原点才相对状态栏底边偏移 `safeTop`。 */
+    fun needsStatusBarOriginOffset(originalFlags: Int, flagNoLimits: Int, flagInScreen: Int): Boolean =
+        (originalFlags and flagNoLimits) == 0 && (originalFlags and flagInScreen) == 0
+
+    /**
+     * 将 `NO_LIMITS` 全屏坐标系下的 `screenY` 精确换算回普通非 `IN_SCREEN` 窗口坐标系：
+     * 先按当前方向全屏安全边界钳位，再扣除当前方向 `safeTop`（不再重复二次叠加 `safeTop` 下界）。
+     */
+    fun screenYToWindowY(
+        screenY: Int,
+        windowHeight: Int,
+        bounds: WindowBounds,
+        verticalMarginPx: Int
+    ): Int {
+        val clampedScreenY = clampY(screenY, windowHeight, bounds, verticalMarginPx)
+        return (clampedScreenY - bounds.safeTop).coerceAtLeast(0)
     }
 
     fun handleAlpha(progress: Float): Float = 1f - visualReveal(progress)
@@ -317,13 +362,6 @@ internal object LivePipEdgeHidePolicy {
         val expanded = expandedX(side, windowWidth, bounds, edgeMarginPx)
         return if (stashed <= expanded) candidateX.coerceIn(stashed, expanded)
         else candidateX.coerceIn(expanded, stashed)
-    }
-
-    /** 靠近屏幕中心的一侧：用于异常尺寸下确定默认展开方向。 */
-    fun nearestEdgeSide(x: Int, windowWidth: Int, bounds: WindowBounds): EdgeSide {
-        val center = x + windowWidth / 2f
-        val mid = bounds.safeLeft + (bounds.screenWidth - bounds.safeLeft - bounds.safeRight) / 2f
-        return if (center <= mid) EdgeSide.LEFT else EdgeSide.RIGHT
     }
 
     /**

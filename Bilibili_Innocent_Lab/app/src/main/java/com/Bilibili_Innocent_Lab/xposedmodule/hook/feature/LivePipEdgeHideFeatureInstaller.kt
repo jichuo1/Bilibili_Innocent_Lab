@@ -66,7 +66,7 @@ internal class LivePipEdgeHideFeatureInstaller(
         }
 
         var installed = 0
-        val expected = if (rootLayoutClass != null) 3 else 2
+        val expected = EXPECTED_HOOKS
 
         if (rootLayoutClass != null) {
             val attachOk = registerRootAttach(environment, rootLayoutClass, onApplied, onError)
@@ -90,7 +90,8 @@ internal class LivePipEdgeHideFeatureInstaller(
         )
         if (configOk) installed++
 
-        registerOnDetach(environment, playerWindowClass)
+        val detachOk = registerOnDetach(environment, playerWindowClass)
+        if (detachOk) installed++
 
         environment.reportCapabilityCoverage(ID, true, installed, expected)
         if (!touchOk) {
@@ -110,10 +111,11 @@ internal class LivePipEdgeHideFeatureInstaller(
         onApplied: () -> Unit,
         onError: (Throwable) -> Unit
     ): Boolean {
-        val method = KavaMemberLookup.declaredMethods(rootLayoutClass, makeAccessible = true) {
-            !it.isStatic && it.name == "onAttachedToWindow" &&
-                it.parameterCount == 0 && it.returnType == Void.TYPE
-        }.singleOrNull() ?: return false
+        val method = KavaMemberLookup.inheritedMethodOrNull(rootLayoutClass, "onAttachedToWindow")
+            ?.takeIf {
+                !it.isStatic && it.parameterCount == 0 && it.returnType == Void.TYPE &&
+                    !isFrameworkViewOwner(it.declaringClass)
+            } ?: return false
         return runCatching {
             environment.registrar.exact(
                 "$ID.root_attach",
@@ -164,7 +166,7 @@ internal class LivePipEdgeHideFeatureInstaller(
                     val root = LivePipEdgeController.findRootWindowLayout(liveView) ?: return@before
                     val controller = LivePipEdgeController.getOrCreate(root, onApplied, onError)
                     if (event.actionMasked == MotionEvent.ACTION_DOWN) onObserved()
-                    if (controller.onHostTouchEvent(event)) {
+                    if (controller.onHostTouchEvent(liveView, event)) {
                         result = true
                     }
                 }
@@ -242,12 +244,13 @@ internal class LivePipEdgeHideFeatureInstaller(
     private fun registerOnDetach(
         environment: HookEnvironment,
         playerWindowClass: Class<*>
-    ) {
-        val method = KavaMemberLookup.declaredMethods(playerWindowClass, makeAccessible = true) {
-            !it.isStatic && it.name == "onDetachedFromWindow" &&
-                it.parameterCount == 0 && it.returnType == Void.TYPE
-        }.singleOrNull() ?: return
-        runCatching {
+    ): Boolean {
+        val method = KavaMemberLookup.inheritedMethodOrNull(playerWindowClass, "onDetachedFromWindow")
+            ?.takeIf {
+                !it.isStatic && it.parameterCount == 0 && it.returnType == Void.TYPE &&
+                    !isFrameworkViewOwner(it.declaringClass)
+            } ?: return false
+        return runCatching {
             environment.registrar.exact(
                 "$ID.detach",
                 method.declaringClass,
@@ -260,12 +263,13 @@ internal class LivePipEdgeHideFeatureInstaller(
                     }
                 }
             }
+            true
         }.onFailure { err ->
             environment.logError(
                 "live_pip_edge_hide_detach_reg",
                 "[BIL] 直播小窗贴边 onDetachedFromWindow 注册失败: ${err.javaClass.simpleName}"
             )
-        }
+        }.getOrDefault(false)
     }
 
     private fun missing(
@@ -290,6 +294,10 @@ internal class LivePipEdgeHideFeatureInstaller(
         internal const val WINDOW_ROOT_LAYOUT_CLASS =
             "com.bilibili.bililive.room.roomplayer.window.view.WindowRootConstraintLayout"
         private const val SET_TOUCH_HANDLER_METHOD = "setOnTouchHandler"
+        private const val EXPECTED_HOOKS = 4
+
+        private fun isFrameworkViewOwner(owner: Class<*>): Boolean =
+            owner.name.startsWith("android.") || owner.name.startsWith("androidx.")
 
         /**
          * 通过未混淆的 `setOnTouchHandler` 参数类型反查宿主字段，完全避免写死混淆类型名。

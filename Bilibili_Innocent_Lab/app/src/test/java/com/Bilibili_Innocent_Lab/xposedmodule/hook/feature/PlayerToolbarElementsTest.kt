@@ -3,6 +3,7 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
 import com.Bilibili_Innocent_Lab.xposedmodule.diagnostics.DiagnosticCapabilityCatalog
 import com.Bilibili_Innocent_Lab.xposedmodule.diagnostics.DiagnosticFeatureCategory
 import com.Bilibili_Innocent_Lab.xposedmodule.diagnostics.DiagnosticFeatureRegistry
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.HookPointRegistry
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.ImportEffect
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.SettingValue
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.SettingsCatalog
@@ -40,6 +41,9 @@ class PlayerToolbarElementsTest {
     }
 
     private class FakeLegacyListenRepo : LegacySuppressorBase()
+
+    private abstract class MiddleLegacyBase : LegacySuppressorBase()
+    private class MultiHopLegacyRepo : MiddleLegacyBase()
 
     // 模拟 9.24 wnq2/xnq2 倒序混淆：a(Object)=解除, b(Object)=抑制
     private abstract class ReversedSuppressorBase {
@@ -170,6 +174,90 @@ class PlayerToolbarElementsTest {
         )
         assertNull(brokenSpec.resolvedMethod)
         assertFalse(broken.flow.value)
+        // Failed probe must clean up the injected token from the host set.
+        val brokenSet = brokenSpec.setField.get(broken) as Set<*>
+        assertFalse(PlayerToolbarControlTargets.SUPPRESS_TOKEN in brokenSet)
+
+        // Multi-hop inheritance resolves cleanly without requiring direct 1-hop superclass.
+        val multiHopSpec = requireNotNull(PlayerToolbarControlTargets.resolveSuppressorBase(MultiHopLegacyRepo::class.java))
+        val multiHop = MultiHopLegacyRepo()
+        assertEquals(
+            PlayerToolbarControlTargets.SuppressOutcome.SUPPRESSED,
+            PlayerToolbarControlTargets.applySuppression(multiHop, multiHopSpec)
+        )
+        assertTrue(multiHop.b().value)
+    }
+
+    @Test
+    fun `installer preserves dual-family denominator and never masks theseus2 failure with theseus success`() {
+        val listenTargets = PlayerToolbarControlTargets.TARGET_CLASSES.getValue(PlayerToolbarElement.LISTEN)
+        assertEquals(2, listenTargets.size)
+        val v1Name = listenTargets[0]
+        val v2Name = listenTargets[1]
+
+        fun makeLoader(mapping: Map<String, Class<*>>): ClassLoader = object : ClassLoader(javaClass.classLoader) {
+            override fun loadClass(name: String, resolve: Boolean): Class<*> =
+                mapping[name] ?: if (name.startsWith("com.bilibili.ship.")) throw ClassNotFoundException(name)
+                else super.loadClass(name, resolve)
+        }
+
+        // Case 1: both theseus & theseus2 present and valid -> 2/2 complete.
+        val coveragesFull = mutableListOf<Pair<String, FeatureInstallResult>>()
+        val statusesFull = mutableMapOf<String, String>()
+        val loaderFull = makeLoader(mapOf(v1Name to FakeLegacyListenRepo::class.java, v2Name to MultiHopLegacyRepo::class.java))
+        val envFull = HookEnvironment(
+            processName = "tv.danmaku.bili",
+            classLoader = loaderFull,
+            hookPoints = HookPointRegistry(loaderFull),
+            registrar = PlayerPortTestRegistrar(),
+            logInfo = { _, _ -> },
+            logError = { _, _ -> },
+            reportStatus = { k, v -> statusesFull[k] = v },
+            postToMain = { it() },
+            capabilityEvidence = { id, res -> coveragesFull += id to res }
+        )
+        val fullRes = PlayerToolbarElementsFeatureInstaller(true, setOf(PlayerToolbarElement.LISTEN)).install(envFull)
+        assertTrue(fullRes is FeatureInstallResult.Installed && fullRes.complete && fullRes.hookCount == 2)
+        assertEquals("success", statusesFull["player_toolbar_elements_status"])
+        assertEquals(listOf(PlayerToolbarElement.LISTEN.capabilityId to FeatureInstallResult.Installed(2, complete = true)), coveragesFull)
+
+        // Case 2: theseus valid, theseus2 present but broken base -> 1/2 partial, NEVER complete=true!
+        val coveragesPartial = mutableListOf<Pair<String, FeatureInstallResult>>()
+        val statusesPartial = mutableMapOf<String, String>()
+        val loaderPartial = makeLoader(mapOf(v1Name to FakeLegacyListenRepo::class.java, v2Name to PlainObjectRepo::class.java))
+        val envPartial = HookEnvironment(
+            processName = "tv.danmaku.bili",
+            classLoader = loaderPartial,
+            hookPoints = HookPointRegistry(loaderPartial),
+            registrar = PlayerPortTestRegistrar(),
+            logInfo = { _, _ -> },
+            logError = { _, _ -> },
+            reportStatus = { k, v -> statusesPartial[k] = v },
+            postToMain = { it() },
+            capabilityEvidence = { id, res -> coveragesPartial += id to res }
+        )
+        val partialRes = PlayerToolbarElementsFeatureInstaller(true, setOf(PlayerToolbarElement.LISTEN)).install(envPartial)
+        assertTrue(partialRes is FeatureInstallResult.Installed && !partialRes.complete && partialRes.hookCount == 1)
+        assertEquals("partial:1/2", statusesPartial["player_toolbar_elements_status"])
+        assertEquals(listOf(PlayerToolbarElement.LISTEN.capabilityId to FeatureInstallResult.Installed(1, complete = false)), coveragesPartial)
+
+        // Case 3: legacy APK where only theseus exists -> 1/1 complete.
+        val coveragesLegacy = mutableListOf<Pair<String, FeatureInstallResult>>()
+        val loaderLegacy = makeLoader(mapOf(v1Name to FakeLegacyListenRepo::class.java))
+        val envLegacy = HookEnvironment(
+            processName = "tv.danmaku.bili",
+            classLoader = loaderLegacy,
+            hookPoints = HookPointRegistry(loaderLegacy),
+            registrar = PlayerPortTestRegistrar(),
+            logInfo = { _, _ -> },
+            logError = { _, _ -> },
+            reportStatus = { _, _ -> },
+            postToMain = { it() },
+            capabilityEvidence = { id, res -> coveragesLegacy += id to res }
+        )
+        val legacyRes = PlayerToolbarElementsFeatureInstaller(true, setOf(PlayerToolbarElement.LISTEN)).install(envLegacy)
+        assertTrue(legacyRes is FeatureInstallResult.Installed && legacyRes.complete && legacyRes.hookCount == 1)
+        assertEquals(listOf(PlayerToolbarElement.LISTEN.capabilityId to FeatureInstallResult.Installed(1, complete = true)), coveragesLegacy)
     }
 
     @Test

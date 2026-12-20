@@ -36,8 +36,8 @@ internal class CommentReportUnblockFeatureInstaller(
             environment.reportStatus(CHANNEL_STATUS, "disabled")
             return FeatureInstallResult.Skipped("disabled")
         }
-        if (environment.processName != TARGET_PACKAGE) {
-            return FeatureInstallResult.Skipped("non-main-process")
+        if (environment.processName !in ALLOWED_PROCESSES) {
+            return FeatureInstallResult.Skipped("unsupported-process")
         }
         val webViewClass = classOf<WebView>()
         val loadTargets = listOfNotNull(
@@ -62,7 +62,7 @@ internal class CommentReportUnblockFeatureInstaller(
                         runCatching { ensureClientHooked(environment, view.webViewClient) }
                             .onFailure { logOnce(environment, "getWebViewClient", it) }
                         if (CommentReportUnblockPolicy.isCommentReportUrl(runCatching { view.url }.getOrNull())) {
-                            scheduleInject(environment, view)
+                            scheduleInject(environment, view, phase = "start")
                         }
                     }
                 }
@@ -85,9 +85,11 @@ internal class CommentReportUnblockFeatureInstaller(
                     if (hasThrowable) return@after
                     val view = instance as? WebView ?: return@after
                     val client = argOrNull(0) as? WebViewClient ?: return@after
+                    ensureClientHooked(environment, client)
                     val currentUrl = runCatching { view.url }.getOrNull()
                     if (CommentReportUnblockPolicy.isCommentReportUrl(currentUrl)) {
-                        ensureClientHooked(environment, client)
+                        environment.reportRuntimeEvidence(CAPABILITY, FeatureRuntimeStage.OBSERVED)
+                        scheduleInject(environment, view, phase = "finish")
                     }
                 }
             }
@@ -138,7 +140,8 @@ internal class CommentReportUnblockFeatureInstaller(
                         if (!CommentReportUnblockPolicy.isCommentReportUrl(url)) return@after
                         val view = argOrNull(0) as? WebView ?: return@after
                         environment.reportRuntimeEvidence(CAPABILITY, FeatureRuntimeStage.OBSERVED)
-                        scheduleInject(environment, view)
+                        val phase = if (method.name == "onPageFinished") "finish" else "start"
+                        scheduleInject(environment, view, phase)
                     }
                 }
                 true
@@ -151,22 +154,34 @@ internal class CommentReportUnblockFeatureInstaller(
         }
     }
 
-    private fun scheduleInject(environment: HookEnvironment, view: WebView) {
+    private fun scheduleInject(environment: HookEnvironment, view: WebView, phase: String) {
         if (Looper.myLooper() == Looper.getMainLooper()) {
-            evaluate(environment, view)
+            evaluate(environment, view, phase)
             return
         }
         val ref = WeakReference(view)
         view.post {
-            ref.get()?.let { evaluate(environment, it) }
+            ref.get()?.let { evaluate(environment, it, phase) }
         }
     }
 
-    private fun evaluate(environment: HookEnvironment, view: WebView) {
+    private fun evaluate(environment: HookEnvironment, view: WebView, phase: String) {
+        val script = if (phase == "start") {
+            CommentReportUnblockPolicy.START_UNCHECK_SCRIPT
+        } else {
+            CommentReportUnblockPolicy.UNCHECK_SCRIPT
+        }
+        val viewRef = WeakReference(view)
         runCatching {
-            view.evaluateJavascript(CommentReportUnblockPolicy.UNCHECK_SCRIPT) { raw ->
-                when (raw?.trim()?.trim('"')) {
-                    "checked_scheduled" -> environment.reportRuntimeEvidence(CAPABILITY, FeatureRuntimeStage.APPLIED)
+            view.evaluateJavascript(script) { raw ->
+                val token = raw?.trim()?.trim('"')
+                when (token) {
+                    "applied" -> environment.reportRuntimeEvidence(CAPABILITY, FeatureRuntimeStage.APPLIED)
+                    "checked_scheduled", "armed_waiting" -> {
+                        if (phase == "finish" || token == "checked_scheduled") {
+                            scheduleStatusProbe(environment, viewRef, PROBE_FIRST_DELAY_MS, remainingProbes = 2)
+                        }
+                    }
                     "error" -> environment.reportRuntimeEvidence(CAPABILITY, FeatureRuntimeStage.ERROR)
                 }
             }
@@ -174,6 +189,34 @@ internal class CommentReportUnblockFeatureInstaller(
             environment.reportRuntimeEvidence(CAPABILITY, FeatureRuntimeStage.ERROR)
             logOnce(environment, "evaluateJavascript", it)
         }
+    }
+
+    private fun scheduleStatusProbe(
+        environment: HookEnvironment,
+        viewRef: WeakReference<WebView>,
+        delayMs: Long,
+        remainingProbes: Int
+    ) {
+        if (remainingProbes <= 0) return
+        val hostView = viewRef.get() ?: return
+        if (!hostView.isAttachedToWindow) return
+        hostView.postDelayed({
+            val active = viewRef.get() ?: return@postDelayed
+            if (!active.isAttachedToWindow) return@postDelayed
+            runCatching {
+                active.evaluateJavascript(CommentReportUnblockPolicy.STATUS_PROBE_SCRIPT) { raw ->
+                    when (raw?.trim()?.trim('"')) {
+                        "applied" -> environment.reportRuntimeEvidence(CAPABILITY, FeatureRuntimeStage.APPLIED)
+                        "waiting" -> if (remainingProbes > 1) {
+                            scheduleStatusProbe(environment, viewRef, PROBE_SECOND_DELAY_MS, remainingProbes - 1)
+                        }
+                        "error" -> environment.reportRuntimeEvidence(CAPABILITY, FeatureRuntimeStage.ERROR)
+                    }
+                }
+            }.onFailure {
+                logOnce(environment, "statusProbe", it)
+            }
+        }, delayMs)
     }
 
     private fun logOnce(environment: HookEnvironment, stage: String, failure: Throwable) {
@@ -186,7 +229,9 @@ internal class CommentReportUnblockFeatureInstaller(
         const val ID = "comment_report_unblock"
         const val CAPABILITY = "comments_report_default_unblock_enabled"
         private const val CHANNEL_STATUS = "comment_report_unblock_status"
-        private const val TARGET_PACKAGE = "tv.danmaku.bili"
+        internal val ALLOWED_PROCESSES = setOf("tv.danmaku.bili", "tv.danmaku.bili:web")
         private const val MAX_CLIENT_CLASSES = 64
+        private const val PROBE_FIRST_DELAY_MS = 400L
+        private const val PROBE_SECOND_DELAY_MS = 1200L
     }
 }

@@ -148,6 +148,30 @@ class NPatchSupportEvidenceTest {
         assertThrows(Exception::class.java) {
             NPatchSupportCodec.encode(NPatchSupportEvidence(exitState = "AVAILABLE", exits = listOf(exits.first().copy(status = 257))))
         }
+
+        // Allowlisted helper-process exit role round-trips cleanly while keeping CURRENT at legacy 6 keys.
+        assertEquals("CURRENT", NPatchSupportCodec.exitProcessRole("tv.danmaku.bili", "tv.danmaku.bili", "tv.danmaku.bili"))
+        assertEquals("IJK_SERVICE", NPatchSupportCodec.exitProcessRole("tv.danmaku.bili:ijkservice", "tv.danmaku.bili", "tv.danmaku.bili"))
+        assertEquals("WEB", NPatchSupportCodec.exitProcessRole("tv.danmaku.bili:web", "tv.danmaku.bili", "tv.danmaku.bili"))
+        assertEquals("DOWNLOAD", NPatchSupportCodec.exitProcessRole("tv.danmaku.bili:download", "tv.danmaku.bili", "tv.danmaku.bili"))
+        assertEquals("OTHER", NPatchSupportCodec.exitProcessRole("tv.danmaku.bili:secret_custom", "tv.danmaku.bili", "tv.danmaku.bili"))
+
+        val helperExit = exits.first().copy(role = "IJK_SERVICE")
+        val helperEncoded = NPatchSupportCodec.encode(NPatchSupportEvidence(exitState = "AVAILABLE", exits = listOf(exits.first(), helperExit)))
+        val rows = helperEncoded.getJSONArray("exits")
+        assertEquals(6, rows.getJSONObject(0).length())
+        assertEquals(7, rows.getJSONObject(1).length())
+        assertEquals("IJK_SERVICE", rows.getJSONObject(1).getString("role"))
+        assertEquals(listOf(exits.first(), helperExit), NPatchSupportCodec.decode(helperEncoded).exits)
+
+        assertThrows(Exception::class.java) {
+            NPatchSupportCodec.encode(NPatchSupportEvidence(exitState = "AVAILABLE", exits = listOf(exits.first().copy(role = "RAW_NAME"))))
+        }
+        assertThrows(Exception::class.java) {
+            NPatchSupportCodec.decode(JSONObject(encoded.toString()).apply {
+                getJSONArray("exits").getJSONObject(0).put("role", "CURRENT")
+            })
+        }
     }
 
     @org.junit.Test

@@ -115,7 +115,7 @@ internal class CommentDislikeFoldFeatureInstaller(
                             getIsFolded.name
                         ) {
                             after {
-                                if (hasThrowable || result != true) return@after
+                                if (hasThrowable || KotlinMossChannel.isRaw() || result != true) return@after
                                 val target = instance ?: return@after
                                 val action = KotlinMossChannel.raw {
                                     runCatching { getAction.invoke(target) as? Long }.getOrNull()
@@ -331,7 +331,8 @@ internal class CommentDislikeFoldFeatureInstaller(
                 val replyPlan = ProtobufBuilderPlan.resolve(replyInfoClass) ?: return@runCatching null
                 val setControl = replyPlan.method("setReplyControl", replyControlClass) ?: return@runCatching null
                 val controlPlan = ProtobufBuilderPlan.resolve(replyControlClass) ?: return@runCatching null
-                val setIsFolded = controlPlan.method("setIsFoldedReply", Boolean::class.javaPrimitiveType!!)
+                val boolType = Boolean::class.javaPrimitiveType ?: return@runCatching null
+                val setIsFolded = controlPlan.method("setIsFoldedReply", boolType)
                     ?: return@runCatching null
                 val replyDefault = defaultInstance(replyInfoClass)
                 val controlDefault = defaultInstance(replyControlClass)

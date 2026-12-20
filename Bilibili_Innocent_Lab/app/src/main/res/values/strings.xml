@@ -1843,7 +1843,7 @@
     <string name="npatch_support_title">NPatch support bundle</string>
     <string name="npatch_support_description">Export the report, patch profile, observed startup samples, and sanitized crash and Media evidence as a ZIP file.</string>
     <string name="npatch_support_export">Export support bundle</string>
-    <string name="npatch_support_preview">The ZIP contains the original diagnostic report, patch and process metadata, collected startup timings, up to three sanitized Java crash records per responding process, and allowlisted Media events. Exception messages, paths, credentials, preference values, and raw logs are excluded. Evidence is collected after choosing a local save location. Missing responses remain unknown; no content is sent automatically.</string>
+    <string name="npatch_support_preview">The ZIP contains the original diagnostic report, patch and process metadata, collected startup timings, up to three sanitized Java crash records per responding process, allowlisted Media events, and bounded process exit reason summaries (reason codes and memory buckets only; no exit descriptions, PIDs, or UIDs). Exception messages, paths, credentials, preference values, and raw logs are excluded. Evidence is collected after choosing a local save location. Missing responses remain unknown; no content is sent automatically.</string>
 
     <string name="no_root_restart_resume_title">Open Bilibili and verify?</string>
     <string name="no_root_restart_resume_message">Make sure Bilibili was force stopped; opening a running app does not restart it. Settings are saved again first and count as applied only after a matching receipt.</string>

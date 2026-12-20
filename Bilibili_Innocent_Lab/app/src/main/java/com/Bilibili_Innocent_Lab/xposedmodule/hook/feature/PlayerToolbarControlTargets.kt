@@ -44,7 +44,7 @@ internal object PlayerToolbarControlTargets {
         val baseClass: Class<*>,
         val setField: Field,
         val mutableFlowField: Field,
-        val mutableFlowGetter: Method?,
+        val mutableFlowGetter: Method,
         val candidateMethods: List<Method>
     ) {
         @Volatile
@@ -58,9 +58,20 @@ internal object PlayerToolbarControlTargets {
         ERROR
     }
 
+    private const val MAX_SUPER_HOPS = 4
+
     internal fun resolveSuppressorBase(repoClass: Class<*>): SuppressorSpec? {
-        val base = repoClass.superclass ?: return null
-        if (base == Any::class.java) return null
+        var base = repoClass.superclass
+        var hops = 0
+        while (base != null && base != Any::class.java && hops < MAX_SUPER_HOPS) {
+            resolveCandidateBase(base)?.let { return it }
+            base = base.superclass
+            hops++
+        }
+        return null
+    }
+
+    private fun resolveCandidateBase(base: Class<*>): SuppressorSpec? {
         val fields = KavaMemberLookup.declaredFields(base, makeAccessible = true) {
             !Modifier.isStatic(it.modifiers) && !it.isSynthetic
         }
@@ -84,7 +95,7 @@ internal object PlayerToolbarControlTargets {
         val flowGetter = runCatching {
             KavaMemberLookup.publicMethodOrNull(mutableFlowField.type, "getValue")
                 ?.takeIf { it.parameterCount == 0 }
-        }.getOrNull()
+        }.getOrNull() ?: return null
 
         return SuppressorSpec(
             baseClass = base,
@@ -122,10 +133,11 @@ internal object PlayerToolbarControlTargets {
                 val matched = runCatching {
                     candidate.invoke(instance, SUPPRESS_TOKEN)
                     if (!set.contains(SUPPRESS_TOKEN)) return@runCatching false
-                    val flowOk = spec.mutableFlowGetter?.let { getter ->
-                        val flow = spec.mutableFlowField.get(instance) ?: return@let false
-                        getter.invoke(flow) == true
-                    } ?: true
+                    val flow = spec.mutableFlowField.get(instance)
+                    val flowOk = flow != null && spec.mutableFlowGetter.invoke(flow) == true
+                    if (!flowOk) {
+                        runCatching { set.remove(SUPPRESS_TOKEN) }
+                    }
                     flowOk
                 }.getOrDefault(false)
                 if (matched) {

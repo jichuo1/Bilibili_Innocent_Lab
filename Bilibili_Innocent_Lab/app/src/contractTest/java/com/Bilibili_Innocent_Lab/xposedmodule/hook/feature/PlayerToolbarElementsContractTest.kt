@@ -19,7 +19,7 @@ class PlayerToolbarElementsContractTest {
 
     @Test
     fun `targets and installer remain obfuscation-free, fail-closed, and leak-free`() {
-        val targets = KotlinSourceScanner.masked(SourceContract.read("hook/feature/PlayerToolbarControlTargets.kt"))
+        val targets = KotlinSourceScanner.code(SourceContract.read("hook/feature/PlayerToolbarControlTargets.kt"))
         val installer = SourceContract.read("hook/feature/PlayerToolbarElementsFeatureInstaller.kt")
 
         assertTrue(targets.contains("PlayerToolbarElement.LISTEN"))
@@ -33,12 +33,20 @@ class PlayerToolbarElementsContractTest {
         assertTrue(targets.contains("MUTABLE_STATE_FLOW_CLASS"))
         assertTrue(targets.contains("STATE_FLOW_CLASS"))
         assertTrue(targets.contains("flowOk"))
+        assertTrue(targets.contains("val mutableFlowGetter: Method,"))
+        assertTrue(targets.contains("set.remove(SUPPRESS_TOKEN)"))
+        assertTrue(
+            PlayerToolbarControlTargets.TARGET_CLASSES.values.flatten().none {
+                it.contains("ToolbarBackRepository") || it.contains("wnq2") || it.contains("xnq2") || it.contains("qs3")
+            }
+        )
 
         val installBody = installer.after("override fun install(").before("private fun reportAll(")
         assertTrue(installBody.contains("environment.processName != HOST"))
         assertTrue(installBody.contains("PlayerToolbarControlTargets.resolveSuppressorBase("))
         assertTrue(installBody.contains("environment.registrar.constructor("))
         assertTrue(installBody.contains("PlayerToolbarControlTargets.applySuppression("))
+        assertTrue(installBody.contains("presentFamilies++"))
         assertTrue(installBody.contains("FeatureRuntimeStage.ERROR"))
         assertFalse(installBody.contains("Activity::class"))
         assertFalse(installBody.contains("View::class"))

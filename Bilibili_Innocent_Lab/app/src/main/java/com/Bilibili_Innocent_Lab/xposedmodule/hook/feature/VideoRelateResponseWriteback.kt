@@ -72,21 +72,28 @@ internal object VideoRelateResponseWriteback {
         return false
     }
 
+    private fun listPlan(type: Class<*>): ListPlan = lists.computeIfAbsent(type) {
+        val intType = Int::class.javaPrimitiveType ?: return@computeIfAbsent ListPlan(null, null, null)
+        val copy = Lookup.inheritedMethodOrNull(it, "mutableCopyWithCapacity", intType)
+            ?.takeIf { method ->
+                !method.isStatic &&
+                    (method.returnType == it || method.returnType.name == PROTOBUF_LIST || method.returnType.isAssignableFrom(it))
+            }
+        val freeze = Lookup.inheritedMethodOrNull(it, "makeImmutable")
+            ?.takeIf { method -> !method.isStatic && method.returnType == Void.TYPE }
+        val mutable = Lookup.inheritedMethodOrNull(it, "isModifiable")
+            ?.takeIf { method -> !method.isStatic && method.returnType == Boolean::class.javaPrimitiveType }
+        ListPlan(copy, freeze, mutable)
+    }
+
     private fun protobufCopy(runtimeType: Class<*>, original: List<*>, items: List<*>): List<*>? = runCatching {
-        val plan = lists.computeIfAbsent(runtimeType) {
-            val copy = Lookup.inheritedMethodOrNull(it, "mutableCopyWithCapacity", Int::class.javaPrimitiveType!!)
-                ?.takeIf { method ->
-                    !method.isStatic &&
-                        (method.returnType == it || method.returnType.name == PROTOBUF_LIST || method.returnType.isAssignableFrom(it))
-                }
-            val freeze = Lookup.inheritedMethodOrNull(it, "makeImmutable")
-                ?.takeIf { method -> !method.isStatic && method.returnType == Void.TYPE }
-            val mutable = Lookup.inheritedMethodOrNull(it, "isModifiable")
-                ?.takeIf { method -> !method.isStatic && method.returnType == Boolean::class.javaPrimitiveType }
-            ListPlan(copy, freeze, mutable)
-        }
+        val plan = listPlan(runtimeType)
         val copy = plan.copy?.invoke(original, maxOf(original.size, items.size)) ?: return@runCatching null
-        if (copy === original || !implementsProtobufList(copy.javaClass) || plan.mutable?.invoke(copy) != true) {
+        if (copy === original || !implementsProtobufList(copy.javaClass)) {
+            return@runCatching null
+        }
+        val copyPlan = if (copy.javaClass === runtimeType) plan else listPlan(copy.javaClass)
+        if (copyPlan.mutable?.invoke(copy) != true) {
             return@runCatching null
         }
         @Suppress("UNCHECKED_CAST")
@@ -94,9 +101,9 @@ internal object VideoRelateResponseWriteback {
         list.clear()
         list.addAll(items)
         if (list.size != items.size || list.indices.any { list[it] !== items[it] }) return@runCatching null
-        val freeze = plan.freeze ?: return@runCatching null
+        val freeze = copyPlan.freeze ?: return@runCatching null
         freeze.invoke(copy)
-        if (plan.mutable.invoke(copy) != false) return@runCatching null
+        if (copyPlan.mutable.invoke(copy) != false) return@runCatching null
         list
     }.getOrNull()
 

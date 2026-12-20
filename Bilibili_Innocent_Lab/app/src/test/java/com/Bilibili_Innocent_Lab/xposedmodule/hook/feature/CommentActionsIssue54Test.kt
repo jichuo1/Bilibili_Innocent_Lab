@@ -1,15 +1,14 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
 
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.HookPointRegistry
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.VersionAdapter
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.CommentDislikeAdapter
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.wire.CommentDislikeFoldWireFilter
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.wire.ProtobufWireCodec
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CommentReportUnblockPolicy
 import kotlin.coroutines.Continuation
-import kotlin.coroutines.CoroutineContext
-import kotlin.coroutines.EmptyCoroutineContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -131,10 +130,11 @@ class CommentActionsIssue54Test {
         assertEquals(0L to 1L, readControl(replies[1]))
         assertEquals(1L to 1L, readControl(replies[2]))
         // Nested sub-reply under UP_TOP was also unfolded while parent remained intact.
+        val resolvedUpTop = requireNotNull(upTop)
         var nestedChild: ByteArray? = null
-        ProtobufWireCodec.forEachField(requireNotNull(upTop)) { s ->
+        ProtobufWireCodec.forEachField(resolvedUpTop) { s ->
             if (s.isDelimited(FakeReplyInfo.REPLIES_FIELD_NUMBER)) {
-                nestedChild = upTop!!.copyOfRange(s.payloadStart, s.payloadEnd)
+                nestedChild = resolvedUpTop.copyOfRange(s.payloadStart, s.payloadEnd)
             }
             true
         }
@@ -160,6 +160,20 @@ class CommentActionsIssue54Test {
 
         val malformed = byteArrayOf(0x12.toByte(), 0x7F.toByte(), 0x01.toByte())
         assertSame(malformed, filter.rewrite(malformed))
+
+        // First reply_control is valid (action=2, folded=true), second merged reply_control is malformed:
+        // must fail-closed and return the exact original input reference without partial rewrite.
+        val badSecondBuf = ProtobufWireCodec.ByteBuf()
+        badSecondBuf.writeLengthDelimited(
+            FakeMainListReply.REPLIES_FIELD_NUMBER,
+            buildReply(
+                99L,
+                buildControl(action = 2L, isFolded = true),
+                splitControl = byteArrayOf(0x08.toByte(), 0x80.toByte(), 0x80.toByte())
+            )
+        )
+        val badSecond = badSecondBuf.toByteArray()
+        assertSame(badSecond, filter.rewrite(badSecond))
     }
 
     @Test
@@ -219,6 +233,11 @@ class CommentActionsIssue54Test {
         assertTrue(CommentReportUnblockPolicy.isCommentReportUrl("https://www.bilibili.com/h5/comment/report?oid=1&rpid=2&pageType=1"))
         assertTrue(CommentReportUnblockPolicy.isCommentReportUrl("https://m.bilibili.com/h5/comment/report/"))
         assertTrue(CommentReportUnblockPolicy.isCommentReportUrl("https://BILIBILI.COM/h5/comment/report?mid=9"))
+        assertTrue(
+            CommentReportUnblockPolicy.isCommentReportUrl(
+                "https://www.bilibili.com/h5/comment/report?oid=1&extra={\"k\":[1,2]}&msg=测试#section"
+            )
+        )
 
         assertFalse(CommentReportUnblockPolicy.isCommentReportUrl(null))
         assertFalse(CommentReportUnblockPolicy.isCommentReportUrl(""))
@@ -245,9 +264,124 @@ class CommentActionsIssue54Test {
         assertTrue(script.contains("s.sawOpt=true"))
         assertTrue(script.contains("150-elapsed"))
         assertTrue(script.contains("s.count>=2"))
+        assertTrue(script.contains("s.appliedCount++"))
+        assertTrue(script.contains(".pull-black-checkbox"))
         assertFalse(script.contains("add_blacklist"))
         assertFalse(script.contains("storage.setItem"))
-        assertNotNull(EmptyCoroutineContext)
+        assertTrue(CommentReportUnblockPolicy.START_UNCHECK_SCRIPT.contains("isFinish=false"))
+        assertTrue(CommentReportUnblockPolicy.STATUS_PROBE_SCRIPT.contains("reportedApplied"))
+    }
+
+    // Minimal Java-protobuf-like fixtures to verify JavaReplyUnfolder copy-on-change & KotlinMossChannel.raw behavior.
+    class FakeJavaControl(val actionValue: Long, val foldedValue: Boolean) {
+        class Builder(private var actionValue: Long, private var foldedValue: Boolean) {
+            fun setIsFoldedReply(value: Boolean): Builder = apply { foldedValue = value }
+            fun build(): FakeJavaControl = FakeJavaControl(actionValue, foldedValue)
+        }
+
+        fun getAction(): Long = actionValue
+        fun getIsFoldedReply(): Boolean = foldedValue
+        fun toBuilder(): Builder = Builder(actionValue, foldedValue)
+
+        companion object {
+            private val DEFAULT = FakeJavaControl(0L, false)
+            @JvmStatic fun getDefaultInstance(): FakeJavaControl = DEFAULT
+        }
+    }
+
+    class FakeJavaReply(private val control: FakeJavaControl?) {
+        class Builder(private var control: FakeJavaControl?) {
+            fun setReplyControl(value: FakeJavaControl): Builder = apply { control = value }
+            fun build(): FakeJavaReply = FakeJavaReply(control)
+        }
+
+        fun hasReplyControl(): Boolean = control != null
+        fun getReplyControl(): FakeJavaControl = control ?: FakeJavaControl.getDefaultInstance()
+        fun toBuilder(): Builder = Builder(control)
+
+        companion object {
+            private val DEFAULT = FakeJavaReply(null)
+            @JvmStatic fun getDefaultInstance(): FakeJavaReply = DEFAULT
+        }
+    }
+
+    @Test
+    fun `java reply unfolder clears folded only for disliked replies and leaves defaults untouched`() {
+        val unfolder = requireNotNull(
+            CommentDislikeFoldFeatureInstaller.JavaReplyUnfolder.resolve(
+                FakeJavaReply::class.java,
+                FakeJavaControl::class.java
+            )
+        )
+        assertSame(FakeJavaReply.getDefaultInstance(), unfolder.unfoldIfDisliked(FakeJavaReply.getDefaultInstance()))
+
+        val platformFolded = FakeJavaReply(FakeJavaControl(actionValue = 0L, foldedValue = true))
+        assertSame(platformFolded, unfolder.unfoldIfDisliked(platformFolded))
+
+        val dislikedFolded = FakeJavaReply(FakeJavaControl(actionValue = 2L, foldedValue = true))
+        val unfolded = unfolder.unfoldIfDisliked(dislikedFolded) as FakeJavaReply
+        assertNotSame(dislikedFolded, unfolded)
+        assertEquals(2L, unfolded.getReplyControl().getAction())
+        assertFalse(unfolded.getReplyControl().getIsFoldedReply())
+        // Verify raw scope is clean after invocation.
+        assertFalse(KotlinMossChannel.isRaw())
+    }
+
+    @Test
+    fun `kmp dislike adapter resolves valid cached hook point and rejects invalid points`() {
+        val owner = Class.forName("kntr.common.comment.common.api.FakeDislikeHttpOwner")
+        val loader = owner.classLoader!!
+        val validPoint = VersionAdapter.HookPoint(
+            className = owner.name,
+            methodName = "standardOrder",
+            paramClassNames = listOf(Map::class.java.name, Continuation::class.java.name, "boolean")
+        )
+        val resolved = requireNotNull(CommentDislikeAdapter.resolve(loader, validPoint))
+        assertEquals(2, resolved.boolParamIndex)
+        assertEquals(0, resolved.mapParamIndex)
+
+        val badPoint = VersionAdapter.HookPoint(
+            className = owner.name,
+            methodName = "wrongReturn",
+            paramClassNames = listOf(Map::class.java.name, Continuation::class.java.name, "boolean")
+        )
+        assertNull(CommentDislikeAdapter.resolve(loader, badPoint))
+        assertNull(CommentDislikeAdapter.resolve(loader, null))
+    }
+
+    @Test
+    fun `comment report unblock installer covers main and web processes and skips others`() {
+        val loader = javaClass.classLoader!!
+        fun envFor(process: String, registrar: PlayerPortTestRegistrar) = HookEnvironment(
+            processName = process,
+            classLoader = loader,
+            hookPoints = HookPointRegistry(loader),
+            registrar = registrar,
+            logInfo = { _, _ -> },
+            logError = { _, _ -> },
+            reportStatus = { _, _ -> },
+            postToMain = { it() }
+        )
+
+        val disabled = CommentReportUnblockFeatureInstaller(enabled = false)
+            .install(envFor("tv.danmaku.bili", PlayerPortTestRegistrar()))
+        assertTrue(disabled is FeatureInstallResult.Skipped)
+
+        val download = CommentReportUnblockFeatureInstaller(enabled = true)
+            .install(envFor("tv.danmaku.bili:download", PlayerPortTestRegistrar()))
+        assertTrue(download is FeatureInstallResult.Skipped)
+
+        val mainReg = PlayerPortTestRegistrar()
+        val mainResult = CommentReportUnblockFeatureInstaller(enabled = true)
+            .install(envFor("tv.danmaku.bili", mainReg))
+        assertTrue(mainResult is FeatureInstallResult.Installed)
+        assertEquals(3, (mainResult as FeatureInstallResult.Installed).hookCount)
+
+        val webReg = PlayerPortTestRegistrar()
+        val webResult = CommentReportUnblockFeatureInstaller(enabled = true)
+            .install(envFor("tv.danmaku.bili:web", webReg))
+        assertTrue(webResult is FeatureInstallResult.Installed)
+        assertEquals(3, (webResult as FeatureInstallResult.Installed).hookCount)
     }
 
     companion object {

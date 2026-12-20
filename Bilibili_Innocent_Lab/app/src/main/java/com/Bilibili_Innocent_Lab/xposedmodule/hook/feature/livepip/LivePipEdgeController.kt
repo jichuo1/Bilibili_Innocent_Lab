@@ -8,12 +8,10 @@ import android.content.Context
 import android.graphics.Rect
 import android.graphics.drawable.Drawable
 import android.os.Build
-import android.util.DisplayMetrics
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
-import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.animation.PathInterpolator
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.livepip.LivePipEdgeHidePolicy.EdgeSide
@@ -69,7 +67,7 @@ internal class LivePipEdgeController private constructor(
 
     private var addedNoLimits = false
     private var savedOriginalFlags: Int? = null
-    private var noLimitsYOffset = 0
+    private var usesStatusBarOriginOffset = false
 
     private var savedBackgroundOwner = false
     private var savedBackground: Drawable? = null
@@ -86,6 +84,8 @@ internal class LivePipEdgeController private constructor(
     private var hostDownRawX = 0f
     private var hostDownRawY = 0f
     private var hostMovedBeyondSlop = false
+    private var hostMultiTouch = false
+    private var dispatchingSyntheticCancel = false
 
     // 拉手自身拖拽追踪（使用屏幕绝对坐标 rawX/rawY，规避窗口平移导致的本地坐标漂移）。
     private val handleVelocityTracker = RawHorizontalVelocityTracker()
@@ -99,7 +99,8 @@ internal class LivePipEdgeController private constructor(
     private var density = 1f
     private var touchSlop = 16
     private var touchSlopSq = 256f
-    private var peekWidthPx = 78
+    private var peekWidthPx = 102
+    private var maxHandleHeightPx = 336
     private var edgeMarginPx = 36
     private var verticalMarginPx = 36
     private var flingThresholdPx = 2550f
@@ -151,12 +152,13 @@ internal class LivePipEdgeController private constructor(
 
     private fun refreshMetrics(root: View) {
         val ctx = root.context
-        val d = ctx.resources.displayMetrics.density.coerceAtLeast(1f)
+        val d = LivePipWindowBoundsResolver.resolveDensity(root, windowManagerRef.get())
         density = d
         val slop = ViewConfiguration.get(ctx).scaledTouchSlop.coerceAtLeast(1)
         touchSlop = slop
         touchSlopSq = (slop * slop).toFloat()
         peekWidthPx = (LivePipEdgeHidePolicy.PEEK_WIDTH_DP * d).roundToInt().coerceAtLeast(1)
+        maxHandleHeightPx = (LivePipEdgeHidePolicy.MAX_HANDLE_HEIGHT_DP * d).roundToInt().coerceAtLeast(1)
         edgeMarginPx = (LivePipEdgeHidePolicy.EDGE_MARGIN_DP * d).roundToInt()
         verticalMarginPx = (LivePipEdgeHidePolicy.VERTICAL_MARGIN_DP * d).roundToInt()
         flingThresholdPx = LivePipEdgeHidePolicy.FLING_VELOCITY_DP_PER_SEC * d
@@ -218,10 +220,24 @@ internal class LivePipEdgeController private constructor(
      * 仅在用户拖动越过贴边阈值（或快速甩向屏幕边缘）并松手时返回 `true` 消费本次 `ACTION_UP`，
      * 阻止宿主 `k()` 把窗口弹回屏内；其余情况原样放行宿主逻辑。
      */
-    fun onHostTouchEvent(event: MotionEvent): Boolean {
-        if (state != State.EXPANDED) return false
+    fun onHostTouchEvent(liveView: View, event: MotionEvent): Boolean {
+        if (dispatchingSyntheticCancel) return false
         val root = rootRef.get() ?: return false
         val lp = root.layoutParams as? WindowManager.LayoutParams ?: return false
+
+        // 非展开态消费宿主触摸，防止动画期间与我方 ValueAnimator 争抢 updateViewLayout 或误点进直播间。
+        if (state != State.EXPANDED) {
+            if (state == State.ANIMATING_STASH && event.actionMasked == MotionEvent.ACTION_DOWN) {
+                val side = stashedSide
+                if (side != null) {
+                    expandFromEdge(side, root, lp)
+                }
+            }
+            return true
+        }
+
+        val isRtl = root.layoutDirection == View.LAYOUT_DIRECTION_RTL
+        if (!LivePipEdgeHidePolicy.isTopLeftGravity(lp.gravity, isRtl)) return false
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -229,13 +245,23 @@ internal class LivePipEdgeController private constructor(
                 hostDownRawX = event.rawX
                 hostDownRawY = event.rawY
                 hostMovedBeyondSlop = false
+                hostMultiTouch = event.pointerCount > 1
                 hostVelocityTracker.reset()
                 hostVelocityTracker.addSample(event.eventTime, event.rawX)
                 return false
             }
 
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                hostMultiTouch = true
+                return false
+            }
+
             MotionEvent.ACTION_MOVE -> {
-                if (event.pointerCount > 1) return false
+                if (event.pointerCount > 1) {
+                    hostMultiTouch = true
+                    return false
+                }
+                if (hostMultiTouch) return false
                 hostVelocityTracker.addSample(event.eventTime, event.rawX)
                 if (!hostMovedBeyondSlop) {
                     val dx = event.rawX - hostDownRawX
@@ -251,9 +277,11 @@ internal class LivePipEdgeController private constructor(
                 hostVelocityTracker.addSample(event.eventTime, event.rawX)
                 val vx = hostVelocityTracker.velocityPxPerSec()
                 val moved = hostMovedBeyondSlop
+                val multiTouch = hostMultiTouch
                 hostMovedBeyondSlop = false
+                hostMultiTouch = false
                 hostVelocityTracker.reset()
-                if (!moved) return false
+                if (!moved || multiTouch) return false
                 val width = effectiveWidth(root, lp)
                 val height = effectiveHeight(root, lp)
                 if (width <= 0 || height <= 0) return false
@@ -266,12 +294,14 @@ internal class LivePipEdgeController private constructor(
                     flingThresholdPxPerSec = flingThresholdPx,
                     cancelInwardThresholdPxPerSec = cancelInwardThresholdPx
                 ) ?: return false
+                dispatchSyntheticCancel(liveView, event)
                 stashToEdge(side, root, lp, width, height, bounds)
                 return true
             }
 
             MotionEvent.ACTION_CANCEL -> {
                 hostMovedBeyondSlop = false
+                hostMultiTouch = false
                 hostVelocityTracker.reset()
                 return false
             }
@@ -280,10 +310,26 @@ internal class LivePipEdgeController private constructor(
         }
     }
 
+    private fun dispatchSyntheticCancel(target: View, source: MotionEvent) {
+        val cancelEvent = MotionEvent.obtain(source).apply {
+            action = MotionEvent.ACTION_CANCEL
+        }
+        dispatchingSyntheticCancel = true
+        try {
+            target.onTouchEvent(cancelEvent)
+        } catch (_: Throwable) {
+            // 宿主合成 CANCEL 异常处理失败时不阻断贴边。
+        } finally {
+            dispatchingSyntheticCancel = false
+            cancelEvent.recycle()
+        }
+    }
+
     /** 横竖屏旋转或折叠屏尺寸变更后刷新安全区并重锚贴边拉手。 */
     fun onConfigurationChanged() {
         val root = rootRef.get() ?: return
         refreshMetrics(root)
+        handleViewRef?.get()?.refreshThemeColors()
         if (state == State.EXPANDED) {
             ensureVisibleOnAttach()
             return
@@ -300,12 +346,13 @@ internal class LivePipEdgeController private constructor(
         height: Int,
         bounds: WindowBounds
     ) {
+        // 先统一切换至全屏坐标系，确保 savedExpandedY / targetY / savedYFraction 同口径。
+        ensureNoLimits(lp, bounds)
         if (state == State.EXPANDED) {
             savedExpandedX = LivePipEdgeHidePolicy.expandedX(side, width, bounds, edgeMarginPx)
             savedExpandedY = LivePipEdgeHidePolicy.clampY(lp.y, height, bounds, verticalMarginPx)
             savedYFraction = LivePipEdgeHidePolicy.yFraction(lp.y, height, bounds, verticalMarginPx)
         }
-        ensureNoLimits(root, lp)
         stashedSide = side
         val targetX = LivePipEdgeHidePolicy.stashedX(side, width, bounds, peekWidthPx)
         val targetY = LivePipEdgeHidePolicy.clampY(lp.y, height, bounds, verticalMarginPx)
@@ -320,7 +367,7 @@ internal class LivePipEdgeController private constructor(
         val startProgress = LivePipEdgeHidePolicy.revealProgress(
             side, lp.x, width, bounds, peekWidthPx, edgeMarginPx
         )
-        applyVisualProgress(root, handle, side, startProgress)
+        applyVisualProgress(root, handle, side, startProgress, bounds)
         state = State.ANIMATING_STASH
         val startX = lp.x
         val startY = lp.y
@@ -340,7 +387,7 @@ internal class LivePipEdgeController private constructor(
             if (curW != width || curH != height) {
                 applyStashedGeometry(recomputeYFromFraction = false)
             } else {
-                applyVisualProgress(root, handle, side, 0f)
+                applyVisualProgress(root, handle, side, 0f, resolveBounds(root))
                 updateGestureExclusion(root, side, width, height)
             }
             onApplied()
@@ -360,7 +407,6 @@ internal class LivePipEdgeController private constructor(
         savedExpandedY = targetY
         savedYFraction = LivePipEdgeHidePolicy.yFraction(targetY, height, bounds, verticalMarginPx)
 
-        val handle = handleViewRef?.get()
         val startProgress = LivePipEdgeHidePolicy.revealProgress(
             side, lp.x, width, bounds, peekWidthPx, edgeMarginPx
         )
@@ -403,7 +449,7 @@ internal class LivePipEdgeController private constructor(
         if (width <= 0 || height <= 0) return
         val bounds = resolveBounds(root) ?: return
 
-        ensureNoLimits(root, lp)
+        ensureNoLimits(lp, bounds)
         lp.x = LivePipEdgeHidePolicy.stashedX(side, width, bounds, peekWidthPx)
         lp.y = if (recomputeYFromFraction) {
             LivePipEdgeHidePolicy.yFromFraction(savedYFraction, height, bounds, verticalMarginPx)
@@ -418,7 +464,7 @@ internal class LivePipEdgeController private constructor(
         captureAndClearBackground(root)
         captureChildA11y(root, handle)
         handle.visibility = View.VISIBLE
-        applyVisualProgress(root, handle, side, 0f)
+        applyVisualProgress(root, handle, side, 0f, bounds)
         updateGestureExclusion(root, side, width, height)
         state = State.STASHED
     }
@@ -451,7 +497,7 @@ internal class LivePipEdgeController private constructor(
                 val handle = handleViewRef?.get()
                 if (side != null && handle != null) {
                     val p = fromProgress + (toProgress - fromProgress) * f
-                    applyVisualProgress(targetRoot, handle, side, p)
+                    applyVisualProgress(targetRoot, handle, side, p, resolveBounds(targetRoot))
                 }
             }
             addListener(object : AnimatorListenerAdapter() {
@@ -486,12 +532,16 @@ internal class LivePipEdgeController private constructor(
         root: ViewGroup,
         handle: LivePipEdgeHandleView,
         side: EdgeSide,
-        progress: Float
+        progress: Float,
+        bounds: WindowBounds?
     ) {
-        val alpha = LivePipEdgeHidePolicy.handleAlpha(progress)
-        handle.alpha = alpha
-        handle.isEnabled = alpha > 0.05f
-        val targetShift = LivePipEdgeHidePolicy.childShiftDeltaX(side, peekWidthPx, progress)
+        // 拖动与动画期间严禁置 handle.isEnabled = false，否则 AOSP 跳过 OnTouchListener 导致手势死锁。
+        handle.alpha = LivePipEdgeHidePolicy.handleAlpha(progress)
+        val cutoutInset = when (side) {
+            EdgeSide.LEFT -> bounds?.safeLeft ?: 0
+            EdgeSide.RIGHT -> bounds?.safeRight ?: 0
+        }
+        val targetShift = LivePipEdgeHidePolicy.childShiftDeltaX(side, peekWidthPx, progress, cutoutInset)
         for (i in 0 until root.childCount) {
             val child = root.getChildAt(i)
             if (child === handle) continue
@@ -547,20 +597,28 @@ internal class LivePipEdgeController private constructor(
         }
     }
 
-    private fun ensureNoLimits(root: ViewGroup, lp: WindowManager.LayoutParams) {
+    private fun ensureNoLimits(lp: WindowManager.LayoutParams, bounds: WindowBounds) {
         if (lp.flags and WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS != 0) return
-        savedOriginalFlags = lp.flags
+        val origFlags = lp.flags
+        savedOriginalFlags = origFlags
         addedNoLimits = true
-        val bounds = resolveBounds(root)
-        val offset = bounds?.safeTop ?: 0
-        noLimitsYOffset = offset
-        lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
-        lp.y += offset
+        val needsOffset = LivePipEdgeHidePolicy.needsStatusBarOriginOffset(
+            originalFlags = origFlags,
+            flagNoLimits = WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            flagInScreen = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+        )
+        usesStatusBarOriginOffset = needsOffset
+        lp.flags = origFlags or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+        if (needsOffset) {
+            lp.y += bounds.safeTop
+        }
     }
 
     private fun restoreNoLimits(root: ViewGroup, lp: WindowManager.LayoutParams) {
         if (!addedNoLimits) return
         addedNoLimits = false
+        val hadOffset = usesStatusBarOriginOffset
+        usesStatusBarOriginOffset = false
         val orig = savedOriginalFlags
         savedOriginalFlags = null
         if (orig != null) {
@@ -568,11 +626,12 @@ internal class LivePipEdgeController private constructor(
         } else {
             lp.flags = lp.flags and WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS.inv()
         }
-        lp.y = (lp.y - noLimitsYOffset).coerceAtLeast(0)
-        noLimitsYOffset = 0
-        val bounds = resolveBounds(root)
-        if (bounds != null) {
-            lp.y = LivePipEdgeHidePolicy.clampY(lp.y, effectiveHeight(root, lp), bounds, verticalMarginPx)
+        val bounds = resolveBounds(root) ?: return
+        val height = effectiveHeight(root, lp)
+        lp.y = if (hadOffset) {
+            LivePipEdgeHidePolicy.screenYToWindowY(lp.y, height, bounds, verticalMarginPx)
+        } else {
+            LivePipEdgeHidePolicy.clampY(lp.y, height, bounds, verticalMarginPx)
         }
     }
 
@@ -581,6 +640,7 @@ internal class LivePipEdgeController private constructor(
         handleViewRef?.get()?.let { existing ->
             if (existing.parent === root) {
                 existing.edgeSide = side
+                existing.refreshThemeColors()
                 existing.contentDescription = InjectedUiLocale.messages(root.context).livePipExpandDesc
                 existing.bringToFront()
                 return existing
@@ -590,10 +650,18 @@ internal class LivePipEdgeController private constructor(
             edgeSide = side
             contentDescription = InjectedUiLocale.messages(root.context).livePipExpandDesc
             elevation = 8f * density
+            setOnClickListener {
+                val targetRoot = rootRef.get() ?: return@setOnClickListener
+                val targetSide = stashedSide ?: return@setOnClickListener
+                val targetLp = targetRoot.layoutParams as? WindowManager.LayoutParams ?: return@setOnClickListener
+                if (state == State.STASHED || state == State.DRAGGING_HANDLE) {
+                    expandFromEdge(targetSide, targetRoot, targetLp)
+                }
+            }
             setOnTouchListener(::onHandleTouch)
         }
-        // 使用通用 ViewGroup.LayoutParams + translationX 定位，避免跨 ClassLoader 引用宿主 ConstraintLayout。
-        root.addView(handle, ViewGroup.LayoutParams(peekWidthPx, ViewGroup.LayoutParams.MATCH_PARENT))
+        // 使用通用 ViewGroup.LayoutParams + translationX/Y 定位，避免跨 ClassLoader 引用宿主 ConstraintLayout。
+        root.addView(handle, ViewGroup.LayoutParams(peekWidthPx, maxHandleHeightPx))
         handle.bringToFront()
         handleViewRef = WeakReference(handle)
         return handle
@@ -605,14 +673,16 @@ internal class LivePipEdgeController private constructor(
         windowWidth: Int,
         windowHeight: Int
     ) {
+        val targetHeight = LivePipEdgeHidePolicy.handleHeight(windowHeight, maxHandleHeightPx)
         val lp = handle.layoutParams
-        if (lp != null && (lp.width != peekWidthPx || lp.height != windowHeight)) {
+        if (lp != null && (lp.width != peekWidthPx || lp.height != targetHeight)) {
             lp.width = peekWidthPx
-            lp.height = windowHeight
+            lp.height = targetHeight
             handle.layoutParams = lp
         }
         handle.edgeSide = side
         handle.translationX = LivePipEdgeHidePolicy.handleLocalX(side, windowWidth, peekWidthPx)
+        handle.translationY = LivePipEdgeHidePolicy.handleLocalY(windowHeight, targetHeight)
         handle.bringToFront()
     }
 
@@ -620,6 +690,7 @@ internal class LivePipEdgeController private constructor(
         val handle = handleViewRef?.get() ?: return
         handleViewRef = null
         handle.setOnTouchListener(null)
+        handle.setOnClickListener(null)
         if (handle.parent === root) {
             root.removeView(handle)
         }
@@ -672,7 +743,7 @@ internal class LivePipEdgeController private constructor(
                         val progress = LivePipEdgeHidePolicy.revealProgress(
                             side, lp.x, width, bounds, peekWidthPx, edgeMarginPx
                         )
-                        applyVisualProgress(root, handle, side, progress)
+                        applyVisualProgress(root, handle, side, progress, bounds)
                     }
                     HandleDragAxis.VERTICAL -> {
                         lp.y = LivePipEdgeHidePolicy.clampY(
@@ -696,9 +767,8 @@ internal class LivePipEdgeController private constructor(
                 handleAxis = HandleDragAxis.UNDECIDED
                 when (axis) {
                     HandleDragAxis.UNDECIDED -> {
-                        // 单击拉手：丝滑展开。
+                        // 单击拉手：委托 OnClickListener（与 TalkBack ACTION_CLICK 共用同一展开入口）。
                         view.performClick()
-                        expandFromEdge(side, root, lp)
                     }
                     HandleDragAxis.VERTICAL -> {
                         state = State.STASHED
@@ -745,12 +815,13 @@ internal class LivePipEdgeController private constructor(
 
     private fun updateGestureExclusion(root: ViewGroup, side: EdgeSide, width: Int, height: Int) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        val handleHeight = LivePipEdgeHidePolicy.handleHeight(height, maxHandleHeightPx)
         val rect = LivePipEdgeHidePolicy.gestureExclusionRect(
             side = side,
             windowWidth = width,
             windowHeight = height,
             peekWidthPx = peekWidthPx,
-            maxHeightPx = maxExclusionHeightPx
+            maxHeightPx = minOf(handleHeight, maxExclusionHeightPx)
         ) ?: return
         try {
             root.systemGestureExclusionRects = listOf(Rect(rect.left, rect.top, rect.right, rect.bottom))
@@ -768,56 +839,8 @@ internal class LivePipEdgeController private constructor(
         }
     }
 
-    private fun resolveBounds(root: ViewGroup): WindowBounds? {
-        val wm = ensureWindowManager(root) ?: return null
-        return runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val metrics = wm.currentWindowMetrics
-                val rect = metrics.bounds
-                val insets = metrics.windowInsets.getInsetsIgnoringVisibility(
-                    WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
-                )
-                WindowBounds(
-                    screenWidth = rect.width(),
-                    screenHeight = rect.height(),
-                    safeLeft = insets.left,
-                    safeTop = insets.top,
-                    safeRight = insets.right,
-                    safeBottom = insets.bottom
-                )
-            } else {
-                val dm = DisplayMetrics()
-                @Suppress("DEPRECATION")
-                wm.defaultDisplay?.getRealMetrics(dm)
-                val rootInsets = root.rootWindowInsets
-                val cutout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) rootInsets?.displayCutout else null
-                @Suppress("DEPRECATION")
-                val safeLeft = maxOf(rootInsets?.stableInsetLeft ?: 0, cutout?.safeInsetLeft ?: 0)
-                @Suppress("DEPRECATION")
-                val safeTop = maxOf(
-                    rootInsets?.stableInsetTop ?: fallbackStatusBarHeight(root.context),
-                    cutout?.safeInsetTop ?: 0
-                )
-                @Suppress("DEPRECATION")
-                val safeRight = maxOf(rootInsets?.stableInsetRight ?: 0, cutout?.safeInsetRight ?: 0)
-                @Suppress("DEPRECATION")
-                val safeBottom = maxOf(rootInsets?.stableInsetBottom ?: 0, cutout?.safeInsetBottom ?: 0)
-                WindowBounds(
-                    screenWidth = dm.widthPixels,
-                    screenHeight = dm.heightPixels,
-                    safeLeft = safeLeft,
-                    safeTop = safeTop,
-                    safeRight = safeRight,
-                    safeBottom = safeBottom
-                )
-            }
-        }.getOrNull()?.takeIf { it.isValid }
-    }
-
-    private fun fallbackStatusBarHeight(context: Context): Int {
-        val id = context.resources.getIdentifier("status_bar_height", "dimen", "android")
-        return if (id > 0) context.resources.getDimensionPixelSize(id) else 0
-    }
+    private fun resolveBounds(root: ViewGroup): WindowBounds? =
+        LivePipWindowBoundsResolver.resolveBounds(root, ensureWindowManager(root))
 
     private fun effectiveWidth(root: ViewGroup, lp: WindowManager.LayoutParams): Int =
         when {
@@ -863,11 +886,12 @@ internal class LivePipEdgeController private constructor(
                 restoreBackground(root)
                 removeHandleView(root)
                 if (lp != null) {
-                    restoreNoLimits(root, lp)
                     val rx = savedExpandedX
                     val ry = savedExpandedY
                     if (rx != null) lp.x = rx
                     if (ry != null) lp.y = ry
+                    // 先写回全屏坐标系下的展开位置，再调用 restoreNoLimits 统一转换回原窗口坐标系。
+                    restoreNoLimits(root, lp)
                 }
             }
             controllers.remove(root)

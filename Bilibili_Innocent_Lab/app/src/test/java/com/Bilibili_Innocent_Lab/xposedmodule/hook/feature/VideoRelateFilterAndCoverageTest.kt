@@ -154,6 +154,28 @@ class VideoRelateFilterAndCoverageTest {
         @JvmField var items: Internal.ProtobufList<String> = SubProtoItems(listOf("drop", "kept"))
     }
 
+    // Sibling ProtobufList whose mutableCopyWithCapacity returns a different concrete ProtobufList subclass.
+    private class PolymorphicProtoItems(
+        initial: List<String>
+    ) : AbstractMutableList<String>(), Internal.ProtobufList<String> {
+        private val values = initial.toMutableList()
+        override val size get() = values.size
+        override fun get(index: Int) = values[index]
+        override fun add(index: Int, element: String): Unit = throw UnsupportedOperationException()
+        override fun removeAt(index: Int): String = throw UnsupportedOperationException()
+        override fun set(index: Int, element: String): String = throw UnsupportedOperationException()
+        override fun isModifiable() = false
+        override fun makeImmutable() = Unit
+        override fun mutableCopyWithCapacity(capacity: Int): Internal.ProtobufList<String> {
+            require(capacity >= size)
+            return ProtoItems(values, writable = true)
+        }
+    }
+
+    private class PolymorphicProtoReply : WritebackCaches() {
+        @JvmField var items: Internal.ProtobufList<String> = PolymorphicProtoItems(listOf("drop", "kept"))
+    }
+
     private class MaxSentinelReply {
         @JvmField var memoizedHashCode = 42
         private var serializedSizeCache = 16
@@ -751,6 +773,22 @@ class VideoRelateFilterAndCoverageTest {
             assertTrue(writeBack(reply, listOf("kept")))
             assertNotSame(original, reply.items)
             assertEquals(SubProtoItems::class.java, reply.items.javaClass)
+            assertEquals(listOf("kept"), reply.items)
+            assertFalse(reply.items.isModifiable)
+            assertEquals(-1, reply.getMemoizedSerializedSize())
+            assertEquals(0, reply.memoizedHashCode)
+        }
+
+        // Polymorphic sibling ProtobufList copy (e.g., EmptyProtobufList -> ProtobufArrayList)
+        run {
+            val reply = PolymorphicProtoReply().apply {
+                setMemoizedSerializedSize(24)
+                memoizedHashCode = 99
+            }
+            val original = reply.items
+            assertTrue(writeBack(reply, listOf("kept")))
+            assertNotSame(original, reply.items)
+            assertEquals(ProtoItems::class.java, reply.items.javaClass)
             assertEquals(listOf("kept"), reply.items)
             assertFalse(reply.items.isModifiable)
             assertEquals(-1, reply.getMemoizedSerializedSize())

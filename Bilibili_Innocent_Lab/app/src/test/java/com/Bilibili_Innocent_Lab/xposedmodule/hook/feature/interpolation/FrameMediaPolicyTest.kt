@@ -728,6 +728,34 @@ class FrameMediaPolicyTest {
             assertFalse(pauseNoOp.writeWindowAttributes)
             assertFalse(pauseNoOp.writeRequestedFrameRate)
 
+            // Cold resume after background fold must not latch an unsupported modeId from the previous display.
+            val staleColdResume = FrameInterpolationFeatureInstaller.DisplayRequestPolicy.planResume(
+                existing = null,
+                currentKey = inner,
+                currentModeId = 9,
+                currentRefreshRate = 120f,
+                currentRequestedFrameRate = 0f,
+                targetModeId = 1,
+                targetRefreshRate = 120f,
+                targetRequestedFrameRate = 120f,
+                supportedModeIds = setOf(1, 2)
+            )
+            assertEquals(0, staleColdResume.baseline.previousModeId)
+            assertEquals(0f, staleColdResume.baseline.previousRefreshRate, 0f)
+            assertTrue(staleColdResume.writeWindowAttributes)
+
+            // AudioRescue first-frame session construction failures isolate the track cleanly without throwing.
+            var failedInit = false
+            val badSession = com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.audio.AudioRescueFeatureInstaller.Session.create(
+                rate = 48_000,
+                channels = 0,
+                encoding = 2,
+                config = com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.audio.AudioRescueConfig(peakGuard = true)
+            ) { failedInit = true }
+            assertTrue(failedInit)
+            assertTrue(badSession.faulted)
+            assertNull(badSession.writer)
+
             // Per-display observed mode map stays bounded and detects secondary display changes.
             val observed = LinkedHashMap<Int, Pair<Int, Float>>()
             assertTrue(FrameInterpolationFeatureInstaller.recordObservedDisplayMode(observed, 0, 3, 120f, maxEntries = 2))

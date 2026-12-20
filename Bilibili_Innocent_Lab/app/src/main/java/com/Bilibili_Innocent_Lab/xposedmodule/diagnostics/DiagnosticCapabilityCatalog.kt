@@ -3,6 +3,7 @@ package com.Bilibili_Innocent_Lab.xposedmodule.diagnostics
 import com.Bilibili_Innocent_Lab.xposedmodule.R
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerLandscapeElement
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerToolbarElement
+import com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.SettingsCatalog
 
 /** Build-time capability directory. Setting IDs are metadata, never setting values. */
 internal data class DiagnosticCapabilityDefinition(
@@ -25,32 +26,32 @@ internal object DiagnosticCapabilityCatalog {
     const val VERSION = 54
     val definitions = listOf(
         DiagnosticCapabilityDefinition("live_pip_edge_hide", "live_pip_edge_hide", R.string.live_pip_edge_hide_enabled,
-            setOf(com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.SettingsCatalog.ID_LIVE_PIP_EDGE_HIDE),
+            setOf(SettingsCatalog.ID_LIVE_PIP_EDGE_HIDE),
             introducedCatalogVersion = 54),
         DiagnosticCapabilityDefinition("player_toolbar_element_listen", "player_toolbar_elements", R.string.player_toolbar_element_listen,
-            setOf("player.toolbar_elements.enabled", "player.toolbar_elements.hidden"), introducedCatalogVersion = 54),
+            setOf(SettingsCatalog.ID_PLAYER_TOOLBAR_ELEMENTS_ENABLED, SettingsCatalog.ID_PLAYER_TOOLBAR_ELEMENTS_HIDDEN), introducedCatalogVersion = 54),
         DiagnosticCapabilityDefinition("player_toolbar_element_cast_screen", "player_toolbar_elements", R.string.player_toolbar_element_cast_screen,
-            setOf("player.toolbar_elements.enabled", "player.toolbar_elements.hidden"), introducedCatalogVersion = 54),
+            setOf(SettingsCatalog.ID_PLAYER_TOOLBAR_ELEMENTS_ENABLED, SettingsCatalog.ID_PLAYER_TOOLBAR_ELEMENTS_HIDDEN), introducedCatalogVersion = 54),
         DiagnosticCapabilityDefinition("player_toolbar_element_home", "player_toolbar_elements", R.string.player_toolbar_element_home,
-            setOf("player.toolbar_elements.enabled", "player.toolbar_elements.hidden"), introducedCatalogVersion = 54),
+            setOf(SettingsCatalog.ID_PLAYER_TOOLBAR_ELEMENTS_ENABLED, SettingsCatalog.ID_PLAYER_TOOLBAR_ELEMENTS_HIDDEN), introducedCatalogVersion = 54),
         DiagnosticCapabilityDefinition("player_toolbar_element_mini_player", "player_toolbar_elements", R.string.player_toolbar_element_mini_player,
-            setOf("player.toolbar_elements.enabled", "player.toolbar_elements.hidden"), introducedCatalogVersion = 54),
+            setOf(SettingsCatalog.ID_PLAYER_TOOLBAR_ELEMENTS_ENABLED, SettingsCatalog.ID_PLAYER_TOOLBAR_ELEMENTS_HIDDEN), introducedCatalogVersion = 54),
         DiagnosticCapabilityDefinition("player_landscape_element_favorite", "player_landscape_elements", R.string.player_landscape_element_favorite,
-            setOf("player.landscape_elements.enabled", "player.landscape_elements.hidden"), introducedCatalogVersion = 54),
+            setOf(SettingsCatalog.ID_PLAYER_LANDSCAPE_ELEMENTS_ENABLED, SettingsCatalog.ID_PLAYER_LANDSCAPE_ELEMENTS_HIDDEN), introducedCatalogVersion = 54),
         DiagnosticCapabilityDefinition("player_landscape_element_online_count", "player_landscape_elements", R.string.player_landscape_element_online_count,
-            setOf("player.landscape_elements.enabled", "player.landscape_elements.hidden"), introducedCatalogVersion = 54),
+            setOf(SettingsCatalog.ID_PLAYER_LANDSCAPE_ELEMENTS_ENABLED, SettingsCatalog.ID_PLAYER_LANDSCAPE_ELEMENTS_HIDDEN), introducedCatalogVersion = 54),
         DiagnosticCapabilityDefinition("player_landscape_element_comment", "player_landscape_elements", R.string.player_landscape_element_comment,
-            setOf("player.landscape_elements.enabled", "player.landscape_elements.hidden"), introducedCatalogVersion = 54),
+            setOf(SettingsCatalog.ID_PLAYER_LANDSCAPE_ELEMENTS_ENABLED, SettingsCatalog.ID_PLAYER_LANDSCAPE_ELEMENTS_HIDDEN), introducedCatalogVersion = 54),
         DiagnosticCapabilityDefinition("player_landscape_element_bgm", "player_landscape_elements", R.string.player_landscape_element_bgm,
-            setOf("player.landscape_elements.enabled", "player.landscape_elements.hidden"), introducedCatalogVersion = 54),
+            setOf(SettingsCatalog.ID_PLAYER_LANDSCAPE_ELEMENTS_ENABLED, SettingsCatalog.ID_PLAYER_LANDSCAPE_ELEMENTS_HIDDEN), introducedCatalogVersion = 54),
         DiagnosticCapabilityDefinition("player_landscape_element_watch_point", "player_landscape_elements", R.string.player_landscape_element_watch_point,
-            setOf("player.landscape_elements.enabled", "player.landscape_elements.hidden"), introducedCatalogVersion = 54),
+            setOf(SettingsCatalog.ID_PLAYER_LANDSCAPE_ELEMENTS_ENABLED, SettingsCatalog.ID_PLAYER_LANDSCAPE_ELEMENTS_HIDDEN), introducedCatalogVersion = 54),
         DiagnosticCapabilityDefinition("player_landscape_element_battery_time", "player_landscape_elements", R.string.player_landscape_element_battery_time,
-            setOf("player.landscape_elements.enabled", "player.landscape_elements.hidden"), introducedCatalogVersion = 54),
+            setOf(SettingsCatalog.ID_PLAYER_LANDSCAPE_ELEMENTS_ENABLED, SettingsCatalog.ID_PLAYER_LANDSCAPE_ELEMENTS_HIDDEN), introducedCatalogVersion = 54),
         DiagnosticCapabilityDefinition("comments_dislike_auto_fold_disabled", "comment_dislike_fold", R.string.disable_comment_dislike_auto_fold,
-            setOf("comments.dislike_auto_fold.disabled"), introducedCatalogVersion = 54),
+            setOf(SettingsCatalog.ID_COMMENT_DISLIKE_AUTO_FOLD_DISABLED), introducedCatalogVersion = 54),
         DiagnosticCapabilityDefinition("comments_report_default_unblock_enabled", "comment_report_unblock", R.string.disable_comment_report_default_blacklist,
-            setOf("comments.report_default_unblock.enabled"), introducedCatalogVersion = 54),
+            setOf(SettingsCatalog.ID_COMMENT_REPORT_DEFAULT_UNBLOCK), introducedCatalogVersion = 54),
         DiagnosticCapabilityDefinition("vip_auto_claim_experience", "vip_auto_claim", R.string.vip_auto_claim_experience,
             setOf("vip.auto_claim.experience.enabled"), introducedCatalogVersion = 53),
         DiagnosticCapabilityDefinition("vip_auto_claim_bcoin", "vip_auto_claim", R.string.vip_auto_claim_bcoin,

@@ -31,23 +31,28 @@ internal class PlayerToolbarElementsFeatureInstaller(
         }
         val loader = environment.classLoader ?: return FeatureInstallResult.Skipped("missing-class-loader")
 
-        val specByBase = HashMap<Class<*>, PlayerToolbarControlTargets.SuppressorSpec?>()
-        val installedElements = LinkedHashSet<PlayerToolbarElement>()
+        val specByBase = HashMap<Class<*>, PlayerToolbarControlTargets.SuppressorSpec>()
+        val coverageByElement = LinkedHashMap<PlayerToolbarElement, Pair<Int, Int>>()
         var hooks = 0
+        var totalPresentFamilies = 0
+        var totalInstalledFamilies = 0
 
         selected.forEach { element ->
             val candidates = PlayerToolbarControlTargets.TARGET_CLASSES[element].orEmpty()
-            var elementHooks = 0
+            var presentFamilies = 0
+            var installedFamilies = 0
             candidates.forEachIndexed { classIndex, className ->
                 val repoClass = KavaMemberLookup.classOrNull(loader, className) ?: return@forEachIndexed
-                val baseClass = repoClass.superclass ?: return@forEachIndexed
-                val spec = specByBase.getOrPut(baseClass) {
-                    PlayerToolbarControlTargets.resolveSuppressorBase(repoClass)
-                } ?: return@forEachIndexed
+                presentFamilies++
+                totalPresentFamilies++
+                val resolved = PlayerToolbarControlTargets.resolveSuppressorBase(repoClass) ?: return@forEachIndexed
+                val spec = specByBase.getOrPut(resolved.baseClass) { resolved }
                 val ctors = KavaMemberLookup.declaredConstructors(repoClass, makeAccessible = true) {
                     !it.isSynthetic && !Modifier.isPrivate(it.modifiers)
                 }
+                if (ctors.isEmpty()) return@forEachIndexed
                 val loggedFailure = AtomicBoolean(false)
+                var classInstalled = 0
                 ctors.forEachIndexed { ctorIndex, ctor ->
                     runCatching {
                         environment.registrar.constructor("$ID.${element.id}.$classIndex.$ctorIndex", ctor) {
@@ -75,7 +80,7 @@ internal class PlayerToolbarElementsFeatureInstaller(
                             }
                         }
                         hooks++
-                        elementHooks++
+                        classInstalled++
                     }.onFailure { throwable ->
                         environment.logError(
                             "${ID}_${element.id}_${classIndex}_$ctorIndex",
@@ -83,28 +88,39 @@ internal class PlayerToolbarElementsFeatureInstaller(
                         )
                     }
                 }
+                if (classInstalled == ctors.size) {
+                    installedFamilies++
+                    totalInstalledFamilies++
+                }
             }
-            if (elementHooks > 0) installedElements += element
+            coverageByElement[element] = installedFamilies to presentFamilies
         }
 
-        reportAll(environment, installedElements)
+        reportAll(environment, coverageByElement)
         if (hooks == 0) {
             environment.reportStatus(CHANNEL_STATUS, "missing-player-toolbar-elements")
             return FeatureInstallResult.Skipped("missing-player-toolbar-elements")
         }
-        val complete = installedElements.size == selected.size
+        val complete = selected.all { element ->
+            val (installed, present) = coverageByElement[element] ?: (0 to 0)
+            present > 0 && installed == present
+        }
         environment.reportStatus(
             CHANNEL_STATUS,
-            if (complete) "success" else "partial:${installedElements.size}/${selected.size}"
+            if (complete) "success" else "partial:$totalInstalledFamilies/${totalPresentFamilies.coerceAtLeast(selected.size)}"
         )
         return FeatureInstallResult.Installed(hooks, complete = complete)
     }
 
-    private fun reportAll(environment: HookEnvironment, installed: Set<PlayerToolbarElement>) {
+    private fun reportAll(
+        environment: HookEnvironment,
+        coverageByElement: Map<PlayerToolbarElement, Pair<Int, Int>>
+    ) {
         for (element in selected) {
-            val ready = element in installed
-            environment.reportCapabilityCoverage(element.capabilityId, true, if (ready) 1 else 0, 1)
-            if (ready) {
+            val (installed, present) = coverageByElement[element] ?: (0 to 0)
+            val expected = present.coerceAtLeast(1)
+            environment.reportCapabilityCoverage(element.capabilityId, true, installed, expected)
+            if (installed > 0) {
                 environment.reportRuntimeEvidence(element.capabilityId, FeatureRuntimeStage.ADAPTED)
             }
         }

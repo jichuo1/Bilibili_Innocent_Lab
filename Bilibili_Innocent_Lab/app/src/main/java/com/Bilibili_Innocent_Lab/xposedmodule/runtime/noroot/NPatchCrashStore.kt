@@ -68,9 +68,15 @@ internal class NPatchCrashStore(private val directory: File) {
             return runCatching {
                 val manager = context.getSystemService(ActivityManager::class.java)
                     ?: return@runCatching evidence.copy(exitState = "UNAVAILABLE", exits = emptyList())
+                val isMainProcess = processName == context.packageName
                 val exits = manager.getHistoricalProcessExitReasons(context.packageName, 0, 32)
                     .asSequence()
-                    .filter { it.processName == processName && it.timestamp > 0L }
+                    .filter { info ->
+                        info.timestamp > 0L && (
+                            info.processName == processName ||
+                                (isMainProcess && info.processName.startsWith("${context.packageName}:"))
+                            )
+                    }
                     .sortedByDescending { it.timestamp }
                     .take(NPatchSupportCodec.MAX_EXITS)
                     .map { info ->
@@ -80,7 +86,8 @@ internal class NPatchCrashStore(private val directory: File) {
                             status = info.status.coerceIn(0, 256),
                             importance = info.importance.coerceIn(0, 1000),
                             pssMb = (info.pss / 1024L).coerceIn(0L, 131_072L).toInt(),
-                            rssMb = (info.rss / 1024L).coerceIn(0L, 131_072L).toInt()
+                            rssMb = (info.rss / 1024L).coerceIn(0L, 131_072L).toInt(),
+                            role = NPatchSupportCodec.exitProcessRole(info.processName, context.packageName, processName)
                         )
                     }
                     .toList()

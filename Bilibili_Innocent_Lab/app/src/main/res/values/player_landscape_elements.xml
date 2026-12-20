@@ -25,4 +25,5 @@
     <string name="player_landscape_element_bgm">BGM badge</string>
     <string name="player_landscape_element_watch_point">Watch point icons &amp; label</string>
     <string name="player_landscape_element_battery_time">Battery &amp; clock (top bar)</string>
+    <string name="player_landscape_elements_expanded_tip">Landscape player element hiding now covers 16 items, adding Favorite, Online count, Comment, BGM, Watch point, and Battery &amp; clock.</string>
 </resources>

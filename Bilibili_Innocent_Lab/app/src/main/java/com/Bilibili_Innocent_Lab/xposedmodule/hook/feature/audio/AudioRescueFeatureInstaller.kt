@@ -30,7 +30,12 @@ internal class AudioRescueFeatureInstaller(
     private val remoteFile: ((String) -> java.io.InputStream?)? = null
 ) : FeatureInstaller {
     override val id = "player_audio_rescue"
-    private class Session(val rate: Int, val channels: Int, val encoding: Int, val config: AudioRescueConfig) {
+    internal class Session private constructor(
+        val rate: Int,
+        val channels: Int,
+        val encoding: Int,
+        val config: AudioRescueConfig
+    ) {
         val lifetime = AudioWriteLifetime { AudioRescueModel.release(this) }
         val generation = AtomicInteger()
         var appliedGeneration = 0
@@ -39,23 +44,50 @@ internal class AudioRescueFeatureInstaller(
             val model = if ((config.noiseReduction || config.voiceFocus) && rate >= 16000) {
                 AudioRescueModel.acquire(this)
             } else null
-            val speech = if (model != null) {
-                try {
+            return try {
+                val speech = if (model != null) {
                     AudioSpeechEnhancer(rate, channels, model, if (config.voiceFocus) AudioSpeechEnhancer.VOICE_WET else AudioSpeechEnhancer.NOISE_WET, preserveTreble = config.voiceFocus)
-                } catch (failure: Throwable) {
-                    runCatching { AudioRescueModel.release(this) }
-                    throw failure
-                }
-            } else null
-            if (speech == null) AudioRescueModel.release(this)
-            speechReady = speech != null
-            return AudioRescueProcessor(rate, channels, config, speech)
+                } else null
+                if (speech == null) AudioRescueModel.release(this)
+                speechReady = speech != null
+                AudioRescueProcessor(rate, channels, config, speech)
+            } catch (failure: Throwable) {
+                runCatching { AudioRescueModel.release(this) }
+                throw failure
+            }
         }
-        var writer = AudioRescueWrite(processor(), encoding)
+        var writer: AudioRescueWrite? = null
         var evidenceCaptured = false
         @Volatile var faulted = false
         val released: Boolean get() = lifetime.retired
-        fun reset() { writer = AudioRescueWrite(processor(), encoding) }
+        fun reset() {
+            writer = try {
+                AudioRescueWrite(processor(), encoding)
+            } catch (failure: Throwable) {
+                runCatching { AudioRescueModel.release(this) }
+                throw failure
+            }
+        }
+
+        companion object {
+            fun create(
+                rate: Int,
+                channels: Int,
+                encoding: Int,
+                config: AudioRescueConfig,
+                onInitFailure: (Throwable) -> Unit = {}
+            ): Session {
+                val session = Session(rate, channels, encoding, config)
+                try {
+                    session.reset()
+                } catch (failure: Throwable) {
+                    session.faulted = true
+                    runCatching { AudioRescueModel.release(session) }
+                    onInitFailure(failure)
+                }
+                return session
+            }
+        }
     }
     private data class InFlight(val session: Session, val writer: AudioRescueWrite, val pending: AudioRescueWrite.Pending, val generation: Int, val entry: Int)
     private val tracks = Collections.synchronizedMap(WeakHashMap<AudioTrack, Session>())
@@ -65,12 +97,14 @@ internal class AudioRescueFeatureInstaller(
     private val modelListenerRegistered = AtomicBoolean(false)
     private val firstNeuralPcm = AtomicBoolean(false)
     @Volatile private var infoLogger: ((String, String) -> Unit)? = null
+    @Volatile private var errorLogger: ((String, String) -> Unit)? = null
 
     override fun install(environment: HookEnvironment): FeatureInstallResult {
         if (!config.enabled) return FeatureInstallResult.Skipped("disabled")
         if (environment.processName != MAIN_PROCESS && environment.processName != PLAYER_PROCESS)
             return FeatureInstallResult.Skipped("non-main-process")
         infoLogger = environment.logInfo
+        errorLogger = environment.logError
         ModuleNativeLoader.registerModuleApk(moduleApk?.path)
         if ((config.noiseReduction || config.voiceFocus) && modelListenerRegistered.compareAndSet(false, true)) {
             AudioSpeechProviderBridge.addListener { provider ->
@@ -126,7 +160,7 @@ internal class AudioRescueFeatureInstaller(
                                 val buffer = argOrNull(0) is ByteBuffer
                                 val count = argOrNull(if (buffer) 1 else 2) as? Int ?: return@before
                                 val offset = if (buffer) 0 else argOrNull(1) as? Int ?: return@before
-                                val writer = session.writer
+                                val writer = session.writer ?: return@before
                                 writer.prepare(argOrNull(0), offset, count)
                             } catch (failure: Throwable) {
                                 session.faulted = true
@@ -135,7 +169,7 @@ internal class AudioRescueFeatureInstaller(
                                 null
                             } ?: return@before
                             val buffer = argOrNull(0) is ByteBuffer
-                            val writer = session.writer
+                            val writer = session.writer ?: return@before
                             setObjectExtra(TRANSACTION, InFlight(session, writer, pending, generation, index))
                             args[0] = pending.data
                             if (!buffer) args[1] = 0
@@ -172,7 +206,11 @@ internal class AudioRescueFeatureInstaller(
                                     "inStereoPpm=${(evidence.inputStereoDifference * 1_000_000).toInt()} outStereoPpm=${(evidence.outputStereoDifference * 1_000_000).toInt()} " +
                                     "inRmsPpm=${(evidence.inputRms * 1_000_000).toInt()} outRmsPpm=${(evidence.outputRms * 1_000_000).toInt()}") }
                             }
-                            if (!transaction.session.released && transaction.generation != transaction.session.generation.get()) transaction.session.reset()
+                            val currentGeneration = transaction.session.generation.get()
+                            if (!transaction.session.released && transaction.generation != currentGeneration) {
+                                transaction.session.reset()
+                                transaction.session.appliedGeneration = currentGeneration
+                            }
                         } catch (failure: Throwable) {
                             transaction.session.faulted = true
                             runCatching { AudioRescueModel.release(transaction.session) }
@@ -220,7 +258,11 @@ internal class AudioRescueFeatureInstaller(
         if (AudioRescueModel.current() == null && (config.noiseReduction || config.voiceFocus) && hostCodeCache != null) {
             infoLogger?.let { AudioRescueModel.prepare(hostCodeCache, it) }
         }
-        Session(track.sampleRate, track.channelCount, track.audioFormat, config).also { tracks[track] = it }
+        val created = Session.create(track.sampleRate, track.channelCount, track.audioFormat, config) { failure ->
+            errorLogger?.invoke("$id.session.init_failed", "[BIL] 音频拯救单轨初始化失败已隔离: $failure")
+        }
+        tracks[track] = created
+        if (created.faulted) null else created
     }
 
     private fun isEligibleMediaTrack(track: AudioTrack): Boolean {

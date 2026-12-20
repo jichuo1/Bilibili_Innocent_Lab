@@ -1843,7 +1843,7 @@
     <string name="npatch_support_title">NPatch 支援包</string>
     <string name="npatch_support_description">將診斷報告、補丁檔案、已觀測啟動樣本和去識別化崩潰及 Media 證據匯出為 ZIP。</string>
     <string name="npatch_support_export">匯出支援包</string>
-    <string name="npatch_support_preview">ZIP 包含原診斷報告、補丁與程序檔案、已採集啟動耗時、每個回應程序最多三份去識別化 Java 崩潰記錄和 Media 白名單事件。不包含異常訊息、路徑、憑證、偏好值或原始日誌。選擇本機儲存位置後才採集；無回應保持未知，不會自動傳送內容。</string>
+    <string name="npatch_support_preview">ZIP 包含原診斷報告、補丁與程序檔案、已採集啟動耗時、每個回應程序最多三份去識別化 Java 崩潰記錄、Media 白名單事件與受限程序退出原因摘要（僅原因碼與記憶體區間，不含退出描述、PID 或 UID）。不包含異常訊息、路徑、憑證、偏好值或原始日誌。選擇本機儲存位置後才採集；無回應保持未知，不會自動傳送內容。</string>
 
     <string name="no_root_restart_resume_title">開啟嗶哩嗶哩並驗證？</string>
     <string name="no_root_restart_resume_message">請確認已強制停止嗶哩嗶哩，開啟仍在執行的應用程式不會重新啟動它。開啟前會再儲存一次設定，收到相符的回執才算生效。</string>
