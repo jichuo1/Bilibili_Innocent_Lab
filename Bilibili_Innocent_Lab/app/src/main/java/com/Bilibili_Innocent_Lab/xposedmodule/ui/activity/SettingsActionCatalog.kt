@@ -48,6 +48,7 @@ internal object SettingsActionCatalog {
             FeaturePreferences.COMMENT_FISH_WHITELIST,
             FeaturePreferences.DANMAKU_WEIGHT_FILTER_MINIMUM,
             FeaturePreferences.PLAYER_LANDSCAPE_ELEMENTS_HIDDEN,
+            FeaturePreferences.PLAYER_TOOLBAR_ELEMENTS_HIDDEN,
             FeaturePreferences.SEARCH_FILTER_KEYWORDS,
             FeaturePreferences.SEARCH_AUTHOR_FILTER_RULES,
             FeaturePreferences.DYNAMIC_FILTER_KEYWORDS,

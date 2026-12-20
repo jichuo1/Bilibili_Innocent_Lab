@@ -18,4 +18,10 @@
     <string name="player_landscape_element_screen_lock">鎖定畫面按鈕（右側）</string>
     <string name="player_landscape_element_side_recommend">相關推薦側邊入口（右下角）</string>
     <string name="player_landscape_element_danmaku_input">彈幕輸入框（底欄）</string>
+    <string name="player_landscape_element_favorite">收藏按鈕（右上角）</string>
+    <string name="player_landscape_element_online_count">在線人數（左上角）</string>
+    <string name="player_landscape_element_comment">評論按鈕（橫向）</string>
+    <string name="player_landscape_element_bgm">背景音樂掛件</string>
+    <string name="player_landscape_element_watch_point">看點圖示與文字</string>
+    <string name="player_landscape_element_battery_time">電量與時間（頂部）</string>
 </resources>

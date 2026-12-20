@@ -105,6 +105,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.ComponentLibraryPoolM
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FeaturePreferences
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.LiveRoomElement
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerLandscapeElement
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerToolbarElement
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.BuiltInCommentRule
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FishScorePolicy
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.CommentFilterFeatureInstaller
@@ -653,6 +654,7 @@ class MainActivity : SkinnedActivity() {
     internal var blockLiveRoomSwitch = false
     internal var liveRoomElementsEnabled = false
     internal var playerLandscapeElementsEnabled = false
+    internal var playerToolbarElementsEnabled = false
     internal var liveRoomDoubleTapPause = false
     internal var livePipEdgeHide = false
     internal var purifyShareContent = false
@@ -3342,6 +3344,9 @@ class MainActivity : SkinnedActivity() {
         val playerLandscapeElementSearchDetail by lazy(LazyThreadSafetyMode.NONE) {
             PlayerLandscapeElement.entries.joinToString(" ") { getString(it.playerLandscapeLabel()) }
         }
+        val playerToolbarElementSearchDetail by lazy(LazyThreadSafetyMode.NONE) {
+            PlayerToolbarElement.entries.joinToString(" ") { getString(it.playerToolbarLabel()) }
+        }
         val commentMethodSearchDetail by lazy(LazyThreadSafetyMode.NONE) {
             getString(R.string.comment_fish_built_in_rule) + " · " + getString(R.string.comment_fish_engine_mode)
         }
@@ -3374,6 +3379,7 @@ class MainActivity : SkinnedActivity() {
             if (view.id == R.id.comment_fish_method_entry) texts += commentMethodSearchDetail
             if (view.id == R.id.live_room_elements_entry) texts += liveRoomElementSearchDetail
             if (view.id == R.id.player_landscape_elements_entry) texts += playerLandscapeElementSearchDetail
+            if (view.id == R.id.player_toolbar_elements_entry) texts += playerToolbarElementSearchDetail
             val title = texts.firstOrNull()?.lineSequence()?.firstOrNull()?.trim().orEmpty()
             if (title.isBlank()) return
             val key = "setting-${nextKey++}"
@@ -3437,6 +3443,7 @@ class MainActivity : SkinnedActivity() {
                 R.string.comment_fish_method -> commentMethodSearchDetail
                 R.string.live_room_elements_hidden -> liveRoomElementSearchDetail
                 R.string.player_landscape_elements_hidden -> playerLandscapeElementSearchDetail
+                R.string.player_toolbar_elements_hidden -> playerToolbarElementSearchDetail
                 else -> ""
             }
             targets += RuntimeSettingsSearchTarget(
@@ -4042,6 +4049,7 @@ class MainActivity : SkinnedActivity() {
         blockLiveRoomSwitch = uiSettings.bool(FeaturePreferences.BLOCK_LIVE_ROOM_SWITCH)
         liveRoomElementsEnabled = uiSettings.bool(FeaturePreferences.LIVE_ROOM_ELEMENTS_ENABLED)
         playerLandscapeElementsEnabled = uiSettings.bool(FeaturePreferences.PLAYER_LANDSCAPE_ELEMENTS_ENABLED)
+        playerToolbarElementsEnabled = uiSettings.bool(FeaturePreferences.PLAYER_TOOLBAR_ELEMENTS_ENABLED)
         liveRoomDoubleTapPause = uiSettings.bool(FeaturePreferences.LIVE_ROOM_DOUBLE_TAP_PAUSE)
         livePipEdgeHide = uiSettings.bool(FeaturePreferences.LIVE_PIP_EDGE_HIDE)
         purifyShareContent = uiSettings.bool(FeaturePreferences.PURIFY_SHARE_CONTENT)

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="player_toolbar_elements_enabled">隱藏影片直向/半螢幕播放器頂欄元件</string>
+    <string name="player_toolbar_elements_tip">開啟後，直向/半螢幕影片播放器頂欄（含暫停狀態）會隱藏勾選的聽影片、TV 投屏、返回首頁、小窗播放等按鈕；保留返回、更多選單與播放控制。重新啟動嗶哩嗶哩後生效。</string>
+    <string name="player_toolbar_elements_hidden">選擇要隱藏的播放器頂欄元件</string>
+    <string name="player_toolbar_elements_dialog_tip">勾選要在直向/半螢幕影片播放器（含暫停狀態）頂欄隱藏的按鈕。保留返回箭頭與更多選單，相關功能仍可從更多選單進入。儲存後，重新啟動嗶哩嗶哩生效。</string>
+    <string name="player_toolbar_elements_none">尚未勾選元件</string>
+    <string name="player_toolbar_elements_selected">已勾選 %1$d / %2$d 項</string>
+    <string name="player_toolbar_elements_save">儲存</string>
+    <string name="player_toolbar_elements_save_failed">元件選擇儲存失敗，請重試。</string>
+    <string name="player_toolbar_element_listen">聽影片按鈕（右上角）</string>
+    <string name="player_toolbar_element_cast_screen">TV 投屏按鈕（右上角）</string>
+    <string name="player_toolbar_element_home">返回首頁圖示（左上角）</string>
+    <string name="player_toolbar_element_mini_player">小窗播放按鈕（頂欄）</string>
+</resources>

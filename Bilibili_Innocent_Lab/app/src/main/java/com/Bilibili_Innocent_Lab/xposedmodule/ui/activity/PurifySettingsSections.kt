@@ -780,6 +780,36 @@ internal fun MainActivity.purifyPlaybackCategory(scope: LinearSettingsScope) = w
         textSize = 12f
     }
     switchRow(
+        key = "PurifySettingsSections:playerToolbarElements",
+        title = stringResource(R.string.player_toolbar_elements_enabled),
+        summary = stringResource(R.string.player_toolbar_elements_tip)
+    ) {
+        isSingleLine = false
+        maxLines = 2
+        bindFavoriteSwitch(this, FeaturePreferences.PLAYER_TOOLBAR_ELEMENTS_ENABLED)
+        bindSettingDestination(this, FeaturePreferences.PLAYER_TOOLBAR_ELEMENTS_ENABLED)
+        isChecked = playerToolbarElementsEnabled
+        setOnCheckedChangeListener { button, checked ->
+            applyModeledToggle(FeaturePreferences.PLAYER_TOOLBAR_ELEMENTS_ENABLED, checked, button)
+        }
+    }
+    val toolbarTitle = stringResource(R.string.player_toolbar_elements_hidden)
+    lateinit var toolbarEntry: NativeTextView
+    toolbarEntry = summaryRow(
+        key = "PurifySettingsSections:playerToolbarElementsPicker",
+        title = toolbarTitle,
+        summary = playerToolbarElementsSummary(selectedPlayerToolbarElements().size),
+        backgroundDrawable = selfRippleBackground(10f),
+        init = {
+            id = R.id.player_toolbar_elements_entry
+            bindSettingDestination(this, FeaturePreferences.PLAYER_TOOLBAR_ELEMENTS_HIDDEN)
+        }
+    ) { anchor ->
+        showPlayerToolbarElementsDialog(anchor) { count ->
+            toolbarEntry.text = "$toolbarTitle\n${playerToolbarElementsSummary(count)}"
+        }
+    }
+    switchRow(
         key = "PurifySettingsSections:playerLandscapeElements",
         title = stringResource(R.string.player_landscape_elements_enabled),
         summary = stringResource(R.string.player_landscape_elements_tip)

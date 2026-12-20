@@ -43,6 +43,7 @@ internal object SettingsDependencies {
         put("player.end_page_recommend.ads_hidden", Requirement(FeaturePreferences.HIDE_PLAYER_END_PAGE_RECOMMEND, false))
         children(FeaturePreferences.LIVE_ROOM_ELEMENTS_ENABLED, SettingsCatalog.ID_LIVE_ROOM_ELEMENTS_HIDDEN)
         children(FeaturePreferences.PLAYER_LANDSCAPE_ELEMENTS_ENABLED, SettingsCatalog.ID_PLAYER_LANDSCAPE_ELEMENTS_HIDDEN)
+        children(FeaturePreferences.PLAYER_TOOLBAR_ELEMENTS_ENABLED, SettingsCatalog.ID_PLAYER_TOOLBAR_ELEMENTS_HIDDEN)
         children(FeaturePreferences.HIDE_MINE_VIP, "mine.vip.space_kept")
         children(FeaturePreferences.HOST_BOTTOM_BAR_LIQUID_GLASS, "host.mine.garb_dim.enabled",
             "host.bottom_bar.badge_accent.enabled")

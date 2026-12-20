@@ -2,6 +2,7 @@ package com.Bilibili_Innocent_Lab.xposedmodule.diagnostics
 
 import com.Bilibili_Innocent_Lab.xposedmodule.R
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerLandscapeElement
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerToolbarElement
 
 /** Build-time capability directory. Setting IDs are metadata, never setting values. */
 internal data class DiagnosticCapabilityDefinition(
@@ -26,6 +27,26 @@ internal object DiagnosticCapabilityCatalog {
         DiagnosticCapabilityDefinition("live_pip_edge_hide", "live_pip_edge_hide", R.string.live_pip_edge_hide_enabled,
             setOf(com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.SettingsCatalog.ID_LIVE_PIP_EDGE_HIDE),
             introducedCatalogVersion = 54),
+        DiagnosticCapabilityDefinition("player_toolbar_element_listen", "player_toolbar_elements", R.string.player_toolbar_element_listen,
+            setOf("player.toolbar_elements.enabled", "player.toolbar_elements.hidden"), introducedCatalogVersion = 54),
+        DiagnosticCapabilityDefinition("player_toolbar_element_cast_screen", "player_toolbar_elements", R.string.player_toolbar_element_cast_screen,
+            setOf("player.toolbar_elements.enabled", "player.toolbar_elements.hidden"), introducedCatalogVersion = 54),
+        DiagnosticCapabilityDefinition("player_toolbar_element_home", "player_toolbar_elements", R.string.player_toolbar_element_home,
+            setOf("player.toolbar_elements.enabled", "player.toolbar_elements.hidden"), introducedCatalogVersion = 54),
+        DiagnosticCapabilityDefinition("player_toolbar_element_mini_player", "player_toolbar_elements", R.string.player_toolbar_element_mini_player,
+            setOf("player.toolbar_elements.enabled", "player.toolbar_elements.hidden"), introducedCatalogVersion = 54),
+        DiagnosticCapabilityDefinition("player_landscape_element_favorite", "player_landscape_elements", R.string.player_landscape_element_favorite,
+            setOf("player.landscape_elements.enabled", "player.landscape_elements.hidden"), introducedCatalogVersion = 54),
+        DiagnosticCapabilityDefinition("player_landscape_element_online_count", "player_landscape_elements", R.string.player_landscape_element_online_count,
+            setOf("player.landscape_elements.enabled", "player.landscape_elements.hidden"), introducedCatalogVersion = 54),
+        DiagnosticCapabilityDefinition("player_landscape_element_comment", "player_landscape_elements", R.string.player_landscape_element_comment,
+            setOf("player.landscape_elements.enabled", "player.landscape_elements.hidden"), introducedCatalogVersion = 54),
+        DiagnosticCapabilityDefinition("player_landscape_element_bgm", "player_landscape_elements", R.string.player_landscape_element_bgm,
+            setOf("player.landscape_elements.enabled", "player.landscape_elements.hidden"), introducedCatalogVersion = 54),
+        DiagnosticCapabilityDefinition("player_landscape_element_watch_point", "player_landscape_elements", R.string.player_landscape_element_watch_point,
+            setOf("player.landscape_elements.enabled", "player.landscape_elements.hidden"), introducedCatalogVersion = 54),
+        DiagnosticCapabilityDefinition("player_landscape_element_battery_time", "player_landscape_elements", R.string.player_landscape_element_battery_time,
+            setOf("player.landscape_elements.enabled", "player.landscape_elements.hidden"), introducedCatalogVersion = 54),
         DiagnosticCapabilityDefinition("vip_auto_claim_experience", "vip_auto_claim", R.string.vip_auto_claim_experience,
             setOf("vip.auto_claim.experience.enabled"), introducedCatalogVersion = 53),
         DiagnosticCapabilityDefinition("vip_auto_claim_bcoin", "vip_auto_claim", R.string.vip_auto_claim_bcoin,
@@ -437,7 +458,7 @@ internal object DiagnosticCapabilityCatalog {
         "free_copy_title_enabled",
         "vip_auto_claim_experience",
         "vip_auto_claim_bcoin"
-    ) + PlayerLandscapeElement.entries.map { it.capabilityId }
+    ) + PlayerLandscapeElement.entries.map { it.capabilityId } + PlayerToolbarElement.entries.map { it.capabilityId }
     fun explicitRuntimeSupport(id: String): Int = when {
         id in verifiedRuntimeIds -> 2
         id.startsWith("player_interactive_") -> 1

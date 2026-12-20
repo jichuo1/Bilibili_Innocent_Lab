@@ -102,6 +102,8 @@ internal object DiagnosticFeatureRegistry {
         DiagnosticFeatureDescriptor("player_portrait_control", DiagnosticFeatureCategory.PLAYER_AND_DETAIL, labelRes = R.string.hide_player_portrait_control),
         DiagnosticFeatureDescriptor("player_landscape_elements", DiagnosticFeatureCategory.PLAYER_AND_DETAIL,
             runtimeEvidenceExpected = true, labelRes = R.string.player_landscape_elements_enabled),
+        DiagnosticFeatureDescriptor("player_toolbar_elements", DiagnosticFeatureCategory.PLAYER_AND_DETAIL,
+            runtimeEvidenceExpected = true, labelRes = R.string.player_toolbar_elements_enabled),
         DiagnosticFeatureDescriptor("live_room_elements", DiagnosticFeatureCategory.PLAYER_AND_DETAIL,
             runtimeEvidenceExpected = true, labelRes = R.string.live_room_elements_enabled),
         DiagnosticFeatureDescriptor("live_pip_edge_hide", DiagnosticFeatureCategory.PLAYER_AND_DETAIL,

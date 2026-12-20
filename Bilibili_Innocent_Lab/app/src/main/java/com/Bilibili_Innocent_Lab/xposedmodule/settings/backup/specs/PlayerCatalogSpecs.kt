@@ -28,6 +28,22 @@ internal object PlayerCatalogSpecs {
         )
     )
 
+    val playerToolbarElementSpecs = listOf(
+        boolSpec(
+            SettingsCatalog.ID_PLAYER_TOOLBAR_ELEMENTS_ENABLED,
+            FeaturePreferences.PLAYER_TOOLBAR_ELEMENTS_ENABLED,
+            R.string.player_toolbar_elements_enabled,
+            introducedCatalogVersion = 98
+        ),
+        textSpec(
+            SettingsCatalog.ID_PLAYER_TOOLBAR_ELEMENTS_HIDDEN,
+            FeaturePreferences.PLAYER_TOOLBAR_ELEMENTS_HIDDEN,
+            R.string.player_toolbar_elements_hidden,
+            maxStringLength = 256,
+            introducedCatalogVersion = 98
+        )
+    )
+
     val liveRoomElementSpecs = listOf(
         boolSpec(
             SettingsCatalog.ID_LIVE_ROOM_ELEMENTS_ENABLED,

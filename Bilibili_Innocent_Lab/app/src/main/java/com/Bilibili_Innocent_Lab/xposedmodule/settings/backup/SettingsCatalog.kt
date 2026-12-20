@@ -22,6 +22,8 @@ internal object SettingsCatalog {
     private val LOGICAL_ID_PATTERN = Regex("[a-z0-9][a-z0-9._-]{0,127}")
     const val ID_PLAYER_LANDSCAPE_ELEMENTS_ENABLED = "player.landscape_elements.enabled"
     const val ID_PLAYER_LANDSCAPE_ELEMENTS_HIDDEN = "player.landscape_elements.hidden"
+    const val ID_PLAYER_TOOLBAR_ELEMENTS_ENABLED = "player.toolbar_elements.enabled"
+    const val ID_PLAYER_TOOLBAR_ELEMENTS_HIDDEN = "player.toolbar_elements.hidden"
     const val ID_HOST_WINDOW_BLUR = "appearance.host_window_blur.enabled"
     const val ID_LIVE_ROOM_ELEMENTS_ENABLED = "live.room_elements.enabled"
     const val ID_LIVE_ROOM_ELEMENTS_HIDDEN = "live.room_elements.hidden"
@@ -147,6 +149,7 @@ internal object SettingsCatalog {
             PlayerCatalogSpecs.endPageAdSpecs +
             PlayerCatalogSpecs.liveRoomElementSpecs +
             PlayerCatalogSpecs.playerLandscapeElementSpecs +
+            PlayerCatalogSpecs.playerToolbarElementSpecs +
             HostUiCatalogSpecs.hostWindowBlurSpecs +
             SystemAndAgentCatalogSpecs.vipAutoClaimSpecs +
             PlayerCatalogSpecs.livePipEdgeHideSpecs
@@ -163,7 +166,7 @@ internal object SettingsCatalog {
     val byStorageKey: Map<String, SettingSpec> = specs.associateBy(SettingSpec::storageKey)
 
     init {
-        check(specs.size == 297) { "Expected 297 catalog settings, found ${specs.size}" }
+        check(specs.size == 299) { "Expected 299 catalog settings, found ${specs.size}" }
         check(byId.size == specs.size) { "Duplicate logical setting id" }
         check(byStorageKey.size == specs.size) {
             "Duplicate settings storage key"

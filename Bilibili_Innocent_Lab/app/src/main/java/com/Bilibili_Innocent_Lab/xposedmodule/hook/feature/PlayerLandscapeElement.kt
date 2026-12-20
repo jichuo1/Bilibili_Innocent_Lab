@@ -10,7 +10,13 @@ internal enum class PlayerLandscapeElement(val id: String) {
     SCREENSHOT("screenshot"),
     SCREEN_LOCK("screen_lock"),
     SIDE_RECOMMEND("side_recommend"),
-    DANMAKU_INPUT("danmaku_input");
+    DANMAKU_INPUT("danmaku_input"),
+    FAVORITE("favorite"),
+    ONLINE_COUNT("online_count"),
+    COMMENT("comment"),
+    BGM("bgm"),
+    WATCH_POINT("watch_point"),
+    BATTERY_TIME("battery_time");
 
     val capabilityId = "player_landscape_element_$id"
 

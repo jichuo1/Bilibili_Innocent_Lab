@@ -19,23 +19,28 @@ class PlayerLandscapeElementsTest {
 
     @Test
     fun `codec preserves canonical order, deduplicates, and ignores unknown ids`() {
-        assertEquals(10, PlayerLandscapeElement.entries.size)
+        assertEquals(16, PlayerLandscapeElement.entries.size)
         val parsed = PlayerLandscapeElement.parse(
-            "DANMAKU_INPUT, unknown_item, coin, UP_FOLLOW, coin, screen_lock"
+            "DANMAKU_INPUT, unknown_item, coin, UP_FOLLOW, coin, screen_lock, favorite, online_count"
         )
         assertEquals(
             setOf(
                 PlayerLandscapeElement.UP_FOLLOW,
                 PlayerLandscapeElement.COIN,
                 PlayerLandscapeElement.SCREEN_LOCK,
-                PlayerLandscapeElement.DANMAKU_INPUT
+                PlayerLandscapeElement.DANMAKU_INPUT,
+                PlayerLandscapeElement.FAVORITE,
+                PlayerLandscapeElement.ONLINE_COUNT
             ),
             parsed
         )
-        assertEquals("up_follow,coin,screen_lock,danmaku_input", PlayerLandscapeElement.encode(parsed))
         assertEquals(
-            "up_follow,coin,screen_lock,danmaku_input",
-            PlayerLandscapeElement.normalize("danmaku_input,up_follow,bad,coin,screen_lock")
+            "up_follow,coin,screen_lock,danmaku_input,favorite,online_count",
+            PlayerLandscapeElement.encode(parsed)
+        )
+        assertEquals(
+            "up_follow,coin,screen_lock,danmaku_input,favorite,online_count",
+            PlayerLandscapeElement.normalize("danmaku_input,up_follow,bad,coin,screen_lock,online_count,favorite")
         )
         assertTrue(PlayerLandscapeElement.parse("").isEmpty())
     }
@@ -94,7 +99,8 @@ class PlayerLandscapeElementsTest {
             PlayerLandscapeElement.LIKE,
             PlayerLandscapeElement.DISLIKE,
             PlayerLandscapeElement.COIN,
-            PlayerLandscapeElement.CHARGE
+            PlayerLandscapeElement.CHARGE,
+            PlayerLandscapeElement.FAVORITE
         ).forEach { element ->
             assertTrue(
                 "$element should lift GeminiLandscapeTripleWrapperWidget",
@@ -138,12 +144,35 @@ class PlayerLandscapeElementsTest {
         assertTrue(descriptor.runtimeEvidenceExpected)
         assertTrue(PlayerLandscapeElementsFeatureInstaller.ID in DiagnosticCapabilityCatalog.splitParents)
 
-        val added = DiagnosticCapabilityCatalog.definitions.filter { it.introducedCatalogVersion == 48 }
-        assertEquals(
-            PlayerLandscapeElement.entries.map { it.capabilityId }.toSet(),
-            added.map { it.id }.toSet()
-        )
-        added.forEach { leaf ->
+        val added = DiagnosticCapabilityCatalog.definitions.filter {
+            it.parentId == PlayerLandscapeElementsFeatureInstaller.ID && it.introducedCatalogVersion == 48
+        }
+        val legacyLandscapeIds = listOf(
+            PlayerLandscapeElement.UP_FOLLOW,
+            PlayerLandscapeElement.LIKE,
+            PlayerLandscapeElement.DISLIKE,
+            PlayerLandscapeElement.COIN,
+            PlayerLandscapeElement.CHARGE,
+            PlayerLandscapeElement.SHARE,
+            PlayerLandscapeElement.SCREENSHOT,
+            PlayerLandscapeElement.SCREEN_LOCK,
+            PlayerLandscapeElement.SIDE_RECOMMEND,
+            PlayerLandscapeElement.DANMAKU_INPUT
+        ).map { it.capabilityId }.toSet()
+        assertEquals(legacyLandscapeIds, added.map { it.id }.toSet())
+        val added54 = DiagnosticCapabilityCatalog.definitions.filter {
+            it.parentId == PlayerLandscapeElementsFeatureInstaller.ID && it.introducedCatalogVersion == 54
+        }
+        val expectedNewIds = listOf(
+            PlayerLandscapeElement.FAVORITE,
+            PlayerLandscapeElement.ONLINE_COUNT,
+            PlayerLandscapeElement.COMMENT,
+            PlayerLandscapeElement.BGM,
+            PlayerLandscapeElement.WATCH_POINT,
+            PlayerLandscapeElement.BATTERY_TIME
+        ).map { it.capabilityId }.toSet()
+        assertEquals(expectedNewIds, added54.map { it.id }.toSet())
+        (added + added54).forEach { leaf ->
             assertEquals(PlayerLandscapeElementsFeatureInstaller.ID, leaf.parentId)
             assertEquals(
                 setOf(

@@ -4,6 +4,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.HookEntry
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FeaturePreferences
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.LiveRoomElement
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerLandscapeElement
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerToolbarElement
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.ModuleUiSettings
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.SettingValue
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.SettingsCatalog
@@ -243,6 +244,28 @@ class SettingsDependenciesTest {
         assertTrue(PlayerLandscapeElement.parse("").isEmpty())
     }
 
+    fun `player toolbar element choices require the master switch and retain their selection`() {
+        val key = FeaturePreferences.PLAYER_TOOLBAR_ELEMENTS_ENABLED
+        val selection = FeaturePreferences.PLAYER_TOOLBAR_ELEMENTS_HIDDEN
+        val id = SettingsCatalog.ID_PLAYER_TOOLBAR_ELEMENTS_HIDDEN
+        val off = ModuleUiSettings.EMPTY.with(selection, "listen,cast_screen")
+        assertFalse(off.bool(key))
+        assertFalse(SettingsDependencies.available(id, off))
+        assertTrue(SettingsDependencies.available(id, off.with(key, true)))
+        assertEquals("listen,cast_screen", off.with(key, true).with(key, false).string(selection))
+        val parsed = PlayerToolbarElement.parse("CAST_SCREEN, unknown, cast_screen, listen, home")
+        assertEquals(
+            setOf(
+                PlayerToolbarElement.LISTEN,
+                PlayerToolbarElement.CAST_SCREEN,
+                PlayerToolbarElement.HOME
+            ),
+            parsed
+        )
+        assertEquals("listen,cast_screen,home", PlayerToolbarElement.encode(parsed))
+        assertTrue(PlayerToolbarElement.parse("").isEmpty())
+    }
+
     @org.junit.Test
     fun verifyAllCases() {
         fun runIsolated(block: (SettingsDependenciesTest) -> Unit) {
@@ -251,6 +274,7 @@ class SettingsDependenciesTest {
         }
         runIsolated { s -> s.`live room element choices require the master switch and retain their selection`() }
         runIsolated { s -> s.`player landscape element choices require the master switch and retain their selection`() }
+        runIsolated { s -> s.`player toolbar element choices require the master switch and retain their selection`() }
         runIsolated { s -> s.`mine dimming follows the capsule without discarding a disabled choice`() }
         runIsolated { s -> s.`every preference dependency uses real catalog identities and boolean parents`() }
         runIsolated { s -> s.`frame options lock while off and restore without discarding saved values`() }

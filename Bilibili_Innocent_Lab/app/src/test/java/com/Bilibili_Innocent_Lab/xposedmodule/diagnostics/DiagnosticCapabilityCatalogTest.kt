@@ -341,8 +341,11 @@ class DiagnosticCapabilityCatalogTest {
             block(s)
         }
         val landscape = DiagnosticCapabilityCatalog.childrenOf("player_landscape_elements")
-        assertEquals(10, landscape.size)
+        assertEquals(16, landscape.size)
         landscape.forEach { assertEquals(2, DiagnosticCapabilityCatalog.runtimeSupport(it.id)) }
+        val toolbar = DiagnosticCapabilityCatalog.childrenOf("player_toolbar_elements")
+        assertEquals(4, toolbar.size)
+        toolbar.forEach { assertEquals(2, DiagnosticCapabilityCatalog.runtimeSupport(it.id)) }
         runIsolated { s -> s.`vip auto claim leaves are independent v53 general capabilities under vip_auto_claim`() }
         runIsolated { s -> s.`feed auto refresh guard is an independent v52 capability and sponsorblock maps seekbar highlight`() }
         runIsolated { s -> s.`host predictive back is an independent v44 compatibility capability`() }

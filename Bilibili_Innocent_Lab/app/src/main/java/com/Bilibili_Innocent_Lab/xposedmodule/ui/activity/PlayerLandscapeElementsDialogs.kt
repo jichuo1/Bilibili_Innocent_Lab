@@ -26,6 +26,12 @@ internal fun PlayerLandscapeElement.playerLandscapeLabel() = when (this) {
     PlayerLandscapeElement.SCREEN_LOCK -> R.string.player_landscape_element_screen_lock
     PlayerLandscapeElement.SIDE_RECOMMEND -> R.string.player_landscape_element_side_recommend
     PlayerLandscapeElement.DANMAKU_INPUT -> R.string.player_landscape_element_danmaku_input
+    PlayerLandscapeElement.FAVORITE -> R.string.player_landscape_element_favorite
+    PlayerLandscapeElement.ONLINE_COUNT -> R.string.player_landscape_element_online_count
+    PlayerLandscapeElement.COMMENT -> R.string.player_landscape_element_comment
+    PlayerLandscapeElement.BGM -> R.string.player_landscape_element_bgm
+    PlayerLandscapeElement.WATCH_POINT -> R.string.player_landscape_element_watch_point
+    PlayerLandscapeElement.BATTERY_TIME -> R.string.player_landscape_element_battery_time
 }
 
 internal fun MainActivity.selectedPlayerLandscapeElements(): Set<PlayerLandscapeElement> =

@@ -107,6 +107,8 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.LiveRoomElement
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.LiveRoomElementsFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerLandscapeElement
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerLandscapeElementsFeatureInstaller
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerToolbarElement
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerToolbarElementsFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.MerchandiseFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.MineVipFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.MineComponentFilterFeatureInstaller
@@ -2400,6 +2402,12 @@ class HookEntry : XposedModule() {
                             hookConfig.getString(FeaturePreferences.PLAYER_LANDSCAPE_ELEMENTS_HIDDEN, "")
                         ),
                         resources = authorizationContext.resources
+                    ),
+                    PlayerToolbarElementsFeatureInstaller(
+                        enabled = hookConfig.getBoolean(FeaturePreferences.PLAYER_TOOLBAR_ELEMENTS_ENABLED, false),
+                        selected = PlayerToolbarElement.parse(
+                            hookConfig.getString(FeaturePreferences.PLAYER_TOOLBAR_ELEMENTS_HIDDEN, "")
+                        )
                     ),
                     LiveRoomWidgetFeatureInstaller(
                         blockRoomSwitch = prefs.getBoolean(

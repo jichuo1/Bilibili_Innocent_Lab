@@ -36,14 +36,14 @@ class SettingsCatalogTest {
     @Test
     fun `current catalog satisfies global schema security and normalization invariants`() {
         assertEquals(98, SettingsCatalog.CATALOG_VERSION)
-        assertEquals(297, SettingsCatalog.specs.size)
-        assertEquals(297, SettingsCatalog.specs.map { it.id }.distinct().size)
-        assertEquals(297, SettingsCatalog.specs.map { it.storageKey }.distinct().size)
-        assertEquals(291, SettingsCatalog.specs.count { it.restorePolicy == RestorePolicy.AUTOMATIC })
+        assertEquals(299, SettingsCatalog.specs.size)
+        assertEquals(299, SettingsCatalog.specs.map { it.id }.distinct().size)
+        assertEquals(299, SettingsCatalog.specs.map { it.storageKey }.distinct().size)
+        assertEquals(293, SettingsCatalog.specs.count { it.restorePolicy == RestorePolicy.AUTOMATIC })
         assertEquals(6, SettingsCatalog.specs.count { it.restorePolicy == RestorePolicy.MANUAL })
-        assertEquals(185, SettingsCatalog.specs.count { it.type == SettingValueType.BOOLEAN })
+        assertEquals(186, SettingsCatalog.specs.count { it.type == SettingValueType.BOOLEAN })
         assertEquals(25, SettingsCatalog.specs.count { it.type == SettingValueType.INTEGER })
-        assertEquals(87, SettingsCatalog.specs.count { it.type == SettingValueType.STRING })
+        assertEquals(88, SettingsCatalog.specs.count { it.type == SettingValueType.STRING })
         assertTrue(SettingsCatalog.specs.all { it.accepts(it.defaultValue) })
         assertTrue(SettingsCatalog.specs.all { it.id.matches(Regex("[a-z0-9][a-z0-9._-]{0,127}")) })
 
@@ -187,10 +187,27 @@ class SettingsCatalogTest {
         assertTrue(ImportEffect.RESTART_BILIBILI in vipBcoin.effects)
 
         val added98 = SettingsCatalog.specs.filter { it.introducedCatalogVersion == 98 }.associateBy { it.id }
-        assertEquals(setOf(SettingsCatalog.ID_LIVE_PIP_EDGE_HIDE), added98.keys)
+        assertEquals(
+            setOf(
+                SettingsCatalog.ID_LIVE_PIP_EDGE_HIDE,
+                SettingsCatalog.ID_PLAYER_TOOLBAR_ELEMENTS_ENABLED,
+                SettingsCatalog.ID_PLAYER_TOOLBAR_ELEMENTS_HIDDEN
+            ),
+            added98.keys
+        )
         val livePipEdgeHide = added98.getValue(SettingsCatalog.ID_LIVE_PIP_EDGE_HIDE)
         assertEquals(FeaturePreferences.LIVE_PIP_EDGE_HIDE, livePipEdgeHide.storageKey)
         assertEquals(SettingValue.Bool(false), livePipEdgeHide.defaultValue)
         assertTrue(ImportEffect.RESTART_BILIBILI in livePipEdgeHide.effects)
+
+        val toolbarEnabled = added98.getValue(SettingsCatalog.ID_PLAYER_TOOLBAR_ELEMENTS_ENABLED)
+        assertEquals(FeaturePreferences.PLAYER_TOOLBAR_ELEMENTS_ENABLED, toolbarEnabled.storageKey)
+        assertEquals(SettingValue.Bool(false), toolbarEnabled.defaultValue)
+        assertTrue(ImportEffect.RESTART_BILIBILI in toolbarEnabled.effects)
+
+        val toolbarHidden = added98.getValue(SettingsCatalog.ID_PLAYER_TOOLBAR_ELEMENTS_HIDDEN)
+        assertEquals(FeaturePreferences.PLAYER_TOOLBAR_ELEMENTS_HIDDEN, toolbarHidden.storageKey)
+        assertEquals(SettingValue.Text(""), toolbarHidden.defaultValue)
+        assertTrue(ImportEffect.RESTART_BILIBILI in toolbarHidden.effects)
     }
 }

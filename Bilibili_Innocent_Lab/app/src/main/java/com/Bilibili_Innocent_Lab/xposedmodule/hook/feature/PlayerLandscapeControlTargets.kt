@@ -17,7 +17,7 @@ internal data class PlayerLandscapeTarget(
 )
 
 /**
- * 原生视频横屏全屏播放器控件目标定义（8.84.0–9.17.0+ 实包核对）。
+ * 原生视频横屏全屏播放器控件目标定义（8.84.0–9.24.0 六版矩阵实包核对）。
  *
  * 仅作用于横屏全屏控制器子树，绝不触碰竖屏详情页简介区、锁屏解锁按钮、更多菜单或弹幕开关/设置。
  */
@@ -185,6 +185,49 @@ internal object PlayerLandscapeControlTargets {
             element = PlayerLandscapeElement.DANMAKU_INPUT,
             className = "com.bilibili.bangumi.ui.page.detail.view.BangumiPlayerDanmakuRecommendWidget",
             hiddenVisibility = View.GONE
+        ),
+        // 11. 右上角收藏按钮（含三连包装层兼容）
+        PlayerLandscapeTarget(
+            element = PlayerLandscapeElement.FAVORITE,
+            className = "com.bilibili.app.gemini.ugc.feature.actions.GeminiPlayerFavoriteWidget",
+            liftTripleWrapper = true
+        ),
+        // 12. 左上角在线观看人数（与 UP 主头像/关注解耦，可独立隐藏）
+        PlayerLandscapeTarget(
+            element = PlayerLandscapeElement.ONLINE_COUNT,
+            className = "com.bilibili.app.gemini.player.widget.online.GeminiPlayerOnlineWidget"
+        ),
+        // 13. 横屏评论按钮
+        PlayerLandscapeTarget(
+            element = PlayerLandscapeElement.COMMENT,
+            className = "com.bilibili.app.gemini.player.widget.comment.GeminiPlayerLandscapeCommentWidget"
+        ),
+        // 14. 背景音乐挂件
+        PlayerLandscapeTarget(
+            element = PlayerLandscapeElement.BGM,
+            className = "com.bilibili.app.gemini.ugc.feature.GeminiPlayerBgmWidget"
+        ),
+        // 15. 看点图标与文本入口
+        PlayerLandscapeTarget(
+            element = PlayerLandscapeElement.WATCH_POINT,
+            className = "com.bilibili.app.gemini.player.widget.watchpoint.GeminiWatchpointIconsWidget"
+        ),
+        PlayerLandscapeTarget(
+            element = PlayerLandscapeElement.WATCH_POINT,
+            className = "com.bilibili.app.gemini.player.widget.watchpoint.GeminiWatchpointTextWidget"
+        ),
+        // 16. 顶部电量与时间指示
+        PlayerLandscapeTarget(
+            element = PlayerLandscapeElement.BATTERY_TIME,
+            className = "com.bilibili.playerbizcommon.widget.control.PlayerBatteryWidget"
+        ),
+        PlayerLandscapeTarget(
+            element = PlayerLandscapeElement.BATTERY_TIME,
+            className = "com.bilibili.playerbizcommon.widget.control.PlayerDateTextWidget"
+        ),
+        PlayerLandscapeTarget(
+            element = PlayerLandscapeElement.BATTERY_TIME,
+            className = "com.bilibili.playerbizcommonv2.widget.device.PlayerDateTextWidget"
         )
     )
 

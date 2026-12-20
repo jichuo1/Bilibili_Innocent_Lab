@@ -19,4 +19,10 @@
     <string name="player_landscape_element_screen_lock">Screen lock button (right)</string>
     <string name="player_landscape_element_side_recommend">Side recommendation drawer (bottom-right)</string>
     <string name="player_landscape_element_danmaku_input">Danmaku input bar (bottom)</string>
+    <string name="player_landscape_element_favorite">Favorite button (top-right)</string>
+    <string name="player_landscape_element_online_count">Online viewer count (top-left)</string>
+    <string name="player_landscape_element_comment">Comment button (landscape)</string>
+    <string name="player_landscape_element_bgm">BGM badge</string>
+    <string name="player_landscape_element_watch_point">Watch point icons &amp; label</string>
+    <string name="player_landscape_element_battery_time">Battery &amp; clock (top bar)</string>
 </resources>

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="player_toolbar_elements_enabled">隐藏视频竖屏/半屏播放器顶栏组件</string>
+    <string name="player_toolbar_elements_tip">开启后，竖屏/半屏视频播放器顶栏（含暂停态）会隐藏勾选的听视频、TV 投屏、返回首页、小窗播放等按钮；保留返回、更多菜单与播放控制。重启哔哩哔哩后生效。</string>
+    <string name="player_toolbar_elements_hidden">选择要隐藏的播放器顶栏组件</string>
+    <string name="player_toolbar_elements_dialog_tip">勾选要在竖屏/半屏视频播放器（含暂停态）顶栏隐藏的按钮。保留返回箭头与更多菜单，相关功能仍可从更多菜单进入。保存后，重启哔哩哔哩生效。</string>
+    <string name="player_toolbar_elements_none">尚未勾选组件</string>
+    <string name="player_toolbar_elements_selected">已勾选 %1$d / %2$d 项</string>
+    <string name="player_toolbar_elements_save">保存</string>
+    <string name="player_toolbar_elements_save_failed">组件选择保存失败，请重试。</string>
+    <string name="player_toolbar_element_listen">听视频按钮（右上角）</string>
+    <string name="player_toolbar_element_cast_screen">TV 投屏按钮（右上角）</string>
+    <string name="player_toolbar_element_home">返回首页图标（左上角）</string>
+    <string name="player_toolbar_element_mini_player">小窗播放按钮（顶栏）</string>
+</resources>
