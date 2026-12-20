@@ -538,9 +538,9 @@
     <string name="remove_comment_reply_button_tip">啟用後，僅隱藏評論操作列中的「回覆」按鈕；「共 N 條回覆」入口、輸入列和三點選單保持可用。重新啟動 Bilibili 後生效。</string>
     <string name="block_comment_quick_reply">關閉點按評論快速回覆</string>
     <string name="block_comment_quick_reply_tip">開啟後，輕觸評論正文或卡片時不會開啟回覆編輯器。回覆按鈕、輸入列、三點選單和長按自由複製仍可使用。重新啟動嗶哩嗶哩後生效。</string>
-    <string name="disable_comment_dislike_auto_fold">點踩後不自動封鎖評論</string>
+    <string name="disable_comment_dislike_auto_fold">阻止點踩後自動封鎖評論</string>
     <string name="disable_comment_dislike_auto_fold_tip">開啟後，點踩評論依然會正常送出並保留點踩狀態（可正常取消點踩），但原評論正文、上下文與後續回覆不會被自動摺疊或封鎖（含重新載入評論區）。重新啟動嗶哩嗶哩後生效。</string>
-    <string name="disable_comment_report_default_blacklist">檢舉時預設不拉黑使用者</string>
+    <string name="disable_comment_report_default_blacklist">阻止檢舉評論後自動拉黑評論者</string>
     <string name="disable_comment_report_default_blacklist_tip">開啟後，進入評論檢舉頁時「拉黑該使用者」選項預設不勾選；有需要時仍可手動勾選並正常生效，不影響「刪除評論」選項。重新啟動嗶哩嗶哩後生效。</string>
     <string name="comment_keyword_filter">依關鍵字過濾評論</string>
     <string name="comment_keyword_rules">評論關鍵字</string>

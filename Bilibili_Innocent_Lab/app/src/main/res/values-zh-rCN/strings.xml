@@ -538,9 +538,9 @@
     <string name="remove_comment_reply_button_tip">开启后，仅隐藏评论操作栏中的“回复”按钮；“共 N 条回复”入口、输入栏和三点菜单保持可用。重启哔哩哔哩后生效。</string>
     <string name="block_comment_quick_reply">关闭评论点击快速回复</string>
     <string name="block_comment_quick_reply_tip">开启后，轻点评论正文或卡片时不会打开回复编辑器。回复按钮、输入栏、三点菜单和长按自由复制仍可使用。重启哔哩哔哩后生效。</string>
-    <string name="disable_comment_dislike_auto_fold">点踩后不自动屏蔽评论</string>
+    <string name="disable_comment_dislike_auto_fold">阻止点踩后自动屏蔽评论</string>
     <string name="disable_comment_dislike_auto_fold_tip">开启后，点踩评论依然会正常提交并保留点踩状态（可正常取消点踩），但原评论正文、上下文与后续回复不会被自动折叠或屏蔽（含重新加载评论区）。重启哔哩哔哩后生效。</string>
-    <string name="disable_comment_report_default_blacklist">举报时默认不拉黑用户</string>
+    <string name="disable_comment_report_default_blacklist">阻止举报评论后自动拉黑评论者</string>
     <string name="disable_comment_report_default_blacklist_tip">开启后，进入评论举报页时「拉黑该用户」选项默认不勾选；有需要时仍可手动勾选并正常生效，不影响「删除评论」选项。重启哔哩哔哩后生效。</string>
     <string name="comment_keyword_filter">按关键词过滤评论</string>
     <string name="comment_keyword_rules">评论关键词</string>
