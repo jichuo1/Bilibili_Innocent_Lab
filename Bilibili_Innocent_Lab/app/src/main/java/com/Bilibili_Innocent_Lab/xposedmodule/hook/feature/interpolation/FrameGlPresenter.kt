@@ -341,31 +341,41 @@ internal class FrameGlPresenter(
     /** 断开显示窗口并释放上下文；之后解码器才能重新连接显示 Surface。 */
     private fun tearDown() {
         val current = egl ?: return
-        if (android.os.Build.VERSION.SDK_INT >= 31) runCatching {
-            target.setFrameRate(0f, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
-        }
-        if (EGL14.eglGetCurrentContext() == current.context) {
-            if (rgbTexture != 0) {
-                GLES20.glDeleteTextures(1, intArrayOf(rgbTexture), 0)
-                rgbTexture = 0
-            }
-            if (rgbProgram != 0) {
-                GLES20.glDeleteProgram(rgbProgram)
-                rgbProgram = 0
-            }
-        }
-        rgbTexture = 0
-        rgbProgram = 0
-        rgbWidth = 0
-        rgbHeight = 0
-        EGL14.eglMakeCurrent(current.display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
-        if (window != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(current.display, window)
+        val surface = window
         window = EGL14.EGL_NO_SURFACE
-        connected = false
-        // 上下文随之销毁：program 名可能被新上下文复用，缓存的句柄不能留到下一个上下文。
-        handles.invalidate()
-        FrameGl.release(current)
         egl = null
+        connected = false
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 31 && runCatching { target.isValid }.getOrDefault(false)) runCatching {
+                target.setFrameRate(0f, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+            }
+            if (runCatching { EGL14.eglGetCurrentContext() == current.context }.getOrDefault(false)) {
+                if (rgbTexture != 0) {
+                    runCatching { GLES20.glDeleteTextures(1, intArrayOf(rgbTexture), 0) }
+                    rgbTexture = 0
+                }
+                if (rgbProgram != 0) {
+                    runCatching { GLES20.glDeleteProgram(rgbProgram) }
+                    rgbProgram = 0
+                }
+            }
+            if (current.display != EGL14.EGL_NO_DISPLAY) {
+                runCatching {
+                    EGL14.eglMakeCurrent(current.display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+                }
+                if (surface != EGL14.EGL_NO_SURFACE) {
+                    runCatching { EGL14.eglDestroySurface(current.display, surface) }
+                }
+            }
+        } finally {
+            rgbTexture = 0
+            rgbProgram = 0
+            rgbWidth = 0
+            rgbHeight = 0
+            // 上下文随之销毁：program 名可能被新上下文复用，缓存的句柄不能留到下一个上下文。
+            handles.invalidate()
+            runCatching { FrameGl.release(current) }
+        }
     }
 
     private companion object {

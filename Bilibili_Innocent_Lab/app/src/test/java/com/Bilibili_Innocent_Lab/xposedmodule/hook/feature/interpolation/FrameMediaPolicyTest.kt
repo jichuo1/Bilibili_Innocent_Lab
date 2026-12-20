@@ -632,6 +632,110 @@ class FrameMediaPolicyTest {
             assertEquals(11, FrameInterpolationFeatureInstaller.selectPreferredDisplayModeId(panel144, 1080, 2400, 120))
             assertEquals(11, FrameInterpolationFeatureInstaller.selectPreferredDisplayModeId(panel144, 1080, 2400, 72))
             assertEquals(0, FrameInterpolationFeatureInstaller.selectPreferredDisplayModeId(panel144.take(1), 1080, 2400, 120))
+
+            // Foldable/multi-display request policy: skip redundant writes and never restore stale cross-panel modeId.
+            val cover = FrameInterpolationFeatureInstaller.DisplayRequestKey(0, 1080, 2520)
+            val inner = FrameInterpolationFeatureInstaller.DisplayRequestKey(0, 2176, 1812)
+            val firstResume = FrameInterpolationFeatureInstaller.DisplayRequestPolicy.planResume(
+                existing = null,
+                currentKey = cover,
+                currentModeId = 0,
+                currentRefreshRate = 0f,
+                currentRequestedFrameRate = 0f,
+                targetModeId = 3,
+                targetRefreshRate = 120f,
+                targetRequestedFrameRate = 120f
+            )
+            assertTrue(firstResume.writeWindowAttributes)
+            assertTrue(firstResume.writeRequestedFrameRate)
+            assertFalse(firstResume.displayChanged)
+
+            val redundantResume = FrameInterpolationFeatureInstaller.DisplayRequestPolicy.planResume(
+                existing = firstResume.baseline,
+                currentKey = cover,
+                currentModeId = 3,
+                currentRefreshRate = 120f,
+                currentRequestedFrameRate = 120f,
+                targetModeId = 3,
+                targetRefreshRate = 120f,
+                targetRequestedFrameRate = 120f
+            )
+            assertFalse(redundantResume.writeWindowAttributes)
+            assertFalse(redundantResume.writeRequestedFrameRate)
+            assertEquals(0, redundantResume.baseline.previousModeId)
+
+            val unfoldedResume = FrameInterpolationFeatureInstaller.DisplayRequestPolicy.planResume(
+                existing = firstResume.baseline,
+                currentKey = inner,
+                currentModeId = 3,
+                currentRefreshRate = 120f,
+                currentRequestedFrameRate = 120f,
+                targetModeId = 1,
+                targetRefreshRate = 120f,
+                targetRequestedFrameRate = 120f
+            )
+            assertTrue(unfoldedResume.displayChanged)
+            assertEquals(0, unfoldedResume.baseline.previousModeId)
+            assertEquals(0f, unfoldedResume.baseline.previousRefreshRate, 0f)
+            assertEquals(0f, unfoldedResume.baseline.previousRequestedFrameRate!!, 0f)
+            assertTrue(unfoldedResume.writeWindowAttributes)
+            assertFalse(unfoldedResume.writeRequestedFrameRate)
+
+            // Cross-panel resume must not latch old panel's host-owned non-zero modeId either.
+            val hostOwnedCover = FrameInterpolationFeatureInstaller.DisplayRequestPolicy.planResume(
+                existing = null,
+                currentKey = cover,
+                currentModeId = 2,
+                currentRefreshRate = 60f,
+                currentRequestedFrameRate = 0f,
+                targetModeId = 3,
+                targetRefreshRate = 120f,
+                targetRequestedFrameRate = 120f
+            )
+            val carriedHostMode = FrameInterpolationFeatureInstaller.DisplayRequestPolicy.planResume(
+                existing = hostOwnedCover.baseline,
+                currentKey = inner,
+                currentModeId = 2,
+                currentRefreshRate = 60f,
+                currentRequestedFrameRate = 0f,
+                targetModeId = 1,
+                targetRefreshRate = 120f,
+                targetRequestedFrameRate = 120f
+            )
+            assertEquals(0, carriedHostMode.baseline.previousModeId)
+            assertEquals(0f, carriedHostMode.baseline.previousRefreshRate, 0f)
+
+            val pauseAfterFold = FrameInterpolationFeatureInstaller.DisplayRequestPolicy.planPause(
+                baseline = hostOwnedCover.baseline,
+                currentKey = inner,
+                currentModeId = 3,
+                currentRefreshRate = 120f,
+                currentRequestedFrameRate = null
+            )
+            assertTrue(pauseAfterFold.displayChanged)
+            assertEquals(0, pauseAfterFold.restoreModeId)
+            assertEquals(0f, pauseAfterFold.restoreRefreshRate, 0f)
+            assertTrue(pauseAfterFold.writeWindowAttributes)
+            assertFalse(pauseAfterFold.writeRequestedFrameRate)
+
+            val pauseNoOp = FrameInterpolationFeatureInstaller.DisplayRequestPolicy.planPause(
+                baseline = firstResume.baseline,
+                currentKey = cover,
+                currentModeId = 0,
+                currentRefreshRate = 0f,
+                currentRequestedFrameRate = 0f
+            )
+            assertFalse(pauseNoOp.writeWindowAttributes)
+            assertFalse(pauseNoOp.writeRequestedFrameRate)
+
+            // Per-display observed mode map stays bounded and detects secondary display changes.
+            val observed = LinkedHashMap<Int, Pair<Int, Float>>()
+            assertTrue(FrameInterpolationFeatureInstaller.recordObservedDisplayMode(observed, 0, 3, 120f, maxEntries = 2))
+            assertFalse(FrameInterpolationFeatureInstaller.recordObservedDisplayMode(observed, 0, 3, 119.8f, maxEntries = 2))
+            assertTrue(FrameInterpolationFeatureInstaller.recordObservedDisplayMode(observed, 1, 1, 60f, maxEntries = 2))
+            assertTrue(FrameInterpolationFeatureInstaller.recordObservedDisplayMode(observed, 2, 4, 120f, maxEntries = 2))
+            assertEquals(setOf(1, 2), observed.keys)
+            assertTrue(FrameInterpolationFeatureInstaller.recordObservedDisplayMode(observed, 1, 2, 120f, maxEntries = 2))
         }
 
         // FrameCaptureBridge null displayModes & FrameSourceCadence thread safety.

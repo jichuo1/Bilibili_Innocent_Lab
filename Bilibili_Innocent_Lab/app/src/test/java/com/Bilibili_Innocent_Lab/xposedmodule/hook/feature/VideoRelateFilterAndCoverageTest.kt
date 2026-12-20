@@ -121,6 +121,39 @@ class VideoRelateFilterAndCoverageTest {
         }
     }
 
+    private open class BaseProtoItems(
+        initial: List<String>,
+        protected var writable: Boolean = false
+    ) : AbstractMutableList<String>(), Internal.ProtobufList<String> {
+        protected val values = initial.toMutableList()
+        override val size get() = values.size
+        override fun get(index: Int) = values[index]
+        override fun add(index: Int, element: String) { check(writable); values.add(index, element) }
+        override fun removeAt(index: Int): String { check(writable); return values.removeAt(index) }
+        override fun set(index: Int, element: String): String { check(writable); return values.set(index, element) }
+        override fun isModifiable() = writable
+        override fun makeImmutable() { writable = false }
+        override fun mutableCopyWithCapacity(capacity: Int): Internal.ProtobufList<String> {
+            require(capacity >= size)
+            return BaseProtoItems(values, writable = true)
+        }
+    }
+
+    // Mirrors ProtobufArrayList extending AbstractProtobufList with a covariant mutableCopyWithCapacity override.
+    private class SubProtoItems(
+        initial: List<String>,
+        writable: Boolean = false
+    ) : BaseProtoItems(initial, writable) {
+        override fun mutableCopyWithCapacity(capacity: Int): SubProtoItems {
+            require(capacity >= size)
+            return SubProtoItems(values, writable = true)
+        }
+    }
+
+    private class SubProtoReply : WritebackCaches() {
+        @JvmField var items: Internal.ProtobufList<String> = SubProtoItems(listOf("drop", "kept"))
+    }
+
     private class MaxSentinelReply {
         @JvmField var memoizedHashCode = 42
         private var serializedSizeCache = 16
@@ -706,6 +739,22 @@ class VideoRelateFilterAndCoverageTest {
             assertEquals(Int.MAX_VALUE, reply.getMemoizedSerializedSize())
             assertEquals(0, reply.memoizedHashCode)
             assertFalse(writeBack(MaxSentinelReply.getDefaultInstance(), emptyList<String>()))
+        }
+
+        // Inherited isModifiable/makeImmutable + covariant mutableCopyWithCapacity (ProtobufArrayList hierarchy)
+        run {
+            val reply = SubProtoReply().apply {
+                setMemoizedSerializedSize(16)
+                memoizedHashCode = 42
+            }
+            val original = reply.items
+            assertTrue(writeBack(reply, listOf("kept")))
+            assertNotSame(original, reply.items)
+            assertEquals(SubProtoItems::class.java, reply.items.javaClass)
+            assertEquals(listOf("kept"), reply.items)
+            assertFalse(reply.items.isModifiable)
+            assertEquals(-1, reply.getMemoizedSerializedSize())
+            assertEquals(0, reply.memoizedHashCode)
         }
 
         // videoRelate response getter skips filtering under KotlinMossChannel raw and when hasThrowable

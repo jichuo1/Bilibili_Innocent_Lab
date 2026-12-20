@@ -96,6 +96,60 @@ class NPatchSupportEvidenceTest {
         assertThrows(Exception::class.java) { NPatchSupportCodec.encode(NPatchSupportEvidence("AVAILABLE", listOf(NPatchCrashEvidence(1, "OTHER", false, listOf("x".repeat(181)))))) }
     }
 
+    fun exitHistoryAllowsOnlyBoundedAllowlistedFieldsAndStaysBackwardCompatible() {
+        // Default state stays byte-compatible with the legacy 5-key shape.
+        val legacy = NPatchSupportCodec.encode(NPatchSupportEvidence())
+        assertEquals(5, legacy.length())
+        assertFalse(legacy.has("exitState"))
+        assertFalse(legacy.has("exits"))
+        val decodedLegacy = NPatchSupportCodec.decode(legacy)
+        assertEquals("NOT_QUERIED", decodedLegacy.exitState)
+        assertTrue(decodedLegacy.exits.isEmpty())
+
+        assertEquals("CRASH_NATIVE", NPatchSupportCodec.exitReason(5))
+        assertEquals("ANR", NPatchSupportCodec.exitReason(6))
+        assertEquals("LOW_MEMORY", NPatchSupportCodec.exitReason(3))
+        assertEquals("SIGNALED", NPatchSupportCodec.exitReason(2))
+        assertEquals("UNKNOWN", NPatchSupportCodec.exitReason(99))
+
+        val exits = listOf(
+            NPatchExitEvidence(at = 1_700_000_000_000L, reason = "CRASH_NATIVE", status = 11, importance = 100, pssMb = 420, rssMb = 680),
+            NPatchExitEvidence(at = 1_699_999_000_000L, reason = "LOW_MEMORY", status = 0, importance = 125, pssMb = 512, rssMb = 768)
+        )
+        val encoded = NPatchSupportCodec.encode(NPatchSupportEvidence(exitState = "AVAILABLE", exits = exits))
+        assertEquals(7, encoded.length())
+        assertEquals("AVAILABLE", encoded.getString("exitState"))
+        val decoded = NPatchSupportCodec.decode(encoded)
+        assertEquals("AVAILABLE", decoded.exitState)
+        assertEquals(exits, decoded.exits)
+
+        // Reject missing partner, extra/PII fields, invalid reasons, string-coerced numbers, and oversized counts.
+        assertThrows(Exception::class.java) { NPatchSupportCodec.decode(JSONObject(legacy.toString()).put("exitState", "EMPTY")) }
+        assertThrows(Exception::class.java) { NPatchSupportCodec.decode(JSONObject(encoded.toString()).put("description", "secret")) }
+        assertThrows(Exception::class.java) {
+            NPatchSupportCodec.decode(JSONObject(encoded.toString()).apply {
+                getJSONArray("exits").getJSONObject(0).put("pid", 1234)
+            })
+        }
+        assertThrows(Exception::class.java) {
+            NPatchSupportCodec.decode(JSONObject(encoded.toString()).apply {
+                getJSONArray("exits").getJSONObject(0).put("status", "11")
+            })
+        }
+        assertThrows(Exception::class.java) {
+            NPatchSupportCodec.encode(NPatchSupportEvidence(exitState = "AVAILABLE", exits = listOf(exits.first().copy(reason = "CUSTOM_LEAK"))))
+        }
+        assertThrows(Exception::class.java) {
+            NPatchSupportCodec.encode(NPatchSupportEvidence(exitState = "AVAILABLE", exits = List(6) { exits.first() }))
+        }
+        assertThrows(Exception::class.java) {
+            NPatchSupportCodec.encode(NPatchSupportEvidence(exitState = "EMPTY", exits = listOf(exits.first())))
+        }
+        assertThrows(Exception::class.java) {
+            NPatchSupportCodec.encode(NPatchSupportEvidence(exitState = "AVAILABLE", exits = listOf(exits.first().copy(status = 257))))
+        }
+    }
+
     @org.junit.Test
     fun verifyAllCases() {
         fun runIsolated(block: (NPatchSupportEvidenceTest) -> Unit) {
@@ -113,6 +167,7 @@ class NPatchSupportEvidenceTest {
         runIsolated { s -> s.boundedRotationAndMalformedRecordsAreExplicit() }
         runIsolated { s -> s.failedPersistenceAlwaysDelegatesOriginalErrorAndThreadOnce() }
         runIsolated { s -> s.attachmentProtocolRejectsTextShapesAndOversizedFrames() }
+        runIsolated { s -> s.exitHistoryAllowsOnlyBoundedAllowlistedFieldsAndStaysBackwardCompatible() }
     
         RemoteScopeFlowCases().verifyAllCases()
     }

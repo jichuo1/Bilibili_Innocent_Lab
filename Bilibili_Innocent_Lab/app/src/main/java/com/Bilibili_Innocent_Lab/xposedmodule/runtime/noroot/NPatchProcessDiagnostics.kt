@@ -100,8 +100,14 @@ internal object NPatchProcessDiagnostics {
                                 guardedFailures = com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard.failureCounts()
                                     .values.sum().coerceIn(0L, 1_000_000_000L),
                                 support = crashStore.read().let { evidence ->
-                                    if (intent.getBooleanExtra("media", false) && processName == NoRootSupportState.TARGET_PACKAGE)
-                                        NPatchCrashStore.readMedia(app, evidence) else evidence
+                                    if (!intent.getBooleanExtra("media", false)) {
+                                        evidence
+                                    } else {
+                                        val withMedia = if (processName == NoRootSupportState.TARGET_PACKAGE) {
+                                            NPatchCrashStore.readMedia(app, evidence)
+                                        } else evidence
+                                        NPatchCrashStore.readExits(app, processName, withMedia)
+                                    }
                                 }) ?: return@run
                             if (rows.size >= NPatchProcessCodec.MAX_PROCESSES || rows.any { it.processName == row.processName }) return@run
                             extras.putString("nonce", nonce)

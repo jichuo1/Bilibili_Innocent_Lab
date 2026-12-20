@@ -32,6 +32,7 @@ internal object NPatchSupportArchive {
         "Timings cover admission and Hook installation, not total cold start. Pending transports are unknown.\n" +
         "Crash records are historical and bounded; module stack frames do not establish fault ownership.\n" +
         "Media evidence contains only allowlisted events and frame locations, not original log text.\n" +
+        "Exit records are historical and bounded; only allowlisted reason codes and memory bounds are included.\n" +
         "No preference values, credentials, exception messages, filenames or raw logs are included.\n"
 
     fun encode(snapshot: ModuleDiagnosticSnapshot, support: NPatchSupportDocument): ByteArray {

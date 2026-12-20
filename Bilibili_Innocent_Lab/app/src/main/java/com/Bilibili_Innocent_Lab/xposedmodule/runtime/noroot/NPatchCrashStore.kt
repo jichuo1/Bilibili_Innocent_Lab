@@ -1,6 +1,8 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.runtime.noroot
 
+import android.app.ActivityManager
 import android.content.Context
+import android.os.Build
 import org.json.JSONObject
 import java.io.File
 import java.io.RandomAccessFile
@@ -57,6 +59,34 @@ internal class NPatchCrashStore(private val directory: File) {
             val lines = NPatchSupportCodec.media(raw)
             evidence.copy(mediaState = if (lines.isEmpty()) "EMPTY" else "AVAILABLE", mediaLines = lines)
         }.getOrElse { evidence.copy(mediaState = "UNAVAILABLE") }
+
+        /** Collects bounded, allowlisted process exit reasons (no description, trace, PID or UID). */
+        fun readExits(context: Context, processName: String, evidence: NPatchSupportEvidence): NPatchSupportEvidence {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                return evidence.copy(exitState = "UNAVAILABLE", exits = emptyList())
+            }
+            return runCatching {
+                val manager = context.getSystemService(ActivityManager::class.java)
+                    ?: return@runCatching evidence.copy(exitState = "UNAVAILABLE", exits = emptyList())
+                val exits = manager.getHistoricalProcessExitReasons(context.packageName, 0, 32)
+                    .asSequence()
+                    .filter { it.processName == processName && it.timestamp > 0L }
+                    .sortedByDescending { it.timestamp }
+                    .take(NPatchSupportCodec.MAX_EXITS)
+                    .map { info ->
+                        NPatchExitEvidence(
+                            at = info.timestamp,
+                            reason = NPatchSupportCodec.exitReason(info.reason),
+                            status = info.status.coerceIn(0, 256),
+                            importance = info.importance.coerceIn(0, 1000),
+                            pssMb = (info.pss / 1024L).coerceIn(0L, 131_072L).toInt(),
+                            rssMb = (info.rss / 1024L).coerceIn(0L, 131_072L).toInt()
+                        )
+                    }
+                    .toList()
+                evidence.copy(exitState = if (exits.isEmpty()) "EMPTY" else "AVAILABLE", exits = exits)
+            }.getOrElse { evidence.copy(exitState = "UNAVAILABLE", exits = emptyList()) }
+        }
     }
 }
 

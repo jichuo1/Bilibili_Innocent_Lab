@@ -90,8 +90,8 @@ internal class FrameInterpolationFeatureInstaller(
         get() = providerRoutes?.takeIf { it.provider === FrameInterpolationProviderBridge.activeProvider() }?.value
     private var playerProcess = false
     private lateinit var environment: HookEnvironment
-    private val displayRequests = WeakHashMap<Activity, Triple<Int, Float, Float?>>()
-    private val displayProbes = WeakHashMap<Activity, AutoCloseable>()
+    private val displayRequests = Collections.synchronizedMap(WeakHashMap<Activity, DisplayRequestBaseline>())
+    private val displayProbes = Collections.synchronizedMap(WeakHashMap<Activity, AutoCloseable>())
     /** 已接管解码器的 configure 参数：实测系统刷新低于目标时按新上限重新接管。 */
     private val configured = Collections.synchronizedMap(WeakHashMap<MediaCodec, PendingDecoder>())
     /** 先 configure(format, null, ...) 后通过 setOutputSurface(surface) 延迟绑定显示的视频解码器。 */
@@ -100,8 +100,8 @@ internal class FrameInterpolationFeatureInstaller(
     @Volatile private var displayLimit: Float? = null
     private val displayListenerRegistered = java.util.concurrent.atomic.AtomicBoolean(false)
     private val pluginListenerRegistered = java.util.concurrent.atomic.AtomicBoolean(false)
-    @Volatile private var lastObservedModeId: Int? = null
-    @Volatile private var lastObservedRefreshHz: Float = 0f
+    @Volatile private var activeDisplayId: Int = android.view.Display.DEFAULT_DISPLAY
+    private val lastObservedModes = LinkedHashMap<Int, Pair<Int, Float>>()
 
     /** Explicit debug opt-in, shared by the UI and dedicated decoder processes. */
     private fun verificationTarget(): Int? {
@@ -144,24 +144,19 @@ internal class FrameInterpolationFeatureInstaller(
                 registrar.exact("$ID.display.resume", Activity::class.java, "onResume") {
                     after {
                         val activity = instance as? Activity ?: return@after
+                        if (activity.isDestroyed || activity.isFinishing) return@after
                         if (!isRefreshRateRequestActivity(activity.javaClass.name)) return@after
                         val target = verificationTarget() ?: maxFps.takeIf { it > 60 } ?: return@after
                         val window = activity.window ?: return@after
                         val attributes = window.attributes
-                        displayRequests.putIfAbsent(activity, Triple(attributes.preferredDisplayModeId,
-                            attributes.preferredRefreshRate,
-                            if (android.os.Build.VERSION.SDK_INT >= 35) window.decorView.requestedFrameRate else null))
-                        attributes.preferredRefreshRate = target.toFloat()
-                        val display = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-                            activity.display
-                        } else {
-                            @Suppress("DEPRECATION")
-                            activity.windowManager?.defaultDisplay
-                        } ?: activity.getSystemService(android.hardware.display.DisplayManager::class.java)
-                            ?.getDisplay(android.view.Display.DEFAULT_DISPLAY)
+                        val display = currentDisplay(activity)
                         val currentMode = display?.mode
                         val supportedModes = display?.supportedModes
-                        attributes.preferredDisplayModeId = if (currentMode != null && supportedModes != null) {
+                        val currentKey = if (display != null && currentMode != null) {
+                            DisplayRequestKey(display.displayId, currentMode.physicalWidth, currentMode.physicalHeight)
+                        } else null
+                        if (display != null) activeDisplayId = display.displayId
+                        val targetModeId = if (currentMode != null && supportedModes != null) {
                             selectPreferredDisplayModeId(
                                 supportedModes.map {
                                     DisplayModeCandidate(
@@ -178,9 +173,33 @@ internal class FrameInterpolationFeatureInstaller(
                         } else {
                             0
                         }
-                        window.attributes = attributes
-                        if (android.os.Build.VERSION.SDK_INT >= 35) window.decorView.requestedFrameRate = target.toFloat()
-                        resetDisplayLimit("display.resume")
+                        val targetRefreshRate = target.toFloat()
+                        val decor = if (android.os.Build.VERSION.SDK_INT >= 35) window.decorView else null
+                        val currentRequestedFrameRate = if (android.os.Build.VERSION.SDK_INT >= 35) decor?.requestedFrameRate else null
+                        val targetRequestedFrameRate = if (android.os.Build.VERSION.SDK_INT >= 35) targetRefreshRate else null
+                        val existing = synchronized(displayRequests) { displayRequests[activity] }
+                        val plan = DisplayRequestPolicy.planResume(
+                            existing = existing,
+                            currentKey = currentKey,
+                            currentModeId = attributes.preferredDisplayModeId,
+                            currentRefreshRate = attributes.preferredRefreshRate,
+                            currentRequestedFrameRate = currentRequestedFrameRate,
+                            targetModeId = targetModeId,
+                            targetRefreshRate = targetRefreshRate,
+                            targetRequestedFrameRate = targetRequestedFrameRate
+                        )
+                        synchronized(displayRequests) { displayRequests[activity] = plan.baseline }
+                        if (plan.writeWindowAttributes) {
+                            attributes.preferredDisplayModeId = targetModeId
+                            attributes.preferredRefreshRate = targetRefreshRate
+                            window.attributes = attributes
+                        }
+                        if (plan.writeRequestedFrameRate && android.os.Build.VERSION.SDK_INT >= 35 && decor != null) {
+                            decor.requestedFrameRate = targetRefreshRate
+                        }
+                        if (existing == null || plan.displayChanged || plan.writeWindowAttributes) {
+                            resetDisplayLimit("display.resume")
+                        }
                         displayProbes.remove(activity)?.let { runCatching { it.close() } }
                         if (verificationAllowed) runCatching {
                             val probe = KavaMemberLookup.classOrNull(
@@ -195,7 +214,9 @@ internal class FrameInterpolationFeatureInstaller(
                             )?.invoke(null, activity, target) as? AutoCloseable
                         }.onSuccess { if (it != null) displayProbes[activity] = it }
                             .onFailure { log("display.probe", it.cause?.toString() ?: it.toString()) }
-                        log("display.request", "$target mode=${attributes.preferredDisplayModeId}")
+                        if (plan.writeWindowAttributes || plan.writeRequestedFrameRate || plan.displayChanged) {
+                            log("display.request", "$target mode=$targetModeId")
+                        }
                     }
                 }
             }
@@ -204,16 +225,36 @@ internal class FrameInterpolationFeatureInstaller(
                     after {
                         val activity = instance as? Activity ?: return@after
                         displayProbes.remove(activity)?.let { runCatching { it.close() } }
-                        val previous = displayRequests.remove(activity) ?: return@after
+                        val previous = synchronized(displayRequests) { displayRequests.remove(activity) } ?: return@after
+                        if (activity.isDestroyed) return@after
                         activity.window?.let { window ->
                             val attributes = window.attributes
-                            attributes.preferredDisplayModeId = previous.first
-                            attributes.preferredRefreshRate = previous.second
-                            window.attributes = attributes
-                            if (android.os.Build.VERSION.SDK_INT >= 35 && previous.third != null)
-                                window.decorView.requestedFrameRate = previous.third!!
+                            val display = currentDisplay(activity)
+                            val currentMode = display?.mode
+                            val currentKey = if (display != null && currentMode != null) {
+                                DisplayRequestKey(display.displayId, currentMode.physicalWidth, currentMode.physicalHeight)
+                            } else null
+                            val decor = if (android.os.Build.VERSION.SDK_INT >= 35) window.peekDecorView() else null
+                            val currentRequestedFrameRate = if (android.os.Build.VERSION.SDK_INT >= 35) decor?.requestedFrameRate else null
+                            val plan = DisplayRequestPolicy.planPause(
+                                baseline = previous,
+                                currentKey = currentKey,
+                                currentModeId = attributes.preferredDisplayModeId,
+                                currentRefreshRate = attributes.preferredRefreshRate,
+                                currentRequestedFrameRate = currentRequestedFrameRate
+                            )
+                            if (plan.writeWindowAttributes) {
+                                attributes.preferredDisplayModeId = plan.restoreModeId
+                                attributes.preferredRefreshRate = plan.restoreRefreshRate
+                                window.attributes = attributes
+                            }
+                            if (plan.writeRequestedFrameRate && android.os.Build.VERSION.SDK_INT >= 35 && decor != null) {
+                                decor.requestedFrameRate = plan.restoreRequestedFrameRate!!
+                            }
+                            if (plan.writeWindowAttributes || plan.writeRequestedFrameRate) {
+                                log("display.release", activity.javaClass.simpleName)
+                            }
                         }
-                        log("display.release", activity.javaClass.simpleName)
                     }
                 }
             }
@@ -1289,29 +1330,39 @@ internal class FrameInterpolationFeatureInstaller(
         }
     }
 
+    private fun currentDisplay(activity: Activity): android.view.Display? = runCatching {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            activity.display
+        } else {
+            @Suppress("DEPRECATION")
+            activity.windowManager?.defaultDisplay
+        } ?: activity.getSystemService(android.hardware.display.DisplayManager::class.java)
+            ?.getDisplay(android.view.Display.DEFAULT_DISPLAY)
+    }.getOrNull()
+
     private fun ensureDisplayModeListener(context: android.content.Context) {
         if (!displayListenerRegistered.compareAndSet(false, true)) return
         runCatching {
-            val manager = context.getSystemService(android.hardware.display.DisplayManager::class.java)
+            val appContext = context.applicationContext ?: context
+            val manager = appContext.getSystemService(android.hardware.display.DisplayManager::class.java)
                 ?: return@runCatching
             manager.getDisplay(android.view.Display.DEFAULT_DISPLAY)?.mode?.let { mode ->
-                lastObservedModeId = mode.modeId
-                lastObservedRefreshHz = mode.refreshRate
+                synchronized(lastObservedModes) {
+                    recordObservedDisplayMode(lastObservedModes, android.view.Display.DEFAULT_DISPLAY, mode.modeId, mode.refreshRate)
+                }
             }
             val listener = object : android.hardware.display.DisplayManager.DisplayListener {
                 override fun onDisplayAdded(displayId: Int) = Unit
-                override fun onDisplayRemoved(displayId: Int) = Unit
+                override fun onDisplayRemoved(displayId: Int) {
+                    synchronized(lastObservedModes) { lastObservedModes.remove(displayId) }
+                }
                 override fun onDisplayChanged(displayId: Int) {
-                    if (displayId != android.view.Display.DEFAULT_DISPLAY) return
-                    val mode = runCatching {
-                        manager.getDisplay(android.view.Display.DEFAULT_DISPLAY)?.mode
-                    }.getOrNull() ?: return
-                    val prevModeId = lastObservedModeId
-                    val prevHz = lastObservedRefreshHz
-                    if (prevModeId != mode.modeId || kotlin.math.abs(prevHz - mode.refreshRate) > 0.5f) {
-                        lastObservedModeId = mode.modeId
-                        lastObservedRefreshHz = mode.refreshRate
-                        resetDisplayLimit("display.mode:${mode.modeId}:${mode.refreshRate.toInt()}Hz")
+                    val mode = runCatching { manager.getDisplay(displayId)?.mode }.getOrNull() ?: return
+                    val changed = synchronized(lastObservedModes) {
+                        recordObservedDisplayMode(lastObservedModes, displayId, mode.modeId, mode.refreshRate)
+                    }
+                    if (changed && displayId == activeDisplayId) {
+                        resetDisplayLimit("display.mode:$displayId:${mode.modeId}:${mode.refreshRate.toInt()}Hz")
                     }
                 }
             }
@@ -1330,6 +1381,114 @@ internal class FrameInterpolationFeatureInstaller(
         val physicalHeight: Int,
         val refreshRate: Float
     )
+
+    internal data class DisplayRequestKey(
+        val displayId: Int,
+        val physicalWidth: Int,
+        val physicalHeight: Int
+    )
+
+    internal data class DisplayRequestBaseline(
+        val key: DisplayRequestKey?,
+        val previousModeId: Int,
+        val previousRefreshRate: Float,
+        val previousRequestedFrameRate: Float?,
+        val appliedModeId: Int = 0,
+        val appliedRefreshRate: Float = 0f,
+        val appliedRequestedFrameRate: Float? = null
+    )
+
+    internal data class DisplayResumePlan(
+        val baseline: DisplayRequestBaseline,
+        val writeWindowAttributes: Boolean,
+        val writeRequestedFrameRate: Boolean,
+        val displayChanged: Boolean
+    )
+
+    internal data class DisplayPausePlan(
+        val restoreModeId: Int,
+        val restoreRefreshRate: Float,
+        val restoreRequestedFrameRate: Float?,
+        val writeWindowAttributes: Boolean,
+        val writeRequestedFrameRate: Boolean,
+        val displayChanged: Boolean
+    )
+
+    internal object DisplayRequestPolicy {
+        fun planResume(
+            existing: DisplayRequestBaseline?,
+            currentKey: DisplayRequestKey?,
+            currentModeId: Int,
+            currentRefreshRate: Float,
+            currentRequestedFrameRate: Float?,
+            targetModeId: Int,
+            targetRefreshRate: Float,
+            targetRequestedFrameRate: Float?
+        ): DisplayResumePlan {
+            val displayChanged = existing?.key != null && currentKey != null && existing.key != currentKey
+            val base = when {
+                existing == null -> DisplayRequestBaseline(
+                    key = currentKey,
+                    previousModeId = currentModeId,
+                    previousRefreshRate = currentRefreshRate,
+                    previousRequestedFrameRate = currentRequestedFrameRate
+                )
+                displayChanged -> DisplayRequestBaseline(
+                    key = currentKey,
+                    // Folding/switching panels retains WindowManager layout params; never latch our own or old panel's mode.
+                    previousModeId = if (
+                        (existing.appliedModeId != 0 && currentModeId == existing.appliedModeId) ||
+                        (existing.previousModeId != 0 && currentModeId == existing.previousModeId)
+                    ) 0 else currentModeId,
+                    previousRefreshRate = if (
+                        (existing.appliedRefreshRate > 0f && currentRefreshRate == existing.appliedRefreshRate) ||
+                        (existing.previousRefreshRate > 0f && currentRefreshRate == existing.previousRefreshRate)
+                    ) 0f else currentRefreshRate,
+                    previousRequestedFrameRate = if (existing.appliedRequestedFrameRate != null && currentRequestedFrameRate == existing.appliedRequestedFrameRate) {
+                        existing.previousRequestedFrameRate
+                    } else currentRequestedFrameRate
+                )
+                else -> existing.copy(key = existing.key ?: currentKey)
+            }
+            val writeWindowAttributes = currentModeId != targetModeId || currentRefreshRate != targetRefreshRate
+            val writeRequestedFrameRate = targetRequestedFrameRate != null && currentRequestedFrameRate != targetRequestedFrameRate
+            return DisplayResumePlan(
+                baseline = base.copy(
+                    appliedModeId = targetModeId,
+                    appliedRefreshRate = targetRefreshRate,
+                    appliedRequestedFrameRate = targetRequestedFrameRate ?: base.appliedRequestedFrameRate
+                ),
+                writeWindowAttributes = writeWindowAttributes,
+                writeRequestedFrameRate = writeRequestedFrameRate,
+                displayChanged = displayChanged
+            )
+        }
+
+        fun planPause(
+            baseline: DisplayRequestBaseline,
+            currentKey: DisplayRequestKey?,
+            currentModeId: Int,
+            currentRefreshRate: Float,
+            currentRequestedFrameRate: Float?
+        ): DisplayPausePlan {
+            val displayChanged = baseline.key != null && currentKey != null && baseline.key != currentKey
+            val restoreModeId = if (displayChanged) 0 else baseline.previousModeId
+            val restoreRefreshRate = if (displayChanged) 0f else baseline.previousRefreshRate
+            val restoreRequested = baseline.previousRequestedFrameRate
+            val writeWindowAttributes = currentModeId != restoreModeId || currentRefreshRate != restoreRefreshRate
+            val writeRequestedFrameRate = restoreRequested != null &&
+                currentRequestedFrameRate != null &&
+                currentRequestedFrameRate != restoreRequested
+            return DisplayPausePlan(
+                restoreModeId = restoreModeId,
+                restoreRefreshRate = restoreRefreshRate,
+                restoreRequestedFrameRate = restoreRequested,
+                writeWindowAttributes = writeWindowAttributes,
+                writeRequestedFrameRate = writeRequestedFrameRate,
+                displayChanged = displayChanged
+            )
+        }
+    }
 
     companion object {
         const val ID = "player_frame_interpolation"
@@ -1352,6 +1511,27 @@ internal class FrameInterpolationFeatureInstaller(
         private const val STATUS_REPEAT_NS = 4_000_000_000L
         internal const val AUDIO_RELEASE_GRACE_NS = 2_000_000_000L
         private const val MAX_AUDIO_CHANNELS = 8
+        internal const val MAX_TRACKED_DISPLAYS = 8
+
+        internal fun recordObservedDisplayMode(
+            observed: LinkedHashMap<Int, Pair<Int, Float>>,
+            displayId: Int,
+            modeId: Int,
+            refreshRate: Float,
+            maxEntries: Int = MAX_TRACKED_DISPLAYS
+        ): Boolean {
+            val previous = observed.remove(displayId)
+            observed[displayId] = modeId to refreshRate
+            while (observed.size > maxEntries) {
+                val iterator = observed.entries.iterator()
+                if (!iterator.hasNext()) break
+                iterator.next()
+                iterator.remove()
+            }
+            return previous == null ||
+                previous.first != modeId ||
+                kotlin.math.abs(previous.second - refreshRate) > 0.5f
+        }
         private val REFRESH_RATE_ACTIVITIES = setOf(
             "com.bilibili.ship.theseus.detail.UnitedBizDetailsActivity",
             "com.bilibili.ship.theseus.playlist.UnitedBizPlaylistActivity",

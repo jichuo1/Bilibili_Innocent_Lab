@@ -74,14 +74,14 @@ internal object VideoRelateResponseWriteback {
 
     private fun protobufCopy(runtimeType: Class<*>, original: List<*>, items: List<*>): List<*>? = runCatching {
         val plan = lists.computeIfAbsent(runtimeType) {
-            val copy = Lookup.methodOrNull(it, "mutableCopyWithCapacity", Int::class.javaPrimitiveType!!)
+            val copy = Lookup.inheritedMethodOrNull(it, "mutableCopyWithCapacity", Int::class.javaPrimitiveType!!)
                 ?.takeIf { method ->
                     !method.isStatic &&
                         (method.returnType == it || method.returnType.name == PROTOBUF_LIST || method.returnType.isAssignableFrom(it))
                 }
-            val freeze = Lookup.methodOrNull(it, "makeImmutable")
+            val freeze = Lookup.inheritedMethodOrNull(it, "makeImmutable")
                 ?.takeIf { method -> !method.isStatic && method.returnType == Void.TYPE }
-            val mutable = Lookup.methodOrNull(it, "isModifiable")
+            val mutable = Lookup.inheritedMethodOrNull(it, "isModifiable")
                 ?.takeIf { method -> !method.isStatic && method.returnType == Boolean::class.javaPrimitiveType }
             ListPlan(copy, freeze, mutable)
         }

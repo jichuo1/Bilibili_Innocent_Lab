@@ -100,6 +100,23 @@ class NPatchSupportArchiveTest {
         assertThrows(Exception::class.java) { NPatchSupportArchive.validate(valid.copyOf(valid.size / 2)) }
     }
 
+    fun exitHistorySurvivesSupportBundleValidationWithoutChangingReportVersion() {
+        val exit = NPatchExitEvidence(at = 1_700_000_000_000L, reason = "CRASH_NATIVE", status = 11, importance = 100, pssMb = 300, rssMb = 500)
+        val withExits = document.copy(
+            observation = NPatchModuleObservation(
+                listOf(row.copy(support = row.support.copy(exitState = "AVAILABLE", exits = listOf(exit)))),
+                listOf(input.moduleVersionCode)
+            )
+        )
+        val bytes = NPatchSupportArchive.encode(snapshot, withExits)
+        NPatchSupportArchive.validate(bytes)
+        val report = JSONObject(entries(bytes).getValue("diagnostics.json").toString(Charsets.UTF_8))
+        assertEquals(7, report.getInt("formatVersion"))
+        val decoded = NPatchProcessCodec.decode(support(bytes).getJSONArray("processes").toString())!!
+        assertEquals("AVAILABLE", decoded.single().support.exitState)
+        assertEquals(listOf(exit), decoded.single().support.exits)
+    }
+
     private fun support(bytes: ByteArray) = JSONObject(entries(bytes).getValue("npatch-support.json").toString(Charsets.UTF_8))
     private fun rewrite(bytes: ByteArray, support: ByteArray) = zip(entries(bytes) + ("npatch-support.json" to support))
     private fun entries(bytes: ByteArray): Map<String, ByteArray> = linkedMapOf<String, ByteArray>().apply {
@@ -126,5 +143,6 @@ class NPatchSupportArchiveTest {
         runIsolated { s -> s.supportRejectsUnknownFieldsCoercedTypesAndInconsistentClaims() }
         runIsolated { s -> s.invalidUtf8TrailingTextAndDuplicateKeysAreRejected() }
         runIsolated { s -> s.fixedEntryNamesAndExpandedSizesAreEnforced() }
+        runIsolated { s -> s.exitHistorySurvivesSupportBundleValidationWithoutChangingReportVersion() }
     }
 }

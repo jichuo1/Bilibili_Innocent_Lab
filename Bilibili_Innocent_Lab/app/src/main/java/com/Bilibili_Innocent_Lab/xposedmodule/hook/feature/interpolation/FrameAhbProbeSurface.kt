@@ -90,16 +90,24 @@ internal class FrameAhbProbeSurface : AutoCloseable {
     }
 
     override fun close() {
-        surface?.release()
+        runCatching { surface?.release() }
         surface = null
-        queue?.release()
+        runCatching { queue?.release() }
         queue = null
-        if (oes != 0) GLES30.glDeleteTextures(1, intArrayOf(oes), 0)
+        if (oes != 0) runCatching { GLES30.glDeleteTextures(1, intArrayOf(oes), 0) }
         oes = 0
-        if (target != EGL14.EGL_NO_SURFACE) {
-            check(EGL14.eglMakeCurrent(display, oldDraw, oldRead, context))
-            check(EGL14.eglDestroySurface(display, target))
+        val pbuffer = target
+        if (pbuffer != EGL14.EGL_NO_SURFACE) {
             target = EGL14.EGL_NO_SURFACE
+            try {
+                if (display != EGL14.EGL_NO_DISPLAY && !EGL14.eglMakeCurrent(display, oldDraw, oldRead, context)) {
+                    EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+                }
+            } finally {
+                if (display != EGL14.EGL_NO_DISPLAY) {
+                    runCatching { EGL14.eglDestroySurface(display, pbuffer) }
+                }
+            }
         }
     }
 }

@@ -221,5 +221,31 @@ class FrameInterpolationPipelineContractTest {
         assertTrue(firstPatched >= 0 && firstPatched == processFrame.lastIndexOf("engine.patchedTiles()"))
         val dump = holder.after("private fun maybeDump(").before("fun worker():")
         assertTrue(dump.contains("DUMP_PROBE_INTERVAL_NS"))
+
+        // Display mode state and EGL teardown must tolerate multi-display transitions and lost contexts.
+        val installer = read("FrameInterpolationFeatureInstaller.kt")
+        assertTrue(installer.contains("Collections.synchronizedMap(WeakHashMap<Activity, DisplayRequestBaseline>())"))
+        assertTrue(installer.contains("Collections.synchronizedMap(WeakHashMap<Activity, AutoCloseable>())"))
+        val pauseHook = installer.after("hook(\"display.pause\")").before("if (adapter != null)")
+        assertTrue(pauseHook.contains("if (activity.isDestroyed) return@after"))
+        assertTrue(pauseHook.contains("window.peekDecorView()"))
+        assertFalse(pauseHook.contains("window.decorView"))
+        assertTrue(installer.contains("DisplayRequestPolicy.planResume("))
+        assertTrue(installer.contains("DisplayRequestPolicy.planPause("))
+        assertTrue(installer.contains("recordObservedDisplayMode("))
+
+        val ahbClose = read("FrameAhbProbeSurface.kt").after("override fun close()")
+        assertFalse(ahbClose.contains("check("))
+        val qcomDisconnect = read("FrameQcomEgl.kt").after("fun disconnect()").before("fun close()")
+        assertFalse(qcomDisconnect.contains("check("))
+        assertTrue(qcomDisconnect.contains("owner.isValid"))
+        val qcomClose = read("FrameQcomEgl.kt").after("fun close()").before("internal class PresentationTimeTracker")
+        assertTrue(qcomClose.contains("try {") && qcomClose.contains("finally {"))
+        assertTrue(presenterTear.contains("target.isValid") && presenterTear.contains("finally {"))
+
+        val audioRescue = SourceContract.read("hook/feature/audio/AudioRescueFeatureInstaller.kt")
+        val audioBefore = audioRescue.after("before {").before("after {")
+        assertTrue(audioBefore.indexOf("val pending = try {") in 0 until audioBefore.indexOf("session.reset()"))
+        assertTrue(audioBefore.indexOf("session.reset()") in 0 until audioBefore.indexOf("session.faulted = true"))
     }
 }

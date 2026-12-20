@@ -73,30 +73,60 @@ internal class FrameQcomEgl {
     }
 
     fun disconnect() {
-        if (!connected) return
-        val e = checkNotNull(egl)
-        check(EGL14.eglMakeCurrent(e.display, scratch, scratch, e.context))
-        if (Build.VERSION.SDK_INT >= 31) runCatching {
-            rateOwner?.setFrameRate(0f, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
-        }
-        rateOwner = null
-        check(EGL14.eglDestroySurface(e.display, window))
+        val surface = window
+        val owner = rateOwner
         window = EGL14.EGL_NO_SURFACE
+        rateOwner = null
+        if (surface == EGL14.EGL_NO_SURFACE && owner == null) return
+        val e = egl
+        try {
+            if (e != null && e.display != EGL14.EGL_NO_DISPLAY) {
+                val restored = runCatching {
+                    EGL14.eglMakeCurrent(e.display, scratch, scratch, e.context)
+                }.getOrDefault(false)
+                if (!restored) {
+                    runCatching {
+                        EGL14.eglMakeCurrent(e.display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+                    }
+                }
+            }
+            if (Build.VERSION.SDK_INT >= 31 && owner != null && runCatching { owner.isValid }.getOrDefault(false)) {
+                runCatching { owner.setFrameRate(0f, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT) }
+            }
+        } finally {
+            if (e != null && e.display != EGL14.EGL_NO_DISPLAY && surface != EGL14.EGL_NO_SURFACE) {
+                runCatching { EGL14.eglDestroySurface(e.display, surface) }
+            }
+        }
     }
 
     fun close() {
-        disconnect()
-        input?.release()
-        input = null
-        texture?.release()
-        texture = null
-        if (textureId != 0) GLES30.glDeleteTextures(1, intArrayOf(textureId), 0)
-        textureId = 0
-        val e = egl ?: return
-        if (scratch != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(e.display, scratch)
-        scratch = EGL14.EGL_NO_SURFACE
-        FrameGl.release(e)
-        egl = null
+        try {
+            disconnect()
+        } finally {
+            runCatching { input?.release() }
+            input = null
+            runCatching { texture?.release() }
+            texture = null
+            val e = egl
+            val tex = textureId
+            textureId = 0
+            val pbuffer = scratch
+            scratch = EGL14.EGL_NO_SURFACE
+            egl = null
+            if (e != null) {
+                try {
+                    if (tex != 0 && runCatching { EGL14.eglGetCurrentContext() == e.context }.getOrDefault(false)) {
+                        runCatching { GLES30.glDeleteTextures(1, intArrayOf(tex), 0) }
+                    }
+                    if (pbuffer != EGL14.EGL_NO_SURFACE && e.display != EGL14.EGL_NO_DISPLAY) {
+                        runCatching { EGL14.eglDestroySurface(e.display, pbuffer) }
+                    }
+                } finally {
+                    runCatching { FrameGl.release(e) }
+                }
+            }
+        }
     }
 
     internal class PresentationTimeTracker {

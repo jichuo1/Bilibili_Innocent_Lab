@@ -39,7 +39,14 @@ internal class AudioRescueFeatureInstaller(
             val model = if ((config.noiseReduction || config.voiceFocus) && rate >= 16000) {
                 AudioRescueModel.acquire(this)
             } else null
-            val speech = model?.let { AudioSpeechEnhancer(rate, channels, it, if (config.voiceFocus) AudioSpeechEnhancer.VOICE_WET else AudioSpeechEnhancer.NOISE_WET, preserveTreble = config.voiceFocus) }
+            val speech = if (model != null) {
+                try {
+                    AudioSpeechEnhancer(rate, channels, model, if (config.voiceFocus) AudioSpeechEnhancer.VOICE_WET else AudioSpeechEnhancer.NOISE_WET, preserveTreble = config.voiceFocus)
+                } catch (failure: Throwable) {
+                    runCatching { AudioRescueModel.release(this) }
+                    throw failure
+                }
+            } else null
             if (speech == null) AudioRescueModel.release(this)
             speechReady = speech != null
             return AudioRescueProcessor(rate, channels, config, speech)
@@ -110,21 +117,25 @@ internal class AudioRescueFeatureInstaller(
                         try {
                             if (session.faulted) return@before
                             val generation = session.generation.get()
-                            if (session.appliedGeneration != generation || (!session.speechReady && session.rate >= 16000 &&
-                                    (config.noiseReduction || config.voiceFocus) && AudioRescueModel.current() != null)) {
-                                session.reset(); session.appliedGeneration = generation
-                            }
-                            val buffer = argOrNull(0) is ByteBuffer
-                            val count = argOrNull(if (buffer) 1 else 2) as? Int ?: return@before
-                            val offset = if (buffer) 0 else argOrNull(1) as? Int ?: return@before
-                            val writer = session.writer
                             val pending = try {
+                                if (session.appliedGeneration != generation || (!session.speechReady && session.rate >= 16000 &&
+                                        (config.noiseReduction || config.voiceFocus) && AudioRescueModel.current() != null)) {
+                                    session.reset()
+                                    session.appliedGeneration = generation
+                                }
+                                val buffer = argOrNull(0) is ByteBuffer
+                                val count = argOrNull(if (buffer) 1 else 2) as? Int ?: return@before
+                                val offset = if (buffer) 0 else argOrNull(1) as? Int ?: return@before
+                                val writer = session.writer
                                 writer.prepare(argOrNull(0), offset, count)
                             } catch (failure: Throwable) {
                                 session.faulted = true
+                                runCatching { AudioRescueModel.release(session) }
                                 environment.logError("$id.write.failed", "[BIL] 音频拯救单轨已隔离，写入预处理失败: $failure")
                                 null
                             } ?: return@before
+                            val buffer = argOrNull(0) is ByteBuffer
+                            val writer = session.writer
                             setObjectExtra(TRANSACTION, InFlight(session, writer, pending, generation, index))
                             args[0] = pending.data
                             if (!buffer) args[1] = 0
@@ -164,6 +175,7 @@ internal class AudioRescueFeatureInstaller(
                             if (!transaction.session.released && transaction.generation != transaction.session.generation.get()) transaction.session.reset()
                         } catch (failure: Throwable) {
                             transaction.session.faulted = true
+                            runCatching { AudioRescueModel.release(transaction.session) }
                             environment.logError("$id.write.failed", "[BIL] 音频拯救单轨已隔离，写入状态恢复失败: $failure")
                         } finally {
                             inWrite.remove()

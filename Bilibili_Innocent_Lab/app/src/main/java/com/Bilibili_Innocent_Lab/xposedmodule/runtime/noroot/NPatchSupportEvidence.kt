@@ -4,45 +4,143 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal data class NPatchCrashEvidence(val at: Long, val kind: String, val moduleFrame: Boolean, val frames: List<String>)
+internal data class NPatchExitEvidence(
+    val at: Long,
+    val reason: String,
+    val status: Int,
+    val importance: Int,
+    val pssMb: Int,
+    val rssMb: Int
+)
 internal data class NPatchSupportEvidence(
     val crashState: String = "NOT_QUERIED",
     val crashes: List<NPatchCrashEvidence> = emptyList(),
     val mediaState: String = "NOT_QUERIED",
-    val mediaLines: List<String> = emptyList()
+    val mediaLines: List<String> = emptyList(),
+    val exitState: String = "NOT_QUERIED",
+    val exits: List<NPatchExitEvidence> = emptyList()
 )
 
-/** No exception messages, thread names, filenames, URLs or raw log lines cross this boundary. */
+/** No exception messages, thread names, filenames, URLs, exit descriptions or raw log lines cross this boundary. */
 internal object NPatchSupportCodec {
+    const val MAX_EXITS = 5
+    private const val MAX_EXIT_STATUS = 256
+    private const val MAX_EXIT_IMPORTANCE = 1000
+    private const val MAX_EXIT_MB = 131_072
     val states = setOf("NOT_QUERIED", "AVAILABLE", "EMPTY", "UNAVAILABLE", "INVALID")
     private val kinds = setOf("NULL", "STATE", "ARGUMENT", "IO", "REFLECTION", "MEMORY", "OTHER")
+    private val exitReasons = setOf(
+        "UNKNOWN",
+        "EXIT_SELF",
+        "SIGNALED",
+        "LOW_MEMORY",
+        "CRASH",
+        "CRASH_NATIVE",
+        "ANR",
+        "INITIALIZATION_FAILURE",
+        "PERMISSION_CHANGE",
+        "EXCESSIVE_RESOURCE_USAGE",
+        "USER_REQUESTED",
+        "USER_STOPPED",
+        "DEPENDENCY_DIED",
+        "OTHER",
+        "FREEZER",
+        "PACKAGE_STATE_CHANGE",
+        "PACKAGE_UPDATED"
+    )
     private val frame = Regex("(?:com\\.Bilibili_Innocent_Lab\\.|com\\.bilibili\\.|tv\\.danmaku\\.|android\\.|java\\.|kotlin\\.|top\\.nkbe\\.|org\\.matrix\\.|io\\.github\\.libxposed\\.)[A-Za-z0-9_.$]{1,150}:[-0-9]{1,8}")
     private val event = setOf("JAVA_CRASH", "BOOTSTRAP_COMPLETED", "MODULE_EVENT", "FRAMEWORK_EVENT")
 
+    fun exitReason(code: Int): String = when (code) {
+        1 -> "EXIT_SELF"
+        2 -> "SIGNALED"
+        3 -> "LOW_MEMORY"
+        4 -> "CRASH"
+        5 -> "CRASH_NATIVE"
+        6 -> "ANR"
+        7 -> "INITIALIZATION_FAILURE"
+        8 -> "PERMISSION_CHANGE"
+        9 -> "EXCESSIVE_RESOURCE_USAGE"
+        10 -> "USER_REQUESTED"
+        11 -> "USER_STOPPED"
+        12 -> "DEPENDENCY_DIED"
+        13 -> "OTHER"
+        14 -> "FREEZER"
+        15 -> "PACKAGE_STATE_CHANGE"
+        16 -> "PACKAGE_UPDATED"
+        else -> "UNKNOWN"
+    }
+
     fun encode(value: NPatchSupportEvidence): JSONObject {
-        require(value.crashState in states && value.mediaState in states && value.crashes.size <= 3 && value.mediaLines.size <= 40)
+        require(value.crashState in states && value.mediaState in states && value.exitState in states)
+        require(value.crashes.size <= 3 && value.mediaLines.size <= 40 && value.exits.size <= MAX_EXITS)
         require(value.crashes.isEmpty() || value.crashState == "AVAILABLE")
         require(value.mediaLines.isEmpty() || value.mediaState == "AVAILABLE")
-        return JSONObject().put("schema", 1).put("crashState", value.crashState).put("mediaState", value.mediaState)
+        require(value.exits.isEmpty() || value.exitState == "AVAILABLE")
+        val json = JSONObject().put("schema", 1).put("crashState", value.crashState).put("mediaState", value.mediaState)
             .put("crashes", JSONArray().apply { value.crashes.forEach { crash ->
                 require(crash.at > 0 && crash.kind in kinds && crash.frames.size <= 8 && crash.frames.all(::validFrame))
                 put(JSONObject().put("at", crash.at).put("kind", crash.kind).put("moduleFrame", crash.moduleFrame)
                     .put("frames", JSONArray(crash.frames)))
             } }).put("media", JSONArray(value.mediaLines.onEach { require(it in event || validFrame(it)) }))
+        // Keep the legacy 5-key shape when exit history was not queried so existing payloads/fixtures remain byte-compatible.
+        if (value.exitState != "NOT_QUERIED" || value.exits.isNotEmpty()) {
+            json.put("exitState", value.exitState)
+            json.put("exits", JSONArray().apply { value.exits.forEach { exit ->
+                require(exit.at > 0 && exit.reason in exitReasons &&
+                    exit.status in 0..MAX_EXIT_STATUS &&
+                    exit.importance in 0..MAX_EXIT_IMPORTANCE &&
+                    exit.pssMb in 0..MAX_EXIT_MB &&
+                    exit.rssMb in 0..MAX_EXIT_MB)
+                put(JSONObject().put("at", exit.at).put("reason", exit.reason)
+                    .put("status", exit.status).put("importance", exit.importance)
+                    .put("pssMb", exit.pssMb).put("rssMb", exit.rssMb))
+            } })
+        }
+        return json
     }
 
     fun decode(value: JSONObject): NPatchSupportEvidence {
-        require(value.length() == 5 && value.strictLong("schema") == 1L)
+        val hasExits = value.has("exitState") || value.has("exits")
+        val expectedLength = if (hasExits) 7 else 5
+        require(value.length() == expectedLength && value.strictLong("schema") == 1L)
         val crashes = value.getJSONArray("crashes")
         val media = value.getJSONArray("media")
         require(crashes.length() <= 3 && media.length() <= 40)
-        return NPatchSupportEvidence(value.get("crashState") as String, List(crashes.length()) { index ->
-            val row = crashes.getJSONObject(index)
-            require(row.length() == 4)
-            val frames = row.getJSONArray("frames")
-            require(frames.length() <= 8)
-            NPatchCrashEvidence(row.strictLong("at"), row.get("kind") as String, row.get("moduleFrame") as Boolean,
-                List(frames.length()) { frames.get(it) as String })
-        }, value.get("mediaState") as String, List(media.length()) { media.get(it) as String }).also { encode(it) }
+        val exitState = if (hasExits) value.get("exitState") as String else "NOT_QUERIED"
+        val exits = if (hasExits) {
+            val array = value.getJSONArray("exits")
+            require(array.length() <= MAX_EXITS)
+            List(array.length()) { index ->
+                val row = array.getJSONObject(index)
+                require(row.length() == 6)
+                NPatchExitEvidence(
+                    at = row.strictLong("at"),
+                    reason = row.get("reason") as String,
+                    status = row.strictLong("status").also { require(it in 0..MAX_EXIT_STATUS) }.toInt(),
+                    importance = row.strictLong("importance").also { require(it in 0..MAX_EXIT_IMPORTANCE) }.toInt(),
+                    pssMb = row.strictLong("pssMb").also { require(it in 0..MAX_EXIT_MB) }.toInt(),
+                    rssMb = row.strictLong("rssMb").also { require(it in 0..MAX_EXIT_MB) }.toInt()
+                )
+            }
+        } else {
+            emptyList()
+        }
+        return NPatchSupportEvidence(
+            crashState = value.get("crashState") as String,
+            crashes = List(crashes.length()) { index ->
+                val row = crashes.getJSONObject(index)
+                require(row.length() == 4)
+                val frames = row.getJSONArray("frames")
+                require(frames.length() <= 8)
+                NPatchCrashEvidence(row.strictLong("at"), row.get("kind") as String, row.get("moduleFrame") as Boolean,
+                    List(frames.length()) { frames.get(it) as String })
+            },
+            mediaState = value.get("mediaState") as String,
+            mediaLines = List(media.length()) { media.get(it) as String },
+            exitState = exitState,
+            exits = exits
+        ).also { encode(it) }
     }
 
     fun validFrame(value: String): Boolean = value.length <= 180 && frame.matches(value)
