@@ -287,6 +287,10 @@ internal object FeaturePreferences {
     const val REMOVE_COMMENT_HOTSPOT = "remove_comment_hotspot"
     const val REMOVE_COMMENT_REPLY_BUTTON = "remove_comment_reply_button"
     const val BLOCK_COMMENT_QUICK_REPLY = "block_comment_quick_reply"
+    /** 点踩评论后保留正文与回复不被自动折叠/屏蔽，并保留点踩高亮与取消点踩能力（默认关）。 */
+    const val DISABLE_COMMENT_DISLIKE_AUTO_FOLD = "disable_comment_dislike_auto_fold"
+    /** 进入评论 H5 举报页时默认不勾选「拉黑该用户」，仍允许手动勾选生效（默认关）。 */
+    const val DISABLE_COMMENT_REPORT_DEFAULT_BLACKLIST = "disable_comment_report_default_blacklist"
     const val HIDE_COMMENT_SECTION = "hide_comment_section"
     const val COMMENT_CLASSIC_STYLE = "comment_classic_style"
     const val REPLY_TOPOLOGY_ENABLED = "reply_topology_enabled"

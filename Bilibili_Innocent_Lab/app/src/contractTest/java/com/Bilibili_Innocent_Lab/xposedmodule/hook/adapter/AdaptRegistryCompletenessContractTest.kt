@@ -103,8 +103,8 @@ class AdaptRegistryCompletenessContractTest {
             }
         }
 
-        // All 38 adapters declare unique featureIds & diagnosticIds mapped into their AdaptDomains
-        assertEquals(38, DexFeatureRegistry.adapters.size)
+        // All 39 adapters declare unique featureIds & diagnosticIds mapped into their AdaptDomains
+        assertEquals(39, DexFeatureRegistry.adapters.size)
         val featureIds = DexFeatureRegistry.adapters.map { it.featureId }
         assertEquals(featureIds.size, featureIds.toSet().size)
         val seenDiags = mutableSetOf<String>()

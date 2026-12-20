@@ -208,6 +208,8 @@ internal object DiagnosticFeatureRegistry {
         DiagnosticFeatureDescriptor("comment_section", DiagnosticFeatureCategory.COMMENTS, labelRes = R.string.hide_comment_section),
         DiagnosticFeatureDescriptor("comment_classic_style", DiagnosticFeatureCategory.COMMENTS, runtimeEvidenceExpected = true, labelRes = R.string.comment_classic_style),
         DiagnosticFeatureDescriptor("comment_reply_button", DiagnosticFeatureCategory.COMMENTS, runtimeEvidenceExpected = true, labelRes = R.string.remove_comment_reply_button),
+        DiagnosticFeatureDescriptor("comment_dislike_fold", DiagnosticFeatureCategory.COMMENTS, runtimeEvidenceExpected = true, labelRes = R.string.disable_comment_dislike_auto_fold),
+        DiagnosticFeatureDescriptor("comment_report_unblock", DiagnosticFeatureCategory.COMMENTS, runtimeEvidenceExpected = true, labelRes = R.string.disable_comment_report_default_blacklist),
         DiagnosticFeatureDescriptor(
             "comment_purify",
             DiagnosticFeatureCategory.COMMENTS,

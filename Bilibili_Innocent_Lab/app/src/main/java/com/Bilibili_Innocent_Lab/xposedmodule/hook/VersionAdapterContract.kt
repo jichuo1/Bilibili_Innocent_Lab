@@ -116,8 +116,9 @@ internal object VersionAdapterContract {
         "player_speed" to 3,
         // 9.15–9.17：暂停页请求入口兼容 15 参形态（无 Z 参数）及 a#b/a#c，缓存重定位。
         "player_ui" to 2,
-        // 评论列表新增 DialogListReply/FoldListResp/HotspotPageResp 与单条 ReplyInfoReply 定位点。
-        "comment" to 5,
+        // 评论列表新增 DialogListReply/FoldListResp/HotspotPageResp 与单条 ReplyInfoReply 定位点；
+        // #54 新增可选缓存键 comment_kmp_dislike_http（KMP /x/v2/reply/hate 折叠控制方法）。
+        "comment" to 6,
         // 兼容 8.84+ BasePegasusData.getBizType() 返回枚举，并补充 9.22 顶栏 TopBarComponent$initTopMore$1$1。
         "home_feed" to 5,
         "home_chrome" to 0,

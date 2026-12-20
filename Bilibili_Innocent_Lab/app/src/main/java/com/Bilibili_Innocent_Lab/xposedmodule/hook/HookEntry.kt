@@ -62,6 +62,8 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.BvToAvFeatureInstalle
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.CommentPurifyFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.CommentHotspotFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.CommentReplyButtonFeatureInstaller
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.CommentDislikeFoldFeatureInstaller
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.CommentReportUnblockFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.CommentFilterFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.CommentTopologyFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.CommentSectionFeatureInstaller
@@ -2208,7 +2210,9 @@ class HookEntry : XposedModule() {
             val commentReplyOwnersSlot = AdaptValueSlot(
                 hostAdaptResult?.commentReplyButtonOwners.orEmpty()
             )
+            val commentDislikeHttpSlot = AdaptValueSlot(hostAdaptResult?.commentKmpDislikeHttp)
             lateinit var commentReplyButtonInstaller: CommentReplyButtonFeatureInstaller
+            lateinit var commentDislikeFoldInstaller: CommentDislikeFoldFeatureInstaller
             lateinit var commentPurifyInstaller: CommentPurifyFeatureInstaller
             featureInstallCoordinator.installAll(
                 listOf(
@@ -2226,6 +2230,14 @@ class HookEntry : XposedModule() {
                     CommentHotspotFeatureInstaller(
                         enabled = prefs.getBoolean(FeaturePreferences.REMOVE_COMMENT_HOTSPOT, false),
                         kmpWireEngine = hostAdaptResult?.kmpGrpcWireEngine
+                    ),
+                    CommentDislikeFoldFeatureInstaller(
+                        enabled = prefs.getBoolean(FeaturePreferences.DISABLE_COMMENT_DISLIKE_AUTO_FOLD, false),
+                        kmpDislikeHttpProvider = commentDislikeHttpSlot::read,
+                        kmpGrpcWireEngineProvider = pausedKmpWireSlot::read
+                    ).also { commentDislikeFoldInstaller = it },
+                    CommentReportUnblockFeatureInstaller(
+                        enabled = prefs.getBoolean(FeaturePreferences.DISABLE_COMMENT_REPORT_DEFAULT_BLACKLIST, false)
                     ),
                     CommentPurifyFeatureInstaller(
                         removeSearchLinks = prefs.getBoolean(
@@ -2268,6 +2280,15 @@ class HookEntry : XposedModule() {
                     requiresRetry = { requiresAdaptationRetry },
                     onUpdate = { adapted ->
                         commentReplyOwnersSlot.value = adapted?.commentReplyButtonOwners.orEmpty()
+                    }
+                )
+            )
+            featureInstallCoordinator.registerRetryable(
+                commentDislikeFoldInstaller.asAdaptRetryable(
+                    requiresRetry = { requiresAdaptationRetry },
+                    onUpdate = { adapted ->
+                        adapted?.commentKmpDislikeHttp?.let { commentDislikeHttpSlot.value = it }
+                        adapted?.kmpGrpcWireEngine?.let { pausedKmpWireSlot.value = it }
                     }
                 )
             )
@@ -2827,6 +2848,7 @@ class HookEntry : XposedModule() {
                             prefs.getBoolean(FeaturePreferences.REMOVE_COMMENT_QOE, false) ||
                             prefs.getBoolean(FeaturePreferences.REMOVE_COMMENT_OPERATIONS, false) ||
                             prefs.getBoolean(FeaturePreferences.REMOVE_COMMENT_HOTSPOT, false) ||
+                            prefs.getBoolean(FeaturePreferences.DISABLE_COMMENT_DISLIKE_AUTO_FOLD, false) ||
                             prefs.getBoolean(FeaturePreferences.INCOGNITO_ENABLED, false) ||
                             prefs.getBoolean(PREF_ENABLED, true) ||
                             prefs.getBoolean(FeaturePreferences.HIDE_DYNAMIC_CITY_TAB, false) ||
@@ -2868,6 +2890,7 @@ class HookEntry : XposedModule() {
                             prefs.getBoolean(FeaturePreferences.INCOGNITO_ENABLED, false),
                         detailSpecialTagEnabled = prefs.getBoolean(FeaturePreferences.REMOVE_DETAIL_TOPIC_TAGS, false),
                         commentReplyButtonEnabled = prefs.getBoolean(FeaturePreferences.REMOVE_COMMENT_REPLY_BUTTON, false),
+                        commentDislikeFoldEnabled = prefs.getBoolean(FeaturePreferences.DISABLE_COMMENT_DISLIKE_AUTO_FOLD, false),
                         cloudKeyFreezeEnabled = prefs.getBoolean(FeaturePreferences.CLOUD_KEY_FREEZE_ENABLED, false) ||
                             prefs.getBoolean(FeaturePreferences.CLOUD_KEY_FREEZE_OBSERVE, false),
                         commentQuickReplyEnabled = prefs.getBoolean(FeaturePreferences.BLOCK_COMMENT_QUICK_REPLY, false),

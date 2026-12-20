@@ -538,6 +538,10 @@
     <string name="remove_comment_reply_button_tip">When enabled, hides only the Reply button in comment action bars. The N replies entry, input bar, and three-dot menu remain available. Restart Bilibili to apply.</string>
     <string name="block_comment_quick_reply">Disable tap-to-quick-reply</string>
     <string name="block_comment_quick_reply_tip">Stops taps on comment text or cards from opening the reply editor. Reply buttons, the input bar, the three-dot menu and long-press copying remain available. Restart Bilibili to apply.</string>
+    <string name="disable_comment_dislike_auto_fold">Keep disliked comments visible</string>
+    <string name="disable_comment_dislike_auto_fold_tip">Prevents comments from automatically folding or hiding after you dislike them, including after reloading the comment section. Dislike requests, highlight state and cancel-dislike continue to work normally. Restart Bilibili to apply.</string>
+    <string name="disable_comment_report_default_blacklist">Uncheck block user by default when reporting</string>
+    <string name="disable_comment_report_default_blacklist_tip">Unchecks “Block this user” by default when opening the comment report page. You can still check it manually before submitting, and it does not affect the delete-comment option. Restart Bilibili to apply.</string>
     <string name="comment_keyword_filter">Filter comments by keyword</string>
     <string name="comment_keyword_rules">Comment keywords</string>
     <string name="comment_keyword_rules_empty">No keywords configured; tap to edit</string>

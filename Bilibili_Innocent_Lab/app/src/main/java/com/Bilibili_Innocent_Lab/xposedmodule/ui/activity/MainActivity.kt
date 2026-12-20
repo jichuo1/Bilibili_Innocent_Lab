@@ -609,6 +609,8 @@ class MainActivity : SkinnedActivity() {
     internal var removeCommentHotspot = false
     internal var removeCommentReplyButton = false
     internal var blockCommentQuickReply = false
+    internal var disableCommentDislikeAutoFold = false
+    internal var disableCommentReportDefaultBlacklist = false
     internal var hideCommentSection = false
     internal var replyTopologyEnabled = false
     internal var commentClassicStyle = false
@@ -4000,6 +4002,8 @@ class MainActivity : SkinnedActivity() {
         removeCommentHotspot = uiSettings.bool(FeaturePreferences.REMOVE_COMMENT_HOTSPOT)
         removeCommentReplyButton = uiSettings.bool(FeaturePreferences.REMOVE_COMMENT_REPLY_BUTTON)
         blockCommentQuickReply = uiSettings.bool(FeaturePreferences.BLOCK_COMMENT_QUICK_REPLY)
+        disableCommentDislikeAutoFold = uiSettings.bool(FeaturePreferences.DISABLE_COMMENT_DISLIKE_AUTO_FOLD)
+        disableCommentReportDefaultBlacklist = uiSettings.bool(FeaturePreferences.DISABLE_COMMENT_REPORT_DEFAULT_BLACKLIST)
         hideCommentSection = uiSettings.bool(FeaturePreferences.HIDE_COMMENT_SECTION)
         replyTopologyEnabled = uiSettings.bool(FeaturePreferences.REPLY_TOPOLOGY_ENABLED)
         commentClassicStyle = uiSettings.bool(FeaturePreferences.COMMENT_CLASSIC_STYLE)

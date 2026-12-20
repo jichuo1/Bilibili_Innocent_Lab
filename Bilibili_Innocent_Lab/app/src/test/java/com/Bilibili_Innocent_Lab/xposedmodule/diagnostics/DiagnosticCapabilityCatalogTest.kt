@@ -15,18 +15,51 @@ import org.junit.Test
 import java.io.File
 
 class DiagnosticCapabilityCatalogTest {
-    fun `live pip edge hide is an independent v54 player capability`() {
+    fun `v54 live pip player toolbar landscape extension and comment actions are independent capabilities`() {
         assertTrue(DiagnosticCapabilityCatalog.VERSION >= 54)
         val added = DiagnosticCapabilityCatalog.definitions.filter { it.introducedCatalogVersion == 54 }
-        assertEquals(setOf("live_pip_edge_hide"), added.map { it.id }.toSet())
-        val leaf = added.single()
-        assertEquals("live_pip_edge_hide", leaf.parentId)
-        assertEquals(setOf(SettingsCatalog.ID_LIVE_PIP_EDGE_HIDE), leaf.settingIds)
-        assertEquals(2, DiagnosticCapabilityCatalog.runtimeSupport(leaf.id))
-        assertFalse(leaf.id in DiagnosticCapabilityCatalog.splitParents)
-        val descriptor = requireNotNull(DiagnosticFeatureRegistry.descriptorOrNull("live_pip_edge_hide"))
-        assertEquals(DiagnosticFeatureCategory.PLAYER_AND_DETAIL, descriptor.category)
-        assertTrue(descriptor.runtimeEvidenceExpected)
+        assertEquals(
+            setOf(
+                "live_pip_edge_hide",
+                "player_toolbar_element_listen",
+                "player_toolbar_element_cast_screen",
+                "player_toolbar_element_home",
+                "player_toolbar_element_mini_player",
+                "player_landscape_element_favorite",
+                "player_landscape_element_online_count",
+                "player_landscape_element_comment",
+                "player_landscape_element_bgm",
+                "player_landscape_element_watch_point",
+                "player_landscape_element_battery_time",
+                "comments_dislike_auto_fold_disabled",
+                "comments_report_default_unblock_enabled"
+            ),
+            added.map { it.id }.toSet()
+        )
+        val liveLeaf = DiagnosticCapabilityCatalog.byId.getValue("live_pip_edge_hide")
+        assertEquals("live_pip_edge_hide", liveLeaf.parentId)
+        assertEquals(setOf(SettingsCatalog.ID_LIVE_PIP_EDGE_HIDE), liveLeaf.settingIds)
+        assertEquals(2, DiagnosticCapabilityCatalog.runtimeSupport(liveLeaf.id))
+        assertFalse(liveLeaf.id in DiagnosticCapabilityCatalog.splitParents)
+        val liveDescriptor = requireNotNull(DiagnosticFeatureRegistry.descriptorOrNull("live_pip_edge_hide"))
+        assertEquals(DiagnosticFeatureCategory.PLAYER_AND_DETAIL, liveDescriptor.category)
+        assertTrue(liveDescriptor.runtimeEvidenceExpected)
+
+        val foldLeaf = DiagnosticCapabilityCatalog.byId.getValue("comments_dislike_auto_fold_disabled")
+        assertEquals("comment_dislike_fold", foldLeaf.parentId)
+        assertEquals(setOf(SettingsCatalog.ID_COMMENT_DISLIKE_AUTO_FOLD_DISABLED), foldLeaf.settingIds)
+        assertEquals(2, DiagnosticCapabilityCatalog.runtimeSupport(foldLeaf.id))
+        val foldParent = requireNotNull(DiagnosticFeatureRegistry.descriptorOrNull("comment_dislike_fold"))
+        assertEquals(DiagnosticFeatureCategory.COMMENTS, foldParent.category)
+        assertTrue(foldParent.runtimeEvidenceExpected)
+
+        val reportLeaf = DiagnosticCapabilityCatalog.byId.getValue("comments_report_default_unblock_enabled")
+        assertEquals("comment_report_unblock", reportLeaf.parentId)
+        assertEquals(setOf(SettingsCatalog.ID_COMMENT_REPORT_DEFAULT_UNBLOCK), reportLeaf.settingIds)
+        assertEquals(2, DiagnosticCapabilityCatalog.runtimeSupport(reportLeaf.id))
+        val reportParent = requireNotNull(DiagnosticFeatureRegistry.descriptorOrNull("comment_report_unblock"))
+        assertEquals(DiagnosticFeatureCategory.COMMENTS, reportParent.category)
+        assertTrue(reportParent.runtimeEvidenceExpected)
     }
 
     fun `vip auto claim leaves are independent v53 general capabilities under vip_auto_claim`() {
@@ -346,6 +379,7 @@ class DiagnosticCapabilityCatalogTest {
         val toolbar = DiagnosticCapabilityCatalog.childrenOf("player_toolbar_elements")
         assertEquals(4, toolbar.size)
         toolbar.forEach { assertEquals(2, DiagnosticCapabilityCatalog.runtimeSupport(it.id)) }
+        runIsolated { s -> s.`v54 live pip player toolbar landscape extension and comment actions are independent capabilities`() }
         runIsolated { s -> s.`vip auto claim leaves are independent v53 general capabilities under vip_auto_claim`() }
         runIsolated { s -> s.`feed auto refresh guard is an independent v52 capability and sponsorblock maps seekbar highlight`() }
         runIsolated { s -> s.`host predictive back is an independent v44 compatibility capability`() }

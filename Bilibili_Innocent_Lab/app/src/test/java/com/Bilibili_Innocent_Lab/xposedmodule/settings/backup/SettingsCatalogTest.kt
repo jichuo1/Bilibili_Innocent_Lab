@@ -36,12 +36,12 @@ class SettingsCatalogTest {
     @Test
     fun `current catalog satisfies global schema security and normalization invariants`() {
         assertEquals(98, SettingsCatalog.CATALOG_VERSION)
-        assertEquals(299, SettingsCatalog.specs.size)
-        assertEquals(299, SettingsCatalog.specs.map { it.id }.distinct().size)
-        assertEquals(299, SettingsCatalog.specs.map { it.storageKey }.distinct().size)
-        assertEquals(293, SettingsCatalog.specs.count { it.restorePolicy == RestorePolicy.AUTOMATIC })
+        assertEquals(301, SettingsCatalog.specs.size)
+        assertEquals(301, SettingsCatalog.specs.map { it.id }.distinct().size)
+        assertEquals(301, SettingsCatalog.specs.map { it.storageKey }.distinct().size)
+        assertEquals(295, SettingsCatalog.specs.count { it.restorePolicy == RestorePolicy.AUTOMATIC })
         assertEquals(6, SettingsCatalog.specs.count { it.restorePolicy == RestorePolicy.MANUAL })
-        assertEquals(186, SettingsCatalog.specs.count { it.type == SettingValueType.BOOLEAN })
+        assertEquals(188, SettingsCatalog.specs.count { it.type == SettingValueType.BOOLEAN })
         assertEquals(25, SettingsCatalog.specs.count { it.type == SettingValueType.INTEGER })
         assertEquals(88, SettingsCatalog.specs.count { it.type == SettingValueType.STRING })
         assertTrue(SettingsCatalog.specs.all { it.accepts(it.defaultValue) })
@@ -191,7 +191,9 @@ class SettingsCatalogTest {
             setOf(
                 SettingsCatalog.ID_LIVE_PIP_EDGE_HIDE,
                 SettingsCatalog.ID_PLAYER_TOOLBAR_ELEMENTS_ENABLED,
-                SettingsCatalog.ID_PLAYER_TOOLBAR_ELEMENTS_HIDDEN
+                SettingsCatalog.ID_PLAYER_TOOLBAR_ELEMENTS_HIDDEN,
+                SettingsCatalog.ID_COMMENT_DISLIKE_AUTO_FOLD_DISABLED,
+                SettingsCatalog.ID_COMMENT_REPORT_DEFAULT_UNBLOCK
             ),
             added98.keys
         )
@@ -209,5 +211,15 @@ class SettingsCatalogTest {
         assertEquals(FeaturePreferences.PLAYER_TOOLBAR_ELEMENTS_HIDDEN, toolbarHidden.storageKey)
         assertEquals(SettingValue.Text(""), toolbarHidden.defaultValue)
         assertTrue(ImportEffect.RESTART_BILIBILI in toolbarHidden.effects)
+
+        val dislikeFold = added98.getValue(SettingsCatalog.ID_COMMENT_DISLIKE_AUTO_FOLD_DISABLED)
+        assertEquals(FeaturePreferences.DISABLE_COMMENT_DISLIKE_AUTO_FOLD, dislikeFold.storageKey)
+        assertEquals(SettingValue.Bool(false), dislikeFold.defaultValue)
+        assertTrue(ImportEffect.RESTART_BILIBILI in dislikeFold.effects)
+
+        val reportUnblock = added98.getValue(SettingsCatalog.ID_COMMENT_REPORT_DEFAULT_UNBLOCK)
+        assertEquals(FeaturePreferences.DISABLE_COMMENT_REPORT_DEFAULT_BLACKLIST, reportUnblock.storageKey)
+        assertEquals(SettingValue.Bool(false), reportUnblock.defaultValue)
+        assertTrue(ImportEffect.RESTART_BILIBILI in reportUnblock.effects)
     }
 }

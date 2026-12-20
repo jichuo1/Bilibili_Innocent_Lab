@@ -114,7 +114,7 @@ internal class AdaptResultDraft(
     var aiPlaylistDirector: String? = null, var followUpRecommendBodies: Map<String, String> = emptyMap(),
     var detailRelateGameComponent: String? = null, var commentReplyButtonOwners: Map<String, String> = emptyMap(),
     var homeRecommendEarlyLoadListener: String? = null, var legacyStoryDanmakuBind: HookPoint? = null,
-    var playerSpeedTheseus2LongPress: Theseus2LongPressPoint? = null,
+    var playerSpeedTheseus2LongPress: Theseus2LongPressPoint? = null, var commentKmpDislikeHttp: HookPoint? = null,
     var coverage: AdaptCoverage? = null, var domainRuleVersions: Map<String, Int> = emptyMap()
 ) {
     fun build(): AdaptResult = AdaptResult(
@@ -128,7 +128,8 @@ internal class AdaptResultDraft(
         commentComposeMenu, kmpGrpcWireEngine, brandSplashKntrDraw, brandSplashKntrExit, brandSplashKntrPage,
         cloudKeyFreezeContract, privacyIgnetHttp, privacyKNeuron, guestPlayerCore, detailSpecialTagMapper,
         aiPlaylistDirector, followUpRecommendBodies, detailRelateGameComponent, commentReplyButtonOwners,
-        homeRecommendEarlyLoadListener, legacyStoryDanmakuBind, playerSpeedTheseus2LongPress, coverage, domainRuleVersions
+        homeRecommendEarlyLoadListener, legacyStoryDanmakuBind, playerSpeedTheseus2LongPress, commentKmpDislikeHttp,
+        coverage, domainRuleVersions
     )
 
     companion object {
@@ -143,7 +144,8 @@ internal class AdaptResultDraft(
             r.commentComposeMenu, r.kmpGrpcWireEngine, r.brandSplashKntrDraw, r.brandSplashKntrExit, r.brandSplashKntrPage,
             r.cloudKeyFreezeContract, r.privacyIgnetHttp, r.privacyKNeuron, r.guestPlayerCore, r.detailSpecialTagMapper,
             r.aiPlaylistDirector, r.followUpRecommendBodies, r.detailRelateGameComponent, r.commentReplyButtonOwners,
-            r.homeRecommendEarlyLoadListener, r.legacyStoryDanmakuBind, r.playerSpeedTheseus2LongPress, r.coverage, r.domainRuleVersions
+            r.homeRecommendEarlyLoadListener, r.legacyStoryDanmakuBind, r.playerSpeedTheseus2LongPress, r.commentKmpDislikeHttp,
+            r.coverage, r.domainRuleVersions
         )
     }
 }

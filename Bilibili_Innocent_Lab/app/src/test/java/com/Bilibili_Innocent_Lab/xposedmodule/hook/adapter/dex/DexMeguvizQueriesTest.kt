@@ -53,7 +53,7 @@ class DexMeguvizQueriesTest {
                 }
             }
         }
-        assertEquals("catalog size is pinned so additions update this guard deliberately", 61, DexAssistQuery.entries.size)
+        assertEquals("catalog size is pinned so additions update this guard deliberately", 62, DexAssistQuery.entries.size)
     }
 
     private fun multiRuleAndDescriptorQueries() {

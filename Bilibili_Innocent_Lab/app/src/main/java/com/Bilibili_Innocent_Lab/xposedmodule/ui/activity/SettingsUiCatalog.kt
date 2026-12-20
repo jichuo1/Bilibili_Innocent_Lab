@@ -28,6 +28,8 @@ internal object SettingsUiCatalog {
         add(FeaturePreferences.SHOW_BV_AS_AV, R.string.show_bv_as_av, 2, "ENHANCEMENT_ADVANCED", true)
         add(FeaturePreferences.COMMENT_CLASSIC_STYLE, R.string.comment_classic_style, 2, "ENHANCEMENT_ADVANCED", true)
         add(FeaturePreferences.BLOCK_COMMENT_QUICK_REPLY, R.string.block_comment_quick_reply, 2, "ENHANCEMENT_ADVANCED", true)
+        add(FeaturePreferences.DISABLE_COMMENT_DISLIKE_AUTO_FOLD, R.string.disable_comment_dislike_auto_fold, 2, "ENHANCEMENT_ADVANCED", true)
+        add(FeaturePreferences.DISABLE_COMMENT_REPORT_DEFAULT_BLACKLIST, R.string.disable_comment_report_default_blacklist, 2, "ENHANCEMENT_ADVANCED", true)
         add(FeaturePreferences.BLOCK_LIVE_ROOM_SWITCH, R.string.block_live_room_switch, 2, "ENHANCEMENT_ADVANCED", true)
         add(FeaturePreferences.LIVE_ROOM_ELEMENTS_ENABLED, R.string.live_room_elements_enabled, 2, "ENHANCEMENT_ADVANCED", true)
         add(FeaturePreferences.LIVE_ROOM_DOUBLE_TAP_PAUSE, R.string.live_room_double_tap_pause, 2, "ENHANCEMENT_ADVANCED", true)

@@ -93,6 +93,8 @@ internal object SettingsCatalog {
     const val ID_VIP_AUTO_CLAIM_EXPERIENCE = "vip.auto_claim.experience.enabled"
     const val ID_VIP_AUTO_CLAIM_BCOIN = "vip.auto_claim.bcoin.enabled"
     const val ID_LIVE_PIP_EDGE_HIDE = "live.pip_edge_hide.enabled"
+    const val ID_COMMENT_DISLIKE_AUTO_FOLD_DISABLED = "comments.dislike_auto_fold.disabled"
+    const val ID_COMMENT_REPORT_DEFAULT_UNBLOCK = "comments.report_default_unblock.enabled"
 
     /** 各过滤面的"判定来源 / 自定义类型"目录 id。 */
     fun semanticRouteId(surface: SemanticSurface): String = when (surface) {
@@ -166,7 +168,7 @@ internal object SettingsCatalog {
     val byStorageKey: Map<String, SettingSpec> = specs.associateBy(SettingSpec::storageKey)
 
     init {
-        check(specs.size == 299) { "Expected 299 catalog settings, found ${specs.size}" }
+        check(specs.size == 301) { "Expected 301 catalog settings, found ${specs.size}" }
         check(byId.size == specs.size) { "Duplicate logical setting id" }
         check(byStorageKey.size == specs.size) {
             "Duplicate settings storage key"

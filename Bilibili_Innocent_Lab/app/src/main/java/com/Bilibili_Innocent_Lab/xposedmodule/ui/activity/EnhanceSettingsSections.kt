@@ -470,6 +470,56 @@ internal fun MainActivity.enhanceCommentsCategory(scope: LinearSettingsScope) = 
         textColor = colorResource(R.color.colorTextDark)
         textSize = 12f
     }
+    materialSwitch(key = "EnhanceSettingsSections:commentDislikeNoAutoFold",
+        lparams = params(widthMatchParent = true) {
+            topMargin = 12.dp
+            bottomMargin = 5.dp
+        }
+    ) {
+        bindFavoriteSwitch(this, FeaturePreferences.DISABLE_COMMENT_DISLIKE_AUTO_FOLD, directToggle = true)
+        text = stringResource(R.string.disable_comment_dislike_auto_fold)
+        isAllCaps = false
+        textColor = colorResource(R.color.colorTextGray)
+        textSize = 15f
+        isChecked = disableCommentDislikeAutoFold
+        setOnCheckedChangeListener { button, checked ->
+            applyModeledToggle(FeaturePreferences.DISABLE_COMMENT_DISLIKE_AUTO_FOLD, checked, button)
+        }
+    }
+    textView(key = "EnhanceSettingsSections:commentDislikeNoAutoFoldTip",
+        lparams = params(widthMatchParent = true)
+    ) {
+        alpha = 0.6f
+        setLineSpacing(6f, 1f)
+        text = stringResource(R.string.disable_comment_dislike_auto_fold_tip)
+        textColor = colorResource(R.color.colorTextDark)
+        textSize = 12f
+    }
+    materialSwitch(key = "EnhanceSettingsSections:commentReportDefaultUnblock",
+        lparams = params(widthMatchParent = true) {
+            topMargin = 12.dp
+            bottomMargin = 5.dp
+        }
+    ) {
+        bindFavoriteSwitch(this, FeaturePreferences.DISABLE_COMMENT_REPORT_DEFAULT_BLACKLIST, directToggle = true)
+        text = stringResource(R.string.disable_comment_report_default_blacklist)
+        isAllCaps = false
+        textColor = colorResource(R.color.colorTextGray)
+        textSize = 15f
+        isChecked = disableCommentReportDefaultBlacklist
+        setOnCheckedChangeListener { button, checked ->
+            applyModeledToggle(FeaturePreferences.DISABLE_COMMENT_REPORT_DEFAULT_BLACKLIST, checked, button)
+        }
+    }
+    textView(key = "EnhanceSettingsSections:commentReportDefaultUnblockTip",
+        lparams = params(widthMatchParent = true)
+    ) {
+        alpha = 0.6f
+        setLineSpacing(6f, 1f)
+        text = stringResource(R.string.disable_comment_report_default_blacklist_tip)
+        textColor = colorResource(R.color.colorTextDark)
+        textSize = 12f
+    }
 }
 
 /** 进阶增强 · ENHANCE_LIVE 分类；标题即 marker，必须是本组第一个子控件。 */

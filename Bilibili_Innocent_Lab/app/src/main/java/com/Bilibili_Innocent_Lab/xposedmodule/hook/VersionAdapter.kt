@@ -568,7 +568,7 @@ object VersionAdapter {
         val aiPlaylistDirector: String? = null, val followUpRecommendBodies: Map<String, String> = emptyMap(),
         val detailRelateGameComponent: String? = null, val commentReplyButtonOwners: Map<String, String> = emptyMap(),
         val homeRecommendEarlyLoadListener: String? = null, val legacyStoryDanmakuBind: HookPoint? = null,
-        val playerSpeedTheseus2LongPress: Theseus2LongPressPoint? = null,
+        val playerSpeedTheseus2LongPress: Theseus2LongPressPoint? = null, val commentKmpDislikeHttp: HookPoint? = null,
         val coverage: AdaptCoverage? = null, val domainRuleVersions: Map<String, Int> = emptyMap()
     ) {
         val diagnosticsById: Map<String, AdaptDiagnostic> by lazy(LazyThreadSafetyMode.PUBLICATION) {
@@ -726,7 +726,8 @@ object VersionAdapter {
         guestBrowsingEnabled: Boolean = false, homeRecommendEarlyLoadEnabled: Boolean = false, commentQuickReplyEnabled: Boolean = false,
         pausedAdEnabled: Boolean = false, brandSplashSkipEnabled: Boolean = false, aiDeclaredVideoEnabled: Boolean = false,
         followUpRecommendEnabled: Boolean = false, detailRelateGameEnabled: Boolean = false, storyDanmakuToggleHidden: Boolean = false,
-        playerSpeedLongPressEnabled: Boolean = false, splashAutoNightEnabled: Boolean = false
+        playerSpeedLongPressEnabled: Boolean = false, splashAutoNightEnabled: Boolean = false,
+        commentDislikeFoldEnabled: Boolean = false
     ) = ensureAdapted(
         context, classLoader, resetTimestamp, callback, readStartupCache(context, resetTimestamp),
         kotlinDefaultWordsEnabled, sponsorBlockEnabled, commentClassicStyleEnabled, playerPopupPromotionEnabled,
@@ -737,7 +738,8 @@ object VersionAdapter {
         cloudKeyFreezeEnabled, incognitoPrivacyEnabled, detailSpecialTagEnabled, commentReplyButtonEnabled,
         guestBrowsingEnabled, homeRecommendEarlyLoadEnabled, commentQuickReplyEnabled, pausedAdEnabled,
         brandSplashSkipEnabled, aiDeclaredVideoEnabled, followUpRecommendEnabled, detailRelateGameEnabled,
-        storyDanmakuToggleHidden, playerSpeedLongPressEnabled, splashAutoNightEnabled
+        storyDanmakuToggleHidden, playerSpeedLongPressEnabled, splashAutoNightEnabled,
+        commentDislikeFoldEnabled = commentDislikeFoldEnabled
     )
 
     internal fun ensureAdapted(
@@ -754,7 +756,8 @@ object VersionAdapter {
         pausedAdEnabled: Boolean = false, brandSplashSkipEnabled: Boolean = false, aiDeclaredVideoEnabled: Boolean = false,
         followUpRecommendEnabled: Boolean = false, detailRelateGameEnabled: Boolean = false, storyDanmakuToggleHidden: Boolean = false,
         playerSpeedLongPressEnabled: Boolean = false, splashAutoNightEnabled: Boolean = false,
-        plan: AdaptPlan = AdaptPlan.full(), pluginDemand: PluginAuxiliaryAdaptDemand = PluginAuxiliaryAdaptDemand.EMPTY
+        plan: AdaptPlan = AdaptPlan.full(), pluginDemand: PluginAuxiliaryAdaptDemand = PluginAuxiliaryAdaptDemand.EMPTY,
+        commentDislikeFoldEnabled: Boolean = false
     ) {
         val baseAdaptPlan = plan.including(buildSet {
             if (blockUpdateEnabled) add(PointFamily.BLOCK_UPDATE)
@@ -773,7 +776,8 @@ object VersionAdapter {
             guestBrowsingEnabled, homeRecommendEarlyLoadEnabled, commentQuickReplyEnabled, pausedAdEnabled,
             brandSplashSkipEnabled, aiDeclaredVideoEnabled, followUpRecommendEnabled, detailRelateGameEnabled,
             storyDanmakuToggleHidden, playerSpeedLongPressEnabled, splashAutoNightEnabled,
-            homeTabsRequested = baseAdaptPlan.needs(PointFamily.HOME_TABS)
+            homeTabsRequested = baseAdaptPlan.needs(PointFamily.HOME_TABS),
+            commentDislikeFoldEnabled = commentDislikeFoldEnabled
         )
         val (adaptPlan, featureFlags) = mergePluginAuxiliaryDemand(baseAdaptPlan, baseFeatureFlags, pluginDemand)
         val startup = if (startupCache.resetTimestamp == resetTimestamp.coerceAtLeast(0L)) startupCache else readStartupCache(context, resetTimestamp)

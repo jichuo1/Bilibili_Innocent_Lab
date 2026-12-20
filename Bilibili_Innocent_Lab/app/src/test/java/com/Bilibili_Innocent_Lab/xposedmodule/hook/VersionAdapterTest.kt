@@ -2493,7 +2493,7 @@ class VersionAdapterTest {
     }
 
     private fun dexFeatureRegistryInvariantsAndLocatorFacadesOperateDeterministically() {
-        assertEquals(38, DexFeatureRegistry.adapters.size)
+        assertEquals(39, DexFeatureRegistry.adapters.size)
         val featureIds = DexFeatureRegistry.adapters.map { it.featureId }
         assertEquals(featureIds.size, featureIds.toSet().size)
 

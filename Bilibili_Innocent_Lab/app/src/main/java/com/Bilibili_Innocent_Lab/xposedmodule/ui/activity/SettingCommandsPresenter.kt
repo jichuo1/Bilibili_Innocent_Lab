@@ -139,6 +139,8 @@ internal fun MainActivity.bindSettingsStateMirrors() {
     mirror(HookEntry.PREF_PREDICTIVE_BACK_ENABLED, "write predictive back prefs failed", { predictiveBackEnabled }, { predictiveBackEnabled = it })
     mirror(HookEntry.PREF_LOG_ENABLED, "write log enabled failed", { logEnabled }, { logEnabled = it })
     mirror(FeaturePreferences.REMOVE_COMMENT_REPLY_BUTTON, "write comment reply button prefs failed", { removeCommentReplyButton }, { removeCommentReplyButton = it })
+    mirror(FeaturePreferences.DISABLE_COMMENT_DISLIKE_AUTO_FOLD, "write comment dislike auto fold prefs failed", { disableCommentDislikeAutoFold }, { disableCommentDislikeAutoFold = it })
+    mirror(FeaturePreferences.DISABLE_COMMENT_REPORT_DEFAULT_BLACKLIST, "write comment report default blacklist prefs failed", { disableCommentReportDefaultBlacklist }, { disableCommentReportDefaultBlacklist = it })
     mirror(FeaturePreferences.HOST_WINDOW_BLUR, "write host window blur prefs failed", { hostWindowBlur }, { hostWindowBlur = it })
     mirror(FeaturePreferences.HOST_UI_POWER_SAVING, "write host ui power saving prefs failed", { hostUiPowerSaving }, { hostUiPowerSaving = it })
 }
@@ -455,6 +457,8 @@ internal val modeledToggleKeys = setOf(
     FeaturePreferences.HOST_PREDICTIVE_BACK_ENABLED,
     HookEntry.PREF_LOG_ENABLED,
     FeaturePreferences.REMOVE_COMMENT_REPLY_BUTTON,
+    FeaturePreferences.DISABLE_COMMENT_DISLIKE_AUTO_FOLD,
+    FeaturePreferences.DISABLE_COMMENT_REPORT_DEFAULT_BLACKLIST,
     FeaturePreferences.HOST_BOTTOM_BAR_LIQUID_GLASS,
     FeaturePreferences.HOST_TOP_BAR_LIQUID_GLASS,
     FeaturePreferences.HOST_VIDEO_CARDS,

@@ -33,6 +33,18 @@ internal object CommentCatalogSpecs {
             introducedCatalogVersion = 53
         ),
         boolSpec("comments.quick_reply.blocked", FeaturePreferences.BLOCK_COMMENT_QUICK_REPLY, R.string.block_comment_quick_reply),
+        boolSpec(
+            SettingsCatalog.ID_COMMENT_DISLIKE_AUTO_FOLD_DISABLED,
+            FeaturePreferences.DISABLE_COMMENT_DISLIKE_AUTO_FOLD,
+            R.string.disable_comment_dislike_auto_fold,
+            introducedCatalogVersion = 98
+        ),
+        boolSpec(
+            SettingsCatalog.ID_COMMENT_REPORT_DEFAULT_UNBLOCK,
+            FeaturePreferences.DISABLE_COMMENT_REPORT_DEFAULT_BLACKLIST,
+            R.string.disable_comment_report_default_blacklist,
+            introducedCatalogVersion = 98
+        ),
         boolSpec("comments.section.hidden", FeaturePreferences.HIDE_COMMENT_SECTION, R.string.hide_comment_section),
         boolSpec("comments.reply_topology.enabled", FeaturePreferences.REPLY_TOPOLOGY_ENABLED, R.string.reply_topology_enabled),
         boolSpec(

@@ -48,7 +48,8 @@ internal data class DexFeatureFlags(
     val brandSplashSkipEnabled: Boolean = false, val aiDeclaredVideoEnabled: Boolean = false,
     val followUpRecommendEnabled: Boolean = false, val detailRelateGameEnabled: Boolean = false,
     val storyDanmakuToggleHidden: Boolean = false, val playerSpeedLongPressEnabled: Boolean = false,
-    val splashAutoNightEnabled: Boolean = false, val homeTabsRequested: Boolean = true
+    val splashAutoNightEnabled: Boolean = false, val homeTabsRequested: Boolean = true,
+    val commentDislikeFoldEnabled: Boolean = false
 )
 
 internal data class DexFeatureRefreshContext(val loader: ClassLoader, val hostVersionCode: Int, val flags: DexFeatureFlags)
@@ -538,6 +539,14 @@ internal object DexFeatureRegistry {
         }
     )
 
+    private val commentDislikeHttpAdapter = applicableHook(
+        "comment_kmp_dislike_http", AdaptDomain.COMMENT, CommentDislikeAdapter.DIAGNOSTIC, CommentDislikeAdapter.query,
+        AdaptResult::commentKmpDislikeHttp, AdaptResultDraft::commentKmpDislikeHttp, DexFeatureFlags::commentDislikeFoldEnabled,
+        CommentDislikeAdapter::validHookPoint,
+        CommentDislikeAdapter::applicable, { false }, { l, p -> CommentDislikeAdapter.resolve(l, p) != null },
+        CommentDislikeAdapter::needsQuery, CommentDislikeAdapter::locate
+    )
+
     private val followFeedAdapter = directVerified(
         "follow_feed_style", AdaptDomain.FOLLOW_PAGE, FollowFeedAdapter.DIAGNOSTIC, DexAssistQuery.FOLLOW_FEED_STYLE, FollowFeedAdapter.queries,
         AdaptResult::followFeedStyle, AdaptResultDraft::followFeedStyle, DexFeatureFlags::followFeedStyleEnabled, FollowFeedPoints::toJson,
@@ -850,7 +859,7 @@ internal object DexFeatureRegistry {
         pageBoundariesAdapter, playerPopupPromotionAdapter, commentClassicStyleAdapter, sponsorPlayerAdapter,
         playerSpeedSessionAdapter, playerSpeedCalculatorAdapter, weChatShareAdapter, systemEnvironmentAdapter,
         playerSpeedMenuAdapter, storyQualityAdapter, normalAutoSwitchAdapter, detailSpecialTagAdapter,
-        commentReplyButtonAdapter, followFeedAdapter, brandSplashDecoderAdapter, brandSplashKntrDrawAdapter,
+        commentReplyButtonAdapter, commentDislikeHttpAdapter, followFeedAdapter, brandSplashDecoderAdapter, brandSplashKntrDrawAdapter,
         brandSplashKntrExitAdapter, brandSplashKntrPageAdapter, commentQuickReplyAdapter, pausedCountdownAdapter,
         pausedRequestApiAdapter, homeTabResourceAdapter, cloudKeyFreezeAdapter, privacyIgnetAdapter,
         privacyKNeuronAdapter, guestPlayerCoreAdapter, homeRecommendEarlyLoadAdapter, aiPlaylistDirectorAdapter,

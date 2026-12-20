@@ -118,6 +118,7 @@ internal object DexMeguvizQueries {
             DexAssistQuery.NORMAL_QUALITY_AUTO_SWITCH -> { modifiers(Modifier.STATIC); paramCount(0); returnType = "boolean"; strings(NormalQualityLocator.AUTO_KEY) }
             DexAssistQuery.DETAIL_SPECIAL_TAG_MAPPER -> { modifiers(Modifier.STATIC); params(DetailUnitedPresentationPurifyPolicy.SPECIAL_TAG_CLASS) }
             DexAssistQuery.COMMENT_REPLY_BUTTON_NATIVE -> { within(CommentReplyButtonAdapter.HOLDER_PACKAGE); returnType = "void"; paramCount(5); addInvoke(CommentReplyButtonAdapter.PLANT_SEEDS_VIEW, returnType = "void") { paramCount(2) } }
+            DexAssistQuery.COMMENT_KMP_DISLIKE_HTTP -> { within(CommentDislikeAdapter.KMP_API_PACKAGE); modifiers(Modifier.STATIC); returnType = OBJ; paramCount(3); strings(CommentDislikeAdapter.HATE_URL) }
             DexAssistQuery.PAUSED_AD_REQUEST_API -> { returnType = OBJ; params(*PauseRequestCoverage.API_REQUEST_PARAMETERS.toTypedArray()) }
             DexAssistQuery.BRAND_SPLASH_KNTR_PAGE -> { modifiers(Modifier.STATIC); returnType = "void"; paramCount(6..7); strings(BrandSplashKntrAdapter.PAGE_TRACE_MARK, contains = true) }
             DexAssistQuery.HOME_TAB_RESOURCE -> { owner = HomeTabResourceAdapter.HOME_FRAGMENT_V2; params(LIST); returnType = LIST }

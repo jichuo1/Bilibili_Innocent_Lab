@@ -469,7 +469,11 @@ internal object ReleaseHighlightsCatalog {
         ReleaseHighlight("live-pip-edge-hide", HighlightKind.NEW, R.string.live_pip_edge_hide_tip,
             HighlightDestination(SettingsCatalog.ID_LIVE_PIP_EDGE_HIDE)),
         ReleaseHighlight("player-toolbar-elements", HighlightKind.NEW, R.string.player_toolbar_elements_tip,
-            HighlightDestination(SettingsCatalog.ID_PLAYER_TOOLBAR_ELEMENTS_ENABLED, alsoCovers = setOf(SettingsCatalog.ID_PLAYER_TOOLBAR_ELEMENTS_HIDDEN)))
+            HighlightDestination(SettingsCatalog.ID_PLAYER_TOOLBAR_ELEMENTS_ENABLED, alsoCovers = setOf(SettingsCatalog.ID_PLAYER_TOOLBAR_ELEMENTS_HIDDEN))),
+        ReleaseHighlight("comment-dislike-no-auto-fold", HighlightKind.NEW, R.string.disable_comment_dislike_auto_fold_tip,
+            HighlightDestination(SettingsCatalog.ID_COMMENT_DISLIKE_AUTO_FOLD_DISABLED)),
+        ReleaseHighlight("comment-report-default-unblock", HighlightKind.NEW, R.string.disable_comment_report_default_blacklist_tip,
+            HighlightDestination(SettingsCatalog.ID_COMMENT_REPORT_DEFAULT_UNBLOCK))
     ), automatic = false))
     val currentRevision: Int get() = batches.maxOf { it.revision }
     val destinations get() = batches.sortedByDescending { it.revision }.flatMap { it.entries }
