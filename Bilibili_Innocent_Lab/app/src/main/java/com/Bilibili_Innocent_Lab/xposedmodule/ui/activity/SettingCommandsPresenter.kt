@@ -34,6 +34,7 @@ internal fun MainActivity.bindSettingsStateMirrors() {
     mirror(FeaturePreferences.BLOCK_LIVE_ROOM_SWITCH, "write live room switch prefs failed", { blockLiveRoomSwitch }, { blockLiveRoomSwitch = it })
     mirror(FeaturePreferences.LIVE_ROOM_ELEMENTS_ENABLED, "write live room element filter prefs failed", { liveRoomElementsEnabled }, { liveRoomElementsEnabled = it })
     mirror(FeaturePreferences.LIVE_ROOM_DOUBLE_TAP_PAUSE, "write live room double tap prefs failed", { liveRoomDoubleTapPause }, { liveRoomDoubleTapPause = it })
+    mirror(FeaturePreferences.LIVE_PIP_EDGE_HIDE, "write live pip edge hide prefs failed", { livePipEdgeHide }, { livePipEdgeHide = it })
     mirror(FeaturePreferences.PLAYER_DISABLE_LONG_PRESS, "write player long press prefs failed", { playerDisableLongPress }, { playerDisableLongPress = it })
     mirror(FeaturePreferences.HOME_RECOMMEND_SECTION_PICK_ENABLED, "write home recommend section pick prefs failed", { homeRecommendSectionPickEnabled }, { homeRecommendSectionPickEnabled = it })
     mirror(FeaturePreferences.BLOCK_AI_DECLARED_VIDEOS, "write ai declared videos prefs failed", { blockAiDeclaredVideos }, { blockAiDeclaredVideos = it })
@@ -349,6 +350,7 @@ internal val modeledToggleKeys = setOf(
     FeaturePreferences.BLOCK_LIVE_ROOM_SWITCH,
     FeaturePreferences.LIVE_ROOM_ELEMENTS_ENABLED,
     FeaturePreferences.LIVE_ROOM_DOUBLE_TAP_PAUSE,
+    FeaturePreferences.LIVE_PIP_EDGE_HIDE,
     FeaturePreferences.PLAYER_DISABLE_LONG_PRESS,
     FeaturePreferences.HOME_RECOMMEND_SECTION_PICK_ENABLED,
     FeaturePreferences.BLOCK_AI_DECLARED_VIDEOS,

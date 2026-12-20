@@ -101,6 +101,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FollowUpRecommendFeat
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HookEnvironment
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HookRegistrar
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.LiveHomePromotionFeatureInstaller
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.LivePipEdgeHideFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.LiveRoomWidgetFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.LiveRoomElement
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.LiveRoomElementsFeatureInstaller
@@ -2409,6 +2410,9 @@ class HookEntry : XposedModule() {
                             FeaturePreferences.LIVE_ROOM_DOUBLE_TAP_PAUSE,
                             false
                         )
+                    ),
+                    LivePipEdgeHideFeatureInstaller(
+                        enabled = hookConfig.getBoolean(FeaturePreferences.LIVE_PIP_EDGE_HIDE, false)
                     )
                 )
             )

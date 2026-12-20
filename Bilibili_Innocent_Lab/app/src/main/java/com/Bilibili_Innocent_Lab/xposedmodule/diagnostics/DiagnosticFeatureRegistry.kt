@@ -104,6 +104,8 @@ internal object DiagnosticFeatureRegistry {
             runtimeEvidenceExpected = true, labelRes = R.string.player_landscape_elements_enabled),
         DiagnosticFeatureDescriptor("live_room_elements", DiagnosticFeatureCategory.PLAYER_AND_DETAIL,
             runtimeEvidenceExpected = true, labelRes = R.string.live_room_elements_enabled),
+        DiagnosticFeatureDescriptor("live_pip_edge_hide", DiagnosticFeatureCategory.PLAYER_AND_DETAIL,
+            runtimeEvidenceExpected = true, labelRes = R.string.live_pip_edge_hide_enabled),
         DiagnosticFeatureDescriptor("player_end_page_ad", DiagnosticFeatureCategory.PLAYER_AND_DETAIL,
             runtimeEvidenceExpected = true, labelRes = R.string.hide_player_end_page_recommend_ad),
         DiagnosticFeatureDescriptor("player_end_page_recommend", DiagnosticFeatureCategory.PLAYER_AND_DETAIL,

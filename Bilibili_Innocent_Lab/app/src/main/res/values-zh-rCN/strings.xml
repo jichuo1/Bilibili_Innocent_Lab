@@ -1121,6 +1121,8 @@
     <string name="block_live_room_switch_tip">开启后，上下滑动不再切换直播间，其他手势不变。重启哔哩哔哩后生效。</string>
     <string name="live_room_double_tap_pause">双击暂停而不是点赞</string>
     <string name="live_room_double_tap_pause_tip">开启后，双击直播画面可暂停或继续播放。无法切换播放状态时，双击仍会点赞。重启哔哩哔哩后生效。</string>
+    <string name="live_pip_edge_hide_enabled">允许直播小窗贴边隐藏</string>
+    <string name="live_pip_edge_hide_tip">开启后，将直播悬浮小窗拖至左/右屏幕边缘外或向边缘轻甩即可收起隐藏，保持直播继续播放；点击或向外拖动边缘拉手可展开，沿边缘上下拖动可调整高度。重启哔哩哔哩后生效。</string>
     <string name="show_bv_as_av">视频号显示为 AV 号</string>
     <string name="show_bv_as_av_tip">开启后，视频号显示为 AV 号，不影响正文中 BV 链接的识别。重启哔哩哔哩后生效。</string>
     <string name="diagnostics_host_feature_danmaku">弹幕净化</string>

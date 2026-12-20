@@ -21,8 +21,11 @@ internal object DiagnosticCapabilityCatalog {
      * 客户端是按 "比我已知的版本更新" 做增量的，
      * VERSION 涨了却没有任何条目标在新版本上，增量就是空集（有测试钉住）。
      */
-    const val VERSION = 53
+    const val VERSION = 54
     val definitions = listOf(
+        DiagnosticCapabilityDefinition("live_pip_edge_hide", "live_pip_edge_hide", R.string.live_pip_edge_hide_enabled,
+            setOf(com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.SettingsCatalog.ID_LIVE_PIP_EDGE_HIDE),
+            introducedCatalogVersion = 54),
         DiagnosticCapabilityDefinition("vip_auto_claim_experience", "vip_auto_claim", R.string.vip_auto_claim_experience,
             setOf("vip.auto_claim.experience.enabled"), introducedCatalogVersion = 53),
         DiagnosticCapabilityDefinition("vip_auto_claim_bcoin", "vip_auto_claim", R.string.vip_auto_claim_bcoin,

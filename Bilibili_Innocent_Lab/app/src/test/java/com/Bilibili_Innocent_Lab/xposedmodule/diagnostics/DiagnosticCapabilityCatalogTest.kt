@@ -15,6 +15,20 @@ import org.junit.Test
 import java.io.File
 
 class DiagnosticCapabilityCatalogTest {
+    fun `live pip edge hide is an independent v54 player capability`() {
+        assertTrue(DiagnosticCapabilityCatalog.VERSION >= 54)
+        val added = DiagnosticCapabilityCatalog.definitions.filter { it.introducedCatalogVersion == 54 }
+        assertEquals(setOf("live_pip_edge_hide"), added.map { it.id }.toSet())
+        val leaf = added.single()
+        assertEquals("live_pip_edge_hide", leaf.parentId)
+        assertEquals(setOf(SettingsCatalog.ID_LIVE_PIP_EDGE_HIDE), leaf.settingIds)
+        assertEquals(2, DiagnosticCapabilityCatalog.runtimeSupport(leaf.id))
+        assertFalse(leaf.id in DiagnosticCapabilityCatalog.splitParents)
+        val descriptor = requireNotNull(DiagnosticFeatureRegistry.descriptorOrNull("live_pip_edge_hide"))
+        assertEquals(DiagnosticFeatureCategory.PLAYER_AND_DETAIL, descriptor.category)
+        assertTrue(descriptor.runtimeEvidenceExpected)
+    }
+
     fun `vip auto claim leaves are independent v53 general capabilities under vip_auto_claim`() {
         assertTrue(DiagnosticCapabilityCatalog.VERSION >= 53)
         val added = DiagnosticCapabilityCatalog.definitions.filter { it.introducedCatalogVersion == 53 }

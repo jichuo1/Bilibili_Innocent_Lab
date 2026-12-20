@@ -375,6 +375,9 @@ internal object FeaturePreferences {
     /** 直播间双击由点赞改为暂停/继续播放。 */
     const val LIVE_ROOM_DOUBLE_TAP_PAUSE = "live_room_double_tap_pause"
 
+    /** 直播悬浮小窗贴边隐藏。独立开关，默认关闭；修改后重启宿主生效。 */
+    const val LIVE_PIP_EDGE_HIDE = "live_pip_edge_hide"
+
     /** 视频号显示为 AV 号。 */
     const val SHOW_BV_AS_AV = "show_bv_as_av"
 

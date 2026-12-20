@@ -654,6 +654,7 @@ class MainActivity : SkinnedActivity() {
     internal var liveRoomElementsEnabled = false
     internal var playerLandscapeElementsEnabled = false
     internal var liveRoomDoubleTapPause = false
+    internal var livePipEdgeHide = false
     internal var purifyShareContent = false
     internal var shareMiniProgramDirectLink = false
     internal var weChatShareCompat = false
@@ -4042,6 +4043,7 @@ class MainActivity : SkinnedActivity() {
         liveRoomElementsEnabled = uiSettings.bool(FeaturePreferences.LIVE_ROOM_ELEMENTS_ENABLED)
         playerLandscapeElementsEnabled = uiSettings.bool(FeaturePreferences.PLAYER_LANDSCAPE_ELEMENTS_ENABLED)
         liveRoomDoubleTapPause = uiSettings.bool(FeaturePreferences.LIVE_ROOM_DOUBLE_TAP_PAUSE)
+        livePipEdgeHide = uiSettings.bool(FeaturePreferences.LIVE_PIP_EDGE_HIDE)
         purifyShareContent = uiSettings.bool(FeaturePreferences.PURIFY_SHARE_CONTENT)
         shareMiniProgramDirectLink = uiSettings.bool(FeaturePreferences.SHARE_MINI_PROGRAM_DIRECT_LINK)
         weChatShareCompat = uiSettings.bool(FeaturePreferences.WECHAT_SHARE_COMPAT)

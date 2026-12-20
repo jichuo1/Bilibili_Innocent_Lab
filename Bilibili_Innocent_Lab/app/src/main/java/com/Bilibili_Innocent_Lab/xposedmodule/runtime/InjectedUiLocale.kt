@@ -53,6 +53,7 @@ internal data class InjectedUiMessages(
     val sponsorMarkerEnd: String = "Out ⏭",
     val sponsorMarkerStartDesc: String = "Jump to sponsor start %1\$s",
     val sponsorMarkerEndDesc: String = "Jump to sponsor end %1\$s",
+    val livePipExpandDesc: String = "Expand live mini-window",
     val moduleSettingsTitle: String = "BIL settings",
     val moduleSettingsUnavailable: String = "Could not open BIL settings. Open the settings app manually, then retry.",
     /** 插帧状态提示：`%1$s` 源帧率，`%2$d` 补帧目标帧率。 */
@@ -357,6 +358,7 @@ internal object InjectedUiLocale {
         sponsorMarkerEnd = "终⏭",
         sponsorMarkerStartDesc = "跳至商单起点 %1\$s",
         sponsorMarkerEndDesc = "跳至商单终点 %1\$s",
+        livePipExpandDesc = "展开直播小窗",
         frameStatusActive = "插帧已生效：%1\$s → %2\$d fps",
         frameStatusActiveTarget = "插帧已生效：%1\$d fps",
         frameStatusInactive = "插帧未生效：%1\$s",
@@ -398,6 +400,7 @@ internal object InjectedUiLocale {
         sponsorMarkerEnd = "終⏭",
         sponsorMarkerStartDesc = "跳至商單起點 %1\$s",
         sponsorMarkerEndDesc = "跳至商單終點 %1\$s",
+        livePipExpandDesc = "展開直播小窗",
         frameStatusActive = "插幀已生效：%1\$s → %2\$d fps",
         frameStatusActiveTarget = "插幀已生效：%1\$d fps",
         frameStatusInactive = "插幀未生效：%1\$s",

@@ -556,6 +556,18 @@ internal fun MainActivity.enhanceLiveCategory(scope: LinearSettingsScope) = with
     ) { anchor ->
         showLiveRoomElementsDialog(anchor) { count -> entry.text = "$title\n${liveRoomElementsSummary(count)}" }
     }
+    switchRow(key = "EnhanceSettingsSections:livePipEdgeHide",
+        title = stringResource(R.string.live_pip_edge_hide_enabled),
+        summary = stringResource(R.string.live_pip_edge_hide_tip)
+    ) {
+        isSingleLine = false
+        maxLines = 2
+        bindFavoriteSwitch(this, FeaturePreferences.LIVE_PIP_EDGE_HIDE)
+        isChecked = livePipEdgeHide
+        setOnCheckedChangeListener { button, checked ->
+            applyModeledToggle(FeaturePreferences.LIVE_PIP_EDGE_HIDE, checked, button)
+        }
+    }
 }
 
 /** 进阶增强 · ENHANCE_PLAYBACK 分类；标题即 marker，必须是本组第一个子控件。 */

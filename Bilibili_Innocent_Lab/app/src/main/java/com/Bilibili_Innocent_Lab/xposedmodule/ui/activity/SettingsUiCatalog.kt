@@ -31,6 +31,7 @@ internal object SettingsUiCatalog {
         add(FeaturePreferences.BLOCK_LIVE_ROOM_SWITCH, R.string.block_live_room_switch, 2, "ENHANCEMENT_ADVANCED", true)
         add(FeaturePreferences.LIVE_ROOM_ELEMENTS_ENABLED, R.string.live_room_elements_enabled, 2, "ENHANCEMENT_ADVANCED", true)
         add(FeaturePreferences.LIVE_ROOM_DOUBLE_TAP_PAUSE, R.string.live_room_double_tap_pause, 2, "ENHANCEMENT_ADVANCED", true)
+        add(FeaturePreferences.LIVE_PIP_EDGE_HIDE, R.string.live_pip_edge_hide_enabled, 2, "ENHANCEMENT_ADVANCED", true)
         add(FeaturePreferences.PLAYER_DISABLE_LONG_PRESS, R.string.player_disable_long_press, 2, "ENHANCEMENT_ADVANCED", true)
         add(FeaturePreferences.HOME_RECOMMEND_SECTION_PICK_ENABLED, R.string.home_recommend_section_pick, 2, "ENHANCEMENT_ADVANCED", true)
         add(FeaturePreferences.BLOCK_AI_DECLARED_VIDEOS, R.string.block_ai_declared_videos, 2, "ENHANCEMENT_ADVANCED", true)

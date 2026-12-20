@@ -44,6 +44,15 @@ internal object PlayerCatalogSpecs {
         )
     )
 
+    val livePipEdgeHideSpecs = listOf(
+        boolSpec(
+            SettingsCatalog.ID_LIVE_PIP_EDGE_HIDE,
+            FeaturePreferences.LIVE_PIP_EDGE_HIDE,
+            R.string.live_pip_edge_hide_enabled,
+            introducedCatalogVersion = 98
+        )
+    )
+
     val endPageAdSpecs = listOf(
         boolSpec(
             SettingsCatalog.ID_PLAYER_END_PAGE_RECOMMEND_AD,

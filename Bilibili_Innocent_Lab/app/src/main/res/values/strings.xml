@@ -1121,6 +1121,8 @@
     <string name="block_live_room_switch_tip">The live room no longer switches when you swipe up or down; other gestures are unchanged. Restart Bilibili to apply.</string>
     <string name="live_room_double_tap_pause">Double-tap pauses instead of liking</string>
     <string name="live_room_double_tap_pause_tip">Double-tap the live player to pause or resume playback. If playback cannot be toggled, double-tapping still sends a like. Restart Bilibili to apply.</string>
+    <string name="live_pip_edge_hide_enabled">Allow live mini-window edge hiding</string>
+    <string name="live_pip_edge_hide_tip">Drag the floating live mini-window past the left or right screen edge (or flick it toward the edge) to tuck it away with a handle while keeping playback running. Tap or drag the handle outward to expand, or drag it up and down to reposition along the edge. Restart Bilibili to apply.</string>
     <string name="show_bv_as_av">Show AV numbers instead of BV</string>
     <string name="show_bv_as_av_tip">Bilibili picks between the AV and BV number at one place; this always picks AV. Links written in text still recognise BV numbers. Restart Bilibili to apply.</string>
     <string name="diagnostics_host_feature_danmaku">Danmaku purification</string>

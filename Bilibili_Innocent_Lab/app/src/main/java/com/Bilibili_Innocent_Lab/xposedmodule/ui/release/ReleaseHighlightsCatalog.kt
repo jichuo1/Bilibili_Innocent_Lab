@@ -465,6 +465,9 @@ internal object ReleaseHighlightsCatalog {
             HighlightDestination(SettingsCatalog.ID_VIP_AUTO_CLAIM_EXPERIENCE)),
         ReleaseHighlight("vip-auto-claim-bcoin", HighlightKind.NEW, R.string.vip_auto_claim_bcoin_tip,
             HighlightDestination(SettingsCatalog.ID_VIP_AUTO_CLAIM_BCOIN))
+    ), automatic = false), ReleaseHighlightsBatch(59, listOf(
+        ReleaseHighlight("live-pip-edge-hide", HighlightKind.NEW, R.string.live_pip_edge_hide_tip,
+            HighlightDestination(SettingsCatalog.ID_LIVE_PIP_EDGE_HIDE))
     ), automatic = false))
     val currentRevision: Int get() = batches.maxOf { it.revision }
     val destinations get() = batches.sortedByDescending { it.revision }.flatMap { it.entries }

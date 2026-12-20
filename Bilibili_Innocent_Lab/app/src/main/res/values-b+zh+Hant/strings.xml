@@ -1121,6 +1121,8 @@
     <string name="block_live_room_switch_tip">開啟後，上下滑動不再切換直播間，其他手勢不變。重新啟動嗶哩嗶哩後生效。</string>
     <string name="live_room_double_tap_pause">雙擊暫停而不是按讚</string>
     <string name="live_room_double_tap_pause_tip">開啟後，雙擊直播畫面可暫停或繼續播放。無法切換播放狀態時，雙擊仍會按讚。重新啟動嗶哩嗶哩後生效。</string>
+    <string name="live_pip_edge_hide_enabled">允許直播小窗貼邊隱藏</string>
+    <string name="live_pip_edge_hide_tip">開啟後，將直播懸浮小窗拖至左/右螢幕邊緣外或向邊緣輕甩即可收起隱藏，保持直播繼續播放；點擊或向外拖動邊緣拉手可展開，沿邊緣上下拖動可調整高度。重新啟動嗶哩嗶哩後生效。</string>
     <string name="show_bv_as_av">影片編號顯示為 AV 號</string>
     <string name="show_bv_as_av_tip">開啟後，影片編號顯示為 AV 號，不影響內文中 BV 連結的辨識。重新啟動嗶哩嗶哩後生效。</string>
     <string name="diagnostics_host_feature_danmaku">彈幕淨化</string>
