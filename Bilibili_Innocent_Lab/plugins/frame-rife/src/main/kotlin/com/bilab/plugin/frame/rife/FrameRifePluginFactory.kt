@@ -394,10 +394,10 @@ class FrameRifePluginFactory : PluginFrameRifeFactory {
                 return null
             }
 
-            fixture.prepare(request.sourceWidth, request.sourceHeight, request.outputWidth, request.outputHeight)
             val syncPaths = intArrayOf(AndroidMediaSession.AHB_GPU_SYNC, AndroidMediaSession.AHB_HOST_WAIT)
             val qualified = mutableListOf<FrameGenerationProfile.Qualification>()
             try {
+                fixture.prepare(request.sourceWidth, request.sourceHeight, request.outputWidth, request.outputHeight)
                 val floor = sizes.last()
                 for ((sw, sh) in listOf(floor) + sizes.dropLast(1)) {
                     if (!current(searchEnd)) break

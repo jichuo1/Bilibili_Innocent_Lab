@@ -113,25 +113,38 @@ internal class FrameAhbProbeSurface : AutoCloseable {
     }
 
     override fun close() {
-        surface?.release()
+        try {
+            surface?.release()
+        } catch (_: Throwable) {
+        }
         surface = null
-        queue?.release()
+        try {
+            queue?.release()
+        } catch (_: Throwable) {
+        }
         queue = null
-        if (oes != 0) GLES30.glDeleteTextures(1, intArrayOf(oes), 0)
+        if (oes != 0) {
+            try {
+                GLES30.glDeleteTextures(1, intArrayOf(oes), 0)
+            } catch (_: Throwable) {
+            }
+        }
         oes = 0
         val pbuffer = target
         if (pbuffer != EGL14.EGL_NO_SURFACE) {
             target = EGL14.EGL_NO_SURFACE
-            var restored = false
             try {
-                restored = EGL14.eglMakeCurrent(display, oldDraw, oldRead, context)
-                if (!restored) {
+                if (display != EGL14.EGL_NO_DISPLAY && !EGL14.eglMakeCurrent(display, oldDraw, oldRead, context)) {
                     EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
                 }
             } finally {
-                EGL14.eglDestroySurface(display, pbuffer)
+                if (display != EGL14.EGL_NO_DISPLAY) {
+                    try {
+                        EGL14.eglDestroySurface(display, pbuffer)
+                    } catch (_: Throwable) {
+                    }
+                }
             }
-            check(restored) { "Failed to restore previous EGL surface after AHB probe" }
         }
     }
 }

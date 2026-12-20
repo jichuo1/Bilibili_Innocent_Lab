@@ -237,6 +237,17 @@ class FrameInterpolationPipelineContractTest {
 
         val ahbClose = read("FrameAhbProbeSurface.kt").after("override fun close()")
         assertFalse(ahbClose.contains("check("))
+        val pluginAhbClose = SourceContract.readRepoFile(
+            "plugins/frame-rife/src/main/kotlin/com/bilab/plugin/frame/rife/FrameAhbProbeSurface.kt"
+        ).after("override fun close()")
+        assertFalse(pluginAhbClose.contains("check("))
+        assertTrue(pluginAhbClose.contains("EGL14.EGL_NO_DISPLAY") && pluginAhbClose.contains("finally {"))
+        val pluginOpenAhb = SourceContract.readRepoFile(
+            "plugins/frame-rife/src/main/kotlin/com/bilab/plugin/frame/rife/FrameRifePluginFactory.kt"
+        ).after("override fun openAhbWindow(").before("override fun unreliablePermille(")
+        val tryIdx = pluginOpenAhb.indexOf("try {\n                fixture.prepare(")
+        val finallyIdx = pluginOpenAhb.indexOf("} finally {")
+        assertTrue(tryIdx in 0 until finallyIdx)
         val qcomDisconnect = read("FrameQcomEgl.kt").after("fun disconnect()").before("fun close()")
         assertFalse(qcomDisconnect.contains("check("))
         assertTrue(qcomDisconnect.contains("owner.isValid"))
