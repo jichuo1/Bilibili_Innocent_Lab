@@ -88,6 +88,12 @@ internal object CommentCatalogSpecs {
             introducedCatalogVersion = 76
         ),
         boolSpec(
+            SettingsCatalog.ID_COMMENT_PROMO_FILTER,
+            FeaturePreferences.COMMENT_PROMO_FILTER_ENABLED,
+            R.string.comment_promo_filter,
+            introducedCatalogVersion = 99
+        ),
+        boolSpec(
             SettingsCatalog.ID_COMMENT_FISH_STRONG_MODE,
             FeaturePreferences.COMMENT_FISH_STRONG_MODE,
             R.string.comment_fish_strong_mode,

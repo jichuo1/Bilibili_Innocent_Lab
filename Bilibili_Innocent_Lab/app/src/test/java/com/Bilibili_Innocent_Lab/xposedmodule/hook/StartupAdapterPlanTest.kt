@@ -33,7 +33,8 @@ class StartupAdapterPlanTest {
         assertFalse("PLAYER_QUALITY" in StartupAdapterPlan.excluded(SnapshotHookConfigSource(mapOf(Keys.PLAYER_DEFAULT_QUALITY_QN to 80))))
         assertTrue("PLAYER_QUALITY" in StartupAdapterPlan.excluded(SnapshotHookConfigSource(mapOf(Keys.PLAYER_DEFAULT_QUALITY_QN to 999))))
         for (key in listOf(Keys.COMMENT_KEYWORD_FILTER_ENABLED, Keys.COMMENT_MIN_LEVEL_FILTER_ENABLED,
-            Keys.COMMENT_USER_FILTER_ENABLED, Keys.REMOVE_AT_ONLY_COMMENTS, Keys.COMMENT_SEMANTIC_FILTER_ENABLED)) {
+            Keys.COMMENT_USER_FILTER_ENABLED, Keys.REMOVE_AT_ONLY_COMMENTS, Keys.COMMENT_SEMANTIC_FILTER_ENABLED,
+            Keys.COMMENT_FISH_FILTER_ENABLED, Keys.COMMENT_PROMO_FILTER_ENABLED)) {
             assertFalse("Filter consumer lost: $key", "COMMENT_FILTER" in
                 StartupAdapterPlan.excluded(SnapshotHookConfigSource(mapOf(key to true))))
         }

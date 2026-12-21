@@ -35,13 +35,13 @@ class SettingsCatalogTest {
 
     @Test
     fun `current catalog satisfies global schema security and normalization invariants`() {
-        assertEquals(98, SettingsCatalog.CATALOG_VERSION)
-        assertEquals(301, SettingsCatalog.specs.size)
-        assertEquals(301, SettingsCatalog.specs.map { it.id }.distinct().size)
-        assertEquals(301, SettingsCatalog.specs.map { it.storageKey }.distinct().size)
-        assertEquals(295, SettingsCatalog.specs.count { it.restorePolicy == RestorePolicy.AUTOMATIC })
+        assertEquals(99, SettingsCatalog.CATALOG_VERSION)
+        assertEquals(302, SettingsCatalog.specs.size)
+        assertEquals(302, SettingsCatalog.specs.map { it.id }.distinct().size)
+        assertEquals(302, SettingsCatalog.specs.map { it.storageKey }.distinct().size)
+        assertEquals(296, SettingsCatalog.specs.count { it.restorePolicy == RestorePolicy.AUTOMATIC })
         assertEquals(6, SettingsCatalog.specs.count { it.restorePolicy == RestorePolicy.MANUAL })
-        assertEquals(188, SettingsCatalog.specs.count { it.type == SettingValueType.BOOLEAN })
+        assertEquals(189, SettingsCatalog.specs.count { it.type == SettingValueType.BOOLEAN })
         assertEquals(25, SettingsCatalog.specs.count { it.type == SettingValueType.INTEGER })
         assertEquals(88, SettingsCatalog.specs.count { it.type == SettingValueType.STRING })
         assertTrue(SettingsCatalog.specs.all { it.accepts(it.defaultValue) })
@@ -221,5 +221,12 @@ class SettingsCatalogTest {
         assertEquals(FeaturePreferences.DISABLE_COMMENT_REPORT_DEFAULT_BLACKLIST, reportUnblock.storageKey)
         assertEquals(SettingValue.Bool(false), reportUnblock.defaultValue)
         assertTrue(ImportEffect.RESTART_BILIBILI in reportUnblock.effects)
+
+        val added99 = SettingsCatalog.specs.filter { it.introducedCatalogVersion == 99 }.associateBy { it.id }
+        assertEquals(setOf(SettingsCatalog.ID_COMMENT_PROMO_FILTER), added99.keys)
+        val promoFilter = added99.getValue(SettingsCatalog.ID_COMMENT_PROMO_FILTER)
+        assertEquals(FeaturePreferences.COMMENT_PROMO_FILTER_ENABLED, promoFilter.storageKey)
+        assertEquals(SettingValue.Bool(false), promoFilter.defaultValue)
+        assertTrue(ImportEffect.RESTART_BILIBILI in promoFilter.effects)
     }
 }

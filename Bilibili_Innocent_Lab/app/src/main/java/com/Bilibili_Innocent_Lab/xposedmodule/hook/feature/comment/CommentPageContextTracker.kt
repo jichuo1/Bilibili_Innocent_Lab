@@ -235,6 +235,16 @@ internal class CommentPageContextTracker {
         internal fun supportsPageCohortFusion(mode: OjinjinEngineMode): Boolean =
             mode.id == OjinjinEngineMode.CUSTOM_LOCAL.id || isCacV25PlusId(mode.id)
 
+        /** 推广/商单识别仅在包含双任务 promo 头的 MeguvizCAC v2.5+ / v3.x+（或对应的本地自定义包）上生效。 */
+        internal fun supportsPromoDetection(mode: OjinjinEngineMode): Boolean =
+            supportsPageCohortFusion(mode)
+
+        internal fun supportsPromoForRecord(record: InstalledCommentModelRecord): Boolean =
+            isCacV25PlusId(record.formatHint) || isCacV25PlusId(record.id)
+
+        internal fun supportsPromoForSpec(spec: OfficialCommentModelSpec): Boolean =
+            spec.family == OfficialCommentModelFamily.MEGUVIZ_CAC_V25 || isCacV25PlusId(spec.id)
+
         internal fun hasPageMeta(item: PluginCommentPageItem): Boolean =
             item.postedEpochSec != null ||
                 item.isTop != null ||

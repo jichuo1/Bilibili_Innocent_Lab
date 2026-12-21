@@ -930,11 +930,12 @@ internal class CommentClassifierRuntimeCoordinator(
         mode: OjinjinEngineMode,
         hostCodeCache: File?,
         awaitActiveModel: Boolean = false,
+        usePageContext: Boolean = true,
         log: (String, String) -> Unit = { _, _ -> }
     ) {
         if (mode == OjinjinEngineMode.RULES_ONLY || hostCodeCache == null || items.isEmpty()) return
         val provider = providerLookup() ?: return
-        val fusionCapable = provider.supportsPageContext(mode)
+        val fusionCapable = usePageContext && provider.supportsPageContext(mode)
         val prepared = pageContext.prepareInputs(items, computeDigests = fusionCapable)
         if (prepared.isEmpty()) return
 
@@ -1099,6 +1100,7 @@ internal class CommentClassifierRuntimeCoordinator(
             deactivate(work)
             return
         }
+        val promoProbs = runCatching { batch.promoProbs }.getOrNull()?.takeIf { it.size == work.items.size }
         lastLoggedFailureKey = null
         val weightsByTier = batch.usedTiers.toSet().associateWith(provider::fusionWeights)
         val entries = ArrayList<Triple<ScoreCacheKey, CachedEntry, Boolean>>(work.items.size)
@@ -1106,9 +1108,10 @@ internal class CommentClassifierRuntimeCoordinator(
             val logit = batch.logits[index]
             val probability = calibrated?.get(index)
             if (!logit.isFinite() || probability?.isFinite() == false) continue
+            val promoProbability = promoProbs?.get(index)?.takeIf { it.isFinite() }
             val tier = batch.usedTiers[index]
             val item = work.items[index]
-            val score = OjinjinNeuralScore(logit, tier, probability)
+            val score = OjinjinNeuralScore(logit, tier, probability, promoProbability)
             val key = ScoreCacheKey(item.videoId, item.text)
             val entry = CachedEntry(
                 prediction = CachedPrediction(score, weightsByTier[tier]),
@@ -1148,11 +1151,26 @@ internal class CommentClassifierRuntimeCoordinator(
                 if (prev == null) {
                     batchWinners[key] = entry to isTarget
                 } else {
-                    val prevProb = prev.first.prediction.score.calibratedProb ?: prev.first.prediction.score.logit
-                    val curProb = entry.prediction.score.calibratedProb ?: entry.prediction.score.logit
-                    if (curProb >= prevProb || (isTarget && !prev.second)) {
-                        batchWinners[key] = entry to (isTarget || prev.second)
+                    val prevScore = prev.first.prediction.score
+                    val curScore = entry.prediction.score
+                    val prevProb = prevScore.calibratedProb ?: prevScore.logit
+                    val curProb = curScore.calibratedProb ?: curScore.logit
+                    val bestPromo = when {
+                        prevScore.promoProb == null -> curScore.promoProb
+                        curScore.promoProb == null -> prevScore.promoProb
+                        else -> maxOf(prevScore.promoProb, curScore.promoProb)
                     }
+                    val chosen = if (curProb >= prevProb || (isTarget && !prev.second)) entry else prev.first
+                    val merged = if (chosen.prediction.score.promoProb == bestPromo) {
+                        chosen
+                    } else {
+                        chosen.copy(
+                            prediction = chosen.prediction.copy(
+                                score = chosen.prediction.score.copy(promoProb = bestPromo)
+                            )
+                        )
+                    }
+                    batchWinners[key] = merged to (isTarget || prev.second)
                 }
             }
             for ((key, winner) in batchWinners) {

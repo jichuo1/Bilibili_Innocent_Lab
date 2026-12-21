@@ -547,7 +547,19 @@ private class AdaptPlanReaderCases {
                 removeAtOnlyComments = c.flag(P.REMOVE_AT_ONLY_COMMENTS),
                 userFilterEnabled = c.flag(P.COMMENT_USER_FILTER_ENABLED),
                 rawUserRules = c.text(P.COMMENT_USER_FILTER_RULES),
-                points = null
+                points = null,
+                fishFilter = com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FishScorePolicy.Config(
+                    enabled = c.flag(P.COMMENT_FISH_FILTER_ENABLED),
+                    sensitivityId = c.text(P.COMMENT_FISH_SENSITIVITY),
+                    rawNicknameWords = c.text(P.COMMENT_FISH_NICKNAME_WORDS),
+                    rawTextWords = c.text(P.COMMENT_FISH_TEXT_WORDS),
+                    rawWhitelist = c.text(P.COMMENT_FISH_WHITELIST),
+                    protectHighLevel = c.getBoolean(P.COMMENT_FISH_PROTECT_HIGH_LEVEL, true),
+                    strongMode = c.flag(P.COMMENT_FISH_STRONG_MODE),
+                    engineModeId = c.text(P.COMMENT_FISH_ENGINE_MODE),
+                    builtInRuleId = c.text(P.COMMENT_FISH_BUILT_IN_RULE),
+                    promoEnabled = c.flag(P.COMMENT_PROMO_FILTER_ENABLED)
+                )
             )
         },
         "CommentTopologyFeatureInstaller" to { c -> CommentTopologyFeatureInstaller(c.flag(P.REPLY_TOPOLOGY_ENABLED), null, null, null) },

@@ -226,4 +226,77 @@ class OjinjinFusionScorerTest {
             OjinjinFusionScorer.defaultWeightsForTier("ojinjinnet_v1_4_0_pro")
         )
     }
+
+    @Test
+    fun `meguvizcac promo head scores calibrated promo probabilities, ignores lv5 guard, and enforces cac-only gating`() {
+        val cacV320 = "meguvizcac_v3_2_0_aegisprism_zenith_crown_bootable_v12"
+        val cacV250 = "meguvizcac_v2_5_0_apexprism_zenith_bootable_v12"
+
+        // Only MeguvizCAC v2.5+ / v3.x / custom_local allow promo activation; rules and older/OjinjinNet modes stay inert.
+        for (unsupported in listOf("rules", "cascade", "nano", "lite", "pro", "ojinjinnet_v1_4_0_pro", "cac_v02", "cac_v03_2x4_e192", "cac_v03_1x5_e128")) {
+            val cfg = FishScorePolicy.Config(enabled = false, promoEnabled = true, engineModeId = unsupported)
+            assertFalse("mode $unsupported must not activate promo", cfg.promoEffective)
+            assertFalse("mode $unsupported must not become active in promo-only", cfg.active)
+            assertEquals(null, cfg.plan())
+        }
+        for (supported in listOf(cacV250, cacV320, "custom_local")) {
+            val cfg = FishScorePolicy.Config(enabled = false, promoEnabled = true, engineModeId = supported)
+            assertTrue("mode $supported should activate promo", cfg.promoEffective)
+            assertTrue(cfg.active)
+            val plan = requireNotNull(cfg.plan())
+            assertFalse(plan.aiEnabled)
+            assertTrue(plan.promoEnabled)
+        }
+
+        // Threshold mapping aligned with lut_promo_full: strict=0.400(45), standard=0.500(60), loose=0.750(75).
+        assertTrue(FishScorePolicy.promoScore(0.05f) < 45)
+        assertTrue(FishScorePolicy.promoScore(0.162f) < 45)
+        assertEquals(45, FishScorePolicy.promoScore(0.400f))
+        assertEquals(60, FishScorePolicy.promoScore(0.500f))
+        assertEquals(75, FishScorePolicy.promoScore(0.750f))
+        assertEquals(99, FishScorePolicy.promoScore(0.99999f))
+        assertEquals(0, FishScorePolicy.promoScore(Float.NaN))
+        assertEquals(0, FishScorePolicy.promoScore(Float.POSITIVE_INFINITY))
+
+        val strictPromoOnly = requireNotNull(FishScorePolicy.Config(enabled = false, promoEnabled = true, sensitivityId = "strict", engineModeId = cacV320).plan())
+        val standardPromoOnly = requireNotNull(FishScorePolicy.Config(enabled = false, promoEnabled = true, sensitivityId = "standard", engineModeId = cacV320).plan())
+        val loosePromoOnly = requireNotNull(FishScorePolicy.Config(enabled = false, promoEnabled = true, sensitivityId = "loose", engineModeId = cacV320).plan())
+
+        // Golden hard commercial comment (prob_ai=0.00024, prob_promo=0.99999) from an Lv6 UP host:
+        // must be blocked even with protectHighLevel=true, unless author is in whitelist.
+        val hardPromo = OjinjinNeuralScore(logit = -4.0f, tier = cacV320, calibratedProb = 0.00024f, promoProb = 0.99999f)
+        assertTrue(FishScorePolicy.shouldRemove(strictPromoOnly, "大UP主", 999L, 6, "亲测好用！券后只要29.9元", neural = hardPromo))
+        assertTrue(FishScorePolicy.shouldRemove(standardPromoOnly, "大UP主", 999L, 6, "亲测好用！券后只要29.9元", neural = hardPromo))
+        assertTrue(FishScorePolicy.shouldRemove(loosePromoOnly, "大UP主", 999L, 6, "亲测好用！券后只要29.9元", neural = hardPromo))
+
+        val whitelistedPromo = requireNotNull(
+            FishScorePolicy.Config(enabled = false, promoEnabled = true, rawWhitelist = "999", engineModeId = cacV320).plan()
+        )
+        assertFalse(FishScorePolicy.shouldRemove(whitelistedPromo, "大UP主", 999L, 6, "亲测好用！券后只要29.9元", neural = hardPromo))
+
+        // Borderline promo (0.45): blocked in STRICT, kept in STANDARD/LOOSE.
+        val borderlineStrict = OjinjinNeuralScore(logit = -2.0f, tier = cacV320, calibratedProb = 0.02f, promoProb = 0.45f)
+        assertTrue(FishScorePolicy.shouldRemove(strictPromoOnly, "路人", 11L, 6, "这个牌子性价比挺高", neural = borderlineStrict))
+        assertFalse(FishScorePolicy.shouldRemove(standardPromoOnly, "路人", 11L, 6, "这个牌子性价比挺高", neural = borderlineStrict))
+
+        // Standard promo (0.60): blocked in STRICT/STANDARD, kept in LOOSE.
+        val standardPromo = OjinjinNeuralScore(logit = -2.0f, tier = cacV320, calibratedProb = 0.02f, promoProb = 0.60f)
+        assertTrue(FishScorePolicy.shouldRemove(standardPromoOnly, "路人", 12L, 5, "评论区置顶有同款链接", neural = standardPromo))
+        assertFalse(FishScorePolicy.shouldRemove(loosePromoOnly, "路人", 12L, 5, "评论区置顶有同款链接", neural = standardPromo))
+
+        // Promo-only mode must NEVER block pure AI comments or built-in rule triggers, and fails open when promoProb is null.
+        val pureAi = OjinjinNeuralScore(logit = 6.2f, tier = cacV320, calibratedProb = 0.9999f, promoProb = 0.01f)
+        assertFalse(FishScorePolicy.shouldRemove(strictPromoOnly, "小蓝的大肥鱼", 13L, 2, "本鲸来汇报，太精彩了", neural = pureAi))
+        val legacyNoPromoHead = OjinjinNeuralScore(logit = 6.2f, tier = cacV320, calibratedProb = 0.9999f, promoProb = null)
+        assertFalse(FishScorePolicy.shouldRemove(strictPromoOnly, "小蓝的大肥鱼", 13L, 2, "本鲸来汇报", neural = legacyNoPromoHead))
+
+        // Dual mode (AI + Promo) blocks both Lv2 AI spam and Lv6 promo while preserving ordinary comments.
+        val dualPlan = requireNotNull(FishScorePolicy.Config(enabled = true, promoEnabled = true, engineModeId = cacV320).plan())
+        assertTrue(dualPlan.describe().startsWith("fish+promo>="))
+        assertTrue(FishScorePolicy.shouldRemove(dualPlan, "路人", 14L, 2, "AI夸夸", neural = pureAi))
+        assertFalse(FishScorePolicy.shouldRemove(dualPlan, "大UP主", 15L, 6, "AI夸夸", neural = pureAi))
+        assertTrue(FishScorePolicy.shouldRemove(dualPlan, "大UP主", 15L, 6, "券后29.9置顶蓝链", neural = hardPromo))
+        val normalHuman = OjinjinNeuralScore(logit = -3.0f, tier = cacV320, calibratedProb = 0.02f, promoProb = 0.05f)
+        assertFalse(FishScorePolicy.shouldRemove(dualPlan, "路人", 16L, 2, "讲得真好", neural = normalHuman))
+    }
 }

@@ -24,9 +24,11 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FishScorePolicy
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.OjinjinEngineMode
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CommentClassifierModelCatalog
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CommentModelProfile
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CommentPageContextTracker
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.InstalledCommentModelRecord
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.OFFICIAL_COMMENT_CLASSIFIER_PLUGIN_ID
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.OfficialCommentModelSpec
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostReceiptClient
 import java.util.Locale
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.MediaPluginStatusSnapshot
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.MediaPluginUiState
@@ -76,11 +78,43 @@ internal fun MainActivity.commentFishFilterSettingsRows(performer: LinearSetting
             textColor = colorResource(R.color.colorTextDark)
             textSize = 12f
         }
+        materialSwitch(key = "CommentFishFilterPresenter:promo-enabled",
+            lparams = params(widthMatchParent = true) {
+                topMargin = 12.dp
+                bottomMargin = 5.dp
+            }
+        ) {
+            bindFavoriteSwitch(this, FeaturePreferences.COMMENT_PROMO_FILTER_ENABLED, directToggle = true)
+            text = stringResource(R.string.comment_promo_filter)
+            isAllCaps = false
+            textColor = colorResource(R.color.colorTextGray)
+            textSize = 15f
+            isChecked = commentPromoFilterEnabled
+            setOnCheckedChangeListener { button, checked ->
+                applyModeledToggle(FeaturePreferences.COMMENT_PROMO_FILTER_ENABLED, checked, button)
+            }
+        }
+        textView(key = "CommentFishFilterPresenter:promo-tip", lparams = params(widthMatchParent = true)) {
+            alpha = 0.6f
+            setLineSpacing(6f, 1f)
+            text = stringResource(R.string.comment_promo_filter_tip)
+            textColor = colorResource(R.color.colorTextDark)
+            textSize = 12f
+            commentPromoTipView = this
+            addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(view: View) {
+                    refreshCommentPromoTip(view as NativeTextView)
+                }
+
+                override fun onViewDetachedFromWindow(view: View) = Unit
+            })
+        }
         textViewAction(
             key = "CommentFishFilterPresenter:detection-method",
             lparams = params(widthMatchParent = true),
             init = {
                 id = R.id.comment_fish_method_entry
+                commentFishMethodEntryView = this
                 bindSettingDestination(this, FeaturePreferences.COMMENT_FISH_ENGINE_MODE)
                 bindSettingDestination(this, FeaturePreferences.COMMENT_FISH_BUILT_IN_RULE)
                 textColor = colorResource(R.color.colorTextGray)
@@ -290,6 +324,7 @@ internal fun MainActivity.refreshFishMethodEntry(row: NativeTextView? = null) {
     if (mode == OjinjinEngineMode.RULES_ONLY) {
         row?.text = summary(commentFishBuiltInRuleLabel(rule))
         if (settingDependencies.updateUnavailableFishMode(null)) refreshSettingAvailability()
+        refreshCommentPromoTip()
         return
     }
     if (row != null && !row.isAttachedToWindow) {
@@ -303,17 +338,283 @@ internal fun MainActivity.refreshFishMethodEntry(row: NativeTextView? = null) {
             if (isDestroyed || commentFishEngineMode != mode.id || commentFishBuiltInRule != rule.id) return@runOnUiThread
             val plan = inventory.resolve(mode.id)
             if (settingDependencies.updateUnavailableFishMode(if (plan.isReady) null else mode.id)) refreshSettingAvailability()
-            if (row == null || !row.isAttachedToWindow) return@runOnUiThread
-            val label = when {
-                !plan.isReady -> commentFishBuiltInRuleLabel(rule)
-                mode == OjinjinEngineMode.CASCADE -> getString(R.string.comment_fish_engine_mode_cascade)
-                else -> plan.modelMappings.values.singleOrNull()?.let(inventory.records::get)?.displayName
-                    ?: mode.id
+            if (row != null && row.isAttachedToWindow) {
+                val label = when {
+                    !plan.isReady -> commentFishBuiltInRuleLabel(rule)
+                    mode == OjinjinEngineMode.CASCADE -> getString(R.string.comment_fish_engine_mode_cascade)
+                    else -> plan.modelMappings.values.singleOrNull()?.let(inventory.records::get)?.displayName
+                        ?: mode.id
+                }
+                row.text = if (plan.isReady) summary(label) else
+                    title + "\n" + getString(R.string.comment_fish_method_summary_fallback, label)
             }
-            row.text = if (plan.isReady) summary(label) else
-                title + "\n" + getString(R.string.comment_fish_method_summary_fallback, label)
+            refreshCommentPromoTip()
         }
     }
+}
+
+internal fun MainActivity.inspectCommentPromoReadinessAsync(
+    onResult: (CommentPromoReadiness) -> Unit
+) {
+    val appContext = applicationContext
+    val store = CommentClassifierModelStore.fromContext(appContext)
+    fishMethodUiExecutor.submit {
+        val inventory = runCatching { readFishModelInventory(store) }
+            .getOrElse { FishModelInventory(emptyMap(), emptyList()) }
+        val pluginSnapshot = runCatching {
+            MediaPluginUiStatus.inspect(appContext, OFFICIAL_COMMENT_CLASSIFIER_PLUGIN_ID)
+        }.getOrNull()
+        runOnUiThread {
+            if (isDestroyed) return@runOnUiThread
+            onResult(
+                CommentPromoReadinessEvaluator.evaluate(
+                    selectedEngineModeId = commentFishEngineMode,
+                    records = inventory.records,
+                    catalog = inventory.catalog,
+                    pluginSnapshot = pluginSnapshot
+                )
+            )
+        }
+    }
+}
+
+internal fun MainActivity.refreshCommentPromoTip(targetView: NativeTextView? = commentPromoTipView) {
+    val tipView = targetView ?: commentPromoTipView ?: return
+    if (isDestroyed || !tipView.isAttachedToWindow) return
+    val gen = ++commentPromoRefreshGen
+    val appContext = applicationContext
+    val store = CommentClassifierModelStore.fromContext(appContext)
+    fishMethodUiExecutor.submit {
+        val inventory = runCatching { readFishModelInventory(store) }
+            .getOrElse { FishModelInventory(emptyMap(), emptyList()) }
+        val localSnapshot = runCatching {
+            MediaPluginUiStatus.inspect(appContext, OFFICIAL_COMMENT_CLASSIFIER_PLUGIN_ID)
+        }.getOrNull()
+        runOnUiThread {
+            if (isDestroyed || gen != commentPromoRefreshGen || !tipView.isAttachedToWindow) return@runOnUiThread
+            val localReadiness = CommentPromoReadinessEvaluator.evaluate(
+                selectedEngineModeId = commentFishEngineMode,
+                records = inventory.records,
+                catalog = inventory.catalog,
+                pluginSnapshot = localSnapshot
+            )
+            renderCommentPromoTip(tipView, localReadiness)
+            if (!localReadiness.pluginUsable) return@runOnUiThread
+            HostReceiptClient.queryPluginDiagnostics(appContext, allowWake = false) { diagnosticsSnapshot ->
+                if (diagnosticsSnapshot == null || isDestroyed || gen != commentPromoRefreshGen) return@queryPluginDiagnostics
+                fishMethodUiExecutor.submit {
+                    val runtimeSnapshot = runCatching {
+                        MediaPluginUiStatus.inspect(
+                            context = appContext,
+                            pluginId = OFFICIAL_COMMENT_CLASSIFIER_PLUGIN_ID,
+                            diagnosticsSnapshot = diagnosticsSnapshot
+                        )
+                    }.getOrNull() ?: return@submit
+                    runOnUiThread {
+                        if (isDestroyed || gen != commentPromoRefreshGen || !tipView.isAttachedToWindow) return@runOnUiThread
+                        val runtimeReadiness = CommentPromoReadinessEvaluator.evaluate(
+                            selectedEngineModeId = commentFishEngineMode,
+                            records = inventory.records,
+                            catalog = inventory.catalog,
+                            pluginSnapshot = runtimeSnapshot
+                        )
+                        renderCommentPromoTip(tipView, runtimeReadiness)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun MainActivity.commentPromoModelLabel(readiness: CommentPromoReadiness): String {
+    val name = readiness.selectedModelName?.takeIf(String::isNotBlank)
+    if (name != null) return name
+    return if (OjinjinEngineMode.fromId(commentFishEngineMode) == OjinjinEngineMode.CASCADE) {
+        getString(R.string.comment_fish_engine_mode_cascade)
+    } else {
+        commentFishEngineMode
+    }
+}
+
+private fun MainActivity.formatCommentPromoIssueReason(readiness: CommentPromoReadiness): String =
+    when (readiness.status) {
+        CommentPromoReadinessStatus.READY ->
+            getString(R.string.comment_promo_filter_tip_ready, commentPromoModelLabel(readiness))
+        CommentPromoReadinessStatus.READY_RESTART_REQUIRED ->
+            getString(R.string.comment_promo_filter_tip_restart_required, commentPromoModelLabel(readiness))
+        CommentPromoReadinessStatus.RULES_ONLY_UNSUPPORTED ->
+            getString(R.string.comment_promo_filter_tip_rules_unsupported)
+        CommentPromoReadinessStatus.MODEL_UNSUPPORTED ->
+            getString(R.string.comment_promo_filter_tip_model_unsupported, commentPromoModelLabel(readiness))
+        CommentPromoReadinessStatus.MODEL_MISSING ->
+            getString(R.string.comment_promo_filter_tip_model_missing, commentPromoModelLabel(readiness))
+        CommentPromoReadinessStatus.PLUGIN_UNAVAILABLE -> {
+            val detail = readiness.pluginSnapshot?.let(::formatFishPluginStatus)
+                ?: getString(R.string.comment_fish_method_runtime_missing)
+            getString(R.string.comment_promo_filter_tip_plugin_needed, detail)
+        }
+    }
+
+private fun MainActivity.renderCommentPromoTip(tipView: NativeTextView, readiness: CommentPromoReadiness) {
+    if (!commentPromoFilterEnabled) {
+        tipView.text = if (readiness.isEffective) {
+            getString(R.string.comment_promo_filter_tip_off_cac_ready, commentPromoModelLabel(readiness))
+        } else {
+            getString(R.string.comment_promo_filter_tip)
+        }
+        tipView.textColor = getColor(R.color.colorTextDark)
+        tipView.alpha = 0.6f
+        return
+    }
+    tipView.text = formatCommentPromoIssueReason(readiness)
+    if (readiness.isEffective) {
+        tipView.textColor = getColor(R.color.colorTextDark)
+        tipView.alpha = 0.72f
+    } else {
+        tipView.textColor = monetColors.primary
+        tipView.alpha = 0.92f
+    }
+}
+
+internal fun MainActivity.showCommentPromoModelGuideDialog(
+    anchor: View? = null,
+    initialReadiness: CommentPromoReadiness,
+    onCommitEnable: () -> Unit
+) {
+    val density = resources.displayMetrics.density
+    fun dp(value: Int) = (value * density).toInt()
+    val dialog = Dialog(this).also { installDialogElasticInteraction(it) }
+    val container = createModalContainer()
+    var guideDismissed = false
+    var currentReadiness = initialReadiness
+
+    container.addView(NativeTextView(this).apply {
+        text = getString(R.string.comment_promo_guide_title)
+        textColor = getColor(R.color.colorTextDark)
+        textSize = 19f
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        ViewCompat.setAccessibilityHeading(this, true)
+    })
+
+    val messageView = createModalTip("").apply {
+        textColor = getColor(R.color.colorTextDark)
+        textSize = 14f
+        setLineSpacing(5 * density, 1f)
+    }
+    container.addView(
+        MaxHeightScrollView(this, modalScrollMaxHeight(300, 0.45f)).apply {
+            addView(messageView, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        },
+        NativeLinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply {
+            topMargin = dp(12)
+            bottomMargin = dp(14)
+        }
+    )
+
+    val actionsBox = NativeLinearLayout(this).apply {
+        orientation = NativeLinearLayout.VERTICAL
+        clipChildren = false
+        clipToPadding = false
+    }
+    container.addView(
+        actionsBox,
+        NativeLinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+    )
+
+    lateinit var renderGuideState: (CommentPromoReadiness) -> Unit
+    fun recheckAndRefreshGuide() {
+        refreshFishMethodEntry(commentFishMethodEntryView)
+        inspectCommentPromoReadinessAsync { next ->
+            if (guideDismissed || isFinishing || isDestroyed || !dialog.isShowing) return@inspectCommentPromoReadinessAsync
+            if (next.isEffective) {
+                guideDismissed = true
+                dismissWithAnimation(dialog, container) { onCommitEnable() }
+            } else {
+                renderGuideState(next)
+            }
+        }
+    }
+
+    renderGuideState = { readiness ->
+        currentReadiness = readiness
+        messageView.text = getString(
+            R.string.comment_promo_guide_message,
+            formatCommentPromoIssueReason(readiness)
+        )
+        actionsBox.removeAllViews()
+        lateinit var primaryButton: View
+        if (readiness.canPickInstalledCac) {
+            primaryButton = createTermsActionButton(
+                getString(R.string.comment_promo_guide_choose_cac),
+                filled = true
+            ) {
+                if (guideDismissed || !dialog.isShowing) return@createTermsActionButton
+                val cover = modalSurfaceBounds(dialog, container)
+                showCommentFishDetectionMethodDialog(
+                    anchor = primaryButton,
+                    coverBounds = cover
+                ) {
+                    recheckAndRefreshGuide()
+                }
+            }
+        } else {
+            primaryButton = createTermsActionButton(
+                getString(R.string.comment_promo_guide_manage_models),
+                filled = true
+            ) {
+                if (guideDismissed || !dialog.isShowing) return@createTermsActionButton
+                val cover = modalSurfaceBounds(dialog, container)
+                showCommentClassifierModelsDialog(
+                    anchor = primaryButton,
+                    coverBounds = cover
+                ) {
+                    recheckAndRefreshGuide()
+                }
+            }
+        }
+        actionsBox.addView(
+            primaryButton,
+            NativeLinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        )
+        val enableAnywayButton = createTermsActionButton(
+            getString(R.string.comment_promo_guide_enable_anyway),
+            filled = false
+        ) {
+            if (guideDismissed) return@createTermsActionButton
+            guideDismissed = true
+            dismissWithAnimation(dialog, container) { onCommitEnable() }
+        }
+        actionsBox.addView(
+            enableAnywayButton,
+            NativeLinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = dp(8) }
+        )
+        val cancelButton = createTermsActionButton(getString(R.string.dialog_cancel), filled = false) {
+            if (guideDismissed) return@createTermsActionButton
+            guideDismissed = true
+            dismissWithAnimation(dialog, container) {}
+        }
+        actionsBox.addView(
+            cancelButton,
+            NativeLinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = dp(8) }
+        )
+        if (dialog.isShowing) {
+            styleModalSkinControls(actionsBox)
+            notifyModalSkinPositionChanged()
+        }
+    }
+
+    renderGuideState(currentReadiness)
+    presentModalDialog(
+        dialog = dialog,
+        container = container,
+        morphAnchor = anchor,
+        onDismissed = { guideDismissed = true }
+    )
 }
 
 private fun MainActivity.saveFishDetectionMethod(choice: FishDetectionMethod): Boolean {
@@ -371,6 +672,7 @@ private sealed interface FishDetectionMethod {
 
 internal fun MainActivity.showCommentFishDetectionMethodDialog(
     anchor: View? = null,
+    coverBounds: SettingsBackupMotionRect? = null,
     onMethodChanged: () -> Unit = {}
 ) {
     val previousDialog = activeConfirmDialog
@@ -382,13 +684,14 @@ internal fun MainActivity.showCommentFishDetectionMethodDialog(
                 (anchor != null && (!anchor.isAttachedToWindow || !anchor.isShown)) ||
                 (activeConfirmDialog != null && activeConfirmDialog !== previousDialog)
             ) return@runOnUiThread
-            presentFishDetectionMethods(anchor, onMethodChanged, store, inventory)
+            presentFishDetectionMethods(anchor, coverBounds, onMethodChanged, store, inventory)
         }
     }
 }
 
 private fun MainActivity.presentFishDetectionMethods(
     anchor: View?,
+    coverBounds: SettingsBackupMotionRect?,
     onMethodChanged: () -> Unit,
     store: CommentClassifierModelStore,
     initialInventory: FishModelInventory
@@ -434,11 +737,16 @@ private fun MainActivity.presentFishDetectionMethods(
                 else selection.modelMappings.values.first()
             )
         } else FishDetectionMethod.Rule(fallback)
-        status.text = getString(when {
+        val baseStatus = getString(when {
             mode == OjinjinEngineMode.RULES_ONLY -> R.string.comment_fish_method_single
             selection.isReady -> R.string.comment_fish_method_model_fallback
             else -> R.string.comment_fish_method_missing_fallback
         })
+        status.text = if (commentPromoFilterEnabled) {
+            "$baseStatus\n${getString(R.string.comment_fish_method_promo_note)}"
+        } else {
+            baseStatus
+        }
         fun addChoice(method: FishDetectionMethod, label: String, description: String) {
             val checked = method == selected
             val alreadyConfigured = checked && (method is FishDetectionMethod.Model ||
@@ -468,8 +776,16 @@ private fun MainActivity.presentFishDetectionMethods(
             }))
         }
         for (record in inventory.records.values) {
-            val description = listOf(record.versionTag.takeIf(String::isNotBlank), formatModelSizeText(record.sizeBytes))
-                .filterNotNull().joinToString(" · ")
+            val promoTag = if (CommentPageContextTracker.supportsPromoForRecord(record)) {
+                getString(R.string.comment_fish_model_promo_badge)
+            } else {
+                null
+            }
+            val description = listOf(
+                record.versionTag.takeIf(String::isNotBlank),
+                formatModelSizeText(record.sizeBytes),
+                promoTag
+            ).filterNotNull().joinToString(" · ")
             addChoice(FishDetectionMethod.Model(record.id), record.displayName, description)
         }
         if (inventory.resolve(OjinjinEngineMode.CASCADE.id).isReady) {
@@ -510,7 +826,7 @@ private fun MainActivity.presentFishDetectionMethods(
     // Lumen captures the destination title baseline before the first frame. Populate the
     // centered wrap-content panel before it is measured, just as on subsequent close.
     render(initialInventory)
-    presentModalDialog(dialog, container, anchor)
+    presentModalDialog(dialog, container, anchor, coverBounds = coverBounds)
 }
 
 /** 按需下载 OjinjinNet / MeguvizCAC 全版本官方模型与导入本地 `.zip` 的管理面板。 */
@@ -706,7 +1022,12 @@ internal fun MainActivity.showCommentClassifierModelsDialog(
         )
         card.addView(
             NativeTextView(this).apply {
-                text = "$sizeText · ${spec.versionTag} · ${getString(R.string.comment_fish_model_tap_detail)}"
+                val promoTag = if (CommentPageContextTracker.supportsPromoForSpec(spec)) {
+                    " · ${getString(R.string.comment_fish_model_promo_badge)}"
+                } else {
+                    ""
+                }
+                text = "$sizeText · ${spec.versionTag}$promoTag · ${getString(R.string.comment_fish_model_tap_detail)}"
                 textColor = getColor(R.color.colorTextGray)
                 textSize = 11.5f
             },
@@ -771,8 +1092,13 @@ internal fun MainActivity.showCommentClassifierModelsDialog(
                 ""
             }
             text = if (customRecord != null) {
+                val promoTag = if (CommentPageContextTracker.supportsPromoForRecord(customRecord)) {
+                    " · ${getString(R.string.comment_fish_model_promo_badge)}"
+                } else {
+                    ""
+                }
                 "$activeTag${getString(R.string.comment_fish_engine_mode_custom_local)}\n" +
-                    "${customRecord.displayName} (${customRecord.formatHint}, ${customRecord.sizeBytes / 1024} KB)"
+                    "${customRecord.displayName} (${customRecord.formatHint}, ${customRecord.sizeBytes / 1024} KB)$promoTag"
             } else {
                 "${getString(R.string.comment_fish_engine_mode_custom_local)}\n${getString(R.string.comment_fish_model_custom_none)}"
             }
@@ -1284,13 +1610,18 @@ private fun MainActivity.showCommentModelDetailDialog(
         val isActive = installedId != null && isActiveLookup(installedId, installedRecords)
         val progressPct = downloadingProgress[spec.id]
         val latestBadge = if (spec.isLatestInRepo) " · ${getString(R.string.comment_fish_model_latest_badge)}" else ""
+        val promoBadge = if (CommentPageContextTracker.supportsPromoForSpec(spec)) {
+            " · ${getString(R.string.comment_fish_model_promo_badge)}"
+        } else {
+            ""
+        }
         val statusBadge = when {
             progressPct != null -> getString(R.string.comment_fish_model_downloading, progressPct)
             isActive -> getString(R.string.comment_fish_method_model_selected)
             installedId != null -> getString(R.string.comment_fish_model_status_ready)
             else -> getString(R.string.comment_fish_model_status_missing)
         }
-        statusSubtitleView.text = "${spec.repo.displayName} ${spec.versionTag} · $sizeText$latestBadge · [$statusBadge]"
+        statusSubtitleView.text = "${spec.repo.displayName} ${spec.versionTag} · $sizeText$latestBadge$promoBadge · [$statusBadge]"
         rebuildDetailBody(deviceBench)
 
         actionsLayout.removeAllViews()

@@ -130,6 +130,11 @@ internal object FishScorePolicy {
     private const val STANDARD_CAC_V2_PROB = 0.500
     private const val LOOSE_CAC_V2_PROB = 0.750
 
+    // MeguvizCAC v2.5+ promo LUT operating probabilities (calibrated at 0.50 with non-promo FPR <= 0.3%).
+    private const val STRICT_CAC_PROMO_PROB = 0.400
+    private const val STANDARD_CAC_PROMO_PROB = 0.500
+    private const val LOOSE_CAC_PROMO_PROB = 0.750
+
     /** 敏感度三档；阈值越低判得越严。[id] 是存储身份，**不可改名**。 */
     internal enum class Sensitivity(val id: String, val threshold: Int) {
         LOOSE("loose", 75),
@@ -152,22 +157,35 @@ internal object FishScorePolicy {
         val whitelist: AuthorRuleSet,
         val strongMode: Boolean = false,
         val engineMode: OjinjinEngineMode = OjinjinEngineMode.DEFAULT,
-        val builtInRule: BuiltInCommentRule = BuiltInCommentRule.LEGACY
+        val builtInRule: BuiltInCommentRule = BuiltInCommentRule.LEGACY,
+        val aiEnabled: Boolean = true,
+        val promoEnabled: Boolean = false
     ) {
         override fun equals(other: Any?): Boolean = other is Plan && threshold == other.threshold &&
             protectHighLevel == other.protectHighLevel && nicknameWords == other.nicknameWords &&
             textWords == other.textWords && whitelist == other.whitelist && strongMode == other.strongMode &&
-            engineMode == other.engineMode && builtInRule == other.builtInRule
+            engineMode == other.engineMode && builtInRule == other.builtInRule &&
+            aiEnabled == other.aiEnabled && promoEnabled == other.promoEnabled
 
         override fun hashCode(): Int =
-            listOf(threshold, protectHighLevel, nicknameWords, textWords, whitelist, strongMode, engineMode, builtInRule).hashCode()
+            listOf(
+                threshold, protectHighLevel, nicknameWords, textWords, whitelist, strongMode,
+                engineMode, builtInRule, aiEnabled, promoEnabled
+            ).hashCode()
 
-        fun describe(): String = "fish>=$threshold(ojinjin:${engineMode.id})" +
-            (if (nicknameWords.isNotEmpty() || textWords.isNotEmpty()) "+words" else "") +
-            (if (whitelist.isNotEmpty()) "+allow" else "")
+        fun describe(): String = buildString {
+            when {
+                aiEnabled && promoEnabled -> append("fish+promo")
+                promoEnabled -> append("promo")
+                else -> append("fish")
+            }
+            append(">=").append(threshold).append("(ojinjin:").append(engineMode.id).append(')')
+            if (aiEnabled && (nicknameWords.isNotEmpty() || textWords.isNotEmpty())) append("+words")
+            if (whitelist.isNotEmpty()) append("+allow")
+        }
     }
 
-    /** 设置层读出的原始取值；[plan] 在启用时才产出。 */
+    /** 设置层读出的原始取值；[plan] 在 AI 或支持的 CAC 推广判据启用时才产出。 */
     internal class Config(
         val enabled: Boolean = false,
         val sensitivityId: String = "",
@@ -177,17 +195,30 @@ internal object FishScorePolicy {
         val protectHighLevel: Boolean = true,
         val strongMode: Boolean = false,
         val engineModeId: String = "",
-        val builtInRuleId: String = ""
+        val builtInRuleId: String = "",
+        val promoEnabled: Boolean = false
     ) {
-        fun plan(): Plan? = if (!enabled) null else Plan(
+        private val resolvedEngineMode: OjinjinEngineMode
+            get() = OjinjinEngineMode.fromId(engineModeId)
+
+        /** 推广评论屏蔽仅在所选模式属于支持推广识别头的 MeguvizCAC 系列（含本地自定义包）时生效。 */
+        val promoEffective: Boolean
+            get() = promoEnabled && CommentPageContextTracker.supportsPromoDetection(resolvedEngineMode)
+
+        val active: Boolean
+            get() = enabled || promoEffective
+
+        fun plan(): Plan? = if (!active) null else Plan(
             threshold = Sensitivity.fromId(sensitivityId).threshold,
             protectHighLevel = protectHighLevel,
             nicknameWords = customWords(rawNicknameWords),
             textWords = customWords(rawTextWords),
             whitelist = AuthorRuleSet.parse(rawWhitelist),
             strongMode = strongMode,
-            engineMode = OjinjinEngineMode.fromId(engineModeId),
-            builtInRule = BuiltInCommentRule.fromId(builtInRuleId)
+            engineMode = resolvedEngineMode,
+            builtInRule = BuiltInCommentRule.fromId(builtInRuleId),
+            aiEnabled = enabled,
+            promoEnabled = promoEffective
         )
 
         companion object {
@@ -223,9 +254,30 @@ internal object FishScorePolicy {
         builtInRuleSuppressed: Boolean = false
     ): Boolean {
         if (plan.whitelist.isNotEmpty() && plan.whitelist.matches(name, mid)) return false
+        // 商单/推广评论常由 Lv5/Lv6 UP 主或高权重号置顶发布，因此推广判定遵守放行名单但不受高等级保护跳过。
+        if (plan.promoEnabled && shouldRemovePromo(plan, neural)) return true
+        if (!plan.aiEnabled) return false
         if (plan.protectHighLevel && level != null && level >= PROTECTED_LEVEL) return false
         if (builtInRuleSuppressed && neural == null) return false
         return score(plan, name, level, message, root, video, extra, neural, fusionWeights) >= plan.threshold
+    }
+
+    /** MeguvizCAC 推广/商单概率映射为 0..99 分数（严格=0.40、标准=0.50、宽松=0.75）。 */
+    internal fun promoScore(promoProb: Float): Int {
+        if (!promoProb.isFinite()) return 0
+        return probabilityToScore(
+            promoProb.toDouble(),
+            STRICT_CAC_PROMO_PROB,
+            STANDARD_CAC_PROMO_PROB,
+            LOOSE_CAC_PROMO_PROB
+        )
+    }
+
+    internal fun shouldRemovePromo(plan: Plan, neural: OjinjinNeuralScore?): Boolean {
+        if (!plan.promoEnabled) return false
+        val promoProb = neural?.promoProb ?: return false
+        if (!promoProb.isFinite()) return false
+        return promoScore(promoProb) >= plan.threshold
     }
 
     internal data class Evidence(val peerPoints: Int = 0, val accountPoints: Int = 0)

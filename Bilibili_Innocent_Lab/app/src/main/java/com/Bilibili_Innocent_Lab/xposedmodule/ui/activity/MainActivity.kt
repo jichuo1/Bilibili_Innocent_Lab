@@ -642,6 +642,7 @@ class MainActivity : SkinnedActivity() {
     internal var commentUserFilterEnabled = false
     internal var commentUserFilterRules = ""
     internal var commentFishFilterEnabled = false
+    internal var commentPromoFilterEnabled = false
     internal var commentFishSensitivity = FishScorePolicy.Sensitivity.DEFAULT.id
     internal var commentFishBuiltInRule = BuiltInCommentRule.LEGACY.id
     internal var commentFishEngineMode = com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.OjinjinEngineMode.DEFAULT.id
@@ -744,6 +745,10 @@ class MainActivity : SkinnedActivity() {
     internal var commentKeywordSummaryView: NativeTextView? = null
     internal var commentLevelSummaryView: NativeTextView? = null
     internal var commentUserFilterSummaryView: NativeTextView? = null
+    internal var commentPromoTipView: NativeTextView? = null
+    internal var commentFishMethodEntryView: NativeTextView? = null
+    internal var promoGuideCheckInProgress = false
+    internal var commentPromoRefreshGen = 0
     internal var dynamicKeywordSummaryView: NativeTextView? = null
     internal var dynamicAuthorSummaryView: NativeTextView? = null
     internal var searchKeywordSummaryView: NativeTextView? = null
@@ -3254,6 +3259,7 @@ class MainActivity : SkinnedActivity() {
         synchronizeNoRootSupportIfEnabled()
         scheduleStartupGuides()
         scheduleReleaseHighlights()
+        if (commentPromoTipView?.isAttachedToWindow == true) refreshCommentPromoTip()
         updateUiHandler.removeCallbacks(prewarmPluginManagerWhenIdle)
         updateUiHandler.postDelayed(prewarmPluginManagerWhenIdle, 600L)
     }
@@ -3773,6 +3779,9 @@ class MainActivity : SkinnedActivity() {
         commentKeywordSummaryView = null
         commentLevelSummaryView = null
         commentUserFilterSummaryView = null
+        commentPromoTipView = null
+        commentFishMethodEntryView = null
+        promoGuideCheckInProgress = false
         dynamicKeywordSummaryView = null
         dynamicAuthorSummaryView = null
         searchKeywordSummaryView = null
@@ -4035,6 +4044,7 @@ class MainActivity : SkinnedActivity() {
         commentUserFilterEnabled = uiSettings.bool(FeaturePreferences.COMMENT_USER_FILTER_ENABLED)
         commentUserFilterRules = uiSettings.string(FeaturePreferences.COMMENT_USER_FILTER_RULES)
         commentFishFilterEnabled = uiSettings.bool(FeaturePreferences.COMMENT_FISH_FILTER_ENABLED)
+        commentPromoFilterEnabled = uiSettings.bool(FeaturePreferences.COMMENT_PROMO_FILTER_ENABLED)
         commentFishSensitivity = FishScorePolicy.Sensitivity.fromId(
             uiSettings.string(FeaturePreferences.COMMENT_FISH_SENSITIVITY)).id
         commentFishBuiltInRule = BuiltInCommentRule.fromId(uiSettings.string(FeaturePreferences.COMMENT_FISH_BUILT_IN_RULE)).id

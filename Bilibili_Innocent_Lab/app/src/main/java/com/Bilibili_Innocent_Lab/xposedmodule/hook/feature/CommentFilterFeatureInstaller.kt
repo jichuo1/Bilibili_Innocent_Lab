@@ -6,6 +6,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.VersionAdapter
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.KmpGrpcWireAdapter
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.conflict.FeatureSuppressionRegistry
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CommentClassifierRuntimeCoordinator
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CommentPageContextTracker
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.ContentFilterPipeline
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isStatic
@@ -57,7 +58,7 @@ internal class CommentFilterFeatureInstaller(
     private val hostCodeCacheDir: File? = null,
     suppressionRegistry: FeatureSuppressionRegistry? = null,
     private val ojinjinCoordinator: CommentClassifierRuntimeCoordinator? =
-        if (fishFilter.enabled) CommentClassifierRuntimeCoordinator(suppressionRegistry = suppressionRegistry) else null
+        if (fishFilter.active) CommentClassifierRuntimeCoordinator(suppressionRegistry = suppressionRegistry) else null
 ) : FeatureInstaller {
 
     override val id: String = ID
@@ -67,7 +68,8 @@ internal class CommentFilterFeatureInstaller(
         if (removeAtOnly) add("comments_at_only_removed")
         if (!userRules.isEmpty()) add("comments_user_filter_enabled")
         if (semanticJudge != null) add("comments_semantic_filter_enabled")
-        if (fishPlan != null) add("comments_fish_filter_enabled")
+        if (fishPlan?.aiEnabled == true) add("comments_fish_filter_enabled")
+        if (fishPlan?.promoEnabled == true) add("comments_promo_filter_enabled")
     }
 
     private val keywords = if (keywordFilterEnabled) {
@@ -81,6 +83,8 @@ internal class CommentFilterFeatureInstaller(
         null
     }
     private val fishPlan = fishFilter.plan()
+    private val promoUnsupportedMode = fishFilter.promoEnabled && !fishFilter.promoEffective
+    private val requestedEngineModeId = fishFilter.engineModeId.ifBlank { OjinjinEngineMode.DEFAULT.id }
     private val removeAtOnly = removeAtOnlyComments
     private val userRules = if (userFilterEnabled) {
         AuthorRuleSet.parse(rawUserRules)
@@ -89,6 +93,12 @@ internal class CommentFilterFeatureInstaller(
     }
 
     override fun install(environment: HookEnvironment): FeatureInstallResult {
+        if (promoUnsupportedMode && environment.processName == TARGET_PACKAGE) {
+            environment.logInfo(
+                "comment_promo_unsupported_mode",
+                "[BIL] 推广评论屏蔽未生效：当前评论识别方式($requestedEngineModeId)不支持推广识别，请切换为 MeguvizCAC v2.5+ 系列模型"
+            )
+        }
         if (keywords.isEmpty() && minimumLevel == null && !removeAtOnly && userRules.isEmpty() &&
             semanticJudge == null && fishPlan == null && pluginPipeline == null
         ) {
@@ -127,7 +137,7 @@ internal class CommentFilterFeatureInstaller(
             memberV2Mid = adapted.memberV2MidGetter?.let {
                 resolve(environment, "member_v2_mid", it)
             },
-            readReplyMid = fishPlan != null || pluginPipeline != null,
+            readReplyMid = fishPlan?.aiEnabled == true || pluginPipeline != null,
             readPluginFields = pluginPipeline != null
         )
 
@@ -138,16 +148,18 @@ internal class CommentFilterFeatureInstaller(
             removeAtOnly = removeAtOnly && accessors.hasAtPath,
             userRules = userRules.available(accessors.hasAuthorNamePath, accessors.hasAuthorMidPath),
             semanticEnabled = semanticJudge != null && accessors.hasMessagePath,
-            fish = fishPlan?.takeIf { accessors.hasMessagePath || accessors.hasAuthorNamePath }
-                ?.takeIf { fish ->
-                    // 白名单读不到的那一半无法保护任何人：宁可整条判据不装，也不在保护失效时静默删。
-                    fish.whitelist.available(accessors.hasAuthorNamePath, accessors.hasAuthorMidPath) == fish.whitelist
-                },
+            fish = fishPlan?.takeIf {
+                if (it.aiEnabled) accessors.hasMessagePath || accessors.hasAuthorNamePath
+                else accessors.hasMessagePath
+            }?.takeIf { fish ->
+                // 白名单读不到的那一半无法保护任何人：宁可整条判据不装，也不在保护失效时静默删。
+                fish.whitelist.available(accessors.hasAuthorNamePath, accessors.hasAuthorMidPath) == fish.whitelist
+            },
             pluginEnabled = pluginPipeline != null
         )
         if (!plan.hasAnyJudgement) return missing(environment, "missing-judgement-getter")
         val replyClass = accessors.content?.declaringClass
-        val videoIdentity = replyClass?.takeIf { plan.fish != null && accessors.hasMessagePath }?.let(VideoIdentity::resolve)
+        val videoIdentity = replyClass?.takeIf { plan.fish?.aiEnabled == true && accessors.hasMessagePath }?.let(VideoIdentity::resolve)
         val peerSource = if (replyClass != null && videoIdentity != null && fishPeerEcho != null) {
             PeerSource.resolve(replyClass, videoIdentity, accessors.replyMid)
         } else null
@@ -167,7 +179,7 @@ internal class CommentFilterFeatureInstaller(
                         val rules = if (plan.fish != null) {
                             val snapshots = fishSnapshots(plan.fish.engineMode)
                             ruleVerdictMemo.getOrCompute(source, snapshots) {
-                                val root = rootEchoOf(thisObject, accessors)
+                                val root = if (plan.fish.aiEnabled) rootEchoOf(thisObject, accessors) else null
                                 ruleVerdicts(source, accessors, plan, root, videoIdentity, peerSource, snapshots)
                             }
                         } else {
@@ -220,11 +232,34 @@ internal class CommentFilterFeatureInstaller(
                             val reply = result ?: return@after
                             environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.OBSERVED)
                             // 单条置顶：绕过列表 memo（每次都是新包装，缓存它只会挤掉真正的列表条目）。
+                            val fish = plan.fish
+                            var snapshots = fish?.let { fishSnapshots(it.engineMode) }
+                            if (fish != null && shouldUseOjinjinNeural(plan) && accessors.hasMessagePath) {
+                                val text = messageOf(reply, accessors)
+                                if (text.isNotEmpty()) {
+                                    val item = if (fish.aiEnabled) {
+                                        buildPageItem(reply, text, accessors.pageMeta, snapshots?.videos.orEmpty(), fallbackIsTop = true)
+                                    } else {
+                                        PluginCommentPageItem(text = text)
+                                    }
+                                    ojinjinCoordinator?.prewarmPageBatch(
+                                        listOf(item),
+                                        fish.engineMode,
+                                        hostCodeCacheDir,
+                                        usePageContext = fish.aiEnabled
+                                    )
+                                    if (snapshots?.builtInRuleSuppressed != true &&
+                                        ojinjinCoordinator?.ruleSuppressed(fish.engineMode) == true
+                                    ) {
+                                        snapshots = fishSnapshots(fish.engineMode)
+                                    }
+                                }
+                            }
                             val semanticBlocked = plan.semanticEnabled &&
                                 computeSemanticVerdicts(listOf(reply), accessors)?.get(reply) == SemanticVerdict.BLOCK
                             if (semanticBlocked || shouldRemove(readSignals(
                                     reply, accessors, plan, videoIdentity = videoIdentity, peerSource = peerSource,
-                                    snapshots = plan.fish?.let { fishSnapshots(it.engineMode) }
+                                    snapshots = snapshots
                                 ), plan) || shouldDropByPlugin(reply, accessors, isPinned = true)
                             ) {
                                 result = defaultReply
@@ -248,7 +283,7 @@ internal class CommentFilterFeatureInstaller(
         // KMP 评论页走 Kotlin KReplyMoss：兜底通道，不计入覆盖单位；Java getter 一个都装不上时也照装。
         installKotlinChannel(environment, accessors, plan, videoIdentity, peerSource)
         if (videoIdentity != null) fishVideoMetadata?.install(environment, kmpGrpcWireEngine)
-        if (plan.fish != null && (accessors.replyMid != null || accessors.hasAuthorMidPath)) {
+        if (plan.fish?.aiEnabled == true && (accessors.replyMid != null || accessors.hasAuthorMidPath)) {
             fishAccountMetadata?.install(environment, kmpGrpcWireEngine)
         }
         if (installed == 0) return missing(environment, "registration-failed")
@@ -264,8 +299,9 @@ internal class CommentFilterFeatureInstaller(
                 "comments_at_only_removed" -> plan.removeAtOnly
                 "comments_user_filter_enabled" -> !plan.userRules.isEmpty()
                 "comments_semantic_filter_enabled" -> plan.semanticEnabled
-                "comments_fish_filter_enabled" -> plan.fish != null && accessors.hasMessagePath &&
+                "comments_fish_filter_enabled" -> plan.fish?.aiEnabled == true && accessors.hasMessagePath &&
                     accessors.hasAuthorNamePath
+                "comments_promo_filter_enabled" -> plan.fish?.promoEnabled == true && accessors.hasMessagePath
                 else -> plan.keywords.isNotEmpty()
             }
             environment.reportCapabilityCoverage(capability, usable, sharedInstalled,
@@ -295,11 +331,16 @@ internal class CommentFilterFeatureInstaller(
             expected += 1
             if (plan.semanticEnabled) installed += 1 else degraded += "semantic"
         }
-        if (fishPlan != null) {
+        if (fishPlan?.aiEnabled == true) {
             expected += 1
             // 昵称与正文缺一条仍会按剩下的信号打分，但召回大幅下降，要在分母里留下痕迹。
-            if (plan.fish != null && accessors.hasMessagePath && accessors.hasAuthorNamePath) installed += 1
+            if (plan.fish?.aiEnabled == true && accessors.hasMessagePath && accessors.hasAuthorNamePath) installed += 1
             else degraded += "fish"
+        }
+        if (fishPlan?.promoEnabled == true) {
+            expected += 1
+            if (plan.fish?.promoEnabled == true && accessors.hasMessagePath) installed += 1
+            else degraded += "promo"
         }
         if (degraded.isNotEmpty()) {
             environment.logError(
@@ -345,13 +386,16 @@ internal class CommentFilterFeatureInstaller(
     private val semanticMemo = SemanticListMemo()
     private val ruleVerdictMemo = ReplyVerdictMemo()
     private val pluginVerdictMemo = PluginCommentVerdictMemo()
-    private val fishPeerEcho = fishPlan?.let { FishPeerEcho() }
-    private val fishAccountMetadata = fishPlan?.let { FishAccountMetadata() }
+    private val fishPeerEcho = fishPlan?.takeIf { it.aiEnabled }?.let { FishPeerEcho() }
+    private val fishAccountMetadata = fishPlan?.takeIf { it.aiEnabled }?.let { FishAccountMetadata() }
 
     @Volatile private var lastFishSnapshots = FishSnapshots(emptyMap(), emptyMap(), emptyMap())
 
-    private fun shouldUseOjinjinNeural(plan: JudgementPlan): Boolean =
-        plan.fish?.engineMode != null && plan.fish.engineMode != OjinjinEngineMode.RULES_ONLY
+    private fun shouldUseOjinjinNeural(plan: JudgementPlan): Boolean {
+        val fish = plan.fish ?: return false
+        if (fish.engineMode == OjinjinEngineMode.RULES_ONLY) return false
+        return fish.aiEnabled || CommentPageContextTracker.supportsPromoDetection(fish.engineMode)
+    }
 
     private fun fishSnapshots(mode: OjinjinEngineMode): FishSnapshots {
         val videos = fishVideoMetadata?.snapshot.orEmpty()
@@ -396,21 +440,25 @@ internal class CommentFilterFeatureInstaller(
     ): java.util.IdentityHashMap<Any, Boolean> {
         val coord = ojinjinCoordinator
         val fish = plan.fish
-        if (coord != null && fish != null && fish.engineMode != OjinjinEngineMode.RULES_ONLY && accessors.hasMessagePath) {
+        var effectiveSnapshots = snapshots
+        if (coord != null && fish != null && shouldUseOjinjinNeural(plan) && accessors.hasMessagePath) {
             val items = buildPageItemsFromList(
                 source = source,
                 accessors = accessors,
-                videos = snapshots.videos,
+                videos = if (fish.aiEnabled) snapshots.videos else emptyMap(),
                 fallbackIsTop = if (root != null) false else null
             )
             if (items.isNotEmpty()) {
-                coord.prewarmPageBatch(items, fish.engineMode, hostCodeCacheDir)
+                coord.prewarmPageBatch(items, fish.engineMode, hostCodeCacheDir, usePageContext = fish.aiEnabled)
+                if (!effectiveSnapshots.builtInRuleSuppressed && coord.ruleSuppressed(fish.engineMode)) {
+                    effectiveSnapshots = fishSnapshots(fish.engineMode)
+                }
             }
         }
         val verdicts = java.util.IdentityHashMap<Any, Boolean>(source.size)
         for (reply in source) {
             if (reply != null) verdicts[reply] = shouldRemove(
-                readSignals(reply, accessors, plan, root, videoIdentity, peerSource, snapshots), plan
+                readSignals(reply, accessors, plan, root, videoIdentity, peerSource, effectiveSnapshots), plan
             )
         }
         return verdicts
@@ -461,7 +509,8 @@ internal class CommentFilterFeatureInstaller(
         environment: HookEnvironment, accessors: Accessors, plan: JudgementPlan, peerSource: PeerSource?
     ) {
         val judge = semanticJudge?.takeIf { plan.semanticEnabled }
-        val ojinjinMode = plan.fish?.engineMode?.takeIf { it != OjinjinEngineMode.RULES_ONLY }
+        val fish = plan.fish
+        val ojinjinMode = fish?.engineMode?.takeIf { shouldUseOjinjinNeural(plan) }
         val coord = ojinjinCoordinator?.takeIf { ojinjinMode != null }
         val replyInfoClass = accessors.content?.declaringClass ?: return
         val loader = replyInfoClass.classLoader ?: return
@@ -493,7 +542,13 @@ internal class CommentFilterFeatureInstaller(
                 }
             }
             if (coord != null && ojinjinMode != null && !pageItems.isNullOrEmpty()) {
-                coord.prewarmPageBatch(pageItems, ojinjinMode, hostCodeCacheDir, awaitActiveModel = !isMainThread()) { tag, msg ->
+                coord.prewarmPageBatch(
+                    pageItems,
+                    ojinjinMode,
+                    hostCodeCacheDir,
+                    awaitActiveModel = !isMainThread(),
+                    usePageContext = fish.aiEnabled
+                ) { tag, msg ->
                     environment.logInfo(tag, msg)
                 }
             }
@@ -566,8 +621,7 @@ internal class CommentFilterFeatureInstaller(
         fun transformFor(rpcRewriter: ProtobufReplyTreeRewriter): (Any) -> KotlinMossResponseHandlerProxy.ConfirmedReply = { javaReply ->
             observePeers(javaReply, accessors, peerSource)
             val needsSemanticPrewarm = semanticJudge != null && plan.semanticEnabled
-            val needsNeuralPrewarm = ojinjinCoordinator != null &&
-                plan.fish?.engineMode?.let { it != OjinjinEngineMode.RULES_ONLY } == true
+            val needsNeuralPrewarm = ojinjinCoordinator != null && shouldUseOjinjinNeural(plan)
             // 神经分类器需要完整页级上下文（时间、楼层结构、视频标题、同页群组）；同开语义预热时共用正文列表，仅遍历一次树。
             val pageItems = if (needsNeuralPrewarm && pageVisitor != null) {
                 collectReplyPageItems(javaReply, pageVisitor, accessors, fishVideoMetadata?.snapshot.orEmpty())
@@ -685,11 +739,18 @@ internal class CommentFilterFeatureInstaller(
         precollectedItems: List<PluginCommentPageItem>? = null
     ) {
         val coord = ojinjinCoordinator ?: return
-        val mode = plan.fish?.engineMode?.takeIf { it != OjinjinEngineMode.RULES_ONLY } ?: return
+        val fish = plan.fish ?: return
+        if (!shouldUseOjinjinNeural(plan)) return
         val items = precollectedItems
             ?: collectReplyPageItems(javaReply, pageVisitor, accessors, fishVideoMetadata?.snapshot.orEmpty())
         if (items.isEmpty()) return
-        coord.prewarmPageBatch(items, mode, hostCodeCacheDir, awaitActiveModel = !isMainThread()) { tag, msg ->
+        coord.prewarmPageBatch(
+            items,
+            fish.engineMode,
+            hostCodeCacheDir,
+            awaitActiveModel = !isMainThread(),
+            usePageContext = fish.aiEnabled
+        ) { tag, msg ->
             environment.logInfo(tag, msg)
         }
     }
@@ -709,7 +770,7 @@ internal class CommentFilterFeatureInstaller(
         val judge = semanticJudge?.takeIf { plan.semanticEnabled }
         // 整份响应已在 [prewarmSemantic] 里判过，这里只取缓存结论（未命中投后台，不阻塞）。
         val semantic = judge?.evaluate(replies.map { reply -> messageOf(reply, accessors) }, SemanticMode.PREFETCH)
-        val root = if (plan.fish != null) rootEchoOf(owner, accessors) else null
+        val root = if (plan.fish?.aiEnabled == true) rootEchoOf(owner, accessors) else null
         val checkPlugin = pluginPipeline != null && pluginPipeline.hasContentFilters()
         val drop = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Any, Boolean>())
         replies.forEachIndexed { index, reply ->
@@ -860,8 +921,11 @@ internal class CommentFilterFeatureInstaller(
         var authorName: String? = null
         var authorMid: Long? = null
         val fish = plan.fish
-        val needAuthor = !plan.userRules.isEmpty() || fish != null
-        if (plan.minimumLevel != null || needAuthor) {
+        val needFishAi = fish?.aiEnabled == true
+        val needAuthorName = !plan.userRules.isEmpty() || needFishAi || fish?.whitelist?.names?.isNotEmpty() == true
+        val needAuthorMid = !plan.userRules.isEmpty() || fish?.whitelist?.mids?.isNotEmpty() == true
+        val needAuthor = needAuthorName || needAuthorMid
+        if (plan.minimumLevel != null || needFishAi || needAuthor) {
             val member = invokeCompatible(accessors.member, reply)
             var memberV2Resolved = false
             var memberV2Basic: Any? = null
@@ -873,30 +937,34 @@ internal class CommentFilterFeatureInstaller(
                 }
                 return memberV2Basic
             }
-            if (plan.minimumLevel != null || fish != null) {
+            if (plan.minimumLevel != null || needFishAi) {
                 level = (invokeCompatible(accessors.level, member) as? Number)?.toInt()
                     ?: (invokeCompatible(accessors.memberV2Level, lazyMemberV2Basic()) as? Number)
                         ?.toInt()
             }
-            if (needAuthor) {
+            if (needAuthorName) {
                 authorName = (invokeCompatible(accessors.memberName, member) as? String)
                     ?.takeIf(String::isNotBlank)
                     ?: (invokeCompatible(accessors.memberV2Name, lazyMemberV2Basic()) as? String)
                         ?.takeIf(String::isNotBlank)
-                // 成员 UID 仅供既有作者规则和白名单使用，账号资料从评分回调按需读取。
-                if (!plan.userRules.isEmpty() || fish?.whitelist?.mids?.isNotEmpty() == true) {
-                    authorMid = (invokeCompatible(accessors.memberMid, member) as? Number)?.toLong()
+            }
+            // 成员 UID 仅供既有作者规则和白名单使用，账号资料从评分回调按需读取。
+            if (needAuthorMid) {
+                authorMid = (invokeCompatible(accessors.memberMid, member) as? Number)?.toLong()
+                    ?.takeIf { it > 0L }
+                    ?: (invokeCompatible(accessors.memberV2Mid, lazyMemberV2Basic()) as? Number)
+                        ?.toLong()
                         ?.takeIf { it > 0L }
-                        ?: (invokeCompatible(accessors.memberV2Mid, lazyMemberV2Basic()) as? Number)
-                            ?.toLong()
-                            ?.takeIf { it > 0L }
-                }
             }
         }
         val ruleSuppressed = snapshots?.builtInRuleSuppressed == true ||
             (snapshots == null && fish != null && ojinjinCoordinator?.ruleSuppressed(fish.engineMode) == true)
         val prediction = if (ruleSuppressed && fish != null && !message.isNullOrBlank()) {
-            val videoId = accessors.pageMeta?.videoId(reply) ?: videoIdentity?.aid(reply)?.let { "1:$it" }
+            val videoId = if (needFishAi) {
+                accessors.pageMeta?.videoId(reply) ?: videoIdentity?.aid(reply)?.let { "1:$it" }
+            } else {
+                null
+            }
             ojinjinCoordinator?.lookupCached(message.trim(), fish.engineMode, videoId)
         } else {
             null
@@ -908,10 +976,10 @@ internal class CommentFilterFeatureInstaller(
             authorName = authorName,
             authorMid = authorMid,
             root = root,
-            video = if (fish != null && videoIdentity != null && snapshots?.videos?.isNotEmpty() == true) {
+            video = if (needFishAi && videoIdentity != null && snapshots?.videos?.isNotEmpty() == true) {
                 { videoIdentity.aid(reply)?.let(snapshots.videos::get) }
             } else null,
-            extra = if (fish != null && snapshots != null && (snapshots.peers.isNotEmpty() || snapshots.accounts.isNotEmpty())) {
+            extra = if (needFishAi && snapshots != null && (snapshots.peers.isNotEmpty() || snapshots.accounts.isNotEmpty())) {
                 {
                     val peers = if (peerSource != null && snapshots.peers.isNotEmpty()) {
                         videoIdentity?.aid(reply)?.let(snapshots.peers::get)

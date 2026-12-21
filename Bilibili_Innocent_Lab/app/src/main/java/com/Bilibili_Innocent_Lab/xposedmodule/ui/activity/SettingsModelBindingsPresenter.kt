@@ -40,6 +40,10 @@ internal fun MainActivity.requestSettingCommand(id: String, requested: Boolean, 
         requestVipAutoClaimSetting(id, descriptor.storageKey, requested, anchor)
         return
     }
+    if (descriptor.storageKey == FeaturePreferences.COMMENT_PROMO_FILTER_ENABLED) {
+        requestCommentPromoFilterSetting(id, requested, anchor)
+        return
+    }
     store.request(id, requested) {
         when (descriptor.storageKey) {
             HookEntry.PREF_FREE_COPY_LIGHT_MODE -> {
@@ -99,6 +103,44 @@ private fun MainActivity.requestVipAutoClaimSetting(
         return
     }
     commitToggle(requested)
+}
+
+private fun MainActivity.requestCommentPromoFilterSetting(
+    id: String,
+    requested: Boolean,
+    anchor: View
+) {
+    val store = settingStore ?: return
+    fun commitToggle(value: Boolean) {
+        if (isFinishing || isDestroyed) return
+        store.request(id, value) {
+            synchronizeSettingField(FeaturePreferences.COMMENT_PROMO_FILTER_ENABLED, store.state(id).checked)
+            executeModeledToggle(FeaturePreferences.COMMENT_PROMO_FILTER_ENABLED, value)
+        }
+        refreshSettingAvailability()
+        refreshCommentPromoTip()
+    }
+    if (!requested) {
+        commitToggle(false)
+        return
+    }
+    if (promoGuideCheckInProgress) {
+        (anchor as? MaterialSwitch)?.renderModelState(store.state(id))
+        return
+    }
+    promoGuideCheckInProgress = true
+    (anchor as? MaterialSwitch)?.renderModelState(store.state(id))
+    inspectCommentPromoReadinessAsync { readiness ->
+        promoGuideCheckInProgress = false
+        if (isFinishing || isDestroyed) return@inspectCommentPromoReadinessAsync
+        if (readiness.isEffective) {
+            commitToggle(true)
+        } else {
+            showCommentPromoModelGuideDialog(anchor, readiness) {
+                commitToggle(true)
+            }
+        }
+    }
 }
 
 private fun MainActivity.requestManualLightSetting(id: String, requested: Boolean, anchor: View) {

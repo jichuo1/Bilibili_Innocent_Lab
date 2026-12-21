@@ -25,6 +25,7 @@ class CommentFeatureWiringContractTest {
 
         // 视频资料来自独立的详情观察点，评论仍由同一批列表、置顶 getter 和 Kotlin 通道处理。
         assertFalse(filterInstaller.contains("comment.fish"))
+        assertFalse(filterInstaller.contains("comment.promo"))
         assertFalse(filterInstaller.contains("fish.list"))
         assertEquals(1, Regex("registrar\\.adapted\\(\"comment\\.filter\\.list\\.").findAll(filterInstaller).count())
         assertEquals(1, Regex("registrar\\.adapted\\(\"comment\\.filter\\.top\\.").findAll(filterInstaller).count())
@@ -46,14 +47,17 @@ class CommentFeatureWiringContractTest {
         assertTrue(list.contains("if (plan.fish != null) {"))
 
         val read = filterInstaller.after("private fun readSignals(").before("先读计数")
-        assertTrue(read.contains("val needAuthor = !plan.userRules.isEmpty() || fish != null"))
-        assertTrue(read.contains("fish?.whitelist?.mids?.isNotEmpty() == true"))
+        assertTrue(read.contains("val needAuthorName = !plan.userRules.isEmpty() || needFishAi || fish?.whitelist?.names?.isNotEmpty() == true"))
+        assertTrue(read.contains("val needAuthorMid = !plan.userRules.isEmpty() || fish?.whitelist?.mids?.isNotEmpty() == true"))
         // 白名单读不到的一半无法保护任何人：整条判据不装，而不是在保护失效时静默删。
         assertTrue(filterInstaller.contains("fish.whitelist.available(accessors.hasAuthorNamePath, accessors.hasAuthorMidPath) == fish.whitelist"))
 
-        assertTrue(filterInstaller.contains("if (fishPlan != null) add(\"comments_fish_filter_enabled\")"))
-        assertTrue(filterInstaller.contains("\"comments_fish_filter_enabled\" -> plan.fish != null && accessors.hasMessagePath &&"))
+        assertTrue(filterInstaller.contains("if (fishPlan?.aiEnabled == true) add(\"comments_fish_filter_enabled\")"))
+        assertTrue(filterInstaller.contains("if (fishPlan?.promoEnabled == true) add(\"comments_promo_filter_enabled\")"))
+        assertTrue(filterInstaller.contains("\"comments_fish_filter_enabled\" -> plan.fish?.aiEnabled == true && accessors.hasMessagePath &&"))
+        assertTrue(filterInstaller.contains("\"comments_promo_filter_enabled\" -> plan.fish?.promoEnabled == true && accessors.hasMessagePath"))
         assertTrue(filterInstaller.contains("else degraded += \"fish\""))
+        assertTrue(filterInstaller.contains("else degraded += \"promo\""))
 
         // 规则在类加载时预编译一次；打分函数里不许再出现 Regex(。
         val hot = policy.after("fun shouldRemove(")
@@ -75,7 +79,7 @@ class CommentFeatureWiringContractTest {
 
         // 主评论 = 装着这批回复的那条消息：Java 钩子取接收者，Kotlin 通道由重写器交出 owner。
         assertTrue(list.contains("rootEchoOf(thisObject, accessors)"))
-        assertTrue(filterInstaller.contains("val root = if (plan.fish != null) rootEchoOf(owner, accessors) else null"))
+        assertTrue(filterInstaller.contains("val root = if (plan.fish?.aiEnabled == true) rootEchoOf(owner, accessors) else null"))
         assertTrue(filterInstaller.contains("rpcRewriter.rewrite(javaReply) { replies, owner ->"))
         assertEquals(1, Regex("registrar\\.adapted\\(\"comment\\.filter\\.list\\.").findAll(filterInstaller).count())
         // 单条置顶位没有主评论可对照，不传。
@@ -107,19 +111,26 @@ class CommentFeatureWiringContractTest {
         val wiring = entry.after("fishFilter = com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FishScorePolicy.Config(")
             .before("featureInstallCoordinator.installAll")
         for (key in listOf(
-            "COMMENT_FISH_FILTER_ENABLED", "COMMENT_FISH_SENSITIVITY", "COMMENT_FISH_NICKNAME_WORDS",
-            "COMMENT_FISH_TEXT_WORDS", "COMMENT_FISH_WHITELIST", "COMMENT_FISH_PROTECT_HIGH_LEVEL",
-            "COMMENT_FISH_STRONG_MODE", "COMMENT_FISH_ENGINE_MODE", "COMMENT_FISH_BUILT_IN_RULE"
+            "COMMENT_FISH_FILTER_ENABLED", "COMMENT_PROMO_FILTER_ENABLED", "COMMENT_FISH_SENSITIVITY",
+            "COMMENT_FISH_NICKNAME_WORDS", "COMMENT_FISH_TEXT_WORDS", "COMMENT_FISH_WHITELIST",
+            "COMMENT_FISH_PROTECT_HIGH_LEVEL", "COMMENT_FISH_STRONG_MODE", "COMMENT_FISH_ENGINE_MODE",
+            "COMMENT_FISH_BUILT_IN_RULE"
         )) assertTrue(key, wiring.contains("FeaturePreferences.$key"))
         // 保护开关默认开：读不到时站在保守一侧。
         assertTrue(wiring.contains("FeaturePreferences.COMMENT_FISH_PROTECT_HIGH_LEVEL, true"))
         assertTrue(wiring.contains("FeaturePreferences.COMMENT_FISH_STRONG_MODE, false"))
+        assertTrue(wiring.contains("FeaturePreferences.COMMENT_PROMO_FILTER_ENABLED, false"))
 
         val ui = SourceContract.read("ui/activity/CommentFishFilterPresenter.kt")
         assertTrue(ui.contains("applyModeledToggle(FeaturePreferences.COMMENT_FISH_FILTER_ENABLED, checked, button)"))
+        assertTrue(ui.contains("applyModeledToggle(FeaturePreferences.COMMENT_PROMO_FILTER_ENABLED, checked, button)"))
         assertTrue(ui.contains("applyModeledToggle(FeaturePreferences.COMMENT_FISH_PROTECT_HIGH_LEVEL, checked, button)"))
         assertTrue(ui.contains("applyModeledToggle(FeaturePreferences.COMMENT_FISH_STRONG_MODE, checked, button)"))
         assertFalse(ui.contains("putBoolean("))
+
+        val modelBindings = SourceContract.read("ui/activity/SettingsModelBindingsPresenter.kt")
+        assertTrue(modelBindings.contains("FeaturePreferences.COMMENT_PROMO_FILTER_ENABLED"))
+        assertTrue(modelBindings.contains("requestCommentPromoFilterSetting("))
 
         val action = SourceContract.read("ui/meguviz/SettingsScope.kt")
             .after("fun textViewAction(")

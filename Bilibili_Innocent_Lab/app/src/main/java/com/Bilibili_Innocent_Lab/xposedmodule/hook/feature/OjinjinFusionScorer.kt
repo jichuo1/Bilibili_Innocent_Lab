@@ -64,7 +64,8 @@ internal data class OjinjinEngineMode(val id: String) {
 internal data class OjinjinNeuralScore(
     val logit: Float,
     val tier: String,
-    val calibratedProb: Float? = null
+    val calibratedProb: Float? = null,
+    val promoProb: Float? = null
 )
 
 /**

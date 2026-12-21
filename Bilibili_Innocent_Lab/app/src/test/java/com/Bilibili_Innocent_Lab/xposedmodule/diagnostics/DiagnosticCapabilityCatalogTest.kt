@@ -15,6 +15,23 @@ import org.junit.Test
 import java.io.File
 
 class DiagnosticCapabilityCatalogTest {
+    fun `v55 comment promo filter is an independent capability under comment_filter`() {
+        assertTrue(DiagnosticCapabilityCatalog.VERSION >= 55)
+        val added = DiagnosticCapabilityCatalog.definitions.filter { it.introducedCatalogVersion == 55 }
+        assertEquals(setOf("comments_promo_filter_enabled"), added.map { it.id }.toSet())
+        val leaf = added.single()
+        assertEquals("comment_filter", leaf.parentId)
+        assertEquals(setOf(SettingsCatalog.ID_COMMENT_PROMO_FILTER), leaf.settingIds)
+        assertEquals(
+            SettingsCatalog.byId.getValue(SettingsCatalog.ID_COMMENT_PROMO_FILTER).labelRes,
+            leaf.labelRes
+        )
+        assertEquals(
+            DiagnosticCapabilityCatalog.runtimeSupport("comments_fish_filter_enabled"),
+            DiagnosticCapabilityCatalog.runtimeSupport(leaf.id)
+        )
+    }
+
     fun `v54 live pip player toolbar landscape extension and comment actions are independent capabilities`() {
         assertTrue(DiagnosticCapabilityCatalog.VERSION >= 54)
         val added = DiagnosticCapabilityCatalog.definitions.filter { it.introducedCatalogVersion == 54 }
@@ -379,6 +396,7 @@ class DiagnosticCapabilityCatalogTest {
         val toolbar = DiagnosticCapabilityCatalog.childrenOf("player_toolbar_elements")
         assertEquals(4, toolbar.size)
         toolbar.forEach { assertEquals(2, DiagnosticCapabilityCatalog.runtimeSupport(it.id)) }
+        runIsolated { s -> s.`v55 comment promo filter is an independent capability under comment_filter`() }
         runIsolated { s -> s.`v54 live pip player toolbar landscape extension and comment actions are independent capabilities`() }
         runIsolated { s -> s.`vip auto claim leaves are independent v53 general capabilities under vip_auto_claim`() }
         runIsolated { s -> s.`feed auto refresh guard is an independent v52 capability and sponsorblock maps seekbar highlight`() }

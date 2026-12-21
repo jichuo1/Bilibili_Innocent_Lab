@@ -2373,7 +2373,8 @@ class HookEntry : XposedModule() {
                             protectHighLevel = prefs.getBoolean(FeaturePreferences.COMMENT_FISH_PROTECT_HIGH_LEVEL, true),
                             strongMode = prefs.getBoolean(FeaturePreferences.COMMENT_FISH_STRONG_MODE, false),
                             engineModeId = prefs.getString(FeaturePreferences.COMMENT_FISH_ENGINE_MODE, "").orEmpty(),
-                            builtInRuleId = prefs.getString(FeaturePreferences.COMMENT_FISH_BUILT_IN_RULE, "").orEmpty()
+                            builtInRuleId = prefs.getString(FeaturePreferences.COMMENT_FISH_BUILT_IN_RULE, "").orEmpty(),
+                            promoEnabled = prefs.getBoolean(FeaturePreferences.COMMENT_PROMO_FILTER_ENABLED, false)
                         ),
                         kmpGrpcWireEngine = hostAdaptResult?.kmpGrpcWireEngine,
                         pluginPipeline = sharedPluginPipeline,
@@ -2855,6 +2856,7 @@ class HookEntry : XposedModule() {
                             prefs.getBoolean(FeaturePreferences.COMMENT_USER_FILTER_ENABLED, false) ||
                             prefs.getBoolean(FeaturePreferences.COMMENT_SEMANTIC_FILTER_ENABLED, false) ||
                             prefs.getBoolean(FeaturePreferences.COMMENT_FISH_FILTER_ENABLED, false) ||
+                            prefs.getBoolean(FeaturePreferences.COMMENT_PROMO_FILTER_ENABLED, false) ||
                             prefs.getBoolean(FeaturePreferences.REMOVE_COMMENT_SEARCH_LINKS, false) ||
                             prefs.getBoolean(FeaturePreferences.REMOVE_COMMENT_EMPTY_GUIDE, false) ||
                             prefs.getBoolean(FeaturePreferences.REMOVE_COMMENT_QOE, false) ||

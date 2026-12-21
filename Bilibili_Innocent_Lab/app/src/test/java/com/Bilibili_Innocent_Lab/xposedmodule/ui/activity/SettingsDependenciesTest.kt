@@ -128,6 +128,31 @@ class SettingsDependenciesTest {
             unavailableFishMode = "cascade"))
     }
 
+    fun `promo comment filter unlocks shared model sensitivity and whitelist while keeping ai-only rules locked`() {
+        val promoOnly = ModuleUiSettings.EMPTY.with(FeaturePreferences.COMMENT_PROMO_FILTER_ENABLED, true)
+        val sharedWithPromo = listOf(
+            "comments.fish_filter.sensitivity",
+            "comments.fish_filter.engine_mode",
+            "comments.fish_filter.built_in_rule",
+            "comments.fish_filter.whitelist"
+        )
+        val aiOnly = listOf(
+            "comments.fish_filter.nickname_words",
+            "comments.fish_filter.text_words",
+            "comments.fish_filter.protect_high_level",
+            "comments.fish_filter.strong_mode"
+        )
+        assertTrue(SettingsDependencies.available(SettingsCatalog.ID_COMMENT_PROMO_FILTER, ModuleUiSettings.EMPTY))
+        assertTrue(FeaturePreferences.COMMENT_PROMO_FILTER_ENABLED in SettingsDependencies.parentKeys)
+        sharedWithPromo.forEach { id ->
+            assertFalse(id, SettingsDependencies.available(id, ModuleUiSettings.EMPTY))
+            assertTrue(id, SettingsDependencies.available(id, promoOnly))
+        }
+        aiOnly.forEach { id ->
+            assertFalse(id, SettingsDependencies.available(id, promoOnly))
+        }
+    }
+
     fun `semantic rules custom types and routes follow only the corresponding surface`() {
         val surfaces = listOf(
             FeaturePreferences.COMMENT_SEMANTIC_FILTER_ENABLED to "comments",
@@ -281,6 +306,7 @@ class SettingsDependenciesTest {
         runIsolated { s -> s.`forced interpolation backend requires both main switch and force mode while keeping saved choice`() }
         runIsolated { s -> s.`each filter editor follows its own switch instead of neighbouring filters`() }
         runIsolated { s -> s.`ai comment filter options follow only its own switch and keep saved choices`() }
+        runIsolated { s -> s.`promo comment filter unlocks shared model sensitivity and whitelist while keeping ai-only rules locked`() }
         runIsolated { s -> s.`semantic rules custom types and routes follow only the corresponding surface`() }
         runIsolated { s -> s.`dependent settings require their own main feature`() }
         runIsolated { s -> s.`hiding the entire end screen preserves the separate ad filter choice`() }

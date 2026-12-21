@@ -41,6 +41,7 @@ internal fun MainActivity.bindSettingsStateMirrors() {
     mirror(FeaturePreferences.HOME_VERTICAL_OPEN_DETAIL, "write home vertical detail prefs failed", { homeVerticalOpenDetail }, { homeVerticalOpenDetail = it })
     mirror(FeaturePreferences.PREFER_DYNAMIC_VIDEO_TAB, "write preferred dynamic video prefs failed", { preferDynamicVideoTab }, { preferDynamicVideoTab = it })
     mirror(FeaturePreferences.COMMENT_FISH_FILTER_ENABLED, "write comment fish filter prefs failed", { commentFishFilterEnabled }, { commentFishFilterEnabled = it })
+    mirror(FeaturePreferences.COMMENT_PROMO_FILTER_ENABLED, "write comment promo filter prefs failed", { commentPromoFilterEnabled }, { commentPromoFilterEnabled = it })
     mirror(FeaturePreferences.COMMENT_FISH_STRONG_MODE, "write comment fish strong mode prefs failed", { commentFishStrongMode }, { commentFishStrongMode = it })
     mirror(FeaturePreferences.COMMENT_FISH_PROTECT_HIGH_LEVEL, "write comment fish protect high level prefs failed", { commentFishProtectHighLevel }, { commentFishProtectHighLevel = it })
     mirror(FeaturePreferences.NO_LOGIN_ENABLED, "write no-login prefs failed", { noLoginEnabled }, { noLoginEnabled = it })
@@ -360,6 +361,7 @@ internal val modeledToggleKeys = setOf(
     FeaturePreferences.HOME_VERTICAL_OPEN_DETAIL,
     FeaturePreferences.PREFER_DYNAMIC_VIDEO_TAB,
     FeaturePreferences.COMMENT_FISH_FILTER_ENABLED,
+    FeaturePreferences.COMMENT_PROMO_FILTER_ENABLED,
     FeaturePreferences.COMMENT_FISH_STRONG_MODE,
     FeaturePreferences.COMMENT_FISH_PROTECT_HIGH_LEVEL,
     FeaturePreferences.NO_LOGIN_ENABLED,

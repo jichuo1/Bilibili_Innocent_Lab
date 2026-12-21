@@ -480,6 +480,9 @@ internal object ReleaseHighlightsCatalog {
             HighlightDestination(SettingsCatalog.ID_COMMENT_DISLIKE_AUTO_FOLD_DISABLED)),
         ReleaseHighlight("comment-report-default-unblock", HighlightKind.NEW, R.string.disable_comment_report_default_blacklist_tip,
             HighlightDestination(SettingsCatalog.ID_COMMENT_REPORT_DEFAULT_UNBLOCK))
+    ), automatic = false), ReleaseHighlightsBatch(60, listOf(
+        ReleaseHighlight("comment-promo-filter", HighlightKind.NEW, R.string.comment_promo_filter_tip,
+            HighlightDestination(SettingsCatalog.ID_COMMENT_PROMO_FILTER))
     ), automatic = false))
     val currentRevision: Int get() = batches.maxOf { it.revision }
     val destinations get() = batches.sortedByDescending { it.revision }.flatMap { it.entries }

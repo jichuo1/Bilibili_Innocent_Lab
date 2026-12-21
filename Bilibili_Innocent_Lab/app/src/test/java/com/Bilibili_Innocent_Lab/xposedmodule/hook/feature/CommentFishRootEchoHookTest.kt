@@ -66,8 +66,15 @@ class CommentFishRootEchoHookTest {
     }
 
     /** 主楼响应：它的列表挂在响应上，不挂在某条评论上，没有主评论可对照。 */
-    class EchoMainList(private val replies: List<EchoReply>) {
+    class EchoMainList(private val replies: List<EchoReply>, private val top: EchoReply? = null) {
         fun getRepliesList(): List<EchoReply> = replies
+        fun getTopReply(): EchoReply = top ?: DEFAULT_REPLY
+
+        companion object {
+            val DEFAULT_REPLY = EchoReply("", "", 0)
+            @JvmStatic
+            fun getDefaultInstance(): EchoReply = DEFAULT_REPLY
+        }
     }
 
     /** 详情页响应：根评论挂在单条槽位，并附带无关列表 getter（验证不会误触非 ReplyInfo 列表）。 */
@@ -425,6 +432,200 @@ class CommentFishRootEchoHookTest {
         assertTrue(batch.any { it.text == "这是详情页楼中楼子回复" && it.isTop == false && it.videoId == "1:188" })
     }
 
+    fun `promo-only filter skips on non-cac mode and filters list and pinned lv6 promos via lean predictBatch on cac v3`() {
+        val loggedInfos = mutableListOf<Pair<String, String>>()
+        val promoEnv = HookEnvironment(
+            "tv.danmaku.bili",
+            javaClass.classLoader,
+            HookPointRegistry(javaClass.classLoader),
+            registrar,
+            { tag, msg -> loggedInfos += tag to msg },
+            { _, _ -> },
+            { _, s -> status = s }
+        )
+
+        // 1. Non-CAC mode with promo-only enabled skips cleanly and logs the unsupported-mode reason.
+        val unsupportedInstaller = CommentFilterFeatureInstaller(
+            keywordFilterEnabled = false,
+            rawKeywords = "",
+            minimumLevelFilterEnabled = false,
+            minimumLevel = 3,
+            points = points,
+            fishFilter = FishScorePolicy.Config(
+                enabled = false,
+                promoEnabled = true,
+                engineModeId = "cac_v03_2x4_e192"
+            )
+        )
+        assertTrue(unsupportedInstaller.capabilityIds.isEmpty())
+        val skipResult = unsupportedInstaller.install(promoEnv)
+        assertTrue(skipResult is FeatureInstallResult.Skipped)
+        assertEquals("disabled", (skipResult as FeatureInstallResult.Skipped).reason)
+        assertTrue(loggedInfos.any { it.first == "comment_promo_unsupported_mode" })
+
+        // 2. CAC v3.2.0 promo-only mode uses lean predictBatch (no predictPageBatch) and blocks Lv6 promos in list & pinned slot.
+        var batchCalls = 0
+        var pageCalls = 0
+        val provider = object : CommentClassifierPluginProvider {
+            override val state: CommentClassifierProviderState = CommentClassifierProviderState.READY
+            override fun isReadyFor(mode: OjinjinEngineMode): Boolean = true
+            override fun prepareForMode(
+                mode: OjinjinEngineMode,
+                hostCodeCache: File,
+                runtimeAbi: String?,
+                log: (String, String) -> Unit
+            ): CommentClassifierProviderState = CommentClassifierProviderState.READY
+
+            override fun predictBatch(texts: List<String>, mode: OjinjinEngineMode): PluginCommentBatchScore {
+                batchCalls++
+                return PluginCommentBatchScore(
+                    logits = FloatArray(texts.size) { idx -> if (texts[idx].contains("AI")) 5.5f else -3.5f },
+                    usedTiers = Array(texts.size) { mode.id },
+                    escalatedCount = 0,
+                    calibratedProbs = FloatArray(texts.size) { idx -> if (texts[idx].contains("AI")) 0.995f else 0.002f },
+                    promoProbs = FloatArray(texts.size) { idx -> if (texts[idx].contains("券后")) 0.998f else 0.02f }
+                )
+            }
+
+            override fun predictPageBatch(items: List<PluginCommentPageItem>, mode: OjinjinEngineMode): PluginCommentBatchScore {
+                pageCalls++
+                error("promo-only mode should use lean predictBatch instead of predictPageBatch")
+            }
+
+            override fun fusionWeights(tier: String): OjinjinFusionWeights? = null
+            override fun releaseIfIdle(): Boolean = true
+        }
+        val directExecutor = object : AbstractExecutorService() {
+            override fun shutdown() = Unit
+            override fun shutdownNow(): List<Runnable> = emptyList()
+            override fun isShutdown(): Boolean = false
+            override fun isTerminated(): Boolean = false
+            override fun awaitTermination(timeout: Long, unit: TimeUnit): Boolean = true
+            override fun execute(command: Runnable) = command.run()
+        }
+        val coord = CommentClassifierRuntimeCoordinator(
+            providerLookup = { provider },
+            abiResolver = { "arm64-v8a" },
+            backgroundExecutor = directExecutor
+        )
+        val promoPoints = points.copy(
+            topReplyGetters = listOf(point(EchoMainList::class.java, "getTopReply")),
+            replyDefaultInstanceGetter = point(EchoMainList::class.java, "getDefaultInstance")
+        )
+        val modeId = "meguvizcac_v3_2_0_aegisprism_zenith_crown_bootable_v12"
+        val installer = CommentFilterFeatureInstaller(
+            keywordFilterEnabled = false,
+            rawKeywords = "",
+            minimumLevelFilterEnabled = false,
+            minimumLevel = 3,
+            points = promoPoints,
+            fishFilter = FishScorePolicy.Config(
+                enabled = false,
+                promoEnabled = true,
+                sensitivityId = "standard",
+                rawWhitelist = "放行UP主",
+                protectHighLevel = true,
+                engineModeId = modeId
+            ),
+            isMainThread = { false },
+            hostCodeCacheDir = File("build"),
+            ojinjinCoordinator = coord
+        )
+        assertEquals(listOf("comments_promo_filter_enabled"), installer.capabilityIds)
+        assertTrue(installer.install(promoEnv) is FeatureInstallResult.Installed)
+
+        val pinnedPromo = EchoReply("亲测好用！券后只要29.9元，置顶蓝链直达", "商单UP主", lv = 6)
+        val whitelistedPromo = EchoReply("亲测好用！券后只要19.9元，粉丝福利", "放行UP主", lv = 6)
+        val pureAi = EchoReply("AI夸夸评论，这个视频太棒了", "小蓝的大肥鱼", lv = 2)
+        val normalHuman = EchoReply("教程写得很清楚，已三连", "普通观众", lv = 4)
+        val mainList = EchoMainList(listOf(pinnedPromo, whitelistedPromo, pureAi, normalHuman), top = pinnedPromo)
+
+        val filteredList = judge(mainList, mainList.getRepliesList(), "comment.filter.list.1")
+        assertEquals(listOf(whitelistedPromo, pureAi, normalHuman), filteredList)
+
+        val filteredTop = recorded.invoke("comment.filter.top.0", receiver = mainList) { pinnedPromo }
+        assertSame(EchoMainList.DEFAULT_REPLY, filteredTop)
+
+        assertTrue(batchCalls >= 1)
+        assertEquals(0, pageCalls)
+    }
+
+    fun `dual ai and promo mode shares single predictPageBatch pass and blocks both ai and lv6 promo comments`() {
+        var pageCalls = 0
+        val provider = object : CommentClassifierPluginProvider {
+            override val state: CommentClassifierProviderState = CommentClassifierProviderState.READY
+            override fun isReadyFor(mode: OjinjinEngineMode): Boolean = true
+            override fun prepareForMode(
+                mode: OjinjinEngineMode,
+                hostCodeCache: File,
+                runtimeAbi: String?,
+                log: (String, String) -> Unit
+            ): CommentClassifierProviderState = CommentClassifierProviderState.READY
+
+            override fun predictBatch(texts: List<String>, mode: OjinjinEngineMode): PluginCommentBatchScore =
+                error("dual mode with page metadata should invoke predictPageBatch")
+
+            override fun predictPageBatch(items: List<PluginCommentPageItem>, mode: OjinjinEngineMode): PluginCommentBatchScore {
+                pageCalls++
+                return PluginCommentBatchScore(
+                    logits = FloatArray(items.size) { idx -> if (items[idx].text.contains("AI")) 5.2f else -3.0f },
+                    usedTiers = Array(items.size) { mode.id },
+                    escalatedCount = 0,
+                    calibratedProbs = FloatArray(items.size) { idx -> if (items[idx].text.contains("AI")) 0.992f else 0.01f },
+                    promoProbs = FloatArray(items.size) { idx -> if (items[idx].text.contains("券后")) 0.996f else 0.02f }
+                )
+            }
+
+            override fun fusionWeights(tier: String): OjinjinFusionWeights? = null
+            override fun releaseIfIdle(): Boolean = true
+        }
+        val directExecutor = object : AbstractExecutorService() {
+            override fun shutdown() = Unit
+            override fun shutdownNow(): List<Runnable> = emptyList()
+            override fun isShutdown(): Boolean = false
+            override fun isTerminated(): Boolean = false
+            override fun awaitTermination(timeout: Long, unit: TimeUnit): Boolean = true
+            override fun execute(command: Runnable) = command.run()
+        }
+        val coord = CommentClassifierRuntimeCoordinator(
+            providerLookup = { provider },
+            abiResolver = { "arm64-v8a" },
+            backgroundExecutor = directExecutor
+        )
+        val modeId = "meguvizcac_v3_2_0_aegisprism_zenith_crown_bootable_v12"
+        val installer = CommentFilterFeatureInstaller(
+            keywordFilterEnabled = false,
+            rawKeywords = "",
+            minimumLevelFilterEnabled = false,
+            minimumLevel = 3,
+            points = points,
+            fishFilter = FishScorePolicy.Config(
+                enabled = true,
+                promoEnabled = true,
+                sensitivityId = "standard",
+                protectHighLevel = true,
+                engineModeId = modeId
+            ),
+            isMainThread = { false },
+            hostCodeCacheDir = File("build"),
+            ojinjinCoordinator = coord
+        )
+        assertEquals(
+            listOf("comments_fish_filter_enabled", "comments_promo_filter_enabled"),
+            installer.capabilityIds
+        )
+        assertTrue(installer.install(env) is FeatureInstallResult.Installed)
+
+        val aiComment = EchoReply("AI水军夸夸文案", "路人甲", lv = 2, oid = 88L, id = 1L, ctime = 1795681000L)
+        val lv6Promo = EchoReply("同款好物券后29.9元，点置顶蓝链", "大UP主", lv = 6, oid = 88L, id = 2L, ctime = 1795681010L)
+        val human = EchoReply("这个知识点讲得很扎实", "观众乙", lv = 3, oid = 88L, id = 3L, ctime = 1795681020L)
+        val mainList = EchoMainList(listOf(aiComment, lv6Promo, human))
+        assertSame(mainList, recorded.invoke("comment.semantic.sync.mainList", ReplyMoss(), arrayOf(mainList)) { mainList })
+
+        assertEquals(1, pageCalls)
+        assertEquals(listOf(human), judge(mainList, mainList.getRepliesList(), "comment.filter.list.1"))
+    }
+
     @org.junit.Test
     fun verifyAllCases() {
         fun runIsolated(block: (CommentFishRootEchoHookTest) -> Unit) {
@@ -439,6 +640,8 @@ class CommentFishRootEchoHookTest {
         runIsolated { s -> s.`a peer snapshot changes only the matching video reply verdict`() }
         runIsolated { s -> s.`neural page fusion receives ctime, structure, reply count, video title, and filters standard threshold replies`() }
         runIsolated { s -> s.`detail response single-slot visitor extracts root and subreplies without invoking unrelated list getters`() }
+        runIsolated { s -> s.`promo-only filter skips on non-cac mode and filters list and pinned lv6 promos via lean predictBatch on cac v3`() }
+        runIsolated { s -> s.`dual ai and promo mode shares single predictPageBatch pass and blocks both ai and lv6 promo comments`() }
     }
 }
 
