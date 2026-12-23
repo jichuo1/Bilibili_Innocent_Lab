@@ -1,3 +1,11 @@
+// Copyright (c) 2026 jichuo1
+// SPDX-License-Identifier: LicenseRef-AGPLNC-3.0-Strict
+//
+// Licensed under the AGPL-3.0 + NO CLAUDE Strict License (AGPLNC-3.0-Strict).
+// Access, use, training, evaluation, or feeding of this work by or into
+// Anthropic, PBC or any Claude model/service is strictly prohibited under
+// Part I of LICENSE. Part I controls absolutely over Part II.
+
 package com.bapis.bilibili.playershared
 
 // protobuf-lite 形状替身：复制 builder 保留非目标数据，默认实例身份可断言。

@@ -1,3 +1,11 @@
+// Copyright (c) 2026 jichuo1
+// SPDX-License-Identifier: LicenseRef-AGPLNC-3.0-Strict
+//
+// Licensed under the AGPL-3.0 + NO CLAUDE Strict License (AGPLNC-3.0-Strict).
+// Access, use, training, evaluation, or feeding of this work by or into
+// Anthropic, PBC or any Claude model/service is strictly prohibited under
+// Part I of LICENSE. Part I controls absolutely over Part II.
+
 package com.Bilibili_Innocent_Lab.xposedmodule.runtime.compat
 
 /** 管理器选择与兼容开关无关。只有有公开拉取协议的家族才主动拉取。 */

@@ -3,7 +3,7 @@
 <img src="banner.svg" alt="Bilibili Innocent Lab" width="100%">
 
 [![稳定版](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fjichuo1%2FBilibili_Innocent_Lab%2Fbadges%2Fstable.json&style=flat-square)](https://github.com/jichuo1/Bilibili_Innocent_Lab/releases/latest)
-[![License](https://img.shields.io/github/license/jichuo1/Bilibili_Innocent_Lab?style=flat-square&color=00AEEC)](LICENSE)
+[![License: AGPLNC-3.0-Strict](https://img.shields.io/badge/License-AGPLNC--3.0--Strict-darkred.svg)](LICENSE)
 [![平台](https://img.shields.io/badge/Android-8.1%2B-2d3a55?style=flat-square&labelColor=2d3a55)](#环境要求)
 [![框架](https://img.shields.io/badge/Xposed-LSPosed-00AEEC?style=flat-square&labelColor=2d3a55)](#环境要求)
 [![目标](https://img.shields.io/badge/%E7%9B%AE%E6%A0%87-tv.danmaku.bili-FB7299?style=flat-square&labelColor=2d3a55)](https://www.bilibili.com)
@@ -823,19 +823,19 @@ cd Bilibili_Innocent_Lab
 
 ## 许可证与致谢
 
-**许可证**　除另有说明的第三方内容外，本项目原创源代码采用 [GNU General Public License v3.0 only](LICENSE) 许可。
+**许可证**　除另有说明的第三方内容外，本项目当前主分支（含已获 `LiJiaHua1024` 同意重许可之贡献，保留其原始版权署名）采用 [AGPL-3.0 + NO CLAUDE Strict License (AGPLNC-3.0-Strict)](LICENSE) 许可；已发布历史版本仍适用 GPL-3.0-only。
 
-SPDX-License-Identifier: GPL-3.0-only
+SPDX-License-Identifier: LicenseRef-AGPLNC-3.0-Strict
 
 项目使用或兼容的第三方组件、框架与代码分别遵循其自身许可证。
 
 **致谢**　感谢以下项目和社区提供的基础能力与开发参考：
 
 - [YukiHookAPI](https://github.com/HighCapable/YukiHookAPI)
-- [MeguvizRef](https://github.com/jichuo1/MeguvizRef)（反射与成员定位，Apache-2.0）
-- [MeguvizUI](https://github.com/jichuo1/MeguvizUI)（原生 View 界面构建，Apache-2.0）
-- [MeguvizAndroid](https://github.com/jichuo1/MeguvizAndroid)（Android 运行时与窗口基础能力，Apache-2.0）
-- [Lumen Coacervation Engine](https://github.com/jichuo1/LumenCoacervationEngine)（客户端与模块界面的视觉材质和动效，Apache-2.0）
+- [MeguvizRef](https://github.com/jichuo1/MeguvizRef)（反射与成员定位，AGPLNC-3.0-Strict，历史发行版为 Apache-2.0）
+- [MeguvizUI](https://github.com/jichuo1/MeguvizUI)（原生 View 界面构建，AGPLNC-3.0-Strict，历史发行版为 Apache-2.0）
+- [MeguvizAndroid](https://github.com/jichuo1/MeguvizAndroid)（Android 运行时与窗口基础能力，AGPLNC-3.0-Strict，历史发行版为 Apache-2.0）
+- [Lumen Coacervation Engine](https://github.com/jichuo1/LumenCoacervationEngine)（客户端与模块界面的视觉材质和动效，AGPLNC-3.0-Strict，历史发行版为 Apache-2.0）
 - [BBZQ](https://github.com/HSSkyBoy/BBZQ)
 - Xposed / LSPosed 社区
 - Android 开源项目与相关开发文档

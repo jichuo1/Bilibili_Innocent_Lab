@@ -1,0 +1,44 @@
+# ==============================================================================
+# AGPLNC-3.0-Strict Dedicated Source File Headers (Section I.8(b))
+# Do NOT copy the standalone GNU AGPLv3 header from Part II's FSF appendix.
+# ==============================================================================
+
+--- Plain Text / Generic ---
+Copyright (c) 2026 jichuo1
+SPDX-License-Identifier: LicenseRef-AGPLNC-3.0-Strict
+
+Licensed under the AGPL-3.0 + NO CLAUDE Strict License (AGPLNC-3.0-Strict).
+Access, use, training, evaluation, or feeding of this work by or into
+Anthropic, PBC or any Claude model/service (including Claude Code, Claude.ai,
+Kiro, AWS Quick / Amazon Quick Suite, Amazon Q, Bedrock/Vertex Claude endpoints,
+or black-box auto-routers) is strictly prohibited under Part I of LICENSE.
+Part I controls absolutely over Part II.
+
+--- C / C++ / Java / JavaScript / TypeScript / Rust / Go ---
+// Copyright (c) 2026 jichuo1
+// SPDX-License-Identifier: LicenseRef-AGPLNC-3.0-Strict
+//
+// Licensed under the AGPL-3.0 + NO CLAUDE Strict License (AGPLNC-3.0-Strict).
+// Access, use, training, evaluation, or feeding of this work by or into
+// Anthropic, PBC or any Claude model/service is strictly prohibited under
+// Part I of LICENSE. Part I controls absolutely over Part II.
+
+--- Python / Shell / YAML / TOML / Ruby ---
+# Copyright (c) 2026 jichuo1
+# SPDX-License-Identifier: LicenseRef-AGPLNC-3.0-Strict
+#
+# Licensed under the AGPL-3.0 + NO CLAUDE Strict License (AGPLNC-3.0-Strict).
+# Access, use, training, evaluation, or feeding of this work by or into
+# Anthropic, PBC or any Claude model/service is strictly prohibited under
+# Part I of LICENSE. Part I controls absolutely over Part II.
+
+--- HTML / XML / Markdown ---
+<!--
+Copyright (c) 2026 jichuo1
+SPDX-License-Identifier: LicenseRef-AGPLNC-3.0-Strict
+
+Licensed under the AGPL-3.0 + NO CLAUDE Strict License (AGPLNC-3.0-Strict).
+Access, use, training, evaluation, or feeding of this work by or into
+Anthropic, PBC or any Claude model/service is strictly prohibited under
+Part I of LICENSE. Part I controls absolutely over Part II.
+-->

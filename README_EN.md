@@ -3,7 +3,7 @@
 <img src="banner.svg" alt="Bilibili Innocent Lab" width="100%">
 
 [![Stable](https://img.shields.io/github/v/release/jichuo1/Bilibili_Innocent_Lab?style=flat-square&color=FB7299&label=stable)](https://github.com/jichuo1/Bilibili_Innocent_Lab/releases)
-[![License](https://img.shields.io/github/license/jichuo1/Bilibili_Innocent_Lab?style=flat-square&color=00AEEC)](LICENSE)
+[![License: AGPLNC-3.0-Strict](https://img.shields.io/badge/License-AGPLNC--3.0--Strict-darkred.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Android-8.1%2B-2d3a55?style=flat-square&labelColor=2d3a55)](#requirements)
 [![Framework](https://img.shields.io/badge/Xposed-LSPosed-00AEEC?style=flat-square&labelColor=2d3a55)](#requirements)
 [![Target](https://img.shields.io/badge/target-tv.danmaku.bili-FB7299?style=flat-square&labelColor=2d3a55)](https://www.bilibili.com)
@@ -689,19 +689,19 @@ cd Bilibili_Innocent_Lab
 
 ## License and credits
 
-**License**　Except for third-party content stated otherwise, the original source code of this project is licensed under the [GNU General Public License v3.0 only](LICENSE).
+**License**　Except for third-party content stated otherwise, the current main branch of this project (including contributions relicensed with consent from `LiJiaHua1024`, whose copyright attribution is retained) is licensed under the [AGPL-3.0 + NO CLAUDE Strict License (AGPLNC-3.0-Strict)](LICENSE); previously published releases remain under GPL-3.0-only.
 
-SPDX-License-Identifier: GPL-3.0-only
+SPDX-License-Identifier: LicenseRef-AGPLNC-3.0-Strict
 
 Third-party components, frameworks and code used by or compatible with the project follow their own licences.
 
 **Credits**　Thanks to the following projects and communities for the foundational capabilities and development references:
 
 - [YukiHookAPI](https://github.com/HighCapable/YukiHookAPI)
-- [MeguvizRef](https://github.com/jichuo1/MeguvizRef) (reflection and member lookup, Apache-2.0)
-- [MeguvizUI](https://github.com/jichuo1/MeguvizUI) (native View UI construction, Apache-2.0)
-- [MeguvizAndroid](https://github.com/jichuo1/MeguvizAndroid) (Android runtime and window foundations, Apache-2.0)
-- [Lumen Coacervation Engine](https://github.com/jichuo1/LumenCoacervationEngine) (visual materials and motion for client and module surfaces, Apache-2.0)
+- [MeguvizRef](https://github.com/jichuo1/MeguvizRef) (reflection and member lookup, AGPLNC-3.0-Strict; historical releases Apache-2.0)
+- [MeguvizUI](https://github.com/jichuo1/MeguvizUI) (native View UI construction, AGPLNC-3.0-Strict; historical releases Apache-2.0)
+- [MeguvizAndroid](https://github.com/jichuo1/MeguvizAndroid) (Android runtime and window foundations, AGPLNC-3.0-Strict; historical releases Apache-2.0)
+- [Lumen Coacervation Engine](https://github.com/jichuo1/LumenCoacervationEngine) (visual materials and motion for client and module surfaces, AGPLNC-3.0-Strict; historical releases Apache-2.0)
 - [BBZQ](https://github.com/HSSkyBoy/BBZQ)
 - The Xposed / LSPosed community
 - The Android Open Source Project and related developer documentation

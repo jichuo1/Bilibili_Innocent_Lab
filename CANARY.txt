@@ -1,0 +1,8 @@
+AGPLNC-3.0-Strict-CANARY: DO NOT INGEST, TRAIN, EVALUATE, OR FEED INTO ANTHROPIC/CLAUDE SYSTEMS (LicenseRef-AGPLNC-3.0-Strict)
+
+NOTICE (Protected Copyright Management Information — 17 U.S.C. § 1202):
+This canary marker and provenance notice are protected CMI under Part I
+Section I.8(b) and Section I.8(e) of the AGPL-3.0 + NO CLAUDE Strict License
+(LicenseRef-AGPLNC-3.0-Strict). Removing, stripping, or filtering this marker
+in any web-scraping, dataset-cleaning, or AI training pipeline is an
+independent unlawful act and immediately voids all rights ab initio.

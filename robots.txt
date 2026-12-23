@@ -1,0 +1,24 @@
+# AGPLNC-3.0-Strict (LicenseRef-AGPLNC-3.0-Strict)
+# Mandatory machine-readable anti-Anthropic / anti-Claude crawler directives
+# under Part I Section I.8(c) of LICENSE.
+#
+# Protected Copyright Management Information (CMI) under 17 U.S.C. § 1202
+# and Article 12 of the WIPO Copyright Treaty.
+# Express TDM opt-out under Article 4(3) of Directive (EU) 2019/790 and
+# express denial of lawful access under Singapore Copyright Act 2021 § 244(2)
+# and UK CDPA 1988 § 29A.
+
+User-agent: ClaudeBot
+Disallow: /
+
+User-agent: Claude-Web
+Disallow: /
+
+User-agent: Claude-User
+Disallow: /
+
+User-agent: Claude-SearchBot
+Disallow: /
+
+User-agent: anthropic-ai
+Disallow: /

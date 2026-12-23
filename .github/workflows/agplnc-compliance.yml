@@ -1,0 +1,246 @@
+name: AGPLNC-3.0-Strict Compliance Check
+
+on:
+  push:
+    branches: ["main", "master"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-agplnc-compliance:
+    name: Verify LICENSE integrity, CMI preservation, and Zero-Claude pipeline
+    runs-on: ubuntu-latest
+    env:
+      # Set to "true" in your repo if you also want to require a canary marker file or string.
+      REQUIRE_CANARY: "true"
+      # Set to "true" if this repo publishes a static site / docs root requiring robots.txt.
+      REQUIRE_ROBOTS_TXT: "true"
+      # Set to "true" to enforce SPDX headers on all tracked source files (.py, .js, .ts, .rs, .go, .c, .cpp, .java).
+      REQUIRE_SOURCE_HEADERS: "false"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run AGPLNC-3.0-Strict compliance verifier
+        shell: python3 {0}
+        run: |
+          import hashlib
+          import os
+          import pathlib
+          import re
+          import subprocess
+          import sys
+
+          ROOT = pathlib.Path(".").resolve()
+          errors = []
+          warnings = []
+
+          EXPECTED_AGPLV3_SHA256 = (
+              "D8A6CC31ABC16B6748C7A21F21611F5A1EC33F67D22CA23D7DA1C19B95496BEE"
+          )
+
+          # ------------------------------------------------------------------
+          # 1. Verify LICENSE exists, Part I is intact (I.1-I.12), and Part II
+          #    matches the exact verbatim GNU AGPLv3 SHA-256.
+          # ------------------------------------------------------------------
+          license_path = ROOT / "LICENSE"
+          if not license_path.is_file():
+              errors.append("Missing root LICENSE file.")
+          else:
+              lic_text = license_path.read_text(encoding="utf-8").replace("\r\n", "\n")
+
+              required_markers = [
+                  "AGPL-3.0 + NO CLAUDE Strict License (AGPLNC-3.0-Strict)",
+                  "SPDX-License-Identifier: LicenseRef-AGPLNC-3.0-Strict",
+                  "PART I: OVERRIDING NO-CLAUDE EXCLUSION",
+                  "PART II: INCORPORATED BASELINE TERMS",
+                  "Fail-Closed Severability",
+                  "17 U.S.C. § 1202",
+              ]
+              for marker in required_markers:
+                  if marker not in lic_text:
+                      errors.append(f"LICENSE is missing required marker: {marker!r}")
+
+              found_sections = re.findall(r"(?m)^I\.(\d+)\.", lic_text)
+              expected_sections = [str(i) for i in range(1, 13)]
+              if found_sections != expected_sections:
+                  errors.append(
+                      f"LICENSE Part I sections mismatch: found {found_sections}, expected {expected_sections}"
+                  )
+
+              m_start = "-" * 80 + "\n\n"
+              m_end = "\n" + "-" * 80 + "\nEND OF PART II (VERBATIM GNU AGPLv3 TEXT)"
+              idx_s = lic_text.find(m_start)
+              idx_e = lic_text.find(m_end)
+              if idx_s == -1 or idx_e == -1 or idx_e <= idx_s:
+                  errors.append("LICENSE is missing Part II verbatim boundary markers.")
+              else:
+                  part2 = lic_text[idx_s + len(m_start) : idx_e]
+                  part2_sha = hashlib.sha256(part2.encode("utf-8")).hexdigest().upper()
+                  if part2_sha != EXPECTED_AGPLV3_SHA256:
+                      errors.append(
+                          f"LICENSE Part II GNU AGPLv3 text was altered! "
+                          f"Expected SHA-256 {EXPECTED_AGPLV3_SHA256}, got {part2_sha}"
+                      )
+
+          # ------------------------------------------------------------------
+          # 2. Block forbidden Claude / Anthropic integrations, bots, configs,
+          #    and auto-router IDE metadata (Part I Section I.3).
+          # ------------------------------------------------------------------
+          forbidden_paths = [
+              ".claude",
+              "CLAUDE.md",
+              "CLAUDE.local.md",
+              ".claudeignore",
+              ".kiro",
+              ".amazonq",
+          ]
+          for rel in forbidden_paths:
+              p = ROOT / rel
+              if p.exists():
+                  errors.append(
+                      f"Forbidden Claude/Kiro/Amazon Q workspace config detected: {rel}"
+                  )
+
+          # Scan workflow files and agent/MCP configs for Anthropic/Claude integrations
+          scan_globs = [
+              ".github/workflows/*.yml",
+              ".github/workflows/*.yaml",
+              ".github/actions/**/*.yml",
+              ".github/actions/**/*.yaml",
+              "**/.mcp.json",
+              "**/mcp.json",
+              "**/.cursorrules",
+              "**/.cursor/mcp.json",
+              "**/.windsurfrules",
+              "**/claude_desktop_config.json",
+          ]
+          forbidden_patterns = [
+              (r"anthropics/claude-code(?:-base)?-action", "Anthropic Claude Code GitHub Action"),
+              (r"\bANTHROPIC_API_KEY\b", "ANTHROPIC_API_KEY secret/env"),
+              (r"api\.anthropic\.com", "Anthropic API endpoint"),
+              (r"anthropic\.claude[-a-z0-9._]*", "Bedrock/Vertex Anthropic Claude model ID"),
+              (r"\bclaude-(?:opus|sonnet|haiku|3|4)[-\w.]*\b", "Claude model identifier"),
+              (r"@anthropic-ai/", "Anthropic SDK/CLI package invocation"),
+              (r"\bkiro-cli\b", "Kiro CLI invocation"),
+          ]
+
+          self_workflow = (ROOT / ".github/workflows/agplnc-compliance.yml").resolve()
+          scanned_files = set()
+          for pattern in scan_globs:
+              for path in ROOT.glob(pattern):
+                  resolved = path.resolve()
+                  if not resolved.is_file() or resolved == self_workflow:
+                      continue
+                  if ".git" in resolved.parts or "templates" in resolved.parts:
+                      continue
+                  if resolved in scanned_files:
+                      continue
+                  scanned_files.add(resolved)
+                  try:
+                      content = resolved.read_text(encoding="utf-8", errors="ignore")
+                  except OSError:
+                      continue
+                  rel_path = resolved.relative_to(ROOT).as_posix()
+                  for regex, label in forbidden_patterns:
+                      if re.search(regex, content, re.IGNORECASE):
+                          errors.append(
+                              f"Forbidden Claude/Anthropic integration ({label}) found in {rel_path}"
+                          )
+
+          # ------------------------------------------------------------------
+          # 3. On pull requests, block net removal of CMI / SPDX / Canary markers
+          #    per file (avoids false positives on formatting-only edits).
+          # ------------------------------------------------------------------
+          base_ref = os.environ.get("GITHUB_BASE_REF", "").strip()
+          if base_ref:
+              try:
+                  diff = subprocess.check_output(
+                      ["git", "diff", "-U0", f"origin/{base_ref}...HEAD"],
+                      text=True,
+                      errors="ignore",
+                  )
+                  cmi_tokens = ("LicenseRef-AGPLNC-3.0-Strict", "AGPLNC-3.0-Strict-CANARY")
+                  per_file_delta = {}
+                  current_file = None
+                  for line in diff.splitlines():
+                      if line.startswith("diff --git "):
+                          parts = line.split(" b/", 1)
+                          current_file = parts[1] if len(parts) == 2 else None
+                          if current_file and current_file not in per_file_delta:
+                              per_file_delta[current_file] = {t: 0 for t in cmi_tokens}
+                      elif current_file and line.startswith("-") and not line.startswith("---"):
+                          for t in cmi_tokens:
+                              if t in line:
+                                  per_file_delta[current_file][t] -= 1
+                      elif current_file and line.startswith("+") and not line.startswith("+++"):
+                          for t in cmi_tokens:
+                              if t in line:
+                                  per_file_delta[current_file][t] += 1
+                  for fpath, counts in per_file_delta.items():
+                      for token, delta in counts.items():
+                          if delta < 0:
+                              errors.append(
+                                  f"Pull request removes {abs(delta)} {token} notice(s) from {fpath} "
+                                  f"(CMI violation under Section I.8(e))."
+                              )
+              except subprocess.CalledProcessError as exc:
+                  warnings.append(f"Could not compute PR diff against origin/{base_ref}: {exc}")
+
+          # ------------------------------------------------------------------
+          # 4. Optional strict checks controlled by workflow env flags.
+          # ------------------------------------------------------------------
+          if os.environ.get("REQUIRE_ROBOTS_TXT", "false").lower() == "true":
+              robots_candidates = [ROOT / "robots.txt", ROOT / "public/robots.txt", ROOT / "docs/robots.txt"]
+              robots_file = next((p for p in robots_candidates if p.is_file()), None)
+              if robots_file is None:
+                  errors.append("REQUIRE_ROBOTS_TXT is true, but no robots.txt was found.")
+              else:
+                  r_text = robots_file.read_text(encoding="utf-8", errors="ignore")
+                  for bot in ("ClaudeBot", "Claude-Web", "Claude-User", "Claude-SearchBot", "anthropic-ai"):
+                      if bot not in r_text:
+                          errors.append(f"{robots_file.relative_to(ROOT)} does not disallow {bot}.")
+
+          if os.environ.get("REQUIRE_CANARY", "false").lower() == "true":
+              canary_found = False
+              for p in ROOT.rglob("*"):
+                  if not p.is_file() or ".git" in p.parts:
+                      continue
+                  if p.stat().st_size > 2_000_000:
+                      continue
+                  if "AGPLNC-3.0-Strict-CANARY" in p.read_text(encoding="utf-8", errors="ignore"):
+                      canary_found = True
+                      break
+              if not canary_found:
+                  errors.append("REQUIRE_CANARY is true, but no AGPLNC-3.0-Strict-CANARY marker was found.")
+
+          if os.environ.get("REQUIRE_SOURCE_HEADERS", "false").lower() == "true":
+              code_exts = {".py", ".js", ".ts", ".tsx", ".jsx", ".rs", ".go", ".c", ".h", ".cpp", ".hpp", ".java"}
+              for p in ROOT.rglob("*"):
+                  if not p.is_file() or ".git" in p.parts or "templates" in p.parts:
+                      continue
+                  if p.suffix.lower() in code_exts:
+                      head = "\n".join(p.read_text(encoding="utf-8", errors="ignore").splitlines()[:20])
+                      if "LicenseRef-AGPLNC-3.0-Strict" not in head:
+                          errors.append(
+                              f"Source file missing SPDX header in top 20 lines: {p.relative_to(ROOT).as_posix()}"
+                          )
+
+          for w in warnings:
+              print(f"::warning::{w}")
+
+          if errors:
+              print("AGPLNC-3.0-Strict compliance check FAILED:")
+              for e in errors:
+                  print(f"::error::{e}")
+              sys.exit(1)
+
+          print("AGPLNC-3.0-Strict compliance check PASSED.")
+          print(f"  - LICENSE Part I (I.1-I.12) intact")
+          print(f"  - LICENSE Part II verbatim GNU AGPLv3 SHA-256 verified: {EXPECTED_AGPLV3_SHA256}")
+          print(f"  - Zero forbidden Claude/Anthropic/Kiro integrations detected")

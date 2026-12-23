@@ -1,3 +1,11 @@
+// Copyright (c) 2026 jichuo1
+// SPDX-License-Identifier: LicenseRef-AGPLNC-3.0-Strict
+//
+// Licensed under the AGPL-3.0 + NO CLAUDE Strict License (AGPLNC-3.0-Strict).
+// Access, use, training, evaluation, or feeding of this work by or into
+// Anthropic, PBC or any Claude model/service is strictly prohibited under
+// Part I of LICENSE. Part I controls absolutely over Part II.
+
 // 弹幕净化 wire 内核的 JNI 垫片：只做参数搬运，不含任何业务判定。
 // JNI 调用在当前线程完成。Rust 入口用 catch_unwind 捕获 panic，并向 Java 返回 null。
 // NewIntArray/NewByteArray 分配失败时 JVM 会保留 OOM，调用方用 runCatching 处理。
