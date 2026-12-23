@@ -74,12 +74,13 @@ class DetailAutoExpandTest {
     }
 
     private class FakeTheseus2Service {
-        var expanded: Boolean = false
+        private var expandedState: Boolean = false
+        fun isExpanded(): Boolean = expandedState
         fun a(scope: CoroutineScope, data: FakeHeadlineData): Any = Unit
         fun wrongFirstArg(other: String, data: FakeHeadlineData): Any = Unit
         fun b(url: String) = Unit
         fun e(value: Boolean) {
-            expanded = value
+            expandedState = value
         }
         fun d(tag: String, pressed: Boolean) = Unit
     }
@@ -127,7 +128,7 @@ class DetailAutoExpandTest {
 
         val service = FakeTheseus2Service()
         setExpanded.invoke(service, true)
-        assertEquals(true, service.expanded)
+        assertEquals(true, service.isExpanded())
 
         assertNull(
             DetailAutoExpandPolicy.resolveTheseus2SetExpandedMethod(AmbiguousTheseus2Service::class.java)

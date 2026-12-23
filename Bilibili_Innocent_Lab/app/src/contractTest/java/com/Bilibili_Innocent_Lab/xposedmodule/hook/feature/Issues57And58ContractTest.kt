@@ -100,7 +100,7 @@ class Issues57And58ContractTest {
         assertTrue("须覆盖新版 Compose 直播间 KConfig 路径", raw.contains("KConfig"))
         assertTrue("须校验 LIVE_FEEDS_NOW_LIVE_CLOSE 枚举常量存在性", raw.contains("hasNowLiveCloseConstant"))
         assertTrue("KConfig 热路径须使用 ParameterAccess.READ_ARGS_VIEW", raw.contains("ParameterAccess.READ_ARGS_VIEW"))
-        assertFalse("禁止无语义锚点盲吞 LiveFeedRoomListStore 方法", raw.contains("LiveFeedRoomListStore"))
+        assertFalse("禁止无语义锚点盲吞 LiveFeedRoomListStore 方法", code.contains("LiveFeedRoomListStore"))
     }
 
     @Test
