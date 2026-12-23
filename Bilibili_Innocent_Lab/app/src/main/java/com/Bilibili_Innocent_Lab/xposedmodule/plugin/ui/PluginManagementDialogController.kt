@@ -2577,7 +2577,9 @@ internal object PluginManagementDialogController {
                     allowIdentityMigration = allowIdentityMigration,
                     repo = repo
                 )
-                if (res.getOrNull() != null) {
+                val outcome = res.getOrNull()
+                if (outcome != null) {
+                    MediaPluginUiStatus.clearLocalFramePluginBridge(outcome.pluginId)
                     syncRemotePluginDigest(appContext, repo)
                     invalidateSnapshots(clearPackageInspection = true)
                 }
@@ -2626,6 +2628,7 @@ internal object PluginManagementDialogController {
                 )
                 if (res.isSuccess) {
                     createModuleBootLedger(appContext).clear(pluginId)
+                    MediaPluginUiStatus.clearLocalFramePluginBridge(pluginId)
                     syncRemotePluginDigest(appContext, repo)
                     invalidateSnapshots(clearPackageInspection = true)
                 }
@@ -3719,6 +3722,7 @@ internal object PluginManagementDialogController {
                     hostVersionCode = resolveHostVersionCode(appContext)
                 )
                 if (res.isSuccess) {
+                    MediaPluginUiStatus.clearLocalFramePluginBridge()
                     syncRemotePluginDigest(appContext, repo)
                     invalidateSnapshots(clearPackageInspection = true)
                 }

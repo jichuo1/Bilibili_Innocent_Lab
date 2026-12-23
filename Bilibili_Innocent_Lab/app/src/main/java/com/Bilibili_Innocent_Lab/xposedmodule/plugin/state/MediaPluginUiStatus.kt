@@ -11,6 +11,7 @@ package com.Bilibili_Innocent_Lab.xposedmodule.plugin.state
 import android.content.Context
 import android.os.Build
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.BilpRifePluginProvider
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameGpuCapabilityProbe
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameInterpolationProviderBridge
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.OFFICIAL_RIFE_PLUGIN_ID
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPackageVerifier
@@ -97,6 +98,7 @@ internal object MediaPluginUiStatus {
             if (FrameInterpolationProviderBridge.activeProvider() != null) {
                 FrameInterpolationProviderBridge.install(null)
             }
+            FrameGpuCapabilityProbe.resetCache()
         }
     }
 

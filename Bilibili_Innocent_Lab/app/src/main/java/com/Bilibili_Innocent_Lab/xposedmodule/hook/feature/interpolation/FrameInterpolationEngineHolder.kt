@@ -58,6 +58,9 @@ internal class FrameInterpolationEngineHolder(
      * 呆毛在补帧里消失，合成细线真值测试 1/4 比 1/6 高 4.3 dB。能力允许时优先 1/4。
      * 2026-10-19 真机：1080p 1/4 为 22 ms、1/6 为 14 ms，两者对真值的 PSNR 相同（50.7 dB），1/8 降到 39.6 dB。
      */
+    @Volatile var lowFlowScale = 4
+        private set
+
     @Volatile var standardFlowScale = 4
         private set
 
@@ -76,9 +79,9 @@ internal class FrameInterpolationEngineHolder(
         return largest.value * pixels / largest.key
     }
 
-    /** 本次插帧的光流比例：≤720p 用 1/4，≤1080p 用实测档，以上用 1/8（光流输入约 480×270 或更小）。 */
+    /** 本次插帧的光流比例：≤720p 用 720p 实测档，≤1080p 用 1080p 实测档，以上用 1/8（光流输入约 480×270 或更小）。 */
     fun flowScaleFor(pixels: Long): Int = when {
-        pixels <= 1280L * 720L -> 4
+        pixels <= 1280L * 720L -> lowFlowScale
         pixels <= FrameProcessingSize.STANDARD_FLOW_PIXELS -> standardFlowScale
         else -> 8
     }
@@ -185,7 +188,7 @@ internal class FrameInterpolationEngineHolder(
     private fun prepareOnWorker(work: FramePreparationRetry.Work) {
         try {
             if (retired) return
-            if (work == FramePreparationRetry.Work.CAPABILITY && backend != null) measureCapability(backend!!)
+            if (work == FramePreparationRetry.Work.CAPABILITY && backend != null) warmAndMeasureCapability(backend!!)
             else {
                 backend?.close()
                 backend = null
@@ -249,6 +252,10 @@ internal class FrameInterpolationEngineHolder(
         }
         // 真机：首次推理某分辨率时分配显存与编译着色器，远超槽位预算；先在各尺寸上各跑一次。
         // 准备会话内共用一套 scratch（warm 与能力测量），会话结束释放引用。
+        warmAndMeasureCapability(engine)
+    }
+
+    private fun warmAndMeasureCapability(engine: FrameInterpolationBackend) {
         withScratch(WARM_SIZES + capabilitySizes) { arena ->
             for (size in WARM_SIZES + capabilitySizes) {
                 if (engine.claimWarmup(size)) engine.finishWarmup(size, warm(engine, size, arena))
@@ -285,39 +292,52 @@ internal class FrameInterpolationEngineHolder(
             return
         }
         measuredMs.clear()
+        lowFlowScale = 4
+        standardFlowScale = 4
         val probe = FrameCapabilityProbe(arena) { left, right, output, width, height, leftId, rightId, flowScale ->
             engine.probeInterpolation(left, right, output, width, height, flowScale, leftId, rightId)
         }
-        var fallbackPixels = 0L
-        var fallbackMs = 0.0
-        var fallbackFlowScale = 4
-        val passing = capabilitySizes.filter { (width, height) ->
+        fun assignStandardFlowScale(pixels: Long, scale: Int) {
+            if (pixels <= 1280L * 720L) lowFlowScale = scale
+            else if (pixels <= FrameProcessingSize.STANDARD_FLOW_PIXELS) standardFlowScale = scale
+        }
+        fun evaluateSize(width: Int, height: Int): Long? {
             val pixels = width.toLong() * height
-            val tiers = if (pixels > 1280L * 720L && pixels <= FrameProcessingSize.STANDARD_FLOW_PIXELS) STANDARD_TIERS
+            val tiers = if (pixels <= FrameProcessingSize.STANDARD_FLOW_PIXELS) STANDARD_TIERS
                 else listOf(flowScaleFor(pixels))
             var chosenMs = 0.0
+            var fastestScale: Int? = null
+            var fastestMs = Double.POSITIVE_INFINITY
             val tier = tiers.firstOrNull { scale ->
                 // 预运行或任一计时样本失败（非 OK）的档位不可用，失败样本不进入耗时分布。
                 val measured = robustMs(probe, width, height, scale)
-                if (measured != null && bypassFrameBudget && (fallbackPixels == 0L || pixels < fallbackPixels)) {
-                    fallbackPixels = pixels
-                    fallbackMs = measured
-                    fallbackFlowScale = scale
+                if (measured != null && bypassFrameBudget && measured < fastestMs) {
+                    fastestMs = measured
+                    fastestScale = scale
                 }
-                measured != null && measured.also { chosenMs = it } <= tierLimitMs(scale, tiers.size > 1) }
-            if (tier != null && tiers.size > 1) standardFlowScale = tier
-            if (tier != null) measuredMs[pixels] = chosenMs
-            tier != null
-        }.map { (width, height) -> width.toLong() * height }
-        if (retireLostDevice(engine)) return
-        val effective = if (passing.isEmpty() && bypassFrameBudget && fallbackPixels > 0L) {
-            if (fallbackPixels > 1280L * 720L && fallbackPixels <= FrameProcessingSize.STANDARD_FLOW_PIXELS) {
-                standardFlowScale = fallbackFlowScale
+                measured != null && measured.also { chosenMs = it } <= tierLimitMs(scale, tiers.size > 1)
             }
-            measuredMs[fallbackPixels] = fallbackMs
-            listOf(fallbackPixels)
-        } else {
-            passing
+            val selectedScale = tier ?: if (bypassFrameBudget) fastestScale else null
+            val selectedMs = if (tier != null) chosenMs else fastestMs
+            if (selectedScale == null) return null
+            if (tiers.size > 1) assignStandardFlowScale(pixels, selectedScale)
+            measuredMs[pixels] = selectedMs
+            return pixels
+        }
+        val effective = capabilitySizes.mapNotNull { (width, height) -> evaluateSize(width, height) }.toMutableList()
+        if (retireLostDevice(engine)) return
+        // 若冷频/瞬时争用导致高分辨率档（1/8 光流）通过而标准档（≤1080p）全未通过，趁 GPU 已升频复测一次标准档，
+        // 避免能力卡在 standard=0/high>0 而拒绝所有 ≤1080p 视频。
+        if (!bypassFrameBudget &&
+            effective.none { it <= FrameProcessingSize.STANDARD_FLOW_PIXELS } &&
+            effective.any { it > FrameProcessingSize.STANDARD_FLOW_PIXELS }
+        ) {
+            for ((width, height) in capabilitySizes) {
+                if (width.toLong() * height <= FrameProcessingSize.STANDARD_FLOW_PIXELS) {
+                    evaluateSize(width, height)?.let(effective::add)
+                }
+            }
+            if (retireLostDevice(engine)) return
         }
         capability = FrameProcessingSize.Capability(
             standard = effective.filter { it <= FrameProcessingSize.STANDARD_FLOW_PIXELS }.maxOrNull() ?: 0L,
@@ -326,7 +346,7 @@ internal class FrameInterpolationEngineHolder(
         preparationRetry.ready()
         recoveryTask?.cancel(false)
         state = State.READY
-        log("engine.ready", "$modelName standard=${capability.standard} high=${capability.high} tier=1/$standardFlowScale")
+        log("engine.ready", "$modelName standard=${capability.standard} high=${capability.high} tier=1/$lowFlowScale,1/$standardFlowScale")
         runCatching { onReady?.invoke() }.onFailure { log("engine.onReady", it.javaClass.simpleName) }
     }
 
@@ -388,6 +408,8 @@ internal class FrameInterpolationEngineHolder(
         state = State.FAILED
         backend = null
         capability = FrameProcessingSize.Capability(0L, 0L)
+        lowFlowScale = 4
+        standardFlowScale = 4
         measuredMs.clear()
         try {
             engine.close()
@@ -464,6 +486,10 @@ internal class FrameInterpolationEngineHolder(
             val next = STANDARD_TIERS.getOrNull(STANDARD_TIERS.indexOf(standardFlowScale) + 1) ?: return
             log("engine.tier", "1/$standardFlowScale->1/$next load=%.2f".format(load))
             standardFlowScale = next
+        } else {
+            val next = STANDARD_TIERS.getOrNull(STANDARD_TIERS.indexOf(lowFlowScale) + 1) ?: return
+            log("engine.tier", "low 1/$lowFlowScale->1/$next load=%.2f".format(load))
+            lowFlowScale = next
         }
     }
 
@@ -608,6 +634,8 @@ internal class FrameInterpolationEngineHolder(
         state = State.IDLE
         modelOnly = false
         capability = FrameProcessingSize.Capability(0L, 0L)
+        lowFlowScale = 4
+        standardFlowScale = 4
         measuredMs.clear()
         loadWindowStartNs = 0L
         loadWindowUs = 0L

@@ -255,7 +255,16 @@ class FrameInterpolationPipelineContractTest {
         ).after("override fun openAhbWindow(").before("override fun unreliablePermille(")
         val tryIdx = pluginOpenAhb.indexOf("try {\n                fixture.prepare(")
         val finallyIdx = pluginOpenAhb.indexOf("} finally {")
-        assertTrue(tryIdx in 0 until finallyIdx)
+        assertTrue(pluginOpenAhb.indexOf("try {\n                fixture.prepare(") in 0 until finallyIdx)
+        val pluginQualify = pluginRifeFactory.after("fun qualify(").before("private fun drain(")
+        assertTrue(pluginQualify.contains("LockSupport.parkNanos("))
+        assertTrue(pluginQualify.contains("sorted[3]"))
+        assertFalse(pluginQualify.contains("times.max()"))
+        val pluginQcomFactory = SourceContract.readRepoFile(
+            "plugins/frame-rife/src/main/kotlin/com/bilab/plugin/frame/rife/FrameQcomPluginFactory.kt"
+        )
+        assertTrue(pluginQcomFactory.contains("findLibrary(\"bil_frame_window\")"))
+        assertTrue(read("FrameGpuCapabilityProbe.kt").contains("rawGpuCapabilitiesOrNull()"))
         val qcomDisconnect = read("FrameQcomEgl.kt").after("fun disconnect()").before("fun close()")
         assertFalse(qcomDisconnect.contains("check("))
         assertTrue(qcomDisconnect.contains("owner.isValid"))

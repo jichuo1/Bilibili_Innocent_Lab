@@ -69,6 +69,121 @@ class FrameEngineGenerationTest {
         assertFalse(holder.releaseIfIdle())
     }
 
+    fun forcedModeDoesNotDropStandardClassWhenOnlyHighPassesBudget() {
+        val holder = FrameInterpolationEngineHolder(
+            moduleApk = File("module.apk"),
+            hostCodeCache = File("cache"),
+            modelSource = { null },
+            log = { _, _ -> },
+            bypassFrameBudget = true
+        )
+        val probeEngine = timedEngine { width, _, flowScale ->
+            when {
+                width <= 1280 -> 30L // > 24ms budget even on 720p
+                width <= 1920 -> if (flowScale == 8) 28L else 36L
+                else -> 16L // 1440p passes budget
+            }
+        }
+        val backendField = holder.javaClass.getDeclaredField("backend").apply { isAccessible = true }
+        backendField.set(holder, probeEngine)
+        assertTrue(holder.remeasureCapability())
+        assertEquals(1920L * 1080L, holder.capability.standard)
+        assertEquals(2560L * 1440L, holder.capability.high)
+        assertEquals(8, holder.standardFlowScale)
+        assertTrue(
+            FrameProcessingSize.choose(1920, 1080, holder.capability, 2400, 1080) != null
+        )
+    }
+
+    fun autoModeRemeasuresStandardAfterHighBoostsClocksAndAllowsLowFlowFallback() {
+        val holder = FrameInterpolationEngineHolder(
+            moduleApk = File("module.apk"),
+            hostCodeCache = File("cache"),
+            modelSource = { null },
+            log = { _, _ -> },
+            bypassFrameBudget = false
+        )
+        var highMeasured = false
+        val probeEngine = timedEngine { width, _, flowScale ->
+            if (width >= 2560) {
+                highMeasured = true
+                15L
+            } else if (!highMeasured) {
+                32L // cold clock exceeds 24ms/26ms on initial 720p & 1080p pass
+            } else if (width <= 1280) {
+                if (flowScale == 4) 28L else 12L // 720p steps down to 1/6
+            } else {
+                if (flowScale == 8) 18L else 29L // 1080p steps down to 1/8
+            }
+        }
+        val backendField = holder.javaClass.getDeclaredField("backend").apply { isAccessible = true }
+        backendField.set(holder, probeEngine)
+        assertTrue(holder.remeasureCapability())
+        assertEquals(1920L * 1080L, holder.capability.standard)
+        assertEquals(2560L * 1440L, holder.capability.high)
+        assertEquals(6, holder.lowFlowScale)
+        assertEquals(8, holder.standardFlowScale)
+        assertEquals(6, holder.flowScaleFor(1280L * 720L))
+        assertEquals(8, holder.flowScaleFor(1920L * 1080L))
+    }
+
+    private fun timedEngine(delayMs: (width: Int, height: Int, flowScale: Int) -> Long): FrameInterpolationBackend {
+        val fakeEngine = object : PluginFrameRifeEngine {
+            override fun process(
+                left: ByteBuffer,
+                right: ByteBuffer,
+                output: ByteBuffer,
+                width: Int,
+                height: Int,
+                alpha: Float,
+                leftStride: Int,
+                rightStride: Int,
+                outputStride: Int,
+                leftId: Long,
+                rightId: Long,
+                flowScale: Int
+            ): Int = FrameInterpolationBackend.Status.OK.nativeValue
+
+            override fun probeInterpolation(
+                left: ByteBuffer,
+                right: ByteBuffer,
+                output: ByteBuffer,
+                width: Int,
+                height: Int,
+                flowScale: Int,
+                leftId: Long,
+                rightId: Long
+            ): Int {
+                val ms = delayMs(width, height, flowScale)
+                if (ms > 0L) Thread.sleep(ms)
+                return FrameInterpolationBackend.Status.OK.nativeValue
+            }
+
+            override fun rgbaToRgb(rgba: ByteBuffer, width: Int, height: Int, rgbOut: ByteBuffer, outputStride: Int): Int = 0
+            override fun isDuplicate(previous: ByteBuffer, current: ByteBuffer, width: Int, height: Int, stride: Int): Boolean = false
+            override fun analyzeScene(left: ByteBuffer, right: ByteBuffer, width: Int, height: Int, stride: Int): Int = 0
+            override fun unreliablePermille(): Int = 0
+            override fun histogramPermille(): Int = 0
+            override fun patchedTiles(): Int = 0
+            override fun setMotionGuard(enabled: Boolean) = Unit
+            override fun stageNanos(): LongArray = LongArray(3)
+            override fun executionInfo(): String? = null
+            override fun deviceLost(): Boolean = false
+            override fun openAhbWindow(
+                request: PluginAhbWindowRequest,
+                isCurrent: () -> Boolean,
+                onProbeLog: (String) -> Unit
+            ): PluginFrameWindowBackend? = null
+
+            override fun nativeWorkerCpuNanos(): Long? = null
+            override fun close() = Unit
+        }
+        return FrameInterpolationBackend::class.java
+            .getDeclaredConstructor(PluginFrameRifeEngine::class.java, Long::class.javaPrimitiveType)
+            .apply { isAccessible = true }
+            .newInstance(fakeEngine, 16L * 1024L * 1024L)
+    }
+
     private fun engine(@Suppress("UNUSED_PARAMETER") handle: Long): FrameInterpolationBackend {
         val fakeEngine = object : PluginFrameRifeEngine {
             override fun process(
@@ -157,5 +272,7 @@ class FrameEngineGenerationTest {
         runIsolated { s -> s.sessionCannotBorrowAReplacementEngineAfterDeviceLoss() }
         runIsolated { s -> s.warmupFailureCanRetryWithoutClearingTheReplacementEnginesClaim() }
         runIsolated { s -> s.releaseIfIdleRespectsActiveSynthesizerAndResetsToIdle() }
+        runIsolated { s -> s.forcedModeDoesNotDropStandardClassWhenOnlyHighPassesBudget() }
+        runIsolated { s -> s.autoModeRemeasuresStandardAfterHighBoostsClocksAndAllowsLowFlowFallback() }
     }
 }

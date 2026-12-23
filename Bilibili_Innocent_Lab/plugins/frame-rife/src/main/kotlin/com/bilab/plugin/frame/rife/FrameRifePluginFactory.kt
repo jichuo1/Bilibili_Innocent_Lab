@@ -30,6 +30,7 @@ import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.LockSupport
 import kotlin.math.min
 import kotlin.math.roundToLong
 import kotlin.math.sqrt
@@ -117,6 +118,7 @@ class FrameRifePluginFactory : PluginFrameRifeFactory {
                 resourcesVerified = true
             }
             val times = LongArray(5)
+            var overBudgetCount = 0
             fixture.input(0)
             var left = session.capture(fixture.oes, fixture.transform, 1, 0, profile.primaries, profile.matrix)
             frames.add(left)
@@ -143,7 +145,7 @@ class FrameRifePluginFactory : PluginFrameRifeFactory {
                 while (current() && System.nanoTime() < limit) {
                     result = drain()
                     if (result != null) break
-                    Thread.sleep(1)
+                    LockSupport.parkNanos(250_000L)
                 }
                 stage = "completion:${result?.status}/${result?.frameKind}/${result?.effectiveFlowScale}"
                 if (result == null || result.status != 0 || result.frameKind != INFERRED || result.effectiveFlowScale != flow) {
@@ -160,7 +162,7 @@ class FrameRifePluginFactory : PluginFrameRifeFactory {
                     } catch (failure: AndroidMediaSession.MediaException) {
                         if (failure.status !in TEMPORARY || System.nanoTime() >= limit || !current()) throw failure
                         session.poll(0)
-                        Thread.sleep(1)
+                        LockSupport.parkNanos(250_000L)
                     }
                 }
                 GLES30.glFlush()
@@ -177,7 +179,7 @@ class FrameRifePluginFactory : PluginFrameRifeFactory {
                 left = right
                 if (sample > 0) {
                     times[sample - 1] = elapsed
-                    if (elapsed > profile.midpointBudgetNs) {
+                    if (elapsed > profile.midpointBudgetNs && ++overBudgetCount > 1) {
                         releaseFrames()
                         stage = "over-budget"
                         return null
@@ -185,8 +187,14 @@ class FrameRifePluginFactory : PluginFrameRifeFactory {
                 }
             }
             releaseFrames()
+            val sorted = times.sortedArray()
+            val robustNs = sorted[3]
+            if (robustNs > profile.midpointBudgetNs) {
+                stage = "over-budget"
+                return null
+            }
             stage = "qualified"
-            return profile.qualifyRife(width, height, path, flow, times.max())
+            return profile.qualifyRife(width, height, path, flow, robustNs)
         }
 
         private fun drain(): AndroidMediaSession.Completed? {

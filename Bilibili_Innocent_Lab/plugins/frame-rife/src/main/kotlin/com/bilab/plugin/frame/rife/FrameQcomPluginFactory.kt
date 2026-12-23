@@ -9,6 +9,7 @@
 package com.bilab.plugin.frame.rife
 
 import android.view.Surface
+import dalvik.system.BaseDexClassLoader
 import com.bilab.plugin.api.spi.PluginFrameQcomFactory
 import com.bilab.plugin.api.spi.PluginFrameReceipt
 import com.bilab.plugin.api.spi.PluginFrameWindowBackend
@@ -71,8 +72,8 @@ class FrameQcomPluginFactory : PluginFrameQcomFactory {
     }
 
     override fun probeGpuCapabilities(): Long {
-        if (!ensureWindowLibLoaded()) return 0L
-        return runCatching { FrameWindowGeometryNative.probeGpuCapabilities() }.getOrDefault(0L)
+        check(ensureWindowLibLoaded()) { "bil_frame_window unavailable" }
+        return FrameWindowGeometryNative.probeGpuCapabilities()
     }
 
     override fun isQcomAvailable(): Boolean = ensureQcomMotionLoaded()
@@ -101,11 +102,20 @@ class FrameQcomPluginFactory : PluginFrameQcomFactory {
             if (windowLoaded) return true
             synchronized(windowLock) {
                 if (windowLoaded) return true
-                return runCatching {
-                    System.loadLibrary("bil_frame_window")
+                val loadedDirect = runCatching { System.loadLibrary("bil_frame_window") }.isSuccess
+                if (loadedDirect) {
                     windowLoaded = true
-                    true
-                }.getOrDefault(false)
+                    return true
+                }
+                val resolvedPath = runCatching {
+                    (FrameQcomPluginFactory::class.java.classLoader as? BaseDexClassLoader)
+                        ?.findLibrary("bil_frame_window")
+                }.getOrNull()
+                if (!resolvedPath.isNullOrEmpty() && runCatching { System.load(resolvedPath) }.isSuccess) {
+                    windowLoaded = true
+                    return true
+                }
+                return false
             }
         }
 

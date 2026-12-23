@@ -99,7 +99,8 @@ internal object FrameGpuCapabilityProbe {
             cachedResult = null
             val runtimeAbi = ModuleNativeLoader.runtimeAbi()
             val runtimeAbiSupported = runtimeAbi != null && runtimeAbi in SUPPORTED_ABIS
-            val raw = FrameWindowGeometry.rawGpuCapabilities()
+            val raw = FrameWindowGeometry.rawGpuCapabilitiesOrNull()
+            check(raw != null && raw != 0L) { "GPU capability probe helper unavailable" }
             val qcomLibraryReady = runtimeAbiSupported &&
                 (raw and FLAG_QCOM_BLOCK_MATCH) != 0L &&
                 probeQcomMotionLibrary(provider, runtimeAbi)

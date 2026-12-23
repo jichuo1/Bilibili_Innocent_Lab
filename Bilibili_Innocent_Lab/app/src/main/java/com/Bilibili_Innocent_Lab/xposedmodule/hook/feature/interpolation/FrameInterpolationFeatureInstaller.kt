@@ -1215,7 +1215,10 @@ internal class FrameInterpolationFeatureInstaller(
         modePolicy: FrameInterpolationModePolicy,
         capabilities: FrameGpuCapabilities?
     ): FramePlaybackRoutes.Strategy = if (modePolicy.forceMode) {
-        when (val resolved = capabilities?.let(modePolicy::resolveForcedMode)) {
+        val resolved = capabilities?.let(modePolicy::resolveForcedMode)
+            ?: FrameInterpolationMode.fromWireValue(modePolicy.configuredMode)
+                ?.takeIf { capabilities == null && it == FrameInterpolationMode.RIFE }
+        when (resolved) {
             null -> FramePlaybackRoutes.Strategy.Unavailable
             else -> FramePlaybackRoutes.Strategy.Forced(resolved)
         }

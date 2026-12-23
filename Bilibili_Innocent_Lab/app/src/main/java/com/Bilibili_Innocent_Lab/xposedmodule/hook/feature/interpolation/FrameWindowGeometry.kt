@@ -28,11 +28,18 @@ internal object FrameWindowGeometry {
         return if (width > 0 && height > 0) width to height else null
     }
 
-    /** Headless Vulkan physical-device capability bitmask; runs Vulkan queries in native plugin C++. */
-    fun rawGpuCapabilities(): Long {
+    /**
+     * Headless Vulkan physical-device capability bitmask; returns `null` when the plugin helper
+     * is unavailable or fails to execute so callers can distinguish probe-unavailable from a
+     * verified CPU-only Vulkan device.
+     */
+    fun rawGpuCapabilitiesOrNull(): Long? {
         val factory = FrameInterpolationProviderBridge.qcomFactory()
             ?: FrameInterpolationProviderBridge.prepareQcom(ModuleNativeLoader.runtimeAbi())
-            ?: return 0L
-        return runCatching { factory.probeGpuCapabilities() }.getOrDefault(0L)
+            ?: return null
+        return runCatching { factory.probeGpuCapabilities() }.getOrNull()
     }
+
+    /** Headless Vulkan physical-device capability bitmask; runs Vulkan queries in native plugin C++. */
+    fun rawGpuCapabilities(): Long = rawGpuCapabilitiesOrNull() ?: 0L
 }

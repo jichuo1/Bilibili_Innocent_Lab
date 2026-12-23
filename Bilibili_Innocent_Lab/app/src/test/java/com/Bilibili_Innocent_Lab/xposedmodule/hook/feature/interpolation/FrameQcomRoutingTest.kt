@@ -172,6 +172,21 @@ class FrameQcomRoutingTest {
             assertFalse(fallbackOnNullProbe.allowsQcom)
             assertTrue(fallbackOnNullProbe.allowsRife)
             assertFalse(fallbackOnNullProbe.bypassFrameBudget)
+
+            val forcedRifeOnNullProbe = installer.resolveRouteStrategy(
+                FrameInterpolationModePolicy(forceMode = true, configuredMode = "rife"),
+                null
+            )
+            assertFalse(forcedRifeOnNullProbe.allowsQcom)
+            assertTrue(forcedRifeOnNullProbe.allowsRife)
+            assertTrue(forcedRifeOnNullProbe.bypassFrameBudget)
+            assertEquals("forced:rife", forcedRifeOnNullProbe.logName)
+
+            val forcedQcomOnNullProbe = installer.resolveRouteStrategy(
+                FrameInterpolationModePolicy(forceMode = true, configuredMode = "qcom"),
+                null
+            )
+            assertSame(FramePlaybackRoutes.Strategy.Unavailable, forcedQcomOnNullProbe)
         }
 
         // qcom library probe returns false on linkage errors from isolated classloader namespaces
