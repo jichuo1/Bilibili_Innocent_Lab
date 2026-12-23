@@ -77,6 +77,15 @@ internal object PlayerCatalogSpecs {
         )
     )
 
+    val liveOfflineAutoRedirectSpecs = listOf(
+        boolSpec(
+            SettingsCatalog.ID_LIVE_BLOCK_OFFLINE_AUTO_REDIRECT,
+            FeaturePreferences.LIVE_BLOCK_OFFLINE_AUTO_REDIRECT,
+            R.string.live_block_offline_auto_redirect_enabled,
+            introducedCatalogVersion = 100
+        )
+    )
+
     val endPageAdSpecs = listOf(
         boolSpec(
             SettingsCatalog.ID_PLAYER_END_PAGE_RECOMMEND_AD,

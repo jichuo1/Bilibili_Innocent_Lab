@@ -1984,4 +1984,10 @@
     <string name="vip_auto_claim_status_card_custom">目前方式：自訂 access_key（優先於目前登入帳號；憑證原文不會進入備份或日誌）。</string>
     <string name="vip_auto_claim_status_card_current_authorized">目前方式：目前登入帳號（已開啟「取得嗶哩嗶哩 access_key」授權）。</string>
     <string name="vip_auto_claim_status_card_current_unauthorized">目前方式：目前登入帳號（尚未開啟授權）。點擊下方按鈕開啟授權，或填寫自訂 access_key。</string>
+    <string name="live_block_offline_auto_redirect_enabled">阻止已下播直播間自動跳轉</string>
+    <string name="live_block_offline_auto_redirect_tip">進入已下播的直播間時停留在目前頁面，不再自動跳轉或滑向其他推薦直播間；手動上下滑切換直播間不受影響。重新啟動嗶哩嗶哩後生效。</string>
+    <string name="comment_auto_expand_enabled">自動展開長評論</string>
+    <string name="comment_auto_expand_tip">在經典與新版評論區自動展開被折疊的長評論，同時保留手動「收起」且不影響短評論。重新啟動嗶哩嗶哩後生效。</string>
+    <string name="detail_auto_expand_enabled">自動展開影片詳情</string>
+    <string name="detail_auto_expand_tip">進入影片詳情頁時自動展開完整標題、簡介與標籤，仍支援手動收起。重新啟動嗶哩嗶哩後生效。</string>
 </resources>

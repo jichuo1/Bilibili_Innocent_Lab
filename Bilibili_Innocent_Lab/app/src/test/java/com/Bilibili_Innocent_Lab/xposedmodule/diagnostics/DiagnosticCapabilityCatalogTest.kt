@@ -15,6 +15,41 @@ import org.junit.Test
 import java.io.File
 
 class DiagnosticCapabilityCatalogTest {
+    fun `v56 live offline redirect and auto expand leaves are independent self-parent capabilities`() {
+        assertTrue(DiagnosticCapabilityCatalog.VERSION >= 56)
+        val added = DiagnosticCapabilityCatalog.definitions.filter { it.introducedCatalogVersion == 56 }
+        assertEquals(
+            setOf("live_block_offline_auto_redirect", "comment_auto_expand", "detail_auto_expand"),
+            added.map { it.id }.toSet()
+        )
+        val liveLeaf = DiagnosticCapabilityCatalog.byId.getValue("live_block_offline_auto_redirect")
+        assertEquals("live_block_offline_auto_redirect", liveLeaf.parentId)
+        assertEquals(setOf(SettingsCatalog.ID_LIVE_BLOCK_OFFLINE_AUTO_REDIRECT), liveLeaf.settingIds)
+        assertEquals(2, DiagnosticCapabilityCatalog.runtimeSupport(liveLeaf.id))
+        assertFalse(liveLeaf.id in DiagnosticCapabilityCatalog.splitParents)
+        val liveDescriptor = requireNotNull(DiagnosticFeatureRegistry.descriptorOrNull("live_block_offline_auto_redirect"))
+        assertEquals(DiagnosticFeatureCategory.PLAYER_AND_DETAIL, liveDescriptor.category)
+        assertTrue(liveDescriptor.runtimeEvidenceExpected)
+
+        val commentLeaf = DiagnosticCapabilityCatalog.byId.getValue("comment_auto_expand")
+        assertEquals("comment_auto_expand", commentLeaf.parentId)
+        assertEquals(setOf(SettingsCatalog.ID_COMMENT_AUTO_EXPAND), commentLeaf.settingIds)
+        assertEquals(2, DiagnosticCapabilityCatalog.runtimeSupport(commentLeaf.id))
+        assertFalse(commentLeaf.id in DiagnosticCapabilityCatalog.splitParents)
+        val commentDescriptor = requireNotNull(DiagnosticFeatureRegistry.descriptorOrNull("comment_auto_expand"))
+        assertEquals(DiagnosticFeatureCategory.COMMENTS, commentDescriptor.category)
+        assertTrue(commentDescriptor.runtimeEvidenceExpected)
+
+        val detailLeaf = DiagnosticCapabilityCatalog.byId.getValue("detail_auto_expand")
+        assertEquals("detail_auto_expand", detailLeaf.parentId)
+        assertEquals(setOf(SettingsCatalog.ID_DETAIL_AUTO_EXPAND), detailLeaf.settingIds)
+        assertEquals(2, DiagnosticCapabilityCatalog.runtimeSupport(detailLeaf.id))
+        assertFalse(detailLeaf.id in DiagnosticCapabilityCatalog.splitParents)
+        val detailDescriptor = requireNotNull(DiagnosticFeatureRegistry.descriptorOrNull("detail_auto_expand"))
+        assertEquals(DiagnosticFeatureCategory.PLAYER_AND_DETAIL, detailDescriptor.category)
+        assertTrue(detailDescriptor.runtimeEvidenceExpected)
+    }
+
     fun `v55 comment promo filter is an independent capability under comment_filter`() {
         assertTrue(DiagnosticCapabilityCatalog.VERSION >= 55)
         val added = DiagnosticCapabilityCatalog.definitions.filter { it.introducedCatalogVersion == 55 }
@@ -396,6 +431,7 @@ class DiagnosticCapabilityCatalogTest {
         val toolbar = DiagnosticCapabilityCatalog.childrenOf("player_toolbar_elements")
         assertEquals(4, toolbar.size)
         toolbar.forEach { assertEquals(2, DiagnosticCapabilityCatalog.runtimeSupport(it.id)) }
+        runIsolated { s -> s.`v56 live offline redirect and auto expand leaves are independent self-parent capabilities`() }
         runIsolated { s -> s.`v55 comment promo filter is an independent capability under comment_filter`() }
         runIsolated { s -> s.`v54 live pip player toolbar landscape extension and comment actions are independent capabilities`() }
         runIsolated { s -> s.`vip auto claim leaves are independent v53 general capabilities under vip_auto_claim`() }

@@ -23,8 +23,14 @@ internal object DiagnosticCapabilityCatalog {
      * 客户端是按 "比我已知的版本更新" 做增量的，
      * VERSION 涨了却没有任何条目标在新版本上，增量就是空集（有测试钉住）。
      */
-    const val VERSION = 55
+    const val VERSION = 56
     val definitions = listOf(
+        DiagnosticCapabilityDefinition("live_block_offline_auto_redirect", "live_block_offline_auto_redirect", R.string.live_block_offline_auto_redirect_enabled,
+            setOf(SettingsCatalog.ID_LIVE_BLOCK_OFFLINE_AUTO_REDIRECT), introducedCatalogVersion = 56),
+        DiagnosticCapabilityDefinition("comment_auto_expand", "comment_auto_expand", R.string.comment_auto_expand_enabled,
+            setOf(SettingsCatalog.ID_COMMENT_AUTO_EXPAND), introducedCatalogVersion = 56),
+        DiagnosticCapabilityDefinition("detail_auto_expand", "detail_auto_expand", R.string.detail_auto_expand_enabled,
+            setOf(SettingsCatalog.ID_DETAIL_AUTO_EXPAND), introducedCatalogVersion = 56),
         DiagnosticCapabilityDefinition("comments_promo_filter_enabled", "comment_filter", R.string.comment_promo_filter,
             setOf(SettingsCatalog.ID_COMMENT_PROMO_FILTER), introducedCatalogVersion = 55),
         DiagnosticCapabilityDefinition("live_pip_edge_hide", "live_pip_edge_hide", R.string.live_pip_edge_hide_enabled,

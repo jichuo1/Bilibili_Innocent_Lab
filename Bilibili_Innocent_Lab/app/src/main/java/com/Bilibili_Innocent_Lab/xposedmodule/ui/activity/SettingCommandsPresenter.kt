@@ -43,10 +43,12 @@ internal fun MainActivity.bindSettingsStateMirrors() {
     mirror(FeaturePreferences.LIVE_ROOM_ELEMENTS_ENABLED, "write live room element filter prefs failed", { liveRoomElementsEnabled }, { liveRoomElementsEnabled = it })
     mirror(FeaturePreferences.LIVE_ROOM_DOUBLE_TAP_PAUSE, "write live room double tap prefs failed", { liveRoomDoubleTapPause }, { liveRoomDoubleTapPause = it })
     mirror(FeaturePreferences.LIVE_PIP_EDGE_HIDE, "write live pip edge hide prefs failed", { livePipEdgeHide }, { livePipEdgeHide = it })
+    mirror(FeaturePreferences.LIVE_BLOCK_OFFLINE_AUTO_REDIRECT, "write live offline auto redirect prefs failed", { liveBlockOfflineAutoRedirect }, { liveBlockOfflineAutoRedirect = it })
     mirror(FeaturePreferences.PLAYER_DISABLE_LONG_PRESS, "write player long press prefs failed", { playerDisableLongPress }, { playerDisableLongPress = it })
     mirror(FeaturePreferences.HOME_RECOMMEND_SECTION_PICK_ENABLED, "write home recommend section pick prefs failed", { homeRecommendSectionPickEnabled }, { homeRecommendSectionPickEnabled = it })
     mirror(FeaturePreferences.BLOCK_AI_DECLARED_VIDEOS, "write ai declared videos prefs failed", { blockAiDeclaredVideos }, { blockAiDeclaredVideos = it })
     mirror(FeaturePreferences.HOME_VERTICAL_OPEN_DETAIL, "write home vertical detail prefs failed", { homeVerticalOpenDetail }, { homeVerticalOpenDetail = it })
+    mirror(FeaturePreferences.DETAIL_AUTO_EXPAND, "write detail auto expand prefs failed", { detailAutoExpand }, { detailAutoExpand = it })
     mirror(FeaturePreferences.PREFER_DYNAMIC_VIDEO_TAB, "write preferred dynamic video prefs failed", { preferDynamicVideoTab }, { preferDynamicVideoTab = it })
     mirror(FeaturePreferences.COMMENT_FISH_FILTER_ENABLED, "write comment fish filter prefs failed", { commentFishFilterEnabled }, { commentFishFilterEnabled = it })
     mirror(FeaturePreferences.COMMENT_PROMO_FILTER_ENABLED, "write comment promo filter prefs failed", { commentPromoFilterEnabled }, { commentPromoFilterEnabled = it })
@@ -150,6 +152,7 @@ internal fun MainActivity.bindSettingsStateMirrors() {
     mirror(FeaturePreferences.REMOVE_COMMENT_REPLY_BUTTON, "write comment reply button prefs failed", { removeCommentReplyButton }, { removeCommentReplyButton = it })
     mirror(FeaturePreferences.DISABLE_COMMENT_DISLIKE_AUTO_FOLD, "write comment dislike auto fold prefs failed", { disableCommentDislikeAutoFold }, { disableCommentDislikeAutoFold = it })
     mirror(FeaturePreferences.DISABLE_COMMENT_REPORT_DEFAULT_BLACKLIST, "write comment report default blacklist prefs failed", { disableCommentReportDefaultBlacklist }, { disableCommentReportDefaultBlacklist = it })
+    mirror(FeaturePreferences.COMMENT_AUTO_EXPAND, "write comment auto expand prefs failed", { commentAutoExpand }, { commentAutoExpand = it })
     mirror(FeaturePreferences.HOST_WINDOW_BLUR, "write host window blur prefs failed", { hostWindowBlur }, { hostWindowBlur = it })
     mirror(FeaturePreferences.HOST_UI_POWER_SAVING, "write host ui power saving prefs failed", { hostUiPowerSaving }, { hostUiPowerSaving = it })
 }
@@ -363,10 +366,12 @@ internal val modeledToggleKeys = setOf(
     FeaturePreferences.LIVE_ROOM_ELEMENTS_ENABLED,
     FeaturePreferences.LIVE_ROOM_DOUBLE_TAP_PAUSE,
     FeaturePreferences.LIVE_PIP_EDGE_HIDE,
+    FeaturePreferences.LIVE_BLOCK_OFFLINE_AUTO_REDIRECT,
     FeaturePreferences.PLAYER_DISABLE_LONG_PRESS,
     FeaturePreferences.HOME_RECOMMEND_SECTION_PICK_ENABLED,
     FeaturePreferences.BLOCK_AI_DECLARED_VIDEOS,
     FeaturePreferences.HOME_VERTICAL_OPEN_DETAIL,
+    FeaturePreferences.DETAIL_AUTO_EXPAND,
     FeaturePreferences.PREFER_DYNAMIC_VIDEO_TAB,
     FeaturePreferences.COMMENT_FISH_FILTER_ENABLED,
     FeaturePreferences.COMMENT_PROMO_FILTER_ENABLED,
@@ -468,6 +473,7 @@ internal val modeledToggleKeys = setOf(
     HookEntry.PREF_LOG_ENABLED,
     FeaturePreferences.REMOVE_COMMENT_REPLY_BUTTON,
     FeaturePreferences.DISABLE_COMMENT_DISLIKE_AUTO_FOLD,
+    FeaturePreferences.COMMENT_AUTO_EXPAND,
     FeaturePreferences.DISABLE_COMMENT_REPORT_DEFAULT_BLACKLIST,
     FeaturePreferences.HOST_BOTTOM_BAR_LIQUID_GLASS,
     FeaturePreferences.HOST_TOP_BAR_LIQUID_GLASS,

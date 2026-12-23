@@ -53,6 +53,12 @@ internal object CommentCatalogSpecs {
             R.string.disable_comment_report_default_blacklist,
             introducedCatalogVersion = 98
         ),
+        boolSpec(
+            SettingsCatalog.ID_COMMENT_AUTO_EXPAND,
+            FeaturePreferences.COMMENT_AUTO_EXPAND,
+            R.string.comment_auto_expand_enabled,
+            introducedCatalogVersion = 100
+        ),
         boolSpec("comments.section.hidden", FeaturePreferences.HIDE_COMMENT_SECTION, R.string.hide_comment_section),
         boolSpec("comments.reply_topology.enabled", FeaturePreferences.REPLY_TOPOLOGY_ENABLED, R.string.reply_topology_enabled),
         boolSpec(

@@ -299,6 +299,10 @@ internal object FeaturePreferences {
     const val DISABLE_COMMENT_DISLIKE_AUTO_FOLD = "disable_comment_dislike_auto_fold"
     /** 进入评论 H5 举报页时默认不勾选「拉黑该用户」，仍允许手动勾选生效（默认关）。 */
     const val DISABLE_COMMENT_REPORT_DEFAULT_BLACKLIST = "disable_comment_report_default_blacklist"
+    /** 自动展开长评论（经典 View 与新版 Compose 评论区均覆盖，保留手动收起；默认关）。 */
+    const val COMMENT_AUTO_EXPAND = "comment_auto_expand"
+    /** 进入视频详情页时自动展开完整标题、简介与标签（保留手动收起；默认关）。 */
+    const val DETAIL_AUTO_EXPAND = "detail_auto_expand"
     const val HIDE_COMMENT_SECTION = "hide_comment_section"
     const val COMMENT_CLASSIC_STYLE = "comment_classic_style"
     const val REPLY_TOPOLOGY_ENABLED = "reply_topology_enabled"
@@ -393,6 +397,9 @@ internal object FeaturePreferences {
 
     /** 直播悬浮小窗贴边隐藏。独立开关，默认关闭；修改后重启宿主生效。 */
     const val LIVE_PIP_EDGE_HIDE = "live_pip_edge_hide"
+
+    /** 阻止进入已下播直播间时自动跳转至其他推荐直播间（保留手动上下滑切换；默认关）。 */
+    const val LIVE_BLOCK_OFFLINE_AUTO_REDIRECT = "live_block_offline_auto_redirect"
 
     /** 视频号显示为 AV 号。 */
     const val SHOW_BV_AS_AV = "show_bv_as_av"

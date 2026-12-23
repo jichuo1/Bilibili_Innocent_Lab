@@ -1984,4 +1984,10 @@
     <string name="vip_auto_claim_status_card_custom">Active mode: custom access_key (takes priority over the current signed-in account; raw key is never backed up or logged).</string>
     <string name="vip_auto_claim_status_card_current_authorized">Active mode: current signed-in account (Bilibili access_key authorization is ON).</string>
     <string name="vip_auto_claim_status_card_current_unauthorized">Active mode: current signed-in account (authorization is OFF). Enable authorization below or enter a custom access_key.</string>
+    <string name="live_block_offline_auto_redirect_enabled">Block auto-redirect from offline live rooms</string>
+    <string name="live_block_offline_auto_redirect_tip">Stay on the current room when opening an offline live room instead of automatically jumping to another recommended room. Manual vertical swiping to switch rooms still works. Restart Bilibili to apply.</string>
+    <string name="comment_auto_expand_enabled">Auto-expand long comments</string>
+    <string name="comment_auto_expand_tip">Automatically expand folded long comments in both classic and Compose comment views while keeping manual collapse and leaving short comments untouched. Restart Bilibili to apply.</string>
+    <string name="detail_auto_expand_enabled">Auto-expand video details</string>
+    <string name="detail_auto_expand_tip">Automatically expand the video title, description, and tags when opening a video detail page while preserving manual collapse. Restart Bilibili to apply.</string>
 </resources>

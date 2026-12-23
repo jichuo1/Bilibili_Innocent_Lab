@@ -214,6 +214,12 @@ internal object HomeCatalogSpecs {
             R.string.video_relate_ugc_only,
             introducedCatalogVersion = 95
         ),
+        boolSpec(
+            SettingsCatalog.ID_DETAIL_AUTO_EXPAND,
+            FeaturePreferences.DETAIL_AUTO_EXPAND,
+            R.string.detail_auto_expand_enabled,
+            introducedCatalogVersion = 100
+        ),
         boolSpec("video.related.commercial.removed", FeaturePreferences.REMOVE_RELATE_COMMERCIAL, R.string.remove_relate_commercial),
         boolSpec("video.related.game.removed", FeaturePreferences.REMOVE_RELATE_GAME, R.string.remove_relate_game),
         boolSpec("video.related.live.removed", FeaturePreferences.REMOVE_RELATE_LIVE, R.string.remove_relate_live),

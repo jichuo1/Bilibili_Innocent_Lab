@@ -43,13 +43,13 @@ class SettingsCatalogTest {
 
     @Test
     fun `current catalog satisfies global schema security and normalization invariants`() {
-        assertEquals(99, SettingsCatalog.CATALOG_VERSION)
-        assertEquals(302, SettingsCatalog.specs.size)
-        assertEquals(302, SettingsCatalog.specs.map { it.id }.distinct().size)
-        assertEquals(302, SettingsCatalog.specs.map { it.storageKey }.distinct().size)
-        assertEquals(296, SettingsCatalog.specs.count { it.restorePolicy == RestorePolicy.AUTOMATIC })
+        assertEquals(100, SettingsCatalog.CATALOG_VERSION)
+        assertEquals(305, SettingsCatalog.specs.size)
+        assertEquals(305, SettingsCatalog.specs.map { it.id }.distinct().size)
+        assertEquals(305, SettingsCatalog.specs.map { it.storageKey }.distinct().size)
+        assertEquals(299, SettingsCatalog.specs.count { it.restorePolicy == RestorePolicy.AUTOMATIC })
         assertEquals(6, SettingsCatalog.specs.count { it.restorePolicy == RestorePolicy.MANUAL })
-        assertEquals(189, SettingsCatalog.specs.count { it.type == SettingValueType.BOOLEAN })
+        assertEquals(192, SettingsCatalog.specs.count { it.type == SettingValueType.BOOLEAN })
         assertEquals(25, SettingsCatalog.specs.count { it.type == SettingValueType.INTEGER })
         assertEquals(88, SettingsCatalog.specs.count { it.type == SettingValueType.STRING })
         assertTrue(SettingsCatalog.specs.all { it.accepts(it.defaultValue) })
@@ -236,5 +236,29 @@ class SettingsCatalogTest {
         assertEquals(FeaturePreferences.COMMENT_PROMO_FILTER_ENABLED, promoFilter.storageKey)
         assertEquals(SettingValue.Bool(false), promoFilter.defaultValue)
         assertTrue(ImportEffect.RESTART_BILIBILI in promoFilter.effects)
+
+        val added100 = SettingsCatalog.specs.filter { it.introducedCatalogVersion == 100 }.associateBy { it.id }
+        assertEquals(
+            setOf(
+                SettingsCatalog.ID_LIVE_BLOCK_OFFLINE_AUTO_REDIRECT,
+                SettingsCatalog.ID_COMMENT_AUTO_EXPAND,
+                SettingsCatalog.ID_DETAIL_AUTO_EXPAND
+            ),
+            added100.keys
+        )
+        val liveOffline = added100.getValue(SettingsCatalog.ID_LIVE_BLOCK_OFFLINE_AUTO_REDIRECT)
+        assertEquals(FeaturePreferences.LIVE_BLOCK_OFFLINE_AUTO_REDIRECT, liveOffline.storageKey)
+        assertEquals(SettingValue.Bool(false), liveOffline.defaultValue)
+        assertTrue(ImportEffect.RESTART_BILIBILI in liveOffline.effects)
+
+        val commentExpand = added100.getValue(SettingsCatalog.ID_COMMENT_AUTO_EXPAND)
+        assertEquals(FeaturePreferences.COMMENT_AUTO_EXPAND, commentExpand.storageKey)
+        assertEquals(SettingValue.Bool(false), commentExpand.defaultValue)
+        assertTrue(ImportEffect.RESTART_BILIBILI in commentExpand.effects)
+
+        val detailExpand = added100.getValue(SettingsCatalog.ID_DETAIL_AUTO_EXPAND)
+        assertEquals(FeaturePreferences.DETAIL_AUTO_EXPAND, detailExpand.storageKey)
+        assertEquals(SettingValue.Bool(false), detailExpand.defaultValue)
+        assertTrue(ImportEffect.RESTART_BILIBILI in detailExpand.effects)
     }
 }

@@ -108,6 +108,10 @@ internal object DiagnosticFeatureRegistry {
             runtimeEvidenceExpected = true, labelRes = R.string.live_room_elements_enabled),
         DiagnosticFeatureDescriptor("live_pip_edge_hide", DiagnosticFeatureCategory.PLAYER_AND_DETAIL,
             runtimeEvidenceExpected = true, labelRes = R.string.live_pip_edge_hide_enabled),
+        DiagnosticFeatureDescriptor("live_block_offline_auto_redirect", DiagnosticFeatureCategory.PLAYER_AND_DETAIL,
+            runtimeEvidenceExpected = true, labelRes = R.string.live_block_offline_auto_redirect_enabled),
+        DiagnosticFeatureDescriptor("detail_auto_expand", DiagnosticFeatureCategory.PLAYER_AND_DETAIL,
+            runtimeEvidenceExpected = true, labelRes = R.string.detail_auto_expand_enabled),
         DiagnosticFeatureDescriptor("player_end_page_ad", DiagnosticFeatureCategory.PLAYER_AND_DETAIL,
             runtimeEvidenceExpected = true, labelRes = R.string.hide_player_end_page_recommend_ad),
         DiagnosticFeatureDescriptor("player_end_page_recommend", DiagnosticFeatureCategory.PLAYER_AND_DETAIL,
@@ -210,6 +214,7 @@ internal object DiagnosticFeatureRegistry {
         DiagnosticFeatureDescriptor("comment_reply_button", DiagnosticFeatureCategory.COMMENTS, runtimeEvidenceExpected = true, labelRes = R.string.remove_comment_reply_button),
         DiagnosticFeatureDescriptor("comment_dislike_fold", DiagnosticFeatureCategory.COMMENTS, runtimeEvidenceExpected = true, labelRes = R.string.disable_comment_dislike_auto_fold),
         DiagnosticFeatureDescriptor("comment_report_unblock", DiagnosticFeatureCategory.COMMENTS, runtimeEvidenceExpected = true, labelRes = R.string.disable_comment_report_default_blacklist),
+        DiagnosticFeatureDescriptor("comment_auto_expand", DiagnosticFeatureCategory.COMMENTS, runtimeEvidenceExpected = true, labelRes = R.string.comment_auto_expand_enabled),
         DiagnosticFeatureDescriptor(
             "comment_purify",
             DiagnosticFeatureCategory.COMMENTS,

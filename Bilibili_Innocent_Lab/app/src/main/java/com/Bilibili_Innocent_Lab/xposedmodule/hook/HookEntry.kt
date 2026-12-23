@@ -72,6 +72,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.CommentHotspotFeature
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.CommentReplyButtonFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.CommentDislikeFoldFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.CommentReportUnblockFeatureInstaller
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.CommentAutoExpandFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.CommentFilterFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.CommentTopologyFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.CommentSectionFeatureInstaller
@@ -112,6 +113,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HookEnvironment
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HookRegistrar
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.LiveHomePromotionFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.LivePipEdgeHideFeatureInstaller
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.LiveOfflineAutoRedirectFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.LiveRoomWidgetFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.LiveRoomElement
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.LiveRoomElementsFeatureInstaller
@@ -127,6 +129,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PgcAutoActivityPopupF
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerPortraitFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.DetailModulePurifyFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.DetailViewPurifyFeatureInstaller
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.DetailAutoExpandFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.DetailViewPurifyPolicy
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.DetailModulePurifyPolicy
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.DetailUnitedModulePurifyFeatureInstaller
@@ -2048,6 +2051,9 @@ class HookEntry : XposedModule() {
                         // 好物商品卡同理：协议层总闸，渲染层那条 MerchandiseComponent 保留作兜底。
                         hideMerchandise = prefs.getBoolean(PREF_MERCH_ENABLED, true),
                         kmpGrpcWireEngine = hostAdaptResult?.kmpGrpcWireEngine
+                    ),
+                    DetailAutoExpandFeatureInstaller(
+                        enabled = hookConfig.getBoolean(FeaturePreferences.DETAIL_AUTO_EXPAND, false)
                     )
                 )
             )
@@ -2259,6 +2265,9 @@ class HookEntry : XposedModule() {
                     CommentReportUnblockFeatureInstaller(
                         enabled = prefs.getBoolean(FeaturePreferences.DISABLE_COMMENT_REPORT_DEFAULT_BLACKLIST, false)
                     ),
+                    CommentAutoExpandFeatureInstaller(
+                        enabled = prefs.getBoolean(FeaturePreferences.COMMENT_AUTO_EXPAND, false)
+                    ),
                     CommentPurifyFeatureInstaller(
                         removeSearchLinks = prefs.getBoolean(
                             FeaturePreferences.REMOVE_COMMENT_SEARCH_LINKS,
@@ -2463,6 +2472,9 @@ class HookEntry : XposedModule() {
                     ),
                     LivePipEdgeHideFeatureInstaller(
                         enabled = hookConfig.getBoolean(FeaturePreferences.LIVE_PIP_EDGE_HIDE, false)
+                    ),
+                    LiveOfflineAutoRedirectFeatureInstaller(
+                        enabled = hookConfig.getBoolean(FeaturePreferences.LIVE_BLOCK_OFFLINE_AUTO_REDIRECT, false)
                     )
                 )
             )

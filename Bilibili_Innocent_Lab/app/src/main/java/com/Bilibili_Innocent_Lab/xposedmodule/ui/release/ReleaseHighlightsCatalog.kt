@@ -65,7 +65,8 @@ internal object ReleaseHighlightsCatalog {
     const val SETTINGS_BASELINE_VERSION = 13
     // 历史已达 64 项；新增功能时保留已有公告，目录继续以 96 项为硬上限。
     // 2026-11-04：批次 38（首页推荐提前加载）使条目达到 97，经确认上限调到 128，仍保留全部已有公告。
-    const val MAX_BUNDLED_ENTRIES = 128
+    // 2026-12-23：批次 61（直播已下播防自动跳转、长评论/视频详情自动展开）使条目达到 130，上限调至 160，仍保留全部已有公告。
+    const val MAX_BUNDLED_ENTRIES = 160
     val batches = listOf(ReleaseHighlightsBatch(1, listOf(
         ReleaseHighlight("player-end-page-recommend", HighlightKind.NEW,
             R.string.hide_player_end_page_recommend_tip,
@@ -491,6 +492,13 @@ internal object ReleaseHighlightsCatalog {
     ), automatic = false), ReleaseHighlightsBatch(60, listOf(
         ReleaseHighlight("comment-promo-filter", HighlightKind.NEW, R.string.comment_promo_filter_tip,
             HighlightDestination(SettingsCatalog.ID_COMMENT_PROMO_FILTER))
+    ), automatic = false), ReleaseHighlightsBatch(61, listOf(
+        ReleaseHighlight("live-block-offline-auto-redirect", HighlightKind.NEW, R.string.live_block_offline_auto_redirect_tip,
+            HighlightDestination(SettingsCatalog.ID_LIVE_BLOCK_OFFLINE_AUTO_REDIRECT)),
+        ReleaseHighlight("comment-auto-expand", HighlightKind.NEW, R.string.comment_auto_expand_tip,
+            HighlightDestination(SettingsCatalog.ID_COMMENT_AUTO_EXPAND)),
+        ReleaseHighlight("detail-auto-expand", HighlightKind.NEW, R.string.detail_auto_expand_tip,
+            HighlightDestination(SettingsCatalog.ID_DETAIL_AUTO_EXPAND))
     ), automatic = false))
     val currentRevision: Int get() = batches.maxOf { it.revision }
     val destinations get() = batches.sortedByDescending { it.revision }.flatMap { it.entries }

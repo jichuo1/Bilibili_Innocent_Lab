@@ -498,6 +498,7 @@ class MainActivity : SkinnedActivity() {
     internal var hideHomeGameMenu = false
     internal var hideHomeSearchDefaultWord = false
     internal var homeVerticalOpenDetail = false
+    internal var detailAutoExpand = false
     internal var removeHomeRecommendAds = false
     internal var removeHomeRecommendCmV2 = false
     internal var removeHomeRecommendPictures = false
@@ -619,6 +620,7 @@ class MainActivity : SkinnedActivity() {
     internal var blockCommentQuickReply = false
     internal var disableCommentDislikeAutoFold = false
     internal var disableCommentReportDefaultBlacklist = false
+    internal var commentAutoExpand = false
     internal var hideCommentSection = false
     internal var replyTopologyEnabled = false
     internal var commentClassicStyle = false
@@ -668,6 +670,7 @@ class MainActivity : SkinnedActivity() {
     internal var playerToolbarElementsEnabled = false
     internal var liveRoomDoubleTapPause = false
     internal var livePipEdgeHide = false
+    internal var liveBlockOfflineAutoRedirect = false
     internal var purifyShareContent = false
     internal var shareMiniProgramDirectLink = false
     internal var weChatShareCompat = false
@@ -3902,6 +3905,7 @@ class MainActivity : SkinnedActivity() {
         hideHomeGameMenu = uiSettings.bool(FeaturePreferences.HIDE_HOME_GAME_MENU)
         hideHomeSearchDefaultWord = uiSettings.bool(FeaturePreferences.HIDE_HOME_SEARCH_DEFAULT_WORD)
         homeVerticalOpenDetail = uiSettings.bool(FeaturePreferences.HOME_VERTICAL_OPEN_DETAIL)
+        detailAutoExpand = uiSettings.bool(FeaturePreferences.DETAIL_AUTO_EXPAND)
         HomeRecommendFilterCatalog.preferenceKeys.forEach { key ->
             applyHomeRecommendFilterValue(key, uiSettings.bool(key))
         }
@@ -4021,6 +4025,7 @@ class MainActivity : SkinnedActivity() {
         blockCommentQuickReply = uiSettings.bool(FeaturePreferences.BLOCK_COMMENT_QUICK_REPLY)
         disableCommentDislikeAutoFold = uiSettings.bool(FeaturePreferences.DISABLE_COMMENT_DISLIKE_AUTO_FOLD)
         disableCommentReportDefaultBlacklist = uiSettings.bool(FeaturePreferences.DISABLE_COMMENT_REPORT_DEFAULT_BLACKLIST)
+        commentAutoExpand = uiSettings.bool(FeaturePreferences.COMMENT_AUTO_EXPAND)
         hideCommentSection = uiSettings.bool(FeaturePreferences.HIDE_COMMENT_SECTION)
         replyTopologyEnabled = uiSettings.bool(FeaturePreferences.REPLY_TOPOLOGY_ENABLED)
         commentClassicStyle = uiSettings.bool(FeaturePreferences.COMMENT_CLASSIC_STYLE)
@@ -4074,6 +4079,7 @@ class MainActivity : SkinnedActivity() {
         playerToolbarElementsEnabled = uiSettings.bool(FeaturePreferences.PLAYER_TOOLBAR_ELEMENTS_ENABLED)
         liveRoomDoubleTapPause = uiSettings.bool(FeaturePreferences.LIVE_ROOM_DOUBLE_TAP_PAUSE)
         livePipEdgeHide = uiSettings.bool(FeaturePreferences.LIVE_PIP_EDGE_HIDE)
+        liveBlockOfflineAutoRedirect = uiSettings.bool(FeaturePreferences.LIVE_BLOCK_OFFLINE_AUTO_REDIRECT)
         purifyShareContent = uiSettings.bool(FeaturePreferences.PURIFY_SHARE_CONTENT)
         shareMiniProgramDirectLink = uiSettings.bool(FeaturePreferences.SHARE_MINI_PROGRAM_DIRECT_LINK)
         weChatShareCompat = uiSettings.bool(FeaturePreferences.WECHAT_SHARE_COMPAT)

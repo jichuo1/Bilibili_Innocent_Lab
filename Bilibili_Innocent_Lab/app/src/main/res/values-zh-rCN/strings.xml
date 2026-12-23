@@ -1984,4 +1984,10 @@
     <string name="vip_auto_claim_status_card_custom">当前方式：自定义 access_key（优先于当前登录账号；凭据原文不会进入备份或日志）。</string>
     <string name="vip_auto_claim_status_card_current_authorized">当前方式：当前登录账号（已开启“获取哔哩哔哩 access_key”授权）。</string>
     <string name="vip_auto_claim_status_card_current_unauthorized">当前方式：当前登录账号（尚未开启授权）。点击下方按钮开启授权，或填写自定义 access_key。</string>
+    <string name="live_block_offline_auto_redirect_enabled">阻止已下播直播间自动跳转</string>
+    <string name="live_block_offline_auto_redirect_tip">进入已下播的直播间时停留在当前页面，不再自动跳转或滑向其他推荐直播间；手动上下滑切换直播间不受影响。重启哔哩哔哩后生效。</string>
+    <string name="comment_auto_expand_enabled">自动展开长评论</string>
+    <string name="comment_auto_expand_tip">在经典与新版评论区自动展开被折叠的长评论，同时保留手动“收起”且不影响短评论。重启哔哩哔哩后生效。</string>
+    <string name="detail_auto_expand_enabled">自动展开视频详情</string>
+    <string name="detail_auto_expand_tip">进入视频详情页时自动展开完整标题、简介与标签，仍支持手动收起。重启哔哩哔哩后生效。</string>
 </resources>

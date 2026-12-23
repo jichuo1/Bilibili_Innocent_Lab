@@ -528,6 +528,31 @@ internal fun MainActivity.enhanceCommentsCategory(scope: LinearSettingsScope) = 
         textColor = colorResource(R.color.colorTextDark)
         textSize = 12f
     }
+    materialSwitch(key = "EnhanceSettingsSections:commentAutoExpand",
+        lparams = params(widthMatchParent = true) {
+            topMargin = 12.dp
+            bottomMargin = 5.dp
+        }
+    ) {
+        bindFavoriteSwitch(this, FeaturePreferences.COMMENT_AUTO_EXPAND, directToggle = true)
+        text = stringResource(R.string.comment_auto_expand_enabled)
+        isAllCaps = false
+        textColor = colorResource(R.color.colorTextGray)
+        textSize = 15f
+        isChecked = commentAutoExpand
+        setOnCheckedChangeListener { button, checked ->
+            applyModeledToggle(FeaturePreferences.COMMENT_AUTO_EXPAND, checked, button)
+        }
+    }
+    textView(key = "EnhanceSettingsSections:commentAutoExpandTip",
+        lparams = params(widthMatchParent = true)
+    ) {
+        alpha = 0.6f
+        setLineSpacing(6f, 1f)
+        text = stringResource(R.string.comment_auto_expand_tip)
+        textColor = colorResource(R.color.colorTextDark)
+        textSize = 12f
+    }
 }
 
 /** 进阶增强 · ENHANCE_LIVE 分类；标题即 marker，必须是本组第一个子控件。 */
@@ -624,6 +649,18 @@ internal fun MainActivity.enhanceLiveCategory(scope: LinearSettingsScope) = with
         isChecked = livePipEdgeHide
         setOnCheckedChangeListener { button, checked ->
             applyModeledToggle(FeaturePreferences.LIVE_PIP_EDGE_HIDE, checked, button)
+        }
+    }
+    switchRow(key = "EnhanceSettingsSections:liveBlockOfflineAutoRedirect",
+        title = stringResource(R.string.live_block_offline_auto_redirect_enabled),
+        summary = stringResource(R.string.live_block_offline_auto_redirect_tip)
+    ) {
+        isSingleLine = false
+        maxLines = 2
+        bindFavoriteSwitch(this, FeaturePreferences.LIVE_BLOCK_OFFLINE_AUTO_REDIRECT)
+        isChecked = liveBlockOfflineAutoRedirect
+        setOnCheckedChangeListener { button, checked ->
+            applyModeledToggle(FeaturePreferences.LIVE_BLOCK_OFFLINE_AUTO_REDIRECT, checked, button)
         }
     }
 }
@@ -1327,6 +1364,31 @@ internal fun MainActivity.enhanceBrowsingCategory(scope: LinearSettingsScope) = 
         alpha = 0.6f
         setLineSpacing(6f, 1f)
         text = stringResource(R.string.prefer_dynamic_video_tab_tip)
+        textColor = colorResource(R.color.colorTextDark)
+        textSize = 12f
+    }
+    materialSwitch(key = "EnhanceSettingsSections:detailAutoExpand",
+        lparams = params(widthMatchParent = true) {
+            topMargin = 12.dp
+            bottomMargin = 5.dp
+        }
+    ) {
+        bindFavoriteSwitch(this, FeaturePreferences.DETAIL_AUTO_EXPAND, directToggle = true)
+        text = stringResource(R.string.detail_auto_expand_enabled)
+        isAllCaps = false
+        textColor = colorResource(R.color.colorTextGray)
+        textSize = 15f
+        isChecked = detailAutoExpand
+        setOnCheckedChangeListener { button, checked ->
+            applyModeledToggle(FeaturePreferences.DETAIL_AUTO_EXPAND, checked, button)
+        }
+    }
+    textView(key = "EnhanceSettingsSections:detailAutoExpandTip",
+        lparams = params(widthMatchParent = true)
+    ) {
+        alpha = 0.6f
+        setLineSpacing(6f, 1f)
+        text = stringResource(R.string.detail_auto_expand_tip)
         textColor = colorResource(R.color.colorTextDark)
         textSize = 12f
     }
