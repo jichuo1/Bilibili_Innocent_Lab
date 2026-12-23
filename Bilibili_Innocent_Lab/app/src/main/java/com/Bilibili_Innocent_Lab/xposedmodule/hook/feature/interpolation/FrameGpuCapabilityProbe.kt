@@ -79,6 +79,7 @@ internal object FrameGpuCapabilityProbe {
         val capabilities: FrameGpuCapabilities
     )
     @Volatile private var cachedResult: ProviderCapabilities? = null
+    @Volatile private var cacheGeneration = 0L
 
     fun cached(): FrameGpuCapabilities? = cachedResult?.takeIf {
         val provider = it.provider.get()
@@ -86,7 +87,10 @@ internal object FrameGpuCapabilityProbe {
     }?.capabilities
 
     fun resetCache() {
-        cachedResult = null
+        synchronized(this) {
+            cacheGeneration++
+            cachedResult = null
+        }
     }
 
     /** Runs native Vulkan physical-device enumeration on a background worker and caches the result. */
@@ -95,6 +99,7 @@ internal object FrameGpuCapabilityProbe {
         check(Looper.myLooper() != Looper.getMainLooper()) { "GPU capability probe requires a background worker" }
         synchronized(this) {
             cached()?.let { return it }
+            val generation = cacheGeneration
             val provider = FrameInterpolationProviderBridge.activeProvider()
             cachedResult = null
             val runtimeAbi = ModuleNativeLoader.runtimeAbi()
@@ -109,8 +114,13 @@ internal object FrameGpuCapabilityProbe {
                 qcomLibraryReady = qcomLibraryReady,
                 supportedRuntimeAbi = runtimeAbiSupported
             )
-            // Cache once the official plugin capability is active so pre-bootstrap probes don't lock out QCOM.
-            if (provider?.qcomFactoryOrNull() != null && provider === FrameInterpolationProviderBridge.activeProvider()) {
+            // Cache once the official plugin capability is active and no transient QCOM library load failure occurred.
+            val transientQcomLibraryMiss = unpacked.qcomBlockMatch && !unpacked.qcomLibraryReady
+            if (!transientQcomLibraryMiss &&
+                generation == cacheGeneration &&
+                provider?.qcomFactoryOrNull() != null &&
+                provider === FrameInterpolationProviderBridge.activeProvider()
+            ) {
                 cachedResult = ProviderCapabilities(WeakReference(provider), unpacked)
             }
             return unpacked

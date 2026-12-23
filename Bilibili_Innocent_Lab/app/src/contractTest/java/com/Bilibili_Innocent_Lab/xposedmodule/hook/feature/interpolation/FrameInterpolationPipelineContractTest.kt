@@ -250,15 +250,17 @@ class FrameInterpolationPipelineContractTest {
         ).after("override fun close()")
         assertFalse(pluginAhbClose.contains("check("))
         assertTrue(pluginAhbClose.contains("EGL14.EGL_NO_DISPLAY") && pluginAhbClose.contains("finally {"))
-        val pluginOpenAhb = SourceContract.readRepoFile(
+        val pluginRifeFactory = SourceContract.readRepoFile(
             "plugins/frame-rife/src/main/kotlin/com/bilab/plugin/frame/rife/FrameRifePluginFactory.kt"
-        ).after("override fun openAhbWindow(").before("override fun unreliablePermille(")
+        )
+        val pluginOpenAhb = pluginRifeFactory.after("override fun openAhbWindow(").before("override fun unreliablePermille(")
         val tryIdx = pluginOpenAhb.indexOf("try {\n                fixture.prepare(")
         val finallyIdx = pluginOpenAhb.indexOf("} finally {")
-        assertTrue(pluginOpenAhb.indexOf("try {\n                fixture.prepare(") in 0 until finallyIdx)
+        assertTrue(tryIdx in 0 until finallyIdx)
         val pluginQualify = pluginRifeFactory.after("fun qualify(").before("private fun drain(")
         assertTrue(pluginQualify.contains("LockSupport.parkNanos("))
-        assertTrue(pluginQualify.contains("sorted[3]"))
+        assertTrue(pluginQualify.contains("!Thread.currentThread().isInterrupted"))
+        assertTrue(pluginQualify.contains("sorted[times.size / 2]"))
         assertFalse(pluginQualify.contains("times.max()"))
         val pluginQcomFactory = SourceContract.readRepoFile(
             "plugins/frame-rife/src/main/kotlin/com/bilab/plugin/frame/rife/FrameQcomPluginFactory.kt"

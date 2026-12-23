@@ -72,7 +72,9 @@ class FrameQcomPluginFactory : PluginFrameQcomFactory {
     }
 
     override fun probeGpuCapabilities(): Long {
-        check(ensureWindowLibLoaded()) { "bil_frame_window unavailable" }
+        if (!ensureWindowLibLoaded()) {
+            throw IllegalStateException("bil_frame_window unavailable", lastWindowLoadError)
+        }
         return FrameWindowGeometryNative.probeGpuCapabilities()
     }
 
@@ -96,25 +98,36 @@ class FrameQcomPluginFactory : PluginFrameQcomFactory {
         private var windowLoaded = false
 
         @Volatile
+        private var lastWindowLoadError: Throwable? = null
+
+        @Volatile
         private var qcomLoaded = false
 
         private fun ensureWindowLibLoaded(): Boolean {
             if (windowLoaded) return true
             synchronized(windowLock) {
                 if (windowLoaded) return true
-                val loadedDirect = runCatching { System.loadLibrary("bil_frame_window") }.isSuccess
-                if (loadedDirect) {
+                val directResult = runCatching { System.loadLibrary("bil_frame_window") }
+                if (directResult.isSuccess) {
+                    lastWindowLoadError = null
                     windowLoaded = true
                     return true
                 }
+                var failure: Throwable? = directResult.exceptionOrNull()
                 val resolvedPath = runCatching {
                     (FrameQcomPluginFactory::class.java.classLoader as? BaseDexClassLoader)
                         ?.findLibrary("bil_frame_window")
                 }.getOrNull()
-                if (!resolvedPath.isNullOrEmpty() && runCatching { System.load(resolvedPath) }.isSuccess) {
-                    windowLoaded = true
-                    return true
+                if (!resolvedPath.isNullOrEmpty()) {
+                    val pathResult = runCatching { System.load(resolvedPath) }
+                    if (pathResult.isSuccess) {
+                        lastWindowLoadError = null
+                        windowLoaded = true
+                        return true
+                    }
+                    failure = pathResult.exceptionOrNull() ?: failure
                 }
+                lastWindowLoadError = failure
                 return false
             }
         }
@@ -123,13 +136,25 @@ class FrameQcomPluginFactory : PluginFrameQcomFactory {
             if (qcomLoaded) return true
             synchronized(qcomLock) {
                 if (qcomLoaded) return true
+                val preloadedPath = runCatching {
+                    (FrameQcomPluginFactory::class.java.classLoader as? BaseDexClassLoader)
+                        ?.findLibrary("meguviz_qcom_motion")
+                }.getOrNull()
                 return runCatching {
                     val cls = Class.forName(
                         "io.github.jichuo1.meguviz.media.QcomMotionNative",
                         true,
                         FrameQcomPluginFactory::class.java.classLoader
                     )
-                    cls.getDeclaredMethod("ensureLoaded").apply { isAccessible = true }.invoke(null)
+                    val ensureMethod = cls.getDeclaredMethod("ensureLoaded").apply { isAccessible = true }
+                    runCatching { ensureMethod.invoke(null) }.recoverCatching {
+                        if (!preloadedPath.isNullOrEmpty()) {
+                            System.load(preloadedPath)
+                            ensureMethod.invoke(null)
+                        } else {
+                            throw it
+                        }
+                    }.getOrThrow()
                     qcomLoaded = true
                     true
                 }.getOrDefault(false)

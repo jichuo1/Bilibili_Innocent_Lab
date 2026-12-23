@@ -125,6 +125,43 @@ class FrameEngineGenerationTest {
         assertEquals(8, holder.standardFlowScale)
         assertEquals(6, holder.flowScaleFor(1280L * 720L))
         assertEquals(8, holder.flowScaleFor(1920L * 1080L))
+        assertTrue(holder.inferenceMsFor(1280L * 720L) > 0.0)
+        assertTrue(holder.inferenceMsFor(1920L * 1080L) > 0.0)
+    }
+
+    fun remeasures1080pEvenWhen720pPassedDegradedAndRuntimeLowFlowStepDownKeepsPositiveEstimate() {
+        val holder = FrameInterpolationEngineHolder(
+            moduleApk = File("module.apk"),
+            hostCodeCache = File("cache"),
+            modelSource = { null },
+            log = { _, _ -> },
+            bypassFrameBudget = false
+        )
+        var highMeasured = false
+        val probeEngine = timedEngine { width, _, flowScale ->
+            when {
+                width >= 2560 -> {
+                    highMeasured = true
+                    14L
+                }
+                !highMeasured && width <= 1280 -> if (flowScale == 8) 16L else 30L // 720p cold-degraded to 1/8
+                !highMeasured && width <= 1920 -> 34L // 1080p cold-fails all tiers
+                width <= 1280 -> 10L // warm 720p passes at 1/4!
+                else -> if (flowScale == 4) 18L else 12L // warm 1080p passes at 1/4!
+            }
+        }
+        val backendField = holder.javaClass.getDeclaredField("backend").apply { isAccessible = true }
+        backendField.set(holder, probeEngine)
+        assertTrue(holder.remeasureCapability())
+        assertEquals(1920L * 1080L, holder.capability.standard)
+        assertEquals(2560L * 1440L, holder.capability.high)
+        assertEquals(4, holder.lowFlowScale)
+        assertEquals(4, holder.standardFlowScale)
+
+        // 模拟运行期过载把 720p 光流从 1/4 降到 1/6，inferenceMsFor(720p) 不得退回 0.0 误拒所有 ≤720p 视频。
+        val lowScaleField = holder.javaClass.getDeclaredField("lowFlowScale").apply { isAccessible = true }
+        lowScaleField.setInt(holder, 6)
+        assertTrue(holder.inferenceMsFor(1280L * 720L) > 0.0)
     }
 
     private fun timedEngine(delayMs: (width: Int, height: Int, flowScale: Int) -> Long): FrameInterpolationBackend {
@@ -274,5 +311,6 @@ class FrameEngineGenerationTest {
         runIsolated { s -> s.releaseIfIdleRespectsActiveSynthesizerAndResetsToIdle() }
         runIsolated { s -> s.forcedModeDoesNotDropStandardClassWhenOnlyHighPassesBudget() }
         runIsolated { s -> s.autoModeRemeasuresStandardAfterHighBoostsClocksAndAllowsLowFlowFallback() }
+        runIsolated { s -> s.remeasures1080pEvenWhen720pPassedDegradedAndRuntimeLowFlowStepDownKeepsPositiveEstimate() }
     }
 }

@@ -58,7 +58,8 @@ internal object MediaPluginUiStatus {
             return false
         }
         val appContext = context.applicationContext ?: context
-        synchronized(localProbeBindLock) {
+        var clearBridgeOutsideLock = false
+        val bound = synchronized(localProbeBindLock) {
             val repo = PluginRepository.fromContext(appContext)
             val entry = runCatching {
                 repo.exportIndexDocument().entries.firstOrNull { it.pluginId == OFFICIAL_RIFE_PLUGIN_ID }
@@ -67,12 +68,10 @@ internal object MediaPluginUiStatus {
                 runCatching { repo.installedPackageFile(OFFICIAL_RIFE_PLUGIN_ID) }.getOrNull()
             }?.takeIf { it.isFile }
             if (entry == null || !entry.enabled || entry.quarantineReason != null || packageFile == null) {
-                if (FrameInterpolationProviderBridge.activeProvider() != null) {
-                    FrameInterpolationProviderBridge.install(null)
-                }
-                return false
+                clearBridgeOutsideLock = true
+                return@synchronized false
             }
-            if (FrameInterpolationProviderBridge.activeProvider() != null) return true
+            if (FrameInterpolationProviderBridge.activeProvider() != null) return@synchronized true
             val hostVersionCode = resolveTargetHostVersionCode(appContext)
             val bundle = runCatching {
                 BilpPackageVerifier.verify(
@@ -80,7 +79,7 @@ internal object MediaPluginUiStatus {
                     hostVersionCode = hostVersionCode,
                     signerRegistry = TrustedSignerRegistry()
                 )
-            }.getOrNull() ?: return false
+            }.getOrNull() ?: return@synchronized false
             val provider = BilpRifePluginProvider(
                 bundle = bundle,
                 packageFile = packageFile,
@@ -88,24 +87,29 @@ internal object MediaPluginUiStatus {
                 enabled = true
             )
             FrameInterpolationProviderBridge.install(provider)
-            return true
+            true
         }
+        if (clearBridgeOutsideLock) {
+            clearLocalFramePluginBridge()
+        }
+        return bound
     }
 
     fun clearLocalFramePluginBridge(pluginId: String = OFFICIAL_RIFE_PLUGIN_ID) {
         if (pluginId != OFFICIAL_RIFE_PLUGIN_ID) return
-        synchronized(localProbeBindLock) {
-            if (FrameInterpolationProviderBridge.activeProvider() != null) {
-                FrameInterpolationProviderBridge.install(null)
-            }
-            FrameGpuCapabilityProbe.resetCache()
+        val hadProvider = synchronized(localProbeBindLock) {
+            FrameInterpolationProviderBridge.activeProvider() != null
         }
+        if (hadProvider) {
+            FrameInterpolationProviderBridge.install(null)
+        }
+        FrameGpuCapabilityProbe.resetCache()
     }
 
     fun clearLocalFramePluginIfInactive(context: Context) {
         val appContext = context.applicationContext ?: context
-        synchronized(localProbeBindLock) {
-            if (FrameInterpolationProviderBridge.activeProvider() == null) return
+        val shouldClear = synchronized(localProbeBindLock) {
+            if (FrameInterpolationProviderBridge.activeProvider() == null) return@synchronized false
             val repo = PluginRepository.fromContext(appContext)
             val entry = runCatching {
                 repo.exportIndexDocument().entries.firstOrNull { it.pluginId == OFFICIAL_RIFE_PLUGIN_ID }
@@ -113,9 +117,10 @@ internal object MediaPluginUiStatus {
             val packageFile = entry?.let {
                 runCatching { repo.installedPackageFile(OFFICIAL_RIFE_PLUGIN_ID) }.getOrNull()
             }?.takeIf { it.isFile }
-            if (entry == null || !entry.enabled || entry.quarantineReason != null || packageFile == null) {
-                FrameInterpolationProviderBridge.install(null)
-            }
+            entry == null || !entry.enabled || entry.quarantineReason != null || packageFile == null
+        }
+        if (shouldClear) {
+            clearLocalFramePluginBridge()
         }
     }
 

@@ -118,7 +118,6 @@ class FrameRifePluginFactory : PluginFrameRifeFactory {
                 resourcesVerified = true
             }
             val times = LongArray(5)
-            var overBudgetCount = 0
             fixture.input(0)
             var left = session.capture(fixture.oes, fixture.transform, 1, 0, profile.primaries, profile.matrix)
             frames.add(left)
@@ -142,11 +141,12 @@ class FrameRifePluginFactory : PluginFrameRifeFactory {
                 stage = "submit"
                 job = session.submit(left, right, 0.5, limit, flow)
                 var result: AndroidMediaSession.Completed? = null
-                while (current() && System.nanoTime() < limit) {
+                while (current() && !Thread.currentThread().isInterrupted && System.nanoTime() < limit) {
                     result = drain()
                     if (result != null) break
                     LockSupport.parkNanos(250_000L)
                 }
+                if (Thread.currentThread().isInterrupted) return null
                 stage = "completion:${result?.status}/${result?.frameKind}/${result?.effectiveFlowScale}"
                 if (result == null || result.status != 0 || result.frameKind != INFERRED || result.effectiveFlowScale != flow) {
                     return null
@@ -160,7 +160,9 @@ class FrameRifePluginFactory : PluginFrameRifeFactory {
                         session.draw(output, profile.outputWidth, profile.outputHeight)
                         break
                     } catch (failure: AndroidMediaSession.MediaException) {
-                        if (failure.status !in TEMPORARY || System.nanoTime() >= limit || !current()) throw failure
+                        if (failure.status !in TEMPORARY || System.nanoTime() >= limit || !current() ||
+                            Thread.currentThread().isInterrupted
+                        ) throw failure
                         session.poll(0)
                         LockSupport.parkNanos(250_000L)
                     }
@@ -179,16 +181,11 @@ class FrameRifePluginFactory : PluginFrameRifeFactory {
                 left = right
                 if (sample > 0) {
                     times[sample - 1] = elapsed
-                    if (elapsed > profile.midpointBudgetNs && ++overBudgetCount > 1) {
-                        releaseFrames()
-                        stage = "over-budget"
-                        return null
-                    }
                 }
             }
             releaseFrames()
             val sorted = times.sortedArray()
-            val robustNs = sorted[3]
+            val robustNs = sorted[times.size / 2]
             if (robustNs > profile.midpointBudgetNs) {
                 stage = "over-budget"
                 return null

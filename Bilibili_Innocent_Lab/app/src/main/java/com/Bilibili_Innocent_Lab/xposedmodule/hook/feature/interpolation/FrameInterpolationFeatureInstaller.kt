@@ -91,7 +91,11 @@ internal class FrameInterpolationFeatureInstaller(
     @Volatile private var active: Boolean? = null
     @Volatile private var nativeOnly = false
     @Volatile private var gpuDiagnostics = false
-    private data class ProviderRoutes(val provider: FrameRifePluginProvider?, val value: FramePlaybackRoutes)
+    private data class ProviderRoutes(
+        val provider: FrameRifePluginProvider?,
+        val value: FramePlaybackRoutes,
+        val probeVerified: Boolean = true
+    )
 
     @Volatile private var providerRoutes: ProviderRoutes? = null
     private val routes: FramePlaybackRoutes?
@@ -1163,11 +1167,12 @@ internal class FrameInterpolationFeatureInstaller(
                         log(logEvent, "waiting_plugin_bootstrap")
                         return
                     }
-                    if ((previous != null && previous.provider === provider) ||
+                    if ((previous != null && previous.provider === provider && previous.probeVerified) ||
                         provider !== FrameInterpolationProviderBridge.activeProvider()
                     ) return
                     val capabilities = if (provider != null) runCatching { FrameGpuCapabilityProbe.probe() }.getOrNull() else null
                     if (provider !== FrameInterpolationProviderBridge.activeProvider()) return
+                    if (previous != null && previous.provider === provider && capabilities == null) return
                     val routeStrategy = if (provider == null && !verifying) {
                         FramePlaybackRoutes.Strategy.Unavailable
                     } else {
@@ -1179,7 +1184,7 @@ internal class FrameInterpolationFeatureInstaller(
                     holder.onReady = ::schedulePendingTakeover
                     holder.onPreparationChanged = ::schedulePendingTakeover
                     val routes = FramePlaybackRoutes(holder, routeStrategy)
-                    providerRoutes = ProviderRoutes(provider, routes)
+                    providerRoutes = ProviderRoutes(provider, routes, probeVerified = provider == null || capabilities != null)
                     previous?.value?.rife?.retire()
                     log(logEvent, "force=$forceMode configured=$forcedMode strategy=${routeStrategy.logName}")
                     schedulePendingTakeover()
@@ -1216,8 +1221,13 @@ internal class FrameInterpolationFeatureInstaller(
         capabilities: FrameGpuCapabilities?
     ): FramePlaybackRoutes.Strategy = if (modePolicy.forceMode) {
         val resolved = capabilities?.let(modePolicy::resolveForcedMode)
-            ?: FrameInterpolationMode.fromWireValue(modePolicy.configuredMode)
-                ?.takeIf { capabilities == null && it == FrameInterpolationMode.RIFE }
+            ?: when {
+                capabilities != null -> null
+                modePolicy.configuredMode.isBlank() -> FrameInterpolationMode.RIFE
+                FrameInterpolationMode.fromWireValue(modePolicy.configuredMode) == FrameInterpolationMode.RIFE ->
+                    FrameInterpolationMode.RIFE
+                else -> null
+            }
         when (resolved) {
             null -> FramePlaybackRoutes.Strategy.Unavailable
             else -> FramePlaybackRoutes.Strategy.Forced(resolved)

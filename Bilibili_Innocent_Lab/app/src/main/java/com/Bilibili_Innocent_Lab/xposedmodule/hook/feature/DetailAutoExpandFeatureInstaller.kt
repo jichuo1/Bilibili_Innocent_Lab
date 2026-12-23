@@ -10,21 +10,25 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
 
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.detail.DetailAutoExpandPolicy
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
+import io.github.jichuo1.meguviz.hook.api.ParameterAccess
 import java.lang.ref.WeakReference
+import java.util.ArrayDeque
 import java.util.Collections
 import java.util.WeakHashMap
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 进入视频详情页时自动展开视频标题与简介/标签区域（独立开关，默认关闭）。
  *
  * 设计要点：
- * - 仅在视频详情页初始化/切换新视频时把展开状态置为 `true`，不干预后续点击切换，
- *   因此用户点击标题/箭头手动收起后保持收起；
- * - 同时覆盖 Theseus（View 版，8.84–9.25+）与 Theseus2（Compose 版，9.25+），
- *   全部按稳定锚点类与结构签名定位，不硬编码版本码或混淆字母类名；
- * - 弱引用缓存 `WeakHashMap<Any, WeakReference<Any>>` 绑定服务实例与展开状态流，
- *   零 View/Activity/Service 泄漏。
+ * - **每视频/每状态流只自动展开一次**：首次进入时把展开态由 `false` 置为 `true`，
+ *   后续页面重建、旋转、Compose 重组或同服务再次装配组件时绝不覆盖用户手动收起；
+ * - **热路径零退化**：`FlowKt.combine` 挂接前先经过进程级 `activeCreateDepth == 0` 原子快路径短路
+ *   且使用 `ParameterAccess.READ_ARGS_VIEW`，非详情页装配调用零参数读取/零分配；
+ * - **全代家族覆盖**：同时覆盖 Theseus（View 版，8.84–9.25+）与 Theseus2（Compose 版，9.25+），
+ *   零版本号分支、零硬编码混淆名，弱键表防任何 View/Activity/Service 强引用泄漏。
  */
 internal class DetailAutoExpandFeatureInstaller(
     private val enabled: Boolean
@@ -43,8 +47,9 @@ internal class DetailAutoExpandFeatureInstaller(
         }
         val loader = environment.classLoader ?: return missing(environment, "missing-class-loader")
 
-        val loggedError = AtomicBoolean(false)
+        val loggedStages = ConcurrentHashMap.newKeySet<String>()
         val observedOnce = AtomicBoolean(false)
+        val appliedOnce = AtomicBoolean(false)
         fun markObserved() {
             if (observedOnce.compareAndSet(false, true)) {
                 environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.OBSERVED)
@@ -52,11 +57,13 @@ internal class DetailAutoExpandFeatureInstaller(
         }
         fun markApplied() {
             markObserved()
-            environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.APPLIED)
+            if (appliedOnce.compareAndSet(false, true)) {
+                environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.APPLIED)
+            }
         }
         fun logFailure(stage: String, err: Throwable) {
             environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.ERROR)
-            if (loggedError.compareAndSet(false, true)) {
+            if (loggedStages.add(stage)) {
                 environment.logError(
                     "${ID}_$stage",
                     "[BIL] 自动展开视频详情异常($stage): ${err.javaClass.simpleName}"
@@ -67,9 +74,9 @@ internal class DetailAutoExpandFeatureInstaller(
         var expected = 0
         var installed = 0
 
-        // 1. Theseus (View 版，8.84–9.25+ 均存在)
+        // 1. Theseus (View 版，8.84–9.25+ 均存在，始终留在分母)
         expected++
-        if (installTheseusFamily(environment, loader, ::markApplied, ::logFailure)) {
+        if (installTheseusFamily(environment, loader, ::markObserved, ::markApplied, ::logFailure)) {
             installed++
         }
 
@@ -80,12 +87,13 @@ internal class DetailAutoExpandFeatureInstaller(
         )
         if (theseus2Lambda != null) {
             expected++
-            if (installTheseus2Family(environment, loader, theseus2Lambda, ::markApplied, ::logFailure)) {
+            if (installTheseus2Family(environment, loader, theseus2Lambda, ::markObserved, ::markApplied, ::logFailure)) {
                 installed++
             }
         }
 
-        environment.reportCapabilityCoverage(ID, true, installed, expected)
+        val ready = installed > 0
+        environment.reportCapabilityCoverage(ID, ready, installed, expected)
         if (installed == 0) {
             environment.reportStatus(CHANNEL_STATUS, "missing-targets")
             return FeatureInstallResult.Skipped("missing-detail-auto-expand-targets")
@@ -99,6 +107,7 @@ internal class DetailAutoExpandFeatureInstaller(
     private fun installTheseusFamily(
         environment: HookEnvironment,
         loader: ClassLoader,
+        onObserved: () -> Unit,
         onApplied: () -> Unit,
         onError: (String, Throwable) -> Unit
     ): Boolean {
@@ -110,8 +119,6 @@ internal class DetailAutoExpandFeatureInstaller(
             loader,
             DetailAutoExpandPolicy.THESEUS_HEADLINE_FLOW_TRANSFORM_CLASS
         ) ?: return false
-        val flowKtClass = KavaMemberLookup.classOrNull(loader, DetailAutoExpandPolicy.FLOW_KT_CLASS)
-            ?: return false
         val flowClass = KavaMemberLookup.classOrNull(loader, DetailAutoExpandPolicy.FLOW_CLASS)
             ?: return false
         val stateFlowClass = KavaMemberLookup.classOrNull(loader, DetailAutoExpandPolicy.STATE_FLOW_CLASS)
@@ -120,45 +127,23 @@ internal class DetailAutoExpandFeatureInstaller(
             ?: return false
         val function4Class = KavaMemberLookup.classOrNull(loader, DetailAutoExpandPolicy.FUNCTION4_CLASS)
             ?: return false
+        val flowCombineOwner = DetailAutoExpandPolicy.resolveFlowCombineOwner(loader, flowClass, function4Class)
+            ?: return false
         val setValueMethod = DetailAutoExpandPolicy.resolveMutableStateFlowSetValue(mutableStateFlowClass)
+            ?: return false
+        val getValueMethod = DetailAutoExpandPolicy.resolveStateFlowGetValue(stateFlowClass)
             ?: return false
 
         val createMethods = DetailAutoExpandPolicy.resolveTheseusCreateMethods(serviceClass, runningUiClass)
         if (createMethods.isEmpty()) return false
 
-        val activeService = ThreadLocal<Any?>()
+        // 进程级快路径深度计数：99.99%+ 非详情页装配的 FlowKt.combine 调用仅读一次原子整数即返回。
+        val activeCreateDepth = AtomicInteger(0)
+        val activeServiceStack = ThreadLocal.withInitial { ArrayDeque<Any>() }
         val expandFlowByService = Collections.synchronizedMap(WeakHashMap<Any, WeakReference<Any>>())
+        val autoExpandedFlows = Collections.synchronizedMap(WeakHashMap<Any, Boolean>())
 
-        val combineHooked = runCatching {
-            environment.registrar.exact(
-                "$ID.theseus.combine",
-                flowKtClass,
-                "combine",
-                flowClass,
-                flowClass,
-                flowClass,
-                function4Class
-            ) {
-                before {
-                    val transform = argOrNull(3) ?: return@before
-                    if (transform.javaClass != headlineFlowLambdaClass) return@before
-                    val service = activeService.get() ?: return@before
-                    val expandCandidate = argOrNull(0) ?: return@before
-                    val mutableFlow = DetailAutoExpandPolicy.unwrapMutableStateFlow(
-                        expandCandidate,
-                        mutableStateFlowClass,
-                        stateFlowClass
-                    ) ?: return@before
-                    expandFlowByService[service] = WeakReference(mutableFlow)
-                }
-            }
-            true
-        }.getOrElse {
-            onError("theseus_combine", it)
-            false
-        }
-        if (!combineHooked) return false
-
+        // 先挂 create*，全部成功后再挂全局 FlowKt.combine，避免部分失败时全局热路径白跑。
         var hookedCreators = 0
         createMethods.forEachIndexed { idx, method ->
             val ok = runCatching {
@@ -168,17 +153,41 @@ internal class DetailAutoExpandFeatureInstaller(
                     method.name,
                     *method.parameterTypes
                 ) {
-                    before {
-                        activeService.set(instance)
+                    before(ParameterAccess.NO_ARGS) {
+                        val service = instance ?: return@before
+                        activeServiceStack.get()?.push(service)
+                        activeCreateDepth.incrementAndGet()
                     }
-                    after {
+                    after(ParameterAccess.NO_ARGS) {
                         val current = instance
-                        activeService.remove()
-                        if (hasThrowable || current == null) return@after
-                        val expandFlow = expandFlowByService[current]?.get() ?: return@after
+                        val stack = activeServiceStack.get()
+                        val popped = if (current != null && stack != null && !stack.isEmpty() && stack.peek() === current) {
+                            stack.pop()
+                        } else {
+                            null
+                        }
+                        if (popped != null) {
+                            activeCreateDepth.decrementAndGet()
+                        }
+                        if (hasThrowable || popped == null) return@after
+                        val expandFlow = expandFlowByService[popped]?.get() ?: return@after
+                        onObserved()
+                        // 每个展开状态流仅首次自动展开一次，防止 createIntroduction / 旋转 / 重建覆盖手动收起。
+                        val firstForFlow = synchronized(autoExpandedFlows) {
+                            if (autoExpandedFlows.containsKey(expandFlow)) {
+                                false
+                            } else {
+                                autoExpandedFlows[expandFlow] = true
+                                true
+                            }
+                        }
+                        if (!firstForFlow) return@after
                         runCatching {
-                            setValueMethod.invoke(expandFlow, true)
-                            onApplied()
+                            val currentValue = getValueMethod.invoke(expandFlow)
+                            if (currentValue == false) {
+                                setValueMethod.invoke(expandFlow, true)
+                                onApplied()
+                            }
                         }.onFailure { onError("theseus_expand", it) }
                     }
                 }
@@ -189,23 +198,61 @@ internal class DetailAutoExpandFeatureInstaller(
             }
             if (ok) hookedCreators++
         }
-        return hookedCreators == createMethods.size
+        if (hookedCreators != createMethods.size) return false
+
+        return runCatching {
+            environment.registrar.exact(
+                "$ID.theseus.combine",
+                flowCombineOwner,
+                "combine",
+                flowClass,
+                flowClass,
+                flowClass,
+                function4Class
+            ) {
+                before(ParameterAccess.READ_ARGS_VIEW) {
+                    if (activeCreateDepth.get() == 0) return@before
+                    val stack = activeServiceStack.get()
+                    if (stack == null || stack.isEmpty()) return@before
+                    val transform = argOrNull(3) ?: return@before
+                    if (transform.javaClass != headlineFlowLambdaClass) return@before
+                    val service = stack.peek() ?: return@before
+                    val expandCandidate = argOrNull(0) ?: return@before
+                    val mutableFlow = DetailAutoExpandPolicy.unwrapMutableStateFlow(
+                        expandCandidate,
+                        mutableStateFlowClass,
+                        stateFlowClass,
+                        getValueMethod
+                    ) ?: return@before
+                    expandFlowByService[service] = WeakReference(mutableFlow)
+                }
+            }
+            true
+        }.getOrElse {
+            onError("theseus_combine", it)
+            false
+        }
     }
 
     private fun installTheseus2Family(
         environment: HookEnvironment,
         loader: ClassLoader,
         theseus2Lambda: Class<*>,
+        onObserved: () -> Unit,
         onApplied: () -> Unit,
         onError: (String, Throwable) -> Unit
     ): Boolean {
-        val serviceClass = DetailAutoExpandPolicy.resolveTheseus2ServiceClass(theseus2Lambda) ?: return false
         val headlineDataClass = KavaMemberLookup.classOrNull(loader, DetailAutoExpandPolicy.THESEUS2_HEADLINE_DATA_CLASS)
+            ?: return false
+        val serviceClass = DetailAutoExpandPolicy.resolveTheseus2ServiceClass(theseus2Lambda, headlineDataClass)
             ?: return false
         val createMethod = DetailAutoExpandPolicy.resolveTheseus2CreateHeadlineMethod(serviceClass, headlineDataClass)
             ?: return false
         val setExpandedMethod = DetailAutoExpandPolicy.resolveTheseus2SetExpandedMethod(serviceClass)
             ?: return false
+
+        // 记录每个 service 已自动展开过的 HeadlineData 指纹，重组/旋转对同一视频不重复覆写用户手动收起。
+        val expandedHeadlineKeyByService = Collections.synchronizedMap(WeakHashMap<Any, Int>())
 
         return runCatching {
             environment.registrar.exact(
@@ -214,9 +261,23 @@ internal class DetailAutoExpandFeatureInstaller(
                 createMethod.name,
                 *createMethod.parameterTypes
             ) {
-                after {
+                after(ParameterAccess.READ_ARGS_VIEW) {
                     if (hasThrowable) return@after
                     val service = instance ?: return@after
+                    val headlineData = argOrNull(1)
+                    val headlineKey = runCatching { headlineData?.hashCode() }.getOrNull()
+                        ?: System.identityHashCode(headlineData)
+                    onObserved()
+                    val shouldExpand = synchronized(expandedHeadlineKeyByService) {
+                        val previous = expandedHeadlineKeyByService[service]
+                        if (previous != null && previous == headlineKey) {
+                            false
+                        } else {
+                            expandedHeadlineKeyByService[service] = headlineKey
+                            true
+                        }
+                    }
+                    if (!shouldExpand) return@after
                     runCatching {
                         setExpandedMethod.invoke(service, true)
                         onApplied()
@@ -231,7 +292,7 @@ internal class DetailAutoExpandFeatureInstaller(
     }
 
     private fun missing(environment: HookEnvironment, reason: String): FeatureInstallResult {
-        environment.reportCapabilityCoverage(ID, true, 0, 1)
+        environment.reportCapabilityCoverage(ID, false, 0, 1)
         environment.reportStatus(CHANNEL_STATUS, reason)
         return FeatureInstallResult.Skipped(reason)
     }

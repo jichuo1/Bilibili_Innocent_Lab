@@ -645,7 +645,7 @@ internal fun MainActivity.enhanceLiveCategory(scope: LinearSettingsScope) = with
     ) {
         isSingleLine = false
         maxLines = 2
-        bindFavoriteSwitch(this, FeaturePreferences.LIVE_PIP_EDGE_HIDE)
+        bindFavoriteSwitch(this, FeaturePreferences.LIVE_PIP_EDGE_HIDE, directToggle = true)
         isChecked = livePipEdgeHide
         setOnCheckedChangeListener { button, checked ->
             applyModeledToggle(FeaturePreferences.LIVE_PIP_EDGE_HIDE, checked, button)
@@ -657,7 +657,7 @@ internal fun MainActivity.enhanceLiveCategory(scope: LinearSettingsScope) = with
     ) {
         isSingleLine = false
         maxLines = 2
-        bindFavoriteSwitch(this, FeaturePreferences.LIVE_BLOCK_OFFLINE_AUTO_REDIRECT)
+        bindFavoriteSwitch(this, FeaturePreferences.LIVE_BLOCK_OFFLINE_AUTO_REDIRECT, directToggle = true)
         isChecked = liveBlockOfflineAutoRedirect
         setOnCheckedChangeListener { button, checked ->
             applyModeledToggle(FeaturePreferences.LIVE_BLOCK_OFFLINE_AUTO_REDIRECT, checked, button)

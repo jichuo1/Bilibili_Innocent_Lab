@@ -182,6 +182,15 @@ class FrameQcomRoutingTest {
             assertTrue(forcedRifeOnNullProbe.bypassFrameBudget)
             assertEquals("forced:rife", forcedRifeOnNullProbe.logName)
 
+            val forcedDefaultOnNullProbe = installer.resolveRouteStrategy(
+                FrameInterpolationModePolicy(forceMode = true, configuredMode = ""),
+                null
+            )
+            assertFalse(forcedDefaultOnNullProbe.allowsQcom)
+            assertTrue(forcedDefaultOnNullProbe.allowsRife)
+            assertTrue(forcedDefaultOnNullProbe.bypassFrameBudget)
+            assertEquals("forced:rife", forcedDefaultOnNullProbe.logName)
+
             val forcedQcomOnNullProbe = installer.resolveRouteStrategy(
                 FrameInterpolationModePolicy(forceMode = true, configuredMode = "qcom"),
                 null

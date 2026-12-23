@@ -12,22 +12,25 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.live.LiveOfflineAutoR
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.classOf
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isStatic
+import io.github.jichuo1.meguviz.hook.api.ParameterAccess
 import java.lang.reflect.Field
 import java.lang.reflect.Method
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * 阻止进入已下播直播间时自动跳转至其他直播间（独立开关，默认关闭）。
+ * 阻止进入已下播直播间时自动跳转/滑向其他推荐直播间（独立开关，默认关闭）。
  *
- * 按直播容器家族双链覆盖（零硬编码版本号、零混淆方法/字段名）：
- * 1. **Classic RoomV3 家族**（8.84–9.25+ 全覆盖）：
- *    - `LiveFFKVUtil#getLiveRoomCloseScrollNext() -> true`（宿主自身“关闭下播自动滑走”开关）；
- *    - 兜底拦截 `LiveGlobalFeedServiceImpl` 唯一接收 `LiveRoomFeedBehavior` 的派发方法，
- *      仅当其 `BehaviorType` 枚举名为 `LIVE_FEEDS_NOW_LIVE_CLOSE` 时跳过，不影响手动滑切与刷新。
- * 2. **New Compose FeedRoom 家族**（9.25+）：
- *    - `KConfig#ff("dd.live_room_close_scroll_next", default) -> true`（精确键名命中，零误伤）；
- *    - 兜底拦截 `LiveFeedRoomListStore` 唯一的 `(long) -> void` 下播自动切房方法，
- *      结构不唯一时放弃兜底，仅保留已精确命中的 `KConfig#ff`。
+ * 按直播容器家族全版本覆盖（8.84–9.25+，零版本号分支、零硬编码混淆名）：
+ * 1. **Classic RoomV3 主链路（`LiveFFKVUtil#getLiveRoomCloseScrollNext()`）**：
+ *    在 `LiveGlobalFeedServiceImpl` 执行移除当前房间与派发 `LIVE_FEEDS_NOW_LIVE_CLOSE` 之前返回 `true` 早退，
+ *    保护当前房间列表与游标状态，且不影响手动上下滑。
+ * 2. **Classic RoomV3 行为兜底（`LiveGlobalFeedServiceImpl`）**：
+ *    通过直接类或稳定内部类 `$loadRoomFeedList$6` 解析宿主服务类，校验 `BehaviorType.LIVE_FEEDS_NOW_LIVE_CLOSE`
+ *    枚举常量存在后拦截下播行为，放行正常上下滑与重连行为。
+ * 3. **New Compose FeedRoom / KMP 主链路（`KConfig#ff("dd.live_room_close_scroll_next", false)`）**：
+ *    按精确开关名把云控标志覆写为 `true`，使 `LiveFeedRoomListStore` 自身在下播关闭回调入口直接早退，
+ *    绝不盲目吞掉未锚定的业务方法。
  */
 internal class LiveOfflineAutoRedirectFeatureInstaller(
     private val enabled: Boolean
@@ -46,8 +49,9 @@ internal class LiveOfflineAutoRedirectFeatureInstaller(
         }
         val loader = environment.classLoader ?: return missing(environment, "missing-class-loader")
 
-        val loggedError = AtomicBoolean(false)
+        val loggedStages = ConcurrentHashMap.newKeySet<String>()
         val observedOnce = AtomicBoolean(false)
+        val appliedOnce = AtomicBoolean(false)
         fun markObserved() {
             if (observedOnce.compareAndSet(false, true)) {
                 environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.OBSERVED)
@@ -55,11 +59,13 @@ internal class LiveOfflineAutoRedirectFeatureInstaller(
         }
         fun markApplied() {
             markObserved()
-            environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.APPLIED)
+            if (appliedOnce.compareAndSet(false, true)) {
+                environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.APPLIED)
+            }
         }
         fun logFailure(stage: String, err: Throwable) {
             environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.ERROR)
-            if (loggedError.compareAndSet(false, true)) {
+            if (loggedStages.add(stage)) {
                 environment.logError(
                     "${ID}_$stage",
                     "[BIL] 阻止下播直播间自动跳转异常($stage): ${err.javaClass.simpleName}"
@@ -70,39 +76,35 @@ internal class LiveOfflineAutoRedirectFeatureInstaller(
         var expected = 0
         var installed = 0
 
-        // 1. Classic RoomV3: LiveFFKVUtil#getLiveRoomCloseScrollNext() (8.84–9.25+ 均存在)
+        // 1. Classic RoomV3 主开关（8.84–9.25+ 均存在，始终留在覆盖分母）
         expected++
-        val ffkvOk = installLiveFfkvFlag(environment, loader, ::markApplied, ::logFailure)
-        if (ffkvOk) installed++
+        if (installLiveFfkvFlag(environment, loader, ::markObserved, ::markApplied, ::logFailure)) {
+            installed++
+        }
 
-        // 2. Classic RoomV3 兜底：LiveGlobalFeedServiceImpl(LiveRoomFeedBehavior) 过滤 LIVE_FEEDS_NOW_LIVE_CLOSE
-        val globalFeedClass = KavaMemberLookup.classOrNull(loader, LIVE_GLOBAL_FEED_SERVICE_CLASS)
-        if (globalFeedClass != null) {
+        // 2. Classic RoomV3 行为兜底（存在 LiveRoomFeedBehavior 家族时即计入分母，避免 R8 改名静默缩分母）
+        val behaviorClass = KavaMemberLookup.classOrNull(loader, LIVE_ROOM_FEED_BEHAVIOR_CLASS)
+        if (behaviorClass != null) {
             expected++
-            if (installClassicBehaviorGuard(environment, loader, globalFeedClass, ::markApplied, ::logFailure)) {
+            val globalFeedClass = resolveGlobalFeedServiceClass(loader)
+            if (globalFeedClass != null &&
+                installClassicBehaviorGuard(environment, loader, globalFeedClass, behaviorClass, ::markObserved, ::markApplied, ::logFailure)
+            ) {
                 installed++
             }
         }
 
-        // 3. New Compose FeedRoom & KMP 通用配置：KConfig#ff("dd.live_room_close_scroll_next", default)
+        // 3. New Compose FeedRoom & KMP 云控开关（存在 KConfig 时计入分母并安装）
         val kConfigClass = KavaMemberLookup.classOrNull(loader, KCONFIG_CLASS)
         if (kConfigClass != null) {
             expected++
-            if (installKConfigFlag(environment, kConfigClass, ::markApplied, ::logFailure)) {
+            if (installKConfigFlag(environment, kConfigClass, ::markObserved, ::markApplied, ::logFailure)) {
                 installed++
             }
         }
 
-        // 4. New Compose FeedRoom 兜底：LiveFeedRoomListStore 唯一 (long) -> void 下播自动切房方法
-        val feedRoomStoreClass = KavaMemberLookup.classOrNull(loader, LIVE_FEED_ROOM_LIST_STORE_CLASS)
-        if (feedRoomStoreClass != null) {
-            expected++
-            if (installFeedRoomStoreGuard(environment, feedRoomStoreClass, ::markApplied, ::logFailure)) {
-                installed++
-            }
-        }
-
-        environment.reportCapabilityCoverage(ID, true, installed, expected)
+        val ready = installed > 0
+        environment.reportCapabilityCoverage(ID, ready, installed, expected)
         if (installed == 0) {
             environment.reportStatus(CHANNEL_STATUS, "missing-targets")
             return FeatureInstallResult.Skipped("missing-live-offline-redirect-targets")
@@ -116,6 +118,7 @@ internal class LiveOfflineAutoRedirectFeatureInstaller(
     private fun installLiveFfkvFlag(
         environment: HookEnvironment,
         loader: ClassLoader,
+        onObserved: () -> Unit,
         onApplied: () -> Unit,
         onError: (String, Throwable) -> Unit
     ): Boolean {
@@ -129,9 +132,13 @@ internal class LiveOfflineAutoRedirectFeatureInstaller(
                 ffkvClass,
                 method.name
             ) {
-                before {
-                    result = true
-                    onApplied()
+                after(ParameterAccess.NO_ARGS) {
+                    if (hasThrowable) return@after
+                    onObserved()
+                    if (result != true) {
+                        result = true
+                        onApplied()
+                    }
                 }
             }
             true
@@ -145,12 +152,14 @@ internal class LiveOfflineAutoRedirectFeatureInstaller(
         environment: HookEnvironment,
         loader: ClassLoader,
         globalFeedClass: Class<*>,
+        behaviorClass: Class<*>,
+        onObserved: () -> Unit,
         onApplied: () -> Unit,
         onError: (String, Throwable) -> Unit
     ): Boolean {
-        val behaviorClass = KavaMemberLookup.classOrNull(loader, LIVE_ROOM_FEED_BEHAVIOR_CLASS) ?: return false
         val behaviorTypeClass = KavaMemberLookup.classOrNull(loader, LIVE_ROOM_FEED_BEHAVIOR_TYPE_CLASS)
             ?: return false
+        if (!hasNowLiveCloseConstant(behaviorTypeClass)) return false
         val typeField = resolveBehaviorTypeField(behaviorClass, behaviorTypeClass) ?: return false
         val emitMethod = resolveBehaviorSinkMethod(globalFeedClass, behaviorClass) ?: return false
         return runCatching {
@@ -160,9 +169,15 @@ internal class LiveOfflineAutoRedirectFeatureInstaller(
                 emitMethod.name,
                 behaviorClass
             ) {
-                before {
+                before(ParameterAccess.READ_ARGS_VIEW) {
                     val behavior = argOrNull(0) ?: return@before
-                    val typeEnum = runCatching { typeField.get(behavior) as? Enum<*> }.getOrNull()
+                    val typeEnum = try {
+                        typeField.get(behavior) as? Enum<*>
+                    } catch (err: Throwable) {
+                        onError("classic_behavior_read", err)
+                        return@before
+                    }
+                    onObserved()
                     if (LiveOfflineAutoRedirectPolicy.shouldSuppressBehaviorTypeName(typeEnum?.name)) {
                         result = null
                         onApplied()
@@ -179,6 +194,7 @@ internal class LiveOfflineAutoRedirectFeatureInstaller(
     private fun installKConfigFlag(
         environment: HookEnvironment,
         kConfigClass: Class<*>,
+        onObserved: () -> Unit,
         onApplied: () -> Unit,
         onError: (String, Throwable) -> Unit
     ): Boolean {
@@ -186,7 +202,7 @@ internal class LiveOfflineAutoRedirectFeatureInstaller(
             kConfigClass,
             METHOD_KCONFIG_FF,
             classOf<String>(),
-            Boolean::class.javaPrimitiveType!!
+            classOf<Boolean>()
         )?.takeIf { !it.isStatic && it.returnType == Boolean::class.javaPrimitiveType }
             ?: return false
         return runCatching {
@@ -195,11 +211,14 @@ internal class LiveOfflineAutoRedirectFeatureInstaller(
                 kConfigClass,
                 ffMethod.name,
                 classOf<String>(),
-                Boolean::class.javaPrimitiveType!!
+                classOf<Boolean>()
             ) {
-                before {
-                    val key = argOrNull(0) as? String ?: return@before
-                    if (LiveOfflineAutoRedirectPolicy.shouldOverrideKConfigFlag(key)) {
+                after(ParameterAccess.READ_ARGS_VIEW) {
+                    if (hasThrowable || !LiveOfflineAutoRedirectPolicy.shouldOverrideKConfigFlag(argOrNull(0) as? String)) {
+                        return@after
+                    }
+                    onObserved()
+                    if (result != true) {
                         result = true
                         onApplied()
                     }
@@ -212,34 +231,8 @@ internal class LiveOfflineAutoRedirectFeatureInstaller(
         }
     }
 
-    private fun installFeedRoomStoreGuard(
-        environment: HookEnvironment,
-        feedRoomStoreClass: Class<*>,
-        onApplied: () -> Unit,
-        onError: (String, Throwable) -> Unit
-    ): Boolean {
-        val autoSlideMethod = resolveFeedRoomAutoSlideMethod(feedRoomStoreClass) ?: return false
-        return runCatching {
-            environment.registrar.exact(
-                "$ID.feedroom_store_guard",
-                feedRoomStoreClass,
-                autoSlideMethod.name,
-                Long::class.javaPrimitiveType!!
-            ) {
-                before {
-                    result = null
-                    onApplied()
-                }
-            }
-            true
-        }.getOrElse {
-            onError("feedroom_store_guard", it)
-            false
-        }
-    }
-
     private fun missing(environment: HookEnvironment, reason: String): FeatureInstallResult {
-        environment.reportCapabilityCoverage(ID, true, 0, 1)
+        environment.reportCapabilityCoverage(ID, false, 0, 1)
         environment.reportStatus(CHANNEL_STATUS, reason)
         return FeatureInstallResult.Skipped(reason)
     }
@@ -249,21 +242,42 @@ internal class LiveOfflineAutoRedirectFeatureInstaller(
         private const val CHANNEL_STATUS = "live_block_offline_auto_redirect_status"
         private const val TARGET_PACKAGE = "tv.danmaku.bili"
 
-        private const val LIVE_FFKV_UTIL_CLASS = "com.bilibili.bililive.infra.util.ff.LiveFFKVUtil"
+        internal const val LIVE_FFKV_UTIL_CLASS = "com.bilibili.bililive.infra.util.ff.LiveFFKVUtil"
         private const val METHOD_CLOSE_SCROLL_NEXT = "getLiveRoomCloseScrollNext"
 
-        private const val LIVE_GLOBAL_FEED_SERVICE_CLASS =
+        internal const val LIVE_GLOBAL_FEED_SERVICE_PACKAGE =
+            "com.bilibili.bililive.room.biz.global.feed."
+        internal const val LIVE_GLOBAL_FEED_SERVICE_CLASS =
             "com.bilibili.bililive.room.biz.global.feed.LiveGlobalFeedServiceImpl"
-        private const val LIVE_ROOM_FEED_BEHAVIOR_CLASS =
+        private const val LIVE_GLOBAL_FEED_SERVICE_LAMBDA_CLASS =
+            "com.bilibili.bililive.room.biz.global.feed.LiveGlobalFeedServiceImpl\$loadRoomFeedList\$6"
+        internal const val LIVE_ROOM_FEED_BEHAVIOR_CLASS =
             "com.bilibili.bililive.room.ui.roomv3.vertical.roomfeed.LiveRoomFeedBehavior"
-        private const val LIVE_ROOM_FEED_BEHAVIOR_TYPE_CLASS =
+        internal const val LIVE_ROOM_FEED_BEHAVIOR_TYPE_CLASS =
             "com.bilibili.bililive.room.ui.roomv3.vertical.roomfeed.LiveRoomFeedBehavior\$BehaviorType"
 
-        private const val KCONFIG_CLASS = "kntr.base.config.KConfig"
+        internal const val KCONFIG_CLASS = "kntr.base.config.KConfig"
         private const val METHOD_KCONFIG_FF = "ff"
 
-        private const val LIVE_FEED_ROOM_LIST_STORE_CLASS =
-            "com.bilibili.live.feedroom.feed.store.LiveFeedRoomListStore"
+        internal fun resolveGlobalFeedServiceClass(loader: ClassLoader): Class<*>? {
+            KavaMemberLookup.classOrNull(loader, LIVE_GLOBAL_FEED_SERVICE_CLASS)?.let { return it }
+            val lambdaClass = KavaMemberLookup.classOrNull(loader, LIVE_GLOBAL_FEED_SERVICE_LAMBDA_CLASS)
+                ?: return null
+            return resolveGlobalFeedOuterClass(lambdaClass)
+        }
+
+        internal fun resolveGlobalFeedOuterClass(lambdaClass: Class<*>): Class<*>? =
+            KavaMemberLookup.declaredFields(lambdaClass, makeAccessible = true) { field ->
+                !field.isStatic &&
+                    field.type != lambdaClass &&
+                    field.type.name.startsWith(LIVE_GLOBAL_FEED_SERVICE_PACKAGE)
+            }.map { it.type }.distinct().singleOrNull()
+
+        internal fun hasNowLiveCloseConstant(behaviorTypeClass: Class<*>): Boolean {
+            if (!behaviorTypeClass.isEnum) return false
+            val constants = behaviorTypeClass.enumConstants ?: return false
+            return constants.any { (it as? Enum<*>)?.name == LiveOfflineAutoRedirectPolicy.BEHAVIOR_TYPE_NOW_LIVE_CLOSE }
+        }
 
         internal fun resolveBehaviorTypeField(
             behaviorClass: Class<*>,
@@ -283,15 +297,5 @@ internal class LiveOfflineAutoRedirectFeatureInstaller(
                 method.parameterCount == 1 &&
                 method.parameterTypes[0] == behaviorClass
         }.singleOrNull()
-
-        internal fun resolveFeedRoomAutoSlideMethod(feedRoomStoreClass: Class<*>): Method? =
-            KavaMemberLookup.declaredMethods(feedRoomStoreClass, makeAccessible = true) { method ->
-                !method.isStatic &&
-                    !method.isSynthetic &&
-                    !method.isBridge &&
-                    method.returnType == Void.TYPE &&
-                    method.parameterCount == 1 &&
-                    method.parameterTypes[0] == Long::class.javaPrimitiveType
-            }.singleOrNull()
     }
 }

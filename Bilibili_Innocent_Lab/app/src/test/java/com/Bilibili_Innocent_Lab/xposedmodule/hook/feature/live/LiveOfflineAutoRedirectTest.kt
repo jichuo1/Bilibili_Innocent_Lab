@@ -8,7 +8,11 @@
 
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.live
 
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.HookPointRegistry
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FeatureInstallResult
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HookEnvironment
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.LiveOfflineAutoRedirectFeatureInstaller
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerPortTestRegistrar
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -23,7 +27,21 @@ class LiveOfflineAutoRedirectTest {
         LIVE_FEEDS_MANUAL_SWIPE
     }
 
+    private enum class RenamedBehaviorType {
+        LIVE_FEEDS_MANUAL_SWIPE
+    }
+
     private class FakeBehavior(val type: FakeBehaviorType, val roomId: Long)
+
+    private class AmbiguousBehavior(val first: FakeBehaviorType, val second: FakeBehaviorType)
+
+    private class FakeFfkvUtil {
+        fun getLiveRoomCloseScrollNext(): Boolean = false
+    }
+
+    private class FakeKConfig {
+        fun ff(key: String, defaultValue: Boolean): Boolean = defaultValue
+    }
 
     private class FakeGlobalFeedService {
         fun sh(behavior: FakeBehavior) = Unit
@@ -37,22 +55,6 @@ class LiveOfflineAutoRedirectTest {
     private class AmbiguousGlobalFeedService {
         fun first(behavior: FakeBehavior) = Unit
         fun second(behavior: FakeBehavior) = Unit
-    }
-
-    private class FakeFeedRoomListStore {
-        fun k(roomId: Long) = Unit
-        fun l(roomId: java.lang.Long?) = Unit
-        fun n(roomId: java.lang.Long?, items: List<String>) = Unit
-        fun helper(roomId: Long): Boolean = false
-        companion object {
-            @JvmStatic
-            fun staticOp(roomId: Long) = Unit
-        }
-    }
-
-    private class AmbiguousFeedRoomListStore {
-        fun k(roomId: Long) = Unit
-        fun extra(roomId: Long) = Unit
     }
 
     @Test
@@ -73,7 +75,11 @@ class LiveOfflineAutoRedirectTest {
     }
 
     @Test
-    fun `structural resolvers pick unique classic behavior field and sink method`() {
+    fun `structural resolvers pick unique classic behavior field sink and validate enum constant`() {
+        assertTrue(LiveOfflineAutoRedirectFeatureInstaller.hasNowLiveCloseConstant(FakeBehaviorType::class.java))
+        assertFalse(LiveOfflineAutoRedirectFeatureInstaller.hasNowLiveCloseConstant(RenamedBehaviorType::class.java))
+        assertFalse(LiveOfflineAutoRedirectFeatureInstaller.hasNowLiveCloseConstant(String::class.java))
+
         val field = LiveOfflineAutoRedirectFeatureInstaller.resolveBehaviorTypeField(
             FakeBehavior::class.java,
             FakeBehaviorType::class.java
@@ -81,6 +87,13 @@ class LiveOfflineAutoRedirectTest {
         assertNotNull(field)
         val instance = FakeBehavior(FakeBehaviorType.LIVE_FEEDS_NOW_LIVE_CLOSE, 1001L)
         assertEquals(FakeBehaviorType.LIVE_FEEDS_NOW_LIVE_CLOSE, field!!.get(instance))
+
+        assertNull(
+            LiveOfflineAutoRedirectFeatureInstaller.resolveBehaviorTypeField(
+                AmbiguousBehavior::class.java,
+                FakeBehaviorType::class.java
+            )
+        )
 
         val sink = LiveOfflineAutoRedirectFeatureInstaller.resolveBehaviorSinkMethod(
             FakeGlobalFeedService::class.java,
@@ -98,17 +111,73 @@ class LiveOfflineAutoRedirectTest {
     }
 
     @Test
-    fun `feedroom store resolver isolates primitive long void method from boxed Long and rejects ambiguity`() {
-        val method = LiveOfflineAutoRedirectFeatureInstaller.resolveFeedRoomAutoSlideMethod(
-            FakeFeedRoomListStore::class.java
-        )
-        assertNotNull(method)
-        assertEquals("k", method!!.name)
+    fun `installer reports complete coverage keeps denominator on missing global feed and skips cleanly`() {
+        fun loaderWith(mapping: Map<String, Class<*>>): ClassLoader = object : ClassLoader(javaClass.classLoader) {
+            override fun loadClass(name: String, resolve: Boolean): Class<*> =
+                mapping[name] ?: if (name.startsWith("com.bilibili.") || name.startsWith("kntr.")) {
+                    throw ClassNotFoundException(name)
+                } else {
+                    super.loadClass(name, resolve)
+                }
+        }
 
-        assertNull(
-            LiveOfflineAutoRedirectFeatureInstaller.resolveFeedRoomAutoSlideMethod(
-                AmbiguousFeedRoomListStore::class.java
+        fun envFor(loader: ClassLoader?, process: String = "tv.danmaku.bili"): Triple<HookEnvironment, MutableMap<String, String>, MutableList<Pair<String, FeatureInstallResult>>> {
+            val status = mutableMapOf<String, String>()
+            val cov = mutableListOf<Pair<String, FeatureInstallResult>>()
+            val env = HookEnvironment(
+                processName = process,
+                classLoader = loader,
+                hookPoints = HookPointRegistry(loader ?: javaClass.classLoader),
+                registrar = PlayerPortTestRegistrar(),
+                logInfo = { _, _ -> },
+                logError = { _, _ -> },
+                reportStatus = { k, v -> status[k] = v },
+                capabilityEvidence = { id, res -> cov += id to res }
+            )
+            return Triple(env, status, cov)
+        }
+
+        // Disabled & non-main process skip cleanly
+        val (disabledEnv, disabledStatus, _) = envFor(javaClass.classLoader)
+        assertTrue(LiveOfflineAutoRedirectFeatureInstaller(enabled = false).install(disabledEnv) is FeatureInstallResult.Skipped)
+        assertEquals("disabled", disabledStatus["live_block_offline_auto_redirect_status"])
+
+        val (subEnv, _, _) = envFor(javaClass.classLoader, process = "tv.danmaku.bili:web")
+        assertTrue(LiveOfflineAutoRedirectFeatureInstaller(enabled = true).install(subEnv) is FeatureInstallResult.Skipped)
+
+        // Missing classLoader reports ready = false (Skipped, not registration-failed)
+        val (nullLoaderEnv, _, nullCov) = envFor(null)
+        assertTrue(LiveOfflineAutoRedirectFeatureInstaller(enabled = true).install(nullLoaderEnv) is FeatureInstallResult.Skipped)
+        assertEquals(1, nullCov.size)
+        assertTrue(nullCov.single().second is FeatureInstallResult.Skipped)
+
+        // Full 3/3 coverage (FFKV + GlobalFeedBehavior + KConfig)
+        val fullLoader = loaderWith(
+            mapOf(
+                LiveOfflineAutoRedirectFeatureInstaller.LIVE_FFKV_UTIL_CLASS to FakeFfkvUtil::class.java,
+                LiveOfflineAutoRedirectFeatureInstaller.LIVE_GLOBAL_FEED_SERVICE_CLASS to FakeGlobalFeedService::class.java,
+                LiveOfflineAutoRedirectFeatureInstaller.LIVE_ROOM_FEED_BEHAVIOR_CLASS to FakeBehavior::class.java,
+                LiveOfflineAutoRedirectFeatureInstaller.LIVE_ROOM_FEED_BEHAVIOR_TYPE_CLASS to FakeBehaviorType::class.java,
+                LiveOfflineAutoRedirectFeatureInstaller.KCONFIG_CLASS to FakeKConfig::class.java
             )
         )
+        val (fullEnv, fullStatus, _) = envFor(fullLoader)
+        val fullRes = LiveOfflineAutoRedirectFeatureInstaller(enabled = true).install(fullEnv)
+        assertTrue(fullRes is FeatureInstallResult.Installed && fullRes.complete && fullRes.hookCount == 3)
+        assertEquals("success", fullStatus["live_block_offline_auto_redirect_status"])
+
+        // When LiveRoomFeedBehavior exists but LiveGlobalFeedServiceImpl is missing/obfuscated, denominator stays 3 -> partial:2/3
+        val partialLoader = loaderWith(
+            mapOf(
+                LiveOfflineAutoRedirectFeatureInstaller.LIVE_FFKV_UTIL_CLASS to FakeFfkvUtil::class.java,
+                LiveOfflineAutoRedirectFeatureInstaller.LIVE_ROOM_FEED_BEHAVIOR_CLASS to FakeBehavior::class.java,
+                LiveOfflineAutoRedirectFeatureInstaller.LIVE_ROOM_FEED_BEHAVIOR_TYPE_CLASS to FakeBehaviorType::class.java,
+                LiveOfflineAutoRedirectFeatureInstaller.KCONFIG_CLASS to FakeKConfig::class.java
+            )
+        )
+        val (partialEnv, partialStatus, _) = envFor(partialLoader)
+        val partialRes = LiveOfflineAutoRedirectFeatureInstaller(enabled = true).install(partialEnv)
+        assertTrue(partialRes is FeatureInstallResult.Installed && !partialRes.complete && partialRes.hookCount == 2)
+        assertEquals("partial:2/3", partialStatus["live_block_offline_auto_redirect_status"])
     }
 }

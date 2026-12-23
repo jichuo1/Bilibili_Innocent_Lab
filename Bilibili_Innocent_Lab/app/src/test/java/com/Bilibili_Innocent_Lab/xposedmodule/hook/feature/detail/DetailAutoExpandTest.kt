@@ -8,33 +8,47 @@
 
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.detail
 
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.HookPointRegistry
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.DetailAutoExpandFeatureInstaller
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FeatureInstallResult
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HookEnvironment
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerPortTestRegistrar
+import kotlin.jvm.functions.Function4
+import kotlinx.coroutines.CoroutineScope
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DetailAutoExpandTest {
 
     private interface FakeStateFlow<T> {
-        val value: T
+        fun getValue(): T
     }
 
     private interface FakeMutableStateFlow<T> : FakeStateFlow<T> {
-        override var value: T
         fun setValue(newValue: Any?)
     }
 
-    private class FakeMutableImpl(initial: Boolean) : FakeMutableStateFlow<Boolean> {
-        override var value: Boolean = initial
+    private class FakeMutableImpl(private var current: Boolean) : FakeMutableStateFlow<Boolean> {
+        override fun getValue(): Boolean = current
         override fun setValue(newValue: Any?) {
-            value = newValue as Boolean
+            current = newValue as Boolean
         }
     }
 
-    private class FakeReadonlyWrapper(private val delegate: FakeStateFlow<Boolean>) : FakeStateFlow<Boolean> by delegate
+    private class FakeStringMutableFlow(private var current: String) : FakeMutableStateFlow<String> {
+        override fun getValue(): String = current
+        override fun setValue(newValue: Any?) {
+            current = newValue as String
+        }
+    }
 
-    private class FakeDoubleWrapper(private val inner: FakeStateFlow<Boolean>) : FakeStateFlow<Boolean> by inner
+    private class FakeReadonlyWrapper<T>(private val delegate: FakeStateFlow<T>) : FakeStateFlow<T> by delegate
+
+    private class FakeDoubleWrapper<T>(private val inner: FakeStateFlow<T>) : FakeStateFlow<T> by inner
 
     private class AmbiguousWrapper(
         private val first: FakeMutableStateFlow<Boolean>,
@@ -43,7 +57,7 @@ class DetailAutoExpandTest {
 
     private class CyclicWrapper : FakeStateFlow<Boolean> {
         var selfRef: FakeStateFlow<Boolean>? = null
-        override val value: Boolean = false
+        override fun getValue(): Boolean = false
     }
 
     private class FakeRunningUiComponent
@@ -61,7 +75,8 @@ class DetailAutoExpandTest {
 
     private class FakeTheseus2Service {
         var expanded: Boolean = false
-        fun a(scope: Any, data: FakeHeadlineData): Any = Unit
+        fun a(scope: CoroutineScope, data: FakeHeadlineData): Any = Unit
+        fun wrongFirstArg(other: String, data: FakeHeadlineData): Any = Unit
         fun b(url: String) = Unit
         fun e(value: Boolean) {
             expanded = value
@@ -74,6 +89,18 @@ class DetailAutoExpandTest {
         fun f(value: Boolean) = Unit
     }
 
+    private class FakeFlowZipOwner {
+        companion object {
+            @JvmStatic
+            fun combine(
+                f1: FakeStateFlow<*>,
+                f2: FakeStateFlow<*>,
+                f3: FakeStateFlow<*>,
+                transform: Function4<Any?, Any?, Any?, Any?, Any?>
+            ): FakeStateFlow<*> = f1
+        }
+    }
+
     @Test
     fun `theseus creator resolver finds both single-arg RunningUIComponent factories`() {
         val methods = DetailAutoExpandPolicy.resolveTheseusCreateMethods(
@@ -84,7 +111,7 @@ class DetailAutoExpandTest {
     }
 
     @Test
-    fun `theseus2 resolvers locate unique createHeadlineUi and setExpanded methods`() {
+    fun `theseus2 resolvers require CoroutineScope first arg and unique setExpanded`() {
         val create = DetailAutoExpandPolicy.resolveTheseus2CreateHeadlineMethod(
             FakeTheseus2Service::class.java,
             FakeHeadlineData::class.java
@@ -108,7 +135,7 @@ class DetailAutoExpandTest {
     }
 
     @Test
-    fun `unwrapMutableStateFlow handles direct wrapped double-wrapped cyclic and ambiguous flows`() {
+    fun `unwrapMutableStateFlow validates Boolean value and rejects non-Boolean ambiguous or cyclic flows`() {
         val mutable = FakeMutableImpl(false)
         assertSame(
             mutable,
@@ -139,10 +166,20 @@ class DetailAutoExpandTest {
             )
         )
 
+        // Non-Boolean MutableStateFlow<String> MUST be rejected to prevent ClassCastException on setValue(true)
+        val stringFlow = FakeStringMutableFlow("title")
+        assertNull(
+            DetailAutoExpandPolicy.unwrapMutableStateFlow(
+                FakeReadonlyWrapper(stringFlow),
+                FakeMutableStateFlow::class.java,
+                FakeStateFlow::class.java
+            )
+        )
+
         val setValue = DetailAutoExpandPolicy.resolveMutableStateFlowSetValue(FakeMutableStateFlow::class.java)
         assertNotNull(setValue)
         setValue!!.invoke(mutable, true)
-        assertEquals(true, mutable.value)
+        assertEquals(true, mutable.getValue())
 
         val ambiguous = AmbiguousWrapper(FakeMutableImpl(false), FakeMutableImpl(false))
         assertNull(
@@ -161,5 +198,47 @@ class DetailAutoExpandTest {
                 FakeStateFlow::class.java
             )
         )
+    }
+
+    @Test
+    fun `resolveFlowCombineOwner falls back to FlowKt__ZipKt when FlowKt facade is absent`() {
+        val zipOnlyLoader = object : ClassLoader(javaClass.classLoader) {
+            override fun loadClass(name: String, resolve: Boolean): Class<*> = when (name) {
+                DetailAutoExpandPolicy.FLOW_KT_CLASS -> throw ClassNotFoundException(name)
+                DetailAutoExpandPolicy.FLOW_KT_ZIP_CLASS -> FakeFlowZipOwner::class.java
+                else -> super.loadClass(name, resolve)
+            }
+        }
+        val owner = DetailAutoExpandPolicy.resolveFlowCombineOwner(
+            zipOnlyLoader,
+            FakeStateFlow::class.java,
+            Function4::class.java
+        )
+        assertSame(FakeFlowZipOwner::class.java, owner)
+    }
+
+    @Test
+    fun `installer reports skipped with ready false on missing loader and keeps theseus in denominator`() {
+        val status = mutableMapOf<String, String>()
+        val cov = mutableListOf<Pair<String, FeatureInstallResult>>()
+        val emptyLoader = object : ClassLoader(javaClass.classLoader) {
+            override fun loadClass(name: String, resolve: Boolean): Class<*> =
+                if (name.startsWith("com.bilibili.")) throw ClassNotFoundException(name)
+                else super.loadClass(name, resolve)
+        }
+        val env = HookEnvironment(
+            processName = "tv.danmaku.bili",
+            classLoader = emptyLoader,
+            hookPoints = HookPointRegistry(emptyLoader),
+            registrar = PlayerPortTestRegistrar(),
+            logInfo = { _, _ -> },
+            logError = { _, _ -> },
+            reportStatus = { k, v -> status[k] = v },
+            capabilityEvidence = { id, res -> cov += id to res }
+        )
+        val res = DetailAutoExpandFeatureInstaller(enabled = true).install(env)
+        assertTrue(res is FeatureInstallResult.Skipped)
+        assertEquals("missing-targets", status["detail_auto_expand_status"])
+        assertTrue(cov.single().second is FeatureInstallResult.Skipped)
     }
 }
