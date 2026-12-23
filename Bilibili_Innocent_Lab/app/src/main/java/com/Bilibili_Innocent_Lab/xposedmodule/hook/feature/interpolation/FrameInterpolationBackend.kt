@@ -236,8 +236,9 @@ internal class FrameInterpolationBackend private constructor(
         }
 
         private fun requireWorker() {
-            val main = Looper.getMainLooper()
-            check(main == null || Looper.myLooper() != main) { "Frame inference requires a background worker" }
+            val main = runCatching { Looper.getMainLooper() }.getOrNull() ?: return
+            val current = runCatching { Looper.myLooper() }.getOrNull()
+            check(current != main) { "Frame inference requires a background worker" }
         }
     }
 }
