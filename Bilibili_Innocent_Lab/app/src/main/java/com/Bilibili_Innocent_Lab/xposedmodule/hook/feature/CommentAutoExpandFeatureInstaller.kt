@@ -111,7 +111,7 @@ internal class CommentAutoExpandFeatureInstaller(
         val bindMethod = CommentAutoExpandPolicy.resolveClassicBindMethod(textViewClass) ?: return false
         val setExpandableTextMethod = CommentAutoExpandPolicy.resolveClassicSetExpandableTextMethod(textViewClass)
             ?: return false
-        val onDrawMethod = KavaMemberLookup.declaredMethodOrNull(textViewClass, "onDraw", Canvas::class.java)
+        val onDrawMethod = KavaMemberLookup.methodOrNull(textViewClass, "onDraw", Canvas::class.java)
             ?: return false
 
         val inBindDepth = ThreadLocal<Int>()

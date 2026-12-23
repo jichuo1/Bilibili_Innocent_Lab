@@ -251,7 +251,7 @@ internal class CommentAutoExpandPolicy(
             }.singleOrNull()
 
         fun resolveClassicSetExpandableTextMethod(textViewClass: Class<*>): Method? =
-            KavaMemberLookup.declaredMethodOrNull(textViewClass, "setExpandableText", CharSequence::class.java)
+            KavaMemberLookup.methodOrNull(textViewClass, "setExpandableText", CharSequence::class.java)
                 ?.takeIf { !it.isStatic && it.returnType == Void.TYPE }
 
         fun resolveComposeConstructor(

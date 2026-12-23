@@ -120,7 +120,7 @@ internal class LiveOfflineAutoRedirectFeatureInstaller(
         onError: (String, Throwable) -> Unit
     ): Boolean {
         val ffkvClass = KavaMemberLookup.classOrNull(loader, LIVE_FFKV_UTIL_CLASS) ?: return false
-        val method = KavaMemberLookup.declaredMethodOrNull(ffkvClass, METHOD_CLOSE_SCROLL_NEXT)
+        val method = KavaMemberLookup.methodOrNull(ffkvClass, METHOD_CLOSE_SCROLL_NEXT)
             ?.takeIf { !it.isStatic && it.returnType == Boolean::class.javaPrimitiveType }
             ?: return false
         return runCatching {
@@ -182,7 +182,7 @@ internal class LiveOfflineAutoRedirectFeatureInstaller(
         onApplied: () -> Unit,
         onError: (String, Throwable) -> Unit
     ): Boolean {
-        val ffMethod = KavaMemberLookup.declaredMethodOrNull(
+        val ffMethod = KavaMemberLookup.methodOrNull(
             kConfigClass,
             METHOD_KCONFIG_FF,
             classOf<String>(),

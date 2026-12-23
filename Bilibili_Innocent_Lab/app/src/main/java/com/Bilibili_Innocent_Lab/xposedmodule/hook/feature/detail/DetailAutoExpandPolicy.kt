@@ -87,7 +87,7 @@ internal object DetailAutoExpandPolicy {
         }.singleOrNull()
 
     fun resolveMutableStateFlowSetValue(mutableStateFlowClass: Class<*>): Method? =
-        KavaMemberLookup.declaredMethodOrNull(mutableStateFlowClass, "setValue", Any::class.java)
+        KavaMemberLookup.methodOrNull(mutableStateFlowClass, "setValue", Any::class.java)
             ?: KavaMemberLookup.inheritedMethodOrNull(mutableStateFlowClass, "setValue", Any::class.java)
 
     /**
