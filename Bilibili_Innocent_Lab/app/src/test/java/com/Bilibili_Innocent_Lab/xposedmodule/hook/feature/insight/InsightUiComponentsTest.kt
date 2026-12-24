@@ -6,8 +6,12 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.insight
 import android.content.Context
 import android.view.View
 import android.view.ViewGroup
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.HookPointRegistry
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HookEnvironment
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerPortTestRegistrar
 import org.junit.Assert.*
 import org.junit.Test
+import sun.misc.Unsafe
 import java.lang.reflect.Proxy
 import kotlin.coroutines.Continuation
 
@@ -110,6 +114,84 @@ class AmbiguousIntroServiceFixture {
     fun b(recycler: FakeUnitedRecyclerFixture, continuation: Continuation<*>): Any = Unit
     fun firstInsert(index: Int, items: List<Any>) = Unit
     fun secondInsert(items: List<Any>, index: Int) = Unit
+}
+
+class WrongGenericInsertServiceFixture {
+    fun b(recycler: FakeUnitedRecyclerFixture, continuation: Continuation<*>): Any = Unit
+    fun f(index: Int, tags: List<String>) = Unit
+}
+
+class NonVoidSingleArgBindServiceFixture {
+    fun getAdapter(recycler: FakeUnitedRecyclerFixture): Any = Unit
+    fun f(index: Int, items: List<RunningComponentV9Fixture>) = Unit
+}
+
+class ContravariantWildcardInsertServiceFixture {
+    fun b(recycler: FakeUnitedRecyclerFixture, continuation: Continuation<*>): Any = Unit
+    fun f(index: Int, items: MutableList<in String>) = Unit
+}
+
+class FakeGridLayoutManagerFixture(private val span: Int) {
+    fun getSpanCount(): Int = span
+}
+
+@Suppress("unused", "UNUSED_PARAMETER")
+class FakeAdapterListUpdateCallbackFixture {
+    fun onInserted(position: Int, count: Int) = Unit
+    fun onRemoved(position: Int, count: Int) = Unit
+    fun onMoved(fromPosition: Int, toPosition: Int) = Unit
+    fun onChanged(position: Int, count: Int, payload: Any?) = Unit
+}
+
+@Suppress("unused", "UNUSED_PARAMETER")
+open class FakeRecyclerAdapterFixture {
+    @JvmField var items: List<Any?> = emptyList()
+    fun updateData(newItems: List<Any?>) { items = newItems }
+    fun notifyItemInserted(position: Int) = Unit
+    fun notifyItemRangeInserted(positionStart: Int, itemCount: Int) = Unit
+    fun notifyItemRemoved(position: Int) = Unit
+    fun notifyItemRangeRemoved(positionStart: Int, itemCount: Int) = Unit
+    fun notifyItemChanged(position: Int) = Unit
+    fun notifyItemChanged(position: Int, payload: Any?) = Unit
+    fun notifyItemRangeChanged(positionStart: Int, itemCount: Int) = Unit
+    fun notifyItemRangeChanged(positionStart: Int, itemCount: Int, payload: Any?) = Unit
+    fun notifyItemMoved(fromPosition: Int, toPosition: Int) = Unit
+}
+
+@Suppress("unused", "UNUSED_PARAMETER")
+open class FakeRecyclerViewGroupFixture : ViewGroup(null) {
+    var fakeAdapter: FakeRecyclerAdapterFixture? = null
+    var fakeLayoutManager: Any? = null
+    var postedActions: MutableList<Runnable> = mutableListOf()
+    var scrolledTo: Int = -1
+    fun getAdapter(): FakeRecyclerAdapterFixture? = fakeAdapter
+    fun setAdapter(adapter: FakeRecyclerAdapterFixture?) { fakeAdapter = adapter }
+    fun getLayoutManager(): Any? = fakeLayoutManager
+    fun scrollToPosition(pos: Int) { scrolledTo = pos }
+    override fun addOnAttachStateChangeListener(listener: OnAttachStateChangeListener?) = Unit
+    override fun removeOnAttachStateChangeListener(listener: OnAttachStateChangeListener?) = Unit
+    override fun canScrollVertically(direction: Int): Boolean = false
+    override fun post(action: Runnable?): Boolean {
+        if (action != null) postedActions += action
+        return true
+    }
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) = Unit
+}
+
+class IntroServiceViewGroupFixture(
+    initial: List<RunningComponentV9Fixture>,
+    private val onInsertHook: ((List<NamedComponentFixture>) -> Unit)? = null
+) {
+    val backing: MutableList<RunningComponentV9Fixture> = initial.toMutableList()
+    val liveAdapterView: List<NamedComponentFixture> = object : AbstractList<NamedComponentFixture>(), RandomAccess {
+        override val size: Int get() = backing.size
+        override fun get(index: Int): NamedComponentFixture = backing[index].component
+    }
+    fun b(recycler: FakeRecyclerViewGroupFixture, continuation: Continuation<*>): Any = Unit
+    fun f(index: Int, items: List<RunningComponentV9Fixture>) {
+        backing.addAll(index.coerceIn(0, backing.size), items)
+        onInsertHook?.invoke(liveAdapterView)
+    }
 }
 
 class InsightUiComponentsTest {
@@ -375,5 +457,299 @@ class InsightUiComponentsTest {
                 runningName = name(RunningComponentV9Fixture::class.java)
             )
         )
+
+        // 泛型不匹配 (List<String>) 与单参非 void bind (getAdapter) 均必须拒绝
+        assertNull(
+            InsightIntroServicePlan.resolve(
+                loader = loader,
+                recycler = FakeRecyclerFixture::class.java,
+                continuation = continuation,
+                component = namedContract.component,
+                serviceName = name(WrongGenericInsertServiceFixture::class.java),
+                runningName = name(RunningComponentV9Fixture::class.java)
+            )
+        )
+        assertNull(
+            InsightIntroServicePlan.resolve(
+                loader = loader,
+                recycler = FakeRecyclerFixture::class.java,
+                continuation = continuation,
+                component = namedContract.component,
+                serviceName = name(NonVoidSingleArgBindServiceFixture::class.java),
+                runningName = name(RunningComponentV9Fixture::class.java)
+            )
+        )
+        assertNull(
+            InsightIntroServicePlan.resolve(
+                loader = loader,
+                recycler = FakeRecyclerFixture::class.java,
+                continuation = continuation,
+                component = namedContract.component,
+                serviceName = name(ContravariantWildcardInsertServiceFixture::class.java),
+                runningName = name(RunningComponentV9Fixture::class.java)
+            )
+        )
+
+        // 动态 spanSize：支持 1 列 / 3 列平板，非法值钳位 >= 1
+        val dynamicPlan = checkNotNull(
+            InsightIntroServicePlan.resolve(
+                loader = loader,
+                recycler = FakeRecyclerFixture::class.java,
+                continuation = continuation,
+                component = namedContract.component,
+                serviceName = name(IntroServiceV925Fixture::class.java),
+                runningName = name(RunningComponentV9Fixture::class.java)
+            )
+        )
+        assertEquals(1, (dynamicPlan.createRunning(headerProxy, spanSize = 1) as RunningComponentV9Fixture).spanSize)
+        assertEquals(3, (dynamicPlan.createRunning(headerProxy, spanSize = 3) as RunningComponentV9Fixture).spanSize)
+        assertEquals(1, (dynamicPlan.createRunning(headerProxy, spanSize = 0) as RunningComponentV9Fixture).spanSize)
+    }
+
+    private fun <T> allocateStub(cls: Class<T>): T {
+        val unsafe = Unsafe::class.java.getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null) as Unsafe
+        @Suppress("UNCHECKED_CAST")
+        return unsafe.allocateInstance(cls) as T
+    }
+
+    private fun newStubRecycler(spanCount: Int?): FakeRecyclerViewGroupFixture =
+        allocateStub(FakeRecyclerViewGroupFixture::class.java).apply {
+            postedActions = mutableListOf()
+            scrolledTo = -1
+            fakeLayoutManager = spanCount?.let(::FakeGridLayoutManagerFixture)
+        }
+
+    private fun newHeaders(
+        registrar: PlayerPortTestRegistrar,
+        contract: InsightComponentContract,
+        servicePlan: InsightIntroServicePlan?
+    ): InsightIntroHeaders {
+        val env = HookEnvironment(
+            processName = "tv.danmaku.bili",
+            classLoader = loader,
+            hookPoints = HookPointRegistry(loader),
+            registrar = registrar,
+            logInfo = { _, _ -> },
+            logError = { _, _ -> },
+            reportStatus = { _, _ -> }
+        )
+        return InsightIntroHeaders(
+            environment = env,
+            recycler = FakeRecyclerViewGroupFixture::class.java,
+            adapterType = FakeRecyclerAdapterFixture::class.java,
+            getAdapter = FakeRecyclerViewGroupFixture::class.java.getMethod("getAdapter"),
+            getLayoutManager = FakeRecyclerViewGroupFixture::class.java.getMethod("getLayoutManager"),
+            gridLayoutManagerClass = FakeGridLayoutManagerFixture::class.java,
+            getSpanCount = FakeGridLayoutManagerFixture::class.java.getMethod("getSpanCount"),
+            adapterListUpdateCallbackClass = FakeAdapterListUpdateCallbackFixture::class.java,
+            contract = contract,
+            unit = Unit,
+            scrollTo = FakeRecyclerViewGroupFixture::class.java.getMethod("scrollToPosition", Int::class.javaPrimitiveType!!),
+            servicePlan = servicePlan
+        )
+    }
+
+    @Test
+    fun nativeIntroServiceHandlesDynamicSpanReverseOrderAndDualCardUnwrap() {
+        val contract = checkNotNull(
+            InsightComponentContract.resolve(loader, continuation, name(NamedComponentFixture::class.java), emptyList())
+        )
+        val servicePlan = checkNotNull(
+            InsightIntroServicePlan.resolve(
+                loader = loader,
+                recycler = FakeRecyclerViewGroupFixture::class.java,
+                continuation = continuation,
+                component = contract.component,
+                serviceName = name(IntroServiceViewGroupFixture::class.java),
+                runningName = name(RunningComponentV9Fixture::class.java)
+            )
+        )
+        val existingItem = Proxy.newProxyInstance(loader, arrayOf(NamedComponentFixture::class.java)) { _, _, _ -> null }
+            as NamedComponentFixture
+        val card = allocateStub(InsightCard::class.java)
+
+        // 场景 A：service.bind 先于 attachList 到达，且 1 列 GridLayoutManager -> 原生插入 spanSize=1 且 0 个全局 notify 钩子
+        run {
+            val registrar = PlayerPortTestRegistrar()
+            val headers = newHeaders(registrar, contract, servicePlan)
+            assertEquals(2, headers.install())
+            val list = newStubRecycler(spanCount = 1)
+            val service = IntroServiceViewGroupFixture(listOf(RunningComponentV9Fixture(existingItem, 1, null)))
+            registrar.invoke(
+                "insight.intro.service.bind",
+                receiver = service,
+                args = arrayOf<Any?>(list, NoopContinuation)
+            )
+            val mount = headers.attachList(list, list, card)
+            assertTrue(mount.mountedNatively)
+            assertEquals(2, service.backing.size)
+            assertEquals(1, service.backing[0].spanSize)
+            assertSame(existingItem, service.backing[1].component)
+            assertTrue(registrar.hooks.keys.none { it.startsWith("insight.intro.notify.") })
+        }
+
+        // 场景 B：setAdapter + 回退 PrependedList 先于 service.bind 到达 -> service.bind 必须剥离 PrependedList，避免双卡片
+        run {
+            val registrar = PlayerPortTestRegistrar()
+            val headers = newHeaders(registrar, contract, servicePlan)
+            headers.install()
+            val list = newStubRecycler(spanCount = 3)
+            val service = IntroServiceViewGroupFixture(listOf(RunningComponentV9Fixture(existingItem, 3, null)))
+            val adapter = FakeRecyclerAdapterFixture().apply { items = service.liveAdapterView }
+            list.fakeAdapter = adapter
+            val mount = headers.attachList(list, list, card)
+            // 执行 initial post 模拟回退先包装了 PrependedList
+            list.postedActions.toList().forEach(Runnable::run)
+            assertTrue(adapter.items is InsightHeaderComponent.PrependedList)
+            assertEquals(2, adapter.items.size)
+
+            // 随后 service.bind 到达：应剥离 PrependedList 并以原生 3 列插入，总计仅 1 张 AI 卡片（2 项，不是 3 项！）
+            registrar.invoke(
+                "insight.intro.service.bind",
+                receiver = service,
+                args = arrayOf<Any?>(list, NoopContinuation)
+            )
+            assertTrue(mount.mountedNatively)
+            assertFalse(adapter.items is InsightHeaderComponent.PrependedList)
+            assertSame(service.liveAdapterView, adapter.items)
+            assertEquals(2, service.backing.size)
+            assertEquals(3, service.backing[0].spanSize)
+            assertSame(existingItem, service.backing[1].component)
+        }
+
+        // 场景 C：bind before 时 layoutManager == null，宿主在 bind 内才设置 1 列 GridLayoutManager -> after 阶段应按真实 1 列插入
+        run {
+            val registrar = PlayerPortTestRegistrar()
+            val headers = newHeaders(registrar, contract, servicePlan)
+            headers.install()
+            val list = newStubRecycler(spanCount = null)
+            val service = IntroServiceViewGroupFixture(listOf(RunningComponentV9Fixture(existingItem, 1, null)))
+            val mount = headers.attachList(list, list, card)
+            registrar.invoke(
+                "insight.intro.service.bind",
+                receiver = service,
+                args = arrayOf<Any?>(list, NoopContinuation)
+            ) {
+                list.fakeLayoutManager = FakeGridLayoutManagerFixture(1)
+                Unit
+            }
+            assertTrue(mount.mountedNatively)
+            assertEquals(2, service.backing.size)
+            assertEquals(1, service.backing[0].spanSize)
+        }
+
+        // 场景 D：insertAt 同步重入 plan.write / notifyItemRangeInserted -> insertingNatively 屏蔽重入，绝不把 liveAdapterView 滤成静态副本或丢卡片
+        run {
+            val registrar = PlayerPortTestRegistrar()
+            val headers = newHeaders(registrar, contract, servicePlan)
+            headers.install()
+            val list = newStubRecycler(spanCount = 2)
+            val adapter = FakeRecyclerAdapterFixture()
+            val writeHookId = "insight.intro.items.${FakeRecyclerAdapterFixture::class.java.name}"
+            var notifiedPos: Any? = null
+            val service = IntroServiceViewGroupFixture(listOf(RunningComponentV9Fixture(existingItem, 2, null))) { live ->
+                registrar.invoke(writeHookId, receiver = adapter, args = arrayOf<Any?>(live)) {
+                    @Suppress("UNCHECKED_CAST")
+                    adapter.updateData(it[0] as List<Any?>)
+                    null
+                }
+                notifiedPos = registrar.invoke(
+                    "insight.intro.notify.notifyItemRangeInserted.2",
+                    receiver = adapter,
+                    args = arrayOf<Any?>(0, 1)
+                ) { it[0] }
+            }
+            adapter.items = service.liveAdapterView
+            list.fakeAdapter = adapter
+            val mount = headers.attachList(list, list, card)
+            list.postedActions.toList().forEach(Runnable::run)
+            assertTrue(adapter.items is InsightHeaderComponent.PrependedList)
+
+            registrar.invoke(
+                "insight.intro.service.bind",
+                receiver = service,
+                args = arrayOf<Any?>(list, NoopContinuation)
+            )
+            assertTrue(mount.mountedNatively)
+            assertSame(service.liveAdapterView, adapter.items)
+            assertEquals(2, adapter.items.size)
+            assertEquals(0, notifiedPos)
+        }
+    }
+
+    @Test
+    fun fallbackNotifyHooksShiftBackingUpdatesAndSkipAsyncDiffAndWriteDepth() {
+        val contract = checkNotNull(
+            InsightComponentContract.resolve(loader, continuation, name(NamedComponentFixture::class.java), emptyList())
+        )
+        val existingItem = Proxy.newProxyInstance(loader, arrayOf(NamedComponentFixture::class.java)) { _, _, _ -> null }
+            as NamedComponentFixture
+        val card = allocateStub(InsightCard::class.java)
+        val registrar = PlayerPortTestRegistrar()
+        val headers = newHeaders(registrar, contract, servicePlan = null)
+        assertEquals(1, headers.install())
+
+        val list = newStubRecycler(spanCount = 2)
+        val backing = mutableListOf<Any?>(existingItem, existingItem)
+        val adapter = FakeRecyclerAdapterFixture().apply { items = backing }
+        list.fakeAdapter = adapter
+        headers.attachList(list, list, card)
+        // 触发 initial post 安装回退 PrependedList + notify/diff 钩子
+        list.postedActions.toList().forEach(Runnable::run)
+        assertTrue(adapter.items is InsightHeaderComponent.PrependedList)
+        assertTrue("insight.intro.notify.notifyItemRangeInserted.2" in registrar.hooks)
+        assertTrue("insight.intro.diff.onInserted.2" in registrar.hooks)
+
+        // 1. 宿主直接更新 backing 后发 notifyItemRangeInserted(2, 1) -> 应移位为 (3, 1)
+        backing.add(existingItem)
+        val shiftedPos = registrar.invoke(
+            "insight.intro.notify.notifyItemRangeInserted.2",
+            receiver = adapter,
+            args = arrayOf<Any?>(2, 1)
+        ) { it[0] }
+        assertEquals(3, shiftedPos)
+
+        // 2. 异步 DiffUtil 经 AdapterListUpdateCallback.onInserted 派发 -> 严禁双倍移位
+        var diffDispatchedPos: Any? = null
+        val callback = FakeAdapterListUpdateCallbackFixture()
+        registrar.invoke("insight.intro.diff.onInserted.2", receiver = callback, args = arrayOf<Any?>(2, 1)) {
+            diffDispatchedPos = registrar.invoke(
+                "insight.intro.notify.notifyItemRangeInserted.2",
+                receiver = adapter,
+                args = arrayOf<Any?>(2, 1)
+            ) { inner -> inner[0] }
+            null
+        }
+        assertEquals(2, diffDispatchedPos)
+
+        // 3. 越界下标 notifyItemChanged(backing.size) 不移位，避免触发 IndexOutOfBoundsException
+        val oobPos = registrar.invoke(
+            "insight.intro.notify.notifyItemChanged.1",
+            receiver = adapter,
+            args = arrayOf<Any?>(backing.size)
+        ) { it[0] }
+        assertEquals(backing.size, oobPos)
+
+        // 4. plan.write 同步栈内不移位；且 after 后 writeDepth 彻底归零不泄漏
+        var syncDispatchedPos: Any? = null
+        val writeHookId = "insight.intro.items.${FakeRecyclerAdapterFixture::class.java.name}"
+        registrar.invoke(writeHookId, receiver = adapter, args = arrayOf<Any?>(backing)) {
+            syncDispatchedPos = registrar.invoke(
+                "insight.intro.notify.notifyItemRangeInserted.2",
+                receiver = adapter,
+                args = arrayOf<Any?>(1, 1)
+            ) { inner -> inner[0] }
+            @Suppress("UNCHECKED_CAST")
+            adapter.updateData(it[0] as List<Any?>)
+            null
+        }
+        assertEquals(1, syncDispatchedPos)
+
+        val afterWritePos = registrar.invoke(
+            "insight.intro.notify.notifyItemRangeInserted.2",
+            receiver = adapter,
+            args = arrayOf<Any?>(1, 1)
+        ) { it[0] }
+        assertEquals(2, afterWritePos)
     }
 }

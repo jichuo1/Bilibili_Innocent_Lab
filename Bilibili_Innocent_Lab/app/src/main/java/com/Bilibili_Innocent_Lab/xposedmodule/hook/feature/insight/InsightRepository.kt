@@ -144,8 +144,11 @@ internal class InsightRepository(
                         if (preview != null) {
                             val text = try {
                                 preview.append(delta)
-                            } catch (_: IllegalArgumentException) {
-                                throw InsightValidationException("invalid-contract", "输出须为符合字段、数量与长度要求的 JSON。")
+                            } catch (limit: IllegalArgumentException) {
+                                if (limit.message == "insight-stream-limit") {
+                                    throw InsightValidationException("invalid-contract", "输出超过长度上限，请精简并严格遵守字段、数量与长度要求的 JSON。")
+                                }
+                                throw limit
                             }
                             if (text != previous) { previous = text; onProgress?.invoke(text) }
                         }

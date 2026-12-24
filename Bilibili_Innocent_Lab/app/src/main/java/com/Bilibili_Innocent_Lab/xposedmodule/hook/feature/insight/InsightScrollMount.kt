@@ -17,7 +17,11 @@ import java.lang.ref.WeakReference
 import java.lang.reflect.Constructor
 import java.lang.reflect.InvocationHandler
 import java.lang.reflect.Method
+import java.lang.reflect.ParameterizedType
 import java.lang.reflect.Proxy
+import java.lang.reflect.Type
+import java.lang.reflect.TypeVariable
+import java.lang.reflect.WildcardType
 import java.util.AbstractList
 import java.util.WeakHashMap
 
@@ -139,8 +143,8 @@ internal class InsightIntroServicePlan private constructor(
     private val runningConstructor: Constructor<*>,
     private val hasSpanSize: Boolean
 ) {
-    fun createRunning(component: Any): Any = if (hasSpanSize) {
-        runningConstructor.newInstance(component, FULL_WIDTH_SPAN, null)
+    fun createRunning(component: Any, spanSize: Int = DEFAULT_FULL_WIDTH_SPAN): Any = if (hasSpanSize) {
+        runningConstructor.newInstance(component, spanSize.coerceAtLeast(1), null)
     } else {
         runningConstructor.newInstance(component, null)
     }
@@ -155,7 +159,7 @@ internal class InsightIntroServicePlan private constructor(
         const val SERVICE = "com.bilibili.ship.theseus.united.page.intro.IntroRecycleViewService"
         const val RUNNING = "com.bilibili.app.gemini.ui.RunningUIComponent"
         private const val FUNCTION1 = "kotlin.jvm.functions.Function1"
-        private const val FULL_WIDTH_SPAN = 2
+        internal const val DEFAULT_FULL_WIDTH_SPAN = 2
 
         fun resolve(
             loader: ClassLoader,
@@ -177,7 +181,7 @@ internal class InsightIntroServicePlan private constructor(
             }.singleOrNull() ?: return null
             val insertCandidates = Lookup.declaredMethods(serviceClass, true) { method ->
                 !method.isStatic && !method.isSynthetic && method.returnType == Void.TYPE &&
-                    isInsertSignature(method, intType)
+                    isInsertSignature(method, intType, runningClass)
             }
             val insertMethod = insertCandidates.singleOrNull() ?: return null
             val listFirst = insertMethod.parameterTypes[0] == List::class.java
@@ -194,17 +198,41 @@ internal class InsightIntroServicePlan private constructor(
         private fun isBindSignature(method: Method, recycler: Class<*>, continuation: Class<*>): Boolean {
             val params = method.parameterTypes
             return when (params.size) {
-                1 -> recycler.isAssignableFrom(params[0])
-                2 -> recycler.isAssignableFrom(params[0]) && params[1] == continuation
+                1 -> method.returnType == Void.TYPE && recycler.isAssignableFrom(params[0])
+                2 -> method.returnType == Any::class.java &&
+                    recycler.isAssignableFrom(params[0]) &&
+                    params[1] == continuation
                 else -> false
             }
         }
 
-        private fun isInsertSignature(method: Method, intType: Class<*>): Boolean {
+        private fun isInsertSignature(method: Method, intType: Class<*>, runningClass: Class<*>): Boolean {
             val params = method.parameterTypes
             if (params.size != 2) return false
-            return (params[0] == List::class.java && params[1] == intType) ||
-                (params[0] == intType && params[1] == List::class.java)
+            val listIndex = when {
+                params[0] == List::class.java && params[1] == intType -> 0
+                params[0] == intType && params[1] == List::class.java -> 1
+                else -> return false
+            }
+            val genericList = runCatching { method.genericParameterTypes.getOrNull(listIndex) }.getOrNull()
+            return acceptsRunningListType(genericList, runningClass)
+        }
+
+        private fun acceptsRunningListType(genericType: Type?, runningClass: Class<*>): Boolean {
+            val parameterized = genericType as? ParameterizedType ?: return true
+            val elementArg = parameterized.actualTypeArguments.singleOrNull() ?: return true
+            return when (elementArg) {
+                is Class<*> -> elementArg.isAssignableFrom(runningClass)
+                is WildcardType -> elementArg.upperBounds.all { bound ->
+                    bound !is Class<*> || bound.isAssignableFrom(runningClass)
+                } && elementArg.lowerBounds.all { bound ->
+                    bound !is Class<*> || runningClass.isAssignableFrom(bound)
+                }
+                is TypeVariable<*> -> elementArg.bounds.all { bound ->
+                    bound !is Class<*> || bound.isAssignableFrom(runningClass)
+                }
+                else -> true
+            }
         }
     }
 }
@@ -246,18 +274,32 @@ internal class InsightHeaderSlot(
 }
 
 /** 保留宿主 adapter 与所有原生项；优先经 IntroRecycleViewService 原生插入，缺失时回退到活列表代理 + 通知位偏平移。 */
-internal class InsightIntroHeaders private constructor(private val environment: HookEnvironment,
-    private val recycler: Class<*>, private val adapterType: Class<*>, private val getAdapter: Method,
-    private val contract: InsightComponentContract, private val unit: Any, private val scrollTo: Method,
-    private val servicePlan: InsightIntroServicePlan?) {
+internal class InsightIntroHeaders internal constructor(
+    private val environment: HookEnvironment,
+    private val recycler: Class<*>,
+    private val adapterType: Class<*>,
+    private val getAdapter: Method,
+    private val getLayoutManager: Method?,
+    private val gridLayoutManagerClass: Class<*>?,
+    private val getSpanCount: Method?,
+    private val adapterListUpdateCallbackClass: Class<*>?,
+    private val contract: InsightComponentContract,
+    private val unit: Any,
+    private val scrollTo: Method,
+    private val servicePlan: InsightIntroServicePlan?
+) {
     private val component: Class<*> get() = contract.component
+    private val stateLock = Any()
     private val owners = WeakHashMap<View, WeakReference<InsightScrollMount>>()
     private val adapters = WeakHashMap<Any, WeakReference<InsightScrollMount>>()
+    private val boundServices = WeakHashMap<View, WeakReference<Any>>()
     private val serviceSlots = WeakHashMap<Any, InsightHeaderSlot>()
     private val writeDepth = WeakHashMap<Any, Int>()
     private val plans = mutableMapOf<Class<*>, InsightAdapterItems?>()
     private val hooked = mutableSetOf<Method>()
-    private var notifyHooksInstalled = false
+    private val hookedNotifyIds = mutableSetOf<String>()
+    private val diffCallbackDepth = ThreadLocal<Int>()
+
     fun install(): Int {
         var count = 0
         servicePlan?.let { plan ->
@@ -271,72 +313,169 @@ internal class InsightIntroHeaders private constructor(private val environment: 
                     HostThreadGuard.run("insight.header.service") {
                         val service = instance ?: return@run
                         val list = argOrNull(0) as? View ?: return@run
-                        val mount = owners[list]?.get() ?: return@run
-                        if (mount.closed) return@run
-                        val existing = serviceSlots[service]
-                        if (existing != null) {
-                            existing.bindMount(mount)
-                            mount.markMountedNatively(existing)
-                            return@run
+                        val mount = synchronized(stateLock) {
+                            boundServices[list] = WeakReference(service)
+                            owners[list]?.get()
+                        } ?: return@run
+                        // 若 bindRecyclerView 尚未设置 LayoutManager，延后到 after 读取宿主真实 GridLayoutManager.spanCount。
+                        if (hasLayoutManager(list)) {
+                            mountNatively(plan, service, list, mount)
                         }
-                        val slot = InsightHeaderSlot(contract, unit)
-                        slot.bindMount(mount)
-                        val running = plan.createRunning(slot.component)
-                        plan.insertAt(service, 0, running)
-                        serviceSlots[service] = slot
-                        mount.markMountedNatively(slot)
-                        environment.logInfo("insight.header.service.insert", "AI Insight header inserted into IntroRecycleViewService")
+                    }
+                }
+                after {
+                    if (hasThrowable) return@after
+                    HostThreadGuard.run("insight.header.service.after") {
+                        val service = instance ?: return@run
+                        val list = argOrNull(0) as? View ?: return@run
+                        val mount = synchronized(stateLock) {
+                            boundServices[list] = WeakReference(service)
+                            owners[list]?.get()
+                        } ?: return@run
+                        if (!mount.mountedNatively) {
+                            mountNatively(plan, service, list, mount)
+                        }
                     }
                 }
             }
             count++
         }
         environment.registrar.exact("insight.intro.adapter", recycler, "setAdapter", adapterType) { after {
-            if (!hasThrowable) (instance as? View)?.let { list -> owners[list]?.get()?.let { observe(list, it) } }
+            if (!hasThrowable) (instance as? View)?.let { list ->
+                val mount = synchronized(stateLock) { owners[list]?.get() } ?: return@let
+                observe(list, mount)
+            }
         } }
         return count + 1
     }
+
     fun attach(root: ViewGroup, card: InsightCard): InsightScrollMount? {
         // 宿主资源只能按宿主包名解析，模块 R.id 不包含这份布局。
         val id = root.resources.getIdentifier("recycler", "id", root.context.packageName)
         val list = root.findViewById<View>(id) as? ViewGroup ?: return null
         if (!recycler.isInstance(list)) return null
+        return attachList(root, list, card)
+    }
+
+    internal fun attachList(root: ViewGroup, list: ViewGroup, card: InsightCard): InsightScrollMount {
         val mount = InsightScrollMount(root, list, card, contract, unit, scrollTo) { observe(list, it) }
         environment.logInfo("insight.header.attach", "AI Insight header attached")
-        owners[list] = WeakReference(mount)
-        observe(list, mount)
+        val boundService = synchronized(stateLock) {
+            owners[list] = WeakReference(mount)
+            boundServices[list]?.get()
+        }
+        val plan = servicePlan
+        if (plan != null && boundService != null) {
+            mountNatively(plan, boundService, list, mount)
+        }
+        if (!mount.mountedNatively) {
+            observe(list, mount)
+        }
         return mount
     }
+
+    private fun hasLayoutManager(list: View): Boolean {
+        val managerMethod = getLayoutManager ?: return true
+        return runCatching { managerMethod.invoke(list) != null }.getOrDefault(false)
+    }
+
+    internal fun resolveFullWidthSpan(list: View): Int {
+        val managerMethod = getLayoutManager ?: return InsightIntroServicePlan.DEFAULT_FULL_WIDTH_SPAN
+        val gridClass = gridLayoutManagerClass ?: return InsightIntroServicePlan.DEFAULT_FULL_WIDTH_SPAN
+        val spanMethod = getSpanCount ?: return InsightIntroServicePlan.DEFAULT_FULL_WIDTH_SPAN
+        val lm = runCatching { managerMethod.invoke(list) }.getOrNull() ?: return InsightIntroServicePlan.DEFAULT_FULL_WIDTH_SPAN
+        if (!gridClass.isInstance(lm)) return InsightIntroServicePlan.DEFAULT_FULL_WIDTH_SPAN
+        val count = runCatching { spanMethod.invoke(lm) as? Int }.getOrNull() ?: return InsightIntroServicePlan.DEFAULT_FULL_WIDTH_SPAN
+        return count.takeIf { it >= 1 } ?: InsightIntroServicePlan.DEFAULT_FULL_WIDTH_SPAN
+    }
+
+    private fun mountNatively(
+        plan: InsightIntroServicePlan,
+        service: Any,
+        list: View,
+        mount: InsightScrollMount
+    ) {
+        if (mount.closed) return
+        val existing = synchronized(stateLock) { serviceSlots[service] }
+        if (existing != null) {
+            existing.bindMount(mount)
+            mount.markMountedNatively(existing)
+            unwrapFallbackHeaderIfPresent(list)
+            return
+        }
+        val slot = InsightHeaderSlot(contract, unit)
+        slot.bindMount(mount)
+        val running = plan.createRunning(slot.component, resolveFullWidthSpan(list))
+        // insertAt 期间屏蔽回退 write/notify 钩子重入，防止同步 updateData 误把活视图滤成静态副本；失败仅撤销屏蔽不脏置位。
+        mount.insertingNatively = true
+        try {
+            plan.insertAt(service, 0, running)
+        } finally {
+            mount.insertingNatively = false
+        }
+        synchronized(stateLock) { serviceSlots[service] = slot }
+        // 插入成功后先标定 mountedNatively 再剥离可能抢先挂载的回退 PrependedList，杜绝双卡片且失败不留脏态。
+        mount.markMountedNatively(slot)
+        unwrapFallbackHeaderIfPresent(list)
+        environment.logInfo("insight.header.service.insert", "AI Insight header inserted into IntroRecycleViewService")
+    }
+
+    private fun unwrapFallbackHeaderIfPresent(list: View) {
+        try {
+            val adapter = getAdapter.invoke(list) ?: return
+            val adapterPlan = synchronized(stateLock) { plans[adapter.javaClass] } ?: return
+            val current = adapterPlan.read(adapter) as? InsightHeaderComponent.PrependedList ?: return
+            adapterPlan.write.invoke(adapter, current.backing)
+        } catch (_: Throwable) {
+            // 解包失败不影响原生路径，后续宿主刷新会覆盖。
+        }
+    }
+
     private fun observe(list: View, mount: InsightScrollMount) = HostThreadGuard.run("insight.header.adapter") {
         if (mount.closed || mount.mountedNatively) return@run
         val adapter = getAdapter.invoke(list) ?: return@run
         val type = adapter.javaClass
         environment.logInfo("insight.header.adapter.${type.name}", "AI Insight header adapter=${type.name}")
-        val plan = plans.getOrPut(type) {
-            InsightAdapterItems.resolve(type).also { resolved ->
-                environment.logInfo("insight.header.plan.${type.name}",
-                    "AI Insight header plan read=${resolved?.readKind ?: "none"} write=${resolved != null}")
-            }
+        val cached = synchronized(stateLock) {
+            if (plans.containsKey(type)) true to plans[type] else false to null
+        }
+        val plan = if (cached.first) {
+            cached.second
+        } else {
+            val resolved = InsightAdapterItems.resolve(type)
+            environment.logInfo("insight.header.plan.${type.name}",
+                "AI Insight header plan read=${resolved?.readKind ?: "none"} write=${resolved != null}")
+            synchronized(stateLock) { plans.getOrPut(type) { resolved } }
         } ?: return@run
-        adapters[adapter] = WeakReference(mount)
-        ensureFallbackNotifyHooks()
-        if (hooked.add(plan.write)) environment.registrar.exact("insight.intro.items.${type.name}",
+        val shouldHookWrite = synchronized(stateLock) {
+            adapters[adapter] = WeakReference(mount)
+            hooked.add(plan.write)
+        }
+        if (shouldHookWrite) environment.registrar.exact("insight.intro.items.${type.name}",
             plan.write.declaringClass, plan.write.name, *plan.write.parameterTypes) {
             before {
                 val hostAdapter = instance ?: return@before
-                val target = adapters[hostAdapter]?.get() ?: return@before
-                if (target.closed || target.mountedNatively) return@before
-                writeDepth[hostAdapter] = (writeDepth[hostAdapter] ?: 0) + 1
+                val target = synchronized(stateLock) { adapters[hostAdapter]?.get() } ?: return@before
+                if (target.closed || target.mountedNatively || target.insertingNatively) return@before
                 val items = argOrNull(0) as? List<*> ?: return@before
+                ensureFallbackNotifyHooks()
                 target.beforeUpdate()
                 val updated = target.items(items)
                 setArg(0, updated)
+                // 仅在 setArg 完成后最后一步入栈 writeDepth，避免 before 抛异常跳过 after 导致深度永久泄漏。
+                synchronized(stateLock) {
+                    writeDepth[hostAdapter] = (writeDepth[hostAdapter] ?: 0) + 1
+                }
+                setObjectExtra(EXTRA_WRITE_DEPTH_PUSHED, true)
                 environment.logInfo("insight.header.items", "AI Insight header items=${updated.size}")
             }
             after {
+                if (getObjectExtra(EXTRA_WRITE_DEPTH_PUSHED) != true) return@after
                 val hostAdapter = instance ?: return@after
-                val depth = writeDepth[hostAdapter] ?: return@after
-                if (depth <= 1) writeDepth.remove(hostAdapter) else writeDepth[hostAdapter] = depth - 1
+                synchronized(stateLock) {
+                    val depth = writeDepth[hostAdapter] ?: return@synchronized
+                    if (depth <= 1) writeDepth.remove(hostAdapter) else writeDepth[hostAdapter] = depth - 1
+                }
             }
         }
         // 数据可能先于 setAdapter 到达；下一次主线程任务补入，避开 RecyclerView 正在布局的阶段。
@@ -345,52 +484,112 @@ internal class InsightIntroHeaders private constructor(private val environment: 
                 val items = plan.read(adapter) ?: return@runnable
                 if (items.any { it == null || !component.isInstance(it) }) return@runnable
                 if (items.firstOrNull() !== mount.component) {
+                    ensureFallbackNotifyHooks()
                     mount.beforeUpdate(); plan.write.invoke(adapter, mount.items(items))
                 }
             }
         })
     }
 
-    /** 仅在未命中原生服务路径时懒安装，避免给全局其他 RecyclerView 增加 notifyItem* 钩子开销。 */
+    /** 仅在实际进入回退 PrependedList 路径时懒安装，并同步追踪 AdapterListUpdateCallback 避免异步 DiffUtil 双倍移位。 */
     private fun ensureFallbackNotifyHooks() {
-        if (notifyHooksInstalled) return
-        notifyHooksInstalled = true
         val intType = Int::class.javaPrimitiveType ?: return
         val objType = Any::class.java
+        adapterListUpdateCallbackClass?.let { callbackClass ->
+            val diffMethods = listOf(
+                "onInserted" to arrayOf<Class<*>>(intType, intType),
+                "onRemoved" to arrayOf<Class<*>>(intType, intType),
+                "onMoved" to arrayOf<Class<*>>(intType, intType),
+                "onChanged" to arrayOf<Class<*>>(intType, intType, objType)
+            )
+            for ((name, params) in diffMethods) {
+                val hookId = "insight.intro.diff.$name.${params.size}"
+                val shouldInstall = synchronized(stateLock) { hookId !in hookedNotifyIds }
+                if (!shouldInstall) continue
+                val method = Lookup.methodOrNull(callbackClass, name, *params) ?: continue
+                runCatching {
+                    environment.registrar.exact(hookId,
+                        method.declaringClass, method.name, *method.parameterTypes) {
+                        before {
+                            val next = (diffCallbackDepth.get() ?: 0) + 1
+                            setObjectExtra(EXTRA_DIFF_DEPTH_PUSHED, true)
+                            diffCallbackDepth.set(next)
+                        }
+                        after {
+                            if (getObjectExtra(EXTRA_DIFF_DEPTH_PUSHED) != true) return@after
+                            val cur = (diffCallbackDepth.get() ?: 0) - 1
+                            if (cur <= 0) diffCallbackDepth.remove() else diffCallbackDepth.set(cur)
+                        }
+                    }
+                    synchronized(stateLock) { hookedNotifyIds += hookId }
+                }.onFailure { err ->
+                    environment.logError("insight.header.diff.err", "AI Insight diff callback hook($hookId) failed: $err")
+                }
+            }
+        }
         val overloads = listOf(
-            Triple("notifyItemInserted", arrayOf<Class<*>>(intType), false),
-            Triple("notifyItemRangeInserted", arrayOf<Class<*>>(intType, intType), false),
-            Triple("notifyItemRemoved", arrayOf<Class<*>>(intType), false),
-            Triple("notifyItemRangeRemoved", arrayOf<Class<*>>(intType, intType), false),
-            Triple("notifyItemChanged", arrayOf<Class<*>>(intType), false),
-            Triple("notifyItemChanged", arrayOf<Class<*>>(intType, objType), false),
-            Triple("notifyItemRangeChanged", arrayOf<Class<*>>(intType, intType), false),
-            Triple("notifyItemRangeChanged", arrayOf<Class<*>>(intType, intType, objType), false),
-            Triple("notifyItemMoved", arrayOf<Class<*>>(intType, intType), true)
+            NotifyOverload("notifyItemInserted", arrayOf<Class<*>>(intType), shiftSecond = false, allowEndIndex = true),
+            NotifyOverload("notifyItemRangeInserted", arrayOf<Class<*>>(intType, intType), shiftSecond = false, allowEndIndex = true),
+            NotifyOverload("notifyItemRemoved", arrayOf<Class<*>>(intType), shiftSecond = false, allowEndIndex = true),
+            NotifyOverload("notifyItemRangeRemoved", arrayOf<Class<*>>(intType, intType), shiftSecond = false, allowEndIndex = true),
+            NotifyOverload("notifyItemChanged", arrayOf<Class<*>>(intType), shiftSecond = false, allowEndIndex = false),
+            NotifyOverload("notifyItemChanged", arrayOf<Class<*>>(intType, objType), shiftSecond = false, allowEndIndex = false),
+            NotifyOverload("notifyItemRangeChanged", arrayOf<Class<*>>(intType, intType), shiftSecond = false, allowEndIndex = false),
+            NotifyOverload("notifyItemRangeChanged", arrayOf<Class<*>>(intType, intType, objType), shiftSecond = false, allowEndIndex = false),
+            NotifyOverload("notifyItemMoved", arrayOf<Class<*>>(intType, intType), shiftSecond = true, allowEndIndex = false)
         )
-        for ((name, params, shiftSecond) in overloads) {
-            val method = Lookup.methodOrNull(adapterType, name, *params) ?: continue
-            environment.registrar.exact("insight.intro.notify.$name.${params.size}",
-                method.declaringClass, method.name, *method.parameterTypes) {
-                before {
-                    val hostAdapter = instance ?: return@before
-                    if ((writeDepth[hostAdapter] ?: 0) > 0) return@before
-                    val target = adapters[hostAdapter]?.get() ?: return@before
-                    if (target.closed || target.mountedNatively) return@before
-                    val plan = plans[hostAdapter.javaClass] ?: return@before
-                    if (plan.read(hostAdapter) !is InsightHeaderComponent.PrependedList) return@before
-                    val first = argOrNull(0) as? Int ?: return@before
-                    if (first >= 0) setArg(0, first + 1)
-                    if (shiftSecond) {
-                        val second = argOrNull(1) as? Int ?: return@before
-                        if (second >= 0) setArg(1, second + 1)
+        for (overload in overloads) {
+            val hookId = "insight.intro.notify.${overload.name}.${overload.params.size}"
+            val shouldInstall = synchronized(stateLock) { hookId !in hookedNotifyIds }
+            if (!shouldInstall) continue
+            val method = Lookup.methodOrNull(adapterType, overload.name, *overload.params) ?: continue
+            runCatching {
+                environment.registrar.exact(hookId,
+                    method.declaringClass, method.name, *method.parameterTypes) {
+                    before {
+                        if ((diffCallbackDepth.get() ?: 0) > 0) return@before
+                        val hostAdapter = instance ?: return@before
+                        val targetAndPlan = synchronized(stateLock) {
+                            if ((writeDepth[hostAdapter] ?: 0) > 0) return@synchronized null
+                            val target = adapters[hostAdapter]?.get() ?: return@synchronized null
+                            if (target.closed || target.mountedNatively || target.insertingNatively) return@synchronized null
+                            val plan = plans[hostAdapter.javaClass] ?: return@synchronized null
+                            target to plan
+                        } ?: return@before
+                        val prepended = targetAndPlan.second.read(hostAdapter) as? InsightHeaderComponent.PrependedList
+                            ?: return@before
+                        val backingSize = prepended.backing.size
+                        val first = argOrNull(0) as? Int ?: return@before
+                        val maxFirst = if (overload.allowEndIndex) backingSize else backingSize - 1
+                        if (first !in 0..maxFirst) return@before
+                        if (overload.shiftSecond) {
+                            val second = argOrNull(1) as? Int ?: return@before
+                            if (second !in 0 until backingSize) return@before
+                            setArg(0, first + 1)
+                            setArg(1, second + 1)
+                        } else {
+                            setArg(0, first + 1)
+                        }
                     }
                 }
+                synchronized(stateLock) { hookedNotifyIds += hookId }
+            }.onFailure { err ->
+                environment.logError("insight.header.notify.err", "AI Insight notify hook($hookId) failed: $err")
             }
         }
     }
 
+    private class NotifyOverload(
+        val name: String,
+        val params: Array<Class<*>>,
+        val shiftSecond: Boolean,
+        val allowEndIndex: Boolean
+    )
+
     companion object {
+        private const val EXTRA_WRITE_DEPTH_PUSHED = "insight.intro.write_depth_pushed"
+        private const val EXTRA_DIFF_DEPTH_PUSHED = "insight.intro.diff_depth_pushed"
+
         fun resolve(environment: HookEnvironment): InsightIntroHeaders? = runCatching {
             val loader = environment.classLoader ?: return null
             val recycler = Lookup.classOrNull(loader, "androidx.recyclerview.widget.RecyclerView") ?: return null
@@ -399,11 +598,25 @@ internal class InsightIntroHeaders private constructor(private val environment: 
             val contract = InsightComponentContract.resolve(loader, continuation) ?: return null
             val unitClass = Lookup.classOrNull(loader, "kotlin.Unit") ?: return null
             val unit = Lookup.fieldOrNull(unitClass, "INSTANCE")?.get(null) ?: return null
+            val gridClass = Lookup.classOrNull(loader, "androidx.recyclerview.widget.GridLayoutManager")
+            val getSpanCount = gridClass?.let { Lookup.inheritedMethodOrNull(it, "getSpanCount") }
+            val callbackClass = Lookup.classOrNull(loader, "androidx.recyclerview.widget.AdapterListUpdateCallback")
             val servicePlan = InsightIntroServicePlan.resolve(loader, recycler, continuation, contract.component)
-            InsightIntroHeaders(environment, recycler, adapter,
-                Lookup.inheritedMethodOrNull(recycler, "getAdapter") ?: return null, contract, unit,
-                Lookup.inheritedMethodOrNull(recycler, "scrollToPosition", Int::class.javaPrimitiveType!!) ?: return null,
-                servicePlan)
+            InsightIntroHeaders(
+                environment = environment,
+                recycler = recycler,
+                adapterType = adapter,
+                getAdapter = Lookup.inheritedMethodOrNull(recycler, "getAdapter") ?: return null,
+                getLayoutManager = Lookup.inheritedMethodOrNull(recycler, "getLayoutManager"),
+                gridLayoutManagerClass = gridClass,
+                getSpanCount = getSpanCount,
+                adapterListUpdateCallbackClass = callbackClass,
+                contract = contract,
+                unit = unit,
+                scrollTo = Lookup.inheritedMethodOrNull(recycler, "scrollToPosition", Int::class.javaPrimitiveType!!)
+                    ?: return null,
+                servicePlan = servicePlan
+            )
         }.getOrNull()
     }
 }
@@ -412,7 +625,8 @@ internal class InsightScrollMount(private val owner: View, private val list: Vie
     private val contract: InsightComponentContract, private val unit: Any, private val scrollTo: Method,
     private val attached: (InsightScrollMount) -> Unit) : AutoCloseable {
     var closed = false; private set
-    var mountedNatively = false; private set
+    @Volatile var mountedNatively = false; private set
+    @Volatile internal var insertingNatively = false
     private var nativeSlot: InsightHeaderSlot? = null
     private val header by lazy(LazyThreadSafetyMode.NONE) {
         InsightHeaderComponent(contract.component, contract.entry, unit, ::createHeaderContainer, contract.bind.name, ::bindInto)
