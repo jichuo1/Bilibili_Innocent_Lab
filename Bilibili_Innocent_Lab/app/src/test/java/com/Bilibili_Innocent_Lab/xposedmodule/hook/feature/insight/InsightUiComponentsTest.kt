@@ -58,6 +58,60 @@ interface InsightComponentFixture {
 }
 interface InsightEntryFixture { fun getRoot(): View }
 
+open class FakeRecyclerFixture
+class FakeUnitedRecyclerFixture : FakeRecyclerFixture()
+
+class RunningComponentV9Fixture(
+    val component: NamedComponentFixture,
+    val spanSize: Int,
+    val stateDriver: ((Continuation<*>) -> Any?)?
+)
+
+class RunningComponentV884Fixture(
+    val component: ObfuscatedComponentFixture,
+    val stateDriver: ((Continuation<*>) -> Any?)?
+)
+
+/** 模拟 9.25 IntroRecycleViewService：bind(UnitedRecyclerView, Continuation) 与 insert(int, List)，adapter 持有活视图。 */
+class IntroServiceV925Fixture(initial: List<RunningComponentV9Fixture>) {
+    val backing: MutableList<RunningComponentV9Fixture> = initial.toMutableList()
+    val liveAdapterView: List<NamedComponentFixture> = object : AbstractList<NamedComponentFixture>(), RandomAccess {
+        override val size: Int get() = backing.size
+        override fun get(index: Int): NamedComponentFixture = backing[index].component
+    }
+    fun b(recycler: FakeUnitedRecyclerFixture, continuation: Continuation<*>): Any = Unit
+    fun f(index: Int, items: List<RunningComponentV9Fixture>) {
+        backing.addAll(index.coerceIn(0, backing.size), items)
+    }
+    companion object {
+        @JvmStatic fun staticHelper(index: Int, items: List<RunningComponentV9Fixture>) = Unit
+    }
+}
+
+/** 模拟 8.90.2 IntroRecycleViewService：bind(UnitedRecyclerView, Continuation) 与 insert(List, int)。 */
+class IntroServiceV890Fixture {
+    val backing: MutableList<RunningComponentV9Fixture> = mutableListOf()
+    fun q(recycler: FakeUnitedRecyclerFixture, continuation: Continuation<*>): Any = Unit
+    fun v(items: List<RunningComponentV9Fixture>, index: Int) {
+        backing.addAll(index.coerceIn(0, backing.size), items)
+    }
+}
+
+/** 模拟 8.84.0 IntroRecycleViewService：单参 bind(UnitedRecyclerView)、insert(List, int) 与两参 RunningUIComponent。 */
+class IntroServiceV884Fixture {
+    val backing: MutableList<RunningComponentV884Fixture> = mutableListOf()
+    fun k(recycler: FakeUnitedRecyclerFixture) = Unit
+    fun o(items: List<RunningComponentV884Fixture>, index: Int) {
+        backing.addAll(index.coerceIn(0, backing.size), items)
+    }
+}
+
+class AmbiguousIntroServiceFixture {
+    fun b(recycler: FakeUnitedRecyclerFixture, continuation: Continuation<*>): Any = Unit
+    fun firstInsert(index: Int, items: List<Any>) = Unit
+    fun secondInsert(items: List<Any>, index: Int) = Unit
+}
+
 class InsightUiComponentsTest {
     private val loader = javaClass.classLoader!!
     private val continuation = Continuation::class.java
@@ -193,5 +247,133 @@ class InsightUiComponentsTest {
             val failure = assertThrows(IllegalStateException::class.java) { header.a(entry, NoopContinuation) }
             assertEquals("invalid-insight-entry", failure.message)
         }
+    }
+
+    @Test
+    fun prependedListStaysLiveWhenHostAppendsRelates() {
+        val backing = mutableListOf<Any>("up", "title", "actions")
+        val firstHeader = header()
+        val live = InsightHeaderComponent.prepend(backing, firstHeader)
+        assertTrue(live is InsightHeaderComponent.PrependedList)
+        assertEquals(listOf(firstHeader, "up", "title", "actions"), live)
+
+        // 模拟 IntroRecycleViewService 异步加载相关推荐后直接向底层可变列表 addAll
+        backing.addAll(listOf("relate-1", "relate-2"))
+        assertEquals(6, live.size)
+        assertSame(firstHeader, live[0])
+        assertEquals("relate-1", live[4])
+        assertEquals("relate-2", live[5])
+
+        // 重复前置或替换头部时解包底层列表，不嵌套也不丢失活绑定
+        assertSame(live, InsightHeaderComponent.prepend(live, firstHeader))
+        val replacement = header()
+        val swapped = InsightHeaderComponent.prepend(live, replacement)
+        backing.add("relate-3")
+        assertEquals(7, swapped.size)
+        assertSame(replacement, swapped[0])
+        assertEquals("relate-3", swapped[6])
+    }
+
+    @Test
+    fun resolveIntroServicePlanAcrossHostVersions() {
+        val namedContract = checkNotNull(
+            InsightComponentContract.resolve(loader, continuation, name(NamedComponentFixture::class.java), emptyList())
+        )
+        val headerProxy = InsightHeaderComponent(
+            namedContract.component, namedContract.entry, Unit,
+            root = { error("No Android view needed") }, bindName = namedContract.bind.name, bind = {}
+        ).value as NamedComponentFixture
+        val existingItem = Proxy.newProxyInstance(loader, arrayOf(NamedComponentFixture::class.java)) { _, _, _ -> null }
+            as NamedComponentFixture
+        val relateItem = Proxy.newProxyInstance(loader, arrayOf(NamedComponentFixture::class.java)) { _, _, _ -> null }
+            as NamedComponentFixture
+
+        // 9.25: (UnitedRecyclerView, Continuation) + insert(int, List) + 3-arg RunningUIComponent
+        run {
+            val plan = checkNotNull(
+                InsightIntroServicePlan.resolve(
+                    loader = loader,
+                    recycler = FakeRecyclerFixture::class.java,
+                    continuation = continuation,
+                    component = namedContract.component,
+                    serviceName = name(IntroServiceV925Fixture::class.java),
+                    runningName = name(RunningComponentV9Fixture::class.java)
+                )
+            )
+            assertEquals("b", plan.bindMethod.name)
+            val service = IntroServiceV925Fixture(listOf(RunningComponentV9Fixture(existingItem, 2, null)))
+            val running = plan.createRunning(headerProxy) as RunningComponentV9Fixture
+            assertSame(headerProxy, running.component)
+            assertEquals(2, running.spanSize)
+            assertNull(running.stateDriver)
+            plan.insertAt(service, 0, running)
+            assertEquals(2, service.liveAdapterView.size)
+            assertSame(headerProxy, service.liveAdapterView[0])
+            assertSame(existingItem, service.liveAdapterView[1])
+
+            // 模拟异步到达的相关推荐插入到末尾：adapter 活视图立即看到全部推荐
+            service.f(service.backing.size, listOf(RunningComponentV9Fixture(relateItem, 1, null)))
+            assertEquals(3, service.liveAdapterView.size)
+            assertSame(relateItem, service.liveAdapterView[2])
+        }
+
+        // 8.90.2: (UnitedRecyclerView, Continuation) + insert(List, int) + 3-arg RunningUIComponent
+        run {
+            val plan = checkNotNull(
+                InsightIntroServicePlan.resolve(
+                    loader = loader,
+                    recycler = FakeRecyclerFixture::class.java,
+                    continuation = continuation,
+                    component = namedContract.component,
+                    serviceName = name(IntroServiceV890Fixture::class.java),
+                    runningName = name(RunningComponentV9Fixture::class.java)
+                )
+            )
+            assertEquals("q", plan.bindMethod.name)
+            val service = IntroServiceV890Fixture()
+            plan.insertAt(service, 0, plan.createRunning(headerProxy))
+            assertEquals(1, service.backing.size)
+            assertSame(headerProxy, service.backing[0].component)
+            assertEquals(2, service.backing[0].spanSize)
+        }
+
+        // 8.84.0: (UnitedRecyclerView) + insert(List, int) + 2-arg RunningUIComponent + obfuscated UIComponent
+        run {
+            val legacyContract = checkNotNull(
+                InsightComponentContract.verify(ObfuscatedComponentFixture::class.java, continuation)
+            )
+            val legacyHeader = InsightHeaderComponent(
+                legacyContract.component, legacyContract.entry, Unit,
+                root = { error("No Android view needed") }, bindName = legacyContract.bind.name, bind = {}
+            ).value as ObfuscatedComponentFixture
+            val plan = checkNotNull(
+                InsightIntroServicePlan.resolve(
+                    loader = loader,
+                    recycler = FakeRecyclerFixture::class.java,
+                    continuation = continuation,
+                    component = legacyContract.component,
+                    serviceName = name(IntroServiceV884Fixture::class.java),
+                    runningName = name(RunningComponentV884Fixture::class.java)
+                )
+            )
+            assertEquals("k", plan.bindMethod.name)
+            val service = IntroServiceV884Fixture()
+            plan.insertAt(service, 0, plan.createRunning(legacyHeader))
+            assertEquals(1, service.backing.size)
+            assertSame(legacyHeader, service.backing[0].component)
+            assertNull(service.backing[0].stateDriver)
+        }
+
+        // 歧义 insert 方法拒绝安装原生路径，回退到 adapter 活视图
+        assertNull(
+            InsightIntroServicePlan.resolve(
+                loader = loader,
+                recycler = FakeRecyclerFixture::class.java,
+                continuation = continuation,
+                component = namedContract.component,
+                serviceName = name(AmbiguousIntroServiceFixture::class.java),
+                runningName = name(RunningComponentV9Fixture::class.java)
+            )
+        )
     }
 }
