@@ -1000,13 +1000,11 @@ class ReplyTopologyComposeActionBarTest {
 
         val recorder = PlayerPortTestRegistrar()
         val evidence = mutableListOf<FeatureRuntimeStage>()
-        val activity = FakeActivity()
-        val anchor = FakeView().apply { fakeContext = activity }
+        val anchor = stubAnchor()
+        val seed = ReplyTopologySeed(ReplyTopologyThreadKey(1L, 1L, 92401L), 3, emptyList())
         val actionBar = ReplyTopologyComposeActionBar(
-            findSeed = { id ->
-                if (id == 92401L) ReplyTopologySeed(oid = 1L, type = 1L, rootRpid = 92401L, replyCount = 3) else null
-            },
-            viewContext = { activity }
+            findSeed = { id -> if (id == 92401L) seed else null },
+            viewContext = { view -> requireNotNull((view as FakeView).fakeContext) }
         ) { _, _ -> }
         val result = actionBar.install(env(loader924, testRegistrar(recorder), evidence))
         assertEquals(FeatureInstallResult.Installed(6, complete = true), result)
