@@ -181,6 +181,7 @@ internal class HostVideoCardStyle(
             stop()
             surfaces?.close()
             surfaces = null
+            view.removeOnAttachStateChangeListener(this)
             if (view is ViewGroup && listWatchers[view]?.get() === this) {
                 listWatchers.remove(view)
             }
