@@ -228,6 +228,25 @@ class HostUiRuntimeAndPowerPolicyTest {
             assertTrue(breaker.tryRecover(visible = true, hasWindowFocus = true, criticalPressure = false, thermalPressure = 0f, nowMs = 3_000L))
             assertEquals(HostUiSurfaceRuntime.DegradeTier.NONE, breaker.currentTier)
             assertEquals(prismRequested, breaker.resolveAppearance(prismRequested))
+
+            // Staged recovery SOFTWARE -> FROSTED must wait another full cooldown before promoting to NONE
+            val staged = HostUiSurfaceRuntime.SurfaceDegradeCircuitBreaker(
+                slowFrameThresholdMs = 32L,
+                slowFrameTripCount = 3,
+                gpuFailureTripCount = 2,
+                recoveryHealthyFrames = 6,
+                recoveryCooldownMs = 1_000L
+            )
+            repeat(3) { idx -> staged.recordFrameDuration(35L, 200L + idx * 16L, prismRequested) }
+            staged.recordGpuFailure(300L, prismRequested)
+            assertEquals(HostUiSurfaceRuntime.DegradeTier.SOFTWARE, staged.recordGpuFailure(320L, prismRequested))
+            assertTrue(staged.tryRecover(visible = true, hasWindowFocus = true, nowMs = 1_400L))
+            assertEquals(HostUiSurfaceRuntime.DegradeTier.FROSTED, staged.currentTier)
+            assertFalse(staged.tryRecover(visible = true, hasWindowFocus = true, nowMs = 1_416L))
+            assertFalse(staged.tryRecover(visible = true, hasWindowFocus = true, nowMs = 2_399L))
+            assertEquals(HostUiSurfaceRuntime.DegradeTier.FROSTED, staged.currentTier)
+            assertTrue(staged.tryRecover(visible = true, hasWindowFocus = true, nowMs = 2_400L))
+            assertEquals(HostUiSurfaceRuntime.DegradeTier.NONE, staged.currentTier)
         }
 
         // StageB: circuitBreakerSoftAutoSkipsRedundantFrostedAndRespondsToThermalPressure

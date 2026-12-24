@@ -182,6 +182,7 @@ internal object HostUiSurfaceRuntime {
                 consecutiveSlowFrames = 0
                 consecutiveGpuFailures = 0
                 consecutiveHealthyFrames = 0
+                lastFaultDegradeMs = if (faultTier == DegradeTier.NONE) 0L else nowMs
             }
             return currentTier != before
         }
