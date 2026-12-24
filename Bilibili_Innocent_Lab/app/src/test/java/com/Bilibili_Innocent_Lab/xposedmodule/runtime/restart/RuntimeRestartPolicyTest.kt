@@ -31,6 +31,7 @@ class RuntimeRestartPolicyTest {
         RootRestartAccessCases().verifyAllCases()
         ShizukuAvailabilityCases().verifyAllCases()
         RestartReceiptPolicyCases().verifyAllCases()
+        PrivilegedRestartCommitWindowCases().verifyAllCases()
     }
 }
 
@@ -535,5 +536,34 @@ private class RestartReceiptPolicyCases {
         runIsolated { s -> s.staleConfigurationAndPreviousInstallAreRejected() }
         runIsolated { s -> s.partialInstallAndRejectedConfigurationCannotConfirm() }
         runIsolated { s -> s.missingSessionIsUnknown() }
+    }
+}
+
+private class PrivilegedRestartCommitWindowCases {
+    fun commitWindowProtectsStoppingAndLaunchingFromBackgroundAndClose() {
+        val stateClass = PrivilegedRestartController.State::class.java
+        assertNotNull(stateClass)
+        assertTrue(PrivilegedRestartController.isCommitWindow(PrivilegedRestartController.State.STOPPING))
+        assertTrue(PrivilegedRestartController.isCommitWindow(PrivilegedRestartController.State.LAUNCHING))
+        assertFalse(PrivilegedRestartController.isCommitWindow(PrivilegedRestartController.State.SAVING))
+        assertFalse(PrivilegedRestartController.isCommitWindow(PrivilegedRestartController.State.BINDING))
+        assertFalse(PrivilegedRestartController.isCommitWindow(PrivilegedRestartController.State.VERIFYING))
+
+        assertTrue(PrivilegedRestartController.shouldCancelOnBackground(true, PrivilegedRestartController.State.SAVING))
+        assertTrue(PrivilegedRestartController.shouldCancelOnBackground(true, PrivilegedRestartController.State.BINDING))
+        assertFalse(PrivilegedRestartController.shouldCancelOnBackground(true, PrivilegedRestartController.State.STOPPING))
+        assertFalse(PrivilegedRestartController.shouldCancelOnBackground(true, PrivilegedRestartController.State.LAUNCHING))
+        assertFalse(PrivilegedRestartController.shouldCancelOnBackground(true, PrivilegedRestartController.State.VERIFYING))
+        assertFalse(PrivilegedRestartController.shouldCancelOnBackground(false, PrivilegedRestartController.State.SAVING))
+
+        assertTrue(PrivilegedRestartController.shouldDeferClose(true, PrivilegedRestartController.State.STOPPING))
+        assertTrue(PrivilegedRestartController.shouldDeferClose(true, PrivilegedRestartController.State.LAUNCHING))
+        assertFalse(PrivilegedRestartController.shouldDeferClose(true, PrivilegedRestartController.State.BINDING))
+        assertFalse(PrivilegedRestartController.shouldDeferClose(true, PrivilegedRestartController.State.VERIFYING))
+        assertFalse(PrivilegedRestartController.shouldDeferClose(false, PrivilegedRestartController.State.STOPPING))
+    }
+
+    fun verifyAllCases() {
+        commitWindowProtectsStoppingAndLaunchingFromBackgroundAndClose()
     }
 }

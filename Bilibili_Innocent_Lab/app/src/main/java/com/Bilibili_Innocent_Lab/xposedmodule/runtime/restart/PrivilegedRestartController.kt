@@ -54,6 +54,8 @@ internal class PrivilegedRestartController(
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "bil-host-restart").apply { isDaemon = true } }
     @Volatile private var closed = false
+    @Volatile private var closePending = false
+    private var uiDetached = false
     @Volatile private var operation = 0L
     @Volatile private var busy = false
     private var bound = false
@@ -270,12 +272,13 @@ internal class PrivilegedRestartController(
                 val token = attempt.getOrNull()
                 if (token == null) { finish(State.CONFIG_CHANGED); return@post }
                 uid = remote.uid
-                if (!foreground()) { finish(State.CANCELLED); return@post }
+                // 宿主强停已经完成，即使弹窗切到后台或请求关闭，也必须先拉起宿主再收尾。
                 emit(State.LAUNCHING)
                 worker.execute {
                     val launch = runCatching { if (!current(id) || !matches()) null else remote.start(token) }
                     main.post {
                         if (!current(id)) return@post
+                        if (closePending) { finalizeClose(); return@post }
                         if (launch.isFailure) { finish(State.LAUNCH_FAILED); return@post }
                         val started = launch.getOrNull()
                         if (started == null) { finish(State.CONFIG_CHANGED); return@post }
@@ -338,8 +341,15 @@ internal class PrivilegedRestartController(
         else main.postDelayed({ verify(id) }, 700)
     }
     private fun current(id: Long) = !closed && busy && id == operation
-    private fun emit(next: State) { state = next; changed(next, uid) }
+    private fun emit(next: State) {
+        state = next
+        if (!uiDetached && !closed) changed(next, uid)
+    }
     private fun finish(next: State) {
+        if (closePending) {
+            finalizeClose()
+            return
+        }
         operation++
         if (busy) { busy = false; flight.set(false) }
         unbind()
@@ -353,26 +363,51 @@ internal class PrivilegedRestartController(
         runCatching { Shizuku.unbindUserService(args, connection, true) }
     }
     fun onBackground() {
-        if (busy && state !in setOf(State.LAUNCHING, State.VERIFYING)) finish(State.CANCELLED)
+        if (shouldCancelOnBackground(busy, state)) finish(State.CANCELLED)
     }
-    override fun close() {
-        if (closed) return
-        closed = true
-        operation++
-        if (busy) { busy = false; flight.set(false) }
-        unbind()
+    private fun detachUiListeners() {
+        if (uiDetached) return
+        uiDetached = true
         probe.close()
         if (route == RestartRoute.SHIZUKU) {
             Shizuku.removeBinderReceivedListener(received)
             Shizuku.removeBinderDeadListener(died)
             Shizuku.removeRequestPermissionResultListener(permission)
         }
+    }
+    private fun finalizeClose() {
+        if (closed) return
+        closed = true
+        closePending = false
+        detachUiListeners()
+        operation++
+        if (busy) { busy = false; flight.set(false) }
+        unbind()
         main.removeCallbacksAndMessages(null)
         worker.shutdownNow()
+        if (route == RestartRoute.ROOT) RestartCapabilities.invalidate(app)
+    }
+    override fun close() {
+        if (closed) return
+        detachUiListeners()
+        if (shouldDeferClose(busy, state)) {
+            closePending = true
+            return
+        }
+        finalizeClose()
     }
     companion object {
         const val MANAGER = "moe.shizuku.privileged.api"
         private val flight = AtomicBoolean(false)
         private var nextRequestCode = 8210
+
+        internal fun isCommitWindow(state: State): Boolean =
+            state == State.STOPPING || state == State.LAUNCHING
+
+        internal fun shouldCancelOnBackground(busy: Boolean, state: State): Boolean =
+            busy && state !in setOf(State.STOPPING, State.LAUNCHING, State.VERIFYING)
+
+        internal fun shouldDeferClose(busy: Boolean, state: State): Boolean =
+            busy && isCommitWindow(state)
     }
 }

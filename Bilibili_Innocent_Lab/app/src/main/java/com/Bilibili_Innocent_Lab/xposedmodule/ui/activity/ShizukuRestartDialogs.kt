@@ -129,6 +129,8 @@ internal fun MainActivity.showPrivilegedRestartDialog(
         })
     }
     var lastState = State.STOPPED
+    var otherButton: View? = null
+    var cancelButton: View? = null
     val controller = PrivilegedRestartController(applicationContext, noRootPrefsBridge ?: prefs(), noRoot,
         foreground = { !isFinishing && !isDestroyed && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && dialog.isShowing },
         changed = { state, uid ->
@@ -178,6 +180,11 @@ internal fun MainActivity.showPrivilegedRestartDialog(
             })
             action.isEnabled = state !in setOf(State.CHECKING, State.ROOT_REQUESTING, State.PERMISSION_REQUESTED,
                 State.SAVING, State.BINDING, State.STOPPING, State.LAUNCHING, State.VERIFYING)
+            val commitWindow = PrivilegedRestartController.isCommitWindow(state)
+            otherButton?.isEnabled = !commitWindow
+            cancelButton?.isEnabled = !commitWindow
+            dialog.setCancelable(!commitWindow)
+            dialog.setCanceledOnTouchOutside(!commitWindow)
         }, route = route)
     action.setOnClickListener {
         when (lastState) {
@@ -194,6 +201,7 @@ internal fun MainActivity.showPrivilegedRestartDialog(
         isBaselineAligned = false
     }
     createRestartActionButton(R.string.restart_change_method).also { other ->
+        otherButton = other
         styleRestartActionButton(other, false)
         other.setOnClickListener {
             controller.close()
@@ -203,6 +211,7 @@ internal fun MainActivity.showPrivilegedRestartDialog(
         footer.addView(other, LinearLayout.LayoutParams(0, -1, 1f))
     }
     createRestartActionButton(R.string.dialog_cancel).also { cancel ->
+        cancelButton = cancel
         styleRestartActionButton(cancel, false)
         cancel.setOnClickListener {
             // 用户点击时立即取消；不能等退场动画结束后才撤销在途的特权请求。
