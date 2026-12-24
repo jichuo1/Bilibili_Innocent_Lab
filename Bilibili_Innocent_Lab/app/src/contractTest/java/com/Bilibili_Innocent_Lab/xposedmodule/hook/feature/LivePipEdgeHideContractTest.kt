@@ -71,5 +71,10 @@ class LivePipEdgeHideContractTest {
             controller.after("private fun applyVisualProgress(").before("private fun restoreHostChildren(").contains("isEnabled ="))
         assertTrue("必须清理 systemGestureExclusionRects",
             controller.after("private fun clearGestureExclusion(").before("private fun resolveBounds(").contains("emptyList()"))
+        val onConfig = controller.after("fun onConfigurationChanged()").before("private fun stashToEdge(")
+        assertTrue("配置变更必须先清空过期窗口边界防止旋转错位",
+            onConfig.indexOf("lastValidBounds = null") in 0 until onConfig.indexOf("applyStashedGeometry("))
+        assertTrue("配置变更必须先清空旧方向展开坐标",
+            onConfig.contains("savedExpandedX = null") && onConfig.contains("savedExpandedY = null"))
     }
 }

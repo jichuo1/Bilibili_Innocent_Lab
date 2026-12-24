@@ -90,7 +90,7 @@ internal object FrameMediaPolicy {
             return result(Reason.UNKNOWN_COLOR)
         media.codecInput?.let { input ->
             if ((input.mime != null && normalize(input.mime)?.let(VIDEO_MIME::matches) != true) ||
-                !validCodecs(input.codecs)
+                (!input.codecs.isNullOrEmpty() && !validCodecs(input.codecs))
             ) {
                 return result(Reason.UNKNOWN_COLOR)
             }

@@ -273,10 +273,51 @@ class FrameNativeRuntimeTest {
         assertTrue(propagated)
 
         FramePreparationMemory.resetFallbackForTest()
-        FramePreparationMemory.withStorage(128) { buffer ->
-            assertTrue(buffer.isDirect)
-            assertEquals(128, buffer.capacity())
+        try {
+            FramePreparationMemory.withStorage(128) { buffer ->
+                assertTrue(buffer.isDirect)
+                assertEquals(128, buffer.capacity())
+            }
+            assertTrue(FramePreparationMemory.isNativeMemoryUnavailableForTest())
+        } finally {
+            FramePreparationMemory.resetFallbackForTest()
         }
-        assertTrue(FramePreparationMemory.isNativeMemoryUnavailableForTest())
+    }
+
+    @Test
+    fun `flush barrier is monotonic across out-of-order completions and single surface ownership is exact`() {
+        val barrier = FrameCaptureBridge.FlushBarrier()
+        assertFalse(barrier.isPending())
+
+        val gen1 = barrier.beginFlush()
+        val gen2 = barrier.beginFlush()
+        assertTrue(barrier.isPending())
+
+        // 乱序完成：gen2 先完成解除屏障，后到的 gen1 绝不可把 applied 覆写回 1 导致永久冻屏
+        barrier.completeFlush(gen2)
+        assertFalse(barrier.isPending())
+        barrier.completeFlush(gen1)
+        assertFalse(barrier.isPending())
+
+        // 后续新 flush 仍正常工作
+        val gen3 = barrier.beginFlush()
+        assertTrue(barrier.isPending())
+        barrier.completeFlush(gen3)
+        assertFalse(barrier.isPending())
+
+        val ownership = FrameSurfaceOwnership<Any, Any>()
+        assertFalse(ownership.hasSingleActiveSurface())
+        val owner1 = Any()
+        val surface1 = Any()
+        ownership.bind(owner1, surface1, inMainPlayer = true)
+        assertTrue(ownership.hasSingleActiveSurface())
+        val owner2 = Any()
+        val surface2 = Any()
+        ownership.bind(owner2, surface2, inMainPlayer = true)
+        assertFalse(ownership.hasSingleActiveSurface())
+        ownership.release(owner1)
+        assertTrue(ownership.hasSingleActiveSurface())
+        ownership.release(owner2)
+        assertFalse(ownership.hasSingleActiveSurface())
     }
 }

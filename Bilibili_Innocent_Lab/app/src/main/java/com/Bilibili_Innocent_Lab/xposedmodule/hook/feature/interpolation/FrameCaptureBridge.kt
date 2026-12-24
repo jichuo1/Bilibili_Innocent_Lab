@@ -133,8 +133,8 @@ internal class FrameCaptureBridge private constructor(
     private val discontinuityCount = java.util.concurrent.atomic.AtomicLong()
     private val discontinuity: Long get() = discontinuityCount.get()
     private var epochCount = 0L
-    private val flushRequestedGen = java.util.concurrent.atomic.AtomicLong(0L)
-    @Volatile private var flushAppliedGen = 0L
+    private val flushLock = Any()
+    private val flushBarrier = FlushBarrier()
     @Volatile private var lastArrivalNs = Long.MIN_VALUE
     @Volatile private var lastReportNs = 0L
     @Volatile private var audioDelayUs = 0L
@@ -200,16 +200,31 @@ internal class FrameCaptureBridge private constructor(
 
     /** 宿主 MediaCodec.flush（seek）：旧帧与时钟作废，下一帧开新 epoch。 */
     override fun onFlush() {
-        val targetGen = flushRequestedGen.incrementAndGet()
-        capture.handler.post {
-            clock.reset()
-            cadence.reset()
-            discontinuityCount.incrementAndGet()
-            lastArrivalNs = Long.MIN_VALUE
-            previousPtsUs = Long.MIN_VALUE
-            nextMediaCheckNs = 0L
-            if (admitted && !native.get() && !restoring.get() && !closed.get()) beginEpoch("flush")
-            flushAppliedGen = targetGen
+        val targetGen: Long
+        val posted: Boolean
+        synchronized(flushLock) {
+            targetGen = flushBarrier.beginFlush()
+            posted = capture.handler.post {
+                try {
+                    clock.reset()
+                    cadence.reset()
+                    discontinuityCount.incrementAndGet()
+                    lastArrivalNs = Long.MIN_VALUE
+                    previousPtsUs = Long.MIN_VALUE
+                    nextMediaCheckNs = 0L
+                    if (admitted && !native.get() && !restoring.get() && !closed.get()) beginEpoch("flush")
+                } catch (t: Throwable) {
+                    returnToNative("flush:${t.javaClass.simpleName}")
+                } finally {
+                    flushBarrier.completeFlush(targetGen)
+                }
+            }
+        }
+        if (!posted) {
+            flushBarrier.completeFlush(targetGen)
+            if (!closed.get() && !native.get() && !restoring.get()) {
+                returnToNative("flush-post-failed")
+            }
         }
     }
 
@@ -348,7 +363,7 @@ internal class FrameCaptureBridge private constructor(
             return
         }
         // 暂停时没有新帧或 flush 尚待捕获线程落地：停止推进时钟，避免继续呈现 flush 前旧帧。
-        if (flushAppliedGen != flushRequestedGen.get()) return
+        if (flushBarrier.isPending()) return
         if (!admitted || lastArrivalNs == Long.MIN_VALUE || now - lastArrivalNs > STALL_NS) return
         // 时钟快照取在 vsync 时刻：时间线以首个快照为锚，槽位网格因此与显示 vsync 对齐，
         // 每个槽位恰好落在一个 vsync 上，不会因抖动两帧挤进同一 vsync、下一 vsync 却没有新帧。
@@ -443,6 +458,23 @@ internal class FrameCaptureBridge private constructor(
         else if (decoder != null && switched && rebuild) host.onRebuild(decoder)
         // 降档与重建会按新目标重新接管并另报生效；其余回原生（本回调只在交还原生时发生）如实提示原因。
         else host.onStatus(FrameStatus.Inactive(nativeStatusReason(nativeReason)))
+    }
+
+    internal class FlushBarrier {
+        private val requested = java.util.concurrent.atomic.AtomicLong(0L)
+        private val applied = java.util.concurrent.atomic.AtomicLong(0L)
+
+        fun beginFlush(): Long = requested.incrementAndGet()
+
+        fun completeFlush(targetGen: Long) {
+            while (true) {
+                val current = applied.get()
+                if (targetGen <= current) return
+                if (applied.compareAndSet(current, targetGen)) return
+            }
+        }
+
+        fun isPending(): Boolean = applied.get() < requested.get()
     }
 
     companion object {

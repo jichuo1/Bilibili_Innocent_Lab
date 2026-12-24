@@ -622,10 +622,12 @@ internal class FrameInterpolationFeatureInstaller(
                 val rate = (argOrNull(1) as? Int) ?: return@after
                 val channels = Integer.bitCount((argOrNull(2) as? Int) ?: return@after)
                 val encoding = (argOrNull(3) as? Int) ?: return@after
-                val offloaded = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q &&
+                val initialized = track.state == AudioTrack.STATE_INITIALIZED
+                val offloaded = initialized &&
+                    android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q &&
                     track.isOffloadedPlayback
                 if (!canRegisterAudioTrack(
-                        initialized = track.state == AudioTrack.STATE_INITIALIZED,
+                        initialized = initialized,
                         offloaded = offloaded,
                         usage = null,
                         streamType = streamType,
@@ -647,10 +649,12 @@ internal class FrameInterpolationFeatureInstaller(
                     val rate = (argOrNull(1) as? Int) ?: return@after
                     val channels = Integer.bitCount((argOrNull(2) as? Int) ?: return@after)
                     val encoding = (argOrNull(3) as? Int) ?: return@after
-                    val offloaded = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q &&
+                    val initialized = track.state == AudioTrack.STATE_INITIALIZED
+                    val offloaded = initialized &&
+                        android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q &&
                         track.isOffloadedPlayback
                     if (!canRegisterAudioTrack(
-                            initialized = track.state == AudioTrack.STATE_INITIALIZED,
+                            initialized = initialized,
                             offloaded = offloaded,
                             usage = null,
                             streamType = streamType,
@@ -675,12 +679,14 @@ internal class FrameInterpolationFeatureInstaller(
                     val track = instance as? AudioTrack ?: return@after
                     val attributes = argOrNull(0) as? android.media.AudioAttributes ?: return@after
                     val format = argOrNull(1) as? android.media.AudioFormat ?: return@after
-                    val offloaded = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q &&
+                    val initialized = track.state == AudioTrack.STATE_INITIALIZED
+                    val offloaded = initialized &&
+                        android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q &&
                         track.isOffloadedPlayback
                     @Suppress("DEPRECATION")
                     val streamType = track.streamType
                     if (!canRegisterAudioTrack(
-                            initialized = track.state == AudioTrack.STATE_INITIALIZED,
+                            initialized = initialized,
                             offloaded = offloaded,
                             usage = attributes.usage,
                             streamType = streamType,
@@ -698,9 +704,11 @@ internal class FrameInterpolationFeatureInstaller(
                 after {
                     if (hasThrowable) return@after
                     val track = result as? AudioTrack ?: return@after
-                    val offloaded = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q &&
+                    val initialized = track.state == AudioTrack.STATE_INITIALIZED
+                    val offloaded = initialized &&
+                        android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q &&
                         track.isOffloadedPlayback
-                    val usage = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                    val usage = if (initialized && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
                         runCatching { track.audioAttributes.usage }.getOrNull()
                     } else null
                     @Suppress("DEPRECATION")
@@ -710,7 +718,7 @@ internal class FrameInterpolationFeatureInstaller(
                     val channels = format?.channelCount ?: track.channelCount
                     val rate = format?.sampleRate ?: track.sampleRate
                     if (!canRegisterAudioTrack(
-                            initialized = track.state == AudioTrack.STATE_INITIALIZED,
+                            initialized = initialized,
                             offloaded = offloaded,
                             usage = usage,
                             streamType = streamType,

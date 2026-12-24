@@ -175,6 +175,7 @@ class FrameMediaPolicyTest {
             assertEquals(Reason.UNKNOWN_COLOR, reason(media().copy(codecInput = badInput)))
         }
         assertEquals(Reason.READY, reason(media().copy(codecInput = Signal())))
+        assertEquals(Reason.READY, reason(media().copy(codecInput = Signal(codecs = ""))))
         assertEquals(Reason.UNKNOWN_AUDIO_PATH, reason(media().copy(audio = media().audio.copy(mime = "a".repeat(257)))))
     }
 

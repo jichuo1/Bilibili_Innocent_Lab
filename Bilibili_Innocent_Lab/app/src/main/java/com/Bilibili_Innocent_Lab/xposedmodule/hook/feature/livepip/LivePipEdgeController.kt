@@ -353,6 +353,10 @@ internal class LivePipEdgeController private constructor(
     /** 横竖屏旋转或折叠屏尺寸变更后刷新安全区并重锚贴边拉手。 */
     fun onConfigurationChanged() {
         val root = rootRef.get() ?: return
+        // 清空旧方向的缓存窗口边界与展开坐标，防止旋转过渡帧按旧宽高/safeTop 错位计算。
+        lastValidBounds = null
+        savedExpandedX = null
+        savedExpandedY = null
         refreshMetrics(root)
         handleViewRef?.get()?.refreshThemeColors()
         if (state == State.EXPANDED) {
@@ -370,6 +374,13 @@ internal class LivePipEdgeController private constructor(
         if (!applyStashedGeometry(recomputeYFromFraction = true)) {
             if (stashedSide != null) {
                 state = State.STASHED
+                root.post {
+                    HostThreadGuard.run("live_pip.config_stash") {
+                        if (state == State.STASHED && rootRef.get() === root && root.isAttachedToWindow) {
+                            applyStashedGeometry(recomputeYFromFraction = true)
+                        }
+                    }
+                }
             } else {
                 restoreExpandedImmediate(root, root.layoutParams as? WindowManager.LayoutParams)
             }
@@ -441,6 +452,15 @@ internal class LivePipEdgeController private constructor(
             }
             if (fallbackX != null) lp.x = fallbackX
             restoreExpandedImmediate(root, lp)
+            if (fallbackX == null) {
+                root.post {
+                    HostThreadGuard.run("live_pip.expand_clamp") {
+                        if (state == State.EXPANDED && rootRef.get() === root && root.isAttachedToWindow) {
+                            ensureVisibleOnAttach()
+                        }
+                    }
+                }
+            }
             return
         }
         val targetX = LivePipEdgeHidePolicy.expandedX(side, width, bounds, edgeMarginPx)
@@ -498,6 +518,8 @@ internal class LivePipEdgeController private constructor(
         } else {
             LivePipEdgeHidePolicy.clampY(lp.y, height, bounds, verticalMarginPx)
         }
+        savedExpandedX = LivePipEdgeHidePolicy.expandedX(side, width, bounds, edgeMarginPx)
+        savedExpandedY = LivePipEdgeHidePolicy.clampY(lp.y, height, bounds, verticalMarginPx)
         savedYFraction = LivePipEdgeHidePolicy.yFraction(lp.y, height, bounds, verticalMarginPx)
         safeUpdateLayout(root, lp)
 
@@ -957,6 +979,9 @@ internal class LivePipEdgeController private constructor(
         }
         state = State.EXPANDED
         stashedSide = null
+        savedExpandedX = null
+        savedExpandedY = null
+        lastValidBounds = null
         handleViewRef = null
         suppressHostGestureUntilNextDown = false
     }

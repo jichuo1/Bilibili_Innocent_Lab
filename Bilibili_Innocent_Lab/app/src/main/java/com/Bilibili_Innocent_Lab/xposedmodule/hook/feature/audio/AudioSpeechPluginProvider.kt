@@ -295,28 +295,25 @@ internal class BilpAudioOrtPluginProvider(
 
     override fun currentModel(): AudioSpeechModel? = readyModel
 
+    private fun setState(
+        next: AudioOrtProviderState,
+        lockRestart: Boolean = false
+    ): AudioOrtProviderState = synchronized(stateLock) {
+        if (lockRestart) restartLocked = true
+        currentState = next
+        next
+    }
+
     override fun prepare(
         hostCodeCache: File,
         runtimeAbi: String?,
         log: (String, String) -> Unit
     ): AudioOrtProviderState {
-        if (!enabled) {
-            currentState = AudioOrtProviderState.DISABLED
-            return currentState
-        }
-        if (restartLocked) {
-            currentState = AudioOrtProviderState.RESTART_REQUIRED
-            return currentState
-        }
+        if (!enabled) return setState(AudioOrtProviderState.DISABLED)
+        if (restartLocked) return setState(AudioOrtProviderState.RESTART_REQUIRED)
         synchronized(prepareLock) {
-            if (!enabled) {
-                currentState = AudioOrtProviderState.DISABLED
-                return currentState
-            }
-            if (restartLocked) {
-                currentState = AudioOrtProviderState.RESTART_REQUIRED
-                return currentState
-            }
+            if (!enabled) return setState(AudioOrtProviderState.DISABLED)
+            if (restartLocked) return setState(AudioOrtProviderState.RESTART_REQUIRED)
             synchronized(stateLock) {
                 if (readyModel != null && currentState == AudioOrtProviderState.READY) {
                     return AudioOrtProviderState.READY
@@ -325,12 +322,12 @@ internal class BilpAudioOrtPluginProvider(
 
             val validation = AudioOrtAtomicValidator.validateBundle(bundle, runtimeAbi, enforcePinnedSpec)
             if (!validation.valid) {
-                currentState = validation.state
-                log("audio_ort_plugin.validate", "state=${validation.state} detail=${validation.detail}")
-                return currentState
+                val next = setState(validation.state)
+                log("audio_ort_plugin.validate", "state=$next detail=${validation.detail}")
+                return next
             }
 
-            currentState = AudioOrtProviderState.PREPARING
+            setState(AudioOrtProviderState.PREPARING)
             val eligibleGroup = SharedPluginRuntimeRegistry.computeEligibleGroupForCapability(
                 storeRoot = sharedNativeRoot,
                 packageFile = packageFile,
@@ -347,31 +344,26 @@ internal class BilpAudioOrtPluginProvider(
                 sharedRuntimeGroupKey = eligibleGroup?.groupKey
             )
             if (materialized.status != MaterializeStatus.READY) {
-                currentState = when (materialized.status) {
-                    MaterializeStatus.ABI_UNSUPPORTED -> AudioOrtProviderState.ABI_UNSUPPORTED
-                    MaterializeStatus.HASH_MISMATCH -> AudioOrtProviderState.HASH_MISMATCH
-                    MaterializeStatus.RESTART_REQUIRED -> {
-                        restartLocked = true
-                        AudioOrtProviderState.RESTART_REQUIRED
-                    }
-                    else -> AudioOrtProviderState.FAILED
+                val next = when (materialized.status) {
+                    MaterializeStatus.ABI_UNSUPPORTED -> setState(AudioOrtProviderState.ABI_UNSUPPORTED)
+                    MaterializeStatus.HASH_MISMATCH -> setState(AudioOrtProviderState.HASH_MISMATCH)
+                    MaterializeStatus.RESTART_REQUIRED -> setState(AudioOrtProviderState.RESTART_REQUIRED, lockRestart = true)
+                    else -> setState(AudioOrtProviderState.FAILED)
                 }
                 log("audio_ort_plugin.materialize", "status=${materialized.status} detail=${materialized.detail}")
-                return currentState
+                return next
             }
 
             val modelFile = materialized.assetFiles.entries
                 .firstOrNull { it.key.endsWith(AudioOrtAtomicValidator.MODEL_NAME) }
                 ?.value
             if (modelFile == null || !modelFile.isFile) {
-                currentState = AudioOrtProviderState.HASH_MISMATCH
-                return currentState
+                return setState(AudioOrtProviderState.HASH_MISMATCH)
             }
 
             val modelBytes = runCatching { Files.readAllBytes(modelFile.toPath()) }.getOrNull()
             if (modelBytes == null || modelBytes.isEmpty()) {
-                currentState = AudioOrtProviderState.HASH_MISMATCH
-                return currentState
+                return setState(AudioOrtProviderState.HASH_MISMATCH)
             }
             val (directBuffer, _) = AudioMemoryAllocator.allocate(
                 bytes = modelBytes.size,
@@ -426,24 +418,24 @@ internal class BilpAudioOrtPluginProvider(
                     "abi=$runtimeAbi extracted=${materialized.extractedEntryCount} reused=${materialized.reusedEntryCount} " +
                         "dedup=${materialized.deduplicatedNativeCount} savedBytes=${materialized.deduplicatedNativeBytes} sharedCl=$sharedClUsed"
                 )
-                synchronized(stateLock) {
+                val next = synchronized(stateLock) {
                     currentState = AudioOrtProviderState.READY
                     readyModel = created
+                    AudioOrtProviderState.READY
                 }
-                currentState
+                next
             } catch (failure: Throwable) {
                 runCatching { loaded?.close() }
-                currentState = if (enteredNativeInit) {
-                    restartLocked = true
-                    AudioOrtProviderState.RESTART_REQUIRED
+                val failedState = if (enteredNativeInit) {
+                    setState(AudioOrtProviderState.RESTART_REQUIRED, lockRestart = true)
                 } else {
-                    AudioOrtProviderState.FAILED
+                    setState(AudioOrtProviderState.FAILED)
                 }
                 log(
                     "audio_ort_plugin.load_failed",
-                    "state=$currentState cause=${failure.javaClass.simpleName}"
+                    "state=$failedState cause=${failure.javaClass.simpleName}"
                 )
-                currentState
+                failedState
             }
         }
     }
