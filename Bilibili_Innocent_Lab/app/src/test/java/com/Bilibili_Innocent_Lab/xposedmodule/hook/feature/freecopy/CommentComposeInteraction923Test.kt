@@ -1409,6 +1409,37 @@ class CommentComposeInteraction923Test {
                 activeList, { true }, { 1400f }, driver, { true }, { true }
             )
         )
+
+        // 5. 驱动器无法启动收回动画时必须 fail-open 返回 false，避免吞掉宿主原始关闭调用。
+        val failOpenOffset = FakeRuntime.FloatStateImpl(0f)
+        val failOpenDrawer = FakeDismissState923(null, failOpenOffset, FakeRuntime.IntStateImpl(1400), FakeRuntime.ObjectStateImpl(null))
+        CommentComposeSubPageAnimBridge.prepareEnterAnimation(
+            abi, failOpenDrawer, FakeComposer(), sessionsMap, FakeDetailDismissLambda(), activeList,
+            { true }, { 1400f }, driver, { true }, { true }
+        )
+        driver.pendingMeasures.last().triggerReadyWithMeasured()
+        driver.animations.last().finish()
+        val throwingDriver = object : CommentComposeSubPageAnimBridge.DrawerMotionDriver by driver {
+            override fun animateOffset(
+                anchorView: android.view.View,
+                fromOffset: Float,
+                toOffset: Float,
+                durationMs: Long,
+                isEnter: Boolean,
+                initialVelocityPxPerSec: Float,
+                onUpdate: (Float, Float) -> Boolean,
+                onEnd: (Boolean) -> Unit
+            ): CommentComposeSubPageAnimBridge.MotionHandle = throw IllegalStateException("motion-driver-unavailable")
+        }
+        val dispatchedBefore = store.dispatched.size
+        assertFalse(
+            "animateOffset 抛异常时必须 fail-open 返回 false",
+            CommentComposeSubPageAnimBridge.interceptSectionClose(
+                abi, store, closeDetailAction, CommentComposeSubPageAnimBridge.CLOSE_KIND_DETAIL,
+                activeList, { true }, { 1400f }, throwingDriver, { true }, { true }
+            )
+        )
+        assertEquals("fail-open 时不通过反射重复提交", dispatchedBefore, store.dispatched.size)
     }
 
     @Test

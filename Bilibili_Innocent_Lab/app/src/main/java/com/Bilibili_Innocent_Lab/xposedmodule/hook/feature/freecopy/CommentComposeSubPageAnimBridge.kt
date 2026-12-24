@@ -1660,7 +1660,9 @@ internal object CommentComposeSubPageAnimBridge {
                 "invoke" -> {
                     val liveSession = sessionRef.get()
                     val commitAction = {
-                        runSafely { hostFnInvoke.invoke(originalOnDismiss) }
+                        runCatching { hostFnInvoke.invoke(originalOnDismiss) }
+                            .onFailure { HostThreadGuard.report("comment_subpage_anim.topbar_commit", it) }
+                        Unit
                     }
                     if (liveSession == null) {
                         runWithCloseBypass(commitAction)
@@ -1746,7 +1748,9 @@ internal object CommentComposeSubPageAnimBridge {
             viewInteractiveCheck = viewInteractiveCheck,
             mainThreadCheck = mainThreadCheck,
             commitClose = {
-                runSafely { dispatchMethod.invoke(sectionStore, action) }
+                runCatching { dispatchMethod.invoke(sectionStore, action) }
+                    .onFailure { HostThreadGuard.report("comment_subpage_anim.section_commit", it) }
+                Unit
             }
         )
     }
@@ -1905,12 +1909,15 @@ internal object CommentComposeSubPageAnimBridge {
                     commitOnce()
                 }
             )
-        }.onFailure {
-            commitOnce()
+        }.onFailure { error ->
+            HostThreadGuard.report("comment_subpage_anim.close_animate", error)
         }.getOrNull()
 
         if (closeHandle == null) {
-            commitOnce()
+            if (committed.compareAndSet(false, true)) {
+                markDismissedAndCleanup(session, activeList)
+                return false
+            }
             return true
         }
         if (session.phase == SessionPhase.CLOSING) {
