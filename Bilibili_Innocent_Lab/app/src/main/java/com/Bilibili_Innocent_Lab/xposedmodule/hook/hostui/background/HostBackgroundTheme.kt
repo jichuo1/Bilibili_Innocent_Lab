@@ -6,6 +6,7 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.background
 import android.content.Context
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HookEnvironment
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** 只覆盖宿主主题读取，不写主题偏好；换回其他预设后冷启动即恢复宿主原选择。 */
 internal object HostBackgroundTheme {
@@ -22,12 +23,15 @@ internal object HostBackgroundTheme {
                 ?: error("Missing host system-theme policy")
             val night = KavaMemberLookup.fieldOrNull(theme, "NIGHT_THEME_ID")?.getInt(null)
                 ?: error("Missing host night theme id")
+            // 仅在两条 Hook 全部注册成功后才原子开启覆盖，避免第二条失败后残留半套主题覆盖。
+            val activated = AtomicBoolean(false)
             environment.registrar.exact("host_background.theme", current.declaringClass, current.name, *current.parameterTypes) {
-                replaceResultOnSuccess(night)
+                after { if (!hasThrowable && activated.get()) result = night }
             }
             environment.registrar.exact("host_background.theme_follow_system", follow.declaringClass, follow.name, *follow.parameterTypes) {
-                replaceResultOnSuccess(false)
+                after { if (!hasThrowable && activated.get()) result = false }
             }
+            activated.set(true)
             environment.logInfo("host_background_night_theme", "[BIL] 夜空背景自动使用宿主深色主题，原主题偏好保留")
             2
         }.getOrElse {

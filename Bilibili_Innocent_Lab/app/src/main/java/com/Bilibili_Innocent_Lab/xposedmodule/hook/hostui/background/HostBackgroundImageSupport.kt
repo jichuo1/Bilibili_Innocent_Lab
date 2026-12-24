@@ -3,10 +3,12 @@
 
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.background
 
+import android.content.ContentResolver
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
+import android.net.Uri
 import android.os.Build
 import android.media.ExifInterface
 import androidx.annotation.DoNotInline
@@ -88,6 +90,21 @@ internal object HostImageDecoderApi28 {
     @DoNotInline
     fun decode(file: File, maxEdge: Int): Bitmap? = runCatching {
         ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, info, _ ->
+            val width = info.size.width
+            val height = info.size.height
+            val scale = minOf(1f, maxEdge.toFloat() / maxOf(width, height))
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            decoder.memorySizePolicy = ImageDecoder.MEMORY_POLICY_DEFAULT
+            decoder.setTargetSize(
+                (width * scale).toInt().coerceAtLeast(1),
+                (height * scale).toInt().coerceAtLeast(1)
+            )
+        }
+    }.getOrNull()
+
+    @DoNotInline
+    fun decode(resolver: ContentResolver, uri: Uri, maxEdge: Int): Bitmap? = runCatching {
+        ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri)) { decoder, info, _ ->
             val width = info.size.width
             val height = info.size.height
             val scale = minOf(1f, maxEdge.toFloat() / maxOf(width, height))

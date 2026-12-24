@@ -5,6 +5,7 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.background
 
 import android.graphics.Bitmap
 import android.content.Context
+import android.os.SystemClock
 import android.view.ViewGroup
 import android.view.View
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostRecyclerTypes
@@ -16,14 +17,18 @@ import java.util.WeakHashMap
 /** 挂在已识别的内容列表或页面根容器，不插入叠层、不修改 Fragment 可见性。 */
 internal class HostBackgroundController(private val config: HostBackgroundConfig, private val onError: (Throwable) -> Unit,
     private val onApplied: () -> Unit = {},
-    private val imageLoader: (Context, HostBackgroundConfig) -> Bitmap? = HostBackgroundImages::load) {
+    private val imageLoader: (Context, HostBackgroundConfig) -> Bitmap? = HostBackgroundImages::load,
+    private val uptimeMs: () -> Long = SystemClock::uptimeMillis) {
     private class Surface(val drawable: HostBackgroundDrawable, val position: HostBackgroundListPosition) {
         var contentOffset = 0L
     }
     private val surfaces = WeakHashMap<ViewGroup, Surface>()
     private val loadingFooter = HostBackgroundLoadingFooter()
     private var image: Bitmap? = null
-    private var requested = false
+    private var loadInFlight = false
+    private var loadFailedAttempts = 0
+    private var nextLoadRetryAtMs = 0L
+    private var loadErrorReported = false
     private var applied = false
     val requiresNight: Boolean get() = config.preset.isCelestial
 
@@ -89,29 +94,50 @@ internal class HostBackgroundController(private val config: HostBackgroundConfig
         // 加载更多尾项有独立的换肤背景，绘制前透出同一条连续壁纸。
         loadingFooter.apply(list)
         if (!applied) { applied = true; onApplied() }
-        if (config.preset != HostBackgroundPreset.CUSTOM || requested) return
-        requested = true
+        if (config.preset != HostBackgroundPreset.CUSTOM || image != null) return
+        val nowMs = uptimeMs()
+        if (!shouldAttemptCustomLoad(loadInFlight, loadFailedAttempts, nextLoadRetryAtMs, nowMs)) return
+        loadInFlight = true
         val app = list.context.applicationContext
-        worker.execute(HostThreadGuard.runnable("host.background.worker") {
-            // 模块线程上的逃逸异常同样杀进程；默认加载器自己兜住解码失败，但加载器可注入。
-            // 抛异常与加载不到走同一条失败通知。
-            val loaded = HostThreadGuard.call<Bitmap?>("host.background.load", null) { imageLoader(app, config) }
-            // 首个列表可能已经退出；View.post 会等待它重新 attach，甚至永远丢失加载结果。
-            // 控制器共用图片，完成通知必须独立于任何一页的窗口生命周期。
-            main.post(HostThreadGuard.runnable("host.background.apply") {
-                if (loaded == null) {
-                    onError(IllegalStateException("Custom host background unavailable; using aurora"))
-                } else {
-                    image = loaded
-                    // 每个列表持有自己的 Drawable，共享只读位图，避免 Drawable callback 串页。
-                    for ((view, old) in surfaces.toMap()) {
-                        val next = HostBackgroundDrawable(config, old.drawable.night, loaded)
-                        surfaces[view] = Surface(next, old.position)
-                        view.background = next
+        val submitted = runCatching {
+            worker.execute(HostThreadGuard.runnable("host.background.worker") {
+                // 模块线程上的逃逸异常同样杀进程；默认加载器自己兜住解码失败，但加载器可注入。
+                // 抛异常与加载不到走同一条失败通知，并按有界退避重试，避免瞬态失败永久锁死。
+                val loaded = HostThreadGuard.call<Bitmap?>("host.background.load", null) { imageLoader(app, config) }
+                // 首个列表可能已经退出；View.post 会等待它重新 attach，甚至永远丢失加载结果。
+                // 控制器共用图片，完成通知必须独立于任何一页的窗口生命周期。
+                main.post(HostThreadGuard.runnable("host.background.apply") {
+                    loadInFlight = false
+                    if (loaded == null) {
+                        loadFailedAttempts++
+                        nextLoadRetryAtMs = uptimeMs() + retryBackoffMs(loadFailedAttempts)
+                        if (!loadErrorReported) {
+                            loadErrorReported = true
+                            onError(IllegalStateException("Custom host background unavailable; using aurora"))
+                        }
+                    } else {
+                        loadFailedAttempts = 0
+                        nextLoadRetryAtMs = 0L
+                        image = loaded
+                        // 每个列表持有自己的 Drawable，共享只读位图，避免 Drawable callback 串页。
+                        for ((view, old) in surfaces.toMap()) {
+                            val next = HostBackgroundDrawable(config, old.drawable.night, loaded)
+                            surfaces[view] = Surface(next, old.position)
+                            view.background = next
+                        }
                     }
-                }
+                })
             })
-        })
+        }.isSuccess
+        if (!submitted) {
+            loadInFlight = false
+            loadFailedAttempts++
+            nextLoadRetryAtMs = nowMs + retryBackoffMs(loadFailedAttempts)
+            if (!loadErrorReported) {
+                loadErrorReported = true
+                onError(IllegalStateException("Custom host background unavailable; using aurora"))
+            }
+        }
     }
 
     private val recyclerLock = Any()
@@ -131,10 +157,22 @@ internal class HostBackgroundController(private val config: HostBackgroundConfig
 
     companion object {
         private const val MAX_RECYCLER_TYPES = 128
+        internal const val MAX_LOAD_RETRIES = 3
+        private const val BASE_RETRY_BACKOFF_MS = 2_000L
         private val controllerLock = Any()
         private val liveControllers = WeakHashMap<HostBackgroundController, Unit>()
         private val main by lazy { MainThreadDispatcher() }
         internal val worker by lazy { HostUiExecutors.newSingleThreadPool("host-background") }
+
+        internal fun shouldAttemptCustomLoad(
+            inFlight: Boolean,
+            failedAttempts: Int,
+            nextRetryAtMs: Long,
+            nowMs: Long
+        ): Boolean = !inFlight && failedAttempts < MAX_LOAD_RETRIES && (failedAttempts == 0 || nowMs >= nextRetryAtMs)
+
+        internal fun retryBackoffMs(failedAttempts: Int): Long =
+            BASE_RETRY_BACKOFF_MS shl (failedAttempts - 1).coerceIn(0, 3)
 
         fun trimAllCaches() {
             val snapshot = synchronized(controllerLock) { liveControllers.keys.toList() }

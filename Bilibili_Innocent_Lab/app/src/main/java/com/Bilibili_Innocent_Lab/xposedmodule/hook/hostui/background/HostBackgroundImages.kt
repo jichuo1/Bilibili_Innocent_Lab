@@ -93,26 +93,58 @@ internal object HostBackgroundImages {
     fun load(context: Context, config: HostBackgroundConfig): Bitmap? {
         if (!HostBackgroundConfig.validAsset(config.asset)) return null
         return runCatching {
-            val file = file(context, config.asset)
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(file.absolutePath, bounds)
-            if (!HostBackgroundSizingPolicy.isSupportedDeclaredSize(bounds.outWidth, bounds.outHeight)) {
-                return@runCatching null
-            }
-            val source = if (Build.VERSION.SDK_INT >= 28) {
-                HostImageDecoderApi28.decode(file, PREVIEW_MAX_EDGE)
+            val localFile = file(context, config.asset)
+            val source = if (localFile.isFile) {
+                decodeLocalFile(localFile)
             } else {
-                val options = BitmapFactory.Options().apply {
-                    inPreferredConfig = Bitmap.Config.ARGB_8888
-                    inSampleSize = HostBackgroundSizingPolicy.decodeSampleSize(
-                        bounds.outWidth, bounds.outHeight, PREVIEW_MAX_EDGE, PREVIEW_MAX_EDGE
-                    )
-                }
-                BitmapFactory.decodeFile(file.absolutePath, options)
-                    ?.let { HostBackgroundImageDecoder.applyExifOrientation(it, file) }
+                decodeFromProvider(context, uri(config.asset))
             } ?: return@runCatching null
             try { process(source, config) } finally { source.recycle() }
         }.getOrNull()
+    }
+
+    private fun decodeLocalFile(file: File): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        if (!HostBackgroundSizingPolicy.isSupportedDeclaredSize(bounds.outWidth, bounds.outHeight)) {
+            return null
+        }
+        return if (Build.VERSION.SDK_INT >= 28) {
+            HostImageDecoderApi28.decode(file, PREVIEW_MAX_EDGE)
+        } else {
+            val options = BitmapFactory.Options().apply {
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+                inSampleSize = HostBackgroundSizingPolicy.decodeSampleSize(
+                    bounds.outWidth, bounds.outHeight, PREVIEW_MAX_EDGE, PREVIEW_MAX_EDGE
+                )
+            }
+            BitmapFactory.decodeFile(file.absolutePath, options)
+                ?.let { HostBackgroundImageDecoder.applyExifOrientation(it, file) }
+        }
+    }
+
+    private fun decodeFromProvider(context: Context, contentUri: Uri): Bitmap? {
+        val resolver = context.contentResolver
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        resolver.openInputStream(contentUri)?.use { input ->
+            BitmapFactory.decodeStream(input, null, bounds)
+        } ?: return null
+        if (!HostBackgroundSizingPolicy.isSupportedDeclaredSize(bounds.outWidth, bounds.outHeight)) {
+            return null
+        }
+        return if (Build.VERSION.SDK_INT >= 28) {
+            HostImageDecoderApi28.decode(resolver, contentUri, PREVIEW_MAX_EDGE)
+        } else {
+            val options = BitmapFactory.Options().apply {
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+                inSampleSize = HostBackgroundSizingPolicy.decodeSampleSize(
+                    bounds.outWidth, bounds.outHeight, PREVIEW_MAX_EDGE, PREVIEW_MAX_EDGE
+                )
+            }
+            resolver.openInputStream(contentUri)?.use { input ->
+                BitmapFactory.decodeStream(input, null, options)
+            }
+        }
     }
 
     /** 有界位图上的三遍 box blur，API 27 也支持，始终在后台执行。 */

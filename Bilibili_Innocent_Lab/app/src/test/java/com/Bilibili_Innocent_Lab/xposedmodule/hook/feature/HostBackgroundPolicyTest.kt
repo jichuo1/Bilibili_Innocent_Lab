@@ -6,6 +6,7 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
 import android.view.View
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.HookPointRegistry
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.VersionAdapter.HookPoint
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.background.HostBackgroundController
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.background.HostBackgroundPagePolicy
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.background.HostBackgroundPagePolicy.Kind
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.background.HostBackgroundPreset
@@ -663,6 +664,46 @@ private class HostBackgroundThemeCases {
         } catch (caught: IllegalStateException) { assertSame(failure, caught) }
     }
 
+    fun secondHookRegistrationFailureLeavesFirstThemeHookInert() {
+        MultipleThemeUtils.savedTheme = 8
+        val recorder = PlayerPortTestRegistrar()
+        val failingRegistrar = object : HookRegistrar by recorder {
+            override fun exact(
+                id: String,
+                owner: Class<*>,
+                methodName: String,
+                vararg parameterTypes: Class<*>,
+                block: com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ModernMemberHookCreator.() -> Unit
+            ) {
+                if (id == "host_background.theme_follow_system") error("Injected second hook failure")
+                recorder.exact(id, owner, methodName, *parameterTypes, block = block)
+            }
+        }
+        val env = HookEnvironment("tv.danmaku.bili", loader, HookPointRegistry(loader), failingRegistrar,
+            logInfo = { _, _ -> }, logError = { _, _ -> }, reportStatus = { _, _ -> })
+        assertEquals(0, HostBackgroundTheme.install(env, HostBackgroundPreset.STARRY))
+        assertEquals(8, recorder.invoke("host_background.theme", args = arrayOf(null)) {
+            MultipleThemeUtils.getCurrentThemeId(null)
+        })
+    }
+
+    fun customBackgroundLoadRetryPolicyIsBoundedWithBackoff() {
+        assertTrue(HostBackgroundController.shouldAttemptCustomLoad(false, 0, 0L, 100L))
+        assertFalse(HostBackgroundController.shouldAttemptCustomLoad(true, 0, 0L, 100L))
+        val backoff1 = HostBackgroundController.retryBackoffMs(1)
+        assertTrue(backoff1 > 0L)
+        assertFalse(HostBackgroundController.shouldAttemptCustomLoad(false, 1, 100L + backoff1, 100L + backoff1 - 1L))
+        assertTrue(HostBackgroundController.shouldAttemptCustomLoad(false, 1, 100L + backoff1, 100L + backoff1))
+        assertFalse(
+            HostBackgroundController.shouldAttemptCustomLoad(
+                false,
+                HostBackgroundController.MAX_LOAD_RETRIES,
+                0L,
+                Long.MAX_VALUE
+            )
+        )
+    }
+
     fun verifyAllCases() {
         fun runIsolated(block: (HostBackgroundThemeCases) -> Unit) {
             val s = HostBackgroundThemeCases()
@@ -672,6 +713,8 @@ private class HostBackgroundThemeCases {
         runIsolated { s -> s.webProcessUsesTheSamePolicyButUnrelatedProcessesRemainUntouched() }
         runIsolated { s -> s.missingThemeApiLeavesNoHooksInstalled() }
         runIsolated { s -> s.originalThemeReadFailureIsNotSilenced() }
+        runIsolated { s -> s.secondHookRegistrationFailureLeavesFirstThemeHookInert() }
+        runIsolated { s -> s.customBackgroundLoadRetryPolicyIsBoundedWithBackoff() }
     }
 }
 
