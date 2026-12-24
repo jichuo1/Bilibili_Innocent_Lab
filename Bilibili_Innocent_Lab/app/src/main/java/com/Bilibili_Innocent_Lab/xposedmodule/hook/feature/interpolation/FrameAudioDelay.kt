@@ -18,7 +18,7 @@ internal class FrameAudioDelay(sampleRate: Int, channels: Int, bytesPerSample: I
     private var targetBytes = 0L
     private var appliedBytes = 0L
 
-    init { require(sampleRate in 8_000..384_000 && channels in 1..16 && bytesPerSample in 1..4) }
+    init { require(sampleRate in MIN_SAMPLE_RATE..MAX_SAMPLE_RATE && channels in 1..16 && bytesPerSample in 1..4) }
 
     @Synchronized fun setTargetDelayUs(delayUs: Long) {
         require(delayUs in 0L..MAX_DELAY_US)
@@ -33,7 +33,7 @@ internal class FrameAudioDelay(sampleRate: Int, channels: Int, bytesPerSample: I
         val difference = targetBytes - appliedBytes
         return when {
             difference > 0L -> {
-                val silence = difference.coerceAtMost(MAX_SILENCE_PER_WRITE.toLong()).toInt()
+                val silence = align(difference.coerceAtMost(MAX_SILENCE_PER_WRITE.toLong())).toInt()
                 appliedBytes += silence
                 Plan(silence, 0)
             }
@@ -52,6 +52,8 @@ internal class FrameAudioDelay(sampleRate: Int, channels: Int, bytesPerSample: I
     private fun align(bytes: Long): Long = bytes / frameBytes * frameBytes
 
     companion object {
+        internal const val MIN_SAMPLE_RATE = 8_000
+        internal const val MAX_SAMPLE_RATE = 384_000
         private const val MAX_DELAY_US = 350_000L
         private const val MAX_SILENCE_PER_WRITE = 1 shl 20
     }

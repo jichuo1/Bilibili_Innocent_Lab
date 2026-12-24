@@ -134,6 +134,20 @@ private class FrameAudioDelayCases {
         assertEquals(Plan(0, 0), delay.onWrite(0))
     }
 
+    fun `capped silence stays frame aligned for non-power-of-two hi-res PCM frame sizes`() {
+        // 192 kHz, 6 channels, 24-bit packed -> 18 bytes/frame; 350 ms = 1,209,600 bytes (> 1 MiB cap).
+        val delay = FrameAudioDelay(192_000, 6, 3)
+        delay.setTargetDelayUs(350_000L)
+        val first = delay.onWrite(4_096)
+        assertTrue(first.silenceBytes > 0)
+        assertEquals(0, first.silenceBytes % 18)
+        val second = delay.onWrite(4_096)
+        assertTrue(second.silenceBytes > 0)
+        assertEquals(0, second.silenceBytes % 18)
+        assertEquals(1_209_600, first.silenceBytes + second.silenceBytes)
+        assertEquals(Plan(0, 0), delay.onWrite(4_096))
+    }
+
     fun verifyAllCases() {
         fun runIsolated(block: (FrameAudioDelayCases) -> Unit) {
             val s = FrameAudioDelayCases()
@@ -143,6 +157,7 @@ private class FrameAudioDelayCases {
         runIsolated { s -> s.`lowering the target drops host bytes across writes`() }
         runIsolated { s -> s.`flush discards applied silence so it is inserted again`() }
         runIsolated { s -> s.`invalid configuration and empty writes are rejected or ignored`() }
+        runIsolated { s -> s.`capped silence stays frame aligned for non-power-of-two hi-res PCM frame sizes`() }
     }
 }
 

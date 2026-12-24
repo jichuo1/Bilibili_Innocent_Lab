@@ -449,6 +449,18 @@ class FrameMediaPolicyTest {
             assertFalse(FrameInterpolationFeatureInstaller.canRegisterAudioTrack(
                 true, false, android.media.AudioAttributes.USAGE_MEDIA, android.media.AudioManager.STREAM_MUSIC, 5, 2, 48_000
             ))
+            assertTrue(FrameInterpolationFeatureInstaller.canRegisterAudioTrack(
+                true, false, android.media.AudioAttributes.USAGE_MEDIA, android.media.AudioManager.STREAM_MUSIC, 2, 2, 8_000
+            ))
+            assertTrue(FrameInterpolationFeatureInstaller.canRegisterAudioTrack(
+                true, false, android.media.AudioAttributes.USAGE_MEDIA, android.media.AudioManager.STREAM_MUSIC, 2, 2, 384_000
+            ))
+            assertFalse(FrameInterpolationFeatureInstaller.canRegisterAudioTrack(
+                true, false, android.media.AudioAttributes.USAGE_MEDIA, android.media.AudioManager.STREAM_MUSIC, 2, 2, 7_999
+            ))
+            assertFalse(FrameInterpolationFeatureInstaller.canRegisterAudioTrack(
+                true, false, android.media.AudioAttributes.USAGE_MEDIA, android.media.AudioManager.STREAM_MUSIC, 2, 2, 384_001
+            ))
 
             // Transient empty audioTracks during track switch keeps recent PCM within grace window,
             // while never fabricating PCM when no valid track was ever observed or after grace expires.

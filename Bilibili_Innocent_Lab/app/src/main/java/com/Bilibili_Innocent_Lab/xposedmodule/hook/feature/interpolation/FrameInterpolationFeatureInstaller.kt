@@ -618,9 +618,22 @@ internal class FrameInterpolationFeatureInstaller(
             after {
                 if (hasThrowable) return@after
                 val track = instance as? AudioTrack ?: return@after
-                val encoding = (argOrNull(3) as? Int) ?: return@after
-                val channels = Integer.bitCount((argOrNull(2) as? Int) ?: return@after)
+                val streamType = (argOrNull(0) as? Int) ?: return@after
                 val rate = (argOrNull(1) as? Int) ?: return@after
+                val channels = Integer.bitCount((argOrNull(2) as? Int) ?: return@after)
+                val encoding = (argOrNull(3) as? Int) ?: return@after
+                val offloaded = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q &&
+                    track.isOffloadedPlayback
+                if (!canRegisterAudioTrack(
+                        initialized = track.state == AudioTrack.STATE_INITIALIZED,
+                        offloaded = offloaded,
+                        usage = null,
+                        streamType = streamType,
+                        encoding = encoding,
+                        channels = channels,
+                        sampleRate = rate
+                    )
+                ) return@after
                 registerAudioTrackIfAbsent(track, rate, channels, encoding)
             }
         }
@@ -630,9 +643,22 @@ internal class FrameInterpolationFeatureInstaller(
                 after {
                     if (hasThrowable) return@after
                     val track = instance as? AudioTrack ?: return@after
-                    val encoding = (argOrNull(3) as? Int) ?: return@after
-                    val channels = Integer.bitCount((argOrNull(2) as? Int) ?: return@after)
+                    val streamType = (argOrNull(0) as? Int) ?: return@after
                     val rate = (argOrNull(1) as? Int) ?: return@after
+                    val channels = Integer.bitCount((argOrNull(2) as? Int) ?: return@after)
+                    val encoding = (argOrNull(3) as? Int) ?: return@after
+                    val offloaded = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q &&
+                        track.isOffloadedPlayback
+                    if (!canRegisterAudioTrack(
+                            initialized = track.state == AudioTrack.STATE_INITIALIZED,
+                            offloaded = offloaded,
+                            usage = null,
+                            streamType = streamType,
+                            encoding = encoding,
+                            channels = channels,
+                            sampleRate = rate
+                        )
+                    ) return@after
                     registerAudioTrackIfAbsent(track, rate, channels, encoding)
                 }
             }
@@ -1093,13 +1119,16 @@ internal class FrameInterpolationFeatureInstaller(
 
     /** 首次需要补偿时按 ijk 已调用过的接口选择平移方式；都没有调用过才退回写静音。 */
     private fun chooseAudioMode() {
-        if (audioMode != AudioMode.UNDECIDED) return
-        audioMode = FrameAudioClockCompensation.choose(timestampSuccesses.get(), headCalls.get(), latencyCalls.get())
-        log("audio.mode", "$audioMode timestamp=${timestampCalls.get()} valid=${timestampSuccesses.get()} " +
-            "head=${headCalls.get()} latency=${latencyCalls.get()}")
+        if (audioModeRef.get() != AudioMode.UNDECIDED) return
+        val chosen = FrameAudioClockCompensation.choose(timestampSuccesses.get(), headCalls.get(), latencyCalls.get())
+        if (audioModeRef.compareAndSet(AudioMode.UNDECIDED, chosen)) {
+            log("audio.mode", "$chosen timestamp=${timestampCalls.get()} valid=${timestampSuccesses.get()} " +
+                "head=${headCalls.get()} latency=${latencyCalls.get()}")
+        }
     }
 
-    @Volatile private var audioMode = AudioMode.UNDECIDED
+    private val audioModeRef = java.util.concurrent.atomic.AtomicReference(AudioMode.UNDECIDED)
+    private val audioMode: AudioMode get() = audioModeRef.get()
     private val audioRates = Collections.synchronizedMap(WeakHashMap<AudioTrack, Int>())
     private val timestampCalls = java.util.concurrent.atomic.AtomicInteger()
     private val timestampSuccesses = java.util.concurrent.atomic.AtomicInteger()
@@ -1326,12 +1355,23 @@ internal class FrameInterpolationFeatureInstaller(
 
     private fun registerAudioTrackIfAbsent(track: AudioTrack, rate: Int, channels: Int, encoding: Int) {
         val bytes = pcmBytesPerSample(encoding) ?: return
-        if (channels !in 1..MAX_AUDIO_CHANNELS || rate <= 0) return
-        synchronized(audioTracks) {
-            if (!audioTracks.containsKey(track)) {
-                runCatching { FrameAudioDelay(rate, channels, bytes) }.getOrNull()?.let { audioTracks[track] = it }
+        if (channels !in 1..MAX_AUDIO_CHANNELS ||
+            rate !in FrameAudioDelay.MIN_SAMPLE_RATE..FrameAudioDelay.MAX_SAMPLE_RATE
+        ) return
+        val registered = synchronized(audioTracks) {
+            if (audioTracks.containsKey(track)) {
+                true
+            } else {
+                val created = runCatching { FrameAudioDelay(rate, channels, bytes) }.getOrNull()
+                if (created != null) {
+                    audioTracks[track] = created
+                    true
+                } else {
+                    false
+                }
             }
         }
+        if (!registered) return
         synchronized(audioRates) {
             if (!audioRates.containsKey(track)) audioRates[track] = rate
         }
@@ -1702,7 +1742,9 @@ internal class FrameInterpolationFeatureInstaller(
             }
             if (!usageAllowed) return false
             if (pcmBytesPerSample(encoding) == null) return false
-            if (channels !in 1..MAX_AUDIO_CHANNELS || sampleRate <= 0) return false
+            if (channels !in 1..MAX_AUDIO_CHANNELS ||
+                sampleRate !in FrameAudioDelay.MIN_SAMPLE_RATE..FrameAudioDelay.MAX_SAMPLE_RATE
+            ) return false
             return true
         }
 
