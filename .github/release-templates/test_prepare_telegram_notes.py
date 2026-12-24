@@ -1,4 +1,5 @@
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -217,8 +218,10 @@ class TelegramNotesTest(unittest.TestCase):
                 "面向开发者的插件开发规范、架构说明、API 与权限能力、.bilp 打包与插件组格式文档）"
             ))
             self.assertIn("插件生态", notes_text)
-            self.assertIn(official_url, notes_text)
-            self.assertIn(standard_url, notes_text)
+            self.assertIn(f" {official_url} （", notes_text)
+            self.assertIn(f" {standard_url} （", notes_text)
+            footer_section = notes_text.rsplit("插件生态", 1)[-1]
+            self.assertEqual([official_url, standard_url], re.findall(r"https?://\S+", footer_section))
             caption_text = publish_telegram.caption(
                 "v1.2.1-canary.3", current, "b" * 64,
                 "https://github.com/jichuo1/Bilibili_Innocent_Lab/actions/runs/123", notes_text,

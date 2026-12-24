@@ -27,8 +27,8 @@ _✨ 更新说明 · Stable 稳定版_
 
 ### 🧩 插件生态
 
-- **官方插件仓库**：[jichuo1/Bilibili_Innocent_Lab_Plugins](https://github.com/jichuo1/Bilibili_Innocent_Lab_Plugins)（官方签名的语音增强、视频插帧、AI 评论分类、商单跳过等 `.bilp` 扩展包及在线目录）
-- **第三方插件开发标准仓库**：[jichuo1/Bilibili_Innocent_Lab_Plugin_Standard](https://github.com/jichuo1/Bilibili_Innocent_Lab_Plugin_Standard)（面向开发者的插件开发规范、架构说明、API 与权限能力、`.bilp` 打包与插件组格式文档）
+- **官方插件仓库**：[jichuo1/Bilibili_Innocent_Lab_Plugins](https://github.com/jichuo1/Bilibili_Innocent_Lab_Plugins) （官方签名的语音增强、视频插帧、AI 评论分类、商单跳过等 `.bilp` 扩展包及在线目录）
+- **第三方插件开发标准仓库**：[jichuo1/Bilibili_Innocent_Lab_Plugin_Standard](https://github.com/jichuo1/Bilibili_Innocent_Lab_Plugin_Standard) （面向开发者的插件开发规范、架构说明、API 与权限能力、`.bilp` 打包与插件组格式文档）
 
 <div align="center">
 
