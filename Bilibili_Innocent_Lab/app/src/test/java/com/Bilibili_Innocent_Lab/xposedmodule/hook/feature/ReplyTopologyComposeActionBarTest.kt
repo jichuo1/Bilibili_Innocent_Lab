@@ -877,4 +877,59 @@ class ReplyTopologyComposeActionBarTest {
         assertEquals(FeatureInstallResult.Installed(5, complete = true), second)
         assertTrue("reply.topology.compose.actionbar.emit" in recorder.hooks)
     }
+
+    @Test
+    fun `installer preserves compose action bar retry through prepareAdaptedRetry(null)`() {
+        val loader = composeActionBarLoader(
+            includeProtoAndMoss = true,
+            include923Mapper = false,
+            includeCommentItem = false
+        )
+        val recorder = PlayerPortTestRegistrar()
+        val baseRegistrar = testRegistrar(recorder)
+        var failEmit = true
+        val flakyRegistrar = object : HookRegistrar by baseRegistrar {
+            override fun exact(
+                id: String,
+                owner: Class<*>,
+                methodName: String,
+                vararg parameterTypes: Class<*>,
+                block: ModernMemberHookCreator.() -> Unit
+            ) {
+                if (failEmit && id == "reply.topology.compose.actionbar.emit") {
+                    error("Injected emit hook failure")
+                }
+                baseRegistrar.exact(id, owner, methodName, *parameterTypes, block = block)
+            }
+        }
+        val environment = env(loader, flakyRegistrar, mutableListOf())
+        val cachedWire = VersionAdapter.HookPoint("kmp.CachedEngine", "invoke", emptyList())
+        val installer = CommentTopologyFeatureInstaller(
+            enabled = true,
+            points = null,
+            lowBindPoint = null,
+            highBindPoint = null,
+            kmpGrpcWireEngine = cachedWire
+        )
+        val first = installer.install(environment)
+        assertTrue(first is FeatureInstallResult.Installed)
+        assertFalse((first as FeatureInstallResult.Installed).complete)
+        assertFalse("reply.topology.compose.actionbar.emit" in recorder.hooks)
+        assertTrue(installer.requiresComposeAdaptationRetry)
+
+        // adapted == null (no new commentComposeMenu / kmpGrpcWireEngine) must still retain retry for partial actionBar
+        // and must NOT wipe previously cached compose/wire points
+        assertTrue(installer.prepareAdaptedRetry(null))
+        assertFalse(installer.requiresAdaptationRetry)
+        assertTrue(installer.requiresComposeAdaptationRetry)
+
+        failEmit = false
+        installer.retryAdapted(environment, FeatureInstallCoordinator(environment))
+        assertFalse(installer.requiresComposeAdaptationRetry)
+        assertTrue("reply.topology.compose.actionbar.emit" in recorder.hooks)
+        val wireField = CommentTopologyFeatureInstaller::class.java.getDeclaredField("kmpGrpcWireRef").apply {
+            isAccessible = true
+        }
+        assertSame(cachedWire, (wireField.get(installer) as java.util.concurrent.atomic.AtomicReference<*>).get())
+    }
 }

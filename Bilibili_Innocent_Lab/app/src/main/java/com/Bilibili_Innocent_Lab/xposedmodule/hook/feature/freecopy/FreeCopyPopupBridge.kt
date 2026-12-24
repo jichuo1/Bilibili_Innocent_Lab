@@ -126,8 +126,11 @@ internal object FreeCopyPopupBridge {
             true
         }.getOrElse { error ->
             val dialog = startedDialog
-            if (dialog != null && startedSessionId != 0L) {
-                FreeCopyGestureState.finishBubbleSession(dialog, startedSessionId)
+            if (dialog != null) {
+                runCatching { dialog.dismiss() }
+                if (startedSessionId != 0L) {
+                    FreeCopyGestureState.finishBubbleSession(dialog, startedSessionId)
+                }
             }
             FreeCopyRuntimeConfig.logError("free_copy_dialog_err", "[BIL] 气泡弹窗失败: $error")
             false

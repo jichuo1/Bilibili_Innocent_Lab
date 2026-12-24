@@ -247,6 +247,10 @@ class FreeCopyFeatureInstallerTest {
 
         assertEquals(
             FeatureInstallResult.Installed(1, complete = false),
+            evidence.last { it.id == FreeCopyFeatureInstaller.ID }.result
+        )
+        assertEquals(
+            FeatureInstallResult.Installed(1, complete = false),
             evidence.last { it.id == FreeCopyFeatureInstaller.CAPABILITY_TITLE }.result
         )
         assertTrue(errors.contains("free_copy_desc_reg_err"))
@@ -257,6 +261,10 @@ class FreeCopyFeatureInstallerTest {
         installer.prepareAdaptedRetry(null)
         installer.retryAdapted(env, FeatureInstallCoordinator(env))
 
+        assertEquals(
+            FeatureInstallResult.Installed(1, complete = true),
+            evidence.last { it.id == FreeCopyFeatureInstaller.ID }.result
+        )
         assertEquals(
             FeatureInstallResult.Installed(1, complete = true),
             evidence.last { it.id == FreeCopyFeatureInstaller.CAPABILITY_TITLE }.result

@@ -191,6 +191,7 @@ internal class CommentTopologyFeatureInstaller(
     @Volatile private var coordinatorRef: Lazy<ReplyTopologyCoordinator>? = null
     @Volatile private var composeMenuInstalledComplete: Boolean = false
     @Volatile private var composeActionBarInstalledComplete: Boolean = false
+    @Volatile private var composeActionBarRetryable: Boolean = false
     @Volatile private var composeSeedsInstalledComplete: Boolean = false
     @Volatile private var lastBaseComplete: Boolean = false
     @Volatile private var lastInstalledCount: Int = 0
@@ -216,18 +217,19 @@ internal class CommentTopologyFeatureInstaller(
     override fun prepareAdaptedRetry(adapted: VersionAdapter.AdaptResult?): Boolean {
         if (!isAdaptationRetryPending) return false
         updateAdaptedPoints(
-            points = adapted?.commentTopology,
-            lowBindPoint = adapted?.commentLow,
-            highBindPoint = adapted?.commentHigh,
-            composeMenuPoints = adapted?.commentComposeMenu,
-            kmpGrpcWireEngine = adapted?.kmpGrpcWireEngine
+            points = adapted?.commentTopology ?: pointsRef.get(),
+            lowBindPoint = adapted?.commentLow ?: lowBindRef.get(),
+            highBindPoint = adapted?.commentHigh ?: highBindRef.get(),
+            composeMenuPoints = adapted?.commentComposeMenu ?: composeMenuPointsRef.get(),
+            kmpGrpcWireEngine = adapted?.kmpGrpcWireEngine ?: kmpGrpcWireRef.get()
         )
         if (requiresAdaptationRetry && adapted?.commentTopology == null) {
             requiresAdaptationRetry = false
         }
         if (requiresComposeAdaptationRetry &&
             adapted?.commentComposeMenu == null &&
-            adapted?.kmpGrpcWireEngine == null
+            adapted?.kmpGrpcWireEngine == null &&
+            !composeActionBarRetryable
         ) {
             requiresComposeAdaptationRetry = false
         }
@@ -515,18 +517,31 @@ internal class CommentTopologyFeatureInstaller(
                 }
             }
             val actionBarApplicable = KavaMemberLookup.hasClass(loader, ReplyTopologyComposeActionBar.RENDERER)
-            val actionBarResult = if (composeActionBarInstalledComplete) {
-                FeatureInstallResult.Installed(lastActionBarHookCount, complete = true)
-            } else {
-                val actionBar = composeActionBar ?: ReplyTopologyComposeActionBar(
-                    findSeed = seedBridge::findSeed
-                ) { anchor, seed ->
-                    commentOwnerActivity(anchor.context)?.let { coordinator.value.open(it, seed, anchor) }
+            val actionBarResult = when {
+                !actionBarApplicable -> {
+                    composeActionBarRetryable = false
+                    FeatureInstallResult.Skipped("not-applicable")
                 }
-                actionBar.install(environment).also {
-                    if (it is FeatureInstallResult.Installed) {
-                        composeActionBar = actionBar
-                        composeActionBarInstalledComplete = it.complete
+
+                composeActionBarInstalledComplete -> {
+                    composeActionBarRetryable = false
+                    FeatureInstallResult.Installed(lastActionBarHookCount, complete = true)
+                }
+
+                else -> {
+                    val actionBar = composeActionBar ?: ReplyTopologyComposeActionBar(
+                        findSeed = seedBridge::findSeed
+                    ) { anchor, seed ->
+                        commentOwnerActivity(anchor.context)?.let { coordinator.value.open(it, seed, anchor) }
+                    }
+                    actionBar.install(environment).also {
+                        if (it is FeatureInstallResult.Installed) {
+                            composeActionBar = actionBar
+                            composeActionBarInstalledComplete = it.complete
+                            composeActionBarRetryable = !it.complete
+                        } else {
+                            composeActionBarRetryable = false
+                        }
                     }
                 }
             }
@@ -587,6 +602,7 @@ internal class CommentTopologyFeatureInstaller(
             }
         }
         val actionBarApplicable = KavaMemberLookup.hasClass(loader, ReplyTopologyComposeActionBar.RENDERER)
+        composeActionBarRetryable = false
         if (actionBarApplicable && !composeActionBarInstalledComplete) {
             val actionBar = composeActionBar ?: ReplyTopologyComposeActionBar(
                 findSeed = seedBridge::findSeed

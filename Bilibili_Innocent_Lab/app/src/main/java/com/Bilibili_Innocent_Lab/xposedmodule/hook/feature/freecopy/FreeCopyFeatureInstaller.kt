@@ -261,14 +261,16 @@ internal class FreeCopyFeatureInstaller(
         val installedCount =
             (if (commentFreeCopyHooksInstalled.get()) 1 else 0) +
                 (if (descriptionFreeCopyHooksInstalled.get()) 1 else 0)
+        val commonComplete = descriptionFreeCopyHooksComplete.get()
         val result = when {
             !FreeCopyRuntimeConfig.runtimeCommentFreeCopyEnabled &&
                 !FreeCopyRuntimeConfig.descLikeFreeCopyEnabled ->
                 FeatureInstallResult.Skipped("disabled")
             installedCount > 0 -> FeatureInstallResult.Installed(
                 hookCount = installedCount,
-                complete = (!FreeCopyRuntimeConfig.runtimeCommentFreeCopyEnabled || commentFamilies.isComplete()) &&
-                    (!FreeCopyRuntimeConfig.descLikeFreeCopyEnabled || descriptionFreeCopyHooksInstalled.get())
+                complete = commonComplete &&
+                    (!FreeCopyRuntimeConfig.runtimeCommentFreeCopyEnabled ||
+                        (commentFreeCopyBindingVerified.get() && commentFamilies.isComplete()))
             )
             else -> FeatureInstallResult.Skipped("registration-failed")
         }
@@ -585,11 +587,18 @@ internal class FreeCopyFeatureInstaller(
         var narrowed = installedSharedHookKeys.any {
             it.startsWith("free-copy:description:set-text:") && it != "free-copy:description:set-text:platform"
         }
+        var widgetFound = 0
+        var widgetRegistered = 0
         for (cn in TitleFreeCopyPolicy.WIDGET_CLASS_NAMES) {
             val hookId = "free-copy:description:set-text:$cn"
-            if (hookId in installedSharedHookKeys) continue
+            val owner = runCatching { KavaMemberLookup.classOrNull(loader, cn) }.getOrNull() ?: continue
+            widgetFound++
+            if (hookId in installedSharedHookKeys) {
+                widgetRegistered++
+                narrowed = true
+                continue
+            }
             runCatching {
-                val owner = KavaMemberLookup.classOrNull(loader, cn) ?: return@runCatching
                 descEnv.registrar.exact(
                     hookId,
                     owner,
@@ -599,13 +608,15 @@ internal class FreeCopyFeatureInstaller(
                     block = descTextHook
                 )
                 installedSharedHookKeys += hookId
+                widgetRegistered++
                 narrowed = true
-                setTextOk = true
             }.onFailure { t ->
                 descEnv.logError("free_copy_desc_reg_err", "[BIL] 简介 setText($cn) hook 注册失败: $t")
             }
         }
-        if (!narrowed && "free-copy:description:set-text:platform" !in installedSharedHookKeys) {
+        if (widgetFound > 0) {
+            setTextOk = widgetRegistered == widgetFound
+        } else if (!narrowed && "free-copy:description:set-text:platform" !in installedSharedHookKeys) {
             runCatching {
                 descEnv.registrar.exact(
                     "free-copy:description:set-text:platform",
@@ -908,6 +919,8 @@ internal class FreeCopyFeatureInstaller(
                 }
             }
             popupOk = popupExpected > 0 && popupRegistered == popupExpected
+        }.onFailure { t ->
+            descEnv.logError("free_copy_desc_reg_err", "[BIL] 自由复制 PopupWindow 方法扫描失败: $t")
         }
         runCatching {
             val dlgClass = classOf<Dialog>()
@@ -954,6 +967,8 @@ internal class FreeCopyFeatureInstaller(
                 }
             }
             dialogOk = dialogExpected > 0 && dialogRegistered == dialogExpected
+        }.onFailure { t ->
+            descEnv.logError("free_copy_desc_reg_err", "[BIL] 自由复制 Dialog.show 方法扫描失败: $t")
         }
         sharedSetTextInstalled = setTextOk
         sharedPopupInstalled = popupOk
