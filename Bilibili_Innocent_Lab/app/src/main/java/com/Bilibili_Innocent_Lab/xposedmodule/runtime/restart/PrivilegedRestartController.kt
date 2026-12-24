@@ -55,11 +55,11 @@ internal class PrivilegedRestartController(
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "bil-host-restart").apply { isDaemon = true } }
     @Volatile private var closed = false
     @Volatile private var closePending = false
-    private var uiDetached = false
+    @Volatile private var uiDetached = false
     @Volatile private var operation = 0L
     @Volatile private var busy = false
     private var bound = false
-    private var state = State.STOPPED
+    @Volatile private var state = State.STOPPED
     private var uid: Int? = null
     private var transport: HostRestartTransport? = null
     private var authorizing = false
@@ -278,9 +278,15 @@ internal class PrivilegedRestartController(
                     val launch = runCatching { if (!current(id) || !matches()) null else remote.start(token) }
                     main.post {
                         if (!current(id)) return@post
-                        if (closePending) { finalizeClose(); return@post }
-                        if (launch.isFailure) { finish(State.LAUNCH_FAILED); return@post }
                         val started = launch.getOrNull()
+                        if (closePending) {
+                            if (shouldProbeDisabledAfterDeferredLaunch(disabledRevision, launch.isSuccess, started)) {
+                                HostRuntimeProbeClient.probeAsync(app, verify = true) {}
+                            }
+                            finalizeClose()
+                            return@post
+                        }
+                        if (launch.isFailure) { finish(State.LAUNCH_FAILED); return@post }
                         if (started == null) { finish(State.CONFIG_CHANGED); return@post }
                         newPid = started
                         if (newPid <= 0) { finish(State.LAUNCH_FAILED); return@post }
@@ -371,7 +377,6 @@ internal class PrivilegedRestartController(
         probe.close()
         if (route == RestartRoute.SHIZUKU) {
             Shizuku.removeBinderReceivedListener(received)
-            Shizuku.removeBinderDeadListener(died)
             Shizuku.removeRequestPermissionResultListener(permission)
         }
     }
@@ -380,15 +385,31 @@ internal class PrivilegedRestartController(
         closed = true
         closePending = false
         detachUiListeners()
+        if (route == RestartRoute.SHIZUKU) {
+            Shizuku.removeBinderDeadListener(died)
+        }
         operation++
-        if (busy) { busy = false; flight.set(false) }
+        val wasBusy = busy
+        val wasAuthorizing = authorizing
+        authorizing = false
+        if (wasBusy) { busy = false; flight.set(false) }
         unbind()
         main.removeCallbacksAndMessages(null)
         worker.shutdownNow()
-        if (route == RestartRoute.ROOT) RestartCapabilities.invalidate(app)
+        if (shouldInvalidateRootCapabilities(route, wasBusy || wasAuthorizing)) {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                RestartCapabilities.invalidate(app)
+            } else {
+                main.post { RestartCapabilities.invalidate(app) }
+            }
+        }
     }
     override fun close() {
         if (closed) return
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            main.post { close() }
+            return
+        }
         detachUiListeners()
         if (shouldDeferClose(busy, state)) {
             closePending = true
@@ -409,5 +430,14 @@ internal class PrivilegedRestartController(
 
         internal fun shouldDeferClose(busy: Boolean, state: State): Boolean =
             busy && isCommitWindow(state)
+
+        internal fun shouldInvalidateRootCapabilities(route: RestartRoute, wasBusy: Boolean): Boolean =
+            wasBusy && route == RestartRoute.ROOT
+
+        internal fun shouldProbeDisabledAfterDeferredLaunch(
+            disabledRevision: Long?,
+            launchSucceeded: Boolean,
+            startedPid: Int?
+        ): Boolean = disabledRevision != null && launchSucceeded && (startedPid ?: 0) > 0
     }
 }

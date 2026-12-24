@@ -117,7 +117,6 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
                 if (allowTier2) runTier2Supplement(paths, splitNames, classLoader, generation, rules, graphPlans, tier1, outcomes)
                 else markDeferredTier2AsRetryable(
                     queries,
-                    { rulesByQuery.getValue(it).isNotEmpty() },
                     graphPlans::containsKey,
                     { graphPlans[it]?.any { plan -> plan.fallbackOnly } == true },
                     tier1.crossDexFallbackQueries,
@@ -1167,7 +1166,7 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
         if (!hasCandidates && currentFailure == null && currentGraphFailure == null) Reason.TOO_MANY_MATCHES else currentFailure
 
     internal fun resolveDeferredTier2Failure(
-        hasRules: Boolean, hasGraphPlans: Boolean, isCrossDex: Boolean, hasCandidates: Boolean, currentFailure: Reason?,
+        hasGraphPlans: Boolean, isCrossDex: Boolean, hasCandidates: Boolean, currentFailure: Reason?,
         hasFallbackGraphPlans: Boolean = false
     ): Reason? = when {
         currentFailure == Reason.TOO_MANY_MATCHES && hasFallbackGraphPlans -> Reason.QUERY_FAILED
@@ -1181,13 +1180,12 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
     }
 
     private fun markDeferredTier2AsRetryable(
-        queries: Set<DexAssistQuery>, hasRules: (DexAssistQuery) -> Boolean, hasGraphPlans: (DexAssistQuery) -> Boolean,
+        queries: Set<DexAssistQuery>, hasGraphPlans: (DexAssistQuery) -> Boolean,
         hasFallbackGraphPlans: (DexAssistQuery) -> Boolean,
         crossDexQueries: Set<DexAssistQuery>, outcomes: Map<DexAssistQuery, Outcome>
     ) {
         for (q in queries) outcomes.getValue(q).let { o ->
             o.failure = resolveDeferredTier2Failure(
-                hasRules(q),
                 hasGraphPlans(q),
                 q in crossDexQueries,
                 o.hasCandidates(),

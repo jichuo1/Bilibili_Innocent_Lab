@@ -561,6 +561,17 @@ private class PrivilegedRestartCommitWindowCases {
         assertFalse(PrivilegedRestartController.shouldDeferClose(true, PrivilegedRestartController.State.BINDING))
         assertFalse(PrivilegedRestartController.shouldDeferClose(true, PrivilegedRestartController.State.VERIFYING))
         assertFalse(PrivilegedRestartController.shouldDeferClose(false, PrivilegedRestartController.State.STOPPING))
+
+        assertTrue(PrivilegedRestartController.shouldInvalidateRootCapabilities(RestartRoute.ROOT, wasBusy = true))
+        assertFalse(PrivilegedRestartController.shouldInvalidateRootCapabilities(RestartRoute.ROOT, wasBusy = false))
+        assertFalse(PrivilegedRestartController.shouldInvalidateRootCapabilities(RestartRoute.SHIZUKU, wasBusy = true))
+        assertFalse(PrivilegedRestartController.shouldInvalidateRootCapabilities(RestartRoute.MANUAL, wasBusy = true))
+
+        assertTrue(PrivilegedRestartController.shouldProbeDisabledAfterDeferredLaunch(42L, launchSucceeded = true, startedPid = 1234))
+        assertFalse(PrivilegedRestartController.shouldProbeDisabledAfterDeferredLaunch(null, launchSucceeded = true, startedPid = 1234))
+        assertFalse(PrivilegedRestartController.shouldProbeDisabledAfterDeferredLaunch(42L, launchSucceeded = false, startedPid = 1234))
+        assertFalse(PrivilegedRestartController.shouldProbeDisabledAfterDeferredLaunch(42L, launchSucceeded = true, startedPid = 0))
+        assertFalse(PrivilegedRestartController.shouldProbeDisabledAfterDeferredLaunch(42L, launchSucceeded = true, startedPid = null))
     }
 
     fun verifyAllCases() {

@@ -96,6 +96,11 @@ internal object HostBackgroundImages {
             val localFile = file(context, config.asset)
             val source = if (localFile.isFile) {
                 decodeLocalFile(localFile)
+                    ?: if (context.packageName != BuildConfig.APPLICATION_ID) {
+                        decodeFromProvider(context, uri(config.asset))
+                    } else {
+                        null
+                    }
             } else {
                 decodeFromProvider(context, uri(config.asset))
             } ?: return@runCatching null

@@ -203,6 +203,14 @@ class HostStackGuardContractTest {
         val cardStyle = read("cards/HostVideoCardStyle.kt")
         assertTrue(cardStyle.contains("WeakHashMap<ViewGroup, WeakReference<ListWatcher>>()"))
         assertFalse(cardStyle.contains("WeakHashMap<ViewGroup, ListWatcher>()"))
+        val cardDetach = cardStyle
+            .after("private inner class ListWatcher(")
+            .after("override fun onViewDetachedFromWindow(")
+            .before("override fun onPreDraw(")
+        assertTrue(
+            "ListWatcher detach must remove itself from the view attach listener list",
+            cardDetach.contains("view.removeOnAttachStateChangeListener(this)")
+        )
 
         val copyBubble = read("overlays/HostCopyBubble.kt")
         assertTrue(copyBubble.contains("ModalBackdropBlur.createOrNull("))

@@ -463,35 +463,34 @@ class DexMeguvizQueriesTest {
         assertEquals(
             Reason.QUERY_FAILED,
             DexMeguvizAssistEngine.resolveDeferredTier2Failure(
-                hasRules = false, hasGraphPlans = true, isCrossDex = false, hasCandidates = false, currentFailure = null
+                hasGraphPlans = true, isCrossDex = false, hasCandidates = false, currentFailure = null
             )
         )
         assertEquals(
             Reason.QUERY_FAILED,
             DexMeguvizAssistEngine.resolveDeferredTier2Failure(
-                hasRules = true, hasGraphPlans = false, isCrossDex = true, hasCandidates = false, currentFailure = null
+                hasGraphPlans = false, isCrossDex = true, hasCandidates = false, currentFailure = null
             )
         )
         assertNull(
             DexMeguvizAssistEngine.resolveDeferredTier2Failure(
-                hasRules = true, hasGraphPlans = false, isCrossDex = false, hasCandidates = false, currentFailure = null
+                hasGraphPlans = false, isCrossDex = false, hasCandidates = false, currentFailure = null
             )
         )
         assertNull(
             DexMeguvizAssistEngine.resolveDeferredTier2Failure(
-                hasRules = false, hasGraphPlans = true, isCrossDex = false, hasCandidates = true, currentFailure = null
+                hasGraphPlans = true, isCrossDex = false, hasCandidates = true, currentFailure = null
             )
         )
         assertEquals(
             Reason.QUERY_FAILED,
             DexMeguvizAssistEngine.resolveDeferredTier2Failure(
-                hasRules = true, hasGraphPlans = true, isCrossDex = false, hasCandidates = false, currentFailure = null
+                hasGraphPlans = true, isCrossDex = false, hasCandidates = false, currentFailure = null
             )
         )
         assertEquals(
             Reason.QUERY_FAILED,
             DexMeguvizAssistEngine.resolveDeferredTier2Failure(
-                hasRules = true,
                 hasGraphPlans = true,
                 isCrossDex = false,
                 hasCandidates = false,
@@ -502,7 +501,6 @@ class DexMeguvizQueriesTest {
         assertEquals(
             Reason.TOO_MANY_MATCHES,
             DexMeguvizAssistEngine.resolveDeferredTier2Failure(
-                hasRules = true,
                 hasGraphPlans = true,
                 isCrossDex = false,
                 hasCandidates = false,

@@ -24,8 +24,9 @@ internal class HostBackgroundController(private val config: HostBackgroundConfig
     }
     private val surfaces = WeakHashMap<ViewGroup, Surface>()
     private val loadingFooter = HostBackgroundLoadingFooter()
+    private val loadStateLock = Any()
     private var image: Bitmap? = null
-    private var loadInFlight = false
+    @Volatile private var loadInFlight = false
     private var loadFailedAttempts = 0
     private var nextLoadRetryAtMs = 0L
     private var loadErrorReported = false
@@ -96,8 +97,15 @@ internal class HostBackgroundController(private val config: HostBackgroundConfig
         if (!applied) { applied = true; onApplied() }
         if (config.preset != HostBackgroundPreset.CUSTOM || image != null) return
         val nowMs = uptimeMs()
-        if (!shouldAttemptCustomLoad(loadInFlight, loadFailedAttempts, nextLoadRetryAtMs, nowMs)) return
-        loadInFlight = true
+        val canStart = synchronized(loadStateLock) {
+            if (!shouldAttemptCustomLoad(loadInFlight, loadFailedAttempts, nextLoadRetryAtMs, nowMs)) {
+                false
+            } else {
+                loadInFlight = true
+                true
+            }
+        }
+        if (!canStart) return
         val app = list.context.applicationContext
         val submitted = runCatching {
             worker.execute(HostThreadGuard.runnable("host.background.worker") {
@@ -106,18 +114,15 @@ internal class HostBackgroundController(private val config: HostBackgroundConfig
                 val loaded = HostThreadGuard.call<Bitmap?>("host.background.load", null) { imageLoader(app, config) }
                 // 首个列表可能已经退出；View.post 会等待它重新 attach，甚至永远丢失加载结果。
                 // 控制器共用图片，完成通知必须独立于任何一页的窗口生命周期。
-                main.post(HostThreadGuard.runnable("host.background.apply") {
-                    loadInFlight = false
+                val posted = main.post(HostThreadGuard.runnable("host.background.apply") {
                     if (loaded == null) {
-                        loadFailedAttempts++
-                        nextLoadRetryAtMs = uptimeMs() + retryBackoffMs(loadFailedAttempts)
-                        if (!loadErrorReported) {
-                            loadErrorReported = true
-                            onError(IllegalStateException("Custom host background unavailable; using aurora"))
-                        }
+                        recordCustomLoadFailure(uptimeMs())
                     } else {
-                        loadFailedAttempts = 0
-                        nextLoadRetryAtMs = 0L
+                        synchronized(loadStateLock) {
+                            loadInFlight = false
+                            loadFailedAttempts = 0
+                            nextLoadRetryAtMs = 0L
+                        }
                         image = loaded
                         // 每个列表持有自己的 Drawable，共享只读位图，避免 Drawable callback 串页。
                         for ((view, old) in surfaces.toMap()) {
@@ -127,16 +132,31 @@ internal class HostBackgroundController(private val config: HostBackgroundConfig
                         }
                     }
                 })
+                if (!posted) {
+                    try { loaded?.recycle() } catch (_: Throwable) {}
+                    recordCustomLoadFailure(uptimeMs())
+                }
             })
         }.isSuccess
         if (!submitted) {
+            recordCustomLoadFailure(nowMs)
+        }
+    }
+
+    private fun recordCustomLoadFailure(nowMs: Long) {
+        val shouldNotify = synchronized(loadStateLock) {
             loadInFlight = false
             loadFailedAttempts++
             nextLoadRetryAtMs = nowMs + retryBackoffMs(loadFailedAttempts)
             if (!loadErrorReported) {
                 loadErrorReported = true
-                onError(IllegalStateException("Custom host background unavailable; using aurora"))
+                true
+            } else {
+                false
             }
+        }
+        if (shouldNotify) {
+            onError(IllegalStateException("Custom host background unavailable; using aurora"))
         }
     }
 
