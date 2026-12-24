@@ -3,9 +3,11 @@
 
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.privacy
 
+import android.os.Bundle
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.HookPointRegistry
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HookEnvironment
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerPortTestRegistrar
+import com.Bilibili_Innocent_Lab.xposedmodule.testsupport.TestRenamingClassLoader
 import com.bilibili.pegasus.PegasusFragment
 import com.bilibili.pegasus.components.interest.LowActiveInterestChoosePlugin
 import com.bilibili.pegasus.components.interest.NewUserInterestChoosePlugin
@@ -253,6 +255,77 @@ class GuestOnboardingHooksTest {
         assertNull(registrar.hooks["guest.onboarding.gate"])
     }
 
+    class InlinedPegasusFragment {
+        @Suppress("UNUSED_PARAMETER")
+        fun onCreate(state: Bundle?) = Unit
+    }
+    class InlinedEnvironmentManager {
+        fun isFirstStart(): Boolean = true
+    }
+    class InlinedRequestA {
+        companion object {
+            @JvmField var a: Boolean = true
+        }
+    }
+
+    fun inlinedGate924ScopesEnvironmentManagerIsFirstStartToPegasusOnCreateOnly() {
+        var guest = true
+        val registrar = PlayerPortTestRegistrar()
+        val loader924 = TestRenamingClassLoader(
+            parent = javaClass.classLoader!!,
+            templates = mapOf(
+                "com.bilibili.pegasus.PegasusFragment" to InlinedPegasusFragment::class.java,
+                "com.bilibili.lib.biliid.api.EnvironmentManager" to InlinedEnvironmentManager::class.java,
+                "com.bilibili.pegasus.request.a" to InlinedRequestA::class.java
+            ),
+            hiddenNames = setOf(
+                "com.bilibili.pegasus.request.b",
+                "com.bilibili.pegasus.request.c",
+                "com.bilibili.pegasus.request.d",
+                "com.bilibili.pegasus.request.ApiManagerKt"
+            )
+        )
+        GuestOnboardingHooks { guest }.install(environment(registrar, loader924))
+        assertEquals("installed", statuses["guest_onboarding_gate"])
+        assertEquals("installed", statuses["guest_onboarding_data"])
+        assertEquals("installed", statuses["guest_onboarding_entry"])
+        assertNotNull(registrar.hooks["guest.onboarding.gate"])
+        assertNotNull(registrar.hooks["guest.onboarding.gate.scope"])
+
+        // Outside PegasusFragment.onCreate, EnvironmentManager.isFirstStart() is untouched even for guests.
+        assertEquals(true, registrar.invoke("guest.onboarding.gate", null, emptyArray()) { true })
+        assertNull(statuses["guest_onboarding_gate_applied"])
+
+        // Inside PegasusFragment.onCreate, guests get false while logged-in users keep true.
+        registrar.invoke("guest.onboarding.gate.scope", null, arrayOf<Any?>(null)) {
+            assertEquals(false, registrar.invoke("guest.onboarding.gate", null, emptyArray()) { true })
+            assertEquals("seen", statuses["guest_onboarding_gate_applied"])
+            guest = false
+            assertEquals(true, registrar.invoke("guest.onboarding.gate", null, emptyArray()) { true })
+            guest = true
+            null
+        }
+        // After onCreate unwinds, outside calls remain untouched.
+        assertEquals(true, registrar.invoke("guest.onboarding.gate", null, emptyArray()) { true })
+
+        // Ambiguous request.* static booleans must still fail closed even when EnvironmentManager exists.
+        statuses.clear()
+        val ambiguousRegistrar = PlayerPortTestRegistrar()
+        val ambiguousLoader = TestRenamingClassLoader(
+            parent = javaClass.classLoader!!,
+            templates = mapOf(
+                "com.bilibili.pegasus.PegasusFragment" to InlinedPegasusFragment::class.java,
+                "com.bilibili.lib.biliid.api.EnvironmentManager" to InlinedEnvironmentManager::class.java,
+                "com.bilibili.pegasus.request.a" to InlinedRequestA::class.java,
+                "com.bilibili.pegasus.request.d" to TwoStaticBooleans::class.java
+            ),
+            hiddenNames = setOf("com.bilibili.pegasus.request.ApiManagerKt")
+        )
+        GuestOnboardingHooks { true }.install(environment(ambiguousRegistrar, ambiguousLoader))
+        assertEquals("absent", statuses["guest_onboarding_gate"])
+        assertNull(ambiguousRegistrar.hooks["guest.onboarding.gate"])
+    }
+
     class NoStaticBoolean { fun instance() = true }
     class OneStaticBoolean { companion object { @JvmStatic fun only() = true } }
     class TwoStaticBooleans { companion object { @JvmStatic fun a() = true; @JvmStatic fun b() = false } }
@@ -309,5 +382,6 @@ class GuestOnboardingHooksTest {
         runIsolated { s -> s.legacyGateIsTheFirstOfExactlyFourStaticBooleans() }
         runIsolated { s -> s.legacyLayoutInstallsTheGateOnPreV2Builds() }
         runIsolated { s -> s.reportsGateAbsentAndRegistersNothingWhenTheBuildHasNoSuchPredicate() }
+        runIsolated { s -> s.inlinedGate924ScopesEnvironmentManagerIsFirstStartToPegasusOnCreateOnly() }
     }
 }

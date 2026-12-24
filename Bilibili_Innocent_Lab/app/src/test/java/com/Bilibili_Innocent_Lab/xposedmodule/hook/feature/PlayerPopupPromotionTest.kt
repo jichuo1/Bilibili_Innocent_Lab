@@ -7,6 +7,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.HookPointRegistry
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.VersionAdapter.HookPoint
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.PlayerPopupPromotionAdapter
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.PlayerPopupPromotionPoints
+import com.Bilibili_Innocent_Lab.xposedmodule.testsupport.TestRenamingClassLoader
 import com.bilibili.adcommon.data.model.Card
 import com.bilibili.adcommon.data.model.Dm
 import com.bilibili.adcommon.data.model.DmAdvert
@@ -605,6 +606,69 @@ class PlayerPopupPromotionTest {
         fun getFloatLayers(): String = "not a list"
     }
 
+    open class TemplateTheseus2SuspendLambda
+    class TemplateTheseus2ToastService
+    class TemplateTheseus2GuideLambda(@JvmField val `this$0`: TemplateTheseus2ToastService) : TemplateTheseus2SuspendLambda() {
+        fun invokeSuspend(value: Any?): Any = value ?: Unit
+    }
+    class TemplateTheseus2WrongSuperLambda(@JvmField val `this$0`: TemplateTheseus2ToastService) {
+        fun invokeSuspend(value: Any?): Any = value ?: Unit
+    }
+
+    fun `theseus2 free data guide coroutine installs independently returns Unit and accounts in coverage`() {
+        val pkg = PlayerPopupPromotionAdapter.THESEUS2_NETWORK_PACKAGE
+        val serviceName = "$pkg.NetworkShowToastService"
+        val replacements = mapOf(
+            TemplateTheseus2SuspendLambda::class.java.name.replace('.', '/') to "kotlin/coroutines/jvm/internal/SuspendLambda",
+            TemplateTheseus2ToastService::class.java.name.replace('.', '/') to serviceName.replace('.', '/')
+        )
+        val loaderWithTheseus2 = TestRenamingClassLoader(
+            parent = loader,
+            templates = mapOf(
+                serviceName to TemplateTheseus2ToastService::class.java,
+                PlayerPopupPromotionAdapter.THESEUS2_GUIDE_CONTINUATION to TemplateTheseus2GuideLambda::class.java
+            ),
+            replacements = replacements
+        )
+        assertTrue(PlayerPopupPromotionAdapter.theseus2FreeDataGuideApplicable(loaderWithTheseus2))
+        assertEquals("invokeSuspend", PlayerPopupPromotionAdapter.directTheseus2FreeDataGuide(loaderWithTheseus2)?.name)
+
+        val registrar = PlayerPortTestRegistrar()
+        val events = mutableListOf<FeatureRuntimeStage>()
+        val statuses = mutableListOf<String>()
+        val installed = PlayerPopupPromotionFeatureInstaller(true).install(
+            environment(registrar, events, statuses = statuses, hostLoader = loaderWithTheseus2)
+        )
+        assertEquals(FeatureInstallResult.Installed(9, complete = true), installed)
+        assertEquals(listOf("success"), statuses)
+        events.clear()
+        val out = registrar.invoke("player.popup.promotion.theseus2-free-data-guide") {
+            error("theseus2 free data guide must stop before TFInfo/toast")
+        }
+        assertSame(Unit, out)
+        assertEquals(listOf(FeatureRuntimeStage.OBSERVED, FeatureRuntimeStage.APPLIED), events)
+
+        // Wrong superclass fails closed and remains in the coverage denominator (8/9).
+        val brokenLoader = TestRenamingClassLoader(
+            parent = loader,
+            templates = mapOf(
+                serviceName to TemplateTheseus2ToastService::class.java,
+                PlayerPopupPromotionAdapter.THESEUS2_GUIDE_CONTINUATION to TemplateTheseus2WrongSuperLambda::class.java
+            ),
+            replacements = mapOf(
+                TemplateTheseus2ToastService::class.java.name.replace('.', '/') to serviceName.replace('.', '/')
+            )
+        )
+        assertNull(PlayerPopupPromotionAdapter.directTheseus2FreeDataGuide(brokenLoader))
+        val brokenRegistrar = PlayerPortTestRegistrar()
+        val brokenStatuses = mutableListOf<String>()
+        val partial = PlayerPopupPromotionFeatureInstaller(true).install(
+            environment(brokenRegistrar, statuses = brokenStatuses, hostLoader = brokenLoader)
+        )
+        assertEquals(FeatureInstallResult.Installed(8, complete = false), partial)
+        assertEquals(listOf("partial:8/9"), brokenStatuses)
+    }
+
     @org.junit.Test
     fun verifyAllCases() {
         fun runIsolated(block: (PlayerPopupPromotionTest) -> Unit) {
@@ -643,5 +707,6 @@ class PlayerPopupPromotionTest {
         runIsolated { s -> s.`concurrent install callers register each resolved member once`() }
         runIsolated { s -> s.`bounded no hit reads each card once and oversized lists fail open with evidence`() }
         runIsolated { s -> s.`missing or wrongly typed host members fail open`() }
+        runIsolated { s -> s.`theseus2 free data guide coroutine installs independently returns Unit and accounts in coverage`() }
     }
 }

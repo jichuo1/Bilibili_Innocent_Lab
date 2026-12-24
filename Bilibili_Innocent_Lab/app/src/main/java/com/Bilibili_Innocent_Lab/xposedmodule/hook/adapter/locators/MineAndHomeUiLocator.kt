@@ -80,13 +80,7 @@ internal object MineAndHomeUiLocator {
         val moduleInstance = staticBuilds.isEmpty()
         val builds = if (moduleInstance) {
             if (!allowModuleInstance) return@runCatching null
-            val (oneArg, twoArg) = moduleMenuBuilders(fragment, accountMine).partition { it.parameterCount == 1 }
-            val build = when {
-                oneArg.size == 1 -> oneArg.single()
-                oneArg.isEmpty() && twoArg.size == 1 -> twoArg.single()
-                else -> (oneArg + twoArg).singleOrNull { it.toHookPoint() == verifiedModuleBuild }
-            } ?: return@runCatching null
-            listOf(build)
+            listOf(resolveModuleBuildMethod(fragment, accountMine, verifiedModuleBuild) ?: return@runCatching null)
         } else staticBuilds
 
         val menuGroupClass = KavaMemberLookup.classOrNull(loader, MENU_GROUP_CLASS)
@@ -108,18 +102,43 @@ internal object MineAndHomeUiLocator {
 
     /**
      * 9.25.0 起 HomeUserCenterFragment 新增非 final 的 List 字段（如 d0），而菜单分组列表保持 final（如 j1）。
-     * 优先单字段直出，其次按泛型参数 MenuGroup 消歧，最后按唯一 final List 字段消歧；仍歧义则失败封闭。
+     * 单字段先排除显式不兼容泛型参数；多字段优先泛型精确匹配 MenuGroup（多命中时再按 final 消歧），
+     * 其次在未声明冲突泛型的唯一 final List 字段中消歧；仍歧义则失败封闭。
      */
     internal fun selectMenuGroupListField(fragment: Class<*>, menuGroupClass: Class<*>?): Field? {
         val listFields = KavaMemberLookup.declaredFields(fragment, makeAccessible = true) {
             !it.isStatic && it.type isSubclassOf classOf<List<*>>()
         }
-        if (listFields.size <= 1) return listFields.singleOrNull()
+        if (listFields.isEmpty()) return null
+        fun genericCompatible(field: Field, target: Class<*>): Boolean {
+            val arg = field.genericType.singleTypeArgRawClass()
+            return arg == null || arg == Any::class.java || arg == target
+        }
+        if (listFields.size == 1) {
+            val only = listFields.single()
+            if (menuGroupClass != null && !genericCompatible(only, menuGroupClass)) return null
+            return only
+        }
         if (menuGroupClass != null) {
-            listFields.filter { it.genericType.singleTypeArgRawClass() == menuGroupClass }
-                .singleOrNull()?.let { return it }
+            val genericMatches = listFields.filter { it.genericType.singleTypeArgRawClass() == menuGroupClass }
+            genericMatches.singleOrNull()?.let { return it }
+            if (genericMatches.isNotEmpty()) {
+                return genericMatches.filter { it.isFinal }.singleOrNull()
+            }
+            return listFields.filter { it.isFinal && genericCompatible(it, menuGroupClass) }.singleOrNull()
         }
         return listFields.filter { it.isFinal }.singleOrNull()
+    }
+
+    private fun resolveModuleBuildMethod(
+        fragment: Class<*>, accountMine: Class<*>, verifiedModuleBuild: HookPoint?
+    ): Method? {
+        val (oneArg, twoArg) = moduleMenuBuilders(fragment, accountMine).partition { it.parameterCount == 1 }
+        return when {
+            oneArg.size == 1 -> oneArg.single()
+            oneArg.isEmpty() && twoArg.size == 1 -> twoArg.single()
+            else -> (oneArg + twoArg).singleOrNull { it.toHookPoint() == verifiedModuleBuild }
+        }
     }
 
     private fun moduleMenuBuilders(fragment: Class<*>, accountMine: Class<*>): List<Method> =
@@ -161,7 +180,7 @@ internal object MineAndHomeUiLocator {
         val builds = KavaMemberLookup.declaredMethods(fragment, makeAccessible = true) {
             it.isStatic && it.returnType == Void.TYPE && it.parameterTypes.contentEquals(arrayOf(fragment, accountMine))
         }.map { it.toHookPoint() }.ifEmpty {
-            locateMineEntry(loader, allowModuleInstance = true, verifiedModuleBuild = verifiedModuleBuild)?.buildMethods.orEmpty()
+            listOfNotNull(resolveModuleBuildMethod(fragment, accountMine, verifiedModuleBuild)?.toHookPoint())
         }
         if (builds.isEmpty()) return@runCatching null
 

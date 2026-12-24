@@ -63,9 +63,10 @@ internal object AdaptResultMerger {
         }
         SyncFamilyRegistry.mergeAll(runtime, cached, draft)
         // 显式保留 pause.apiEntry 与 commentPurify 合并契约锚点
+        val mergedPauseRequests = (runtime.pause.requestMethods + cached.pause.requestMethods).distinct()
         draft.pause = PausePoints(
-            requestMethods = (runtime.pause.requestMethods + cached.pause.requestMethods).distinct(),
-            legacyCallback = runtime.pause.legacyCallback ?: cached.pause.legacyCallback,
+            requestMethods = mergedPauseRequests,
+            legacyCallback = if (mergedPauseRequests.isEmpty()) runtime.pause.legacyCallback ?: cached.pause.legacyCallback else null,
             panelShow = runtime.pause.panelShow ?: cached.pause.panelShow,
             countdown = runtime.pause.countdown ?: cached.pause.countdown,
             apiEntry = runtime.pause.apiEntry ?: cached.pause.apiEntry

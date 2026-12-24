@@ -5,10 +5,20 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
 
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.invoke
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.HookPointRegistry
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.VersionAdapter
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.AdaptPlan
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.AdaptResultDraft
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.DexAdaptContext
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.DexFeatureFlags
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.DexFeatureRefreshContext
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.DexFeatureRegistry
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.WeChatShareClasses
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.WeChatShareCompatAccess
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.WeChatShareVersionProfile
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex.DexAssistEngine
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex.DexAssistQuery
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex.DexAssistResult
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex.DexAssistSession
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ModernMemberHookCreator
 import com.Bilibili_Innocent_Lab.xposedmodule.testsupport.TestRenamingClassLoader
 import com.bilibili.socialize.share.core.BiliShareConfiguration
@@ -356,6 +366,80 @@ class WeChatShareCompatFeatureInstallerTest {
         )
     }
 
+    fun `partial weChatShare cache plans dex discovery upgrades cleanly and stops looping on miss`() {
+        // 9.23–9.25 audited version profiles stay populated.
+        assertEquals("kntr.common.share.common.handler.wx.m", WeChatShareVersionProfile.forVersion(9230300)?.modernOwner)
+        assertEquals("kntr.common.share.common.handler.wx.n", WeChatShareVersionProfile.forVersion(9240200)?.modernOwner)
+        assertEquals("kntr.common.share.common.handler.wx.n", WeChatShareVersionProfile.forVersion(9240300)?.modernOwner)
+        assertEquals("kntr.common.share.common.handler.wx.n", WeChatShareVersionProfile.forVersion(9250200)?.modernOwner)
+        assertEquals("kntr.common.share.common.handler.wx.n", WeChatShareVersionProfile.forVersion(9250300)?.modernOwner)
+
+        val baseLoader = requireNotNull(javaClass.classLoader)
+        val partialLoader = TestRenamingClassLoader(
+            parent = baseLoader,
+            hiddenNames = setOf("kntr.common.share.common.handler.wx.k")
+        )
+        val partialClasses = WeChatShareClasses(
+            legacyOwner = "kz3.a",
+            legacyInitialize = "t",
+            modernOwner = "kntr.common.share.common.handler.wx.k",
+            modernInitialize = "j",
+            usesLegacyConstructors = true
+        )
+        val partialResult = AdaptResultDraft(
+            biliVersionCode = 8890400,
+            ts = 1L,
+            weChatShare = partialClasses
+        ).build()
+        val flags = DexFeatureFlags(weChatShareEnabled = true)
+        val refreshCtx = DexFeatureRefreshContext(partialLoader, 8890400, flags)
+        val adapter = DexFeatureRegistry.adapters.single { it.featureId == "wechat_share" }
+
+        assertTrue(adapter.needsRefresh(refreshCtx, partialResult))
+
+        val plannedQueries = linkedSetOf<DexAssistQuery>()
+        val draftA = AdaptResultDraft.from(partialResult)
+        val adaptCtxA = DexAdaptContext(
+            partialLoader, 8890400, flags, AdaptPlan.full(), partialResult, draftA,
+            { it.state == VersionAdapter.AdaptState.MISSING }
+        )
+        val tokenA = adapter.plan(adaptCtxA, plannedQueries)
+        assertTrue(DexAssistQuery.WECHAT_SHARE_WRAPPER_DISCOVERY in plannedQueries)
+
+        val legacyInit = partialLoader.loadClass("kz3.a").getMethod("t")
+        val modernInit = partialLoader.loadClass("FlatWave1WeChatWrapper").getMethod("m")
+        val upgradeSession = DexAssistSession(
+            DexAssistEngine { DexAssistResult.Candidates(listOf(legacyInit, modernInit)) },
+            listOf("base.apk"), partialLoader, plannedQueries
+        )
+        val diagsA = mutableListOf<VersionAdapter.AdaptDiagnostic>()
+        adapter.execute(adaptCtxA, upgradeSession, tokenA, draftA, diagsA)
+        assertEquals("FlatWave1WeChatWrapper", draftA.weChatShare?.modernOwner)
+        assertEquals(VersionAdapter.AdaptState.FOUND, diagsA.single().state)
+        val upgraded = partialResult.copy(weChatShare = draftA.weChatShare, diagnostics = diagsA)
+        assertFalse(adapter.needsRefresh(refreshCtx, upgraded))
+
+        // When DEX returns no match, usable 1/2 cache is preserved as fallback and MISSING stops further loops.
+        val draftB = AdaptResultDraft.from(partialResult)
+        val adaptCtxB = DexAdaptContext(
+            partialLoader, 8890400, flags, AdaptPlan.full(), partialResult, draftB,
+            { it.state == VersionAdapter.AdaptState.MISSING }
+        )
+        val queriesB = linkedSetOf<DexAssistQuery>()
+        val tokenB = adapter.plan(adaptCtxB, queriesB)
+        assertTrue(DexAssistQuery.WECHAT_SHARE_WRAPPER_DISCOVERY in queriesB)
+        val missSession = DexAssistSession(
+            DexAssistEngine { DexAssistResult.Unavailable(DexAssistResult.Reason.NO_MATCH) },
+            listOf("base.apk"), partialLoader, queriesB
+        )
+        val diagsB = mutableListOf<VersionAdapter.AdaptDiagnostic>()
+        adapter.execute(adaptCtxB, missSession, tokenB, draftB, diagsB)
+        assertEquals(partialClasses, draftB.weChatShare)
+        assertEquals(VersionAdapter.AdaptState.MISSING, diagsB.single().state)
+        val afterMiss = partialResult.copy(weChatShare = draftB.weChatShare, diagnostics = diagsB)
+        assertFalse(adapter.needsRefresh(refreshCtx, afterMiss))
+    }
+
     private class Chain(private val member: Executable, private val receiver: Any?,
         private val arguments: Array<Any?>, private val original: (Array<Any?>) -> Any?) : XposedInterface.Chain {
         override fun getExecutable(): Executable = member
@@ -393,5 +477,6 @@ class WeChatShareCompatFeatureInstallerTest {
         runIsolated { s -> s.`audited profile includes the locally verified build and distinguishes nearby variants`() }
         runIsolated { s -> s.`drifted profile falls back to cached classes and retries idempotently`() }
         runIsolated { s -> s.`partial profile drift falls back to complete cache and discover rejects parameterized initialize`() }
+        runIsolated { s -> s.`partial weChatShare cache plans dex discovery upgrades cleanly and stops looping on miss`() }
     }
 }

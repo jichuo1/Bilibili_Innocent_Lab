@@ -90,8 +90,9 @@ internal class ReplyTopologyComposeActionBar(
     private val open: (View, ReplyTopologySeed) -> Unit
 ) {
     private val installedHooks = hashSetOf<String>()
-    private val capturingMoreButton = ThreadLocal.withInitial { false }
-    private val lockedMoreMethodName = AtomicReference<String?>(null)
+    private val renderCaptureFlags = ThreadLocal.withInitial { ArrayDeque<Boolean>() }
+    private val lockedMoreMethodKey = AtomicReference<String?>(null)
+    private val pendingMoreSlots = ThreadLocal.withInitial { ArrayDeque<Pair<String, Any>>() }
     private val activeMoreModels = ThreadLocal.withInitial { ArrayDeque<Any>() }
     private val injecting = ThreadLocal.withInitial { false }
 
@@ -138,13 +139,18 @@ internal class ReplyTopologyComposeActionBar(
                 *resolved.renderButton.parameterTypes
             ) {
                 before {
-                    if (lockedMoreMethodName.get() == null && argOrNull(0) === resolved.moreEnum) {
-                        capturingMoreButton.set(true)
+                    val flags = renderCaptureFlags.get()
+                    if (lockedMoreMethodKey.get() == null) {
+                        flags.addLast(argOrNull(0) === resolved.moreEnum)
+                    } else if (flags.isNotEmpty()) {
+                        // 极少数场景：外层尚未退出时已锁定，维持栈深度平衡。
+                        flags.addLast(false)
                     }
                 }
                 after {
-                    if (capturingMoreButton.get()) {
-                        capturingMoreButton.set(false)
+                    val flags = renderCaptureFlags.get()
+                    if (flags.isNotEmpty()) {
+                        flags.removeLast()
                     }
                 }
             }
@@ -164,7 +170,13 @@ internal class ReplyTopologyComposeActionBar(
                 installed++
             } else try {
                 val pushedDepth = ThreadLocal.withInitial { IntArray(1) }
-                val methodKey = "${buttonMethod.name}#${buttonMethod.parameterCount}"
+                val pushedPendingDepth = ThreadLocal.withInitial { IntArray(1) }
+                val methodKey = buildString {
+                    append(buttonMethod.name)
+                    append('(')
+                    buttonMethod.parameterTypes.joinTo(this, ",") { it.name }
+                    append(')')
+                }
                 environment.registrar.exact(
                     hookId,
                     buttonMethod.declaringClass,
@@ -172,15 +184,26 @@ internal class ReplyTopologyComposeActionBar(
                     *buttonMethod.parameterTypes
                 ) {
                     before {
-                        if (capturingMoreButton.get()) {
-                            lockedMoreMethodName.compareAndSet(null, methodKey)
+                        val locked = lockedMoreMethodKey.get()
+                        if (locked == null) {
+                            if (renderCaptureFlags.get().lastOrNull() != true) return@before
+                            val model = argOrNull(0) ?: return@before
+                            pendingMoreSlots.get().addLast(methodKey to model)
+                            pushedPendingDepth.get()[0]++
+                            return@before
                         }
-                        if (lockedMoreMethodName.get() != methodKey) return@before
+                        if (locked != methodKey) return@before
                         val model = argOrNull(0) ?: return@before
                         activeMoreModels.get().addLast(model)
                         pushedDepth.get()[0]++
                     }
                     after {
+                        val pendingDepth = pushedPendingDepth.get()
+                        if (pendingDepth[0] > 0) {
+                            pendingDepth[0]--
+                            val pending = pendingMoreSlots.get()
+                            if (pending.isNotEmpty()) pending.removeLast()
+                        }
                         val depth = pushedDepth.get()
                         if (depth[0] > 0) {
                             depth[0]--
@@ -212,11 +235,16 @@ internal class ReplyTopologyComposeActionBar(
             ) {
                 before {
                     if (injecting.get()) return@before
-                    val stack = activeMoreModels.get()
-                    if (stack.isEmpty()) return@before
-                    val model = stack.last()
-                    // MoreButton 是纯图标入口（icon != null && text == null），再次核对避免误入无关子按钮。
+                    // MoreButton 是纯图标入口（icon != null && text == null），先核对再锁定槽位，
+                    // 避免外层 Render(e#4) 或带文本子按钮错误抢占锁。
                     if (argOrNull(4) == null || argOrNull(6) != null) return@before
+                    val model = activeMoreModels.get().lastOrNull() ?: run {
+                        if (lockedMoreMethodKey.get() != null) return@before
+                        val pending = pendingMoreSlots.get().lastOrNull() ?: return@before
+                        lockedMoreMethodKey.compareAndSet(null, pending.first)
+                        if (lockedMoreMethodKey.get() != pending.first) return@before
+                        pending.second
+                    }
                     val composer = argOrNull(resolved.actionComposerIndex) ?: return@before
                     val rawColors = argOrNull(9) ?: return@before
                     val hostTextStyle = argOrNull(7)

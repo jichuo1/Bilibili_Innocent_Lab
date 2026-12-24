@@ -255,7 +255,7 @@ internal object MediaQualityAndPlayerLocator {
         )
         return PausePoints(
             requestMethods = requests,
-            // 9.15+ 已有现代协程请求载体时，ui.g 是 R8 随机分配的 Compose 点击/提示 lambda，不再作为旧版回调计入。
+            // 存在现代协程请求载体时，ui.g 是 R8 随机分配的 Compose 点击/提示 lambda，不再作为旧版回调计入。
             legacyCallback = if (requests.isEmpty()) {
                 method("kntr.app.ad.biz.videodetail.pausedpage.ui.g", "invoke") { !it.isStatic && it.parameterCount == 0 }
             } else null,

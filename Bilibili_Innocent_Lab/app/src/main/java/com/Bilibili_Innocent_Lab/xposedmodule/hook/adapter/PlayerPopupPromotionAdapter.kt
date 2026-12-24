@@ -47,8 +47,10 @@ data class PlayerPopupPromotionPoints(val freeDataGuide: HookPoint? = null, val 
 /** 安装期只做有界反射；语义 DEX 查询由 VersionAdapter 后台共享 Session 调度。 */
 internal object PlayerPopupPromotionAdapter {
     const val NETWORK_PACKAGE = "com.bilibili.ship.theseus.united.player.mediaplay.network"
+    const val THESEUS2_NETWORK_PACKAGE = "com.bilibili.ship.theseus2.united.player.mediaplay.network"
     const val MODEL_PACKAGE = "com.bilibili.adcommon.data.model"
     const val GUIDE_CONTINUATION = "$NETWORK_PACKAGE.NetworkShowToastService\$tryToShowFreeDataGuideToast\$1"
+    const val THESEUS2_GUIDE_CONTINUATION = "$THESEUS2_NETWORK_PACKAGE.NetworkShowToastService\$tryToShowFreeDataGuideToast\$1"
     const val TOAST_SERVICE = "tv.danmaku.biliplayerv2.service.IToastService"
     const val GUIDE_FLOW_MARK = "already show free data guide toast in this cold start"
     const val ADVERT_CLASS = "$MODEL_PACKAGE.DmAdvert"
@@ -73,6 +75,33 @@ internal object PlayerPopupPromotionAdapter {
         val candidates = Lookup.declaredMethods(owner, true, ::verifiedFreeDataGuide)
         return candidates.singleOrNull()
             ?: candidates.singleOrNull { it.parameterTypes[0].name == "kotlin.coroutines.jvm.internal.ContinuationImpl" }
+    }
+
+    /** Theseus2 独立承载自动免流引导协程；直接按固定协程续体与同包服务字段验真。 */
+    fun theseus2FreeDataGuideApplicable(loader: ClassLoader): Boolean =
+        Lookup.classOrNull(loader, THESEUS2_GUIDE_CONTINUATION) != null
+
+    fun directTheseus2FreeDataGuide(loader: ClassLoader): Method? {
+        val continuation = Lookup.classOrNull(loader, THESEUS2_GUIDE_CONTINUATION) ?: return null
+        val superName = continuation.superclass?.name
+        if (superName != "kotlin.coroutines.jvm.internal.SuspendLambda" &&
+            superName != "kotlin.coroutines.jvm.internal.ContinuationImpl"
+        ) {
+            return null
+        }
+        val hasServiceField = Lookup.declaredFields(continuation, true) {
+            !Modifier.isStatic(it.modifiers) &&
+                it.type.name.startsWith("$THESEUS2_NETWORK_PACKAGE.") &&
+                it.type != continuation
+        }.map { it.type }.distinct().size == 1
+        if (!hasServiceField) return null
+        return Lookup.declaredMethods(continuation, true) { method ->
+            safeInstance(method) &&
+                method.name == "invokeSuspend" &&
+                method.returnType == Any::class.java &&
+                method.parameterCount == 1 &&
+                method.parameterTypes[0] == Any::class.java
+        }.singleOrNull()
     }
 
     fun directAdvertFloat(loader: ClassLoader): Method? =
@@ -127,5 +156,6 @@ internal object PlayerPopupPromotionAdapter {
         if (live == null) cached else PlayerPopupPromotionPoints(live.freeDataGuide ?: cached?.freeDataGuide, live.advertFloat ?: cached?.advertFloat)
 
     fun point(method: Method) = method.toHookPoint()
-    private fun safeInstance(method: Method) = !Modifier.isStatic(method.modifiers) && !Modifier.isAbstract(method.modifiers) && !method.isBridge
+    private fun safeInstance(method: Method) =
+        !Modifier.isStatic(method.modifiers) && !Modifier.isAbstract(method.modifiers) && !method.isBridge && !method.isSynthetic
 }

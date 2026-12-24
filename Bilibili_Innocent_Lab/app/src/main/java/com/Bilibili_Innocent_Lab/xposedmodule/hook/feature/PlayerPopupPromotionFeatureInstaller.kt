@@ -35,6 +35,10 @@ internal class PlayerPopupPromotionFeatureInstaller(
             val point = PlayerPopupPromotionAdapter.direct(loader).freeDataGuide ?: cached?.freeDataGuide
             PlayerPopupPromotionAdapter.resolveFreeDataGuide(loader, point)
         }.getOrNull()
+        val theseus2GuideApplicable = PlayerPopupPromotionAdapter.theseus2FreeDataGuideApplicable(loader)
+        val theseus2Guide = if (theseus2GuideApplicable) {
+            runCatching { PlayerPopupPromotionAdapter.directTheseus2FreeDataGuide(loader) }.getOrNull()
+        } else null
         val freeData = PlayerFreeDataPromotionAccess.resolve(loader)
         val storyApplicable = PlayerStoryFreeDataPromotionAccess.applicable(loader)
         val story = runCatching { PlayerStoryFreeDataPromotionAccess.resolve(loader) }.getOrNull()
@@ -42,7 +46,7 @@ internal class PlayerPopupPromotionFeatureInstaller(
             KavaMemberLookup.fieldOrNull(unit, "INSTANCE")?.takeIf { Modifier.isStatic(it.modifiers) && it.type == unit }
                 ?.let { runCatching { it.get(null) }.getOrNull()?.takeIf(unit::isInstance) }
         }
-        if (guide != null && hostUnit == null && unitMissingLogged.compareAndSet(false, true))
+        if ((guide != null || theseus2Guide != null) && hostUnit == null && unitMissingLogged.compareAndSet(false, true))
             environment.logError("player_popup_promotion_missing_unit", "[BIL] 宿主 Unit 返回值缺失，已保留自动推广流程；其他防线继续安装")
         requiresAdaptationRetry = access == null || access.readers.size < PlayerPopupPromotionLocator.READERS.size || guide == null
         for (reader in configReaders) {
@@ -111,6 +115,22 @@ internal class PlayerPopupPromotionFeatureInstaller(
                 environment.logError("player_popup_promotion_free_data_guide", "[BIL] 自动免流推广入口注册失败")
             }
         }
+        if (theseus2Guide != null && hostUnit != null && attempted.add(theseus2Guide)) {
+            runCatching {
+                environment.registrar.exact("player.popup.promotion.theseus2-free-data-guide", theseus2Guide.declaringClass,
+                    theseus2Guide.name, *theseus2Guide.parameterTypes) {
+                    before {
+                        // Theseus2 独立协程入口仅负责自动免流引导弹窗；直接返回 Unit 完成协程，不影响蜂窝/已免流提示。
+                        environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.OBSERVED)
+                        result = hostUnit
+                        environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.APPLIED)
+                    }
+                }
+                registered += theseus2Guide
+            }.onFailure {
+                environment.logError("player_popup_promotion_theseus2_free_data_guide", "[BIL] Theseus2 自动免流推广入口注册失败")
+            }
+        }
         if (freeData != null && attempted.add(freeData.reader)) {
             runCatching {
                 environment.registrar.exact("player.popup.promotion.tf-toast", freeData.reader.declaringClass, freeData.reader.name) {
@@ -157,7 +177,8 @@ internal class PlayerPopupPromotionFeatureInstaller(
         val installed = registered.size
         if (installed == 0) return skipped(environment, "no-safe-hook-point")
         val expected = PlayerPopupPromotionLocator.READERS.size + 2 + PlayerFreeDataPromotionConfigAccess.OWNERS.size +
-            if (storyApplicable) 1 else 0
+            (if (storyApplicable) 1 else 0) +
+            (if (theseus2GuideApplicable) 1 else 0)
         environment.reportStatus(STATUS, if (installed == expected) "success" else "partial:$installed/$expected")
         environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.ADAPTED)
         return FeatureInstallResult.Installed(installed, complete = installed == expected)

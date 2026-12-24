@@ -65,22 +65,46 @@ class PopupAdaptersAndLocatorsTest {
         @JvmField val b: List<Any> = emptyList()
     }
 
+    private class MineFragmentIncompatibleFinalGeneric {
+        @JvmField var d0: List<Any>? = null
+        @JvmField val labels: List<String> = emptyList()
+    }
+
+    private class MineFragmentSingleIncompatibleGeneric {
+        @JvmField val labels: List<String> = emptyList()
+    }
+
+    private class MineFragmentDualGenericWithFinal {
+        @JvmField var draft: List<com.bilibili.lib.homepage.mine.MenuGroup>? = null
+        @JvmField val active: List<com.bilibili.lib.homepage.mine.MenuGroup> = emptyList()
+    }
+
+    class MineFragmentModuleOnlyNoGroups {
+        @Suppress("UNUSED_PARAMETER")
+        fun ug(account: tv.danmaku.bili.ui.main2.api.AccountMine) = Unit
+    }
+
     private fun runMineMenuGroupListAndVerifiedOwners923To925Cases() {
         val menuGroup = com.bilibili.lib.homepage.mine.MenuGroup::class.java
-        assertEquals(
-            "j1",
-            com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.locators.MineAndHomeUiLocator
-                .selectMenuGroupListField(MineFragment925Shape::class.java, menuGroup)?.name
+        val mineLocator = com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.locators.MineAndHomeUiLocator
+        assertEquals("j1", mineLocator.selectMenuGroupListField(MineFragment925Shape::class.java, menuGroup)?.name)
+        assertEquals("groups", mineLocator.selectMenuGroupListField(MineFragmentGenericShape::class.java, menuGroup)?.name)
+        assertNull(mineLocator.selectMenuGroupListField(MineFragmentAmbiguousRawLists::class.java, menuGroup))
+        assertNull(mineLocator.selectMenuGroupListField(MineFragmentIncompatibleFinalGeneric::class.java, menuGroup))
+        assertNull(mineLocator.selectMenuGroupListField(MineFragmentSingleIncompatibleGeneric::class.java, menuGroup))
+        assertEquals("active", mineLocator.selectMenuGroupListField(MineFragmentDualGenericWithFinal::class.java, menuGroup)?.name)
+
+        // locateMineAccountMinePoints must stay decoupled from locateMineEntry's group-list/click fields.
+        val moduleOnlyLoader = TestRenamingClassLoader(
+            parent = loader,
+            templates = mapOf(
+                "tv.danmaku.bili.ui.main2.mine.HomeUserCenterFragment" to MineFragmentModuleOnlyNoGroups::class.java
+            )
         )
-        assertEquals(
-            "groups",
-            com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.locators.MineAndHomeUiLocator
-                .selectMenuGroupListField(MineFragmentGenericShape::class.java, menuGroup)?.name
-        )
-        assertNull(
-            com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.locators.MineAndHomeUiLocator
-                .selectMenuGroupListField(MineFragmentAmbiguousRawLists::class.java, menuGroup)
-        )
+        assertNull(mineLocator.locateMineEntry(moduleOnlyLoader, allowModuleInstance = true))
+        val accountMinePoints = requireNotNull(mineLocator.locateMineAccountMinePoints(moduleOnlyLoader))
+        assertEquals(listOf("ug"), accountMinePoints.buildMethods.map { it.methodName })
+
         val mediaOwners = com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.locators.MediaQualityAndPlayerLocator.VERIFIED_MEDIA_OWNERS
         assertEquals("wz92" to "na32", mediaOwners[9230300])
         assertEquals("mx92" to "p632", mediaOwners[9240200])

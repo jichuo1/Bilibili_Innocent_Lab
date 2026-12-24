@@ -92,12 +92,11 @@ class ReplyTopologyComposeActionBarTest {
         fun f(
             type: FixtureActionBarButtonType,
             model: FixtureActionBarModel,
-            liked: Boolean,
-            likeCount: Long,
-            disliked: Boolean,
+            likedState: Any?,
             ctx: FixtureCardContext,
             modifier: Modifier?,
-            widthPx: Int,
+            extraState: Any?,
+            flag: Boolean,
             composer: FixtureComposer,
             changed1: Int,
             changed2: Int
@@ -1028,6 +1027,7 @@ class ReplyTopologyComposeActionBarTest {
 
         val buttonType = loader924.loadClass(ReplyTopologyComposeActionBar.BUTTON_TYPE)
         val moreEnum = buttonType.enumConstants!!.single { (it as Enum<*>).name == "MORE" }
+        val otherEnum = buttonType.enumConstants!!.first { (it as Enum<*>).name != "MORE" }
         val modelClass = loader924.loadClass("kntr.common.comment.card.model.comment.a")
         val ctx = loader924.loadClass("lgo").getDeclaredConstructor().newInstance()
         val model = modelClass.getDeclaredConstructor(
@@ -1044,8 +1044,10 @@ class ReplyTopologyComposeActionBarTest {
             stateCtor.newInstance(null, null, null)
         )
         val moreIcon = stateCtor.newInstance("more_vertical_icon", null, null)
+        val nonNullText = stateCtor.newInstance("99", null, null)
 
-        // Dispatch MORE -> 5-param slot d(model, ctx, false, composer, 0) -> locks d and emits topology button.
+        // Dispatch MORE -> outer e#4 (slot.1) -> nested OTHER -> g#5 (slot.2) must NOT steal lock;
+        // text-bearing button under MORE must NOT steal lock; real icon-only emit in d#5 (slot.0) locks d#5.
         val actionArgs = arrayOfNulls<Any?>(27).apply {
             this[0] = { }
             this[1] = Modifier
@@ -1069,15 +1071,45 @@ class ReplyTopologyComposeActionBarTest {
             this[25] = 0
             this[26] = 0
         }
+        val textButtonArgs = actionArgs.copyOf().apply { this[6] = nonNullText }
         recorder.invoke(
             "reply.topology.compose.actionbar.render",
-            args = arrayOf(moreEnum, model, false, 0L, false, ctx, Modifier, 0, composer, 0, 0)
+            args = arrayOf(moreEnum, model, null, ctx, Modifier, null, false, composer, 0, 0)
         ) {
+            // Nested RenderButton(OTHER) inside MORE must mask capture and restore MORE afterward.
             recorder.invoke(
-                "reply.topology.compose.actionbar.slot.0",
+                "reply.topology.compose.actionbar.render",
+                args = arrayOf(otherEnum, model, null, ctx, Modifier, null, false, composer, 0, 0)
+            ) {
+                recorder.invoke(
+                    "reply.topology.compose.actionbar.slot.2",
+                    args = arrayOf(model, ctx, false, composer, 0)
+                ) {
+                    recorder.invoke("reply.topology.compose.actionbar.emit", args = actionArgs) { null }
+                    null
+                }
+                null
+            }
+            // Text-bearing ActionButton inside MORE must not lock g#5.
+            recorder.invoke(
+                "reply.topology.compose.actionbar.slot.2",
                 args = arrayOf(model, ctx, false, composer, 0)
             ) {
-                recorder.invoke("reply.topology.compose.actionbar.emit", args = actionArgs) { null }
+                recorder.invoke("reply.topology.compose.actionbar.emit", args = textButtonArgs) { null }
+                null
+            }
+            // Outer Render e#4 (slot.1) calling d#5 (slot.0) -> emit must lock d#5, never e#4.
+            recorder.invoke(
+                "reply.topology.compose.actionbar.slot.1",
+                args = arrayOf(model, ctx, composer, 0)
+            ) {
+                recorder.invoke(
+                    "reply.topology.compose.actionbar.slot.0",
+                    args = arrayOf(model, ctx, false, composer, 0)
+                ) {
+                    recorder.invoke("reply.topology.compose.actionbar.emit", args = actionArgs) { null }
+                    null
+                }
                 null
             }
             null
@@ -1085,6 +1117,28 @@ class ReplyTopologyComposeActionBarTest {
         assertEquals(listOf("start:1381257040", "end"), groupEvents)
         assertEquals(1, uiHost.getDeclaredField("emitCount").getInt(null))
         assertEquals(listOf(FeatureRuntimeStage.OBSERVED), evidence)
+
+        // Direct e#4 (slot.1) must never emit after d#5 is locked, while direct d#5 recomposition does emit.
+        groupEvents.clear()
+        recorder.invoke(
+            "reply.topology.compose.actionbar.slot.1",
+            args = arrayOf(model, ctx, composer, 0)
+        ) {
+            recorder.invoke("reply.topology.compose.actionbar.emit", args = actionArgs) { null }
+            null
+        }
+        assertTrue(groupEvents.isEmpty())
+        assertEquals(1, uiHost.getDeclaredField("emitCount").getInt(null))
+
+        recorder.invoke(
+            "reply.topology.compose.actionbar.slot.0",
+            args = arrayOf(model, ctx, false, composer, 0)
+        ) {
+            recorder.invoke("reply.topology.compose.actionbar.emit", args = actionArgs) { null }
+            null
+        }
+        assertEquals(listOf("start:1381257040", "end"), groupEvents)
+        assertEquals(2, uiHost.getDeclaredField("emitCount").getInt(null))
 
         // Non-Boolean extra parameter must fail closed.
         val badLoader = composeActionBarLoader(rendererTemplate = FixtureActionBarRendererBadExtraParam::class.java)

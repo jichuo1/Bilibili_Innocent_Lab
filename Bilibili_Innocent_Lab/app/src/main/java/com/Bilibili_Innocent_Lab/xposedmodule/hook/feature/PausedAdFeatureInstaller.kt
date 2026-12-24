@@ -182,6 +182,12 @@ internal class PausedAdFeatureInstaller(
             (if (countdownInstalled) 1 else 0) +
             responseInstalled
 
+        val needsApiEntryCheck = ("ad-api" in requestFamilies || "theseus" in requestFamilies) && kotlinInstalled
+        val apiEntryVerified = if (needsApiEntryCheck) {
+            PauseRequestCoverage.hasVerifiedApiEntry(loader, hostVersionCode, cachedApiEntry = activePoints?.apiEntry)
+        } else {
+            false
+        }
         if (initialInstallRun) {
             retryConsumed = true
             requiresAdaptationRetry = false
@@ -190,9 +196,7 @@ internal class PausedAdFeatureInstaller(
             val cleanerReady = resolvedResponsePoints.reply?.let(PausePayloadCleaner::resolve) != null
             val wireRetry = !wireBound && !kmpWireActive.get() && cleanerReady && KmpGrpcWireAdapter.applicable(loader)
             val countdownRetry = countdownExpected && !countdownInstalled
-            val apiEntryRetry = ("ad-api" in requestFamilies || "theseus" in requestFamilies) &&
-                kotlinInstalled &&
-                !PauseRequestCoverage.hasVerifiedApiEntry(loader, hostVersionCode, cachedApiEntry = activePoints?.apiEntry)
+            val apiEntryRetry = needsApiEntryCheck && !apiEntryVerified
             requiresAdaptationRetry = !retryConsumed && (wireRetry || countdownRetry || apiEntryRetry)
         }
 
@@ -206,7 +210,8 @@ internal class PausedAdFeatureInstaller(
             hostVersionCode,
             requestFamilies,
             kotlinInstalled,
-            cachedApiEntry = activePoints?.apiEntry
+            cachedApiEntry = activePoints?.apiEntry,
+            apiEntryVerified = apiEntryVerified
         )
         val ready = hookCount + protectedFamilies.size
         val complete = expected > 0 && ready == expected

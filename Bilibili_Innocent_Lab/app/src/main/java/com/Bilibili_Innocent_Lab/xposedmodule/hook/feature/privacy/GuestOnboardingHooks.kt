@@ -128,8 +128,32 @@ internal class GuestOnboardingHooks(private val isGuest: () -> Boolean) {
         val gate = if (fragment == null) null else locateLegacyGate(legacy)
             ?: if (requests.isNotEmpty()) locateGate(*requests.toTypedArray()) else null
         if (gate == null) {
-            env.reportStatus("guest_onboarding_gate", "absent")
-            return@runCatching 0
+            val inlined = if (fragment != null && legacy?.let(::staticBooleans).orEmpty().isEmpty()) {
+                locateInlinedGate(loader, fragment, requests)
+            } else null
+            if (inlined == null) {
+                env.reportStatus("guest_onboarding_gate", "absent")
+                return@runCatching 0
+            }
+            val (onCreate, isFirstStart) = inlined
+            val inPegasusOnCreate = ThreadLocal.withInitial { IntArray(1) }
+            env.registrar.exact("guest.onboarding.gate", isFirstStart.declaringClass, isFirstStart.name, *isFirstStart.parameterTypes) {
+                before {
+                    if (inPegasusOnCreate.get()[0] <= 0) return@before
+                    if (!runCatching { isGuest() }.getOrDefault(false)) return@before
+                    result = false
+                    env.reportStatus("guest_onboarding_gate_applied", "seen")
+                }
+            }
+            env.registrar.exact("guest.onboarding.gate.scope", onCreate.declaringClass, onCreate.name, *onCreate.parameterTypes) {
+                before { inPegasusOnCreate.get()[0]++ }
+                after {
+                    val depth = inPegasusOnCreate.get()
+                    if (depth[0] > 0) depth[0]--
+                }
+            }
+            env.reportStatus("guest_onboarding_gate", "installed")
+            return@runCatching 2
         }
         env.registrar.exact("guest.onboarding.gate", gate.declaringClass, gate.name, *gate.parameterTypes) {
             before {
@@ -208,6 +232,7 @@ internal class GuestOnboardingHooks(private val isGuest: () -> Boolean) {
         private val REQUEST_CLASSES = listOf("a", "b", "c", "d").map { "com.bilibili.pegasus.request.$it" }
         private const val LEGACY_REQUEST_CLASS = "com.bilibili.pegasus.request.ApiManagerKt"
         private const val FRAGMENT_CLASS = "com.bilibili.pegasus.PegasusFragment"
+        private const val ENVIRONMENT_MANAGER_CLASS = "com.bilibili.lib.biliid.api.EnvironmentManager"
         private const val SESSION_CLASS = "com.bilibili.pegasus.components.interestv2.host.AndroidInterestChooseSession"
         private const val RESPONSE_CLASS = "com.bilibili.pegasus.data.base.PegasusResponse"
         private const val MODEL_CLASS = "com.bilibili.pegasus.data.interestchoose.InterestChoose"
@@ -230,6 +255,36 @@ internal class GuestOnboardingHooks(private val isGuest: () -> Boolean) {
          */
         fun locateLegacyGate(legacy: Class<*>?): Method? =
             legacy?.let(::staticBooleans)?.takeIf { it.size == 4 }?.minByOrNull { it.name }
+
+        /**
+         * R8 内联兜底（如 9.24.0）：当 `request.a/b/c/d` 中不存在任何静态 `()Z` 方法（非歧义）且仍持有
+         * 静态 boolean 开关字段时，`PegasusFragment.onCreate(Bundle)` 内联直接调用 `EnvironmentManager.isFirstStart()`。
+         * 仅在 `onCreate` 调用栈内对访客短路 `isFirstStart()`，不改变其他任何调用方行为。
+         */
+        fun locateInlinedGate(
+            loader: ClassLoader,
+            fragment: Class<*>,
+            requests: List<Class<*>>
+        ): Pair<Method, Method>? {
+            if (requests.isEmpty() || requests.flatMap(::staticBooleans).isNotEmpty()) return null
+            val hasStaticBoolFlag = requests.any { owner ->
+                Lookup.declaredFields(owner).any { it.isStatic && !it.isSynthetic && it.type == java.lang.Boolean.TYPE }
+            }
+            if (!hasStaticBoolFlag) return null
+            val bundleClass = PrivacyStructuralResolver.type(loader, "android.os.Bundle") ?: return null
+            val onCreate = PrivacyStructuralResolver.uniqueMethod(fragment) { m ->
+                !m.isStatic && !Modifier.isAbstract(m.modifiers) && !m.isBridge && !m.isSynthetic &&
+                    m.name == "onCreate" && m.returnType == Void.TYPE &&
+                    m.parameterTypes.contentEquals(arrayOf(bundleClass))
+            } ?: return null
+            val envManager = PrivacyStructuralResolver.type(loader, ENVIRONMENT_MANAGER_CLASS) ?: return null
+            val isFirstStart = PrivacyStructuralResolver.uniqueMethod(envManager) { m ->
+                !m.isStatic && !Modifier.isAbstract(m.modifiers) && !m.isBridge && !m.isSynthetic &&
+                    m.name == "isFirstStart" && m.returnType == java.lang.Boolean.TYPE &&
+                    m.parameterCount == 0
+            } ?: return null
+            return onCreate to isFirstStart
+        }
 
         /**
          * The entry decision `(int, String, ref, boolean[, ref]): boolean` (the trailing step-session argument was

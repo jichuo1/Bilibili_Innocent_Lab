@@ -46,6 +46,7 @@ internal class CommentNativeSupplementBridge(
     private class ImagePlan(val binding: Field, val body: Field, val item: Field)
     private class ImageOwner(val owner: WeakReference<Any>, val plan: ImagePlan)
     private val imageOwners = ArrayList<ImageOwner>()
+    @Volatile
     private var imageBodyClass: Class<*>? = null
     private val pushBodyIds = ConcurrentHashMap<Class<*>, Pair<Int, Int>>()
 
@@ -77,8 +78,9 @@ internal class CommentNativeSupplementBridge(
         if (!enabled()) return emptyMap()
         val loader = environment.classLoader ?: return emptyMap()
         val results = linkedMapOf<String, FeatureInstallResult>()
-        imageBodyClass = KavaMemberLookup.classOrNull(loader, IMAGE_BODY)
-        imageBodyClass?.let { bodyClass ->
+        val resolvedBodyClass = KavaMemberLookup.classOrNull(loader, IMAGE_BODY)
+        imageBodyClass = null
+        resolvedBodyClass?.let { bodyClass ->
             var expected = 0
             var installed = 0
             // 9.19–9.25 起 R8 会把 CardRichTextHandler 扁平化到根包，但同包辅助类（如 ui.handler.a）仍持有一个指向它的字段；
@@ -86,7 +88,7 @@ internal class CommentNativeSupplementBridge(
             val imageCandidates = linkedSetOf<Class<*>>()
             owners(IMAGE_HANDLERS).forEach { name ->
                 val direct = KavaMemberLookup.classOrNull(loader, name) ?: return@forEach
-                val directFields = KavaMemberLookup.declaredFields(direct)
+                val directFields = runCatching { KavaMemberLookup.declaredFields(direct) }.getOrDefault(emptyList())
                 if (directFields.any { !it.isStatic && it.type.name == COMMENT_ITEM }) {
                     imageCandidates += direct
                 } else {
@@ -99,11 +101,18 @@ internal class CommentNativeSupplementBridge(
                 }
             }
             imageCandidates.forEach { owner ->
-                val fields = KavaMemberLookup.declaredFields(owner, makeAccessible = true)
-                val item = fields.singleOrNull { it.type.name == COMMENT_ITEM } ?: return@forEach
+                val fields = runCatching {
+                    KavaMemberLookup.declaredFields(owner, makeAccessible = true)
+                }.getOrDefault(emptyList())
+                val item = fields.singleOrNull { !it.isStatic && it.type.name == COMMENT_ITEM } ?: return@forEach
                 val binding = fields.mapNotNull { field ->
-                    val body = KavaMemberLookup.declaredFields(field.type, makeAccessible = true)
-                        .singleOrNull { it.type == bodyClass } ?: return@mapNotNull null
+                    if (field.isStatic || !isWalkableImageHandlerOwner(field.type, bodyClass)) {
+                        return@mapNotNull null
+                    }
+                    val body = runCatching {
+                        KavaMemberLookup.declaredFields(field.type, makeAccessible = true)
+                            .singleOrNull { !it.isStatic && it.type == bodyClass }
+                    }.getOrNull() ?: return@mapNotNull null
                     field to body
                 }.singleOrNull() ?: return@forEach
                 expected++
@@ -147,6 +156,7 @@ internal class CommentNativeSupplementBridge(
                     }
                 }
             }.onFailure { installed = 0 }
+            if (installed > 0) imageBodyClass = bodyClass
             results["image"] = if (installed > 0) FeatureInstallResult.Installed(installed, installed == expected)
             else FeatureInstallResult.Skipped("missing-image-binding")
         }
@@ -154,11 +164,15 @@ internal class CommentNativeSupplementBridge(
         var pushInstalled = 0
         owners(PUSH_HOLDERS).forEach { name ->
             val owner = KavaMemberLookup.classOrNull(loader, name) ?: return@forEach
-            val fields = KavaMemberLookup.declaredFields(owner, makeAccessible = true)
+            val fields = runCatching {
+                KavaMemberLookup.declaredFields(owner, makeAccessible = true)
+            }.getOrDefault(emptyList())
             val binding = fields.singleOrNull { field ->
-                val body = KavaMemberLookup.declaredFields(field.type)
+                val body = runCatching { KavaMemberLookup.declaredFields(field.type) }.getOrDefault(emptyList())
                 body.count { it.type.name.endsWith(".RichTextView") } >= 3 &&
-                    KavaMemberLookup.methodOrNull(field.type, "getRoot")?.returnType?.let { it isSubclassOf classOf<View>() } == true
+                    runCatching {
+                        KavaMemberLookup.methodOrNull(field.type, "getRoot")?.returnType?.let { it isSubclassOf classOf<View>() } == true
+                    }.getOrDefault(false)
             } ?: return@forEach
             pushExpected++
             // 生成 Binding 字段名会漂移；最终以该专用 Binding 内的正文资源身份绑定。
@@ -258,7 +272,9 @@ internal class CommentNativeSupplementBridge(
     }
 
     private fun isWalkableImageHandlerOwner(type: Class<*>, bodyClass: Class<*>): Boolean {
-        if (type.isPrimitive || type.isInterface || type.isArray || type == bodyClass) return false
+        if (type.isPrimitive || type.isInterface || type.isArray || type.isEnum || type.isAnnotation || type == bodyClass) {
+            return false
+        }
         val name = type.name
         if (name == COMMENT_ITEM) return false
         return !name.startsWith("java.") && !name.startsWith("javax.") &&

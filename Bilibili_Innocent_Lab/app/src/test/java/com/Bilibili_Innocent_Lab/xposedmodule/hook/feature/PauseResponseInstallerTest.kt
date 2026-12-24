@@ -717,6 +717,44 @@ class PauseResponseInstallerTest {
         val legacyPoints = com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.locators.MediaQualityAndPlayerLocator.locatePausePoints(legacyOnly)
         assertTrue(legacyPoints.requestMethods.isEmpty())
         assertEquals("${pkg}ui.g", legacyPoints.legacyCallback?.className)
+
+        // Ambiguous in-package 16-param API owners must fail closed when version is unpinned.
+        val ambiguousTemplates = LinkedHashMap(templates).apply {
+            put("${pkg}b", TemplateApiOwner925Sibling::class.java)
+        }
+        val ambiguousLoader = TestRenamingClassLoader(javaClass.classLoader!!, templates = ambiguousTemplates, replacements = replacements)
+        assertFalse(PauseRequestCoverage.hasVerifiedApiEntry(ambiguousLoader, 9260100))
+
+        // Merging live modern requests with non-stale cached legacy ui.g must drop legacyCallback,
+        // while merging empty requestMethods preserves cached legacyCallback.
+        val base = com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.AdaptResultDraft(
+            biliVersionCode = 9250300,
+            ts = 1L,
+            pause = modernPoints,
+            domainRuleVersions = com.Bilibili_Innocent_Lab.xposedmodule.hook.VersionAdapterContract.DOMAIN_RULE_VERSIONS
+        ).build()
+        val cachedWithLegacy = base.copy(pause = legacyPoints)
+        val merged = requireNotNull(
+            com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.AdaptResultMerger.mergeRuntimeWithCached(base, cachedWithLegacy)
+        )
+        assertEquals(1, merged.pause.requestMethods.size)
+        assertNull(merged.pause.legacyCallback)
+        val emptyModern = base.copy(pause = legacyPoints.copy(legacyCallback = null))
+        val mergedLegacy = requireNotNull(
+            com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.AdaptResultMerger.mergeRuntimeWithCached(emptyModern, cachedWithLegacy)
+        )
+        assertTrue(mergedLegacy.pause.requestMethods.isEmpty())
+        assertEquals("${pkg}ui.g", mergedLegacy.pause.legacyCallback?.className)
+    }
+
+    class TemplateApiOwner925Sibling {
+        @Suppress("UNUSED_PARAMETER")
+        fun c(
+            a1: Long, a2: Long, a3: TemplateKTabType, a4: String, a5: Int,
+            a6: Long, a7: Long, a8: Int, a9: Int, a10: Boolean,
+            a11: List<*>, a12: Int, a13: String, a14: String,
+            a15: TemplateBaseFunction2, a16: TemplateBaseCont
+        ): Any = Unit
     }
 
     @org.junit.Test

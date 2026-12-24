@@ -284,16 +284,23 @@ internal object DexFeatureRegistry {
         planner = { ctx, out ->
             val en = enabled(ctx.flags); val attempted = ctx.wasMissing(diag); var direct: D? = null
             val directFound: () -> Boolean = if (ctx.isRefreshOnly) ({ directLocate(ctx.loader, ctx.hostVersionCode) != null }) else { direct = if (en) directLocate(ctx.loader, ctx.hostVersionCode) else null; { direct != null } }
-            val check = if (ctx.isRefreshOnly && refreshResolveCached != null) refreshResolveCached else resolveCached
-            val planned = refreshCheck(en, { applicable(ctx.loader) }, directFound, { ctx.previous?.let(read::get)?.let { check(ctx.loader, it) } == true }, { attempted })
+            val completeCheck = refreshResolveCached ?: resolveCached
+            val planned = refreshCheck(en, { applicable(ctx.loader) }, directFound, { ctx.previous?.let(read::get)?.let { completeCheck(ctx.loader, it) } == true }, { attempted })
             if (planned) out.addAll(queries); Triple(direct, planned, attempted)
         },
         executor = { ctx, dexAssist, token, draft, diags ->
             @Suppress("UNCHECKED_CAST") val (direct, planned, attempted) = token as Triple<D?, Boolean, Boolean>
             val en = enabled(ctx.flags); val prev = ctx.previous?.let(read::get)
-            val located = when { !en -> prev; direct != null -> directToValue(direct, ctx.hostVersionCode); prev?.let { resolveCached(ctx.loader, it) } == true -> prev; planned -> assistedLocate(ctx.loader, dexAssist); else -> prev }
+            val completeCheck = refreshResolveCached ?: resolveCached
+            val located = when {
+                !en -> prev
+                direct != null -> directToValue(direct, ctx.hostVersionCode)
+                prev?.let { completeCheck(ctx.loader, it) } == true -> prev
+                planned -> assistedLocate(ctx.loader, dexAssist) ?: prev?.takeIf { resolveCached(ctx.loader, it) }
+                else -> prev
+            }
             write.set(draft, located)
-            val ready = en && (direct != null || located?.let { resolveCached(ctx.loader, it) } == true)
+            val ready = en && (direct != null || located?.let { completeCheck(ctx.loader, it) } == true)
             diags += StandardDexFeatureAdapter.diag(
                 diag, en && applicable(ctx.loader) && ready, en && applicable(ctx.loader) && (planned || attempted),
                 when {

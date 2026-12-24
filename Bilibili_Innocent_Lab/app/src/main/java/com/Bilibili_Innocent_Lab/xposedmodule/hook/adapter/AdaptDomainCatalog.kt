@@ -103,7 +103,10 @@ internal object SyncFamilyRegistry {
             AdaptResult::pause, AdaptResultDraft::pause, AdaptJsonCodec.EMPTY_PAUSE, isPresent = { !it.isEmpty() },
             encode = { o, v -> o.put(PointFamily.PAUSE.key, v.toJson()) },
             decode = { o, d -> d.pause = o.optJSONObject(PointFamily.PAUSE.key)?.let(PausePoints::fromJson) ?: AdaptJsonCodec.EMPTY_PAUSE },
-            merge = { l, c -> PausePoints((l.requestMethods + c.requestMethods).distinct(), l.legacyCallback ?: c.legacyCallback, l.panelShow ?: c.panelShow, l.countdown ?: c.countdown, l.apiEntry ?: c.apiEntry) }
+            merge = { l, c ->
+                val requests = (l.requestMethods + c.requestMethods).distinct()
+                PausePoints(requests, if (requests.isEmpty()) l.legacyCallback ?: c.legacyCallback else null, l.panelShow ?: c.panelShow, l.countdown ?: c.countdown, l.apiEntry ?: c.apiEntry)
+            }
         ),
         nullable(PointFamily.BANNER, AdaptDomain.HOME_FEED, setOf("home.banner"), AdaptResult::banner, AdaptResultDraft::banner, BannerPoint::toJson, BannerPoint::fromJson),
         nullable(PointFamily.HOME_TOP_BAR, AdaptDomain.HOME_FEED, setOf("home.top_bar.game", "home.top_bar.game_compose", "home.top_bar.search"),

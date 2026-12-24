@@ -455,6 +455,10 @@ internal class ReplyTopologyAnchorBinder {
             val secondary = ref.get() ?: return false
             if (!isWithin(secondary, start)) return false
         }
+        geometry.legacyMessage?.let { ref ->
+            val legacy = ref.get() ?: return false
+            if (!isWithin(legacy, start)) return false
+        }
         return sharesSearchScope(start, include)
     }
 
@@ -481,6 +485,19 @@ internal class ReplyTopologyAnchorBinder {
         return false
     }
 
+    private fun findSharedScopeContainer(start: View, include: ViewGroup): ViewGroup? {
+        var current: View? = start
+        repeat(MAX_PARENT_SEARCH_DEPTH) {
+            val node = current ?: return null
+            if (isRecyclerViewInstance(node)) return null
+            if (node === include || isWithin(include, node)) return node as? ViewGroup
+            val parent = node.parent as? View ?: return null
+            if (isRecyclerViewInstance(parent)) return null
+            current = parent
+        }
+        return null
+    }
+
     private fun buildAnchorGeometry(start: View): AnchorGeometry? {
         val include = findActionInclude(start) ?: return null
         val startGroup = start as? ViewGroup
@@ -492,8 +509,16 @@ internal class ReplyTopologyAnchorBinder {
         val secondaryMessage = secondaryMessageId.takeIf { it > 0 }?.let {
             startGroup?.findViewById<View>(it)
         }
+        val sharedContainer = if (primaryMessage == null && secondaryMessage == null) {
+            findSharedScopeContainer(start, include)
+        } else null
+        val splitLayoutInScope = primaryMessage != null || secondaryMessage != null ||
+            (sharedContainer != null && sharedContainer !== startGroup && (
+                (primaryMessageId > 0 && sharedContainer.findViewById<View>(primaryMessageId) != null) ||
+                    (secondaryMessageId > 0 && sharedContainer.findViewById<View>(secondaryMessageId) != null)
+                ))
         // Classic / Next 原生布局不含 primary_message / secondary_message，正文视图为 comment_message。
-        val legacyMessage = if (primaryMessage == null && secondaryMessage == null) {
+        val legacyMessage = if (!splitLayoutInScope) {
             resolveHostViewId(start, "comment_message").takeIf { it > 0 }?.let {
                 startGroup?.findViewById<View>(it)
             }
@@ -510,7 +535,8 @@ internal class ReplyTopologyAnchorBinder {
                         beforeReference = true,
                         primaryMessage = primaryMessage?.let(::WeakReference),
                         secondaryMessage = secondaryMessage?.let(::WeakReference),
-                        legacyMessage = legacyMessage?.let(::WeakReference)
+                        legacyMessage = legacyMessage?.let(::WeakReference),
+                        splitLayoutInScope = splitLayoutInScope
                     )
                 }
             }
@@ -527,7 +553,8 @@ internal class ReplyTopologyAnchorBinder {
                         beforeReference = false,
                         primaryMessage = primaryMessage?.let(::WeakReference),
                         secondaryMessage = secondaryMessage?.let(::WeakReference),
-                        legacyMessage = legacyMessage?.let(::WeakReference)
+                        legacyMessage = legacyMessage?.let(::WeakReference),
+                        splitLayoutInScope = splitLayoutInScope
                     )
                 }
             }
@@ -591,7 +618,7 @@ internal class ReplyTopologyAnchorBinder {
             legacyMessageVisible = isVisibleWithin(legacyMessage, boundGroup)
         )
         if (messageScope != ReplyTopologyBindingScope.UNKNOWN) return messageScope
-        val hasSplitMessageViews = primaryMessage != null || secondaryMessage != null
+        val hasSplitMessageViews = primaryMessage != null || secondaryMessage != null || geometry.splitLayoutInScope
         var current: View? = boundView
         var depth = 0
         while (depth < MAX_PARENT_SEARCH_DEPTH) {
@@ -639,7 +666,7 @@ internal class ReplyTopologyAnchorBinder {
         val resolved = runCatching {
             view.resources.getIdentifier(name, "id", TARGET_PACKAGE)
         }.getOrDefault(0)
-        return hostViewIds.putIfAbsent(name, resolved) ?: resolved
+        return if (resolved > 0) hostViewIds.putIfAbsent(name, resolved) ?: resolved else 0
     }
 
     private fun dp(view: View, value: Int): Int =
@@ -659,7 +686,8 @@ internal class ReplyTopologyAnchorBinder {
         val beforeReference: Boolean,
         val primaryMessage: WeakReference<View>?,
         val secondaryMessage: WeakReference<View>?,
-        val legacyMessage: WeakReference<View>? = null
+        val legacyMessage: WeakReference<View>? = null,
+        val splitLayoutInScope: Boolean = false
     ) {
         fun toTarget(
             row: ViewGroup,

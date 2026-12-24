@@ -106,8 +106,7 @@ internal object VersionAdapterContract {
 
     /**
      * Phase 2 按功能域拆分的规则版本号（相对于当前 [RULE_VERSION] 从 0 起算）：
-     * Phase 3 升级（图原语硬化 + Tier-A + Tier-B）仅递增受影响的 8 个域到 1，
-     * 其余 5 个未修改功能域保留基准 0 与既有热缓存。
+     * 仅递增受本次适配规则变更影响的功能域，未改动域保留既有热缓存。
      */
     val DOMAIN_RULE_VERSIONS: Map<String, Int> = mapOf(
         // 9.23–9.25（9230300 / 9240200 / 9240300 / 9250200 / 9250300）更新阻断与默认画质验真表补全。
@@ -115,9 +114,9 @@ internal object VersionAdapterContract {
         "player_quality" to 4,
         // 9.23–9.25 补齐 9230300 / 9240200 / 9240300 / 9250200 / 9250300 长按倍速计算器验真表。
         "player_speed" to 4,
-        // 9.23–9.25 暂停页请求入口补齐（含 9.25 AdPausedPageApi#d 去混淆与同包扫描）、消除 ui.g 误判，
-        // 并在 9.25 NetworkShowToastService 双 Continuation 方法下用 ContinuationImpl 精确消歧。
-        "player_ui" to 3,
+        // 9.23–9.25 暂停页请求入口补齐（含 9.25 AdPausedPageApi#d 去混淆与同包扫描）、消除 ui.g 合并回流，
+        // 并在 9.25 NetworkShowToastService 双 Continuation 方法下用 ContinuationImpl 精确消歧与覆盖 Theseus2 免流引导协程。
+        "player_ui" to 4,
         // 9.24–9.25 补齐 ReplyInfo -> CommentItem 根包映射器验真表。
         "comment" to 7,
         // 兼容 8.84+ BasePegasusData.getBizType() 返回枚举，并补充 9.22 顶栏 TopBarComponent$initTopMore$1$1。
@@ -127,12 +126,12 @@ internal object VersionAdapterContract {
         "detail_relate" to 2,
         // 9.23.0：关注流装饰器构造边补入 DynamicHomeTabFragment，图文背景装饰器由 OpusDetailFragment 持有字段结构发现。
         "follow_page" to 4,
-        // 9.25.0：HomeUserCenterFragment 新增可变 List 字段，菜单分组列表按泛型 MenuGroup / 唯一 final List 消歧。
-        "mine" to 3,
+        // 9.25.0：HomeUserCenterFragment 菜单分组列表按泛型 MenuGroup 与不兼容泛型过滤消歧，并解耦 AccountMine 构建方法解析。
+        "mine" to 4,
         "splash" to 1,
         "kmp_wire" to 0,
-        // 9.23–9.25 补齐微信分享双路径验真表。
-        "privacy_compat" to 1
+        // 9.23–9.25 补齐微信分享双路径验真表，并修正 1/2 部分缓存刷新与完整度判定。
+        "privacy_compat" to 2
     )
 
     /** 用于 DEX 崩溃保护标记的域版本摘要；全 0 时为 `"0"`，任一域递增立即轮转标记键。 */

@@ -409,8 +409,8 @@ internal class CommentAutoExpandPolicy(
                     val isKotlinCopyDefault = params.size >= 3 &&
                         params[params.lastIndex - 1] == Int::class.javaPrimitiveType &&
                         params[params.lastIndex] == Any::class.java
-                    val isShrunkCopy = !method.isSynthetic &&
-                        params.drop(1).any { it == Boolean::class.javaPrimitiveType }
+                    val isShrunkCopy = params.drop(1).any { it == Boolean::class.javaPrimitiveType } &&
+                        (!method.isSynthetic || params.last() == Int::class.javaPrimitiveType)
                     isKotlinCopyDefault || isShrunkCopy || method.name.startsWith("copy")
                 }
             }.sortedBy { it.toGenericString() }

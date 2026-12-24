@@ -78,7 +78,62 @@ class CommentImageHookOptimizationTest {
             "must never hook global android.widget.TextView.setText",
             isolatedRecorder.hooks.containsKey("free.copy.image.text")
         )
+        assertFalse(bridge.isImageBody(body()))
         assertTrue(res == null || res is FeatureInstallResult.Skipped)
+    }
+
+    enum class DummyTag { ONE }
+    class StaticItemImageHandler(@JvmField val binding: RepackagedImageBinding) {
+        companion object {
+            @JvmField val item: CommentItem = CommentItem()
+        }
+    }
+    class DelayedImageHandler {
+        @JvmField val tag: DummyTag = DummyTag.ONE
+        @JvmField var binding: RepackagedImageBinding? = null
+        @JvmField var item: CommentItem? = null
+    }
+    class RepackagedImageHelperWithStaticAndDelayed(
+        @JvmField val ignored: StaticItemImageHandler,
+        @JvmField val real: DelayedImageHandler,
+        @JvmField val tag: DummyTag
+    )
+
+    fun staticCommentItemIsRejectedAndDelayedFieldsBindAtSetTextTime() {
+        val mixedLoader = object : ClassLoader(loader) {
+            override fun loadClass(name: String, resolve: Boolean): Class<*> = when (name) {
+                "com.bilibili.app.comment3.ui.widget.imagecardviewer.ui.handler.a" ->
+                    RepackagedImageHelperWithStaticAndDelayed::class.java
+                else -> super.loadClass(name, resolve)
+            }
+        }
+        val isolatedRecorder = PlayerPortTestRegistrar()
+        val env = HookEnvironment(
+            "tv.danmaku.bili",
+            mixedLoader,
+            HookPointRegistry(mixedLoader),
+            isolatedRecorder,
+            { _, _ -> },
+            { _, _ -> },
+            { _, _ -> }
+        )
+        var binds = 0
+        val bridge = CommentNativeSupplementBridge({ true }, { _, raw, _ -> assertEquals("raw", raw); binds++ }, { "raw" })
+        val result = bridge.install(env).getValue("image")
+        assertTrue(result is FeatureInstallResult.Installed && result.complete)
+        val ctor = isolatedRecorder.hooks.keys.single { it.startsWith("free.copy.image.owner") }
+        assertTrue(ctor.contains("DelayedImageHandler"))
+        assertFalse(ctor.contains("StaticItemImageHandler"))
+
+        val view = body(); val item = CommentItem(); val handler = DelayedImageHandler()
+        // Constructor runs while fields are still null; fields are assigned later before setText.
+        isolatedRecorder.invoke(ctor, handler)
+        handler.binding = RepackagedImageBinding(view)
+        handler.item = item
+        isolatedRecorder.invoke("free.copy.image.text", view, arrayOf("display", null))
+        assertEquals(1, binds)
+        assertTrue(bridge.isImageBody(view))
+        assertSame(item, bridge.imageContent(view)!!.second)
     }
 
     class RepackagedImageBinding(@JvmField val text: CardExpandableTextView)
@@ -127,5 +182,6 @@ class CommentImageHookOptimizationTest {
         runIsolated { s -> s.twoLiveOwnersOfOneBodyRemainAmbiguous() }
         runIsolated { s -> s.refusesPlatformTextViewFallbackWhenHostBodyDoesNotOverrideSetText() }
         runIsolated { s -> s.repackagedCardRichTextHandlerResolvedThroughOneHopPackageHelper() }
+        runIsolated { s -> s.staticCommentItemIsRejectedAndDelayedFieldsBindAtSetTextTime() }
     }
 }

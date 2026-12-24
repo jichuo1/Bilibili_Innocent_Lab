@@ -177,6 +177,10 @@ class ReplyTopologyPanelContractTest {
 
         val actionBar = SourceContract.read("hook/feature/comment/ReplyTopologyComposeActionBar.kt")
         assertTrue(actionBar.contains("params.size in 4..6"))
+        assertTrue(actionBar.contains("params[idx] == java.lang.Boolean.TYPE"))
+        assertTrue(actionBar.contains("renderCaptureFlags"))
+        assertTrue(actionBar.contains("pendingMoreSlots"))
+        assertTrue(actionBar.contains("lockedMoreMethodKey"))
         assertTrue(actionBar.contains("HostThreadGuard.run(\"reply_topology.compose_action_bar_click\")"))
         assertTrue(actionBar.contains("WeakReference(anchorView)"))
         assertTrue(actionBar.contains("resolved.startReplaceGroup.invoke(composer, TOPOLOGY_ACTION_GROUP_KEY)"))

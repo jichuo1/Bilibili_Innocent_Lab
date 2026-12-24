@@ -112,13 +112,14 @@ internal object PauseRequestCoverage {
         hostVersionCode: Int?,
         families: Set<String>,
         kotlinInstalled: Boolean,
-        cachedApiEntry: VersionAdapter.HookPoint? = null
+        cachedApiEntry: VersionAdapter.HookPoint? = null,
+        apiEntryVerified: Boolean? = null
     ): Set<String> {
         if (!kotlinInstalled || families.none { it == "ad-api" || it == "theseus" }) return emptySet()
         // The two request carriers enter the same API; its receive lambda calls the typed suspend
         // playPause, which delegates to the installed Kotlin callback before bar/ad UI dispatch.
         fun type(name: String) = Lookup.classOrNull(loader, name)
-        if (!hasVerifiedApiEntry(loader, hostVersionCode, cachedApiEntry = cachedApiEntry) ||
+        if (!(apiEntryVerified ?: hasVerifiedApiEntry(loader, hostVersionCode, cachedApiEntry = cachedApiEntry)) ||
             !coroutine(type(AD_API + "AdPausedPageApi\$requestPausedPage\$awaitResponse\$2\$1"), LAMBDA) ||
             !coroutine(type(AD_API + "AdPausedPageApi\$receivePausedPageResult\$2"), LAMBDA) ||
             !entry(type(PauseResponseAdapter.KOTLIN_MOSS), "playPause", OBJECT,
@@ -148,6 +149,8 @@ internal object PauseRequestCoverage {
         owner != null && Lookup.declaredMethods(owner) { method ->
             !Modifier.isStatic(method.modifiers) &&
                 (owner.isInterface || !Modifier.isAbstract(method.modifiers)) &&
+                !method.isBridge &&
+                !method.isSynthetic &&
                 method.name == name && method.returnType.name == result &&
                 method.parameterTypes.map(Class<*>::getName) == parameters
         }.size == 1
