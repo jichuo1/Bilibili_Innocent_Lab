@@ -75,6 +75,12 @@ internal object FreeCopyBindScheduler {
     @Volatile
     var commentStealInProgress: Boolean = false
 
+    private val titleStealInProgress = ThreadLocal<Boolean>()
+    private val listenerFallbackInProgress = ThreadLocal<Boolean>()
+
+    internal fun isListenerFallbackInProgress(): Boolean =
+        listenerFallbackInProgress.get() == true || titleStealInProgress.get() == true
+
     @Volatile
     private var mListenerInfoField: Field? = null
 
@@ -332,7 +338,13 @@ internal object FreeCopyBindScheduler {
 
     fun applyTitleFreeCopyListener(v: View) {
         if (!FreeCopyRuntimeConfig.runtimeTitleFreeCopyEnabled || !FreeCopyTextExtractor.isTitleView(v)) return
-        setLongClickListenerNoHook(v, FreeCopyGestureState.sharedFreeCopyListener)
+        if (titleStealInProgress.get() == true) return
+        titleStealInProgress.set(true)
+        try {
+            setLongClickListenerNoHook(v, FreeCopyGestureState.sharedFreeCopyListener)
+        } finally {
+            titleStealInProgress.remove()
+        }
     }
 
     fun clearModuleLongClickListener(v: View) {
@@ -434,7 +446,13 @@ internal object FreeCopyBindScheduler {
             field.set(li, l)
             if (l != null && !v.isLongClickable) v.isLongClickable = true
         }.onFailure {
-            v.setOnLongClickListener(l)
+            if (listenerFallbackInProgress.get() == true) return
+            listenerFallbackInProgress.set(true)
+            try {
+                v.setOnLongClickListener(l)
+            } finally {
+                listenerFallbackInProgress.remove()
+            }
         }
     }
 

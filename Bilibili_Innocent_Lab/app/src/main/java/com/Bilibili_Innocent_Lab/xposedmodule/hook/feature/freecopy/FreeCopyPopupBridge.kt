@@ -5,6 +5,7 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.freecopy
 
 import android.Manifest
 import android.app.Activity
+import android.app.Dialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -32,11 +33,11 @@ import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.classOf
  */
 internal object FreeCopyPopupBridge {
 
-    fun showFreeCopyPopup(anchor: View, rawText: CharSequence) =
+    fun showFreeCopyPopup(anchor: View, rawText: CharSequence): Boolean =
         showFreeCopyPopup(anchor, FreeCopyContent(rawText))
 
     /** 脉络悬浮窗的全文查看气泡：复用自由复制气泡的完整 UI、动画与生命周期防泄漏链路。 */
-    fun showReplyTraceBubble(anchor: View, rawText: CharSequence) =
+    fun showReplyTraceBubble(anchor: View, rawText: CharSequence): Boolean =
         showFreeCopyPopup(anchor, FreeCopyContent(rawText))
 
     /** 仅由已核对的评论模型桥调用；不把整个 Compose 窗口登记成评论触摸根。 */
@@ -45,7 +46,7 @@ internal object FreeCopyPopupBridge {
             !anchor.isAttachedToWindow || !anchor.isShown || !anchor.hasWindowFocus()
         ) return false
         val previous = FreeCopyGestureState.ourBubbleDialogRef?.get()
-        showFreeCopyPopup(anchor, FreeCopyContent(rawText))
+        if (!showFreeCopyPopup(anchor, FreeCopyContent(rawText))) return false
         val current = FreeCopyGestureState.ourBubbleDialogRef?.get()
         return current !== previous && current?.isShowing == true
     }
@@ -56,7 +57,7 @@ internal object FreeCopyPopupBridge {
         runCatching { FreeCopyGestureState.ourBubbleDialogRef?.get()?.dismiss() }
     }
 
-    fun showFreeCopyPopup(anchor: View, rawContent: FreeCopyContent) {
+    fun showFreeCopyPopup(anchor: View, rawContent: FreeCopyContent): Boolean {
         val descId = FreeCopyTextExtractor.descViewId
         val copyCapability = when {
             FreeCopyRuntimeConfig.isDescriptionFreeCopyActive() &&
@@ -80,9 +81,11 @@ internal object FreeCopyPopupBridge {
         }
         if (act == null) {
             FreeCopyRuntimeConfig.logError("free_copy_no_act", "[BIL] 未找到 Activity context，无法弹窗")
-            return
+            return false
         }
-        runCatching {
+        var startedDialog: Dialog? = null
+        var startedSessionId = 0L
+        return runCatching {
             val autoCache = FreeCopyRuntimeConfig.freeCopyLightCache
             val useLight = if (FreeCopyRuntimeConfig.freeCopyAutoLight && autoCache != null) {
                 autoCache
@@ -105,20 +108,29 @@ internal object FreeCopyPopupBridge {
                 outlined = FreeCopyRuntimeConfig.freeCopyLightMode,
                 backdropBlurEnabled = FreeCopyRuntimeConfig.hostWindowBlurEnabled
             )
-            FreeCopyGestureState.bubbleShownAtMs = SystemClock.uptimeMillis()
-            FreeCopyGestureState.clearDescTouchSession(resetHandled = false)
-            FreeCopyGestureState.commentTouchedView = null
             val dialog = bubble.dialog
             val sessionId = FreeCopyGestureState.beginBubbleSession(dialog)
+            startedDialog = dialog
+            startedSessionId = sessionId
             bubble.onClosed = {
                 FreeCopyGestureState.finishBubbleSession(dialog, sessionId)
             }
             bubble.show()
+            check(dialog.isShowing) { "HostCopyBubble did not become showing" }
+            FreeCopyGestureState.bubbleShownAtMs = SystemClock.uptimeMillis()
+            FreeCopyGestureState.clearDescTouchSession(resetHandled = false)
+            FreeCopyGestureState.commentTouchedView = null
             FreeCopyRuntimeConfig.reportRuntimeStage("free_copy", FeatureRuntimeStage.APPLIED)
             copyCapability?.let { FreeCopyRuntimeConfig.reportRuntimeStage(it, FeatureRuntimeStage.APPLIED) }
             FreeCopyRuntimeConfig.logInfo("free_copy_hit", "[BIL] 已弹出凝光自由复制气泡 (len=${text.length})")
-        }.onFailure { error ->
+            true
+        }.getOrElse { error ->
+            val dialog = startedDialog
+            if (dialog != null && startedSessionId != 0L) {
+                FreeCopyGestureState.finishBubbleSession(dialog, startedSessionId)
+            }
             FreeCopyRuntimeConfig.logError("free_copy_dialog_err", "[BIL] 气泡弹窗失败: $error")
+            false
         }
     }
 

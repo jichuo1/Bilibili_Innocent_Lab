@@ -146,11 +146,17 @@ internal object FreeCopyGestureState {
             else if (isDesc) "free_copy_description_enabled" else "free_copy_comment_enabled",
             FeatureRuntimeStage.OBSERVED
         )
-        if (isDesc) descLongPressHandled = true else commentLongPressHandled = true
-        runCatching {
+        val shown = runCatching {
             FreeCopyPopupBridge.showFreeCopyPopup(view, resolved)
-            FreeCopyPopupBridge.hapticFeedback(view)
+        }.getOrDefault(false)
+        if (!shown) {
+            if (isDesc && freeCopyGesture.isHandled) {
+                freeCopyGesture.finishHandled()
+            }
+            return@OnLongClickListener false
         }
+        if (isDesc) descLongPressHandled = true else commentLongPressHandled = true
+        runCatching { FreeCopyPopupBridge.hapticFeedback(view) }
         true
     }
 
@@ -361,12 +367,13 @@ internal object FreeCopyGestureState {
         val v = activeCommentTouchTarget(sessionId) ?: return false
         val text = FreeCopyTextExtractor.resolveCommentTextAtInteraction(v) ?: return false
         if (!FreeCopyTextExtractor.isValidFreeCopyText(text.displayText)) return false
-        commentLongPressHandled = true
         clearPressedChain(v, commentTouchRootRef?.get())
-        runCatching {
+        val shown = runCatching {
             FreeCopyPopupBridge.showFreeCopyPopup(v, text)
-            FreeCopyPopupBridge.hapticFeedback(v)
-        }
+        }.getOrDefault(false)
+        if (!shown) return false
+        commentLongPressHandled = true
+        runCatching { FreeCopyPopupBridge.hapticFeedback(v) }
         return true
     }
 

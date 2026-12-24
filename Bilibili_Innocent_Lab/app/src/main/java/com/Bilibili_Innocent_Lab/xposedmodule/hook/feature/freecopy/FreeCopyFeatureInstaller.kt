@@ -97,12 +97,20 @@ internal class FreeCopyFeatureInstaller(
     private val composeTopologyObserverInstalled = AtomicBoolean(false)
     private val commentFreeCopyBindingVerified = AtomicBoolean(false)
     private val descriptionFreeCopyHooksInstalled = AtomicBoolean(false)
+    private val descriptionFreeCopyHooksComplete = AtomicBoolean(false)
     private val autoLightHookInstalled = AtomicBoolean(false)
     private val commentFamilies = CommentFamilyCoverage()
     private val lowPointRef = AtomicReference<VersionAdapter.HookPoint?>(null)
     private val highPointRef = AtomicReference<VersionAdapter.HookPoint?>(null)
     private val installedLowHookKeys = HashSet<String>()
     private val installedHighHookKeys = HashSet<String>()
+    private val installedSharedHookKeys = HashSet<String>()
+    @Volatile private var sharedSetTextInstalled: Boolean = false
+    @Volatile private var sharedLongClickInstalled: Boolean = false
+    @Volatile private var sharedDispatchTouchInstalled: Boolean = false
+    @Volatile private var sharedClipboardInstalled: Boolean = false
+    @Volatile private var sharedPopupInstalled: Boolean = false
+    @Volatile private var sharedDialogInstalled: Boolean = false
 
     @Volatile
     private var adaptRetryConsumed: Boolean = false
@@ -125,7 +133,7 @@ internal class FreeCopyFeatureInstaller(
             }
             return pendingNewAdaptedPoint ||
                 (commentOn && (!commentFreeCopyHooksInstalled.get() || !commentFamilies.isComplete())) ||
-                ((commentOn || descLikeOn) && !descriptionFreeCopyHooksInstalled.get())
+                ((commentOn || descLikeOn) && !descriptionFreeCopyHooksComplete.get())
         }
 
     override fun prepareAdaptedRetry(adapted: VersionAdapter.AdaptResult?): Boolean {
@@ -560,32 +568,45 @@ internal class FreeCopyFeatureInstaller(
         legacyCommentCopy: CommentLegacyCopyBridge,
         nativeSupplement: CommentNativeSupplementBridge
     ) {
-        if (!descriptionFreeCopyHooksInstalled.compareAndSet(false, true)) return
-        var descHookOk = false
-        runCatching {
-            val descTextHook: ModernMemberHookCreator.() -> Unit = {
-                after {
-                    if (!FreeCopyRuntimeConfig.descLikeFreeCopyEnabled) return@after
-                    val v = instance as? View ?: return@after
-                    FreeCopyBindScheduler.onDetailTextSet(v)
-                }
+        if (descriptionFreeCopyHooksComplete.get()) return
+        var setTextOk = sharedSetTextInstalled
+        var longClickOk = sharedLongClickInstalled
+        var dispatchTouchOk = sharedDispatchTouchInstalled
+        var clipboardOk = sharedClipboardInstalled
+        var popupOk = sharedPopupInstalled
+        var dialogOk = sharedDialogInstalled
+        val descTextHook: ModernMemberHookCreator.() -> Unit = {
+            after {
+                if (!FreeCopyRuntimeConfig.descLikeFreeCopyEnabled) return@after
+                val v = instance as? View ?: return@after
+                FreeCopyBindScheduler.onDetailTextSet(v)
             }
-            var narrowed = false
-            for (cn in TitleFreeCopyPolicy.WIDGET_CLASS_NAMES) {
-                runCatching {
-                    val owner = KavaMemberLookup.classOrNull(loader, cn) ?: return@runCatching
-                    descEnv.registrar.exact(
-                        "free-copy:description:set-text:$cn",
-                        owner,
-                        "setText",
-                        classOf<CharSequence>(),
-                        classOf<TextView.BufferType>(),
-                        block = descTextHook
-                    )
-                    narrowed = true
-                }
+        }
+        var narrowed = installedSharedHookKeys.any {
+            it.startsWith("free-copy:description:set-text:") && it != "free-copy:description:set-text:platform"
+        }
+        for (cn in TitleFreeCopyPolicy.WIDGET_CLASS_NAMES) {
+            val hookId = "free-copy:description:set-text:$cn"
+            if (hookId in installedSharedHookKeys) continue
+            runCatching {
+                val owner = KavaMemberLookup.classOrNull(loader, cn) ?: return@runCatching
+                descEnv.registrar.exact(
+                    hookId,
+                    owner,
+                    "setText",
+                    classOf<CharSequence>(),
+                    classOf<TextView.BufferType>(),
+                    block = descTextHook
+                )
+                installedSharedHookKeys += hookId
+                narrowed = true
+                setTextOk = true
+            }.onFailure { t ->
+                descEnv.logError("free_copy_desc_reg_err", "[BIL] 简介 setText($cn) hook 注册失败: $t")
             }
-            if (!narrowed) {
+        }
+        if (!narrowed && "free-copy:description:set-text:platform" !in installedSharedHookKeys) {
+            runCatching {
                 descEnv.registrar.exact(
                     "free-copy:description:set-text:platform",
                     classOf<TextView>(),
@@ -594,7 +615,13 @@ internal class FreeCopyFeatureInstaller(
                     classOf<TextView.BufferType>(),
                     block = descTextHook
                 )
+                installedSharedHookKeys += "free-copy:description:set-text:platform"
+                setTextOk = true
+            }.onFailure { t ->
+                descEnv.logError("free_copy_desc_reg_err", "[BIL] 简介 TextView.setText hook 注册失败: $t")
             }
+        }
+        if (!longClickOk) runCatching {
             sharedEnv.registrar.exact(
                 "free-copy:shared:set-on-long-click",
                 classOf<View>(),
@@ -605,7 +632,9 @@ internal class FreeCopyFeatureInstaller(
                     if (!FreeCopyRuntimeConfig.descLikeFreeCopyEnabled &&
                         !FreeCopyRuntimeConfig.runtimeCommentFreeCopyEnabled
                     ) return@after
-                    if (FreeCopyBindScheduler.descStealInProgress) return@after
+                    if (FreeCopyBindScheduler.descStealInProgress ||
+                        FreeCopyBindScheduler.isListenerFallbackInProgress()
+                    ) return@after
                     val v = instance as? View ?: return@after
                     if (FreeCopyRuntimeConfig.runtimeTitleFreeCopyEnabled &&
                         FreeCopyTextExtractor.isTitleView(v)
@@ -677,6 +706,12 @@ internal class FreeCopyFeatureInstaller(
                     }
                 }
             }
+            sharedLongClickInstalled = true
+            longClickOk = true
+        }.onFailure { t ->
+            descEnv.logError("free_copy_desc_reg_err", "[BIL] 自由复制 setOnLongClickListener hook 注册失败: $t")
+        }
+        if (!dispatchTouchOk) {
             runCatching {
                 sharedEnv.registrar.exact(
                     "free-copy:shared:dispatch-touch",
@@ -695,27 +730,37 @@ internal class FreeCopyFeatureInstaller(
                         }
                     }
                 }
+                sharedDispatchTouchInstalled = true
+                dispatchTouchOk = true
+            }.onFailure { t ->
+                descEnv.logError("free_copy_desc_reg_err", "[BIL] 自由复制 dispatchTouchEvent hook 注册失败: $t")
             }
-            runCatching {
-                descriptionCopyMethods(loader).forEach { method ->
-                    descEnv.registrar.exact(
-                        "free-copy:headline:${method.toGenericString()}",
-                        method.declaringClass,
-                        method.name,
-                        *method.parameterTypes
-                    ) {
-                        before {
-                            if (FreeCopyRuntimeConfig.runtimeDescriptionFreeCopyEnabled &&
-                                (FreeCopyGestureState.descTouchedView != null ||
-                                    FreeCopyGestureState.isOfficialSuppressionActive())
-                            ) {
-                                this.result = null
-                            }
+        }
+        runCatching {
+            descriptionCopyMethods(loader).forEach { method ->
+                val hookId = "free-copy:headline:${method.toGenericString()}"
+                if (hookId in installedSharedHookKeys) return@forEach
+                descEnv.registrar.exact(
+                    hookId,
+                    method.declaringClass,
+                    method.name,
+                    *method.parameterTypes
+                ) {
+                    before {
+                        if (FreeCopyRuntimeConfig.runtimeDescriptionFreeCopyEnabled &&
+                            (FreeCopyGestureState.descTouchedView != null ||
+                                FreeCopyGestureState.isOfficialSuppressionActive())
+                        ) {
+                            this.result = null
                         }
                     }
                 }
+                installedSharedHookKeys += hookId
             }
-            descHookOk = true
+        }.onFailure { t ->
+            descEnv.logError("free_copy_desc_reg_err", "[BIL] 简介官方复制拦截 hook 注册失败: $t")
+        }
+        if (!clipboardOk) {
             runCatching {
                 sharedEnv.registrar.exact(
                     "free-copy:shared:set-primary-clip",
@@ -766,87 +811,65 @@ internal class FreeCopyFeatureInstaller(
                         }
                     }
                 }
+                sharedClipboardInstalled = true
+                clipboardOk = true
+            }.onFailure { t ->
+                descEnv.logError("free_copy_desc_reg_err", "[BIL] 自由复制 setPrimaryClip hook 注册失败: $t")
             }
+        }
+        if (setTextOk && longClickOk && dispatchTouchOk) {
             descEnv.logInfo("free_copy_desc_ok", "[BIL] 简介自由复制 hook 已注册(Modern setText+steal+touch)")
-            runCatching {
-                val viewClass = classOf<View>()
-                for (m in KavaMemberLookup.declaredMethods(viewClass)) {
-                    if (m.name != "performHapticFeedback") continue
-                    runCatching {
-                        sharedEnv.registrar.exact(
-                            "free-copy:haptic:${m.toGenericString()}",
-                            viewClass,
-                            m.name,
-                            *m.parameterTypes
-                        ) {
-                            before {
-                                if ((FreeCopyRuntimeConfig.runtimeCommentFreeCopyEnabled &&
-                                        (FreeCopyGestureState.commentTouchedView != null ||
-                                            (FreeCopyGestureState.commentLongPressHandled &&
-                                                FreeCopyGestureState.isOfficialSuppressionActive()))) ||
-                                    (FreeCopyRuntimeConfig.descLikeFreeCopyEnabled &&
-                                        (FreeCopyGestureState.descTouchedView != null ||
-                                            (FreeCopyGestureState.descLongPressHandled &&
-                                                FreeCopyGestureState.isOfficialSuppressionActive())))
-                                ) {
-                                    result = true
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            runCatching {
-                val pwClass = classOf<PopupWindow>()
-                for (mn in listOf("showAsDropDown", "showAtLocation")) {
-                    for (m in KavaMemberLookup.declaredMethods(pwClass)) {
-                        if (m.name != mn) continue
-                        runCatching {
-                            sharedEnv.registrar.exact(
-                                "free-copy:popup:${m.toGenericString()}",
-                                pwClass,
-                                m.name,
-                                *m.parameterTypes
+        }
+        runCatching {
+            val viewClass = classOf<View>()
+            for (m in KavaMemberLookup.declaredMethods(viewClass)) {
+                if (m.name != "performHapticFeedback") continue
+                val hookId = "free-copy:haptic:${m.toGenericString()}"
+                if (hookId in installedSharedHookKeys) continue
+                runCatching {
+                    sharedEnv.registrar.exact(
+                        hookId,
+                        viewClass,
+                        m.name,
+                        *m.parameterTypes
+                    ) {
+                        before {
+                            if ((FreeCopyRuntimeConfig.runtimeCommentFreeCopyEnabled &&
+                                    (FreeCopyGestureState.commentTouchedView != null ||
+                                        (FreeCopyGestureState.commentLongPressHandled &&
+                                            FreeCopyGestureState.isOfficialSuppressionActive()))) ||
+                                (FreeCopyRuntimeConfig.descLikeFreeCopyEnabled &&
+                                    (FreeCopyGestureState.descTouchedView != null ||
+                                        (FreeCopyGestureState.descLongPressHandled &&
+                                            FreeCopyGestureState.isOfficialSuppressionActive())))
                             ) {
-                                before {
-                                    if (!FreeCopyRuntimeConfig.runtimeCommentFreeCopyEnabled &&
-                                        !FreeCopyRuntimeConfig.runtimeDescriptionFreeCopyEnabled
-                                    ) return@before
-                                    val ourDecor = FreeCopyGestureState.ourBubbleDialogRef?.get()?.window?.decorView
-                                    if (ourDecor != null) {
-                                        when (val a0 = argOrNull(0)) {
-                                            is View -> if (a0.rootView === ourDecor) return@before
-                                            is IBinder -> if (a0 === ourDecor.windowToken) return@before
-                                        }
-                                    }
-                                    val popupContent = runCatching {
-                                        (thisObject as? PopupWindow)?.contentView
-                                    }.getOrNull()
-                                    if (popupContent?.javaClass?.name?.contains("HandleView") == true) return@before
-                                    if (FreeCopyGestureState.shouldSuppressOfficialOverlay()) {
-                                        setObjectExtra(EXTRA_SUPPRESS_POPUP, true)
-                                    }
-                                }
-                                after {
-                                    if (getObjectExtra(EXTRA_SUPPRESS_POPUP) == true) {
-                                        runCatching {
-                                            (thisObject as? PopupWindow)?.takeIf { it.isShowing }?.dismiss()
-                                        }
-                                    }
-                                }
+                                result = true
                             }
                         }
                     }
+                    installedSharedHookKeys += hookId
+                }.onFailure { t ->
+                    descEnv.logError("free_copy_desc_reg_err", "[BIL] 自由复制 performHapticFeedback hook 注册失败: $t")
                 }
             }
-            runCatching {
-                val dlgClass = classOf<Dialog>()
-                for (m in KavaMemberLookup.declaredMethods(dlgClass)) {
-                    if (m.name != "show") continue
+        }
+        runCatching {
+            val pwClass = classOf<PopupWindow>()
+            var popupExpected = 0
+            var popupRegistered = 0
+            for (mn in listOf("showAsDropDown", "showAtLocation")) {
+                for (m in KavaMemberLookup.declaredMethods(pwClass)) {
+                    if (m.name != mn) continue
+                    popupExpected++
+                    val hookId = "free-copy:popup:${m.toGenericString()}"
+                    if (hookId in installedSharedHookKeys) {
+                        popupRegistered++
+                        continue
+                    }
                     runCatching {
                         sharedEnv.registrar.exact(
-                            "free-copy:dialog:${m.toGenericString()}",
-                            dlgClass,
+                            hookId,
+                            pwClass,
                             m.name,
                             *m.parameterTypes
                         ) {
@@ -854,36 +877,103 @@ internal class FreeCopyFeatureInstaller(
                                 if (!FreeCopyRuntimeConfig.runtimeCommentFreeCopyEnabled &&
                                     !FreeCopyRuntimeConfig.runtimeDescriptionFreeCopyEnabled
                                 ) return@before
+                                val ourDecor = FreeCopyGestureState.ourBubbleDialogRef?.get()?.window?.decorView
+                                if (ourDecor != null) {
+                                    when (val a0 = argOrNull(0)) {
+                                        is View -> if (a0.rootView === ourDecor) return@before
+                                        is IBinder -> if (a0 === ourDecor.windowToken) return@before
+                                    }
+                                }
+                                val popupContent = runCatching {
+                                    (thisObject as? PopupWindow)?.contentView
+                                }.getOrNull()
+                                if (popupContent?.javaClass?.name?.contains("HandleView") == true) return@before
                                 if (FreeCopyGestureState.shouldSuppressOfficialOverlay()) {
-                                    if (thisObject != null &&
-                                        thisObject === FreeCopyGestureState.ourBubbleDialogRef?.get()
-                                    ) return@before
-                                    setObjectExtra(EXTRA_SUPPRESS_DIALOG, true)
+                                    setObjectExtra(EXTRA_SUPPRESS_POPUP, true)
                                 }
                             }
                             after {
-                                if (getObjectExtra(EXTRA_SUPPRESS_DIALOG) == true) {
+                                if (getObjectExtra(EXTRA_SUPPRESS_POPUP) == true) {
                                     runCatching {
-                                        (thisObject as? Dialog)?.takeIf { it.isShowing }?.dismiss()
+                                        (thisObject as? PopupWindow)?.takeIf { it.isShowing }?.dismiss()
                                     }
                                 }
                             }
                         }
+                        installedSharedHookKeys += hookId
+                        popupRegistered++
+                    }.onFailure { t ->
+                        descEnv.logError("free_copy_desc_reg_err", "[BIL] 自由复制 PopupWindow.${m.name} hook 注册失败: $t")
                     }
                 }
             }
-        }.onFailure { t ->
-            descEnv.logError("free_copy_desc_reg_err", "[BIL] 简介自由复制 hook 注册失败: $t")
+            popupOk = popupExpected > 0 && popupRegistered == popupExpected
         }
-        if (!descHookOk) {
-            descriptionFreeCopyHooksInstalled.set(false)
-            descEnv.logError("free_copy_desc_reg_err", "[BIL] 简介自由复制 hook 注册失败")
+        runCatching {
+            val dlgClass = classOf<Dialog>()
+            var dialogExpected = 0
+            var dialogRegistered = 0
+            for (m in KavaMemberLookup.declaredMethods(dlgClass)) {
+                if (m.name != "show") continue
+                dialogExpected++
+                val hookId = "free-copy:dialog:${m.toGenericString()}"
+                if (hookId in installedSharedHookKeys) {
+                    dialogRegistered++
+                    continue
+                }
+                runCatching {
+                    sharedEnv.registrar.exact(
+                        hookId,
+                        dlgClass,
+                        m.name,
+                        *m.parameterTypes
+                    ) {
+                        before {
+                            if (!FreeCopyRuntimeConfig.runtimeCommentFreeCopyEnabled &&
+                                !FreeCopyRuntimeConfig.runtimeDescriptionFreeCopyEnabled
+                            ) return@before
+                            if (FreeCopyGestureState.shouldSuppressOfficialOverlay()) {
+                                if (thisObject != null &&
+                                    thisObject === FreeCopyGestureState.ourBubbleDialogRef?.get()
+                                ) return@before
+                                setObjectExtra(EXTRA_SUPPRESS_DIALOG, true)
+                            }
+                        }
+                        after {
+                            if (getObjectExtra(EXTRA_SUPPRESS_DIALOG) == true) {
+                                runCatching {
+                                    (thisObject as? Dialog)?.takeIf { it.isShowing }?.dismiss()
+                                }
+                            }
+                        }
+                    }
+                    installedSharedHookKeys += hookId
+                    dialogRegistered++
+                }.onFailure { t ->
+                    descEnv.logError("free_copy_desc_reg_err", "[BIL] 自由复制 Dialog.show hook 注册失败: $t")
+                }
+            }
+            dialogOk = dialogExpected > 0 && dialogRegistered == dialogExpected
+        }
+        sharedSetTextInstalled = setTextOk
+        sharedPopupInstalled = popupOk
+        sharedDialogInstalled = dialogOk
+        val anyCoreInstalled = setTextOk || longClickOk || dispatchTouchOk
+        val allRequiredComplete = setTextOk && longClickOk && dispatchTouchOk && clipboardOk && popupOk && dialogOk
+        descriptionFreeCopyHooksInstalled.set(anyCoreInstalled)
+        descriptionFreeCopyHooksComplete.set(allRequiredComplete)
+        if (!allRequiredComplete) {
+            descEnv.logError(
+                "free_copy_desc_reg_err",
+                "[BIL] 简介自由复制共享 hook 未完整注册 (setText=$setTextOk longClick=$longClickOk touch=$dispatchTouchOk clip=$clipboardOk popup=$popupOk dialog=$dialogOk)"
+            )
         }
     }
 
     private fun publishFreeCopyCapabilities(environment: HookEnvironment) {
         if (environment.processName != FREE_COPY_TARGET_PACKAGE) return
         val common = descriptionFreeCopyHooksInstalled.get()
+        val commonComplete = descriptionFreeCopyHooksComplete.get()
         val comment = commentFreeCopyBindingVerified.get()
         if (FreeCopyRuntimeConfig.runtimeCommentFreeCopyEnabled) {
             val paths = (if (comment) 1 else 0) + (if (common) 1 else 0)
@@ -891,21 +981,21 @@ internal class FreeCopyFeatureInstaller(
                 CAPABILITY_COMMENT,
                 if (paths > 0) FeatureInstallResult.Installed(
                     paths,
-                    complete = paths == 2 && commentFamilies.isComplete()
+                    complete = paths == 2 && commentFamilies.isComplete() && commonComplete
                 ) else FeatureInstallResult.Skipped("registration-failed")
             )
         }
         if (FreeCopyRuntimeConfig.runtimeDescriptionFreeCopyEnabled) {
             environment.reportCapability(
                 CAPABILITY_DESCRIPTION,
-                if (common) FeatureInstallResult.Installed(1)
+                if (common) FeatureInstallResult.Installed(1, complete = commonComplete)
                 else FeatureInstallResult.Skipped("registration-failed")
             )
         }
         if (FreeCopyRuntimeConfig.runtimeTitleFreeCopyEnabled) {
             environment.reportCapability(
                 CAPABILITY_TITLE,
-                if (common) FeatureInstallResult.Installed(1)
+                if (common) FeatureInstallResult.Installed(1, complete = commonComplete)
                 else FeatureInstallResult.Skipped("registration-failed")
             )
         }
