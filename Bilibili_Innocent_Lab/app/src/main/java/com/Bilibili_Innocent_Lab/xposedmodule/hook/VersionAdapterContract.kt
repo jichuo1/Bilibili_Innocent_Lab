@@ -110,18 +110,16 @@ internal object VersionAdapterContract {
      * 其余 5 个未修改功能域保留基准 0 与既有热缓存。
      */
     val DOMAIN_RULE_VERSIONS: Map<String, Int> = mapOf(
-        // 9.22.0 双构建（9220200 / 9220300）更新阻断与默认画质验真表补全。
-        "update" to 1,
-        "player_quality" to 3,
-        // 9.23.0：SPONSOR_RUN_PLAYABLE 跨包查询加 KotlinNothingValueException 锚点与无字符串图兜底，
-        // 避免全 APK 31/32 触顶；倍速菜单多适配器候选用 TheseusSpeedFunctionWidget 持有字段消歧；
-        // 9.17–9.22：白名单放行 theseus2.keel.player，补齐 9170300（1参）与 9220200/9220300 长按倍速验真表。
-        "player_speed" to 3,
-        // 9.15–9.17：暂停页请求入口兼容 15 参形态（无 Z 参数）及 a#b/a#c，缓存重定位。
-        "player_ui" to 2,
-        // 评论列表新增 DialogListReply/FoldListResp/HotspotPageResp 与单条 ReplyInfoReply 定位点；
-        // #54 新增可选缓存键 comment_kmp_dislike_http（KMP /x/v2/reply/hate 折叠控制方法）。
-        "comment" to 6,
+        // 9.23–9.25（9230300 / 9240200 / 9240300 / 9250200 / 9250300）更新阻断与默认画质验真表补全。
+        "update" to 2,
+        "player_quality" to 4,
+        // 9.23–9.25 补齐 9230300 / 9240200 / 9240300 / 9250200 / 9250300 长按倍速计算器验真表。
+        "player_speed" to 4,
+        // 9.23–9.25 暂停页请求入口补齐（含 9.25 AdPausedPageApi#d 去混淆与同包扫描）、消除 ui.g 误判，
+        // 并在 9.25 NetworkShowToastService 双 Continuation 方法下用 ContinuationImpl 精确消歧。
+        "player_ui" to 3,
+        // 9.24–9.25 补齐 ReplyInfo -> CommentItem 根包映射器验真表。
+        "comment" to 7,
         // 兼容 8.84+ BasePegasusData.getBizType() 返回枚举，并补充 9.22 顶栏 TopBarComponent$initTopMore$1$1。
         "home_feed" to 5,
         "home_chrome" to 0,
@@ -129,11 +127,12 @@ internal object VersionAdapterContract {
         "detail_relate" to 2,
         // 9.23.0：关注流装饰器构造边补入 DynamicHomeTabFragment，图文背景装饰器由 OpusDetailFragment 持有字段结构发现。
         "follow_page" to 4,
-        // 旧版会员卡根视图兼容仅有 getRoot 桥接方法的 ViewBinding，重查缓存中的缺失点。
-        "mine" to 2,
+        // 9.25.0：HomeUserCenterFragment 新增可变 List 字段，菜单分组列表按泛型 MenuGroup / 唯一 final List 消歧。
+        "mine" to 3,
         "splash" to 1,
         "kmp_wire" to 0,
-        "privacy_compat" to 0
+        // 9.23–9.25 补齐微信分享双路径验真表。
+        "privacy_compat" to 1
     )
 
     /** 用于 DEX 崩溃保护标记的域版本摘要；全 0 时为 `"0"`，任一域递增立即轮转标记键。 */

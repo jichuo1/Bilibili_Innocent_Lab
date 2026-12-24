@@ -110,6 +110,53 @@ class CommentTopologyBindingPolicyTest {
         )
     }
 
+    fun legacyMessageFallbackResolvesPrimaryOnlyWhenSplitViewsAreAbsent() {
+        assertEquals(
+            ReplyTopologyBindingScope.PRIMARY,
+            replyTopologyMessageScope(
+                primaryPresent = false,
+                primaryVisible = false,
+                secondaryPresent = false,
+                secondaryVisible = false,
+                legacyMessagePresent = true,
+                legacyMessageVisible = true
+            )
+        )
+        assertEquals(
+            ReplyTopologyBindingScope.PRIMARY,
+            replyTopologyMessageScope(
+                primaryPresent = false,
+                primaryVisible = false,
+                secondaryPresent = false,
+                secondaryVisible = false,
+                legacyMessagePresent = true,
+                legacyMessageVisible = false
+            )
+        )
+        assertEquals(
+            ReplyTopologyBindingScope.SECONDARY,
+            replyTopologyMessageScope(
+                primaryPresent = true,
+                primaryVisible = false,
+                secondaryPresent = true,
+                secondaryVisible = true,
+                legacyMessagePresent = true,
+                legacyMessageVisible = true
+            )
+        )
+        assertEquals(
+            ReplyTopologyBindingScope.UNKNOWN,
+            replyTopologyMessageScope(
+                primaryPresent = true,
+                primaryVisible = false,
+                secondaryPresent = true,
+                secondaryVisible = false,
+                legacyMessagePresent = true,
+                legacyMessageVisible = true
+            )
+        )
+    }
+
     fun aResolvedRootSeedCanBindFromEveryNonSecondaryScope() {
         listOf(
             ReplyTopologyBindingScope.OWNER,
@@ -165,6 +212,7 @@ class CommentTopologyBindingPolicyTest {
         runIsolated { s -> s.secondaryBindingsNeverMutateTheRootAnchor() }
         runIsolated { s -> s.onlyTrustedRootBindingsMayClearWhileUnknownBindingsOnlyRetry() }
         runIsolated { s -> s.visibleMessageSelectsPrimaryOrSecondaryWhenBothViewsExist() }
+        runIsolated { s -> s.legacyMessageFallbackResolvesPrimaryOnlyWhenSplitViewsAreAbsent() }
         runIsolated { s -> s.aResolvedRootSeedCanBindFromEveryNonSecondaryScope() }
         runIsolated { s -> s.highHandlerExpansionKeepsEveryInstanceBindingBranchOnlyOnce() }
     

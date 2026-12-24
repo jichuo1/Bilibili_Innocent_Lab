@@ -70,7 +70,9 @@ internal object PlayerPopupPromotionAdapter {
         val owner = Lookup.declaredFields(continuation, true) {
             !Modifier.isStatic(it.modifiers) && it.type.name.startsWith("$NETWORK_PACKAGE.") && it.type != continuation
         }.map { it.type }.distinct().singleOrNull() ?: return null
-        return Lookup.declaredMethods(owner, true, ::verifiedFreeDataGuide).singleOrNull()
+        val candidates = Lookup.declaredMethods(owner, true, ::verifiedFreeDataGuide)
+        return candidates.singleOrNull()
+            ?: candidates.singleOrNull { it.parameterTypes[0].name == "kotlin.coroutines.jvm.internal.ContinuationImpl" }
     }
 
     fun directAdvertFloat(loader: ClassLoader): Method? =

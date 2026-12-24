@@ -29,6 +29,18 @@ public final class PopupAdapterShapes {
         public AmbiguousAnchor() { super(null); }
         @Override public Object invokeSuspend(Object result) { return null; }
     }
+    public static final class DualContinuation925 {
+        public Context context;
+        public IToastService toast;
+        public SharedPreferences preferences;
+        public Object e(Continuation<?> continuation) { return null; }
+        public Object f(ContinuationImpl continuation) { return null; }
+    }
+    public static final class DualContinuation925Anchor extends ContinuationImpl {
+        public DualContinuation925 this$0;
+        public DualContinuation925Anchor() { super(null); }
+        @Override public Object invokeSuspend(Object result) { return null; }
+    }
     public static final class Broken {
         public Context context;
         public SharedPreferences preferences;

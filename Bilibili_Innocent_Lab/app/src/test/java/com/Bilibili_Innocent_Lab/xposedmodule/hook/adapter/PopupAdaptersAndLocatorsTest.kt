@@ -47,6 +47,46 @@ class PopupAdaptersAndLocatorsTest {
         runPgcAutoActivityPopupCases()
         runPlayerPopupPromotionCases()
         runPausedAdCountdownAndRequestApiCases()
+        runMineMenuGroupListAndVerifiedOwners923To925Cases()
+    }
+
+    private class MineFragment925Shape {
+        @JvmField var d0: List<Any>? = null
+        @JvmField val j1: List<Any> = emptyList()
+    }
+
+    private class MineFragmentGenericShape {
+        @JvmField val other: List<String> = emptyList()
+        @JvmField val groups: List<com.bilibili.lib.homepage.mine.MenuGroup> = emptyList()
+    }
+
+    private class MineFragmentAmbiguousRawLists {
+        @JvmField val a: List<Any> = emptyList()
+        @JvmField val b: List<Any> = emptyList()
+    }
+
+    private fun runMineMenuGroupListAndVerifiedOwners923To925Cases() {
+        val menuGroup = com.bilibili.lib.homepage.mine.MenuGroup::class.java
+        assertEquals(
+            "j1",
+            com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.locators.MineAndHomeUiLocator
+                .selectMenuGroupListField(MineFragment925Shape::class.java, menuGroup)?.name
+        )
+        assertEquals(
+            "groups",
+            com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.locators.MineAndHomeUiLocator
+                .selectMenuGroupListField(MineFragmentGenericShape::class.java, menuGroup)?.name
+        )
+        assertNull(
+            com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.locators.MineAndHomeUiLocator
+                .selectMenuGroupListField(MineFragmentAmbiguousRawLists::class.java, menuGroup)
+        )
+        val mediaOwners = com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.locators.MediaQualityAndPlayerLocator.VERIFIED_MEDIA_OWNERS
+        assertEquals("wz92" to "na32", mediaOwners[9230300])
+        assertEquals("mx92" to "p632", mediaOwners[9240200])
+        assertEquals("sy92" to "k532", mediaOwners[9240300])
+        assertEquals("okb2" to "nm42", mediaOwners[9250200])
+        assertEquals("imb2" to "rn42", mediaOwners[9250300])
     }
 
     private fun runPgcAutoActivityPopupCases() {
@@ -138,6 +178,15 @@ class PopupAdaptersAndLocatorsTest {
                 else super.loadClass(name, resolve)
         }
         assertNull(PlayerPopupPromotionAdapter.directFreeDataGuide(ambiguous))
+        // 9.25.0 NetworkShowToastService simultaneously declares e(Continuation) and f(ContinuationImpl).
+        val dual925 = object : ClassLoader(loader) {
+            override fun loadClass(name: String, resolve: Boolean): Class<*> =
+                if (name == PlayerPopupPromotionAdapter.GUIDE_CONTINUATION) PopupAdapterShapes.DualContinuation925Anchor::class.java
+                else super.loadClass(name, resolve)
+        }
+        val guide925 = requireNotNull(PlayerPopupPromotionAdapter.directFreeDataGuide(dual925))
+        assertEquals("f", guide925.name)
+        assertEquals("kotlin.coroutines.jvm.internal.ContinuationImpl", guide925.parameterTypes[0].name)
         assertFalse(PlayerPopupPromotionAdapter.verifiedFreeDataGuide(PopupAdapterShapes.Broken::class.java.declaredMethods.single()))
         assertNull(PlayerPopupPromotionAdapter.resolveFreeDataGuide(loader, null))
 

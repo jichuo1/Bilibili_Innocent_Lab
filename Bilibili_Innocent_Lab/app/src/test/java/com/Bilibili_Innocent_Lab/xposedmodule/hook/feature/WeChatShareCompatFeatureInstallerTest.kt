@@ -214,7 +214,12 @@ class WeChatShareCompatFeatureInstallerTest {
             9200300 to ("imf" to "l713"),
             9210300 to ("yhf" to "bp03"),
             9220200 to ("tkf" to "yn23"),
-            9220300 to ("hkf" to "hq23")
+            9220300 to ("hkf" to "hq23"),
+            9230300 to ("aqf" to "ju33"),
+            9240200 to ("wpf" to "lt33"),
+            9240300 to ("bqf" to "lr33"),
+            9250200 to ("xeg" to "bj53"),
+            9250300 to ("hfg" to "lj53")
         ).forEach { (version, expected) ->
             val profile = requireNotNull(WeChatShareVersionProfile.forVersion(version))
             assertEquals("legacy for $version", expected.first, profile.legacyOwner)

@@ -89,7 +89,8 @@ internal object MineAndHomeUiLocator {
             listOf(build)
         } else staticBuilds
 
-        val groups = KavaMemberLookup.declaredFields(fragment, makeAccessible = true) { !it.isStatic && it.type isSubclassOf classOf<List<*>>() }.singleOrNull()
+        val menuGroupClass = KavaMemberLookup.classOrNull(loader, MENU_GROUP_CLASS)
+        val groups = selectMenuGroupListField(fragment, menuGroupClass)
             ?: return@runCatching null
         val adapter = KavaMemberLookup.declaredFields(fragment, makeAccessible = true) {
             !it.isStatic && it.type.hasSuperclassNamed("androidx.recyclerview.widget.RecyclerView\$Adapter")
@@ -104,6 +105,22 @@ internal object MineAndHomeUiLocator {
 
         MineEntryPoint(builds.map { it.toHookPoint() }, groups.name, adapter?.name, click.toHookPoint())
     }.getOrNull()
+
+    /**
+     * 9.25.0 起 HomeUserCenterFragment 新增非 final 的 List 字段（如 d0），而菜单分组列表保持 final（如 j1）。
+     * 优先单字段直出，其次按泛型参数 MenuGroup 消歧，最后按唯一 final List 字段消歧；仍歧义则失败封闭。
+     */
+    internal fun selectMenuGroupListField(fragment: Class<*>, menuGroupClass: Class<*>?): Field? {
+        val listFields = KavaMemberLookup.declaredFields(fragment, makeAccessible = true) {
+            !it.isStatic && it.type isSubclassOf classOf<List<*>>()
+        }
+        if (listFields.size <= 1) return listFields.singleOrNull()
+        if (menuGroupClass != null) {
+            listFields.filter { it.genericType.singleTypeArgRawClass() == menuGroupClass }
+                .singleOrNull()?.let { return it }
+        }
+        return listFields.filter { it.isFinal }.singleOrNull()
+    }
 
     private fun moduleMenuBuilders(fragment: Class<*>, accountMine: Class<*>): List<Method> =
         KavaMemberLookup.declaredMethods(fragment, makeAccessible = true) {

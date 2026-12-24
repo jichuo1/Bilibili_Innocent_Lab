@@ -188,7 +188,10 @@ internal object PlayerSpeedLocator {
         9190200 to Triple("rv71", "a", "gcg2"), 9190400 to Triple("rv71", "a", "gcg2"),
         9200100 to Triple("tyg1", "i", "mmq2"), 9200200 to Triple("h7h1", "h", "apq2"), 9200300 to Triple("jy0", "e", "rpq2"),
         9210100 to Triple("n9h", "a", "rbq2"), 9210200 to Triple("jpj", "d", "q7q2"), 9210300 to Triple("jpj", "d", "q7q2"),
-        9220200 to Triple("fwj0", "j", "y1s2"), 9220300 to Triple("i3i1", "a", "t2s2")
+        9220200 to Triple("fwj0", "j", "y1s2"), 9220300 to Triple("i3i1", "a", "t2s2"),
+        9230300 to Triple("lwj0", "h", "a8t2"),
+        9240200 to Triple("m031", "c", "u0t2"), 9240300 to Triple("fmi1", "a", "r2t2"),
+        9250200 to Triple("qj10", "a", "mou2"), 9250300 to Triple("dk10", "a", "squ2")
     )
 
     fun theseus2LongPressCalculator(loader: ClassLoader, hostVersionCode: Int): Method? {

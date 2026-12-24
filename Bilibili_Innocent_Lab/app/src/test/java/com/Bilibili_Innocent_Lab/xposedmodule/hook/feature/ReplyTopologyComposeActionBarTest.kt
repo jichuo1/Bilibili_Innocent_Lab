@@ -83,6 +83,47 @@ class ReplyTopologyComposeActionBarTest {
     }
 
     @Suppress("unused", "UNUSED_PARAMETER")
+    class FixtureActionBarRenderer924 : FixtureRendererBase<FixtureActionBarModel> {
+        override fun a(model: FixtureActionBarModel, ctx: FixtureCardContext, composer: FixtureComposer, changed: Int) = Unit
+        fun d(model: FixtureActionBarModel, ctx: FixtureCardContext, flag: Boolean, composer: FixtureComposer, changed: Int) = Unit
+        fun e(model: FixtureActionBarModel, ctx: FixtureCardContext, composer: FixtureComposer, changed: Int) = Unit
+        fun g(model: FixtureActionBarModel, ctx: FixtureCardContext, flag: Boolean, composer: FixtureComposer, changed: Int) = Unit
+        fun i(model: FixtureActionBarModel, ctx: FixtureCardContext, flag: Boolean, composer: FixtureComposer, changed: Int) = Unit
+        fun f(
+            type: FixtureActionBarButtonType,
+            model: FixtureActionBarModel,
+            liked: Boolean,
+            likeCount: Long,
+            disliked: Boolean,
+            ctx: FixtureCardContext,
+            modifier: Modifier?,
+            widthPx: Int,
+            composer: FixtureComposer,
+            changed1: Int,
+            changed2: Int
+        ) = Unit
+    }
+
+    @Suppress("unused", "UNUSED_PARAMETER")
+    class FixtureActionBarRendererBadExtraParam : FixtureRendererBase<FixtureActionBarModel> {
+        override fun a(model: FixtureActionBarModel, ctx: FixtureCardContext, composer: FixtureComposer, changed: Int) = Unit
+        fun d(model: FixtureActionBarModel, ctx: FixtureCardContext, extra: String, composer: FixtureComposer, changed: Int) = Unit
+        fun f(
+            type: FixtureActionBarButtonType,
+            model: FixtureActionBarModel,
+            liked: Boolean,
+            likeCount: Long,
+            disliked: Boolean,
+            ctx: FixtureCardContext,
+            modifier: Modifier?,
+            widthPx: Int,
+            composer: FixtureComposer,
+            changed1: Int,
+            changed2: Int
+        ) = Unit
+    }
+
+    @Suppress("unused", "UNUSED_PARAMETER")
     class FixtureActionBarRenderer : FixtureRendererBase<FixtureActionBarModel> {
         override fun a(model: FixtureActionBarModel, ctx: FixtureCardContext, composer: FixtureComposer, changed: Int) = Unit
         fun d(model: FixtureActionBarModel, ctx: FixtureCardContext, composer: FixtureComposer, changed: Int) = Unit
@@ -341,7 +382,8 @@ class ReplyTopologyComposeActionBarTest {
     private fun composeActionBarLoader(
         includeProtoAndMoss: Boolean = false,
         include923Mapper: Boolean = false,
-        includeCommentItem: Boolean = false
+        includeCommentItem: Boolean = false,
+        rendererTemplate: Class<*> = FixtureActionBarRenderer::class.java
     ): ClassLoader {
         val templates = linkedMapOf<String, Class<*>>(
             "androidx.compose.ui.platform.AndroidCompositionLocals_androidKt" to FixtureAndroidLocals::class.java,
@@ -357,7 +399,7 @@ class ReplyTopologyComposeActionBarTest {
             CommentComposeMenuAdapter.COMMENT_MODEL to FixtureCommentModel::class.java,
             ReplyTopologyComposeActionBar.BUTTON_TYPE to FixtureActionBarButtonType::class.java,
             "kntr.common.comment.card.model.comment.a" to FixtureActionBarModel::class.java,
-            ReplyTopologyComposeActionBar.RENDERER to FixtureActionBarRenderer::class.java,
+            ReplyTopologyComposeActionBar.RENDERER to rendererTemplate,
             "kntr.common.comment.common.ui.a" to FixtureActionButtonHost::class.java
         )
         val replacements = linkedMapOf(
@@ -374,7 +416,7 @@ class ReplyTopologyComposeActionBarTest {
             internal(FixtureCommentModel::class.java) to CommentComposeMenuAdapter.COMMENT_MODEL.replace('.', '/'),
             internal(FixtureActionBarButtonType::class.java) to ReplyTopologyComposeActionBar.BUTTON_TYPE.replace('.', '/'),
             internal(FixtureActionBarModel::class.java) to "kntr/common/comment/card/model/comment/a",
-            internal(FixtureActionBarRenderer::class.java) to ReplyTopologyComposeActionBar.RENDERER.replace('.', '/'),
+            internal(rendererTemplate) to ReplyTopologyComposeActionBar.RENDERER.replace('.', '/'),
             internal(FixtureActionButtonHost::class.java) to "kntr/common/comment/common/ui/a"
         )
         if (includeProtoAndMoss) {
@@ -631,6 +673,22 @@ class ReplyTopologyComposeActionBarTest {
         assertEquals(
             CommentTopologyLocator.VerifiedCommentReplyMapper("vn60", "B", "rmw"),
             CommentTopologyLocator.VERIFIED_COMMENT_REPLY_MAPPERS[9230300]
+        )
+        assertEquals(
+            CommentTopologyLocator.VerifiedCommentReplyMapper("db60", "B", "usw"),
+            CommentTopologyLocator.VERIFIED_COMMENT_REPLY_MAPPERS[9240200]
+        )
+        assertEquals(
+            CommentTopologyLocator.VerifiedCommentReplyMapper("ob60", "B", "ktw"),
+            CommentTopologyLocator.VERIFIED_COMMENT_REPLY_MAPPERS[9240300]
+        )
+        assertEquals(
+            CommentTopologyLocator.VerifiedCommentReplyMapper("e670", "B", "uhx"),
+            CommentTopologyLocator.VERIFIED_COMMENT_REPLY_MAPPERS[9250200]
+        )
+        assertEquals(
+            CommentTopologyLocator.VerifiedCommentReplyMapper("p670", "B", "eix"),
+            CommentTopologyLocator.VERIFIED_COMMENT_REPLY_MAPPERS[9250300]
         )
 
         val loader923 = composeActionBarLoader(
@@ -931,5 +989,107 @@ class ReplyTopologyComposeActionBarTest {
             isAccessible = true
         }
         assertSame(cachedWire, (wireField.get(installer) as java.util.concurrent.atomic.AtomicReference<*>).get())
+    }
+
+    @Test
+    fun `compose action bar supports 924 and 925 five-parameter boolean slot methods and rejects non-boolean extras`() {
+        val loader924 = composeActionBarLoader(rendererTemplate = FixtureActionBarRenderer924::class.java)
+        val resolved = requireNotNull(ReplyTopologyComposeActionBar.resolveMembers(loader924))
+        assertEquals(listOf("d", "e", "g", "i"), resolved.slotButtonMethods.map { it.name })
+        assertEquals(listOf(5, 4, 5, 5), resolved.slotButtonMethods.map { it.parameterCount })
+
+        val recorder = PlayerPortTestRegistrar()
+        val evidence = mutableListOf<FeatureRuntimeStage>()
+        val activity = FakeActivity()
+        val anchor = FakeView().apply { fakeContext = activity }
+        val actionBar = ReplyTopologyComposeActionBar(
+            findSeed = { id ->
+                if (id == 92401L) ReplyTopologySeed(oid = 1L, type = 1L, rootRpid = 92401L, replyCount = 3) else null
+            },
+            viewContext = { activity }
+        ) { _, _ -> }
+        val result = actionBar.install(env(loader924, testRegistrar(recorder), evidence))
+        assertEquals(FeatureInstallResult.Installed(6, complete = true), result)
+
+        val groupEvents = mutableListOf<String>()
+        val composerClass = loader924.loadClass("androidx.compose.runtime.Composer")
+        val composer = Proxy.newProxyInstance(loader924, arrayOf(composerClass)) { _, method, args ->
+            when (method.name) {
+                "consume" -> anchor
+                "startReplaceGroup" -> {
+                    groupEvents += "start:${args!![0]}"
+                    Unit
+                }
+                "endReplaceGroup" -> {
+                    groupEvents += "end"
+                    Unit
+                }
+                else -> null
+            }
+        }
+
+        val buttonType = loader924.loadClass(ReplyTopologyComposeActionBar.BUTTON_TYPE)
+        val moreEnum = buttonType.enumConstants!!.single { (it as Enum<*>).name == "MORE" }
+        val modelClass = loader924.loadClass("kntr.common.comment.card.model.comment.a")
+        val ctx = loader924.loadClass("lgo").getDeclaredConstructor().newInstance()
+        val model = modelClass.getDeclaredConstructor(
+            java.lang.Long.TYPE, java.lang.Long.TYPE, java.lang.Long.TYPE, java.lang.Long.TYPE
+        ).newInstance(1L, 92401L, 0L, 0L)
+
+        val uiHost = loader924.loadClass("kntr.common.comment.common.ui.a")
+        val stateClass = loader924.loadClass("z71")
+        val stateCtor = stateClass.getDeclaredConstructor(Any::class.java, Any::class.java, Any::class.java)
+        val colorClass = loader924.loadClass("o71")
+        val colorCtor = colorClass.getDeclaredConstructor(stateClass, stateClass)
+        val moreColors = colorCtor.newInstance(
+            stateCtor.newInstance("CARD_ACTION_ICON_NORMAL", null, null),
+            stateCtor.newInstance(null, null, null)
+        )
+        val moreIcon = stateCtor.newInstance("more_vertical_icon", null, null)
+
+        // Dispatch MORE -> 5-param slot d(model, ctx, false, composer, 0) -> locks d and emits topology button.
+        val actionArgs = arrayOfNulls<Any?>(27).apply {
+            this[0] = { }
+            this[1] = Modifier
+            this[2] = false
+            this[3] = false
+            this[4] = moreIcon
+            this[5] = 0f
+            this[6] = null
+            this[7] = null
+            this[8] = 0L
+            this[9] = moreColors
+            this[10] = 0f
+            this[14] = false
+            this[15] = 0
+            this[16] = 0
+            this[17] = "more"
+            this[19] = "more_desc"
+            this[22] = composer
+            this[23] = 0
+            this[24] = 0
+            this[25] = 0
+            this[26] = 0
+        }
+        recorder.invoke(
+            "reply.topology.compose.actionbar.render",
+            args = arrayOf(moreEnum, model, false, 0L, false, ctx, Modifier, 0, composer, 0, 0)
+        ) {
+            recorder.invoke(
+                "reply.topology.compose.actionbar.slot.0",
+                args = arrayOf(model, ctx, false, composer, 0)
+            ) {
+                recorder.invoke("reply.topology.compose.actionbar.emit", args = actionArgs) { null }
+                null
+            }
+            null
+        }
+        assertEquals(listOf("start:1381257040", "end"), groupEvents)
+        assertEquals(1, uiHost.getDeclaredField("emitCount").getInt(null))
+        assertEquals(listOf(FeatureRuntimeStage.OBSERVED), evidence)
+
+        // Non-Boolean extra parameter must fail closed.
+        val badLoader = composeActionBarLoader(rendererTemplate = FixtureActionBarRendererBadExtraParam::class.java)
+        assertNull(ReplyTopologyComposeActionBar.resolveMembers(badLoader))
     }
 }

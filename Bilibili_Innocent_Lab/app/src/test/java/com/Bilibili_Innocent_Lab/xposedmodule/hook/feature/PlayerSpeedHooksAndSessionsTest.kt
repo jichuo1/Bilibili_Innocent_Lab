@@ -125,6 +125,7 @@ class PlayerSpeedHooksAndSessionsTest {
     object CalcOwnerH { @JvmStatic fun h(playable: CalcPlayable, pace: Float?): Float = 3f }
     object CalcOwnerE { @JvmStatic fun e(playable: CalcPlayable, pace: Float?): Float = 3f }
     object CalcOwnerA { @JvmStatic fun a(playable: CalcPlayable, pace: Float?): Float = 3f }
+    object CalcOwnerC { @JvmStatic fun c(playable: CalcPlayable, pace: Float?): Float = 3f }
     object CalcOwnerD { @JvmStatic fun d(playable: CalcPlayable, pace: Float?): Float = 3f }
     object CalcOwnerJ { @JvmStatic fun j(playable: CalcPlayable, pace: Float?): Float = 3f }
     object CalcOwnerSingleA { @JvmStatic fun a(playable: CalcPlayable): Float = 3f }
@@ -134,8 +135,10 @@ class PlayerSpeedHooksAndSessionsTest {
     private class CalcLoader(private val owner: Class<*>, private val playable: Class<*>) :
         ClassLoader(PlayerSpeedHooksAndSessionsTest::class.java.classLoader) {
         override fun loadClass(name: String, resolve: Boolean): Class<*> = when (name) {
-            "tyg1", "h7h1", "jy0", "rv71", "n9h", "jpj", "UC0.a", "SC0.a", "fwj0", "i3i1" -> owner
+            "tyg1", "h7h1", "jy0", "rv71", "n9h", "jpj", "UC0.a", "SC0.a", "fwj0", "i3i1",
+            "lwj0", "m031", "fmi1", "qj10", "dk10" -> owner
             "mmq2", "apq2", "rpq2", "gcg2", "rbq2", "q7q2", "y1s2", "t2s2",
+            "a8t2", "u0t2", "r2t2", "mou2", "squ2",
             "com.bilibili.ship.theseus2.keel.player.m", "com.bilibili.ship.theseus2.keel.player.n" -> playable
             else -> super.loadClass(name, resolve)
         }
@@ -380,7 +383,12 @@ class PlayerSpeedHooksAndSessionsTest {
                 Triple(9210200, CalcOwnerD::class.java, "d"),
                 Triple(9210300, CalcOwnerD::class.java, "d"),
                 Triple(9220200, CalcOwnerJ::class.java, "j"),
-                Triple(9220300, CalcOwnerA::class.java, "a")
+                Triple(9220300, CalcOwnerA::class.java, "a"),
+                Triple(9230300, CalcOwnerH::class.java, "h"),
+                Triple(9240200, CalcOwnerC::class.java, "c"),
+                Triple(9240300, CalcOwnerA::class.java, "a"),
+                Triple(9250200, CalcOwnerA::class.java, "a"),
+                Triple(9250300, CalcOwnerA::class.java, "a")
             )
             val calc917 = PlayerSpeedLocator.theseus2LongPressCalculator(
                 CalcLoader(CalcOwnerSingleA::class.java, CalcPlayable::class.java),

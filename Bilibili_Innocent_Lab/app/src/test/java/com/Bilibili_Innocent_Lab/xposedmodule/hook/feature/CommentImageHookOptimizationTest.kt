@@ -81,6 +81,41 @@ class CommentImageHookOptimizationTest {
         assertTrue(res == null || res is FeatureInstallResult.Skipped)
     }
 
+    class RepackagedImageBinding(@JvmField val text: CardExpandableTextView)
+    class RepackagedImageHandler(@JvmField val binding: RepackagedImageBinding, @JvmField val item: CommentItem)
+    class RepackagedImagePackageHelper(@JvmField val target: RepackagedImageHandler)
+
+    fun repackagedCardRichTextHandlerResolvedThroughOneHopPackageHelper() {
+        val repackagedLoader = object : ClassLoader(loader) {
+            override fun loadClass(name: String, resolve: Boolean): Class<*> = when (name) {
+                "com.bilibili.app.comment3.ui.widget.imagecardviewer.ui.handler.a" ->
+                    RepackagedImagePackageHelper::class.java
+                else -> super.loadClass(name, resolve)
+            }
+        }
+        val isolatedRecorder = PlayerPortTestRegistrar()
+        val env = HookEnvironment(
+            "tv.danmaku.bili",
+            repackagedLoader,
+            HookPointRegistry(repackagedLoader),
+            isolatedRecorder,
+            { _, _ -> },
+            { _, _ -> },
+            { _, _ -> }
+        )
+        var binds = 0
+        val bridge = CommentNativeSupplementBridge({ true }, { _, raw, _ -> assertEquals("raw", raw); binds++ }, { "raw" })
+        val result = bridge.install(env).getValue("image")
+        assertTrue(result is FeatureInstallResult.Installed && result.complete)
+        val view = body(); val item = CommentItem(); val handler = RepackagedImageHandler(RepackagedImageBinding(view), item)
+        val ctor = isolatedRecorder.hooks.keys.single { it.startsWith("free.copy.image.owner") }
+        assertTrue(ctor.contains("RepackagedImageHandler"))
+        isolatedRecorder.invoke(ctor, handler)
+        isolatedRecorder.invoke("free.copy.image.text", view, arrayOf("display", null))
+        assertEquals(1, binds)
+        assertSame(item, bridge.imageContent(view)!!.second)
+    }
+
     @org.junit.Test
     fun verifyAllCases() {
         fun runIsolated(block: (CommentImageHookOptimizationTest) -> Unit) {
@@ -91,5 +126,6 @@ class CommentImageHookOptimizationTest {
         runIsolated { s -> s.imageUsesOneClosestHostSetterAndCurrentBinding() }
         runIsolated { s -> s.twoLiveOwnersOfOneBodyRemainAmbiguous() }
         runIsolated { s -> s.refusesPlatformTextViewFallbackWhenHostBodyDoesNotOverrideSetText() }
+        runIsolated { s -> s.repackagedCardRichTextHandlerResolvedThroughOneHopPackageHelper() }
     }
 }

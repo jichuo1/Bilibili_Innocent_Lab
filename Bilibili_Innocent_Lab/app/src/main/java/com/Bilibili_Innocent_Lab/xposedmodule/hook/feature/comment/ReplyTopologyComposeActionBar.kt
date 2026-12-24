@@ -98,7 +98,7 @@ internal class ReplyTopologyComposeActionBar(
     internal data class ResolvedMembers(
         val renderButton: Method,
         val moreEnum: Any,
-        val fourParamButtonMethods: List<Method>,
+        val slotButtonMethods: List<Method>,
         val modelAccess: CommentActionBarModelAccess,
         val actionButton: Method,
         val actionComposerIndex: Int,
@@ -157,13 +157,14 @@ internal class ReplyTopologyComposeActionBar(
             )
         }
 
-        resolved.fourParamButtonMethods.forEachIndexed { index, buttonMethod ->
+        resolved.slotButtonMethods.forEachIndexed { index, buttonMethod ->
             expected++
             val hookId = "reply.topology.compose.actionbar.slot.$index"
             if (hookId in installedHooks) {
                 installed++
             } else try {
                 val pushedDepth = ThreadLocal.withInitial { IntArray(1) }
+                val methodKey = "${buttonMethod.name}#${buttonMethod.parameterCount}"
                 environment.registrar.exact(
                     hookId,
                     buttonMethod.declaringClass,
@@ -172,9 +173,9 @@ internal class ReplyTopologyComposeActionBar(
                 ) {
                     before {
                         if (capturingMoreButton.get()) {
-                            lockedMoreMethodName.compareAndSet(null, buttonMethod.name)
+                            lockedMoreMethodName.compareAndSet(null, methodKey)
                         }
-                        if (lockedMoreMethodName.get() != buttonMethod.name) return@before
+                        if (lockedMoreMethodName.get() != methodKey) return@before
                         val model = argOrNull(0) ?: return@before
                         activeMoreModels.get().addLast(model)
                         pushedDepth.get()[0]++
@@ -379,18 +380,22 @@ internal class ReplyTopologyComposeActionBar(
                 .flatMap { KavaMemberLookup.declaredMethods(it) }
                 .map { it.name }
                 .toSet()
-            val fourParamButtonMethods = KavaMemberLookup.declaredMethods(rendererClass).filter { method ->
+            // 9.23 为 4 参 (model, callbacks, Composer, Int)；9.24–9.25 起按钮槽位在 Composer 前新增 Boolean 参数。
+            val slotButtonMethods = KavaMemberLookup.declaredMethods(rendererClass).filter { method ->
+                val params = method.parameterTypes
                 !method.isStatic && !method.isBridge && !method.isSynthetic &&
                     method.returnType == Void.TYPE &&
                     method.name !in interfaceMethodNames &&
-                    method.parameterCount == 4 &&
-                    method.parameterTypes[0] == modelClass &&
-                    !method.parameterTypes[1].isPrimitive &&
-                    method.parameterTypes[2] == composerClass &&
-                    method.parameterTypes[3] == Integer.TYPE
-            }.sortedBy { it.name }
-            if (fourParamButtonMethods.isEmpty()) return@runCatching null
-            if (fourParamButtonMethods.map { it.parameterTypes[1] }.distinct().size != 1) {
+                    params.size in 4..6 &&
+                    params[0] == modelClass &&
+                    !params[1].isPrimitive &&
+                    params[1] != composerClass &&
+                    params[params.size - 2] == composerClass &&
+                    params[params.size - 1] == Integer.TYPE &&
+                    (2 until params.size - 2).all { idx -> params[idx] == java.lang.Boolean.TYPE }
+            }.sortedWith(compareBy<Method> { it.name }.thenBy { it.parameterCount })
+            if (slotButtonMethods.isEmpty()) return@runCatching null
+            if (slotButtonMethods.map { it.parameterTypes[1] }.distinct().size != 1) {
                 return@runCatching null
             }
 
@@ -448,7 +453,7 @@ internal class ReplyTopologyComposeActionBar(
             ResolvedMembers(
                 renderButton = renderButton,
                 moreEnum = moreEnum,
-                fourParamButtonMethods = fourParamButtonMethods,
+                slotButtonMethods = slotButtonMethods,
                 modelAccess = modelAccess,
                 actionButton = actionButton,
                 actionComposerIndex = actionComposerIndex,

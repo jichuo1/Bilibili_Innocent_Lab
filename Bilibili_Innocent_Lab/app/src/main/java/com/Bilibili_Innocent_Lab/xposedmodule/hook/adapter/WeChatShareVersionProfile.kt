@@ -38,7 +38,10 @@ internal data class WeChatShareVersionProfile(
             9170100 to ("hD0.a" to wx("k")), 9170300 to ("hD0.a" to wx("l")),
             9180100 to ("jD0.a" to wx("k")), 9180200 to ("jD0.a" to wx("k")), 9180300 to ("jD0.a" to wx("k")),
             9190400 to ("p5f" to "soq2"), 9200300 to ("imf" to "l713"),
-            9210300 to ("yhf" to "bp03"), 9220200 to ("tkf" to "yn23"), 9220300 to ("hkf" to "hq23")
+            9210300 to ("yhf" to "bp03"), 9220200 to ("tkf" to "yn23"), 9220300 to ("hkf" to "hq23"),
+            9230300 to ("aqf" to "ju33"),
+            9240200 to ("wpf" to "lt33"), 9240300 to ("bqf" to "lr33"),
+            9250200 to ("xeg" to "bj53"), 9250300 to ("hfg" to "lj53")
         )
 
         fun forVersion(version: Int): WeChatShareVersionProfile? =

@@ -81,8 +81,24 @@ internal class CommentNativeSupplementBridge(
         imageBodyClass?.let { bodyClass ->
             var expected = 0
             var installed = 0
+            // 9.19–9.25 起 R8 会把 CardRichTextHandler 扁平化到根包，但同包辅助类（如 ui.handler.a）仍持有一个指向它的字段；
+            // 若包内直接类未持有 CommentItem，则沿其 1 跳非平台引用字段发现真正宿主 handler，并去重后按同一结构校验。
+            val imageCandidates = linkedSetOf<Class<*>>()
             owners(IMAGE_HANDLERS).forEach { name ->
-                val owner = KavaMemberLookup.classOrNull(loader, name) ?: return@forEach
+                val direct = KavaMemberLookup.classOrNull(loader, name) ?: return@forEach
+                val directFields = KavaMemberLookup.declaredFields(direct)
+                if (directFields.any { !it.isStatic && it.type.name == COMMENT_ITEM }) {
+                    imageCandidates += direct
+                } else {
+                    directFields.forEach { field ->
+                        val ref = field.type
+                        if (!field.isStatic && isWalkableImageHandlerOwner(ref, bodyClass)) {
+                            imageCandidates += ref
+                        }
+                    }
+                }
+            }
+            imageCandidates.forEach { owner ->
                 val fields = KavaMemberLookup.declaredFields(owner, makeAccessible = true)
                 val item = fields.singleOrNull { it.type.name == COMMENT_ITEM } ?: return@forEach
                 val binding = fields.mapNotNull { field ->
@@ -239,6 +255,15 @@ internal class CommentNativeSupplementBridge(
             structural.map { it.second },
             structural.map { it.third }
         )
+    }
+
+    private fun isWalkableImageHandlerOwner(type: Class<*>, bodyClass: Class<*>): Boolean {
+        if (type.isPrimitive || type.isInterface || type.isArray || type == bodyClass) return false
+        val name = type.name
+        if (name == COMMENT_ITEM) return false
+        return !name.startsWith("java.") && !name.startsWith("javax.") &&
+            !name.startsWith("android.") && !name.startsWith("androidx.") &&
+            !name.startsWith("kotlin.") && !name.startsWith("kotlinx.")
     }
 
     private fun owners(prefix: String): List<String> =

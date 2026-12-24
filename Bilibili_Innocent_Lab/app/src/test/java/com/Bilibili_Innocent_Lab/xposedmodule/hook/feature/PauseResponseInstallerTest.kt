@@ -96,8 +96,14 @@ class PauseResponseInstallerTest {
         assertEquals("b", PauseRequestCoverage.apiMethodName(9161100))
         assertEquals("c", PauseRequestCoverage.apiMethodName(9170300))
         assertEquals("c", PauseRequestCoverage.apiMethodName(9180300))
-        for (version in listOf(9190200, 9190400, 9200100, 9200200, 9200300, 9210100, 9210200, 9210300, 9220200, 9220300))
+        for (version in listOf(9190200, 9190400, 9200100, 9200200, 9200300, 9210100, 9210200, 9210300, 9220200, 9220300, 9230300, 9240200, 9240300)) {
             assertEquals(ad + "b", PauseRequestCoverage.apiOwnerName(version))
+            assertEquals("c", PauseRequestCoverage.apiMethodName(version))
+        }
+        for (version in listOf(9250200, 9250300)) {
+            assertEquals(ad + "AdPausedPageApi", PauseRequestCoverage.apiOwnerName(version))
+            assertEquals("d", PauseRequestCoverage.apiMethodName(version))
+        }
         assertNull(PauseRequestCoverage.apiOwnerName(9190300))
         assertNull(PauseRequestCoverage.apiOwnerName(9210400))
         assertNull(PauseRequestCoverage.apiOwnerName(null))
@@ -645,6 +651,74 @@ class PauseResponseInstallerTest {
         assertEquals("not-applicable-host", statuses["adskip_status"])
     }
 
+    class TemplateDeobf925ApiOwner {
+        @Suppress("UNUSED_PARAMETER")
+        fun d(
+            a1: Long, a2: Long, a3: TemplateKTabType, a4: String, a5: Int,
+            a6: Long, a7: Long, a8: Int, a9: Int, a10: Boolean,
+            a11: List<*>, a12: Int, a13: String, a14: String,
+            a15: TemplateBaseFunction2, a16: TemplateBaseCont
+        ): Any = Unit
+    }
+
+    class TemplateLegacyUiG {
+        fun invoke(): Any = Unit
+    }
+
+    fun `deobfuscated 925 AdPausedPageApi resolves pinned and unpinned and locatePausePoints ignores ui_g when modern requests exist`() {
+        val pkg = "kntr.app.ad.biz.videodetail.pausedpage."
+        val mossPkg = "${PauseResponseAdapter.PACKAGE}."
+        val templates = linkedMapOf<String, Class<*>>(
+            "${pkg}AdPausedPageApi" to TemplateDeobf925ApiOwner::class.java,
+            "${pkg}AdPausedPageApi\$requestPausedPage\$2" to TemplateLambda::class.java,
+            "${pkg}AdPausedPageApi\$requestPausedPage\$awaitResponse\$2\$1" to TemplateLambda::class.java,
+            "${pkg}AdPausedPageApi\$receivePausedPageResult\$2" to TemplateLambda::class.java,
+            "${pkg}AdPausedPageApi\$requestPausedPage\$1" to TemplateCont::class.java,
+            "${pkg}ui.g" to TemplateLegacyUiG::class.java,
+            "${mossPkg}KTabType" to TemplateKTabType::class.java,
+            "${mossPkg}KPlayPauseReq" to TemplateKPlayPauseReq::class.java,
+            "${mossPkg}KPlayPauseReply" to TemplateKPlayPauseReply::class.java,
+            "${mossPkg}KPauseBar" to TemplateKPauseBar::class.java,
+            "${mossPkg}KPlayPauseReply\$IData" to TemplateKIData::class.java,
+            PauseResponseAdapter.KOTLIN_MOSS to TemplateKViewMoss::class.java
+        )
+        val replacements = mapOf(
+            TemplateBaseLambda::class.java.name.replace('.', '/') to "kotlin/coroutines/jvm/internal/SuspendLambda",
+            TemplateBaseCont::class.java.name.replace('.', '/') to "kotlin/coroutines/jvm/internal/ContinuationImpl",
+            TemplateBaseFunction2::class.java.name.replace('.', '/') to "kotlin/jvm/functions/Function2",
+            TemplateBaseContinuation::class.java.name.replace('.', '/') to "kotlin/coroutines/Continuation",
+            TemplateKTabType::class.java.name.replace('.', '/') to "${mossPkg}KTabType".replace('.', '/'),
+            TemplateKPlayPauseReq::class.java.name.replace('.', '/') to "${mossPkg}KPlayPauseReq".replace('.', '/'),
+            TemplateKPlayPauseReply::class.java.name.replace('.', '/') to "${mossPkg}KPlayPauseReply".replace('.', '/'),
+            TemplateKPauseBar::class.java.name.replace('.', '/') to "${mossPkg}KPauseBar".replace('.', '/'),
+            TemplateKIData::class.java.name.replace('.', '/') to "${mossPkg}KPlayPauseReply\$IData".replace('.', '/')
+        )
+        val loader925 = TestRenamingClassLoader(javaClass.classLoader!!, templates = templates, replacements = replacements)
+        assertTrue(PauseRequestCoverage.hasVerifiedApiEntry(loader925, 9250200))
+        assertTrue(PauseRequestCoverage.hasVerifiedApiEntry(loader925, 9250300))
+        assertTrue(PauseRequestCoverage.hasVerifiedApiEntry(loader925, 9260100))
+        assertEquals(setOf("ad-api"), PauseRequestCoverage.covered(loader925, 9250300, setOf("ad-api"), kotlinInstalled = true))
+        assertEquals(setOf("ad-api"), PauseRequestCoverage.covered(loader925, 9260100, setOf("ad-api"), kotlinInstalled = true))
+
+        // Modern host with requestPausedPage$2 must ignore unrelated ui.g#invoke() lambda.
+        val modernPoints = com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.locators.MediaQualityAndPlayerLocator.locatePausePoints(loader925)
+        assertEquals(1, modernPoints.requestMethods.size)
+        assertNull(modernPoints.legacyCallback)
+
+        // Legacy host without modern request carriers still resolves ui.g#invoke().
+        val legacyOnly = TestRenamingClassLoader(
+            javaClass.classLoader!!,
+            templates = mapOf("${pkg}ui.g" to TemplateLegacyUiG::class.java),
+            hiddenNames = setOf(
+                "${pkg}AdPausedPageApi\$requestPausedPage\$2",
+                "com.bilibili.ship.theseus.united.page.pausedpage.PausedPageService\$requestPausedPageData\$2"
+            )
+        )
+        val legacyPoints = com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.locators.MediaQualityAndPlayerLocator.locatePausePoints(legacyOnly)
+        assertTrue(legacyPoints.requestMethods.isEmpty())
+        assertEquals("${pkg}ui.g", legacyPoints.legacyCallback?.className)
+    }
+
     @org.junit.Test
     fun verifyAllCases() {
         fun runIsolated(block: (PauseResponseInstallerTest) -> Unit) {
@@ -667,5 +741,6 @@ class PauseResponseInstallerTest {
         runIsolated { s -> s.`intra-class 2-method 16-param ambiguity fails closed even when another class has a single entry`() }
         runIsolated { s -> s.`wire-first cleans pause response without Java or Kotlin Moss`() }
         runIsolated { s -> s.`915-917 15-param AdPausedPageApi entries are covered and 884 absent host skips as not-applicable`() }
+        runIsolated { s -> s.`deobfuscated 925 AdPausedPageApi resolves pinned and unpinned and locatePausePoints ignores ui_g when modern requests exist`() }
     }
 }

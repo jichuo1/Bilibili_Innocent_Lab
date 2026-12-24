@@ -164,6 +164,10 @@ class ReplyTopologyPanelContractTest {
 
         val locator = SourceContract.read("hook/adapter/locators/CommentTopologyLocator.kt")
         assertTrue(locator.contains("9230300 to VerifiedCommentReplyMapper(\"vn60\", \"B\", \"rmw\")"))
+        assertTrue(locator.contains("9240200 to VerifiedCommentReplyMapper(\"db60\", \"B\", \"usw\")"))
+        assertTrue(locator.contains("9240300 to VerifiedCommentReplyMapper(\"ob60\", \"B\", \"ktw\")"))
+        assertTrue(locator.contains("9250200 to VerifiedCommentReplyMapper(\"e670\", \"B\", \"uhx\")"))
+        assertTrue(locator.contains("9250300 to VerifiedCommentReplyMapper(\"p670\", \"B\", \"eix\")"))
         assertTrue(locator.contains("internal fun resolveComposeHostPoints("))
 
         val installer = SourceContract.read("hook/feature/CommentTopologyFeatureInstaller.kt")
@@ -172,6 +176,7 @@ class ReplyTopologyPanelContractTest {
         assertTrue(installer.contains("ReplyTopologyHostAccess.resolveForCompose("))
 
         val actionBar = SourceContract.read("hook/feature/comment/ReplyTopologyComposeActionBar.kt")
+        assertTrue(actionBar.contains("params.size in 4..6"))
         assertTrue(actionBar.contains("HostThreadGuard.run(\"reply_topology.compose_action_bar_click\")"))
         assertTrue(actionBar.contains("WeakReference(anchorView)"))
         assertTrue(actionBar.contains("resolved.startReplaceGroup.invoke(composer, TOPOLOGY_ACTION_GROUP_KEY)"))

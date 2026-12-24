@@ -32,7 +32,7 @@ internal object CommentTopologyLocator {
     internal const val COMMENT_ITEM_CLASS = "com.bilibili.app.comment3.data.model.CommentItem"
     internal const val COMMENT_REPLY_MAPPER_PACKAGE = "com.bilibili.app.comment3.data.source.v1"
 
-    // 9.19–9.23 的五参 ReplyInfo -> CommentItem 根包混淆映射器逐构建验真，禁止跨构建串用。
+    // 9.19–9.25 的五参 ReplyInfo -> CommentItem 根包混淆映射器逐构建验真，禁止跨构建串用。
     internal val VERIFIED_COMMENT_REPLY_MAPPERS: Map<Int, VerifiedCommentReplyMapper> = mapOf(
         9190200 to VerifiedCommentReplyMapper("rg40", "B", "tev"),
         9190400 to VerifiedCommentReplyMapper("rg40", "B", "tev"),
@@ -44,7 +44,11 @@ internal object CommentTopologyLocator {
         9210300 to VerifiedCommentReplyMapper("kt50", "B", "b4w"),
         9220200 to VerifiedCommentReplyMapper("mc60", "B", "zfw"),
         9220300 to VerifiedCommentReplyMapper("vb60", "B", "hfw"),
-        9230300 to VerifiedCommentReplyMapper("vn60", "B", "rmw")
+        9230300 to VerifiedCommentReplyMapper("vn60", "B", "rmw"),
+        9240200 to VerifiedCommentReplyMapper("db60", "B", "usw"),
+        9240300 to VerifiedCommentReplyMapper("ob60", "B", "ktw"),
+        9250200 to VerifiedCommentReplyMapper("e670", "B", "uhx"),
+        9250300 to VerifiedCommentReplyMapper("p670", "B", "eix")
     )
 
     internal val COMMENT_REPLY_MAPPER_CLASS_CANDIDATES: List<String> = ('a'..'z').map { "$COMMENT_REPLY_MAPPER_PACKAGE.$it" }

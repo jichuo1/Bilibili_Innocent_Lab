@@ -492,6 +492,12 @@ internal class ReplyTopologyAnchorBinder {
         val secondaryMessage = secondaryMessageId.takeIf { it > 0 }?.let {
             startGroup?.findViewById<View>(it)
         }
+        // Classic / Next 原生布局不含 primary_message / secondary_message，正文视图为 comment_message。
+        val legacyMessage = if (primaryMessage == null && secondaryMessage == null) {
+            resolveHostViewId(start, "comment_message").takeIf { it > 0 }?.let {
+                startGroup?.findViewById<View>(it)
+            }
+        } else null
         val moreButtonId = resolveHostViewId(start, "more_button")
         if (moreButtonId > 0) {
             include.findViewById<View>(moreButtonId)?.let { moreButton ->
@@ -503,7 +509,8 @@ internal class ReplyTopologyAnchorBinder {
                         referenceView = WeakReference(moreButton),
                         beforeReference = true,
                         primaryMessage = primaryMessage?.let(::WeakReference),
-                        secondaryMessage = secondaryMessage?.let(::WeakReference)
+                        secondaryMessage = secondaryMessage?.let(::WeakReference),
+                        legacyMessage = legacyMessage?.let(::WeakReference)
                     )
                 }
             }
@@ -519,7 +526,8 @@ internal class ReplyTopologyAnchorBinder {
                         referenceView = WeakReference(replyButton),
                         beforeReference = false,
                         primaryMessage = primaryMessage?.let(::WeakReference),
-                        secondaryMessage = secondaryMessage?.let(::WeakReference)
+                        secondaryMessage = secondaryMessage?.let(::WeakReference),
+                        legacyMessage = legacyMessage?.let(::WeakReference)
                     )
                 }
             }
@@ -569,16 +577,21 @@ internal class ReplyTopologyAnchorBinder {
         if (isWithin(include, boundView)) return ReplyTopologyBindingScope.OWNER
         val primaryMessageId = resolveHostViewId(boundView, "primary_message")
         val secondaryMessageId = resolveHostViewId(boundView, "secondary_message")
+        val legacyMessageId = resolveHostViewId(boundView, "comment_message")
         val boundGroup = boundView as? ViewGroup
         val primaryMessage = geometry.primaryMessage?.get()
         val secondaryMessage = geometry.secondaryMessage?.get()
+        val legacyMessage = geometry.legacyMessage?.get()
         val messageScope = replyTopologyMessageScope(
             primaryPresent = primaryMessage != null,
             primaryVisible = isVisibleWithin(primaryMessage, boundGroup),
             secondaryPresent = secondaryMessage != null,
-            secondaryVisible = isVisibleWithin(secondaryMessage, boundGroup)
+            secondaryVisible = isVisibleWithin(secondaryMessage, boundGroup),
+            legacyMessagePresent = legacyMessage != null,
+            legacyMessageVisible = isVisibleWithin(legacyMessage, boundGroup)
         )
         if (messageScope != ReplyTopologyBindingScope.UNKNOWN) return messageScope
+        val hasSplitMessageViews = primaryMessage != null || secondaryMessage != null
         var current: View? = boundView
         var depth = 0
         while (depth < MAX_PARENT_SEARCH_DEPTH) {
@@ -587,6 +600,9 @@ internal class ReplyTopologyAnchorBinder {
                     return ReplyTopologyBindingScope.SECONDARY
                 }
                 primaryMessageId -> if (primaryMessageId > 0) {
+                    return ReplyTopologyBindingScope.PRIMARY
+                }
+                legacyMessageId -> if (legacyMessageId > 0 && !hasSplitMessageViews) {
                     return ReplyTopologyBindingScope.PRIMARY
                 }
             }
@@ -642,7 +658,8 @@ internal class ReplyTopologyAnchorBinder {
         val referenceView: WeakReference<View>,
         val beforeReference: Boolean,
         val primaryMessage: WeakReference<View>?,
-        val secondaryMessage: WeakReference<View>?
+        val secondaryMessage: WeakReference<View>?,
+        val legacyMessage: WeakReference<View>? = null
     ) {
         fun toTarget(
             row: ViewGroup,

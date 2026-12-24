@@ -68,14 +68,18 @@ internal object PauseRequestCoverage {
     /** 逐构建验真的请求入口快速提示；未登记或未命中时继续走同包 15/16 参结构扫描。 */
     internal fun apiOwnerName(hostVersionCode: Int?): String? = when (hostVersionCode) {
         9150300, 9161100, 9170300, 9180100, 9180200, 9180300 -> AD_API + "a"
-        // 9.20–9.22 构建远端 dexq / MeguvizDexDash 验真：请求入口仍是 b#c(16 参)Object，
+        // 9.20–9.24 构建远端 dexq / MeguvizDexDash 验真：请求入口仍是 b#c(16 参)Object，
         // AdPausedPageApi 内部类、KViewMoss.playPause 与 KPlayPauseReply.getBar/getData 结构同 9.19。
-        9190200, 9190400, 9200100, 9200200, 9200300, 9210100, 9210200, 9210300, 9220200, 9220300 -> AD_API + "b"
+        9190200, 9190400, 9200100, 9200200, 9200300, 9210100, 9210200, 9210300, 9220200, 9220300,
+        9230300, 9240200, 9240300 -> AD_API + "b"
+        // 9.25.0 起 AdPausedPageApi 去混淆恢复全名，请求入口为 AdPausedPageApi#d(16 参)Object。
+        9250200, 9250300 -> AD_API + "AdPausedPageApi"
         else -> null
     }
 
     internal fun apiMethodName(hostVersionCode: Int?): String = when (hostVersionCode) {
         9150300, 9161100 -> "b"
+        9250200, 9250300 -> "d"
         else -> "c"
     }
 
@@ -94,7 +98,7 @@ internal object PauseRequestCoverage {
                 return true
             }
         }
-        val inPkgUnique = ('a'..'z').flatMap { suffix ->
+        val inPkgUnique = (('a'..'z').map(Char::toString) + "AdPausedPageApi").flatMap { suffix ->
             val owner = Lookup.classOrNull(loader, "$AD_API$suffix")
                 ?.takeIf { !it.isInterface } ?: return@flatMap emptyList()
             Lookup.declaredMethods(owner) { method -> candidates.any { verifiedApiEntry(method, it) } }

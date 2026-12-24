@@ -51,12 +51,16 @@ internal fun replyTopologyMessageScope(
     primaryPresent: Boolean,
     primaryVisible: Boolean,
     secondaryPresent: Boolean,
-    secondaryVisible: Boolean
+    secondaryVisible: Boolean,
+    legacyMessagePresent: Boolean = false,
+    legacyMessageVisible: Boolean = false
 ): ReplyTopologyBindingScope = when {
     primaryVisible && !secondaryVisible -> ReplyTopologyBindingScope.PRIMARY
     secondaryVisible && !primaryVisible -> ReplyTopologyBindingScope.SECONDARY
     primaryPresent && !secondaryPresent -> ReplyTopologyBindingScope.PRIMARY
     secondaryPresent && !primaryPresent -> ReplyTopologyBindingScope.SECONDARY
+    !primaryPresent && !secondaryPresent && (legacyMessageVisible || legacyMessagePresent) ->
+        ReplyTopologyBindingScope.PRIMARY
     else -> ReplyTopologyBindingScope.UNKNOWN
 }
 

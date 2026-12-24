@@ -34,13 +34,16 @@ internal object MediaQualityAndPlayerLocator {
     internal val EMPTY_PAUSE_POINTS = PausePoints(emptyList(), null, null, null)
     internal const val BILI_UPGRADE_INFO_CLASS = "tv.danmaku.bili.update.model.BiliUpgradeInfo"
 
-    // 已按包装层、真实调用与方法体逐构建验真；9.19–9.22 根包短名仅在对应构建使用。
+    // 已按包装层、真实调用与方法体逐构建验真；9.19–9.25 根包短名仅在对应构建使用。
     internal val VERIFIED_MEDIA_OWNERS = mapOf(
         9180100 to ("zy1.c" to "qA1.g"), 9180200 to ("yy1.c" to "pA1.h"), 9180300 to ("zy1.c" to "qA1.h"),
         9190200 to ("gwx1" to "rnr1"), 9190400 to ("gwx1" to "rnr1"),
         9200100 to ("lr72" to "mg12"), 9200200 to ("rt72" to "oh12"), 9200300 to ("jv72" to "wj12"),
         9210100 to ("jg72" to "t612"), 9210200 to ("dd72" to "l212"), 9210300 to ("dd72" to "l212"),
-        9220200 to ("uv82" to "ed22"), 9220300 to ("bv82" to "hc22")
+        9220200 to ("uv82" to "ed22"), 9220300 to ("bv82" to "hc22"),
+        9230300 to ("wz92" to "na32"),
+        9240200 to ("mx92" to "p632"), 9240300 to ("sy92" to "k532"),
+        9250200 to ("okb2" to "nm42"), 9250300 to ("imb2" to "rn42")
     )
 
     internal val BLOCK_UPDATE_OWNER_CANDIDATES = listOf(
@@ -252,7 +255,10 @@ internal object MediaQualityAndPlayerLocator {
         )
         return PausePoints(
             requestMethods = requests,
-            legacyCallback = method("kntr.app.ad.biz.videodetail.pausedpage.ui.g", "invoke") { !it.isStatic && it.parameterCount == 0 },
+            // 9.15+ 已有现代协程请求载体时，ui.g 是 R8 随机分配的 Compose 点击/提示 lambda，不再作为旧版回调计入。
+            legacyCallback = if (requests.isEmpty()) {
+                method("kntr.app.ad.biz.videodetail.pausedpage.ui.g", "invoke") { !it.isStatic && it.parameterCount == 0 }
+            } else null,
             panelShow = method("com.bilibili.ship.theseus.united.page.ad.AdPanelRepository", "showPanel") { !it.isStatic && it.parameterCount >= 2 },
             countdown = method("com.bilibili.ship.theseus.united.page.pausedpage.PausedPageService\$showPauseBarCountdownToast\$3", "invokeSuspend") { !it.isStatic && it.parameterCount == 1 }
         )
