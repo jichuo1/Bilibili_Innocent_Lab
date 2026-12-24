@@ -3,7 +3,7 @@
 <img src="banner.svg" alt="Bilibili Innocent Lab" width="100%">
 
 [![Stable](https://img.shields.io/github/v/release/jichuo1/Bilibili_Innocent_Lab?style=flat-square&color=FB7299&label=stable)](https://github.com/jichuo1/Bilibili_Innocent_Lab/releases)
-[![License: AGPLNC-3.0-Strict](https://img.shields.io/badge/License-AGPLNC--3.0--Strict-darkred.svg)](LICENSE)
+[![License](https://img.shields.io/github/license/jichuo1/Bilibili_Innocent_Lab?style=flat-square&color=00AEEC)](LICENSE)
 [![Platform](https://img.shields.io/badge/Android-8.1%2B-2d3a55?style=flat-square&labelColor=2d3a55)](#requirements)
 [![Framework](https://img.shields.io/badge/Xposed-LSPosed-00AEEC?style=flat-square&labelColor=2d3a55)](#requirements)
 [![Target](https://img.shields.io/badge/target-tv.danmaku.bili-FB7299?style=flat-square&labelColor=2d3a55)](https://www.bilibili.com)
@@ -689,9 +689,9 @@ cd Bilibili_Innocent_Lab
 
 ## License and credits
 
-**License**　Except for third-party content stated otherwise, the current main branch of this project (including contributions relicensed with consent from `LiJiaHua1024`, whose copyright attribution is retained) is licensed under the [AGPL-3.0 + NO CLAUDE Strict License (AGPLNC-3.0-Strict)](LICENSE); previously published releases remain under GPL-3.0-only.
+**License**　Except for third-party content stated otherwise, the current main branch of this project (including contributions relicensed with consent from `LiJiaHua1024`, whose copyright attribution is retained) is licensed under the [GNU Affero General Public License v3.0 or later](LICENSE); previously published releases remain under GPL-3.0-only.
 
-SPDX-License-Identifier: LicenseRef-AGPLNC-3.0-Strict
+SPDX-License-Identifier: AGPL-3.0-or-later
 
 Third-party components, frameworks and code used by or compatible with the project follow their own licences.
 

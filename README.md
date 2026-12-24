@@ -3,7 +3,7 @@
 <img src="banner.svg" alt="Bilibili Innocent Lab" width="100%">
 
 [![稳定版](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fjichuo1%2FBilibili_Innocent_Lab%2Fbadges%2Fstable.json&style=flat-square)](https://github.com/jichuo1/Bilibili_Innocent_Lab/releases/latest)
-[![License: AGPLNC-3.0-Strict](https://img.shields.io/badge/License-AGPLNC--3.0--Strict-darkred.svg)](LICENSE)
+[![License](https://img.shields.io/github/license/jichuo1/Bilibili_Innocent_Lab?style=flat-square&color=00AEEC)](LICENSE)
 [![平台](https://img.shields.io/badge/Android-8.1%2B-2d3a55?style=flat-square&labelColor=2d3a55)](#环境要求)
 [![框架](https://img.shields.io/badge/Xposed-LSPosed-00AEEC?style=flat-square&labelColor=2d3a55)](#环境要求)
 [![目标](https://img.shields.io/badge/%E7%9B%AE%E6%A0%87-tv.danmaku.bili-FB7299?style=flat-square&labelColor=2d3a55)](https://www.bilibili.com)
@@ -823,9 +823,9 @@ cd Bilibili_Innocent_Lab
 
 ## 许可证与致谢
 
-**许可证**　除另有说明的第三方内容外，本项目当前主分支（含已获 `LiJiaHua1024` 同意重许可之贡献，保留其原始版权署名）采用 [AGPL-3.0 + NO CLAUDE Strict License (AGPLNC-3.0-Strict)](LICENSE) 许可；已发布历史版本仍适用 GPL-3.0-only。
+**许可证**　除另有说明的第三方内容外，本项目当前主分支（含已获 `LiJiaHua1024` 同意重许可之贡献，保留其原始版权署名）采用 [GNU Affero General Public License v3.0 or later](LICENSE) 许可；已发布历史版本仍适用 GPL-3.0-only。
 
-SPDX-License-Identifier: LicenseRef-AGPLNC-3.0-Strict
+SPDX-License-Identifier: AGPL-3.0-or-later
 
 项目使用或兼容的第三方组件、框架与代码分别遵循其自身许可证。
 

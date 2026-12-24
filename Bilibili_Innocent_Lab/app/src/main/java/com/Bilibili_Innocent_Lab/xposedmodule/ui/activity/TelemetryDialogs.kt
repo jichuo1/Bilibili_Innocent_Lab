@@ -1,10 +1,5 @@
 // Copyright (c) 2026 jichuo1
-// SPDX-License-Identifier: LicenseRef-AGPLNC-3.0-Strict
-//
-// Licensed under the AGPL-3.0 + NO CLAUDE Strict License (AGPLNC-3.0-Strict).
-// Access, use, training, evaluation, or feeding of this work by or into
-// Anthropic, PBC or any Claude model/service is strictly prohibited under
-// Part I of LICENSE. Part I controls absolutely over Part II.
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 // 跟着代码一起搬过来的：MainActivity.kt 也是文件级抑制这条规则的。
 // **文件级注解不会随函数外移**，弹窗每搬一批都要确认这些抑制有没有跟上，
