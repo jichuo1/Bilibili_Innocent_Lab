@@ -18,19 +18,25 @@ import java.lang.reflect.Method
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * 竖屏视频（Story）强制进入普通视频详情页的多层协同安装器（覆盖 8.84 – 9.23+）。
+ * 竖屏视频（Story）强制进入普通视频详情页的多层洁净白名单协同安装器（覆盖 8.84 – 9.25+）。
  *
- * 1. 前置路由边界（`BLRouter.newCall` + `BRouter.launch`）：在宿主路由匹配与拦截器链
- *    之前把明确带有视频身份的 Story 路由规范化为干净的 `bilibili://video/{id}`，并清除
- *    `router=story` / `type=story` 属性。这样宿主原生执行 `PreloadInterceptor`（真实预加载
- *    令牌）、`UnitedDetailInterceptor` 及 9.22+ `theseus2` KMP 详情页分发，同时彻底绕开
- *    9.22+ KMP Story 的 `experimental-bilibili://story` 重定向与 `VertexActivity` 缺 `data` 盲区。
- * 2. Activity 启动安全网（`Instrumentation.execStartActivity`）：兜底未经过 `BLRouter` /
- *    `BRouter` 入口（或被内部拦截器二次跳转）的启动，兼容 `experimental-bilibili://story*`、
- *    `VertexActivity` 的 `blrouter.pureurl`、BV-only 及无 `cid` 的 `United` 详情页契约。
- * 3. 自动 Story 抑制（`PlayConfig` + `KPlayConfig`）：屏蔽横屏/详情页自动升格为 Story，
- *    同时通过 `from_spmid == united.player-video-detail.0.0` 精确保留用户手动点详情页"竖屏"按钮。
- * 4. `IntentHandlerActivity` 入口清理：剥离外部深链中的 `-Arouter=story` / `-Atype=story`。
+ * 1. **前置路由边界（`BLRouter.newCall` + `BRouter.launch`）**：
+ *    - 仅 Hook 真实跳转入口（绝不 Hook `BLRouter.findRoutes` 与 `BRouter.find`，避免污染只读探测与白名单）；
+ *    - 普通 `bilibili://video/{id}` 热路径零 `getPureUri()` 懒序列化、零 23 键白名单扫描；
+ *    - `BRouter.launch` 通过只读 `Router.find` 能力探测优先匹配 `kntr-base-router` 已注册的
+ *      `experimental-bilibili://video/{id}`，未注册时 fail-open 交由 `Instrumentation` 兜底；
+ *    - 按严格洁净白名单重建，彻底阻断 Story 污染引发的 9.9/9.13 `BusinessScopeDriverImpl` DI 递归崩溃与“视频不见了”。
+ * 2. **Activity 启动安全网（`Instrumentation.execStartActivity` + `execStartActivities` / `AsUser`）**：
+ *    - 普通 Activity 启动零 `Intent.getExtras()` 拷贝与反序列化；
+ *    - 命中 Story 启动（含 `StoryVideoActivity` / `StoryTransparentActivity` / `VertexActivity` 的 `blrouter.pureurl`）
+ *      时按洁净白名单新建 `Intent(Intent.ACTION_VIEW)`，防空串占位与污染透传。
+ * 3. **自动 Story 抑制（`PlayConfig` + `KPlayConfig`）**：
+ *    - 按宿主 `theseus2` `StoryEntranceService` 能力分流：存在 `theseus2` 时 `KPlayConfig` 仅抑制
+ *      `getLandscapeAutoStory`，保留 `getShouldAutoStory` 使详情页手动“竖屏”按钮正常可见（守住 Issue #9）；
+ *    - 绝不上报误导性 `OBSERVED`/`APPLIED`。
+ * 4. **`IntentHandlerActivity` 深链清理**：
+ *    - 脱离 Pegasus 强依赖（`points` 为空时直连回退）；
+ *    - 先判 Issue #9 豁免且限定仅作用于 Story/Video 路由，按洁净白名单剥离强制 Story 提示与污染态。
  */
 internal class HomeVerticalDetailFeatureInstaller(
     private val enabled: Boolean,
@@ -66,12 +72,15 @@ internal class HomeVerticalDetailFeatureInstaller(
         val layered = blRouter.installed + bRouter.installed +
             playConfig.installed + intentSanitizer.installed
         val installed = instrumentationCount + layered
-        // 分母只算这个宿主上确实存在的落点：BLRouter/BRouter/PlayConfig/KPlayConfig/Intent 入口
-        // 不存在的老宿主不算缺；存在却注册失败必须让 complete 掉成 false 并报 partial。
         val expected = blRouter.expected + bRouter.expected +
             playConfig.expected + intentSanitizer.expected
-        val complete = layered == expected && (backends.isEmpty() || instrumentationCount > 0)
-        val status = layerStatus(layered, expected)
+        val activityBoundaryExpected = if (backends.isNotEmpty()) 1 else 0
+        val activityBoundaryInstalled = if (instrumentationCount > 0) 1 else 0
+        val complete = layered == expected && activityBoundaryInstalled == activityBoundaryExpected
+        val status = layerStatus(
+            layered + activityBoundaryInstalled,
+            expected + activityBoundaryExpected
+        )
 
         environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.ADAPTED)
         environment.reportStatus(CHANNEL_STATUS, status)
@@ -84,17 +93,12 @@ internal class HomeVerticalDetailFeatureInstaller(
                 ",instrumentation=$instrumentationCount" +
                 ",playConfig=${playConfig.installed}/${playConfig.expected}" +
                 ",intentSanitizer=${intentSanitizer.installed}/${intentSanitizer.expected}" +
+                "(${intentSanitizer.mode})" +
                 ",status=$status"
         )
         return FeatureInstallResult.Installed(installed, complete = complete)
     }
 
-    /**
-     * 按偏好顺序返回宿主实际存在的后端。
-     *
-     * 之前只取第一个匹配并固化到整个进程：United 的任一前置条件不满足就直接放行，即使宿主
-     * 同时具备旧详情页也没有第二次机会。现在保留完整列表，由每个 Intent 自行降级。
-     */
     private fun resolveBackends(environment: HookEnvironment): List<HomeVerticalDetailBackend> {
         val loader = environment.classLoader ?: return emptyList()
         return HomeVerticalDetailBackend.entries.filter { backend ->
@@ -105,26 +109,32 @@ internal class HomeVerticalDetailFeatureInstaller(
     }
 
     /**
-     * 禁止宿主把横屏普通播放自动提升为 Story，不改变用户主动进入 Story 页的其它开关。
+     * 禁止宿主把横屏普通播放自动提升为 Story，同时守住 Issue #9（绝不隐藏手动“竖屏”按钮）。
      *
-     * 宿主读这两个开关的类**随版本换了**：≤9.12 的消费端调 Java protobuf `PlayConfig`，9.13 起
-     * 全部改调 Kotlin 序列化版 `KPlayConfig`（2026-09-30 用 dexq 对 8.84–9.14 六个宿主做调用点
-     * 矩阵：Java getter 的非 Builder 调用点 9.10.0 还有 3 个、9.13.0 / 9.14.0 是 0，`KPlayConfig`
-     * 反之）。只 Hook Java 版在 9.13+ 上会"注册成功、永不触发"，所以两套都装，各自按类名判存。
+     * 9.19.4 字节码实证：`theseus2` 的 `StoryEntranceService$verticalStoryVisibleBaseFlow$1` 复用
+     * `KPlayConfig.getShouldAutoStory()` 控制详情页手动“竖屏”按钮可见性；因此检测到 `theseus2`
+     * `StoryEntranceService` 能力时，`KPlayConfig` 仅抑制 `getLandscapeAutoStory`，保留 `getShouldAutoStory`。
+     * 且此层绝不上报 `OBSERVED`/`APPLIED`，避免诊断假阳性。
      */
     private fun installPlayConfigStorySuppression(environment: HookEnvironment): HookLayerCoverage {
         val loader = environment.classLoader ?: return HookLayerCoverage(0, 0)
+        val hasTheseus2StoryEntrance =
+            KavaMemberLookup.classOrNull(loader, THESEUS2_STORY_ENTRANCE_CLASS) != null
+        val kPlayGetters = if (hasTheseus2StoryEntrance) {
+            PLAY_CONFIG_LANDSCAPE_ONLY_GETTERS
+        } else {
+            PLAY_CONFIG_ALL_STORY_GETTERS
+        }
         val java = installPlayConfigGetters(
-            environment, loader, "play_config", PLAY_CONFIG_CLASS, BOOL_VALUE_CLASS
+            environment, loader, "play_config", PLAY_CONFIG_CLASS, BOOL_VALUE_CLASS, PLAY_CONFIG_ALL_STORY_GETTERS
         ) { boolValueClass ->
             KavaMemberLookup.methodOrNull(boolValueClass, "getDefaultInstance")
                 ?.takeIf { it.isStatic && it.returnType == boolValueClass }
                 ?.let { runCatching { it.invoke(null) }.getOrNull() }
         }
         val kotlin = installPlayConfigGetters(
-            environment, loader, "k_play_config", K_PLAY_CONFIG_CLASS, K_BOOL_VALUE_CLASS
+            environment, loader, "k_play_config", K_PLAY_CONFIG_CLASS, K_BOOL_VALUE_CLASS, kPlayGetters
         ) { boolValueClass ->
-            // kotlinx.serialization 数据类：优先无参默认值构造，回退带显式 Boolean 默认构造，实测 value=false 才用。
             val instance = runCatching {
                 KavaMemberLookup.declaredConstructors(boolValueClass, makeAccessible = true) {
                     it.parameterCount == 0
@@ -143,13 +153,13 @@ internal class HomeVerticalDetailFeatureInstaller(
         return HookLayerCoverage(java.installed + kotlin.installed, java.expected + kotlin.expected)
     }
 
-    /** [defaultValueOf] 返回"开关关闭"的默认实例，返回 null 表示这套类在当前宿主上不可用。 */
     private fun installPlayConfigGetters(
         environment: HookEnvironment,
         loader: ClassLoader,
         tag: String,
         configClassName: String,
         boolValueClassName: String,
+        getters: List<String>,
         defaultValueOf: (Class<*>) -> Any?
     ): HookLayerCoverage {
         val boolValueClass = KavaMemberLookup.classOrNull(loader, boolValueClassName) ?: return HookLayerCoverage(0, 0)
@@ -158,7 +168,7 @@ internal class HomeVerticalDetailFeatureInstaller(
             ?.takeIf(boolValueClass::isInstance)
             ?: return HookLayerCoverage(0, 0)
         var installed = 0
-        PLAY_CONFIG_STORY_GETTERS.forEach { methodName ->
+        getters.forEach { methodName ->
             val method = KavaMemberLookup.methodOrNull(configClass, methodName)
                 ?.takeIf {
                     !it.isStatic && it.parameterCount == 0 &&
@@ -172,8 +182,6 @@ internal class HomeVerticalDetailFeatureInstaller(
                 ) {
                     before {
                         result = defaultValue
-                        environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.OBSERVED)
-                        environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.APPLIED)
                     }
                 }
                 installed += 1
@@ -184,18 +192,17 @@ internal class HomeVerticalDetailFeatureInstaller(
                 )
             }
         }
-        return HookLayerCoverage(installed, PLAY_CONFIG_STORY_GETTERS.size)
+        return HookLayerCoverage(installed, getters.size)
     }
 
-    /** 该层的"已装上"与"本宿主确实存在的落点数"；后者为 0 表示这一层在此宿主不适用。 */
-    private data class HookLayerCoverage(val installed: Int, val expected: Int)
+    private data class HookLayerCoverage(
+        val installed: Int,
+        val expected: Int,
+        val mode: String = "exact"
+    )
 
     /**
-     * 前置 `BLRouter.newCall` 改写层（8.90 / 9.14 / 9.23 公开签名完全一致）。
-     *
-     * `BLRouter.routeTo(req, ctx/frag)` 与 `findRouteWithInterceptors(req)` 均直接委托给
-     * `newCall(RouteRequest, Context, Fragment, RequestMode, boolean)`。在此处改写发生在
-     * 路由匹配与任何拦截器之前，因此不会触碰已匹配的 `RouteInfo` 或引发业务域递归崩溃。
+     * 前置 `BLRouter.newCall` 洁净改写层（绝不 Hook 只读探测入口 `BLRouter.findRoutes`）。
      */
     private fun installBLRouterEntry(environment: HookEnvironment): HookLayerCoverage {
         val loader = environment.classLoader ?: return HookLayerCoverage(0, 0)
@@ -217,83 +224,114 @@ internal class HomeVerticalDetailFeatureInstaller(
                 *bridge.newCallMethod.parameterTypes
             ) {
                 before {
-                    val request = args.getOrNull(0) ?: return@before
-                    if (!bridge.routeRequestClass.isInstance(request)) return@before
-                    val rawUri = bridge.targetUriString(request) ?: return@before
-                    val isPotentialStoryUri =
-                        HomeVerticalDetailRoutePolicy.isPotentialStoryRouterUri(rawUri)
-                    val isVideoRoute = !isPotentialStoryUri &&
-                        HomeVerticalDetailRoutePolicy.isVideoDetailRoute(rawUri)
-                    if (!isPotentialStoryUri && !isVideoRoute) return@before
-                    val (routerAttr, typeAttr) = bridge.readStoryAttributes(request)
-                    if (!isPotentialStoryUri &&
-                        !routerAttr.equals(HomeVerticalBLRouterBridge.STORY_ATTR_VALUE, ignoreCase = true) &&
-                        !typeAttr.equals(HomeVerticalBLRouterBridge.STORY_ATTR_VALUE, ignoreCase = true)
-                    ) {
-                        return@before
-                    }
-                    val extras = bridge.readRoutingExtras(request)
-                    val outcome = HomeVerticalDetailRoutePolicy.planRouterRewrite(
-                        HomeVerticalRouterRequestSnapshot(
-                            targetUri = rawUri,
-                            routerAttribute = routerAttr,
-                            typeAttribute = typeAttr,
-                            aid = extras.aid,
-                            avid = extras.avid,
-                            bvid = extras.bvid,
-                            fromSpmid = extras.fromSpmid
-                        )
-                    )
-                    when (outcome) {
-                        is HomeVerticalRouterRewriteOutcome.Skipped -> {
-                            when (outcome.reason) {
-                                HomeVerticalLaunchSkip.NOT_STORY_ROUTE -> return@before
-                                HomeVerticalLaunchSkip.DETAIL_PAGE_VERTICAL_SWITCH -> {
-                                    logRouterSkipOnce(environment, "blrouter", rawUri, outcome.reason)
-                                    return@before
-                                }
-
-                                else -> {
-                                    environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.OBSERVED)
-                                    logRouterSkipOnce(environment, "blrouter", rawUri, outcome.reason)
-                                    return@before
-                                }
-                            }
-                        }
-
-                        is HomeVerticalRouterRewriteOutcome.Planned -> {
-                            environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.OBSERVED)
-                            val rebuilt = bridge.rebuildRequest(request, outcome.plan.detailUri)
-                            if (rebuilt == null) {
-                                logRouterSkipOnce(environment, "blrouter", rawUri, null)
-                                return@before
-                            }
-                            args[0] = rebuilt
-                            environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.APPLIED)
-                            environment.logInfo(
-                                "home_vertical_blrouter_rewrite",
-                                "[BIL] Story 路由已在 BLRouter 入口改写为普通视频详情路由"
-                            )
-                        }
-                    }
+                    rewriteBLRouterArg(args, bridge, environment)
                 }
             }
             HookLayerCoverage(1, 1)
         }.getOrElse { throwable ->
             environment.logError(
                 "home_vertical_blrouter_failed",
-                "[BIL] BLRouter 前置路由入口注册失败: $throwable"
+                "[BIL] BLRouter.newCall 前置路由入口注册失败: $throwable"
             )
             HookLayerCoverage(0, 1)
         }
     }
 
     /**
-     * 前置 `BRouter`（`kntr.base.router.Router.launch(Uri)`）改写层。
+     * 热路径短路顺序：
+     * 1. 单遍 `classifyRouterUri(rawTargetUri)`：`NONE` 直接 O(1) 返回；
+     * 2. `VIDEO` 路由仅做 `readStoryAttributes` + 单键 `readH5AwakenExtra`（以及 `rawTargetUri` 自身含 `?` 时的零分配扫描）；
+     *    三者皆无直接返回，对 99.9% 普通视频实现**零 `getPureUri()`、零 23 键反射、零 Map 分配**；
+     * 3. 确认命中 Story 或 Story-flagged Video 后，才按需读 `pureUriString` 与 `readRoutingExtras` 执行洁净重建。
+     */
+    private fun rewriteBLRouterArg(
+        args: Array<Any?>,
+        bridge: HomeVerticalBLRouterBridge,
+        environment: HookEnvironment
+    ) {
+        val request = args.getOrNull(0) ?: return
+        if (!bridge.routeRequestClass.isInstance(request)) return
+        val rawTargetUri = bridge.targetUriString(request) ?: return
+        val uriKind = HomeVerticalDetailRoutePolicy.classifyRouterUri(rawTargetUri)
+        if (uriKind == HomeVerticalRouterUriKind.NONE) return
+
+        val (routerAttr, typeAttr) = bridge.readStoryAttributes(request)
+        val hasStoryAttr = HomeVerticalDetailRoutePolicy.isStoryAttributeValue(routerAttr) ||
+            HomeVerticalDetailRoutePolicy.isStoryAttributeValue(typeAttr)
+        var cachedH5Awaken: String? = null
+        var pureUri: String? = null
+
+        if (uriKind == HomeVerticalRouterUriKind.VIDEO && !hasStoryAttr) {
+            val targetHasHint = HomeVerticalDetailRoutePolicy.isPotentialStoryRouterUri(rawTargetUri)
+            cachedH5Awaken = bridge.readH5AwakenExtra(request)
+            val awakenInExtra = HomeVerticalDetailRoutePolicy.hasStoryH5AwakenHint(cachedH5Awaken)
+            if (!targetHasHint && !awakenInExtra) {
+                // 仅当 extras 里确实出现 h5awaken 键（如多值 ?h5awaken=benign&h5awaken=story）时才查 pureUri。
+                if (cachedH5Awaken == null) return
+                pureUri = bridge.pureUriString(request)
+                if (pureUri == null || !HomeVerticalDetailRoutePolicy.hasAnyStoryH5AwakenInQuery(pureUri)) {
+                    return
+                }
+            }
+        }
+
+        if (pureUri == null) {
+            pureUri = bridge.pureUriString(request)
+        }
+        val extras = bridge.readRoutingExtras(request, cachedH5Awaken = cachedH5Awaken)
+        val outcome = HomeVerticalDetailRoutePolicy.planRouterRewrite(
+            HomeVerticalRouterRequestSnapshot(
+                targetUri = rawTargetUri,
+                pureUri = pureUri,
+                routerAttribute = routerAttr,
+                typeAttribute = typeAttr,
+                aid = extras.aid,
+                avid = extras.avid,
+                bvid = extras.bvid,
+                fromSpmid = extras.fromSpmid,
+                h5awaken = extras.h5awaken,
+                safeExtras = extras.safeExtras
+            )
+        )
+        when (outcome) {
+            is HomeVerticalRouterRewriteOutcome.Skipped -> {
+                when (outcome.reason) {
+                    HomeVerticalLaunchSkip.NOT_STORY_ROUTE -> return
+                    HomeVerticalLaunchSkip.DETAIL_PAGE_VERTICAL_SWITCH -> {
+                        logRouterSkipOnce(environment, "blrouter", pureUri ?: rawTargetUri, outcome.reason)
+                        return
+                    }
+
+                    else -> {
+                        environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.OBSERVED)
+                        logRouterSkipOnce(environment, "blrouter", pureUri ?: rawTargetUri, outcome.reason)
+                        return
+                    }
+                }
+            }
+
+            is HomeVerticalRouterRewriteOutcome.Planned -> {
+                environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.OBSERVED)
+                val rebuilt = bridge.rebuildRequest(request, outcome.plan)
+                if (rebuilt == null) {
+                    logRouterSkipOnce(environment, "blrouter", pureUri ?: rawTargetUri, null)
+                    return
+                }
+                args[0] = rebuilt
+                environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.APPLIED)
+                environment.logInfo(
+                    "home_vertical_blrouter_rewrite",
+                    "[BIL] Story 路由已在 blrouter 入口按洁净白名单改写为普通视频详情路由"
+                )
+            }
+        }
+    }
+
+    /**
+     * 前置 `BRouter`（`kntr.base.router.Router.launch(Uri)`）洁净改写层。
      *
-     * 覆盖 9.14–9.23+ KMP 页面（如首页新架构、KMP 推荐与 `theseus2` 导航）直接经 `BRouter`
-     * 发起的 `bilibili://story/...` / `experimental-bilibili://story/...` 跳转。仅 Hook
-     * `launch(Uri)` 而绝不 Hook `find(Uri)`，避免干扰 `VertexActivity` 内部查找 Compose 入口。
+     * 仅 Hook `launch(Uri)` 而绝不 Hook `find(Uri)`，在重写时按宿主 `kntr-base-router` 注册表探测可用目标
+     * （9.17+ `theseus2` 优先 `experimental-bilibili://video/{id}`），绝不输出未注册死链。
      */
     private fun installBRouterEntry(environment: HookEnvironment): HookLayerCoverage {
         val loader = environment.classLoader ?: return HookLayerCoverage(0, 0)
@@ -302,7 +340,7 @@ internal class HomeVerticalDetailFeatureInstaller(
         val uriClass = KavaMemberLookup.classOrNull(loader, HomeVerticalBRouterBridge.BROUTER_URI_CLASS)
             ?: return HookLayerCoverage(0, 0)
         val launchMethod = KavaMemberLookup.declaredMethods(routerClass, makeAccessible = true) {
-            it.name == "launch" && !it.isStatic &&
+            it.name == "launch" && !it.isStatic && !it.isSynthetic && !it.isBridge &&
                 it.parameterCount == 1 && it.parameterTypes[0] == uriClass
         }.singleOrNull() ?: return HookLayerCoverage(0, 0)
         val bridge = HomeVerticalBRouterBridge.resolve(loader, uriClass, launchMethod) ?: run {
@@ -327,7 +365,7 @@ internal class HomeVerticalDetailFeatureInstaller(
                         return@before
                     }
                     val outcome = HomeVerticalDetailRoutePolicy.planRouterRewrite(
-                        HomeVerticalRouterRequestSnapshot(targetUri = rawUri)
+                        HomeVerticalRouterRequestSnapshot(targetUri = rawUri, pureUri = rawUri)
                     )
                     when (outcome) {
                         is HomeVerticalRouterRewriteOutcome.Skipped -> {
@@ -348,7 +386,7 @@ internal class HomeVerticalDetailFeatureInstaller(
 
                         is HomeVerticalRouterRewriteOutcome.Planned -> {
                             environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.OBSERVED)
-                            val rebuilt = bridge.rewriteUri(uri, outcome.plan.detailUri)
+                            val rebuilt = bridge.rewriteUriForRouter(instance, uri, outcome.plan)
                             if (rebuilt == null) {
                                 logRouterSkipOnce(environment, "brouter", rawUri, null)
                                 return@before
@@ -357,7 +395,7 @@ internal class HomeVerticalDetailFeatureInstaller(
                             environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.APPLIED)
                             environment.logInfo(
                                 "home_vertical_brouter_rewrite",
-                                "[BIL] Story 路由已在 BRouter 入口改写为普通视频详情路由"
+                                "[BIL] Story 路由已在 BRouter 入口按洁净白名单改写为普通视频详情路由"
                             )
                         }
                     }
@@ -374,23 +412,32 @@ internal class HomeVerticalDetailFeatureInstaller(
     }
 
     /**
-     * Activity 启动安全网。动态查找 Intent 参数，先复制再构造并校验契约，任何异常均保留
-     * 宿主原 Intent。同时识别 9.22+ `VertexActivity` 在 `intent.data == null` 时携带于
-     * `blrouter.pureurl` 的 KMP Story 路由。
+     * Activity 启动安全网：覆盖 `execStartActivity`、`execStartActivities` 与 `execStartActivitiesAsUser`。
      */
     private fun installActivityLaunchBoundary(
         environment: HookEnvironment,
         backends: List<HomeVerticalDetailBackend>
     ): Int {
-        val candidates = KavaMemberLookup.declaredMethods(
+        val singleCandidates = KavaMemberLookup.declaredMethods(
             classOf<Instrumentation>(),
             makeAccessible = true
         ) { method ->
             method.name == "execStartActivity" && !method.isStatic &&
+                !method.isSynthetic && !method.isBridge &&
                 method.parameterTypes.count { it == classOf<Intent>() } == 1
         }.distinctBy(Method::toGenericString)
+
+        val multiCandidates = KavaMemberLookup.declaredMethods(
+            classOf<Instrumentation>(),
+            makeAccessible = true
+        ) { method ->
+            (method.name == "execStartActivities" || method.name == "execStartActivitiesAsUser") &&
+                !method.isStatic && !method.isSynthetic && !method.isBridge &&
+                method.parameterTypes.count { it == Array<Intent>::class.java } == 1
+        }.distinctBy(Method::toGenericString)
+
         var installed = 0
-        candidates.forEachIndexed { index, method ->
+        singleCandidates.forEachIndexed { index, method ->
             val intentIndex = method.parameterTypes.indexOf(classOf<Intent>())
             if (intentIndex < 0) return@forEachIndexed
             runCatching {
@@ -402,35 +449,8 @@ internal class HomeVerticalDetailFeatureInstaller(
                 ) {
                     before {
                         val intent = args.getOrNull(intentIndex) as? Intent ?: return@before
-                        val routeUri = resolveCandidateRouteUri(intent) ?: return@before
-                        if (!HomeVerticalDetailRoutePolicy.isStrictStoryVideoRoute(routeUri)) {
-                            return@before
-                        }
-                        val outcome = rewriteIntentSafely(intent, routeUri, backends, environment)
-                        // 用户在普通详情页里主动点了播放器右下角"竖屏"（issue #9）：策略层已判定放行，
-                        // 让宿主进 Story。这是预期行为而不是"该改没改"，所以不计 OBSERVED，避免诊断里
-                        // 出现"观察到却从未应用"；仍走 logSkipOnce 留一条脱敏的 Intent 结构日志。
-                        if (outcome is LaunchRewrite.Skipped &&
-                            outcome.reason == HomeVerticalLaunchSkip.DETAIL_PAGE_VERTICAL_SWITCH
-                        ) {
-                            logSkipOnce(environment, intent, routeUri, outcome.reason)
-                            return@before
-                        }
-                        environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.OBSERVED)
-                        val applied = when (outcome) {
-                            is LaunchRewrite.Applied -> outcome
-                            is LaunchRewrite.Skipped -> {
-                                logSkipOnce(environment, intent, routeUri, outcome.reason)
-                                return@before
-                            }
-                        }
-                        args[intentIndex] = applied.intent
-                        environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.APPLIED)
-                        environment.logInfo(
-                            "home_vertical_activity_launch",
-                            "[BIL] Story 视频已在 Activity 启动边界按 " +
-                                "${applied.backend.name} 契约改为普通详情页"
-                        )
+                        val rewritten = processLaunchIntent(intent, backends, environment) ?: return@before
+                        args[intentIndex] = rewritten
                     }
                 }
                 installed += 1
@@ -441,68 +461,241 @@ internal class HomeVerticalDetailFeatureInstaller(
                 )
             }
         }
+        multiCandidates.forEachIndexed { index, method ->
+            val intentsIndex = method.parameterTypes.indexOf(Array<Intent>::class.java)
+            if (intentsIndex < 0) return@forEachIndexed
+            runCatching {
+                environment.registrar.exact(
+                    "home.vertical.instrumentation.multi.$index",
+                    method.declaringClass,
+                    method.name,
+                    *method.parameterTypes
+                ) {
+                    before {
+                        @Suppress("UNCHECKED_CAST")
+                        val intents = args.getOrNull(intentsIndex) as? Array<Intent?> ?: return@before
+                        if (intents.isEmpty()) return@before
+                        var copy: Array<Intent?>? = null
+                        for (i in intents.indices) {
+                            val item = intents[i] ?: continue
+                            val rewritten = processLaunchIntent(item, backends, environment) ?: continue
+                            val target = copy ?: intents.copyOf().also { copy = it }
+                            target[i] = rewritten
+                        }
+                        copy?.let { args[intentsIndex] = it }
+                    }
+                }
+                installed += 1
+            }.onFailure { throwable ->
+                environment.logError(
+                    "home_vertical_instrumentation_multi_$index",
+                    "[BIL] Activity 批量启动边界注册失败(${method.parameterCount} 参数): $throwable"
+                )
+            }
+        }
         return installed
     }
 
-    /** IntentHandler 只清理强制 Story 参数，不再承担目标页面改写。 */
-    private fun installIntentHandlerSanitizer(environment: HookEnvironment): HookLayerCoverage {
-        val point = points?.intentHandlerOnCreate ?: return HookLayerCoverage(0, 0)
-        return runCatching {
-            environment.registrar.adapted("home.vertical.intent_handler_sanitizer", point) {
-                before {
-                    val activity = instance as? Activity ?: return@before
-                    val original = activity.intent ?: return@before
-                    val sanitizedUri = original.data?.toString()
-                        ?.let(HomeVerticalDetailRoutePolicy::sanitizeIntentHandlerUri)
-                        ?: return@before
-                    val sanitized = Intent(original).apply { data = Uri.parse(sanitizedUri) }
-                    activity.intent = sanitized
-                    environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.OBSERVED)
-                    environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.APPLIED)
-                    environment.logInfo(
-                        "home_vertical_intent_handler_sanitized",
-                        "[BIL] 已清理宿主 Intent 入口的强制 Story 参数"
-                    )
-                }
+    private fun processLaunchIntent(
+        intent: Intent,
+        backends: List<HomeVerticalDetailBackend>,
+        environment: HookEnvironment
+    ): Intent? {
+        val className = intent.component?.className
+        val isStoryTarget = HomeVerticalDetailRoutePolicy.isStoryActivityClassName(className)
+        val isVertexTarget = !isStoryTarget && HomeVerticalDetailRoutePolicy.isVertexActivityClassName(className)
+        val dataUri = intent.data?.toString()
+        val dataIsStrictStory = HomeVerticalDetailRoutePolicy.isStrictStoryVideoRoute(dataUri)
+        val routeUri = if (dataIsStrictStory) {
+            dataUri!!
+        } else if (isStoryTarget || isVertexTarget) {
+            // 仅在目标确实是 Story / Vertex Activity 时才按需读单键 String extra（避免全宿主 Intent.getExtras() 浅拷贝反序列化）。
+            val pureUrl = runCatching { intent.getStringExtra(BLROUTER_PURE_URL_EXTRA) }
+                .getOrNull()?.trim()?.takeIf(String::isNotEmpty)
+            when {
+                HomeVerticalDetailRoutePolicy.isStrictStoryVideoRoute(pureUrl) -> pureUrl!!
+                isStoryTarget && HomeVerticalDetailRoutePolicy.isPotentialStoryRouterUri(dataUri) -> dataUri!!
+                isStoryTarget && HomeVerticalDetailRoutePolicy.isPotentialStoryRouterUri(pureUrl) -> pureUrl!!
+                else -> return null
             }
-            HookLayerCoverage(1, 1)
+        } else {
+            return null
+        }
+
+        val outcome = rewriteIntentSafely(
+            intent = intent,
+            routeUri = routeUri,
+            allowStoryHintVideoRoute = isStoryTarget,
+            backends = backends,
+            environment = environment
+        )
+        if (outcome is LaunchRewrite.Skipped &&
+            outcome.reason == HomeVerticalLaunchSkip.DETAIL_PAGE_VERTICAL_SWITCH
+        ) {
+            logSkipOnce(environment, intent, routeUri, outcome.reason)
+            return null
+        }
+        environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.OBSERVED)
+        val applied = when (outcome) {
+            is LaunchRewrite.Applied -> outcome
+            is LaunchRewrite.Skipped -> {
+                logSkipOnce(environment, intent, routeUri, outcome.reason)
+                return null
+            }
+        }
+        environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.APPLIED)
+        environment.logInfo(
+            "home_vertical_activity_launch",
+            "[BIL] Story 视频已在 Activity 启动边界按 ${applied.backend.name} 洁净契约改为普通详情页"
+        )
+        return applied.intent
+    }
+
+    /**
+     * IntentHandler 深链入口清理：脱离 Pegasus 强依赖，严守 Issue #9 与仅限 Story/Video 路由边界。
+     */
+    private fun installIntentHandlerSanitizer(environment: HookEnvironment): HookLayerCoverage {
+        val point = points?.intentHandlerOnCreate
+        if (point != null) {
+            return runCatching {
+                environment.registrar.adapted("home.vertical.intent_handler_sanitizer", point) {
+                    before { sanitizeIntentHandlerActivity(instance as? Activity, environment) }
+                }
+                HookLayerCoverage(1, 1, mode = "adapted")
+            }.getOrElse { throwable ->
+                environment.logError(
+                    "home_vertical_intent_handler_failed",
+                    "[BIL] 宿主 Intent 入口参数清理注册失败: $throwable"
+                )
+                HookLayerCoverage(0, 1, mode = "adapted")
+            }
+        }
+        val loader = environment.classLoader ?: return HookLayerCoverage(0, 0, mode = "none")
+        val owner = KavaMemberLookup.classOrNull(loader, INTENT_HANDLER_ACTIVITY_CLASS)
+            ?.takeIf { it isSubclassOf classOf<Activity>() }
+            ?: return HookLayerCoverage(0, 0, mode = "none")
+        val onCreate = KavaMemberLookup.methodOrNull(owner, "onCreate", classOf<Bundle>())
+            ?.takeIf { it.declaringClass == owner && it.returnType == Void.TYPE && !it.isStatic }
+            ?: return HookLayerCoverage(0, 1, mode = "fallback")
+        return runCatching {
+            environment.registrar.exact(
+                "home.vertical.intent_handler_sanitizer",
+                onCreate.declaringClass,
+                onCreate.name,
+                *onCreate.parameterTypes
+            ) {
+                before { sanitizeIntentHandlerActivity(instance as? Activity, environment) }
+            }
+            HookLayerCoverage(1, 1, mode = "fallback")
         }.getOrElse { throwable ->
             environment.logError(
                 "home_vertical_intent_handler_failed",
-                "[BIL] 宿主 Intent 入口参数清理注册失败: $throwable"
+                "[BIL] 宿主 Intent 入口参数清理注册失败(直连回退): $throwable"
             )
-            HookLayerCoverage(0, 1)
+            HookLayerCoverage(0, 1, mode = "fallback")
         }
     }
 
-    private fun resolveCandidateRouteUri(intent: Intent): String? {
-        intent.data?.toString()?.let { return it }
-        val className = intent.component?.className
-        if (!HomeVerticalDetailRoutePolicy.isVertexActivityClassName(className) &&
-            className?.substringAfterLast('.')?.startsWith("StoryVideoActivity") != true
-        ) {
-            return null
+    private fun sanitizeIntentHandlerActivity(activity: Activity?, environment: HookEnvironment) {
+        val original = activity?.intent ?: return
+        val dataUri = original.data?.toString()
+        val extraUri = if (dataUri == null) {
+            runCatching { original.getStringExtra(INTENT_URI_EXTRA) }.getOrNull()
+        } else {
+            null
         }
-        return intent.extraToken(BLROUTER_PURE_URL_EXTRA)
+        val candidateUri = dataUri ?: extraUri ?: return
+        // 严格限定仅作用于 Story 或 Video 路由，绝不误伤无关深链的 `type=story` 等业务参数。
+        if (!HomeVerticalDetailRoutePolicy.isStoryOrVideoRoute(candidateUri)) return
+        // Issue #9：详情页主动切竖屏精确放行。
+        val extraFromSpmid = runCatching { original.getStringExtra(FROM_SPMID_EXTRA) }.getOrNull()
+        if (HomeVerticalDetailRoutePolicy.isDetailPageVerticalSwitch(extraFromSpmid) ||
+            HomeVerticalDetailRoutePolicy.hasDetailPageVerticalSwitchInQuery(candidateUri)
+        ) {
+            return
+        }
+
+        val sanitizedUri = HomeVerticalDetailRoutePolicy.sanitizeIntentHandlerUri(candidateUri)
+        val extras = runCatching { original.extras }.getOrNull()
+        val shouldStripExtras = extras != null && hasStoryExtrasToSanitize(extras)
+        if (sanitizedUri == null && !shouldStripExtras) return
+
+        val sanitized = Intent(original)
+        if (sanitizedUri != null) {
+            if (dataUri != null) {
+                sanitized.data = Uri.parse(sanitizedUri)
+            } else {
+                sanitized.putExtra(INTENT_URI_EXTRA, sanitizedUri)
+            }
+        }
+        // 同步按大小写无关剥离全部 Story 路由提示与污染态，防止“删掉提示但保留污染态解除下游武装”。
+        if (extras != null) {
+            stripStoryAndPollutionExtras(sanitized, extras)
+        }
+        activity.intent = sanitized
+        environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.OBSERVED)
+        environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.APPLIED)
+        environment.logInfo(
+            "home_vertical_intent_handler_sanitized",
+            "[BIL] 已清理宿主 Intent 入口的强制 Story 参数与污染态"
+        )
+    }
+
+    private fun hasStoryExtrasToSanitize(extras: Bundle): Boolean {
+        val keys = runCatching { extras.keySet() }.getOrNull().orEmpty()
+        for (rawKey in keys) {
+            val lower = rawKey.lowercase()
+            if (lower in STORY_HINT_EXTRA_KEYS_LOWER) {
+                val value = runCatching { extras.getString(rawKey) }.getOrNull()
+                if (HomeVerticalDetailRoutePolicy.isStoryAttributeValue(value)) return true
+            } else if (lower == H5AWAKEN_EXTRA) {
+                val value = runCatching { extras.getString(rawKey) }.getOrNull()
+                if (HomeVerticalDetailRoutePolicy.hasStoryH5AwakenHint(value)) return true
+            }
+        }
+        return false
+    }
+
+    private fun stripStoryAndPollutionExtras(target: Intent, sourceExtras: Bundle) {
+        val keys = runCatching { sourceExtras.keySet() }.getOrNull().orEmpty()
+        for (rawKey in keys) {
+            val lower = rawKey.lowercase()
+            when {
+                lower in FORBIDDEN_POLLUTION_EXTRAS_LOWER -> target.removeExtra(rawKey)
+                lower in STORY_HINT_EXTRA_KEYS_LOWER -> {
+                    val value = runCatching { sourceExtras.getString(rawKey) }.getOrNull()
+                    if (HomeVerticalDetailRoutePolicy.isStoryAttributeValue(value)) {
+                        target.removeExtra(rawKey)
+                    }
+                }
+            }
+        }
     }
 
     private fun rewriteIntentSafely(
         intent: Intent,
         routeUri: String,
+        allowStoryHintVideoRoute: Boolean,
         backends: List<HomeVerticalDetailBackend>,
         environment: HookEnvironment
     ): LaunchRewrite = runCatching {
         val component = intent.component
-        // 先用不含 player_preload 解析的快照判定，跨包/详情页主动切竖屏/超长/冲突完全不碰 JSON。
+        val cachedExtras = runCatching { intent.extras }.getOrNull()
+        val pureUrlFallback = cachedExtras.extraToken(BLROUTER_PURE_URL_EXTRA, rejectNonPositive = false)
+            ?.takeUnless { it == routeUri }
+        val safeExtras = collectSafeIntentExtras(cachedExtras)
+        val effectiveOriginSpmid = launchOriginSpmid(cachedExtras, routeUri, pureUrlFallback)
         val snapshot = HomeVerticalActivityLaunchSnapshot(
             dataUri = routeUri,
             componentPackage = component?.packageName,
             targetPackage = intent.`package`,
-            aid = intent.extraToken(AID_EXTRA),
-            avid = intent.extraToken(AVID_EXTRA),
-            bvid = intent.extraToken(BVID_EXTRA),
+            aid = cachedExtras.extraToken(AID_EXTRA, rejectNonPositive = true),
+            avid = cachedExtras.extraToken(AVID_EXTRA, rejectNonPositive = true),
+            bvid = cachedExtras.extraToken(BVID_EXTRA, rejectNonPositive = false),
             preloadCid = null,
-            fromSpmid = launchOriginSpmid(intent, routeUri)
+            fromSpmid = effectiveOriginSpmid,
+            safeExtras = safeExtras,
+            allowStoryHintVideoRoute = allowStoryHintVideoRoute
         )
         var cidResolved = false
         var cachedCid: Long? = null
@@ -521,15 +714,50 @@ internal class HomeVerticalDetailFeatureInstaller(
                             } else {
                                 if (!cidResolved) {
                                     cidResolved = true
-                                    cachedCid = resolveOptionalCid(intent, routeUri)
+                                    cachedCid = resolveOptionalCid(cachedExtras, routeUri, pureUrlFallback)
                                 }
-                                if (cachedCid != null) plan.copy(cid = cachedCid) else plan
+                                val resolvedCid = cachedCid
+                                if (resolvedCid != null) {
+                                    plan.copy(
+                                        cid = resolvedCid,
+                                        detailUri = HomeVerticalDetailRoutePolicy.buildUnitedDetailUri(
+                                            targetUrl = plan.targetUrl,
+                                            fromSpmid = plan.safeExtras[FROM_SPMID_EXTRA] ?: effectiveOriginSpmid,
+                                            aid = plan.aid,
+                                            bvid = plan.bvid,
+                                            cid = resolvedCid
+                                        )
+                                    )
+                                } else {
+                                    plan
+                                }
                             }
                         }
 
-                        is HomeVerticalActivityLaunchPlan.Legacy -> plan
+                        is HomeVerticalActivityLaunchPlan.Legacy -> {
+                            if (plan.safeExtras[CID_EXTRA] != null) {
+                                plan
+                            } else {
+                                if (!cidResolved) {
+                                    cidResolved = true
+                                    cachedCid = resolveOptionalCid(cachedExtras, routeUri, pureUrlFallback)
+                                }
+                                val resolvedCid = cachedCid
+                                if (resolvedCid != null) {
+                                    val updated = LinkedHashMap(plan.safeExtras).apply {
+                                        put(CID_EXTRA, resolvedCid.toString())
+                                    }
+                                    val separator = if ('?' in plan.detailUri) '&' else '?'
+                                    plan.copy(
+                                        detailUri = "${plan.detailUri}${separator}cid=$resolvedCid",
+                                        safeExtras = updated
+                                    )
+                                } else {
+                                    plan
+                                }
+                            }
+                        }
                     }
-                    // 构造或契约校验失败时不记原因，交由 null 表示"非策略层主动放行"。
                     val built = buildIntent(intent, effectivePlan, backend)
                     if (built != null) return@runCatching LaunchRewrite.Applied(built, backend)
                 }
@@ -544,35 +772,72 @@ internal class HomeVerticalDetailFeatureInstaller(
         LaunchRewrite.Skipped(null)
     }
 
-    /**
-     * 尽最大努力从多来源解析可选 `cid`（廉价来源优先，跳过已令牌化的 `player_preload`）。
-     */
-    private fun resolveOptionalCid(intent: Intent, routeUri: String): Long? {
-        intent.extraToken(CID_EXTRA)?.toLongOrNull()?.takeIf { it > 0L }?.let { return it }
-        HomeVerticalDetailRoutePolicy.extractCidQuery(routeUri)?.let { return it }
-        HomeVerticalDetailRoutePolicy.parsePlayerPreloadCid(
-            intent.extraToken(PLAYER_PRELOAD_EXTRA)
-        )?.let { return it }
-        return HomeVerticalDetailRoutePolicy.extractPlayerPreloadCidFromUri(routeUri)
+    private fun collectSafeIntentExtras(extras: Bundle?): Map<String, String> {
+        val keys = runCatching { extras?.keySet() }.getOrNull().orEmpty()
+        if (keys.isEmpty()) return emptyMap()
+        val result = linkedMapOf<String, String>()
+        keys.forEach { rawKey ->
+            val normalized = rawKey.lowercase()
+            if (normalized !in HomeVerticalDetailRoutePolicy.SAFE_PASSTHROUGH_KEYS ||
+                normalized in result
+            ) {
+                return@forEach
+            }
+            val rejectNonPositive = normalized == CID_EXTRA || normalized == "p" || normalized == "page"
+            val raw = extras.extraToken(rawKey, rejectNonPositive = rejectNonPositive) ?: return@forEach
+            HomeVerticalDetailRoutePolicy.sanitizeNormalizedSafeExtra(normalized, raw)?.let {
+                result[normalized] = it
+            }
+        }
+        return result
     }
 
-    private fun buildIntent(
+    private fun resolveOptionalCid(
+        extras: Bundle?,
+        routeUri: String,
+        pureUrlFallback: String?
+    ): Long? {
+        extras.extraToken(CID_EXTRA, rejectNonPositive = true)?.toLongOrNull()?.takeIf { it > 0L }?.let { return it }
+        HomeVerticalDetailRoutePolicy.extractCidQuery(routeUri)?.let { return it }
+        if (pureUrlFallback != null) {
+            HomeVerticalDetailRoutePolicy.extractCidQuery(pureUrlFallback)?.let { return it }
+        }
+        HomeVerticalDetailRoutePolicy.parsePlayerPreloadCid(
+            extras.extraToken(PLAYER_PRELOAD_EXTRA, rejectNonPositive = false)
+        )?.let { return it }
+        HomeVerticalDetailRoutePolicy.extractPlayerPreloadCidFromUri(routeUri)?.let { return it }
+        return pureUrlFallback?.let(HomeVerticalDetailRoutePolicy::extractPlayerPreloadCidFromUri)
+    }
+
+    /** 洁净白名单新建目标详情页 `Intent(Intent.ACTION_VIEW)`，彻底阻断 Story 污染态继承。 */
+    internal fun buildIntent(
         intent: Intent,
         plan: HomeVerticalActivityLaunchPlan,
         backend: HomeVerticalDetailBackend
     ): Intent? {
-        val rewritten = Intent(intent)
-        STORY_AND_VERTEX_STRIPPED_EXTRAS.forEach(rewritten::removeExtra)
+        val rewritten = Intent(Intent.ACTION_VIEW)
+        val safeFlags = filterSafeNavigationFlags(intent.flags)
+        if (safeFlags != 0) {
+            rewritten.flags = safeFlags
+        }
+        plan.safeExtras.forEach { (key, value) ->
+            val sanitized = HomeVerticalDetailRoutePolicy.sanitizeNormalizedSafeExtra(key, value)
+                ?: return@forEach
+            if (key != CID_EXTRA) {
+                rewritten.putExtra(key, sanitized)
+            }
+        }
         return when (plan) {
             is HomeVerticalActivityLaunchPlan.Legacy -> {
                 rewritten.data = Uri.parse(plan.detailUri)
                 rewritten.component = ComponentName(TARGET_PACKAGE, backend.activityClassName)
+                plan.safeExtras[CID_EXTRA]?.toLongOrNull()?.takeIf { it > 0L }?.let {
+                    rewritten.putExtra(CID_EXTRA, it)
+                }
                 rewritten.takeIf { validateLegacyIntent(it, plan, backend) }
             }
 
             is HomeVerticalActivityLaunchPlan.United -> {
-                // 移除旧路由元信息与未注册/已失效的 Story player_preload，避免伪造令牌污染宿主缓存。
-                UNITED_REPLACED_EXTRAS.forEach(rewritten::removeExtra)
                 rewritten.data = Uri.parse(plan.detailUri)
                 rewritten.component = ComponentName(TARGET_PACKAGE, backend.activityClassName)
                 rewritten.putExtra(BLROUTER_TARGET_URL_EXTRA, plan.targetUrl)
@@ -580,25 +845,20 @@ internal class HomeVerticalDetailFeatureInstaller(
                 rewritten.putExtra(BLROUTER_MATCH_RULE_EXTRA, UNITED_VIDEO_PAGE)
                 rewritten.putExtra(JUMP_FROM_EXTRA, DETAIL_SOURCE_VALUE)
                 rewritten.putExtra(FROM_EXTRA, DETAIL_SOURCE_VALUE)
-                if (plan.aid != null) {
+                if (plan.aid != null && plan.aid > 0L) {
                     rewritten.putExtra(AID_EXTRA, plan.aid)
                 }
-                if (plan.cid != null) {
+                if (plan.cid != null && plan.cid > 0L) {
                     rewritten.putExtra(CID_EXTRA, plan.cid)
                 }
-                rewritten.putExtra(BVID_EXTRA, plan.bvid)
-                rewritten.takeIf {
-                    validateUnitedIntent(it, plan, backend)
+                if (plan.bvid.isNotEmpty()) {
+                    rewritten.putExtra(BVID_EXTRA, plan.bvid)
                 }
+                rewritten.takeIf { validateUnitedIntent(it, plan, backend) }
             }
         }
     }
 
-    /**
-     * 每个放行原因在本进程只记一条，附带脱敏的 Intent 结构。
-     *
-     * 只输出路由根、是否有路径身份、extra 的 key/类型；不输出任何取值、标题、完整 URI 或跟踪参数。
-     */
     private fun logSkipOnce(
         environment: HookEnvironment,
         intent: Intent,
@@ -630,13 +890,25 @@ internal class HomeVerticalDetailFeatureInstaller(
         )
     }
 
-    /**
-     * 启动来源埋点：先看 Intent extra（BLRouter 会把 `RouteRequest.extras` 原样 `putExtras` 成顶层
-     * extra），缺失再从 [routeUri]（可能是 `intent.data` 或 `blrouter.pureurl`）查询串提取。
-     */
-    private fun launchOriginSpmid(intent: Intent, routeUri: String): String? =
-        intent.extraToken(FROM_SPMID_EXTRA)
-            ?: HomeVerticalDetailRoutePolicy.extractFromSpmid(routeUri)
+    private fun launchOriginSpmid(
+        extras: Bundle?,
+        routeUri: String,
+        pureUrlFallback: String?
+    ): String? {
+        val extraSpmid = extras.extraToken(FROM_SPMID_EXTRA, rejectNonPositive = false)
+        if (HomeVerticalDetailRoutePolicy.isDetailPageVerticalSwitch(extraSpmid)) {
+            return extraSpmid
+        }
+        val querySpmid = HomeVerticalDetailRoutePolicy.extractFromSpmid(routeUri)
+        if (HomeVerticalDetailRoutePolicy.isDetailPageVerticalSwitch(querySpmid)) {
+            return querySpmid
+        }
+        val pureSpmid = pureUrlFallback?.let(HomeVerticalDetailRoutePolicy::extractFromSpmid)
+        if (HomeVerticalDetailRoutePolicy.isDetailPageVerticalSwitch(pureSpmid)) {
+            return pureSpmid
+        }
+        return extraSpmid ?: querySpmid ?: pureSpmid
+    }
 
     private fun describeUriShape(rawUri: String): String {
         val schemeEnd = rawUri.indexOf("://")
@@ -644,9 +916,8 @@ internal class HomeVerticalDetailFeatureInstaller(
         val pathStart = rawUri.indexOfAny(charArrayOf('/', '?', '#'), authorityStart)
             .takeIf { it >= 0 } ?: rawUri.length
         val root = if (schemeEnd >= 0) rawUri.substring(0, pathStart) else "none"
-        val queryStart = rawUri.indexOf('?', pathStart).takeIf { it >= 0 }
-        val fragmentStart = rawUri.indexOf('#', queryStart ?: pathStart)
-            .takeIf { it >= 0 } ?: rawUri.length
+        val fragmentStart = rawUri.indexOf('#', pathStart).takeIf { it >= 0 } ?: rawUri.length
+        val queryStart = rawUri.indexOf('?', pathStart).takeIf { it in pathStart until fragmentStart }
         val pathEnd = queryStart ?: fragmentStart
         val hasPath = rawUri.substring(pathStart, pathEnd).trim('/').isNotEmpty()
         return "root=$root hasPath=$hasPath len=${rawUri.length}"
@@ -655,12 +926,13 @@ internal class HomeVerticalDetailFeatureInstaller(
     private fun describeIntentShape(intent: Intent, routeUri: String): String {
         val viaPureUrl = intent.data == null
         val uriSummary = describeUriShape(routeUri)
+        val cachedExtras = runCatching { intent.extras }.getOrNull()
         val extraKeys = runCatching {
-            intent.extras?.keySet().orEmpty()
+            cachedExtras?.keySet().orEmpty()
                 .take(MAX_LOGGED_KEYS)
                 .joinToString(",") { key ->
                     @Suppress("DEPRECATION")
-                    val type = runCatching { intent.extras?.get(key) }
+                    val type = runCatching { cachedExtras?.get(key) }
                         .getOrNull()
                         ?.javaClass
                         ?.simpleName
@@ -677,29 +949,35 @@ internal class HomeVerticalDetailFeatureInstaller(
         backend: HomeVerticalDetailBackend
     ): Boolean = intent.data?.toString() == plan.detailUri &&
         intent.component?.packageName == TARGET_PACKAGE &&
-        intent.component?.className == backend.activityClassName
+        intent.component?.className == backend.activityClassName &&
+        FORBIDDEN_POLLUTION_EXTRAS.none(intent::hasExtra)
 
-    private fun validateUnitedIntent(
+    internal fun validateUnitedIntent(
         intent: Intent,
         plan: HomeVerticalActivityLaunchPlan.United,
         backend: HomeVerticalDetailBackend
     ): Boolean = intent.data?.toString() == plan.detailUri &&
         intent.component?.packageName == TARGET_PACKAGE &&
         intent.component?.className == backend.activityClassName &&
-        !intent.hasExtra(PLAYER_PRELOAD_EXTRA) &&
+        ((plan.aid != null && plan.aid > 0L) || plan.bvid.isNotEmpty()) &&
+        FORBIDDEN_POLLUTION_EXTRAS.none(intent::hasExtra) &&
         intent.getStringExtra(BLROUTER_TARGET_URL_EXTRA) == plan.targetUrl &&
         intent.getStringExtra(BLROUTER_PAGE_NAME_EXTRA) == UNITED_VIDEO_PAGE &&
         intent.getStringExtra(BLROUTER_MATCH_RULE_EXTRA) == UNITED_VIDEO_PAGE &&
-        (if (plan.aid != null) intent.getLongExtra(AID_EXTRA, -1L) == plan.aid else !intent.hasExtra(AID_EXTRA)) &&
-        (if (plan.cid != null) intent.getLongExtra(CID_EXTRA, -1L) == plan.cid else !intent.hasExtra(CID_EXTRA)) &&
-        intent.getStringExtra(BVID_EXTRA) == plan.bvid &&
+        (if (plan.aid != null && plan.aid > 0L) intent.getLongExtra(AID_EXTRA, -1L) == plan.aid else !intent.hasExtra(AID_EXTRA)) &&
+        (if (plan.cid != null && plan.cid > 0L) intent.getLongExtra(CID_EXTRA, -1L) == plan.cid else !intent.hasExtra(CID_EXTRA)) &&
+        (if (plan.bvid.isNotEmpty()) intent.getStringExtra(BVID_EXTRA) == plan.bvid else !intent.hasExtra(BVID_EXTRA)) &&
         intent.getStringExtra(JUMP_FROM_EXTRA) == DETAIL_SOURCE_VALUE &&
         intent.getStringExtra(FROM_EXTRA) == DETAIL_SOURCE_VALUE
 
     @Suppress("DEPRECATION")
-    private fun Intent.extraToken(key: String): String? = runCatching {
-        when (val value = extras?.get(key)) {
-            is Number -> value.toLong().takeIf { it > 0L }?.toString()
+    private fun Bundle?.extraToken(key: String, rejectNonPositive: Boolean): String? = runCatching {
+        when (val value = this?.get(key)) {
+            is Int, is Long, is Short, is Byte -> {
+                val longVal = (value as Number).toLong()
+                if (rejectNonPositive && longVal <= 0L) null else longVal.toString()
+            }
+            is Boolean -> value.toString()
             is String -> value.trim().takeIf(String::isNotEmpty)
             else -> null
         }
@@ -723,7 +1001,6 @@ internal class HomeVerticalDetailFeatureInstaller(
             val backend: HomeVerticalDetailBackend
         ) : LaunchRewrite
 
-        /** [reason] 为 null 表示 Intent 构造或契约校验失败，而非策略层主动放行。 */
         data class Skipped(val reason: HomeVerticalLaunchSkip?) : LaunchRewrite
     }
 
@@ -735,6 +1012,9 @@ internal class HomeVerticalDetailFeatureInstaller(
 
         private const val TARGET_PACKAGE = "tv.danmaku.bili"
         private const val CHANNEL_STATUS = "home_vertical_detail_status"
+        private const val INTENT_HANDLER_ACTIVITY_CLASS = "tv.danmaku.bili.ui.intent.IntentHandlerActivity"
+        private const val THESEUS2_STORY_ENTRANCE_CLASS =
+            "com.bilibili.ship.theseus2.united.page.story.StoryEntranceService"
         private const val BOOL_VALUE_CLASS = "com.bapis.bilibili.app.distribution.BoolValue"
         private const val PLAY_CONFIG_CLASS =
             "com.bapis.bilibili.app.distribution.setting.play.PlayConfig"
@@ -742,16 +1022,19 @@ internal class HomeVerticalDetailFeatureInstaller(
         private const val K_PLAY_CONFIG_CLASS =
             "com.bapis.bilibili.app.distribution.setting.play.KPlayConfig"
         private const val PLAYER_PRELOAD_EXTRA = "player_preload"
+        private const val PRELOAD_INFO_EXTRA = "preload_info"
+        private const val PLAYER_SHARED_ID_EXTRA = "player_shared_id"
+        private const val BUNDLE_KEY_PLAYER_SHARED_ID_EXTRA = "bundle_key_player_shared_id"
+        private const val STORY_ITEM_EXTRA = "story_item"
+        private const val H5AWAKEN_EXTRA = "h5awaken"
+        private const val INTENT_URI_EXTRA = "uri"
         private const val BLROUTER_PURE_URL_EXTRA = "blrouter.pureurl"
         private const val BLROUTER_TARGET_URL_EXTRA = "blrouter.targeturl"
         private const val BLROUTER_PAGE_NAME_EXTRA = "blrouter.pagename"
         private const val BLROUTER_MATCH_RULE_EXTRA = "blrouter.matchrule"
-        private const val BLROUTER_NATIVE_START_EXTRA = "blrouter.native.start"
-        private const val VERTEX_SOURCE_EXTRA = "kntr:vertex_source"
-        private const val VERTEX_DISABLE_OPEN_ANIM_EXTRA =
-            "kntr.common.compose.launcher.DISABLE_OPEN_NAVIGATION_TRANSITION"
-        private const val VERTEX_DISABLE_CLOSE_ANIM_EXTRA =
-            "kntr.common.compose.launcher.DISABLE_CLOSE_NAVIGATION_TRANSITION"
+        private const val BLROUTER_PROPS_EXTRA = "blrouter.props"
+        private const val BLROUTER_FORWARD_EXTRA = "blrouter.forward"
+        private const val COMPAT_PROP_EXTRA = "__compat_prop_in_extras_"
         private const val JUMP_FROM_EXTRA = "jumpFrom"
         private const val AID_EXTRA = "aid"
         private const val AVID_EXTRA = "avid"
@@ -764,42 +1047,88 @@ internal class HomeVerticalDetailFeatureInstaller(
         private const val MAX_LOGGED_KEYS = 24
         private const val MAX_LOGGED_KEY_LENGTH = 40
 
-        /** 有界：各层原因组合不超过固定常数（< 32 条）。 */
+        /** 有界：各层原因组合不超过固定常数（< 40 条）。 */
         private val loggedSkipReasons = ConcurrentHashMap.newKeySet<String>()
-        private val PLAY_CONFIG_STORY_GETTERS = listOf(
+        private val PLAY_CONFIG_ALL_STORY_GETTERS = listOf(
             "getLandscapeAutoStory",
             "getShouldAutoStory"
         )
-        private val STORY_AND_VERTEX_STRIPPED_EXTRAS = listOf(
-            VERTEX_SOURCE_EXTRA,
+        private val PLAY_CONFIG_LANDSCAPE_ONLY_GETTERS = listOf(
+            "getLandscapeAutoStory"
+        )
+        private val STORY_HINT_EXTRA_KEYS_LOWER = setOf(
+            "-arouter",
+            "-atype",
+            "router",
+            "type"
+        )
+        private val FORBIDDEN_POLLUTION_EXTRAS = listOf(
+            PLAYER_PRELOAD_EXTRA,
+            PRELOAD_INFO_EXTRA,
+            PLAYER_SHARED_ID_EXTRA,
+            BUNDLE_KEY_PLAYER_SHARED_ID_EXTRA,
+            "detail_shared_player_id",
+            STORY_ITEM_EXTRA,
+            H5AWAKEN_EXTRA,
             BLROUTER_PURE_URL_EXTRA,
-            BLROUTER_NATIVE_START_EXTRA,
-            VERTEX_DISABLE_OPEN_ANIM_EXTRA,
-            VERTEX_DISABLE_CLOSE_ANIM_EXTRA,
+            BLROUTER_PROPS_EXTRA,
+            BLROUTER_FORWARD_EXTRA,
+            COMPAT_PROP_EXTRA,
+            "kntr:vertex_source",
             "from_story_bottom_drag",
             "back_story_avid_key",
+            "fullscreen_mode",
+            "window_fullscreen",
+            "content_mode",
+            "business_mode",
+            "play_mode",
             "capture_bitmap_key",
-            "detail_shared_player_id",
             "return_transition_key",
             "forward_capture_key"
         )
-        private val UNITED_REPLACED_EXTRAS = listOf(
-            PLAYER_PRELOAD_EXTRA,
-            BLROUTER_TARGET_URL_EXTRA,
-            BLROUTER_PAGE_NAME_EXTRA,
-            BLROUTER_MATCH_RULE_EXTRA,
-            JUMP_FROM_EXTRA,
-            AID_EXTRA,
-            AVID_EXTRA,
-            CID_EXTRA,
-            BVID_EXTRA,
-            FROM_EXTRA
-        )
+        private val FORBIDDEN_POLLUTION_EXTRAS_LOWER = FORBIDDEN_POLLUTION_EXTRAS.mapTo(hashSetOf()) { it.lowercase() }
 
         internal fun normalizeVideoRouteUri(uri: String): String? =
             HomeVerticalDetailRoutePolicy.normalizeVideoDetailUri(uri)
 
-        /** 只看类自己声明的 `onCreate(Bundle)`；反射失败一律视为没有，宁可少用一个后端。 */
+        internal fun resolveCandidateRouteUri(
+            dataUri: String?,
+            componentClassName: String?,
+            pureUrlExtra: String?
+        ): String? {
+            if (HomeVerticalDetailRoutePolicy.isStrictStoryVideoRoute(dataUri)) {
+                return dataUri
+            }
+            if (HomeVerticalDetailRoutePolicy.isVertexActivityClassName(componentClassName) ||
+                HomeVerticalDetailRoutePolicy.isStoryActivityClassName(componentClassName)
+            ) {
+                pureUrlExtra?.trim()?.takeIf(String::isNotEmpty)?.let { return it }
+            }
+            return dataUri
+        }
+
+        internal fun shouldSanitizeIntentHandlerExtras(
+            routeUri: String?,
+            fromSpmidExtra: String?,
+            extraReader: (String) -> String?
+        ): Boolean {
+            if (!HomeVerticalDetailRoutePolicy.isStoryOrVideoRoute(routeUri)) return false
+            if (HomeVerticalDetailRoutePolicy.isDetailPageVerticalSwitch(fromSpmidExtra) ||
+                (routeUri != null && HomeVerticalDetailRoutePolicy.hasDetailPageVerticalSwitchInQuery(routeUri))
+            ) {
+                return false
+            }
+            for (key in STORY_HINT_EXTRA_KEYS_LOWER) {
+                if (HomeVerticalDetailRoutePolicy.isStoryAttributeValue(extraReader(key))) {
+                    return true
+                }
+            }
+            return HomeVerticalDetailRoutePolicy.hasStoryH5AwakenHint(extraReader(H5AWAKEN_EXTRA))
+        }
+
+        internal fun filterSafeNavigationFlags(rawFlags: Int): Int =
+            rawFlags and HomeVerticalBLRouterBridge.SAFE_NAVIGATION_FLAGS_MASK
+
         internal fun declaresOnCreate(activityClass: Class<*>): Boolean =
             runCatching {
                 KavaMemberLookup.declaredMethods(activityClass) { method ->

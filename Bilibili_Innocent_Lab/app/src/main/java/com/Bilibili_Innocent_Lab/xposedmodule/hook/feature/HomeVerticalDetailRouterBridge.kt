@@ -3,9 +3,8 @@
 
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
 
-import android.content.ClipData
+import android.content.Intent
 import android.net.Uri
-import android.os.Bundle
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isStatic
 import java.lang.reflect.Constructor
@@ -14,178 +13,175 @@ import java.lang.reflect.Method
 /**
  * 预解析 `BLRouter` / `RouteRequest` / `RouteRequest$Builder` 公开成员（热路径零反射查找）。
  *
- * 8.90 / 9.14 / 9.23 字节码核验：`BLRouter.newCall` 与 `RouteRequest` / `RouteRequest$Builder`
- * 28 个公开成员签名完全一致，不依赖任何混淆符号。
+ * 8.84–9.19.4（56 份宿主 DEX 矩阵）核验：
+ * - 仅 Hook `BLRouter.newCall`（真实跳转入口），绝不 Hook `BLRouter.findRoutes`（避免污染
+ *   `AdMiniProgramUtil` / `AdStoryTwistWidget` / `FunctionWidgetGuideManager` 等只读路由探测与白名单收集）；
+ * - 普通视频热路径仅读 `attributes` + 单个 `h5awaken` 键，零 `getPureUri()` 懒序列化、零 23 键白名单扫描；
+ * - 命中 Story 路由时按**洁净白名单**构造全新 `RouteRequest.Builder(cleanVideoUri)`，彻底隔离 Story 的
+ *   `preload_info`/`player_preload`/`player_shared_id`/`story_item`/`h5awaken`/`props`/`forward`/`prev`/
+ *   `runtime`/`origData`/`options` 等污染态，杜绝 9.9/9.13 `BusinessScopeDriverImpl` DI 递归崩溃与“视频不见了”。
  */
 internal class HomeVerticalBLRouterBridge private constructor(
     val newCallMethod: Method,
     val routeRequestClass: Class<*>,
     private val getTargetUri: Method,
+    private val getPureUri: Method?,
     private val getAttributes: Method,
     private val getExtras: Method,
-    private val getProps: Method?,
-    private val getData: Method?,
     private val getFlags: Method?,
     private val getRequestCode: Method?,
-    private val getOptions: Method?,
-    private val getClipData: Method?,
-    private val getAnimIn: Method?,
-    private val getAnimOut: Method?,
-    private val getForward: Method?,
-    private val getPrev: Method?,
-    private val getRuntime: Method?,
     private val attrGet: Method,
     private val attrIsEmpty: Method?,
     private val attrKeySet: Method?,
     private val bundleGet: Method,
-    private val bundleGetBundle: Method?,
     private val bundleIsEmpty: Method?,
-    private val bundleKeySet: Method?,
-    private val bundleToBundle: Method?,
     private val mutablePutString: Method,
-    private val mutablePutBundle: Method?,
-    private val mutablePutLong: Method? = null,
-    private val mutablePutInt: Method? = null,
-    private val mutablePutBoolean: Method? = null,
     private val builderUriCtor: Constructor<*>?,
     private val builderStringCtor: Constructor<*>?,
     private val builderGetExtras: Method,
-    private val builderGetProps: Method?,
     private val builderSetFlags: Method?,
     private val builderSetRequestCode: Method?,
-    private val builderSetOptions: Method?,
-    private val builderClipData: Method?,
-    private val builderSetData: Method?,
-    private val builderSetAnimIn: Method?,
-    private val builderSetAnimOut: Method?,
-    private val builderSetForward: Method?,
-    private val builderSetPrev: Method?,
-    private val builderSetRuntime: Method?,
     private val builderBuild: Method
 ) {
     fun targetUriString(request: Any): String? =
         runCatching { getTargetUri.invoke(request)?.toString() }.getOrNull()
 
-    /** 一次读取 `router`/`type` 两个属性；`AttributeContainer.isEmpty()` 为 true 时零查找短路。 */
+    /** 按需读取含查询串的完整原 URI（仅对确认命中的候选路由调用，避免普通视频触发 35KB 懒构造）。 */
+    fun pureUriString(request: Any): String? =
+        getPureUri?.let { runCatching { it.invoke(request)?.toString() }.getOrNull() }
+
+    /** 一次读取 `router`/`type` 两个属性（支持大小写回退）；`AttributeContainer.isEmpty()` 为 true 时零查找短路。 */
     fun readStoryAttributes(request: Any): Pair<String?, String?> = runCatching {
         val container = getAttributes.invoke(request) ?: return@runCatching null to null
         if (attrIsEmpty != null && attrIsEmpty.invoke(container) == true) {
             return@runCatching null to null
         }
-        val router = attrGet.invoke(container, ROUTER_ATTR) as? String
-        val type = attrGet.invoke(container, TYPE_ATTR) as? String
+        var router = attrGet.invoke(container, ROUTER_ATTR) as? String
+        var type = attrGet.invoke(container, TYPE_ATTR) as? String
+        val keySetMethod = attrKeySet
+        if ((router == null || type == null) && keySetMethod != null) {
+            val keys = runCatching { keySetMethod.invoke(container) as? Set<*> }.getOrNull()
+            keys?.forEach { rawKey ->
+                val key = rawKey as? String ?: return@forEach
+                if (router == null && key.equals(ROUTER_ATTR, ignoreCase = true)) {
+                    router = attrGet.invoke(container, key) as? String
+                } else if (type == null && key.equals(TYPE_ATTR, ignoreCase = true)) {
+                    type = attrGet.invoke(container, key) as? String
+                }
+            }
+        }
         router to type
     }.getOrDefault(null to null)
 
-    /** 一次读取策略层所需的 4 个字符串 extra；`BundleLike.isEmpty()` 为 true 时零查找短路。 */
-    fun readRoutingExtras(request: Any): RoutingExtras = runCatching {
+    /** 普通视频热路径单键探针：仅查 `h5awaken`，避免对 99.9% 普通视频做 28 次反射查找。 */
+    fun readH5AwakenExtra(request: Any): String? = runCatching {
+        val extras = getExtras.invoke(request) ?: return@runCatching null
+        if (bundleIsEmpty != null && bundleIsEmpty.invoke(extras) == true) {
+            return@runCatching null
+        }
+        readNonBlankString(extras, H5AWAKEN_EXTRA, rejectNonPositive = false)
+    }.getOrNull()
+
+    /** 仅在已确认是 Story 候选路由后调用：读取身份、`from_spmid`、`h5awaken` 及安全白名单参数。 */
+    fun readRoutingExtras(request: Any, cachedH5Awaken: String? = null): RoutingExtras = runCatching {
         val extras = getExtras.invoke(request) ?: return@runCatching RoutingExtras.EMPTY
         if (bundleIsEmpty != null && bundleIsEmpty.invoke(extras) == true) {
             return@runCatching RoutingExtras.EMPTY
         }
+        val safeExtras = linkedMapOf<String, String>()
+        HomeVerticalDetailRoutePolicy.SAFE_PASSTHROUGH_KEYS.forEach { key ->
+            val rejectNonPositive = key == CID_EXTRA || key == "p" || key == "page"
+            val value = readNonBlankString(extras, key, rejectNonPositive = rejectNonPositive)
+                ?: return@forEach
+            HomeVerticalDetailRoutePolicy.sanitizeNormalizedSafeExtra(key, value)?.let {
+                safeExtras[key] = it
+            }
+        }
         RoutingExtras(
-            aid = readNonBlankString(extras, AID_EXTRA),
-            avid = readNonBlankString(extras, AVID_EXTRA),
-            bvid = readNonBlankString(extras, BVID_EXTRA),
-            fromSpmid = readNonBlankString(extras, FROM_SPMID_EXTRA)
+            aid = readNonBlankString(extras, AID_EXTRA, rejectNonPositive = true),
+            avid = readNonBlankString(extras, AVID_EXTRA, rejectNonPositive = true),
+            bvid = readNonBlankString(extras, BVID_EXTRA, rejectNonPositive = false),
+            fromSpmid = safeExtras[FROM_SPMID_EXTRA]
+                ?: readNonBlankString(extras, FROM_SPMID_EXTRA, rejectNonPositive = false),
+            h5awaken = cachedH5Awaken
+                ?: readNonBlankString(extras, H5AWAKEN_EXTRA, rejectNonPositive = false),
+            safeExtras = safeExtras
         )
     }.getOrDefault(RoutingExtras.EMPTY)
 
-    fun rebuildRequest(original: Any, detailUri: String): Any? = runCatching {
-        val preservedAttrs = collectNonStoryAttributes(original)
-        val effectiveUri = HomeVerticalDetailRoutePolicy.appendPreservedRouterAttributes(
-            detailUri,
-            preservedAttrs
-        )
-        val parsedUri = runCatching { Uri.parse(effectiveUri) }.getOrNull()
+    /** 按洁净白名单重建标准普通详情 `RouteRequest`。 */
+    fun rebuildRequest(original: Any, plan: HomeVerticalRouterRewritePlan): Any? = runCatching {
+        val baseUri = if (!plan.fromStoryRoute) {
+            val preservedAttrs = collectNonStoryAttributes(original)
+            HomeVerticalDetailRoutePolicy.appendPreservedRouterAttributes(
+                plan.targetUri,
+                preservedAttrs
+            )
+        } else {
+            plan.targetUri
+        }
+        val parsedUri = runCatching { Uri.parse(baseUri) }.getOrNull()
         val builder = when {
             parsedUri != null && builderUriCtor != null -> builderUriCtor.newInstance(parsedUri)
-            builderStringCtor != null -> builderStringCtor.newInstance(effectiveUri)
+            builderStringCtor != null -> builderStringCtor.newInstance(baseUri)
             else -> return@runCatching null
         }
-        copyBundleLike(
-            source = getExtras.invoke(original),
-            target = builderGetExtras.invoke(builder),
-            filterStoryKeys = true
-        )
-        if (getProps != null && builderGetProps != null) {
-            copyBundleLike(
-                source = getProps.invoke(original),
-                target = builderGetProps.invoke(builder),
-                filterStoryKeys = false
-            )
+        val targetExtras = builderGetExtras.invoke(builder) ?: return@runCatching null
+        if (plan.aid != null && plan.aid > 0L) {
+            mutablePutString.invoke(targetExtras, AID_EXTRA, plan.aid.toString())
+        }
+        if (!plan.bvid.isNullOrBlank()) {
+            mutablePutString.invoke(targetExtras, BVID_EXTRA, plan.bvid)
+        }
+        mutablePutString.invoke(targetExtras, FROM_EXTRA, DETAIL_SOURCE_VALUE)
+        plan.safeExtras.forEach { (key, value) ->
+            val sanitized = HomeVerticalDetailRoutePolicy.sanitizeNormalizedSafeExtra(key, value)
+                ?: return@forEach
+            mutablePutString.invoke(targetExtras, key, sanitized)
         }
         if (getFlags != null && builderSetFlags != null) {
-            val flags = (getFlags.invoke(original) as? Int) ?: 0
-            if (flags != 0) builderSetFlags.invoke(builder, flags)
+            val rawFlags = (getFlags.invoke(original) as? Int) ?: 0
+            val safeFlags = rawFlags and SAFE_NAVIGATION_FLAGS_MASK
+            if (safeFlags != 0) builderSetFlags.invoke(builder, safeFlags)
         }
         if (getRequestCode != null && builderSetRequestCode != null) {
             val requestCode = (getRequestCode.invoke(original) as? Int) ?: -1
             if (requestCode >= 0) builderSetRequestCode.invoke(builder, requestCode)
         }
-        if (getOptions != null && builderSetOptions != null) {
-            val options = getOptions.invoke(original)
-            if (options != null) builderSetOptions.invoke(builder, options)
-        }
-        if (getClipData != null && builderClipData != null) {
-            val clipData = getClipData.invoke(original)
-            if (clipData != null) builderClipData.invoke(builder, clipData)
-        }
-        if (getAnimIn != null && builderSetAnimIn != null) {
-            val animIn = (getAnimIn.invoke(original) as? Int) ?: -1
-            if (animIn != -1) builderSetAnimIn.invoke(builder, animIn)
-        }
-        if (getAnimOut != null && builderSetAnimOut != null) {
-            val animOut = (getAnimOut.invoke(original) as? Int) ?: -1
-            if (animOut != -1) builderSetAnimOut.invoke(builder, animOut)
-        }
-        if (getForward != null && builderSetForward != null) {
-            val forward = getForward.invoke(original)
-            if (forward != null) builderSetForward.invoke(builder, forward)
-        }
-        if (getPrev != null && builderSetPrev != null) {
-            val prev = getPrev.invoke(original)
-            if (prev != null) builderSetPrev.invoke(builder, prev)
-        }
-        if (getRuntime != null && builderSetRuntime != null) {
-            val runtime = getRuntime.invoke(original) as? List<*>
-            if (!runtime.isNullOrEmpty()) builderSetRuntime.invoke(builder, runtime)
-        }
-        if (getData != null && builderSetData != null) {
-            val origData = getData.invoke(original) as? Uri
-            if (origData != null) {
-                val dataStr = origData.toString()
-                val rewrittenData = if (
-                    HomeVerticalDetailRoutePolicy.isPotentialStoryRouterUri(dataStr)
-                ) {
-                    val normalized = HomeVerticalDetailRoutePolicy.normalizeVideoDetailUri(dataStr)
-                        ?: detailUri
-                    runCatching { Uri.parse(normalized) }.getOrNull() ?: origData
-                } else {
-                    origData
-                }
-                builderSetData.invoke(builder, rewrittenData)
-            }
-        }
         val rebuilt = builderBuild.invoke(builder) ?: return@runCatching null
         if (!routeRequestClass.isInstance(rebuilt)) return@runCatching null
         val rebuiltUri = targetUriString(rebuilt) ?: return@runCatching null
-        if (HomeVerticalDetailRoutePolicy.isStrictStoryVideoRoute(rebuiltUri)) {
+        if (HomeVerticalDetailRoutePolicy.isStrictStoryVideoRoute(rebuiltUri) ||
+            !HomeVerticalDetailRoutePolicy.isVideoDetailRoute(rebuiltUri)
+        ) {
             return@runCatching null
         }
         val (rebuiltRouter, rebuiltType) = readStoryAttributes(rebuilt)
-        if (rebuiltRouter.equals(STORY_ATTR_VALUE, ignoreCase = true) ||
-            rebuiltType.equals(STORY_ATTR_VALUE, ignoreCase = true)
+        if (HomeVerticalDetailRoutePolicy.isStoryAttributeValue(rebuiltRouter) ||
+            HomeVerticalDetailRoutePolicy.isStoryAttributeValue(rebuiltType)
         ) {
+            return@runCatching null
+        }
+        val rebuiltExtras = getExtras.invoke(rebuilt) ?: return@runCatching null
+        val rebuiltAid = runCatching { bundleGet.invoke(rebuiltExtras, AID_EXTRA) as? String }.getOrNull()
+        val rebuiltBvid = runCatching { bundleGet.invoke(rebuiltExtras, BVID_EXTRA) as? String }.getOrNull()
+        if (rebuiltAid == null && rebuiltBvid == null) return@runCatching null
+        if (rebuiltAid != null && (rebuiltAid.isBlank() || rebuiltAid.toLongOrNull()?.let { it <= 0L } != false)) {
+            return@runCatching null
+        }
+        if (rebuiltBvid != null && rebuiltBvid.isBlank()) {
             return@runCatching null
         }
         rebuilt
     }.getOrNull()
 
-    private fun readNonBlankString(extras: Any, key: String): String? =
-        when (val value = bundleGet.invoke(extras, key)) {
+    private fun readNonBlankString(extras: Any, key: String, rejectNonPositive: Boolean): String? =
+        when (val value = runCatching { bundleGet.invoke(extras, key) }.getOrNull()) {
             is String -> value.trim().takeIf(String::isNotEmpty)
-            is Number -> value.toString()
+            is Int, is Long, is Short, is Byte -> {
+                val longVal = (value as Number).toLong()
+                if (rejectNonPositive && longVal <= 0L) null else longVal.toString()
+            }
             else -> null
         }
 
@@ -206,96 +202,26 @@ internal class HomeVerticalBLRouterBridge private constructor(
                 ?: return@forEach
             if ((key.equals(ROUTER_ATTR, ignoreCase = true) ||
                     key.equals(TYPE_ATTR, ignoreCase = true)) &&
-                value.equals(STORY_ATTR_VALUE, ignoreCase = true)
+                HomeVerticalDetailRoutePolicy.isStoryAttributeValue(value)
             ) {
                 return@forEach
             }
+            if (key.contains(STORY_ATTR_VALUE, ignoreCase = true)) return@forEach
             result[key] = value
         }
         return result
-    }
-
-    private fun copyBundleLike(source: Any?, target: Any?, filterStoryKeys: Boolean) {
-        if (source == null || target == null) return
-        if (bundleIsEmpty?.let { runCatching { it.invoke(source) == true }.getOrDefault(false) } == true) {
-            return
-        }
-        val keys = bundleKeySet?.let { runCatching { it.invoke(source) as? Set<*> }.getOrNull() }
-        if (keys != null) {
-            keys.forEach { rawKey ->
-                val key = rawKey as? String ?: return@forEach
-                val value = runCatching { bundleGet.invoke(source, key) }.getOrNull()
-                if (value != null) {
-                    if (shouldSkipCopiedExtra(key, value, filterStoryKeys)) return@forEach
-                    when (value) {
-                        is String -> mutablePutString.invoke(target, key, value)
-                        is Bundle -> mutablePutBundle?.invoke(target, key, value)
-                        is Long -> {
-                            if (mutablePutLong != null) mutablePutLong.invoke(target, key, value)
-                            else mutablePutString.invoke(target, key, value.toString())
-                        }
-                        is Int -> {
-                            if (mutablePutInt != null) mutablePutInt.invoke(target, key, value)
-                            else mutablePutString.invoke(target, key, value.toString())
-                        }
-                        is Boolean -> {
-                            if (mutablePutBoolean != null) mutablePutBoolean.invoke(target, key, value)
-                            else mutablePutString.invoke(target, key, value.toString())
-                        }
-                        is Number -> mutablePutString.invoke(target, key, value.toString())
-                    }
-                    return@forEach
-                }
-                val nested = bundleGetBundle?.let {
-                    runCatching { it.invoke(source, key) as? Bundle }.getOrNull()
-                }
-                if (nested != null && !shouldSkipCopiedExtra(key, nested, filterStoryKeys)) {
-                    mutablePutBundle?.invoke(target, key, nested)
-                }
-            }
-            return
-        }
-        val bundle = bundleToBundle?.let { runCatching { it.invoke(source) as? Bundle }.getOrNull() }
-            ?: return
-        @Suppress("DEPRECATION")
-        bundle.keySet().orEmpty().forEach { key ->
-            val value = bundle.get(key)
-            if (shouldSkipCopiedExtra(key, value, filterStoryKeys)) return@forEach
-            when (value) {
-                is String -> mutablePutString.invoke(target, key, value)
-                is Bundle -> mutablePutBundle?.invoke(target, key, value)
-                is Number, is Boolean -> mutablePutString.invoke(target, key, value.toString())
-            }
-        }
-    }
-
-    private fun shouldSkipCopiedExtra(key: String, value: Any?, filterStoryKeys: Boolean): Boolean {
-        if (!filterStoryKeys) return false
-        if (key in SKIPPED_REBUILD_EXTRAS) return true
-        // UnitedDetailInterceptor 只在 extras.get("aid"/"bvid") == null 时才从路径 {id} 回填；
-        // 若 Story 调用方写入了空串占位，原样拷贝会让详情页拿到 aid=0/空 bvid。
-        if (key in IDENTITY_EXTRA_KEYS && value is String && value.isBlank()) {
-            return true
-        }
-        if (value is String && value.equals(STORY_ATTR_VALUE, ignoreCase = true) &&
-            (key.equals(ROUTER_ATTR, ignoreCase = true) ||
-                key.equals(TYPE_ATTR, ignoreCase = true) ||
-                key.equals("-A$ROUTER_ATTR", ignoreCase = true) ||
-                key.equals("-A$TYPE_ATTR", ignoreCase = true))
-        ) {
-            return true
-        }
-        return false
     }
 
     internal data class RoutingExtras(
         val aid: String?,
         val avid: String?,
         val bvid: String?,
-        val fromSpmid: String?
+        val fromSpmid: String?,
+        val h5awaken: String?,
+        val safeExtras: Map<String, String>
     ) {
         companion object {
-            val EMPTY = RoutingExtras(null, null, null, null)
+            val EMPTY = RoutingExtras(null, null, null, null, null, emptyMap())
         }
     }
 
@@ -313,25 +239,18 @@ internal class HomeVerticalBLRouterBridge private constructor(
         private const val AID_EXTRA = "aid"
         private const val AVID_EXTRA = "avid"
         private const val BVID_EXTRA = "bvid"
+        private const val CID_EXTRA = "cid"
+        private const val FROM_EXTRA = "from"
         private const val FROM_SPMID_EXTRA = "from_spmid"
+        private const val H5AWAKEN_EXTRA = "h5awaken"
+        private const val DETAIL_SOURCE_VALUE = "7"
 
-        private val IDENTITY_EXTRA_KEYS = setOf(AID_EXTRA, AVID_EXTRA, BVID_EXTRA)
-        private val SKIPPED_REBUILD_EXTRAS = setOf(
-            "blrouter.pureurl",
-            "blrouter.targeturl",
-            "blrouter.pagename",
-            "blrouter.matchrule",
-            "blrouter.native.start",
-            "blrouter.props",
-            "blrouter.forward",
-            "kntr:vertex_source",
-            "from_story_bottom_drag",
-            "back_story_avid_key",
-            "capture_bitmap_key",
-            "detail_shared_player_id",
-            "return_transition_key",
-            "forward_capture_key"
-        )
+        internal const val SAFE_NAVIGATION_FLAGS_MASK: Int =
+            Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                Intent.FLAG_ACTIVITY_NO_ANIMATION
 
         fun resolve(loader: ClassLoader): HomeVerticalBLRouterBridge? {
             val blRouterClass = KavaMemberLookup.classOrNull(loader, BLROUTER_CLASS) ?: return null
@@ -342,7 +261,8 @@ internal class HomeVerticalBLRouterBridge private constructor(
             val mutableBundleClass = KavaMemberLookup.classOrNull(loader, MUTABLE_BUNDLE_LIKE_CLASS) ?: return null
 
             val newCall = KavaMemberLookup.declaredMethods(blRouterClass, makeAccessible = true) {
-                it.name == "newCall" && it.isStatic && it.parameterCount == 5 &&
+                it.name == "newCall" && it.isStatic && !it.isSynthetic && !it.isBridge &&
+                    it.parameterCount == 5 &&
                     it.parameterTypes[0] == routeRequestClass &&
                     it.parameterTypes[4] == Boolean::class.javaPrimitiveType
             }.singleOrNull() ?: return null
@@ -371,62 +291,26 @@ internal class HomeVerticalBLRouterBridge private constructor(
                 newCallMethod = newCall,
                 routeRequestClass = routeRequestClass,
                 getTargetUri = getTargetUri,
+                getPureUri = KavaMemberLookup.methodOrNull(routeRequestClass, "getPureUri"),
                 getAttributes = getAttributes,
                 getExtras = getExtras,
-                getProps = KavaMemberLookup.methodOrNull(routeRequestClass, "getProps"),
-                getData = KavaMemberLookup.methodOrNull(routeRequestClass, "getData"),
                 getFlags = KavaMemberLookup.methodOrNull(routeRequestClass, "getFlags"),
                 getRequestCode = KavaMemberLookup.methodOrNull(routeRequestClass, "getRequestCode"),
-                getOptions = KavaMemberLookup.methodOrNull(routeRequestClass, "getOptions"),
-                getClipData = KavaMemberLookup.methodOrNull(routeRequestClass, "getClipData"),
-                getAnimIn = KavaMemberLookup.methodOrNull(routeRequestClass, "getAnimIn"),
-                getAnimOut = KavaMemberLookup.methodOrNull(routeRequestClass, "getAnimOut"),
-                getForward = KavaMemberLookup.methodOrNull(routeRequestClass, "getForward"),
-                getPrev = KavaMemberLookup.methodOrNull(routeRequestClass, "getPrev"),
-                getRuntime = KavaMemberLookup.methodOrNull(routeRequestClass, "getRuntime"),
                 attrGet = attrGet,
                 attrIsEmpty = KavaMemberLookup.methodOrNull(attrClass, "isEmpty"),
                 attrKeySet = KavaMemberLookup.methodOrNull(attrClass, "getKeySet"),
                 bundleGet = bundleGet,
-                bundleGetBundle = KavaMemberLookup.methodOrNull(bundleLikeClass, "getBundle", String::class.java),
                 bundleIsEmpty = KavaMemberLookup.methodOrNull(bundleLikeClass, "isEmpty"),
-                bundleKeySet = KavaMemberLookup.methodOrNull(bundleLikeClass, "keySet"),
-                bundleToBundle = KavaMemberLookup.methodOrNull(bundleLikeClass, "toBundle"),
                 mutablePutString = mutablePutString,
-                mutablePutBundle = KavaMemberLookup.methodOrNull(
-                    mutableBundleClass, "put", String::class.java, Bundle::class.java
-                ),
-                mutablePutLong = KavaMemberLookup.methodOrNull(
-                    mutableBundleClass, "put", String::class.java, Long::class.javaPrimitiveType!!
-                ),
-                mutablePutInt = KavaMemberLookup.methodOrNull(
-                    mutableBundleClass, "put", String::class.java, Int::class.javaPrimitiveType!!
-                ),
-                mutablePutBoolean = KavaMemberLookup.methodOrNull(
-                    mutableBundleClass, "put", String::class.java, Boolean::class.javaPrimitiveType!!
-                ),
                 builderUriCtor = builderUriCtor,
                 builderStringCtor = builderStringCtor,
                 builderGetExtras = builderGetExtras,
-                builderGetProps = KavaMemberLookup.methodOrNull(builderClass, "getProps"),
                 builderSetFlags = KavaMemberLookup.methodOrNull(
                     builderClass, "setFlags", Int::class.javaPrimitiveType!!
                 ),
                 builderSetRequestCode = KavaMemberLookup.methodOrNull(
                     builderClass, "setRequestCode", Int::class.javaPrimitiveType!!
                 ),
-                builderSetOptions = KavaMemberLookup.methodOrNull(builderClass, "setOptions", Bundle::class.java),
-                builderClipData = KavaMemberLookup.methodOrNull(builderClass, "clipData", ClipData::class.java),
-                builderSetData = KavaMemberLookup.methodOrNull(builderClass, "setData", Uri::class.java),
-                builderSetAnimIn = KavaMemberLookup.methodOrNull(
-                    builderClass, "setAnimIn", Int::class.javaPrimitiveType!!
-                ),
-                builderSetAnimOut = KavaMemberLookup.methodOrNull(
-                    builderClass, "setAnimOut", Int::class.javaPrimitiveType!!
-                ),
-                builderSetForward = KavaMemberLookup.methodOrNull(builderClass, "setForward", routeRequestClass),
-                builderSetPrev = KavaMemberLookup.methodOrNull(builderClass, "setPrev", routeRequestClass),
-                builderSetRuntime = KavaMemberLookup.methodOrNull(builderClass, "setRuntime", List::class.java),
                 builderBuild = builderBuild
             )
         }
@@ -436,15 +320,22 @@ internal class HomeVerticalBLRouterBridge private constructor(
 /**
  * 预解析 `BRouter`（`kntr.base.router.Router.launch(Uri)`）及 `Uri` 构造器（热路径零反射查找）。
  *
- * 仅 Hook `launch(Uri)` 而绝不 Hook `find(Uri)`，避免干扰 `VertexActivity.onCreate` 通过
- * `RouteVertexSource` 查找 Compose `VertexEntry`。
+ * 仅 Hook `launch(Uri)` 而**绝不 Hook** `find(Uri)`；在 `launch(Uri)` 回调内可通过只读调用
+ * `Router.find(candidateUri)` 探测目标是否在该宿主 `kntr-base-router` 注册：
+ * - 9.17+ `theseus2` 宿主在 `kntr-base-router` 下注册的是 `experimental-bilibili://video/{id}`，而非
+ *   `bilibili://video/{id}`（后者在 `kntr-base-router` 下返回 `UnregisteredTarget` 断链）；
+ * - 优先探测 `experimental-bilibili://video/{id}`，次选 `bilibili://video/{id}`；若两者均未注册则
+ *   fail-open（不改写），交由 `BLRouter`/`Instrumentation` 兜底，杜绝静默死链。
  */
 internal class HomeVerticalBRouterBridge private constructor(
     val launchMethod: Method,
     val uriClass: Class<*>,
+    private val probeFindMethod: Method?,
+    private val unregisteredTargetClass: Class<*>?,
     private val urisKtToUri: Method?,
     private val uriBuildUpon: Method?,
     private val builderScheme: Method?,
+    private val builderEncodedAuthority: Method?,
     private val builderAuthority: Method?,
     private val builderEncodedPath: Method?,
     private val builderClearQuery: Method?,
@@ -452,22 +343,62 @@ internal class HomeVerticalBRouterBridge private constructor(
     private val builderEncodedFragment: Method?,
     private val builderBuild: Method?
 ) {
-    fun rewriteUri(originalUri: Any, detailUri: String): Any? = runCatching {
+    /**
+     * 按宿主 `kntr-base-router` 实际注册表选择可用目标并重写 `Uri`：
+     * 避免把 `experimental-bilibili://story/{id}` 盲改成未注册的 `bilibili://video/{id}` 触发 `UnregisteredTarget`。
+     */
+    fun rewriteUriForRouter(
+        routerInstance: Any?,
+        originalUri: Any,
+        plan: HomeVerticalRouterRewritePlan
+    ): Any? {
+        val candidates = if (plan.fromExperimentalScheme || plan.fromStoryRoute) {
+            listOf(plan.experimentalDetailUri, plan.nativeDetailUri).distinct()
+        } else {
+            listOf(plan.detailUri, plan.experimentalDetailUri, plan.nativeDetailUri).distinct()
+        }
+        val canProbe = probeFindMethod != null && routerInstance != null
+        for (candidateStr in candidates) {
+            val built = rewriteUri(originalUri, candidateStr) ?: continue
+            if (!canProbe) {
+                return built
+            }
+            val target = runCatching { probeFindMethod!!.invoke(routerInstance, built) }.getOrNull()
+            if (target != null && !isUnregisteredTarget(target)) {
+                return built
+            }
+        }
+        return null
+    }
+
+    internal fun rewriteUri(originalUri: Any, detailUri: String): Any? = runCatching {
         val rebuilt = if (urisKtToUri != null) {
             urisKtToUri.invoke(null, detailUri)
         } else {
             rebuildViaBuilder(originalUri, detailUri)
         } ?: return@runCatching null
         if (!uriClass.isInstance(rebuilt)) return@runCatching null
-        if (HomeVerticalDetailRoutePolicy.isStrictStoryVideoRoute(rebuilt.toString())) {
+        val rebuiltStr = rebuilt.toString()
+        if (HomeVerticalDetailRoutePolicy.isStrictStoryVideoRoute(rebuiltStr) ||
+            !HomeVerticalDetailRoutePolicy.isVideoDetailRoute(rebuiltStr)
+        ) {
             return@runCatching null
         }
         rebuilt
     }.getOrNull()
 
+    private fun isUnregisteredTarget(target: Any): Boolean {
+        if (unregisteredTargetClass != null && unregisteredTargetClass.isInstance(target)) {
+            return true
+        }
+        return target.javaClass.name == UNREGISTERED_TARGET_CLASS
+    }
+
     private fun rebuildViaBuilder(originalUri: Any, detailUri: String): Any? {
-        if (uriBuildUpon == null || builderScheme == null || builderAuthority == null ||
-            builderEncodedPath == null || builderEncodedQuery == null || builderBuild == null
+        val authorityMethod = builderEncodedAuthority ?: builderAuthority
+        if (uriBuildUpon == null || builderScheme == null || authorityMethod == null ||
+            builderEncodedPath == null || builderClearQuery == null ||
+            builderEncodedQuery == null || builderEncodedFragment == null || builderBuild == null
         ) {
             return null
         }
@@ -478,9 +409,10 @@ internal class HomeVerticalBRouterBridge private constructor(
         val pathStart = detailUri.indexOfAny(charArrayOf('/', '?', '#'), authorityStart)
             .takeIf { it >= 0 } ?: detailUri.length
         val authority = detailUri.substring(authorityStart, pathStart)
-        val queryStart = detailUri.indexOf('?', pathStart).takeIf { it >= 0 }
-        val fragmentStart = detailUri.indexOf('#', queryStart ?: pathStart)
+        val fragmentStart = detailUri.indexOf('#', pathStart)
             .takeIf { it >= 0 } ?: detailUri.length
+        val queryStart = detailUri.indexOf('?', pathStart)
+            .takeIf { it in pathStart until fragmentStart }
         val pathEnd = queryStart ?: fragmentStart
         val encodedPath = detailUri.substring(pathStart, pathEnd)
         val encodedQuery = queryStart?.let { detailUri.substring(it + 1, fragmentStart) }
@@ -491,16 +423,13 @@ internal class HomeVerticalBRouterBridge private constructor(
         }
         val builder = uriBuildUpon.invoke(originalUri) ?: return null
         builderScheme.invoke(builder, scheme)
-        builderAuthority.invoke(builder, authority)
+        authorityMethod.invoke(builder, authority)
         builderEncodedPath.invoke(builder, encodedPath)
+        builderClearQuery.invoke(builder)
         if (encodedQuery != null) {
             builderEncodedQuery.invoke(builder, encodedQuery)
-        } else {
-            builderClearQuery?.invoke(builder)
         }
-        if (encodedFragment != null && builderEncodedFragment != null) {
-            builderEncodedFragment.invoke(builder, encodedFragment)
-        }
+        builderEncodedFragment.invoke(builder, encodedFragment)
         return builderBuild.invoke(builder)
     }
 
@@ -508,32 +437,54 @@ internal class HomeVerticalBRouterBridge private constructor(
         const val BROUTER_CLASS = "kntr.base.router.Router"
         const val BROUTER_URI_CLASS = "com.bilibili.lib.brouter.uri.Uri"
 
+        private const val UNREGISTERED_TARGET_CLASS = "kntr.base.router.target.UnregisteredTarget"
         private const val BROUTER_URI_BUILDER_CLASS = "com.bilibili.lib.brouter.uri.Builder"
         private const val BROUTER_URIS_KT_CLASS = "kntr.common.router.UrisKt"
 
         fun resolve(loader: ClassLoader, uriClass: Class<*>, launchMethod: Method): HomeVerticalBRouterBridge? {
+            val routerClass = launchMethod.declaringClass
+            val probeFindMethod = KavaMemberLookup.declaredMethods(routerClass, makeAccessible = true) {
+                it.name == "find" && !it.isStatic && !it.isSynthetic && !it.isBridge &&
+                    it.parameterCount == 1 && it.parameterTypes[0] == uriClass
+            }.singleOrNull()
+            val unregisteredTargetClass = KavaMemberLookup.classOrNull(loader, UNREGISTERED_TARGET_CLASS)
             val urisKtToUri = KavaMemberLookup.classOrNull(loader, BROUTER_URIS_KT_CLASS)
                 ?.let { KavaMemberLookup.methodOrNull(it, "toUri", String::class.java) }
                 ?.takeIf { it.isStatic && uriClass.isAssignableFrom(it.returnType) }
             val uriBuildUpon = KavaMemberLookup.methodOrNull(uriClass, "buildUpon")
             val builderClass = KavaMemberLookup.classOrNull(loader, BROUTER_URI_BUILDER_CLASS)
             val builderScheme = builderClass?.let { KavaMemberLookup.methodOrNull(it, "scheme", String::class.java) }
-            val builderAuthority = builderClass?.let { KavaMemberLookup.methodOrNull(it, "authority", String::class.java) }
-            val builderEncodedPath = builderClass?.let { KavaMemberLookup.methodOrNull(it, "encodedPath", String::class.java) }
+            val builderEncodedAuthority = builderClass?.let {
+                KavaMemberLookup.methodOrNull(it, "encodedAuthority", String::class.java)
+            }
+            val builderAuthority = builderClass?.let {
+                KavaMemberLookup.methodOrNull(it, "authority", String::class.java)
+            }
+            val builderEncodedPath = builderClass?.let {
+                KavaMemberLookup.methodOrNull(it, "encodedPath", String::class.java)
+            }
             val builderClearQuery = builderClass?.let { KavaMemberLookup.methodOrNull(it, "clearQuery") }
-            val builderEncodedQuery = builderClass?.let { KavaMemberLookup.methodOrNull(it, "encodedQuery", String::class.java) }
-            val builderEncodedFragment = builderClass?.let { KavaMemberLookup.methodOrNull(it, "encodedFragment", String::class.java) }
+            val builderEncodedQuery = builderClass?.let {
+                KavaMemberLookup.methodOrNull(it, "encodedQuery", String::class.java)
+            }
+            val builderEncodedFragment = builderClass?.let {
+                KavaMemberLookup.methodOrNull(it, "encodedFragment", String::class.java)
+            }
             val builderBuild = builderClass?.let { KavaMemberLookup.methodOrNull(it, "build") }
             val canRebuildViaBuilder = uriBuildUpon != null && builderScheme != null &&
-                builderAuthority != null && builderEncodedPath != null &&
-                builderEncodedQuery != null && builderBuild != null
+                (builderEncodedAuthority != null || builderAuthority != null) &&
+                builderEncodedPath != null && builderClearQuery != null &&
+                builderEncodedQuery != null && builderEncodedFragment != null && builderBuild != null
             if (urisKtToUri == null && !canRebuildViaBuilder) return null
             return HomeVerticalBRouterBridge(
                 launchMethod = launchMethod,
                 uriClass = uriClass,
+                probeFindMethod = probeFindMethod,
+                unregisteredTargetClass = unregisteredTargetClass,
                 urisKtToUri = urisKtToUri,
                 uriBuildUpon = uriBuildUpon,
                 builderScheme = builderScheme,
+                builderEncodedAuthority = builderEncodedAuthority,
                 builderAuthority = builderAuthority,
                 builderEncodedPath = builderEncodedPath,
                 builderClearQuery = builderClearQuery,
