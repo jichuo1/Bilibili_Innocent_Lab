@@ -37,6 +37,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -751,6 +752,31 @@ class PluginWave8BackupRotationAndEcosystemTest {
             mapOf(com.bilab.core.settings.PluginSettingKeySpace.keyFor("com.bilab", "gamma") to "ok"),
             strings
         )
+    }
+
+    @Test
+    fun `plugin settings schema alias collision is rejected fail-closed before export or restore`() {
+        val pluginId = "com.bilab.alias.secret"
+        val dotSecret = PluginSettingField.TextField(
+            key = "plg.$pluginId.api.token",
+            title = "Secret",
+            defaultValue = "secret-val",
+            exportPolicy = PluginSettingExportPolicy.EXPORT_NEVER
+        )
+        val percentAlias = PluginSettingField.TextField(
+            key = "plg.$pluginId.api%token",
+            title = "Alias",
+            defaultValue = "alias-val",
+            exportPolicy = PluginSettingExportPolicy.EXPORTABLE
+        )
+
+        val store = PluginSettingsStore()
+        for (fields in listOf(listOf(dotSecret, percentAlias), listOf(percentAlias, dotSecret))) {
+            val badSchema = PluginSettingSchema(pluginId = pluginId, fields = fields)
+            assertTrue(badSchema.validate().isNotEmpty())
+            assertThrows(IllegalArgumentException::class.java) { store.registerSchema(badSchema) }
+            assertThrows(IllegalArgumentException::class.java) { store.exportRawSnapshot(pluginId, badSchema) }
+        }
     }
 
     private fun buildDeclarativeSignedBilp(

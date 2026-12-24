@@ -101,6 +101,7 @@ data class PluginSettingSchema(
         }
         val expectedPrefix = keyPrefix
         val seenKeys = HashSet<String>()
+        val seenNormalizedKeys = HashSet<String>()
         for (field in fields) {
             if (!field.key.startsWith(expectedPrefix) || field.key.length <= expectedPrefix.length) {
                 errors += "Setting key '${field.key}' must start with '$expectedPrefix'"
@@ -110,6 +111,11 @@ data class PluginSettingSchema(
             }
             if (!seenKeys.add(field.key)) {
                 errors += "Duplicate setting key '${field.key}'"
+            } else if (field.key.startsWith(expectedPrefix) && field.key.length > expectedPrefix.length) {
+                val normalizedKey = expectedPrefix + field.key.removePrefix(expectedPrefix).replace('.', '%')
+                if (!seenNormalizedKeys.add(normalizedKey)) {
+                    errors += "Duplicate normalized setting key '${field.key}' (canonical '$normalizedKey')"
+                }
             }
             if (field.title.isBlank()) {
                 errors += "Setting '${field.key}' title must not be blank"

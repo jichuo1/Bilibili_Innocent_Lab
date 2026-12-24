@@ -160,7 +160,10 @@ internal class PluginSettingsStore(
         val definitions = LinkedHashMap<String, CoreSettingDefinition>(schema.fields.size)
         for (field in schema.fields) {
             val isolatedKey = PluginSettingKeySpace.requireIsolatedKey(schema.pluginId, field.key)
-            definitions[isolatedKey] = toCoreDefinition(schema.pluginId, field)
+            val previous = definitions.put(isolatedKey, toCoreDefinition(schema.pluginId, field))
+            require(previous == null) {
+                "Duplicate isolated setting key '$isolatedKey' in schema for '${schema.pluginId}'"
+            }
         }
         synchronized(lock) {
             schemasByPlugin[schema.pluginId] = schema
@@ -459,11 +462,13 @@ internal class PluginSettingsStore(
         val result = LinkedHashMap<String, Any>()
         if (effectiveSchema != null) {
             for (field in effectiveSchema.fields) {
-                val isolatedKey = PluginSettingKeySpace.requireIsolatedKey(pluginId, field.key)
                 if (field.exportPolicy == PluginSettingExportPolicy.EXPORT_NEVER) {
-                    exportNeverKeys += isolatedKey
-                    continue
+                    exportNeverKeys += PluginSettingKeySpace.requireIsolatedKey(pluginId, field.key)
                 }
+            }
+            for (field in effectiveSchema.fields) {
+                val isolatedKey = PluginSettingKeySpace.requireIsolatedKey(pluginId, field.key)
+                if (isolatedKey in exportNeverKeys) continue
                 result[isolatedKey] = readFieldValue(pluginId, field)
             }
         }
@@ -515,9 +520,17 @@ internal class PluginSettingsStore(
             registerSchema(it)
         } ?: schemasByPlugin[pluginId]
 
-        val fieldByKey = effectiveSchema?.fields?.associateBy {
-            PluginSettingKeySpace.requireIsolatedKey(pluginId, it.key)
-        }.orEmpty()
+        val exportNeverKeys = HashSet<String>()
+        val fieldByKey = LinkedHashMap<String, PluginSettingField>()
+        if (effectiveSchema != null) {
+            for (field in effectiveSchema.fields) {
+                val isolatedKey = PluginSettingKeySpace.requireIsolatedKey(pluginId, field.key)
+                if (field.exportPolicy == PluginSettingExportPolicy.EXPORT_NEVER) {
+                    exportNeverKeys += isolatedKey
+                }
+                fieldByKey.putIfAbsent(isolatedKey, field)
+            }
+        }
 
         val restoredKeys = LinkedHashSet<String>()
         val unknownFromNewerKeys = LinkedHashSet<String>()
@@ -530,18 +543,18 @@ internal class PluginSettingsStore(
                 PluginSettingKeySpace.belongsToPlugin(sourceKey, pluginId) -> sourceKey
                 else -> runCatching { PluginSettingKeySpace.requireIsolatedKey(pluginId, sourceKey) }
                     .getOrNull()
-                    ?.takeIf { it in fieldByKey }
+                    ?.takeIf { it in fieldByKey || it in exportNeverKeys }
             }
             if (key == null) {
                 rejectedForeignKeys += sourceKey
                 continue
             }
+            if (key in exportNeverKeys) {
+                skippedExportNeverKeys += key
+                continue
+            }
             val field = fieldByKey[key]
             if (field != null) {
-                if (field.exportPolicy == PluginSettingExportPolicy.EXPORT_NEVER) {
-                    skippedExportNeverKeys += key
-                    continue
-                }
                 val def = definitionFor(pluginId, key) ?: toCoreDefinition(pluginId, field)
                 when (field) {
                     is PluginSettingField.BoolField -> {

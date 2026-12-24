@@ -24,6 +24,7 @@ import com.bilab.plugin.api.model.PluginManifest
 import com.bilab.plugin.api.model.PluginPermission
 import com.bilab.plugin.api.model.PluginProcessScope
 import com.bilab.plugin.api.model.PluginQuarantineReason
+import com.bilab.plugin.api.model.PluginSettingExportPolicy
 import com.bilab.plugin.api.model.PluginSettingField
 import com.bilab.plugin.api.model.PluginSettingSchema
 import com.bilab.plugin.api.model.PluginTier
@@ -483,5 +484,28 @@ class PluginApiModelAndSpiTest {
         assertEquals("timeout", unavailable.reason)
         assertEquals(2_000L, unavailable.retryAfterMs)
         assertEquals(0L, unavailableDefault.retryAfterMs)
+    }
+
+    @Test
+    fun `settings schema rejects normalized key alias collisions across dot and percent`() {
+        val colliding = PluginSettingSchema(
+            pluginId = "com.bilab.alias",
+            fields = listOf(
+                PluginSettingField.TextField(
+                    key = "plg.com.bilab.alias.api.token",
+                    title = "Secret Token",
+                    defaultValue = "",
+                    exportPolicy = PluginSettingExportPolicy.EXPORT_NEVER
+                ),
+                PluginSettingField.TextField(
+                    key = "plg.com.bilab.alias.api%token",
+                    title = "Aliased Token",
+                    defaultValue = "",
+                    exportPolicy = PluginSettingExportPolicy.EXPORTABLE
+                )
+            )
+        )
+        val errors = colliding.validate()
+        assertTrue(errors.any { it.contains("Duplicate normalized setting key") })
     }
 }

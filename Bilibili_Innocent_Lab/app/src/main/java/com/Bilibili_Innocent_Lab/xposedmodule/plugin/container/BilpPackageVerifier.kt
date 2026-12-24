@@ -10,6 +10,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.runtime.payload.Elf16KbVerifier
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.payload.SecurePayloadStore
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.payload.VerifiedZipEntry
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.payload.ZipLimits
+import com.bilab.core.settings.PluginSettingKeySpace
 import com.bilab.plugin.api.model.AdaptPatchEntry
 import com.bilab.plugin.api.model.AdaptPatchTable
 import com.bilab.plugin.api.model.CapabilityVersionRange
@@ -1455,6 +1456,13 @@ internal object BilpPackageVerifier {
             }
             PluginSettingSchema(pluginId = pluginId, fields = fields, schemaVersion = schemaVersion).also {
                 it.requireValid()
+                val isolatedKeys = HashSet<String>(it.fields.size)
+                for (field in it.fields) {
+                    val isolated = PluginSettingKeySpace.requireIsolatedKey(pluginId, field.key)
+                    require(isolatedKeys.add(isolated)) {
+                        "Duplicate isolated setting key '$isolated' from '${field.key}'"
+                    }
+                }
             }
         }
 
