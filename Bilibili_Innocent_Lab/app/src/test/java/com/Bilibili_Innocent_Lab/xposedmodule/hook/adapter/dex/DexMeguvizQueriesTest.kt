@@ -482,6 +482,34 @@ class DexMeguvizQueriesTest {
                 hasRules = false, hasGraphPlans = true, isCrossDex = false, hasCandidates = true, currentFailure = null
             )
         )
+        assertEquals(
+            Reason.QUERY_FAILED,
+            DexMeguvizAssistEngine.resolveDeferredTier2Failure(
+                hasRules = true, hasGraphPlans = true, isCrossDex = false, hasCandidates = false, currentFailure = null
+            )
+        )
+        assertEquals(
+            Reason.QUERY_FAILED,
+            DexMeguvizAssistEngine.resolveDeferredTier2Failure(
+                hasRules = true,
+                hasGraphPlans = true,
+                isCrossDex = false,
+                hasCandidates = false,
+                currentFailure = Reason.TOO_MANY_MATCHES,
+                hasFallbackGraphPlans = true
+            )
+        )
+        assertEquals(
+            Reason.TOO_MANY_MATCHES,
+            DexMeguvizAssistEngine.resolveDeferredTier2Failure(
+                hasRules = true,
+                hasGraphPlans = true,
+                isCrossDex = false,
+                hasCandidates = false,
+                currentFailure = Reason.TOO_MANY_MATCHES,
+                hasFallbackGraphPlans = false
+            )
+        )
 
         val sampleQuery = GraphQuery(
             relation = GraphExpression.groupByOwner(

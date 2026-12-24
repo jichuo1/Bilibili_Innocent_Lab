@@ -115,7 +115,14 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
             } else {
                 val tier1 = runTier1Streaming(paths, splitNames, rules, outcomes, classLoader, generation)
                 if (allowTier2) runTier2Supplement(paths, splitNames, classLoader, generation, rules, graphPlans, tier1, outcomes)
-                else markDeferredTier2AsRetryable(queries, { rulesByQuery.getValue(it).isNotEmpty() }, graphPlans::containsKey, tier1.crossDexFallbackQueries, outcomes)
+                else markDeferredTier2AsRetryable(
+                    queries,
+                    { rulesByQuery.getValue(it).isNotEmpty() },
+                    graphPlans::containsKey,
+                    { graphPlans[it]?.any { plan -> plan.fallbackOnly } == true },
+                    tier1.crossDexFallbackQueries,
+                    outcomes
+                )
             }
         }
         return outcomes.mapValues { (_, o) -> o.result() }
@@ -1160,10 +1167,12 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
         if (!hasCandidates && currentFailure == null && currentGraphFailure == null) Reason.TOO_MANY_MATCHES else currentFailure
 
     internal fun resolveDeferredTier2Failure(
-        hasRules: Boolean, hasGraphPlans: Boolean, isCrossDex: Boolean, hasCandidates: Boolean, currentFailure: Reason?
+        hasRules: Boolean, hasGraphPlans: Boolean, isCrossDex: Boolean, hasCandidates: Boolean, currentFailure: Reason?,
+        hasFallbackGraphPlans: Boolean = false
     ): Reason? = when {
+        currentFailure == Reason.TOO_MANY_MATCHES && hasFallbackGraphPlans -> Reason.QUERY_FAILED
         currentFailure != null || hasCandidates -> currentFailure
-        (!hasRules && hasGraphPlans) || isCrossDex -> Reason.QUERY_FAILED
+        hasGraphPlans || isCrossDex -> Reason.QUERY_FAILED
         else -> null
     }
 
@@ -1173,10 +1182,18 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
 
     private fun markDeferredTier2AsRetryable(
         queries: Set<DexAssistQuery>, hasRules: (DexAssistQuery) -> Boolean, hasGraphPlans: (DexAssistQuery) -> Boolean,
+        hasFallbackGraphPlans: (DexAssistQuery) -> Boolean,
         crossDexQueries: Set<DexAssistQuery>, outcomes: Map<DexAssistQuery, Outcome>
     ) {
         for (q in queries) outcomes.getValue(q).let { o ->
-            o.failure = resolveDeferredTier2Failure(hasRules(q), hasGraphPlans(q), q in crossDexQueries, o.hasCandidates(), o.failure ?: o.graphFailure) ?: o.failure
+            o.failure = resolveDeferredTier2Failure(
+                hasRules(q),
+                hasGraphPlans(q),
+                q in crossDexQueries,
+                o.hasCandidates(),
+                o.failure ?: o.graphFailure,
+                hasFallbackGraphPlans(q)
+            ) ?: o.failure
         }
     }
 
