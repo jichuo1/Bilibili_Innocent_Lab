@@ -44,7 +44,7 @@ internal class AudioRescueFeatureInstaller(
         var appliedGeneration = 0
         var speechReady = false
         private fun processor(): AudioRescueProcessor {
-            val model = if ((config.noiseReduction || config.voiceFocus) && rate >= 16000) {
+            val model = if ((config.noiseReduction || config.voiceFocus) && rate >= 16000 && AudioRescueModel.current() != null) {
                 AudioRescueModel.acquire(this)
             } else null
             return try {

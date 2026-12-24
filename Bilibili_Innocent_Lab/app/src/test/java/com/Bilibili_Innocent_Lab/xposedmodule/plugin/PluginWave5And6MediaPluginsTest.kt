@@ -158,6 +158,53 @@ class PluginWave5And6MediaPluginsTest {
         assertEquals(AudioOrtProviderState.RESTART_REQUIRED, failingProvider.prepare(cacheRoot, "arm64-v8a"))
         assertEquals(AudioOrtProviderState.RESTART_REQUIRED, failingProvider.prepare(cacheRoot, "arm64-v8a"))
 
+        // acquire()/release() must never block on prepare()'s heavy modelLoader lock
+        val enteredLoader = java.util.concurrent.CountDownLatch(1)
+        val allowLoaderFinish = java.util.concurrent.CountDownLatch(1)
+        val nonBlockingCache = File(tempFolder.root, "audio_nonblocking_cache")
+        val slowProvider = BilpAudioOrtPluginProvider(
+            bundle = validBundle,
+            packageFile = validFile,
+            pluginCacheRoot = nonBlockingCache,
+            enforcePosixPermissions = false,
+            warmupOnLoad = false,
+            managedAvailable = { false },
+            modelLoader = { _, _, _ ->
+                enteredLoader.countDown()
+                assertTrue(allowLoaderFinish.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                object : com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.audio.AudioSpeechModel {
+                    override fun infer(spectrum: FloatArray, caches: Array<FloatArray>): FloatArray = FloatArray(spectrum.size)
+                    override fun close() {}
+                }
+            }
+        )
+        val prepareDone = java.util.concurrent.CountDownLatch(1)
+        val prepareThread = Thread {
+            try {
+                assertEquals(AudioOrtProviderState.READY, slowProvider.prepare(nonBlockingCache, "arm64-v8a"))
+            } finally {
+                prepareDone.countDown()
+            }
+        }
+        prepareThread.start()
+        try {
+            assertTrue(enteredLoader.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            val holder = Any()
+            val acquireFinished = java.util.concurrent.CountDownLatch(1)
+            Thread {
+                assertNull(slowProvider.acquire(holder))
+                slowProvider.release(holder)
+                acquireFinished.countDown()
+            }.start()
+            assertTrue(
+                "acquire()/release() must complete immediately while prepare() is loading",
+                acquireFinished.await(1, java.util.concurrent.TimeUnit.SECONDS)
+            )
+        } finally {
+            allowLoaderFinish.countDown()
+            assertTrue(prepareDone.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        }
+
         // Bridge reports "not_installed" when plugin required & absent, never faking ready
         try {
             AudioSpeechProviderBridge.setRequirePluginProvider(true)

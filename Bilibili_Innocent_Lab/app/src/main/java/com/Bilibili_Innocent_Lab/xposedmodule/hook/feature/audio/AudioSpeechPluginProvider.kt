@@ -270,7 +270,8 @@ internal class BilpAudioOrtPluginProvider(
         override fun close() = delegate.close()
     }
 
-    private val lock = Any()
+    private val prepareLock = Any()
+    private val stateLock = Any()
     private val activeHolders = WeakHashMap<Any, Boolean>()
     private val sharedNativeRoot = File(pluginCacheRoot, "shared_native")
     private val sharedNativeStore = SharedNativeLibraryStore(sharedNativeRoot)
@@ -307,7 +308,7 @@ internal class BilpAudioOrtPluginProvider(
             currentState = AudioOrtProviderState.RESTART_REQUIRED
             return currentState
         }
-        synchronized(lock) {
+        synchronized(prepareLock) {
             if (!enabled) {
                 currentState = AudioOrtProviderState.DISABLED
                 return currentState
@@ -316,8 +317,10 @@ internal class BilpAudioOrtPluginProvider(
                 currentState = AudioOrtProviderState.RESTART_REQUIRED
                 return currentState
             }
-            if (readyModel != null && currentState == AudioOrtProviderState.READY) {
-                return AudioOrtProviderState.READY
+            synchronized(stateLock) {
+                if (readyModel != null && currentState == AudioOrtProviderState.READY) {
+                    return AudioOrtProviderState.READY
+                }
             }
 
             val validation = AudioOrtAtomicValidator.validateBundle(bundle, runtimeAbi, enforcePinnedSpec)
@@ -423,8 +426,10 @@ internal class BilpAudioOrtPluginProvider(
                     "abi=$runtimeAbi extracted=${materialized.extractedEntryCount} reused=${materialized.reusedEntryCount} " +
                         "dedup=${materialized.deduplicatedNativeCount} savedBytes=${materialized.deduplicatedNativeBytes} sharedCl=$sharedClUsed"
                 )
-                currentState = AudioOrtProviderState.READY
-                readyModel = created
+                synchronized(stateLock) {
+                    currentState = AudioOrtProviderState.READY
+                    readyModel = created
+                }
                 currentState
             } catch (failure: Throwable) {
                 runCatching { loaded?.close() }
@@ -476,21 +481,24 @@ internal class BilpAudioOrtPluginProvider(
         return PluginSpeechModelAdapter(factory.openFromBuffer(nativeDir, modelBuffer)) to sharedClUsed
     }
 
-    override fun acquire(holder: Any): AudioSpeechModel? = synchronized(lock) {
-        val model = readyModel ?: return null
-        activeHolders[holder] = true
-        model
+    override fun acquire(holder: Any): AudioSpeechModel? {
+        if (readyModel == null) return null
+        return synchronized(stateLock) {
+            val model = readyModel ?: return null
+            activeHolders[holder] = true
+            model
+        }
     }
 
     override fun release(holder: Any) {
-        synchronized(lock) {
+        synchronized(stateLock) {
             activeHolders.remove(holder)
         }
     }
 
     override fun releaseIfIdle(): Boolean {
         if (readyModel == null) return false
-        val toClose = synchronized(lock) {
+        val toClose = synchronized(stateLock) {
             if (activeHolders.isNotEmpty()) return false
             val current = readyModel ?: return false
             readyModel = null
