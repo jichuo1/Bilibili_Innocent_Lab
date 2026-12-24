@@ -134,27 +134,48 @@ internal object ReplyTopologyText {
     private const val ZERO_WIDTH_SPACE = 0x200B
     private const val ZERO_WIDTH_NO_BREAK_SPACE = 0xFEFF
     private const val ZERO_WIDTH_JOINER = 0x200D
+    private const val MAX_BRACKET_TOKEN_CHARS = 256
     private const val MAX_CLUSTER_EXTENSION_CODE_POINTS = 32
+    private const val MIN_RAW_SCAN_CHARS = 16_384L
+
+    private data class BoundedNormalized(val text: String, val truncatedByBound: Boolean)
 
     fun summarize(text: CharSequence?, maxCodePoints: Int): String {
         if (text.isNullOrEmpty() || maxCodePoints <= 0) return ""
-        val normalized = normalizeWhitespace(text)
+        val maxNormalizedCodePoints = minOf(
+            maxCodePoints.toLong() + MAX_BRACKET_TOKEN_CHARS + MAX_CLUSTER_EXTENSION_CODE_POINTS + 4L,
+            Int.MAX_VALUE.toLong()
+        ).toInt()
+        val maxRawChars = minOf(
+            maxOf(MIN_RAW_SCAN_CHARS, maxNormalizedCodePoints.toLong() * 8L),
+            Int.MAX_VALUE.toLong()
+        ).toInt()
+        val (normalized, truncatedByBound) = normalizeWhitespaceBounded(text, maxNormalizedCodePoints, maxRawChars)
         if (normalized.isEmpty()) return ""
 
         val codePointCount = normalized.codePointCount(0, normalized.length)
-        if (codePointCount <= maxCodePoints) return normalized
+        if (codePointCount <= maxCodePoints) {
+            return if (truncatedByBound) "$normalized…" else normalized
+        }
 
         var end = normalized.offsetByCodePoints(0, maxCodePoints)
         end = keepBracketTokenWhole(normalized, end)
         end = extendUnicodeCluster(normalized, end)
-        return if (end >= normalized.length) normalized else normalized.substring(0, end) + '…'
+        return if (end >= normalized.length && !truncatedByBound) normalized else normalized.substring(0, end) + '…'
     }
 
-    private fun normalizeWhitespace(text: CharSequence): String {
-        val out = StringBuilder(text.length.coerceAtMost(256))
+    private fun normalizeWhitespaceBounded(
+        text: CharSequence,
+        maxCodePoints: Int,
+        maxRawChars: Int
+    ): BoundedNormalized {
+        val out = StringBuilder(minOf(text.length, maxCodePoints.coerceAtMost(256)))
+        var emittedCodePoints = 0
         var pendingSpace = false
+        var truncatedByBound = false
         var index = 0
-        while (index < text.length) {
+        val scanLimit = minOf(text.length, maxRawChars)
+        while (index < scanLimit) {
             val codePoint = Character.codePointAt(text, index)
             index += Character.charCount(codePoint)
             when {
@@ -163,13 +184,22 @@ internal object ReplyTopologyText {
                     if (out.isNotEmpty()) pendingSpace = true
                 }
                 else -> {
+                    val needed = if (pendingSpace) 2 else 1
+                    if (emittedCodePoints + needed > maxCodePoints) {
+                        truncatedByBound = true
+                        break
+                    }
                     if (pendingSpace) out.append(' ')
                     out.appendCodePoint(codePoint)
+                    emittedCodePoints += needed
                     pendingSpace = false
                 }
             }
         }
-        return out.toString()
+        if (!truncatedByBound && index < text.length && out.isNotEmpty()) {
+            truncatedByBound = true
+        }
+        return BoundedNormalized(out.toString(), truncatedByBound)
     }
 
     /** 避免把 `[自定义表情]` 切成半个 token；超长异常 token 则在 `[` 前截断。 */
@@ -177,7 +207,7 @@ internal object ReplyTopologyText {
         val open = text.lastIndexOf('[', startIndex = proposedEnd - 1)
         if (open < 0 || text.indexOf(']', startIndex = open) < proposedEnd) return proposedEnd
         val close = text.indexOf(']', startIndex = proposedEnd)
-        if (close < 0 || close - open > 256) return if (open > 0) open else proposedEnd
+        if (close < 0 || close - open > MAX_BRACKET_TOKEN_CHARS) return if (open > 0) open else proposedEnd
         val containsLineBreak = (open + 1 until close).any { text[it] == '\r' || text[it] == '\n' }
         return if (containsLineBreak) proposedEnd else close + 1
     }

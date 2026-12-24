@@ -871,6 +871,35 @@ private class ReplyTopologyTextCases {
         assertEquals("回复对象", snapshot.repliedAuthorName)
     }
 
+    fun boundsNormalizationScanAndAllocationOnHugeInputs() {
+        var maxReadIndex = 0
+        val huge = object : CharSequence {
+            override val length: Int = 500_000
+            override fun get(index: Int): Char {
+                if (index > maxReadIndex) maxReadIndex = index
+                return 'a'
+            }
+            override fun subSequence(startIndex: Int, endIndex: Int): CharSequence =
+                "a".repeat(endIndex - startIndex)
+        }
+        assertEquals("a".repeat(120) + "…", ReplyTopologyText.summarize(huge, 120))
+        assertTrue("Expected bounded prefix scan, read up to $maxReadIndex", maxReadIndex < 1_000)
+
+        val exactBracket = "A[" + "x".repeat(255) + "]" + "z".repeat(200)
+        assertEquals("A[" + "x".repeat(255) + "]…", ReplyTopologyText.summarize(exactBracket, 3))
+
+        val oversizeBracket = "A[" + "x".repeat(256) + "]" + "z".repeat(200)
+        assertEquals("A…", ReplyTopologyText.summarize(oversizeBracket, 3))
+
+        val hugeWhitespace = object : CharSequence {
+            override val length: Int = 500_000
+            override fun get(index: Int): Char = ' '
+            override fun subSequence(startIndex: Int, endIndex: Int): CharSequence =
+                " ".repeat(endIndex - startIndex)
+        }
+        assertEquals("", ReplyTopologyText.summarize(hugeWhitespace, 120))
+    }
+
     fun verifyAllCases() {
         fun runIsolated(block: (ReplyTopologyTextCases) -> Unit) {
             val s = ReplyTopologyTextCases()
@@ -882,6 +911,7 @@ private class ReplyTopologyTextCases {
         runIsolated { s -> s.keepsCombiningMarkWithItsBaseCharacter() }
         runIsolated { s -> s.keepsBilibiliBracketEmojiTokenWhole() }
         runIsolated { s -> s.rawSnapshotBoundsMessageAndAuthorImmediately() }
+        runIsolated { s -> s.boundsNormalizationScanAndAllocationOnHugeInputs() }
     }
 }
 
