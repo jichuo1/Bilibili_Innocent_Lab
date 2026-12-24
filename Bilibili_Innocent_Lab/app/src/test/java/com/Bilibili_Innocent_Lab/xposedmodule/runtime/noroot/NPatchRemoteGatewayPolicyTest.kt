@@ -96,6 +96,69 @@ class NPatchRemoteGatewayPolicyTest {
         assertFalse(NPatchRemoteGateway.isConnectionCircuitOpen(101L, 100L))
     }
 
+    fun `bounded connection call shares one monotonic deadline across gate wait and execution`() {
+        val gate = java.util.concurrent.locks.ReentrantLock()
+        val executor = java.util.concurrent.ThreadPoolExecutor(
+            1, 1, 0L, java.util.concurrent.TimeUnit.MILLISECONDS,
+            java.util.concurrent.ArrayBlockingQueue(1)
+        )
+        try {
+            val blockedUntil = java.util.concurrent.atomic.AtomicLong(0L)
+            var nowNanos = 1_000_000_000L
+            var circuitOpened = 0
+            var workCalls = 0
+            // Case 1: gate wait consumes the entire 100ms budget -> times out before submit and does not open circuit.
+            var clockStep = 0
+            assertThrows(NPatchRemoteGateway.ConnectionTimeoutException::class.java) {
+                NPatchRemoteGateway.executeBoundedConnectionCall(
+                    timeoutMillis = 100L,
+                    gate = gate,
+                    executor = executor,
+                    blockedUntilNanos = blockedUntil,
+                    clockNanos = {
+                        when (clockStep++) {
+                            0 -> nowNanos
+                            else -> nowNanos + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(100L)
+                        }
+                    },
+                    openCircuit = { circuitOpened++ },
+                    stillCurrent = { true }
+                ) {
+                    workCalls++
+                    "late"
+                }
+            }
+            assertEquals(0, workCalls)
+            assertEquals(0, circuitOpened)
+
+            // Case 2: gate wait takes 80ms of 100ms budget -> work sleeping 60ms exceeds remaining 20ms and times out.
+            var stage = 0
+            val base = System.nanoTime()
+            assertThrows(NPatchRemoteGateway.ConnectionTimeoutException::class.java) {
+                NPatchRemoteGateway.executeBoundedConnectionCall(
+                    timeoutMillis = 100L,
+                    gate = gate,
+                    executor = executor,
+                    blockedUntilNanos = blockedUntil,
+                    clockNanos = {
+                        when (stage++) {
+                            0 -> base
+                            else -> base + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(80L)
+                        }
+                    },
+                    openCircuit = { circuitOpened++ },
+                    stillCurrent = { true }
+                ) {
+                    Thread.sleep(60L)
+                    "slow"
+                }
+            }
+            assertEquals(1, circuitOpened)
+        } finally {
+            executor.shutdownNow()
+        }
+    }
+
     fun `NPatch document reuses the canonical values and snapshot revisions`() {
         val snapshot = NoRootConfigSnapshot(
             schemaVersion = NoRootConfigSnapshotCodec.CURRENT_SCHEMA_VERSION,
@@ -138,6 +201,7 @@ class NPatchRemoteGatewayPolicyTest {
         runIsolated { s -> s.`only the API 102 service descriptor is accepted`() }
         runIsolated { s -> s.`remote preference transaction codes stay pinned to the libxposed AIDL`() }
         runIsolated { s -> s.`connection circuit stays open only before its monotonic deadline`() }
+        runIsolated { s -> s.`bounded connection call shares one monotonic deadline across gate wait and execution`() }
         runIsolated { s -> s.`NPatch document reuses the canonical values and snapshot revisions`() }
     
         NPatchRemotePublishCases().verifyAllCases()

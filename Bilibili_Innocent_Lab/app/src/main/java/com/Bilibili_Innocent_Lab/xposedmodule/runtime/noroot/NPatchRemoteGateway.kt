@@ -311,46 +311,77 @@ internal object NPatchRemoteGateway {
         work: () -> T?
     ): T? {
         val timeoutMillis = CommunicationCompatibilityPolicy.managerTimeout(CommunicationCompatibilityStore.isEnabled(context))
+        return executeBoundedConnectionCall(
+            timeoutMillis = timeoutMillis,
+            stillCurrent = stillCurrent,
+            work = work
+        )
+    }
+
+    internal fun <T> executeBoundedConnectionCall(
+        timeoutMillis: Long,
+        gate: ReentrantLock = connectionGate,
+        executor: ThreadPoolExecutor = connectionExecutor,
+        blockedUntilNanos: AtomicLong = connectionBlockedUntilNanos,
+        clockNanos: () -> Long = SystemClock::elapsedRealtimeNanos,
+        openCircuit: () -> Unit = ::openConnectionCircuit,
+        stillCurrent: () -> Boolean,
+        work: () -> T?
+    ): T? {
+        val budgetNanos = TimeUnit.MILLISECONDS.toNanos(timeoutMillis.coerceAtLeast(1L))
+        val deadlineNanos = clockNanos() + budgetNanos
         val gated = try {
-            connectionGate.tryLock(timeoutMillis, TimeUnit.MILLISECONDS)
+            gate.tryLock(budgetNanos, TimeUnit.NANOSECONDS)
         } catch (exception: InterruptedException) {
             Thread.currentThread().interrupt()
             throw IllegalStateException("NPatch connection interrupted", exception)
         }
         if (!gated) throw ConnectionTimeoutException()
         try {
-            val nowNanos = SystemClock.elapsedRealtimeNanos()
-            if (isConnectionCircuitOpen(nowNanos, connectionBlockedUntilNanos.get())) {
+            if (!isStillCurrent(stillCurrent)) return null
+            val afterGateNanos = clockNanos()
+            val remainingBeforeSubmitNanos = deadlineNanos - afterGateNanos
+            if (remainingBeforeSubmitNanos <= 0L) {
+                throw ConnectionTimeoutException()
+            }
+            if (isConnectionCircuitOpen(afterGateNanos, blockedUntilNanos.get())) {
                 throw ConnectionTimeoutException()
             }
             val call = try {
-                connectionExecutor.submit<T?> {
+                executor.submit<T?> {
                     if (!isStillCurrent(stillCurrent)) return@submit null
                     work()
                 }
             } catch (exception: RejectedExecutionException) {
-                openConnectionCircuit()
+                openCircuit()
                 throw ConnectionTimeoutException(exception)
             }
+            val remainingForGetNanos = deadlineNanos - clockNanos()
+            if (remainingForGetNanos <= 0L) {
+                call.cancel(true)
+                executor.purge()
+                openCircuit()
+                throw ConnectionTimeoutException()
+            }
             val result = try {
-                call.get(timeoutMillis, TimeUnit.MILLISECONDS)
+                call.get(remainingForGetNanos, TimeUnit.NANOSECONDS)
             } catch (exception: TimeoutException) {
                 call.cancel(true)
-                connectionExecutor.purge()
-                openConnectionCircuit()
+                executor.purge()
+                openCircuit()
                 throw ConnectionTimeoutException(exception)
             } catch (exception: InterruptedException) {
                 call.cancel(true)
-                connectionExecutor.purge()
+                executor.purge()
                 Thread.currentThread().interrupt()
                 throw IllegalStateException("NPatch connection interrupted", exception)
             } catch (exception: ExecutionException) {
                 throw unwrap(exception)
             }
-            connectionBlockedUntilNanos.set(0L)
+            blockedUntilNanos.set(0L)
             return result
         } finally {
-            connectionGate.unlock()
+            gate.unlock()
         }
     }
 
@@ -699,7 +730,7 @@ internal object NPatchRemoteGateway {
         }
     }
 
-    private class ConnectionTimeoutException(cause: Throwable? = null) :
+    internal class ConnectionTimeoutException(cause: Throwable? = null) :
         IllegalStateException("NPatch connection unavailable", cause)
 
     /**
