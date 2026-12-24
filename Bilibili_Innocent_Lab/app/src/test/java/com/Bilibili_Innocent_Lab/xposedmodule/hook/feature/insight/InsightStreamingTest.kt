@@ -202,10 +202,42 @@ class InsightStreamingTest {
             assertEquals("超范围  未覆盖", ask.append("""{"answer":"超范围 [[t:999]] 未覆盖 [[t:30]]"}"""))
         }
 
-        // stream preview has the same bounded output budget as the final contract
+        // stream preview has the same bounded raw output budget as decode, while allowing heavily-escaped ASK answers
         run {
             val stream = InsightStreamText(InsightMode.ASK, streamContext)
-            assertTrue(runCatching { stream.append("x".repeat(InsightProtocol.MAX_OUTPUT + 1)) }.isFailure)
+            assertTrue(runCatching { stream.append("x".repeat(InsightProtocol.MAX_RAW_OUTPUT + 1)) }.isFailure)
+
+            val escapedAnswer = "\\\"".repeat(12_000)
+            val rawAsk = """{"answer":"$escapedAnswer"}"""
+            assertTrue(rawAsk.length > InsightProtocol.MAX_OUTPUT && rawAsk.length <= InsightProtocol.MAX_RAW_OUTPUT)
+            val decoded = InsightProtocol.decode(InsightMode.ASK, rawAsk, streamContext)
+            assertEquals("\"".repeat(12_000), decoded.text)
+        }
+
+        // InsightChapterCovers catches Errors (e.g. OOM) without letting them escape worker thread
+        run {
+            val traces = mutableListOf<String>()
+            var invocations = 0
+            val covers = InsightChapterCovers(
+                directory = temporary.newFolder(),
+                trace = traces::add,
+                executor = java.util.concurrent.Executor { it.run() },
+                prepareAction = { _, _ ->
+                    invocations++
+                    throw OutOfMemoryError("simulated cover oom")
+                }
+            )
+            val entry = InsightCache.Entry(
+                InsightOutput("摘要", listOf(InsightChapter(0, "开场"))),
+                duration = 300,
+                timed = true
+            )
+            covers.schedule(video, entry)
+            assertEquals(1, invocations)
+            assertTrue(traces.any { it.contains("OutOfMemoryError") })
+            // Backoff suppresses immediate duplicate retry after OOM
+            covers.schedule(video, entry)
+            assertEquals(1, invocations)
         }
 
         // InsightSummaryText: legacy adjacent tail citations become one leading representative time
@@ -353,6 +385,27 @@ class InsightStreamingTest {
             assertFalse(updates.contains(""))
             assertEquals(2, calls)
             assertFalse(root.listFiles()!!.single().readText().contains("坏片段"))
+        }
+
+        // stream preview overflow triggers repair replay instead of aborting with raw IllegalArgumentException
+        run {
+            val root = temporary.newFolder()
+            val updates = mutableListOf<String>()
+            var calls = 0
+            val repo = InsightRepository(source, InsightCache(root), { repoContext }, client { emit ->
+                calls++
+                if (calls == 1) {
+                    val huge = """{"answer":"${"字".repeat(InsightProtocol.MAX_RAW_OUTPUT + 16)}"}"""
+                    emit(huge)
+                    huge
+                } else {
+                    val fixed = """{"answer":"精简回答"}"""
+                    emit(fixed)
+                    fixed
+                }
+            })
+            assertEquals("精简回答", repo.generate(video, InsightMode.ASK, "总结一下", onProgress = updates::add).output.text)
+            assertEquals(2, calls)
         }
 
         // cancellation discards late deltas without caching or completing the answer

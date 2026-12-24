@@ -8,7 +8,7 @@ internal class InsightStreamText(private val mode: InsightMode, private val cont
     private val raw = StringBuilder()
     private val cues = InsightProtocol.validCues(context)
     fun append(delta: String): String {
-        require(raw.length + delta.length <= InsightProtocol.MAX_OUTPUT) { "insight-stream-limit" }
+        require(raw.length + delta.length <= InsightProtocol.MAX_RAW_OUTPUT) { "insight-stream-limit" }
         raw.append(delta)
         val root = Reader(raw.toString()).value()?.value as? Map<*, *> ?: return ""
         fun prose(value: Any?): String = (value as? String)?.let(::safeText).orEmpty()

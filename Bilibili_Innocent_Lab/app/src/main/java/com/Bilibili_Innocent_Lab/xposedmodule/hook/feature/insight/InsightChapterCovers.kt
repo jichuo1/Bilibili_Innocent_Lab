@@ -5,11 +5,13 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.insight
 
 import android.graphics.Bitmap
 import android.net.Uri
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
 import org.json.JSONObject
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.Executor
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
@@ -44,7 +46,12 @@ internal data class InsightThumbnailIndex(val times: List<Int>, val columns: Int
 }
 
 /** 后台裁剪官方预览画面；只向原生 cover 字段提供本地图片 URI，不 seek 播放器或读取登录态。 */
-internal class InsightChapterCovers(private val directory: File, private val trace: (String) -> Unit = {}) {
+internal class InsightChapterCovers(
+    private val directory: File,
+    private val trace: (String) -> Unit = {},
+    private val executor: Executor? = null,
+    private val prepareAction: ((InsightVideo, List<InsightChapter>) -> Unit)? = null
+) {
     private val pending = mutableSetOf<InsightVideo>()
     private val retryAt = object : LinkedHashMap<InsightVideo, Long>() {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<InsightVideo, Long>?) = size > 32
@@ -58,16 +65,21 @@ internal class InsightChapterCovers(private val directory: File, private val tra
         synchronized(pending) {
             if ((retryAt[video] ?: 0) > System.currentTimeMillis() || !pending.add(video)) return
         }
-        runCatching { worker.execute {
-            try {
-                prepare(video, entry.output.chapters)
-                synchronized(pending) { retryAt.remove(video) }
-                trace("covers success count=${entry.output.chapters.size}")
-            } catch (error: Exception) {
-                synchronized(pending) { retryAt[video] = System.currentTimeMillis() + 300_000 }
-                trace("covers failure reason=${error.javaClass.simpleName}")
-            } finally { synchronized(pending) { pending.remove(video) } }
-        } }.onFailure { synchronized(pending) { pending.remove(video) } }
+        runCatching {
+            (executor ?: worker).execute(HostThreadGuard.runnable("insight.covers") {
+                try {
+                    (prepareAction ?: ::prepare).invoke(video, entry.output.chapters)
+                    synchronized(pending) { retryAt.remove(video) }
+                    trace("covers success count=${entry.output.chapters.size}")
+                } catch (error: Throwable) {
+                    if (error is Error) HostThreadGuard.report("insight.covers", error)
+                    synchronized(pending) { retryAt[video] = System.currentTimeMillis() + 300_000 }
+                    trace("covers failure reason=${error.javaClass.simpleName}")
+                } finally {
+                    synchronized(pending) { pending.remove(video) }
+                }
+            })
+        }.onFailure { synchronized(pending) { pending.remove(video) } }
     }
     private fun file(video: InsightVideo, second: Int) = File(directory, "${video.key}-$second.jpg")
     private fun prepare(video: InsightVideo, chapters: List<InsightChapter>) {

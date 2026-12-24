@@ -138,20 +138,24 @@ internal class InsightRepository(
                 // 修正重放不覆盖第一次已经显示给用户的正文，也不发送增量预览。
                 val preview = if (attempt == 0) onProgress?.let { InsightStreamText(mode, input) } else null
                 var previous = ""
-                val turn = client.generateStructuredStreaming(source, messages, InsightProtocol.schema(mode, input), remaining, cancelled) { delta ->
-                    check(!cancelled())
-                    if (preview != null) {
-                        val text = preview.append(delta)
-                        if (text != previous) { previous = text; onProgress?.invoke(text) }
-                    }
-                }
-                turn.usage?.let { u ->
-                    usage = InsightUsage((usage?.inputTokens ?: 0) + u.inputTokens,
-                        (usage?.outputTokens ?: 0) + u.outputTokens)
-                }
-                check(!cancelled())
-                stage = "decode"
                 try {
+                    val turn = client.generateStructuredStreaming(source, messages, InsightProtocol.schema(mode, input), remaining, cancelled) { delta ->
+                        check(!cancelled())
+                        if (preview != null) {
+                            val text = try {
+                                preview.append(delta)
+                            } catch (_: IllegalArgumentException) {
+                                throw InsightValidationException("invalid-contract", "输出须为符合字段、数量与长度要求的 JSON。")
+                            }
+                            if (text != previous) { previous = text; onProgress?.invoke(text) }
+                        }
+                    }
+                    turn.usage?.let { u ->
+                        usage = InsightUsage((usage?.inputTokens ?: 0) + u.inputTokens,
+                            (usage?.outputTokens ?: 0) + u.outputTokens)
+                    }
+                    check(!cancelled())
+                    stage = "decode"
                     decoded = decodeChecked(mode, turn.text, input)
                     break
                 } catch (invalid: InsightValidationException) {

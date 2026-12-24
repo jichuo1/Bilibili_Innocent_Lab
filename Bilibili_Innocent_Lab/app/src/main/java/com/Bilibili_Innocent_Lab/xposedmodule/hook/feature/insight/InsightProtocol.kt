@@ -43,6 +43,7 @@ internal object InsightProtocol {
     const val MAX_CONTEXT = 500_000
     const val MAX_CONTEXT_BYTES = 1_700_000
     const val MAX_OUTPUT = 24_000
+    const val MAX_RAW_OUTPUT = 48_000
     const val MIN_CHAPTER_VIDEO_SECONDS = 180
     private val bareTime = Regex("(?<![0-9])(?:[0-9]{1,3}:)?[0-9]{1,2}:[0-9]{2}(?![0-9])")
     fun system(mode: InsightMode, context: InsightContext): String = buildString {
@@ -126,7 +127,7 @@ internal object InsightProtocol {
     }
 
     fun decode(mode: InsightMode, raw: String, context: InsightContext): InsightOutput {
-        require(raw.length <= MAX_OUTPUT)
+        require(raw.length <= MAX_RAW_OUTPUT)
         val json = CoreAiChatCompat.findJsonObject(raw) { root -> when (mode) {
             InsightMode.SUMMARY -> root.opt("overview") is String && root.optJSONArray(if (context.timed) "sections" else "points") != null
             InsightMode.ASK -> root.opt("answer") is String
@@ -199,6 +200,7 @@ internal object InsightProtocol {
             }
         }
         require(mode == InsightMode.CHAPTERS || output.text.isNotBlank())
+        require(output.text.length <= MAX_OUTPUT)
         // 模型格式偏离时拒绝结果并提供重试，不缓存不可点击或越界的时间标记。
         val remainder = InsightTimestamp.pattern.replace(output.text, "")
         val links = InsightTimestamp.links(output.text, context.duration, context.timed)
