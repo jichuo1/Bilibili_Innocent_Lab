@@ -318,6 +318,21 @@ private class FrameSourceCadenceCases {
         assertTrue(cadence.describe().contains("gaps=8"))
     }
 
+    fun `reset invalidates interval history and re-learns a lower source rate`() {
+        val cadence = FrameSourceCadence(targetFps = 60, interpolationRequired = true)
+        for (i in 0 until 20) cadence.add(i * 16_667L)
+        assertEquals(Verdict.UNSUITABLE, cadence.verdict())
+        assertEquals(60.0, cadence.sourceFps()!!, 0.5)
+
+        cadence.reset()
+        assertEquals(Verdict.PENDING, cadence.verdict())
+        assertNull(cadence.sourceFps())
+
+        for (i in 0 until 20) cadence.add(1_000_000L + i * 33_333L)
+        assertEquals(Verdict.SUITABLE, cadence.verdict())
+        assertEquals(30.0, cadence.sourceFps()!!, 0.5)
+    }
+
     fun verifyAllCases() {
         fun runIsolated(block: (FrameSourceCadenceCases) -> Unit) {
             val s = FrameSourceCadenceCases()
@@ -328,6 +343,7 @@ private class FrameSourceCadenceCases {
         runIsolated { s -> s.`24 and 25 fps cannot be phase aligned to 60 and are unsuitable`() }
         runIsolated { s -> s.`50 fps target accepts 25 fps and rejects 30 fps sources`() }
         runIsolated { s -> s.`too few frames is pending and dropped source frames do not skew the estimate`() }
+        runIsolated { s -> s.`reset invalidates interval history and re-learns a lower source rate`() }
     }
 }
 

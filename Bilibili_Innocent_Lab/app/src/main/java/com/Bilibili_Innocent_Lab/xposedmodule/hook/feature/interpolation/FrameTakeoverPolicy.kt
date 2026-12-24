@@ -79,6 +79,7 @@ internal class FrameSurfaceOwnership<O : Any, S : Any>(private val maxOwners: In
 
     @Synchronized fun contains(surface: S): Boolean = bindings.any { it.owner.get() != null && it.surface.get() === surface }
     @Synchronized fun hasActiveSurface(): Boolean = bindings.any { it.owner.get() != null && it.hasSurface }
+    @Synchronized fun hasSingleActiveSurface(): Boolean = bindings.count { it.owner.get() != null && it.hasSurface } == 1
     @Synchronized fun release(owner: O) {
         bindings.removeAll {
             val released = it.owner.get() == null || it.owner.get() === owner

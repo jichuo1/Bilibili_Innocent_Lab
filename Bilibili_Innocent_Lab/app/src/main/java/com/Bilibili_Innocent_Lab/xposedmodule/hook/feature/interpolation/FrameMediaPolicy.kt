@@ -88,6 +88,13 @@ internal object FrameMediaPolicy {
                 it.range == Range.UNKNOWN || it.hdrStatic != Evidence.NO || it.hdrDynamic != Evidence.NO ||
                 normalize(it.mime)?.let(VIDEO_MIME::matches) != true || !validCodecs(it.codecs) })
             return result(Reason.UNKNOWN_COLOR)
+        media.codecInput?.let { input ->
+            if ((input.mime != null && normalize(input.mime)?.let(VIDEO_MIME::matches) != true) ||
+                !validCodecs(input.codecs)
+            ) {
+                return result(Reason.UNKNOWN_COLOR)
+            }
+        }
         if (evidence.any { it.bitDepth != null && it.bitDepth != 8 })
             return result(Reason.UNSUPPORTED_BIT_DEPTH)
         if (signals.any { it.bitDepth == null }) return result(Reason.UNKNOWN_BIT_DEPTH)

@@ -488,7 +488,7 @@ internal class FrameInterpolationFeatureInstaller(
                             return@before
                         }
                         if (!playerProcess && !mainSurfaces.contains(display)) {
-                            if (!localClientSurfacesActive() || !display.isValid) {
+                            if ((!localClientSurfaces.contains(display) && !localClientSurfacesActive()) || !display.isValid) {
                                 log("configure.skip.owner", "unowned_surface"); return@before
                             }
                             log("configure.owned.local_service", "video_decoder")
@@ -931,10 +931,11 @@ internal class FrameInterpolationFeatureInstaller(
         @Volatile var started = false
     }
 
-    private fun localClientSurfacesActive(): Boolean = !playerProcess && localClientSurfaces.hasActiveSurface()
+    private fun localClientSurfacesActive(): Boolean =
+        !playerProcess && localClientSurfaces.hasSingleActiveSurface()
 
     private fun isOwnedDisplay(surface: Surface): Boolean =
-        playerProcess || mainSurfaces.contains(surface) || localClientSurfacesActive()
+        surface.isValid && (playerProcess || mainSurfaces.contains(surface) || localClientSurfaces.contains(surface) || localClientSurfacesActive())
 
     private class PendingDecoder(val format: MediaFormat, val display: Surface, val crypto: Any?,
                                  val ticket: FrameDecoderGeneration.Ticket,

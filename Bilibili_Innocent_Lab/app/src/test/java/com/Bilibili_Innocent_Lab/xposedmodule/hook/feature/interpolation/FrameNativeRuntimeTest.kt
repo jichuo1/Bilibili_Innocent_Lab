@@ -271,5 +271,12 @@ class FrameNativeRuntimeTest {
             propagated = true
         }
         assertTrue(propagated)
+
+        FramePreparationMemory.resetFallbackForTest()
+        FramePreparationMemory.withStorage(128) { buffer ->
+            assertTrue(buffer.isDirect)
+            assertEquals(128, buffer.capacity())
+        }
+        assertTrue(FramePreparationMemory.isNativeMemoryUnavailableForTest())
     }
 }

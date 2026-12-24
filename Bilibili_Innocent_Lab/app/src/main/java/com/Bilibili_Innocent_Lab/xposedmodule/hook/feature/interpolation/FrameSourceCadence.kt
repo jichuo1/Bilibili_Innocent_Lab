@@ -45,7 +45,12 @@ internal class FrameSourceCadence(
     }
 
     /** 重新开始（seek/不连续）：间隔历史作废，缺帧计数保留供诊断。 */
-    @Synchronized fun reset() { lastPts = Long.MIN_VALUE }
+    @Synchronized fun reset() {
+        size = 0
+        cursor = 0
+        cachedMedianUs = -1L
+        lastPts = Long.MIN_VALUE
+    }
 
     @Synchronized fun sourceFps(): Double? = medianUs()?.let { 1_000_000.0 / it }
 

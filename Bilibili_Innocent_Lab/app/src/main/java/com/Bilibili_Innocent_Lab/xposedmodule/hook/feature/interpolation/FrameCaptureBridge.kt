@@ -133,6 +133,8 @@ internal class FrameCaptureBridge private constructor(
     private val discontinuityCount = java.util.concurrent.atomic.AtomicLong()
     private val discontinuity: Long get() = discontinuityCount.get()
     private var epochCount = 0L
+    private val flushRequestedGen = java.util.concurrent.atomic.AtomicLong(0L)
+    @Volatile private var flushAppliedGen = 0L
     @Volatile private var lastArrivalNs = Long.MIN_VALUE
     @Volatile private var lastReportNs = 0L
     @Volatile private var audioDelayUs = 0L
@@ -198,6 +200,7 @@ internal class FrameCaptureBridge private constructor(
 
     /** 宿主 MediaCodec.flush（seek）：旧帧与时钟作废，下一帧开新 epoch。 */
     override fun onFlush() {
+        val targetGen = flushRequestedGen.incrementAndGet()
         capture.handler.post {
             clock.reset()
             cadence.reset()
@@ -206,6 +209,7 @@ internal class FrameCaptureBridge private constructor(
             previousPtsUs = Long.MIN_VALUE
             nextMediaCheckNs = 0L
             if (admitted && !native.get() && !restoring.get() && !closed.get()) beginEpoch("flush")
+            flushAppliedGen = targetGen
         }
     }
 
@@ -234,6 +238,7 @@ internal class FrameCaptureBridge private constructor(
         }
         val pts = timestampNs / 1_000L
         if (clock.feed(pts, arrivalNs, playbackSpeed()) == FrameHostClock.Update.DISCONTINUITY) {
+            cadence.reset()
             discontinuityCount.incrementAndGet()
             beginEpoch("source-discontinuity")
         }
@@ -342,7 +347,8 @@ internal class FrameCaptureBridge private constructor(
             returnToNative("overload:${width}x$height")
             return
         }
-        // 暂停时没有新帧：停止推进时钟，时间线随后因时钟过期而停止规划，屏幕保留最后一帧。
+        // 暂停时没有新帧或 flush 尚待捕获线程落地：停止推进时钟，避免继续呈现 flush 前旧帧。
+        if (flushAppliedGen != flushRequestedGen.get()) return
         if (!admitted || lastArrivalNs == Long.MIN_VALUE || now - lastArrivalNs > STALL_NS) return
         // 时钟快照取在 vsync 时刻：时间线以首个快照为锚，槽位网格因此与显示 vsync 对齐，
         // 每个槽位恰好落在一个 vsync 上，不会因抖动两帧挤进同一 vsync、下一 vsync 却没有新帧。

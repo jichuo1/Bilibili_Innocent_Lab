@@ -40,26 +40,29 @@ internal object FramePreparationMemory {
 
     internal fun withStorageUsing(
         bytes: Int,
-        allocateManaged: (Int, (ByteBuffer) -> Unit) -> Unit = ::allocateManagedStorage,
+        allocateManaged: ((Int, (ByteBuffer) -> Unit) -> Unit)? = null,
         run: (ByteBuffer) -> Unit
     ) {
-        if (!nativeMemoryUnavailable || allocateManaged !== ::allocateManagedStorage) {
+        val useDefault = allocateManaged == null
+        if (!nativeMemoryUnavailable || !useDefault) {
             var callbackEntered = false
             try {
-                allocateManaged(bytes) { storage ->
+                (allocateManaged ?: ::allocateManagedStorage).invoke(bytes) { storage ->
                     callbackEntered = true
                     run(storage)
                 }
                 return
             } catch (error: LinkageError) {
                 if (callbackEntered) throw error
-                if (allocateManaged === ::allocateManagedStorage) {
+                if (useDefault) {
                     nativeMemoryUnavailable = true
                 }
             }
         }
         run(ByteBuffer.allocateDirect(bytes))
     }
+
+    internal fun isNativeMemoryUnavailableForTest(): Boolean = nativeMemoryUnavailable
 
     internal fun resetFallbackForTest() {
         nativeMemoryUnavailable = false
