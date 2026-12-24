@@ -71,11 +71,7 @@ internal class LivePipEdgeHideFeatureInstaller(
         var installed = 0
         val expected = EXPECTED_HOOKS
 
-        if (rootLayoutClass != null) {
-            val attachOk = registerRootAttach(environment, rootLayoutClass, onApplied, onError)
-            if (attachOk) installed++
-        }
-
+        // 触摸拦截是核心必选 Hook：必须最先注册，失败时绝不残留孤立的 attach/config/detach Hook。
         val touchOk = registerOnTouch(
             environment = environment,
             playerWindowClass = playerWindowClass,
@@ -83,7 +79,17 @@ internal class LivePipEdgeHideFeatureInstaller(
             onError = onError,
             onObserved = ::markObserved
         )
-        if (touchOk) installed++
+        if (!touchOk) {
+            environment.reportCapability(ID, FeatureInstallResult.Skipped("missing-live-pip-touch-hook"))
+            environment.reportStatus(CHANNEL_STATUS, "missing-touch-hook")
+            return FeatureInstallResult.Skipped("missing-live-pip-touch-hook")
+        }
+        installed++
+
+        if (rootLayoutClass != null) {
+            val attachOk = registerRootAttach(environment, rootLayoutClass, onApplied, onError)
+            if (attachOk) installed++
+        }
 
         val configOk = registerOnConfigChanged(
             environment = environment,
@@ -97,10 +103,6 @@ internal class LivePipEdgeHideFeatureInstaller(
         if (detachOk) installed++
 
         environment.reportCapabilityCoverage(ID, true, installed, expected)
-        if (!touchOk) {
-            environment.reportStatus(CHANNEL_STATUS, "missing-touch-hook")
-            return FeatureInstallResult.Skipped("missing-live-pip-touch-hook")
-        }
         environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.ADAPTED)
         val complete = installed == expected
         val status = if (complete) "success" else "partial:$installed/$expected"

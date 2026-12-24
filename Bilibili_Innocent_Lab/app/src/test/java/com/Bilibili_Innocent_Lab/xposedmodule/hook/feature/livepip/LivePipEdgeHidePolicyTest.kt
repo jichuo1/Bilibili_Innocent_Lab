@@ -206,6 +206,31 @@ class LivePipEdgeHidePolicyTest {
         )
         assertNotNull(rescuedRight)
         assertEquals((1080 - 36 - 480) to (2400 - 48 - 36 - 270), rescuedRight)
+
+        // 水平有效但垂直离屏：保留 X 仅把 Y 夹回可见区；正常状态栏偏移下的窗口不受干扰。
+        assertNull(
+            LivePipEdgeHidePolicy.clampRestoredOnAttach(
+                x = 500, y = 36, windowWidth = windowW, windowHeight = windowH,
+                bounds = portraitBounds, edgeMarginPx = edgeMarginPx,
+                verticalMarginPx = vertMarginPx, minVisiblePx = 120,
+                usesStatusBarOriginOffset = true
+            )
+        )
+        val rescuedOffBottom = LivePipEdgeHidePolicy.clampRestoredOnAttach(
+            x = 500, y = 2350, windowWidth = windowW, windowHeight = windowH,
+            bounds = portraitBounds, edgeMarginPx = edgeMarginPx,
+            verticalMarginPx = vertMarginPx, minVisiblePx = 120,
+            usesStatusBarOriginOffset = true
+        )
+        assertEquals(500 to (2400 - 48 - 36 - 270 - portraitBounds.safeTop), rescuedOffBottom)
+
+        val rescuedOffTop = LivePipEdgeHidePolicy.clampRestoredOnAttach(
+            x = 500, y = -260, windowWidth = windowW, windowHeight = windowH,
+            bounds = portraitBounds, edgeMarginPx = edgeMarginPx,
+            verticalMarginPx = vertMarginPx, minVisiblePx = 120,
+            usesStatusBarOriginOffset = false
+        )
+        assertEquals(500 to (portraitBounds.safeTop + vertMarginPx), rescuedOffTop)
     }
 
     @Test
@@ -388,5 +413,41 @@ class LivePipEdgeHidePolicyTest {
 
         // 关闭开关或非主进程跳过安装。
         assertTrue(LivePipEdgeHideFeatureInstaller(enabled = false).install(fullEnv) is FeatureInstallResult.Skipped)
+
+        // 必选 touch Hook 失败时不得注册任何残留 attach/config/detach Hook，且能力证据必须报 Skipped。
+        val failingRegistrar = object : com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HookRegistrar by PlayerPortTestRegistrar() {
+            val registered = mutableListOf<String>()
+            override fun exact(
+                id: String,
+                owner: Class<*>,
+                methodName: String,
+                vararg parameterTypes: Class<*>,
+                block: com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ModernMemberHookCreator.() -> Unit
+            ) {
+                if (id == "${LivePipEdgeHideFeatureInstaller.ID}.touch") error("Injected touch hook failure")
+                registered += id
+            }
+        }
+        val failCov = mutableListOf<Pair<String, FeatureInstallResult>>()
+        val failStatus = mutableMapOf<String, String>()
+        val failEnv = HookEnvironment(
+            processName = "tv.danmaku.bili",
+            classLoader = fullLoader,
+            hookPoints = HookPointRegistry(fullLoader),
+            registrar = failingRegistrar,
+            logInfo = { _, _ -> },
+            logError = { _, _ -> },
+            reportStatus = { k, v -> failStatus[k] = v },
+            postToMain = { it() },
+            capabilityEvidence = { id, res -> failCov += id to res }
+        )
+        val failRes = LivePipEdgeHideFeatureInstaller(enabled = true).install(failEnv)
+        assertTrue(failRes is FeatureInstallResult.Skipped)
+        assertTrue("touch Hook 失败时不得残留其他 Hook", failingRegistrar.registered.isEmpty())
+        assertEquals("missing-touch-hook", failStatus["live_pip_edge_hide_status"])
+        assertEquals(
+            listOf(LivePipEdgeHideFeatureInstaller.ID to FeatureInstallResult.Skipped("missing-live-pip-touch-hook")),
+            failCov
+        )
     }
 }

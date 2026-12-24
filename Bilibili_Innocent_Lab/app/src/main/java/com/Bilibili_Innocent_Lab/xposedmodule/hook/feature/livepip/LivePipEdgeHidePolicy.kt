@@ -318,19 +318,28 @@ internal object LivePipEdgeHidePolicy {
         bounds: WindowBounds,
         edgeMarginPx: Int,
         verticalMarginPx: Int,
-        minVisiblePx: Int
+        minVisiblePx: Int,
+        usesStatusBarOriginOffset: Boolean = false
     ): Pair<Int, Int>? {
         if (!bounds.isValid || windowWidth <= 0 || windowHeight <= 0) return null
-        val visibleThreshold = minVisiblePx.coerceIn(1, windowWidth)
-        val tooFarLeft = x + windowWidth < bounds.safeLeft + visibleThreshold
-        val tooFarRight = x > bounds.screenWidth - bounds.safeRight - visibleThreshold
-        if (!tooFarLeft && !tooFarRight) return null
-        val targetX = if (tooFarLeft) {
-            expandedX(EdgeSide.LEFT, windowWidth, bounds, edgeMarginPx)
-        } else {
-            expandedX(EdgeSide.RIGHT, windowWidth, bounds, edgeMarginPx)
+        val visibleXThreshold = minVisiblePx.coerceIn(1, windowWidth)
+        val tooFarLeft = x + windowWidth < bounds.safeLeft + visibleXThreshold
+        val tooFarRight = x > bounds.screenWidth - bounds.safeRight - visibleXThreshold
+        val screenY = if (usesStatusBarOriginOffset) y + bounds.safeTop else y
+        val visibleYThreshold = minVisiblePx.coerceIn(1, windowHeight)
+        val tooFarTop = screenY + windowHeight < bounds.safeTop + visibleYThreshold
+        val tooFarBottom = screenY > bounds.screenHeight - bounds.safeBottom - visibleYThreshold
+        if (!tooFarLeft && !tooFarRight && !tooFarTop && !tooFarBottom) return null
+        val targetX = when {
+            tooFarLeft -> expandedX(EdgeSide.LEFT, windowWidth, bounds, edgeMarginPx)
+            tooFarRight -> expandedX(EdgeSide.RIGHT, windowWidth, bounds, edgeMarginPx)
+            else -> x
         }
-        val targetY = clampY(y, windowHeight, bounds, verticalMarginPx)
+        val targetY = if (usesStatusBarOriginOffset) {
+            screenYToWindowY(screenY, windowHeight, bounds, verticalMarginPx)
+        } else {
+            clampY(y, windowHeight, bounds, verticalMarginPx)
+        }
         return targetX to targetY
     }
 

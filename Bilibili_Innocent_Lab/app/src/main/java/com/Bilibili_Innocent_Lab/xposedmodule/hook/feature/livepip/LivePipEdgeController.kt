@@ -71,6 +71,8 @@ internal class LivePipEdgeController private constructor(
     private var addedNoLimits = false
     private var savedOriginalFlags: Int? = null
     private var usesStatusBarOriginOffset = false
+    private var appliedStatusBarOffset = 0
+    private var lastValidBounds: WindowBounds? = null
 
     private var savedBackgroundOwner = false
     private var savedBackground: Drawable? = null
@@ -89,6 +91,7 @@ internal class LivePipEdgeController private constructor(
     private var hostMovedBeyondSlop = false
     private var hostMultiTouch = false
     private var dispatchingSyntheticCancel = false
+    private var suppressHostGestureUntilNextDown = false
 
     // 拉手自身拖拽追踪（使用屏幕绝对坐标 rawX/rawY，规避窗口平移导致的本地坐标漂移）。
     private val handleVelocityTracker = RawHorizontalVelocityTracker()
@@ -139,8 +142,10 @@ internal class LivePipEdgeController private constructor(
             val oldH = oldBottom - oldTop
             if (newW == oldW && newH == oldH) return@OnLayoutChangeListener
             HostThreadGuard.run("live_pip.layout") {
-                if (state == State.STASHED) {
-                    applyStashedGeometry(recomputeYFromFraction = false)
+                when (state) {
+                    State.STASHED -> applyStashedGeometry(recomputeYFromFraction = false)
+                    State.EXPANDED -> ensureVisibleOnAttach()
+                    else -> Unit
                 }
             }
         }
@@ -203,6 +208,11 @@ internal class LivePipEdgeController private constructor(
             return
         }
         val bounds = resolveBounds(root) ?: return
+        val needsStatusBarOffset = LivePipEdgeHidePolicy.needsStatusBarOriginOffset(
+            originalFlags = lp.flags,
+            flagNoLimits = WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            flagInScreen = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+        )
         val clamped = LivePipEdgeHidePolicy.clampRestoredOnAttach(
             x = lp.x,
             y = lp.y,
@@ -211,7 +221,8 @@ internal class LivePipEdgeController private constructor(
             bounds = bounds,
             edgeMarginPx = edgeMarginPx,
             verticalMarginPx = verticalMarginPx,
-            minVisiblePx = minRestoredVisiblePx
+            minVisiblePx = minRestoredVisiblePx,
+            usesStatusBarOriginOffset = needsStatusBarOffset
         ) ?: return
         lp.x = clamped.first
         lp.y = clamped.second
@@ -230,11 +241,22 @@ internal class LivePipEdgeController private constructor(
 
         // 非展开态消费宿主触摸，防止动画期间与我方 ValueAnimator 争抢 updateViewLayout 或误点进直播间。
         if (state != State.EXPANDED) {
+            suppressHostGestureUntilNextDown =
+                event.actionMasked != MotionEvent.ACTION_UP && event.actionMasked != MotionEvent.ACTION_CANCEL
             if (state == State.ANIMATING_STASH && event.actionMasked == MotionEvent.ACTION_DOWN) {
                 val side = stashedSide
                 if (side != null) {
                     expandFromEdge(side, root, lp)
                 }
+            }
+            return true
+        }
+
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            suppressHostGestureUntilNextDown = false
+        } else if (suppressHostGestureUntilNextDown) {
+            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                suppressHostGestureUntilNextDown = false
             }
             return true
         }
@@ -335,10 +357,23 @@ internal class LivePipEdgeController private constructor(
         handleViewRef?.get()?.refreshThemeColors()
         if (state == State.EXPANDED) {
             ensureVisibleOnAttach()
+            root.post {
+                HostThreadGuard.run("live_pip.config_clamp") {
+                    if (state == State.EXPANDED && rootRef.get() === root && root.isAttachedToWindow) {
+                        ensureVisibleOnAttach()
+                    }
+                }
+            }
             return
         }
         cancelAnimator()
-        applyStashedGeometry(recomputeYFromFraction = true)
+        if (!applyStashedGeometry(recomputeYFromFraction = true)) {
+            if (stashedSide != null) {
+                state = State.STASHED
+            } else {
+                restoreExpandedImmediate(root, root.layoutParams as? WindowManager.LayoutParams)
+            }
+        }
     }
 
     private fun stashToEdge(
@@ -401,6 +436,10 @@ internal class LivePipEdgeController private constructor(
         val width = effectiveWidth(root, lp)
         val height = effectiveHeight(root, lp)
         val bounds = resolveBounds(root) ?: run {
+            val fallbackX = savedExpandedX ?: lastValidBounds?.takeIf { width > 0 }?.let {
+                LivePipEdgeHidePolicy.expandedX(side, width, it, edgeMarginPx)
+            }
+            if (fallbackX != null) lp.x = fallbackX
             restoreExpandedImmediate(root, lp)
             return
         }
@@ -443,14 +482,14 @@ internal class LivePipEdgeController private constructor(
         state = State.EXPANDED
     }
 
-    private fun applyStashedGeometry(recomputeYFromFraction: Boolean) {
-        val root = rootRef.get() ?: return
-        val side = stashedSide ?: return
-        val lp = root.layoutParams as? WindowManager.LayoutParams ?: return
+    private fun applyStashedGeometry(recomputeYFromFraction: Boolean): Boolean {
+        val root = rootRef.get() ?: return false
+        val side = stashedSide ?: return false
+        val lp = root.layoutParams as? WindowManager.LayoutParams ?: return false
         val width = effectiveWidth(root, lp)
         val height = effectiveHeight(root, lp)
-        if (width <= 0 || height <= 0) return
-        val bounds = resolveBounds(root) ?: return
+        if (width <= 0 || height <= 0) return false
+        val bounds = resolveBounds(root) ?: lastValidBounds ?: return false
 
         ensureNoLimits(lp, bounds)
         lp.x = LivePipEdgeHidePolicy.stashedX(side, width, bounds, peekWidthPx)
@@ -470,6 +509,7 @@ internal class LivePipEdgeController private constructor(
         applyVisualProgress(root, handle, side, 0f, bounds)
         updateGestureExclusion(root, side, width, height)
         state = State.STASHED
+        return true
     }
 
     private fun animateWindow(
@@ -611,6 +651,7 @@ internal class LivePipEdgeController private constructor(
             flagInScreen = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
         )
         usesStatusBarOriginOffset = needsOffset
+        appliedStatusBarOffset = if (needsOffset) bounds.safeTop else 0
         lp.flags = origFlags or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
         if (needsOffset) {
             lp.y += bounds.safeTop
@@ -622,6 +663,8 @@ internal class LivePipEdgeController private constructor(
         addedNoLimits = false
         val hadOffset = usesStatusBarOriginOffset
         usesStatusBarOriginOffset = false
+        val offsetToRevert = appliedStatusBarOffset
+        appliedStatusBarOffset = 0
         val orig = savedOriginalFlags
         savedOriginalFlags = null
         if (orig != null) {
@@ -629,7 +672,13 @@ internal class LivePipEdgeController private constructor(
         } else {
             lp.flags = lp.flags and WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS.inv()
         }
-        val bounds = resolveBounds(root) ?: return
+        val bounds = resolveBounds(root) ?: lastValidBounds
+        if (bounds == null) {
+            if (hadOffset && offsetToRevert > 0) {
+                lp.y = (lp.y - offsetToRevert).coerceAtLeast(0)
+            }
+            return
+        }
         val height = effectiveHeight(root, lp)
         lp.y = if (hadOffset) {
             LivePipEdgeHidePolicy.screenYToWindowY(lp.y, height, bounds, verticalMarginPx)
@@ -808,7 +857,13 @@ internal class LivePipEdgeController private constructor(
                 handle.pressedHighlight = false
                 handleVelocityTracker.reset()
                 handleAxis = HandleDragAxis.UNDECIDED
-                applyStashedGeometry(recomputeYFromFraction = false)
+                if (!applyStashedGeometry(recomputeYFromFraction = false)) {
+                    if (stashedSide != null) {
+                        state = State.STASHED
+                    } else {
+                        restoreExpandedImmediate(root, root.layoutParams as? WindowManager.LayoutParams)
+                    }
+                }
                 return true
             }
 
@@ -844,6 +899,7 @@ internal class LivePipEdgeController private constructor(
 
     private fun resolveBounds(root: ViewGroup): WindowBounds? =
         LivePipWindowBoundsResolver.resolveBounds(root, ensureWindowManager(root))
+            ?.also { lastValidBounds = it }
 
     private fun effectiveWidth(root: ViewGroup, lp: WindowManager.LayoutParams): Int =
         when {
@@ -902,6 +958,7 @@ internal class LivePipEdgeController private constructor(
         state = State.EXPANDED
         stashedSide = null
         handleViewRef = null
+        suppressHostGestureUntilNextDown = false
     }
 
     companion object {
