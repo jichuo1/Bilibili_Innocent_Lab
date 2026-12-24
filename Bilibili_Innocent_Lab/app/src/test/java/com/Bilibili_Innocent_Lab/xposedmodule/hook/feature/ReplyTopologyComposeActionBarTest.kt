@@ -846,4 +846,35 @@ class ReplyTopologyComposeActionBarTest {
         val expectedMask = (1 shl 7) or (1 shl 12) or (1 shl 13) or (1 shl 16) or (1 shl 18)
         assertEquals(expectedMask, mask)
     }
+
+    @Test
+    fun `partial compose action bar install reports incomplete and retries missing hooks idempotently`() {
+        val loader = composeActionBarLoader()
+        val recorder = PlayerPortTestRegistrar()
+        val baseRegistrar = testRegistrar(recorder)
+        var failEmit = true
+        val flakyRegistrar = object : HookRegistrar by baseRegistrar {
+            override fun exact(
+                id: String,
+                owner: Class<*>,
+                methodName: String,
+                vararg parameterTypes: Class<*>,
+                block: ModernMemberHookCreator.() -> Unit
+            ) {
+                if (failEmit && id == "reply.topology.compose.actionbar.emit") {
+                    error("Injected emit hook failure")
+                }
+                baseRegistrar.exact(id, owner, methodName, *parameterTypes, block = block)
+            }
+        }
+        val actionBar = ReplyTopologyComposeActionBar(findSeed = { null }) { _, _ -> }
+        val first = actionBar.install(env(loader, flakyRegistrar, mutableListOf()))
+        assertEquals(FeatureInstallResult.Installed(4, complete = false), first)
+        assertFalse("reply.topology.compose.actionbar.emit" in recorder.hooks)
+
+        failEmit = false
+        val second = actionBar.install(env(loader, flakyRegistrar, mutableListOf()))
+        assertEquals(FeatureInstallResult.Installed(5, complete = true), second)
+        assertTrue("reply.topology.compose.actionbar.emit" in recorder.hooks)
+    }
 }

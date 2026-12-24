@@ -190,7 +190,7 @@ internal class CommentTopologyFeatureInstaller(
     @Volatile private var resolvedHostRef: ReplyTopologyHostAccess? = null
     @Volatile private var coordinatorRef: Lazy<ReplyTopologyCoordinator>? = null
     @Volatile private var composeMenuInstalledComplete: Boolean = false
-    @Volatile private var composeActionBarInstalled: Boolean = false
+    @Volatile private var composeActionBarInstalledComplete: Boolean = false
     @Volatile private var composeSeedsInstalledComplete: Boolean = false
     @Volatile private var lastBaseComplete: Boolean = false
     @Volatile private var lastInstalledCount: Int = 0
@@ -514,7 +514,8 @@ internal class CommentTopologyFeatureInstaller(
                     if (it is FeatureInstallResult.Installed) composeMenu = menu
                 }
             }
-            val actionBarResult = if (composeActionBarInstalled) {
+            val actionBarApplicable = KavaMemberLookup.hasClass(loader, ReplyTopologyComposeActionBar.RENDERER)
+            val actionBarResult = if (composeActionBarInstalledComplete) {
                 FeatureInstallResult.Installed(lastActionBarHookCount, complete = true)
             } else {
                 val actionBar = composeActionBar ?: ReplyTopologyComposeActionBar(
@@ -525,7 +526,7 @@ internal class CommentTopologyFeatureInstaller(
                 actionBar.install(environment).also {
                     if (it is FeatureInstallResult.Installed) {
                         composeActionBar = actionBar
-                        composeActionBarInstalled = true
+                        composeActionBarInstalledComplete = it.complete
                     }
                 }
             }
@@ -542,7 +543,8 @@ internal class CommentTopologyFeatureInstaller(
             installed += lastSeedHookCount
             composeMenuInstalledComplete = menuResult is FeatureInstallResult.Installed && menuResult.complete
             composeSeedsInstalledComplete = capture is FeatureInstallResult.Installed && capture.complete
-            composeComplete = composeMenuInstalledComplete && composeSeedsInstalledComplete
+            val actionBarComplete = !actionBarApplicable || composeActionBarInstalledComplete
+            composeComplete = composeMenuInstalledComplete && actionBarComplete && composeSeedsInstalledComplete
             val composeWireRetryNeeded = seedBridge.isWireRetryNeeded(loader)
             if (!composeComplete || composeWireRetryNeeded) {
                 requiresComposeAdaptationRetry = !adaptedRetryConsumed.get()
@@ -584,7 +586,8 @@ internal class CommentTopologyFeatureInstaller(
                 lastMenuHookCount = maxOf(lastMenuHookCount, menuResult.hookCount)
             }
         }
-        if (!composeActionBarInstalled) {
+        val actionBarApplicable = KavaMemberLookup.hasClass(loader, ReplyTopologyComposeActionBar.RENDERER)
+        if (actionBarApplicable && !composeActionBarInstalledComplete) {
             val actionBar = composeActionBar ?: ReplyTopologyComposeActionBar(
                 findSeed = seedBridge::findSeed
             ) { anchor, seed ->
@@ -593,7 +596,7 @@ internal class CommentTopologyFeatureInstaller(
             val actionBarResult = actionBar.install(environment)
             if (actionBarResult is FeatureInstallResult.Installed) {
                 composeActionBar = actionBar
-                composeActionBarInstalled = true
+                composeActionBarInstalledComplete = actionBarResult.complete
                 val delta = (actionBarResult.hookCount - lastActionBarHookCount).coerceAtLeast(0)
                 lastInstalledCount += delta
                 lastActionBarHookCount = maxOf(lastActionBarHookCount, actionBarResult.hookCount)
@@ -617,7 +620,8 @@ internal class CommentTopologyFeatureInstaller(
                 lastSeedHookCount = maxOf(lastSeedHookCount, capture.hookCount)
             }
         }
-        val complete = lastBaseComplete && composeMenuInstalledComplete && composeSeedsInstalledComplete
+        val actionBarComplete = !actionBarApplicable || composeActionBarInstalledComplete
+        val complete = lastBaseComplete && composeMenuInstalledComplete && actionBarComplete && composeSeedsInstalledComplete
         environment.reportStatus(CHANNEL_STATUS, if (complete) "success" else "partial")
         lastInstallResult = FeatureInstallResult.Installed(lastInstalledCount, complete = complete)
     }
