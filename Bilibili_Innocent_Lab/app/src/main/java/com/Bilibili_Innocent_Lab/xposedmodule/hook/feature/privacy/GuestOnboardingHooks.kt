@@ -268,7 +268,8 @@ internal class GuestOnboardingHooks(private val isGuest: () -> Boolean) {
         ): Pair<Method, Method>? {
             if (requests.isEmpty() || requests.flatMap(::staticBooleans).isNotEmpty()) return null
             val hasStaticBoolFlag = requests.any { owner ->
-                Lookup.declaredFields(owner).any { it.isStatic && !it.isSynthetic && it.type == java.lang.Boolean.TYPE }
+                runCatching { Lookup.declaredFields(owner) }.getOrDefault(emptyList())
+                    .any { it.isStatic && !it.isSynthetic && it.type == java.lang.Boolean.TYPE }
             }
             if (!hasStaticBoolFlag) return null
             val bundleClass = PrivacyStructuralResolver.type(loader, "android.os.Bundle") ?: return null

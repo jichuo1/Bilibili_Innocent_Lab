@@ -262,10 +262,12 @@ class GuestOnboardingHooksTest {
     class InlinedEnvironmentManager {
         fun isFirstStart(): Boolean = true
     }
-    class InlinedRequestA {
-        companion object {
-            @JvmField var a: Boolean = true
-        }
+    object InlinedRequestA {
+        @JvmField var a: Boolean = true
+    }
+    object TwoStaticBooleansTemplate {
+        @JvmStatic fun a() = true
+        @JvmStatic fun b() = false
     }
 
     fun inlinedGate924ScopesEnvironmentManagerIsFirstStartToPegasusOnCreateOnly() {
@@ -317,7 +319,7 @@ class GuestOnboardingHooksTest {
                 "com.bilibili.pegasus.PegasusFragment" to InlinedPegasusFragment::class.java,
                 "com.bilibili.lib.biliid.api.EnvironmentManager" to InlinedEnvironmentManager::class.java,
                 "com.bilibili.pegasus.request.a" to InlinedRequestA::class.java,
-                "com.bilibili.pegasus.request.d" to TwoStaticBooleans::class.java
+                "com.bilibili.pegasus.request.d" to TwoStaticBooleansTemplate::class.java
             ),
             hiddenNames = setOf("com.bilibili.pegasus.request.ApiManagerKt")
         )

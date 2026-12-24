@@ -368,11 +368,11 @@ class WeChatShareCompatFeatureInstallerTest {
 
     fun `partial weChatShare cache plans dex discovery upgrades cleanly and stops looping on miss`() {
         // 9.23–9.25 audited version profiles stay populated.
-        assertEquals("kntr.common.share.common.handler.wx.m", WeChatShareVersionProfile.forVersion(9230300)?.modernOwner)
-        assertEquals("kntr.common.share.common.handler.wx.n", WeChatShareVersionProfile.forVersion(9240200)?.modernOwner)
-        assertEquals("kntr.common.share.common.handler.wx.n", WeChatShareVersionProfile.forVersion(9240300)?.modernOwner)
-        assertEquals("kntr.common.share.common.handler.wx.n", WeChatShareVersionProfile.forVersion(9250200)?.modernOwner)
-        assertEquals("kntr.common.share.common.handler.wx.n", WeChatShareVersionProfile.forVersion(9250300)?.modernOwner)
+        assertEquals("aqf" to "ju33", WeChatShareVersionProfile.forVersion(9230300)?.let { it.legacyOwner to it.modernOwner })
+        assertEquals("wpf" to "lt33", WeChatShareVersionProfile.forVersion(9240200)?.let { it.legacyOwner to it.modernOwner })
+        assertEquals("bqf" to "lr33", WeChatShareVersionProfile.forVersion(9240300)?.let { it.legacyOwner to it.modernOwner })
+        assertEquals("xeg" to "bj53", WeChatShareVersionProfile.forVersion(9250200)?.let { it.legacyOwner to it.modernOwner })
+        assertEquals("hfg" to "lj53", WeChatShareVersionProfile.forVersion(9250300)?.let { it.legacyOwner to it.modernOwner })
 
         val baseLoader = requireNotNull(javaClass.classLoader)
         val partialLoader = TestRenamingClassLoader(
