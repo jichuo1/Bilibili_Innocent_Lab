@@ -671,6 +671,12 @@ internal object KavaMemberLookup {
         hierarchy: Hierarchy = Hierarchy.DECLARED
     ): Member? {
         if (Thread.currentThread().isInterrupted) throw IncompleteMemberLookup(ResolutionStatus.CANCELLED)
+        // 已实测性能约束：对已知精确签名（方法名+精确参数 / 字段名 / 构造器精确参数）的定位，
+        // 经 MeguvizRef CodeScope 会调用 Class.getDeclaredMethods() 全量枚举并触发 ART 解析
+        // 类内数百个无关方法的参数类型与缺页中断；在统一 KavaMemberLookup 边界内直走 JVM/ART
+        // O(log N) 精确查询（仅 SecurityException 时回退 CodeScope），保持完全等价的语义与正负缓存。
+        val exact = resolveExactDirectMember(owner, kind, name, parameterTypes, hierarchy)
+        if (exact !== EXACT_LOOKUP_UNHANDLED) return exact as Member?
         if (BuildConfig.MEGUVIZ_LEGACY_LOOKUP) {
             if (hierarchy == Hierarchy.JAVA_PUBLIC) {
                 return when (kind) {
@@ -722,6 +728,106 @@ internal object KavaMemberLookup {
                 else -> throw IncompleteMemberLookup(result.status())
             }
         }
+    }
+
+    private val EXACT_LOOKUP_UNHANDLED = Any()
+
+    private fun resolveExactDirectMember(
+        owner: Class<*>,
+        kind: MemberKind,
+        name: String?,
+        parameterTypes: Array<out Class<*>>?,
+        hierarchy: Hierarchy
+    ): Any? = try {
+        when (hierarchy) {
+            Hierarchy.DECLARED -> when (kind) {
+                MemberKind.METHOD -> if (name != null && parameterTypes != null) {
+                    try {
+                        owner.getDeclaredMethod(name, *parameterTypes)
+                    } catch (_: NoSuchMethodException) {
+                        null
+                    }
+                } else {
+                    EXACT_LOOKUP_UNHANDLED
+                }
+                MemberKind.FIELD -> if (name != null) {
+                    try {
+                        owner.getDeclaredField(name)
+                    } catch (_: NoSuchFieldException) {
+                        null
+                    }
+                } else {
+                    EXACT_LOOKUP_UNHANDLED
+                }
+                MemberKind.CONSTRUCTOR -> if (parameterTypes != null) {
+                    try {
+                        owner.getDeclaredConstructor(*parameterTypes)
+                    } catch (_: NoSuchMethodException) {
+                        null
+                    }
+                } else {
+                    EXACT_LOOKUP_UNHANDLED
+                }
+            }
+            Hierarchy.SUPERCLASSES -> when (kind) {
+                MemberKind.METHOD -> if (name != null && parameterTypes != null) {
+                    var current: Class<*>? = owner
+                    var found: Method? = null
+                    while (current != null && found == null) {
+                        found = try {
+                            current.getDeclaredMethod(name, *parameterTypes)
+                        } catch (_: NoSuchMethodException) {
+                            null
+                        }
+                        current = current.superclass
+                    }
+                    found
+                } else {
+                    EXACT_LOOKUP_UNHANDLED
+                }
+                MemberKind.FIELD -> if (name != null) {
+                    var current: Class<*>? = owner
+                    var found: Field? = null
+                    while (current != null && found == null) {
+                        found = try {
+                            current.getDeclaredField(name)
+                        } catch (_: NoSuchFieldException) {
+                            null
+                        }
+                        current = current.superclass
+                    }
+                    found
+                } else {
+                    EXACT_LOOKUP_UNHANDLED
+                }
+                MemberKind.CONSTRUCTOR -> EXACT_LOOKUP_UNHANDLED
+            }
+            Hierarchy.JAVA_PUBLIC -> when (kind) {
+                MemberKind.METHOD -> if (name != null && parameterTypes != null) {
+                    try {
+                        owner.getMethod(name, *parameterTypes)
+                    } catch (_: NoSuchMethodException) {
+                        null
+                    }
+                } else {
+                    EXACT_LOOKUP_UNHANDLED
+                }
+                MemberKind.FIELD -> if (name != null) {
+                    try {
+                        owner.getField(name)
+                    } catch (_: NoSuchFieldException) {
+                        null
+                    }
+                } else {
+                    EXACT_LOOKUP_UNHANDLED
+                }
+                MemberKind.CONSTRUCTOR -> EXACT_LOOKUP_UNHANDLED
+            }
+        }
+    } catch (_: LinkageError) {
+        null
+    } catch (_: SecurityException) {
+        EXACT_LOOKUP_UNHANDLED
     }
 
     /** Exported members are intentionally owned by the existing BIL caches after the short scope closes. */
