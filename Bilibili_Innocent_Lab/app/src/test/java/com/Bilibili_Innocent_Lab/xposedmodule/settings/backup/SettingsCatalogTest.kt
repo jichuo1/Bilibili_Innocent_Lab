@@ -38,15 +38,15 @@ class SettingsCatalogTest {
 
     @Test
     fun `current catalog satisfies global schema security and normalization invariants`() {
-        assertEquals(100, SettingsCatalog.CATALOG_VERSION)
-        assertEquals(305, SettingsCatalog.specs.size)
-        assertEquals(305, SettingsCatalog.specs.map { it.id }.distinct().size)
-        assertEquals(305, SettingsCatalog.specs.map { it.storageKey }.distinct().size)
-        assertEquals(299, SettingsCatalog.specs.count { it.restorePolicy == RestorePolicy.AUTOMATIC })
+        assertEquals(101, SettingsCatalog.CATALOG_VERSION)
+        assertEquals(309, SettingsCatalog.specs.size)
+        assertEquals(309, SettingsCatalog.specs.map { it.id }.distinct().size)
+        assertEquals(309, SettingsCatalog.specs.map { it.storageKey }.distinct().size)
+        assertEquals(303, SettingsCatalog.specs.count { it.restorePolicy == RestorePolicy.AUTOMATIC })
         assertEquals(6, SettingsCatalog.specs.count { it.restorePolicy == RestorePolicy.MANUAL })
-        assertEquals(192, SettingsCatalog.specs.count { it.type == SettingValueType.BOOLEAN })
-        assertEquals(25, SettingsCatalog.specs.count { it.type == SettingValueType.INTEGER })
-        assertEquals(88, SettingsCatalog.specs.count { it.type == SettingValueType.STRING })
+        assertEquals(193, SettingsCatalog.specs.count { it.type == SettingValueType.BOOLEAN })
+        assertEquals(26, SettingsCatalog.specs.count { it.type == SettingValueType.INTEGER })
+        assertEquals(90, SettingsCatalog.specs.count { it.type == SettingValueType.STRING })
         assertTrue(SettingsCatalog.specs.all { it.accepts(it.defaultValue) })
         assertTrue(SettingsCatalog.specs.all { it.id.matches(Regex("[a-z0-9][a-z0-9._-]{0,127}")) })
 

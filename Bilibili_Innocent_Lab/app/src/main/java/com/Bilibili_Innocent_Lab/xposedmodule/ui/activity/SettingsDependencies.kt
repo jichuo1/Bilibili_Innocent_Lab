@@ -36,6 +36,12 @@ internal object SettingsDependencies {
         put("player.frame_interpolation.mode",
             Requirement(FeaturePreferences.PLAYER_FRAME_INTERPOLATION,
                 requiredWith = listOf(FeaturePreferences.PLAYER_FRAME_INTERPOLATION_FORCE_MODE)))
+        children(
+            FeaturePreferences.PLAYER_SUPER_RESOLUTION,
+            "player.super_resolution.mode",
+            "player.super_resolution.anti_flicker",
+            "player.super_resolution.sharpness"
+        )
         children(FeaturePreferences.SPONSORBLOCK_ENABLED, "player.sponsorblock.automatic", "player.sponsorblock.story",
             SettingsCatalog.ID_SPONSORBLOCK_SEEKBAR_HIGHLIGHT)
         children(FeaturePreferences.AI_INSIGHT_ENABLED, "compat.ai_insight.auto_chapters")

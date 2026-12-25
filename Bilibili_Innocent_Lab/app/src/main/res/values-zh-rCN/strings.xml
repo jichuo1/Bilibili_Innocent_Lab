@@ -1990,4 +1990,20 @@
     <string name="comment_auto_expand_tip">在经典与新版评论区自动展开被折叠的长评论，同时保留手动“收起”且不影响短评论。重启哔哩哔哩后生效。</string>
     <string name="detail_auto_expand_enabled">自动展开视频详情</string>
     <string name="detail_auto_expand_tip">进入视频详情页时自动展开完整标题、简介与标签，仍支持手动收起。重启哔哩哔哩后生效。</string>
+    <string name="player_visual_super_resolution_title">视觉增强 · 画质超分</string>
+    <string name="player_super_resolution">画质超分（纯 Shader）</string>
+    <string name="player_super_resolution_tip">内置轻量 GPU 着色器（无需安装插件），在 480p / 540p / 720p 等低分辨率视频放大播放时提升清晰度；原画清晰度高于显示窗口时自动直通，HDR 与受保护内容照常播放。与下方视频插帧同时开启时自动零拷贝串联（先原分辨率插帧再超分上屏）。重启哔哩哔哩后生效。</string>
+    <string name="player_super_resolution_mode">超分引擎</string>
+    <string name="player_super_resolution_mode_anime">动漫（Anime4K 去噪超分）</string>
+    <string name="player_super_resolution_mode_live">实拍与通用（AMD FSR 1.0）</string>
+    <string name="player_super_resolution_mode_summary">当前：%1$s（本体内置，后续安装视觉扩展插件时可在此自动扩展）</string>
+    <string name="player_super_resolution_anti_flicker">时域抗闪防抖</string>
+    <string name="player_super_resolution_anti_flicker_off">关闭</string>
+    <string name="player_super_resolution_anti_flicker_standard">标准（推荐，平衡抗闪与清晰度）</string>
+    <string name="player_super_resolution_anti_flicker_strong">强力（低码率番剧 / 噪点明显片源）</string>
+    <string name="player_super_resolution_anti_flicker_summary">当前：%1$s。参考上一帧抵消压制视频噪点闪烁，运动区域自动退让避免拖影。</string>
+    <string name="player_super_resolution_sharpness">实拍锐化强度（FSR 1.0 RCAS）</string>
+    <string name="player_super_resolution_sharpness_off">关闭（仅 EASU 边缘放大，最柔和）</string>
+    <string name="player_super_resolution_sharpness_value">%1$d%%</string>
+    <string name="player_super_resolution_sharpness_summary">当前：%1$s。仅在“实拍与通用（FSR 1.0）”下生效；过高的锐化会放大压制噪点，建议保持 20%%–35%%。</string>
 </resources>

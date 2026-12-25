@@ -1990,4 +1990,20 @@
     <string name="comment_auto_expand_tip">Automatically expand folded long comments in both classic and Compose comment views while keeping manual collapse and leaving short comments untouched. Restart Bilibili to apply.</string>
     <string name="detail_auto_expand_enabled">Auto-expand video details</string>
     <string name="detail_auto_expand_tip">Automatically expand the video title, description, and tags when opening a video detail page while preserving manual collapse. Restart Bilibili to apply.</string>
+    <string name="player_visual_super_resolution_title">Visual enhancement · Super-resolution</string>
+    <string name="player_super_resolution">Video super-resolution (pure shader)</string>
+    <string name="player_super_resolution_tip">Built-in lightweight GPU shaders (no plugin required) sharpen upscaled 480p/540p/720p videos. Native-resolution sources pass through automatically, and HDR or protected content is untouched. When paired with frame interpolation below, both chain zero-copy in GPU memory. Restart Bilibili to apply.</string>
+    <string name="player_super_resolution_mode">Super-resolution engine</string>
+    <string name="player_super_resolution_mode_anime">Anime (Anime4K Denoise x2)</string>
+    <string name="player_super_resolution_mode_live">Live-action &amp; general (AMD FSR 1.0)</string>
+    <string name="player_super_resolution_mode_summary">Active: %1$s (built-in core; visual extension plugins appear here automatically)</string>
+    <string name="player_super_resolution_anti_flicker">Temporal anti-flicker</string>
+    <string name="player_super_resolution_anti_flicker_off">Off</string>
+    <string name="player_super_resolution_anti_flicker_standard">Standard (recommended)</string>
+    <string name="player_super_resolution_anti_flicker_strong">Strong (low-bitrate / noisy video)</string>
+    <string name="player_super_resolution_anti_flicker_summary">Active: %1$s. Blends static regions with the previous frame to calm compression shimmer while backing off on motion.</string>
+    <string name="player_super_resolution_sharpness">FSR 1.0 sharpening (RCAS)</string>
+    <string name="player_super_resolution_sharpness_off">Off (EASU edge upscale only)</string>
+    <string name="player_super_resolution_sharpness_value">%1$d%%</string>
+    <string name="player_super_resolution_sharpness_summary">Active: %1$s. Applies to Live-action &amp; general (FSR 1.0) only; a moderate value (20%%–35%%) is recommended for compressed streams.</string>
 </resources>

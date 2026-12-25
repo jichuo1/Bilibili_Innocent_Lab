@@ -10,6 +10,9 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerBufferConfig
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerQualityConfig
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerSpeedConfig
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameInterpolationMode
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualAntiFlickerMode
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrConfig
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrMode
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.SettingSpec
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.SettingsCatalog
 
@@ -367,6 +370,36 @@ internal object PlayerCatalogSpecs {
             default = FrameInterpolationMode.AUTO_DEFAULT,
             allowed = FrameInterpolationMode.ALLOWED_STORAGE_VALUES,
             introducedCatalogVersion = 84
+        ),
+        boolSpec(
+            "player.super_resolution.enabled",
+            FeaturePreferences.PLAYER_SUPER_RESOLUTION,
+            R.string.player_super_resolution,
+            introducedCatalogVersion = 101
+        ),
+        textSpec(
+            "player.super_resolution.mode",
+            FeaturePreferences.PLAYER_SUPER_RESOLUTION_MODE,
+            R.string.player_super_resolution_mode,
+            default = VisualSrMode.DEFAULT_WIRE_VALUE,
+            allowed = VisualSrMode.ALLOWED_STORAGE_VALUES,
+            introducedCatalogVersion = 101
+        ),
+        textSpec(
+            "player.super_resolution.anti_flicker",
+            FeaturePreferences.PLAYER_SUPER_RESOLUTION_ANTI_FLICKER,
+            R.string.player_super_resolution_anti_flicker,
+            default = VisualAntiFlickerMode.DEFAULT_WIRE_VALUE,
+            allowed = VisualAntiFlickerMode.ALLOWED_STORAGE_VALUES,
+            introducedCatalogVersion = 101
+        ),
+        intSpec(
+            "player.super_resolution.sharpness",
+            FeaturePreferences.PLAYER_SUPER_RESOLUTION_SHARPNESS,
+            R.string.player_super_resolution_sharpness,
+            default = VisualSrConfig.DEFAULT_SHARPNESS,
+            allowed = VisualSrConfig.SHARPNESS_PRESETS,
+            introducedCatalogVersion = 101
         ),
         boolSpec(
             "player.long_press.disabled",

@@ -494,6 +494,16 @@ internal object ReleaseHighlightsCatalog {
             HighlightDestination(SettingsCatalog.ID_COMMENT_AUTO_EXPAND)),
         ReleaseHighlight("detail-auto-expand", HighlightKind.NEW, R.string.detail_auto_expand_tip,
             HighlightDestination(SettingsCatalog.ID_DETAIL_AUTO_EXPAND))
+    ), automatic = false), ReleaseHighlightsBatch(62, listOf(
+        ReleaseHighlight("player-super-resolution", HighlightKind.NEW, R.string.player_super_resolution_tip,
+            HighlightDestination(
+                "player.super_resolution.enabled",
+                alsoCovers = setOf(
+                    "player.super_resolution.mode",
+                    "player.super_resolution.anti_flicker",
+                    "player.super_resolution.sharpness"
+                )
+            ))
     ), automatic = false))
     val currentRevision: Int get() = batches.maxOf { it.revision }
     val destinations get() = batches.sortedByDescending { it.revision }.flatMap { it.entries }

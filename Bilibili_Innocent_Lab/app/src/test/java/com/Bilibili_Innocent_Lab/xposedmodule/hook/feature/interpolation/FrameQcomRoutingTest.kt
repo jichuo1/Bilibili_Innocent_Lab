@@ -347,4 +347,66 @@ class FrameQcomRoutingTest {
             }
         }
     }
+
+    @Test
+    fun verifyChainedSrPreparedExtentAndSurfaceTextureRateAlias() {
+        // Offscreen Surface(SurfaceTexture) compositor with SR enabled must expand prepared extent
+        // so QCOM/RIFE+SR chaining activates instead of staying at native 480p buffer size.
+        assertEquals(
+            1704 to 960,
+            FrameQcomBridge.resolvePreparedExtent(
+                sourceWidth = 852,
+                sourceHeight = 480,
+                probedWindowExtent = 852 to 480,
+                srEnabled = true,
+                hasBackingSurfaceTexture = true,
+                displayBounds = 1080 to 2340
+            )
+        )
+        // Native 1080p or SR disabled keeps probed window extent untouched.
+        assertEquals(
+            1920 to 1080,
+            FrameQcomBridge.resolvePreparedExtent(
+                sourceWidth = 1920,
+                sourceHeight = 1080,
+                probedWindowExtent = 1920 to 1080,
+                srEnabled = true,
+                hasBackingSurfaceTexture = true,
+                displayBounds = 1080 to 2340
+            )
+        )
+        assertEquals(
+            852 to 480,
+            FrameQcomBridge.resolvePreparedExtent(
+                sourceWidth = 852,
+                sourceHeight = 480,
+                probedWindowExtent = 852 to 480,
+                srEnabled = false,
+                hasBackingSurfaceTexture = true,
+                displayBounds = 1080 to 2340
+            )
+        )
+        // Standard SurfaceView (no backing SurfaceTexture) preserves probed display size.
+        assertEquals(
+            2340 to 1080,
+            FrameQcomBridge.resolvePreparedExtent(
+                sourceWidth = 852,
+                sourceHeight = 480,
+                probedWindowExtent = 2340 to 1080,
+                srEnabled = true,
+                hasBackingSurfaceTexture = false,
+                displayBounds = 1080 to 2340
+            )
+        )
+
+        // Main-process Surface(SurfaceTexture) alias must still read active player's playback speed.
+        val ownership = FrameSurfaceOwnership<Any, Any>()
+        val playerOwner = Any()
+        val displaySurface = Any()
+        val offscreenStSurface = Any()
+        assertTrue(ownership.bind(playerOwner, displaySurface, inMainPlayer = true))
+        ownership.updateSpeed(playerOwner, 2.0f, allowNew = true)
+        assertEquals(1.0, ownership.rateReader(offscreenStSurface, allowServiceAlias = false)(), 1e-6)
+        assertEquals(2.0, ownership.rateReader(offscreenStSurface, allowServiceAlias = true)(), 1e-6)
+    }
 }

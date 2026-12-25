@@ -87,7 +87,7 @@ class FrameInterpolationEntryAndPolicyContractTest {
 
         val installer = SourceContract.read("$dir/FrameInterpolationFeatureInstaller.kt")
         val install = installer.after("override fun install(environment: HookEnvironment)")
-        val guard = install.indexOf("if (!enabled && !verificationAllowed) return skipped(environment, \"disabled\")")
+        val guard = install.indexOf("if (!anyVisualEnabled && !verificationAllowed) return skipped(environment, \"disabled\")")
         assertTrue(guard >= 0)
         assertTrue(guard < install.indexOf("registrar."))
         val activation = installer.after("private fun activate(apk: File)").before("private val bridgeHost")
@@ -178,7 +178,9 @@ class FrameInterpolationEntryAndPolicyContractTest {
         assertTrue(activation.contains("FrameInterpolationModePolicy(forceMode, forcedMode)"))
         assertTrue(activation.contains("FrameGpuCapabilityProbe.probe()"))
         assertTrue(activation.contains("bypassFrameBudget = modePolicy.bypassFrameBudget"))
-        assertTrue(activation.contains("routes = FramePlaybackRoutes(holder, routeStrategy)"))
+        assertTrue(activation.contains("FramePlaybackRoutes("))
+        assertTrue(activation.contains("rife = holder"))
+        assertTrue(activation.contains("strategy = routeStrategy"))
         assertTrue(activation.contains("strategy=\${routeStrategy.logName}"))
 
         val fastActivate = installer.after("private fun activate(").before("private fun prepareActivation(")
@@ -191,7 +193,7 @@ class FrameInterpolationEntryAndPolicyContractTest {
         val attach = routes.after("fun attach(").before("fun rifeCanAdvance(")
         assertTrue(attach.contains("if (!attempt.rifeOnly && strategy.allowsQcom)"))
         assertTrue(attach.contains("if (!strategy.allowsRife)"))
-        assertTrue(attach.contains("if (!isCurrent() || !strategy.allowsRife) return Result.Original"))
+        assertTrue(attach.contains("if (!isCurrent() || !strategy.allowsRife) return attachSrOnly()"))
         assertTrue(attach.contains("FrameCaptureBridge.Config(bypassFrameBudget = strategy.bypassFrameBudget)"))
 
         val qcom = SourceContract.read("$dir/FrameQcomBridge.kt")

@@ -23,8 +23,20 @@ internal object DiagnosticCapabilityCatalog {
      * 客户端是按 "比我已知的版本更新" 做增量的，
      * VERSION 涨了却没有任何条目标在新版本上，增量就是空集（有测试钉住）。
      */
-    const val VERSION = 56
+    const val VERSION = 57
     val definitions = listOf(
+        DiagnosticCapabilityDefinition(
+            "player_super_resolution",
+            "player_capabilities",
+            R.string.player_super_resolution,
+            setOf(
+                "player.super_resolution.enabled",
+                "player.super_resolution.mode",
+                "player.super_resolution.anti_flicker",
+                "player.super_resolution.sharpness"
+            ),
+            introducedCatalogVersion = 57
+        ),
         DiagnosticCapabilityDefinition("live_block_offline_auto_redirect", "live_block_offline_auto_redirect", R.string.live_block_offline_auto_redirect_enabled,
             setOf(SettingsCatalog.ID_LIVE_BLOCK_OFFLINE_AUTO_REDIRECT), introducedCatalogVersion = 56),
         DiagnosticCapabilityDefinition("comment_auto_expand", "comment_auto_expand", R.string.comment_auto_expand_enabled,

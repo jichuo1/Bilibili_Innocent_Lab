@@ -23,6 +23,9 @@ import com.Bilibili_Innocent_Lab.xposedmodule.R
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameGpuCapabilities
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameInterpolationMode
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameRateTarget
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualAntiFlickerMode
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrConfig
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrMode
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.GpuArchitecture
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.DanmakuPurifyPolicy
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FeaturePreferences
@@ -257,6 +260,93 @@ internal fun MainActivity.showFrameInterpolationMaxFpsDialog(current: Int, ancho
     showPlayerChoiceDialog(getString(R.string.player_frame_max_fps), current, options, anchor) { value ->
         if (!savePlayerIntPreference(FeaturePreferences.PLAYER_FRAME_INTERPOLATION_MAX_FPS, value,
                 "write frame interpolation max fps failed")) {
+            toast(getString(R.string.player_codec_setting_save_failed))
+            return@showPlayerChoiceDialog false
+        }
+        onSaved(value)
+        true
+    }
+}
+
+internal fun MainActivity.showSuperResolutionModeDialog(
+    current: VisualSrMode,
+    anchor: View?,
+    onSaved: (VisualSrMode) -> Unit
+) {
+    val modes = VisualSrMode.entries
+    val options = modes.map { mode ->
+        val label = when (mode) {
+            VisualSrMode.ANIME -> getString(R.string.player_super_resolution_mode_anime)
+            VisualSrMode.LIVE -> getString(R.string.player_super_resolution_mode_live)
+        }
+        mode.ordinal to label
+    }
+    showPlayerChoiceDialog(getString(R.string.player_super_resolution_mode), current.ordinal, options, anchor) { index ->
+        val selected = modes.getOrNull(index) ?: return@showPlayerChoiceDialog false
+        if (!savePlayerStringPreference(
+                FeaturePreferences.PLAYER_SUPER_RESOLUTION_MODE,
+                selected.wireValue,
+                "write super resolution mode failed"
+            )
+        ) {
+            toast(getString(R.string.player_codec_setting_save_failed))
+            return@showPlayerChoiceDialog false
+        }
+        onSaved(selected)
+        true
+    }
+}
+
+internal fun MainActivity.showSuperResolutionAntiFlickerDialog(
+    current: VisualAntiFlickerMode,
+    anchor: View?,
+    onSaved: (VisualAntiFlickerMode) -> Unit
+) {
+    val modes = VisualAntiFlickerMode.entries
+    val options = modes.map { mode ->
+        val label = when (mode) {
+            VisualAntiFlickerMode.OFF -> getString(R.string.player_super_resolution_anti_flicker_off)
+            VisualAntiFlickerMode.STANDARD -> getString(R.string.player_super_resolution_anti_flicker_standard)
+            VisualAntiFlickerMode.STRONG -> getString(R.string.player_super_resolution_anti_flicker_strong)
+        }
+        mode.ordinal to label
+    }
+    showPlayerChoiceDialog(getString(R.string.player_super_resolution_anti_flicker), current.ordinal, options, anchor) { index ->
+        val selected = modes.getOrNull(index) ?: return@showPlayerChoiceDialog false
+        if (!savePlayerStringPreference(
+                FeaturePreferences.PLAYER_SUPER_RESOLUTION_ANTI_FLICKER,
+                selected.wireValue,
+                "write super resolution anti-flicker failed"
+            )
+        ) {
+            toast(getString(R.string.player_codec_setting_save_failed))
+            return@showPlayerChoiceDialog false
+        }
+        onSaved(selected)
+        true
+    }
+}
+
+internal fun MainActivity.showSuperResolutionSharpnessDialog(
+    current: Int,
+    anchor: View?,
+    onSaved: (Int) -> Unit
+) {
+    val options = VisualSrConfig.SHARPNESS_PRESETS.sorted().map { value ->
+        val label = if (value <= 0) {
+            getString(R.string.player_super_resolution_sharpness_off)
+        } else {
+            getString(R.string.player_super_resolution_sharpness_value, value)
+        }
+        value to label
+    }
+    showPlayerChoiceDialog(getString(R.string.player_super_resolution_sharpness), current, options, anchor) { value ->
+        if (!savePlayerIntPreference(
+                FeaturePreferences.PLAYER_SUPER_RESOLUTION_SHARPNESS,
+                value,
+                "write super resolution sharpness failed"
+            )
+        ) {
             toast(getString(R.string.player_codec_setting_save_failed))
             return@showPlayerChoiceDialog false
         }

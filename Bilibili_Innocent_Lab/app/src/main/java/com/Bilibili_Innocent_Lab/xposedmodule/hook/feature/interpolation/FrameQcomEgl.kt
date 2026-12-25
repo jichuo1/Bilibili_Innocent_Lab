@@ -54,7 +54,7 @@ internal class FrameQcomEgl {
         check(connected && EGL14.eglMakeCurrent(e.display, window, window, e.context))
         width = dimension(EGL14.EGL_WIDTH)
         height = dimension(EGL14.EGL_HEIGHT)
-        if (Build.VERSION.SDK_INT >= 31) runCatching {
+        if (fps > 0 && Build.VERSION.SDK_INT >= 31) runCatching {
             display.setFrameRate(fps.toFloat(), Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE, Surface.CHANGE_FRAME_RATE_ALWAYS)
             rateOwner = display
         }
@@ -67,11 +67,26 @@ internal class FrameQcomEgl {
 
     fun extentUnchanged() = width == dimension(EGL14.EGL_WIDTH) && height == dimension(EGL14.EGL_HEIGHT)
 
+    /** Refreshes cached EGL window dimensions (e.g. after portrait/fullscreen resize). Returns true if changed. */
+    fun refreshExtent(): Boolean {
+        val w = dimension(EGL14.EGL_WIDTH)
+        val h = dimension(EGL14.EGL_HEIGHT)
+        val changed = w != width || h != height
+        width = w
+        height = h
+        return changed
+    }
+
     fun swap(dueNs: Long) {
         val e = checkNotNull(egl)
         presentationTime.apply {
             EGLExt.eglPresentationTimeANDROID(e.display, window, dueNs)
         }
+        check(EGL14.eglSwapBuffers(e.display, window))
+    }
+
+    fun swapImmediate() {
+        val e = checkNotNull(egl)
         check(EGL14.eglSwapBuffers(e.display, window))
     }
 

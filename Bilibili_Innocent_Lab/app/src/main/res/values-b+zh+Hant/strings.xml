@@ -1990,4 +1990,20 @@
     <string name="comment_auto_expand_tip">在經典與新版評論區自動展開被折疊的長評論，同時保留手動「收起」且不影響短評論。重新啟動嗶哩嗶哩後生效。</string>
     <string name="detail_auto_expand_enabled">自動展開影片詳情</string>
     <string name="detail_auto_expand_tip">進入影片詳情頁時自動展開完整標題、簡介與標籤，仍支援手動收起。重新啟動嗶哩嗶哩後生效。</string>
+    <string name="player_visual_super_resolution_title">視覺增強 · 畫質超解析度</string>
+    <string name="player_super_resolution">畫質超解析度（純 Shader）</string>
+    <string name="player_super_resolution_tip">內建輕量 GPU 著色器（無須安裝外掛），在 480p / 540p / 720p 等低解析度影片放大播放時提升清晰度；原畫解析度高於顯示視窗時自動直通，HDR 與受保護內容照常播放。與下方影片插幀同時開啟時自動零拷貝串聯（先原解析度插幀再超分上屏）。重新啟動嗶哩嗶哩後生效。</string>
+    <string name="player_super_resolution_mode">超解析度引擎</string>
+    <string name="player_super_resolution_mode_anime">動漫（Anime4K 去噪超解析度）</string>
+    <string name="player_super_resolution_mode_live">實拍與通用（AMD FSR 1.0）</string>
+    <string name="player_super_resolution_mode_summary">目前：%1$s（本體內建，後續安裝視覺擴充外掛時可在此自動擴充）</string>
+    <string name="player_super_resolution_anti_flicker">時域抗閃防抖</string>
+    <string name="player_super_resolution_anti_flicker_off">關閉</string>
+    <string name="player_super_resolution_anti_flicker_standard">標準（建議，平衡抗閃與清晰度）</string>
+    <string name="player_super_resolution_anti_flicker_strong">強力（低位元率番劇 / 雜訊明顯片源）</string>
+    <string name="player_super_resolution_anti_flicker_summary">目前：%1$s。參考上一格抵銷壓製影片雜訊閃爍，動態區域自動退讓避免拖影。</string>
+    <string name="player_super_resolution_sharpness">實拍銳化強度（FSR 1.0 RCAS）</string>
+    <string name="player_super_resolution_sharpness_off">關閉（僅 EASU 邊緣放大，最柔和）</string>
+    <string name="player_super_resolution_sharpness_value">%1$d%%</string>
+    <string name="player_super_resolution_sharpness_summary">目前：%1$s。僅於「實拍與通用（FSR 1.0）」下生效；過高銳化會放大壓製雜訊，建議維持 20%%–35%%。</string>
 </resources>

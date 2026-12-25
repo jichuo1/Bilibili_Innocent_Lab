@@ -781,7 +781,7 @@ class HookEntry : XposedModule() {
             )
 
             fun buildFrameInterpolationInstaller(prefs: HookConfigSource) =
-                // 入口门控关闭时发布版不安装任何插帧 Hook；debug 验证构建另见安装器注释。
+                // 入口门控关闭时发布版不安装插帧路径；本体内置纯 Shader 超分不依赖原生插件门控。
                 FrameInterpolationFeatureInstaller(
                     enabled = prefs.getBoolean(FeaturePreferences.PLAYER_FRAME_INTERPOLATION, false) &&
                         FrameInterpolationEntryGate.entryOpen(),
@@ -795,7 +795,26 @@ class HookEntry : XposedModule() {
                     forcedMode = prefs.getString(
                         FeaturePreferences.PLAYER_FRAME_INTERPOLATION_MODE,
                         com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameInterpolationMode.AUTO_DEFAULT
-                    ).orEmpty()
+                    ).orEmpty(),
+                    srConfig = com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrConfig(
+                        enabled = prefs.getBoolean(FeaturePreferences.PLAYER_SUPER_RESOLUTION, false),
+                        mode = com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrMode.fromWire(
+                            prefs.getString(
+                                FeaturePreferences.PLAYER_SUPER_RESOLUTION_MODE,
+                                com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrMode.DEFAULT_WIRE_VALUE
+                            )
+                        ),
+                        antiFlicker = com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualAntiFlickerMode.fromWire(
+                            prefs.getString(
+                                FeaturePreferences.PLAYER_SUPER_RESOLUTION_ANTI_FLICKER,
+                                com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualAntiFlickerMode.DEFAULT_WIRE_VALUE
+                            )
+                        ),
+                        sharpness = prefs.getInt(
+                            FeaturePreferences.PLAYER_SUPER_RESOLUTION_SHARPNESS,
+                            com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrConfig.DEFAULT_SHARPNESS
+                        )
+                    )
                 )
 
             fun installSubprocessAuthorizedHooks(authorizationContext: Context) {
