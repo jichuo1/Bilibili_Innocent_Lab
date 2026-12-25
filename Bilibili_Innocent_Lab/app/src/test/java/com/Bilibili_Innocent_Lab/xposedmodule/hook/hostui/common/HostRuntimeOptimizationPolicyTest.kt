@@ -5,6 +5,8 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -155,5 +157,47 @@ class HostRuntimeOptimizationPolicyTest {
         assertTrue(HostRuntimeOptimizationPolicy.shouldCheckListAtTop(500L, true, 1_000L, 1_050L))
         assertFalse(HostRuntimeOptimizationPolicy.shouldCheckListAtTop(500L, false, 1_000L, 1_199L))
         assertTrue(HostRuntimeOptimizationPolicy.shouldCheckListAtTop(500L, false, 1_000L, 1_200L))
+    }
+
+    @Test
+    fun fastQueryParameterExtractionMatchesAndroidUriSemantics() {
+        assertTrue(HostRuntimeOptimizationPolicy.shouldFastDecodeQueryKey("player_preload"))
+        assertFalse(HostRuntimeOptimizationPolicy.shouldFastDecodeQueryKey("trackid"))
+
+        val preloadEncoded = "%7B%22cid%22%3A123456%2C%22url%22%3A%22https%3A%2F%2Fexample.com%2Fv%3Fa%3D1%26b%3D2%22%2C%22title%22%3A%22%E4%B8%AD%E6%96%87+test%20%F0%9F%98%82%22%7D"
+        val query = "player_preload_extra=ignored&trackid=all_42.shylf&player_preload=$preloadEncoded&empty=&bare&dup=first&dup=second"
+
+        assertEquals(
+            "{\"cid\":123456,\"url\":\"https://example.com/v?a=1&b=2\",\"title\":\"中文 test 😂\"}",
+            HostRuntimeOptimizationPolicy.extractQueryParameterFast(query, "player_preload")
+        )
+        assertEquals("all_42.shylf", HostRuntimeOptimizationPolicy.extractQueryParameterFast(query, "trackid"))
+        assertEquals("", HostRuntimeOptimizationPolicy.extractQueryParameterFast(query, "empty"))
+        assertEquals("", HostRuntimeOptimizationPolicy.extractQueryParameterFast(query, "bare"))
+        assertEquals("first", HostRuntimeOptimizationPolicy.extractQueryParameterFast(query, "dup"))
+        assertNull(HostRuntimeOptimizationPolicy.extractQueryParameterFast(query, "missing"))
+
+        // 2-byte UTF-8 + mixed raw non-ASCII + plus signs.
+        assertEquals(
+            "café 汉字 +",
+            HostRuntimeOptimizationPolicy.extractQueryParameterFast("k=caf%C3%A9+%E6%B1%89字+%2B", "k")
+        )
+    }
+
+    @Test
+    fun fastQueryParameterFallsBackOnMalformedPercentOrComplexKeys() {
+        val fallback = HostRuntimeOptimizationPolicy.QUERY_DECODE_FALLBACK
+        // Malformed percent / incomplete UTF-8 / overlong / surrogate / lone continuation.
+        assertSame(fallback, HostRuntimeOptimizationPolicy.extractQueryParameterFast("k=abc%2", "k"))
+        assertSame(fallback, HostRuntimeOptimizationPolicy.extractQueryParameterFast("k=abc%ZZ", "k"))
+        assertSame(fallback, HostRuntimeOptimizationPolicy.extractQueryParameterFast("k=%C0%AF", "k"))
+        assertSame(fallback, HostRuntimeOptimizationPolicy.extractQueryParameterFast("k=%ED%A0%80", "k"))
+        assertSame(fallback, HostRuntimeOptimizationPolicy.extractQueryParameterFast("k=%80", "k"))
+        assertSame(fallback, HostRuntimeOptimizationPolicy.extractQueryParameterFast("k=%E4%B8", "k"))
+        assertSame(fallback, HostRuntimeOptimizationPolicy.extractQueryParameterFast("k=%F4%90%80%80", "k"))
+        // Complex / empty keys fall back to native Uri.encode(key, null).
+        assertSame(fallback, HostRuntimeOptimizationPolicy.extractQueryParameterFast("a=1", ""))
+        assertSame(fallback, HostRuntimeOptimizationPolicy.extractQueryParameterFast("a=1", "bad key"))
+        assertSame(fallback, HostRuntimeOptimizationPolicy.extractQueryParameterFast("a=1", "a%20b"))
     }
 }

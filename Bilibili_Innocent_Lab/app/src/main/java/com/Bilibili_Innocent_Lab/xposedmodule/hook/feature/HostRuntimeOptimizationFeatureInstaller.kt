@@ -3,13 +3,16 @@
 
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
 
+import android.net.Uri
 import android.os.SystemClock
+import android.util.LruCache
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostRuntimeOptimizationPolicy
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isStatic
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.makeAccessible
 import java.lang.reflect.Field
 import java.lang.reflect.Method
+import java.lang.reflect.Modifier
 import java.util.WeakHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -26,6 +29,11 @@ import java.util.concurrent.atomic.AtomicBoolean
  *    当图库缓存满载时，消除官方 `maybeEvictFilesInCacheDir` 在驱逐前先 `reset() + maybeUpdateFileCacheSize()`
  *    造成的冗余全目录 `sdcardfs` 遍历（Walk #1）、冷却 `purgeUnexpectedResources()`（Walk #3）、
  *    将驱逐水位由 90% 调整至 75% 降低 2.5 倍驱逐频次，并在活跃滑动期提供 60s / +20% 突发缓冲。
+ * 4. 首页信息流内联播放日志与 `player_preload` URI 参数解析优化（实测占首页快滑主线程 9.55%）：
+ *    - 短路 `BasePegasusPlayerData` / `BasePlayerItem` 的 `getInlineLogDescription()`：官方仅用于拼装调试日志，
+ *      却为此每次新建完整 `PlayableParams` 并解码 10–30 KB `player_preload` JSON 后立即丢弃（占主线程 7.89%）；
+ *    - 为 `PlayerParamsBuilderKt.addBasicPlayerParams` 与 `player_preload` 查询提供零 JNI 纯 UTF-8 快速解码与小容量 LRU 缓存，
+ *      消除 AOSP `UriCodec.appendDecoded -> CharsetDecoderICU -> NativeConverter_decode` 在主线程的数千次 JNI 调用。
  */
 internal class HostRuntimeOptimizationFeatureInstaller(
     private val enabled: Boolean
@@ -42,6 +50,10 @@ internal class HostRuntimeOptimizationFeatureInstaller(
     private val frescoCacheStates = WeakHashMap<Any, FrescoCacheClockState>()
     private val frescoPurgeLock = Any()
     private val frescoLastPurgeMs = WeakHashMap<Any, Long>()
+    private val inlineParamsDepth = ThreadLocal<Int>()
+    private val playerPreloadQueryCache = LruCache<String, String>(
+        HostRuntimeOptimizationPolicy.INLINE_PRELOAD_CACHE_MAX_ENTRIES
+    )
 
     override fun install(environment: HookEnvironment): FeatureInstallResult {
         if (!enabled) {
@@ -54,6 +66,7 @@ internal class HostRuntimeOptimizationFeatureInstaller(
         if (installFeeMmaReportCut(environment, loader)) installed++
         if (installBLogLevelFilter(environment, loader)) installed++
         if (installFrescoDiskCacheOptimization(environment, loader)) installed++
+        if (installInlinePlayerParamsOptimization(environment, loader)) installed++
 
         if (installed == 0) {
             environment.reportStatus(CHANNEL_STATUS, "not-applicable-host")
@@ -62,7 +75,7 @@ internal class HostRuntimeOptimizationFeatureInstaller(
         environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.ADAPTED)
         environment.reportStatus(CHANNEL_STATUS, "installed:$installed")
         environment.logInfo("host_runtime_opt_ok", "[BIL] 宿主运行时性能优化已安装: groups=$installed")
-        return FeatureInstallResult.Installed(installed, complete = installed == 3)
+        return FeatureInstallResult.Installed(installed, complete = installed == 4)
     }
 
     private fun installFeeMmaReportCut(
@@ -585,6 +598,224 @@ internal class HostRuntimeOptimizationFeatureInstaller(
         return hookedAny
     }
 
+    private fun installInlinePlayerParamsOptimization(
+        environment: HookEnvironment,
+        loader: ClassLoader
+    ): Boolean {
+        var hookedAny = false
+        val logDescLogged = AtomicBoolean(false)
+        val uriFastLogged = AtomicBoolean(false)
+
+        // 1) 短路 BasePegasusPlayerData / BasePlayerItem 的内联日志描述，避免仅为打日志构建整份 PlayableParams。
+        val inlinePlayItemClass = KavaMemberLookup.classOrNull(loader, INLINE_PLAY_ITEM_CLASS)
+        if (inlinePlayItemClass != null) {
+            val owners = listOf(BASE_PEGASUS_PLAYER_DATA_CLASS, BASE_PLAYER_ITEM_CLASS)
+            for (ownerName in owners) {
+                val playItemImpls = resolveInlinePlayItemClasses(loader, ownerName, inlinePlayItemClass)
+                for (implClass in playItemImpls) {
+                    val getLogDesc = KavaMemberLookup.declaredMethods(implClass, makeAccessible = true) {
+                        !it.isStatic &&
+                            !Modifier.isAbstract(it.modifiers) &&
+                            it.name == "getInlineLogDescription" &&
+                            it.parameterCount == 0 &&
+                            CharSequence::class.java.isAssignableFrom(it.returnType)
+                    }.singleOrNull() ?: continue
+                    val ownerSimple = ownerName.substringAfterLast('.')
+                    val ok = runCatching {
+                        environment.registrar.exact(
+                            "$ID.inline_log_desc_${ownerSimple}_${implClass.simpleName}",
+                            getLogDesc.declaringClass,
+                            getLogDesc.name
+                        ) {
+                            before {
+                                val target = instance
+                                result = if (target != null) {
+                                    "PegasusInline@${Integer.toHexString(System.identityHashCode(target))}"
+                                } else {
+                                    "PegasusInline"
+                                }
+                                if (logDescLogged.compareAndSet(false, true)) {
+                                    environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.APPLIED)
+                                    environment.logInfo(
+                                        "host_runtime_opt_inline_log_desc",
+                                        "[BIL] 已短路首页内联卡片调试日志描述构建(${implClass.name})"
+                                    )
+                                }
+                            }
+                        }
+                    }.onFailure { throwable ->
+                        environment.logError(
+                            "host_runtime_opt_inline_log_desc_err",
+                            "[BIL] ${implClass.name}.getInlineLogDescription 注册失败: $throwable"
+                        )
+                    }.isSuccess
+                    if (ok) hookedAny = true
+                }
+            }
+        }
+
+        // 同时兜底 BasePlayerItem.getInternalInlineLogDescription()（抽象类上的具体方法，官方甚至会构建两遍 PlayableParams）。
+        KavaMemberLookup.classOrNull(loader, BASE_PLAYER_ITEM_CLASS)?.let { basePlayerItemClass ->
+            val internalLogMethod = KavaMemberLookup.declaredMethods(basePlayerItemClass, makeAccessible = true) {
+                !it.isStatic &&
+                    !Modifier.isAbstract(it.modifiers) &&
+                    it.name == "getInternalInlineLogDescription" &&
+                    it.parameterCount == 0 &&
+                    CharSequence::class.java.isAssignableFrom(it.returnType)
+            }.singleOrNull()
+            if (internalLogMethod != null) {
+                val ok = runCatching {
+                    environment.registrar.exact(
+                        "$ID.inline_internal_log_desc_base_item",
+                        internalLogMethod.declaringClass,
+                        internalLogMethod.name
+                    ) {
+                        before {
+                            val target = instance
+                            result = if (target != null) {
+                                "PegasusInline@${Integer.toHexString(System.identityHashCode(target))}"
+                            } else {
+                                "PegasusInline"
+                            }
+                            if (logDescLogged.compareAndSet(false, true)) {
+                                environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.APPLIED)
+                                environment.logInfo(
+                                    "host_runtime_opt_inline_log_desc",
+                                    "[BIL] 已短路首页内联卡片调试日志描述构建(BasePlayerItem)"
+                                )
+                            }
+                        }
+                    }
+                }.onFailure { throwable ->
+                    environment.logError(
+                        "host_runtime_opt_inline_internal_log_err",
+                        "[BIL] BasePlayerItem.getInternalInlineLogDescription 注册失败: $throwable"
+                    )
+                }.isSuccess
+                if (ok) hookedAny = true
+            }
+        }
+
+        // 2) 为 PlayerParamsBuilderKt.addBasicPlayerParams 作用域与 player_preload 参数启用零 JNI UTF-8 快速解码。
+        KavaMemberLookup.classOrNull(loader, PLAYER_PARAMS_BUILDER_CLASS)?.let { builderClass ->
+            val addBasicMethod = KavaMemberLookup.declaredMethods(builderClass, makeAccessible = true) {
+                it.isStatic &&
+                    it.name == "addBasicPlayerParams" &&
+                    it.parameterCount == 4 &&
+                    it.returnType == Void.TYPE
+            }.singleOrNull()
+            if (addBasicMethod != null) {
+                runCatching {
+                    environment.registrar.exact(
+                        "$ID.inline_add_basic_params_scope",
+                        addBasicMethod.declaringClass,
+                        addBasicMethod.name,
+                        *addBasicMethod.parameterTypes
+                    ) {
+                        before {
+                            inlineParamsDepth.set((inlineParamsDepth.get() ?: 0) + 1)
+                        }
+                        after {
+                            val next = (inlineParamsDepth.get() ?: 1) - 1
+                            inlineParamsDepth.set(if (next > 0) next else 0)
+                        }
+                    }
+                }.onFailure { throwable ->
+                    environment.logError(
+                        "host_runtime_opt_add_basic_scope_err",
+                        "[BIL] PlayerParamsBuilderKt.addBasicPlayerParams 作用域注册失败: $throwable"
+                    )
+                }
+            }
+        }
+
+        val uriGetQueryParam = KavaMemberLookup.methodOrNull(
+            Uri::class.java,
+            "getQueryParameter",
+            String::class.java
+        )?.takeIf { !it.isStatic && !Modifier.isAbstract(it.modifiers) && it.makeAccessible() }
+        if (uriGetQueryParam != null) {
+            val ok = runCatching {
+                environment.registrar.exact(
+                    "$ID.uri_fast_query_param",
+                    uriGetQueryParam.declaringClass,
+                    uriGetQueryParam.name,
+                    String::class.java
+                ) {
+                    before {
+                        val key = argOrNull(0) as? String ?: return@before
+                        val inInlineScope = (inlineParamsDepth.get() ?: 0) > 0
+                        if (!inInlineScope && !HostRuntimeOptimizationPolicy.shouldFastDecodeQueryKey(key)) {
+                            return@before
+                        }
+                        val uri = instance as? Uri ?: return@before
+                        if (uri.isOpaque) return@before
+                        val encodedQuery = uri.encodedQuery
+                        if (encodedQuery == null) {
+                            result = null
+                            return@before
+                        }
+                        val cacheable = key == HostRuntimeOptimizationPolicy.PLAYER_PRELOAD_QUERY_KEY &&
+                            encodedQuery.length >= HostRuntimeOptimizationPolicy.INLINE_PRELOAD_CACHE_MIN_QUERY_LEN
+                        if (cacheable) {
+                            playerPreloadQueryCache.get(encodedQuery)?.let { cached ->
+                                result = cached
+                                return@before
+                            }
+                        }
+                        val decoded = HostRuntimeOptimizationPolicy.extractQueryParameterFast(encodedQuery, key)
+                        if (decoded === HostRuntimeOptimizationPolicy.QUERY_DECODE_FALLBACK) return@before
+                        if (cacheable &&
+                            decoded != null &&
+                            decoded.length <= HostRuntimeOptimizationPolicy.INLINE_PRELOAD_CACHE_MAX_VALUE_LEN
+                        ) {
+                            playerPreloadQueryCache.put(encodedQuery, decoded)
+                        }
+                        result = decoded
+                        if (uriFastLogged.compareAndSet(false, true)) {
+                            environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.APPLIED)
+                            environment.logInfo(
+                                "host_runtime_opt_uri_query_fast",
+                                "[BIL] 已启用内联播放参数零 JNI 快速查询解码(key=$key, queryLen=${encodedQuery.length})"
+                            )
+                        }
+                    }
+                }
+            }.onFailure { throwable ->
+                environment.logError(
+                    "host_runtime_opt_uri_query_fast_err",
+                    "[BIL] Uri.getQueryParameter 快速解码注册失败: $throwable"
+                )
+            }.isSuccess
+            if (ok) hookedAny = true
+        }
+
+        return hookedAny
+    }
+
+    private fun resolveInlinePlayItemClasses(
+        loader: ClassLoader,
+        ownerClassName: String,
+        inlinePlayItemClass: Class<*>
+    ): List<Class<*>> {
+        val ownerClass = KavaMemberLookup.classOrNull(loader, ownerClassName) ?: return emptyList()
+        val found = LinkedHashSet<Class<*>>()
+        runCatching { ownerClass.declaredClasses }.getOrNull()?.forEach { nested ->
+            if (!nested.isInterface && inlinePlayItemClass.isAssignableFrom(nested)) {
+                found.add(nested)
+            }
+        }
+        if (found.isEmpty()) {
+            for (suffix in INLINE_PLAY_ITEM_INNER_SUFFIXES) {
+                val candidate = KavaMemberLookup.classOrNull(loader, "$ownerClassName\$$suffix") ?: continue
+                if (!candidate.isInterface && inlinePlayItemClass.isAssignableFrom(candidate)) {
+                    found.add(candidate)
+                }
+            }
+        }
+        return found.toList()
+    }
+
     private fun frescoStateFor(cache: Any): FrescoCacheClockState = synchronized(frescoCacheStatesLock) {
         frescoCacheStates.getOrPut(cache) { FrescoCacheClockState() }
     }
@@ -620,5 +851,10 @@ internal class HostRuntimeOptimizationFeatureInstaller(
             "com.facebook.cache.common.CacheEventListener\$EvictionReason"
         private const val FRESCO_DEFAULT_DISK_STORAGE_CLASS = "com.facebook.cache.disk.DefaultDiskStorage"
         private const val DEFAULT_FRESCO_SIZE_UPDATE_PERIOD_MS = 30L * 60L * 1000L
+        private const val INLINE_PLAY_ITEM_CLASS = "com.bilibili.inline.card.IInlinePlayItem"
+        private const val BASE_PEGASUS_PLAYER_DATA_CLASS = "com.bilibili.pegasus.data.base.BasePegasusPlayerData"
+        private const val BASE_PLAYER_ITEM_CLASS = "com.bilibili.pegasus.api.modelv2.BasePlayerItem"
+        private const val PLAYER_PARAMS_BUILDER_CLASS = "com.bilibili.pegasus.common.inline.PlayerParamsBuilderKt"
+        private val INLINE_PLAY_ITEM_INNER_SUFFIXES = arrayOf("a", "b", "c", "d", "1", "2")
     }
 }
