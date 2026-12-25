@@ -96,4 +96,31 @@ class HostLazyProcessPolicyTest {
         assertFalse(HostLazyProcessPolicy.shouldServeStorageProviderLocally("settings"))
         assertFalse(HostLazyProcessPolicy.shouldServeStorageProviderLocally(null))
     }
+
+    @Test
+    fun `builds standards-compliant lightweight WebView user agent without loading Chromium`() {
+        val ua = HostLazyProcessPolicy.buildLightweightWebViewUserAgent(
+            androidRelease = "16",
+            deviceModel = "Mi 10",
+            buildId = "BP2A.250605.031.A3",
+            webViewVersionName = "159.0.8154.107"
+        )
+        org.junit.Assert.assertEquals(
+            "Mozilla/5.0 (Linux; Android 16; Mi 10 Build/BP2A.250605.031.A3; wv) " +
+                "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/159.0.8154.107 Mobile Safari/537.36",
+            ua
+        )
+
+        val fallback = HostLazyProcessPolicy.buildLightweightWebViewUserAgent(
+            androidRelease = " ",
+            deviceModel = null,
+            buildId = "",
+            webViewVersionName = "invalid-version"
+        )
+        org.junit.Assert.assertEquals(
+            "Mozilla/5.0 (Linux; Android 10; K; wv) " +
+                "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0.0.0 Mobile Safari/537.36",
+            fallback
+        )
+    }
 }

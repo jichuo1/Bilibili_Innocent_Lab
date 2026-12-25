@@ -11,11 +11,15 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.ProviderInfo
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.CancellationSignal
+import android.webkit.WebSettings
+import android.webkit.WebView
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostLazyProcessPolicy
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ReflectAccess
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.getPackageInfoOrNull
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isStatic
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.makeAccessible
 import io.github.jichuo1.meguviz.android.extensions.AndroidVersion
@@ -30,7 +34,10 @@ import java.util.concurrent.atomic.AtomicBoolean
  * 1. `:web` 与主进程 WebView 沙箱按需启动：
  *    - 拦截 `PreheatMiniRuntimeXKt.preheatMiniRuntimeX`（等价于官方 `delay_ms < 0` 开关）；
  *    - 拦截 `ContextImpl.startService` / `bindService` 对纯预热服务 `SmallAppService`、
- *      `MallPreloadService` 与 `NeulService` 的冷启动拉起（真实打开会员购/小程序/WebView 仍按需正常启动 `:web`）。
+ *      `MallPreloadService` 与 `NeulService` 的冷启动拉起（真实打开会员购/小程序/WebView 仍按需正常启动 `:web`）；
+ *    - 拦截 `WebSettings.getDefaultUserAgent(Context)`：冷启动期间广告/诊断路径仅需 UA 字符串，
+ *      改为轻量构造等价的 Android WebView UA，避免触发 Chromium 浏览器内核初始化、16 条后台线程
+ *      与 `SandboxedProcessService0:0`（保留 `CookieManager` 同步以保障 WebView 登录态，真实打开网页仍按需启动）。
  * 2. `:download` 进程按需启动：
  *    - `KDownloadService`：跳过 `provideIDownloader` 中的冷启动预绑定，保留 `enqueue()` 的按需懒绑定；
  *    - `VideoDownloadServiceV2`：保留本地 `DataStorageWrapper` 初始化，跳过 `init$1` 的冷启动预绑定与
@@ -55,6 +62,8 @@ internal class HostLazyProcessOptimizationFeatureInstaller(
     private var localStorageProvider: ContentProvider? = null
     @Volatile
     private var localStorageProviderFailed = false
+    @Volatile
+    private var cachedLightweightWebViewUa: String? = null
 
     override fun install(environment: HookEnvironment): FeatureInstallResult {
         if (!enabled) {
@@ -69,6 +78,7 @@ internal class HostLazyProcessOptimizationFeatureInstaller(
         var installed = 0
         if (installPreheatMiniRuntimeCut(environment, loader)) installed++
         if (installPrewarmWebServiceCut(environment, loader)) installed++
+        if (installWebSettingsDefaultUaFastPath(environment)) installed++
         if (installKDownloaderLazyBind(environment, loader)) installed++
         if (installVideoDownloadLazyInit(environment, loader)) installed++
         if (installGameDownloadLazyInit(environment, loader)) installed++
@@ -82,7 +92,7 @@ internal class HostLazyProcessOptimizationFeatureInstaller(
         environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.ADAPTED)
         environment.reportStatus(CHANNEL_STATUS, "installed:$installed")
         environment.logInfo("host_lazy_proc_opt_ok", "[BIL] 宿主子进程懒启动优化已安装: hooks=$installed")
-        return FeatureInstallResult.Installed(installed, complete = installed == 7)
+        return FeatureInstallResult.Installed(installed, complete = installed == 8)
     }
 
     private fun installPreheatMiniRuntimeCut(
@@ -214,6 +224,63 @@ internal class HostLazyProcessOptimizationFeatureInstaller(
         }.onFailure { throwable ->
             environment.logError("host_lazy_context_service_err", "[BIL] 预热服务拦截注册失败: $throwable")
         }.isSuccess
+    }
+
+    private fun installWebSettingsDefaultUaFastPath(environment: HookEnvironment): Boolean {
+        val method = KavaMemberLookup.methodOrNull(
+            WebSettings::class.java,
+            "getDefaultUserAgent",
+            Context::class.java
+        )?.takeIf { it.isStatic && it.makeAccessible() } ?: return false
+
+        val logged = AtomicBoolean(false)
+        return runCatching {
+            environment.registrar.exact(
+                "$ID.websettings_default_ua",
+                method.declaringClass,
+                method.name,
+                Context::class.java
+            ) {
+                before {
+                    val context = argOrNull(0) as? Context ?: ReflectAccess.currentApplication()
+                    val ua = resolveLightweightWebViewUa(context)
+                    result = ua
+                    if (logged.compareAndSet(false, true)) {
+                        environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.APPLIED)
+                        environment.logInfo(
+                            "host_lazy_webview_ua",
+                            "[BIL] 已用轻量 UA 替代冷启动 WebSettings.getDefaultUserAgent，避免提前加载 Chromium WebView"
+                        )
+                    }
+                }
+            }
+        }.onFailure { throwable ->
+            environment.logError("host_lazy_webview_ua_err", "[BIL] WebSettings.getDefaultUserAgent 轻量替代注册失败: $throwable")
+        }.isSuccess
+    }
+
+    private fun resolveLightweightWebViewUa(context: Context?): String {
+        cachedLightweightWebViewUa?.let { return it }
+        val versionName = resolveInstalledWebViewVersion(context)
+        val built = HostLazyProcessPolicy.buildLightweightWebViewUserAgent(
+            androidRelease = Build.VERSION.RELEASE,
+            deviceModel = Build.MODEL,
+            buildId = Build.ID,
+            webViewVersionName = versionName
+        )
+        cachedLightweightWebViewUa = built
+        return built
+    }
+
+    private fun resolveInstalledWebViewVersion(context: Context?): String? {
+        val current = runCatching { WebView.getCurrentWebViewPackage()?.versionName }.getOrNull()
+        if (!current.isNullOrBlank()) return current
+        val pm = context?.packageManager ?: return null
+        for (pkg in WEBVIEW_PACKAGE_CANDIDATES) {
+            val version = pm.getPackageInfoOrNull(pkg)?.versionName
+            if (!version.isNullOrBlank()) return version
+        }
+        return null
     }
 
     private fun installKDownloaderLazyBind(
@@ -705,6 +772,11 @@ internal class HostLazyProcessOptimizationFeatureInstaller(
         private const val GAME_DOWNLOAD_CLIENT_CLASS = "com.bilibili.game.a"
         private const val AD_APK_DOWNLOAD_HELPER_CLASS = "com.bilibili.ad.core.apkdownload.s"
         private const val STORAGE_PROVIDER_CLASS = "tv.danmaku.bili.provider.StorageProvider"
+        private val WEBVIEW_PACKAGE_CANDIDATES = arrayOf(
+            "com.google.android.webview",
+            "com.android.webview",
+            "com.android.chrome"
+        )
 
         private val PRE_GAME_COLD_START_METHODS = setOf(
             "init",

@@ -61,4 +61,37 @@ internal object HostLazyProcessPolicy {
      */
     fun shouldServeStorageProviderLocally(authority: String?): Boolean =
         authority == STORAGE_PROVIDER_AUTHORITY
+
+    private const val FALLBACK_CHROME_VERSION = "131.0.0.0"
+
+    /**
+     * 构造与系统 Android WebView 等价的默认 User-Agent，避免冷启动仅为了读取一行 UA 字符串（如
+     * `AdInfoUtil.getUA`）就触发 `WebSettings.getDefaultUserAgent` 启动 Chromium 浏览器内核、
+     * 16 条后台线程与独立渲染沙箱进程 `SandboxedProcessService0:0`。
+     */
+    fun buildLightweightWebViewUserAgent(
+        androidRelease: String?,
+        deviceModel: String?,
+        buildId: String?,
+        webViewVersionName: String?
+    ): String {
+        val release = androidRelease?.trim().takeUnless { it.isNullOrEmpty() } ?: "10"
+        val model = deviceModel?.trim().takeUnless { it.isNullOrEmpty() } ?: "K"
+        val buildSuffix = buildId?.trim().takeUnless { it.isNullOrEmpty() }?.let { " Build/$it" }.orEmpty()
+        val chromeVersion = sanitizeChromeVersion(webViewVersionName)
+        return "Mozilla/5.0 (Linux; Android $release; $model$buildSuffix; wv) " +
+            "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/$chromeVersion Mobile Safari/537.36"
+    }
+
+    internal fun sanitizeChromeVersion(rawVersion: String?): String {
+        val trimmed = rawVersion?.trim().orEmpty()
+        if (trimmed.isEmpty()) return FALLBACK_CHROME_VERSION
+        val token = trimmed.substringBefore(' ').substringBefore('-')
+        val valid = token.isNotEmpty() &&
+            token.any { it == '.' } &&
+            token.all { it in '0'..'9' || it == '.' } &&
+            !token.startsWith('.') &&
+            !token.endsWith('.')
+        return if (valid) token else FALLBACK_CHROME_VERSION
+    }
 }
