@@ -14,6 +14,7 @@ internal object HostLazyProcessPolicy {
     const val MALL_PRELOAD_SERVICE = "com.bilibili.opd.app.bizcommon.hybridruntime.preload.MallPreloadService"
     const val NEUL_SERVICE = "com.bilibili.opd.app.bizcommon.hybridruntime.neul.NeulService"
     const val VIDEO_DOWNLOAD_SERVICE_V2 = "video.biz.offline.base.facade.service.VideoDownloadServiceV2"
+    const val AD_DOWNLOAD_SERVICE = "com.bilibili.ad.core.apkdownload.ADDownloadService"
     const val STORAGE_PROVIDER_AUTHORITY = "tv.danmaku.bili.provider.StorageProvider"
 
     private const val ACTION_PRELOAD_BY_URL = "action_preload_by_url"
@@ -42,6 +43,18 @@ internal object HostLazyProcessPolicy {
         componentClassName: String?,
         inColdStartInit: Boolean
     ): Boolean = inColdStartInit && componentClassName == VIDEO_DOWNLOAD_SERVICE_V2
+
+    /**
+     * 判断本次 `startService` / `bindService` 是否在信息流广告卡曝光被动调用
+     * `GAdDownload.init(Context, WhiteApk, IExtraInfo)` 的作用域内试图拉起 `ADDownloadService`。
+     *
+     * 本地已安装校验与内存缓存照常执行，仅阻止被动曝光拉起 `:download`（及其连锁的 WebView 沙箱）；
+     * 用户真实点击广告下载走 `handleDownload` 时作用域外照常按需启动。
+     */
+    fun shouldSkipPassiveAdDownloadService(
+        componentClassName: String?,
+        inPassiveAdInit: Boolean
+    ): Boolean = inPassiveAdInit && componentClassName == AD_DOWNLOAD_SERVICE
 
     /**
      * 判断 `VideoDownloadClientV2$init$1.invokeSuspend` 当前是否处于 `DataStorageWrapper.n()`

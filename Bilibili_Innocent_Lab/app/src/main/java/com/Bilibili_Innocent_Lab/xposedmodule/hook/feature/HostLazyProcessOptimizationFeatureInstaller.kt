@@ -43,7 +43,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  *    - `VideoDownloadServiceV2`：保留本地 `DataStorageWrapper` 初始化，跳过 `init$1` 的冷启动预绑定与
  *      空队列 `autoResumeOrPause`，真实离线缓存操作通过 `checkBind()` 按需拉起 `:download`；
  *    - `DownloadService` / `FileDownloadServiceV2`：跳过游戏中心冷启动预绑与自动恢复巡检，保留真实下载入口；
- *    - `ADDownloadService`：跳过广告 APK 下载器的冷启动预绑与 `updateMaxTask`，保留显式下载入口；
+ *    - `ADDownloadService`：跳过广告 APK 下载器的冷启动预绑、`updateMaxTask` 与信息流广告卡曝光
+ *      被动 `GAdDownload.init` 的服务拉起（保留本地已安装校验与显式点击下载入口）；
  *    - `StorageProvider`：主进程冷启动约 9 秒后通过 `ContentResolver.query` 查询 `"primary"` 存储路径，
  *      会触发 AMS 拉起整个 `:download` 进程并立即空置（`cch-empty`）；改为在主进程懒创建同款
  *      `StorageProvider` 实例就地提供完全等价的 `query`/`update`，零跨进程拉起且不损任何存储功能。
@@ -55,6 +56,9 @@ internal class HostLazyProcessOptimizationFeatureInstaller(
     override val id: String = ID
 
     private val videoDownloadInitDepth = object : ThreadLocal<Int>() {
+        override fun initialValue(): Int = 0
+    }
+    private val passiveAdDownloadInitDepth = object : ThreadLocal<Int>() {
         override fun initialValue(): Int = 0
     }
     private val storageProviderLock = Any()
@@ -142,6 +146,7 @@ internal class HostLazyProcessOptimizationFeatureInstaller(
 
         val webLogged = AtomicBoolean(false)
         val vdlLogged = AtomicBoolean(false)
+        val adPassiveLogged = AtomicBoolean(false)
         return runCatching {
             environment.registrar.exact(
                 "$ID.context_start_service",
@@ -174,6 +179,21 @@ internal class HostLazyProcessOptimizationFeatureInstaller(
                             environment.logInfo(
                                 "host_lazy_vdl_start_cut",
                                 "[BIL] 已延迟冷启动 VideoDownloadServiceV2 预拉起"
+                            )
+                        }
+                        return@before
+                    }
+                    if (HostLazyProcessPolicy.shouldSkipPassiveAdDownloadService(
+                            componentName,
+                            (passiveAdDownloadInitDepth.get() ?: 0) > 0
+                        )
+                    ) {
+                        result = intent.component
+                        if (adPassiveLogged.compareAndSet(false, true)) {
+                            environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.APPLIED)
+                            environment.logInfo(
+                                "host_lazy_ad_passive_start_cut",
+                                "[BIL] 已延迟信息流广告卡曝光触发的 ADDownloadService 预拉起"
                             )
                         }
                         return@before
@@ -214,6 +234,21 @@ internal class HostLazyProcessOptimizationFeatureInstaller(
                                 environment.logInfo(
                                     "host_lazy_vdl_bind_cut",
                                     "[BIL] 已延迟冷启动 VideoDownloadServiceV2 预绑定"
+                                )
+                            }
+                            return@before
+                        }
+                        if (HostLazyProcessPolicy.shouldSkipPassiveAdDownloadService(
+                                componentName,
+                                (passiveAdDownloadInitDepth.get() ?: 0) > 0
+                            )
+                        ) {
+                            result = false
+                            if (adPassiveLogged.compareAndSet(false, true)) {
+                                environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.APPLIED)
+                                environment.logInfo(
+                                    "host_lazy_ad_passive_bind_cut",
+                                    "[BIL] 已延迟信息流广告卡曝光触发的 ADDownloadService 预绑定"
                                 )
                             }
                             return@before
@@ -559,6 +594,16 @@ internal class HostLazyProcessOptimizationFeatureInstaller(
                 it.returnType == Void.TYPE
         }.singleOrNull()
 
+        // 信息流广告卡曝光会调用公开接口方法 GAdDownload.init(Context, WhiteApk, IExtraInfo)，
+        // 在保留本地已安装校验与内存缓存的前提下，通过作用域标记阻止其被动拉起 ADDownloadService。
+        val passiveInit = KavaMemberLookup.declaredMethods(helperClass, makeAccessible = true) {
+            !it.isStatic &&
+                it.name == "init" &&
+                it.parameterCount == 3 &&
+                Context::class.java.isAssignableFrom(it.parameterTypes[0]) &&
+                it.returnType == Void.TYPE
+        }.singleOrNull()
+
         val logged = AtomicBoolean(false)
         var hookedAny = false
         for (method in listOfNotNull(updateMaxTask, autoResume)) {
@@ -579,6 +624,27 @@ internal class HostLazyProcessOptimizationFeatureInstaller(
                 }
             }.onFailure { throwable ->
                 environment.logError("host_lazy_ad_apk_${method.name}_err", "[BIL] 广告 APK 下载懒启动注册失败: $throwable")
+            }.isSuccess
+            if (ok) hookedAny = true
+        }
+        if (passiveInit != null) {
+            val ok = runCatching {
+                environment.registrar.exact(
+                    "$ID.ad_apk_download_passive_init",
+                    passiveInit.declaringClass,
+                    passiveInit.name,
+                    *passiveInit.parameterTypes
+                ) {
+                    before {
+                        passiveAdDownloadInitDepth.set((passiveAdDownloadInitDepth.get() ?: 0) + 1)
+                    }
+                    after {
+                        val next = (passiveAdDownloadInitDepth.get() ?: 1) - 1
+                        passiveAdDownloadInitDepth.set(if (next > 0) next else 0)
+                    }
+                }
+            }.onFailure { throwable ->
+                environment.logError("host_lazy_ad_apk_init_err", "[BIL] 广告 APK 被动 init 懒启动注册失败: $throwable")
             }.isSuccess
             if (ok) hookedAny = true
         }

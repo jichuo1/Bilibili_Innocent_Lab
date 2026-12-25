@@ -73,6 +73,25 @@ class HostLazyProcessPolicyTest {
                 inColdStartInit = true
             )
         )
+
+        assertTrue(
+            HostLazyProcessPolicy.shouldSkipPassiveAdDownloadService(
+                "com.bilibili.ad.core.apkdownload.ADDownloadService",
+                inPassiveAdInit = true
+            )
+        )
+        assertFalse(
+            HostLazyProcessPolicy.shouldSkipPassiveAdDownloadService(
+                "com.bilibili.ad.core.apkdownload.ADDownloadService",
+                inPassiveAdInit = false
+            )
+        )
+        assertFalse(
+            HostLazyProcessPolicy.shouldSkipPassiveAdDownloadService(
+                "kntr.base.downloader.KDownloadService",
+                inPassiveAdInit = true
+            )
+        )
     }
 
     @Test
