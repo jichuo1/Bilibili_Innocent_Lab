@@ -71,4 +71,89 @@ class HostRuntimeOptimizationPolicyTest {
         assertTrue(HostRuntimeOptimizationPolicy.shouldSkipFrescoSizeLimitSync(1_000L, 5_000L))
         assertFalse(HostRuntimeOptimizationPolicy.shouldSkipFrescoSizeLimitSync(1_000L, 11_000L))
     }
+
+    @Test
+    fun pageDiscoverThrottlingAndListTopCheckFollowScrollState() {
+        // Structural dirty, unprepared, or shallow FEED page are never throttled.
+        assertFalse(
+            HostRuntimeOptimizationPolicy.shouldThrottlePageDiscover(
+                wholePage = true,
+                structuralDirty = true,
+                prepared = true,
+                lastDiscoverUptimeMs = 1_000L,
+                lastScrollUptimeMs = 1_050L,
+                nowUptimeMs = 1_060L
+            )
+        )
+        assertFalse(
+            HostRuntimeOptimizationPolicy.shouldThrottlePageDiscover(
+                wholePage = true,
+                structuralDirty = false,
+                prepared = false,
+                lastDiscoverUptimeMs = 1_000L,
+                lastScrollUptimeMs = 1_050L,
+                nowUptimeMs = 1_060L
+            )
+        )
+        assertFalse(
+            HostRuntimeOptimizationPolicy.shouldThrottlePageDiscover(
+                wholePage = false,
+                structuralDirty = false,
+                prepared = true,
+                lastDiscoverUptimeMs = 1_000L,
+                lastScrollUptimeMs = 1_050L,
+                nowUptimeMs = 1_060L
+            )
+        )
+
+        // Active scroll throttles wholePage layout discover for 300ms.
+        assertTrue(
+            HostRuntimeOptimizationPolicy.shouldThrottlePageDiscover(
+                wholePage = true,
+                structuralDirty = false,
+                prepared = true,
+                lastDiscoverUptimeMs = 1_000L,
+                lastScrollUptimeMs = 1_200L,
+                nowUptimeMs = 1_299L
+            )
+        )
+        assertFalse(
+            HostRuntimeOptimizationPolicy.shouldThrottlePageDiscover(
+                wholePage = true,
+                structuralDirty = false,
+                prepared = true,
+                lastDiscoverUptimeMs = 1_000L,
+                lastScrollUptimeMs = 1_200L,
+                nowUptimeMs = 1_300L
+            )
+        )
+
+        // Non-scrolling idle burst throttles for 60ms.
+        assertTrue(
+            HostRuntimeOptimizationPolicy.shouldThrottlePageDiscover(
+                wholePage = true,
+                structuralDirty = false,
+                prepared = true,
+                lastDiscoverUptimeMs = 1_000L,
+                lastScrollUptimeMs = 0L,
+                nowUptimeMs = 1_050L
+            )
+        )
+        assertFalse(
+            HostRuntimeOptimizationPolicy.shouldThrottlePageDiscover(
+                wholePage = true,
+                structuralDirty = false,
+                prepared = true,
+                lastDiscoverUptimeMs = 1_000L,
+                lastScrollUptimeMs = 0L,
+                nowUptimeMs = 1_060L
+            )
+        )
+
+        // List top check skips during active downward scroll window, resumes on upward scroll or settle.
+        assertFalse(HostRuntimeOptimizationPolicy.shouldCheckListAtTop(0L, true, 0L, 1_000L))
+        assertTrue(HostRuntimeOptimizationPolicy.shouldCheckListAtTop(500L, true, 1_000L, 1_050L))
+        assertFalse(HostRuntimeOptimizationPolicy.shouldCheckListAtTop(500L, false, 1_000L, 1_199L))
+        assertTrue(HostRuntimeOptimizationPolicy.shouldCheckListAtTop(500L, false, 1_000L, 1_200L))
+    }
 }

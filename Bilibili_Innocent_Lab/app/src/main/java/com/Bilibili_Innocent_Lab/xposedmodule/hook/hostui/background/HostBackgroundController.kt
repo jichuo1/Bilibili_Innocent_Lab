@@ -9,6 +9,7 @@ import android.os.SystemClock
 import android.view.ViewGroup
 import android.view.View
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostRecyclerTypes
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostRuntimeOptimizationPolicy
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostUiExecutors
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
 import io.github.jichuo1.meguviz.android.runtime.platform.MainThreadDispatcher
@@ -21,6 +22,8 @@ internal class HostBackgroundController(private val config: HostBackgroundConfig
     private val uptimeMs: () -> Long = SystemClock::uptimeMillis) {
     private class Surface(val drawable: HostBackgroundDrawable, val position: HostBackgroundListPosition) {
         var contentOffset = 0L
+        var mayBeAtTop = true
+        var lastScrollDownAtMs = 0L
     }
     private val surfaces = WeakHashMap<ViewGroup, Surface>()
     private val loadingFooter = HostBackgroundLoadingFooter()
@@ -43,6 +46,12 @@ internal class HostBackgroundController(private val config: HostBackgroundConfig
         val state = surfaces[list] ?: return
         // 列表可能在中途恢复或替换；原点尚未确认时也必须响应向上滚动，不能锁死在零。
         state.contentOffset += dy
+        if (dy > 0) {
+            state.mayBeAtTop = false
+            state.lastScrollDownAtMs = safeUptimeMs()
+        } else {
+            state.mayBeAtTop = true
+        }
         state.drawable.scrollOffset = state.contentOffset / 2
     }
 
@@ -86,8 +95,17 @@ internal class HostBackgroundController(private val config: HostBackgroundConfig
         }
         val surface = state.drawable
         // 稳定布局中首条内容确实回到顶部才归零，不能依赖滚动条的临时边界报告。
-        if (config.preset != HostBackgroundPreset.CUSTOM && state.contentOffset != 0L && state.position.isAtTop(list)) {
+        if (config.preset != HostBackgroundPreset.CUSTOM &&
+            HostRuntimeOptimizationPolicy.shouldCheckListAtTop(
+                offset = state.contentOffset,
+                mayBeAtTop = state.mayBeAtTop,
+                lastScrollDownUptimeMs = state.lastScrollDownAtMs,
+                nowUptimeMs = safeUptimeMs()
+            ) &&
+            state.position.isAtTop(list)
+        ) {
             state.contentOffset = 0L
+            state.mayBeAtTop = true
             surface.scrollOffset = 0L
         }
         if (surface.night != night) { surface.night = night; surface.invalidateSelf() }
@@ -158,6 +176,12 @@ internal class HostBackgroundController(private val config: HostBackgroundConfig
         if (shouldNotify) {
             onError(IllegalStateException("Custom host background unavailable; using aurora"))
         }
+    }
+
+    private fun safeUptimeMs(): Long = try {
+        uptimeMs()
+    } catch (_: Throwable) {
+        0L
     }
 
     private val recyclerLock = Any()
