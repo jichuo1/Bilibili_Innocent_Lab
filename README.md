@@ -823,7 +823,7 @@ cd Bilibili_Innocent_Lab
 
 ## 许可证与致谢
 
-**许可证**　除另有说明的第三方内容外，本项目当前主分支（含已获 `LiJiaHua1024` 同意重许可之贡献，保留其原始版权署名）采用 [GNU Affero General Public License v3.0 or later](LICENSE) 许可；已发布历史版本仍适用 GPL-3.0-only。
+**许可证**　除另有说明的第三方内容外，本项目当前主分支采用 [GNU Affero General Public License v3.0 or later](LICENSE) 许可；已发布历史版本仍适用 GPL-3.0-only。
 
 SPDX-License-Identifier: AGPL-3.0-or-later
 

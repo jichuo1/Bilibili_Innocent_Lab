@@ -1,6 +1,6 @@
 # Third-party notices
 
-> **Note (2026-12-24):** This repository's current main branch is licensed under the GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`, including contributions relicensed with consent from `LiJiaHua1024`). Third-party upstream notices and historical pinned artifact licenses below remain unchanged for their respective versions.
+> **Note:** This repository's current main branch is licensed under the GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`). Third-party upstream notices and historical pinned artifact licenses below remain unchanged for their respective versions.
 
 ## Shizuku API
 

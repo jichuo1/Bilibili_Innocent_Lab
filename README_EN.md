@@ -689,7 +689,7 @@ cd Bilibili_Innocent_Lab
 
 ## License and credits
 
-**License**　Except for third-party content stated otherwise, the current main branch of this project (including contributions relicensed with consent from `LiJiaHua1024`, whose copyright attribution is retained) is licensed under the [GNU Affero General Public License v3.0 or later](LICENSE); previously published releases remain under GPL-3.0-only.
+**License**　Except for third-party content stated otherwise, the current main branch of this project is licensed under the [GNU Affero General Public License v3.0 or later](LICENSE); previously published releases remain under GPL-3.0-only.
 
 SPDX-License-Identifier: AGPL-3.0-or-later
 
