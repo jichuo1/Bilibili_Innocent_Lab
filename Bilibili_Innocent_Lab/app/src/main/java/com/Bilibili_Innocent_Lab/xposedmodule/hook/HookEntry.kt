@@ -17,6 +17,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.AdaptValueSlot
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.CloudKeyFreezeFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HostIdleRenderOptimizationFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HostLazyProcessOptimizationFeatureInstaller
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HostRuntimeOptimizationFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HostWindowBlurFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HostPredictiveBackFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.SystemEnvironmentFeatureInstaller
@@ -2618,6 +2619,7 @@ class HookEntry : XposedModule() {
                     HostWindowBlurFeatureInstaller(prefs.getBoolean(FeaturePreferences.HOST_WINDOW_BLUR, false)),
                     HostIdleRenderOptimizationFeatureInstaller(HostUiPowerPolicy.current.enabled),
                     HostLazyProcessOptimizationFeatureInstaller(HostUiPowerPolicy.current.enabled),
+                    HostRuntimeOptimizationFeatureInstaller(HostUiPowerPolicy.current.enabled),
                     HostPredictiveBackFeatureInstaller(
                         enabled = prefs.getBoolean(
                             FeaturePreferences.HOST_PREDICTIVE_BACK_ENABLED,
