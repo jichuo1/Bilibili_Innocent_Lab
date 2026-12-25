@@ -377,6 +377,13 @@ internal object PlayerCatalogSpecs {
             R.string.player_super_resolution,
             introducedCatalogVersion = 101
         ),
+        boolSpec(
+            "player.super_resolution.enhance_1080p",
+            FeaturePreferences.PLAYER_SUPER_RESOLUTION_ENHANCE_1080P,
+            R.string.player_super_resolution_enhance_1080p,
+            default = VisualSrConfig.DEFAULT_ENHANCE_1080P,
+            introducedCatalogVersion = 101
+        ),
         textSpec(
             "player.super_resolution.mode",
             FeaturePreferences.PLAYER_SUPER_RESOLUTION_MODE,

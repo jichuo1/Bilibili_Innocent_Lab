@@ -153,7 +153,11 @@ internal class VisualSrOnlyBridge private constructor(
         val st = backingSurfaceTexture ?: return
         val bounds = displayBounds ?: return
         val target = VisualSrPolicy.surfaceTextureTargetExtent(
-            sourceWidth, sourceHeight, bounds.first, bounds.second
+            srcWidth = sourceWidth,
+            srcHeight = sourceHeight,
+            displayWidth = bounds.first,
+            displayHeight = bounds.second,
+            enhance1080p = srConfig.enhance1080p
         )
         val targetW = target?.first ?: sourceWidth
         val targetH = target?.second ?: sourceHeight

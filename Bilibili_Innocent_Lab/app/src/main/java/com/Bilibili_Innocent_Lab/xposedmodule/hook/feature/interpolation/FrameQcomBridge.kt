@@ -11,6 +11,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.view.Surface
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrConfig
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrExecutionPlan
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrGlPipeline
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrPolicy
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ModuleNativeLoader
@@ -128,7 +129,8 @@ internal class FrameQcomBridge private constructor(
                     probedWindowExtent = probedExtent,
                     srEnabled = srConfig.enabled,
                     hasBackingSurfaceTexture = backingSurfaceTexture != null,
-                    displayBounds = displayBounds
+                    displayBounds = displayBounds,
+                    enhance1080p = srConfig.enhance1080p
                 )
                 preparedWidth = resolvedW
                 preparedHeight = resolvedH
@@ -489,7 +491,11 @@ internal class FrameQcomBridge private constructor(
         val st = backingSurfaceTexture ?: return
         val bounds = displayBounds ?: return
         val target = VisualSrPolicy.surfaceTextureTargetExtent(
-            sourceWidth, sourceHeight, bounds.first, bounds.second
+            srcWidth = sourceWidth,
+            srcHeight = sourceHeight,
+            displayWidth = bounds.first,
+            displayHeight = bounds.second,
+            enhance1080p = srConfig.enhance1080p
         ) ?: return
         try {
             st.setDefaultBufferSize(target.first, target.second)
@@ -509,7 +515,8 @@ internal class FrameQcomBridge private constructor(
     }
 
     private fun canChainSr(outWidth: Int, outHeight: Int): Boolean {
-        if (!VisualSrPolicy.shouldUpscale(sourceWidth, sourceHeight, outWidth, outHeight)) return false
+        val plan = VisualSrPolicy.resolvePlan(sourceWidth, sourceHeight, outWidth, outHeight, srConfig)
+        if (plan == VisualSrExecutionPlan.PASSTHROUGH) return false
         // QCOM GlesMotionWarp binds FBO 0 internally; backbuffer must cover sourceWidth x sourceHeight
         // so glCopyTexSubImage2D can capture the full interpolated frame before SR overwrites FBO 0.
         if (mode == FrameStatus.Backend.QCOM && (outWidth < sourceWidth || outHeight < sourceHeight)) return false
@@ -874,11 +881,16 @@ internal class FrameQcomBridge private constructor(
             probedWindowExtent: Pair<Int, Int>?,
             srEnabled: Boolean,
             hasBackingSurfaceTexture: Boolean,
-            displayBounds: Pair<Int, Int>?
+            displayBounds: Pair<Int, Int>?,
+            enhance1080p: Boolean = VisualSrConfig.DEFAULT_ENHANCE_1080P
         ): Pair<Int, Int> {
             if (srEnabled && hasBackingSurfaceTexture && displayBounds != null) {
                 VisualSrPolicy.surfaceTextureTargetExtent(
-                    sourceWidth, sourceHeight, displayBounds.first, displayBounds.second
+                    srcWidth = sourceWidth,
+                    srcHeight = sourceHeight,
+                    displayWidth = displayBounds.first,
+                    displayHeight = displayBounds.second,
+                    enhance1080p = enhance1080p
                 )?.let { return it }
             }
             return probedWindowExtent ?: (sourceWidth to sourceHeight)

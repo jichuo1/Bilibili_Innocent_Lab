@@ -813,6 +813,10 @@ class HookEntry : XposedModule() {
                         sharpness = prefs.getInt(
                             FeaturePreferences.PLAYER_SUPER_RESOLUTION_SHARPNESS,
                             com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrConfig.DEFAULT_SHARPNESS
+                        ),
+                        enhance1080p = prefs.getBoolean(
+                            FeaturePreferences.PLAYER_SUPER_RESOLUTION_ENHANCE_1080P,
+                            com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrConfig.DEFAULT_ENHANCE_1080P
                         )
                     )
                 )

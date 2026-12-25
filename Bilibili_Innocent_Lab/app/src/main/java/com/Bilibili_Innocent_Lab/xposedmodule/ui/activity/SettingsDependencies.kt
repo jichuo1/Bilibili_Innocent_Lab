@@ -38,6 +38,7 @@ internal object SettingsDependencies {
                 requiredWith = listOf(FeaturePreferences.PLAYER_FRAME_INTERPOLATION_FORCE_MODE)))
         children(
             FeaturePreferences.PLAYER_SUPER_RESOLUTION,
+            "player.super_resolution.enhance_1080p",
             "player.super_resolution.mode",
             "player.super_resolution.anti_flicker",
             "player.super_resolution.sharpness"

@@ -161,6 +161,7 @@ internal object SettingsUiCatalog {
         add(FeaturePreferences.SPONSORBLOCK_STORY, R.string.sponsorblock_story_enabled, 2, "ENHANCEMENT_ADVANCED", true)
         add(FeaturePreferences.SPONSORBLOCK_SEEKBAR_HIGHLIGHT, R.string.sponsorblock_seekbar_highlight, 2, "ENHANCEMENT_ADVANCED", true)
         add(FeaturePreferences.PLAYER_SUPER_RESOLUTION, R.string.player_super_resolution, 2, "ENHANCEMENT_ADVANCED", true)
+        add(FeaturePreferences.PLAYER_SUPER_RESOLUTION_ENHANCE_1080P, R.string.player_super_resolution_enhance_1080p, 2, "ENHANCEMENT_ADVANCED", true)
         if (FrameInterpolationEntryGate.entryOpen()) add(FeaturePreferences.PLAYER_FRAME_INTERPOLATION, R.string.player_frame_interpolation, 2, "ENHANCEMENT_ADVANCED", true)
         if (FrameInterpolationEntryGate.entryOpen()) add(FeaturePreferences.PLAYER_FRAME_INTERPOLATION_DISABLE_THERMAL_CONTROL, R.string.player_frame_disable_thermal_control, 2, "ENHANCEMENT_ADVANCED", true)
         if (FrameInterpolationEntryGate.entryOpen()) add(FeaturePreferences.PLAYER_FRAME_INTERPOLATION_STATUS_TOAST, R.string.player_frame_status_toast, 2, "ENHANCEMENT_ADVANCED", true)

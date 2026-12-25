@@ -260,6 +260,8 @@ internal object FeaturePreferences {
     const val PLAYER_FRAME_INTERPOLATION_MODE = "player_frame_interpolation_mode"
     /** 主播放器画质超分（本体内置纯 GLES 3.0 Shader，零原生 `.so` 依赖）。 */
     const val PLAYER_SUPER_RESOLUTION = "player_super_resolution"
+    /** 1080P 画质增强（默认开启：1080p 流按模式启用动漫 Restore CNN S 或实拍 RCAS；含 1.5K/2K 屏幕适配）。 */
+    const val PLAYER_SUPER_RESOLUTION_ENHANCE_1080P = "player_super_resolution_enhance_1080p"
     /** 画质超分模式（"anime" = Anime4K 去噪超分，"live" = AMD FSR 1.0）。 */
     const val PLAYER_SUPER_RESOLUTION_MODE = "player_super_resolution_mode"
     /** 画质超分时域抗闪档位（"off" / "standard" / "strong"）。 */

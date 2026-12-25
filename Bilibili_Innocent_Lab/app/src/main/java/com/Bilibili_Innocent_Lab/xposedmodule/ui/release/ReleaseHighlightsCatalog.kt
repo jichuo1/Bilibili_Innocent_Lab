@@ -499,6 +499,7 @@ internal object ReleaseHighlightsCatalog {
             HighlightDestination(
                 "player.super_resolution.enabled",
                 alsoCovers = setOf(
+                    "player.super_resolution.enhance_1080p",
                     "player.super_resolution.mode",
                     "player.super_resolution.anti_flicker",
                     "player.super_resolution.sharpness"

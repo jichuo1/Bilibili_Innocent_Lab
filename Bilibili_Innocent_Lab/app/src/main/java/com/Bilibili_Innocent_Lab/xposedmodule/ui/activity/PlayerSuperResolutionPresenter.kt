@@ -53,6 +53,35 @@ internal fun MainActivity.playerSuperResolutionSettingsRows(
             setOnCheckedChangeListener { button, checked -> applyModeledToggle(enabledKey, checked, button) }
         }
 
+        val enhance1080pKey = FeaturePreferences.PLAYER_SUPER_RESOLUTION_ENHANCE_1080P
+        materialSwitch(
+            key = "PlayerSuperResolutionPresenter:enhance1080p",
+            lparams = params(widthMatchParent = true) {
+                topMargin = 8.dp
+                bottomMargin = 2.dp
+            }
+        ) {
+            bindFavoriteSwitch(this, enhance1080pKey)
+            bindSettingDestination(this, enhance1080pKey)
+            text = stringResource(R.string.player_super_resolution_enhance_1080p)
+            isAllCaps = false
+            textColor = colorResource(R.color.colorTextGray)
+            textSize = 15f
+            isChecked = uiSettings.bool(enhance1080pKey)
+            setOnCheckedChangeListener { button, checked -> applyModeledToggle(enhance1080pKey, checked, button) }
+        }
+        textView(
+            key = "PlayerSuperResolutionPresenter:enhance1080pSummary",
+            lparams = params(widthMatchParent = true)
+        ) {
+            bindSettingDependency(this, "player.super_resolution.enhance_1080p")
+            alpha = 0.6f
+            setLineSpacing(6f, 1f)
+            text = stringResource(R.string.player_super_resolution_enhance_1080p_summary)
+            textColor = colorResource(R.color.colorTextDark)
+            textSize = 12f
+        }
+
         val modeKey = FeaturePreferences.PLAYER_SUPER_RESOLUTION_MODE
         var currentMode = VisualSrMode.fromWire(uiSettings.string(modeKey))
         var modeSummary: NativeTextView? = null

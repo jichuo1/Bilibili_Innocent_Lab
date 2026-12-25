@@ -42,6 +42,8 @@ internal class VisualSrGlPipeline(
     private var progFsrRcas = 0
     private var progT1Fast = 0
     private val progAnime4k = IntArray(5)
+    private val progAnime4kRestore = IntArray(5)
+    private var animeRestoreReady = false
 
     // Uniform locations (cached once after link)
     private var uOesSampler = -1
@@ -66,12 +68,19 @@ internal class VisualSrGlPipeline(
     private val uA4kConv = IntArray(5) { -1 }
     private val uA4kConvSize = IntArray(5) { -1 }
     private val uA4kConvPt = IntArray(5) { -1 }
+    private val uRestoreSrc = IntArray(5) { -1 }
+    private val uRestoreSrcPt = IntArray(5) { -1 }
+    private val uRestoreConv = IntArray(5) { -1 }
+    private val uRestoreConvPt = IntArray(5) { -1 }
+    private val uRestoreStats = IntArray(5) { -1 }
 
     // Ping-pong source LR targets (current & previous frame for T1-Fast motion gating)
     private var lrTargets = arrayOfNulls<RenderTarget>(2)
     private var lrIndex = 0
     // Ping-pong RGBA16F targets for Anime4K conv layers (only 2 allocated!)
     private var convTargets = arrayOfNulls<RenderTarget>(2)
+    // Intermediate native-res RGBA8 target when chaining Anime4K Restore+Clamp into FSR1 EASU (1080p->1.5K/2K)
+    private var restoreMidTarget: RenderTarget? = null
     // Intermediate HR target (between EASU->RCAS or SR->T1-Fast)
     private var srStageTarget: RenderTarget? = null
     // Ping-pong stabilized HR history targets for T1-Fast
@@ -129,6 +138,13 @@ internal class VisualSrGlPipeline(
             VisualSrMode.LIVE
         }
 
+        if (effectiveMode == VisualSrMode.ANIME && config.enhance1080p) {
+            animeRestoreReady = compileAnime4kRestore() && compileFsrEasu()
+            if (!animeRestoreReady) {
+                log("sr.restore.disabled", "compile_failed")
+            }
+        }
+
         if (effectiveMode == VisualSrMode.LIVE && !compileFsr1()) {
             log("sr.init.failed", "fsr1")
             release()
@@ -152,7 +168,7 @@ internal class VisualSrGlPipeline(
         }
 
         healthy = true
-        log("sr.ready", "mode=${effectiveMode.wireValue} antiFlicker=${config.antiFlicker.wireValue} rcas=${config.rcasEnabled} oes3=$supportsOesEssl3")
+        log("sr.ready", "mode=${effectiveMode.wireValue} enhance1080p=${config.enhance1080p} restore=$animeRestoreReady antiFlicker=${config.antiFlicker.wireValue} rcas=${config.rcasEnabled} oes3=$supportsOesEssl3")
         return true
     }
 
@@ -251,6 +267,7 @@ internal class VisualSrGlPipeline(
         resetHistory()
         for (i in lrTargets.indices) { deleteTarget(lrTargets[i]); lrTargets[i] = null }
         for (i in convTargets.indices) { deleteTarget(convTargets[i]); convTargets[i] = null }
+        deleteTarget(restoreMidTarget); restoreMidTarget = null
         deleteTarget(srStageTarget); srStageTarget = null
         for (i in histTargets.indices) { deleteTarget(histTargets[i]); histTargets[i] = null }
         deleteProgram(progOesTo2d); progOesTo2d = 0
@@ -259,6 +276,8 @@ internal class VisualSrGlPipeline(
         deleteProgram(progFsrRcas); progFsrRcas = 0
         deleteProgram(progT1Fast); progT1Fast = 0
         for (i in progAnime4k.indices) { deleteProgram(progAnime4k[i]); progAnime4k[i] = 0 }
+        for (i in progAnime4kRestore.indices) { deleteProgram(progAnime4kRestore[i]); progAnime4kRestore[i] = 0 }
+        animeRestoreReady = false
         if (vao != 0) {
             runCatching { GLES30.glDeleteVertexArrays(1, intArrayOf(vao), 0) }
             vao = 0
@@ -273,7 +292,24 @@ internal class VisualSrGlPipeline(
         outWidth: Int,
         outHeight: Int
     ): Boolean {
-        if (!VisualSrPolicy.shouldUpscale(srcWidth, srcHeight, outWidth, outHeight)) {
+        val rawPlan = VisualSrPolicy.resolvePlan(
+            srcWidth = srcWidth,
+            srcHeight = srcHeight,
+            outWidth = outWidth,
+            outHeight = outHeight,
+            config = config,
+            effectiveMode = effectiveMode
+        )
+        val plan = when (rawPlan) {
+            VisualSrExecutionPlan.ENHANCE_ANIME_1X ->
+                if (animeRestoreReady) rawPlan else VisualSrExecutionPlan.PASSTHROUGH
+            VisualSrExecutionPlan.ENHANCE_ANIME_EASU ->
+                if (animeRestoreReady) rawPlan else VisualSrExecutionPlan.UPSCALE_ANIME_UD
+            VisualSrExecutionPlan.ENHANCE_LIVE_RCAS_1X ->
+                if (progFsrRcas != 0 && config.rcasEnabled) rawPlan else VisualSrExecutionPlan.PASSTHROUGH
+            else -> rawPlan
+        }
+        if (plan == VisualSrExecutionPlan.PASSTHROUGH) {
             resetHistory()
             drawBlit(lrCurr.tex, 0, outWidth, outHeight)
             return true
@@ -296,14 +332,14 @@ internal class VisualSrGlPipeline(
 
         if (!useTemporal) {
             // Render final SR pass directly to screen FBO 0 (zero extra copy!)
-            if (!runSpatialSr(lrCurr, targetFbo = 0, outWidth = outWidth, outHeight = outHeight)) return false
+            if (!runSpatialPlan(plan, lrCurr, targetFbo = 0, outWidth = outWidth, outHeight = outHeight)) return false
             resetHistory()
             return true
         }
 
         // Temporal path: render spatial SR into srStageTarget, stabilize into histNext, blit to FBO 0
         val srOut = ensureStageTarget(outWidth, outHeight) ?: return false
-        if (!runSpatialSr(lrCurr, targetFbo = srOut.fbo, outWidth = outWidth, outHeight = outHeight)) return false
+        if (!runSpatialPlan(plan, lrCurr, targetFbo = srOut.fbo, outWidth = outWidth, outHeight = outHeight)) return false
 
         val histNextIdx = histIndex
         val histPrevIdx = 1 - histIndex
@@ -348,10 +384,23 @@ internal class VisualSrGlPipeline(
         return true
     }
 
-    private fun runSpatialSr(lrCurr: RenderTarget, targetFbo: Int, outWidth: Int, outHeight: Int): Boolean {
-        return when (effectiveMode) {
-            VisualSrMode.ANIME -> runAnime4kUdS(lrCurr, targetFbo, outWidth, outHeight)
-            VisualSrMode.LIVE -> runFsr1(lrCurr, targetFbo, outWidth, outHeight)
+    private fun runSpatialPlan(
+        plan: VisualSrExecutionPlan,
+        lrCurr: RenderTarget,
+        targetFbo: Int,
+        outWidth: Int,
+        outHeight: Int
+    ): Boolean {
+        return when (plan) {
+            VisualSrExecutionPlan.PASSTHROUGH -> {
+                drawBlit(lrCurr.tex, targetFbo, outWidth, outHeight)
+                true
+            }
+            VisualSrExecutionPlan.UPSCALE_ANIME_UD -> runAnime4kUdS(lrCurr, targetFbo, outWidth, outHeight)
+            VisualSrExecutionPlan.ENHANCE_ANIME_1X -> runAnime4kRestoreS(lrCurr, targetFbo, outWidth, outHeight, upscaleWithEasu = false)
+            VisualSrExecutionPlan.ENHANCE_ANIME_EASU -> runAnime4kRestoreS(lrCurr, targetFbo, outWidth, outHeight, upscaleWithEasu = true)
+            VisualSrExecutionPlan.UPSCALE_LIVE_FSR1 -> runFsr1(lrCurr, targetFbo, outWidth, outHeight)
+            VisualSrExecutionPlan.ENHANCE_LIVE_RCAS_1X -> runFsr1RcasOnly(lrCurr, targetFbo, outWidth, outHeight)
         }
     }
 
@@ -392,14 +441,116 @@ internal class VisualSrGlPipeline(
         GLES30.glUniform2f(uA4kConvPt[3], ptX, ptY)
         GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
 
-        // Pass 4: Depth-to-Space + residual add directly at target display resolution
+        // Pass 4: Cross-texel 4-tap 2x subpixel bilinear Depth-to-Space + residual add at target resolution
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, targetFbo)
         GLES30.glViewport(0, 0, outWidth, outHeight)
         GLES30.glUseProgram(progAnime4k[4])
         bind2d(0, lrCurr.tex, uA4kSrc[4])
         bind2d(1, c1.tex, uA4kConv[4])
         GLES30.glUniform2f(uA4kConvSize[4], sw.toFloat(), sh.toFloat())
-        GLES30.glUniform2f(uA4kConvPt[4], ptX, ptY)
+        if (uA4kConvPt[4] >= 0) GLES30.glUniform2f(uA4kConvPt[4], ptX, ptY)
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
+        return true
+    }
+
+    /**
+     * Runs Anime4K Restore CNN (S) + fused 5x5 Clamp_Highlights (candidate A) at native resolution,
+     * optionally followed by AMD FSR 1.0 EASU when scaling 1080p -> 1.5K / 2K.
+     * Reuses the 2 existing RGBA16F conv targets with zero extra half-float allocations.
+     */
+    private fun runAnime4kRestoreS(
+        lrCurr: RenderTarget,
+        targetFbo: Int,
+        outWidth: Int,
+        outHeight: Int,
+        upscaleWithEasu: Boolean
+    ): Boolean {
+        val sw = lrCurr.width
+        val sh = lrCurr.height
+        val c0 = ensureConvTarget(0, sw, sh) ?: return false
+        val c1 = ensureConvTarget(1, sw, sh) ?: return false
+        val ptX = 1f / sw.toFloat()
+        val ptY = 1f / sh.toFloat()
+
+        // Pass 0: lrCurr -> c0
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, c0.fbo)
+        GLES30.glViewport(0, 0, sw, sh)
+        GLES30.glUseProgram(progAnime4kRestore[0])
+        bind2d(0, lrCurr.tex, uRestoreSrc[0])
+        GLES30.glUniform2f(uRestoreSrcPt[0], ptX, ptY)
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
+
+        // Pass 1: c0 -> c1
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, c1.fbo)
+        GLES30.glUseProgram(progAnime4kRestore[1])
+        bind2d(0, c0.tex, uRestoreConv[1])
+        GLES30.glUniform2f(uRestoreConvPt[1], ptX, ptY)
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
+
+        // Pass 2: c1 -> c0
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, c0.fbo)
+        GLES30.glUseProgram(progAnime4kRestore[2])
+        bind2d(0, c1.tex, uRestoreConv[2])
+        GLES30.glUniform2f(uRestoreConvPt[2], ptX, ptY)
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
+
+        // Pass 3: Horizontal 5-tap max luma of lrCurr -> c1 (c1 is free after Pass 2)
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, c1.fbo)
+        GLES30.glUseProgram(progAnime4kRestore[3])
+        bind2d(0, lrCurr.tex, uRestoreSrc[3])
+        GLES30.glUniform2f(uRestoreSrcPt[3], ptX, ptY)
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
+
+        // Pass 4: Restore Conv3 + residual + vertical 5-tap Clamp_Highlights
+        val restoreDestFbo: Int
+        val restoreDestW: Int
+        val restoreDestH: Int
+        val restoreMid: RenderTarget?
+        if (upscaleWithEasu) {
+            restoreMid = ensureRestoreMidTarget(sw, sh) ?: return false
+            restoreDestFbo = restoreMid.fbo
+            restoreDestW = sw
+            restoreDestH = sh
+        } else {
+            restoreMid = null
+            restoreDestFbo = targetFbo
+            restoreDestW = outWidth
+            restoreDestH = outHeight
+        }
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, restoreDestFbo)
+        GLES30.glViewport(0, 0, restoreDestW, restoreDestH)
+        GLES30.glUseProgram(progAnime4kRestore[4])
+        bind2d(0, lrCurr.tex, uRestoreSrc[4])
+        bind2d(1, c0.tex, uRestoreConv[4])
+        bind2d(2, c1.tex, uRestoreStats[4])
+        GLES30.glUniform2f(uRestoreConvPt[4], ptX, ptY)
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
+
+        if (restoreMid != null) {
+            // Pass 5: Directional EASU upscale from restored 1080p -> 1.5K/2K target
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, targetFbo)
+            GLES30.glViewport(0, 0, outWidth, outHeight)
+            GLES30.glUseProgram(progFsrEasu)
+            bind2d(0, restoreMid.tex, uEasuSrc)
+            GLES30.glUniform2f(uEasuSrcSize, sw.toFloat(), sh.toFloat())
+            GLES30.glUniform2f(uEasuSrcPt, ptX, ptY)
+            GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
+        }
+        return true
+    }
+
+    /** Single-pass AMD FSR 1.0 RCAS for 1x live-action 1080p enhancement (skips EASU). */
+    private fun runFsr1RcasOnly(lrCurr: RenderTarget, targetFbo: Int, outWidth: Int, outHeight: Int): Boolean {
+        if (progFsrRcas == 0 || !config.rcasEnabled) {
+            drawBlit(lrCurr.tex, targetFbo, outWidth, outHeight)
+            return true
+        }
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, targetFbo)
+        GLES30.glViewport(0, 0, outWidth, outHeight)
+        GLES30.glUseProgram(progFsrRcas)
+        bind2d(0, lrCurr.tex, uRcasEasu)
+        GLES30.glUniform2f(uRcasEasuPt, 1f / lrCurr.width.toFloat(), 1f / lrCurr.height.toFloat())
+        GLES30.glUniform1f(uRcasSharpness, config.rcasLobeScale())
         GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
         return true
     }
@@ -473,11 +624,41 @@ internal class VisualSrGlPipeline(
         return true
     }
 
-    private fun compileFsr1(): Boolean {
+    private fun compileAnime4kRestore(): Boolean {
+        val sources = arrayOf(
+            VisualSrAnime4kShaders.RESTORE_PASS_0_CONV0,
+            VisualSrAnime4kShaders.RESTORE_PASS_1_CONV1,
+            VisualSrAnime4kShaders.RESTORE_PASS_2_CONV2,
+            VisualSrAnime4kShaders.CLAMP_HIGHLIGHTS_H,
+            VisualSrAnime4kShaders.RESTORE_PASS_3_CONV3_CLAMP
+        )
+        for (i in sources.indices) {
+            val prog = FrameGl.program(VisualSrShaders.FULLSCREEN_VERT, sources[i]) ?: run {
+                for (j in 0 until i) { deleteProgram(progAnime4kRestore[j]); progAnime4kRestore[j] = 0 }
+                log("sr.restore.compile_failed", "pass=$i")
+                return false
+            }
+            progAnime4kRestore[i] = prog
+            uRestoreSrc[i] = GLES30.glGetUniformLocation(prog, "u_src")
+            uRestoreSrcPt[i] = GLES30.glGetUniformLocation(prog, "u_src_pt")
+            uRestoreConv[i] = GLES30.glGetUniformLocation(prog, "u_conv")
+            uRestoreConvPt[i] = GLES30.glGetUniformLocation(prog, "u_conv_pt")
+            uRestoreStats[i] = GLES30.glGetUniformLocation(prog, "u_stats")
+        }
+        return true
+    }
+
+    private fun compileFsrEasu(): Boolean {
+        if (progFsrEasu != 0) return true
         progFsrEasu = FrameGl.program(VisualSrShaders.FULLSCREEN_VERT, VisualSrShaders.FSR1_EASU_FRAG) ?: return false
         uEasuSrc = GLES30.glGetUniformLocation(progFsrEasu, "u_src")
         uEasuSrcSize = GLES30.glGetUniformLocation(progFsrEasu, "u_src_size")
         uEasuSrcPt = GLES30.glGetUniformLocation(progFsrEasu, "u_src_pt")
+        return true
+    }
+
+    private fun compileFsr1(): Boolean {
+        if (!compileFsrEasu()) return false
         if (config.rcasEnabled) {
             progFsrRcas = FrameGl.program(VisualSrShaders.FULLSCREEN_VERT, VisualSrShaders.FSR1_RCAS_FRAG) ?: 0
             if (progFsrRcas != 0) {
@@ -508,6 +689,13 @@ internal class VisualSrGlPipeline(
         if (existing != null && existing.width == w && existing.height == h && !existing.halfFloat) return existing
         deleteTarget(existing)
         return createTarget(w, h, halfFloat = false).also { convTargets[0] = it }
+    }
+
+    private fun ensureRestoreMidTarget(w: Int, h: Int): RenderTarget? {
+        val existing = restoreMidTarget
+        if (existing != null && existing.width == w && existing.height == h) return existing
+        deleteTarget(existing)
+        return createTarget(w, h, halfFloat = false).also { restoreMidTarget = it }
     }
 
     private fun ensureStageTarget(w: Int, h: Int): RenderTarget? {

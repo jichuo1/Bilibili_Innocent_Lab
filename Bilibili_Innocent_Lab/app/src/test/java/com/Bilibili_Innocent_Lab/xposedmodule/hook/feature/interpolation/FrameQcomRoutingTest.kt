@@ -363,7 +363,8 @@ class FrameQcomRoutingTest {
                 displayBounds = 1080 to 2340
             )
         )
-        // Native 1080p or SR disabled keeps probed window extent untouched.
+        // Native 1080p on 1080p display keeps 1920x1080 regardless of enhance1080p;
+        // 1080p on 1.5K display (1220x2712) expands to 2168x1220 when enhance1080p is ON and stays 1920x1080 when OFF.
         assertEquals(
             1920 to 1080,
             FrameQcomBridge.resolvePreparedExtent(
@@ -372,7 +373,45 @@ class FrameQcomRoutingTest {
                 probedWindowExtent = 1920 to 1080,
                 srEnabled = true,
                 hasBackingSurfaceTexture = true,
-                displayBounds = 1080 to 2340
+                displayBounds = 1080 to 2340,
+                enhance1080p = true
+            )
+        )
+        assertEquals(
+            2168 to 1220,
+            FrameQcomBridge.resolvePreparedExtent(
+                sourceWidth = 1920,
+                sourceHeight = 1080,
+                probedWindowExtent = 1920 to 1080,
+                srEnabled = true,
+                hasBackingSurfaceTexture = true,
+                displayBounds = 1220 to 2712,
+                enhance1080p = true
+            )
+        )
+        assertEquals(
+            1920 to 1080,
+            FrameQcomBridge.resolvePreparedExtent(
+                sourceWidth = 1920,
+                sourceHeight = 1080,
+                probedWindowExtent = 1920 to 1080,
+                srEnabled = true,
+                hasBackingSurfaceTexture = true,
+                displayBounds = 1220 to 2712,
+                enhance1080p = false
+            )
+        )
+        // 4K stays native passthrough even with SR & enhance1080p enabled.
+        assertEquals(
+            3840 to 2160,
+            FrameQcomBridge.resolvePreparedExtent(
+                sourceWidth = 3840,
+                sourceHeight = 2160,
+                probedWindowExtent = 3840 to 2160,
+                srEnabled = true,
+                hasBackingSurfaceTexture = true,
+                displayBounds = 1440 to 3200,
+                enhance1080p = true
             )
         )
         assertEquals(

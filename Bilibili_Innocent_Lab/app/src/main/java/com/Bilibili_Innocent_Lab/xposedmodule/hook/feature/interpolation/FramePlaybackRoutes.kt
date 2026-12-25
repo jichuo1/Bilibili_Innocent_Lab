@@ -158,7 +158,7 @@ internal class FramePlaybackRoutes(
         )
 
         val backingSt = resolveSurfaceTexture(display)
-        val displayBounds = if (backingSt != null) displayBoundsProvider() else null
+        val displayBounds = displayBoundsProvider()
 
         fun attachSrOnly(): Result {
             if (!srConfig.enabled || !isCurrent()) return Result.Original
@@ -166,12 +166,14 @@ internal class FramePlaybackRoutes(
                 host.log("sr.only.skip", "ineligible_stream")
                 return Result.Original
             }
-            if (backingSt != null && displayBounds != null) {
-                val target = VisualSrPolicy.surfaceTextureTargetExtent(width, height, displayBounds.first, displayBounds.second)
-                if (target == null) {
-                    host.log("sr.only.skip", "native_extent ${width}x${height} disp=${displayBounds.first}x${displayBounds.second}")
-                    return Result.Original
-                }
+            if (displayBounds != null &&
+                !VisualSrPolicy.canActivateOnDisplay(width, height, displayBounds.first, displayBounds.second, srConfig)
+            ) {
+                host.log(
+                    "sr.only.skip",
+                    "native_extent ${width}x${height} disp=${displayBounds.first}x${displayBounds.second} enhance1080p=${srConfig.enhance1080p} st=${backingSt != null}"
+                )
+                return Result.Original
             }
             val srBridge = VisualSrOnlyBridge.create(
                 codec = codec,

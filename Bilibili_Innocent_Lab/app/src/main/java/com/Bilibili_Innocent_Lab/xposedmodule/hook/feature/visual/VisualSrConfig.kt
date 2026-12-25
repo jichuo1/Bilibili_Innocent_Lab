@@ -54,7 +54,13 @@ internal data class VisualSrConfig(
     val mode: VisualSrMode = VisualSrMode.ANIME,
     val antiFlicker: VisualAntiFlickerMode = VisualAntiFlickerMode.STANDARD,
     /** RCAS sharpening level for [VisualSrMode.LIVE] (`0` = EASU only, `35` = soft default, `100` = max). */
-    val sharpness: Int = DEFAULT_SHARPNESS
+    val sharpness: Int = DEFAULT_SHARPNESS,
+    /**
+     * Enables dedicated 1080p enhancement (default `true`):
+     * - Anime: `Restore_CNN_S + Clamp_Highlights` (+ `FSR1 EASU` when scaling to 1.5K/2K)
+     * - Live: single-pass `FSR1 RCAS` at 1x native 1080p (and `EASU + RCAS` when scaling to 1.5K/2K)
+     */
+    val enhance1080p: Boolean = DEFAULT_ENHANCE_1080P
 ) {
     val clampedSharpness: Int get() = sharpness.coerceIn(MIN_SHARPNESS, MAX_SHARPNESS)
 
@@ -76,6 +82,7 @@ internal data class VisualSrConfig(
         const val MIN_SHARPNESS = 0
         const val MAX_SHARPNESS = 100
         const val DEFAULT_SHARPNESS = 35
+        const val DEFAULT_ENHANCE_1080P = true
         val SHARPNESS_PRESETS: Set<Int> = setOf(0, 20, 35, 55, 75, 100)
         val DISABLED = VisualSrConfig(enabled = false)
     }

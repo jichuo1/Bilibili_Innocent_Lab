@@ -12,12 +12,36 @@ import com.bilab.plugin.api.spi.VisualSceneTag
 import kotlin.math.abs
 
 /**
+ * Spatial execution plan resolved per frame from source/output extents and active visual settings.
+ */
+internal enum class VisualSrExecutionPlan {
+    /** Pass through untouched (4K/downscale, portrait mini-window, or native 1080p with 1080p enhance off). */
+    PASSTHROUGH,
+    /** Anime4K Upscale+Denoise CNN x2 (S) with cross-texel 4-tap 2x subpixel bilinear output (`DirectBilin4`). */
+    UPSCALE_ANIME_UD,
+    /** Anime4K Restore CNN (S) + Clamp_Highlights at 1x native 1080p resolution. */
+    ENHANCE_ANIME_1X,
+    /** Anime4K Restore CNN (S) + Clamp_Highlights followed by AMD FSR 1.0 EASU for 1080p -> 1.5K/2K. */
+    ENHANCE_ANIME_EASU,
+    /** AMD FSR 1.0 (EASU + optional soft RCAS) for arbitrary fractional live-action upscaling. */
+    UPSCALE_LIVE_FSR1,
+    /** Single-pass AMD FSR 1.0 RCAS at 1x native 1080p for live-action enhancement. */
+    ENHANCE_LIVE_RCAS_1X
+}
+
+/**
  * Pure-JVM decision policy for built-in super-resolution trigger thresholds,
- * temporal history resets, and SDR/DRM stream safety checks.
+ * 1080p enhancement routing, temporal history resets, and SDR/DRM stream safety checks.
  */
 internal object VisualSrPolicy {
-    /** Only run super-resolution when the display surface enlarges the source by at least 15%. */
-    const val UPSCALE_RATIO_THRESHOLD = 1.15f
+    /** Upscale whenever the display enlarges the source by at least 10% (covers 1080p -> 1220p 1.5K = 1.13x). */
+    const val UPSCALE_RATIO_THRESHOLD = 1.10f
+    /** Minimum output/source scale for 1x 1080p enhancement so portrait mini-windows stay passthrough. */
+    const val SAME_RES_MIN_RATIO = 0.95f
+    const val ENHANCE_1080P_MIN_LONG = 1400
+    const val ENHANCE_1080P_MAX_LONG = 2100
+    const val ENHANCE_1080P_MIN_SHORT = 760
+    const val ENHANCE_1080P_MAX_SHORT = 1200
     const val MIN_DIMENSION = 64
     const val MAX_SOURCE_WIDTH = 3840
     const val MAX_SOURCE_HEIGHT = 2160
@@ -26,11 +50,97 @@ internal object VisualSrPolicy {
     const val MAX_TEMPORAL_GAP_NS = 250_000_000L
 
     fun shouldUpscale(srcWidth: Int, srcHeight: Int, outWidth: Int, outHeight: Int): Boolean {
-        if (srcWidth !in MIN_DIMENSION..MAX_SOURCE_WIDTH || srcHeight !in MIN_DIMENSION..MAX_SOURCE_HEIGHT) return false
-        if (outWidth !in MIN_DIMENSION..MAX_OUTPUT_DIMENSION || outHeight !in MIN_DIMENSION..MAX_OUTPUT_DIMENSION) return false
+        if (!validExtents(srcWidth, srcHeight, outWidth, outHeight)) return false
         val scaleX = outWidth.toFloat() / srcWidth.toFloat()
         val scaleY = outHeight.toFloat() / srcHeight.toFloat()
-        return maxOf(scaleX, scaleY) >= UPSCALE_RATIO_THRESHOLD
+        return maxOf(scaleX, scaleY) >= UPSCALE_RATIO_THRESHOLD && minOf(scaleX, scaleY) >= SAME_RES_MIN_RATIO
+    }
+
+    /**
+     * Identifies 1080p-class streams (standard 1920x1080, cinema 1920x800, 4:3 1440x1080, portrait 1080x1920)
+     * while excluding <=720p (true 2x SR domain) and >=1440p/4K (native passthrough domain).
+     */
+    fun is1080pClassSource(srcWidth: Int, srcHeight: Int): Boolean {
+        val longEdge = maxOf(srcWidth, srcHeight)
+        val shortEdge = minOf(srcWidth, srcHeight)
+        return longEdge in ENHANCE_1080P_MIN_LONG..ENHANCE_1080P_MAX_LONG &&
+            shortEdge in ENHANCE_1080P_MIN_SHORT..ENHANCE_1080P_MAX_SHORT
+    }
+
+    /**
+     * Resolves the exact spatial execution plan for the current frame dimensions and effective GPU mode.
+     * Note: [effectiveMode] may differ from `config.mode` when the GPU lacks half-float FBO support and
+     * falls back from ANIME to LIVE.
+     */
+    fun resolvePlan(
+        srcWidth: Int,
+        srcHeight: Int,
+        outWidth: Int,
+        outHeight: Int,
+        config: VisualSrConfig,
+        effectiveMode: VisualSrMode = config.mode
+    ): VisualSrExecutionPlan {
+        if (!config.enabled || !validExtents(srcWidth, srcHeight, outWidth, outHeight)) {
+            return VisualSrExecutionPlan.PASSTHROUGH
+        }
+        val scaleX = outWidth.toFloat() / srcWidth.toFloat()
+        val scaleY = outHeight.toFloat() / srcHeight.toFloat()
+        val minScale = minOf(scaleX, scaleY)
+        val maxScale = maxOf(scaleX, scaleY)
+        if (minScale < SAME_RES_MIN_RATIO) {
+            return VisualSrExecutionPlan.PASSTHROUGH
+        }
+
+        val upscaling = maxScale >= UPSCALE_RATIO_THRESHOLD
+        val is1080p = is1080pClassSource(srcWidth, srcHeight)
+        if (is1080p && !config.enhance1080p) {
+            return VisualSrExecutionPlan.PASSTHROUGH
+        }
+        val enhance1080p = config.enhance1080p && is1080p
+        return when (effectiveMode) {
+            VisualSrMode.ANIME -> when {
+                enhance1080p && upscaling -> VisualSrExecutionPlan.ENHANCE_ANIME_EASU
+                enhance1080p -> VisualSrExecutionPlan.ENHANCE_ANIME_1X
+                upscaling -> VisualSrExecutionPlan.UPSCALE_ANIME_UD
+                else -> VisualSrExecutionPlan.PASSTHROUGH
+            }
+            VisualSrMode.LIVE -> when {
+                upscaling -> VisualSrExecutionPlan.UPSCALE_LIVE_FSR1
+                enhance1080p && config.clampedSharpness > 0 -> VisualSrExecutionPlan.ENHANCE_LIVE_RCAS_1X
+                else -> VisualSrExecutionPlan.PASSTHROUGH
+            }
+        }
+    }
+
+    /**
+     * Returns true when a stream of `srcWidth x srcHeight` can activate SR or 1080p enhancement
+     * at full display bounds (`displayWidth x displayHeight`). Used to skip EGL takeover completely
+     * for 4K streams (zero GPU overhead on both SurfaceView and TextureView) and for 1080p streams
+     * on 1080p displays when 1080p enhancement is disabled.
+     */
+    fun canActivateOnDisplay(
+        srcWidth: Int,
+        srcHeight: Int,
+        displayWidth: Int,
+        displayHeight: Int,
+        config: VisualSrConfig
+    ): Boolean {
+        if (!config.enabled) return false
+        val target = surfaceTextureTargetExtent(
+            srcWidth = srcWidth,
+            srcHeight = srcHeight,
+            displayWidth = displayWidth,
+            displayHeight = displayHeight,
+            enhance1080p = config.enhance1080p
+        ) ?: return false
+        return resolvePlan(srcWidth, srcHeight, target.first, target.second, config) != VisualSrExecutionPlan.PASSTHROUGH
+    }
+
+    private fun validExtents(srcWidth: Int, srcHeight: Int, outWidth: Int, outHeight: Int): Boolean {
+        return srcWidth in MIN_DIMENSION..MAX_SOURCE_WIDTH &&
+            srcHeight in MIN_DIMENSION..MAX_SOURCE_HEIGHT &&
+            outWidth in MIN_DIMENSION..MAX_OUTPUT_DIMENSION &&
+            outHeight in MIN_DIMENSION..MAX_OUTPUT_DIMENSION
     }
 
     fun shouldResetHistory(
@@ -98,19 +208,26 @@ internal object VisualSrPolicy {
     }
 
     /**
-     * Computes the upscaled buffer extent `(width, height)` when rendering into an offscreen
+     * Computes the target buffer extent `(width, height)` when rendering into an offscreen
      * host compositor `SurfaceTexture` (e.g. Bilibili 9.x `tv.danmaku.render.core`), capped at
      * 2x the source resolution and within the physical display bounds while preserving aspect ratio.
-     * Returns `null` when the source already fills the display (1080p/4K passthrough).
+     *
+     * When [enhance1080p] is true and a 1080p-class source matches a 1080p display (`fitScale >= 0.95`),
+     * returns the native source extent so 1x 1080p enhancement can run.
+     * Returns `null` when no SR or 1080p enhancement applies (e.g. 4K passthrough, or 1080p on 1080p
+     * with [enhance1080p] disabled).
      */
     fun surfaceTextureTargetExtent(
         srcWidth: Int,
         srcHeight: Int,
         displayWidth: Int,
-        displayHeight: Int
+        displayHeight: Int,
+        enhance1080p: Boolean = false
     ): Pair<Int, Int>? {
         if (srcWidth !in MIN_DIMENSION..MAX_SOURCE_WIDTH || srcHeight !in MIN_DIMENSION..MAX_SOURCE_HEIGHT) return null
         if (displayWidth <= 0 || displayHeight <= 0) return null
+        val is1080p = is1080pClassSource(srcWidth, srcHeight)
+        if (is1080p && !enhance1080p) return null
         val longDisplay = maxOf(displayWidth, displayHeight).coerceAtMost(MAX_OUTPUT_DIMENSION)
         val shortDisplay = minOf(displayWidth, displayHeight).coerceAtMost(MAX_OUTPUT_DIMENSION)
         val isLandscape = srcWidth >= srcHeight
@@ -118,10 +235,15 @@ internal object VisualSrPolicy {
         val maxH = if (isLandscape) shortDisplay else longDisplay
         val fitScale = minOf(maxW.toFloat() / srcWidth.toFloat(), maxH.toFloat() / srcHeight.toFloat())
         val targetScale = minOf(2.0f, fitScale)
-        if (targetScale < UPSCALE_RATIO_THRESHOLD) return null
-        val outW = ((srcWidth * targetScale).toInt() and 1.inv()).coerceIn(MIN_DIMENSION, MAX_OUTPUT_DIMENSION)
-        val outH = ((srcHeight * targetScale).toInt() and 1.inv()).coerceIn(MIN_DIMENSION, MAX_OUTPUT_DIMENSION)
-        return if (shouldUpscale(srcWidth, srcHeight, outW, outH)) outW to outH else null
+        if (targetScale >= UPSCALE_RATIO_THRESHOLD) {
+            val outW = ((srcWidth * targetScale).toInt() and 1.inv()).coerceIn(MIN_DIMENSION, MAX_OUTPUT_DIMENSION)
+            val outH = ((srcHeight * targetScale).toInt() and 1.inv()).coerceIn(MIN_DIMENSION, MAX_OUTPUT_DIMENSION)
+            return if (shouldUpscale(srcWidth, srcHeight, outW, outH)) outW to outH else null
+        }
+        if (enhance1080p && is1080p && fitScale >= SAME_RES_MIN_RATIO) {
+            return srcWidth to srcHeight
+        }
+        return null
     }
 }
 

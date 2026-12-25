@@ -39,12 +39,12 @@ class SettingsCatalogTest {
     @Test
     fun `current catalog satisfies global schema security and normalization invariants`() {
         assertEquals(101, SettingsCatalog.CATALOG_VERSION)
-        assertEquals(309, SettingsCatalog.specs.size)
-        assertEquals(309, SettingsCatalog.specs.map { it.id }.distinct().size)
-        assertEquals(309, SettingsCatalog.specs.map { it.storageKey }.distinct().size)
-        assertEquals(303, SettingsCatalog.specs.count { it.restorePolicy == RestorePolicy.AUTOMATIC })
+        assertEquals(310, SettingsCatalog.specs.size)
+        assertEquals(310, SettingsCatalog.specs.map { it.id }.distinct().size)
+        assertEquals(310, SettingsCatalog.specs.map { it.storageKey }.distinct().size)
+        assertEquals(304, SettingsCatalog.specs.count { it.restorePolicy == RestorePolicy.AUTOMATIC })
         assertEquals(6, SettingsCatalog.specs.count { it.restorePolicy == RestorePolicy.MANUAL })
-        assertEquals(193, SettingsCatalog.specs.count { it.type == SettingValueType.BOOLEAN })
+        assertEquals(194, SettingsCatalog.specs.count { it.type == SettingValueType.BOOLEAN })
         assertEquals(26, SettingsCatalog.specs.count { it.type == SettingValueType.INTEGER })
         assertEquals(90, SettingsCatalog.specs.count { it.type == SettingValueType.STRING })
         assertTrue(SettingsCatalog.specs.all { it.accepts(it.defaultValue) })
@@ -255,5 +255,21 @@ class SettingsCatalogTest {
         assertEquals(FeaturePreferences.DETAIL_AUTO_EXPAND, detailExpand.storageKey)
         assertEquals(SettingValue.Bool(false), detailExpand.defaultValue)
         assertTrue(ImportEffect.RESTART_BILIBILI in detailExpand.effects)
+
+        val added101 = SettingsCatalog.specs.filter { it.introducedCatalogVersion == 101 }.associateBy { it.id }
+        assertEquals(
+            setOf(
+                "player.super_resolution.enabled",
+                "player.super_resolution.enhance_1080p",
+                "player.super_resolution.mode",
+                "player.super_resolution.anti_flicker",
+                "player.super_resolution.sharpness"
+            ),
+            added101.keys
+        )
+        val srEnhance1080p = added101.getValue("player.super_resolution.enhance_1080p")
+        assertEquals(FeaturePreferences.PLAYER_SUPER_RESOLUTION_ENHANCE_1080P, srEnhance1080p.storageKey)
+        assertEquals(SettingValue.Bool(true), srEnhance1080p.defaultValue)
+        assertTrue(ImportEffect.RESTART_BILIBILI in srEnhance1080p.effects)
     }
 }
