@@ -15,6 +15,7 @@ import io.github.libxposed.api.XposedModule
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.AdaptRetryableInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.AdaptValueSlot
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.CloudKeyFreezeFeatureInstaller
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HostIdleRenderOptimizationFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HostWindowBlurFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HostPredictiveBackFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.SystemEnvironmentFeatureInstaller
@@ -2614,6 +2615,7 @@ class HookEntry : XposedModule() {
                     ).also { cloudKeyFreezeInstaller = it },
                     systemEnvInstaller,
                     HostWindowBlurFeatureInstaller(prefs.getBoolean(FeaturePreferences.HOST_WINDOW_BLUR, false)),
+                    HostIdleRenderOptimizationFeatureInstaller(HostUiPowerPolicy.current.enabled),
                     HostPredictiveBackFeatureInstaller(
                         enabled = prefs.getBoolean(
                             FeaturePreferences.HOST_PREDICTIVE_BACK_ENABLED,
