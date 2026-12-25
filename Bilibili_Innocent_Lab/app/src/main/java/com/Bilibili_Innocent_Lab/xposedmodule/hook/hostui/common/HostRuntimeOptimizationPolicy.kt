@@ -3,15 +3,22 @@
 
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common
 
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+
 /**
  * 宿主运行时性能优化（零画质/零功能损失）纯策略边界。
  *
- * 覆盖五类已通过实机 `simpleperf` 证实的热点：
+ * 覆盖六类已通过实机 `simpleperf` 证实的热点：
  * 1. 宿主 `BLog`/`KLog` 低级别（VERBOSE/DEBUG/INFO）日志短路，保留 WARN/ERROR/ASSERT；
  * 2. Fresco `DiskStorageCache` 磁盘缓存驱逐防抖与 75% 滞回，消除滚动期 `sdcardfs` 全目录三连遍历；
  * 3. `HostBackgroundPages` 整页 `onGlobalLayout -> discover` 在活跃滚动期的节流合并；
  * 4. 列表向下滚动期跳过无意义的 `isAtTop`（`RecyclerView.computeVerticalScrollOffset`）；
- * 5. 首页信息流内联播放参数 `Uri.getQueryParameter` 零 JNI 纯 UTF-8 快速解码，消除 `UriCodec` 逐字符 ICU JNI 开销。
+ * 5. 首页信息流内联播放参数 `Uri.getQueryParameter` 零 JNI 纯 UTF-8 快速解码，消除 `UriCodec` 逐字符 ICU JNI 开销；
+ * 6. 宿主 `BLConfig` / `GDynamicConfig` / `OverrideFF` / `OverrideConfig` / `DDContainer`（`kntr.base.dd`）无锁短 TTL 缓存，
+ *    消除 `ConfigManager.getAb/getConfig` 全局 `synchronized` 锁、`OverrideFF` 双重线程名/日志拼装，
+ *    以及 `DecisionCenter` 因非可观测属性（如 `buvid`）未命中内部缓存导致的重复规则树求值与 OpenSSL MD5 JNI。
  */
 internal object HostRuntimeOptimizationPolicy {
     /**
@@ -30,6 +37,22 @@ internal object HostRuntimeOptimizationPolicy {
     const val INLINE_PRELOAD_CACHE_MAX_VALUE_LEN = 65_536
 
     const val PLAYER_PRELOAD_QUERY_KEY = "player_preload"
+
+    /** `ConfigManager.getAb/getConfig` 返回的稳定 `Contract` 引用缓存窗口（30s，切环境/清理时即时失效）。 */
+    const val CONFIG_CONTRACT_CACHE_TTL_MS = 30_000L
+
+    /** `OverrideFF` / `DDContainer.get` 短 TTL 缓存窗口（10s，配置/属性/环境更新时即时失效）。 */
+    const val DD_VALUE_CACHE_TTL_MS = 10_000L
+
+    /** 单张无锁缓存表的最大条目数，超过后整体清空防止极端场景内存增长。 */
+    const val DD_VALUE_CACHE_MAX_ENTRIES = 1024
+
+    /** `DecisionCenter` 增量键更新超过该阈值时直接全表清空，避免逐键遍历开销。 */
+    const val DD_KEY_INVALIDATION_FULL_CLEAR_THRESHOLD = 64
+
+    /** 缓存未命中哨兵（调用方用 `===` 区分“未命中”与“合法缓存了 null 值”）。 */
+    val CACHE_MISS = Any()
+
     /** Android `Log.WARN = 5`：仅放行 WARN / ERROR / ASSERT，短路 VERBOSE(2) / DEBUG(3) / INFO(4)。 */
     const val BLOG_MIN_ALLOWED_LEVEL = 5
 
@@ -280,5 +303,305 @@ internal object HostRuntimeOptimizationPolicy {
         in 'A'..'F' -> c - 'A' + 10
         in 'a'..'f' -> c - 'a' + 10
         else -> -1
+    }
+
+    fun isCacheFresh(cachedAtUptimeMs: Long, nowUptimeMs: Long, ttlMs: Long): Boolean {
+        if (ttlMs <= 0L || cachedAtUptimeMs <= 0L || nowUptimeMs < cachedAtUptimeMs) return false
+        return nowUptimeMs - cachedAtUptimeMs < ttlMs
+    }
+
+    /** 仅允许缓存不可变标量或 `null`，避免自定义反序列化出的可变集合/对象跨调用共享引用。 */
+    fun isCacheableDdValue(value: Any?): Boolean =
+        value == null || value is Boolean || value is String || value is Number
+}
+
+/**
+ * 宿主 `ConfigManager` / `OverrideFF` / `DDContainer` 统一无锁短 TTL 缓存存储。
+ *
+ * 通过单调递增 [epoch] 消除“并发失效与在途回填竞争”导致的陈旧值写回；
+ * 不依赖 Android 时钟 API，全部由调用方传入单调毫秒时间戳，便于 JVM 单测覆盖。
+ */
+internal class HostBlConfigDdCache(
+    private val contractTtlMs: Long = HostRuntimeOptimizationPolicy.CONFIG_CONTRACT_CACHE_TTL_MS,
+    private val valueTtlMs: Long = HostRuntimeOptimizationPolicy.DD_VALUE_CACHE_TTL_MS,
+    private val maxEntriesPerMap: Int = HostRuntimeOptimizationPolicy.DD_VALUE_CACHE_MAX_ENTRIES
+) {
+    private class ContractSnapshot(
+        val owner: Any,
+        val contract: Any,
+        val cachedAtMs: Long
+    )
+
+    private class BoolValueEntry(
+        val value: Boolean,
+        val cachedAtMs: Long
+    )
+
+    private class NullableBoolEntry(
+        val defaultValue: Boolean?,
+        val value: Boolean?,
+        val cachedAtMs: Long
+    )
+
+    private class StringConfigEntry(
+        val defaultValue: String?,
+        val value: String?,
+        val cachedAtMs: Long
+    )
+
+    private class DdValueEntry(
+        val owner: Any,
+        val serializer: Any,
+        val defaultValue: Any?,
+        val value: Any?,
+        val cachedAtMs: Long
+    )
+
+    private val epoch = AtomicLong(0L)
+    @Volatile private var abContractSnapshot: ContractSnapshot? = null
+    @Volatile private var configContractSnapshot: ContractSnapshot? = null
+    private val ffWithDefaultTrue = ConcurrentHashMap<String, BoolValueEntry>(128)
+    private val ffWithDefaultFalse = ConcurrentHashMap<String, BoolValueEntry>(128)
+    private val ffNullableGet = ConcurrentHashMap<String, NullableBoolEntry>(64)
+    private val stringConfigs = ConcurrentHashMap<String, StringConfigEntry>(128)
+    private val ddValues = ConcurrentHashMap<String, DdValueEntry>(256)
+
+    fun currentEpoch(): Long = epoch.get()
+
+    fun getAbContract(owner: Any, nowUptimeMs: Long): Any? {
+        val snap = abContractSnapshot ?: return null
+        if (snap.owner !== owner) return null
+        if (!HostRuntimeOptimizationPolicy.isCacheFresh(snap.cachedAtMs, nowUptimeMs, contractTtlMs)) return null
+        return snap.contract
+    }
+
+    fun putAbContract(owner: Any, contract: Any, enteredEpoch: Long, nowUptimeMs: Long) {
+        if (epoch.get() != enteredEpoch) return
+        abContractSnapshot = ContractSnapshot(owner, contract, nowUptimeMs)
+    }
+
+    fun getConfigContract(owner: Any, nowUptimeMs: Long): Any? {
+        val snap = configContractSnapshot ?: return null
+        if (snap.owner !== owner) return null
+        if (!HostRuntimeOptimizationPolicy.isCacheFresh(snap.cachedAtMs, nowUptimeMs, contractTtlMs)) return null
+        return snap.contract
+    }
+
+    fun putConfigContract(owner: Any, contract: Any, enteredEpoch: Long, nowUptimeMs: Long) {
+        if (epoch.get() != enteredEpoch) return
+        configContractSnapshot = ContractSnapshot(owner, contract, nowUptimeMs)
+    }
+
+    fun getOverrideFfWithDefault(key: String, defaultValue: Boolean, nowUptimeMs: Long): Boolean? {
+        val map = if (defaultValue) ffWithDefaultTrue else ffWithDefaultFalse
+        val entry = map[key] ?: return null
+        if (!HostRuntimeOptimizationPolicy.isCacheFresh(entry.cachedAtMs, nowUptimeMs, valueTtlMs)) return null
+        return entry.value
+    }
+
+    fun putOverrideFfWithDefault(
+        key: String,
+        defaultValue: Boolean,
+        value: Boolean,
+        enteredEpoch: Long,
+        nowUptimeMs: Long
+    ) {
+        if (epoch.get() != enteredEpoch) return
+        val map = if (defaultValue) ffWithDefaultTrue else ffWithDefaultFalse
+        if (map.size >= maxEntriesPerMap) {
+            map.clear()
+        }
+        map[key] = BoolValueEntry(value, nowUptimeMs)
+    }
+
+    fun getOverrideFfNullable(key: String, defaultValue: Boolean?, nowUptimeMs: Long): Any? {
+        val entry = ffNullableGet[key] ?: return HostRuntimeOptimizationPolicy.CACHE_MISS
+        if (entry.defaultValue != defaultValue) return HostRuntimeOptimizationPolicy.CACHE_MISS
+        if (!HostRuntimeOptimizationPolicy.isCacheFresh(entry.cachedAtMs, nowUptimeMs, valueTtlMs)) {
+            return HostRuntimeOptimizationPolicy.CACHE_MISS
+        }
+        return entry.value
+    }
+
+    fun putOverrideFfNullable(
+        key: String,
+        defaultValue: Boolean?,
+        value: Boolean?,
+        enteredEpoch: Long,
+        nowUptimeMs: Long
+    ) {
+        if (epoch.get() != enteredEpoch) return
+        if (ffNullableGet.size >= maxEntriesPerMap) {
+            ffNullableGet.clear()
+        }
+        ffNullableGet[key] = NullableBoolEntry(defaultValue, value, nowUptimeMs)
+    }
+
+    fun getStringConfig(key: String, defaultValue: String?, nowUptimeMs: Long): Any? {
+        val entry = stringConfigs[key] ?: return HostRuntimeOptimizationPolicy.CACHE_MISS
+        if (entry.defaultValue != defaultValue) return HostRuntimeOptimizationPolicy.CACHE_MISS
+        if (!HostRuntimeOptimizationPolicy.isCacheFresh(entry.cachedAtMs, nowUptimeMs, valueTtlMs)) {
+            return HostRuntimeOptimizationPolicy.CACHE_MISS
+        }
+        return entry.value
+    }
+
+    fun putStringConfig(
+        key: String,
+        defaultValue: String?,
+        value: String?,
+        enteredEpoch: Long,
+        nowUptimeMs: Long
+    ) {
+        if (epoch.get() != enteredEpoch) return
+        if (stringConfigs.size >= maxEntriesPerMap) {
+            stringConfigs.clear()
+        }
+        stringConfigs[key] = StringConfigEntry(defaultValue, value, nowUptimeMs)
+    }
+
+    fun getDdValue(
+        owner: Any,
+        key: String,
+        serializer: Any,
+        defaultValue: Any?,
+        nowUptimeMs: Long
+    ): Any? {
+        val entry = ddValues[key] ?: return HostRuntimeOptimizationPolicy.CACHE_MISS
+        if (entry.owner !== owner || entry.serializer !== serializer || entry.defaultValue != defaultValue) {
+            return HostRuntimeOptimizationPolicy.CACHE_MISS
+        }
+        if (!HostRuntimeOptimizationPolicy.isCacheFresh(entry.cachedAtMs, nowUptimeMs, valueTtlMs)) {
+            return HostRuntimeOptimizationPolicy.CACHE_MISS
+        }
+        return entry.value
+    }
+
+    fun putDdValue(
+        owner: Any,
+        key: String,
+        serializer: Any,
+        defaultValue: Any?,
+        value: Any?,
+        enteredEpoch: Long,
+        nowUptimeMs: Long
+    ) {
+        if (epoch.get() != enteredEpoch) return
+        if (!HostRuntimeOptimizationPolicy.isCacheableDdValue(value)) return
+        if (!HostRuntimeOptimizationPolicy.isCacheableDdValue(defaultValue)) return
+        if (ddValues.size >= maxEntriesPerMap) {
+            ddValues.clear()
+        }
+        ddValues[key] = DdValueEntry(owner, serializer, defaultValue, value, nowUptimeMs)
+    }
+
+    fun invalidateKeys(keys: Collection<*>?) {
+        if (keys == null || keys.isEmpty()) return
+        if (keys.size > HostRuntimeOptimizationPolicy.DD_KEY_INVALIDATION_FULL_CLEAR_THRESHOLD) {
+            invalidateAll(includeContracts = false)
+            return
+        }
+        epoch.incrementAndGet()
+        for (raw in keys) {
+            val key = raw as? String ?: continue
+            ffWithDefaultTrue.remove(key)
+            ffWithDefaultFalse.remove(key)
+            ffNullableGet.remove(key)
+            stringConfigs.remove(key)
+            ddValues.remove(key)
+        }
+    }
+
+    fun invalidateAll(includeContracts: Boolean) {
+        epoch.incrementAndGet()
+        if (includeContracts) {
+            abContractSnapshot = null
+            configContractSnapshot = null
+        }
+        ffWithDefaultTrue.clear()
+        ffWithDefaultFalse.clear()
+        ffNullableGet.clear()
+        stringConfigs.clear()
+        ddValues.clear()
+    }
+}
+
+/**
+ * 仅在缓存未命中时才访问 [ThreadLocal] 的轻量重入跟踪器。
+ *
+ * 高频缓存命中路径上全局 `inFlight` 绝大多数时间为 0，[enterHit] 与 [exitMissEpoch]
+ * 仅需单次原子整型读取即可返回，避免 `before`/`after` 每次命中都查找 `ThreadLocal`。
+ */
+internal class HostHookMissTracker {
+    private class State {
+        var depth: Int = 0
+        var missMask: Long = 0L
+        val epochs: LongArray = LongArray(MAX_TRACKED_DEPTH)
+
+        fun enter(isMiss: Boolean, epoch: Long): Boolean {
+            val d = depth
+            depth = d + 1
+            if (d < MAX_TRACKED_DEPTH) {
+                val bit = 1L shl d
+                if (isMiss) {
+                    missMask = missMask or bit
+                    epochs[d] = epoch
+                    return true
+                } else {
+                    missMask = missMask and bit.inv()
+                }
+            }
+            return false
+        }
+
+        fun exitMissEpoch(): Long {
+            val d = depth - 1
+            if (d < 0) {
+                depth = 0
+                missMask = 0L
+                return NO_MISS_EPOCH
+            }
+            depth = d
+            if (d >= MAX_TRACKED_DEPTH) return NO_MISS_EPOCH
+            val bit = 1L shl d
+            if ((missMask and bit) == 0L) return NO_MISS_EPOCH
+            missMask = missMask and bit.inv()
+            return epochs[d]
+        }
+    }
+
+    private val inFlight = AtomicInteger(0)
+    private val storage = ThreadLocal<State>()
+
+    fun hasInFlightMiss(): Boolean = inFlight.get() > 0
+
+    fun enterHit() {
+        if (inFlight.get() == 0) return
+        val state = storage.get() ?: return
+        if (state.depth == 0) return
+        state.enter(isMiss = false, epoch = NO_MISS_EPOCH)
+    }
+
+    fun enterMiss(epoch: Long) {
+        val state = storage.get() ?: State().also(storage::set)
+        if (state.enter(isMiss = true, epoch = epoch)) {
+            inFlight.incrementAndGet()
+        }
+    }
+
+    fun exitMissEpoch(): Long {
+        if (inFlight.get() == 0) return NO_MISS_EPOCH
+        val state = storage.get() ?: return NO_MISS_EPOCH
+        if (state.depth == 0) return NO_MISS_EPOCH
+        val missEpoch = state.exitMissEpoch()
+        if (missEpoch != NO_MISS_EPOCH) {
+            inFlight.decrementAndGet()
+        }
+        return missEpoch
+    }
+
+    companion object {
+        const val NO_MISS_EPOCH = -1L
+        private const val MAX_TRACKED_DEPTH = 16
     }
 }

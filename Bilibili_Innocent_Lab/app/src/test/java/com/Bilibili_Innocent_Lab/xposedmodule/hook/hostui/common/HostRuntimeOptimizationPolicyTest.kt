@@ -200,4 +200,131 @@ class HostRuntimeOptimizationPolicyTest {
         assertSame(fallback, HostRuntimeOptimizationPolicy.extractQueryParameterFast("a=1", "bad key"))
         assertSame(fallback, HostRuntimeOptimizationPolicy.extractQueryParameterFast("a=1", "a%20b"))
     }
+
+    @Test
+    fun blConfigDdCacheRespectsTtlDefaultsImmutabilityAndInvalidation() {
+        assertTrue(HostRuntimeOptimizationPolicy.isCacheableDdValue(null))
+        assertTrue(HostRuntimeOptimizationPolicy.isCacheableDdValue(true))
+        assertTrue(HostRuntimeOptimizationPolicy.isCacheableDdValue("v1"))
+        assertTrue(HostRuntimeOptimizationPolicy.isCacheableDdValue(42))
+        assertFalse(HostRuntimeOptimizationPolicy.isCacheableDdValue(mutableListOf("a")))
+        assertFalse(HostRuntimeOptimizationPolicy.isCacheableDdValue(mutableMapOf("k" to "v")))
+
+        val cache = HostBlConfigDdCache(contractTtlMs = 30_000L, valueTtlMs = 10_000L, maxEntriesPerMap = 4)
+        val manager = Any()
+        val otherManager = Any()
+        val abContract = Any()
+        val configContract = Any()
+
+        // Contract snapshot caches per owner and expires at TTL.
+        val e0 = cache.currentEpoch()
+        cache.putAbContract(manager, abContract, e0, 1_000L)
+        cache.putConfigContract(manager, configContract, e0, 1_000L)
+        assertSame(abContract, cache.getAbContract(manager, 30_999L))
+        assertSame(configContract, cache.getConfigContract(manager, 30_999L))
+        assertNull(cache.getAbContract(otherManager, 2_000L))
+        assertNull(cache.getAbContract(manager, 31_000L))
+
+        // OverrideFF keeps true/false default values isolated for the same key.
+        cache.putOverrideFfWithDefault("ff_a", defaultValue = true, value = true, enteredEpoch = e0, nowUptimeMs = 1_000L)
+        cache.putOverrideFfWithDefault("ff_a", defaultValue = false, value = false, enteredEpoch = e0, nowUptimeMs = 1_000L)
+        assertEquals(true, cache.getOverrideFfWithDefault("ff_a", defaultValue = true, nowUptimeMs = 10_999L))
+        assertEquals(false, cache.getOverrideFfWithDefault("ff_a", defaultValue = false, nowUptimeMs = 10_999L))
+        assertNull(cache.getOverrideFfWithDefault("ff_a", defaultValue = true, nowUptimeMs = 11_000L))
+
+        // OverrideFF nullable get caches null explicitly vs CACHE_MISS.
+        assertSame(HostRuntimeOptimizationPolicy.CACHE_MISS, cache.getOverrideFfNullable("ff_null", true, 2_000L))
+        cache.putOverrideFfNullable("ff_null", defaultValue = true, value = null, enteredEpoch = e0, nowUptimeMs = 2_000L)
+        assertNull(cache.getOverrideFfNullable("ff_null", defaultValue = true, nowUptimeMs = 5_000L))
+        assertSame(HostRuntimeOptimizationPolicy.CACHE_MISS, cache.getOverrideFfNullable("ff_null", defaultValue = false, nowUptimeMs = 5_000L))
+
+        // OverrideConfig string config caches null and non-null values and respects default match & TTL.
+        assertSame(HostRuntimeOptimizationPolicy.CACHE_MISS, cache.getStringConfig("cfg_a", "d1", 2_000L))
+        cache.putStringConfig("cfg_a", defaultValue = "d1", value = "v1", enteredEpoch = e0, nowUptimeMs = 2_000L)
+        cache.putStringConfig("cfg_null", defaultValue = null, value = null, enteredEpoch = e0, nowUptimeMs = 2_000L)
+        assertEquals("v1", cache.getStringConfig("cfg_a", "d1", 11_999L))
+        assertSame(HostRuntimeOptimizationPolicy.CACHE_MISS, cache.getStringConfig("cfg_a", "d2", 5_000L))
+        assertSame(HostRuntimeOptimizationPolicy.CACHE_MISS, cache.getStringConfig("cfg_a", "d1", 12_000L))
+        assertNull(cache.getStringConfig("cfg_null", null, 5_000L))
+
+        // DDContainer value cache verifies owner, serializer identity, default equality, and rejects mutable results.
+        val ddOwner = Any()
+        val strSer = Any()
+        val boolSer = Any()
+        cache.putDdValue(ddOwner, "k1", strSer, null, null, e0, 3_000L)
+        cache.putDdValue(ddOwner, "k2", boolSer, false, true, e0, 3_000L)
+        cache.putDdValue(ddOwner, "k_mut", strSer, null, mutableListOf("x"), e0, 3_000L)
+        assertNull(cache.getDdValue(ddOwner, "k1", strSer, null, 8_000L))
+        assertEquals(true, cache.getDdValue(ddOwner, "k2", boolSer, false, 8_000L))
+        assertSame(HostRuntimeOptimizationPolicy.CACHE_MISS, cache.getDdValue(ddOwner, "k2", strSer, false, 8_000L))
+        assertSame(HostRuntimeOptimizationPolicy.CACHE_MISS, cache.getDdValue(ddOwner, "k2", boolSer, true, 8_000L))
+        assertSame(HostRuntimeOptimizationPolicy.CACHE_MISS, cache.getDdValue(ddOwner, "k_mut", strSer, null, 8_000L))
+
+        // Targeted key invalidation removes only affected keys and rejects stale in-flight writes via epoch.
+        cache.invalidateKeys(setOf("k2", "ff_a", "cfg_a"))
+        assertNull(cache.getOverrideFfWithDefault("ff_a", true, 5_000L))
+        assertSame(HostRuntimeOptimizationPolicy.CACHE_MISS, cache.getStringConfig("cfg_a", "d1", 5_000L))
+        assertNull(cache.getStringConfig("cfg_null", null, 5_000L))
+        assertSame(HostRuntimeOptimizationPolicy.CACHE_MISS, cache.getDdValue(ddOwner, "k2", boolSer, false, 5_000L))
+        assertNull(cache.getDdValue(ddOwner, "k1", strSer, null, 5_000L)) // unaffected key stays cached
+        cache.putDdValue(ddOwner, "k2", boolSer, false, false, enteredEpoch = e0, nowUptimeMs = 5_500L)
+        assertSame(HostRuntimeOptimizationPolicy.CACHE_MISS, cache.getDdValue(ddOwner, "k2", boolSer, false, 5_600L))
+
+        // Capacity bound resets cleanly without unbounded growth.
+        val e1 = cache.currentEpoch()
+        for (i in 0 until 6) {
+            cache.putOverrideFfWithDefault("k_$i", true, true, e1, 6_000L)
+        }
+        assertEquals(true, cache.getOverrideFfWithDefault("k_5", true, 6_100L))
+        assertNull(cache.getOverrideFfWithDefault("k_0", true, 6_100L))
+
+        // Full invalidation clears value caches and optionally contracts.
+        cache.invalidateAll(includeContracts = false)
+        assertSame(abContract, cache.getAbContract(manager, 10_000L))
+        assertNull(cache.getOverrideFfWithDefault("k_5", true, 6_200L))
+        cache.invalidateAll(includeContracts = true)
+        assertNull(cache.getAbContract(manager, 10_000L))
+    }
+
+    @Test
+    fun hookMissTrackerSkipsThreadLocalOnHitsAndBalancesReentrancy() {
+        val tracker = HostHookMissTracker()
+        assertFalse(tracker.hasInFlightMiss())
+
+        // Pure hit path never marks inFlight.
+        tracker.enterHit()
+        assertFalse(tracker.hasInFlightMiss())
+        assertEquals(HostHookMissTracker.NO_MISS_EPOCH, tracker.exitMissEpoch())
+
+        // Nested hit inside outer miss preserves outer epoch and clears inFlight at outer exit.
+        tracker.enterMiss(7L)
+        assertTrue(tracker.hasInFlightMiss())
+        tracker.enterHit()
+        assertEquals(HostHookMissTracker.NO_MISS_EPOCH, tracker.exitMissEpoch())
+        assertTrue(tracker.hasInFlightMiss())
+        assertEquals(7L, tracker.exitMissEpoch())
+        assertFalse(tracker.hasInFlightMiss())
+
+        // Nested miss inside outer miss (including epoch 0) unwinds LIFO and clears inFlight.
+        tracker.enterMiss(0L)
+        tracker.enterMiss(3L)
+        assertEquals(3L, tracker.exitMissEpoch())
+        assertTrue(tracker.hasInFlightMiss())
+        assertEquals(0L, tracker.exitMissEpoch())
+        assertFalse(tracker.hasInFlightMiss())
+
+        // Exceeding tracked depth (> 16) still balances inFlight back to zero.
+        for (i in 0 until 20) {
+            tracker.enterMiss(i.toLong())
+        }
+        assertTrue(tracker.hasInFlightMiss())
+        var returnedMisses = 0
+        for (i in 0 until 20) {
+            if (tracker.exitMissEpoch() != HostHookMissTracker.NO_MISS_EPOCH) {
+                returnedMisses++
+            }
+        }
+        assertEquals(16, returnedMisses)
+        assertFalse(tracker.hasInFlightMiss())
+    }
 }

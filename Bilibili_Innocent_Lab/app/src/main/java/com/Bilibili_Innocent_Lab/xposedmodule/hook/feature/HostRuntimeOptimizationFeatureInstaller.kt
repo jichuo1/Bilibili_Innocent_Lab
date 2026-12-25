@@ -6,6 +6,8 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
 import android.net.Uri
 import android.os.SystemClock
 import android.util.LruCache
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostBlConfigDdCache
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostHookMissTracker
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostRuntimeOptimizationPolicy
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isStatic
@@ -34,6 +36,14 @@ import java.util.concurrent.atomic.AtomicBoolean
  *      却为此每次新建完整 `PlayableParams` 并解码 10–30 KB `player_preload` JSON 后立即丢弃（占主线程 7.89%）；
  *    - 为 `PlayerParamsBuilderKt.addBasicPlayerParams` 与 `player_preload` 查询提供零 JNI 纯 UTF-8 快速解码与小容量 LRU 缓存，
  *      消除 AOSP `UriCodec.appendDecoded -> CharsetDecoderICU -> NativeConverter_decode` 在主线程的数千次 JNI 调用。
+ * 5. 宿主 `BLConfig` / `GDynamicConfig` / `OverrideFF` / `OverrideConfig` / `DDContainer`（`kntr.base.dd`）无锁短 TTL 缓存（实测占全进程 ~1.8%、主线程 ~2.8%）：
+ *    - 在顶层 `GDynamicConfig` 实现与 `ConfigManager.Companion.isHitFF` 注册单 `before` 快速命中路径，
+ *      命中时仅过单次 Hook 跳板，直接跳过 `ConfigManager.getAb/getConfig`、`OverrideFF`/`OverrideConfig` 与 `DDContainer.get`；
+ *    - 缓存 `ConfigManager.getAb()` / `getConfig()` 返回的稳定 `Contract` 引用，消除每次读配置触发的 `String` 拼接、Lambda 分配与全局 `synchronized`；
+ *    - 对 `OverrideFF`、`OverrideConfig` 与 `DDContainer.get`（仅 `context == null` 且不可变标量结果）启用 10s 无锁短 TTL 缓存，
+ *      跳过 `OverrideFF` 每次调用的两次 `Thread.getName()` + `StringBuilder` + `Logger.log` 与 `DecisionCenter` 因非可观测属性（如 `buvid`）重复执行的规则树求值与 OpenSSL MD5 JNI；
+ *    - 挂钩 `OverrideFF.clear`、`OverrideConfig.clear`、`DDContainer.changeEnv/update/updateToLatest/fallback`、`PropertyCenter.onPropertyUpdated`、
+ *      `DecisionCenter` 键更新与 `DateCenterFlow` 版本更新，配置/属性/环境变动时即时失效并通过 epoch 防止在途陈旧回填。
  */
 internal class HostRuntimeOptimizationFeatureInstaller(
     private val enabled: Boolean
@@ -54,6 +64,15 @@ internal class HostRuntimeOptimizationFeatureInstaller(
     private val playerPreloadQueryCache = LruCache<String, String>(
         HostRuntimeOptimizationPolicy.INLINE_PRELOAD_CACHE_MAX_ENTRIES
     )
+    private val blConfigDdCache = HostBlConfigDdCache()
+    private val contractTrack = HostHookMissTracker()
+    private val overrideFfTrack = HostHookMissTracker()
+    private val overrideConfigTrack = HostHookMissTracker()
+    private val ddGetTrack = HostHookMissTracker()
+    @Volatile private var checkedOverrideFfOwner: Any? = null
+    @Volatile private var checkedOverrideFfSafe: Boolean = false
+    @Volatile private var checkedOverrideConfigOwner: Any? = null
+    @Volatile private var checkedOverrideConfigSafe: Boolean = false
 
     override fun install(environment: HookEnvironment): FeatureInstallResult {
         if (!enabled) {
@@ -67,6 +86,7 @@ internal class HostRuntimeOptimizationFeatureInstaller(
         if (installBLogLevelFilter(environment, loader)) installed++
         if (installFrescoDiskCacheOptimization(environment, loader)) installed++
         if (installInlinePlayerParamsOptimization(environment, loader)) installed++
+        if (installBlConfigAndDdCacheOptimization(environment, loader)) installed++
 
         if (installed == 0) {
             environment.reportStatus(CHANNEL_STATUS, "not-applicable-host")
@@ -75,7 +95,7 @@ internal class HostRuntimeOptimizationFeatureInstaller(
         environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.ADAPTED)
         environment.reportStatus(CHANNEL_STATUS, "installed:$installed")
         environment.logInfo("host_runtime_opt_ok", "[BIL] 宿主运行时性能优化已安装: groups=$installed")
-        return FeatureInstallResult.Installed(installed, complete = installed == 4)
+        return FeatureInstallResult.Installed(installed, complete = installed == 5)
     }
 
     private fun installFeeMmaReportCut(
@@ -793,6 +813,812 @@ internal class HostRuntimeOptimizationFeatureInstaller(
         return hookedAny
     }
 
+    private fun installBlConfigAndDdCacheOptimization(
+        environment: HookEnvironment,
+        loader: ClassLoader
+    ): Boolean {
+        var hookedAny = false
+        val logged = AtomicBoolean(false)
+
+        fun noteApplied(source: String) {
+            if (logged.compareAndSet(false, true)) {
+                environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.APPLIED)
+                environment.logInfo("host_runtime_opt_blconfig_dd", "[BIL] 已启用 BLConfig/DD 无锁短 TTL 缓存($source)")
+            }
+        }
+
+        fun invalidateAll(includeContracts: Boolean) {
+            if (includeContracts) {
+                checkedOverrideFfOwner = null
+                checkedOverrideFfSafe = false
+                checkedOverrideConfigOwner = null
+                checkedOverrideConfigSafe = false
+            }
+            blConfigDdCache.invalidateAll(includeContracts = includeContracts)
+        }
+
+        // 0) 顶层 GDynamicConfig 实现与 ConfigManager.Companion.isHitFF 单 before 快速命中路径：
+        //    仅在 OverrideFF/OverrideConfig 已验证安全且缓存命中时直接返回，未命中走原生链路并在内层回填缓存，
+        //    避免单次读配置穿越两次 Xposed 跳板与 after 回调。
+        KavaMemberLookup.classOrNull(loader, GDYNAMIC_CONFIG_CLASS)?.let { gDynamicConfigClass ->
+            for (implClass in resolveGDynamicConfigClasses(loader, gDynamicConfigClass)) {
+                val ffWithDefault = KavaMemberLookup.declaredMethods(implClass, makeAccessible = true) {
+                    !it.isStatic &&
+                        !it.isBridge &&
+                        it.name == "ffWithDefault" &&
+                        it.parameterCount == 2 &&
+                        it.parameterTypes[0] == String::class.java &&
+                        it.parameterTypes[1] == Boolean::class.javaPrimitiveType &&
+                        it.returnType == Boolean::class.javaPrimitiveType
+                }.singleOrNull()
+                if (ffWithDefault != null) {
+                    val ok = runCatching {
+                        environment.registrar.exact(
+                            "$ID.gdynamic_ff_with_default_${implClass.simpleName}",
+                            ffWithDefault.declaringClass,
+                            ffWithDefault.name,
+                            String::class.java,
+                            Boolean::class.javaPrimitiveType!!
+                        ) {
+                            before {
+                                if (!checkedOverrideFfSafe) return@before
+                                val key = argOrNull(0) as? String ?: return@before
+                                val defVal = argOrNull(1) as? Boolean ?: return@before
+                                val cached = blConfigDdCache.getOverrideFfWithDefault(
+                                    key,
+                                    defVal,
+                                    SystemClock.uptimeMillis()
+                                )
+                                if (cached != null) {
+                                    result = cached
+                                    noteApplied("GDynamicConfig.ffWithDefault")
+                                }
+                            }
+                        }
+                    }.onFailure { throwable ->
+                        environment.logError(
+                            "host_runtime_opt_gdynamic_ff_def_err",
+                            "[BIL] GDynamicConfig.ffWithDefault 注册失败: $throwable"
+                        )
+                    }.isSuccess
+                    if (ok) hookedAny = true
+                }
+
+                val ffMethod = KavaMemberLookup.declaredMethods(implClass, makeAccessible = true) {
+                    !it.isStatic &&
+                        !it.isBridge &&
+                        it.name == "ff" &&
+                        it.parameterCount == 1 &&
+                        it.parameterTypes[0] == String::class.java &&
+                        it.returnType == Boolean::class.javaPrimitiveType
+                }.singleOrNull()
+                if (ffMethod != null) {
+                    val ok = runCatching {
+                        environment.registrar.exact(
+                            "$ID.gdynamic_ff_${implClass.simpleName}",
+                            ffMethod.declaringClass,
+                            ffMethod.name,
+                            String::class.java
+                        ) {
+                            before {
+                                if (!checkedOverrideFfSafe) return@before
+                                val key = argOrNull(0) as? String ?: return@before
+                                val cached = blConfigDdCache.getOverrideFfNullable(
+                                    key,
+                                    true,
+                                    SystemClock.uptimeMillis()
+                                )
+                                if (cached is Boolean) {
+                                    result = cached
+                                    noteApplied("GDynamicConfig.ff")
+                                }
+                            }
+                        }
+                    }.onFailure { throwable ->
+                        environment.logError(
+                            "host_runtime_opt_gdynamic_ff_err",
+                            "[BIL] GDynamicConfig.ff 注册失败: $throwable"
+                        )
+                    }.isSuccess
+                    if (ok) hookedAny = true
+                }
+
+                val configMethod = KavaMemberLookup.declaredMethods(implClass, makeAccessible = true) {
+                    !it.isStatic &&
+                        !it.isBridge &&
+                        it.name == "config" &&
+                        it.parameterCount == 2 &&
+                        it.parameterTypes[0] == String::class.java &&
+                        it.parameterTypes[1] == String::class.java &&
+                        it.returnType == String::class.java
+                }.singleOrNull()
+                if (configMethod != null) {
+                    val ok = runCatching {
+                        environment.registrar.exact(
+                            "$ID.gdynamic_config_${implClass.simpleName}",
+                            configMethod.declaringClass,
+                            configMethod.name,
+                            String::class.java,
+                            String::class.java
+                        ) {
+                            before {
+                                if (!checkedOverrideConfigSafe) return@before
+                                val key = argOrNull(0) as? String ?: return@before
+                                val rawDef = argOrNull(1)
+                                if (rawDef != null && rawDef !is String) return@before
+                                val cached = blConfigDdCache.getStringConfig(
+                                    key,
+                                    rawDef,
+                                    SystemClock.uptimeMillis()
+                                )
+                                if (cached !== HostRuntimeOptimizationPolicy.CACHE_MISS) {
+                                    result = cached
+                                    noteApplied("GDynamicConfig.config")
+                                }
+                            }
+                        }
+                    }.onFailure { throwable ->
+                        environment.logError(
+                            "host_runtime_opt_gdynamic_cfg_err",
+                            "[BIL] GDynamicConfig.config 注册失败: $throwable"
+                        )
+                    }.isSuccess
+                    if (ok) hookedAny = true
+                }
+            }
+        }
+
+        KavaMemberLookup.classOrNull(loader, CONFIG_MANAGER_COMPANION_CLASS)?.let { companionClass ->
+            val isHitFf = KavaMemberLookup.declaredMethods(companionClass, makeAccessible = true) {
+                !it.isStatic &&
+                    !it.isBridge &&
+                    it.name == "isHitFF" &&
+                    it.parameterCount == 1 &&
+                    it.parameterTypes[0] == String::class.java &&
+                    it.returnType == Boolean::class.javaPrimitiveType
+            }.singleOrNull()
+            if (isHitFf != null) {
+                val ok = runCatching {
+                    environment.registrar.exact(
+                        "$ID.blconfig_companion_is_hit_ff",
+                        isHitFf.declaringClass,
+                        isHitFf.name,
+                        String::class.java
+                    ) {
+                        before {
+                            if (!checkedOverrideFfSafe) return@before
+                            val key = argOrNull(0) as? String ?: return@before
+                            val cached = blConfigDdCache.getOverrideFfNullable(
+                                key,
+                                true,
+                                SystemClock.uptimeMillis()
+                            )
+                            if (cached is Boolean) {
+                                result = cached
+                                noteApplied("ConfigManager.isHitFF")
+                            }
+                        }
+                    }
+                }.onFailure { throwable ->
+                    environment.logError(
+                        "host_runtime_opt_is_hit_ff_err",
+                        "[BIL] ConfigManager.Companion.isHitFF 注册失败: $throwable"
+                    )
+                }.isSuccess
+                if (ok) hookedAny = true
+            }
+        }
+
+        // 1) ConfigManager.getAb() / getConfig() 稳定 Contract 引用缓存。
+        KavaMemberLookup.classOrNull(loader, CONFIG_MANAGER_CLASS)?.let { configManagerClass ->
+            val getAb = KavaMemberLookup.declaredMethods(configManagerClass, makeAccessible = true) {
+                !it.isStatic && !Modifier.isAbstract(it.modifiers) && it.name == "getAb" && it.parameterCount == 0
+            }.singleOrNull()
+            if (getAb != null) {
+                val ok = runCatching {
+                    environment.registrar.exact(
+                        "$ID.blconfig_get_ab",
+                        getAb.declaringClass,
+                        getAb.name
+                    ) {
+                        before {
+                            val owner = instance
+                            if (owner == null) {
+                                contractTrack.enterHit()
+                                return@before
+                            }
+                            val cached = blConfigDdCache.getAbContract(owner, SystemClock.uptimeMillis())
+                            if (cached != null) {
+                                result = cached
+                                contractTrack.enterHit()
+                                noteApplied("ConfigManager.getAb")
+                                return@before
+                            }
+                            contractTrack.enterMiss(blConfigDdCache.currentEpoch())
+                        }
+                        after {
+                            val missEpoch = contractTrack.exitMissEpoch()
+                            if (missEpoch == HostHookMissTracker.NO_MISS_EPOCH || hasThrowable) return@after
+                            val owner = instance ?: return@after
+                            val contract = result ?: return@after
+                            blConfigDdCache.putAbContract(owner, contract, missEpoch, SystemClock.uptimeMillis())
+                        }
+                    }
+                }.onFailure { throwable ->
+                    environment.logError("host_runtime_opt_get_ab_err", "[BIL] ConfigManager.getAb 注册失败: $throwable")
+                }.isSuccess
+                if (ok) hookedAny = true
+            }
+
+            val getConfig = KavaMemberLookup.declaredMethods(configManagerClass, makeAccessible = true) {
+                !it.isStatic && !Modifier.isAbstract(it.modifiers) && it.name == "getConfig" && it.parameterCount == 0
+            }.singleOrNull()
+            if (getConfig != null) {
+                val ok = runCatching {
+                    environment.registrar.exact(
+                        "$ID.blconfig_get_config",
+                        getConfig.declaringClass,
+                        getConfig.name
+                    ) {
+                        before {
+                            val owner = instance
+                            if (owner == null) {
+                                contractTrack.enterHit()
+                                return@before
+                            }
+                            val cached = blConfigDdCache.getConfigContract(owner, SystemClock.uptimeMillis())
+                            if (cached != null) {
+                                result = cached
+                                contractTrack.enterHit()
+                                noteApplied("ConfigManager.getConfig")
+                                return@before
+                            }
+                            contractTrack.enterMiss(blConfigDdCache.currentEpoch())
+                        }
+                        after {
+                            val missEpoch = contractTrack.exitMissEpoch()
+                            if (missEpoch == HostHookMissTracker.NO_MISS_EPOCH || hasThrowable) return@after
+                            val owner = instance ?: return@after
+                            val contract = result ?: return@after
+                            blConfigDdCache.putConfigContract(owner, contract, missEpoch, SystemClock.uptimeMillis())
+                        }
+                    }
+                }.onFailure { throwable ->
+                    environment.logError("host_runtime_opt_get_cfg_err", "[BIL] ConfigManager.getConfig 注册失败: $throwable")
+                }.isSuccess
+                if (ok) hookedAny = true
+            }
+
+            for (invMethod in KavaMemberLookup.declaredMethods(configManagerClass, makeAccessible = true) {
+                !it.isStatic && !Modifier.isAbstract(it.modifiers) &&
+                    (it.name == "clear" || it.name == "onLoggingStateChanged")
+            }) {
+                runCatching {
+                    environment.registrar.exact(
+                        "$ID.blconfig_inv_${invMethod.name}_${invMethod.parameterCount}",
+                        invMethod.declaringClass,
+                        invMethod.name,
+                        *invMethod.parameterTypes
+                    ) {
+                        before { invalidateAll(includeContracts = true) }
+                    }
+                }.onFailure { throwable ->
+                    environment.logError(
+                        "host_runtime_opt_blconfig_inv_err",
+                        "[BIL] ConfigManager.${invMethod.name} 失效注册失败: $throwable"
+                    )
+                }
+            }
+        }
+
+        // 2) OverrideFF 与 OverrideConfig 短 TTL 缓存 + clear() 即时失效。
+        val userDelegateClass = KavaMemberLookup.classOrNull(loader, CONFIG_USER_DELEGATE_CLASS)
+        val getReportDiff = userDelegateClass?.let { delegateCls ->
+            KavaMemberLookup.declaredMethods(delegateCls, makeAccessible = true) {
+                !it.isStatic && it.name == "getReportDiff" && it.parameterCount == 0 &&
+                    it.returnType == Boolean::class.javaPrimitiveType
+            }.singleOrNull()
+        }
+        val getFallbackToOrigin = userDelegateClass?.let { delegateCls ->
+            KavaMemberLookup.declaredMethods(delegateCls, makeAccessible = true) {
+                !it.isStatic && it.name == "getFallbackToOrigin" && it.parameterCount == 0 &&
+                    it.returnType == Boolean::class.javaPrimitiveType
+            }.singleOrNull()
+        }
+
+        val overrideFfClass = KavaMemberLookup.classOrNull(loader, OVERRIDE_FF_CLASS)
+        if (overrideFfClass != null && userDelegateClass != null && getReportDiff != null && getFallbackToOrigin != null) {
+            val delegateField = KavaMemberLookup.declaredFields(overrideFfClass, makeAccessible = true) {
+                !it.isStatic && userDelegateClass.isAssignableFrom(it.type)
+            }.singleOrNull()
+
+            if (delegateField != null) {
+                fun isSafeOverrideFf(owner: Any): Boolean {
+                    if (owner === checkedOverrideFfOwner) return checkedOverrideFfSafe
+                    val safe = runCatching {
+                        val delegate = delegateField.get(owner) ?: return@runCatching false
+                        val reportDiff = getReportDiff.invoke(delegate) as? Boolean ?: true
+                        val fallback = getFallbackToOrigin.invoke(delegate) as? Boolean ?: true
+                        !reportDiff && !fallback
+                    }.getOrDefault(false)
+                    checkedOverrideFfOwner = owner
+                    checkedOverrideFfSafe = safe
+                    return safe
+                }
+
+                val getWithDefault = KavaMemberLookup.declaredMethods(overrideFfClass, makeAccessible = true) {
+                    !it.isStatic &&
+                        !it.isBridge &&
+                        it.name == "getWithDefault" &&
+                        it.parameterCount == 2 &&
+                        it.parameterTypes[0] == String::class.java &&
+                        it.parameterTypes[1] == Boolean::class.javaPrimitiveType &&
+                        it.returnType == Boolean::class.javaPrimitiveType
+                }.singleOrNull()
+                if (getWithDefault != null) {
+                    val ok = runCatching {
+                        environment.registrar.exact(
+                            "$ID.override_ff_get_with_default",
+                            getWithDefault.declaringClass,
+                            getWithDefault.name,
+                            *getWithDefault.parameterTypes
+                        ) {
+                            before {
+                                val owner = instance
+                                val key = argOrNull(0) as? String
+                                val defVal = argOrNull(1) as? Boolean
+                                if (owner == null || key == null || defVal == null || !isSafeOverrideFf(owner)) {
+                                    overrideFfTrack.enterHit()
+                                    return@before
+                                }
+                                val cached = blConfigDdCache.getOverrideFfWithDefault(
+                                    key,
+                                    defVal,
+                                    SystemClock.uptimeMillis()
+                                )
+                                if (cached != null) {
+                                    result = cached
+                                    overrideFfTrack.enterHit()
+                                    noteApplied("OverrideFF.getWithDefault")
+                                    return@before
+                                }
+                                overrideFfTrack.enterMiss(blConfigDdCache.currentEpoch())
+                            }
+                            after {
+                                val missEpoch = overrideFfTrack.exitMissEpoch()
+                                if (missEpoch == HostHookMissTracker.NO_MISS_EPOCH || hasThrowable) return@after
+                                val key = argOrNull(0) as? String ?: return@after
+                                val defVal = argOrNull(1) as? Boolean ?: return@after
+                                val value = result as? Boolean ?: return@after
+                                blConfigDdCache.putOverrideFfWithDefault(
+                                    key,
+                                    defVal,
+                                    value,
+                                    missEpoch,
+                                    SystemClock.uptimeMillis()
+                                )
+                            }
+                        }
+                    }.onFailure { throwable ->
+                        environment.logError(
+                            "host_runtime_opt_override_ff_def_err",
+                            "[BIL] OverrideFF.getWithDefault 注册失败: $throwable"
+                        )
+                    }.isSuccess
+                    if (ok) hookedAny = true
+                }
+
+                // 挂钩具体实现方法 (String, Boolean): Boolean（覆盖 Contract.get(String, Object) 桥接入口），零混淆方法名。
+                val getNullableBool = KavaMemberLookup.declaredMethods(overrideFfClass, makeAccessible = true) {
+                    !it.isStatic &&
+                        !it.isBridge &&
+                        !it.isSynthetic &&
+                        it.parameterCount == 2 &&
+                        it.parameterTypes[0] == String::class.java &&
+                        it.parameterTypes[1] == Boolean::class.javaObjectType &&
+                        it.returnType == Boolean::class.javaObjectType
+                }.singleOrNull()
+                if (getNullableBool != null) {
+                    val ok = runCatching {
+                        environment.registrar.exact(
+                            "$ID.override_ff_get_nullable",
+                            getNullableBool.declaringClass,
+                            getNullableBool.name,
+                            *getNullableBool.parameterTypes
+                        ) {
+                            before {
+                                val owner = instance
+                                val key = argOrNull(0) as? String
+                                val rawDef = argOrNull(1)
+                                if (owner == null ||
+                                    key == null ||
+                                    (rawDef != null && rawDef !is Boolean) ||
+                                    !isSafeOverrideFf(owner)
+                                ) {
+                                    overrideFfTrack.enterHit()
+                                    return@before
+                                }
+                                val cached = blConfigDdCache.getOverrideFfNullable(
+                                    key,
+                                    rawDef,
+                                    SystemClock.uptimeMillis()
+                                )
+                                if (cached !== HostRuntimeOptimizationPolicy.CACHE_MISS) {
+                                    result = cached
+                                    overrideFfTrack.enterHit()
+                                    noteApplied("OverrideFF.get")
+                                    return@before
+                                }
+                                overrideFfTrack.enterMiss(blConfigDdCache.currentEpoch())
+                            }
+                            after {
+                                val missEpoch = overrideFfTrack.exitMissEpoch()
+                                if (missEpoch == HostHookMissTracker.NO_MISS_EPOCH || hasThrowable) return@after
+                                val key = argOrNull(0) as? String ?: return@after
+                                val rawDef = argOrNull(1)
+                                if (rawDef != null && rawDef !is Boolean) return@after
+                                val value = result
+                                if (value != null && value !is Boolean) return@after
+                                blConfigDdCache.putOverrideFfNullable(
+                                    key,
+                                    rawDef,
+                                    value,
+                                    missEpoch,
+                                    SystemClock.uptimeMillis()
+                                )
+                            }
+                        }
+                    }.onFailure { throwable ->
+                        environment.logError(
+                            "host_runtime_opt_override_ff_get_err",
+                            "[BIL] OverrideFF.get 注册失败: $throwable"
+                        )
+                    }.isSuccess
+                    if (ok) hookedAny = true
+                }
+
+                val clearFf = KavaMemberLookup.declaredMethods(overrideFfClass, makeAccessible = true) {
+                    !it.isStatic && !Modifier.isAbstract(it.modifiers) && it.name == "clear" && it.parameterCount == 0
+                }.singleOrNull()
+                if (clearFf != null) {
+                    runCatching {
+                        environment.registrar.exact(
+                            "$ID.override_ff_clear",
+                            clearFf.declaringClass,
+                            clearFf.name
+                        ) {
+                            before { invalidateAll(includeContracts = true) }
+                        }
+                    }.onFailure { throwable ->
+                        environment.logError(
+                            "host_runtime_opt_override_ff_clear_err",
+                            "[BIL] OverrideFF.clear 失效注册失败: $throwable"
+                        )
+                    }
+                }
+            }
+        }
+
+        val overrideConfigClass = KavaMemberLookup.classOrNull(loader, OVERRIDE_CONFIG_CLASS)
+        if (overrideConfigClass != null && userDelegateClass != null && getReportDiff != null && getFallbackToOrigin != null) {
+            val delegateField = KavaMemberLookup.declaredFields(overrideConfigClass, makeAccessible = true) {
+                !it.isStatic && userDelegateClass.isAssignableFrom(it.type)
+            }.singleOrNull()
+
+            if (delegateField != null) {
+                fun isSafeOverrideConfig(owner: Any): Boolean {
+                    if (owner === checkedOverrideConfigOwner) return checkedOverrideConfigSafe
+                    val safe = runCatching {
+                        val delegate = delegateField.get(owner) ?: return@runCatching false
+                        val reportDiff = getReportDiff.invoke(delegate) as? Boolean ?: true
+                        val fallback = getFallbackToOrigin.invoke(delegate) as? Boolean ?: true
+                        !reportDiff && !fallback
+                    }.getOrDefault(false)
+                    checkedOverrideConfigOwner = owner
+                    checkedOverrideConfigSafe = safe
+                    return safe
+                }
+
+                // 挂钩具体实现方法 (String, String): String（覆盖 Contract.get(String, Object) 桥接入口），零混淆方法名。
+                val getStringConfig = KavaMemberLookup.declaredMethods(overrideConfigClass, makeAccessible = true) {
+                    !it.isStatic &&
+                        !it.isBridge &&
+                        !it.isSynthetic &&
+                        it.parameterCount == 2 &&
+                        it.parameterTypes[0] == String::class.java &&
+                        it.parameterTypes[1] == String::class.java &&
+                        it.returnType == String::class.java
+                }.singleOrNull()
+                if (getStringConfig != null) {
+                    val ok = runCatching {
+                        environment.registrar.exact(
+                            "$ID.override_config_get_string",
+                            getStringConfig.declaringClass,
+                            getStringConfig.name,
+                            *getStringConfig.parameterTypes
+                        ) {
+                            before {
+                                val owner = instance
+                                val key = argOrNull(0) as? String
+                                val rawDef = argOrNull(1)
+                                if (owner == null ||
+                                    key == null ||
+                                    (rawDef != null && rawDef !is String) ||
+                                    !isSafeOverrideConfig(owner)
+                                ) {
+                                    overrideConfigTrack.enterHit()
+                                    return@before
+                                }
+                                val cached = blConfigDdCache.getStringConfig(
+                                    key,
+                                    rawDef,
+                                    SystemClock.uptimeMillis()
+                                )
+                                if (cached !== HostRuntimeOptimizationPolicy.CACHE_MISS) {
+                                    result = cached
+                                    overrideConfigTrack.enterHit()
+                                    noteApplied("OverrideConfig.get")
+                                    return@before
+                                }
+                                overrideConfigTrack.enterMiss(blConfigDdCache.currentEpoch())
+                            }
+                            after {
+                                val missEpoch = overrideConfigTrack.exitMissEpoch()
+                                if (missEpoch == HostHookMissTracker.NO_MISS_EPOCH || hasThrowable) return@after
+                                val key = argOrNull(0) as? String ?: return@after
+                                val rawDef = argOrNull(1)
+                                if (rawDef != null && rawDef !is String) return@after
+                                val value = result
+                                if (value != null && value !is String) return@after
+                                blConfigDdCache.putStringConfig(
+                                    key,
+                                    rawDef,
+                                    value,
+                                    missEpoch,
+                                    SystemClock.uptimeMillis()
+                                )
+                            }
+                        }
+                    }.onFailure { throwable ->
+                        environment.logError(
+                            "host_runtime_opt_override_cfg_get_err",
+                            "[BIL] OverrideConfig.get 注册失败: $throwable"
+                        )
+                    }.isSuccess
+                    if (ok) hookedAny = true
+                }
+
+                val clearCfg = KavaMemberLookup.declaredMethods(overrideConfigClass, makeAccessible = true) {
+                    !it.isStatic && !Modifier.isAbstract(it.modifiers) && it.name == "clear" && it.parameterCount == 0
+                }.singleOrNull()
+                if (clearCfg != null) {
+                    runCatching {
+                        environment.registrar.exact(
+                            "$ID.override_config_clear",
+                            clearCfg.declaringClass,
+                            clearCfg.name
+                        ) {
+                            before { invalidateAll(includeContracts = true) }
+                        }
+                    }.onFailure { throwable ->
+                        environment.logError(
+                            "host_runtime_opt_override_cfg_clear_err",
+                            "[BIL] OverrideConfig.clear 失效注册失败: $throwable"
+                        )
+                    }
+                }
+            }
+        }
+
+        // 3) DDContainer.get(String, KSerializer, Object, Context) 短 TTL 缓存（仅 context == null 且不可变值）。
+        KavaMemberLookup.classOrNull(loader, DD_CONTAINER_CLASS)?.let { ddContainerClass ->
+            val getMethod = KavaMemberLookup.declaredMethods(ddContainerClass, makeAccessible = true) {
+                !it.isStatic &&
+                    it.name == "get" &&
+                    it.parameterCount == 4 &&
+                    it.parameterTypes[0] == String::class.java &&
+                    it.returnType == Any::class.java
+            }.singleOrNull()
+            if (getMethod != null) {
+                val ok = runCatching {
+                    environment.registrar.exact(
+                        "$ID.dd_container_get",
+                        getMethod.declaringClass,
+                        getMethod.name,
+                        *getMethod.parameterTypes
+                    ) {
+                        before {
+                            val owner = instance
+                            val key = argOrNull(0) as? String
+                            val serializer = argOrNull(1)
+                            val defaultValue = argOrNull(2)
+                            val context = argOrNull(3)
+                            if (owner == null ||
+                                key == null ||
+                                serializer == null ||
+                                context != null ||
+                                !HostRuntimeOptimizationPolicy.isCacheableDdValue(defaultValue)
+                            ) {
+                                ddGetTrack.enterHit()
+                                return@before
+                            }
+                            val cached = blConfigDdCache.getDdValue(
+                                owner = owner,
+                                key = key,
+                                serializer = serializer,
+                                defaultValue = defaultValue,
+                                nowUptimeMs = SystemClock.uptimeMillis()
+                            )
+                            if (cached !== HostRuntimeOptimizationPolicy.CACHE_MISS) {
+                                result = cached
+                                ddGetTrack.enterHit()
+                                noteApplied("DDContainer.get")
+                                return@before
+                            }
+                            ddGetTrack.enterMiss(blConfigDdCache.currentEpoch())
+                        }
+                        after {
+                            val missEpoch = ddGetTrack.exitMissEpoch()
+                            if (missEpoch == HostHookMissTracker.NO_MISS_EPOCH || hasThrowable) return@after
+                            val owner = instance ?: return@after
+                            val key = argOrNull(0) as? String ?: return@after
+                            val serializer = argOrNull(1) ?: return@after
+                            val defaultValue = argOrNull(2)
+                            blConfigDdCache.putDdValue(
+                                owner = owner,
+                                key = key,
+                                serializer = serializer,
+                                defaultValue = defaultValue,
+                                value = result,
+                                enteredEpoch = missEpoch,
+                                nowUptimeMs = SystemClock.uptimeMillis()
+                            )
+                        }
+                    }
+                }.onFailure { throwable ->
+                    environment.logError(
+                        "host_runtime_opt_dd_get_err",
+                        "[BIL] DDContainer.get 注册失败: $throwable"
+                    )
+                }.isSuccess
+                if (ok) hookedAny = true
+            }
+
+            // DDContainer 变更/切环境/更新/回退即时失效。
+            for (mutMethod in KavaMemberLookup.declaredMethods(ddContainerClass, makeAccessible = true) {
+                !it.isStatic &&
+                    (it.name == "changeEnv" || it.name == "update" || it.name == "updateToLatest" || it.name == "fallback")
+            }) {
+                val includeContracts = mutMethod.name == "changeEnv"
+                runCatching {
+                    environment.registrar.exact(
+                        "$ID.dd_inv_${mutMethod.name}_${mutMethod.parameterCount}",
+                        mutMethod.declaringClass,
+                        mutMethod.name,
+                        *mutMethod.parameterTypes
+                    ) {
+                        before { invalidateAll(includeContracts = includeContracts) }
+                        after { invalidateAll(includeContracts = includeContracts) }
+                    }
+                }.onFailure { throwable ->
+                    environment.logError(
+                        "host_runtime_opt_dd_inv_err",
+                        "[BIL] DDContainer.${mutMethod.name} 失效注册失败: $throwable"
+                    )
+                }
+            }
+        }
+
+        // 4) PropertyCenter.onPropertyUpdated(String) / DecisionCenter 键更新 / DateCenterFlow 版本更新即时失效。
+        KavaMemberLookup.classOrNull(loader, DD_PROPERTY_CENTER_CLASS)?.let { propCenterClass ->
+            val onPropUpdated = KavaMemberLookup.declaredMethods(propCenterClass, makeAccessible = true) {
+                !it.isStatic &&
+                    it.name == "onPropertyUpdated" &&
+                    it.parameterCount == 1 &&
+                    it.parameterTypes[0] == String::class.java
+            }.singleOrNull()
+            if (onPropUpdated != null) {
+                runCatching {
+                    environment.registrar.exact(
+                        "$ID.dd_inv_prop_updated",
+                        onPropUpdated.declaringClass,
+                        onPropUpdated.name,
+                        String::class.java
+                    ) {
+                        before { invalidateAll(includeContracts = false) }
+                    }
+                }.onFailure { throwable ->
+                    environment.logError(
+                        "host_runtime_opt_dd_prop_inv_err",
+                        "[BIL] PropertyCenter.onPropertyUpdated 失效注册失败: $throwable"
+                    )
+                }
+            }
+        }
+
+        KavaMemberLookup.classOrNull(loader, DD_DECISION_CENTER_CLASS)?.let { decisionCenterClass ->
+            val didKeysUpdated = KavaMemberLookup.declaredMethods(decisionCenterClass, makeAccessible = true) {
+                !it.isStatic &&
+                    it.returnType == Void.TYPE &&
+                    it.parameterCount == 1 &&
+                    Set::class.java.isAssignableFrom(it.parameterTypes[0])
+            }.singleOrNull()
+            if (didKeysUpdated != null) {
+                runCatching {
+                    environment.registrar.exact(
+                        "$ID.dd_inv_decision_keys",
+                        didKeysUpdated.declaringClass,
+                        didKeysUpdated.name,
+                        *didKeysUpdated.parameterTypes
+                    ) {
+                        before {
+                            val keys = argOrNull(0) as? Collection<*>
+                            blConfigDdCache.invalidateKeys(keys)
+                        }
+                    }
+                }.onFailure { throwable ->
+                    environment.logError(
+                        "host_runtime_opt_dd_keys_inv_err",
+                        "[BIL] DecisionCenter 键更新失效注册失败: $throwable"
+                    )
+                }
+            }
+        }
+
+        val ddVersionClass = KavaMemberLookup.classOrNull(loader, DD_VERSION_CLASS)
+        val dataCenterFlowClass = KavaMemberLookup.classOrNull(loader, DD_DATA_CENTER_FLOW_CLASS)
+        if (ddVersionClass != null && dataCenterFlowClass != null) {
+            val didVersionUpdated = KavaMemberLookup.declaredMethods(dataCenterFlowClass, makeAccessible = true) {
+                !it.isStatic &&
+                    it.returnType == Void.TYPE &&
+                    it.parameterCount == 1 &&
+                    it.parameterTypes[0] == ddVersionClass
+            }.singleOrNull()
+            if (didVersionUpdated != null) {
+                runCatching {
+                    environment.registrar.exact(
+                        "$ID.dd_inv_version_updated",
+                        didVersionUpdated.declaringClass,
+                        didVersionUpdated.name,
+                        ddVersionClass
+                    ) {
+                        before { invalidateAll(includeContracts = false) }
+                    }
+                }.onFailure { throwable ->
+                    environment.logError(
+                        "host_runtime_opt_dd_ver_inv_err",
+                        "[BIL] DateCenterFlow 版本失效注册失败: $throwable"
+                    )
+                }
+            }
+        }
+
+        return hookedAny
+    }
+
+    private fun resolveGDynamicConfigClasses(
+        loader: ClassLoader,
+        gDynamicConfigClass: Class<*>
+    ): List<Class<*>> {
+        val ownerClass = KavaMemberLookup.classOrNull(loader, BLCONFIG_INIT_TASK_KT_CLASS) ?: return emptyList()
+        val found = LinkedHashSet<Class<*>>()
+        runCatching { ownerClass.declaredClasses }.getOrNull()?.forEach { nested ->
+            if (!nested.isInterface && gDynamicConfigClass.isAssignableFrom(nested)) {
+                found.add(nested)
+            }
+        }
+        if (found.isEmpty()) {
+            for (suffix in INLINE_PLAY_ITEM_INNER_SUFFIXES) {
+                val candidate = KavaMemberLookup.classOrNull(loader, "$BLCONFIG_INIT_TASK_KT_CLASS\$$suffix")
+                    ?: continue
+                if (!candidate.isInterface && gDynamicConfigClass.isAssignableFrom(candidate)) {
+                    found.add(candidate)
+                }
+            }
+        }
+        return found.toList()
+    }
+
     private fun resolveInlinePlayItemClasses(
         loader: ClassLoader,
         ownerClassName: String,
@@ -855,6 +1681,19 @@ internal class HostRuntimeOptimizationFeatureInstaller(
         private const val BASE_PEGASUS_PLAYER_DATA_CLASS = "com.bilibili.pegasus.data.base.BasePegasusPlayerData"
         private const val BASE_PLAYER_ITEM_CLASS = "com.bilibili.pegasus.api.modelv2.BasePlayerItem"
         private const val PLAYER_PARAMS_BUILDER_CLASS = "com.bilibili.pegasus.common.inline.PlayerParamsBuilderKt"
+        private const val GDYNAMIC_CONFIG_CLASS = "com.bilibili.gripper.api.blconfig.GDynamicConfig"
+        private const val BLCONFIG_INIT_TASK_KT_CLASS =
+            "com.bilibili.gripper.container.blconfig.BLConfigInitTaskKt"
+        private const val CONFIG_MANAGER_CLASS = "com.bilibili.lib.blconfig.ConfigManager"
+        private const val CONFIG_MANAGER_COMPANION_CLASS = "com.bilibili.lib.blconfig.ConfigManager\$Companion"
+        private const val CONFIG_USER_DELEGATE_CLASS = "com.bilibili.lib.blconfig.ConfigManager\$UserDelegate"
+        private const val OVERRIDE_FF_CLASS = "com.bilibili.lib.blconfig.internal.OverrideFF"
+        private const val OVERRIDE_CONFIG_CLASS = "com.bilibili.lib.blconfig.internal.OverrideConfig"
+        private const val DD_CONTAINER_CLASS = "kntr.base.dd.impl.internal.container.DDContainer"
+        private const val DD_PROPERTY_CENTER_CLASS = "kntr.base.dd.impl.internal.property.PropertyCenter"
+        private const val DD_DECISION_CENTER_CLASS = "kntr.base.dd.impl.internal.decide.DecisionCenter"
+        private const val DD_DATA_CENTER_FLOW_CLASS = "kntr.base.dd.impl.internal.data.DateCenterFlow"
+        private const val DD_VERSION_CLASS = "kntr.base.dd.IDeviceDecision\$Version"
         private val INLINE_PLAY_ITEM_INNER_SUFFIXES = arrayOf("a", "b", "c", "d", "1", "2")
     }
 }
