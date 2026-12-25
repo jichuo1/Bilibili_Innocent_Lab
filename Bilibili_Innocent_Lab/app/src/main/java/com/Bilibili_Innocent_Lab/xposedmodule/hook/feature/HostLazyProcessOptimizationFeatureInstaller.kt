@@ -3,6 +3,8 @@
 
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
 
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
 import android.content.ContentProvider
 import android.content.ContentResolver
 import android.content.ContentValues
@@ -48,6 +50,10 @@ import java.util.concurrent.atomic.AtomicBoolean
  *    - `StorageProvider`：主进程冷启动约 9 秒后通过 `ContentResolver.query` 查询 `"primary"` 存储路径，
  *      会触发 AMS 拉起整个 `:download` 进程并立即空置（`cch-empty`）；改为在主进程懒创建同款
  *      `StorageProvider` 实例就地提供完全等价的 `query`/`update`，零跨进程拉起且不损任何存储功能。
+ * 3. `:widgetProvider` 进程按需启动：
+ *    - 拦截主进程发向 `:widgetProvider` 桌面小组件的自发广播（如点击底栏 `TabHost` 触发的
+ *      `UpCardAppWidget` `MANUAL_CLICK`）：实时通过 `AppWidgetManager.getAppWidgetIds` 查询桌面实例，
+ *      桌面 0 个对应小组件时跳过广播，有任意实例或显式添加动作时完全放行。
  */
 internal class HostLazyProcessOptimizationFeatureInstaller(
     private val enabled: Boolean
@@ -88,6 +94,7 @@ internal class HostLazyProcessOptimizationFeatureInstaller(
         if (installGameDownloadLazyInit(environment, loader)) installed++
         if (installAdApkDownloadLazyInit(environment, loader)) installed++
         if (installStorageProviderInProcess(environment, loader)) installed++
+        if (installUnusedWidgetBroadcastCut(environment)) installed++
 
         if (installed == 0) {
             environment.reportStatus(CHANNEL_STATUS, "not-applicable-host")
@@ -96,7 +103,7 @@ internal class HostLazyProcessOptimizationFeatureInstaller(
         environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.ADAPTED)
         environment.reportStatus(CHANNEL_STATUS, "installed:$installed")
         environment.logInfo("host_lazy_proc_opt_ok", "[BIL] 宿主子进程懒启动优化已安装: hooks=$installed")
-        return FeatureInstallResult.Installed(installed, complete = installed == 8)
+        return FeatureInstallResult.Installed(installed, complete = installed == 9)
     }
 
     private fun installPreheatMiniRuntimeCut(
@@ -759,6 +766,76 @@ internal class HostLazyProcessOptimizationFeatureInstaller(
             }
         }
         return true
+    }
+
+    private fun installUnusedWidgetBroadcastCut(environment: HookEnvironment): Boolean {
+        val contextImplClass = KavaMemberLookup.classOrNull(
+            Context::class.java.classLoader,
+            CONTEXT_IMPL_CLASS
+        ) ?: return false
+        val send1 = KavaMemberLookup.methodOrNull(
+            contextImplClass,
+            "sendBroadcast",
+            Intent::class.java
+        )?.takeIf { !it.isStatic && it.makeAccessible() }
+        val send2 = KavaMemberLookup.methodOrNull(
+            contextImplClass,
+            "sendBroadcast",
+            Intent::class.java,
+            String::class.java
+        )?.takeIf { !it.isStatic && it.makeAccessible() }
+        if (send1 == null && send2 == null) return false
+
+        val logged = AtomicBoolean(false)
+        var hookedAny = false
+        for (method in listOfNotNull(send1, send2)) {
+            val ok = runCatching {
+                environment.registrar.exact(
+                    "$ID.widget_broadcast_${method.parameterCount}",
+                    method.declaringClass,
+                    method.name,
+                    *method.parameterTypes
+                ) {
+                    before {
+                        val intent = argOrNull(0) as? Intent ?: return@before
+                        val targets = HostLazyProcessPolicy.resolveTargetWidgetProviders(
+                            intent.component?.className,
+                            intent.action
+                        )
+                        if (targets.isEmpty()) return@before
+                        val context = instance as? Context ?: return@before
+                        if (!hasAnyActiveAppWidget(context, targets)) {
+                            result = null
+                            if (logged.compareAndSet(false, true)) {
+                                environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.APPLIED)
+                                environment.logInfo(
+                                    "host_lazy_widget_broadcast_cut",
+                                    "[BIL] 已跳过无桌面实例的 :widgetProvider 广播: component=${intent.component?.className} action=${intent.action}"
+                                )
+                            }
+                        }
+                    }
+                }
+            }.onFailure { throwable ->
+                environment.logError(
+                    "host_lazy_widget_broadcast_err",
+                    "[BIL] :widgetProvider 空广播拦截注册失败: $throwable"
+                )
+            }.isSuccess
+            if (ok) hookedAny = true
+        }
+        return hookedAny
+    }
+
+    private fun hasAnyActiveAppWidget(context: Context, providerClassNames: List<String>): Boolean {
+        val manager = runCatching { AppWidgetManager.getInstance(context) }.getOrNull() ?: return true
+        for (className in providerClassNames) {
+            val ids = runCatching {
+                manager.getAppWidgetIds(ComponentName(TARGET_PACKAGE, className))
+            }.getOrNull() ?: return true
+            if (ids.isNotEmpty()) return true
+        }
+        return false
     }
 
     private fun resolveResolverContext(resolver: Any?, mContextField: Field?): Context? {

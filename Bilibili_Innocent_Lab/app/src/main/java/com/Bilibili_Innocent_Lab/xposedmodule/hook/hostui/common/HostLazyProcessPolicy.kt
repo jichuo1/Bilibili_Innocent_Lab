@@ -19,6 +19,25 @@ internal object HostLazyProcessPolicy {
 
     private const val ACTION_PRELOAD_BY_URL = "action_preload_by_url"
     private const val ACTION_PRELOAD_BY_URLS = "action_preload_by_urls"
+    private const val WIDGET_ACTION_PREFIX = "tv.danmaku.bili.action.appwidget."
+
+    private val WIDGET_ADD_ACTIONS = setOf(
+        "tv.danmaku.bili.action.appwidget.AUTO_ADD_WIDGET",
+        "com.bilibili.biligame.WIDGET_ADDED"
+    )
+
+    val WIDGET_PROVIDER_COMPONENTS: List<String> = listOf(
+        "tv.danmaku.bili.appwidget.upcard.UpCardAppWidget",
+        "tv.danmaku.bili.appwidget.hotlist.HotListAppWidget",
+        "tv.danmaku.bili.appwidget.hotword.HotWordAppWidget",
+        "tv.danmaku.bili.appwidget.followdrama.DramaFollowAppWidget",
+        "com.bilibili.digital.widget.smallwidget.DigitalSmallAppWidget",
+        "com.bilibili.digital.widget.mediumwidget.DigitalMediumAppWidget",
+        "com.bilibili.biligame.ui.widget.component.GameSmallInfoWidget",
+        "com.bilibili.biligame.ui.widget.component.GameLargeInfoWidget"
+    )
+
+    private val WIDGET_PROVIDER_COMPONENT_SET: Set<String> = WIDGET_PROVIDER_COMPONENTS.toSet()
 
     /**
      * 判断本次 `startService` / `bindService` 是否属于冷启动纯预热 `:web` 的空转服务。
@@ -74,6 +93,30 @@ internal object HostLazyProcessPolicy {
      */
     fun shouldServeStorageProviderLocally(authority: String?): Boolean =
         authority == STORAGE_PROVIDER_AUTHORITY
+
+    /**
+     * 解析一次宿主自发广播对应的 `:widgetProvider` 桌面小组件提供者列表。
+     *
+     * 命中时调用方需先通过 `AppWidgetManager.getAppWidgetIds` 实时核对桌面是否存在对应小组件实例：
+     * - 存在任意实例 → 完整放行广播，不影响桌面小组件刷新；
+     * - 桌面 0 实例 → 跳过该自发广播，避免点击底栏等常规交互无故拉起 ~200 MB PSS 的 `:widgetProvider`。
+     *
+     * 显式引导添加小组件的动作（`AUTO_ADD_WIDGET` / `WIDGET_ADDED`）始终放行。
+     */
+    fun resolveTargetWidgetProviders(componentClassName: String?, action: String?): List<String> {
+        if (action != null && action in WIDGET_ADD_ACTIONS) return emptyList()
+        if (!componentClassName.isNullOrEmpty()) {
+            return if (componentClassName in WIDGET_PROVIDER_COMPONENT_SET) {
+                listOf(componentClassName)
+            } else {
+                emptyList()
+            }
+        }
+        if (action != null && action.startsWith(WIDGET_ACTION_PREFIX)) {
+            return WIDGET_PROVIDER_COMPONENTS
+        }
+        return emptyList()
+    }
 
     private const val FALLBACK_CHROME_VERSION = "131.0.0.0"
 

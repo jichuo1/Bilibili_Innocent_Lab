@@ -142,4 +142,46 @@ class HostLazyProcessPolicyTest {
             fallback
         )
     }
+
+    @Test
+    fun `resolves widget provider broadcast targets while preserving widget add actions`() {
+        org.junit.Assert.assertEquals(
+            listOf("tv.danmaku.bili.appwidget.upcard.UpCardAppWidget"),
+            HostLazyProcessPolicy.resolveTargetWidgetProviders(
+                "tv.danmaku.bili.appwidget.upcard.UpCardAppWidget",
+                "tv.danmaku.bili.action.appwidget.MANUAL_CLICK"
+            )
+        )
+        assertTrue(
+            HostLazyProcessPolicy.resolveTargetWidgetProviders(
+                "tv.danmaku.bili.appwidget.upcard.UpCardAppWidget",
+                "tv.danmaku.bili.action.appwidget.AUTO_ADD_WIDGET"
+            ).isEmpty()
+        )
+        assertTrue(
+            HostLazyProcessPolicy.resolveTargetWidgetProviders(
+                "com.bilibili.biligame.ui.widget.component.GameSmallInfoWidget",
+                "com.bilibili.biligame.WIDGET_ADDED"
+            ).isEmpty()
+        )
+        org.junit.Assert.assertEquals(
+            HostLazyProcessPolicy.WIDGET_PROVIDER_COMPONENTS,
+            HostLazyProcessPolicy.resolveTargetWidgetProviders(
+                null,
+                "tv.danmaku.bili.action.appwidget.LOGIN_CHANGE"
+            )
+        )
+        assertTrue(
+            HostLazyProcessPolicy.resolveTargetWidgetProviders(
+                "com.bilibili.lib.push.MiMessageReceiver",
+                "com.xiaomi.mipush.RECEIVE_MESSAGE"
+            ).isEmpty()
+        )
+        assertTrue(
+            HostLazyProcessPolicy.resolveTargetWidgetProviders(
+                null,
+                "android.intent.action.BATTERY_CHANGED"
+            ).isEmpty()
+        )
+    }
 }
