@@ -3,13 +3,20 @@
 
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
 
+import android.graphics.Canvas
+import android.graphics.Matrix
+import android.graphics.Path
 import android.net.Uri
 import android.os.SystemClock
+import android.text.Layout
+import android.text.TextPaint
 import android.util.LruCache
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostBlConfigDdCache
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostChronosCanvasOptimizer
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostHookMissTracker
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostRuntimeOptimizationPolicy
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.classOf
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isStatic
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.makeAccessible
 import java.lang.reflect.Field
@@ -53,6 +60,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  *      完整保留 `reportClick`/`reportExposure`/`reportPageView`/`reportPlayer`/`report`/崩溃上报；
  *    - 对保留下来的用户行为事件，在 `EventFilterInterceptor.intercept` 中当调试白名单为空（99.99% 常规用户）时跳过无意义的 `BuildersKt.runBlocking` 查 `buvid` 与被丢弃事件的 `Gson().toJson` 调试日志，
  *      直接执行等价的采样判定，白名单非空或结构变化时自动回退原生实现。
+ * 7. Chronos 弹幕/字幕 `com.bilibili.cron.Canvas` 文本测量与绘制快路径（未混淆 JNI 类，实测 `CRON.DFM_WORKER` 47% CPU 耗时于此）：
+ *    - 用线程局部 256 项 LRU 缓存与单行零 `StaticLayout` 快路径替代宿主单条弹幕 8 次 `StaticLayout.Builder.build()` 重建，
+ *      垂直度量按字体/字号/脚本桶由真实 `StaticLayout` 一次性标定，多行/复杂文本走 `StaticLayout` 回退并消除多余二次重建。
  */
 internal class HostRuntimeOptimizationFeatureInstaller(
     private val enabled: Boolean
@@ -107,6 +117,7 @@ internal class HostRuntimeOptimizationFeatureInstaller(
         if (installInlinePlayerParamsOptimization(environment, loader)) installed++
         if (installBlConfigAndDdCacheOptimization(environment, loader)) installed++
         if (installNeuronTelemetryOptimization(environment, loader)) installed++
+        if (installChronosCanvasTextOptimization(environment, loader)) installed++
 
         if (installed == 0) {
             environment.reportStatus(CHANNEL_STATUS, "not-applicable-host")
@@ -115,7 +126,7 @@ internal class HostRuntimeOptimizationFeatureInstaller(
         environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.ADAPTED)
         environment.reportStatus(CHANNEL_STATUS, "installed:$installed")
         environment.logInfo("host_runtime_opt_ok", "[BIL] 宿主运行时性能优化已安装: groups=$installed")
-        return FeatureInstallResult.Installed(installed, complete = installed == 6)
+        return FeatureInstallResult.Installed(installed, complete = installed == 7)
     }
 
     private fun installFeeMmaReportCut(
@@ -2047,6 +2058,124 @@ internal class HostRuntimeOptimizationFeatureInstaller(
     private fun declaredField(owner: Class<*>, name: String): Field? =
         KavaMemberLookup.fieldOrNull(owner, name)?.takeIf { it.makeAccessible() }
 
+    private fun installChronosCanvasTextOptimization(
+        environment: HookEnvironment,
+        loader: ClassLoader
+    ): Boolean {
+        val cronCanvasClass = KavaMemberLookup.classOrNull(loader, CHRONOS_CANVAS_CLASS) ?: return false
+        val bitmapField = KavaMemberLookup.fieldOrNull(cronCanvasClass, "bitmap")
+            ?.takeIf { !it.isStatic && it.makeAccessible() } ?: return false
+        val canvasField = KavaMemberLookup.fieldOrNull(cronCanvasClass, "canvas")
+            ?.takeIf { !it.isStatic && Canvas::class.java.isAssignableFrom(it.type) && it.makeAccessible() }
+            ?: return false
+        val paintField = KavaMemberLookup.fieldOrNull(cronCanvasClass, "paint")
+            ?.takeIf { !it.isStatic && TextPaint::class.java.isAssignableFrom(it.type) && it.makeAccessible() }
+            ?: return false
+        val matrixField = KavaMemberLookup.fieldOrNull(cronCanvasClass, "matrix")
+            ?.takeIf { !it.isStatic && Matrix::class.java.isAssignableFrom(it.type) && it.makeAccessible() }
+            ?: return false
+        val clipPathField = KavaMemberLookup.fieldOrNull(cronCanvasClass, "clipPath")
+            ?.takeIf { !it.isStatic && Path::class.java.isAssignableFrom(it.type) && it.makeAccessible() }
+            ?: return false
+        val maxWidthField = KavaMemberLookup.fieldOrNull(cronCanvasClass, "maxWidth")
+            ?.takeIf { !it.isStatic && it.type == classOf<Float>() && it.makeAccessible() }
+            ?: return false
+        val alignmentField = KavaMemberLookup.fieldOrNull(cronCanvasClass, "alignment")
+            ?.takeIf { !it.isStatic && Layout.Alignment::class.java.isAssignableFrom(it.type) && it.makeAccessible() }
+            ?: return false
+        val fillColorField = KavaMemberLookup.fieldOrNull(cronCanvasClass, "fillColor")
+            ?.takeIf { !it.isStatic && it.type == classOf<Int>() && it.makeAccessible() }
+            ?: return false
+        val strokeColorField = KavaMemberLookup.fieldOrNull(cronCanvasClass, "strokeColor")
+            ?.takeIf { !it.isStatic && it.type == classOf<Int>() && it.makeAccessible() }
+            ?: return false
+
+        val measureTextMethod = KavaMemberLookup.declaredMethods(cronCanvasClass, makeAccessible = true) {
+            !it.isStatic && it.name == "measureText" &&
+                it.parameterCount == 1 && it.parameterTypes[0] == String::class.java
+        }.singleOrNull() ?: return false
+
+        val floatType = classOf<Float>()
+        val booleanType = classOf<Boolean>()
+        val drawTextMethod = KavaMemberLookup.declaredMethods(cronCanvasClass, makeAccessible = true) {
+            !it.isStatic && it.name == "drawText" &&
+                it.parameterCount == 4 &&
+                it.parameterTypes[0] == String::class.java &&
+                it.parameterTypes[1] == floatType &&
+                it.parameterTypes[2] == floatType &&
+                it.parameterTypes[3] == booleanType
+        }.singleOrNull() ?: return false
+
+        fun readFields(target: Any): HostChronosCanvasOptimizer.CanvasFields? {
+            val androidCanvas = canvasField.get(target) as? Canvas ?: return null
+            val paint = paintField.get(target) as? TextPaint ?: return null
+            val matrix = matrixField.get(target) as? Matrix ?: return null
+            val alignment = alignmentField.get(target) as? Layout.Alignment ?: return null
+            return HostChronosCanvasOptimizer.CanvasFields(
+                bitmap = bitmapField.get(target),
+                canvas = androidCanvas,
+                paint = paint,
+                matrix = matrix,
+                clipPath = clipPathField.get(target) as? Path,
+                maxWidth = maxWidthField.getFloat(target),
+                alignment = alignment,
+                fillColor = fillColorField.getInt(target),
+                strokeColor = strokeColorField.getInt(target)
+            )
+        }
+
+        val optimizer = HostChronosCanvasOptimizer(
+            onFirstFastMeasure = {
+                environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.APPLIED)
+                environment.logInfo("host_runtime_opt_chronos_measure", "[BIL] 已启用 Chronos Canvas 文本测量缓存与单行快路径")
+            },
+            onFirstFastDraw = {
+                environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.APPLIED)
+                environment.logInfo("host_runtime_opt_chronos_draw", "[BIL] 已启用 Chronos Canvas 文本直绘快路径")
+            }
+        )
+
+        return runCatching {
+            environment.registrar.exact(
+                "$ID.chronos_canvas_measure_text",
+                measureTextMethod.declaringClass,
+                measureTextMethod.name,
+                String::class.java
+            ) {
+                before {
+                    val target = instance ?: return@before
+                    val text = argOrNull(0) as? String ?: return@before
+                    val fields = readFields(target) ?: return@before
+                    val rect = optimizer.measureText(text, fields) ?: return@before
+                    result = rect
+                }
+            }
+            environment.registrar.exact(
+                "$ID.chronos_canvas_draw_text",
+                drawTextMethod.declaringClass,
+                drawTextMethod.name,
+                String::class.java,
+                floatType,
+                floatType,
+                booleanType
+            ) {
+                before {
+                    val target = instance ?: return@before
+                    val text = argOrNull(0) as? String ?: return@before
+                    val x = argOrNull(1) as? Float ?: return@before
+                    val y = argOrNull(2) as? Float ?: return@before
+                    val isStroke = argOrNull(3) as? Boolean ?: return@before
+                    val fields = readFields(target) ?: return@before
+                    if (optimizer.drawText(text, x, y, isStroke, fields)) {
+                        result = null
+                    }
+                }
+            }
+        }.onFailure { throwable ->
+            environment.logError("host_runtime_opt_chronos_canvas", "[BIL] Chronos Canvas 文本优化注册失败: $throwable")
+        }.isSuccess
+    }
+
     private fun resolveHostKotlinUnit(loader: ClassLoader): Any? {
         val unitClass = KavaMemberLookup.classOrNull(loader, KOTLIN_UNIT_CLASS) ?: return null
         val instanceField: Field = KavaMemberLookup.fieldOrNull(unitClass, "INSTANCE")
@@ -2099,6 +2228,7 @@ internal class HostRuntimeOptimizationFeatureInstaller(
         private const val NEURON_EVENT_FILTER_CLASS =
             "com.bilibili.lib.neuron.core.interceptors.EventFilterInterceptor"
         private const val NEURON_EVENT_INTERFACE = "com.bilibili.lib.neuron.api.Event"
+        private const val CHRONOS_CANVAS_CLASS = "com.bilibili.cron.Canvas"
         private const val KOTLIN_FUNCTION0_CLASS = "kotlin.jvm.functions.Function0"
         private val NO_FIELD_SENTINEL = Any()
         private val NEURON_PURE_TELEMETRY_METHODS = setOf(
