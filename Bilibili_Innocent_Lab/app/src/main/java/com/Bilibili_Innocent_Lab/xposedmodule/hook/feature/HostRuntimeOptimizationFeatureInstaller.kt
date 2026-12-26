@@ -16,6 +16,8 @@ import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 import java.util.WeakHashMap
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ThreadLocalRandom
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -46,6 +48,11 @@ import java.util.concurrent.atomic.AtomicBoolean
  *      跳过 `OverrideFF` 每次调用的两次 `Thread.getName()` + `StringBuilder` + `Logger.log` 与 `DecisionCenter` 因非可观测属性（如 `buvid`）重复执行的规则树求值与 OpenSSL MD5 JNI；
  *    - 挂钩 `OverrideFF.clear`、`OverrideConfig.clear`、`DDContainer.changeEnv/update/updateToLatest/fallback`、`PropertyCenter.onPropertyUpdated`、
  *      `DecisionCenter` 键更新与 `DateCenterFlow` 版本更新，配置/属性/环境变动时即时失效并通过 epoch 防止在途陈旧回填。
+ * 6. 宿主 `OkHttpReporter` 与 `Neuron` 纯技术遥测治理及 `EventFilterInterceptor` 零行为改动快速路径（实测 `Neuron` 全链占全进程 ~3.4%）：
+ *    - 短路 `OkHttpReporter.report(NetworkEvent)` 及 `Neurons` 中纯技术 APM/CDN/播放器监控入口（`trackImage`/`trackNet`/`track`/`trackT`/`trackTInCurrentProcess`/`reportIjk`/`reportTracker`/`reportH5Tracker`），
+ *      完整保留 `reportClick`/`reportExposure`/`reportPageView`/`reportPlayer`/`report`/崩溃上报；
+ *    - 对保留下来的用户行为事件，在 `EventFilterInterceptor.intercept` 中当调试白名单为空（99.99% 常规用户）时跳过无意义的 `BuildersKt.runBlocking` 查 `buvid` 与被丢弃事件的 `Gson().toJson` 调试日志，
+ *      直接执行等价的采样判定，白名单非空或结构变化时自动回退原生实现。
  */
 internal class HostRuntimeOptimizationFeatureInstaller(
     private val enabled: Boolean
@@ -57,6 +64,14 @@ internal class HostRuntimeOptimizationFeatureInstaller(
         @Volatile var lastEvictUptimeMs: Long = 0L
         @Volatile var lastLimitSyncUptimeMs: Long = 0L
     }
+
+    private class NeuronFilterSnapshot(
+        val owner: Any,
+        val useFastPath: Boolean,
+        val eventRates: Map<*, *>,
+        val trackTRate: Double?,
+        val cachedAtMs: Long
+    )
 
     private val frescoCacheStatesLock = Any()
     private val frescoCacheStates = WeakHashMap<Any, FrescoCacheClockState>()
@@ -75,6 +90,8 @@ internal class HostRuntimeOptimizationFeatureInstaller(
     @Volatile private var checkedOverrideFfSafe: Boolean = false
     @Volatile private var checkedOverrideConfigOwner: Any? = null
     @Volatile private var checkedOverrideConfigSafe: Boolean = false
+    @Volatile private var neuronFilterSnapshot: NeuronFilterSnapshot? = null
+    private val neuronEventSelfSamplerFields = ConcurrentHashMap<Class<*>, Any>()
 
     override fun install(environment: HookEnvironment): FeatureInstallResult {
         if (!enabled) {
@@ -89,6 +106,7 @@ internal class HostRuntimeOptimizationFeatureInstaller(
         if (installFrescoDiskCacheOptimization(environment, loader)) installed++
         if (installInlinePlayerParamsOptimization(environment, loader)) installed++
         if (installBlConfigAndDdCacheOptimization(environment, loader)) installed++
+        if (installNeuronTelemetryOptimization(environment, loader)) installed++
 
         if (installed == 0) {
             environment.reportStatus(CHANNEL_STATUS, "not-applicable-host")
@@ -97,7 +115,7 @@ internal class HostRuntimeOptimizationFeatureInstaller(
         environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.ADAPTED)
         environment.reportStatus(CHANNEL_STATUS, "installed:$installed")
         environment.logInfo("host_runtime_opt_ok", "[BIL] 宿主运行时性能优化已安装: groups=$installed")
-        return FeatureInstallResult.Installed(installed, complete = installed == 5)
+        return FeatureInstallResult.Installed(installed, complete = installed == 6)
     }
 
     private fun installFeeMmaReportCut(
@@ -1714,6 +1732,268 @@ internal class HostRuntimeOptimizationFeatureInstaller(
         return hookedAny
     }
 
+    private fun installNeuronTelemetryOptimization(
+        environment: HookEnvironment,
+        loader: ClassLoader
+    ): Boolean {
+        var hookedAny = false
+        val logged = AtomicBoolean(false)
+
+        fun noteApplied(source: String) {
+            if (!logged.get() && logged.compareAndSet(false, true)) {
+                environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.APPLIED)
+                environment.logInfo("host_runtime_opt_neuron", "[BIL] 已启用 OkHttpReporter/Neuron 技术遥测治理($source)")
+            }
+        }
+
+        // 1) 短路纯网络/图片 APM 遥测入口 OkHttpReporter.report(NetworkEvent)。
+        KavaMemberLookup.classOrNull(loader, OKHTTP_REPORTER_CLASS)?.let { reporterClass ->
+            val reportMethod = KavaMemberLookup.declaredMethods(reporterClass, makeAccessible = true) {
+                !it.isStatic &&
+                    !Modifier.isAbstract(it.modifiers) &&
+                    it.name == "report" &&
+                    it.parameterCount == 1 &&
+                    it.returnType == Void.TYPE
+            }.singleOrNull()
+            if (reportMethod != null) {
+                val ok = runCatching {
+                    environment.registrar.exact(
+                        "$ID.okhttp_reporter_report",
+                        reportMethod.declaringClass,
+                        reportMethod.name,
+                        *reportMethod.parameterTypes
+                    ) {
+                        before {
+                            result = null
+                            noteApplied("OkHttpReporter.report")
+                        }
+                    }
+                }.onFailure { throwable ->
+                    environment.logError(
+                        "host_runtime_opt_okhttp_reporter_err",
+                        "[BIL] OkHttpReporter.report 注册失败: $throwable"
+                    )
+                }.isSuccess
+                if (ok) hookedAny = true
+            }
+        }
+
+        // 2) 短路 Neurons 中纯技术 APM/CDN/IJK 监控方法（完整保留点击/曝光/PV/播放器行为/通用业务与崩溃上报）。
+        KavaMemberLookup.classOrNull(loader, NEURONS_CLASS)?.let { neuronsClass ->
+            val telemetryMethods = KavaMemberLookup.declaredMethods(neuronsClass, makeAccessible = true) {
+                !Modifier.isAbstract(it.modifiers) &&
+                    !it.isBridge &&
+                    !it.isSynthetic &&
+                    it.returnType == Void.TYPE &&
+                    it.name in NEURON_PURE_TELEMETRY_METHODS
+            }
+            for (method in telemetryMethods) {
+                val ok = runCatching {
+                    environment.registrar.exact(
+                        "$ID.neurons_${method.name}_${method.parameterCount}",
+                        method.declaringClass,
+                        method.name,
+                        *method.parameterTypes
+                    ) {
+                        before {
+                            result = null
+                            noteApplied("Neurons.${method.name}")
+                        }
+                    }
+                }.onFailure { throwable ->
+                    environment.logError(
+                        "host_runtime_opt_neurons_err",
+                        "[BIL] Neurons.${method.name} 注册失败: $throwable"
+                    )
+                }.isSuccess
+                if (ok) hookedAny = true
+            }
+        }
+
+        // 3) 优化 EventFilterInterceptor.intercept(Event)：调试白名单为空时跳过无意义的 runBlocking 查 buvid，
+        //    按 10s TTL 缓存配置快照并执行与原生字节码等价的采样判定；白名单非空或结构不符时回退原生实现。
+        val filterClass = KavaMemberLookup.classOrNull(loader, NEURON_EVENT_FILTER_CLASS)
+        val eventInterface = KavaMemberLookup.classOrNull(loader, NEURON_EVENT_INTERFACE)
+        val hostFunction0Class = KavaMemberLookup.classOrNull(loader, KOTLIN_FUNCTION0_CLASS)
+        if (filterClass != null && eventInterface != null && hostFunction0Class != null) {
+            val interceptMethod = KavaMemberLookup.declaredMethods(filterClass, makeAccessible = true) {
+                !it.isStatic &&
+                    !it.isBridge &&
+                    !Modifier.isAbstract(it.modifiers) &&
+                    it.name == "intercept" &&
+                    it.parameterCount == 1 &&
+                    it.parameterTypes[0] == eventInterface &&
+                    it.returnType == eventInterface
+            }.singleOrNull()
+            val getEventId = KavaMemberLookup.declaredMethods(eventInterface, makeAccessible = true) {
+                !it.isStatic && it.name == "getEventId" && it.parameterCount == 0 &&
+                    it.returnType == String::class.java
+            }.singleOrNull()
+            val getLogId = KavaMemberLookup.declaredMethods(eventInterface, makeAccessible = true) {
+                !it.isStatic && it.name == "getLogId" && it.parameterCount == 0 &&
+                    it.returnType == String::class.java
+            }.singleOrNull()
+            val function0Invoke = KavaMemberLookup.declaredMethods(hostFunction0Class, makeAccessible = true) {
+                !it.isStatic && it.name == "invoke" && it.parameterCount == 0
+            }.singleOrNull()
+
+            // 结构定位 EventFilterInterceptor 上 3 个同类型配置持有者字段（oh0/b），零混淆名依赖。
+            val holderGroups = KavaMemberLookup.declaredFields(filterClass, makeAccessible = true) { !it.isStatic }
+                .groupBy { it.type }
+                .entries
+                .filter { (type, fields) ->
+                    fields.size == 3 && !type.isPrimitive &&
+                        KavaMemberLookup.declaredMethods(type, makeAccessible = true) {
+                            !it.isStatic && !Modifier.isAbstract(it.modifiers) &&
+                                it.name == "get" && it.parameterCount == 0 && it.returnType == Any::class.java
+                        }.singleOrNull() != null
+                }
+            val holderEntry = holderGroups.singleOrNull()
+            val holderFields = holderEntry?.value
+            val holderGetMethod = holderEntry?.key?.let { holderType ->
+                KavaMemberLookup.declaredMethods(holderType, makeAccessible = true) {
+                    !it.isStatic && !Modifier.isAbstract(it.modifiers) &&
+                        it.name == "get" && it.parameterCount == 0 && it.returnType == Any::class.java
+                }.singleOrNull()
+            }
+
+            if (interceptMethod != null &&
+                getEventId != null &&
+                getLogId != null &&
+                function0Invoke != null &&
+                holderFields != null &&
+                holderGetMethod != null
+            ) {
+                fun loadFilterSnapshot(owner: Any, nowUptimeMs: Long): NeuronFilterSnapshot {
+                    val existing = neuronFilterSnapshot
+                    if (existing != null &&
+                        existing.owner === owner &&
+                        HostRuntimeOptimizationPolicy.isCacheFresh(
+                            existing.cachedAtMs,
+                            nowUptimeMs,
+                            HostRuntimeOptimizationPolicy.NEURON_FILTER_SNAPSHOT_TTL_MS
+                        )
+                    ) {
+                        return existing
+                    }
+                    val snapshot = runCatching {
+                        var whitelist: Set<*>? = null
+                        var eventRates: Map<*, *>? = null
+                        var trackTRate: Double? = null
+                        var matchedSets = 0
+                        var matchedMaps = 0
+                        for (field in holderFields) {
+                            val holder = field.get(owner) ?: return@runCatching NeuronFilterSnapshot(
+                                owner,
+                                useFastPath = false,
+                                eventRates = emptyMap<Any, Any>(),
+                                trackTRate = null,
+                                cachedAtMs = nowUptimeMs
+                            )
+                            when (val value = holderGetMethod.invoke(holder)) {
+                                is Set<*> -> {
+                                    whitelist = value
+                                    matchedSets++
+                                }
+                                is Map<*, *> -> {
+                                    eventRates = value
+                                    matchedMaps++
+                                }
+                                is Number -> trackTRate = value.toDouble()
+                                null -> Unit
+                                else -> return@runCatching NeuronFilterSnapshot(
+                                    owner,
+                                    useFastPath = false,
+                                    eventRates = emptyMap<Any, Any>(),
+                                    trackTRate = null,
+                                    cachedAtMs = nowUptimeMs
+                                )
+                            }
+                        }
+                        val resolvedWhitelist = whitelist
+                        val resolvedEventRates = eventRates
+                        val validStructure = matchedSets == 1 &&
+                            matchedMaps == 1 &&
+                            resolvedWhitelist != null &&
+                            resolvedEventRates != null
+                        NeuronFilterSnapshot(
+                            owner = owner,
+                            useFastPath = validStructure && resolvedWhitelist.isEmpty(),
+                            eventRates = resolvedEventRates ?: emptyMap<Any, Any>(),
+                            trackTRate = trackTRate,
+                            cachedAtMs = nowUptimeMs
+                        )
+                    }.getOrElse {
+                        NeuronFilterSnapshot(
+                            owner = owner,
+                            useFastPath = false,
+                            eventRates = emptyMap<Any, Any>(),
+                            trackTRate = null,
+                            cachedAtMs = nowUptimeMs
+                        )
+                    }
+                    neuronFilterSnapshot = snapshot
+                    return snapshot
+                }
+
+                fun resolveSelfSamplerField(eventClass: Class<*>): Field? {
+                    val cached = neuronEventSelfSamplerFields[eventClass]
+                    if (cached != null) return cached as? Field
+                    val matched = KavaMemberLookup.declaredFields(eventClass, makeAccessible = true) {
+                        !it.isStatic && hostFunction0Class.isAssignableFrom(it.type)
+                    }.singleOrNull()
+                    neuronEventSelfSamplerFields[eventClass] = matched ?: NO_FIELD_SENTINEL
+                    return matched
+                }
+
+                val ok = runCatching {
+                    environment.registrar.exact(
+                        "$ID.neuron_event_filter_fast",
+                        interceptMethod.declaringClass,
+                        interceptMethod.name,
+                        eventInterface
+                    ) {
+                        before {
+                            val owner = instance ?: return@before
+                            val event = argOrNull(0) ?: return@before
+                            val snapshot = loadFilterSnapshot(owner, SystemClock.uptimeMillis())
+                            if (!snapshot.useFastPath) return@before
+                            val selfSamplerField = resolveSelfSamplerField(event.javaClass) ?: return@before
+                            val decision = runCatching {
+                                val selfSampler = selfSamplerField.get(event)
+                                val selfSamplePass = if (selfSampler != null) {
+                                    function0Invoke.invoke(selfSampler) as? Boolean
+                                } else {
+                                    null
+                                }
+                                val logId = getLogId.invoke(event) as? String
+                                val eventId = getEventId.invoke(event) as? String
+                                HostRuntimeOptimizationPolicy.shouldKeepNeuronEvent(
+                                    selfSamplePass = selfSamplePass,
+                                    logId = logId,
+                                    eventId = eventId,
+                                    trackTRate = snapshot.trackTRate,
+                                    eventRates = snapshot.eventRates,
+                                    nextRandomUnit = { ThreadLocalRandom.current().nextDouble() }
+                                )
+                            }.getOrNull() ?: return@before
+                            result = if (decision) event else null
+                            noteApplied("EventFilterInterceptor.intercept")
+                        }
+                    }
+                }.onFailure { throwable ->
+                    environment.logError(
+                        "host_runtime_opt_neuron_filter_err",
+                        "[BIL] EventFilterInterceptor.intercept 注册失败: $throwable"
+                    )
+                }.isSuccess
+                if (ok) hookedAny = true
+            }
+        }
+
+        return hookedAny
+    }
+
     private fun resolveGDynamicConfigClasses(
         loader: ClassLoader,
         gDynamicConfigClass: Class<*>
@@ -1814,6 +2094,23 @@ internal class HostRuntimeOptimizationFeatureInstaller(
         private const val DD_DECISION_CENTER_CLASS = "kntr.base.dd.impl.internal.decide.DecisionCenter"
         private const val DD_DATA_CENTER_FLOW_CLASS = "kntr.base.dd.impl.internal.data.DateCenterFlow"
         private const val DD_VERSION_CLASS = "kntr.base.dd.IDeviceDecision\$Version"
+        private const val OKHTTP_REPORTER_CLASS = "tv.danmaku.bili.report.biz.api.consume.OkHttpReporter"
+        private const val NEURONS_CLASS = "com.bilibili.lib.neuron.api.Neurons"
+        private const val NEURON_EVENT_FILTER_CLASS =
+            "com.bilibili.lib.neuron.core.interceptors.EventFilterInterceptor"
+        private const val NEURON_EVENT_INTERFACE = "com.bilibili.lib.neuron.api.Event"
+        private const val KOTLIN_FUNCTION0_CLASS = "kotlin.jvm.functions.Function0"
+        private val NO_FIELD_SENTINEL = Any()
+        private val NEURON_PURE_TELEMETRY_METHODS = setOf(
+            "trackImage",
+            "trackNet",
+            "track",
+            "trackT",
+            "trackTInCurrentProcess",
+            "reportIjk",
+            "reportTracker",
+            "reportH5Tracker"
+        )
         private val INLINE_PLAY_ITEM_INNER_SUFFIXES = arrayOf("a", "b", "c", "d", "1", "2")
     }
 }

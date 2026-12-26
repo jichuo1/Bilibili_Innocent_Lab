@@ -335,4 +335,84 @@ class HostRuntimeOptimizationPolicyTest {
         assertEquals(16, returnedMisses)
         assertFalse(tracker.hasInFlightMiss())
     }
+
+    @Test
+    fun neuronEventSamplingMatchesNativeSemanticsWithoutUnnecessaryRandomCalls() {
+        var randomCalls = 0
+        val nextRand: () -> Double = {
+            randomCalls++
+            0.5
+        }
+
+        // Self-sampler returning false drops immediately without invoking RNG.
+        assertFalse(
+            HostRuntimeOptimizationPolicy.shouldKeepNeuronEvent(
+                selfSamplePass = false,
+                logId = "001538",
+                eventId = "app.feed.click",
+                trackTRate = 1.0,
+                eventRates = mapOf("app.feed.click" to 1.0),
+                nextRandomUnit = nextRand
+            )
+        )
+        assertEquals(0, randomCalls)
+
+        // Normal 001538 event with no matching event rate keeps without invoking RNG.
+        assertTrue(
+            HostRuntimeOptimizationPolicy.shouldKeepNeuronEvent(
+                selfSamplePass = null,
+                logId = "001538",
+                eventId = "app.feed.click",
+                trackTRate = 0.0,
+                eventRates = mapOf("other.event" to 0.0),
+                nextRandomUnit = nextRand
+            )
+        )
+        assertEquals(0, randomCalls)
+
+        // trackT (002312) respects trackTRate boundary: random < rate keeps, random >= rate drops.
+        assertFalse(
+            HostRuntimeOptimizationPolicy.shouldKeepNeuronEvent(
+                selfSamplePass = true,
+                logId = "002312",
+                eventId = "infra.perf",
+                trackTRate = 0.5,
+                eventRates = emptyMap<String, Double>(),
+                nextRandomUnit = nextRand
+            )
+        )
+        assertEquals(1, randomCalls)
+        assertTrue(
+            HostRuntimeOptimizationPolicy.shouldKeepNeuronEvent(
+                selfSamplePass = true,
+                logId = "002312",
+                eventId = "infra.perf",
+                trackTRate = 0.51,
+                eventRates = emptyMap<String, Double>(),
+                nextRandomUnit = nextRand
+            )
+        )
+
+        // Per-event rate applies to any logId and drops when random >= rate.
+        assertFalse(
+            HostRuntimeOptimizationPolicy.shouldKeepNeuronEvent(
+                selfSamplePass = null,
+                logId = "001538",
+                eventId = "noisy.event",
+                trackTRate = null,
+                eventRates = mapOf("noisy.event" to 0.5),
+                nextRandomUnit = { 0.5 }
+            )
+        )
+        assertTrue(
+            HostRuntimeOptimizationPolicy.shouldKeepNeuronEvent(
+                selfSamplePass = null,
+                logId = "001538",
+                eventId = "noisy.event",
+                trackTRate = null,
+                eventRates = mapOf("noisy.event" to 0.5),
+                nextRandomUnit = { 0.49 }
+            )
+        )
+    }
 }

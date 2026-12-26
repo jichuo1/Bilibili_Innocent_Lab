@@ -18,7 +18,9 @@ import java.util.concurrent.atomic.AtomicLong
  * 5. 首页信息流内联播放参数 `Uri.getQueryParameter` 零 JNI 纯 UTF-8 快速解码，消除 `UriCodec` 逐字符 ICU JNI 开销；
  * 6. 宿主 `BLConfig` / `GDynamicConfig` / `OverrideFF` / `OverrideConfig` / `DDContainer`（`kntr.base.dd`）无锁短 TTL 缓存，
  *    消除 `ConfigManager.getAb/getConfig` 全局 `synchronized` 锁、`OverrideFF` 双重线程名/日志拼装，
- *    以及 `DecisionCenter` 因非可观测属性（如 `buvid`）未命中内部缓存导致的重复规则树求值与 OpenSSL MD5 JNI。
+ *    以及 `DecisionCenter` 因非可观测属性（如 `buvid`）未命中内部缓存导致的重复规则树求值与 OpenSSL MD5 JNI；
+ * 7. 宿主 `OkHttpReporter` 与 `Neuron` 纯技术遥测治理及 `EventFilterInterceptor` 零行为改动快速路径，
+ *    消除网络/图片 APM 遥测、技术埋点（`002312`/`002980`）的序列化/IPC/上报开销，并消除空调试白名单时每条埋点空跑 `BuildersKt.runBlocking` 查 `buvid` 的浪费。
  */
 internal object HostRuntimeOptimizationPolicy {
     /**
@@ -49,6 +51,12 @@ internal object HostRuntimeOptimizationPolicy {
 
     /** `DecisionCenter` 增量键更新超过该阈值时直接全表清空，避免逐键遍历开销。 */
     const val DD_KEY_INVALIDATION_FULL_CLEAR_THRESHOLD = 64
+
+    /** `EventFilterInterceptor` 调试白名单与采样配置快照 TTL（10s）。 */
+    const val NEURON_FILTER_SNAPSHOT_TTL_MS = 10_000L
+
+    /** `Neuron` 技术埋点 `trackT` 专用 `logId`（对应 `EventFilterInterceptor` 的 `trackt rate` 采样规则）。 */
+    const val NEURON_TRACK_T_LOG_ID = "002312"
 
     /** 缓存未命中哨兵（调用方用 `===` 区分“未命中”与“合法缓存了 null 值”）。 */
     val CACHE_MISS = Any()
@@ -316,6 +324,29 @@ internal object HostRuntimeOptimizationPolicy {
     /** 仅允许缓存不可变标量或 `null`，避免自定义反序列化出的可变集合/对象跨调用共享引用。 */
     fun isCacheableDdValue(value: Any?): Boolean =
         value == null || value is Boolean || value is String || value is Number
+
+    /**
+     * `EventFilterInterceptor` 空调试白名单下的等价采样判定（与原生字节码 `random < rate` 严格一致）。
+     * 仅在确实存在对应采样率时才调用 [nextRandomUnit]，避免无采样配置事件的无谓随机数开销。
+     */
+    fun shouldKeepNeuronEvent(
+        selfSamplePass: Boolean?,
+        logId: String?,
+        eventId: String?,
+        trackTRate: Double?,
+        eventRates: Map<*, *>,
+        nextRandomUnit: () -> Double
+    ): Boolean {
+        if (selfSamplePass == false) return false
+        if (logId == NEURON_TRACK_T_LOG_ID && trackTRate != null) {
+            if (nextRandomUnit() >= trackTRate) return false
+        }
+        if (eventId != null && eventRates.isNotEmpty()) {
+            val eventRate = (eventRates[eventId] as? Number)?.toDouble()
+            if (eventRate != null && nextRandomUnit() >= eventRate) return false
+        }
+        return true
+    }
 }
 
 /**
