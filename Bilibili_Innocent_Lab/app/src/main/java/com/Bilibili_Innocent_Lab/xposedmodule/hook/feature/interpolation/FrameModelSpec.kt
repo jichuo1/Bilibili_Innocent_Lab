@@ -8,15 +8,15 @@ import java.io.InputStream
 import java.security.MessageDigest
 
 /**
- * 插帧模型的唯一规格：RIFE v4.6（ncnn 转换版），按固定大小与 SHA-256 校验。
+ * 插帧模型的唯一规格：RIFE v4.22 Lite（ncnn 转换版），按固定大小与 SHA-256 校验。
  * 用户在模块设置中主动下载权重，
  * 来源固定为 nihui/rife-ncnn-vulkan 的指定提交，下载后写入 LSPosed 远程文件，宿主进程再复制到自身私有目录。
  */
 internal object FrameModelSpec {
-    const val NAME = "rife-v4.6"
-    const val SOURCE_COMMIT = "a7532fc3f9f8f008cd6eecd6f2ffe2a9698e0cf7"
+    const val NAME = "rife-v4.22-lite"
+    const val SOURCE_COMMIT = "ad851b02847f180dc63b0c04dc1ac381196f7736"
     private const val SOURCE_BASE =
-        "https://raw.githubusercontent.com/nihui/rife-ncnn-vulkan/$SOURCE_COMMIT/models/rife-v4.6/"
+        "https://raw.githubusercontent.com/nihui/rife-ncnn-vulkan/$SOURCE_COMMIT/models/rife-v4.22-lite/"
 
     data class Part(val fileName: String, val size: Int, val sha256: String) {
         /** LSPosed 远程文件名：扁平、带模型名，避免与其他远程文件冲突。 */
@@ -24,8 +24,8 @@ internal object FrameModelSpec {
         val sourceUrl: String get() = SOURCE_BASE + fileName
     }
 
-    val PARAM = Part("flownet.param", 16_532, "724569596bcd1e7b9fa50455c604777ebed99746d2ef40aa86e31b5725f1053c")
-    val WEIGHTS = Part("flownet.bin", 10_614_320, "f334ed2260149ce0188a6dcf049844e8b0cdd912e01cbcfb63553157d2508958")
+    val PARAM = Part("flownet.param", 28_965, "091119e19a5891a5477de8f90b3c9e979baece5ee57c27d4e4138a6cc2552cc3")
+    val WEIGHTS = Part("flownet.bin", 9_759_728, "792da5d62937199886bf8bb781ab8e0eddf663854d57e4a43cd7b32e4e81b29b")
     val PARTS = listOf(PARAM, WEIGHTS)
 
     /** 流式读取并校验大小与哈希；超出声明大小立即失败。 */

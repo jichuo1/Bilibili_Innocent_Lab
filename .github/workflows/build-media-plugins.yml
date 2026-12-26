@@ -299,11 +299,11 @@ jobs:
                   "summaryZhHant": "提供 GTCRN DNS3 ONNX 模型與 ONNX Runtime 原生執行環境，啟用播放器神經降噪與人聲增強。",
               },
               "com.bilab.plugin.frame.rife": {
-                  "displayNameZh": "视频实时插帧运行时（QCOM & RIFE v4.6）",
-                  "displayNameZhHant": "影片即時補幀執行環境（QCOM & RIFE v4.6）",
-                  "summary": "Standalone QCOM block-match motion and RIFE v4.6 ncnn/Vulkan frame interpolation runtime + weights.",
-                  "summaryZh": "提供 QCOM 运动块匹配与 RIFE v4.6 Vulkan/ncnn 插帧引擎、窗口几何库及模型权重。",
-                  "summaryZhHant": "提供 QCOM 運動塊匹配與 RIFE v4.6 Vulkan/ncnn 補幀引擎、視窗幾何庫及模型權重。",
+                  "displayNameZh": "视频实时插帧运行时（QCOM & RIFE v4.22 Lite）",
+                  "displayNameZhHant": "影片即時補幀執行環境（QCOM & RIFE v4.22 Lite）",
+                  "summary": "Standalone QCOM block-match motion and RIFE v4.22 Lite ncnn/Vulkan frame interpolation runtime + weights.",
+                  "summaryZh": "提供 QCOM 运动块匹配与 RIFE v4.22 Lite Vulkan/ncnn 插帧引擎、窗口几何库及模型权重。",
+                  "summaryZhHant": "提供 QCOM 運動塊匹配與 RIFE v4.22 Lite Vulkan/ncnn 補幀引擎、視窗幾何庫及模型權重。",
               },
               "com.bilab.plugin.comment.classifier": {
                   "displayNameZh": "AI 评论分类器运行时（OjinjinNet + MeguvizCAC）",

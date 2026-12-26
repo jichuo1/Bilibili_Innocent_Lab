@@ -288,11 +288,11 @@ Rules apply to both the All and Videos tabs at once.
 
 Install and enable the official QCOM & RIFE plugin in **Plugin management** to interpolate ordinary videos up to 4K (e.g., 30 fps → 60 fps). Enable interpolation status prompts to see which backend is active.
 
-- **Automatic mode (default)**: Devices with QCOM hardware motion estimation try model-free QCOM interpolation first. Other eligible Vulkan paths use RIFE v4.6 and adjust processing resolution to the frame budget.
+- **Automatic mode (default)**: Devices with QCOM hardware motion estimation try model-free QCOM interpolation first. Other eligible Vulkan paths use RIFE v4.22 Lite and adjust processing resolution to the frame budget.
 - **Force interpolation mode**: Enable **"Force interpolation mode"** to unlock the **"Interpolation mode"** picker:
   - The module probes your device's GPU architecture and acceleration features (e.g., Adreno / Mali·Immortalis / Xclipse·RDNA / PowerVR, FP16, Subgroup, AHB zero-copy);
   - **On QCOM-capable devices**, both `QCOM` and `RIFE` appear as selectable backends;
-  - **Without QCOM hardware support**, the picker shows only `RIFE`. The official plugin includes the v4.6 model.
+  - **Without QCOM hardware support**, the picker shows only `RIFE`. The official plugin includes the v4.22 Lite model.
   - Locking a mode keeps it selected without dropping back across backends or frame-time thresholds.
 - **Limits & controls**: RIFE reads the decoder output to identify 8-bit SDR video in BT.601 or BT.709. HDR and protected streams use native playback. You can set an FPS ceiling or disable thermal throttling after confirmation. Higher resolutions increase latency and power draw.
 

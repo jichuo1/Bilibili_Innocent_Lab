@@ -204,7 +204,7 @@ abstract class PackageFrameRifeBilpTask : DefaultTask() {
         val aar = mediaAarFiles.files.singleOrNull { it.extension.equals("aar", ignoreCase = true) }
             ?: error("Expected single meguviz-media AAR, got: ${mediaAarFiles.files}")
         check(sha256Hex(aar.readBytes()) == PINNED_MEDIA_AAR_SHA256) {
-            "meguviz-media AAR digest mismatch against pinned 1.2.2"
+            "meguviz-media AAR digest mismatch against pinned 1.2.3"
         }
 
         val workDir = temporaryDir.apply {
@@ -339,7 +339,7 @@ abstract class PackageFrameRifeBilpTask : DefaultTask() {
         val (keyId, algorithm, privateKey, pubSha256) = resolveSigningKey()
         val vCode = pluginVersionCode.get()
         val vName = pluginVersionName.get()
-        val manifestJson = """{"id":"$PLUGIN_ID","versionCode":$vCode,"versionName":"$vName","displayName":"QCOM & RIFE v4.6 Frame Interpolation","tier":"SIGNED_CODE","minApiLevel":1,"maxApiLevel":1,"minHostVersionCode":1,"permissions":["L2_ADAPT_AND_HOOK","L3_NATIVE_OR_PRIVILEGED"],"entryClass":"com.bilab.plugin.frame.rife.FrameRifePluginEntry","publicKeySha256":"$pubSha256","targetProcesses":["MAIN","IJK_SERVICE"]}"""
+        val manifestJson = """{"id":"$PLUGIN_ID","versionCode":$vCode,"versionName":"$vName","displayName":"QCOM & RIFE v4.22 Lite Frame Interpolation","tier":"SIGNED_CODE","minApiLevel":1,"maxApiLevel":1,"minHostVersionCode":1,"permissions":["L2_ADAPT_AND_HOOK","L3_NATIVE_OR_PRIVILEGED"],"entryClass":"com.bilab.plugin.frame.rife.FrameRifePluginEntry","publicKeySha256":"$pubSha256","targetProcesses":["MAIN","IJK_SERVICE"]}"""
             .toByteArray(Charsets.UTF_8)
         entries["manifest.json"] = manifestJson
 
@@ -480,13 +480,13 @@ abstract class PackageFrameRifeBilpTask : DefaultTask() {
         private const val LIB_RIFE = "libmeguviz_media_rife_ncnn.so"
         private const val PARAM_NAME = "flownet.param"
         private const val WEIGHTS_NAME = "flownet.bin"
-        private const val PINNED_PARAM_SIZE = 16532L
-        private const val PINNED_PARAM_SHA256 = "724569596bcd1e7b9fa50455c604777ebed99746d2ef40aa86e31b5725f1053c"
-        private const val PINNED_WEIGHTS_SIZE = 10614320L
-        private const val PINNED_WEIGHTS_SHA256 = "f334ed2260149ce0188a6dcf049844e8b0cdd912e01cbcfb63553157d2508958"
-        private const val PINNED_MEDIA_AAR_SHA256 = "b0cec7a241488263908c7cff41c0abefe19456f2e5def2216047aa9b35239f6c"
+        private const val PINNED_PARAM_SIZE = 28965L
+        private const val PINNED_PARAM_SHA256 = "091119e19a5891a5477de8f90b3c9e979baece5ee57c27d4e4138a6cc2552cc3"
+        private const val PINNED_WEIGHTS_SIZE = 9759728L
+        private const val PINNED_WEIGHTS_SHA256 = "792da5d62937199886bf8bb781ab8e0eddf663854d57e4a43cd7b32e4e81b29b"
+        private const val PINNED_MEDIA_AAR_SHA256 = "1370bf88b0b80e226acf38b24e246104f403539cf964cfe102565c30fa19c154"
         private const val RIFE_MODEL_BASE_URL =
-            "https://raw.githubusercontent.com/nihui/rife-ncnn-vulkan/a7532fc3f9f8f008cd6eecd6f2ffe2a9698e0cf7/models/rife-v4.6/"
+            "https://raw.githubusercontent.com/nihui/rife-ncnn-vulkan/ad851b02847f180dc63b0c04dc1ac381196f7736/models/rife-v4.22-lite/"
         private val SUPPORTED_ABIS = listOf("arm64-v8a", "armeabi-v7a")
         private val QCOM_CLASS_PREFIXES = listOf(
             "io/github/jichuo1/meguviz/media/QcomMotionNative",
@@ -637,8 +637,8 @@ abstract class ValidateFrameRifeBilpTask : DefaultTask() {
 
 val packageBilp = tasks.register<PackageFrameRifeBilpTask>("packageBilp") {
     sdkDirectoryPath.set(androidComponents.sdkComponents.sdkDirectory.map { it.asFile.absolutePath })
-    pluginVersionCode.set(providers.gradleProperty("bilp.versionCode").map { it.toInt() }.orElse(5))
-    pluginVersionName.set(providers.gradleProperty("bilp.versionName").orElse("1.0.4"))
+    pluginVersionCode.set(providers.gradleProperty("bilp.versionCode").map { it.toInt() }.orElse(6))
+    pluginVersionName.set(providers.gradleProperty("bilp.versionName").orElse("1.1.0"))
     val releaseCompile = configurations.named("releaseCompileClasspath")
     val releaseRuntime = configurations.named("releaseRuntimeClasspath")
     mediaAarFiles.from(

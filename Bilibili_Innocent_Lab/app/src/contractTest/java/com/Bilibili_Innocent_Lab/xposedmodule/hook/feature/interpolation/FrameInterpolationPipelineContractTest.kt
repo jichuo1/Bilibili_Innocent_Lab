@@ -168,6 +168,11 @@ class FrameInterpolationPipelineContractTest {
             "plugins/frame-rife/src/main/kotlin/com/bilab/plugin/frame/rife/FrameRifePluginFactory.kt"
         )
         assertTrue(pluginRifeFactory.contains("MediaNative.frameLoad(handle, param, weights)"))
+        assertTrue(pluginRifeFactory.contains("MediaNative.PRECISION_VULKAN_FP16_STORAGE_FP32_MATH"))
+        assertTrue(pluginRifeFactory.contains("MediaNative.frameConfigureEx("))
+        assertTrue(pluginRifeFactory.contains("MediaNative.OPT_RIFE_V422_RECOMMENDED"))
+        assertTrue(pluginRifeFactory.contains("MediaNative.frameSetOptimizationFlags("))
+        assertTrue(pluginRifeFactory.contains("session.modelId()"))
         val pluginProbe = pluginRifeFactory.after("override fun probeInterpolation(").before("override fun analyzeScene(")
         assertTrue(pluginProbe.contains("if (status != 0) return status"))
         assertTrue(pluginProbe.contains("MediaNative.frameLastFrameKind(handle) == FRAME_INFERRED"))

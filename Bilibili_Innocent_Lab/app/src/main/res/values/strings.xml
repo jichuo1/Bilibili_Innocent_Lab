@@ -1213,8 +1213,8 @@
     <string name="player_frame_plugin_quarantined">Official interpolation plugin was quarantined (%1$s). Open Plugin Management to inspect or re-import.</string>
     <string name="player_frame_plugin_not_installed">Official QCOM &amp; RIFE interpolation plugin (.bilp) is not installed yet. Tap to open Plugin Management and import it.</string>
     <string name="player_frame_model_checking">Checking…</string>
-    <string name="player_frame_model_ready">RIFE v4.6 downloaded and verified</string>
-    <string name="player_frame_model_missing">Download RIFE v4.6 from GitHub (about 10 MB) to enable the fallback backend.</string>
+    <string name="player_frame_model_ready">RIFE v4.22 Lite downloaded and verified</string>
+    <string name="player_frame_model_missing">Download RIFE v4.22 Lite from GitHub (about 10 MB) to enable the fallback backend.</string>
     <string name="player_frame_model_framework_unavailable">The framework service is temporarily unavailable. This status will refresh when it reconnects. Tap to retry.</string>
     <string name="player_frame_model_framework_pending">Waiting for the framework connection or capabilities. The model will be checked again automatically.</string>
     <string name="player_frame_model_framework_unsupported">This framework does not provide the remote files required to publish the model.</string>

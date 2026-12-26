@@ -60,7 +60,7 @@ class FrameCaptureBridgeDeviceTest {
         logSink = log
         workSink = observer
         return sharedEngine ?: FrameInterpolationEngineHolder(File(context.applicationInfo.sourceDir), context.codeCacheDir,
-            File(context.filesDir, "rife-v4.6"), log = { e, d -> logSink?.invoke(e, d) },
+            File(context.filesDir, "rife-v4.22-lite"), log = { e, d -> logSink?.invoke(e, d) },
             protectStaticDetails = InstrumentationRegistry.getArguments().getString("protectDetails") != "false",
             workObserver = { sample -> workSink?.invoke(sample) }).also { sharedEngine = it }
     }
@@ -198,7 +198,7 @@ class FrameCaptureBridgeDeviceTest {
      * 任何生产者前拒绝。
      */
     @Test fun largeSourcesChooseProcessingSizeWithinDisplayAndCapability() {
-        val model = File(context.filesDir, "rife-v4.6")
+        val model = File(context.filesDir, "rife-v4.22-lite")
         assumeTrue("model not pushed", File(model, "flownet.bin").isFile)
         val engine = engine(log = { event, detail -> Log.i(TAG, "$event $detail") })
         engine.warmUp()
@@ -266,7 +266,7 @@ class FrameCaptureBridgeDeviceTest {
 
     private fun run(sourceFps: Int, expectedFps: Int, diagnostic: Boolean = false, seconds: Double = 3.0,
                     onScreen: Boolean = false, maxFps: Int = 60) {
-        val model = File(context.filesDir, "rife-v4.6")
+        val model = File(context.filesDir, "rife-v4.22-lite")
         assumeTrue("model not pushed", File(model, "flownet.bin").isFile)
         val logs = Collections.synchronizedList(ArrayList<String>())
         val work = Collections.synchronizedList(ArrayList<FrameInterpolationEngineHolder.WorkSample>())

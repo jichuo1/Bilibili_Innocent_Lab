@@ -74,7 +74,13 @@ class FrameRifePluginFactory : PluginFrameRifeFactory {
 
         override fun invalidate() = delegate.invalidate()
 
-        override fun close() = delegate.close()
+        override fun close() {
+            try {
+                delegate.close()
+            } catch (bp: WindowBackend.Backpressure) {
+                throw PluginWindowBackpressureException(bp.status, bp.message ?: "close backpressure")
+            }
+        }
     }
 
     private class AhbProbe(
@@ -186,7 +192,12 @@ class FrameRifePluginFactory : PluginFrameRifeFactory {
                 return null
             }
             stage = "qualified"
-            return profile.qualifyRife(width, height, path, flow, robustNs)
+            val modelId = session.modelId()?.takeIf { it.isNotEmpty() }
+            return if (modelId != null) {
+                profile.qualifyRife(width, height, path, flow, robustNs, modelId)
+            } else {
+                profile.qualifyRife(width, height, path, flow, robustNs)
+            }
         }
 
         private fun drain(): AndroidMediaSession.Completed? {
@@ -583,13 +594,10 @@ class FrameRifePluginFactory : PluginFrameRifeFactory {
             return PluginFrameRifeOpenResult(code)
         }
         val handle = created[1]
-        if (flags != 0) {
-            val configured = runCatching { MediaNative.frameConfigure(handle, flags) }
-                .getOrElse { STATUS_NATIVE_UNAVAILABLE }
-            if (configured != 0) {
-                runCatching { MediaNative.frameClose(handle) }
-                return PluginFrameRifeOpenResult(configured)
-            }
+        val configured = configureEngine(handle, backendNativeValue, flags)
+        if (configured != 0) {
+            runCatching { MediaNative.frameClose(handle) }
+            return PluginFrameRifeOpenResult(configured)
         }
         val loaded = runCatching { MediaNative.frameLoad(handle, param, weights) }
             .getOrElse { STATUS_MODEL_LOAD_FAILED }
@@ -605,11 +613,75 @@ class FrameRifePluginFactory : PluginFrameRifeFactory {
         }
     }
 
+    /**
+     * Configures MeguvizMedia 1.2.3 for `rife-v4.22-lite`:
+     * - Vulkan FP16 requests `PRECISION_VULKAN_FP16_STORAGE_FP32_MATH` so small residual `beta`
+     *   scales (~3.65e-5) stay free of FP16 arithmetic drift while keeping FP16 storage bandwidth.
+     * - Enables `OPT_RIFE_V422_RECOMMENDED` (tail prune, direct reduced input, AddLeaky fusion,
+     *   Conv+beta folding, identity op pruning) when reduced-scale Vulkan GPU I/O + fused warp is active,
+     *   or the safe graph-folding subset otherwise.
+     */
+    private fun configureEngine(handle: Long, backendNativeValue: Int, flags: Int): Int {
+        val fp16 = (flags and 1) != 0
+        val flowScale = when (flags and 6) {
+            6 -> 8
+            4 -> 4
+            2 -> 2
+            else -> 1
+        }
+        val gpuIo = (flags and 8) != 0
+        val protectStaticDetails = (flags and 16) != 0
+        val fusedWarp = (flags and 32) != 0
+        val rawGpuInput = (flags and 64) != 0
+        val adaptiveFlow = (flags and 128) != 0
+
+        val configured = if (backendNativeValue == BACKEND_VULKAN) {
+            val precision = if (fp16) {
+                MediaNative.PRECISION_VULKAN_FP16_STORAGE_FP32_MATH
+            } else {
+                MediaNative.PRECISION_VULKAN_FP32_LEGACY
+            }
+            val executionFlags =
+                (if (adaptiveFlow) MediaNative.EXECUTION_ADAPTIVE_FLOW else 0) or
+                (if (!fusedWarp && flowScale > 1) MediaNative.EXECUTION_SEPARATE_WARP else 0) or
+                (if (rawGpuInput) MediaNative.EXECUTION_RAW_GPU_INPUT else 0) or
+                (if (!gpuIo) MediaNative.EXECUTION_GPU_IO_DISABLED else 0)
+            val guardFlags =
+                (if (protectStaticDetails) MediaNative.GUARD_STATIC_DETAIL else 0) or
+                MediaNative.GUARD_MOTION
+            val exResult = runCatching {
+                MediaNative.frameConfigureEx(handle, precision, flowScale, executionFlags, guardFlags)
+            }.getOrElse { STATUS_NATIVE_UNAVAILABLE }
+            if (exResult == STATUS_UNSUPPORTED_BACKEND && flags != 0) {
+                runCatching { MediaNative.frameConfigure(handle, flags) }.getOrElse { STATUS_NATIVE_UNAVAILABLE }
+            } else {
+                exResult
+            }
+        } else if (flags != 0) {
+            runCatching { MediaNative.frameConfigure(handle, flags) }.getOrElse { STATUS_NATIVE_UNAVAILABLE }
+        } else {
+            0
+        }
+        if (configured != 0) return configured
+
+        val optFlags = if (backendNativeValue == BACKEND_VULKAN && flowScale > 1 && gpuIo && fusedWarp) {
+            MediaNative.OPT_RIFE_V422_RECOMMENDED
+        } else {
+            MediaNative.OPT_FOLD_CONV_BETA or MediaNative.OPT_PRUNE_IDENTITY_OPS
+        }
+        val optResult = runCatching { MediaNative.frameSetOptimizationFlags(handle, optFlags) }
+            .getOrElse { STATUS_NATIVE_UNAVAILABLE }
+        // Older/unsupported DSOs may reject extended opt flags; keep base configuration rather than hard-failing.
+        return if (optResult == STATUS_UNSUPPORTED_BACKEND) 0 else optResult
+    }
+
     companion object {
         private const val LIB_RIFE = "libmeguviz_media_rife_ncnn.so"
         private const val FRAME_INFERRED = 1
         private const val INFERRED = 2
         private const val MGC_DEVICE_LOST = -11
+        private const val BACKEND_VULKAN = 1
+        private const val STATUS_UNSUPPORTED_BACKEND = 2
         private const val STATUS_INVALID_MODEL = 5
         private const val STATUS_MODEL_LOAD_FAILED = 6
         private const val STATUS_NOT_LOADED = 7

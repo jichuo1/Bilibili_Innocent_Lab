@@ -115,7 +115,7 @@ class LocalizationResourcesTest {
     }
 
     private fun placeholders(value: String): List<String> =
-        FORMAT_PLACEHOLDER.findAll(value).map { it.value }.sorted().toList()
+        FORMAT_PLACEHOLDER.findAll(value.replace("%%", "")).map { it.value }.sorted().toList()
 
     private fun keyDifferenceMessage(
         locale: String,

@@ -1213,8 +1213,8 @@
     <string name="player_frame_plugin_quarantined">官方插幀外掛已在宿主中被隔離（%1$s），請開啟外掛管理檢查或重新匯入。</string>
     <string name="player_frame_plugin_not_installed">尚未安裝官方插幀外掛（.bilp）。點按開啟外掛管理匯入 QCOM &amp; RIFE 執行庫。</string>
     <string name="player_frame_model_checking">正在檢查…</string>
-    <string name="player_frame_model_ready">RIFE v4.6 已下載並驗證</string>
-    <string name="player_frame_model_missing">使用 RIFE 時需要此模型。點按從 GitHub 下載 RIFE v4.6（約 10 MB）。</string>
+    <string name="player_frame_model_ready">RIFE v4.22 Lite 已下載並驗證</string>
+    <string name="player_frame_model_missing">使用 RIFE 時需要此模型。點按從 GitHub 下載 RIFE v4.22 Lite（約 10 MB）。</string>
     <string name="player_frame_model_framework_unavailable">框架服務暫不可用，重新連線後將自動重新檢查。點按重試。</string>
     <string name="player_frame_model_framework_pending">正在等待框架連線或確認能力，隨後會自動重新檢查模型。</string>
     <string name="player_frame_model_framework_unsupported">目前框架不提供發布模型所需的遠端檔案能力。</string>
