@@ -24,9 +24,11 @@ import java.util.concurrent.atomic.AtomicBoolean
  * 1. 广告计费与三方 MMA 监测链路短路（`com.bilibili.ad.core.report.fee_mma.*`）：
  *    消除滑动与详情页中 `thread_ad` 的 Brotli 压缩、磁盘落盘重试与 HTTP 上报开销（实测占全进程 ~2% CPU），
  *    同时在调用线程源头跳过 `Record`/`MMARecord` 与 JSON 序列化分配。
- * 2. 宿主 `BLog` / `KLog` 低级别日志短路（动态解析 `BLog.getLogger()` 实现类，零混淆类名硬编码）：
- *    保留 `WARN` / `ERROR` / `ASSERT`，短路 `VERBOSE` / `DEBUG` / `INFO` 与 `event()`，
- *    消除高频日志的装箱、Lambda 分配、`CopyOnWriteArrayList` 遍历与 `libblog.so` mmap 写入。
+ * 2. 宿主 `BLog` / `KLog` / `NativeLogger` 低级别日志治理（零混淆类名硬编码，热路径零 Hook 开销）：
+ *    - 挂钩 `LogSetting.getLogcatPriority()` / `getLogfilePriority()` 将初始化阈值抬高到不低于 `WARN`（5），
+ *      同步生效于 `NativeLogger` Java `minLevel` 字段、`libblog.so` 原生日志阈值（含 `IJKLogInfo`）与回退适配器，
+ *      使高频 `BLog.i/d/v` 在 `NativeLogger` 入口 `if (level < minLevel) return` 即刻返回，零跳板开销；
+ *    - 辅以 `NativeLogger` 构造后兜底钳制、短路无级别检查的 `NativeLogger.event()`，并保留启动早期占位日志器过滤。
  * 3. Fresco `DiskStorageCache` 磁盘驱逐防抖（未混淆开源类，实测 `Fresco#IO` 占首页滑动 12.7% CPU）：
  *    当图库缓存满载时，消除官方 `maybeEvictFilesInCacheDir` 在驱逐前先 `reset() + maybeUpdateFileCacheSize()`
  *    造成的冗余全目录 `sdcardfs` 遍历（Walk #1）、冷却 `purgeUnexpectedResources()`（Walk #3）、
@@ -331,84 +333,200 @@ internal class HostRuntimeOptimizationFeatureInstaller(
         environment: HookEnvironment,
         loader: ClassLoader
     ): Boolean {
-        val blogClass = KavaMemberLookup.classOrNull(loader, BLOG_CLASS) ?: return false
-        val getLogger = KavaMemberLookup.declaredMethods(blogClass, makeAccessible = true) {
-            it.isStatic && it.name == "getLogger" && it.parameterCount == 0
-        }.singleOrNull() ?: return false
-        val loggerInstance = runCatching { getLogger.invoke(null) }.getOrNull() ?: return false
-        val loggerClass = loggerInstance.javaClass
-
-        val levelMethods = KavaMemberLookup.declaredMethods(loggerClass, makeAccessible = true) {
-            !it.isStatic &&
-                it.returnType == Void.TYPE &&
-                it.parameterCount >= 3 &&
-                it.parameterTypes[0] == Int::class.javaPrimitiveType &&
-                it.parameterTypes[1] == String::class.java
-        }
-        val eventMethod = KavaMemberLookup.declaredMethods(loggerClass, makeAccessible = true) {
-            !it.isStatic &&
-                it.name == "event" &&
-                it.returnType == Void.TYPE &&
-                it.parameterCount == 2 &&
-                it.parameterTypes[0] == String::class.java &&
-                it.parameterTypes[1] == String::class.java
-        }.singleOrNull()
-
-        if (levelMethods.isEmpty() && eventMethod == null) return false
-
         val logged = AtomicBoolean(false)
         var hookedCount = 0
-        for (method in levelMethods) {
-            val ok = runCatching {
-                environment.registrar.exact(
-                    "$ID.blog_${method.name}_${method.parameterCount}",
-                    method.declaringClass,
-                    method.name,
-                    *method.parameterTypes
-                ) {
-                    before {
-                        val level = argOrNull(0) as? Int ?: return@before
-                        if (HostRuntimeOptimizationPolicy.shouldSuppressBLogLevel(level)) {
-                            result = null
-                            if (logged.compareAndSet(false, true)) {
-                                environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.APPLIED)
-                                environment.logInfo(
-                                    "host_runtime_opt_blog",
-                                    "[BIL] 已启用 BLog/KLog 低级别日志短路(impl=${loggerClass.name}, minLevel=WARN)"
-                                )
+
+        fun noteApplied(detail: String) {
+            if (!logged.get() && logged.compareAndSet(false, true)) {
+                environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.APPLIED)
+                environment.logInfo(
+                    "host_runtime_opt_blog",
+                    "[BIL] 已启用 BLog/NativeLogger 低级别日志治理($detail, minLevel=WARN)"
+                )
+            }
+        }
+
+        // 1) 在 LogSetting.getLogcatPriority() / getLogfilePriority() 出口抬高阈值（仅初始化阶段调用，热路径零 Hook 开销）。
+        //    BLog.initialize(LogSetting) 与 NativeLogger.<init>(LogSetting) 均通过这两个 getter 读取优先级，
+        //    会同时把 NativeLogger Java minLevel 字段与 libblog.so 原生层阈值一起抬到 >= WARN(5)。
+        KavaMemberLookup.classOrNull(loader, BLOG_LOG_SETTING_CLASS)?.let { logSettingClass ->
+            for (getterName in arrayOf("getLogcatPriority", "getLogfilePriority")) {
+                val getter = KavaMemberLookup.declaredMethods(logSettingClass, makeAccessible = true) {
+                    !it.isStatic &&
+                        !Modifier.isAbstract(it.modifiers) &&
+                        it.name == getterName &&
+                        it.parameterCount == 0 &&
+                        it.returnType == Int::class.javaPrimitiveType
+                }.singleOrNull() ?: continue
+                val ok = runCatching {
+                    environment.registrar.exact(
+                        "$ID.blog_setting_$getterName",
+                        getter.declaringClass,
+                        getter.name
+                    ) {
+                        after {
+                            val raw = result as? Int ?: return@after
+                            val clamped = HostRuntimeOptimizationPolicy.clampBLogPriority(raw)
+                            if (clamped != raw) {
+                                result = clamped
+                                noteApplied("LogSetting.$getterName=$raw->$clamped")
                             }
                         }
                     }
-                }
-            }.onFailure { throwable ->
-                environment.logError("host_runtime_opt_blog_err", "[BIL] BLog.${method.name} 注册失败: $throwable")
-            }.isSuccess
-            if (ok) hookedCount++
+                }.onFailure { throwable ->
+                    environment.logError(
+                        "host_runtime_opt_blog_setting_err",
+                        "[BIL] LogSetting.$getterName 注册失败: $throwable"
+                    )
+                }.isSuccess
+                if (ok) hookedCount++
+            }
         }
 
-        if (eventMethod != null) {
-            val ok = runCatching {
-                environment.registrar.exact(
-                    "$ID.blog_event",
-                    eventMethod.declaringClass,
-                    eventMethod.name,
-                    *eventMethod.parameterTypes
-                ) {
-                    before {
-                        result = null
-                        if (logged.compareAndSet(false, true)) {
-                            environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.APPLIED)
-                            environment.logInfo(
-                                "host_runtime_opt_blog",
-                                "[BIL] 已启用 BLog/KLog 低级别日志短路(impl=${loggerClass.name}, minLevel=WARN)"
+        // 2) NativeLogger 构造兜底钳制 minLevel 字段（结构定位唯一非静态 int 字段）+ 短路不检查级别的 event(String, String)。
+        val nativeLoggerClass = KavaMemberLookup.classOrNull(loader, BLOG_NATIVE_LOGGER_CLASS)
+        val nativeMinLevelField = nativeLoggerClass?.let { cls ->
+            KavaMemberLookup.declaredFields(cls, makeAccessible = true) {
+                !it.isStatic && it.type == Int::class.javaPrimitiveType
+            }.singleOrNull()
+        }
+        fun clampNativeLoggerMinLevel(logger: Any): Boolean {
+            val field = nativeMinLevelField ?: return false
+            return runCatching {
+                val raw = field.getInt(logger)
+                val clamped = HostRuntimeOptimizationPolicy.clampBLogPriority(raw)
+                if (clamped != raw) {
+                    field.setInt(logger, clamped)
+                    noteApplied("NativeLogger.minLevel=$raw->$clamped")
+                    true
+                } else {
+                    false
+                }
+            }.getOrDefault(false)
+        }
+        if (nativeLoggerClass != null) {
+            if (nativeMinLevelField != null) {
+                KavaMemberLookup.declaredConstructors(nativeLoggerClass, makeAccessible = true)
+                    .forEachIndexed { index, ctor ->
+                        val ok = runCatching {
+                            environment.registrar.constructor("$ID.blog_native_ctor_$index", ctor) {
+                                after {
+                                    val logger = instance ?: return@after
+                                    clampNativeLoggerMinLevel(logger)
+                                }
+                            }
+                        }.onFailure { throwable ->
+                            environment.logError(
+                                "host_runtime_opt_blog_native_ctor_err",
+                                "[BIL] NativeLogger.<init> 注册失败: $throwable"
                             )
+                        }.isSuccess
+                        if (ok) hookedCount++
+                    }
+            }
+
+            val nativeEvent = KavaMemberLookup.declaredMethods(nativeLoggerClass, makeAccessible = true) {
+                !it.isStatic &&
+                    it.name == "event" &&
+                    it.returnType == Void.TYPE &&
+                    it.parameterCount == 2 &&
+                    it.parameterTypes[0] == String::class.java &&
+                    it.parameterTypes[1] == String::class.java
+            }.singleOrNull()
+            if (nativeEvent != null) {
+                val ok = runCatching {
+                    environment.registrar.exact(
+                        "$ID.blog_native_event",
+                        nativeEvent.declaringClass,
+                        nativeEvent.name,
+                        String::class.java,
+                        String::class.java
+                    ) {
+                        before {
+                            result = null
+                            noteApplied("NativeLogger.event")
                         }
                     }
+                }.onFailure { throwable ->
+                    environment.logError(
+                        "host_runtime_opt_blog_native_event_err",
+                        "[BIL] NativeLogger.event 注册失败: $throwable"
+                    )
+                }.isSuccess
+                if (ok) hookedCount++
+            }
+        }
+
+        // 3) 兼容启动早期占位日志器（BLog.initialize 前）以及延迟注入时已经完成初始化的场景。
+        val blogClass = KavaMemberLookup.classOrNull(loader, BLOG_CLASS)
+        val getLogger = blogClass?.let { cls ->
+            KavaMemberLookup.declaredMethods(cls, makeAccessible = true) {
+                it.isStatic && it.name == "getLogger" && it.parameterCount == 0
+            }.singleOrNull()
+        }
+        val loggerInstance = getLogger?.let { runCatching { it.invoke(null) }.getOrNull() }
+        if (loggerInstance != null) {
+            if (nativeLoggerClass != null && nativeLoggerClass.isInstance(loggerInstance)) {
+                if (clampNativeLoggerMinLevel(loggerInstance)) hookedCount++
+            } else {
+                val loggerClass = loggerInstance.javaClass
+                val levelMethods = KavaMemberLookup.declaredMethods(loggerClass, makeAccessible = true) {
+                    !it.isStatic &&
+                        it.returnType == Void.TYPE &&
+                        it.parameterCount >= 3 &&
+                        it.parameterTypes[0] == Int::class.javaPrimitiveType &&
+                        it.parameterTypes[1] == String::class.java
                 }
-            }.onFailure { throwable ->
-                environment.logError("host_runtime_opt_blog_event_err", "[BIL] BLog.event 注册失败: $throwable")
-            }.isSuccess
-            if (ok) hookedCount++
+                val eventMethod = KavaMemberLookup.declaredMethods(loggerClass, makeAccessible = true) {
+                    !it.isStatic &&
+                        it.name == "event" &&
+                        it.returnType == Void.TYPE &&
+                        it.parameterCount == 2 &&
+                        it.parameterTypes[0] == String::class.java &&
+                        it.parameterTypes[1] == String::class.java
+                }.singleOrNull()
+
+                for (method in levelMethods) {
+                    val ok = runCatching {
+                        environment.registrar.exact(
+                            "$ID.blog_${method.name}_${method.parameterCount}",
+                            method.declaringClass,
+                            method.name,
+                            *method.parameterTypes
+                        ) {
+                            before {
+                                val level = argOrNull(0) as? Int ?: return@before
+                                if (HostRuntimeOptimizationPolicy.shouldSuppressBLogLevel(level)) {
+                                    result = null
+                                    noteApplied("early=${loggerClass.name}")
+                                }
+                            }
+                        }
+                    }.onFailure { throwable ->
+                        environment.logError("host_runtime_opt_blog_err", "[BIL] BLog.${method.name} 注册失败: $throwable")
+                    }.isSuccess
+                    if (ok) hookedCount++
+                }
+
+                if (eventMethod != null) {
+                    val ok = runCatching {
+                        environment.registrar.exact(
+                            "$ID.blog_event",
+                            eventMethod.declaringClass,
+                            eventMethod.name,
+                            *eventMethod.parameterTypes
+                        ) {
+                            before {
+                                result = null
+                                noteApplied("early=${loggerClass.name}")
+                            }
+                        }
+                    }.onFailure { throwable ->
+                        environment.logError("host_runtime_opt_blog_event_err", "[BIL] BLog.event 注册失败: $throwable")
+                    }.isSuccess
+                    if (ok) hookedCount++
+                }
+            }
         }
 
         return hookedCount > 0
@@ -1672,6 +1790,8 @@ internal class HostRuntimeOptimizationFeatureInstaller(
         private const val AD_UI_EVENT_DISPATCHER_CLASS = "te.g"
         private const val AD_UI_EVENT_QUEUE_CLASS = "ue.b"
         private const val BLOG_CLASS = "tv.danmaku.android.log.BLog"
+        private const val BLOG_LOG_SETTING_CLASS = "tv.danmaku.android.log.LogSetting"
+        private const val BLOG_NATIVE_LOGGER_CLASS = "tv.danmaku.android.log.internal.NativeLogger"
         private const val FRESCO_DISK_CACHE_CLASS = "com.facebook.cache.disk.DiskStorageCache"
         private const val FRESCO_EVICTION_REASON_CLASS =
             "com.facebook.cache.common.CacheEventListener\$EvictionReason"

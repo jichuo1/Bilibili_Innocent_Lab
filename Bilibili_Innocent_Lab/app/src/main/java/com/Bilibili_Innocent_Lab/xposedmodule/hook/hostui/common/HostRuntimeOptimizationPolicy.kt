@@ -87,6 +87,9 @@ internal object HostRuntimeOptimizationPolicy {
 
     fun shouldSuppressBLogLevel(level: Int): Boolean = level < BLOG_MIN_ALLOWED_LEVEL
 
+    /** 将 `LogSetting` / `NativeLogger` 的日志优先级阈值抬高到不低于 `WARN`（保留更严格阈值）。 */
+    fun clampBLogPriority(priority: Int): Int = maxOf(priority, BLOG_MIN_ALLOWED_LEVEL)
+
     fun shouldDeferFrescoEviction(
         cacheSize: Long,
         cacheLimit: Long,

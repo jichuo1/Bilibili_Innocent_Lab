@@ -20,6 +20,14 @@ class HostRuntimeOptimizationPolicyTest {
         assertFalse(HostRuntimeOptimizationPolicy.shouldSuppressBLogLevel(5)) // WARN
         assertFalse(HostRuntimeOptimizationPolicy.shouldSuppressBLogLevel(6)) // ERROR
         assertFalse(HostRuntimeOptimizationPolicy.shouldSuppressBLogLevel(7)) // ASSERT
+
+        assertEquals(5, HostRuntimeOptimizationPolicy.clampBLogPriority(2))
+        assertEquals(5, HostRuntimeOptimizationPolicy.clampBLogPriority(3))
+        assertEquals(5, HostRuntimeOptimizationPolicy.clampBLogPriority(4))
+        assertEquals(5, HostRuntimeOptimizationPolicy.clampBLogPriority(5))
+        assertEquals(6, HostRuntimeOptimizationPolicy.clampBLogPriority(6))
+        assertEquals(7, HostRuntimeOptimizationPolicy.clampBLogPriority(7))
+        assertEquals(Int.MAX_VALUE, HostRuntimeOptimizationPolicy.clampBLogPriority(Int.MAX_VALUE))
     }
 
     @Test
