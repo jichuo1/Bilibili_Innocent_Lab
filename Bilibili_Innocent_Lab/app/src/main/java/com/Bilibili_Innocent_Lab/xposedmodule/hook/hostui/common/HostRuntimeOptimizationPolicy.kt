@@ -10,7 +10,7 @@ import java.util.concurrent.atomic.AtomicLong
 /**
  * 宿主运行时性能优化（零画质/零功能损失）纯策略边界。
  *
- * 覆盖六类已通过实机 `simpleperf` 证实的热点：
+ * 覆盖八类已通过实机 `simpleperf` 证实的热点：
  * 1. 宿主 `BLog`/`KLog` 低级别（VERBOSE/DEBUG/INFO）日志短路，保留 WARN/ERROR/ASSERT；
  * 2. Fresco `DiskStorageCache` 磁盘缓存驱逐防抖与 75% 滞回，消除滚动期 `sdcardfs` 全目录三连遍历；
  * 3. `HostBackgroundPages` 整页 `onGlobalLayout -> discover` 在活跃滚动期的节流合并；
@@ -20,7 +20,9 @@ import java.util.concurrent.atomic.AtomicLong
  *    消除 `ConfigManager.getAb/getConfig` 全局 `synchronized` 锁、`OverrideFF` 双重线程名/日志拼装，
  *    以及 `DecisionCenter` 因非可观测属性（如 `buvid`）未命中内部缓存导致的重复规则树求值与 OpenSSL MD5 JNI；
  * 7. 宿主 `OkHttpReporter` 与 `Neuron` 纯技术遥测治理及 `EventFilterInterceptor` 零行为改动快速路径，
- *    消除网络/图片 APM 遥测、技术埋点（`002312`/`002980`）的序列化/IPC/上报开销，并消除空调试白名单时每条埋点空跑 `BuildersKt.runBlocking` 查 `buvid` 的浪费。
+ *    消除网络/图片 APM 遥测、技术埋点（`002312`/`002980`）的序列化/IPC/上报开销，并消除空调试白名单时每条埋点空跑 `BuildersKt.runBlocking` 查 `buvid` 的浪费；
+ * 8. 宿主 AVIF 静态图解码线程数上限治理（`NativeAvifDecoder.decode` / `OriginAvifDecoder.decode`），
+ *    消除 `Fresco#Decode` 与 KMP `DefaultDispatcher` 并发池对每张小图传入 `availableProcessors()` 导致的 `dav1d-worker` 短命线程风暴。
  */
 internal object HostRuntimeOptimizationPolicy {
     /**
@@ -92,6 +94,17 @@ internal object HostRuntimeOptimizationPolicy {
 
     /** 向下滚动后跳过 `isAtTop` 检查的窗口（避免逐帧调用 `computeVerticalScrollOffset`）。 */
     const val LIST_SCROLL_DOWN_TOP_SKIP_MS = 200L
+
+    /**
+     * AVIF 静态图单线程解码像素面积上限（`1024 × 1024 = 1,048,576` 像素）。
+     *
+     * 常规封面、头像、表情与列表缩略图已在 `Fresco#Decode` / `DefaultDispatcher` 多线程池并行解码，
+     * 传 `maxThreads = 1` 可使 `dav1d_open` 零 `dav1d-worker` 线程创建，直接原地同步解码，像素结果逐位一致。
+     */
+    const val AVIF_SINGLE_THREAD_MAX_PIXELS = 1_048_576L
+
+    /** 超大 AVIF 原图（`> 1MP`）的线程数上限，防止并发解码时过度订阅 CPU 核心。 */
+    const val AVIF_LARGE_IMAGE_MAX_THREADS = 2
 
     fun shouldSuppressBLogLevel(level: Int): Boolean = level < BLOG_MIN_ALLOWED_LEVEL
 
@@ -346,6 +359,24 @@ internal object HostRuntimeOptimizationPolicy {
             if (eventRate != null && nextRandomUnit() >= eventRate) return false
         }
         return true
+    }
+
+    /**
+     * 计算 AVIF 静态图单次解码的 `dav1d` 线程数上限。
+     *
+     * - `requestedThreads <= 1` 保持原值（不放大，也不改写非正异常入参）；
+     * - `width * height <= 1,048,576`（常规封面/头像/表情）钳制为 `1`（零 `dav1d-worker` 线程创建/销毁）；
+     * - 超大图（`> 1MP`）或尺寸未就绪时钳制为 `min(requestedThreads, 2)`。
+     */
+    fun resolveAvifDecodeMaxThreads(width: Int, height: Int, requestedThreads: Int): Int {
+        if (requestedThreads <= 1) return requestedThreads
+        if (width <= 0 || height <= 0) return minOf(requestedThreads, AVIF_LARGE_IMAGE_MAX_THREADS)
+        val pixels = width.toLong() * height.toLong()
+        return if (pixels <= AVIF_SINGLE_THREAD_MAX_PIXELS) {
+            1
+        } else {
+            minOf(requestedThreads, AVIF_LARGE_IMAGE_MAX_THREADS)
+        }
     }
 }
 

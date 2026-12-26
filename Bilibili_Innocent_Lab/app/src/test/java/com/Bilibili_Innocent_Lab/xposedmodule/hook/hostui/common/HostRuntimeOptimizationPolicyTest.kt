@@ -415,4 +415,31 @@ class HostRuntimeOptimizationPolicyTest {
             )
         )
     }
+
+    @Test
+    fun avifDecodeMaxThreadsEliminatesWorkerStormOnRegularImagesAndCapsLargeImages() {
+        // Non-positive or already single-threaded requests pass through untouched.
+        assertEquals(-1, HostRuntimeOptimizationPolicy.resolveAvifDecodeMaxThreads(480, 300, -1))
+        assertEquals(0, HostRuntimeOptimizationPolicy.resolveAvifDecodeMaxThreads(480, 300, 0))
+        assertEquals(1, HostRuntimeOptimizationPolicy.resolveAvifDecodeMaxThreads(480, 300, 1))
+        assertEquals(1, HostRuntimeOptimizationPolicy.resolveAvifDecodeMaxThreads(3840, 2160, 1))
+
+        // Regular images <= 1MP (avatars, emojis, feed covers, exact 1024x1024 boundary) force single thread.
+        assertEquals(1, HostRuntimeOptimizationPolicy.resolveAvifDecodeMaxThreads(64, 64, 8))
+        assertEquals(1, HostRuntimeOptimizationPolicy.resolveAvifDecodeMaxThreads(96, 96, 8))
+        assertEquals(1, HostRuntimeOptimizationPolicy.resolveAvifDecodeMaxThreads(480, 300, 8))
+        assertEquals(1, HostRuntimeOptimizationPolicy.resolveAvifDecodeMaxThreads(1080, 400, 8))
+        assertEquals(1, HostRuntimeOptimizationPolicy.resolveAvifDecodeMaxThreads(1024, 1024, 8))
+
+        // Large images > 1MP cap at 2 threads without amplifying smaller requests.
+        assertEquals(2, HostRuntimeOptimizationPolicy.resolveAvifDecodeMaxThreads(1025, 1024, 8))
+        assertEquals(2, HostRuntimeOptimizationPolicy.resolveAvifDecodeMaxThreads(1920, 1080, 8))
+        assertEquals(2, HostRuntimeOptimizationPolicy.resolveAvifDecodeMaxThreads(4000, 3000, 2))
+
+        // Invalid/zero dimensions still cap defensively and remain idempotent.
+        assertEquals(2, HostRuntimeOptimizationPolicy.resolveAvifDecodeMaxThreads(0, 0, 8))
+        assertEquals(2, HostRuntimeOptimizationPolicy.resolveAvifDecodeMaxThreads(-1, 500, 8))
+        val first = HostRuntimeOptimizationPolicy.resolveAvifDecodeMaxThreads(1920, 1080, 8)
+        assertEquals(first, HostRuntimeOptimizationPolicy.resolveAvifDecodeMaxThreads(1920, 1080, first))
+    }
 }

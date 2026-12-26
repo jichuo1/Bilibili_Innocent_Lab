@@ -3,6 +3,7 @@
 
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
 
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Path
@@ -22,6 +23,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.makeAccessible
 import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
+import java.nio.ByteBuffer
 import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ThreadLocalRandom
@@ -63,6 +65,12 @@ import java.util.concurrent.atomic.AtomicBoolean
  * 7. Chronos 弹幕/字幕 `com.bilibili.cron.Canvas` 文本测量与绘制快路径（未混淆 JNI 类，实测 `CRON.DFM_WORKER` 47% CPU 耗时于此）：
  *    - 用线程局部 256 项 LRU 缓存与单行零 `StaticLayout` 快路径替代宿主单条弹幕 8 次 `StaticLayout.Builder.build()` 重建，
  *      垂直度量按字体/字号/脚本桶由真实 `StaticLayout` 一次性标定，多行/复杂文本走 `StaticLayout` 回退并消除多余二次重建。
+ * 8. 宿主 AVIF 静态图解码 `dav1d` 线程过度订阅治理（未混淆 JNI 类 `kntr.base.avif.jni.NativeAvifDecoder` 与 `OriginAvifDecoder`）：
+ *    - 宿主 Fresco（`Fresco#Decode-1..5`）与 KMP Compose ImageLoader（`DefaultDispatcher`）对每张小图均将
+ *      `Runtime.availableProcessors()`（8 核手机为 8）传给 `NativeAvifDecoder.decode(..., maxThreads)`，引发
+ *      `dav1d_open` 反复 `pthread_create`/`pthread_join` 短命 `dav1d-worker` 线程风暴与严重 `futex`/自旋锁争用；
+ *    - 按目标 `Bitmap` 像素面积将 `<= 1MP` 常规图（封面、头像、表情）限制为 `maxThreads = 1`（零 worker 线程创建）、
+ *      `> 1MP` 超大图限制为最多 `2` 线程，像素结果逐位一致。
  */
 internal class HostRuntimeOptimizationFeatureInstaller(
     private val enabled: Boolean
@@ -118,6 +126,7 @@ internal class HostRuntimeOptimizationFeatureInstaller(
         if (installBlConfigAndDdCacheOptimization(environment, loader)) installed++
         if (installNeuronTelemetryOptimization(environment, loader)) installed++
         if (installChronosCanvasTextOptimization(environment, loader)) installed++
+        if (installAvifDecodeThreadOptimization(environment, loader)) installed++
 
         if (installed == 0) {
             environment.reportStatus(CHANNEL_STATUS, "not-applicable-host")
@@ -126,7 +135,7 @@ internal class HostRuntimeOptimizationFeatureInstaller(
         environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.ADAPTED)
         environment.reportStatus(CHANNEL_STATUS, "installed:$installed")
         environment.logInfo("host_runtime_opt_ok", "[BIL] 宿主运行时性能优化已安装: groups=$installed")
-        return FeatureInstallResult.Installed(installed, complete = installed == 7)
+        return FeatureInstallResult.Installed(installed, complete = installed == 8)
     }
 
     private fun installFeeMmaReportCut(
@@ -2176,6 +2185,84 @@ internal class HostRuntimeOptimizationFeatureInstaller(
         }.isSuccess
     }
 
+    private fun installAvifDecodeThreadOptimization(
+        environment: HookEnvironment,
+        loader: ClassLoader
+    ): Boolean {
+        val intType = classOf<Int>()
+        val boolType = classOf<Boolean>()
+        val logged = AtomicBoolean(false)
+
+        fun hookDecodeMethod(hookTag: String, className: String, onlyIfNative: Boolean): Boolean {
+            val clazz = KavaMemberLookup.classOrNull(loader, className) ?: return false
+            val decodeMethod = KavaMemberLookup.declaredMethods(clazz, makeAccessible = true) {
+                !it.isStatic &&
+                    it.name == "decode" &&
+                    it.returnType == boolType &&
+                    it.parameterCount == 4 &&
+                    it.parameterTypes[0] == ByteBuffer::class.java &&
+                    it.parameterTypes[1] == intType &&
+                    it.parameterTypes[2] == Bitmap::class.java &&
+                    it.parameterTypes[3] == intType
+            }.singleOrNull() ?: return false
+            if (onlyIfNative && !Modifier.isNative(decodeMethod.modifiers)) {
+                return false
+            }
+            return runCatching {
+                environment.registrar.exact(
+                    hookTag,
+                    decodeMethod.declaringClass,
+                    decodeMethod.name,
+                    ByteBuffer::class.java,
+                    intType,
+                    Bitmap::class.java,
+                    intType
+                ) {
+                    before {
+                        val requested = argOrNull(3) as? Int ?: return@before
+                        if (requested <= 1) return@before
+                        val bitmap = argOrNull(2) as? Bitmap ?: return@before
+                        val width = bitmap.width
+                        val height = bitmap.height
+                        val capped = HostRuntimeOptimizationPolicy.resolveAvifDecodeMaxThreads(
+                            width = width,
+                            height = height,
+                            requestedThreads = requested
+                        )
+                        if (capped == requested) return@before
+                        args[3] = capped
+                        if (logged.compareAndSet(false, true)) {
+                            environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.APPLIED)
+                            environment.logInfo(
+                                "host_runtime_opt_avif_threads",
+                                "[BIL] 已限制 AVIF 解码线程数: ${width}x${height} $requested->$capped ($className)"
+                            )
+                        }
+                    }
+                }
+            }.onFailure { throwable ->
+                environment.logError(
+                    "host_runtime_opt_avif_threads_err",
+                    "[BIL] AVIF 解码线程数优化注册失败 ($className): $throwable"
+                )
+            }.isSuccess
+        }
+
+        val hookedNative = hookDecodeMethod(
+            hookTag = "$ID.native_avif_decode",
+            className = NATIVE_AVIF_DECODER_CLASS,
+            onlyIfNative = false
+        )
+        // 9.16.1 中 OriginAvifDecoder.decode 直接转发至 NativeAvifDecoder.decode；
+        // 仅在旧版本缺失 NativeAvifDecoder 或 OriginAvifDecoder 自身直接声明 native decode 时补挂，避免双跳板。
+        val hookedOrigin = hookDecodeMethod(
+            hookTag = "$ID.origin_avif_decode",
+            className = ORIGIN_AVIF_DECODER_CLASS,
+            onlyIfNative = hookedNative
+        )
+        return hookedNative || hookedOrigin
+    }
+
     private fun resolveHostKotlinUnit(loader: ClassLoader): Any? {
         val unitClass = KavaMemberLookup.classOrNull(loader, KOTLIN_UNIT_CLASS) ?: return null
         val instanceField: Field = KavaMemberLookup.fieldOrNull(unitClass, "INSTANCE")
@@ -2229,6 +2316,8 @@ internal class HostRuntimeOptimizationFeatureInstaller(
             "com.bilibili.lib.neuron.core.interceptors.EventFilterInterceptor"
         private const val NEURON_EVENT_INTERFACE = "com.bilibili.lib.neuron.api.Event"
         private const val CHRONOS_CANVAS_CLASS = "com.bilibili.cron.Canvas"
+        private const val NATIVE_AVIF_DECODER_CLASS = "kntr.base.avif.jni.NativeAvifDecoder"
+        private const val ORIGIN_AVIF_DECODER_CLASS = "com.bilibili.lib.image2.fresco.decode.avif.OriginAvifDecoder"
         private const val KOTLIN_FUNCTION0_CLASS = "kotlin.jvm.functions.Function0"
         private val NO_FIELD_SENTINEL = Any()
         private val NEURON_PURE_TELEMETRY_METHODS = setOf(
