@@ -9,17 +9,22 @@ import android.graphics.drawable.AnimatedVectorDrawable
 import android.graphics.drawable.Drawable
 import android.os.Build
 import android.view.View
+import android.widget.TextView
 import androidx.annotation.RequiresApi
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostMarqueeRenderGuard
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostOffscreenAnimatedDrawableGuard
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostOffscreenComposeGuard
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostOffscreenRtAnimationGuard
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.classOf
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isFinal
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isStatic
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.makeAccessible
 import io.github.jichuo1.meguviz.android.extensions.AndroidVersion
 import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
 
 /**
  * 消除宿主静止态高帧率空转循环（零视觉与功能损失）：
@@ -29,7 +34,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  * 3. 当窗口内全部 `AbstractComposeView` 均已离屏时暂停该窗口 `Recomposer` 帧时钟，
  *    回到可见区首帧自动恢复，消除 ViewPager 邻页 Compose 动画在离屏时空转；
  * 4. 暂停完全离屏的 RenderThread 原生动画（`AnimatedImageDrawable` / `AnimatedVectorDrawable`），
- *    消除主线程休眠后仍由 `CanvasContext::prepareTree` 触发的 60Hz GPU 重绘，回显即刻续播。
+ *    消除主线程休眠后仍由 `CanvasContext::prepareTree` 触发的 60Hz GPU 重绘，回显即刻续播；
+ * 5. 治理视频详情页 `CustomMarqueeTextView` 的全帧率自旋重绘与重复平台 `TextView$Marquee` 回调，
+ *    离屏（如切换评论页/滑出屏幕/零尺寸）完全停绘 `0 FPS`，可见时以 `30 FPS` 时间补偿平滑滚动。
  */
 internal class HostIdleRenderOptimizationFeatureInstaller(
     private val enabled: Boolean
@@ -52,6 +59,7 @@ internal class HostIdleRenderOptimizationFeatureInstaller(
         if (installFpsMonitorIdleCut(environment, loader)) installed++
         if (installOffscreenComposeGuard(environment, loader)) installed++
         if (installOffscreenRtAnimationGuard(environment, loader)) installed++
+        if (installCustomMarqueeGuard(environment, loader)) installed++
 
         if (installed == 0) {
             environment.reportStatus(CHANNEL_STATUS, "not-applicable-host")
@@ -60,7 +68,7 @@ internal class HostIdleRenderOptimizationFeatureInstaller(
         environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.ADAPTED)
         environment.reportStatus(CHANNEL_STATUS, "installed:$installed")
         environment.logInfo("host_idle_render_opt_ok", "[BIL] 宿主静止空转优化已安装: hooks=$installed")
-        return FeatureInstallResult.Installed(installed, complete = installed == 4)
+        return FeatureInstallResult.Installed(installed, complete = installed == 5)
     }
 
     private fun installOffscreenAnimatedDrawableGuard(
@@ -439,6 +447,286 @@ internal class HostIdleRenderOptimizationFeatureInstaller(
         }.firstOrNull()
     }
 
+    private fun installCustomMarqueeGuard(
+        environment: HookEnvironment,
+        loader: ClassLoader
+    ): Boolean {
+        val marqueeClass = KavaMemberLookup.classOrNull(loader, CUSTOM_MARQUEE_TEXT_VIEW_CLASS) ?: return false
+        if (!TextView::class.java.isAssignableFrom(marqueeClass)) return false
+
+        val onDrawMethod = KavaMemberLookup.declaredMethods(marqueeClass, makeAccessible = true) {
+            !it.isStatic && it.name == "onDraw" &&
+                it.parameterCount == 1 && it.parameterTypes[0] == Canvas::class.java
+        }.singleOrNull() ?: return false
+
+        val accessor = ReflectionCustomMarqueeAccessor.create(marqueeClass) ?: return false
+        val guard = HostMarqueeRenderGuard(
+            accessor = accessor,
+            onFirstOffscreenPaused = {
+                environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.APPLIED)
+                environment.logInfo("host_idle_marquee_offscreen_hit", "[BIL] 已挂起离屏 CustomMarqueeTextView 自旋重绘")
+            },
+            onFirstPaced = {
+                environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.APPLIED)
+                environment.logInfo("host_idle_marquee_paced_hit", "[BIL] 已启用 CustomMarqueeTextView 30FPS 节流重绘")
+            }
+        )
+
+        val booleanType = classOf<Boolean>()
+        val setEnableMethod = KavaMemberLookup.declaredMethods(marqueeClass, makeAccessible = true) {
+            !it.isStatic && it.name == "setCustomMarqueeEnable" &&
+                it.parameterCount == 1 && it.parameterTypes[0] == booleanType
+        }.singleOrNull()
+
+        val setTextMethod = KavaMemberLookup.declaredMethods(marqueeClass, makeAccessible = true) {
+            !it.isStatic && it.name == "setText" &&
+                it.parameterCount == 2 &&
+                it.parameterTypes[0] == CharSequence::class.java &&
+                it.parameterTypes[1] == TextView.BufferType::class.java
+        }.singleOrNull()
+
+        val constructors = KavaMemberLookup.declaredConstructors(marqueeClass, makeAccessible = true)
+
+        return runCatching {
+            environment.registrar.exact(
+                "$ID.custom_marquee_on_draw",
+                onDrawMethod.declaringClass,
+                onDrawMethod.name,
+                Canvas::class.java
+            ) {
+                before {
+                    val view = instance as? TextView ?: return@before
+                    if (guard.onBeforeDraw(view) == HostMarqueeRenderGuard.DrawAction.SKIP_OFFSCREEN) {
+                        result = null
+                    }
+                }
+                after {
+                    val view = instance as? TextView ?: return@after
+                    guard.onAfterDraw(view, threw = hasThrowable)
+                }
+            }
+
+            if (setEnableMethod != null) {
+                environment.registrar.exact(
+                    "$ID.custom_marquee_set_enable",
+                    setEnableMethod.declaringClass,
+                    setEnableMethod.name,
+                    booleanType
+                ) {
+                    before {
+                        val view = instance as? TextView ?: return@before
+                        val enable = argOrNull(0) as? Boolean ?: return@before
+                        guard.onBeforeSetCustomMarqueeEnable(view, enable)
+                    }
+                    after {
+                        if (hasThrowable) return@after
+                        val view = instance as? TextView ?: return@after
+                        val enable = argOrNull(0) as? Boolean ?: return@after
+                        guard.onAfterSetCustomMarqueeEnable(view, enable)
+                    }
+                }
+            }
+
+            if (setTextMethod != null) {
+                environment.registrar.exact(
+                    "$ID.custom_marquee_set_text",
+                    setTextMethod.declaringClass,
+                    setTextMethod.name,
+                    CharSequence::class.java,
+                    TextView.BufferType::class.java
+                ) {
+                    after {
+                        if (hasThrowable) return@after
+                        val view = instance as? TextView ?: return@after
+                        val text = argOrNull(0) as? CharSequence
+                        guard.onAfterSetText(view, text)
+                    }
+                }
+            }
+
+            constructors.forEachIndexed { index, ctor ->
+                environment.registrar.constructor("$ID.custom_marquee_ctor_$index", ctor) {
+                    after {
+                        if (hasThrowable) return@after
+                        val view = instance as? TextView ?: return@after
+                        guard.onInitialized(view)
+                    }
+                }
+            }
+        }.onFailure { throwable ->
+            environment.logError("host_idle_marquee_register", "[BIL] CustomMarqueeTextView 优化注册失败: $throwable")
+        }.isSuccess
+    }
+
+    /**
+     * `CustomMarqueeTextView` 字段访问器：优先校验精确类型与修饰符签名；
+     * 若未来版本 R8 重命名成员，则通过 `<init>` / `setCustomMarqueeEnable` / `setText` 的运行时不变量结构化绑定。
+     */
+    private class ReflectionCustomMarqueeAccessor private constructor(
+        private val nonFinalFloats: List<Field>,
+        private val finalFloats: List<Field>,
+        private val nonFinalBooleans: List<Field>,
+        initialResolved: ResolvedFields?
+    ) : HostMarqueeRenderGuard.FieldAccessor {
+
+        private class ResolvedFields(
+            val textWidth: Field,
+            val x1: Field,
+            val scrolling: Field,
+            val speed: Field,
+            val x2: Field,
+            val gap: Field,
+            val enabled: Field
+        )
+
+        @Volatile
+        private var resolved: ResolvedFields? = initialResolved
+        private var pendingEnabledField: Field? = null
+        private var pendingScrollingField: Field? = null
+
+        override val isBound: Boolean get() = resolved != null
+
+        override fun onInitialized(view: TextView) {
+            if (resolved != null || pendingEnabledField != null) return
+            if (nonFinalBooleans.size != 2) return
+            if (!view.text.isNullOrEmpty()) return
+            val first = nonFinalBooleans[0].getBoolean(view)
+            val second = nonFinalBooleans[1].getBoolean(view)
+            if (first && !second) {
+                pendingEnabledField = nonFinalBooleans[0]
+                pendingScrollingField = nonFinalBooleans[1]
+            } else if (!first && second) {
+                pendingEnabledField = nonFinalBooleans[1]
+                pendingScrollingField = nonFinalBooleans[0]
+            }
+        }
+
+        override fun onSetCustomMarqueeEnable(view: TextView, enable: Boolean) {
+            if (resolved != null || pendingEnabledField != null) return
+            if (nonFinalBooleans.size != 2) return
+            val first = nonFinalBooleans[0].getBoolean(view)
+            val second = nonFinalBooleans[1].getBoolean(view)
+            if (first == enable && second != enable) {
+                pendingEnabledField = nonFinalBooleans[0]
+                pendingScrollingField = nonFinalBooleans[1]
+            } else if (second == enable && first != enable) {
+                pendingEnabledField = nonFinalBooleans[1]
+                pendingScrollingField = nonFinalBooleans[0]
+            }
+        }
+
+        override fun onAfterSetText(view: TextView, text: CharSequence?) {
+            if (resolved != null) return
+            val enabledField = pendingEnabledField ?: return
+            val scrollingField = pendingScrollingField ?: return
+            val str = text?.toString()
+            if (str.isNullOrEmpty()) return
+            if (nonFinalFloats.size != 3 || finalFloats.size != 2) return
+
+            val measured = view.paint?.measureText(str) ?: return
+            if (!measured.isFinite() || measured <= 0f) return
+
+            val values = FloatArray(3) { nonFinalFloats[it].getFloat(view) }
+            val x1Index = (0 until 3).firstOrNull { values[it] == 0f } ?: return
+            val textWidthIndex = (0 until 3)
+                .filter { it != x1Index }
+                .minByOrNull { abs(values[it] - measured) }
+                ?.takeIf { HostMarqueeRenderGuard.matchesFloatApprox(values[it], measured) }
+                ?: return
+            val x2Index = (0 until 3).firstOrNull { it != x1Index && it != textWidthIndex } ?: return
+            val expectedGap = values[x2Index] - values[textWidthIndex]
+            if (!expectedGap.isFinite() || expectedGap < 0f) return
+
+            val finalValues = FloatArray(2) { finalFloats[it].getFloat(view) }
+            val gapIndex = (0 until 2)
+                .minByOrNull { abs(finalValues[it] - expectedGap) }
+                ?.takeIf { HostMarqueeRenderGuard.matchesFloatApprox(finalValues[it], expectedGap) }
+                ?: return
+            val speedIndex = 1 - gapIndex
+            if (!finalValues[speedIndex].isFinite() || finalValues[speedIndex] <= 0f) return
+
+            resolved = ResolvedFields(
+                textWidth = nonFinalFloats[textWidthIndex],
+                x1 = nonFinalFloats[x1Index],
+                scrolling = scrollingField,
+                speed = finalFloats[speedIndex],
+                x2 = nonFinalFloats[x2Index],
+                gap = finalFloats[gapIndex],
+                enabled = enabledField
+            )
+        }
+
+        override fun isEnabled(view: TextView): Boolean = resolved?.enabled?.getBoolean(view) ?: false
+        override fun isScrolling(view: TextView): Boolean = resolved?.scrolling?.getBoolean(view) ?: false
+        override fun setScrolling(view: TextView, value: Boolean) {
+            resolved?.scrolling?.setBoolean(view, value)
+        }
+
+        override fun getTextWidth(view: TextView): Float = resolved?.textWidth?.getFloat(view) ?: 0f
+        override fun getX1(view: TextView): Float = resolved?.x1?.getFloat(view) ?: 0f
+        override fun setX1(view: TextView, value: Float) {
+            resolved?.x1?.setFloat(view, value)
+        }
+
+        override fun getX2(view: TextView): Float = resolved?.x2?.getFloat(view) ?: 0f
+        override fun setX2(view: TextView, value: Float) {
+            resolved?.x2?.setFloat(view, value)
+        }
+
+        override fun getSpeed(view: TextView): Float = resolved?.speed?.getFloat(view) ?: 0f
+        override fun getGap(view: TextView): Float = resolved?.gap?.getFloat(view) ?: 0f
+
+        companion object {
+            fun create(marqueeClass: Class<*>): ReflectionCustomMarqueeAccessor? {
+                val instanceFields = KavaMemberLookup.declaredFields(marqueeClass, makeAccessible = true) {
+                    !it.isStatic
+                }
+                val floatType = classOf<Float>()
+                val booleanType = classOf<Boolean>()
+                val intType = classOf<Int>()
+
+                val nonFinalFloats = instanceFields.filter { it.type == floatType && !it.isFinal }
+                val finalFloats = instanceFields.filter { it.type == floatType && it.isFinal }
+                val nonFinalBooleans = instanceFields.filter { it.type == booleanType && !it.isFinal }
+                val stringFields = instanceFields.filter { it.type == String::class.java }
+                val intFields = instanceFields.filter { it.type == intType }
+
+                if (nonFinalFloats.size != 3 ||
+                    finalFloats.size != 2 ||
+                    nonFinalBooleans.size != 2 ||
+                    stringFields.size != 1 ||
+                    intFields.size != 1
+                ) {
+                    return null
+                }
+
+                val byName = instanceFields.associateBy { it.name }
+                val b = byName["b"]?.takeIf { it.type == floatType && !it.isFinal }
+                val c = byName["c"]?.takeIf { it.type == floatType && !it.isFinal }
+                val d = byName["d"]?.takeIf { it.type == booleanType && !it.isFinal }
+                val f = byName["f"]?.takeIf { it.type == floatType && it.isFinal }
+                val h = byName["h"]?.takeIf { it.type == floatType && !it.isFinal }
+                val i = byName["i"]?.takeIf { it.type == floatType && it.isFinal }
+                val j = byName["j"]?.takeIf { it.type == booleanType && !it.isFinal }
+
+                val exact = if (b != null && c != null && d != null && f != null && h != null && i != null && j != null) {
+                    ResolvedFields(
+                        textWidth = b,
+                        x1 = c,
+                        scrolling = d,
+                        speed = f,
+                        x2 = h,
+                        gap = i,
+                        enabled = j
+                    )
+                } else {
+                    null
+                }
+                return ReflectionCustomMarqueeAccessor(nonFinalFloats, finalFloats, nonFinalBooleans, exact)
+            }
+        }
+    }
+
     companion object {
         const val ID = "host_idle_render_opt"
         private const val TARGET_PACKAGE = "tv.danmaku.bili"
@@ -452,5 +740,6 @@ internal class HostIdleRenderOptimizationFeatureInstaller(
         private const val ABSTRACT_COMPOSE_VIEW_CLASS = "androidx.compose.ui.platform.AbstractComposeView"
         private const val ANDROID_COMPOSE_VIEW_CLASS = "androidx.compose.ui.platform.AndroidComposeView"
         private const val KNTR_ANIM_CALLBACK_CLASS = "kntr.base.imageloader.d"
+        private const val CUSTOM_MARQUEE_TEXT_VIEW_CLASS = "com.bilibili.playerbizcommonv2.view.CustomMarqueeTextView"
     }
 }
