@@ -39,7 +39,7 @@ class PluginBaselineFreezeContractTest {
         val frozenDomains = listOf(
             "update", "player_quality", "player_speed", "player_ui", "comment",
             "home_feed", "home_chrome", "detail_relate", "follow_page", "mine",
-            "splash", "kmp_wire", "privacy_compat"
+            "splash", "kmp_wire", "privacy_compat", "host_perf"
         )
         assertEquals(frozenDomains, AdaptDomain.entries.map { it.key })
         assertEquals(frozenDomains.toSet(), VersionAdapterContract.DOMAIN_RULE_VERSIONS.keys)

@@ -18,6 +18,8 @@ import android.os.Bundle
 import android.os.CancellationSignal
 import android.webkit.WebSettings
 import android.webkit.WebView
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.HostPerfOptimizationAdapter
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.HostPerfOptimizationPoints
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostLazyProcessPolicy
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ReflectAccess
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
@@ -26,6 +28,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isStatic
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.makeAccessible
 import io.github.jichuo1.meguviz.android.extensions.AndroidVersion
 import java.lang.reflect.Field
+import java.lang.reflect.Method
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -56,10 +59,24 @@ import java.util.concurrent.atomic.AtomicBoolean
  *      桌面 0 个对应小组件时跳过广播，有任意实例或显式添加动作时完全放行。
  */
 internal class HostLazyProcessOptimizationFeatureInstaller(
-    private val enabled: Boolean
+    private val enabled: Boolean,
+    private val hostPerfOptProvider: () -> HostPerfOptimizationPoints? = { null }
 ) : FeatureInstaller {
 
     override val id: String = ID
+
+    @Volatile
+    var requiresAdaptationRetry: Boolean = false
+        private set
+
+    @Volatile
+    private var adaptationFinished: Boolean = false
+
+    private val installedGroups = linkedSetOf<String>()
+    private var preGameAndTriInstalled = false
+    private var gameDownloadClientInstalled = false
+    private val adaptedReported = AtomicBoolean(false)
+    private val gameDownloadLogged = AtomicBoolean(false)
 
     private val videoDownloadInitDepth = object : ThreadLocal<Int>() {
         override fun initialValue(): Int = 0
@@ -75,35 +92,80 @@ internal class HostLazyProcessOptimizationFeatureInstaller(
     @Volatile
     private var cachedLightweightWebViewUa: String? = null
 
+    fun markAdaptationFinished() {
+        adaptationFinished = true
+        requiresAdaptationRetry = false
+    }
+
+    @Synchronized
     override fun install(environment: HookEnvironment): FeatureInstallResult {
         if (!enabled) {
+            requiresAdaptationRetry = false
             environment.reportStatus(CHANNEL_STATUS, "disabled")
             return FeatureInstallResult.Skipped("disabled")
         }
         if (environment.processName != TARGET_PACKAGE) {
+            requiresAdaptationRetry = false
             return FeatureInstallResult.Skipped("non-main-process")
         }
-        val loader = environment.classLoader ?: return FeatureInstallResult.Skipped("missing-class-loader")
-
-        var installed = 0
-        if (installPreheatMiniRuntimeCut(environment, loader)) installed++
-        if (installPrewarmWebServiceCut(environment, loader)) installed++
-        if (installWebSettingsDefaultUaFastPath(environment)) installed++
-        if (installKDownloaderLazyBind(environment, loader)) installed++
-        if (installVideoDownloadLazyInit(environment, loader)) installed++
-        if (installGameDownloadLazyInit(environment, loader)) installed++
-        if (installAdApkDownloadLazyInit(environment, loader)) installed++
-        if (installStorageProviderInProcess(environment, loader)) installed++
-        if (installUnusedWidgetBroadcastCut(environment)) installed++
-
-        if (installed == 0) {
-            environment.reportStatus(CHANNEL_STATUS, "not-applicable-host")
-            return FeatureInstallResult.Skipped("not-applicable-host")
+        val loader = environment.classLoader ?: run {
+            requiresAdaptationRetry = false
+            return FeatureInstallResult.Skipped("missing-class-loader")
         }
-        environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.ADAPTED)
+        val points = hostPerfOptProvider()
+        runLazyInstallPasses(environment, loader, points)
+        requiresAdaptationRetry = hasPendingAdaptedLazyFamilies(loader)
+
+        val installed = installedGroups.size
+        if (installed == 0) {
+            environment.reportStatus(CHANNEL_STATUS, if (requiresAdaptationRetry) "pending-adapt" else "not-applicable-host")
+            return FeatureInstallResult.Skipped(if (requiresAdaptationRetry) "missing-adapter-point" else "not-applicable-host")
+        }
+        if (adaptedReported.compareAndSet(false, true)) {
+            environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.ADAPTED)
+        }
         environment.reportStatus(CHANNEL_STATUS, "installed:$installed")
-        environment.logInfo("host_lazy_proc_opt_ok", "[BIL] 宿主子进程懒启动优化已安装: hooks=$installed")
-        return FeatureInstallResult.Installed(installed, complete = installed == 9)
+        environment.logInfo("host_lazy_proc_opt_ok_$installed", "[BIL] 宿主子进程懒启动优化已安装: hooks=$installed")
+        return FeatureInstallResult.Installed(installed, complete = installed == 9 && !requiresAdaptationRetry)
+    }
+
+    private fun runLazyInstallPasses(
+        environment: HookEnvironment,
+        loader: ClassLoader,
+        points: HostPerfOptimizationPoints?
+    ) {
+        for (group in LAZY_GROUPS) {
+            if (group in installedGroups && group != GROUP_GAME_DOWNLOAD) continue
+            val ok = when (group) {
+                GROUP_PREHEAT -> installPreheatMiniRuntimeCut(environment, loader)
+                GROUP_PREWARM_WEB -> installPrewarmWebServiceCut(environment, loader)
+                GROUP_WEBVIEW_UA -> installWebSettingsDefaultUaFastPath(environment)
+                GROUP_KDOWNLOADER -> installKDownloaderLazyBind(environment, loader, points)
+                GROUP_VIDEO_DOWNLOAD -> installVideoDownloadLazyInit(environment, loader)
+                GROUP_GAME_DOWNLOAD -> installGameDownloadLazyInit(environment, loader, points)
+                GROUP_AD_APK_DOWNLOAD -> installAdApkDownloadLazyInit(environment, loader, points)
+                GROUP_STORAGE_PROVIDER -> installStorageProviderInProcess(environment, loader)
+                GROUP_WIDGET_BROADCAST -> installUnusedWidgetBroadcastCut(environment)
+                else -> false
+            }
+            if (ok) installedGroups += group
+        }
+    }
+
+    private fun hasPendingAdaptedLazyFamilies(loader: ClassLoader): Boolean {
+        if (adaptationFinished) return false
+        for (family in HostPerfOptimizationAdapter.lazyProcessFamilies) {
+            val alreadyDone = when (family) {
+                HostPerfOptimizationAdapter.Family.KDOWNLOADER_PROVIDER -> GROUP_KDOWNLOADER in installedGroups
+                HostPerfOptimizationAdapter.Family.GAME_DOWNLOAD_CLIENT -> gameDownloadClientInstalled
+                HostPerfOptimizationAdapter.Family.AD_APK_DOWNLOAD_HELPER -> GROUP_AD_APK_DOWNLOAD in installedGroups
+                else -> true
+            }
+            if (!alreadyDone && HostPerfOptimizationAdapter.applicable(loader, family)) {
+                return true
+            }
+        }
+        return false
     }
 
     private fun installPreheatMiniRuntimeCut(
@@ -325,31 +387,55 @@ internal class HostLazyProcessOptimizationFeatureInstaller(
         return null
     }
 
+    private class KDownloaderFeatureAccessor(
+        private val instanceField: Field,
+        private val getter: Method
+    ) {
+        fun readEnableKmp(): Boolean? = runCatching {
+            val instance = instanceField.get(null) ?: return@runCatching null
+            getter.invoke(instance) as? Boolean
+        }.getOrNull()
+    }
+
     private fun installKDownloaderLazyBind(
         environment: HookEnvironment,
-        loader: ClassLoader
+        loader: ClassLoader,
+        points: HostPerfOptimizationPoints?
     ): Boolean {
-        val providerClass = KavaMemberLookup.classOrNull(loader, KDOWNLOADER_PROVIDER_CLASS) ?: return false
-        val iDownloaderClass = KavaMemberLookup.classOrNull(loader, KDOWNLOADER_INTERFACE_CLASS) ?: return false
-        val method = KavaMemberLookup.declaredMethods(providerClass, makeAccessible = true) {
-            it.isStatic &&
-                it.name == "provideIDownloader" &&
-                it.parameterCount == 1 &&
-                it.parameterTypes[0] == iDownloaderClass &&
-                it.returnType == iDownloaderClass
-        }.singleOrNull() ?: return false
+        val providerClass = HostPerfOptimizationAdapter.resolveClass(
+            loader,
+            HostPerfOptimizationAdapter.Family.KDOWNLOADER_PROVIDER,
+            points
+        ) ?: return false
+        val iDownloaderClass = KavaMemberLookup.classOrNull(
+            loader,
+            HostPerfOptimizationAdapter.KDOWNLOADER_INTERFACE
+        ) ?: return false
+        val method = HostPerfOptimizationAdapter.findProvideIDownloaderMethod(providerClass, iDownloaderClass)
+            ?: return false
+
+        val isTwoParam = method.parameterCount == 2
+        val featureAccessor = if (isTwoParam) resolveKDownloaderFeatureAccessor(loader) else null
+        if (isTwoParam && featureAccessor == null) return false
 
         val logged = AtomicBoolean(false)
         return runCatching {
             environment.registrar.exact(
-                "$ID.kdownloader_provide",
+                "$ID.kdownloader_provide_${method.parameterCount}",
                 method.declaringClass,
                 method.name,
                 *method.parameterTypes
             ) {
                 before {
-                    val downloader = argOrNull(0) ?: return@before
-                    result = downloader
+                    val primary = argOrNull(0) ?: return@before
+                    val chosen = if (!isTwoParam) {
+                        primary
+                    } else {
+                        val fallback = argOrNull(1)
+                        val enableKmp = featureAccessor?.readEnableKmp() ?: return@before
+                        if (enableKmp || fallback == null) primary else fallback
+                    }
+                    result = chosen
                     if (logged.compareAndSet(false, true)) {
                         environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.APPLIED)
                         environment.logInfo("host_lazy_kdownloader", "[BIL] 已延迟冷启动 KDownloadService 预绑定")
@@ -359,6 +445,22 @@ internal class HostLazyProcessOptimizationFeatureInstaller(
         }.onFailure { throwable ->
             environment.logError("host_lazy_kdownloader_err", "[BIL] KDownloadService 懒绑定注册失败: $throwable")
         }.isSuccess
+    }
+
+    private fun resolveKDownloaderFeatureAccessor(loader: ClassLoader): KDownloaderFeatureAccessor? {
+        val featureClass = KavaMemberLookup.classOrNull(
+            loader,
+            HostPerfOptimizationAdapter.KDOWNLOADER_FEATURE
+        ) ?: return null
+        val instanceField = KavaMemberLookup.fieldOrNull(featureClass, "INSTANCE")
+            ?.takeIf { it.isStatic && it.makeAccessible() } ?: return null
+        val getter = KavaMemberLookup.declaredMethods(featureClass, makeAccessible = true) {
+            !it.isStatic &&
+                it.name == "getEnableKmpDownloader" &&
+                it.parameterCount == 0 &&
+                it.returnType == Boolean::class.javaPrimitiveType
+        }.singleOrNull() ?: return null
+        return KDownloaderFeatureAccessor(instanceField, getter)
     }
 
     private fun installVideoDownloadLazyInit(
@@ -413,29 +515,33 @@ internal class HostLazyProcessOptimizationFeatureInstaller(
         }.isSuccess
 
         // 若 DataStorageWrapper.n() 在 label==0 同步返回未挂起，也确保紧随其后的 autoResumeOrPause 不触发冷启动绑定。
+        // 8.84–8.94 为 FacadeExtKt.a(Continuation)，8.97–9.25 为 a.a(ContinuationImpl)。
         if (mainOk) {
-            KavaMemberLookup.classOrNull(loader, VIDEO_DOWNLOAD_FACADE_UTILS_CLASS)?.let { utilsClass ->
+            for (utilsClassName in VIDEO_DOWNLOAD_FACADE_UTILS_CANDIDATES) {
+                val utilsClass = KavaMemberLookup.classOrNull(loader, utilsClassName) ?: continue
                 val autoResumeMethod = KavaMemberLookup.declaredMethods(utilsClass, makeAccessible = true) {
-                    it.isStatic && it.parameterCount == 1 && it.returnType == Any::class.java
-                }.singleOrNull()
-                if (autoResumeMethod != null) {
-                    runCatching {
-                        environment.registrar.exact(
-                            "$ID.video_download_auto_resume_init_guard",
-                            autoResumeMethod.declaringClass,
-                            autoResumeMethod.name,
-                            *autoResumeMethod.parameterTypes
-                        ) {
-                            before {
-                                if ((videoDownloadInitDepth.get() ?: 0) > 0) {
-                                    result = hostUnit
-                                }
+                    it.isStatic &&
+                        it.parameterCount == 1 &&
+                        it.returnType == Any::class.java &&
+                        it.parameterTypes[0].name.startsWith("kotlin.coroutines.")
+                }.singleOrNull() ?: continue
+                runCatching {
+                    environment.registrar.exact(
+                        "$ID.video_download_auto_resume_init_guard",
+                        autoResumeMethod.declaringClass,
+                        autoResumeMethod.name,
+                        *autoResumeMethod.parameterTypes
+                    ) {
+                        before {
+                            if ((videoDownloadInitDepth.get() ?: 0) > 0) {
+                                result = hostUnit
                             }
                         }
-                    }.onFailure { throwable ->
-                        environment.logError("host_lazy_vdl_resume_err", "[BIL] VideoDownload autoResume 保护注册失败: $throwable")
                     }
+                }.onFailure { throwable ->
+                    environment.logError("host_lazy_vdl_resume_err", "[BIL] VideoDownload autoResume 保护注册失败: $throwable")
                 }
+                break
             }
         }
         return mainOk
@@ -443,148 +549,163 @@ internal class HostLazyProcessOptimizationFeatureInstaller(
 
     private fun installGameDownloadLazyInit(
         environment: HookEnvironment,
-        loader: ClassLoader
+        loader: ClassLoader,
+        points: HostPerfOptimizationPoints?
     ): Boolean {
-        var hookedAny = false
-        val logged = AtomicBoolean(false)
+        if (!preGameAndTriInstalled) {
+            var hookedTriOrPre = false
+            KavaMemberLookup.classOrNull(loader, PRE_GAME_DOWNLOAD_MANAGER_CLASS)?.let { preGameClass ->
+                val targetMethods = KavaMemberLookup.declaredMethods(preGameClass, makeAccessible = true) {
+                    !it.isStatic &&
+                        it.returnType == Void.TYPE &&
+                        (
+                            (it.parameterCount == 0 && it.name in PRE_GAME_COLD_START_METHODS) ||
+                                (it.parameterCount == 1 && it.name == "registerPreResStatus")
+                            )
+                }
+                for (method in targetMethods) {
+                    val ok = runCatching {
+                        environment.registrar.exact(
+                            "$ID.pre_game_${method.name}_${method.parameterCount}",
+                            method.declaringClass,
+                            method.name,
+                            *method.parameterTypes
+                        ) {
+                            before {
+                                result = null
+                                if (gameDownloadLogged.compareAndSet(false, true)) {
+                                    environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.APPLIED)
+                                    environment.logInfo(
+                                        "host_lazy_game_download",
+                                        "[BIL] 已延迟冷启动游戏下载服务预绑定: preGame.${method.name}"
+                                    )
+                                }
+                            }
+                        }
+                    }.onFailure { throwable ->
+                        environment.logError("host_lazy_pre_game_${method.name}_err", "[BIL] PreGameDownloadManagerTri.${method.name} 注册失败: $throwable")
+                    }.isSuccess
+                    if (ok) hookedTriOrPre = true
+                }
+            }
 
-        KavaMemberLookup.classOrNull(loader, PRE_GAME_DOWNLOAD_MANAGER_CLASS)?.let { preGameClass ->
-            val targetMethods = KavaMemberLookup.declaredMethods(preGameClass, makeAccessible = true) {
-                !it.isStatic &&
-                    it.returnType == Void.TYPE &&
-                    (
-                        (it.parameterCount == 0 && it.name in PRE_GAME_COLD_START_METHODS) ||
-                            (it.parameterCount == 1 && it.name == "registerPreResStatus")
+            KavaMemberLookup.classOrNull(loader, GAME_DOWNLOAD_MANAGER_TRI_CLASS)?.let { triClass ->
+                val isServiceBoundMethod = KavaMemberLookup.declaredMethods(triClass, makeAccessible = true) {
+                    !it.isStatic && it.name == "isServiceBound" && it.parameterCount == 0 &&
+                        it.returnType == Boolean::class.javaPrimitiveType
+                }.singleOrNull()
+                val targetMethods = KavaMemberLookup.declaredMethods(triClass, makeAccessible = true) {
+                    !it.isStatic &&
+                        it.returnType == Void.TYPE &&
+                        (
+                            (it.parameterCount == 0 && it.name in GAME_TRI_COLD_START_MAINTENANCE_METHODS) ||
+                                it.name in GAME_TRI_IF_UNBOUND_SKIP_METHODS
+                            )
+                }
+                for (method in targetMethods) {
+                    val onlyWhenUnbound = method.name in GAME_TRI_IF_UNBOUND_SKIP_METHODS
+                    val ok = runCatching {
+                        environment.registrar.exact(
+                            "$ID.game_tri_${method.name}_${method.parameterCount}",
+                            method.declaringClass,
+                            method.name,
+                            *method.parameterTypes
+                        ) {
+                            before {
+                                if (onlyWhenUnbound && isServiceBoundMethod != null) {
+                                    val bound = runCatching {
+                                        isServiceBoundMethod.invoke(instance) == true
+                                    }.getOrDefault(false)
+                                    if (bound) return@before
+                                }
+                                result = null
+                                if (gameDownloadLogged.compareAndSet(false, true)) {
+                                    environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.APPLIED)
+                                    environment.logInfo(
+                                        "host_lazy_game_download",
+                                        "[BIL] 已延迟冷启动游戏下载服务预绑定: ${method.name}"
+                                    )
+                                }
+                            }
+                        }
+                    }.onFailure { throwable ->
+                        environment.logError("host_lazy_game_tri_${method.name}_err", "[BIL] gameTri.${method.name} 注册失败: $throwable")
+                    }.isSuccess
+                    if (ok) hookedTriOrPre = true
+                }
+            }
+            if (hookedTriOrPre) preGameAndTriInstalled = true
+        }
+
+        if (!gameDownloadClientInstalled) {
+            HostPerfOptimizationAdapter.resolveClass(
+                loader,
+                HostPerfOptimizationAdapter.Family.GAME_DOWNLOAD_CLIENT,
+                points
+            )?.let { gameClientClass ->
+                val isServiceBoundMethod = KavaMemberLookup.declaredMethods(gameClientClass, makeAccessible = true) {
+                    !it.isStatic && it.name == "isServiceBound" && it.parameterCount == 0 &&
+                        it.returnType == Boolean::class.javaPrimitiveType
+                }.singleOrNull()
+                val targetMethods = KavaMemberLookup.declaredMethods(gameClientClass, makeAccessible = true) {
+                    !it.isStatic && it.returnType == Void.TYPE && (
+                        (it.name == "bindService" && it.parameterCount == 0) ||
+                            (it.name in GAME_COLD_START_MAINTENANCE_METHODS &&
+                                it.parameterCount == 1 &&
+                                Context::class.java.isAssignableFrom(it.parameterTypes[0])) ||
+                            (it.name in GAME_CLIENT_IF_UNBOUND_SKIP_METHODS &&
+                                it.parameterCount >= 2 &&
+                                Context::class.java.isAssignableFrom(it.parameterTypes[0]))
                         )
-            }
-            for (method in targetMethods) {
-                val ok = runCatching {
-                    environment.registrar.exact(
-                        "$ID.pre_game_${method.name}_${method.parameterCount}",
-                        method.declaringClass,
-                        method.name,
-                        *method.parameterTypes
-                    ) {
-                        before {
-                            result = null
-                            if (logged.compareAndSet(false, true)) {
-                                environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.APPLIED)
-                                environment.logInfo(
-                                    "host_lazy_game_download",
-                                    "[BIL] 已延迟冷启动游戏下载服务预绑定: preGame.${method.name}"
-                                )
+                }
+                var hookedClient = false
+                for (method in targetMethods) {
+                    val onlyWhenUnbound = method.name in GAME_CLIENT_IF_UNBOUND_SKIP_METHODS
+                    val ok = runCatching {
+                        environment.registrar.exact(
+                            "$ID.game_download_${method.name}_${method.parameterCount}",
+                            method.declaringClass,
+                            method.name,
+                            *method.parameterTypes
+                        ) {
+                            before {
+                                if (onlyWhenUnbound && isServiceBoundMethod != null) {
+                                    val bound = runCatching {
+                                        isServiceBoundMethod.invoke(instance) == true
+                                    }.getOrDefault(false)
+                                    if (bound) return@before
+                                }
+                                result = null
+                                if (gameDownloadLogged.compareAndSet(false, true)) {
+                                    environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.APPLIED)
+                                    environment.logInfo(
+                                        "host_lazy_game_download",
+                                        "[BIL] 已延迟冷启动游戏下载服务预绑定: ${method.name}"
+                                    )
+                                }
                             }
                         }
-                    }
-                }.onFailure { throwable ->
-                    environment.logError("host_lazy_pre_game_${method.name}_err", "[BIL] PreGameDownloadManagerTri.${method.name} 注册失败: $throwable")
-                }.isSuccess
-                if (ok) hookedAny = true
+                    }.onFailure { throwable ->
+                        environment.logError("host_lazy_game_${method.name}_err", "[BIL] game.${method.name} 注册失败: $throwable")
+                    }.isSuccess
+                    if (ok) hookedClient = true
+                }
+                if (hookedClient) gameDownloadClientInstalled = true
             }
         }
-
-        KavaMemberLookup.classOrNull(loader, GAME_DOWNLOAD_MANAGER_TRI_CLASS)?.let { triClass ->
-            val isServiceBoundMethod = KavaMemberLookup.declaredMethods(triClass, makeAccessible = true) {
-                !it.isStatic && it.name == "isServiceBound" && it.parameterCount == 0 &&
-                    it.returnType == Boolean::class.javaPrimitiveType
-            }.singleOrNull()
-            val targetMethods = KavaMemberLookup.declaredMethods(triClass, makeAccessible = true) {
-                !it.isStatic &&
-                    it.returnType == Void.TYPE &&
-                    (
-                        (it.parameterCount == 0 && it.name in GAME_TRI_COLD_START_MAINTENANCE_METHODS) ||
-                            it.name in GAME_TRI_IF_UNBOUND_SKIP_METHODS
-                        )
-            }
-            for (method in targetMethods) {
-                val onlyWhenUnbound = method.name in GAME_TRI_IF_UNBOUND_SKIP_METHODS
-                val ok = runCatching {
-                    environment.registrar.exact(
-                        "$ID.game_tri_${method.name}_${method.parameterCount}",
-                        method.declaringClass,
-                        method.name,
-                        *method.parameterTypes
-                    ) {
-                        before {
-                            if (onlyWhenUnbound && isServiceBoundMethod != null) {
-                                val bound = runCatching {
-                                    isServiceBoundMethod.invoke(instance) == true
-                                }.getOrDefault(false)
-                                if (bound) return@before
-                            }
-                            result = null
-                            if (logged.compareAndSet(false, true)) {
-                                environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.APPLIED)
-                                environment.logInfo(
-                                    "host_lazy_game_download",
-                                    "[BIL] 已延迟冷启动游戏下载服务预绑定: ${method.name}"
-                                )
-                            }
-                        }
-                    }
-                }.onFailure { throwable ->
-                    environment.logError("host_lazy_game_tri_${method.name}_err", "[BIL] gameTri.${method.name} 注册失败: $throwable")
-                }.isSuccess
-                if (ok) hookedAny = true
-            }
-        }
-
-        KavaMemberLookup.classOrNull(loader, GAME_DOWNLOAD_CLIENT_CLASS)?.let { gameClientClass ->
-            val isServiceBoundMethod = KavaMemberLookup.declaredMethods(gameClientClass, makeAccessible = true) {
-                !it.isStatic && it.name == "isServiceBound" && it.parameterCount == 0 &&
-                    it.returnType == Boolean::class.javaPrimitiveType
-            }.singleOrNull()
-            val targetMethods = KavaMemberLookup.declaredMethods(gameClientClass, makeAccessible = true) {
-                !it.isStatic && it.returnType == Void.TYPE && (
-                    (it.name == "bindService" && it.parameterCount == 0) ||
-                        (it.name in GAME_COLD_START_MAINTENANCE_METHODS &&
-                            it.parameterCount == 1 &&
-                            Context::class.java.isAssignableFrom(it.parameterTypes[0])) ||
-                        (it.name in GAME_CLIENT_IF_UNBOUND_SKIP_METHODS &&
-                            it.parameterCount >= 2 &&
-                            Context::class.java.isAssignableFrom(it.parameterTypes[0]))
-                    )
-            }
-            for (method in targetMethods) {
-                val onlyWhenUnbound = method.name in GAME_CLIENT_IF_UNBOUND_SKIP_METHODS
-                val ok = runCatching {
-                    environment.registrar.exact(
-                        "$ID.game_download_${method.name}_${method.parameterCount}",
-                        method.declaringClass,
-                        method.name,
-                        *method.parameterTypes
-                    ) {
-                        before {
-                            if (onlyWhenUnbound && isServiceBoundMethod != null) {
-                                val bound = runCatching {
-                                    isServiceBoundMethod.invoke(instance) == true
-                                }.getOrDefault(false)
-                                if (bound) return@before
-                            }
-                            result = null
-                            if (logged.compareAndSet(false, true)) {
-                                environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.APPLIED)
-                                environment.logInfo(
-                                    "host_lazy_game_download",
-                                    "[BIL] 已延迟冷启动游戏下载服务预绑定: ${method.name}"
-                                )
-                            }
-                        }
-                    }
-                }.onFailure { throwable ->
-                    environment.logError("host_lazy_game_${method.name}_err", "[BIL] game.${method.name} 注册失败: $throwable")
-                }.isSuccess
-                if (ok) hookedAny = true
-            }
-        }
-        return hookedAny
+        return preGameAndTriInstalled || gameDownloadClientInstalled
     }
 
     private fun installAdApkDownloadLazyInit(
         environment: HookEnvironment,
-        loader: ClassLoader
+        loader: ClassLoader,
+        points: HostPerfOptimizationPoints?
     ): Boolean {
-        val helperClass = KavaMemberLookup.classOrNull(loader, AD_APK_DOWNLOAD_HELPER_CLASS) ?: return false
+        val helperClass = HostPerfOptimizationAdapter.resolveClass(
+            loader,
+            HostPerfOptimizationAdapter.Family.AD_APK_DOWNLOAD_HELPER,
+            points
+        ) ?: return false
         val updateMaxTask = KavaMemberLookup.declaredMethods(helperClass, makeAccessible = true) {
             !it.isStatic &&
                 it.name == "updateMaxTask" &&
@@ -593,9 +714,19 @@ internal class HostLazyProcessOptimizationFeatureInstaller(
                 it.returnType == Void.TYPE
         }.singleOrNull() ?: return false
 
-        // 仅当同一类同时具备公开方法 updateMaxTask(Context) 才匹配唯一的 static (Context)->Void 自动恢复入口。
+        // 9.10–9.25 为唯一 static (Context)->Void 自动恢复入口；8.84–8.94 为非 updateMaxTask 的唯一实例 (Context)->Void 入口。
         val autoResume = KavaMemberLookup.declaredMethods(helperClass, makeAccessible = true) {
             it.isStatic &&
+                !it.isBridge &&
+                !it.isSynthetic &&
+                it.parameterCount == 1 &&
+                Context::class.java.isAssignableFrom(it.parameterTypes[0]) &&
+                it.returnType == Void.TYPE
+        }.singleOrNull() ?: KavaMemberLookup.declaredMethods(helperClass, makeAccessible = true) {
+            !it.isStatic &&
+                !it.isBridge &&
+                !it.isSynthetic &&
+                it.name != "updateMaxTask" &&
                 it.parameterCount == 1 &&
                 Context::class.java.isAssignableFrom(it.parameterTypes[0]) &&
                 it.returnType == Void.TYPE
@@ -898,22 +1029,40 @@ internal class HostLazyProcessOptimizationFeatureInstaller(
         const val ID = "host_lazy_process_opt"
         private const val TARGET_PACKAGE = "tv.danmaku.bili"
         private const val CHANNEL_STATUS = "host_lazy_process_opt_status"
+        private const val GROUP_PREHEAT = "preheat"
+        private const val GROUP_PREWARM_WEB = "prewarm_web"
+        private const val GROUP_WEBVIEW_UA = "webview_ua"
+        private const val GROUP_KDOWNLOADER = "kdownloader"
+        private const val GROUP_VIDEO_DOWNLOAD = "video_download"
+        private const val GROUP_GAME_DOWNLOAD = "game_download"
+        private const val GROUP_AD_APK_DOWNLOAD = "ad_apk_download"
+        private const val GROUP_STORAGE_PROVIDER = "storage_provider"
+        private const val GROUP_WIDGET_BROADCAST = "widget_broadcast"
+        private val LAZY_GROUPS = arrayOf(
+            GROUP_PREHEAT,
+            GROUP_PREWARM_WEB,
+            GROUP_WEBVIEW_UA,
+            GROUP_KDOWNLOADER,
+            GROUP_VIDEO_DOWNLOAD,
+            GROUP_GAME_DOWNLOAD,
+            GROUP_AD_APK_DOWNLOAD,
+            GROUP_STORAGE_PROVIDER,
+            GROUP_WIDGET_BROADCAST
+        )
         private const val CONTEXT_IMPL_CLASS = "android.app.ContextImpl"
         private const val KOTLIN_UNIT_CLASS = "kotlin.Unit"
         private const val PREHEAT_MINI_RUNTIME_CLASS =
             "com.bilibili.gripper.container.flash.miniruntime.PreheatMiniRuntimeXKt"
-        private const val KDOWNLOADER_PROVIDER_CLASS = "kntr.base.downloader.u"
-        private const val KDOWNLOADER_INTERFACE_CLASS = "kntr.base.downloader.IDownloader"
         private const val VIDEO_DOWNLOAD_INIT_LAMBDA_CLASS =
             "video.biz.offline.base.facade.client.VideoDownloadClientV2\$init\$1"
-        private const val VIDEO_DOWNLOAD_FACADE_UTILS_CLASS =
-            "video.biz.offline.base.facade.utils.a"
+        private val VIDEO_DOWNLOAD_FACADE_UTILS_CANDIDATES = arrayOf(
+            "video.biz.offline.base.facade.utils.a",
+            "video.biz.offline.base.facade.utils.FacadeExtKt"
+        )
         private const val PRE_GAME_DOWNLOAD_MANAGER_CLASS =
             "com.bilibili.biligame.predownloader.PreGameDownloadManagerTri"
         private const val GAME_DOWNLOAD_MANAGER_TRI_CLASS =
             "com.bilibili.biligame.downloader.GameDownloadManagerTri"
-        private const val GAME_DOWNLOAD_CLIENT_CLASS = "com.bilibili.game.a"
-        private const val AD_APK_DOWNLOAD_HELPER_CLASS = "com.bilibili.ad.core.apkdownload.s"
         private const val STORAGE_PROVIDER_CLASS = "tv.danmaku.bili.provider.StorageProvider"
         private val WEBVIEW_PACKAGE_CANDIDATES = arrayOf(
             "com.google.android.webview",

@@ -1165,6 +1165,7 @@ class HookEntry : XposedModule() {
                 cachedPoints = classicPointsSlot::read
             )
             val systemEnvPointsSlot = AdaptValueSlot(hostAdaptResult?.systemEnvironment)
+            val hostPerfOptSlot = AdaptValueSlot(hostAdaptResult?.hostPerfOpt)
             val pausedPointsSlot = AdaptValueSlot(hostAdaptResult?.pause)
             val blockUpdatePointSlot = AdaptValueSlot(hostAdaptResult?.blockUpdate)
             val playerSpeedMenuSlot = AdaptValueSlot(hostAdaptResult?.playerSpeedMenu)
@@ -1179,6 +1180,14 @@ class HookEntry : XposedModule() {
             val systemEnvInstaller = SystemEnvironmentFeatureInstaller(
                 enabled = hookConfig.getBoolean(FeaturePreferences.BLOCK_SYSTEM_ENV_DETECTION, false),
                 cachedPoints = systemEnvPointsSlot::read
+            )
+            val hostLazyProcessInstaller = HostLazyProcessOptimizationFeatureInstaller(
+                enabled = HostUiPowerPolicy.current.enabled,
+                hostPerfOptProvider = hostPerfOptSlot::read
+            )
+            val hostRuntimeOptInstaller = HostRuntimeOptimizationFeatureInstaller(
+                enabled = HostUiPowerPolicy.current.enabled,
+                hostPerfOptProvider = hostPerfOptSlot::read
             )
             // 商单区间的本地缓存：宿主私有 files/bil_sponsor/，只存有区间的视频（文件名为单向摘要），联网失败时回退。
             // 这里只构造路径对象，磁盘读写都在仓库的抓取线程上；取不到目录就不缓存，行为与没有这层时一致。
@@ -2618,8 +2627,8 @@ class HookEntry : XposedModule() {
                     systemEnvInstaller,
                     HostWindowBlurFeatureInstaller(prefs.getBoolean(FeaturePreferences.HOST_WINDOW_BLUR, false)),
                     HostIdleRenderOptimizationFeatureInstaller(HostUiPowerPolicy.current.enabled),
-                    HostLazyProcessOptimizationFeatureInstaller(HostUiPowerPolicy.current.enabled),
-                    HostRuntimeOptimizationFeatureInstaller(HostUiPowerPolicy.current.enabled),
+                    hostLazyProcessInstaller,
+                    hostRuntimeOptInstaller,
                     HostPredictiveBackFeatureInstaller(
                         enabled = prefs.getBoolean(
                             FeaturePreferences.HOST_PREDICTIVE_BACK_ENABLED,
@@ -2693,6 +2702,32 @@ class HookEntry : XposedModule() {
                 systemEnvInstaller.asAdaptRetryable(
                     requiresRetry = { requiresAdaptationRetry },
                     onUpdate = { adapted -> systemEnvPointsSlot.value = adapted?.systemEnvironment }
+                )
+            )
+            featureInstallCoordinator.registerRetryable(
+                hostLazyProcessInstaller.asAdaptRetryable(
+                    requiresRetry = { requiresAdaptationRetry },
+                    onUpdate = { adapted -> adapted?.hostPerfOpt?.let { hostPerfOptSlot.value = it } },
+                    onRetry = { _, coordinator ->
+                        if (requiresAdaptationRetry) {
+                            coordinator.installAll(listOf(this))
+                            markAdaptationFinished()
+                        }
+                    },
+                    onFail = { markAdaptationFinished() }
+                )
+            )
+            featureInstallCoordinator.registerRetryable(
+                hostRuntimeOptInstaller.asAdaptRetryable(
+                    requiresRetry = { requiresAdaptationRetry },
+                    onUpdate = { adapted -> adapted?.hostPerfOpt?.let { hostPerfOptSlot.value = it } },
+                    onRetry = { _, coordinator ->
+                        if (requiresAdaptationRetry) {
+                            coordinator.installAll(listOf(this))
+                            markAdaptationFinished()
+                        }
+                    },
+                    onFail = { markAdaptationFinished() }
                 )
             )
             featureInstallCoordinator.registerRetryable(
@@ -2946,6 +2981,7 @@ class HookEntry : XposedModule() {
                                     prefs.getInt(FeaturePreferences.PLAYER_LONG_PRESS_SPEED_PERCENT, 0)
                                 )
                             ) != null,
+                        hostPerfOptEnabled = HostUiPowerPolicy.current.enabled,
                         plan = adaptPlan
                     ) }
                 }.onFailure { throwable ->

@@ -12,6 +12,8 @@ import android.os.SystemClock
 import android.text.Layout
 import android.text.TextPaint
 import android.util.LruCache
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.HostPerfOptimizationAdapter
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.HostPerfOptimizationPoints
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostBlConfigDdCache
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostChronosCanvasOptimizer
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostHookMissTracker
@@ -73,10 +75,23 @@ import java.util.concurrent.atomic.AtomicBoolean
  *      `> 1MP` 超大图限制为最多 `2` 线程，像素结果逐位一致。
  */
 internal class HostRuntimeOptimizationFeatureInstaller(
-    private val enabled: Boolean
+    private val enabled: Boolean,
+    private val hostPerfOptProvider: () -> HostPerfOptimizationPoints? = { null }
 ) : FeatureInstaller {
 
     override val id: String = ID
+
+    @Volatile
+    var requiresAdaptationRetry: Boolean = false
+        private set
+
+    @Volatile
+    private var adaptationFinished: Boolean = false
+
+    private val installedGroups = linkedSetOf<String>()
+    private val installedFeeMmaParts = linkedSetOf<String>()
+    private val adaptedReported = AtomicBoolean(false)
+    private val feeMmaLogged = AtomicBoolean(false)
 
     private class FrescoCacheClockState {
         @Volatile var lastEvictUptimeMs: Long = 0L
@@ -111,260 +126,369 @@ internal class HostRuntimeOptimizationFeatureInstaller(
     @Volatile private var neuronFilterSnapshot: NeuronFilterSnapshot? = null
     private val neuronEventSelfSamplerFields = ConcurrentHashMap<Class<*>, Any>()
 
+    fun markAdaptationFinished() {
+        adaptationFinished = true
+        requiresAdaptationRetry = false
+    }
+
+    @Synchronized
     override fun install(environment: HookEnvironment): FeatureInstallResult {
         if (!enabled) {
+            requiresAdaptationRetry = false
             environment.reportStatus(CHANNEL_STATUS, "disabled")
             return FeatureInstallResult.Skipped("disabled")
         }
-        val loader = environment.classLoader ?: return FeatureInstallResult.Skipped("missing-class-loader")
-
-        var installed = 0
-        if (installFeeMmaReportCut(environment, loader)) installed++
-        if (installBLogLevelFilter(environment, loader)) installed++
-        if (installFrescoDiskCacheOptimization(environment, loader)) installed++
-        if (installInlinePlayerParamsOptimization(environment, loader)) installed++
-        if (installBlConfigAndDdCacheOptimization(environment, loader)) installed++
-        if (installNeuronTelemetryOptimization(environment, loader)) installed++
-        if (installChronosCanvasTextOptimization(environment, loader)) installed++
-        if (installAvifDecodeThreadOptimization(environment, loader)) installed++
-
-        if (installed == 0) {
-            environment.reportStatus(CHANNEL_STATUS, "not-applicable-host")
-            return FeatureInstallResult.Skipped("not-applicable-host")
+        val loader = environment.classLoader ?: run {
+            requiresAdaptationRetry = false
+            return FeatureInstallResult.Skipped("missing-class-loader")
         }
-        environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.ADAPTED)
+        val points = hostPerfOptProvider()
+        runRuntimeInstallPasses(environment, loader, points)
+        requiresAdaptationRetry = hasPendingAdaptedRuntimeFamilies(loader)
+
+        val installed = installedGroups.size
+        if (installed == 0) {
+            environment.reportStatus(CHANNEL_STATUS, if (requiresAdaptationRetry) "pending-adapt" else "not-applicable-host")
+            return FeatureInstallResult.Skipped(if (requiresAdaptationRetry) "missing-adapter-point" else "not-applicable-host")
+        }
+        if (adaptedReported.compareAndSet(false, true)) {
+            environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.ADAPTED)
+        }
         environment.reportStatus(CHANNEL_STATUS, "installed:$installed")
-        environment.logInfo("host_runtime_opt_ok", "[BIL] 宿主运行时性能优化已安装: groups=$installed")
-        return FeatureInstallResult.Installed(installed, complete = installed == 8)
+        environment.logInfo("host_runtime_opt_ok_$installed", "[BIL] 宿主运行时性能优化已安装: groups=$installed")
+        return FeatureInstallResult.Installed(installed, complete = installed == 8 && !requiresAdaptationRetry)
+    }
+
+    private fun runRuntimeInstallPasses(
+        environment: HookEnvironment,
+        loader: ClassLoader,
+        points: HostPerfOptimizationPoints?
+    ) {
+        for (group in RUNTIME_GROUPS) {
+            if (group in installedGroups && group != GROUP_FEE_MMA) continue
+            val ok = when (group) {
+                GROUP_FEE_MMA -> installFeeMmaReportCut(environment, loader, points)
+                GROUP_BLOG -> installBLogLevelFilter(environment, loader)
+                GROUP_FRESCO -> installFrescoDiskCacheOptimization(environment, loader)
+                GROUP_INLINE_PLAYER -> installInlinePlayerParamsOptimization(environment, loader)
+                GROUP_BLCONFIG_DD -> installBlConfigAndDdCacheOptimization(environment, loader)
+                GROUP_NEURON -> installNeuronTelemetryOptimization(environment, loader)
+                GROUP_CHRONOS -> installChronosCanvasTextOptimization(environment, loader)
+                GROUP_AVIF -> installAvifDecodeThreadOptimization(environment, loader)
+                else -> false
+            }
+            if (ok) installedGroups += group
+        }
+    }
+
+    private fun hasPendingAdaptedRuntimeFamilies(loader: ClassLoader): Boolean {
+        if (adaptationFinished) return false
+        for (family in HostPerfOptimizationAdapter.runtimeOptFamilies) {
+            if (feeMmaPartFor(family) !in installedFeeMmaParts &&
+                HostPerfOptimizationAdapter.applicable(loader, family)
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun noteFeeMmaApplied(environment: HookEnvironment, source: String) {
+        if (feeMmaLogged.compareAndSet(false, true)) {
+            environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.APPLIED)
+            environment.logInfo("host_runtime_opt_fee_mma", "[BIL] 已短路广告计费/MMA 上报链路: $source")
+        }
     }
 
     private fun installFeeMmaReportCut(
         environment: HookEnvironment,
-        loader: ClassLoader
+        loader: ClassLoader,
+        points: HostPerfOptimizationPoints?
     ): Boolean {
-        var hookedAny = false
-        val logged = AtomicBoolean(false)
+        installFeeMmaProcessorHooks(environment, loader, points)
+        installFeeMmaFacadeHooks(environment, loader, points)
+        installFeeMmaBaseReporterHooks(environment, loader, points)
+        installFeeMmaTouchSpotHooks(environment, loader)
+        installAdUiDispatcherHooks(environment, loader, points)
+        installAdUiQueueHooks(environment, loader, points)
+        return installedFeeMmaParts.isNotEmpty()
+    }
 
-        fun noteApplied(source: String) {
-            if (logged.compareAndSet(false, true)) {
-                environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.APPLIED)
-                environment.logInfo("host_runtime_opt_fee_mma", "[BIL] 已短路广告计费/MMA 上报链路: $source")
-            }
+    private fun installFeeMmaProcessorHooks(
+        environment: HookEnvironment,
+        loader: ClassLoader,
+        points: HostPerfOptimizationPoints?
+    ) {
+        if (PART_FEE_MMA_PROCESSOR in installedFeeMmaParts) return
+        val baseRecordClass = KavaMemberLookup.classOrNull(loader, HostPerfOptimizationAdapter.FEE_MMA_BASE_RECORD) ?: return
+        val processorClass = HostPerfOptimizationAdapter.resolveClass(
+            loader,
+            HostPerfOptimizationAdapter.Family.FEE_MMA_PROCESSOR,
+            points
+        ) ?: return
+        var hookedProcessor = false
+        // 中央分发器 (BaseRecord, <obf>)V（8.97–9.25 为单方法 d，8.84–8.94 为 q/r/s/x 等 4 个直接入口）
+        val dispatchMethods = HostPerfOptimizationAdapter.findFeeMmaDispatchMethods(processorClass, baseRecordClass)
+        for (dispatchMethod in dispatchMethods) {
+            val ok = runCatching {
+                environment.registrar.exact(
+                    "$ID.fee_mma_dispatch_${dispatchMethod.name}_${dispatchMethod.parameterCount}",
+                    dispatchMethod.declaringClass,
+                    dispatchMethod.name,
+                    *dispatchMethod.parameterTypes
+                ) {
+                    before {
+                        result = null
+                        noteFeeMmaApplied(environment, "processor.${dispatchMethod.name}")
+                    }
+                }
+            }.onFailure { throwable ->
+                environment.logError("host_runtime_opt_fee_mma_m_err", "[BIL] fee_mma processor.${dispatchMethod.name} 注册失败: $throwable")
+            }.isSuccess
+            if (ok) hookedProcessor = true
         }
 
-        val baseRecordClass = KavaMemberLookup.classOrNull(loader, FEE_MMA_BASE_RECORD_CLASS)
-        val processorClass = KavaMemberLookup.classOrNull(loader, FEE_MMA_PROCESSOR_CLASS)
-        if (baseRecordClass != null && processorClass != null) {
-            // 中央分发器 m.d(BaseRecord, te.d) 与 ContentRecord 构造入口 m.a / m.b
-            val dispatchMethod = KavaMemberLookup.declaredMethods(processorClass, makeAccessible = true) {
-                !it.isStatic &&
-                    it.returnType == Void.TYPE &&
-                    it.parameterCount == 2 &&
-                    it.parameterTypes[0] == baseRecordClass
-            }.singleOrNull()
-            if (dispatchMethod != null) {
-                val ok = runCatching {
-                    environment.registrar.exact(
-                        "$ID.fee_mma_dispatch",
-                        dispatchMethod.declaringClass,
-                        dispatchMethod.name,
-                        *dispatchMethod.parameterTypes
-                    ) {
-                        before {
-                            result = null
-                            noteApplied("m.${dispatchMethod.name}")
-                        }
-                    }
-                }.onFailure { throwable ->
-                    environment.logError("host_runtime_opt_fee_mma_m_err", "[BIL] fee_mma.m 注册失败: $throwable")
-                }.isSuccess
-                if (ok) hookedAny = true
-            }
-
-            val contentBuilders = KavaMemberLookup.declaredMethods(processorClass, makeAccessible = true) {
-                !it.isStatic &&
-                    it.returnType == Void.TYPE &&
-                    it.parameterCount == 9 &&
-                    it.parameterTypes[0] == Boolean::class.javaPrimitiveType
-            }
-            for (method in contentBuilders) {
-                val ok = runCatching {
-                    environment.registrar.exact(
-                        "$ID.fee_mma_content_${method.name}",
-                        method.declaringClass,
-                        method.name,
-                        *method.parameterTypes
-                    ) {
-                        before {
-                            result = null
-                            noteApplied("m.${method.name}")
-                        }
-                    }
-                }.onFailure { throwable ->
-                    environment.logError("host_runtime_opt_fee_mma_mb_err", "[BIL] fee_mma.m.${method.name} 注册失败: $throwable")
-                }.isSuccess
-                if (ok) hookedAny = true
-            }
+        // ContentRecord 构造入口（8.84–9.16.1 为 9/23 参，9.25 为 25 参，均以 (boolean, String, ...) 起首）
+        val contentBuilders = KavaMemberLookup.declaredMethods(processorClass, makeAccessible = true) {
+            !it.isStatic &&
+                !it.isBridge &&
+                !it.isSynthetic &&
+                it.returnType == Void.TYPE &&
+                it.parameterCount >= 9 &&
+                it.parameterTypes[0] == Boolean::class.javaPrimitiveType &&
+                it.parameterTypes[1] == String::class.java
         }
-
-        // 源头入口 fee_mma.d 中以 IAdReportInfo 为参数的曝光/点击/关闭上报方法，避免在主线程构建 Record/JSON。
-        val adReportInfoClass = KavaMemberLookup.classOrNull(loader, AD_REPORT_INFO_CLASS)
-        val facadeClass = KavaMemberLookup.classOrNull(loader, FEE_MMA_FACADE_CLASS)
-        if (adReportInfoClass != null && facadeClass != null) {
-            val entryMethods = KavaMemberLookup.declaredMethods(facadeClass, makeAccessible = true) { method ->
-                method.isStatic &&
-                    (method.returnType == Void.TYPE || method.returnType == Boolean::class.javaPrimitiveType) &&
-                    method.parameterTypes.any { it == adReportInfoClass }
-            }
-            for (method in entryMethods) {
-                val returnsBoolean = method.returnType == Boolean::class.javaPrimitiveType
-                val ok = runCatching {
-                    environment.registrar.exact(
-                        "$ID.fee_mma_facade_${method.name}_${method.parameterCount}",
-                        method.declaringClass,
-                        method.name,
-                        *method.parameterTypes
-                    ) {
-                        before {
-                            result = if (returnsBoolean) false else null
-                            noteApplied("d.${method.name}")
-                        }
+        for (method in contentBuilders) {
+            val ok = runCatching {
+                environment.registrar.exact(
+                    "$ID.fee_mma_content_${method.name}_${method.parameterCount}",
+                    method.declaringClass,
+                    method.name,
+                    *method.parameterTypes
+                ) {
+                    before {
+                        result = null
+                        noteFeeMmaApplied(environment, "processor.${method.name}")
                     }
-                }.onFailure { throwable ->
-                    environment.logError("host_runtime_opt_fee_mma_d_err", "[BIL] fee_mma.d.${method.name} 注册失败: $throwable")
-                }.isSuccess
-                if (ok) hookedAny = true
-            }
+                }
+            }.onFailure { throwable ->
+                environment.logError("host_runtime_opt_fee_mma_mb_err", "[BIL] fee_mma processor.${method.name} 注册失败: $throwable")
+            }.isSuccess
+            if (ok) hookedProcessor = true
         }
+        if (hookedProcessor) installedFeeMmaParts += PART_FEE_MMA_PROCESSOR
+    }
 
-        // 磁盘落盘重试回放器 fee_mma.a.h(int)
-        val baseReporterClass = KavaMemberLookup.classOrNull(loader, FEE_MMA_BASE_REPORTER_CLASS)
-        if (baseReporterClass != null) {
-            val replayMethod = KavaMemberLookup.declaredMethods(baseReporterClass, makeAccessible = true) {
-                !it.isStatic &&
-                    it.returnType == Void.TYPE &&
-                    it.parameterCount == 1 &&
-                    it.parameterTypes[0] == Int::class.javaPrimitiveType
-            }.singleOrNull()
-            if (replayMethod != null) {
-                val ok = runCatching {
-                    environment.registrar.exact(
-                        "$ID.fee_mma_replay",
-                        replayMethod.declaringClass,
-                        replayMethod.name,
-                        *replayMethod.parameterTypes
-                    ) {
-                        before {
-                            result = null
-                            noteApplied("a.${replayMethod.name}")
-                        }
+    private fun installFeeMmaFacadeHooks(
+        environment: HookEnvironment,
+        loader: ClassLoader,
+        points: HostPerfOptimizationPoints?
+    ) {
+        if (PART_FEE_MMA_FACADE in installedFeeMmaParts) return
+        val adReportInfoClass = KavaMemberLookup.classOrNull(loader, HostPerfOptimizationAdapter.AD_REPORT_INFO) ?: return
+        val extraParamsClass = KavaMemberLookup.classOrNull(loader, HostPerfOptimizationAdapter.AD_EXTRA_PARAMS)
+        val facadeClass = HostPerfOptimizationAdapter.resolveClass(
+            loader,
+            HostPerfOptimizationAdapter.Family.FEE_MMA_FACADE,
+            points
+        ) ?: return
+        var hookedFacade = false
+        val entryMethods = KavaMemberLookup.declaredMethods(facadeClass, makeAccessible = true) { method ->
+            val isDefaultBridge = method.isStatic &&
+                method.parameterCount >= 3 &&
+                method.parameterTypes[0] == facadeClass &&
+                method.parameterTypes[method.parameterCount - 2] == Int::class.javaPrimitiveType &&
+                method.parameterTypes[method.parameterCount - 1] == Any::class.java
+            val validReturn = method.returnType == Void.TYPE ||
+                (method.returnType == Boolean::class.javaPrimitiveType &&
+                    method.parameterCount >= 2 &&
+                    (extraParamsClass == null || method.parameterTypes.any { it == extraParamsClass }))
+            !Modifier.isAbstract(method.modifiers) &&
+                !method.isBridge &&
+                !method.isSynthetic &&
+                !isDefaultBridge &&
+                validReturn &&
+                method.parameterTypes.any { it == adReportInfoClass }
+        }
+        for (method in entryMethods) {
+            val returnsBoolean = method.returnType == Boolean::class.javaPrimitiveType
+            val paramSig = method.parameterTypes.joinToString("_") { it.simpleName }
+            val ok = runCatching {
+                environment.registrar.exact(
+                    "$ID.fee_mma_facade_${method.name}_${method.parameterCount}_$paramSig",
+                    method.declaringClass,
+                    method.name,
+                    *method.parameterTypes
+                ) {
+                    before {
+                        result = if (returnsBoolean) false else null
+                        noteFeeMmaApplied(environment, "facade.${method.name}")
                     }
-                }.onFailure { throwable ->
-                    environment.logError("host_runtime_opt_fee_mma_a_err", "[BIL] fee_mma.a.${replayMethod.name} 注册失败: $throwable")
-                }.isSuccess
-                if (ok) hookedAny = true
-            }
+                }
+            }.onFailure { throwable ->
+                environment.logError("host_runtime_opt_fee_mma_d_err", "[BIL] fee_mma facade.${method.name} 注册失败: $throwable")
+            }.isSuccess
+            if (ok) hookedFacade = true
         }
+        if (hookedFacade) installedFeeMmaParts += PART_FEE_MMA_FACADE
+    }
 
-        // 触控点位上报协程体 AdTouchSpotReportKt$launch$1$1.invokeSuspend
-        val touchLambdaClass = KavaMemberLookup.classOrNull(loader, AD_TOUCH_SPOT_LAMBDA_CLASS)
-        val hostUnit = resolveHostKotlinUnit(loader)
-        if (touchLambdaClass != null && hostUnit != null) {
-            val invokeSuspend = KavaMemberLookup.declaredMethods(touchLambdaClass, makeAccessible = true) {
-                !it.isStatic && it.name == "invokeSuspend" && it.parameterCount == 1
-            }.singleOrNull()
-            if (invokeSuspend != null) {
-                val ok = runCatching {
-                    environment.registrar.exact(
-                        "$ID.fee_mma_touch_spot",
-                        invokeSuspend.declaringClass,
-                        invokeSuspend.name,
-                        *invokeSuspend.parameterTypes
-                    ) {
-                        before {
-                            result = hostUnit
-                            noteApplied("AdTouchSpotReportKt")
-                        }
-                    }
-                }.onFailure { throwable ->
-                    environment.logError("host_runtime_opt_fee_mma_touch_err", "[BIL] AdTouchSpotReportKt 注册失败: $throwable")
-                }.isSuccess
-                if (ok) hookedAny = true
+    private fun installFeeMmaBaseReporterHooks(
+        environment: HookEnvironment,
+        loader: ClassLoader,
+        points: HostPerfOptimizationPoints?
+    ) {
+        if (PART_FEE_MMA_BASE_REPORTER in installedFeeMmaParts) return
+        val baseReporterClass = HostPerfOptimizationAdapter.resolveClass(
+            loader,
+            HostPerfOptimizationAdapter.Family.FEE_MMA_BASE_REPORTER,
+            points
+        ) ?: return
+        val replayMethod = KavaMemberLookup.declaredMethods(baseReporterClass, makeAccessible = true) {
+            !it.isStatic &&
+                !Modifier.isAbstract(it.modifiers) &&
+                !it.isBridge &&
+                !it.isSynthetic &&
+                it.returnType == Void.TYPE &&
+                it.parameterCount == 1 &&
+                it.parameterTypes[0] == Int::class.javaPrimitiveType
+        }.singleOrNull() ?: return
+        val ok = runCatching {
+            environment.registrar.exact(
+                "$ID.fee_mma_replay",
+                replayMethod.declaringClass,
+                replayMethod.name,
+                *replayMethod.parameterTypes
+            ) {
+                before {
+                    result = null
+                    noteFeeMmaApplied(environment, "baseReporter.${replayMethod.name}")
+                }
             }
-        }
+        }.onFailure { throwable ->
+            environment.logError("host_runtime_opt_fee_mma_a_err", "[BIL] fee_mma baseReporter.${replayMethod.name} 注册失败: $throwable")
+        }.isSuccess
+        if (ok) installedFeeMmaParts += PART_FEE_MMA_BASE_REPORTER
+    }
 
-        // 广告 UI 事件上报（te.g.a / ue.b.d/f -> thread_ad Brotli 压缩与 HTTP）：
+    private fun installFeeMmaTouchSpotHooks(
+        environment: HookEnvironment,
+        loader: ClassLoader
+    ) {
+        if (PART_FEE_MMA_TOUCH_SPOT in installedFeeMmaParts) return
+        val touchLambdaClass = KavaMemberLookup.classOrNull(loader, AD_TOUCH_SPOT_LAMBDA_CLASS) ?: return
+        val hostUnit = resolveHostKotlinUnit(loader) ?: return
+        val invokeSuspend = KavaMemberLookup.declaredMethods(touchLambdaClass, makeAccessible = true) {
+            !it.isStatic && it.name == "invokeSuspend" && it.parameterCount == 1
+        }.singleOrNull() ?: return
+        val ok = runCatching {
+            environment.registrar.exact(
+                "$ID.fee_mma_touch_spot",
+                invokeSuspend.declaringClass,
+                invokeSuspend.name,
+                *invokeSuspend.parameterTypes
+            ) {
+                before {
+                    result = hostUnit
+                    noteFeeMmaApplied(environment, "AdTouchSpotReportKt")
+                }
+            }
+        }.onFailure { throwable ->
+            environment.logError("host_runtime_opt_fee_mma_touch_err", "[BIL] AdTouchSpotReportKt 注册失败: $throwable")
+        }.isSuccess
+        if (ok) installedFeeMmaParts += PART_FEE_MMA_TOUCH_SPOT
+    }
+
+    private fun installAdUiDispatcherHooks(
+        environment: HookEnvironment,
+        loader: ClassLoader,
+        points: HostPerfOptimizationPoints?
+    ) {
+        // 广告 UI 事件上报分发器与队列（经 HostPerfOptimizationAdapter 跨版本结构适配）：
         // 严禁在 Application.attach 阶段主动调用 GAdCoreKt.getGAdReport()，其 <clinit> 依赖
-        // Foundation.instance() 尚未初始化。直接按结构特征挂钩 te.g 与 ue.b，零静态初始化副作用。
-        val reportPresetClass = KavaMemberLookup.classOrNull(loader, AD_REPORT_PRESET_CLASS)
-        val fastJsonObjectClass = KavaMemberLookup.classOrNull(loader, FASTJSON_OBJECT_CLASS)
-        if (reportPresetClass != null) {
-            KavaMemberLookup.classOrNull(loader, AD_UI_EVENT_DISPATCHER_CLASS)?.let { dispatcherClass ->
-                val dispatchMethod = KavaMemberLookup.declaredMethods(dispatcherClass, makeAccessible = true) {
-                    it.isStatic &&
-                        it.returnType == Void.TYPE &&
-                        it.parameterCount == 3 &&
-                        it.parameterTypes[0] == String::class.java &&
-                        it.parameterTypes[1] == reportPresetClass
-                }.singleOrNull()
-                if (dispatchMethod != null) {
-                    val ok = runCatching {
-                        environment.registrar.exact(
-                            "$ID.ad_ui_dispatch",
-                            dispatchMethod.declaringClass,
-                            dispatchMethod.name,
-                            *dispatchMethod.parameterTypes
-                        ) {
-                            before {
-                                result = null
-                                noteApplied("te.g.a")
-                            }
-                        }
-                    }.onFailure { throwable ->
-                        environment.logError("host_runtime_opt_te_g_err", "[BIL] te.g.a 注册失败: $throwable")
-                    }.isSuccess
-                    if (ok) hookedAny = true
-                }
-            }
-        }
-        if (fastJsonObjectClass != null) {
-            KavaMemberLookup.classOrNull(loader, AD_UI_EVENT_QUEUE_CLASS)?.let { queueClass ->
-                val enqueueMethod = KavaMemberLookup.declaredMethods(queueClass, makeAccessible = true) {
-                    it.isStatic &&
-                        it.returnType == Void.TYPE &&
-                        it.parameterCount == 1 &&
-                        it.parameterTypes[0] == fastJsonObjectClass
-                }.singleOrNull()
-                val flushMethod = KavaMemberLookup.declaredMethods(queueClass, makeAccessible = true) {
-                    it.isStatic &&
-                        it.returnType == Void.TYPE &&
-                        it.parameterCount == 1 &&
-                        it.parameterTypes[0] == Boolean::class.javaPrimitiveType
-                }.singleOrNull()
-                if (enqueueMethod != null && flushMethod != null) {
-                    for (method in listOf(enqueueMethod, flushMethod)) {
-                        val ok = runCatching {
-                            environment.registrar.exact(
-                                "$ID.ad_ui_queue_${method.name}",
-                                method.declaringClass,
-                                method.name,
-                                *method.parameterTypes
-                            ) {
-                                before {
-                                    result = null
-                                    noteApplied("ue.b.${method.name}")
-                                }
-                            }
-                        }.onFailure { throwable ->
-                            environment.logError("host_runtime_opt_ue_b_err", "[BIL] ue.b.${method.name} 注册失败: $throwable")
-                        }.isSuccess
-                        if (ok) hookedAny = true
+        // Foundation.instance() 尚未初始化。直接按适配并复验后的类挂钩，零静态初始化副作用。
+        if (PART_AD_UI_DISPATCHER in installedFeeMmaParts) return
+        val reportPresetClass = KavaMemberLookup.classOrNull(loader, HostPerfOptimizationAdapter.AD_REPORT_PRESET) ?: return
+        val dispatcherClass = HostPerfOptimizationAdapter.resolveClass(
+            loader,
+            HostPerfOptimizationAdapter.Family.AD_UI_EVENT_DISPATCHER,
+            points
+        ) ?: return
+        var hookedDispatcher = false
+        val dispatchMethods = HostPerfOptimizationAdapter.findAdUiDispatcherMethods(
+            dispatcherClass,
+            reportPresetClass
+        )
+        for (dispatchMethod in dispatchMethods) {
+            val paramSig = dispatchMethod.parameterTypes.joinToString("_") { it.simpleName }
+            val ok = runCatching {
+                environment.registrar.exact(
+                    "$ID.ad_ui_dispatch_${dispatchMethod.name}_${dispatchMethod.parameterCount}_$paramSig",
+                    dispatchMethod.declaringClass,
+                    dispatchMethod.name,
+                    *dispatchMethod.parameterTypes
+                ) {
+                    before {
+                        result = null
+                        noteFeeMmaApplied(environment, "adUiDispatcher.${dispatchMethod.name}")
                     }
                 }
-            }
+            }.onFailure { throwable ->
+                environment.logError("host_runtime_opt_ad_ui_disp_err", "[BIL] adUiDispatcher.${dispatchMethod.name} 注册失败: $throwable")
+            }.isSuccess
+            if (ok) hookedDispatcher = true
         }
+        if (hookedDispatcher) installedFeeMmaParts += PART_AD_UI_DISPATCHER
+    }
 
-        return hookedAny
+    private fun installAdUiQueueHooks(
+        environment: HookEnvironment,
+        loader: ClassLoader,
+        points: HostPerfOptimizationPoints?
+    ) {
+        if (PART_AD_UI_QUEUE in installedFeeMmaParts) return
+        val fastJsonObjectClass = KavaMemberLookup.classOrNull(loader, HostPerfOptimizationAdapter.FASTJSON_OBJECT) ?: return
+        val queueClass = HostPerfOptimizationAdapter.resolveClass(
+            loader,
+            HostPerfOptimizationAdapter.Family.AD_UI_EVENT_QUEUE,
+            points
+        ) ?: return
+        val enqueueMethod = KavaMemberLookup.declaredMethods(queueClass, makeAccessible = true) {
+            it.isStatic &&
+                !it.isBridge &&
+                !it.isSynthetic &&
+                it.returnType == Void.TYPE &&
+                it.parameterCount == 1 &&
+                it.parameterTypes[0] == fastJsonObjectClass
+        }.singleOrNull() ?: return
+        val flushMethod = KavaMemberLookup.declaredMethods(queueClass, makeAccessible = true) {
+            it.isStatic &&
+                !it.isBridge &&
+                !it.isSynthetic &&
+                it.returnType == Void.TYPE &&
+                it.parameterCount == 1 &&
+                it.parameterTypes[0] == Boolean::class.javaPrimitiveType
+        }.singleOrNull() ?: return
+        var hookedQueue = false
+        for (method in listOf(enqueueMethod, flushMethod)) {
+            val ok = runCatching {
+                environment.registrar.exact(
+                    "$ID.ad_ui_queue_${method.name}",
+                    method.declaringClass,
+                    method.name,
+                    *method.parameterTypes
+                ) {
+                    before {
+                        result = null
+                        noteFeeMmaApplied(environment, "adUiQueue.${method.name}")
+                    }
+                }
+            }.onFailure { throwable ->
+                environment.logError("host_runtime_opt_ad_ui_queue_err", "[BIL] adUiQueue.${method.name} 注册失败: $throwable")
+            }.isSuccess
+            if (ok) hookedQueue = true
+        }
+        if (hookedQueue) installedFeeMmaParts += PART_AD_UI_QUEUE
     }
 
     private fun installBLogLevelFilter(
@@ -782,10 +906,16 @@ internal class HostRuntimeOptimizationFeatureInstaller(
         val logDescLogged = AtomicBoolean(false)
         val uriFastLogged = AtomicBoolean(false)
 
-        // 1) 短路 BasePegasusPlayerData / BasePlayerItem 的内联日志描述，避免仅为打日志构建整份 PlayableParams。
+        // 1) 短路 BasePegasusPlayerData（8.84–8.94 为 pegasus.data.base.a）/ BasePlayerItem 的内联日志描述，
+        //    避免仅为打日志构建整份 PlayableParams。
         val inlinePlayItemClass = KavaMemberLookup.classOrNull(loader, INLINE_PLAY_ITEM_CLASS)
         if (inlinePlayItemClass != null) {
-            val owners = listOf(BASE_PEGASUS_PLAYER_DATA_CLASS, BASE_PLAYER_ITEM_CLASS)
+            val pegasusOwner = if (KavaMemberLookup.classOrNull(loader, BASE_PEGASUS_PLAYER_DATA_CLASS) != null) {
+                BASE_PEGASUS_PLAYER_DATA_CLASS
+            } else {
+                LEGACY_BASE_PEGASUS_PLAYER_DATA_CLASS
+            }
+            val owners = listOf(pegasusOwner, BASE_PLAYER_ITEM_CLASS)
             for (ownerName in owners) {
                 val playItemImpls = resolveInlinePlayItemClasses(loader, ownerName, inlinePlayItemClass)
                 for (implClass in playItemImpls) {
@@ -998,6 +1128,7 @@ internal class HostRuntimeOptimizationFeatureInstaller(
         //    避免单次读配置穿越两次 Xposed 跳板与 after 回调。
         KavaMemberLookup.classOrNull(loader, GDYNAMIC_CONFIG_CLASS)?.let { gDynamicConfigClass ->
             for (implClass in resolveGDynamicConfigClasses(loader, gDynamicConfigClass)) {
+                val implTag = implClass.name.substringAfterLast('.')
                 val ffWithDefault = KavaMemberLookup.declaredMethods(implClass, makeAccessible = true) {
                     !it.isStatic &&
                         !it.isBridge &&
@@ -1010,7 +1141,7 @@ internal class HostRuntimeOptimizationFeatureInstaller(
                 if (ffWithDefault != null) {
                     val ok = runCatching {
                         environment.registrar.exact(
-                            "$ID.gdynamic_ff_with_default_${implClass.simpleName}",
+                            "$ID.gdynamic_ff_with_default_$implTag",
                             ffWithDefault.declaringClass,
                             ffWithDefault.name,
                             String::class.java,
@@ -1051,7 +1182,7 @@ internal class HostRuntimeOptimizationFeatureInstaller(
                 if (ffMethod != null) {
                     val ok = runCatching {
                         environment.registrar.exact(
-                            "$ID.gdynamic_ff_${implClass.simpleName}",
+                            "$ID.gdynamic_ff_$implTag",
                             ffMethod.declaringClass,
                             ffMethod.name,
                             String::class.java
@@ -1091,7 +1222,7 @@ internal class HostRuntimeOptimizationFeatureInstaller(
                 if (configMethod != null) {
                     val ok = runCatching {
                         environment.registrar.exact(
-                            "$ID.gdynamic_config_${implClass.simpleName}",
+                            "$ID.gdynamic_config_$implTag",
                             configMethod.declaringClass,
                             configMethod.name,
                             String::class.java,
@@ -1841,9 +1972,15 @@ internal class HostRuntimeOptimizationFeatureInstaller(
                     !it.isBridge &&
                     !Modifier.isAbstract(it.modifiers) &&
                     it.name == "intercept" &&
-                    it.parameterCount == 1 &&
-                    it.parameterTypes[0] == eventInterface &&
-                    it.returnType == eventInterface
+                    (
+                        (it.parameterCount == 1 &&
+                            it.parameterTypes[0] == eventInterface &&
+                            it.returnType == eventInterface) ||
+                            (it.parameterCount == 2 &&
+                                it.parameterTypes[0] == eventInterface &&
+                                it.parameterTypes[1].name == KOTLIN_CONTINUATION_CLASS &&
+                                it.returnType == Any::class.java)
+                        )
             }.singleOrNull()
             val getEventId = KavaMemberLookup.declaredMethods(eventInterface, makeAccessible = true) {
                 !it.isStatic && it.name == "getEventId" && it.parameterCount == 0 &&
@@ -1971,11 +2108,12 @@ internal class HostRuntimeOptimizationFeatureInstaller(
                         "$ID.neuron_event_filter_fast",
                         interceptMethod.declaringClass,
                         interceptMethod.name,
-                        eventInterface
+                        *interceptMethod.parameterTypes
                     ) {
                         before {
                             val owner = instance ?: return@before
                             val event = argOrNull(0) ?: return@before
+                            if (!eventInterface.isInstance(event)) return@before
                             val snapshot = loadFilterSnapshot(owner, SystemClock.uptimeMillis())
                             if (!snapshot.useFastPath) return@before
                             val selfSamplerField = resolveSelfSamplerField(event.javaClass) ?: return@before
@@ -2018,19 +2156,23 @@ internal class HostRuntimeOptimizationFeatureInstaller(
         loader: ClassLoader,
         gDynamicConfigClass: Class<*>
     ): List<Class<*>> {
-        val ownerClass = KavaMemberLookup.classOrNull(loader, BLCONFIG_INIT_TASK_KT_CLASS) ?: return emptyList()
         val found = LinkedHashSet<Class<*>>()
-        runCatching { ownerClass.declaredClasses }.getOrNull()?.forEach { nested ->
-            if (!nested.isInterface && gDynamicConfigClass.isAssignableFrom(nested)) {
-                found.add(nested)
+        for (ownerClassName in BLCONFIG_INIT_TASK_OWNER_CANDIDATES) {
+            val ownerClass = KavaMemberLookup.classOrNull(loader, ownerClassName) ?: continue
+            var matchedInOwner = false
+            runCatching { ownerClass.declaredClasses }.getOrNull()?.forEach { nested ->
+                if (!nested.isInterface && gDynamicConfigClass.isAssignableFrom(nested)) {
+                    found.add(nested)
+                    matchedInOwner = true
+                }
             }
-        }
-        if (found.isEmpty()) {
-            for (suffix in INLINE_PLAY_ITEM_INNER_SUFFIXES) {
-                val candidate = KavaMemberLookup.classOrNull(loader, "$BLCONFIG_INIT_TASK_KT_CLASS\$$suffix")
-                    ?: continue
-                if (!candidate.isInterface && gDynamicConfigClass.isAssignableFrom(candidate)) {
-                    found.add(candidate)
+            if (!matchedInOwner) {
+                for (suffix in INLINE_PLAY_ITEM_INNER_SUFFIXES) {
+                    val candidate = KavaMemberLookup.classOrNull(loader, "$ownerClassName\$$suffix")
+                        ?: continue
+                    if (!candidate.isInterface && gDynamicConfigClass.isAssignableFrom(candidate)) {
+                        found.add(candidate)
+                    }
                 }
             }
         }
@@ -2273,18 +2415,33 @@ internal class HostRuntimeOptimizationFeatureInstaller(
     companion object {
         const val ID = "host_runtime_opt"
         private const val CHANNEL_STATUS = "host_runtime_opt_status"
+        private const val GROUP_FEE_MMA = "fee_mma"
+        private const val GROUP_BLOG = "blog"
+        private const val GROUP_FRESCO = "fresco"
+        private const val GROUP_INLINE_PLAYER = "inline_player"
+        private const val GROUP_BLCONFIG_DD = "blconfig_dd"
+        private const val GROUP_NEURON = "neuron"
+        private const val GROUP_CHRONOS = "chronos"
+        private const val GROUP_AVIF = "avif"
+        private val RUNTIME_GROUPS = arrayOf(
+            GROUP_FEE_MMA,
+            GROUP_BLOG,
+            GROUP_FRESCO,
+            GROUP_INLINE_PLAYER,
+            GROUP_BLCONFIG_DD,
+            GROUP_NEURON,
+            GROUP_CHRONOS,
+            GROUP_AVIF
+        )
+        private const val PART_FEE_MMA_PROCESSOR = "processor"
+        private const val PART_FEE_MMA_FACADE = "facade"
+        private const val PART_FEE_MMA_BASE_REPORTER = "base_reporter"
+        private const val PART_FEE_MMA_TOUCH_SPOT = "touch_spot"
+        private const val PART_AD_UI_DISPATCHER = "ad_ui_dispatcher"
+        private const val PART_AD_UI_QUEUE = "ad_ui_queue"
         private const val KOTLIN_UNIT_CLASS = "kotlin.Unit"
-        private const val FEE_MMA_BASE_RECORD_CLASS = "com.bilibili.ad.core.report.fee_mma.BaseRecord"
-        private const val FEE_MMA_PROCESSOR_CLASS = "com.bilibili.ad.core.report.fee_mma.m"
-        private const val FEE_MMA_FACADE_CLASS = "com.bilibili.ad.core.report.fee_mma.d"
-        private const val FEE_MMA_BASE_REPORTER_CLASS = "com.bilibili.ad.core.report.fee_mma.a"
-        private const val AD_REPORT_INFO_CLASS = "com.bilibili.adcommon.data.IAdReportInfo"
         private const val AD_TOUCH_SPOT_LAMBDA_CLASS =
             "com.bilibili.ad.core.report.fee_mma.AdTouchSpotReportKt\$launch\$1\$1"
-        private const val AD_REPORT_PRESET_CLASS = "com.bilibili.gripper.api.ad.core.report.IReportPreset"
-        private const val FASTJSON_OBJECT_CLASS = "com.alibaba.fastjson.JSONObject"
-        private const val AD_UI_EVENT_DISPATCHER_CLASS = "te.g"
-        private const val AD_UI_EVENT_QUEUE_CLASS = "ue.b"
         private const val BLOG_CLASS = "tv.danmaku.android.log.BLog"
         private const val BLOG_LOG_SETTING_CLASS = "tv.danmaku.android.log.LogSetting"
         private const val BLOG_NATIVE_LOGGER_CLASS = "tv.danmaku.android.log.internal.NativeLogger"
@@ -2295,11 +2452,23 @@ internal class HostRuntimeOptimizationFeatureInstaller(
         private const val DEFAULT_FRESCO_SIZE_UPDATE_PERIOD_MS = 30L * 60L * 1000L
         private const val INLINE_PLAY_ITEM_CLASS = "com.bilibili.inline.card.IInlinePlayItem"
         private const val BASE_PEGASUS_PLAYER_DATA_CLASS = "com.bilibili.pegasus.data.base.BasePegasusPlayerData"
+        private const val LEGACY_BASE_PEGASUS_PLAYER_DATA_CLASS = "com.bilibili.pegasus.data.base.a"
         private const val BASE_PLAYER_ITEM_CLASS = "com.bilibili.pegasus.api.modelv2.BasePlayerItem"
         private const val PLAYER_PARAMS_BUILDER_CLASS = "com.bilibili.pegasus.common.inline.PlayerParamsBuilderKt"
         private const val GDYNAMIC_CONFIG_CLASS = "com.bilibili.gripper.api.blconfig.GDynamicConfig"
-        private const val BLCONFIG_INIT_TASK_KT_CLASS =
-            "com.bilibili.gripper.container.blconfig.BLConfigInitTaskKt"
+        private val BLCONFIG_INIT_TASK_OWNER_CANDIDATES = arrayOf(
+            "com.bilibili.gripper.container.blconfig.BLConfigInitTaskKt",
+            "com.bilibili.gripper.container.blconfig.BLConfigInitTask"
+        )
+
+        private fun feeMmaPartFor(family: HostPerfOptimizationAdapter.Family): String = when (family) {
+            HostPerfOptimizationAdapter.Family.FEE_MMA_PROCESSOR -> PART_FEE_MMA_PROCESSOR
+            HostPerfOptimizationAdapter.Family.FEE_MMA_FACADE -> PART_FEE_MMA_FACADE
+            HostPerfOptimizationAdapter.Family.FEE_MMA_BASE_REPORTER -> PART_FEE_MMA_BASE_REPORTER
+            HostPerfOptimizationAdapter.Family.AD_UI_EVENT_DISPATCHER -> PART_AD_UI_DISPATCHER
+            HostPerfOptimizationAdapter.Family.AD_UI_EVENT_QUEUE -> PART_AD_UI_QUEUE
+            else -> ""
+        }
         private const val CONFIG_MANAGER_CLASS = "com.bilibili.lib.blconfig.ConfigManager"
         private const val CONFIG_MANAGER_COMPANION_CLASS = "com.bilibili.lib.blconfig.ConfigManager\$Companion"
         private const val CONFIG_USER_DELEGATE_CLASS = "com.bilibili.lib.blconfig.ConfigManager\$UserDelegate"
@@ -2319,6 +2488,7 @@ internal class HostRuntimeOptimizationFeatureInstaller(
         private const val NATIVE_AVIF_DECODER_CLASS = "kntr.base.avif.jni.NativeAvifDecoder"
         private const val ORIGIN_AVIF_DECODER_CLASS = "com.bilibili.lib.image2.fresco.decode.avif.OriginAvifDecoder"
         private const val KOTLIN_FUNCTION0_CLASS = "kotlin.jvm.functions.Function0"
+        private const val KOTLIN_CONTINUATION_CLASS = "kotlin.coroutines.Continuation"
         private val NO_FIELD_SENTINEL = Any()
         private val NEURON_PURE_TELEMETRY_METHODS = setOf(
             "trackImage",

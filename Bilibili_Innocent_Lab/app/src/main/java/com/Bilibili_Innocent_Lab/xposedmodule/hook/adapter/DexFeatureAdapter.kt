@@ -52,7 +52,7 @@ internal data class DexFeatureFlags(
     val followUpRecommendEnabled: Boolean = false, val detailRelateGameEnabled: Boolean = false,
     val storyDanmakuToggleHidden: Boolean = false, val playerSpeedLongPressEnabled: Boolean = false,
     val splashAutoNightEnabled: Boolean = false, val homeTabsRequested: Boolean = true,
-    val commentDislikeFoldEnabled: Boolean = false
+    val commentDislikeFoldEnabled: Boolean = false, val hostPerfOptEnabled: Boolean = false
 )
 
 internal data class DexFeatureRefreshContext(val loader: ClassLoader, val hostVersionCode: Int, val flags: DexFeatureFlags)
@@ -848,6 +848,50 @@ internal object DexFeatureRegistry {
         }
     )
 
+    private val hostPerfOptAdapter = objAdapter(
+        "host_perf_opt", AdaptDomain.HOST_PERF,
+        HostPerfOptimizationAdapter.Family.entries.mapTo(linkedSetOf()) { it.diagnostic },
+        HostPerfOptimizationAdapter.Family.entries.mapTo(linkedSetOf()) { it.query },
+        AdaptResult::hostPerfOpt, AdaptResultDraft::hostPerfOpt,
+        HostPerfOptimizationPoints::toJson, HostPerfOptimizationPoints::fromJson,
+        merger = HostPerfOptimizationAdapter::merge, validator = { it?.isStructurallyValid() != false },
+        planner = { ctx, out ->
+            val prevMissing = HostPerfOptimizationAdapter.Family.entries.filterTo(linkedSetOf()) { ctx.wasMissing(it.diagnostic) }
+            val planned = HostPerfOptimizationAdapter.planned(ctx.loader, ctx.previous?.hostPerfOpt, prevMissing, ctx.flags.hostPerfOptEnabled)
+            planned.forEach { out.add(it.query) }
+            planned to prevMissing
+        },
+        executor = { ctx, dexAssist, token, draft, diags ->
+            @Suppress("UNCHECKED_CAST")
+            val (planned, prevMissing) = token as Pair<Set<HostPerfOptimizationAdapter.Family>, Set<HostPerfOptimizationAdapter.Family>>
+            val en = ctx.flags.hostPerfOptEnabled
+            val prev = ctx.previous?.hostPerfOpt
+            val located = (if (en) HostPerfOptimizationAdapter.locate(ctx.loader, dexAssist, true, prev, planned) else prev)
+                ?.takeUnless(HostPerfOptimizationPoints::isEmpty)
+            draft.hostPerfOpt = located
+            HostPerfOptimizationAdapter.Family.entries.forEach { family ->
+                val applicable = HostPerfOptimizationAdapter.applicable(ctx.loader, family)
+                val found = en && applicable && HostPerfOptimizationAdapter.resolveClass(ctx.loader, family, located) != null
+                val outcome = if (family in planned) dexAssist?.result(family.query) else null
+                val conclusive = family in prevMissing || (family in planned && HostPerfOptimizationAdapter.conclusive(outcome))
+                diags += StandardDexFeatureAdapter.diag(
+                    family.diagnostic,
+                    found,
+                    if (!en || !applicable) family in prevMissing else conclusive,
+                    when {
+                        !en -> StandardDexFeatureAdapter.disabledDetail(family in prevMissing)
+                        !applicable -> if (family in prevMissing) "cached-attempt-preserved" else "not-applicable-host"
+                        found -> if (family in planned) "verified" else "cached-verified"
+                        family in prevMissing && family !in planned -> "cached-attempt-preserved"
+                        outcome is DexAssistResult.Unavailable -> outcome.reason.name.lowercase()
+                        conclusive -> "unavailable-or-ambiguous"
+                        else -> "no-dex-source"
+                    }
+                )
+            }
+        }
+    )
+
     private val assistGateAdapter = StandardDexFeatureAdapter<AssistHistory>(
         "adapt_assist_gate", AdaptDomain.UPDATE,
         setOf(AdaptAssistGate.BLOCK_UPDATE_ID, AdaptAssistGate.PLAYER_QUALITY_ID, AdaptAssistGate.COMMENT_TOPOLOGY_ID),
@@ -868,7 +912,7 @@ internal object DexFeatureRegistry {
         privacyKNeuronAdapter, guestPlayerCoreAdapter, homeRecommendEarlyLoadAdapter, aiPlaylistDirectorAdapter,
         followUpRecommendAdapter, detailRelateGameAdapter, legacyStoryDanmakuAdapter, theseus2LongPressAdapter,
         homeChromeAdapter, homeChromeSemanticsAdapter, commentComposeMenuAdapter, kmpGrpcWireAdapter,
-        assistGateAdapter, kotlinDefaultWordsAdapter
+        hostPerfOptAdapter, assistGateAdapter, kotlinDefaultWordsAdapter
     )
 
     internal val standaloneAdapters: List<DexFeatureAdapter<*>> by lazy(LazyThreadSafetyMode.PUBLICATION) { adapters.filter { it.jsonKey != null } }

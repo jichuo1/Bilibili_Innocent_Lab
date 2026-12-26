@@ -43,7 +43,8 @@ import kotlin.reflect.KProperty1
 internal enum class AdaptDomain(val key: String) {
     UPDATE("update"), PLAYER_QUALITY("player_quality"), PLAYER_SPEED("player_speed"), PLAYER_UI("player_ui"),
     COMMENT("comment"), HOME_FEED("home_feed"), HOME_CHROME("home_chrome"), DETAIL_RELATE("detail_relate"),
-    FOLLOW_PAGE("follow_page"), MINE("mine"), SPLASH("splash"), KMP_WIRE("kmp_wire"), PRIVACY_COMPAT("privacy_compat");
+    FOLLOW_PAGE("follow_page"), MINE("mine"), SPLASH("splash"), KMP_WIRE("kmp_wire"), PRIVACY_COMPAT("privacy_compat"),
+    HOST_PERF("host_perf");
 
     companion object {
         private val byKey = entries.associateBy(AdaptDomain::key)

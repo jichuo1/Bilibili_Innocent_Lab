@@ -5,6 +5,7 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
 
 import android.content.res.Configuration
 import android.graphics.Canvas
+import android.graphics.drawable.Animatable2
 import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.AnimatedVectorDrawable
 import android.graphics.drawable.Drawable
@@ -23,8 +24,10 @@ import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isFinal
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isStatic
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.makeAccessible
 import io.github.jichuo1.meguviz.android.extensions.AndroidVersion
+import java.lang.ref.WeakReference
 import java.lang.reflect.Field
 import java.lang.reflect.Method
+import java.util.WeakHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
@@ -272,7 +275,7 @@ internal class HostIdleRenderOptimizationFeatureInstaller(
         }
 
         if (AndroidVersion.isAtLeast(AndroidVersion.P)) {
-            if (installAnimatedImageDrawableHooks(environment, loader, guard)) {
+            if (installAnimatedImageDrawableHooks(environment, guard)) {
                 hookedAny = true
             }
         }
@@ -285,9 +288,11 @@ internal class HostIdleRenderOptimizationFeatureInstaller(
     @RequiresApi(Build.VERSION_CODES.P)
     private fun installAnimatedImageDrawableHooks(
         environment: HookEnvironment,
-        loader: ClassLoader,
         guard: HostOffscreenRtAnimationGuard
     ): Boolean {
+        val callbackMapLock = Any()
+        val callbackWrappers = WeakHashMap<Animatable2.AnimationCallback, WeakReference<Animatable2.AnimationCallback>>()
+
         val success = runCatching {
             environment.registrar.exact(
                 "$ID.animated_image_draw",
@@ -332,50 +337,62 @@ internal class HostIdleRenderOptimizationFeatureInstaller(
             environment.logError("host_idle_aid_register", "[BIL] AnimatedImageDrawable 优化注册失败: $throwable")
         }.isSuccess
 
-        // 屏蔽合成暂停/恢复触发的 kntr 图像动画回调，避免业务监听误判自然播完或重复回调 onStart。
+        // 在框架边界 register/unregisterAnimationCallback 代理包装 Animatable2.AnimationCallback，
+        // 屏蔽合成暂停/恢复触发的伪回调，全版本免依赖混淆回调类名（如 kntr.base.imageloader.d/c/a$b）。
         if (success) {
-            KavaMemberLookup.classOrNull(loader, KNTR_ANIM_CALLBACK_CLASS)?.let { callbackClass ->
-                val onEnd = KavaMemberLookup.methodOrNull(callbackClass, "onAnimationEnd", Drawable::class.java)
-                    ?.takeIf { !it.isStatic && it.makeAccessible() }
-                if (onEnd != null) {
-                    runCatching {
-                        environment.registrar.exact(
-                            "$ID.kntr_anim_cb_end",
-                            onEnd.declaringClass,
-                            onEnd.name,
-                            Drawable::class.java
-                        ) {
-                            before {
-                                val drawable = argOrNull(0) as? Drawable ?: return@before
-                                if (guard.shouldSuppressEndCallback(drawable)) result = null
+            runCatching {
+                environment.registrar.exact(
+                    "$ID.animated_image_reg_cb",
+                    AnimatedImageDrawable::class.java,
+                    "registerAnimationCallback",
+                    Animatable2.AnimationCallback::class.java
+                ) {
+                    before {
+                        val original = argOrNull(0) as? Animatable2.AnimationCallback ?: return@before
+                        if (original is GuardedAnimationCallback) return@before
+                        val wrapper = synchronized(callbackMapLock) {
+                            callbackWrappers[original]?.get() ?: GuardedAnimationCallback(original, guard).also {
+                                callbackWrappers[original] = WeakReference(it)
                             }
                         }
-                    }.onFailure { throwable ->
-                        environment.logError("host_idle_kntr_cb_end", "[BIL] kntr 动画结束回调过滤注册失败: $throwable")
+                        args[0] = wrapper
                     }
                 }
-                val onStart = KavaMemberLookup.methodOrNull(callbackClass, "onAnimationStart", Drawable::class.java)
-                    ?.takeIf { !it.isStatic && it.makeAccessible() }
-                if (onStart != null) {
-                    runCatching {
-                        environment.registrar.exact(
-                            "$ID.kntr_anim_cb_start",
-                            onStart.declaringClass,
-                            onStart.name,
-                            Drawable::class.java
-                        ) {
-                            before {
-                                val drawable = argOrNull(0) as? Drawable ?: return@before
-                                if (guard.shouldSuppressStartCallback(drawable)) result = null
-                            }
-                        }
-                    }.onFailure { throwable ->
-                        environment.logError("host_idle_kntr_cb_start", "[BIL] kntr 动画启动回调过滤注册失败: $throwable")
+                environment.registrar.exact(
+                    "$ID.animated_image_unreg_cb",
+                    AnimatedImageDrawable::class.java,
+                    "unregisterAnimationCallback",
+                    Animatable2.AnimationCallback::class.java
+                ) {
+                    before {
+                        val original = argOrNull(0) as? Animatable2.AnimationCallback ?: return@before
+                        if (original is GuardedAnimationCallback) return@before
+                        val wrapper = synchronized(callbackMapLock) {
+                            callbackWrappers[original]?.get()
+                        } ?: return@before
+                        args[0] = wrapper
                     }
                 }
+            }.onFailure { throwable ->
+                environment.logError("host_idle_aid_cb_wrap", "[BIL] AnimatedImageDrawable 回调代理注册失败: $throwable")
             }
         }
         return success
+    }
+
+    private class GuardedAnimationCallback(
+        private val delegate: Animatable2.AnimationCallback,
+        private val guard: HostOffscreenRtAnimationGuard
+    ) : Animatable2.AnimationCallback() {
+        override fun onAnimationStart(drawable: Drawable?) {
+            if (drawable != null && guard.shouldSuppressStartCallback(drawable)) return
+            delegate.onAnimationStart(drawable)
+        }
+
+        override fun onAnimationEnd(drawable: Drawable?) {
+            if (drawable != null && guard.shouldSuppressEndCallback(drawable)) return
+            delegate.onAnimationEnd(drawable)
+        }
     }
 
     private fun installAnimatedVectorDrawableHooks(
@@ -1191,9 +1208,9 @@ internal class HostIdleRenderOptimizationFeatureInstaller(
             }
         }
         KavaMemberLookup.declaredMethods(interactClass, makeAccessible = true) {
-            !it.isStatic && it.name == "setSubtitleReply" && it.parameterCount == 1
-        }.singleOrNull()?.let { m ->
-            environment.registrar.exact("$ID.chronos_interact_subtitle_reply", m.declaringClass, m.name, *m.parameterTypes) {
+            !it.isStatic && it.name == "setSubtitleReply" && it.parameterCount in 1..2
+        }.forEachIndexed { idx, m ->
+            environment.registrar.exact("$ID.chronos_interact_subtitle_reply_$idx", m.declaringClass, m.name, *m.parameterTypes) {
                 after {
                     val service = instance ?: return@after
                     val handler = resolveHandler(service) ?: return@after
@@ -1462,29 +1479,7 @@ internal class HostIdleRenderOptimizationFeatureInstaller(
                     return null
                 }
 
-                val byName = instanceFields.associateBy { it.name }
-                val b = byName["b"]?.takeIf { it.type == floatType && !it.isFinal }
-                val c = byName["c"]?.takeIf { it.type == floatType && !it.isFinal }
-                val d = byName["d"]?.takeIf { it.type == booleanType && !it.isFinal }
-                val f = byName["f"]?.takeIf { it.type == floatType && it.isFinal }
-                val h = byName["h"]?.takeIf { it.type == floatType && !it.isFinal }
-                val i = byName["i"]?.takeIf { it.type == floatType && it.isFinal }
-                val j = byName["j"]?.takeIf { it.type == booleanType && !it.isFinal }
-
-                val exact = if (b != null && c != null && d != null && f != null && h != null && i != null && j != null) {
-                    ResolvedFields(
-                        textWidth = b,
-                        x1 = c,
-                        scrolling = d,
-                        speed = f,
-                        x2 = h,
-                        gap = i,
-                        enabled = j
-                    )
-                } else {
-                    null
-                }
-                return ReflectionCustomMarqueeAccessor(nonFinalFloats, finalFloats, nonFinalBooleans, exact)
+                return ReflectionCustomMarqueeAccessor(nonFinalFloats, finalFloats, nonFinalBooleans, initialResolved = null)
             }
         }
     }
@@ -1501,7 +1496,6 @@ internal class HostIdleRenderOptimizationFeatureInstaller(
         private const val RECOMPOSER_CLASS = "androidx.compose.runtime.Recomposer"
         private const val ABSTRACT_COMPOSE_VIEW_CLASS = "androidx.compose.ui.platform.AbstractComposeView"
         private const val ANDROID_COMPOSE_VIEW_CLASS = "androidx.compose.ui.platform.AndroidComposeView"
-        private const val KNTR_ANIM_CALLBACK_CLASS = "kntr.base.imageloader.d"
         private const val CUSTOM_MARQUEE_TEXT_VIEW_CLASS = "com.bilibili.playerbizcommonv2.view.CustomMarqueeTextView"
         private const val CHRONOS_VIEW_CLASS = "com.bilibili.cron.ChronosView"
         private const val VIEW_COORDINATOR_CLASS = "com.bilibili.cron.ViewCoordinator"

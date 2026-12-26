@@ -66,7 +66,8 @@ class AdaptPlanAndLifecycleContractTest {
         "privacyIgnetHttp", "privacyKNeuron", "guestPlayerCore", "detailSpecialTagMapper", "commentReplyButtonOwners",
         "homeRecommendEarlyLoadListener",
         "aiPlaylistDirector", "followUpRecommendBodies", "detailRelateGameComponent",
-        "legacyStoryDanmakuBind", "playerSpeedTheseus2LongPress", "commentKmpDislikeHttp"
+        "legacyStoryDanmakuBind", "playerSpeedTheseus2LongPress", "commentKmpDislikeHttp",
+        "hostPerfOpt"
     )
 
     /** 构造参数里用局部变量间接引用的配置键。 */
