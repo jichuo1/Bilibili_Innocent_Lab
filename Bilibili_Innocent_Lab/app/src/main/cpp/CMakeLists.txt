@@ -34,7 +34,8 @@ if(DANMAKU_CARGO_EXECUTABLE AND danmaku_rust_triple)
     # custom target 承载生成顺序，.a 经全路径 target_link_libraries 上链接行：
     # 把 .a 直接当 add_library 源文件的隐式行为在 CMake 4.x 不可靠（实测不上链接行）。
     add_custom_target(danmaku_wire_rust_archive DEPENDS "${danmaku_wire_static}")
-    add_library(innocent_danmaku_wire SHARED danmaku_wire_jni.cpp)
+    add_library(innocent_danmaku_wire SHARED danmaku_wire_jni.cpp visual_sr_cls_jni.cpp)
+    set_source_files_properties(visual_sr_cls_jni.cpp PROPERTIES COMPILE_OPTIONS "-O3")
     add_dependencies(innocent_danmaku_wire danmaku_wire_rust_archive)
     target_link_libraries(innocent_danmaku_wire PRIVATE "${danmaku_wire_static}")
     target_compile_options(innocent_danmaku_wire PRIVATE

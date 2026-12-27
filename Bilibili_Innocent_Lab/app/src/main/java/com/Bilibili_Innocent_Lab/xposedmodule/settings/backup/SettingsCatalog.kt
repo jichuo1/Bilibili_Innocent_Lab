@@ -176,7 +176,7 @@ internal object SettingsCatalog {
     val byStorageKey: Map<String, SettingSpec> = specs.associateBy(SettingSpec::storageKey)
 
     init {
-        check(specs.size == 310) { "Expected 310 catalog settings, found ${specs.size}" }
+        check(specs.size == 308) { "Expected 308 catalog settings, found ${specs.size}" }
         check(byId.size == specs.size) { "Duplicate logical setting id" }
         check(byStorageKey.size == specs.size) {
             "Duplicate settings storage key"

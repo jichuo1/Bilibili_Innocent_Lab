@@ -31,10 +31,8 @@ internal object DiagnosticCapabilityCatalog {
             R.string.player_super_resolution,
             setOf(
                 "player.super_resolution.enabled",
-                "player.super_resolution.enhance_1080p",
-                "player.super_resolution.mode",
-                "player.super_resolution.anti_flicker",
-                "player.super_resolution.sharpness"
+                "player.super_resolution.quality",
+                "player.super_resolution.mode"
             ),
             introducedCatalogVersion = 57
         ),

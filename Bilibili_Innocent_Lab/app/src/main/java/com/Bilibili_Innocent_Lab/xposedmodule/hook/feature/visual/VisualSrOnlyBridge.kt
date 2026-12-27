@@ -180,7 +180,7 @@ internal class VisualSrOnlyBridge private constructor(
 
     override fun onFlush() {
         handler.post {
-            if (!stopping && !released) srPipeline?.resetHistory()
+            if (!stopping && !released) srPipeline?.resetSceneAndHistory()
         }
     }
 
@@ -262,7 +262,7 @@ internal class VisualSrOnlyBridge private constructor(
         framesRendered++
         if (now - lastReportNs > 10_000_000_000L) {
             lastReportNs = now
-            log("sr.only.stats", "frames=$framesRendered src=${sourceWidth}x${sourceHeight} out=${outW}x${outH} mode=${pipeline.activeMode.wireValue}")
+            log("sr.only.stats", "frames=$framesRendered src=${sourceWidth}x${sourceHeight} out=${outW}x${outH} mode=${pipeline.activeModeLabel()}")
         }
     }
 
@@ -292,7 +292,7 @@ internal class VisualSrOnlyBridge private constructor(
                 sourceWidth = w
                 sourceHeight = h
                 applySurfaceTextureBufferSize()
-                srPipeline?.resetHistory()
+                srPipeline?.resetSceneAndHistory()
             }
         }
         return true

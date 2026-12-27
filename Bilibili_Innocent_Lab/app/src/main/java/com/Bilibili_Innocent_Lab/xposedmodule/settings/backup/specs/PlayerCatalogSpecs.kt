@@ -10,9 +10,8 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerBufferConfig
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerQualityConfig
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerSpeedConfig
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameInterpolationMode
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualAntiFlickerMode
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrConfig
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrMode
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrQualityTier
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.SettingSpec
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.SettingsCatalog
 
@@ -377,11 +376,12 @@ internal object PlayerCatalogSpecs {
             R.string.player_super_resolution,
             introducedCatalogVersion = 101
         ),
-        boolSpec(
-            "player.super_resolution.enhance_1080p",
-            FeaturePreferences.PLAYER_SUPER_RESOLUTION_ENHANCE_1080P,
-            R.string.player_super_resolution_enhance_1080p,
-            default = VisualSrConfig.DEFAULT_ENHANCE_1080P,
+        textSpec(
+            "player.super_resolution.quality",
+            FeaturePreferences.PLAYER_SUPER_RESOLUTION_QUALITY,
+            R.string.player_super_resolution_quality,
+            default = VisualSrQualityTier.DEFAULT_WIRE_VALUE,
+            allowed = VisualSrQualityTier.ALLOWED_STORAGE_VALUES,
             introducedCatalogVersion = 101
         ),
         textSpec(
@@ -390,22 +390,6 @@ internal object PlayerCatalogSpecs {
             R.string.player_super_resolution_mode,
             default = VisualSrMode.DEFAULT_WIRE_VALUE,
             allowed = VisualSrMode.ALLOWED_STORAGE_VALUES,
-            introducedCatalogVersion = 101
-        ),
-        textSpec(
-            "player.super_resolution.anti_flicker",
-            FeaturePreferences.PLAYER_SUPER_RESOLUTION_ANTI_FLICKER,
-            R.string.player_super_resolution_anti_flicker,
-            default = VisualAntiFlickerMode.DEFAULT_WIRE_VALUE,
-            allowed = VisualAntiFlickerMode.ALLOWED_STORAGE_VALUES,
-            introducedCatalogVersion = 101
-        ),
-        intSpec(
-            "player.super_resolution.sharpness",
-            FeaturePreferences.PLAYER_SUPER_RESOLUTION_SHARPNESS,
-            R.string.player_super_resolution_sharpness,
-            default = VisualSrConfig.DEFAULT_SHARPNESS,
-            allowed = VisualSrConfig.SHARPNESS_PRESETS,
             introducedCatalogVersion = 101
         ),
         boolSpec(

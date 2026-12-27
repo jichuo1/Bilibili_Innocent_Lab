@@ -12,25 +12,28 @@ import com.bilab.plugin.api.spi.VisualSceneTag
 import kotlin.math.abs
 
 /**
- * Spatial execution plan resolved per frame from source/output extents and active visual settings.
+ * Spatial execution plan resolved per frame from source/output extents, scene classification,
+ * and quality tier (v1.2).
  */
 internal enum class VisualSrExecutionPlan {
-    /** Pass through untouched (4K/downscale, portrait mini-window, or native 1080p with 1080p enhance off). */
+    /** Pass through untouched (>=1440p/4K, downscale, or portrait mini-window). */
     PASSTHROUGH,
-    /** Anime4K Upscale+Denoise CNN x2 (S) with cross-texel 4-tap 2x subpixel bilinear output (`DirectBilin4`). */
-    UPSCALE_ANIME_UD,
-    /** Anime4K Restore CNN (S) + Clamp_Highlights at 1x native 1080p resolution. */
+    /** Anime <=900p Balanced: CuNNy-fast-DS (3-MRT 4-pass conv + 4-tap 2x subpixel bilinear D2S). */
+    UPSCALE_ANIME_CUNNY,
+    /** Anime <=900p Quality: ArtCNN-C4F16-DS (4-MRT 7-pass conv with skip + 4-tap 2x subpixel bilinear D2S). */
+    UPSCALE_ANIME_ARTCNN,
+    /** Anime 1080p native 1x: Anime4K Restore CNN (S) + fused 5x5 Clamp_Highlights. */
     ENHANCE_ANIME_1X,
-    /** Anime4K Restore CNN (S) + Clamp_Highlights followed by AMD FSR 1.0 EASU for 1080p -> 1.5K/2K. */
-    ENHANCE_ANIME_EASU,
-    /** AMD FSR 1.0 (EASU + optional soft RCAS) for arbitrary fractional live-action upscaling. */
-    UPSCALE_LIVE_FSR1,
-    /** Single-pass AMD FSR 1.0 RCAS at 1x native 1080p for live-action enhancement. */
-    ENHANCE_LIVE_RCAS_1X
+    /** Anime 1080p -> 1.5K/2K: Anime4K Restore CNN (S) + Clamp_Highlights chained into soft MWSR. */
+    ENHANCE_ANIME_MWSR,
+    /** Live-action <=1080p -> 1.5K/2K: single-pass soft-tuned MWSR directional upscaler. */
+    UPSCALE_LIVE_MWSR,
+    /** Live-action 1080p native 1x: single-pass 5-tap cross clamped MWSR sharpener (30%). */
+    ENHANCE_LIVE_MWSR_1X
 }
 
 /**
- * Pure-JVM decision policy for built-in super-resolution trigger thresholds,
+ * Pure-JVM decision policy for built-in super-resolution v1.2 trigger thresholds,
  * 1080p enhancement routing, temporal history resets, and SDR/DRM stream safety checks.
  */
 internal object VisualSrPolicy {
@@ -40,7 +43,9 @@ internal object VisualSrPolicy {
     const val SAME_RES_MIN_RATIO = 0.95f
     const val ENHANCE_1080P_MIN_LONG = 1400
     const val ENHANCE_1080P_MAX_LONG = 2100
-    const val ENHANCE_1080P_MIN_SHORT = 760
+    const val ENHANCE_1080P_MIN_SHORT = 960
+    const val ENHANCE_1080P_CINEMA_MIN_LONG = 1800
+    const val ENHANCE_1080P_CINEMA_MIN_SHORT = 760
     const val ENHANCE_1080P_MAX_SHORT = 1200
     const val MIN_DIMENSION = 64
     const val MAX_SOURCE_WIDTH = 3840
@@ -58,19 +63,22 @@ internal object VisualSrPolicy {
 
     /**
      * Identifies 1080p-class streams (standard 1920x1080, cinema 1920x800, 4:3 1440x1080, portrait 1080x1920)
-     * while excluding <=720p (true 2x SR domain) and >=1440p/4K (native passthrough domain).
+     * while routing <=900p (including 1600x900, 1280x720, 960x540, 856x480) to the 2x CNN domain
+     * and keeping >=1440p/4K as zero-overhead native passthrough.
      */
     fun is1080pClassSource(srcWidth: Int, srcHeight: Int): Boolean {
         val longEdge = maxOf(srcWidth, srcHeight)
         val shortEdge = minOf(srcWidth, srcHeight)
-        return longEdge in ENHANCE_1080P_MIN_LONG..ENHANCE_1080P_MAX_LONG &&
-            shortEdge in ENHANCE_1080P_MIN_SHORT..ENHANCE_1080P_MAX_SHORT
+        if (longEdge !in ENHANCE_1080P_MIN_LONG..ENHANCE_1080P_MAX_LONG || shortEdge > ENHANCE_1080P_MAX_SHORT) {
+            return false
+        }
+        return shortEdge >= ENHANCE_1080P_MIN_SHORT ||
+            (longEdge >= ENHANCE_1080P_CINEMA_MIN_LONG && shortEdge >= ENHANCE_1080P_CINEMA_MIN_SHORT)
     }
 
     /**
-     * Resolves the exact spatial execution plan for the current frame dimensions and effective GPU mode.
-     * Note: [effectiveMode] may differ from `config.mode` when the GPU lacks half-float FBO support and
-     * falls back from ANIME to LIVE.
+     * Resolves the exact spatial execution plan for the current frame dimensions, resolved scene
+     * (`ANIME` or `LIVE`), and quality tier.
      */
     fun resolvePlan(
         srcWidth: Int,
@@ -78,7 +86,7 @@ internal object VisualSrPolicy {
         outWidth: Int,
         outHeight: Int,
         config: VisualSrConfig,
-        effectiveMode: VisualSrMode = config.mode
+        resolvedScene: VisualSrScene = defaultSceneFor(config.mode)
     ): VisualSrExecutionPlan {
         if (!config.enabled || !validExtents(srcWidth, srcHeight, outWidth, outHeight)) {
             return VisualSrExecutionPlan.PASSTHROUGH
@@ -93,30 +101,34 @@ internal object VisualSrPolicy {
 
         val upscaling = maxScale >= UPSCALE_RATIO_THRESHOLD
         val is1080p = is1080pClassSource(srcWidth, srcHeight)
-        if (is1080p && !config.enhance1080p) {
-            return VisualSrExecutionPlan.PASSTHROUGH
-        }
-        val enhance1080p = config.enhance1080p && is1080p
-        return when (effectiveMode) {
-            VisualSrMode.ANIME -> when {
-                enhance1080p && upscaling -> VisualSrExecutionPlan.ENHANCE_ANIME_EASU
-                enhance1080p -> VisualSrExecutionPlan.ENHANCE_ANIME_1X
-                upscaling -> VisualSrExecutionPlan.UPSCALE_ANIME_UD
+        return when (resolvedScene) {
+            VisualSrScene.ANIME -> when {
+                is1080p && upscaling -> VisualSrExecutionPlan.ENHANCE_ANIME_MWSR
+                is1080p -> VisualSrExecutionPlan.ENHANCE_ANIME_1X
+                upscaling -> when (config.qualityTier) {
+                    VisualSrQualityTier.BALANCED -> VisualSrExecutionPlan.UPSCALE_ANIME_CUNNY
+                    VisualSrQualityTier.QUALITY -> VisualSrExecutionPlan.UPSCALE_ANIME_ARTCNN
+                }
                 else -> VisualSrExecutionPlan.PASSTHROUGH
             }
-            VisualSrMode.LIVE -> when {
-                upscaling -> VisualSrExecutionPlan.UPSCALE_LIVE_FSR1
-                enhance1080p && config.clampedSharpness > 0 -> VisualSrExecutionPlan.ENHANCE_LIVE_RCAS_1X
+            VisualSrScene.LIVE -> when {
+                upscaling -> VisualSrExecutionPlan.UPSCALE_LIVE_MWSR
+                is1080p -> VisualSrExecutionPlan.ENHANCE_LIVE_MWSR_1X
                 else -> VisualSrExecutionPlan.PASSTHROUGH
             }
         }
     }
 
+    fun defaultSceneFor(mode: VisualSrMode): VisualSrScene = when (mode) {
+        VisualSrMode.ANIME -> VisualSrScene.ANIME
+        // AUTO starts conservatively in LIVE until the classifier confirms ANIME.
+        VisualSrMode.AUTO, VisualSrMode.LIVE -> VisualSrScene.LIVE
+    }
+
     /**
      * Returns true when a stream of `srcWidth x srcHeight` can activate SR or 1080p enhancement
      * at full display bounds (`displayWidth x displayHeight`). Used to skip EGL takeover completely
-     * for 4K streams (zero GPU overhead on both SurfaceView and TextureView) and for 1080p streams
-     * on 1080p displays when 1080p enhancement is disabled.
+     * for >=1440p/4K streams (zero GPU overhead on both SurfaceView and TextureView).
      */
     fun canActivateOnDisplay(
         srcWidth: Int,
@@ -188,18 +200,6 @@ internal object VisualSrPolicy {
         return false
     }
 
-    /**
-     * Returns true when Anime4K's 2x depth-to-space pass can write directly to the target display extent
-     * without an extra downscale pass.
-     */
-    fun anime4kOutputExtent(srcWidth: Int, srcHeight: Int, outWidth: Int, outHeight: Int): Pair<Int, Int> {
-        val maxW = (srcWidth * 2).coerceAtMost(MAX_OUTPUT_DIMENSION)
-        val maxH = (srcHeight * 2).coerceAtMost(MAX_OUTPUT_DIMENSION)
-        val w = outWidth.coerceIn(MIN_DIMENSION, maxW)
-        val h = outHeight.coerceIn(MIN_DIMENSION, maxH)
-        return w to h
-    }
-
     fun isAspectAligned(srcWidth: Int, srcHeight: Int, outWidth: Int, outHeight: Int): Boolean {
         if (srcWidth <= 0 || srcHeight <= 0 || outWidth <= 0 || outHeight <= 0) return false
         val srcRatio = srcWidth.toFloat() / srcHeight.toFloat()
@@ -214,15 +214,14 @@ internal object VisualSrPolicy {
      *
      * When [enhance1080p] is true and a 1080p-class source matches a 1080p display (`fitScale >= 0.95`),
      * returns the native source extent so 1x 1080p enhancement can run.
-     * Returns `null` when no SR or 1080p enhancement applies (e.g. 4K passthrough, or 1080p on 1080p
-     * with [enhance1080p] disabled).
+     * Returns `null` when no SR or 1080p enhancement applies (e.g. >=1440p/4K passthrough).
      */
     fun surfaceTextureTargetExtent(
         srcWidth: Int,
         srcHeight: Int,
         displayWidth: Int,
         displayHeight: Int,
-        enhance1080p: Boolean = false
+        enhance1080p: Boolean = true
     ): Pair<Int, Int>? {
         if (srcWidth !in MIN_DIMENSION..MAX_SOURCE_WIDTH || srcHeight !in MIN_DIMENSION..MAX_SOURCE_HEIGHT) return null
         if (displayWidth <= 0 || displayHeight <= 0) return null
@@ -252,22 +251,30 @@ internal object VisualSrPolicy {
  * dynamically discovered plugin descriptors, providing automatic core fallback.
  */
 internal object VisualEnhancementRegistry {
-    const val ENGINE_CORE_SR_ANIME4K_S = "core.sr.anime4k_ud_s"
-    const val ENGINE_CORE_SR_FSR1 = "core.sr.fsr1"
+    const val ENGINE_CORE_SR_CUNNY_DS = "core.sr.cunny_fast_ds"
+    const val ENGINE_CORE_SR_ARTCNN_DS = "core.sr.artcnn_c4f16_ds"
+    const val ENGINE_CORE_SR_MWSR = "core.sr.mwsr_soft"
     const val ENGINE_PLUGIN_VFI_QCOM = "plugin.vfi.qcom"
     const val ENGINE_PLUGIN_VFI_RIFE = "plugin.vfi.rife"
 
     val builtInEngines: List<VisualEngineDescriptor> = listOf(
         VisualEngineDescriptor(
-            engineId = ENGINE_CORE_SR_ANIME4K_S,
-            displayName = "Anime4K Denoise x2 (S)",
+            engineId = ENGINE_CORE_SR_CUNNY_DS,
+            displayName = "CuNNy-fast-DS (Balanced Anime)",
             capabilityKind = VisualCapabilityKind.SR,
             sceneTags = setOf(VisualSceneTag.ANIME),
             costTier = VisualCostTier.LIGHT
         ),
         VisualEngineDescriptor(
-            engineId = ENGINE_CORE_SR_FSR1,
-            displayName = "AMD FSR 1.0 (EASU + RCAS)",
+            engineId = ENGINE_CORE_SR_ARTCNN_DS,
+            displayName = "ArtCNN-C4F16-DS (Quality Anime)",
+            capabilityKind = VisualCapabilityKind.SR,
+            sceneTags = setOf(VisualSceneTag.ANIME),
+            costTier = VisualCostTier.MEDIUM
+        ),
+        VisualEngineDescriptor(
+            engineId = ENGINE_CORE_SR_MWSR,
+            displayName = "MWSR Soft (Live & General)",
             capabilityKind = VisualCapabilityKind.SR,
             sceneTags = setOf(VisualSceneTag.LIVE, VisualSceneTag.GENERAL),
             costTier = VisualCostTier.LIGHT

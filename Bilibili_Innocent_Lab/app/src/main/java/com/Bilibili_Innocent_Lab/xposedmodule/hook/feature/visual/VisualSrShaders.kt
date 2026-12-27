@@ -3,12 +3,76 @@
 
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual
 
+import kotlin.math.ln
+
 /**
- * Core GLES 3.00 es shaders for zero-copy video super-resolution and temporal anti-flicker.
- * All shaders use `mediump` FP16 arithmetic (~1.55x faster on Adreno GPUs) with `highp` UV coordinates.
+ * Per-frame precomputed MWSR (MoonlightWeb Super Resolution) coefficients.
+ *
+ * Soft-tuned defaults (`kgScale = 0.80f`, `klScale = 0.65f`) relax dark-stone/low-bitrate undershoot
+ * observed on Bilibili 720p/1080p live-action streams while preserving crisp fine texture and
+ * increasing VMAF-NEG / PSNR with lower temporal flicker.
+ */
+internal data class VisualSrMwsrParams(
+    val kc: Float,
+    val kg: Float,
+    val kl: Float,
+    val kwc: Float,
+    val acrossX: Float,
+    val acrossY: Float,
+    val scaleX: Float,
+    val scaleY: Float
+) {
+    companion object {
+        const val SOFT_KG_SCALE = 0.80f
+        const val SOFT_KL_SCALE = 0.65f
+        const val SHARPEN_1X_GAIN = 0.30f
+
+        fun compute(
+            srcWidth: Int,
+            srcHeight: Int,
+            outWidth: Int,
+            outHeight: Int,
+            kgScale: Float = SOFT_KG_SCALE,
+            klScale: Float = SOFT_KL_SCALE
+        ): VisualSrMwsrParams {
+            val scaleX = outWidth.toFloat() / srcWidth.toFloat()
+            val scaleY = outHeight.toFloat() / srcHeight.toFloat()
+            val smin = minOf(scaleX, scaleY)
+            val sl = smin.coerceIn(1.07f, 4.0f)
+            val x = ln(sl.toDouble())
+            val base = 1.15
+            val ramp = (ln(sl.toDouble() / (4.0 / 3.0)) / ln(2.0 / (4.0 / 3.0))).coerceIn(0.0, 1.0)
+            val force = base + (1.35 - base) * ramp
+            val strength = ((smin - 1.0f) / 0.07f).coerceIn(0.0f, 1.0f).toDouble()
+            val kc = 0.6353583202388096 + x * (0.021845681633595574 + x * 0.12781268100437676)
+            val kg = (-0.1288413863403059 + x * (2.5844683855070816 + x * -1.260092021482419)) *
+                force * strength * kgScale.toDouble()
+            val kr = 1.0071546009267338 + x * (-1.0209066704914191 + x * 0.5699605831985769)
+            val kl = (0.33416994543071277 + x * (-0.2962022126856069 + x * 0.08628272130287401)) *
+                force * klScale.toDouble()
+            val kwc = 0.1 * strength
+            return VisualSrMwsrParams(
+                kc = kc.toFloat(),
+                kg = kg.toFloat(),
+                kl = kl.toFloat(),
+                kwc = kwc.toFloat(),
+                acrossX = (kr / srcWidth.toDouble()).toFloat(),
+                acrossY = (kr / srcHeight.toDouble()).toFloat(),
+                scaleX = scaleX,
+                scaleY = scaleY
+            )
+        }
+    }
+}
+
+/**
+ * Core GLES 3.00 es shaders for zero-copy video super-resolution v1.2 and temporal anti-flicker.
+ * All shaders use `mediump` FP16 color math with `highp` coordinates and gradient vectors so
+ * Adreno/Mali GPUs achieve maximum ALU throughput with zero FP16 subnormal NaN risk.
  *
  * Third-party licenses:
- * - AMD FidelityFX FSR 1.0 (EASU + RCAS): MIT License, Copyright (c) 2021-2024 Advanced Micro Devices, Inc.
+ * - MWSR (MoonlightWeb Super Resolution): MIT License, Copyright (c) 2026 Bruno Martin
+ *   (https://github.com/linckosz/moonlight-web).
  */
 internal object VisualSrShaders {
     /** Fullscreen triangle vertex shader using `gl_VertexID` (requires zero VBO uploads). */
@@ -47,156 +111,104 @@ void main() {
 }
 """
 
-    /** AMD FidelityFX FSR 1.0 Pass 1: 12-tap Edge-Adaptive Spatial Upsampling (MIT). */
-    const val FSR1_EASU_FRAG = """#version 300 es
+    /**
+     * Soft-tuned 1-Pass MWSR (MoonlightWeb Super Resolution) directional upscaler (MIT).
+     * Includes flat-area 1-tap early exit and `highp` gradient normalization to prevent FP16 flush-to-zero.
+     */
+    const val MWSR_UP_FRAG = """#version 300 es
 precision mediump float;
 in highp vec2 v_uv;
 out vec4 fragColor;
 uniform sampler2D u_src;
 uniform highp vec2 u_src_size;
 uniform highp vec2 u_src_pt;
+uniform highp vec2 u_scale;
+uniform highp vec4 u_mwsr_k0;
+uniform highp vec2 u_mwsr_across;
 
-float luma(vec3 c) { return c.g * 0.5 + (c.r * 0.25 + c.b * 0.25); }
+const vec3 MWSR_LUMA = vec3(0.25, 0.625, 0.125);
 
-void fsrEasuSet(inout vec2 dir, inout float len, vec2 pp, bool biS, bool biT, bool biU, bool biV,
-                float lA, float lB, float lC, float lD, float lE) {
-    float w = 0.0;
-    if (biS) w = (1.0 - pp.x) * (1.0 - pp.y);
-    if (biT) w = pp.x * (1.0 - pp.y);
-    if (biU) w = (1.0 - pp.x) * pp.y;
-    if (biV) w = pp.x * pp.y;
-    float dc = lD - lC;
-    float cb = lC - lB;
-    float lenX = 1.0 / max(max(abs(dc), abs(cb)), 1e-5);
-    float dirX = lD - lB;
-    dir.x += dirX * w;
-    lenX = clamp(abs(dirX) * lenX, 0.0, 1.0);
-    len += (lenX * lenX) * w;
-    float ec = lE - lC;
-    float ca = lC - lA;
-    float lenY = 1.0 / max(max(abs(ec), abs(ca)), 1e-5);
-    float dirY = lE - lA;
-    dir.y += dirY * w;
-    lenY = clamp(abs(dirY) * lenY, 0.0, 1.0);
-    len += (lenY * lenY) * w;
-}
-
-void fsrEasuTap(inout vec3 aC, inout float aW, vec2 off, vec2 dir, vec2 len, float lob, float clp, vec3 c) {
-    vec2 v;
-    v.x = (off.x * dir.x) + (off.y * dir.y);
-    v.y = (off.x * (-dir.y)) + (off.y * dir.x);
-    v *= len;
-    float d2 = min(dot(v, v), clp);
-    float wB = 0.4 * d2 - 1.0;
-    float wA = lob * d2 - 1.0;
-    wB *= wB;
-    wA *= wA;
-    wB = 1.5625 * wB - 0.5625;
-    float w = wB * wA;
-    aC += c * w;
-    aW += w;
+vec3 mwsrS(highp vec2 uv) {
+    return textureLod(u_src, uv, 0.0).rgb;
 }
 
 void main() {
-    highp vec2 pp = v_uv * u_src_size - 0.5;
-    highp vec2 fp = floor(pp);
-    pp -= fp;
-    highp vec2 base = (fp + 0.5) * u_src_pt;
+    highp float kc = u_mwsr_k0.x;
+    float kg = u_mwsr_k0.y;
+    float kl = u_mwsr_k0.z;
+    float kwc = u_mwsr_k0.w;
 
-    vec3 b = texture(u_src, base + vec2( 0.0, -1.0) * u_src_pt).rgb;
-    vec3 c = texture(u_src, base + vec2( 1.0, -1.0) * u_src_pt).rgb;
-    vec3 e = texture(u_src, base + vec2(-1.0,  0.0) * u_src_pt).rgb;
-    vec3 f = texture(u_src, base + vec2( 0.0,  0.0) * u_src_pt).rgb;
-    vec3 g = texture(u_src, base + vec2( 1.0,  0.0) * u_src_pt).rgb;
-    vec3 h = texture(u_src, base + vec2( 2.0,  0.0) * u_src_pt).rgb;
-    vec3 i = texture(u_src, base + vec2(-1.0,  1.0) * u_src_pt).rgb;
-    vec3 j = texture(u_src, base + vec2( 0.0,  1.0) * u_src_pt).rgb;
-    vec3 k = texture(u_src, base + vec2( 1.0,  1.0) * u_src_pt).rgb;
-    vec3 l = texture(u_src, base + vec2( 2.0,  1.0) * u_src_pt).rgb;
-    vec3 n = texture(u_src, base + vec2( 0.0,  2.0) * u_src_pt).rgb;
-    vec3 o = texture(u_src, base + vec2( 1.0,  2.0) * u_src_pt).rgb;
+    highp vec2 uv = v_uv;
+    highp vec2 sp = uv * u_src_size;
+    highp vec2 f0 = floor(sp - 0.5);
+    highp vec2 t = sp - 0.5 - f0;
+    highp vec2 s = 1.0 - t;
+    highp vec2 ku = kc * t * s;
+    highp vec2 w12 = 1.0 + ku;
+    highp vec2 p12 = (f0 + 0.5 + (t * t * (3.0 - 2.0 * t) + ku * s) / w12) * u_src_pt;
+    vec3 rM = mwsrS(p12);
 
-    float bL = luma(b), cL = luma(c), eL = luma(e), fL = luma(f);
-    float gL = luma(g), hL = luma(h), iL = luma(i), jL = luma(j);
-    float kL = luma(k), lL = luma(l), nL = luma(n), oL = luma(o);
+    highp vec2 dir = sign(vec2(dFdx(uv.x), dFdy(uv.y))) * u_scale;
+    highp float lM = dot(vec3(rM), MWSR_LUMA);
+    highp vec2 gM = vec2(dFdx(lM), dFdy(lM)) * dir;
+    highp float g2 = dot(gM, gM);
+    if (abs(gM.x) + abs(gM.y) < 0.005 || g2 < 1e-10) {
+        fragColor = vec4(rM, 1.0);
+        return;
+    }
 
-    vec2 dir = vec2(0.0);
-    float len = 0.0;
-    fsrEasuSet(dir, len, pp, true,  false, false, false, bL, eL, fL, gL, jL);
-    fsrEasuSet(dir, len, pp, false, true,  false, false, cL, fL, gL, hL, kL);
-    fsrEasuSet(dir, len, pp, false, false, true,  false, fL, iL, jL, kL, nL);
-    fsrEasuSet(dir, len, pp, false, false, false, true,  gL, jL, kL, lL, oL);
+    highp vec2 p0 = (f0 - 0.5) * u_src_pt;
+    highp vec2 p3 = (f0 + 2.5) * u_src_pt;
+    vec3 rT = mwsrS(vec2(p12.x, p0.y));
+    vec3 rL = mwsrS(vec2(p0.x, p12.y));
+    vec3 rR = mwsrS(vec2(p3.x, p12.y));
+    vec3 rB = mwsrS(vec2(p12.x, p3.y));
+    highp vec2 dn = gM * inversesqrt(g2) * u_mwsr_across;
+    vec3 ra = mwsrS(uv - dn);
+    vec3 rb = mwsrS(uv + dn);
 
-    vec2 dir2 = dir * dir;
-    float dirR = dir2.x + dir2.y;
-    bool zro = dirR < (1.0 / 32768.0);
-    dirR = inversesqrt(max(dirR, 1.0 / 32768.0));
-    dir = zro ? vec2(1.0, 0.0) : dir * dirR;
-
-    len = len * 0.5;
-    len *= len;
-    float stretch = (dir.x * dir.x + dir.y * dir.y) / max(abs(dir.x), abs(dir.y));
-    vec2 len2 = vec2(1.0 + (stretch - 1.0) * len, 1.0 - 0.5 * len);
-    float lob = 0.5 + ((1.0 / 4.0 - 0.04) - 0.5) * len;
-    float clp = 1.0 / lob;
-
-    vec3 min4 = min(min(f, g), min(j, k));
-    vec3 max4 = max(max(f, g), max(j, k));
-
-    vec3 aC = vec3(0.0);
-    float aW = 0.0;
-    fsrEasuTap(aC, aW, vec2( 0.0, -1.0) - pp, dir, len2, lob, clp, b);
-    fsrEasuTap(aC, aW, vec2( 1.0, -1.0) - pp, dir, len2, lob, clp, c);
-    fsrEasuTap(aC, aW, vec2(-1.0,  1.0) - pp, dir, len2, lob, clp, i);
-    fsrEasuTap(aC, aW, vec2( 0.0,  1.0) - pp, dir, len2, lob, clp, j);
-    fsrEasuTap(aC, aW, vec2( 0.0,  0.0) - pp, dir, len2, lob, clp, f);
-    fsrEasuTap(aC, aW, vec2(-1.0,  0.0) - pp, dir, len2, lob, clp, e);
-    fsrEasuTap(aC, aW, vec2( 1.0,  1.0) - pp, dir, len2, lob, clp, k);
-    fsrEasuTap(aC, aW, vec2( 2.0,  1.0) - pp, dir, len2, lob, clp, l);
-    fsrEasuTap(aC, aW, vec2( 2.0,  0.0) - pp, dir, len2, lob, clp, h);
-    fsrEasuTap(aC, aW, vec2( 1.0,  0.0) - pp, dir, len2, lob, clp, g);
-    fsrEasuTap(aC, aW, vec2( 1.0,  2.0) - pp, dir, len2, lob, clp, o);
-    fsrEasuTap(aC, aW, vec2( 0.0,  2.0) - pp, dir, len2, lob, clp, n);
-
-    vec3 pix = clamp(aC / max(aW, 1e-5), min4, max4);
-    fragColor = vec4(pix, 1.0);
+    vec2 kuM = vec2(ku);
+    vec2 w12M = vec2(w12);
+    vec2 sM = vec2(s);
+    vec2 tM = vec2(t);
+    vec3 K = (w12M.x * (w12M.y * rM - kuM.y * (sM.y * rT + tM.y * rB)) -
+              w12M.y * kuM.x * (sM.x * rL + tM.x * rR)) / max(1.0 - kuM.x * kuM.y, 1e-4);
+    vec3 D = K - 0.5 * (ra + rb);
+    vec3 R = K + kg * D + kwc * (D - vec3(dot(D, MWSR_LUMA)));
+    vec3 mn = min(rM, min(ra, rb));
+    vec3 mx = max(rM, max(ra, rb));
+    vec3 mg = (mx - mn) * kl;
+    fragColor = vec4(clamp(R, max(mn - mg, vec3(0.0)), min(mx + mg, vec3(1.0))), 1.0);
 }
 """
 
-    /** AMD FidelityFX FSR 1.0 Pass 2: 5-tap Robust Contrast Adaptive Sharpening with denoise (MIT). */
-    const val FSR1_RCAS_FRAG = """#version 300 es
+    /**
+     * Single-pass 5-tap cross clamped MWSR sharpener (MIT) for 1x native 1080p live-action enhancement.
+     * Strictly bounded by the local 5-tap cross min/max so zero ringing or halo overshoot can occur.
+     */
+    const val MWSR_SHARPEN_1X_FRAG = """#version 300 es
 precision mediump float;
 in highp vec2 v_uv;
 out vec4 fragColor;
-uniform sampler2D u_easu;
-uniform highp vec2 u_easu_pt;
-uniform float u_sharpness_scale;
+uniform sampler2D u_src;
+uniform highp ivec2 u_max_coord;
+uniform float u_gain;
 
-float luma(vec3 c) { return c.g * 0.5 + (c.r * 0.25 + c.b * 0.25); }
+vec3 mwsrAt(highp ivec2 p) {
+    return texelFetch(u_src, clamp(p, ivec2(0), u_max_coord), 0).rgb;
+}
 
 void main() {
-    vec3 b = texture(u_easu, v_uv + vec2( 0.0, -1.0) * u_easu_pt).rgb;
-    vec3 d = texture(u_easu, v_uv + vec2(-1.0,  0.0) * u_easu_pt).rgb;
-    vec3 e = texture(u_easu, v_uv).rgb;
-    vec3 f = texture(u_easu, v_uv + vec2( 1.0,  0.0) * u_easu_pt).rgb;
-    vec3 h = texture(u_easu, v_uv + vec2( 0.0,  1.0) * u_easu_pt).rgb;
-
-    float bL = luma(b), dL = luma(d), eL = luma(e), fL = luma(f), hL = luma(h);
-    float nz = 0.25 * (bL + dL + fL + hL) - eL;
-    float mxL = max(max(bL, dL), max(eL, max(fL, hL)));
-    float mnL = min(min(bL, dL), min(eL, min(fL, hL)));
-    nz = clamp(abs(nz) / max(mxL - mnL, 1e-5), 0.0, 1.0);
-    nz = -0.5 * nz + 1.0;
-
-    vec3 mn4 = min(min(b, d), min(f, h));
-    vec3 mx4 = max(max(b, d), max(f, h));
-    vec3 hitMin = min(mn4, e) / max(4.0 * mx4, vec3(1e-5));
-    vec3 hitMax = (1.0 - max(mx4, e)) / min(4.0 * mn4 - 4.0, vec3(-1e-5));
-    vec3 lobeRGB = max(-hitMin, hitMax);
-    float lobe = max(-0.1875, min(max(lobeRGB.r, max(lobeRGB.g, lobeRGB.b)), 0.0)) * u_sharpness_scale * nz;
-
-    vec3 outC = (lobe * (b + d + f + h) + e) / (4.0 * lobe + 1.0);
-    fragColor = vec4(clamp(outC, 0.0, 1.0), 1.0);
+    highp ivec2 p = ivec2(gl_FragCoord.xy);
+    vec3 b = mwsrAt(p + ivec2(0, -1));
+    vec3 d = mwsrAt(p + ivec2(-1, 0));
+    vec3 c = mwsrAt(p);
+    vec3 f = mwsrAt(p + ivec2(1, 0));
+    vec3 h = mwsrAt(p + ivec2(0, 1));
+    vec3 mean = 0.25 * (b + d + f + h);
+    vec3 lo = min(c, min(min(b, d), min(f, h)));
+    vec3 hi = max(c, max(max(b, d), max(f, h)));
+    fragColor = vec4(clamp(c + u_gain * (c - mean), lo, hi), 1.0);
 }
 """
 

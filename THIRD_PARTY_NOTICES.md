@@ -181,3 +181,20 @@ and page-level repeat rules are not included; a few generic phrases are weakened
 tied to one video are dropped, signals that cannot be read are never scored, and the
 rules are matched on the module's normalized text. No upstream code, assets or fonts
 are included.
+
+## Built-in video super-resolution shaders
+
+The built-in pure-GLES3 video enhancement pipeline transpiles and adapts the following
+upstream shader algorithms to GLES 3.00 es (`mediump` FP16):
+
+- **CuNNy (`CuNNy-fast-DS`)**: Copyright (c) 2024 funnyplanter
+  ([funnyplanter/CuNNy](https://github.com/funnyplanter/CuNNy)). Licensed under the
+  GNU Lesser General Public License v3.0 or later (`LGPL-3.0-or-later`).
+- **ArtCNN (`ArtCNN-C4F16-DS`)**: Copyright (c) 2024 Joao Chrisostomo, Kacper Michajłow
+  ([Artoriuz/ArtCNN](https://github.com/Artoriuz/ArtCNN)). Licensed under the MIT License.
+- **Anime4K (`Restore CNN S` + `Clamp_Highlights`)**: Copyright (c) 2019–2021 bloc97
+  ([bloc97/Anime4K](https://github.com/bloc97/Anime4K)). Licensed under the MIT License.
+- **MWSR (MoonlightWeb Super Resolution)**: Copyright (c) 2026 Bruno Martin
+  ([linckosz/moonlight-web](https://github.com/linckosz/moonlight-web)). Licensed under
+  the MIT License. Adapted with soft-tuned live-action gain/clamp coefficients and
+  high-precision gradient normalization for mobile GLES 3.0 GPUs.

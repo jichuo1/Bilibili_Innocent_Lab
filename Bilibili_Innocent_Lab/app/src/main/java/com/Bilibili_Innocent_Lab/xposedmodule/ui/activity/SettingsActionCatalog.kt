@@ -80,9 +80,8 @@ internal object SettingsActionCatalog {
             FeaturePreferences.PLAYER_BUFFER_WIFI_ONLY,
             FeaturePreferences.CLOUD_KEY_FREEZE_RULES,
             FeaturePreferences.CLOUD_KEY_FREEZE_PICKED,
+            FeaturePreferences.PLAYER_SUPER_RESOLUTION_QUALITY,
             FeaturePreferences.PLAYER_SUPER_RESOLUTION_MODE,
-            FeaturePreferences.PLAYER_SUPER_RESOLUTION_ANTI_FLICKER,
-            FeaturePreferences.PLAYER_SUPER_RESOLUTION_SHARPNESS,
         ).forEach { byKey(it, 2, "ENHANCEMENT_ADVANCED") }
         if (FrameInterpolationEntryGate.entryOpen()) {
             byKey(FeaturePreferences.PLAYER_FRAME_INTERPOLATION_MAX_FPS, 2, "ENHANCEMENT_ADVANCED")

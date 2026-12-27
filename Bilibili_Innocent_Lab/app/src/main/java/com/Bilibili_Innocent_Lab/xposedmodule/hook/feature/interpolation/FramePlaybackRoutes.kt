@@ -171,7 +171,7 @@ internal class FramePlaybackRoutes(
             ) {
                 host.log(
                     "sr.only.skip",
-                    "native_extent ${width}x${height} disp=${displayBounds.first}x${displayBounds.second} enhance1080p=${srConfig.enhance1080p} st=${backingSt != null}"
+                    "native_extent ${width}x${height} disp=${displayBounds.first}x${displayBounds.second} mode=${srConfig.mode.wireValue} quality=${srConfig.qualityTier.wireValue} st=${backingSt != null}"
                 )
                 return Result.Original
             }
@@ -191,7 +191,7 @@ internal class FramePlaybackRoutes(
                 backingSurfaceTexture = backingSt,
                 displayBounds = displayBounds
             ) ?: return Result.Original
-            host.log("route.selected", "sr-only ${width}x${height} mode=${srConfig.mode.wireValue} st=${backingSt != null}")
+            host.log("route.selected", "sr-only ${width}x${height} mode=${srConfig.mode.wireValue} quality=${srConfig.qualityTier.wireValue} st=${backingSt != null}")
             return Result.Attached(srBridge, "sr-only")
         }
 

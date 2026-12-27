@@ -39,13 +39,13 @@ class SettingsCatalogTest {
     @Test
     fun `current catalog satisfies global schema security and normalization invariants`() {
         assertEquals(101, SettingsCatalog.CATALOG_VERSION)
-        assertEquals(310, SettingsCatalog.specs.size)
-        assertEquals(310, SettingsCatalog.specs.map { it.id }.distinct().size)
-        assertEquals(310, SettingsCatalog.specs.map { it.storageKey }.distinct().size)
-        assertEquals(304, SettingsCatalog.specs.count { it.restorePolicy == RestorePolicy.AUTOMATIC })
+        assertEquals(308, SettingsCatalog.specs.size)
+        assertEquals(308, SettingsCatalog.specs.map { it.id }.distinct().size)
+        assertEquals(308, SettingsCatalog.specs.map { it.storageKey }.distinct().size)
+        assertEquals(302, SettingsCatalog.specs.count { it.restorePolicy == RestorePolicy.AUTOMATIC })
         assertEquals(6, SettingsCatalog.specs.count { it.restorePolicy == RestorePolicy.MANUAL })
-        assertEquals(194, SettingsCatalog.specs.count { it.type == SettingValueType.BOOLEAN })
-        assertEquals(26, SettingsCatalog.specs.count { it.type == SettingValueType.INTEGER })
+        assertEquals(193, SettingsCatalog.specs.count { it.type == SettingValueType.BOOLEAN })
+        assertEquals(25, SettingsCatalog.specs.count { it.type == SettingValueType.INTEGER })
         assertEquals(90, SettingsCatalog.specs.count { it.type == SettingValueType.STRING })
         assertTrue(SettingsCatalog.specs.all { it.accepts(it.defaultValue) })
         assertTrue(SettingsCatalog.specs.all { it.id.matches(Regex("[a-z0-9][a-z0-9._-]{0,127}")) })
@@ -260,16 +260,21 @@ class SettingsCatalogTest {
         assertEquals(
             setOf(
                 "player.super_resolution.enabled",
-                "player.super_resolution.enhance_1080p",
-                "player.super_resolution.mode",
-                "player.super_resolution.anti_flicker",
-                "player.super_resolution.sharpness"
+                "player.super_resolution.quality",
+                "player.super_resolution.mode"
             ),
             added101.keys
         )
-        val srEnhance1080p = added101.getValue("player.super_resolution.enhance_1080p")
-        assertEquals(FeaturePreferences.PLAYER_SUPER_RESOLUTION_ENHANCE_1080P, srEnhance1080p.storageKey)
-        assertEquals(SettingValue.Bool(true), srEnhance1080p.defaultValue)
-        assertTrue(ImportEffect.RESTART_BILIBILI in srEnhance1080p.effects)
+        val srQuality = added101.getValue("player.super_resolution.quality")
+        assertEquals(FeaturePreferences.PLAYER_SUPER_RESOLUTION_QUALITY, srQuality.storageKey)
+        assertEquals(SettingValue.Text("balanced"), srQuality.defaultValue)
+        assertTrue(ImportEffect.RESTART_BILIBILI in srQuality.effects)
+        val srMode = added101.getValue("player.super_resolution.mode")
+        assertEquals(FeaturePreferences.PLAYER_SUPER_RESOLUTION_MODE, srMode.storageKey)
+        assertEquals(SettingValue.Text("auto"), srMode.defaultValue)
+        assertTrue(srMode.accepts(SettingValue.Text("auto")))
+        assertTrue(srMode.accepts(SettingValue.Text("anime")))
+        assertTrue(srMode.accepts(SettingValue.Text("live")))
+        assertTrue(ImportEffect.RESTART_BILIBILI in srMode.effects)
     }
 }

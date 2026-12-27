@@ -804,19 +804,11 @@ class HookEntry : XposedModule() {
                                 com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrMode.DEFAULT_WIRE_VALUE
                             )
                         ),
-                        antiFlicker = com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualAntiFlickerMode.fromWire(
+                        qualityTier = com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrQualityTier.fromWire(
                             prefs.getString(
-                                FeaturePreferences.PLAYER_SUPER_RESOLUTION_ANTI_FLICKER,
-                                com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualAntiFlickerMode.DEFAULT_WIRE_VALUE
+                                FeaturePreferences.PLAYER_SUPER_RESOLUTION_QUALITY,
+                                com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrQualityTier.DEFAULT_WIRE_VALUE
                             )
-                        ),
-                        sharpness = prefs.getInt(
-                            FeaturePreferences.PLAYER_SUPER_RESOLUTION_SHARPNESS,
-                            com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrConfig.DEFAULT_SHARPNESS
-                        ),
-                        enhance1080p = prefs.getBoolean(
-                            FeaturePreferences.PLAYER_SUPER_RESOLUTION_ENHANCE_1080P,
-                            com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrConfig.DEFAULT_ENHANCE_1080P
                         )
                     )
                 )

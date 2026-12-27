@@ -630,7 +630,7 @@ internal class FrameQcomBridge private constructor(
         releaseWaiting()
         previous?.let { warp!!.release(it.frame) }
         previous = null
-        srPipeline?.resetHistory()
+        srPipeline?.resetSceneAndHistory()
         anchorPts = Long.MIN_VALUE
         failures = 0
         nextPolicyCheck = 0L
@@ -882,7 +882,7 @@ internal class FrameQcomBridge private constructor(
             srEnabled: Boolean,
             hasBackingSurfaceTexture: Boolean,
             displayBounds: Pair<Int, Int>?,
-            enhance1080p: Boolean = VisualSrConfig.DEFAULT_ENHANCE_1080P
+            enhance1080p: Boolean = true
         ): Pair<Int, Int> {
             if (srEnabled && hasBackingSurfaceTexture && displayBounds != null) {
                 VisualSrPolicy.surfaceTextureTargetExtent(

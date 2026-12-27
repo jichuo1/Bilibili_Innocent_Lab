@@ -258,16 +258,12 @@ internal object FeaturePreferences {
     const val PLAYER_FRAME_INTERPOLATION_FORCE_MODE = "player_frame_interpolation_force_mode"
     /** 强制指定插帧方式时的目标模式（"" 按本机首个可用候选，或 "qcom" / "rife"）。 */
     const val PLAYER_FRAME_INTERPOLATION_MODE = "player_frame_interpolation_mode"
-    /** 主播放器画质超分（本体内置纯 GLES 3.0 Shader，零原生 `.so` 依赖）。 */
+    /** 主播放器画质增强（内置 GLES 3.0 超分 + 1080p 增强 + 时域抗闪 + 实时自动场景识别）。 */
     const val PLAYER_SUPER_RESOLUTION = "player_super_resolution"
-    /** 1080P 画质增强（默认开启：1080p 流按模式启用动漫 Restore CNN S 或实拍 RCAS；含 1.5K/2K 屏幕适配）。 */
-    const val PLAYER_SUPER_RESOLUTION_ENHANCE_1080P = "player_super_resolution_enhance_1080p"
-    /** 画质超分模式（"anime" = Anime4K 去噪超分，"live" = AMD FSR 1.0）。 */
+    /** 画质偏好（"balanced" = 均衡，"quality" = 画质）。 */
+    const val PLAYER_SUPER_RESOLUTION_QUALITY = "player_super_resolution_quality"
+    /** 画面类型（"auto" = 自动，"anime" = 动漫，"live" = 实拍）。 */
     const val PLAYER_SUPER_RESOLUTION_MODE = "player_super_resolution_mode"
-    /** 画质超分时域抗闪档位（"off" / "standard" / "strong"）。 */
-    const val PLAYER_SUPER_RESOLUTION_ANTI_FLICKER = "player_super_resolution_anti_flicker"
-    /** 实拍超分（FSR 1.0 RCAS）锐化强度（0..100，0 表示关闭 RCAS 仅做 EASU 放大）。 */
-    const val PLAYER_SUPER_RESOLUTION_SHARPNESS = "player_super_resolution_sharpness"
     const val PLAYER_DECODE_MODE = "player_decode_mode"
     const val PLAYER_BUFFER_MODE = "player_buffer_mode"
     const val PLAYER_BUFFER_SECONDS = "player_buffer_seconds"
