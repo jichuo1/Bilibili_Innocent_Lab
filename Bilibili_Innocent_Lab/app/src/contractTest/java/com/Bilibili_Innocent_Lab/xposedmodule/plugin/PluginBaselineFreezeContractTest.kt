@@ -11,6 +11,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.AdaptDomainCatalog
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.AdaptPlanCatalog
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.PointFamily
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.catalog.CoreFeatureConflictCatalog
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.catalog.FeatureLocatorOrigin
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.catalog.FeatureSuspensionMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -20,7 +21,7 @@ import org.junit.Test
 
 /**
  * Wave 0 基线冻结契约：
- * 1. 冻结 29 个 [PointFamily]、13 个 [AdaptDomain]、定位依赖闭包与 37 条 Reader 归属；
+ * 1. 冻结 29 个 [PointFamily]、14 个 [AdaptDomain]、定位依赖闭包与 37 条 Reader 归属；
  * 2. 冻结全仓底层 Hook 入口仅收口于白名单基础设施，业务安装器不得绕过注册直接调框架 `hook()`；
  * 3. 冻结 [CoreFeatureConflictCatalog] 中的安全禁止边界与 `HOT_GATE` 试点集合。
  */
@@ -39,7 +40,7 @@ class PluginBaselineFreezeContractTest {
         val frozenDomains = listOf(
             "update", "player_quality", "player_speed", "player_ui", "comment",
             "home_feed", "home_chrome", "detail_relate", "follow_page", "mine",
-            "splash", "kmp_wire", "privacy_compat"
+            "splash", "kmp_wire", "privacy_compat", "host_perf"
         )
         assertEquals(frozenDomains, AdaptDomain.entries.map { it.key })
         assertEquals(frozenDomains.toSet(), VersionAdapterContract.DOMAIN_RULE_VERSIONS.keys)
@@ -204,5 +205,25 @@ class PluginBaselineFreezeContractTest {
         }
         assertTrue(CoreFeatureConflictCatalog.isForbidden("unknown.arbitrary.key"))
         assertTrue(CoreFeatureConflictCatalog.byMode(FeatureSuspensionMode.COLD_ONLY).size >= 30)
+
+        val srSpec = CoreFeatureConflictCatalog.spec("player.super_resolution")
+        assertNotNull("Missing conflict catalog spec for player.super_resolution", srSpec)
+        assertEquals("player_ui", srSpec!!.domainKey)
+        assertEquals(FeatureSuspensionMode.COLD_ONLY, srSpec.mode)
+        assertEquals(FeatureLocatorOrigin.DIRECT_LOCATOR, srSpec.locatorOrigin)
+
+        val hostPerfOrigins = mapOf(
+            "host_perf.idle_render" to FeatureLocatorOrigin.DIRECT_LOCATOR,
+            "host_perf.chronos" to FeatureLocatorOrigin.DIRECT_LOCATOR,
+            "host_perf.lazy_process" to FeatureLocatorOrigin.OUTSIDE_PLAN,
+            "host_perf.runtime_trim" to FeatureLocatorOrigin.OUTSIDE_PLAN
+        )
+        for ((id, expectedOrigin) in hostPerfOrigins) {
+            val spec = CoreFeatureConflictCatalog.spec(id)
+            assertNotNull("Missing conflict catalog spec for $id", spec)
+            assertEquals("domainKey mismatch for $id", "host_perf", spec!!.domainKey)
+            assertEquals("mode mismatch for $id", FeatureSuspensionMode.COLD_ONLY, spec.mode)
+            assertEquals("origin mismatch for $id", expectedOrigin, spec.locatorOrigin)
+        }
     }
 }

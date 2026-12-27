@@ -3,9 +3,13 @@
 
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation
 
+import android.graphics.SurfaceTexture
 import android.media.MediaCodec
 import android.media.MediaFormat
 import android.view.Surface
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrConfig
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrOnlyBridge
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualStreamEligibility
 
 internal interface FramePlaybackBridge {
     /** Called after this decoder's active bridge can resolve external surface requests. */
@@ -19,8 +23,12 @@ internal interface FramePlaybackBridge {
 
 /** Runs on the attachment worker, with the host still presenting originals until a route takes over. */
 internal class FramePlaybackRoutes(
-    val rife: FrameInterpolationEngineHolder,
-    private val strategy: Strategy = Strategy.Auto
+    val rife: FrameInterpolationEngineHolder?,
+    private val strategy: Strategy = Strategy.Auto,
+    private val interpolationEnabled: Boolean = true,
+    private val srConfig: VisualSrConfig = VisualSrConfig.DISABLED,
+    private val resolveSurfaceTexture: (Surface) -> SurfaceTexture? = { null },
+    private val displayBoundsProvider: () -> Pair<Int, Int>? = { null }
 ) {
     sealed interface Strategy {
         val allowsQcom: Boolean
@@ -60,6 +68,7 @@ internal class FramePlaybackRoutes(
         private var consecutiveRifeReopens = 0
         private var consecutiveQcomResizes = 0
         private var mediaWaitAttempts = 0
+        private var srMetadataWaitAttempts = 0
         @Volatile var mediaRetryDelayMs = 0L
             private set
 
@@ -68,6 +77,13 @@ internal class FramePlaybackRoutes(
             mediaWaitAttempts++
             // Preloaded or paused decoders can expose their first output/PCM track much later.
             mediaRetryDelayMs = (mediaRetryDelayMs * 2).coerceIn(150L, 3_000L)
+            return true
+        }
+
+        @Synchronized fun waitForSrMetadata(): Boolean {
+            if (srMetadataWaitAttempts >= VisualStreamEligibility.MAX_SR_METADATA_WAIT_ATTEMPTS) return false
+            srMetadataWaitAttempts++
+            mediaRetryDelayMs = (mediaRetryDelayMs * 2).coerceIn(150L, 1_000L)
             return true
         }
 
@@ -138,7 +154,9 @@ internal class FramePlaybackRoutes(
         val isTunneled = FrameHostMediaSignals.hasTunneledSignal(merged)
         if (isProtected || isSecureDecoder || isTunneled) {
             host.log("route.native", "media=protected=$isProtected:secure=$isSecureDecoder:tunneled=$isTunneled")
-            host.onStatus(FrameStatus.Inactive(if (isProtected || isSecureDecoder) FrameStatus.Reason.MEDIA else FrameStatus.Reason.FORMAT))
+            if (interpolationEnabled) {
+                host.onStatus(FrameStatus.Inactive(if (isProtected || isSecureDecoder) FrameStatus.Reason.MEDIA else FrameStatus.Reason.FORMAT))
+            }
             return Result.Original
         }
         fun evidence(value: Boolean) = if (value) FrameMediaPolicy.Evidence.YES else FrameMediaPolicy.Evidence.NO
@@ -148,6 +166,67 @@ internal class FramePlaybackRoutes(
             decoded,
             outputDecodedDepth ?: FrameHostMediaSignals.decodedBitDepth(FrameHostMediaSignals.Values(), source)
         )
+
+        val backingSt = resolveSurfaceTexture(display)
+        val displayBounds = displayBoundsProvider()
+
+        fun attachSrOnly(): Result {
+            if (!srConfig.enabled || !isCurrent()) return Result.Original
+            when (
+                VisualStreamEligibility.evaluateAttach(
+                    configured = source,
+                    decoded = output,
+                    width = width,
+                    height = height,
+                    displayBounds = displayBounds,
+                    protectedContent = isProtected,
+                    secureDecoder = isSecureDecoder,
+                    tunneled = isTunneled,
+                    config = srConfig,
+                    hasOutputFormat = outputFormat != null
+                )
+            ) {
+                VisualStreamEligibility.AttachDecision.INELIGIBLE_STREAM -> {
+                    host.log("sr.only.skip", "ineligible_stream")
+                    return Result.Original
+                }
+                VisualStreamEligibility.AttachDecision.NATIVE_EXTENT -> {
+                    val dispLabel = displayBounds?.let { "${it.first}x${it.second}" } ?: "unknown"
+                    host.log(
+                        "sr.only.skip",
+                        "native_extent ${width}x${height} disp=$dispLabel mode=${srConfig.mode.wireValue} quality=${srConfig.qualityTier.wireValue} st=${backingSt != null}"
+                    )
+                    return Result.Original
+                }
+                VisualStreamEligibility.AttachDecision.WAIT_FOR_MEDIA -> {
+                    if (attempt.waitForSrMetadata()) return Result.WaitForMedia
+                }
+                VisualStreamEligibility.AttachDecision.ELIGIBLE -> Unit
+            }
+            val srBridge = VisualSrOnlyBridge.create(
+                codec = codec,
+                display = display,
+                width = width,
+                height = height,
+                configuredSource = source,
+                srConfig = srConfig,
+                host = host,
+                isCurrent = isCurrent,
+                attach = attach,
+                protectedContent = isProtected,
+                secureDecoder = isSecureDecoder,
+                tunneled = isTunneled,
+                backingSurfaceTexture = backingSt,
+                displayBounds = displayBounds
+            ) ?: return Result.Original
+            host.log("route.selected", "sr-only ${width}x${height} mode=${srConfig.mode.wireValue} quality=${srConfig.qualityTier.wireValue} st=${backingSt != null}")
+            return Result.Attached(srBridge, "sr-only")
+        }
+
+        if (!interpolationEnabled) {
+            return attachSrOnly()
+        }
+
         val decision = FrameMediaPolicy.evaluate(FrameMediaPolicy.Snapshot(width, height, signal, decodedSignal,
             FrameMediaPolicy.Capture.VERIFIED_SDR_RGB8, evidence(isProtected), evidence(isSecureDecoder),
             evidence(isTunneled), host.audio(), codecInput = input?.let { FrameHostMediaSignals.signal(it) }))
@@ -155,7 +234,7 @@ internal class FramePlaybackRoutes(
             if (attempt.waitForMedia(decision.reason)) return Result.WaitForMedia
             host.log("route.native", "media=${decision.reason}")
             host.onStatus(FrameStatus.Inactive(FrameStatus.forMediaReason(decision.reason)))
-            return Result.Original
+            return attachSrOnly()
         }
 
         val fps = FrameCaptureBridge.sourceFpsHint(format) ?: 30f
@@ -165,7 +244,7 @@ internal class FramePlaybackRoutes(
         if (!strategy.allowsQcom && !strategy.allowsRife) {
             host.log("route.native", "mode_unavailable")
             host.onStatus(FrameStatus.Inactive(FrameStatus.Reason.CAPABILITY))
-            return Result.Original
+            return attachSrOnly()
         }
         if (!attempt.rifeOnly && strategy.allowsQcom) {
             val qcomColor = qcomColorEligible(signal, decodedSignal)
@@ -173,14 +252,17 @@ internal class FramePlaybackRoutes(
                 val qcom = FrameQcomBridge.create(codec, display, width, height, fps, target, source, host, isCurrent,
                     attach, initialColorStandard = merged.colorStandard,
                     bypassFrameBudget = strategy.bypassFrameBudget,
-                    protectedContent = isProtected, secureDecoder = isSecureDecoder, tunneled = isTunneled) { reason, hadMidpoint ->
+                    protectedContent = isProtected, secureDecoder = isSecureDecoder, tunneled = isTunneled,
+                    srConfig = srConfig,
+                    backingSurfaceTexture = backingSt,
+                    displayBounds = displayBounds) { reason, hadMidpoint ->
                     val retryQcom = attempt.retireQcom(reason, hadMidpoint, allowRifeFallback = strategy.allowsRife)
                     if (retryQcom) onWindowFailed("qcom-resize")
                     else if (strategy.allowsRife) onWindowFailed("qcom")
                     else host.onStatus(FrameStatus.Inactive(forcedQcomFailureReason(reason)))
                 }
                 if (qcom != null) {
-                    host.log("route.selected", "qcom ${width}x${height} target=$target std=${signal.standard}/${decodedSignal.standard} forced=${!strategy.allowsRife}")
+                    host.log("route.selected", "qcom ${width}x${height} target=$target std=${signal.standard}/${decodedSignal.standard} forced=${!strategy.allowsRife} sr=${srConfig.enabled}")
                     return Result.Attached(qcom, "qcom")
                 }
             }
@@ -189,14 +271,15 @@ internal class FramePlaybackRoutes(
                 val reason = forcedQcomRejectReason(target, qcomColor)
                 host.log("route.native", "qcom_forced=$reason src=${signal.standard} dec=${decodedSignal.standard} raw=${merged.colorStandard}/${decoded.colorStandard}")
                 host.onStatus(FrameStatus.Inactive(reason))
-                return Result.Original
+                return attachSrOnly()
             }
             attempt.rifeOnly = true
             host.log("route.fallback", "rife ${width}x${height}")
         } else if (!attempt.rifeOnly) {
             attempt.rifeOnly = true
         }
-        if (!isCurrent() || !strategy.allowsRife) return Result.Original
+        if (!isCurrent() || !strategy.allowsRife) return attachSrOnly()
+        val rife = this.rife ?: return attachSrOnly()
         // A model can be ready before RGB capability measurement finishes. AHB proves its own
         // Vulkan interop, pixel extent and pair-to-draw budget on the actual EGL owner.
         // The OES capture is decoder output. The compressed stream may use a different SDR matrix.
@@ -208,7 +291,10 @@ internal class FramePlaybackRoutes(
                         androidColorStandard = windowColor, isCurrent = isCurrent,
                         bypassFrameBudget = strategy.bypassFrameBudget)
                 }, initialColorStandard = windowColor, bypassFrameBudget = strategy.bypassFrameBudget,
-                protectedContent = isProtected, secureDecoder = isSecureDecoder, tunneled = isTunneled) { reason, hadMidpoint ->
+                protectedContent = isProtected, secureDecoder = isSecureDecoder, tunneled = isTunneled,
+                srConfig = srConfig,
+                backingSurfaceTexture = backingSt,
+                displayBounds = displayBounds) { reason, hadMidpoint ->
                 attempt.retireRifeWindow(reason, hadMidpoint)
                 onWindowFailed("rife-ahb")
             }
@@ -217,7 +303,7 @@ internal class FramePlaybackRoutes(
                     host.log("route.retiring", "rife-ahb")
                     return Result.Attached(window, "rife-ahb-retiring")
                 }
-                host.log("route.selected", "rife-ahb ${width}x${height} target=$target")
+                host.log("route.selected", "rife-ahb ${width}x${height} target=$target sr=${srConfig.enabled}")
                 return Result.Attached(window, "rife-ahb")
             }
             host.log("route.fallback", "rife-rgb ${width}x${height}")
@@ -228,26 +314,33 @@ internal class FramePlaybackRoutes(
             rife.retryIfDue()
             return if (rife.state == FrameInterpolationEngineHolder.State.FAILED && !rife.recoveryPending()) {
                 host.onStatus(FrameStatus.Inactive(FrameStatus.Reason.ENGINE))
-                Result.Original
+                attachSrOnly()
             } else {
                 host.onStatus(FrameStatus.Inactive(FrameStatus.Reason.LOADING))
                 Result.WaitForRife
             }
         }
         val fallback = FrameCaptureBridge.create(FrameCaptureBridge.Config(bypassFrameBudget = strategy.bypassFrameBudget),
-            codec, format, display, crypto, rife, host, requestedTargetFps, attach, isCurrent, configureFlags) ?: return Result.Original
+            codec, format, display, crypto, rife, host, requestedTargetFps, attach, isCurrent, configureFlags)
+            ?: return attachSrOnly()
         if (fallback.restoringNative) {
             host.log("route.retiring", "rife-rgb")
             return Result.Attached(fallback, "rife-rgb-retiring")
+        }
+        if (srConfig.enabled) {
+            host.log("sr.skipped", "reason=rife_rgb_unsupported ${width}x${height}")
         }
         host.log("route.selected", "rife")
         return Result.Attached(fallback, "rife")
     }
 
-    fun rifeCanAdvance(attempt: Attempt): Boolean = strategy.allowsRife && (rife.ready() ||
-        rife.state == FrameInterpolationEngineHolder.State.MODEL_READY ||
-        (!attempt.rifeAhbTried && rife.ahbCandidateLoaded()) ||
-        (rife.state == FrameInterpolationEngineHolder.State.FAILED && !rife.recoveryPending()))
+    fun rifeCanAdvance(attempt: Attempt): Boolean {
+        val rifeHolder = rife ?: return false
+        return interpolationEnabled && strategy.allowsRife && (rifeHolder.ready() ||
+            rifeHolder.state == FrameInterpolationEngineHolder.State.MODEL_READY ||
+            (!attempt.rifeAhbTried && rifeHolder.ahbCandidateLoaded()) ||
+            (rifeHolder.state == FrameInterpolationEngineHolder.State.FAILED && !rifeHolder.recoveryPending()))
+    }
 
     companion object {
         internal const val MAX_MEDIA_WAIT_ATTEMPTS = 8

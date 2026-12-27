@@ -30,6 +30,10 @@ internal data class DiagnosticFeatureDescriptor(
 /** 宿主协议、诊断页面和报告共同使用的唯一功能 ID 白名单。 */
 internal object DiagnosticFeatureRegistry {
     private val groups: List<DiagnosticFeatureDescriptor> = listOf(
+        DiagnosticFeatureDescriptor("host_perf_idle_render", DiagnosticFeatureCategory.GENERAL, runtimeEvidenceExpected = true, labelRes = R.string.host_perf_idle_render),
+        DiagnosticFeatureDescriptor("host_perf_chronos", DiagnosticFeatureCategory.GENERAL, runtimeEvidenceExpected = true, labelRes = R.string.host_perf_chronos),
+        DiagnosticFeatureDescriptor("host_perf_lazy_process", DiagnosticFeatureCategory.GENERAL, runtimeEvidenceExpected = true, labelRes = R.string.host_perf_lazy_process),
+        DiagnosticFeatureDescriptor("host_perf_runtime_trim", DiagnosticFeatureCategory.GENERAL, runtimeEvidenceExpected = true, labelRes = R.string.host_perf_runtime_trim),
         DiagnosticFeatureDescriptor("system_environment_detection", DiagnosticFeatureCategory.COMPATIBILITY, runtimeEvidenceExpected = true, labelRes = R.string.block_system_env_detection),
         DiagnosticFeatureDescriptor("host_predictive_back", DiagnosticFeatureCategory.COMPATIBILITY, runtimeEvidenceExpected = true, labelRes = R.string.host_predictive_back_enable),
         DiagnosticFeatureDescriptor("ai_insight", DiagnosticFeatureCategory.PLAYER_AND_DETAIL, labelRes = R.string.ai_insight_title),

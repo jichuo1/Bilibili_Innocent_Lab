@@ -179,6 +179,9 @@ internal class FrameInterpolationBackend private constructor(
                 FrameInterpolationProviderBridge.preparedRifeModelFiles()
                     ?: return OpenResult(Status.INVALID_MODEL)
             }
+            if (FrameModelSpec.matchesLegacyV46File(paramFile) || FrameModelSpec.matchesLegacyV46File(weightsFile)) {
+                return OpenResult(Status.INVALID_MODEL)
+            }
             val flags = (if (fp16) 1 else 0) or
                 (if (flowScale == 2 || flowScale == 8) 2 else 0) or
                 (if (flowScale == 4 || flowScale == 8) 4 else 0) or
@@ -239,7 +242,7 @@ internal class FrameInterpolationBackend private constructor(
 }
 
 internal object FrameInterpolationNative {
-    enum class Status { NOT_PREPARED, READY, UNSUPPORTED_ABI, RESTART_REQUIRED, FAILED }
+    enum class Status { NOT_PREPARED, READY, UNSUPPORTED_ABI, PLUGIN_UPDATE_REQUIRED, RESTART_REQUIRED, FAILED }
 
     val status: Status
         get() {
@@ -249,6 +252,7 @@ internal object FrameInterpolationNative {
             return when (provider.state) {
                 FrameRifeProviderState.READY -> Status.READY
                 FrameRifeProviderState.ABI_UNSUPPORTED -> Status.UNSUPPORTED_ABI
+                FrameRifeProviderState.PLUGIN_UPDATE_REQUIRED -> Status.PLUGIN_UPDATE_REQUIRED
                 FrameRifeProviderState.RESTART_REQUIRED,
                 FrameRifeProviderState.CLASSLOADER_MISMATCH -> Status.RESTART_REQUIRED
                 FrameRifeProviderState.HASH_MISMATCH,
@@ -265,6 +269,7 @@ internal object FrameInterpolationNative {
         return when (provider.prepare(runtimeAbi)) {
             FrameRifeProviderState.READY -> Status.READY
             FrameRifeProviderState.ABI_UNSUPPORTED -> Status.UNSUPPORTED_ABI
+            FrameRifeProviderState.PLUGIN_UPDATE_REQUIRED -> Status.PLUGIN_UPDATE_REQUIRED
             FrameRifeProviderState.RESTART_REQUIRED,
             FrameRifeProviderState.CLASSLOADER_MISMATCH -> Status.RESTART_REQUIRED
             FrameRifeProviderState.HASH_MISMATCH,

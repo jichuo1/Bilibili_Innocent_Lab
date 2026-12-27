@@ -3,6 +3,7 @@
 
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation
 
+import android.graphics.SurfaceTexture
 import android.media.AudioTimestamp
 import android.media.AudioTrack
 import android.media.MediaCodec
@@ -15,6 +16,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FeatureInstallResult
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HookEnvironment
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.MediaPreparationQueue
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrConfig
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ReflectAccess
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.InjectedUiLocale
@@ -58,13 +60,26 @@ internal class FrameInterpolationFeatureInstaller(
     /** 开启后锁定「插帧方式」，不跨方式或按帧数门槛自动回退。 */
     private val forceMode: Boolean = false,
     /** 指定的插帧方式（"" / "qcom" / "rife"）。 */
-    private val forcedMode: String = FrameInterpolationMode.AUTO_DEFAULT
+    private val forcedMode: String = FrameInterpolationMode.AUTO_DEFAULT,
+    /** 本体内置纯 GLES 3.0 超分与时域抗闪配置（独立生效，亦可与插帧零拷贝 FBO 串联）。 */
+    private val srConfig: VisualSrConfig = VisualSrConfig.DISABLED
 ) : FeatureInstaller {
     override val id: String = ID
+    private val interpolationRequested: Boolean get() = enabled || verificationAllowed
+    private val anyVisualEnabled: Boolean get() = enabled || srConfig.enabled
+    override val capabilityIds: List<String>
+        get() = buildList {
+            if (interpolationRequested) add(ID)
+            if (srConfig.enabled) add(SR_ID)
+        }
 
     private val mainSurfaces = FrameSurfaceOwnership<Any, Surface>()
     /** 主进程 IjkMediaPlayerLocalService（9.20+ 切回主进程承载主播放器）的客户端 Surface 追踪，与广告/开屏本地 IjkMediaPlayer 隔离。 */
     private val localClientSurfaces = FrameSurfaceOwnership<Any, Surface>()
+    /** 经 `IjkMediaPlayerClient.setExternalRenderSurface` / `setExternalRenderInternalSurface` 精确登记的外置渲染 Surface。 */
+    private val externalRenderSurfaces = Collections.synchronizedMap(WeakHashMap<Surface, Boolean>())
+    /** 仅开启超分时记录 `Surface(SurfaceTexture)` 映射，供已归属的外置渲染 Surface 按显示目标调整缓冲尺寸。 */
+    private val surfaceTextures = Collections.synchronizedMap(WeakHashMap<Surface, WeakReference<SurfaceTexture>>())
     private val bridges = Collections.synchronizedMap(WeakHashMap<MediaCodec, FramePlaybackBridge>())
     private val audioTracks = Collections.synchronizedMap(WeakHashMap<AudioTrack, FrameAudioDelay>())
     @Volatile private var lastValidPcmAudioNs = 0L
@@ -94,7 +109,9 @@ internal class FrameInterpolationFeatureInstaller(
 
     @Volatile private var providerRoutes: ProviderRoutes? = null
     private val routes: FramePlaybackRoutes?
-        get() = providerRoutes?.takeIf { it.provider === FrameInterpolationProviderBridge.activeProvider() }?.value
+        get() = providerRoutes?.takeIf {
+            it.value.rife == null || it.provider === FrameInterpolationProviderBridge.activeProvider()
+        }?.value
     private var playerProcess = false
     private lateinit var environment: HookEnvironment
     private val displayRequests = Collections.synchronizedMap(WeakHashMap<Activity, DisplayRequestBaseline>())
@@ -121,7 +138,7 @@ internal class FrameInterpolationFeatureInstaller(
     }
 
     override fun install(environment: HookEnvironment): FeatureInstallResult {
-        if (!enabled && !verificationAllowed) return skipped(environment, "disabled")
+        if (!anyVisualEnabled && !verificationAllowed) return skipped(environment, "disabled")
         if (environment.processName != MAIN_PROCESS && environment.processName != PLAYER_PROCESS) {
             return skipped(environment, "non-main-process")
         }
@@ -143,8 +160,8 @@ internal class FrameInterpolationFeatureInstaller(
             }
         }
         val registrar = environment.registrar
-        // 帧率上限高于 60 时正式播放也需要窗口级请求：TextureView 由宿主 UI 合成，只在生产者 Surface 上投票不足以切换模式。
-        if ((verificationAllowed || maxFps > 60) && !playerProcess) {
+        // 帧率上限高于 60 时仅在插帧开启（或调试验证）下请求窗口高刷，纯超分模式严格隔离。
+        if (((enabled && maxFps > 60) || verificationAllowed) && !playerProcess) {
             // A TextureView is consumed by the host UI, so a producer-only Surface vote is insufficient.
             // Public, window-scoped request; restore the host's original values when it leaves playback.
             hook("display.resume") {
@@ -153,7 +170,7 @@ internal class FrameInterpolationFeatureInstaller(
                         val activity = instance as? Activity ?: return@after
                         if (activity.isDestroyed || activity.isFinishing) return@after
                         if (!isRefreshRateRequestActivity(activity.javaClass.name)) return@after
-                        val target = verificationTarget() ?: maxFps.takeIf { it > 60 } ?: return@after
+                        val target = verificationTarget() ?: maxFps.takeIf { enabled && it > 60 } ?: return@after
                         val window = activity.window ?: return@after
                         val attributes = window.attributes
                         val display = currentDisplay(activity)
@@ -307,10 +324,13 @@ internal class FrameInterpolationFeatureInstaller(
             registrar.exact("$ID.surface", player, "setSurface", Surface::class.java) {
                 before {
                     val owner = instance ?: return@before
-                    if (mainSurfaces.bind(owner, argOrNull(0) as? Surface, playerProcess || inMainDisplay.active)) {
+                    val surface = argOrNull(0) as? Surface
+                    if (mainSurfaces.bind(owner, surface, playerProcess || inMainDisplay.active)) {
                         log("surface.observed", "surface")
-                        activate(apk)
-                    } else log("surface.skip", "unowned_or_capacity")
+                        triggerActivate(apk)
+                    } else {
+                        log("surface.skip", "unowned_or_capacity")
+                    }
                 }
                 after { if (hasThrowable) instance?.let(mainSurfaces::release) }
             }
@@ -322,8 +342,10 @@ internal class FrameInterpolationFeatureInstaller(
                     val surface = (argOrNull(0) as? SurfaceHolder)?.surface
                     if (mainSurfaces.bind(owner, surface, playerProcess || inMainDisplay.active)) {
                         log("surface.observed.holder", "holder")
-                        activate(apk)
-                    } else log("surface.skip.holder", "unowned_or_capacity")
+                        triggerActivate(apk)
+                    } else {
+                        log("surface.skip.holder", "unowned_or_capacity")
+                    }
                 }
                 after { if (hasThrowable) instance?.let(mainSurfaces::release) }
             }
@@ -336,8 +358,10 @@ internal class FrameInterpolationFeatureInstaller(
                         val surface = (argOrNull(0) as? SurfaceHolder)?.surface
                         if (mainSurfaces.bind(owner, surface, playerProcess || inMainDisplay.active)) {
                             log("surface.observed.handover", "handover")
-                            activate(apk)
-                        } else log("surface.skip.handover", "unowned_or_capacity")
+                            triggerActivate(apk)
+                        } else {
+                            log("surface.skip.handover", "unowned_or_capacity")
+                        }
                     }
                     after { if (hasThrowable) instance?.let(mainSurfaces::release) }
                 }
@@ -376,7 +400,9 @@ internal class FrameInterpolationFeatureInstaller(
                         val owner = instance ?: return@before
                         val bound = mainSurfaces.bind(owner, surface, true)
                         val localBound = if (!playerProcess) localClientSurfaces.bind(owner, surface, true) else false
-                        if ((bound || localBound) && surface != null) activate(apk)
+                        if ((bound || localBound) && surface != null) {
+                            triggerActivate(apk)
+                        }
                     }
                     after {
                         if (hasThrowable) instance?.let {
@@ -386,7 +412,7 @@ internal class FrameInterpolationFeatureInstaller(
                     }
                 }
             }
-            // 9.20+ SurfaceHandover 通过 IjkMediaPlayerClient.setOutputSurface / _setOutputSurface 绕过旧 setSurface 入口。
+            // 9.16.1+ SurfaceHandover 通过 IjkMediaPlayerClient.setOutputSurface / _setOutputSurface 绕过旧 setSurface 入口。
             for (method in listOf("setOutputSurface", "_setOutputSurface")) {
                 if (KavaMemberLookup.methodOrNull(client, method, Surface::class.java) == null) continue
                 hook("client.$method") {
@@ -398,13 +424,78 @@ internal class FrameInterpolationFeatureInstaller(
                             val localBound = if (!playerProcess) localClientSurfaces.bind(owner, surface, true) else false
                             if ((bound || localBound) && surface != null) {
                                 log("client.observed.$method", "surface")
-                                activate(apk)
+                                triggerActivate(apk)
                             }
                         }
                         after {
                             if (hasThrowable) instance?.let {
                                 mainSurfaces.release(it)
                                 if (!playerProcess) localClientSurfaces.release(it)
+                            }
+                        }
+                    }
+                }
+            }
+            // 8.84–9.25 全版本 IjkExternalRenderThread 经外置渲染器路径传入的双 Surface（显示面 + 离屏 SurfaceTexture 面）精确登记。
+            for (method in listOf("setExternalRenderSurface", "_setExternalRenderSurface")) {
+                if (KavaMemberLookup.methodOrNull(client, method, Surface::class.java, Surface::class.java) == null) continue
+                hook("client.$method") {
+                    registrar.exact("$ID.client.$method", client, method, Surface::class.java, Surface::class.java) {
+                        before {
+                            val first = argOrNull(0) as? Surface
+                            val second = argOrNull(1) as? Surface
+                            val owner = instance ?: return@before
+                            val primary = first ?: second
+                            val bound = mainSurfaces.bind(owner, primary, true)
+                            val localBound = if (!playerProcess) localClientSurfaces.bind(owner, primary, true) else false
+                            var externalBound = false
+                            if (first != null) {
+                                externalRenderSurfaces[first] = true
+                                externalBound = true
+                            }
+                            if (second != null) {
+                                externalRenderSurfaces[second] = true
+                                externalBound = true
+                            }
+                            if ((bound || localBound || externalBound) && primary != null) {
+                                log("client.observed.$method", "external_render dual=${first != null && second != null}")
+                                triggerActivate(apk)
+                            }
+                        }
+                        after {
+                            if (hasThrowable) {
+                                (argOrNull(0) as? Surface)?.let(externalRenderSurfaces::remove)
+                                (argOrNull(1) as? Surface)?.let(externalRenderSurfaces::remove)
+                                instance?.let {
+                                    mainSurfaces.release(it)
+                                    if (!playerProcess) localClientSurfaces.release(it)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (KavaMemberLookup.methodOrNull(client, "setExternalRenderInternalSurface", Surface::class.java) != null) {
+                hook("client.setExternalRenderInternalSurface") {
+                    registrar.exact("$ID.client.setExternalRenderInternalSurface", client, "setExternalRenderInternalSurface", Surface::class.java) {
+                        before {
+                            val surface = argOrNull(0) as? Surface
+                            val owner = instance ?: return@before
+                            val bound = mainSurfaces.bind(owner, surface, true)
+                            val localBound = if (!playerProcess) localClientSurfaces.bind(owner, surface, true) else false
+                            if (surface != null) externalRenderSurfaces[surface] = true
+                            if ((bound || localBound || surface != null) && surface != null) {
+                                log("client.observed.setExternalRenderInternalSurface", "external_render")
+                                triggerActivate(apk)
+                            }
+                        }
+                        after {
+                            if (hasThrowable) {
+                                (argOrNull(0) as? Surface)?.let(externalRenderSurfaces::remove)
+                                instance?.let {
+                                    mainSurfaces.release(it)
+                                    if (!playerProcess) localClientSurfaces.release(it)
+                                }
                             }
                         }
                     }
@@ -440,6 +531,23 @@ internal class FrameInterpolationFeatureInstaller(
                     val rate = argOrNull(0) as? Float ?: return@after
                     mainSurfaces.updateSpeed(owner, rate, allowNew = true)
                 }
+            }
+        }
+        if (srConfig.enabled) {
+            try {
+                val stCtor = KavaMemberLookup.declaredConstructors(Surface::class.java)
+                    .firstOrNull { it.parameterTypes.size == 1 && it.parameterTypes[0] == SurfaceTexture::class.java }
+                if (stCtor != null) {
+                    registrar.constructor("$ID.surface.texture_ctor", stCtor) {
+                        after {
+                            if (hasThrowable) return@after
+                            val surface = instance as? Surface ?: return@after
+                            val st = argOrNull(0) as? SurfaceTexture ?: return@after
+                            surfaceTextures[surface] = WeakReference(st)
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
             }
         }
         hook("configure") {
@@ -488,10 +596,15 @@ internal class FrameInterpolationFeatureInstaller(
                             return@before
                         }
                         if (!playerProcess && !mainSurfaces.contains(display)) {
-                            if ((!localClientSurfaces.contains(display) && !localClientSurfacesActive()) || !display.isValid) {
+                            val ownedExternal = externalRenderSurfaces.containsKey(display)
+                            val ownedLocal = localClientSurfaces.contains(display) || localClientSurfacesActive()
+                            if ((!ownedLocal && !ownedExternal) || !display.isValid) {
                                 log("configure.skip.owner", "unowned_surface"); return@before
                             }
-                            log("configure.owned.local_service", "video_decoder")
+                            log(
+                                if (ownedExternal) "configure.owned.external_render" else "configure.owned.local_service",
+                                "video_decoder"
+                            )
                         }
                         if (!activate(apk)) return@before
                         log("configure.owned", "video_decoder")
@@ -601,11 +714,22 @@ internal class FrameInterpolationFeatureInstaller(
                 after { (getObjectExtra(STOP_BRIDGE) as? FramePlaybackBridge)?.close() }
             }
         }
-        hook("audio.ctor") { installAudio(registrar) }
+        if (interpolationRequested) {
+            hook("audio.ctor") { installAudio(registrar) }
+        }
         // 专用播放进程：Application 就绪后立即决定是否启用并预热引擎，首个解码器 configure 时即可接管。
-        if (playerProcess) environment.postToMain?.invoke { activate(apk) }
+        if (playerProcess) environment.postToMain?.invoke { triggerActivate(apk) }
+        val srComplete = FrameHookCoverage.complete(installedRoles, playerProcess, audioRequired = false)
+        if (srConfig.enabled) {
+            environment.capabilityEvidence?.invoke(SR_ID, FeatureInstallResult.Installed(hooks, complete = srComplete))
+        }
+        if (!interpolationRequested) {
+            environment.reportStatus(SR_STATUS, "installed:$hooks")
+            log("sr.installed", "hooks=$hooks complete=$srComplete process=${environment.processName}")
+            return FeatureInstallResult.Skipped("interpolation_disabled")
+        }
         environment.reportStatus(STATUS, "installed:$hooks")
-        val complete = FrameHookCoverage.complete(installedRoles, playerProcess)
+        val complete = FrameHookCoverage.complete(installedRoles, playerProcess, audioRequired = true)
         log("installed", "hooks=$hooks complete=$complete process=${environment.processName}")
         return FeatureInstallResult.Installed(hooks, complete = complete)
     }
@@ -942,8 +1066,22 @@ internal class FrameInterpolationFeatureInstaller(
     private fun localClientSurfacesActive(): Boolean =
         !playerProcess && localClientSurfaces.hasSingleActiveSurface()
 
+    private fun backingSurfaceTexture(surface: Surface): SurfaceTexture? =
+        surfaceTextures[surface]?.get()
+
+    private fun physicalDisplayBounds(): Pair<Int, Int>? = runCatching {
+        val app = ReflectAccess.currentApplication()
+        val mode = app?.getSystemService(android.hardware.display.DisplayManager::class.java)
+            ?.getDisplay(activeDisplayId)?.mode
+        if (mode != null && mode.physicalWidth > 0 && mode.physicalHeight > 0) {
+            return@runCatching mode.physicalWidth to mode.physicalHeight
+        }
+        val dm = android.content.res.Resources.getSystem().displayMetrics
+        if (dm.widthPixels > 0 && dm.heightPixels > 0) dm.widthPixels to dm.heightPixels else null
+    }.getOrNull()
+
     private fun isOwnedDisplay(surface: Surface): Boolean =
-        surface.isValid && (playerProcess || mainSurfaces.contains(surface) || localClientSurfaces.contains(surface) || localClientSurfacesActive())
+        surface.isValid && (playerProcess || mainSurfaces.contains(surface) || localClientSurfaces.contains(surface) || localClientSurfacesActive() || externalRenderSurfaces.containsKey(surface))
 
     private class PendingDecoder(val format: MediaFormat, val display: Surface, val crypto: Any?,
                                  val ticket: FrameDecoderGeneration.Ticket,
@@ -1144,10 +1282,14 @@ internal class FrameInterpolationFeatureInstaller(
     private val headCalls = java.util.concurrent.atomic.AtomicInteger()
     private val latencyCalls = java.util.concurrent.atomic.AtomicInteger()
 
+    private fun triggerActivate(apk: File) {
+        if (!activate(apk)) Unit
+    }
+
     /** 首次见到主显示 Surface 时决定本进程是否启用，并在后台预热引擎。 */
     private fun activate(apk: File): Boolean {
         active?.let { return it }
-        if (!enabled && !verificationAllowed) return false
+        if (!anyVisualEnabled && !verificationAllowed) return false
         if (!activationScheduled.compareAndSet(false, true)) return true
         val post = environment.postToMain
         if (post == null) {
@@ -1170,13 +1312,28 @@ internal class FrameInterpolationFeatureInstaller(
         synchronized(this) {
             if (active != null) return
             val host = ReflectAccess.currentApplication() ?: run { log("activate.wait", "application"); return }
-            ensureDisplayModeListener(host)
             val external = if (verificationAllowed) host.getExternalFilesDir(null) else null
             val verifying = verificationAllowed && external != null && File(external, "$VERIFY_DIR/enable").isFile
-            val decided = enabled || verifying
+            val interpolationActive = enabled || verifying
+            val decided = interpolationActive || srConfig.enabled
+            if (interpolationActive) ensureDisplayModeListener(host)
             nativeOnly = verificationAllowed && external != null && File(external, "$VERIFY_DIR/native-only").isFile
             gpuDiagnostics = verificationAllowed && external != null && File(external, "$VERIFY_DIR/measure-gpu").isFile
             if (decided && !nativeOnly) {
+                if (!interpolationActive) {
+                    // 纯超分模式：无需等待插帧插件或加载 RIFE 权重，直接发布纯 GLSL 路由。
+                    val srOnlyRoutes = FramePlaybackRoutes(
+                        rife = null,
+                        strategy = FramePlaybackRoutes.Strategy.Unavailable,
+                        interpolationEnabled = false,
+                        srConfig = srConfig,
+                        resolveSurfaceTexture = ::backingSurfaceTexture,
+                        displayBoundsProvider = ::physicalDisplayBounds
+                    )
+                    providerRoutes = ProviderRoutes(FrameInterpolationProviderBridge.activeProvider(), srOnlyRoutes)
+                    log("sr.routes.ready", "mode=${srConfig.mode.wireValue} antiFlicker=${srConfig.antiFlicker.wireValue}")
+                    schedulePendingTakeover()
+                } else {
                 val debugModel = external?.let { File(it, "$VERIFY_DIR/${FrameModelSpec.NAME}") }
                 // RIFE 权重随 `.bilp v2` 插件按需物化；仅 debug 验证构建允许通过 Verify 目录覆盖模型文件。
                 val modelSource: () -> File? = {
@@ -1216,10 +1373,17 @@ internal class FrameInterpolationFeatureInstaller(
                         dumpDir = dumpDir, bypassFrameBudget = modePolicy.bypassFrameBudget)
                     holder.onReady = ::schedulePendingTakeover
                     holder.onPreparationChanged = ::schedulePendingTakeover
-                    val routes = FramePlaybackRoutes(holder, routeStrategy)
+                    val routes = FramePlaybackRoutes(
+                        rife = holder,
+                        strategy = routeStrategy,
+                        interpolationEnabled = true,
+                        srConfig = srConfig,
+                        resolveSurfaceTexture = ::backingSurfaceTexture,
+                        displayBoundsProvider = ::physicalDisplayBounds
+                    )
                     providerRoutes = ProviderRoutes(provider, routes, probeVerified = provider == null || capabilities != null)
                     previous?.value?.rife?.retire()
-                    log(logEvent, "force=$forceMode configured=$forcedMode strategy=${routeStrategy.logName}")
+                    log(logEvent, "force=$forceMode configured=$forcedMode strategy=${routeStrategy.logName} sr=${srConfig.enabled}")
                     schedulePendingTakeover()
                 }
 
@@ -1236,8 +1400,9 @@ internal class FrameInterpolationFeatureInstaller(
                 }
                 // Provider publication can race initial probing before the listener is attached.
                 if (routes == null) scheduleProviderRefresh(FrameInterpolationProviderBridge.activeProvider())
+                }
             }
-            log("activate", "enabled=$enabled verifying=$verifying decided=$decided")
+            log("activate", "enabled=$enabled sr=${srConfig.enabled} verifying=$verifying decided=$decided")
             active = decided
         }
     }
@@ -1294,7 +1459,7 @@ internal class FrameInterpolationFeatureInstaller(
             if (!playerProcess && !mainSurfaces.contains(surface) && localClientSurfaces.hasActiveSurface()) {
                 localClientSurfaces.rateReader(surface, allowServiceAlias = true)
             } else {
-                mainSurfaces.rateReader(surface, playerProcess)
+                mainSurfaces.rateReader(surface, playerProcess || externalRenderSurfaces.containsKey(surface))
             }
         override fun allowVsyncDisplayLimit(): Boolean = !playerProcess
         override fun audio(): FrameMediaPolicy.Audio {
@@ -1325,6 +1490,7 @@ internal class FrameInterpolationFeatureInstaller(
      * （同一视频的 configure 重试、降档重建不会连弹）。专用播放进程没有 Activity，用普通文字 Toast。
      */
     private fun showStatus(status: FrameStatus) {
+        if (!interpolationRequested) return
         val stage = when (status) {
             is FrameStatus.Active -> "active"
             is FrameStatus.Inactive -> status.reason.name.lowercase(java.util.Locale.ROOT)
@@ -1456,7 +1622,7 @@ internal class FrameInterpolationFeatureInstaller(
             displayRequests.entries.map { it.key to it.value }
         }
         if (snapshot.isEmpty()) return
-        val target = verificationTarget() ?: maxFps.takeIf { it > 60 }
+        val target = verificationTarget() ?: maxFps.takeIf { enabled && it > 60 }
         for ((activity, existing) in snapshot) {
             if (activity.isDestroyed || activity.isFinishing) continue
             val window = activity.window ?: continue
@@ -1638,7 +1804,9 @@ internal class FrameInterpolationFeatureInstaller(
 
     companion object {
         const val ID = "player_frame_interpolation"
+        const val SR_ID = "player_super_resolution"
         private const val STATUS = "player_frame_interpolation"
+        private const val SR_STATUS = "player_super_resolution"
         private const val ADAPTER = "tv.danmaku.videoplayer.coreV2.adapter.ijk.IjkMediaPlayAdapter"
         private const val MEDIA_PLAY_CONTEXT = "tv.danmaku.videoplayer.coreV2.MediaPlayContextImpl"
         private const val PLAYER = "tv.danmaku.ijk.media.player.IjkMediaPlayer"

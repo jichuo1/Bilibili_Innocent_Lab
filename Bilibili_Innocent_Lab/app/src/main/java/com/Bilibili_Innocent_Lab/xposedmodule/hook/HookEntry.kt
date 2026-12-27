@@ -15,6 +15,11 @@ import io.github.libxposed.api.XposedModule
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.AdaptRetryableInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.AdaptValueSlot
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.CloudKeyFreezeFeatureInstaller
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.hostperf.HostIdleRenderFeatureInstaller
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.hostperf.HostLazyProcessFeatureInstaller
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.hostperf.HostPerfConfig
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.hostperf.HostRuntimeTrimFeatureInstaller
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.hostperf.chronos.HostChronosPerfFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HostWindowBlurFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HostPredictiveBackFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.SystemEnvironmentFeatureInstaller
@@ -781,7 +786,7 @@ class HookEntry : XposedModule() {
             )
 
             fun buildFrameInterpolationInstaller(prefs: HookConfigSource) =
-                // 入口门控关闭时发布版不安装任何插帧 Hook；debug 验证构建另见安装器注释。
+                // 入口门控关闭时发布版不安装插帧路径；本体内置纯 Shader 超分不依赖原生插件门控。
                 FrameInterpolationFeatureInstaller(
                     enabled = prefs.getBoolean(FeaturePreferences.PLAYER_FRAME_INTERPOLATION, false) &&
                         FrameInterpolationEntryGate.entryOpen(),
@@ -795,7 +800,22 @@ class HookEntry : XposedModule() {
                     forcedMode = prefs.getString(
                         FeaturePreferences.PLAYER_FRAME_INTERPOLATION_MODE,
                         com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameInterpolationMode.AUTO_DEFAULT
-                    ).orEmpty()
+                    ).orEmpty(),
+                    srConfig = com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrConfig(
+                        enabled = prefs.getBoolean(FeaturePreferences.PLAYER_SUPER_RESOLUTION, false),
+                        mode = com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrMode.fromWire(
+                            prefs.getString(
+                                FeaturePreferences.PLAYER_SUPER_RESOLUTION_MODE,
+                                com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrMode.DEFAULT_WIRE_VALUE
+                            )
+                        ),
+                        qualityTier = com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrQualityTier.fromWire(
+                            prefs.getString(
+                                FeaturePreferences.PLAYER_SUPER_RESOLUTION_QUALITY,
+                                com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrQualityTier.DEFAULT_WIRE_VALUE
+                            )
+                        )
+                    )
                 )
 
             fun installSubprocessAuthorizedHooks(authorizationContext: Context) {
@@ -1162,6 +1182,7 @@ class HookEntry : XposedModule() {
                 cachedPoints = classicPointsSlot::read
             )
             val systemEnvPointsSlot = AdaptValueSlot(hostAdaptResult?.systemEnvironment)
+            val hostPerfOptSlot = AdaptValueSlot(hostAdaptResult?.hostPerfOpt)
             val pausedPointsSlot = AdaptValueSlot(hostAdaptResult?.pause)
             val blockUpdatePointSlot = AdaptValueSlot(hostAdaptResult?.blockUpdate)
             val playerSpeedMenuSlot = AdaptValueSlot(hostAdaptResult?.playerSpeedMenu)
@@ -1176,6 +1197,20 @@ class HookEntry : XposedModule() {
             val systemEnvInstaller = SystemEnvironmentFeatureInstaller(
                 enabled = hookConfig.getBoolean(FeaturePreferences.BLOCK_SYSTEM_ENV_DETECTION, false),
                 cachedPoints = systemEnvPointsSlot::read
+            )
+            val hostPerfConfig = HostPerfConfig(
+                idleRenderEnabled = prefs.getBoolean(FeaturePreferences.HOST_PERF_IDLE_RENDER, false),
+                chronosEnabled = prefs.getBoolean(FeaturePreferences.HOST_PERF_CHRONOS, false),
+                lazyProcessEnabled = prefs.getBoolean(FeaturePreferences.HOST_PERF_LAZY_PROCESS, false),
+                runtimeTrimEnabled = prefs.getBoolean(FeaturePreferences.HOST_PERF_RUNTIME_TRIM, false)
+            )
+            val hostLazyProcessInstaller = HostLazyProcessFeatureInstaller(
+                enabled = hostPerfConfig.lazyProcessEnabled,
+                hostPerfOptProvider = hostPerfOptSlot::read
+            )
+            val hostRuntimeTrimInstaller = HostRuntimeTrimFeatureInstaller(
+                enabled = hostPerfConfig.runtimeTrimEnabled,
+                hostPerfOptProvider = hostPerfOptSlot::read
             )
             // 商单区间的本地缓存：宿主私有 files/bil_sponsor/，只存有区间的视频（文件名为单向摘要），联网失败时回退。
             // 这里只构造路径对象，磁盘读写都在仓库的抓取线程上；取不到目录就不缓存，行为与没有这层时一致。
@@ -2614,6 +2649,10 @@ class HookEntry : XposedModule() {
                     ).also { cloudKeyFreezeInstaller = it },
                     systemEnvInstaller,
                     HostWindowBlurFeatureInstaller(prefs.getBoolean(FeaturePreferences.HOST_WINDOW_BLUR, false)),
+                    HostIdleRenderFeatureInstaller(enabled = hostPerfConfig.idleRenderEnabled),
+                    HostChronosPerfFeatureInstaller(enabled = hostPerfConfig.chronosEnabled),
+                    hostLazyProcessInstaller,
+                    hostRuntimeTrimInstaller,
                     HostPredictiveBackFeatureInstaller(
                         enabled = prefs.getBoolean(
                             FeaturePreferences.HOST_PREDICTIVE_BACK_ENABLED,
@@ -2687,6 +2726,22 @@ class HookEntry : XposedModule() {
                 systemEnvInstaller.asAdaptRetryable(
                     requiresRetry = { requiresAdaptationRetry },
                     onUpdate = { adapted -> systemEnvPointsSlot.value = adapted?.systemEnvironment }
+                )
+            )
+            featureInstallCoordinator.registerRetryable(
+                hostLazyProcessInstaller.asAdaptRetryable(
+                    requiresRetry = { requiresAdaptationRetry },
+                    onUpdate = { adapted -> adapted?.hostPerfOpt?.let { hostPerfOptSlot.value = it } },
+                    onRetry = { _, coordinator -> retryAdaptation(coordinator) },
+                    onFail = { markAdaptationFinished() }
+                )
+            )
+            featureInstallCoordinator.registerRetryable(
+                hostRuntimeTrimInstaller.asAdaptRetryable(
+                    requiresRetry = { requiresAdaptationRetry },
+                    onUpdate = { adapted -> adapted?.hostPerfOpt?.let { hostPerfOptSlot.value = it } },
+                    onRetry = { _, coordinator -> retryAdaptation(coordinator) },
+                    onFail = { markAdaptationFinished() }
                 )
             )
             featureInstallCoordinator.registerRetryable(
@@ -2940,6 +2995,7 @@ class HookEntry : XposedModule() {
                                     prefs.getInt(FeaturePreferences.PLAYER_LONG_PRESS_SPEED_PERCENT, 0)
                                 )
                             ) != null,
+                        hostPerfOptEnabled = hostPerfConfig.requiresPerfAdapter,
                         plan = adaptPlan
                     ) }
                 }.onFailure { throwable ->

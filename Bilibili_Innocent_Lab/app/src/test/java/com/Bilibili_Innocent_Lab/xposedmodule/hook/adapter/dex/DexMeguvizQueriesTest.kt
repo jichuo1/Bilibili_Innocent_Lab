@@ -8,6 +8,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.CommentComposeMenuAda
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.CommentReplyButtonAdapter
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.GuestPlayerCoreAdapter
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.HomeTabResourceAdapter
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.HostPerfOptimizationAdapter
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.KmpGrpcWireAdapter
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.KotlinDefaultWordsLocator
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.NormalQualityLocator
@@ -56,7 +57,7 @@ class DexMeguvizQueriesTest {
                 }
             }
         }
-        assertEquals("catalog size is pinned so additions update this guard deliberately", 62, DexAssistQuery.entries.size)
+        assertEquals("catalog size is pinned so additions update this guard deliberately", 68, DexAssistQuery.entries.size)
     }
 
     private fun multiRuleAndDescriptorQueries() {
@@ -221,6 +222,44 @@ class DexMeguvizQueriesTest {
         assertTrue(texts[0].contains("addOnChildAttachStateChangeListener"))
         assertTrue(texts[1].contains("Lcom/bilibili/pegasus/PegasusFragment$"))
         assertTrue(texts[1].contains("SuspendLambda"))
+
+        val kdlRuleText = DexMeguvizQueries.rules(DexAssistQuery.HOST_PERF_KDOWNLOADER_PROVIDER).single().toString(Charsets.UTF_8)
+        val kdlWhere = JSONObject(kdlRuleText).getJSONObject("where")
+        assertFalse(kdlWhere.has("owner"))
+        assertEquals("provideIDownloader", kdlWhere.getString("name"))
+        assertTrue(kdlRuleText.contains(HostPerfOptimizationAdapter.KDOWNLOADER_INTERFACE.replace('.', '/')))
+
+        val feeProcText = DexMeguvizQueries.rules(DexAssistQuery.HOST_PERF_FEE_MMA_PROCESSOR).single().toString(Charsets.UTF_8)
+        val feeProcWhere = JSONObject(feeProcText).getJSONObject("where")
+        assertTrue(feeProcText.contains(HostPerfOptimizationAdapter.FEE_MMA_PACKAGE.trimEnd('.').replace('.', '/')))
+        assertEquals("V", feeProcWhere.getString("return_type"))
+        assertEquals(2, feeProcWhere.getInt("param_count"))
+
+        val feeFacadeText = DexMeguvizQueries.rules(DexAssistQuery.HOST_PERF_FEE_MMA_FACADE).single().toString(Charsets.UTF_8)
+        val feeFacadeWhere = JSONObject(feeFacadeText).getJSONObject("where")
+        assertFalse(feeFacadeWhere.has("owner"))
+        assertFalse(feeFacadeWhere.has("modifiers"))
+        assertEquals("Z", feeFacadeWhere.getString("return_type"))
+        assertTrue(feeFacadeText.contains(HostPerfOptimizationAdapter.AD_EXTRA_PARAMS.replace('.', '/')))
+
+        val feeReporterText = DexMeguvizQueries.rules(DexAssistQuery.HOST_PERF_FEE_MMA_BASE_REPORTER).single().toString(Charsets.UTF_8)
+        val feeReporterWhere = JSONObject(feeReporterText).getJSONObject("where")
+        assertFalse(feeReporterWhere.has("owner"))
+        assertEquals("V", feeReporterWhere.getString("return_type"))
+        assertTrue(feeReporterText.contains(HostPerfOptimizationAdapter.AD_ALARM_EVENT.replace('.', '/')))
+
+        val adUiDispText = DexMeguvizQueries.rules(DexAssistQuery.HOST_PERF_AD_UI_EVENT_DISPATCHER).single().toString(Charsets.UTF_8)
+        val adUiDispWhere = JSONObject(adUiDispText).getJSONObject("where")
+        assertFalse(adUiDispWhere.has("owner"))
+        assertEquals("V", adUiDispWhere.getString("return_type"))
+        assertTrue(adUiDispText.contains(HostPerfOptimizationAdapter.AD_REPORT_PRESET.replace('.', '/')))
+        assertTrue(adUiDispText.contains(HostPerfOptimizationAdapter.AD_EXECUTOR.replace('.', '/')))
+
+        val adUiQueueText = DexMeguvizQueries.rules(DexAssistQuery.HOST_PERF_AD_UI_EVENT_QUEUE).single().toString(Charsets.UTF_8)
+        val adUiQueueWhere = JSONObject(adUiQueueText).getJSONObject("where")
+        assertFalse(adUiQueueWhere.has("owner"))
+        assertEquals("V", adUiQueueWhere.getString("return_type"))
+        assertTrue(adUiQueueText.contains(HostPerfOptimizationAdapter.FASTJSON_OBJECT.replace('.', '/')))
     }
 
     private fun decodeQueryIr(jsonText: String): String =
@@ -363,6 +402,20 @@ class DexMeguvizQueriesTest {
         )) {
             assertTrue("$q flat rules should be empty", DexMeguvizQueries.rules(q).isEmpty())
         }
+        val feeProcessorPlan = DexMeguvizQueries.graphPlans(DexAssistQuery.HOST_PERF_FEE_MMA_PROCESSOR).single()
+        assertTrue("HOST_PERF_FEE_MMA_PROCESSOR graph plan must remain fallbackOnly", feeProcessorPlan.fallbackOnly)
+        val feeProcessorGraph = decodeQueryIr(feeProcessorPlan.toQueryIrJson())
+        assertTrue(feeProcessorGraph.contains(HostPerfOptimizationAdapter.FEE_MMA_BASE_RECORD.replace('.', '/')))
+        assertFalse(feeProcessorGraph.contains("fee_mma/m"))
+        val adUiQueuePlan = DexMeguvizQueries.graphPlans(DexAssistQuery.HOST_PERF_AD_UI_EVENT_QUEUE).single()
+        assertTrue("HOST_PERF_AD_UI_EVENT_QUEUE graph plan must remain fallbackOnly", adUiQueuePlan.fallbackOnly)
+        val adUiQueueGraph = decodeQueryIr(adUiQueuePlan.toQueryIrJson())
+        assertTrue(
+            adUiQueueGraph.contains("Ljava/util/concurrent/atomic/AtomicBoolean;") &&
+                adUiQueueGraph.contains(HostPerfOptimizationAdapter.FASTJSON_OBJECT.replace('.', '/')) &&
+                adUiQueueGraph.contains("(Z)V") &&
+                adUiQueueGraph.contains("group_by_owner")
+        )
         val aiDirectorGraph = decodeQueryIr(DexMeguvizQueries.graphPlans(DexAssistQuery.AI_PLAYLIST_DIRECTOR).single().toQueryIrJson())
         assertTrue(aiDirectorGraph.contains("PlaylistDirectorSerialOperationsService") && aiDirectorGraph.contains("switchToNext") && aiDirectorGraph.contains("hasNext"))
 
@@ -401,6 +454,16 @@ class DexMeguvizQueriesTest {
         assertEquals(
             DexMeguvizAssistEngine.ScanStrategy.DIRECT_TIER2_SNAPSHOT,
             DexMeguvizAssistEngine.scanStrategy(setOf(DexAssistQuery.PEGASUS_DIVIDER, nonFallbackQuery))
+        )
+
+        val hostPerfQueries = HostPerfOptimizationAdapter.Family.entries.mapTo(linkedSetOf()) { it.query }
+        assertEquals(6, hostPerfQueries.size)
+        for (query in hostPerfQueries) {
+            assertFalse("$query must not force DIRECT_TIER2_SNAPSHOT", DexMeguvizGraphPlans.requiresArchiveSnapshot(query))
+        }
+        assertEquals(
+            DexMeguvizAssistEngine.ScanStrategy.TIER1_THEN_OPTIONAL_TIER2,
+            DexMeguvizAssistEngine.scanStrategy(hostPerfQueries)
         )
     }
 

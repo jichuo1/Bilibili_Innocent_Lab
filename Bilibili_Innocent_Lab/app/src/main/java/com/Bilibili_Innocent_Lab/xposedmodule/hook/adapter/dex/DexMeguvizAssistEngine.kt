@@ -244,6 +244,7 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
         fun members(owner: String): List<BoundCandidate>
         fun storyResourceMember(owner: String): BoundCandidate?
         fun homeTabFacts(data: NativeEngine.MethodCandidate): Pair<Set<String>, Set<String>>?
+        fun ownerHasAdDomainCall(data: NativeEngine.MethodCandidate): Boolean
         fun bindMethodDescriptor(owner: String, name: String, prototype: String): Method?
         fun bindOwner(descriptor: String): Class<*>?
     }
@@ -255,6 +256,7 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
         val homeTabFacts: Map<Long, Pair<Set<String>, Set<String>>>,
         val storyOwnerMemberResults: Map<String, NativeEngine.QueryResult>,
         val sameDexDeclarations: Map<Triple<String, String, String>, NativeEngine.MethodCandidate?>,
+        val adQueueOwnersWithAdCall: Set<String>,
         val crossDexQueries: Set<DexAssistQuery>,
         val sliceFailures: Map<DexAssistQuery, Reason>
     )
@@ -437,6 +439,8 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
                         val homeTabMap = mutableMapOf<Long, Pair<Set<String>, Set<String>>>()
                         val storyMembersMap = mutableMapOf<String, NativeEngine.QueryResult>()
                         val sameDexDeclsMap = mutableMapOf<Triple<String, String, String>, NativeEngine.MethodCandidate?>()
+                        val adQueueOwnersChecked = linkedSetOf<String>()
+                        val adQueueOwnersWithAdCall = linkedSetOf<String>()
                         val sliceCrossDex = linkedSetOf<DexAssistQuery>()
                         val sliceFailures = linkedMapOf<DexAssistQuery, Reason>()
                         val qrList = ArrayList<NativeEngine.QueryResult>(ruleResults.size)
@@ -491,10 +495,25 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
                                     if (query == DexAssistQuery.STORY_QUALITY_MATCH && isRegularMethod(cand.name) &&
                                         callsMap[cand.methodIndex].orEmpty().any { it.name != "<init>" && StoryQualityLocator.flattenedQualityOwner(it.owner.descriptorToClassName()) }
                                     ) sliceCrossDex += query
+                                    if (query == DexAssistQuery.HOST_PERF_AD_UI_EVENT_QUEUE && isRegularMethod(cand.name) && cand.owner !in adQueueOwnersChecked) {
+                                        adQueueOwnersChecked += cand.owner
+                                        val membersRes = dexSnapshot.queryMethods(DexMeguvizQueries.ownerMembers(cand.owner))
+                                        if (queryResultFailure(membersRes, snapId) == null) {
+                                            for (mIdx in 0 until membersRes.candidateCount()) {
+                                                val rows = runCatching {
+                                                    inspectCallsInSnapshot(membersRes.candidate(mIdx), MAX_INVOKES)
+                                                }.getOrNull().orEmpty()
+                                                if (rows.any { HostPerfOptimizationAdapter.isAdDomainDescriptor(it.owner) }) {
+                                                    adQueueOwnersWithAdCall += cand.owner
+                                                    break
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             } catch (rejected: Rejected) { sliceFailures.putIfAbsent(query, rejected.reason) }
                         }
-                        Tier1Slice(entry.ordinal, qrList, callsMap, homeTabMap, storyMembersMap, sameDexDeclsMap, sliceCrossDex, sliceFailures)
+                        Tier1Slice(entry.ordinal, qrList, callsMap, homeTabMap, storyMembersMap, sameDexDeclsMap, adQueueOwnersWithAdCall, sliceCrossDex, sliceFailures)
                     }
                 )
                 for (sr in result.ordered) {
@@ -547,6 +566,7 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
         }
         override fun storyResourceMember(owner: String) = throw CrossDexRequired()
         override fun homeTabFacts(data: NativeEngine.MethodCandidate) = sliceOf(data).homeTabFacts[data.methodIndex]
+        override fun ownerHasAdDomainCall(data: NativeEngine.MethodCandidate) = data.owner in sliceOf(data).adQueueOwnersWithAdCall
         override fun bindMethodDescriptor(owner: String, name: String, prototype: String) = bindMethodShared(loader, generation, owner, name, prototype)
         override fun bindOwner(descriptor: String) = bindOwnerShared(loader, generation, descriptor)
     }
@@ -609,6 +629,16 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
                 if (!PlayerPopupPromotionAdapter.verifiedAdvertFloat(method)) return
             }
             if (query == DexAssistQuery.STORY_QUALITY_MATCH && !collectStoryMatch(data, method, outcome)) return
+            if (query == DexAssistQuery.HOST_PERF_FEE_MMA_PROCESSOR &&
+                !HostPerfOptimizationAdapter.verify(loader, HostPerfOptimizationAdapter.Family.FEE_MMA_PROCESSOR, method.declaringClass)) return
+            if (query == DexAssistQuery.HOST_PERF_AD_UI_EVENT_QUEUE) {
+                if (!backend.ownerHasAdDomainCall(data)) return
+                if (!HostPerfOptimizationAdapter.verify(loader, HostPerfOptimizationAdapter.Family.AD_UI_EVENT_QUEUE, method.declaringClass)) return
+                val adExec = KavaMemberLookup.classOrNull(loader, HostPerfOptimizationAdapter.AD_EXECUTOR) ?: return
+                outcome.methods += method
+                outcome.relate(method, adExec)
+                return
+            }
             outcome.methods += method
             if (query == DexAssistQuery.PLAYER_SPEED_MENU && PlayerSpeedMenuAdapter.factoryAbi(method)) relateSpeedOptionModels(method, initInvokes(data), outcome)
             if (query == DexAssistQuery.STORY_QUALITY_DEFAULT && StoryQualityLocator.integerAbi(method)) collectStoryDefault(data, outcome)
@@ -628,7 +658,7 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
                 declaresFields(owner, "android.content.Context", SponsorPlayerAccess.CONTAINER_CLASS)
 
         fun isItemDecoration(constructed: Class<*>): Boolean =
-            generateSequence(constructed.superclass) { it.superclass }.any { it.name == "androidx.recyclerview.widget.RecyclerView\$ItemDecoration" }
+            generateSequence<Class<*>>(constructed.superclass) { it.superclass }.any { it.name == "androidx.recyclerview.widget.RecyclerView\$ItemDecoration" }
 
         fun addPegasusDividerMethods(cls: Class<*>, recycler: Class<*>, state: Class<*>, outcome: Outcome) {
             KavaMemberLookup.declaredMethods(cls, makeAccessible = true) {
@@ -870,6 +900,19 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
         override fun homeTabFacts(data: NativeEngine.MethodCandidate) =
             inspectFacts(data.sourceIndex, data.methodIndex, homeTabFactCategories)?.let(::extractHomeTabFactSets)
 
+        override fun ownerHasAdDomainCall(data: NativeEngine.MethodCandidate): Boolean =
+            ownerHasAdDomainCallByDescriptor(data.owner)
+
+        private fun ownerHasAdDomainCallByDescriptor(ownerDescriptor: String): Boolean {
+            val membersRes = snapshot.queryMethods(DexMeguvizQueries.ownerMembers(ownerDescriptor))
+            if (queryResultFailure(membersRes, snapshotId) != null) return false
+            for (mIdx in 0 until membersRes.candidateCount()) {
+                val rows = runCatching { filterMethodCalls(queryCallsSnapshot(membersRes.candidate(mIdx), MAX_INVOKES)) }.getOrNull().orEmpty()
+                if (rows.any { HostPerfOptimizationAdapter.isAdDomainDescriptor(it.owner) }) return true
+            }
+            return false
+        }
+
         override fun bindMethodDescriptor(owner: String, name: String, prototype: String) = bindMethodShared(loader, generation, owner, name, prototype)
         override fun bindOwner(descriptor: String) = bindOwnerShared(loader, generation, descriptor)
 
@@ -1001,6 +1044,15 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
                 }
                 DexMeguvizGraphPlans.TAG_BRAND_SPLASH_KNTR_EXIT_CURRENT, DexMeguvizGraphPlans.TAG_AI_PLAYLIST_DIRECTOR,
                 DexMeguvizGraphPlans.TAG_THESEUS2_LONG_PRESS_PORT -> forEachGraphOwner(result, outcome) { outcome.classes += it }
+                DexMeguvizGraphPlans.TAG_HOST_PERF_AD_UI_EVENT_QUEUE -> forEachGraphOwner(result, outcome) { cls ->
+                    if (!ownerHasAdDomainCallByDescriptor(dexType(cls.name))) return@forEachGraphOwner
+                    if (!HostPerfOptimizationAdapter.verify(loader, HostPerfOptimizationAdapter.Family.AD_UI_EVENT_QUEUE, cls)) return@forEachGraphOwner
+                    val enqueue = HostPerfOptimizationAdapter.findAdUiQueueEnqueueMethod(loader, cls) ?: return@forEachGraphOwner
+                    val adExec = KavaMemberLookup.classOrNull(loader, HostPerfOptimizationAdapter.AD_EXECUTOR) ?: return@forEachGraphOwner
+                    outcome.classes += cls
+                    outcome.methods += enqueue
+                    outcome.relate(enqueue, adExec)
+                }
                 DexMeguvizGraphPlans.TAG_BRAND_SPLASH_KNTR_DRAW_FALLBACK -> forEachGraphOwner(result, outcome) { cls ->
                     if (BrandSplashKntrAdapter.verified(loader, cls)) KavaMemberLookup.declaredMethods(cls, makeAccessible = true) {
                         !Modifier.isStatic(it.modifiers) && !Modifier.isAbstract(it.modifiers) && it.name == "invoke" && it.parameterCount == 3

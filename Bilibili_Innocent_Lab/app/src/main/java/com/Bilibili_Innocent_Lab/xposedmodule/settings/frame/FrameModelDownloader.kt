@@ -21,7 +21,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * 模块设置中的「下载插帧模型」：仅在用户主动点击后执行，从固定提交的官方仓库下载 RIFE v4.6 两个文件，
+ * 模块设置中的「下载插帧模型」：仅在用户主动点击后执行，从固定提交的官方仓库下载 RIFE v4.22 Lite 两个文件，
  * 逐文件校验大小与 SHA-256，全部通过后写入 LSPosed 远程文件供宿主进程读取。模块本身不分发权重。
  * 必须在后台线程调用；进度通过回调报告，失败不会留下半个模型。
  */
@@ -36,6 +36,10 @@ internal object FrameModelDownloader {
     enum class State { MISSING, READY, INVALID, FRAMEWORK_UNAVAILABLE, FRAMEWORK_UNSUPPORTED, FRAMEWORK_PENDING, REMOTE_FAILED, LOCAL_FAILED }
     private val files = FrameModelFiles()
     private val executor = com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostReceiptWire.executor("bil-frame-model")
+    @Volatile
+    private var lastFailureDetail: String? = null
+
+    fun lastFailureDetail(): String? = lastFailureDetail
 
     fun execute(work: () -> Unit): Boolean = runCatching { executor.execute(work) }.isSuccess
 
@@ -103,7 +107,9 @@ internal object FrameModelDownloader {
         }
     }
 
-    private fun cacheDirectory(context: Context) = File(context.filesDir, "frame-model-download/${FrameModelSpec.NAME}")
+    private fun downloadRoot(context: Context) = File(context.filesDir, "frame-model-download")
+
+    private fun cacheDirectory(context: Context) = File(downloadRoot(context), FrameModelSpec.NAME)
 
     private fun publish(context: Context, downloaded: Map<FrameModelSpec.Part, File>): FrameworkServiceCall<Boolean> =
         withFiles(context) { service ->
@@ -120,19 +126,44 @@ internal object FrameModelDownloader {
 
     fun download(context: Context, progress: (Progress) -> Unit): Boolean {
         val folder = cacheDirectory(context)
-        try {
-            val downloaded = files.prepare(folder) { part, target -> fetch(part, target, progress) }
-                ?: run { progress(Progress.Failed("download")); return false }
-            progress(Progress.Publishing)
-            val published = publish(context, downloaded)
-            return when (published) {
-                is FrameworkServiceCall.Success -> if (published.value) { progress(Progress.Done); true }
-                    else { progress(Progress.Failed("verify", State.INVALID)); false }
-                is FrameworkServiceCall.Failure -> { progress(Progress.Failed("publication", failureState(published.reason))); false }
-            }
-        } catch (_: Exception) {
-            progress(Progress.Failed("local_storage", State.LOCAL_FAILED))
+        val downloaded = try {
+            files.prepare(folder) { part, target -> fetch(part, target, progress) }
+        } catch (failure: Exception) {
+            lastFailureDetail = "prepare:${failure.javaClass.simpleName}"
+            runCatching { progress(Progress.Failed("local_storage", State.LOCAL_FAILED)) }.getOrNull()
             return false
+        }
+        if (downloaded == null) {
+            lastFailureDetail = "download_failed"
+            runCatching { progress(Progress.Failed("download")) }.getOrNull()
+            return false
+        }
+        runCatching { progress(Progress.Publishing) }.getOrNull()
+        val published = try {
+            publish(context, downloaded)
+        } catch (failure: Exception) {
+            lastFailureDetail = "publish:${failure.javaClass.simpleName}"
+            runCatching { progress(Progress.Failed("publication", State.REMOTE_FAILED)) }.getOrNull()
+            return false
+        }
+        return when (published) {
+            is FrameworkServiceCall.Success -> if (published.value) {
+                lastFailureDetail = null
+                // RemoteFileService exposes no delete API; clean only allowlisted legacy local caches after success.
+                runCatching { files.cleanupLegacyCache(downloadRoot(context)) }.getOrNull()
+                runCatching { progress(Progress.Done) }.getOrNull()
+                true
+            } else {
+                lastFailureDetail = "verify_mismatch"
+                runCatching { progress(Progress.Failed("verify", State.INVALID)) }.getOrNull()
+                false
+            }
+            is FrameworkServiceCall.Failure -> {
+                val state = failureState(published.reason)
+                lastFailureDetail = "publication:${published.reason.name}"
+                runCatching { progress(Progress.Failed("publication", state)) }.getOrNull()
+                false
+            }
         }
     }
 
@@ -145,16 +176,23 @@ internal object FrameModelDownloader {
             connection.setRequestProperty("User-Agent", "BilibiliInnocentLab")
             if (connection.responseCode != HttpURLConnection.HTTP_OK) return false
             var total = 0L
+            var lastReportedPercent = -1
+            val expectedTotal = part.size.toLong()
             connection.inputStream.buffered().use { input ->
                 target.outputStream().buffered().use { output ->
                     FrameModelSpec.matches(part, input) { bytes, count ->
                         output.write(bytes, 0, count)
                         total += count
-                        progress(Progress.Downloading(part.fileName, total, part.size.toLong()))
+                        val percent = if (expectedTotal > 0L) ((total * 100L) / expectedTotal).toInt().coerceIn(0, 100) else 100
+                        if (percent != lastReportedPercent || total == expectedTotal) {
+                            lastReportedPercent = percent
+                            runCatching { progress(Progress.Downloading(part.fileName, total, expectedTotal)) }.getOrNull()
+                        }
                     }
                 }
             }.also { if (!it) target.delete() }
         } catch (failure: Exception) {
+            lastFailureDetail = "fetch:${failure.javaClass.simpleName}"
             target.delete()
             false
         } finally {

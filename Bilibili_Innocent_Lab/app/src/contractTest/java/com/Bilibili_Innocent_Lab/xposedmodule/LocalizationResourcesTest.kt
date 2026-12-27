@@ -28,11 +28,23 @@ class LocalizationResourcesTest {
             )
             enStrings.keys.forEach { key ->
                 assertEquals(
+                    "$locale invalid percent escape for '$key'",
+                    emptyList<String>(),
+                    invalidPercentTokens(translated.getValue(key))
+                )
+                assertEquals(
                     "$locale placeholder mismatch for '$key'",
                     placeholders(enStrings.getValue(key)),
                     placeholders(translated.getValue(key))
                 )
             }
+        }
+        enStrings.keys.forEach { key ->
+            assertEquals(
+                "en invalid percent escape for '$key'",
+                emptyList<String>(),
+                invalidPercentTokens(enStrings.getValue(key))
+            )
         }
 
         val unexpectedHan = enStrings.filterValues { HAN_REGEX.containsMatchIn(it) }.keys
@@ -114,8 +126,27 @@ class LocalizationResourcesTest {
         assertTrue(enStrings.getValue("telemetry_enabled_summary").contains("(Per 24h)"))
     }
 
+    @Test
+    fun `escaped percent matching preserves literal pairs and rejects stray or mismatched tokens`() {
+        assertEquals(listOf("%%", "%1\$d"), placeholders("Downloading %1\$d%%"))
+        assertEquals(listOf("%%"), placeholders("50%% discount"))
+        assertEquals(listOf("%%", "%1\$s", "%2\$d"), placeholders("%1\$s%%%2\$d"))
+        assertTrue(placeholders("100%%") != placeholders("100"))
+        // In Java Formatter, "% d" is syntactically valid (space flag + integer conversion).
+        assertEquals(listOf("% d"), placeholders("100% done"))
+        assertEquals(listOf("%"), invalidPercentTokens("100% !"))
+        assertEquals(listOf("%"), invalidPercentTokens("100% 完成"))
+        assertEquals(emptyList<String>(), invalidPercentTokens("100%% done %1\$s"))
+        assertEquals(listOf("%"), invalidPercentTokens("100%%%"))
+    }
+
     private fun placeholders(value: String): List<String> =
-        FORMAT_PLACEHOLDER.findAll(value).map { it.value }.sorted().toList()
+        FORMAT_TOKEN.findAll(value).map { it.value }.sorted().toList()
+
+    private fun invalidPercentTokens(value: String): List<String> {
+        val remainder = FORMAT_TOKEN.replace(value, "")
+        return if ('%' in remainder) listOf("%") else emptyList()
+    }
 
     private fun keyDifferenceMessage(
         locale: String,
@@ -128,7 +159,7 @@ class LocalizationResourcesTest {
         const val ACCESS_EXTERNAL_DTD = "http://javax.xml.XMLConstants/property/accessExternalDTD"
         const val ACCESS_EXTERNAL_SCHEMA =
             "http://javax.xml.XMLConstants/property/accessExternalSchema"
-        val FORMAT_PLACEHOLDER = Regex("%(?:\\d+\\$)?[#+ 0,(<\\-]*\\d*(?:\\.\\d+)?[a-zA-Z]")
+        val FORMAT_TOKEN = Regex("%%|%(?:\\d+\\$)?[#+ 0,(<\\-]*\\d*(?:\\.\\d+)?[a-zA-Z]")
         val HAN_REGEX = Regex("\\p{IsHan}")
         const val USER_TERMS_BODY = "user_terms_body"
         const val PROJECT_URL = "https://github.com/jichuo1/Bilibili_Innocent_Lab"

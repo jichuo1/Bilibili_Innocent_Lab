@@ -10,6 +10,8 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerBufferConfig
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerQualityConfig
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerSpeedConfig
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameInterpolationMode
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrMode
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrQualityTier
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.SettingSpec
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.SettingsCatalog
 
@@ -367,6 +369,28 @@ internal object PlayerCatalogSpecs {
             default = FrameInterpolationMode.AUTO_DEFAULT,
             allowed = FrameInterpolationMode.ALLOWED_STORAGE_VALUES,
             introducedCatalogVersion = 84
+        ),
+        boolSpec(
+            SettingsCatalog.ID_PLAYER_SUPER_RESOLUTION,
+            FeaturePreferences.PLAYER_SUPER_RESOLUTION,
+            R.string.player_super_resolution,
+            introducedCatalogVersion = 101
+        ),
+        textSpec(
+            SettingsCatalog.ID_PLAYER_SUPER_RESOLUTION_QUALITY,
+            FeaturePreferences.PLAYER_SUPER_RESOLUTION_QUALITY,
+            R.string.player_super_resolution_quality,
+            default = VisualSrQualityTier.DEFAULT_WIRE_VALUE,
+            allowed = VisualSrQualityTier.ALLOWED_STORAGE_VALUES,
+            introducedCatalogVersion = 101
+        ),
+        textSpec(
+            SettingsCatalog.ID_PLAYER_SUPER_RESOLUTION_MODE,
+            FeaturePreferences.PLAYER_SUPER_RESOLUTION_MODE,
+            R.string.player_super_resolution_mode,
+            default = VisualSrMode.DEFAULT_WIRE_VALUE,
+            allowed = VisualSrMode.ALLOWED_STORAGE_VALUES,
+            introducedCatalogVersion = 101
         ),
         boolSpec(
             "player.long_press.disabled",

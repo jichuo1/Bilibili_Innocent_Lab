@@ -150,6 +150,10 @@ internal fun MainActivity.bindSettingsStateMirrors() {
     mirror(FeaturePreferences.COMMENT_AUTO_EXPAND, "write comment auto expand prefs failed", { commentAutoExpand }, { commentAutoExpand = it })
     mirror(FeaturePreferences.HOST_WINDOW_BLUR, "write host window blur prefs failed", { hostWindowBlur }, { hostWindowBlur = it })
     mirror(FeaturePreferences.HOST_UI_POWER_SAVING, "write host ui power saving prefs failed", { hostUiPowerSaving }, { hostUiPowerSaving = it })
+    mirror(FeaturePreferences.HOST_PERF_IDLE_RENDER, "write host perf idle render prefs failed", { hostPerfIdleRender }, { hostPerfIdleRender = it })
+    mirror(FeaturePreferences.HOST_PERF_CHRONOS, "write host perf chronos prefs failed", { hostPerfChronos }, { hostPerfChronos = it })
+    mirror(FeaturePreferences.HOST_PERF_LAZY_PROCESS, "write host perf lazy process prefs failed", { hostPerfLazyProcess }, { hostPerfLazyProcess = it })
+    mirror(FeaturePreferences.HOST_PERF_RUNTIME_TRIM, "write host perf runtime trim prefs failed", { hostPerfRuntimeTrim }, { hostPerfRuntimeTrim = it })
 }
 
 internal fun MainActivity.executeModeledToggle(storageKey: String, requested: Boolean): Boolean {
@@ -302,6 +306,9 @@ internal fun MainActivity.executeModeledToggle(storageKey: String, requested: Bo
         FeaturePreferences.PLAYER_FRAME_INTERPOLATION -> {
             settingsState.persistBoolean(storageKey, !requested, requested, "write frame interpolation prefs failed").confirmed
         }
+        FeaturePreferences.PLAYER_SUPER_RESOLUTION -> {
+            settingsState.persistBoolean(storageKey, !requested, requested, "write super resolution prefs failed").confirmed
+        }
         FeaturePreferences.PLAYER_FRAME_INTERPOLATION_STATUS_TOAST -> {
             settingsState.persistBoolean(storageKey, !requested, requested, "write frame status toast prefs failed").confirmed
         }
@@ -324,7 +331,11 @@ internal fun MainActivity.executeModeledToggle(storageKey: String, requested: Bo
         FeaturePreferences.AI_INSIGHT_AUTO_CHAPTERS,
         FeaturePreferences.BLOCK_SYSTEM_ENV_DETECTION,
         FeaturePreferences.HOST_PREDICTIVE_BACK_ENABLED,
-        FeaturePreferences.HOST_UI_POWER_SAVING -> {
+        FeaturePreferences.HOST_UI_POWER_SAVING,
+        FeaturePreferences.HOST_PERF_IDLE_RENDER,
+        FeaturePreferences.HOST_PERF_CHRONOS,
+        FeaturePreferences.HOST_PERF_LAZY_PROCESS,
+        FeaturePreferences.HOST_PERF_RUNTIME_TRIM -> {
             val store = checkNotNull(settingStore)
             val descriptor = store.descriptors.single { it.storageKey == storageKey }
             val savedChecked = store.state(descriptor.id).checked
@@ -485,9 +496,14 @@ internal val modeledToggleKeys = setOf(
     FeaturePreferences.PLAYER_FRAME_INTERPOLATION,
     FeaturePreferences.PLAYER_FRAME_INTERPOLATION_STATUS_TOAST,
     FeaturePreferences.PLAYER_FRAME_INTERPOLATION_FORCE_MODE,
+    FeaturePreferences.PLAYER_SUPER_RESOLUTION,
     FeaturePreferences.PLAYER_SUBTITLE_STYLE,
     FeaturePreferences.PLAYER_AI_SUBTITLE,
-    FeaturePreferences.HOST_UI_POWER_SAVING
+    FeaturePreferences.HOST_UI_POWER_SAVING,
+    FeaturePreferences.HOST_PERF_IDLE_RENDER,
+    FeaturePreferences.HOST_PERF_CHRONOS,
+    FeaturePreferences.HOST_PERF_LAZY_PROCESS,
+    FeaturePreferences.HOST_PERF_RUNTIME_TRIM
 )
 
 internal fun MainActivity.synchronizeSettingField(key: String, confirmed: Boolean) {

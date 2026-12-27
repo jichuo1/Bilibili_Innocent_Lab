@@ -54,8 +54,9 @@ It keeps the official layout and navigation habits intact while clearing out ads
 | 🧹 **Cleanup** | Ads, promotions and unwanted cards across Home, Dynamics, Search, Player and detail pages; splash ads; 12 category filters in the portrait feed |
 | 🔎 **Filtering** | Keywords, uploaders, tags, duration, view count and publish time; offline AI comment scoring; optional BYO-API semantic filters |
 | 📋 **Free copy** | Long-press comments, descriptions or titles for a selection bubble with system text handles |
-| ▶️ **Player** | Preferred quality/codec, custom speed menu, buffering strategy, frame interpolation (QCOM / RIFE selectable), audio rescue, subtitle styling and SponsorBlock skipping |
+| ▶️ **Player** | Preferred quality/codec, custom speed menu, buffering strategy, video super-resolution & enhancement, frame interpolation (QCOM / RIFE selectable), audio rescue, subtitle styling and SponsorBlock skipping |
 | 🎨 **Appearance** | Floating glass top/bottom bars, custom page backgrounds, rounded card styles and dark-aware splash screen |
+| ⚡ **Performance** | 4 opt-in host performance switches (off by default): offscreen animation pause, Chronos throttling, preload filtering, and log/cache trimming |
 | 🔒 **Privacy** | Browse without login, incognito sessions, share-link tracking cleanup and plain link cards |
 | 🧰 **Tools** | Reply context map, AI video insight and task assistant, local backup/restore, Diagnostics Center and remote-flag overrides |
 | 📦 **Root-free** | Works via NPatch and JingMatrix LSPatch local (Manager) patching |
@@ -284,17 +285,36 @@ Rules apply to both the All and Videos tabs at once.
 | Unlock background / PiP / cast | Independently enables background playback, mini-player and casting |
 | Video buffering strategy `Experimental` | Choose minimal buffer, custom `1–600s` forward buffer or full single-file MP4/FLV prefetch with memory/disk caps and Wi-Fi-only switch |
 
+#### Video enhancement (super-resolution)
+
+A built-in GLES 3.0 super-resolution and 1080p enhancement pipeline (no plugin required) under **Advanced settings → Player** with one toggle and two pickers. Restart Bilibili to apply:
+
+- **Enhancement strategy**: **Real-time auto** (default) periodically samples frames on a background thread to switch between the `2D anime` and `live-action / general` paths (falls back to live-action if weights fail to load). Manual locking disables the classifier and is recommended only for troubleshooting or comparison.
+- **Quality preference** (applies only to `<=900p` 2D anime upscaling): **Balanced** (`CuNNy-fast-DS`, default) or **High quality** (`ArtCNN-C4F16-DS`, finer lines with higher GPU load on mid-range or older devices). 1080p anime uses `Anime4K Restore-S` + `Clamp_Highlights`; live/general streams use soft-tuned `MWSR`.
+- **Limits & coexistence**: `1440p`/`4K`, unscaled small windows, HDR, and protected streams play natively. It works alongside frame interpolation, though combining both increases GPU load, heat, and battery drain.
+
 #### Video frame interpolation `Experimental`
 
 Install and enable the official QCOM & RIFE plugin in **Plugin management** to interpolate ordinary videos up to 4K (e.g., 30 fps → 60 fps). Enable interpolation status prompts to see which backend is active.
 
-- **Automatic mode (default)**: Devices with QCOM hardware motion estimation try model-free QCOM interpolation first. Other eligible Vulkan paths use RIFE v4.6 and adjust processing resolution to the frame budget.
+- **Automatic mode (default)**: Devices with QCOM hardware motion estimation try model-free QCOM interpolation first. Other eligible Vulkan paths use RIFE v4.22 Lite and adjust processing resolution to the frame budget.
 - **Force interpolation mode**: Enable **"Force interpolation mode"** to unlock the **"Interpolation mode"** picker:
   - The module probes your device's GPU architecture and acceleration features (e.g., Adreno / Mali·Immortalis / Xclipse·RDNA / PowerVR, FP16, Subgroup, AHB zero-copy);
   - **On QCOM-capable devices**, both `QCOM` and `RIFE` appear as selectable backends;
-  - **Without QCOM hardware support**, the picker shows only `RIFE`. The official plugin includes the v4.6 model.
+  - **Without QCOM hardware support**, the picker shows only `RIFE`. The official plugin includes the v4.22 Lite model.
   - Locking a mode keeps it selected without dropping back across backends or frame-time thresholds.
-- **Limits & controls**: RIFE reads the decoder output to identify 8-bit SDR video in BT.601 or BT.709. HDR and protected streams use native playback. You can set an FPS ceiling or disable thermal throttling after confirmation. Higher resolutions increase latency and power draw.
+- **Limits & controls**: RIFE reads the decoder output to identify 8-bit SDR video in BT.601 or BT.709. HDR and protected streams use native playback. You can set an FPS ceiling or disable thermal throttling after confirmation. Higher resolutions increase latency and power draw; combining interpolation with video super-resolution further increases GPU load and battery use.
+
+#### Host performance optimizations (off by default)
+
+Under **Advanced settings → System**, four independent opt-in switches ship off by default and take effect after restarting Bilibili:
+
+| Switch | Description |
+| --- | --- |
+| Pause offscreen idle animations | Pauses offscreen looping drawables/animations and throttles offscreen marquee redraws while preserving one-shot completion |
+| Optimize Chronos danmaku engine | Throttles Chronos during paused or danmaku-off sessions and caches simple Canvas text layouts (falls back natively when subtitle/custom configs are present) |
+| Reduce unnecessary background preloads | Filters known web mini-app prewarm calls, delays KDownloader init when disabled, and skips self-sent widget broadcasts when no widgets exist (fails open when stale) |
+| Trim host runtime logging & cache churn | Caps AVIF `dav1d` threads, debounces Fresco evictions, skips redundant inline log strings, raises host log priority to WARN, and trims non-essential telemetry/ad-tracking calls |
 
 #### Subtitles, Audio rescue & SponsorBlock
 

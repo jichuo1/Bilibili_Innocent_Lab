@@ -908,25 +908,25 @@ private class FrameModelCacheCases {
     fun `pinned parts come from the fixed commit under distinct remote names`() {
         FrameModelSpec.PARTS.forEach { part ->
             assertTrue(part.sourceUrl.startsWith("https://raw.githubusercontent.com/nihui/rife-ncnn-vulkan/${FrameModelSpec.SOURCE_COMMIT}/"))
-            assertTrue(part.sourceUrl.endsWith("/models/rife-v4.6/${part.fileName}"))
+            assertTrue(part.sourceUrl.endsWith("/models/rife-v4.22-lite/${part.fileName}"))
             assertEquals(64, part.sha256.length)
         }
-        assertEquals(listOf("frame_model_rife_v4_6_flownet.param", "frame_model_rife_v4_6_flownet.bin"),
+        assertEquals(listOf("frame_model_rife_v4_22_lite_flownet.param", "frame_model_rife_v4_22_lite_flownet.bin"),
             FrameModelSpec.PARTS.map { it.remoteName })
     }
 
     fun `missing remote file reports missing without creating model files`() {
         val result = FrameModelCache.materialize(root) { null }
         assertEquals(FrameModelCache.Result.Missing(FrameModelSpec.PARAM.fileName), result)
-        assertEquals(emptyList<String>(), File(root, "innocent-frame-model/rife-v4.6").list()!!.toList())
+        assertEquals(emptyList<String>(), File(root, "innocent-frame-model/rife-v4.22-lite").list()!!.toList())
     }
 
     fun `corrupt remote file is rejected and leaves no partial copy`() {
         val opened = mutableListOf<String>()
-        val result = FrameModelCache.materialize(root) { name -> opened += name; ByteArrayInputStream(ByteArray(16_532)) }
+        val result = FrameModelCache.materialize(root) { name -> opened += name; ByteArrayInputStream(ByteArray(FrameModelSpec.PARAM.size)) }
         assertEquals(FrameModelCache.Result.Invalid(FrameModelSpec.PARAM.fileName), result)
         assertEquals(listOf(FrameModelSpec.PARAM.remoteName), opened)
-        assertEquals(emptyList<String>(), File(root, "innocent-frame-model/rife-v4.6").list()!!.toList())
+        assertEquals(emptyList<String>(), File(root, "innocent-frame-model/rife-v4.22-lite").list()!!.toList())
     }
 
     fun `throwing opener counts as missing`() {

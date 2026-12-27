@@ -19,13 +19,13 @@ import android.os.Debug
 import android.os.PowerManager
 
 /**
- * 真实 RIFE v4.6 推理时延基准，用于 INFERENCE_WITHIN_BUDGET 条件。模型不随包、不入库：
- * 只有经 run-as 手动放入目标包私有 files/rife-v4.6/ 时运行，否则跳过。
+ * 真实 RIFE v4.22 Lite 推理时延基准，用于 INFERENCE_WITHIN_BUDGET 条件。模型不随包、不入库：
+ * 只有经 run-as 手动放入目标包私有 files/rife-v4.22-lite/ 时运行，否则跳过。
  */
 @RunWith(AndroidJUnit4::class)
 class FrameInterpolationModelBenchmarkTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
-    private val modelDir: File? get() = context.filesDir.resolve("rife-v4.6")
+    private val modelDir: File? get() = context.filesDir.resolve(FrameModelSpec.NAME)
 
     private fun ensurePluginReady(model: File? = modelDir) {
         assumeTrue("model not pushed", model != null && File(model, "flownet.bin").isFile)

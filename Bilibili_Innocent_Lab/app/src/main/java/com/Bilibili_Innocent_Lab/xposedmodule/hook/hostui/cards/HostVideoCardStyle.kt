@@ -6,6 +6,7 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.cards
 import android.graphics.Outline
 import android.graphics.Rect
 import android.graphics.drawable.Drawable
+import android.os.SystemClock
 import android.util.SparseIntArray
 import android.util.TypedValue
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.appearance.HostCardMaterial
@@ -154,6 +155,10 @@ internal class HostVideoCardStyle(
         private var observer: WeakReference<ViewTreeObserver>? = null
         private var surfaces: HostVideoCardSurface.Scope? = null
         private val visibleBounds = Rect()
+        private var cachedColorNight: Boolean? = null
+        private var cachedColorThemeKey: Int = 0
+        private var cachedColor: Int = 0
+        private var colorReadAt: Long = 0L
 
         fun surfaceScope(night: Boolean, context: android.content.Context): HostVideoCardSurface.Scope? {
             val list = parent.get() ?: return null
@@ -179,6 +184,9 @@ internal class HostVideoCardStyle(
         override fun onViewAttachedToWindow(view: View) = HostThreadGuard.run("host.card.list.attach") { start() }
         override fun onViewDetachedFromWindow(view: View) = HostThreadGuard.run("host.card.list.detach") {
             stop()
+            cachedColorNight = null
+            cachedColorThemeKey = 0
+            colorReadAt = 0L
             surfaces?.close()
             surfaces = null
             view.removeOnAttachStateChangeListener(this)
@@ -194,7 +202,21 @@ internal class HostVideoCardStyle(
             background?.apply(list, night)
             if (!decorateCards) return@call true
             surfaces?.refresh(night)
-            val color = HostVideoCardSurface.color(night, list.context)
+            val now = safeUptimeMs()
+            val config = list.context.resources?.configuration
+            val themeKey = (config?.uiMode ?: 0) * 31 + System.identityHashCode(list.context.theme)
+            val color = if (now > 0L && cachedColorNight == night && cachedColorThemeKey == themeKey &&
+                colorReadAt > 0L && now >= colorReadAt && now - colorReadAt < COLOR_CACHE_TTL_MS
+            ) {
+                cachedColor
+            } else {
+                HostVideoCardSurface.color(night, list.context).also {
+                    cachedColorNight = night
+                    cachedColorThemeKey = themeKey
+                    cachedColor = it
+                    colorReadAt = now
+                }
+            }
             // 宿主换肤可能同时替换列表背景和卡片背景，当前帧绘制前一并恢复。
             for (i in 0 until list.childCount) {
                 val root = list.getChildAt(i) as? ViewGroup ?: continue
@@ -574,6 +596,19 @@ internal class HostVideoCardStyle(
         private const val PLAYER = 4
         private const val MAX_RESOURCE_KINDS = 256
         private const val MAX_RECYCLER_TYPES = 128
+        private const val COLOR_CACHE_TTL_MS = 250L
+        @Volatile
+        private var clockAvailable = true
+
+        private fun safeUptimeMs(): Long {
+            if (!clockAvailable) return 0L
+            return try {
+                SystemClock.uptimeMillis()
+            } catch (_: Throwable) {
+                clockAvailable = false
+                0L
+            }
+        }
 
         private val instancesLock = Any()
         private val instances = WeakHashMap<HostVideoCardStyle, Unit>()

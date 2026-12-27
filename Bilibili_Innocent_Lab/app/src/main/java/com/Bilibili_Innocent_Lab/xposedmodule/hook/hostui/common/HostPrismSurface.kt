@@ -167,18 +167,22 @@ internal class HostPrismSurface(
         val bottom = top + height
         if (layer.left != left || layer.top != top || layer.right != right || layer.bottom != bottom)
             layer.layout(left, top, right, bottom)
-        layer.pivotX = host.pivotX - x
-        layer.pivotY = host.pivotY - y
-        layer.translationX = host.translationX
-        layer.translationY = host.translationY
-        layer.translationZ = host.z
-        layer.scaleX = host.scaleX
-        layer.scaleY = host.scaleY
-        layer.rotation = host.rotation
-        layer.rotationX = host.rotationX
-        layer.rotationY = host.rotationY
-        layer.alpha = host.alpha
-        layer.visibility = if (host.isShown && host.width > 0 && host.height > 0) View.VISIBLE else View.INVISIBLE
+        val pivotX = host.pivotX - x
+        val pivotY = host.pivotY - y
+        if (layer.pivotX != pivotX) layer.pivotX = pivotX
+        if (layer.pivotY != pivotY) layer.pivotY = pivotY
+        if (layer.translationX != host.translationX) layer.translationX = host.translationX
+        if (layer.translationY != host.translationY) layer.translationY = host.translationY
+        val z = host.z
+        if (layer.translationZ != z) layer.translationZ = z
+        if (layer.scaleX != host.scaleX) layer.scaleX = host.scaleX
+        if (layer.scaleY != host.scaleY) layer.scaleY = host.scaleY
+        if (layer.rotation != host.rotation) layer.rotation = host.rotation
+        if (layer.rotationX != host.rotationX) layer.rotationX = host.rotationX
+        if (layer.rotationY != host.rotationY) layer.rotationY = host.rotationY
+        if (layer.alpha != host.alpha) layer.alpha = host.alpha
+        val visibility = if (host.isShown && host.width > 0 && host.height > 0) View.VISIBLE else View.INVISIBLE
+        if (layer.visibility != visibility) layer.visibility = visibility
     }
 
     fun updatePalette(palette: LumenPalette) = glass.updatePalette(palette)

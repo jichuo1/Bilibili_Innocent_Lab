@@ -131,7 +131,9 @@ internal object VersionAdapterContract {
         "splash" to 1,
         "kmp_wire" to 0,
         // 9.23–9.25 补齐微信分享双路径验真表，并修正 1/2 部分缓存刷新与完整度判定。
-        "privacy_compat" to 2
+        "privacy_compat" to 2,
+        // 宿主性能优化（子进程懒启动与运行时精简）全版本结构化适配（8.84–9.25，含 R8 根包扁平化）；新建域按基准 0 起算避免旧缓存无故重扫。
+        "host_perf" to 0
     )
 
     /** 用于 DEX 崩溃保护标记的域版本摘要；全 0 时为 `"0"`，任一域递增立即轮转标记键。 */

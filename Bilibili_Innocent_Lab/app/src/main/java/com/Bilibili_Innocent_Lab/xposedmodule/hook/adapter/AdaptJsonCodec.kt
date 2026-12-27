@@ -82,7 +82,7 @@ internal object AdaptJsonCodec {
         decodeStrictObj(key, { raw -> HookPoint.fromJson(raw).takeIf(valid) }, assign)
 }
 
-/** [AdaptResult] 的内部可变装配草稿：收束全量 68 字段的唯一构造点。 */
+/** [AdaptResult] 的内部可变装配草稿：收束全量 69 字段的唯一构造点。 */
 internal class AdaptResultDraft(
     var biliVersionCode: Int = 0, var ts: Long = 0L,
     var commentLow: HookPoint? = null, var commentHigh: HookPoint? = null,
@@ -118,6 +118,7 @@ internal class AdaptResultDraft(
     var detailRelateGameComponent: String? = null, var commentReplyButtonOwners: Map<String, String> = emptyMap(),
     var homeRecommendEarlyLoadListener: String? = null, var legacyStoryDanmakuBind: HookPoint? = null,
     var playerSpeedTheseus2LongPress: Theseus2LongPressPoint? = null, var commentKmpDislikeHttp: HookPoint? = null,
+    var hostPerfOpt: HostPerfOptimizationPoints? = null,
     var coverage: AdaptCoverage? = null, var domainRuleVersions: Map<String, Int> = emptyMap()
 ) {
     fun build(): AdaptResult = AdaptResult(
@@ -132,7 +133,7 @@ internal class AdaptResultDraft(
         cloudKeyFreezeContract, privacyIgnetHttp, privacyKNeuron, guestPlayerCore, detailSpecialTagMapper,
         aiPlaylistDirector, followUpRecommendBodies, detailRelateGameComponent, commentReplyButtonOwners,
         homeRecommendEarlyLoadListener, legacyStoryDanmakuBind, playerSpeedTheseus2LongPress, commentKmpDislikeHttp,
-        coverage, domainRuleVersions
+        hostPerfOpt, coverage, domainRuleVersions
     )
 
     companion object {
@@ -148,7 +149,7 @@ internal class AdaptResultDraft(
             r.cloudKeyFreezeContract, r.privacyIgnetHttp, r.privacyKNeuron, r.guestPlayerCore, r.detailSpecialTagMapper,
             r.aiPlaylistDirector, r.followUpRecommendBodies, r.detailRelateGameComponent, r.commentReplyButtonOwners,
             r.homeRecommendEarlyLoadListener, r.legacyStoryDanmakuBind, r.playerSpeedTheseus2LongPress, r.commentKmpDislikeHttp,
-            r.coverage, r.domainRuleVersions
+            r.hostPerfOpt, r.coverage, r.domainRuleVersions
         )
     }
 }

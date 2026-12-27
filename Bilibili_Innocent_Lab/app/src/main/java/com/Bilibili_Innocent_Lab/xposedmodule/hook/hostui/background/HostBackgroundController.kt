@@ -21,6 +21,9 @@ internal class HostBackgroundController(private val config: HostBackgroundConfig
     private val uptimeMs: () -> Long = SystemClock::uptimeMillis) {
     private class Surface(val drawable: HostBackgroundDrawable, val position: HostBackgroundListPosition) {
         var contentOffset = 0L
+        var mayBeAtTop = true
+        var lastScrollDownAtMs = 0L
+        val topCheckGate = HostBackgroundScrollPolicy.ListTopCheckGate()
     }
     private val surfaces = WeakHashMap<ViewGroup, Surface>()
     private val loadingFooter = HostBackgroundLoadingFooter()
@@ -43,6 +46,12 @@ internal class HostBackgroundController(private val config: HostBackgroundConfig
         val state = surfaces[list] ?: return
         // 列表可能在中途恢复或替换；原点尚未确认时也必须响应向上滚动，不能锁死在零。
         state.contentOffset += dy
+        if (dy > 0) {
+            state.mayBeAtTop = false
+            state.lastScrollDownAtMs = safeUptimeMs()
+        } else {
+            state.mayBeAtTop = true
+        }
         state.drawable.scrollOffset = state.contentOffset / 2
     }
 
@@ -86,9 +95,35 @@ internal class HostBackgroundController(private val config: HostBackgroundConfig
         }
         val surface = state.drawable
         // 稳定布局中首条内容确实回到顶部才归零，不能依赖滚动条的临时边界报告。
-        if (config.preset != HostBackgroundPreset.CUSTOM && state.contentOffset != 0L && state.position.isAtTop(list)) {
-            state.contentOffset = 0L
-            surface.scrollOffset = 0L
+        if (config.preset != HostBackgroundPreset.CUSTOM) {
+            val childCount = list.childCount
+            val firstChild = if (childCount > 0) list.getChildAt(0) else null
+            val firstChildTop = firstChild?.top ?: 0
+            val firstChildId = System.identityHashCode(firstChild)
+            if (state.topCheckGate.shouldCheck(
+                    offset = state.contentOffset,
+                    mayBeAtTop = state.mayBeAtTop,
+                    lastScrollDownUptimeMs = state.lastScrollDownAtMs,
+                    nowUptimeMs = safeUptimeMs(),
+                    childCount = childCount,
+                    firstChildTop = firstChildTop,
+                    firstChildIdentity = firstChildId
+                )
+            ) {
+                if (state.position.isAtTop(list)) {
+                    state.contentOffset = 0L
+                    state.mayBeAtTop = true
+                    state.topCheckGate.reset()
+                    surface.scrollOffset = 0L
+                } else {
+                    state.topCheckGate.recordNotAtTop(
+                        offset = state.contentOffset,
+                        childCount = childCount,
+                        firstChildTop = firstChildTop,
+                        firstChildIdentity = firstChildId
+                    )
+                }
+            }
         }
         if (surface.night != night) { surface.night = night; surface.invalidateSelf() }
         if (list.background !== surface) list.background = surface
@@ -158,6 +193,12 @@ internal class HostBackgroundController(private val config: HostBackgroundConfig
         if (shouldNotify) {
             onError(IllegalStateException("Custom host background unavailable; using aurora"))
         }
+    }
+
+    private fun safeUptimeMs(): Long = try {
+        uptimeMs()
+    } catch (_: Throwable) {
+        0L
     }
 
     private val recyclerLock = Any()

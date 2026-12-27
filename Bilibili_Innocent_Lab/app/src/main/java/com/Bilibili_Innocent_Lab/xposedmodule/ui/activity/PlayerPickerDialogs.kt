@@ -23,6 +23,8 @@ import com.Bilibili_Innocent_Lab.xposedmodule.R
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameGpuCapabilities
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameInterpolationMode
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameRateTarget
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrMode
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrQualityTier
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.GpuArchitecture
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.DanmakuPurifyPolicy
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FeaturePreferences
@@ -163,12 +165,32 @@ internal fun MainActivity.showPlayerQualityDialog(anchor: View? = null) {
     presentModalDialog(dialog, container, anchor)
 }
 
+private data class PlayerChoiceOption(
+    val value: String,
+    val title: String,
+    val subtitle: String = ""
+)
+
 private fun MainActivity.showPlayerChoiceDialog(
     title: String,
     current: Int,
     options: List<Pair<Int, String>>,
     anchor: View?,
     onSelected: (Int) -> Boolean
+) = showPlayerChoiceDialogWithSubtitles(
+    title = title,
+    current = current.toString(),
+    options = options.map { (value, label) -> PlayerChoiceOption(value.toString(), label) },
+    anchor = anchor,
+    onSelected = { selected -> selected.toIntOrNull()?.let(onSelected) ?: false }
+)
+
+private fun MainActivity.showPlayerChoiceDialogWithSubtitles(
+    title: String,
+    current: String,
+    options: List<PlayerChoiceOption>,
+    anchor: View?,
+    onSelected: (String) -> Boolean
 ) {
     val density = resources.displayMetrics.density
     val dialog = Dialog(this).also { installDialogElasticInteraction(it) }
@@ -179,22 +201,21 @@ private fun MainActivity.showPlayerChoiceDialog(
         textSize = 17f
         setLineSpacing(4 * density, 1f)
     }, NativeLinearLayout.LayoutParams(-1, -2).apply { bottomMargin = (12 * density).toInt() })
+    val hasSubtitles = options.any { it.subtitle.isNotEmpty() }
     val rows = NativeLinearLayout(this).apply { orientation = NativeLinearLayout.VERTICAL }
-    options.forEachIndexed { index, (value, label) ->
+    options.forEachIndexed { index, option ->
         rows.addView(
-            createGitHubMenuRow(label, "", value == current) {
-                if (onSelected(value)) dismissWithAnimation(dialog, container) {}
+            createGitHubMenuRow(option.title, option.subtitle, option.value == current) {
+                if (onSelected(option.value)) dismissWithAnimation(dialog, container) {}
             },
             NativeLinearLayout.LayoutParams(-1, -2).apply {
-                if (index > 0) topMargin = (4 * density).toInt()
+                if (index > 0) topMargin = ((if (hasSubtitles) 6 else 4) * density).toInt()
             }
         )
     }
-    // 按选项数收敛：解码方式只有 3 项、优先视频解码 4 项，且这两处的行都不带副标题，
-    // 原先写死的 360dp 会在选项下方留出一大片空白。换成 MaxHeightScrollView：
-    // 内容少就按内容高，只有多到超过上限才停住并开始滚动。
-    // 上限再与屏高取小，横屏/小屏下不会把下面的关闭按钮顶出面板。
-    val listCap = modalScrollMaxHeight(360, 0.44f)
+    // 按选项数收敛：内容少就按内容高，只有多到超过上限才停住并开始滚动。
+    // 带副标题弹窗上限取屏高 50%（与插帧方式面板一致），避免小屏横屏挤占关闭按钮。
+    val listCap = modalScrollMaxHeight(if (hasSubtitles) 460 else 360, if (hasSubtitles) 0.50f else 0.44f)
     container.addView(MaxHeightScrollView(this, listCap).apply {
         addView(rows, NativeFrameLayout.LayoutParams(-1, -2))
     }, NativeLinearLayout.LayoutParams(-1, -2))
@@ -261,6 +282,93 @@ internal fun MainActivity.showFrameInterpolationMaxFpsDialog(current: Int, ancho
             return@showPlayerChoiceDialog false
         }
         onSaved(value)
+        true
+    }
+}
+
+internal fun MainActivity.showSuperResolutionQualityDialog(
+    current: VisualSrQualityTier,
+    anchor: View?,
+    onSaved: (VisualSrQualityTier) -> Unit
+) {
+    val options = VisualSrQualityTier.entries.map { tier ->
+        when (tier) {
+            VisualSrQualityTier.BALANCED -> PlayerChoiceOption(
+                value = tier.wireValue,
+                title = getString(R.string.player_super_resolution_quality_balanced_option),
+                subtitle = getString(R.string.player_super_resolution_quality_balanced_tip)
+            )
+            VisualSrQualityTier.QUALITY -> PlayerChoiceOption(
+                value = tier.wireValue,
+                title = getString(R.string.player_super_resolution_quality_high),
+                subtitle = getString(R.string.player_super_resolution_quality_high_tip)
+            )
+        }
+    }
+    showPlayerChoiceDialogWithSubtitles(
+        title = getString(R.string.player_super_resolution_quality),
+        current = current.wireValue,
+        options = options,
+        anchor = anchor
+    ) { wireValue ->
+        val selected = VisualSrQualityTier.entries.firstOrNull { it.wireValue == wireValue }
+            ?: return@showPlayerChoiceDialogWithSubtitles false
+        if (!savePlayerStringPreference(
+                FeaturePreferences.PLAYER_SUPER_RESOLUTION_QUALITY,
+                selected.wireValue,
+                "write super resolution quality failed"
+            )
+        ) {
+            toast(getString(R.string.player_codec_setting_save_failed))
+            return@showPlayerChoiceDialogWithSubtitles false
+        }
+        onSaved(selected)
+        true
+    }
+}
+
+internal fun MainActivity.showSuperResolutionModeDialog(
+    current: VisualSrMode,
+    anchor: View?,
+    onSaved: (VisualSrMode) -> Unit
+) {
+    val options = VisualSrMode.entries.map { mode ->
+        when (mode) {
+            VisualSrMode.AUTO -> PlayerChoiceOption(
+                value = mode.wireValue,
+                title = getString(R.string.player_super_resolution_mode_auto_option),
+                subtitle = getString(R.string.player_super_resolution_mode_auto_tip)
+            )
+            VisualSrMode.ANIME -> PlayerChoiceOption(
+                value = mode.wireValue,
+                title = getString(R.string.player_super_resolution_mode_anime),
+                subtitle = getString(R.string.player_super_resolution_mode_anime_tip)
+            )
+            VisualSrMode.LIVE -> PlayerChoiceOption(
+                value = mode.wireValue,
+                title = getString(R.string.player_super_resolution_mode_live),
+                subtitle = getString(R.string.player_super_resolution_mode_live_tip)
+            )
+        }
+    }
+    showPlayerChoiceDialogWithSubtitles(
+        title = getString(R.string.player_super_resolution_mode),
+        current = current.wireValue,
+        options = options,
+        anchor = anchor
+    ) { wireValue ->
+        val selected = VisualSrMode.entries.firstOrNull { it.wireValue == wireValue }
+            ?: return@showPlayerChoiceDialogWithSubtitles false
+        if (!savePlayerStringPreference(
+                FeaturePreferences.PLAYER_SUPER_RESOLUTION_MODE,
+                selected.wireValue,
+                "write super resolution mode failed"
+            )
+        ) {
+            toast(getString(R.string.player_codec_setting_save_failed))
+            return@showPlayerChoiceDialogWithSubtitles false
+        }
+        onSaved(selected)
         true
     }
 }

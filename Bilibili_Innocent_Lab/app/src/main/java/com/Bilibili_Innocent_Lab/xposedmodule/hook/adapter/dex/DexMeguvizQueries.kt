@@ -125,6 +125,31 @@ internal object DexMeguvizQueries {
             DexAssistQuery.PAUSED_AD_REQUEST_API -> { returnType = OBJ; params(*PauseRequestCoverage.API_REQUEST_PARAMETERS.toTypedArray()) }
             DexAssistQuery.BRAND_SPLASH_KNTR_PAGE -> { modifiers(Modifier.STATIC); returnType = "void"; paramCount(6..7); strings(BrandSplashKntrAdapter.PAGE_TRACE_MARK, contains = true) }
             DexAssistQuery.HOME_TAB_RESOURCE -> { owner = HomeTabResourceAdapter.HOME_FRAGMENT_V2; params(LIST); returnType = LIST }
+            DexAssistQuery.HOST_PERF_KDOWNLOADER_PROVIDER -> {
+                modifiers(Modifier.STATIC); name = "provideIDownloader"
+                returnType = HostPerfOptimizationAdapter.KDOWNLOADER_INTERFACE; paramCount(1..2)
+            }
+            DexAssistQuery.HOST_PERF_FEE_MMA_PROCESSOR -> {
+                within(HostPerfOptimizationAdapter.FEE_MMA_PACKAGE)
+                returnType = "void"; paramCount(2)
+            }
+            DexAssistQuery.HOST_PERF_FEE_MMA_FACADE -> {
+                returnType = "boolean"
+                params(HostPerfOptimizationAdapter.AD_REPORT_INFO, HostPerfOptimizationAdapter.AD_EXTRA_PARAMS)
+            }
+            DexAssistQuery.HOST_PERF_FEE_MMA_BASE_REPORTER -> {
+                returnType = "void"
+                params(HostPerfOptimizationAdapter.AD_ALARM_EVENT, "int", STR, HostPerfOptimizationAdapter.FEE_MMA_BASE_RECORD)
+            }
+            DexAssistQuery.HOST_PERF_AD_UI_EVENT_DISPATCHER -> {
+                modifiers(Modifier.STATIC); returnType = "void"
+                params(STR, HostPerfOptimizationAdapter.AD_REPORT_PRESET, HostPerfOptimizationAdapter.KOTLIN_FUNCTION1)
+                addInvoke(HostPerfOptimizationAdapter.AD_EXECUTOR, "post", "void") { params("int", "java.lang.Runnable") }
+            }
+            DexAssistQuery.HOST_PERF_AD_UI_EVENT_QUEUE -> {
+                modifiers(Modifier.STATIC); returnType = "void"
+                params(HostPerfOptimizationAdapter.FASTJSON_OBJECT)
+            }
             DexAssistQuery.COMMENT_QUICK_REPLY_COLLECTOR, DexAssistQuery.PAUSED_AD_COUNTDOWN,
             DexAssistQuery.BRAND_SPLASH_KNTR_EXIT, DexAssistQuery.AI_PLAYLIST_DIRECTOR,
             DexAssistQuery.FOLLOW_UP_RECOMMEND_BODY, DexAssistQuery.DETAIL_RELATE_GAME_COMPONENT,

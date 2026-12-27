@@ -54,9 +54,12 @@ internal class FrameQcomEgl {
         check(connected && EGL14.eglMakeCurrent(e.display, window, window, e.context))
         width = dimension(EGL14.EGL_WIDTH)
         height = dimension(EGL14.EGL_HEIGHT)
-        if (Build.VERSION.SDK_INT >= 31) runCatching {
-            display.setFrameRate(fps.toFloat(), Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE, Surface.CHANGE_FRAME_RATE_ALWAYS)
-            rateOwner = display
+        if (fps > 0 && Build.VERSION.SDK_INT >= 31) {
+            try {
+                display.setFrameRate(fps.toFloat(), Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE, Surface.CHANGE_FRAME_RATE_ALWAYS)
+                rateOwner = display
+            } catch (_: Throwable) {
+            }
         }
     }
 
@@ -67,11 +70,31 @@ internal class FrameQcomEgl {
 
     fun extentUnchanged() = width == dimension(EGL14.EGL_WIDTH) && height == dimension(EGL14.EGL_HEIGHT)
 
+    /** Synchronizes cached EGL window dimensions unconditionally. */
+    fun syncExtent() {
+        width = dimension(EGL14.EGL_WIDTH)
+        height = dimension(EGL14.EGL_HEIGHT)
+    }
+
+    /** Refreshes cached EGL window dimensions (e.g. after portrait/fullscreen resize). Returns true if changed. */
+    fun refreshExtent(): Boolean {
+        val prevW = width
+        val prevH = height
+        syncExtent()
+        return width != prevW || height != prevH
+    }
+
     fun swap(dueNs: Long) {
         val e = checkNotNull(egl)
-        presentationTime.apply {
+        val applied = presentationTime.apply {
             EGLExt.eglPresentationTimeANDROID(e.display, window, dueNs)
         }
+        if (!applied) Unit
+        check(EGL14.eglSwapBuffers(e.display, window))
+    }
+
+    fun swapImmediate() {
+        val e = checkNotNull(egl)
         check(EGL14.eglSwapBuffers(e.display, window))
     }
 
@@ -88,17 +111,24 @@ internal class FrameQcomEgl {
                     EGL14.eglMakeCurrent(e.display, scratch, scratch, e.context)
                 }.getOrDefault(false)
                 if (!restored) {
-                    runCatching {
+                    try {
                         EGL14.eglMakeCurrent(e.display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+                    } catch (_: Throwable) {
                     }
                 }
             }
             if (Build.VERSION.SDK_INT >= 31 && owner != null && runCatching { owner.isValid }.getOrDefault(false)) {
-                runCatching { owner.setFrameRate(0f, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT) }
+                try {
+                    owner.setFrameRate(0f, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+                } catch (_: Throwable) {
+                }
             }
         } finally {
             if (e != null && e.display != EGL14.EGL_NO_DISPLAY && surface != EGL14.EGL_NO_SURFACE) {
-                runCatching { EGL14.eglDestroySurface(e.display, surface) }
+                try {
+                    EGL14.eglDestroySurface(e.display, surface)
+                } catch (_: Throwable) {
+                }
             }
         }
     }
@@ -107,9 +137,9 @@ internal class FrameQcomEgl {
         try {
             disconnect()
         } finally {
-            runCatching { input?.release() }
+            try { input?.release() } catch (_: Throwable) {}
             input = null
-            runCatching { texture?.release() }
+            try { texture?.release() } catch (_: Throwable) {}
             texture = null
             val e = egl
             val tex = textureId
@@ -120,13 +150,13 @@ internal class FrameQcomEgl {
             if (e != null) {
                 try {
                     if (tex != 0 && runCatching { EGL14.eglGetCurrentContext() == e.context }.getOrDefault(false)) {
-                        runCatching { GLES30.glDeleteTextures(1, intArrayOf(tex), 0) }
+                        try { GLES30.glDeleteTextures(1, intArrayOf(tex), 0) } catch (_: Throwable) {}
                     }
                     if (pbuffer != EGL14.EGL_NO_SURFACE && e.display != EGL14.EGL_NO_DISPLAY) {
-                        runCatching { EGL14.eglDestroySurface(e.display, pbuffer) }
+                        try { EGL14.eglDestroySurface(e.display, pbuffer) } catch (_: Throwable) {}
                     }
                 } finally {
-                    runCatching { FrameGl.release(e) }
+                    try { FrameGl.release(e) } catch (_: Throwable) {}
                 }
             }
         }

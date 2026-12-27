@@ -18,22 +18,28 @@ internal class HostBackgroundListPosition(type: Class<*>) {
     private var decoratedTop: Method? = null
 
     fun isAtTop(list: ViewGroup): Boolean {
-        if (list.childCount == 0 || list.isLayoutRequested || list.canScrollVertically(-1)) return false
+        if (list.childCount == 0 || list.isLayoutRequested) return false
         return runCatching {
             if (computingLayout?.invoke(list) != false || pendingUpdates?.invoke(list) != false) return@runCatching false
             val position = childPosition ?: return@runCatching false
+            // 先定位适配器位置 0 的可见子项；离顶状态无需触发昂贵的 RecyclerView.computeVerticalScrollOffset()。
+            var firstItem: View? = null
+            for (index in 0 until list.childCount) {
+                val child = list.getChildAt(index)
+                if (position.invoke(list, child) == 0) {
+                    firstItem = child
+                    break
+                }
+            }
+            val target = firstItem ?: return@runCatching false
+            if (list.canScrollVertically(-1)) return@runCatching false
             val manager = getManager?.invoke(list) ?: return@runCatching false
             if (managerType != manager.javaClass) {
                 managerType = manager.javaClass
                 decoratedTop = KavaMemberLookup.inheritedMethodOrNull(manager.javaClass, "getDecoratedTop", View::class.java)
             }
             val top = decoratedTop ?: return@runCatching false
-            for (index in 0 until list.childCount) {
-                val child = list.getChildAt(index)
-                if (position.invoke(list, child) != 0) continue
-                return@runCatching (top.invoke(manager, child) as? Int ?: return@runCatching false) >= list.paddingTop
-            }
-            false
+            (top.invoke(manager, target) as? Int ?: return@runCatching false) >= list.paddingTop
         }.getOrDefault(false)
     }
 }

@@ -5,13 +5,14 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
-# Compile the optional Qualcomm block-match estimator from the pinned 1.2.2 source jar.
+# Compile the optional Qualcomm block-match estimator from the pinned 1.2.3 source jar.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${BIL_MEDIA_SOURCE_ARCHIVE}")
 file(SHA256 "${BIL_MEDIA_SOURCE_ARCHIVE}" media_sources_sha)
-if(NOT media_sources_sha STREQUAL "966b20339632e9a63c69f80a5023897796e14302763bdd15346cecd1b57c1a19")
+if(NOT media_sources_sha STREQUAL "314d5f3ae71662c6b8d32de5c2a178247298846c9d9973714f0b36f7fec22e3f")
     message(FATAL_ERROR "Unexpected MeguvizMedia source archive for QCOM motion")
 endif()
 set(qcom_source "source/MeguvizMedia/src/android/qcom_motion")
+file(REMOVE_RECURSE "${CMAKE_CURRENT_BINARY_DIR}/media")
 file(ARCHIVE_EXTRACT INPUT "${BIL_MEDIA_SOURCE_ARCHIVE}"
     DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/media" PATTERNS "${qcom_source}/*")
 set(MGM_WITH_QCOM_MOTION ON)

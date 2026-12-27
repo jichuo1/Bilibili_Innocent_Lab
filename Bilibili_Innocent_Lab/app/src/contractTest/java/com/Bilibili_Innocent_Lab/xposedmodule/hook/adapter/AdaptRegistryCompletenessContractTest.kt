@@ -65,7 +65,9 @@ class AdaptRegistryCompletenessContractTest {
             .toSet()
         assertEquals("AdaptResultDraft fields must match AdaptResult 1:1", declaredFields, draftFields)
 
-        // All 61 DexAssistQuery entries partitioned disjointly across 13 AdaptDomains
+        // All 68 DexAssistQuery entries partitioned disjointly across 14 AdaptDomains
+        assertEquals(68, DexAssistQuery.entries.size)
+        assertEquals(14, AdaptDomain.entries.size)
         assertEquals(VersionAdapterContract.DOMAIN_RULE_VERSIONS.keys, AdaptDomain.entries.map { it.key }.toSet())
         val queryCounts = mutableMapOf<DexAssistQuery, Int>()
         AdaptDomain.entries.forEach { domain ->
@@ -76,7 +78,7 @@ class AdaptRegistryCompletenessContractTest {
         assertEquals(DexAssistQuery.entries.toSet(), queryCounts.keys)
         assertTrue("Each DexAssistQuery must belong to exactly one AdaptDomain", queryCounts.values.all { it == 1 })
 
-        // All 29 PointFamily entries uniquely registered in SyncFamilyRegistry and partitioned disjointly across 13 AdaptDomains
+        // All 29 PointFamily entries uniquely registered in SyncFamilyRegistry and partitioned disjointly across 14 AdaptDomains
         val syncDescriptors = SyncFamilyRegistry.descriptors
         assertEquals("SyncFamilyRegistry must register all 29 PointFamily entries 1:1", PointFamily.entries.size, syncDescriptors.size)
         assertEquals(PointFamily.entries.toSet(), syncDescriptors.map { it.family }.toSet())
@@ -106,8 +108,8 @@ class AdaptRegistryCompletenessContractTest {
             }
         }
 
-        // All 39 adapters declare unique featureIds & diagnosticIds mapped into their AdaptDomains
-        assertEquals(39, DexFeatureRegistry.adapters.size)
+        // All 40 adapters declare unique featureIds & diagnosticIds mapped into their AdaptDomains
+        assertEquals(40, DexFeatureRegistry.adapters.size)
         val featureIds = DexFeatureRegistry.adapters.map { it.featureId }
         assertEquals(featureIds.size, featureIds.toSet().size)
         val seenDiags = mutableSetOf<String>()

@@ -1,6 +1,6 @@
 {
   "product_name": "Bilibili Innocent Lab 官方插件（.bilp v2）",
-  "product_context": "面向 Bilibili Innocent Lab（Xposed/LSPosed 模块，作用于哔哩哔哩 Android 客户端）的独立功能扩展插件包（.bilp v2）。当前包含 GTCRN 神经网络语音增强（ONNX Runtime）、视频实时插帧运行时（QCOM & RIFE v4.6）、AI 评论分类器运行时（OjinjinNet + MeguvizCAC）、商单片段跳过（SponsorBlock）及稳定插件 API，可从主模块插件管理页面直接下载或本地导入，在宿主冷启动后隔离加载。",
+  "product_context": "面向 Bilibili Innocent Lab（Xposed/LSPosed 模块，作用于哔哩哔哩 Android 客户端）的独立功能扩展插件包（.bilp v2）。当前包含 GTCRN 神经网络语音增强（ONNX Runtime）、视频实时插帧运行时（QCOM & RIFE v4.22 Lite）、AI 评论分类器运行时（OjinjinNet + MeguvizCAC）、商单片段跳过（SponsorBlock）及稳定插件 API，可从主模块插件管理页面直接下载或本地导入，在宿主冷启动后隔离加载。",
   "user_text_paths": [],
   "highlight_paths": [],
   "source_prefixes": [

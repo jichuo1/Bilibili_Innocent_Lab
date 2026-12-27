@@ -48,7 +48,7 @@ internal object FrameQcomWindowCheck {
         val modelRequests = AtomicInteger()
         val verifyRife = InstrumentationRegistry.getArguments().getString("fallbackModel") == "true"
         val verifyAhb = InstrumentationRegistry.getArguments().getString("fallbackAhb") == "true"
-        val model = File(context.filesDir, "rife-v4.6")
+        val model = File(context.filesDir, FrameModelSpec.NAME)
         if (verifyRife) check(FrameModelSpec.PARTS.all { FrameModelSpec.matches(it, File(model, it.fileName)) })
         val moduleApk = File(context.applicationInfo.sourceDir)
         val rife = FrameInterpolationEngineHolder(moduleApk, context.codeCacheDir, {

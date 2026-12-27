@@ -24,8 +24,8 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation
  *   经 seek、暂停、Surface 丢失重建与拆除，账本清空、synthesizer 恰好关闭一次、回退后自动恢复。
  *   仍未证明宿主 Surface 与 GPU fence 的时序。
  * - INFERENCE_WITHIN_BUDGET：时间线最多提前一个目标周期规划（120 fps 为 8.3 ms），推理必须在此内完成，
- *   否则每槽丢帧并回退（真机 20 ms 推理即如此）。2026-10-19 同一真机以固定哈希的 RIFE v4.6 实测
- *   （FrameInterpolationModelBenchmarkTest，fp32、无 TTA）：Vulkan 360p 中位 71.5 ms、540p 142.6 ms、
+ *   否则每槽丢帧并回退（真机 20 ms 推理即如此）。2026-10-19 同一真机以历史固定哈希的 RIFE v4.6 实测
+ *   （当前生产规格已升级至 [FrameModelSpec.NAME]，此处仅保留历史基线记录；FrameInterpolationModelBenchmarkTest，fp32、无 TTA）：Vulkan 360p 中位 71.5 ms、540p 142.6 ms、
  *   720p 182.6 ms、1080p 494.4 ms；CPU 4 线程 360p 494 ms。即便 30→60 的吞吐下限 33 ms 也达不到，
  *   当前引擎与模型下此条件已被真机否定，不是缺证据。
  *   同日优化后（常驻显存池、NEON 转换、fp16、半分辨率光流 + 全分辨率 Warp，原生按 Release 编译）：

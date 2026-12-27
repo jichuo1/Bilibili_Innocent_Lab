@@ -18,11 +18,14 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class FrameRifePluginEntry : BilPlugin {
     override val manifest: PluginManifest = PluginManifest(
-        id = "com.bilab.plugin.frame.rife",
-        versionCode = 5,
-        versionName = "1.0.4",
-        displayName = "QCOM & RIFE v4.6 Frame Interpolation",
+        id = PLUGIN_ID,
+        versionCode = VERSION_CODE,
+        versionName = VERSION_NAME,
+        displayName = DISPLAY_NAME,
         tier = PluginTier.SIGNED_CODE,
+        minApiLevel = MIN_API_LEVEL,
+        maxApiLevel = MAX_API_LEVEL,
+        minHostVersionCode = MIN_HOST_VERSION_CODE,
         permissions = setOf(
             PluginPermission.L2_ADAPT_AND_HOOK,
             PluginPermission.L3_NATIVE_OR_PRIVILEGED
@@ -40,5 +43,15 @@ class FrameRifePluginEntry : BilPlugin {
                 active.set(false)
             }
         }
+    }
+
+    companion object {
+        const val PLUGIN_ID = "com.bilab.plugin.frame.rife"
+        const val VERSION_CODE = 6
+        const val VERSION_NAME = "1.1.0"
+        const val DISPLAY_NAME = "QCOM & RIFE v4.22 Lite Frame Interpolation"
+        const val MIN_API_LEVEL = 2
+        const val MAX_API_LEVEL = 2
+        const val MIN_HOST_VERSION_CODE = 1L
     }
 }

@@ -33,7 +33,7 @@ class FrameRifeAhbDeviceTest {
             "official frame plugin must be installed",
             MediaPluginUiStatus.ensureLocalFramePluginBoundForProbe(context)
         )
-        val model = File(context.filesDir, "rife-v4.6")
+        val model = File(context.filesDir, FrameModelSpec.NAME)
         assertEquals(FrameInterpolationNative.Status.READY, FrameInterpolationNative.prepare())
         val opened = FrameInterpolationBackend.openFromPlugin(
             backend = FrameInterpolationBackend.Backend.VULKAN,

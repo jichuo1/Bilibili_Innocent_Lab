@@ -25,6 +25,17 @@ class HostUiRuntimeWiringContractTest {
         assertTrue("HookEntry must configure the policy from the host config", configure > 0)
         assertTrue(configure < entry.indexOf("val topBarFxInstaller = createTopBarFx()"))
         assertTrue(configure < entry.indexOf("val bottomBarFxInstaller = createBottomBarFx()"))
+        assertFalse(
+            "HostUiPowerPolicy must stay scoped to host UI materials and never drive HostPerf installers",
+            entry.contains("HostIdleRenderFeatureInstaller(HostUiPowerPolicy") ||
+                entry.contains("HostChronosPerfFeatureInstaller(HostUiPowerPolicy") ||
+                entry.contains("HostLazyProcessFeatureInstaller(enabled = HostUiPowerPolicy") ||
+                entry.contains("HostRuntimeTrimFeatureInstaller(enabled = HostUiPowerPolicy")
+        )
+        assertTrue(
+            "HostPerfConfig must be read independently from FeaturePreferences.HOST_PERF_* keys",
+            entry.contains("val hostPerfConfig = HostPerfConfig(")
+        )
 
         val cards = SourceContract.read("hook/hostui/cards/HostCardMaterialScope.kt")
         val surface = SourceContract.read("hook/hostui/common/HostSurfaceScope.kt")

@@ -3,6 +3,8 @@
 
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation
 
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrConfig
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualStreamEligibility
 import com.bilab.plugin.api.spi.PluginFrameReceipt
 import com.bilab.plugin.api.spi.PluginFrameWindowBackend
 import org.junit.Assert.assertEquals
@@ -346,5 +348,170 @@ class FrameQcomRoutingTest {
                 FrameInterpolationProviderBridge.reset()
             }
         }
+    }
+
+    @Test
+    fun verifyChainedSrPreparedExtentAndSurfaceTextureRateAlias() {
+        // Offscreen Surface(SurfaceTexture) compositor with SR enabled must expand prepared extent
+        // so QCOM/RIFE+SR chaining activates instead of staying at native 480p buffer size.
+        assertEquals(
+            1704 to 960,
+            FrameQcomBridge.resolvePreparedExtent(
+                sourceWidth = 852,
+                sourceHeight = 480,
+                probedWindowExtent = 852 to 480,
+                srEnabled = true,
+                hasBackingSurfaceTexture = true,
+                displayBounds = 1080 to 2340
+            )
+        )
+        // Native 1080p on 1080p display keeps 1920x1080 regardless of enhance1080p;
+        // 1080p on 1.5K display (1220x2712) expands to 2168x1220 when enhance1080p is ON and stays 1920x1080 when OFF.
+        assertEquals(
+            1920 to 1080,
+            FrameQcomBridge.resolvePreparedExtent(
+                sourceWidth = 1920,
+                sourceHeight = 1080,
+                probedWindowExtent = 1920 to 1080,
+                srEnabled = true,
+                hasBackingSurfaceTexture = true,
+                displayBounds = 1080 to 2340,
+                enhance1080p = true
+            )
+        )
+        assertEquals(
+            2168 to 1220,
+            FrameQcomBridge.resolvePreparedExtent(
+                sourceWidth = 1920,
+                sourceHeight = 1080,
+                probedWindowExtent = 1920 to 1080,
+                srEnabled = true,
+                hasBackingSurfaceTexture = true,
+                displayBounds = 1220 to 2712,
+                enhance1080p = true
+            )
+        )
+        assertEquals(
+            1920 to 1080,
+            FrameQcomBridge.resolvePreparedExtent(
+                sourceWidth = 1920,
+                sourceHeight = 1080,
+                probedWindowExtent = 1920 to 1080,
+                srEnabled = true,
+                hasBackingSurfaceTexture = true,
+                displayBounds = 1220 to 2712,
+                enhance1080p = false
+            )
+        )
+        // 4K stays native passthrough even with SR & enhance1080p enabled.
+        assertEquals(
+            3840 to 2160,
+            FrameQcomBridge.resolvePreparedExtent(
+                sourceWidth = 3840,
+                sourceHeight = 2160,
+                probedWindowExtent = 3840 to 2160,
+                srEnabled = true,
+                hasBackingSurfaceTexture = true,
+                displayBounds = 1440 to 3200,
+                enhance1080p = true
+            )
+        )
+        assertEquals(
+            852 to 480,
+            FrameQcomBridge.resolvePreparedExtent(
+                sourceWidth = 852,
+                sourceHeight = 480,
+                probedWindowExtent = 852 to 480,
+                srEnabled = false,
+                hasBackingSurfaceTexture = true,
+                displayBounds = 1080 to 2340
+            )
+        )
+        // Standard SurfaceView (no backing SurfaceTexture) preserves probed display size.
+        assertEquals(
+            2340 to 1080,
+            FrameQcomBridge.resolvePreparedExtent(
+                sourceWidth = 852,
+                sourceHeight = 480,
+                probedWindowExtent = 2340 to 1080,
+                srEnabled = true,
+                hasBackingSurfaceTexture = false,
+                displayBounds = 1080 to 2340
+            )
+        )
+
+        // Main-process Surface(SurfaceTexture) alias must still read active player's playback speed.
+        val ownership = FrameSurfaceOwnership<Any, Any>()
+        val playerOwner = Any()
+        val displaySurface = Any()
+        val offscreenStSurface = Any()
+        assertTrue(ownership.bind(playerOwner, displaySurface, inMainPlayer = true))
+        ownership.updateSpeed(playerOwner, 2.0f, allowNew = true)
+        assertEquals(1.0, ownership.rateReader(offscreenStSurface, allowServiceAlias = false)(), 1e-6)
+        assertEquals(2.0, ownership.rateReader(offscreenStSurface, allowServiceAlias = true)(), 1e-6)
+    }
+
+    @Test
+    fun verifySrChainStateTransitionsRotationCoverageAndCapabilityIsolation() {
+        val srOn = VisualSrConfig(enabled = true)
+
+        // Symmetric STANDBY <-> ACTIVE transitions across portrait mini-window and fullscreen resizes.
+        assertFalse(FrameQcomBridge.canChainSrForExtent(FrameStatus.Backend.QCOM, 1280, 720, 1080, 608, srOn))
+        assertTrue(FrameQcomBridge.canChainSrForExtent(FrameStatus.Backend.QCOM, 1280, 720, 2168, 1220, srOn))
+        // QCOM requires out >= src for FBO 0 capture; RIFE allows 0.95..1.0 near-native 1080p.
+        assertFalse(FrameQcomBridge.canChainSrForExtent(FrameStatus.Backend.QCOM, 1920, 1080, 1840, 1035, srOn))
+        assertTrue(FrameQcomBridge.canChainSrForExtent(FrameStatus.Backend.RIFE, 1920, 1080, 1840, 1035, srOn))
+
+        assertEquals(
+            FrameQcomBridge.SrChainState.ACTIVE,
+            FrameQcomBridge.transitionSrChainState(FrameQcomBridge.SrChainState.STANDBY, canChain = true)
+        )
+        assertEquals(
+            FrameQcomBridge.SrChainState.STANDBY,
+            FrameQcomBridge.transitionSrChainState(FrameQcomBridge.SrChainState.ACTIVE, canChain = false)
+        )
+        // FAULTED and DISABLED are absorbing (SR errors bypass SR without reviving or crashing VFI).
+        assertEquals(
+            FrameQcomBridge.SrChainState.FAULTED,
+            FrameQcomBridge.transitionSrChainState(FrameQcomBridge.SrChainState.FAULTED, canChain = true)
+        )
+        assertEquals(
+            FrameQcomBridge.SrChainState.DISABLED,
+            FrameQcomBridge.transitionSrChainState(FrameQcomBridge.SrChainState.DISABLED, canChain = true)
+        )
+
+        // KEY_ROTATION 90/270 swaps coded width/height so SR & SurfaceTexture match upright display aspect.
+        assertEquals(1920 to 1080, FrameCaptureBridge.applyRotationToExtent(1920, 1080, null))
+        assertEquals(1920 to 1080, FrameCaptureBridge.applyRotationToExtent(1920, 1080, 0))
+        assertEquals(1920 to 1080, FrameCaptureBridge.applyRotationToExtent(1920, 1080, 180))
+        assertEquals(1080 to 1920, FrameCaptureBridge.applyRotationToExtent(1920, 1080, 90))
+        assertEquals(1080 to 1920, FrameCaptureBridge.applyRotationToExtent(1920, 1080, 270))
+        assertEquals(1080 to 1920, FrameCaptureBridge.applyRotationToExtent(1920, 1080, -90))
+
+        // Pure-SR hook coverage does not require AudioTrack hooks, whereas interpolation still requires audio.ctor.
+        val srMainRoles = setOf(
+            "display", "op", "surface", "surface.holder", "surface.release", "speed",
+            "configure", "start", "output.surface", "flush", "stop", "reset", "release"
+        )
+        assertTrue(FrameHookCoverage.complete(srMainRoles, playerProcess = false, audioRequired = false))
+        assertFalse(FrameHookCoverage.complete(srMainRoles, playerProcess = false, audioRequired = true))
+        assertTrue(FrameHookCoverage.complete(srMainRoles + "audio.ctor", playerProcess = false, audioRequired = true))
+
+        // capabilityIds strictly isolates player_super_resolution from player_frame_interpolation.
+        val srOnly = FrameInterpolationFeatureInstaller(enabled = false, verificationAllowed = false, moduleApk = null, srConfig = srOn)
+        assertEquals(listOf(FrameInterpolationFeatureInstaller.SR_ID), srOnly.capabilityIds)
+        val vfiOnly = FrameInterpolationFeatureInstaller(enabled = true, verificationAllowed = false, moduleApk = null, srConfig = VisualSrConfig.DISABLED)
+        assertEquals(listOf(FrameInterpolationFeatureInstaller.ID), vfiOnly.capabilityIds)
+        val both = FrameInterpolationFeatureInstaller(enabled = true, verificationAllowed = false, moduleApk = null, srConfig = srOn)
+        assertEquals(listOf(FrameInterpolationFeatureInstaller.ID, FrameInterpolationFeatureInstaller.SR_ID), both.capabilityIds)
+        val neither = FrameInterpolationFeatureInstaller(enabled = false, verificationAllowed = false, moduleApk = null, srConfig = VisualSrConfig.DISABLED)
+        assertTrue(neither.capabilityIds.isEmpty())
+
+        // Bounded SR metadata wait avoids infinite WaitForMedia loops when outputFormat omits color keys.
+        val attempt = FramePlaybackRoutes.Attempt()
+        repeat(VisualStreamEligibility.MAX_SR_METADATA_WAIT_ATTEMPTS) {
+            assertTrue(attempt.waitForSrMetadata())
+        }
+        assertFalse(attempt.waitForSrMetadata())
     }
 }

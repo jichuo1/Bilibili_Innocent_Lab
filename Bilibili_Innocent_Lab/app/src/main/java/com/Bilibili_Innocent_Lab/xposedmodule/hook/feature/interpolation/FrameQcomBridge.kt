@@ -3,11 +3,17 @@
 
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation
 
+import android.graphics.SurfaceTexture
 import android.media.MediaCodec
 import android.media.MediaFormat
+import android.opengl.GLES30
 import android.os.Handler
 import android.os.HandlerThread
 import android.view.Surface
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrConfig
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrGlPipeline
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrPolicy
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSurfaceTextureSizer
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ModuleNativeLoader
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.StartupTrace
 import com.bilab.plugin.api.spi.PluginFrameWindowBackend
@@ -37,7 +43,10 @@ internal class FrameQcomBridge private constructor(
     private val secureDecoder: Boolean,
     private val tunneled: Boolean,
     private var rifeFactory: ((Int, Int) -> PluginFrameWindowBackend?)?,
-    private var playback: Playback?
+    private var playback: Playback?,
+    private val srConfig: VisualSrConfig = VisualSrConfig.DISABLED,
+    private val backingSurfaceTexture: SurfaceTexture? = null,
+    private val displayBounds: Pair<Int, Int>? = null
 ) : FramePlaybackBridge {
     private class Playback(val display: Surface, val host: FrameCaptureBridge.Host, val isCurrent: () -> Boolean,
                            val attach: (Surface) -> Boolean, val onBackendFailed: (String, Boolean) -> Unit) {
@@ -63,6 +72,10 @@ internal class FrameQcomBridge private constructor(
     private val delayNs = periodNs + periodNs / 2
     private var power: FramePowerAdvisor? = null
     private var warp: PluginFrameWindowBackend? = null
+    private var srPipeline: VisualSrGlPipeline? = null
+    private var srState: SrChainState = if (srConfig.enabled) SrChainState.STANDBY else SrChainState.DISABLED
+    private var resizedSurfaceTexture = false
+    private var hostReapplyAttempts = 0
     private var preflightRetirement: AutoCloseable? = null
     @Volatile var awaitingRetirement = false
         private set
@@ -108,12 +121,29 @@ internal class FrameQcomBridge private constructor(
                 egl.prepare(sourceWidth, sourceHeight)
                 // Querying ANativeWindow does not connect a producer. Keep the codec presenting
                 // originals while any expensive RIFE configuration is measured at the actual extent.
-                FrameWindowGeometry.size(display)?.let { (width, height) ->
+                val probedExtent = FrameWindowGeometry.size(display)?.also { (width, height) ->
                     check(validExtent(width, height))
-                    preparedWidth = width
-                    preparedHeight = height
                 }
-                warp = openBackend(preparedWidth, preparedHeight)
+                val (resolvedW, resolvedH) = resolvePreparedExtent(
+                    sourceWidth = sourceWidth,
+                    sourceHeight = sourceHeight,
+                    probedWindowExtent = probedExtent,
+                    srEnabled = srConfig.enabled,
+                    hasBackingSurfaceTexture = backingSurfaceTexture != null,
+                    displayBounds = displayBounds,
+                    enhance1080p = srConfig.enhance1080p
+                )
+                preparedWidth = resolvedW
+                preparedHeight = resolvedH
+                if (srConfig.enabled) {
+                    srState = SrChainState.STANDBY
+                    if (canChainSr(preparedWidth, preparedHeight) && !ensureSrPipelineActive()) {
+                        // srState already transitioned to FAULTED inside ensureSrPipelineActive().
+                    }
+                }
+                val warpWidth = if (srConfig.enabled && srState != SrChainState.FAULTED) sourceWidth else preparedWidth
+                val warpHeight = if (srConfig.enabled && srState != SrChainState.FAULTED) sourceHeight else preparedHeight
+                warp = openBackend(warpWidth, warpHeight)
                 egl.texture!!.setOnFrameAvailableListener({
                     if (egl.connected) guarded { capture() } else inputArrived = true
                 }, handler)
@@ -166,15 +196,21 @@ internal class FrameQcomBridge private constructor(
             guarded {
                 if (awaitingRetirement) { fail("preflight_retirement"); return@guarded }
                 if (egl.connected) return@guarded
+                if (srConfig.enabled && srState != SrChainState.FAULTED) applySurfaceTextureBufferSize()
                 egl.connect(display, targetFps)
-                if (egl.width != preparedWidth || egl.height != preparedHeight) {
-                    if (mode == FrameStatus.Backend.RIFE) { fail("window_size"); return@guarded }
-                    // The public window backend draws at its configured extent. Sample OES directly
-                    // into that extent so a smaller playback surface gets the complete image.
-                    check(validExtent(egl.width, egl.height))
-                    warp?.close()
-                    warp = null
-                    warp = openBackend(egl.width, egl.height)
+                if (srConfig.enabled && srState != SrChainState.FAULTED) {
+                    reconcileSrState(egl.width, egl.height)
+                } else if (egl.width != preparedWidth || egl.height != preparedHeight) {
+                    if (mode == FrameStatus.Backend.RIFE) {
+                        fail("window_size"); return@guarded
+                    } else {
+                        // The public window backend draws at its configured extent. Sample OES directly
+                        // into that extent so a smaller playback surface gets the complete image.
+                        check(validExtent(egl.width, egl.height))
+                        warp?.close()
+                        warp = null
+                        warp = openBackend(egl.width, egl.height)
+                    }
                 }
                 power?.close()
                 power = FramePowerAdvisor(host.context(), periodNs / 2)
@@ -250,6 +286,32 @@ internal class FrameQcomBridge private constructor(
         val pts = tex.timestamp
         val now = System.nanoTime()
         if (abs(checkNotNull(playback).rate() - 1.0) > 0.01) { fail("speed"); return }
+        // Check EGL window extent on every frame so SR standby/active transitions stay in sync
+        // with resize/PiP without a 1-second stale-extent window or out-of-bounds backbuffer copies.
+        if (!egl.extentUnchanged()) {
+            if (srConfig.enabled && srState != SrChainState.DISABLED) {
+                egl.syncExtent()
+                if (backingSurfaceTexture != null &&
+                    srState != SrChainState.FAULTED &&
+                    hostReapplyAttempts < VisualSurfaceTextureSizer.MAX_HOST_REAPPLY_ATTEMPTS &&
+                    VisualSurfaceTextureSizer.shouldReapplyAfterHostResize(
+                        srcWidth = sourceWidth,
+                        srcHeight = sourceHeight,
+                        actualWidth = egl.width,
+                        actualHeight = egl.height,
+                        displayBounds = displayBounds,
+                        enhance1080p = srConfig.enhance1080p
+                    )
+                ) {
+                    hostReapplyAttempts++
+                    applySurfaceTextureBufferSize()
+                    egl.syncExtent()
+                }
+                reconcileSrState(egl.width, egl.height)
+            } else {
+                fail("window_size"); return
+            }
+        }
         if (now >= nextPolicyCheck) {
             nextPolicyCheck = now + 1_000_000_000L
             when (val check = checkRuntimeEligibility()) {
@@ -259,7 +321,6 @@ internal class FrameQcomBridge private constructor(
                 RuntimeEligibility.SourceSizeChanged -> { fail("source_size"); return }
                 RuntimeEligibility.DecoderUnavailable -> { fail("decoder_gone"); return }
             }
-            if (!egl.extentUnchanged()) { fail("window_size"); return }
             if (FrameThermalControl.pauseHeadroom(host.thermalControlEnabled()) { power?.thermalHeadroom(now) } != null) {
                 fail("thermal", FrameStatus.Reason.THERMAL); return
             }
@@ -429,12 +490,144 @@ internal class FrameQcomBridge private constructor(
         return true
     }
 
-    private fun draw(frame: Any, dueNs: Long, ptsNs: Long, midpoint: Boolean): Boolean {
-        try {
-            checkNotNull(warp).draw(frame, egl.width, egl.height)
+    private fun applySurfaceTextureBufferSize() {
+        val applied = VisualSurfaceTextureSizer.apply(
+            surfaceTexture = backingSurfaceTexture,
+            srcWidth = sourceWidth,
+            srcHeight = sourceHeight,
+            displayBounds = displayBounds,
+            enhance1080p = srConfig.enhance1080p,
+            resetToSourceWhenNoTarget = false
+        )
+        if (applied) resizedSurfaceTexture = true
+    }
+
+    private fun restoreSurfaceTextureBufferSize() {
+        VisualSurfaceTextureSizer.restore(
+            surfaceTexture = backingSurfaceTexture,
+            srcWidth = sourceWidth,
+            srcHeight = sourceHeight,
+            wasResized = resizedSurfaceTexture
+        )
+        resizedSurfaceTexture = false
+    }
+
+    private fun canChainSr(outWidth: Int, outHeight: Int): Boolean =
+        canChainSrForExtent(mode, sourceWidth, sourceHeight, outWidth, outHeight, srConfig)
+
+    private fun ensureSrPipelineActive(): Boolean {
+        if (srState == SrChainState.FAULTED || !srConfig.enabled) return false
+        val existing = srPipeline
+        if (existing != null && existing.isReady) {
+            srState = SrChainState.ACTIVE
+            return true
+        }
+        val pipeline = VisualSrGlPipeline(srConfig) { ev, dt -> host.log(ev, dt) }
+        return if (pipeline.prepare()) {
+            srPipeline = pipeline
+            srState = SrChainState.ACTIVE
+            true
+        } else {
+            pipeline.release()
+            srState = SrChainState.FAULTED
+            host.log("sr.chain.bypassed", "init_failed")
+            false
+        }
+    }
+
+    private fun faultSrChain(reason: String) {
+        srPipeline?.release()
+        srPipeline = null
+        srState = SrChainState.FAULTED
+        host.log("sr.chain.bypassed", reason)
+    }
+
+    private fun reconcileSrState(outWidth: Int, outHeight: Int) {
+        val previous = srState
+        val eligible = canChainSr(outWidth, outHeight)
+        val next = transitionSrChainState(previous, eligible)
+        when (next) {
+            SrChainState.ACTIVE -> {
+                if (ensureSrPipelineActive()) {
+                    srPipeline?.resetHistory()
+                    if (previous == SrChainState.STANDBY) {
+                        host.log("sr.chain.active", "${sourceWidth}x${sourceHeight}->${outWidth}x${outHeight}")
+                    }
+                }
+            }
+            SrChainState.STANDBY -> {
+                if (previous == SrChainState.ACTIVE) {
+                    srPipeline?.releaseScratchTargets()
+                    host.log("sr.chain.standby", "${sourceWidth}x${sourceHeight}->${outWidth}x${outHeight}")
+                }
+                srState = SrChainState.STANDBY
+            }
+            SrChainState.DISABLED, SrChainState.FAULTED -> {
+                srState = next
+            }
+        }
+    }
+
+    private fun drawWarp(frame: Any, width: Int, height: Int, midpoint: Boolean): Boolean {
+        return try {
+            checkNotNull(warp).draw(frame, width, height)
+            true
         } catch (pressure: PluginWindowBackpressureException) {
             if (mode == FrameStatus.Backend.RIFE && (temporary(pressure.status) || midpoint && pressure.status == -9)) return false
             throw pressure
+        }
+    }
+
+    private fun drawVfiFallbackToScreen(frame: Any, midpoint: Boolean): Boolean {
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        GLES30.glDisable(GLES30.GL_SCISSOR_TEST)
+        GLES30.glColorMask(true, true, true, true)
+        GLES30.glViewport(0, 0, egl.width, egl.height)
+        GLES30.glClearColor(0f, 0f, 0f, 1f)
+        GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
+        return drawWarp(frame, egl.width, egl.height, midpoint)
+    }
+
+    private fun draw(frame: Any, dueNs: Long, ptsNs: Long, midpoint: Boolean): Boolean {
+        val pipeline = srPipeline
+        if (srState == SrChainState.ACTIVE && pipeline != null && pipeline.isReady && canChainSr(egl.width, egl.height)) {
+            if (mode == FrameStatus.Backend.RIFE) {
+                // RIFE AHB mgm_android_draw renders directly into the currently bound FBO (zero copy).
+                if (pipeline.bindExternalInputFbo(sourceWidth, sourceHeight)) {
+                    val drawn = try {
+                        drawWarp(frame, sourceWidth, sourceHeight, midpoint)
+                    } finally {
+                        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+                    }
+                    if (!drawn) return false
+                    val rendered = runCatching {
+                        pipeline.renderCurrentLrToScreen(sourceWidth, sourceHeight, ptsNs, egl.width, egl.height)
+                    }.getOrDefault(false)
+                    if (!rendered) {
+                        faultSrChain("rife_render")
+                        if (!drawVfiFallbackToScreen(frame, midpoint)) return false
+                    }
+                } else {
+                    faultSrChain("rife_fbo")
+                    if (!drawVfiFallbackToScreen(frame, midpoint)) return false
+                }
+            } else {
+                // QCOM GlesMotionWarp binds FBO 0 internally; capture bottom-left LR region on-GPU,
+                // then overwrite the full display surface with SR + T1-Fast output before swap.
+                if (!drawWarp(frame, sourceWidth, sourceHeight, midpoint)) return false
+                val captured = runCatching {
+                    pipeline.captureDefaultFramebufferToLr(sourceWidth, sourceHeight)
+                }.getOrDefault(false)
+                val rendered = captured && runCatching {
+                    pipeline.renderCurrentLrToScreen(sourceWidth, sourceHeight, ptsNs, egl.width, egl.height)
+                }.getOrDefault(false)
+                if (!rendered) {
+                    faultSrChain(if (!captured) "qcom_capture" else "qcom_render")
+                    if (!drawVfiFallbackToScreen(frame, midpoint)) return false
+                }
+            }
+        } else {
+            if (!drawWarp(frame, egl.width, egl.height, midpoint)) return false
         }
         egl.swap(dueNs)
         val submitted = System.nanoTime()
@@ -500,6 +693,8 @@ internal class FrameQcomBridge private constructor(
         releaseWaiting()
         previous?.let { warp!!.release(it.frame) }
         previous = null
+        srPipeline?.resetSceneAndHistory()
+        hostReapplyAttempts = 0
         anchorPts = Long.MIN_VALUE
         failures = 0
         nextPolicyCheck = 0L
@@ -541,6 +736,7 @@ internal class FrameQcomBridge private constructor(
             // No generation or codec operation runs under the borrow lock.
             check(output.revoke()) { "host_output_in_flight" }
             egl.disconnect()
+            restoreSurfaceTextureBufferSize()
             playback?.let { route ->
                 if (connectedToCodec && decoder.get() != null && route.isCurrent() && !restored) {
                     check(route.attach(route.display)) { "decoder_restore" }
@@ -574,6 +770,9 @@ internal class FrameQcomBridge private constructor(
             releaseWaiting()
             previous?.let { warp!!.release(it.frame) }
             previous = null
+            srPipeline?.release()
+            srPipeline = null
+            srState = if (srConfig.enabled) SrChainState.FAULTED else SrChainState.DISABLED
             warp?.close()
             warp = null
             egl.close()
@@ -600,6 +799,13 @@ internal class FrameQcomBridge private constructor(
         parked = false
         stopAttempts = 0
         stop()
+    }
+
+    internal enum class SrChainState {
+        DISABLED,
+        STANDBY,
+        ACTIVE,
+        FAULTED
     }
 
     internal sealed interface RuntimeEligibility {
@@ -740,6 +946,52 @@ internal class FrameQcomBridge private constructor(
             return synchronized(unresolvedOwners) { unresolvedOwners.isEmpty() }
         }
 
+        internal fun canChainSrForExtent(
+            mode: FrameStatus.Backend,
+            sourceWidth: Int,
+            sourceHeight: Int,
+            outWidth: Int,
+            outHeight: Int,
+            srConfig: VisualSrConfig
+        ): Boolean {
+            if (!VisualSrPolicy.canActivateForExtent(sourceWidth, sourceHeight, outWidth, outHeight, srConfig)) {
+                return false
+            }
+            // QCOM GlesMotionWarp binds FBO 0 internally; backbuffer must cover sourceWidth x sourceHeight
+            // so glCopyTexSubImage2D can capture the full interpolated frame before SR overwrites FBO 0.
+            if (mode == FrameStatus.Backend.QCOM && (outWidth < sourceWidth || outHeight < sourceHeight)) {
+                return false
+            }
+            return true
+        }
+
+        internal fun transitionSrChainState(current: SrChainState, canChain: Boolean): SrChainState = when (current) {
+            SrChainState.DISABLED -> SrChainState.DISABLED
+            SrChainState.FAULTED -> SrChainState.FAULTED
+            SrChainState.STANDBY, SrChainState.ACTIVE -> if (canChain) SrChainState.ACTIVE else SrChainState.STANDBY
+        }
+
+        internal fun resolvePreparedExtent(
+            sourceWidth: Int,
+            sourceHeight: Int,
+            probedWindowExtent: Pair<Int, Int>?,
+            srEnabled: Boolean,
+            hasBackingSurfaceTexture: Boolean,
+            displayBounds: Pair<Int, Int>?,
+            enhance1080p: Boolean = true
+        ): Pair<Int, Int> {
+            if (srEnabled && hasBackingSurfaceTexture && displayBounds != null) {
+                VisualSrPolicy.surfaceTextureTargetExtent(
+                    srcWidth = sourceWidth,
+                    srcHeight = sourceHeight,
+                    displayWidth = displayBounds.first,
+                    displayHeight = displayBounds.second,
+                    enhance1080p = enhance1080p
+                )?.let { return it }
+            }
+            return probedWindowExtent ?: (sourceWidth to sourceHeight)
+        }
+
         private fun validExtent(w: Int, h: Int) = w in 1..4096 && h in 1..4096 && w.toLong() * h <= 4096L * 2160
 
         fun create(codec: MediaCodec, display: Surface, width: Int, height: Int, sourceFps: Float,
@@ -750,6 +1002,9 @@ internal class FrameQcomBridge private constructor(
                    protectedContent: Boolean = false,
                    secureDecoder: Boolean = false,
                    tunneled: Boolean = false,
+                   srConfig: VisualSrConfig = VisualSrConfig.DISABLED,
+                   backingSurfaceTexture: SurfaceTexture? = null,
+                   displayBounds: Pair<Int, Int>? = null,
                    onBackendFailed: (String, Boolean) -> Unit): FrameQcomBridge? {
             val isProtected = protectedContent || FrameHostMediaSignals.hasProtectedSignal(source)
             val isSecure = secureDecoder || runCatching { codec.name.endsWith(".secure") }.getOrDefault(false) ||
@@ -761,7 +1016,7 @@ internal class FrameQcomBridge private constructor(
                 !ownersReady()) return null
             val bridge = FrameQcomBridge(codec, width, height, sourceFps, targetFps, source, FrameStatus.Backend.QCOM,
                 bypassFrameBudget, initialColorStandard, isProtected, isSecure, isTunneled, null,
-                Playback(display, host, isCurrent, attach, onBackendFailed))
+                Playback(display, host, isCurrent, attach, onBackendFailed), srConfig, backingSurfaceTexture, displayBounds)
             return if (bridge.start()) bridge else null
         }
 
@@ -774,6 +1029,9 @@ internal class FrameQcomBridge private constructor(
                        protectedContent: Boolean = false,
                        secureDecoder: Boolean = false,
                        tunneled: Boolean = false,
+                       srConfig: VisualSrConfig = VisualSrConfig.DISABLED,
+                       backingSurfaceTexture: SurfaceTexture? = null,
+                       displayBounds: Pair<Int, Int>? = null,
                        onBackendFailed: (String, Boolean) -> Unit): FrameQcomBridge? {
             val isProtected = protectedContent || FrameHostMediaSignals.hasProtectedSignal(source)
             val isSecure = secureDecoder || runCatching { codec.name.endsWith(".secure") }.getOrDefault(false) ||
@@ -784,7 +1042,7 @@ internal class FrameQcomBridge private constructor(
                 abs(sourceFps * 2 - targetFps) > 2.1 || !ownersReady()) return null
             val bridge = FrameQcomBridge(codec, width, height, sourceFps, targetFps, source, FrameStatus.Backend.RIFE,
                 bypassFrameBudget, initialColorStandard, isProtected, isSecure, isTunneled, openBackend,
-                Playback(display, host, isCurrent, attach, onBackendFailed))
+                Playback(display, host, isCurrent, attach, onBackendFailed), srConfig, backingSurfaceTexture, displayBounds)
             return if (bridge.start()) bridge else null
         }
     }

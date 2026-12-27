@@ -161,7 +161,10 @@ internal object FrameHookCoverage {
     private val serviceBaseRequired = setOf("surface", "surface.holder", "surface.release", "speed",
         "configure", "start", "output.surface", "flush", "stop", "reset", "release", "audio.ctor")
     private val serviceRequired = setOf("client.setSurface", "client.release", "client.speed")
-    fun complete(installed: Set<String>, playerProcess: Boolean): Boolean =
-        if (playerProcess) installed.containsAll(serviceBaseRequired) && installed.containsAll(serviceRequired)
-        else installed.containsAll(required)
+    fun complete(installed: Set<String>, playerProcess: Boolean, audioRequired: Boolean = true): Boolean {
+        val base = if (playerProcess) serviceBaseRequired else required
+        val requiredBase = if (audioRequired) base else base - "audio.ctor"
+        return if (playerProcess) installed.containsAll(requiredBase) && installed.containsAll(serviceRequired)
+        else installed.containsAll(requiredBase)
+    }
 }

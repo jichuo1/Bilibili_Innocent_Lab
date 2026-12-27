@@ -126,13 +126,18 @@ its complete license text and notices.
 
 ## Meguviz Media and Memory
 
-Frame interpolation uses MeguvizMedia 1.2.2 (GNU General Public License v3), published with
+Frame interpolation uses MeguvizMedia 1.2.3 (GNU General Public License v3), published with
 MeguvizRIFE and the MeguvizCompute ncnn backend in one Android native library.
-The module packages that library for each supported ARM ABI. The distribution's
-source identities and license texts accompany it in `assets/licenses/meguviz-pack/`.
+The module packages that library for each supported ARM ABI. Its distribution
+source identities and license texts are delivered with the optional `.bilp` plugin
+and upstream MeguvizMedia release archive rather than stored under this app module's
+`src/main/assets/licenses/` directory.
 The optional Qualcomm motion estimator and its JNI bridge are built for both
 ARM ABIs from the same release's published source archive.
-The user-supplied RIFE v4.6 weights retain their separate provenance.
+The RIFE v4.22 Lite weights (`flownet.param` / `flownet.bin`, total `9,788,693` bytes)
+are packaged as `MODEL_ASSET` entries inside the official `.bilp` interpolation plugin,
+pinned to `nihui/rife-ncnn-vulkan` commit `ad851b02847f180dc63b0c04dc1ac381196f7736`
+(`models/rife-v4.22-lite/`), and retain their separate upstream provenance and license.
 [MeguvizMedia](https://github.com/Meguvizarchic/MeguvizMedia)
 
 Frame preparation, GTCRN model loading and large chapter-preview image downloads
@@ -181,3 +186,49 @@ and page-level repeat rules are not included; a few generic phrases are weakened
 tied to one video are dropped, signals that cannot be read are never scored, and the
 rules are matched on the module's normalized text. No upstream code, assets or fonts
 are included.
+
+## Built-in video super-resolution shaders
+
+The built-in pure-GLES3 video enhancement pipeline transpiles and adapts the following
+upstream shader algorithms to GLES 3.00 es (`mediump` FP16). Complete verbatim license
+texts are provided both under `third_party/` and bundled inside the APK under
+`Bilibili_Innocent_Lab/app/src/main/assets/licenses/visual-sr/`:
+
+- **CuNNy (`CuNNy-fast-DS`)**: Copyright (c) 2024 funnyplanter
+  ([funnyplanter/CuNNy](https://github.com/funnyplanter/CuNNy)). Licensed under the
+  GNU Lesser General Public License v3.0 or later (`LGPL-3.0-or-later`). Full license
+  texts: `third_party/CuNNy-LGPL-3.0.txt` and `third_party/GPL-3.0.txt` (bundled in
+  `assets/licenses/visual-sr/CuNNy-LGPL-3.0.txt` and `assets/licenses/visual-sr/GPL-3.0.txt`).
+  Adapted by transpiling weights and passes to GLES 3.00 es (`mediump` FP16).
+- **ArtCNN (`ArtCNN-C4F16-DS`)**: Copyright (c) 2024 João Chrisóstomo
+  ([Artoriuz/ArtCNN](https://github.com/Artoriuz/ArtCNN)). Licensed under the MIT License.
+  Full text: `third_party/ArtCNN-MIT.txt` (bundled in `assets/licenses/visual-sr/ArtCNN-MIT.txt`).
+  Adapted by splitting 16-channel layers into two 2-MRT GLES 3.00 es passes.
+- **Anime4K (`Restore CNN S` + `Clamp_Highlights`)**: Copyright (c) 2019 bloc97
+  ([bloc97/Anime4K](https://github.com/bloc97/Anime4K)). Licensed under the MIT License.
+  Full text: `third_party/Anime4K-MIT.txt` (bundled in `assets/licenses/visual-sr/Anime4K-MIT.txt`).
+  Adapted to GLES 3.00 es (`mediump` FP16) with fused highlight clamping.
+- **MWSR (MoonlightWeb Super Resolution)**: Copyright (c) 2026 Bruno Martin
+  `<brunoocto@gmail.com>` ([linckosz/moonlight-web](https://github.com/linckosz/moonlight-web),
+  `mwsr/` directory — licensed under MIT separately from the parent repository's GPL-3.0).
+  Full text: `third_party/MWSR-MIT.txt` (bundled in `assets/licenses/visual-sr/MWSR-MIT.txt`).
+  Adapted with soft-tuned live-action gain/clamp coefficients and `highp` gradient
+  normalization for mobile GLES 3.0 GPUs.
+
+## Auto super-resolution scene classifier weights & test fixtures
+
+- **Bundled classifier weights**: `Bilibili_Innocent_Lab/app/src/main/resources/bil_sr/auto_cls_weights.bin`
+  (`BIL2`, `mv3s_full_224_int8`, `985,733` bytes, SHA-256
+  `d5c1c62993f49834858c5bde0d2c7df5f7e41a6eb964095d70d77c8331917df8`).
+  - **Provenance disclosure gap**: This repository's commit history (`ac49078c`) records
+    the architecture label (`INT8 MobileNetV3-Small`) without recording upstream
+    pretraining weight lineage (e.g., whether initialized from torchvision / ImageNet
+    pretrained weights), training dataset sources/rights, or an explicit standalone
+    weight license. The model author must supply verifiable provenance, dataset
+    compliance documentation, and weight licensing terms before public redistribution.
+- **Unit-test fixture disclosure**: `Bilibili_Innocent_Lab/app/src/test/resources/visual_sr/golden_vectors_mini.json`
+  contains three 224×224 RGB frame extracts labeled with Bilibili video IDs
+  (`bili_BV1cVezz2ESG_f05`, `bili_BV1DCo1Y8EMw_f04`, `bili_BV1yfWVzXEKx_f04`).
+  These third-party video frames should be evaluated for redistribution rights and
+  replaced with synthetic or permissively licensed (e.g., CC0) fixtures prior to
+  public release.

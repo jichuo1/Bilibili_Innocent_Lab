@@ -38,7 +38,7 @@ class SettingsPageStepwiseInstrumentedTest {
 
     private fun capture(activity: MainActivity): Capture {
         val home = requireNotNull(activity.settingsHome) { "settings home is installed" }
-        val masked = listOf(R.string.player_frame_model_checking, R.string.player_frame_model_ready, R.string.player_frame_model_missing,
+        val masked = listOf(R.string.player_frame_model_checking,
             R.string.player_frame_model_framework_unavailable, R.string.player_frame_model_framework_pending,
             R.string.player_frame_model_framework_unsupported, R.string.player_frame_model_invalid,
             R.string.player_frame_model_remote_failed, R.string.player_frame_model_local_failed,

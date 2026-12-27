@@ -51,6 +51,7 @@ internal class HostWallpaperText {
     }
 
     fun restore() {
+        if (changed.isEmpty()) return
         for (view in changed.keys.toList()) restore(view)
     }
 }

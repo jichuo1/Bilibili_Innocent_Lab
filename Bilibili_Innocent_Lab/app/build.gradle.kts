@@ -121,6 +121,9 @@ abstract class VerifyMediaApk : DefaultTask() {
                     check(abis.isNotEmpty() && abis.all { (zip.getEntry("lib/$it/libinnocent_danmaku_wire.so")?.size ?: 0L) > 0 }) {
                         "Danmaku wire library missing for a packaged ABI in release build: $abis"
                     }
+                    check(abis.isNotEmpty() && abis.all { (zip.getEntry("lib/$it/libinnocent_visual_sr_cls.so")?.size ?: 0L) > 0 }) {
+                        "Visual SR classifier library missing for a packaged ABI in release build: $abis"
+                    }
                 }
                 val arm64Entries = zip.entries().asSequence().filter { entry ->
                     !entry.isDirectory && entry.name.startsWith("lib/arm64-v8a/") && entry.name.endsWith(".so")
@@ -490,7 +493,7 @@ if (testLayer != null && testLayer != "unit" && testLayer != "contract") {
 val sourceContractInputs = files(
     fileTree("src/main") {
         include("java/**", "res/**", "resources/**", "AndroidManifest.xml")
-        exclude("**/.mimosa/**")
+        exclude("**/.mimosa/**", "bil_sr/**")
     },
     fileTree(rootDir.resolve("plugin-api/src/main")),
     fileTree(rootDir.resolve("core-settings-schema/src/main")),

@@ -147,6 +147,17 @@ private class DiagnosticFeatureRegistryCases {
             DiagnosticFeatureRegistry.descriptors.size,
             DiagnosticFeatureRegistry.ids.size
         )
+        listOf(
+            "host_perf_idle_render",
+            "host_perf_chronos",
+            "host_perf_lazy_process",
+            "host_perf_runtime_trim"
+        ).forEach { id ->
+            val descriptor = requireNotNull(DiagnosticFeatureRegistry.descriptorOrNull(id))
+            assertEquals(DiagnosticFeatureCategory.GENERAL, descriptor.category)
+            assertTrue("expected runtime evidence for $id", descriptor.runtimeEvidenceExpected)
+            assertEquals(1, DiagnosticFeatureRegistry.descriptors.count { it.id == id })
+        }
         assertTrue("free_copy" in DiagnosticFeatureRegistry.ids)
         assertTrue("roaming_compat" in DiagnosticFeatureRegistry.ids)
         assertTrue("player_interactive_overlay" in DiagnosticFeatureRegistry.ids)
@@ -202,6 +213,11 @@ private class DiagnosticFeatureRegistryCases {
         assertEquals(R.string.block_ai_declared_videos, DiagnosticFeatureRegistry.titleResId("ai_declared_video_block"))
         assertEquals(R.string.purify_splash_ads, DiagnosticFeatureRegistry.titleResId("splash_ad_purify"))
         assertEquals(R.string.sponsorblock_enabled, DiagnosticFeatureRegistry.titleResId("sponsorblock"))
+        assertEquals(R.string.player_super_resolution, DiagnosticFeatureRegistry.titleResId("player_super_resolution"))
+        assertEquals(R.string.host_perf_idle_render, DiagnosticFeatureRegistry.titleResId("host_perf_idle_render"))
+        assertEquals(R.string.host_perf_chronos, DiagnosticFeatureRegistry.titleResId("host_perf_chronos"))
+        assertEquals(R.string.host_perf_lazy_process, DiagnosticFeatureRegistry.titleResId("host_perf_lazy_process"))
+        assertEquals(R.string.host_perf_runtime_trim, DiagnosticFeatureRegistry.titleResId("host_perf_runtime_trim"))
         assertNull(DiagnosticFeatureRegistry.titleResId("unknown_feature_id"))
         assertNull(DiagnosticFeatureRegistry.titleResId(""))
     }
