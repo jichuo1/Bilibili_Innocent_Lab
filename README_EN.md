@@ -287,9 +287,9 @@ Rules apply to both the All and Videos tabs at once.
 
 #### Video enhancement (super-resolution)
 
-A built-in GLES 3.0 super-resolution and 1080p enhancement pipeline (no plugin required) under **Advanced settings → Player** with one toggle and two pickers. Restart Bilibili to apply:
+A built-in GLES 3.0 super-resolution and 1080p enhancement pipeline (core shaders and manual modes work with no plugin required) under **Advanced settings → Player** with one toggle and two pickers. Restart Bilibili to apply:
 
-- **Enhancement strategy**: **Real-time auto** (default) periodically samples frames on a background thread to switch between the `2D anime` and `live-action / general` paths (falls back to live-action if weights fail to load). Manual locking disables the classifier and is recommended only for troubleshooting or comparison.
+- **Enhancement strategy**: **Real-time auto** (default) uses the optional official scene classifier plugin (`.bilp`, installed via **Plugin management**) to sample frames on a background thread and switch between the `2D anime` and `live-action / general` paths (falls back to live-action/general when the plugin is missing or fails to load, without disabling the option). Manual locking disables the classifier and is recommended only for troubleshooting or comparison.
 - **Quality preference** (applies only to `<=900p` 2D anime upscaling): **Balanced** (`CuNNy-fast-DS`, default) or **High quality** (`ArtCNN-C4F16-DS`, finer lines with higher GPU load on mid-range or older devices). 1080p anime uses `Anime4K Restore-S` + `Clamp_Highlights`; live/general streams use soft-tuned `MWSR`.
 - **Limits & coexistence**: `1440p`/`4K`, unscaled small windows, HDR, and protected streams play natively. It works alongside Auto HDR and frame interpolation, though combining them further increases GPU load, heat, and battery drain.
 

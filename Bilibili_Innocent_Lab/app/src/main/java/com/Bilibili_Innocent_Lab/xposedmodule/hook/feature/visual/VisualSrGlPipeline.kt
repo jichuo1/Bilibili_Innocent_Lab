@@ -148,8 +148,12 @@ internal class VisualSrGlPipeline(
     private var histTargets = arrayOfNulls<RenderTarget>(2)
     private var histIndex = 0
 
-    // Async Auto scene classifier (only allocated when SR is enabled and config.mode == VisualSrMode.AUTO)
+    // Async Auto scene classifier (only allocated when SR is enabled, config.mode == AUTO, and plugin is present)
     private var autoController: VisualSrAutoClassifierController? = null
+    private var boundClsProvider: VisualSrClsPluginProvider? = null
+    private var attemptedClsProvider: VisualSrClsPluginProvider? = null
+    private var autoDegradeLoggedReason: String? = null
+    private var waitingBootstrapLogged = false
     // Optional Auto HDR 10-bit PQ/HLG presentation pass (only allocated when hdrConfig.enabled)
     private var hdrPass: VisualHdrGlPass? = null
     private var lastHdrTransfer: VisualHdrTransfer? = null
@@ -179,7 +183,12 @@ internal class VisualSrGlPipeline(
         } else {
             val scene = currentResolvedScene.wireValue
             val tier = config.qualityTier.wireValue
-            if (config.mode == VisualSrMode.AUTO) "auto:$scene($tier)" else "$scene($tier)"
+            if (config.mode == VisualSrMode.AUTO) {
+                val ctrl = autoController
+                if (ctrl == null || ctrl.isDegraded) "auto->live($tier)" else "auto:$scene($tier)"
+            } else {
+                "$scene($tier)"
+            }
         }
         val hdrLabel = lastHdrTransfer?.wireLabel
         return if (hdrLabel != null) "$srPart+$hdrLabel" else srPart
@@ -251,13 +260,7 @@ internal class VisualSrGlPipeline(
             }
 
             if (config.mode == VisualSrMode.AUTO) {
-                val ctrl = VisualSrAutoClassifierController(progBlit, uBlitSrc, log)
-                if (ctrl.prepareGl()) {
-                    autoController = ctrl
-                } else {
-                    ctrl.release()
-                    log("sr.auto.disabled", "gl_init_failed")
-                }
+                reconcileAutoClassifierProvider(allowAttach = true)
             }
         }
 
@@ -280,6 +283,90 @@ internal class VisualSrGlPipeline(
             "sr=${config.enabled} mode=${config.mode.wireValue} quality=${config.qualityTier.wireValue} hdr=${hdrPass != null} mrt=$maxMrt fp16=$supportsHalfFloatFbo auto=${autoController != null} t1=${progT1Fast != 0} oes=${if (progOesTo2d == 0) "none" else if (oesUsesEssl1) "essl1" else "essl3"}"
         )
         return true
+    }
+
+    internal fun reconcileAutoClassifierProvider(
+        allowAttach: Boolean,
+        activeProvider: VisualSrClsPluginProvider? = VisualSrClsProviderBridge.activeProvider(),
+        bootstrapSettled: Boolean? = null,
+        attachFactory: (VisualSrClsPluginProvider) -> VisualSrAutoClassifierController? = ::createAndPrepareAutoController
+    ) {
+        if (!config.enabled || config.mode != VisualSrMode.AUTO) return
+
+        val currentCtrl = autoController
+        if (currentCtrl != null && currentCtrl.isDegraded) {
+            val reason = currentCtrl.lastLoadFailureReason ?: "failed"
+            detachAutoController()
+            // Keep attemptedClsProvider latched so we never retry the failed provider instance.
+            logAutoDegradedOnce(reason)
+            if (activeProvider == null) {
+                attemptedClsProvider = null
+                return
+            }
+        }
+
+        if (activeProvider == null) {
+            if (autoController != null || boundClsProvider != null) {
+                detachAutoController()
+            }
+            attemptedClsProvider = null
+            val settled = bootstrapSettled ?: VisualSrClsProviderBridge.isBootstrapSettled()
+            if (settled) {
+                logAutoDegradedOnce("not_installed")
+            } else if (!waitingBootstrapLogged) {
+                waitingBootstrapLogged = true
+                log("sr.auto.waiting_bootstrap", "mode=auto")
+            }
+            return
+        }
+
+        waitingBootstrapLogged = false
+        if (boundClsProvider === activeProvider && autoController != null) {
+            return
+        }
+        if (boundClsProvider != null && boundClsProvider !== activeProvider) {
+            detachAutoController()
+        }
+        if (!allowAttach || attemptedClsProvider === activeProvider) {
+            return
+        }
+        attemptedClsProvider = activeProvider
+        autoDegradeLoggedReason = null
+        val created = attachFactory(activeProvider)
+        if (created != null) {
+            autoController = created
+            boundClsProvider = activeProvider
+        } else {
+            log("sr.auto.disabled", "gl_init_failed")
+            logAutoDegradedOnce("gl_init_failed")
+        }
+    }
+
+    private fun createAndPrepareAutoController(
+        provider: VisualSrClsPluginProvider
+    ): VisualSrAutoClassifierController? {
+        val ctrl = VisualSrAutoClassifierController(progBlit, uBlitSrc, provider, log)
+        return if (ctrl.prepareGl()) {
+            ctrl
+        } else {
+            ctrl.release()
+            null
+        }
+    }
+
+    private fun detachAutoController() {
+        autoController?.release()
+        autoController = null
+        boundClsProvider = null
+        if (config.mode == VisualSrMode.AUTO) {
+            currentResolvedScene = VisualSrScene.LIVE
+        }
+    }
+
+    private fun logAutoDegradedOnce(reason: String) {
+        if (autoDegradeLoggedReason == reason) return
+        autoDegradeLoggedReason = reason
+        log("sr.auto.degraded", "reason=$reason")
     }
 
     private fun compileOesProgram() {
@@ -584,6 +671,13 @@ internal class VisualSrGlPipeline(
         resetHistory()
         autoController?.release()
         autoController = null
+        boundClsProvider = null
+        attemptedClsProvider = null
+        autoDegradeLoggedReason = null
+        waitingBootstrapLogged = false
+        if (config.mode == VisualSrMode.AUTO) {
+            currentResolvedScene = VisualSrScene.LIVE
+        }
         hdrPass?.release()
         hdrPass = null
         lastHdrTransfer = null
@@ -658,9 +752,18 @@ internal class VisualSrGlPipeline(
             return true
         }
 
+        val isPassthrough = !config.enabled ||
+            !VisualSrPolicy.canActivateForExtent(srcWidth, srcHeight, outWidth, outHeight, config)
+
+        // Single @Volatile provider check BEFORE PASSTHROUGH early return so uninstall/failure
+        // during 4K/1:1 passthrough also reclaims PBOs, FBO, texture, and worker thread on GL thread.
+        if (config.mode == VisualSrMode.AUTO) {
+            reconcileAutoClassifierProvider(allowAttach = !isPassthrough)
+        }
+
         // Skip Auto classifier PBO readback & release idle SR VRAM immediately on HDR-only or
         // passthrough extents while preserving Auto HDR's 160x90 temporal EMA history.
-        if (!config.enabled || !VisualSrPolicy.canActivateForExtent(srcWidth, srcHeight, outWidth, outHeight, config)) {
+        if (isPassthrough) {
             if (prevExecutedPlan != VisualSrExecutionPlan.PASSTHROUGH) {
                 releaseSpatialScratchTargets(keepPlan = VisualSrExecutionPlan.PASSTHROUGH)
                 releaseTemporalTargets()
@@ -677,7 +780,7 @@ internal class VisualSrGlPipeline(
 
         val resolvedScene = if (config.mode == VisualSrMode.AUTO) {
             val ctrl = autoController
-            if (ctrl != null) {
+            if (ctrl != null && !ctrl.isDegraded) {
                 ctrl.onFrame(lrCurr.tex, ptsNs = ptsNs)
                 ctrl.activeScene
             } else {

@@ -50,7 +50,13 @@ if (providers.gradleProperty("innocentLab.baselineProfile").orNull == "true") {
 // Official standalone plugin subprojects are opt-in so core :app CI/lint/release gates never
 // evaluate plugin CMake/AAR/DEX packaging tasks unless -PinnocentLab.includeMediaPlugins=true is passed.
 if (providers.gradleProperty("innocentLab.includeMediaPlugins").orNull == "true") {
-    include(":plugins:audio-ort", ":plugins:frame-rife", ":plugins:comment-classifier", ":plugins:sponsorblock")
+    include(
+        ":plugins:audio-ort",
+        ":plugins:frame-rife",
+        ":plugins:comment-classifier",
+        ":plugins:sponsorblock",
+        ":plugins:visual-sr-cls"
+    )
 }
 
 // Explicit development override; normal builds keep the official Maven artifacts.

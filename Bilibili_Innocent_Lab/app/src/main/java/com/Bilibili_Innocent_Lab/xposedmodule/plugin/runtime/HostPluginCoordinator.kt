@@ -13,6 +13,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.ProviderComme
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.freecopy.FreeCopyRuntimeConfig
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameInterpolationProviderBridge
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.sponsor.SponsorBlockProviderBridge
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrClsProviderBridge
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.HookExceptionPolicy
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ModernHookRuntime
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.capability.HostPointSnapshot
@@ -41,6 +42,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.runtime.StartupTrace
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.remote.RemoteHookConfigContract
 import com.bilab.plugin.api.model.HostAppInfo
 import com.bilab.plugin.api.model.HostThemeSnapshot
+import com.bilab.plugin.api.model.PluginProcessScope
 import io.github.jichuo1.meguviz.android.extensions.versionCodeCompat
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -60,7 +62,11 @@ internal class HostPluginCoordinator {
     ) {
         val pluginIndexDigest = config.getString(RemoteHookConfigContract.KEY_PLUGIN_INDEX_DIGEST, "").orEmpty()
         if (pluginIndexDigest.isBlank()) {
-            if (processName == targetPackage) SponsorBlockProviderBridge.markBootstrapSettled()
+            val scope = PluginProcessMatcher.resolveScope(processName, targetPackage)
+            if (scope == PluginProcessScope.MAIN) SponsorBlockProviderBridge.markBootstrapSettled()
+            if (scope == PluginProcessScope.MAIN || scope == PluginProcessScope.IJK_SERVICE) {
+                VisualSrClsProviderBridge.markBootstrapSettled()
+            }
             FrameInterpolationProviderBridge.markBootstrapSettled()
             return
         }
@@ -320,6 +326,10 @@ internal class HostPluginCoordinator {
                 }
             } finally {
                 if (isMainProcess) SponsorBlockProviderBridge.markBootstrapSettled()
+                val scope = PluginProcessMatcher.resolveScope(processName, targetPackage)
+                if (scope == PluginProcessScope.MAIN || scope == PluginProcessScope.IJK_SERVICE) {
+                    VisualSrClsProviderBridge.markBootstrapSettled()
+                }
                 FrameInterpolationProviderBridge.markBootstrapSettled()
             }
             HostReceiptHost.publishPluginDiagnostics()

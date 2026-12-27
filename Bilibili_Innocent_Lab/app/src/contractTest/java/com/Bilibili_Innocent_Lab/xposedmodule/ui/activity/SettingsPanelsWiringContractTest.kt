@@ -253,4 +253,49 @@ class SettingsPanelsWiringContractTest {
         assertFalse(Regex("putString\\(\\s*FeaturePreferences.HOME_RECOMMEND_BLOCKED_\\w+,\\s*recommendationRuleCount")
             .containsMatchIn(enhance))
     }
+
+    @Test
+    fun superResolutionPluginStatusRowRoutesToQuickPanelWithoutDisablingAutoOrMainThreadIo() {
+        val srRows = SettingsUiSource.code(SettingsUiSource.function("playerSuperResolutionSettingsRows"))
+        assertTrue(srRows.contains("R.string.player_super_resolution_plugin_title"))
+        assertTrue(srRows.contains("bindVisualSrClsPluginSummary(row, this)"))
+        val pluginBlock = srRows
+            .after("key = \"PlayerSuperResolutionPresenter:plugin\"")
+            .before("key = \"PlayerSuperResolutionPresenter:tip\"")
+        assertFalse("插件状态行不应被主开关父锁禁用", pluginBlock.contains("bindSettingDependency("))
+        assertFalse("插件状态行不得置灰不可点", pluginBlock.contains(".isEnabled = false"))
+        assertTrue(pluginBlock.contains("setLineSpacing(3.dp.toFloat(), 1f)"))
+        assertFalse(pluginBlock.contains("setLineSpacing(6f,"))
+        assertFalse("AUTO 模式不得因缺插件被禁用", srRows.contains("VisualSrMode.AUTO") && srRows.contains("isEnabled = false"))
+
+        val bind = SettingsUiSource.code(SettingsUiSource.function("bindVisualSrClsPluginSummary"))
+        assertTrue(bind.contains("visualSrClsPluginUiExecutor.submit"))
+        assertTrue(bind.contains("MediaPluginUiStatus.inspectAsync("))
+        assertTrue(bind.contains("OFFICIAL_VISUAL_SR_CLS_PLUGIN_ID"))
+        assertTrue(bind.contains("requireNativeAbi = true"))
+        assertTrue(bind.contains("openPluginQuickPanel("))
+        assertTrue(bind.contains("highlightPluginId = OFFICIAL_VISUAL_SR_CLS_PLUGIN_ID"))
+        assertTrue(bind.contains("runOnUiThread {"))
+        assertTrue(bind.contains("Lifecycle.Event.ON_STOP"))
+        assertTrue(bind.contains("Lifecycle.Event.ON_DESTROY"))
+        assertTrue(bind.contains("onViewDetachedFromWindow"))
+        assertTrue(bind.contains("generation.incrementAndGet()"))
+
+        val format = SettingsUiSource.code(SettingsUiSource.function("formatVisualSrClsPluginStatus"))
+        listOf(
+            "MediaPluginUiState.READY",
+            "MediaPluginUiState.INSTALLED_RESTART_REQUIRED",
+            "MediaPluginUiState.DISABLED",
+            "MediaPluginUiState.ABI_UNSUPPORTED",
+            "MediaPluginUiState.QUARANTINED",
+            "MediaPluginUiState.NOT_INSTALLED"
+        ).forEach { state ->
+            assertTrue("formatVisualSrClsPluginStatus must handle $state", format.contains(state))
+        }
+
+        val mediaUiStatus = SettingsUiSource.code(SourceContract.read("plugin/state/MediaPluginUiStatus.kt"))
+        assertFalse("MediaPluginUiStatus must not reverse-import ui.activity", mediaUiStatus.contains("ui.activity"))
+        assertFalse("MediaPluginUiStatus must not depend on ShutdownSafeExecutor", mediaUiStatus.contains("ShutdownSafeExecutor"))
+        assertTrue(mediaUiStatus.contains("inspectAsyncWithQuery"))
+    }
 }

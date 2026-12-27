@@ -98,6 +98,7 @@ class PluginWorkflowContractTest(unittest.TestCase):
         self.assertIn('release_tag="comment-classifier-$release_tag"', text)
         self.assertIn('release_tag="audio-ort-$release_tag"', text)
         self.assertIn('release_tag="sponsorblock-$release_tag"', text)
+        self.assertIn('release_tag="visual-sr-cls-$release_tag"', text)
         self.assertIn('git check-ref-format "refs/tags/$release_tag"', text)
         self.assertIn('python3 - "$dist_dir" "$INPUT_PLUGIN_REPO" "$BILP_RELEASE_TAG"', text)
         self.assertEqual(text.count('release_tag="$BILP_RELEASE_TAG"'), 2)
@@ -107,6 +108,9 @@ class PluginWorkflowContractTest(unittest.TestCase):
         sb_source = "Bilibili_Innocent_Lab/plugins/sponsorblock"
         self.assertIn(sb_source, plugin_notes.plugin_pathspecs("sponsorblock"))
         self.assertIn(sb_source, plugin_notes.plugin_pathspecs("all"))
+        sr_source = "Bilibili_Innocent_Lab/plugins/visual-sr-cls"
+        self.assertIn(sr_source, plugin_notes.plugin_pathspecs("visual-sr-cls"))
+        self.assertIn(sr_source, plugin_notes.plugin_pathspecs("all"))
 
         for slot in (1, 2, 3):
             prefix = f"RELEASE_NOTES_LLM_{slot}_"

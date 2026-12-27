@@ -20,6 +20,9 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.OFFICIA
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.sponsor.BilpSponsorBlockPluginProvider
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.sponsor.OFFICIAL_SPONSORBLOCK_PLUGIN_ID
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.sponsor.SponsorBlockProviderBridge
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.BilpVisualSrClsPluginProvider
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.OFFICIAL_VISUAL_SR_CLS_PLUGIN_ID
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrClsProviderBridge
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPackageBudgets
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPackageReadException
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPackageVerifier
@@ -51,6 +54,7 @@ import com.bilab.plugin.api.model.DexQuerySpec
 import com.bilab.plugin.api.model.HostAppInfo
 import com.bilab.plugin.api.model.HostThemeSnapshot
 import com.bilab.plugin.api.model.PluginApiVersion
+import com.bilab.plugin.api.model.PluginProcessScope
 import com.bilab.plugin.api.model.PluginQuarantineReason
 import com.bilab.plugin.api.model.PluginTier
 import com.bilab.plugin.api.spi.ContentFilterExtension
@@ -415,6 +419,21 @@ internal object PluginBootstrap {
                 provider.close()
             }
         }
+        OFFICIAL_VISUAL_SR_CLS_PLUGIN_ID -> {
+            val provider = BilpVisualSrClsPluginProvider(
+                verifiedBundle = bundle,
+                packageFile = packageFile,
+                cacheRootDir = File(cacheDir, "media_cache"),
+                enabled = true
+            )
+            VisualSrClsProviderBridge.install(provider)
+            AutoCloseable {
+                if (VisualSrClsProviderBridge.activeProvider() === provider) {
+                    VisualSrClsProviderBridge.install(null)
+                }
+                provider.releaseIfIdle()
+            }
+        }
         else -> null
     }
 
@@ -447,9 +466,16 @@ internal object PluginBootstrap {
         allowExternalSelfSigned: Boolean = false,
         moduleVersionCode: Long? = null
     ): PluginBootstrapResult {
-        val isMainProcess = hostAppInfo.processName == hostAppInfo.packageName
+        val processScope = PluginProcessMatcher.resolveScope(
+            processName = hostAppInfo.processName,
+            mainPackage = hostAppInfo.packageName
+        )
+        val isMainProcess = processScope == PluginProcessScope.MAIN
+        val isVisualSrClsProcess = processScope == PluginProcessScope.MAIN ||
+            processScope == PluginProcessScope.IJK_SERVICE
         if (pluginIndexDigest.isBlank()) {
             if (isMainProcess) SponsorBlockProviderBridge.markBootstrapSettled()
+            if (isVisualSrClsProcess) VisualSrClsProviderBridge.markBootstrapSettled()
             return PluginBootstrapResult.EMPTY
         }
         return try {
@@ -477,6 +503,7 @@ internal object PluginBootstrap {
             )
         } finally {
             if (isMainProcess) SponsorBlockProviderBridge.markBootstrapSettled()
+            if (isVisualSrClsProcess) VisualSrClsProviderBridge.markBootstrapSettled()
         }
     }
 

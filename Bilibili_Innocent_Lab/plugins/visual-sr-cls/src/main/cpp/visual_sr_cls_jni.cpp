@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 // Standalone C++17 + ARM NEON conv kernels for AutoSrSceneClassifier (mv3s_full_224_int8).
-// Built as independent libinnocent_visual_sr_cls.so (decoupled from Rust danmaku-wire).
+// Built as independent libbil_visual_sr_cls.so (shipped inside official plugin visual-sr-cls).
 // Uses GetFloatArrayRegion/SetFloatArrayRegion (zero ART GCLocker stall, zero __restrict aliasing
 // against JVM heap pointers) with overflow-safe validation and pure-Kotlin fallback on rejection.
 #include <jni.h>
@@ -793,13 +793,13 @@ static void std_conv_impl(
 } // namespace
 
 extern "C" JNIEXPORT jint JNICALL
-Java_com_Bilibili_1Innocent_1Lab_xposedmodule_hook_feature_visual_AutoSrClsNative_nativeAbiVersion(
+Java_com_bilab_plugin_visual_srcls_AutoSrClsNative_nativeAbiVersion(
     JNIEnv*, jclass) {
     return kAutoClsAbiVersion;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
-Java_com_Bilibili_1Innocent_1Lab_xposedmodule_hook_feature_visual_AutoSrClsNative_nativeConv1x1(
+Java_com_bilab_plugin_visual_srcls_AutoSrClsNative_nativeConv1x1(
     JNIEnv* env, jclass,
     jfloatArray srcArr, jint inC, jint outC, jint plane,
     jfloatArray wArr, jfloatArray bArr, jint act, jfloatArray dstArr) {
@@ -841,7 +841,7 @@ Java_com_Bilibili_1Innocent_1Lab_xposedmodule_hook_feature_visual_AutoSrClsNativ
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
-Java_com_Bilibili_1Innocent_1Lab_xposedmodule_hook_feature_visual_AutoSrClsNative_nativeDwConv(
+Java_com_bilab_plugin_visual_srcls_AutoSrClsNative_nativeDwConv(
     JNIEnv* env, jclass,
     jfloatArray srcArr, jint inH, jint inW, jint channels, jint k, jint stride,
     jfloatArray wArr, jfloatArray bArr, jint act,
@@ -890,7 +890,7 @@ Java_com_Bilibili_1Innocent_1Lab_xposedmodule_hook_feature_visual_AutoSrClsNativ
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
-Java_com_Bilibili_1Innocent_1Lab_xposedmodule_hook_feature_visual_AutoSrClsNative_nativeStdConv(
+Java_com_bilab_plugin_visual_srcls_AutoSrClsNative_nativeStdConv(
     JNIEnv* env, jclass,
     jfloatArray srcArr, jint inH, jint inW, jint inC, jint outC, jint k, jint stride,
     jfloatArray wArr, jfloatArray bArr, jint act,

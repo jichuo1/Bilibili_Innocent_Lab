@@ -11,8 +11,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.Bilibili_Innocent_Lab.xposedmodule.R
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FeaturePreferences
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.OFFICIAL_VISUAL_SR_CLS_PLUGIN_ID
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrMode
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrQualityTier
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.MediaPluginStatusSnapshot
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.MediaPluginUiState
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.MediaPluginUiStatus
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.ModuleUiSettings
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.SettingsCatalog
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.prefs
@@ -20,10 +24,13 @@ import com.Bilibili_Innocent_Lab.xposedmodule.ui.meguviz.LinearSettingsScope
 import io.github.jichuo1.meguviz.android.extensions.textColor
 import io.github.jichuo1.meguviz.android.extensions.updatePadding
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+
+private val visualSrClsPluginUiExecutor = ShutdownSafeExecutor("bil-sr-cls-plugin-ui")
 
 /**
- * 播放页「画质增强」设置区：收敛为 1 开关 + 2 选项（画质偏好、增强策略），
- * 并按生命周期同步外部 SharedPreferences 变更，避免备份恢复后摘要陈旧。
+ * 播放页「画质增强」设置区：收敛为 1 开关 + 2 选项（画质偏好、增强策略）+ 自动场景识别插件状态行，
+ * 并按生命周期同步外部 SharedPreferences 变更与插件状态，避免备份恢复后摘要陈旧。
  */
 internal fun MainActivity.playerSuperResolutionSettingsRows(
     performer: LinearSettingsScope,
@@ -158,6 +165,39 @@ internal fun MainActivity.playerSuperResolutionSettingsRows(
             }
         }
 
+        var pluginRow: View? = null
+        linearLayout(
+            key = "PlayerSuperResolutionPresenter:plugin",
+            lparams = params(widthMatchParent = true) { topMargin = 8.dp },
+            init = {
+                orientation = NativeLinearLayout.VERTICAL
+                background = selfRippleBackground(10f)
+                updatePadding(horizontal = 0.dp, vertical = 9.dp)
+                isClickable = true
+                isFocusable = true
+                pluginRow = this
+            }
+        ) {
+            textView(
+                key = "PlayerSuperResolutionPresenter:pluginTitle",
+                lparams = params(widthMatchParent = true)
+            ) {
+                text = stringResource(R.string.player_super_resolution_plugin_title)
+                textColor = colorResource(R.color.colorTextGray)
+                textSize = 15f
+            }
+            textView(
+                key = "PlayerSuperResolutionPresenter:pluginSummary",
+                lparams = params(widthMatchParent = true) { topMargin = 5.dp }
+            ) {
+                alpha = 0.6f
+                textColor = colorResource(R.color.colorTextDark)
+                textSize = 12f
+                setLineSpacing(3.dp.toFloat(), 1f)
+                pluginRow?.let { row -> bindVisualSrClsPluginSummary(row, this) }
+            }
+        }
+
         textView(
             key = "PlayerSuperResolutionPresenter:tip",
             lparams = params(widthMatchParent = true) { topMargin = 8.dp }
@@ -250,4 +290,89 @@ internal fun MainActivity.bindVisualPickerPreferenceSync(
             lifecycle.removeObserver(lifecycleObserver)
         }
     })
+}
+
+private fun MainActivity.bindVisualSrClsPluginSummary(row: View, summaryView: NativeTextView) {
+    summaryView.text = getString(R.string.player_super_resolution_plugin_checking)
+
+    val observing = AtomicBoolean(false)
+    val generation = AtomicLong(0L)
+
+    fun refreshStatus() {
+        val token = generation.incrementAndGet()
+        visualSrClsPluginUiExecutor.submit {
+            MediaPluginUiStatus.inspectAsync(
+                context = applicationContext,
+                pluginId = OFFICIAL_VISUAL_SR_CLS_PLUGIN_ID,
+                requireNativeAbi = true
+            ) { snapshot ->
+                runOnUiThread {
+                    if (observing.get() && token == generation.get() && summaryView.isAttachedToWindow && !isDestroyed) {
+                        summaryView.text = formatVisualSrClsPluginStatus(snapshot)
+                    }
+                }
+            }
+        }
+    }
+
+    row.setOnClickListener { anchorView ->
+        openPluginQuickPanel(
+            highlightPluginId = OFFICIAL_VISUAL_SR_CLS_PLUGIN_ID,
+            anchor = anchorView,
+            onDismissed = {
+                if (observing.get() && summaryView.isAttachedToWindow && !isDestroyed) {
+                    refreshStatus()
+                }
+            }
+        )
+    }
+
+    fun start() {
+        if (!summaryView.isAttachedToWindow || !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return
+        if (!observing.compareAndSet(false, true)) return
+        refreshStatus()
+    }
+
+    fun stop() {
+        observing.set(false)
+        generation.incrementAndGet()
+    }
+
+    val observer = LifecycleEventObserver { _, event ->
+        when (event) {
+            Lifecycle.Event.ON_START -> start()
+            Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> stop()
+            else -> Unit
+        }
+    }
+    summaryView.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+        override fun onViewAttachedToWindow(view: View) {
+            lifecycle.addObserver(observer)
+            start()
+        }
+
+        override fun onViewDetachedFromWindow(view: View) {
+            stop()
+            lifecycle.removeObserver(observer)
+        }
+    })
+    if (summaryView.isAttachedToWindow) {
+        lifecycle.addObserver(observer)
+        start()
+    }
+}
+
+private fun MainActivity.formatVisualSrClsPluginStatus(snapshot: MediaPluginStatusSnapshot): String {
+    val versionSuffix = snapshot.versionName?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+    return when (snapshot.state) {
+        MediaPluginUiState.READY -> getString(R.string.player_super_resolution_plugin_ready, versionSuffix)
+        MediaPluginUiState.INSTALLED_RESTART_REQUIRED ->
+            getString(R.string.player_super_resolution_plugin_update_required, versionSuffix)
+        MediaPluginUiState.DISABLED -> getString(R.string.player_super_resolution_plugin_disabled, versionSuffix)
+        MediaPluginUiState.ABI_UNSUPPORTED ->
+            getString(R.string.player_super_resolution_plugin_abi_mismatch, snapshot.runtimeAbi ?: "unknown")
+        MediaPluginUiState.QUARANTINED ->
+            getString(R.string.player_super_resolution_plugin_failed, snapshot.quarantineReason?.name ?: "UNKNOWN")
+        MediaPluginUiState.NOT_INSTALLED -> getString(R.string.player_super_resolution_plugin_not_installed)
+    }
 }

@@ -24,19 +24,34 @@ import java.util.zip.GZIPInputStream
 class VisualSrContractTest {
 
     @Test
-    fun bundledModelAndShaderAssetsMatchPinnedHashesAndBuildPackaging() {
-        val weightsFile = File(SourceContract.projectRoot(), "app/src/main/resources/bil_sr/auto_cls_weights.bin")
-        assertTrue("auto_cls_weights.bin missing", weightsFile.isFile)
-        val weightsBytes = weightsFile.readBytes()
+    fun pluginModelAndCoreShaderAssetsMatchPinnedHashesAndBuildPackaging() {
+        val projectRoot = SourceContract.projectRoot()
+        val pluginWeightsFile = File(projectRoot, "plugins/visual-sr-cls/src/main/models/auto_cls_weights.bin")
+        assertTrue("plugin auto_cls_weights.bin missing", pluginWeightsFile.isFile)
+        val weightsBytes = pluginWeightsFile.readBytes()
         assertEquals(985_733L, weightsBytes.size.toLong())
-        val weightsSha = sha256Hex(weightsBytes)
-        assertEquals(EXPECTED_CLS_WEIGHTS_SHA256, weightsSha)
+        assertEquals(EXPECTED_CLS_WEIGHTS_SHA256, sha256Hex(weightsBytes))
 
-        val classifierSource = SourceContract.read("hook/feature/visual/AutoSrSceneClassifier.kt")
-        assertTrue(classifierSource.contains("EXPECTED_BUNDLED_SHA256"))
-        assertTrue(classifierSource.contains(EXPECTED_CLS_WEIGHTS_SHA256))
+        val pluginClassifierSource = KotlinSourceScanner.code(
+            SourceContract.readRepoFile("plugins/visual-sr-cls/src/main/kotlin/com/bilab/plugin/visual/srcls/AutoSrSceneClassifier.kt")
+        )
+        assertTrue(pluginClassifierSource.contains("EXPECTED_BUNDLED_SHA256"))
+        assertTrue(pluginClassifierSource.contains(EXPECTED_CLS_WEIGHTS_SHA256))
+        assertTrue(pluginClassifierSource.contains("fun loadFromFile("))
+        assertTrue(pluginClassifierSource.contains("MessageDigest.isEqual"))
+        assertTrue(pluginClassifierSource.contains("SoftReference"))
 
-        val shaderGzFile = File(SourceContract.projectRoot(), "app/src/main/resources/bil_sr/anime_shaders.bin.gz")
+        listOf(
+            "app/src/main/resources/bil_sr/auto_cls_weights.bin",
+            "app/src/main/cpp/visual_sr_cls_jni.cpp",
+            "app/src/main/java/com/Bilibili_Innocent_Lab/xposedmodule/hook/feature/visual/AutoSrClsNative.kt",
+            "app/src/main/java/com/Bilibili_Innocent_Lab/xposedmodule/hook/feature/visual/AutoSrSceneClassifier.kt",
+            "app/src/test/resources/visual_sr/golden_vectors_mini.json"
+        ).forEach { rel ->
+            assertFalse("core :app must not retain migrated asset/source $rel", File(projectRoot, rel).exists())
+        }
+
+        val shaderGzFile = File(projectRoot, "app/src/main/resources/bil_sr/anime_shaders.bin.gz")
         assertTrue("anime_shaders.bin.gz missing", shaderGzFile.isFile)
         val shaderGzBytes = shaderGzFile.readBytes()
         assertEquals(83_145L, shaderGzBytes.size.toLong())
@@ -54,31 +69,85 @@ class VisualSrContractTest {
             "app/build.gradle.kts must exclude bil_sr/** from R8/packaging duplicates as configured",
             appBuild.contains("\"bil_sr/**\"")
         )
-        assertTrue(
-            "app/build.gradle.kts must verify libinnocent_visual_sr_cls.so across ABIs",
+        assertFalse(
+            "app/build.gradle.kts must no longer require libinnocent_visual_sr_cls.so in core APK",
             appBuild.contains("lib/\$it/libinnocent_visual_sr_cls.so")
         )
+        assertTrue(
+            "app/build.gradle.kts must still verify libinnocent_danmaku_wire.so across ABIs",
+            appBuild.contains("lib/\$it/libinnocent_danmaku_wire.so")
+        )
+        listOf(
+            "endsWith(\"/libinnocent_visual_sr_cls.so\")",
+            "endsWith(\"/libbil_visual_sr_cls.so\")",
+            "\"auto_cls_weights.bin\"",
+            "\"Lcom/Bilibili_Innocent_Lab/xposedmodule/hook/feature/visual/AutoSrClsNative;\"",
+            "\"Lcom/Bilibili_Innocent_Lab/xposedmodule/hook/feature/visual/AutoSrSceneClassifier;\"",
+            "\"Lcom/bilab/plugin/visual/srcls/\""
+        ).forEach { marker ->
+            assertTrue("VerifyMediaApk must forbid $marker", appBuild.contains(marker))
+        }
+
+        val pluginBuild = SourceContract.readRepoFile("plugins/visual-sr-cls/build.gradle.kts")
+        assertTrue(pluginBuild.contains("libbil_visual_sr_cls.so"))
+        assertTrue(pluginBuild.contains("auto_cls_weights.bin"))
+        assertTrue(pluginBuild.contains("985_733L"))
+        assertTrue(pluginBuild.contains(EXPECTED_CLS_WEIGHTS_SHA256))
+        assertTrue(pluginBuild.contains("\\\"targetProcesses\\\":[\\\"MAIN\\\",\\\"IJK_SERVICE\\\"]"))
+        assertTrue(pluginBuild.contains("\\\"accessMode\\\":\\\"OBSERVE\\\""))
+        assertTrue(pluginBuild.contains("\\\"processes\\\":[\\\"MAIN\\\",\\\"IJK_SERVICE\\\"]"))
     }
 
     @Test
     fun standaloneNativeLibraryAndProguardKeepRemainDecoupledFromDanmakuWire() {
-        val cmake = SourceContract.readRepoFile("app/src/main/cpp/CMakeLists.txt")
-        assertTrue(cmake.contains("add_library(innocent_visual_sr_cls SHARED visual_sr_cls_jni.cpp)"))
-        val visualTarget = cmake.after("add_library(innocent_visual_sr_cls SHARED visual_sr_cls_jni.cpp)")
+        val appCmake = SourceContract.readRepoFile("app/src/main/cpp/CMakeLists.txt")
+        assertFalse("core CMakeLists must not build innocent_visual_sr_cls", appCmake.contains("innocent_visual_sr_cls"))
+        assertFalse("core CMakeLists must not build bil_visual_sr_cls", appCmake.contains("bil_visual_sr_cls"))
+        assertTrue(appCmake.contains("add_library(innocent_danmaku_wire SHARED danmaku_wire_jni.cpp)"))
+
+        val pluginCmake = SourceContract.readRepoFile("plugins/visual-sr-cls/src/main/cpp/CMakeLists.txt")
+        assertTrue(pluginCmake.contains("add_library(bil_visual_sr_cls SHARED visual_sr_cls_jni.cpp)"))
+        val visualTarget = pluginCmake.after("add_library(bil_visual_sr_cls SHARED visual_sr_cls_jni.cpp)")
         assertTrue(visualTarget.contains("-Wall -Wextra -Werror"))
         assertTrue(visualTarget.contains("-Wl,-z,max-page-size=16384"))
 
         val proguard = SourceContract.readRepoFile("app/proguard-rules.pro")
-        assertTrue(
-            proguard.contains("-keep class com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.AutoSrClsNative { *; }")
-        )
+        assertFalse("app/proguard-rules.pro must drop removed AutoSrClsNative keep", proguard.contains("AutoSrClsNative"))
+        assertTrue(proguard.contains("-keep class com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.danmakuwire.DanmakuWireNative { *; }"))
 
-        val nativeWrapper = KotlinSourceScanner.code(SourceContract.read("hook/feature/visual/AutoSrClsNative.kt"))
-        assertTrue(nativeWrapper.contains("\"innocent_visual_sr_cls\""))
+        val nativeWrapper = KotlinSourceScanner.code(
+            SourceContract.readRepoFile("plugins/visual-sr-cls/src/main/kotlin/com/bilab/plugin/visual/srcls/AutoSrClsNative.kt")
+        )
+        assertTrue(nativeWrapper.contains("\"bil_visual_sr_cls\""))
+        assertTrue(nativeWrapper.contains("canonicalFile"))
+        assertTrue(nativeWrapper.contains("findLibrary("))
+        assertFalse("AutoSrClsNative must not reference legacy library name", nativeWrapper.contains("innocent_visual_sr_cls"))
         assertFalse(
             "AutoSrClsNative must not couple to libinnocent_danmaku_wire.so",
             nativeWrapper.contains("innocent_danmaku_wire")
         )
+
+        val pluginEntry = KotlinSourceScanner.code(
+            SourceContract.readRepoFile("plugins/visual-sr-cls/src/main/kotlin/com/bilab/plugin/visual/srcls/VisualSrClsPluginEntry.kt")
+        )
+        listOf("PluginSrSceneClassifier", "VisualSrClsPluginFactory", "AutoSrSceneClassifier", "AutoSrClsNative", "auto_cls_weights").forEach { leaked ->
+            assertFalse("root DEX VisualSrClsPluginEntry must not reference $leaked", pluginEntry.contains(leaked))
+        }
+        assertTrue(pluginEntry.contains("PluginCapabilityAccessMode.OBSERVE"))
+        assertTrue(pluginEntry.contains("PluginProcessScope.MAIN"))
+        assertTrue(pluginEntry.contains("PluginProcessScope.IJK_SERVICE"))
+
+        for ((rel, raw) in SourceContract.allMainKotlinSources()) {
+            val code = KotlinSourceScanner.code(raw)
+            assertFalse("$rel must not reference removed AutoSrClsNative", code.contains("AutoSrClsNative"))
+            assertFalse("$rel must not reference removed AutoSrSceneClassifier", code.contains("AutoSrSceneClassifier"))
+            assertFalse("$rel must not reference legacy innocent_visual_sr_cls", code.contains("innocent_visual_sr_cls"))
+            assertFalse("$rel must not import com.bilab.plugin.visual.srcls", code.contains("import com.bilab.plugin.visual.srcls"))
+            assertFalse("$rel must not embed descriptor Lcom/bilab/plugin/visual/srcls/", code.contains("Lcom/bilab/plugin/visual/srcls/"))
+            if (rel != "hook/feature/visual/VisualSrClsPluginProvider.kt") {
+                assertFalse("$rel must not couple directly to com.bilab.plugin.visual.srcls", code.contains("com.bilab.plugin.visual.srcls"))
+            }
+        }
     }
 
     @Test
@@ -194,6 +263,44 @@ class VisualSrContractTest {
         assertTrue("CoreFeatureConflictCatalog must register player.auto_hdr", conflict != null)
         assertEquals("player_ui", conflict!!.domainKey)
         assertEquals(FeatureSuspensionMode.COLD_ONLY, conflict.mode)
+    }
+
+    @Test
+    fun autoClassifierPluginBridgeDegradesCleanlyWithoutPassthroughReadbackAndClosesOnWorker() {
+        val pipeline = KotlinSourceScanner.code(SourceContract.read("hook/feature/visual/VisualSrGlPipeline.kt"))
+        val modeLabel = pipeline.after("fun activeModeLabel(): String {").before("return ")
+        // Keep full activeModeLabel window independent of internal return ordering.
+        assertTrue(pipeline.contains("if (ctrl == null || ctrl.isDegraded) \"auto->live(\$tier)\" else \"auto:\$scene(\$tier)\""))
+        assertTrue(modeLabel.contains("if (config.mode == VisualSrMode.AUTO)"))
+        val execute = pipeline.after("private fun executeFromLrToScreen(").before("if (isPassthrough) {")
+        assertTrue(
+            "reconcileAutoClassifierProvider must run before PASSTHROUGH early return",
+            execute.contains("reconcileAutoClassifierProvider(allowAttach = !isPassthrough)")
+        )
+        val reconcile = pipeline.after("internal fun reconcileAutoClassifierProvider(").before("private fun createAndPrepareAutoController(")
+        assertTrue(reconcile.contains("bootstrapSettled ?: VisualSrClsProviderBridge.isBootstrapSettled()"))
+        assertTrue(reconcile.contains("logAutoDegradedOnce(\"not_installed\")"))
+        assertTrue(reconcile.contains("sr.auto.waiting_bootstrap"))
+        assertTrue(reconcile.contains("attemptedClsProvider === activeProvider"))
+
+        val controller = KotlinSourceScanner.code(SourceContract.read("hook/feature/visual/VisualSrAutoClassifierController.kt"))
+        assertTrue(controller.contains("PluginSrScenePrediction.STATUS_TRANSITION"))
+        assertTrue(controller.contains("PluginSrScenePrediction.STATUS_CLOSED"))
+        assertTrue(controller.contains("PluginSrScenePrediction.STATUS_INFERENCE_ERROR"))
+        val release = controller.after("fun release() {").before("private fun releaseGl() {")
+        assertTrue(release.contains("HostThreadGuard.run("))
+        val workerBlock = release.after("HostThreadGuard.run(\"visual.sr.auto_cls.release\") {")
+        assertTrue(
+            "classifier session must close before HandlerThread.quitSafely()",
+            workerBlock.indexOf("closeSessionOnWorker()") in 0 until workerBlock.indexOf("thread.quitSafely()")
+        )
+
+        val provider = KotlinSourceScanner.code(SourceContract.read("hook/feature/visual/VisualSrClsPluginProvider.kt"))
+        assertTrue(provider.contains("OFFICIAL_VISUAL_SR_CLS_PLUGIN_ID = \"com.bilab.plugin.visual.sr_cls\""))
+        assertTrue(provider.contains("VISUAL_SR_CLS_CAPABILITY_ID = \"host.media.visual_sr_cls\""))
+        assertTrue(provider.contains("RESTART_REQUIRED"))
+        assertTrue(provider.contains("enteredNativeInit = true"))
+        assertTrue(provider.contains("fun releaseIfIdle(): Boolean"))
     }
 
     private fun sha256Hex(bytes: ByteArray): String =

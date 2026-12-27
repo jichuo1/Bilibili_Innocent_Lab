@@ -63,6 +63,10 @@ import com.bilab.plugin.api.spi.PluginSponsorCancellation
 import com.bilab.plugin.api.spi.PluginSponsorFetchResult
 import com.bilab.plugin.api.spi.PluginSponsorParseSummary
 import com.bilab.plugin.api.spi.PluginSponsorSegment
+import com.bilab.plugin.api.spi.PluginSrSceneClassifier
+import com.bilab.plugin.api.spi.PluginSrSceneClassifierFactory
+import com.bilab.plugin.api.spi.PluginSrSceneClassifierOpenResult
+import com.bilab.plugin.api.spi.PluginSrScenePrediction
 import com.bilab.plugin.api.spi.PluginWindowBackpressureException
 import com.bilab.plugin.api.spi.PluginWindowRetirementPendingException
 import com.bilab.plugin.api.spi.ResolvedFieldRef
@@ -71,9 +75,14 @@ import com.bilab.plugin.api.spi.WireDirection
 import com.bilab.plugin.api.spi.WireExtension
 import com.bilab.plugin.api.spi.WirePacketInfo
 import com.bilab.plugin.api.spi.WireTransformResult
+import java.io.Closeable
+import java.io.File
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -507,5 +516,266 @@ class PluginApiModelAndSpiTest {
         )
         val errors = colliding.validate()
         assertTrue(errors.any { it.contains("Duplicate normalized setting key") })
+    }
+
+    @Test
+    fun `sr scene classifier spi preserves binary descriptors constants and lifecycle contract`() {
+        assertEquals(2, PluginApiVersion.CURRENT_API_LEVEL)
+
+        // Exact locked numeric constants
+        assertEquals(0, PluginSrScenePrediction.STATUS_OK)
+        assertEquals(1, PluginSrScenePrediction.STATUS_TRANSITION)
+        assertEquals(2, PluginSrScenePrediction.STATUS_INVALID_INPUT)
+        assertEquals(3, PluginSrScenePrediction.STATUS_CLOSED)
+        assertEquals(4, PluginSrScenePrediction.STATUS_INFERENCE_ERROR)
+        assertEquals(0, PluginSrScenePrediction.ERROR_NONE)
+        assertEquals(1, PluginSrScenePrediction.ERROR_INVALID_DIMENSIONS)
+        assertEquals(2, PluginSrScenePrediction.ERROR_BUFFER_TOO_SMALL)
+        assertEquals(3, PluginSrScenePrediction.ERROR_SESSION_CLOSED)
+        assertEquals(4, PluginSrScenePrediction.ERROR_NATIVE_FAILURE)
+        assertEquals(5, PluginSrScenePrediction.ERROR_RUNTIME_FAILURE)
+
+        assertEquals(0, PluginSrSceneClassifier.BACKEND_UNKNOWN)
+        assertEquals(1, PluginSrSceneClassifier.BACKEND_KOTLIN)
+        assertEquals(2, PluginSrSceneClassifier.BACKEND_NEON)
+
+        assertEquals(0, PluginSrSceneClassifierOpenResult.STATUS_OK)
+        assertEquals(1, PluginSrSceneClassifierOpenResult.STATUS_NATIVE_UNAVAILABLE)
+        assertEquals(2, PluginSrSceneClassifierOpenResult.STATUS_WEIGHTS_INVALID)
+        assertEquals(3, PluginSrSceneClassifierOpenResult.STATUS_WEIGHTS_HASH_MISMATCH)
+        assertEquals(4, PluginSrSceneClassifierOpenResult.STATUS_UNSUPPORTED_FORMAT)
+        assertEquals(5, PluginSrSceneClassifierOpenResult.STATUS_FAILED)
+        assertEquals(0, PluginSrSceneClassifierOpenResult.ERROR_NONE)
+        assertEquals(1, PluginSrSceneClassifierOpenResult.ERROR_MISSING_NATIVE_DIR)
+        assertEquals(2, PluginSrSceneClassifierOpenResult.ERROR_MISSING_WEIGHTS_FILE)
+        assertEquals(3, PluginSrSceneClassifierOpenResult.ERROR_WEIGHTS_SIZE_MISMATCH)
+        assertEquals(4, PluginSrSceneClassifierOpenResult.ERROR_WEIGHTS_SHA256_MISMATCH)
+        assertEquals(5, PluginSrSceneClassifierOpenResult.ERROR_MODEL_PARSE_FAILED)
+        assertEquals(6, PluginSrSceneClassifierOpenResult.ERROR_RUNTIME_FAILURE)
+
+        // Strict binary-ABI shape: no DefaultConstructorMarker, no DefaultImpls, exact JVM members
+        val predClass = PluginSrScenePrediction::class.java
+        assertEquals(1, predClass.declaredConstructors.size)
+        assertArrayEquals(
+            arrayOf(
+                Int::class.javaPrimitiveType,
+                Float::class.javaPrimitiveType,
+                Float::class.javaPrimitiveType,
+                Float::class.javaPrimitiveType,
+                Boolean::class.javaPrimitiveType,
+                Int::class.javaPrimitiveType
+            ),
+            predClass.declaredConstructors.single().parameterTypes
+        )
+        assertEquals(Int::class.javaPrimitiveType, predClass.getDeclaredMethod("getStatusCode").returnType)
+        assertEquals(Float::class.javaPrimitiveType, predClass.getDeclaredMethod("getAnimeProb").returnType)
+        assertEquals(Float::class.javaPrimitiveType, predClass.getDeclaredMethod("getLiveProb").returnType)
+        assertEquals(Float::class.javaPrimitiveType, predClass.getDeclaredMethod("getUiProb").returnType)
+        assertEquals(Boolean::class.javaPrimitiveType, predClass.getDeclaredMethod("isTransition").returnType)
+        assertEquals(Int::class.javaPrimitiveType, predClass.getDeclaredMethod("getErrorCode").returnType)
+
+        val classifierClass = PluginSrSceneClassifier::class.java
+        assertTrue(classifierClass.isInterface)
+        assertTrue(Closeable::class.java.isAssignableFrom(classifierClass))
+        assertFalse(classifierClass.declaredClasses.any { it.simpleName == "DefaultImpls" })
+        assertEquals(Int::class.javaPrimitiveType, classifierClass.getDeclaredMethod("getInputSize").returnType)
+        assertEquals(Float::class.javaPrimitiveType, classifierClass.getDeclaredMethod("getEnterAnimeThreshold").returnType)
+        assertEquals(Float::class.javaPrimitiveType, classifierClass.getDeclaredMethod("getExitAnimeThreshold").returnType)
+        assertEquals(Boolean::class.javaPrimitiveType, classifierClass.getDeclaredMethod("isAvailable").returnType)
+        assertEquals(Boolean::class.javaPrimitiveType, classifierClass.getDeclaredMethod("isNativeLoaded").returnType)
+        assertEquals(Int::class.javaPrimitiveType, classifierClass.getDeclaredMethod("getBackendCode").returnType)
+        assertEquals(
+            predClass,
+            classifierClass.getDeclaredMethod(
+                "classifyRgba",
+                ByteArray::class.java,
+                Int::class.javaPrimitiveType,
+                Int::class.javaPrimitiveType,
+                Boolean::class.javaPrimitiveType
+            ).returnType
+        )
+        assertEquals(Void.TYPE, classifierClass.getDeclaredMethod("close").returnType)
+
+        val openResultClass = PluginSrSceneClassifierOpenResult::class.java
+        assertEquals(1, openResultClass.declaredConstructors.size)
+        assertArrayEquals(
+            arrayOf(
+                Int::class.javaPrimitiveType,
+                classifierClass,
+                Int::class.javaPrimitiveType,
+                Int::class.javaPrimitiveType
+            ),
+            openResultClass.declaredConstructors.single().parameterTypes
+        )
+        assertEquals(Int::class.javaPrimitiveType, openResultClass.getDeclaredMethod("getStatusCode").returnType)
+        assertEquals(classifierClass, openResultClass.getDeclaredMethod("getClassifier").returnType)
+        assertEquals(Int::class.javaPrimitiveType, openResultClass.getDeclaredMethod("getBackendCode").returnType)
+        assertEquals(Int::class.javaPrimitiveType, openResultClass.getDeclaredMethod("getErrorCode").returnType)
+
+        val factoryClass = PluginSrSceneClassifierFactory::class.java
+        assertTrue(factoryClass.isInterface)
+        assertFalse(factoryClass.declaredClasses.any { it.simpleName == "DefaultImpls" })
+        assertEquals(Int::class.javaPrimitiveType, factoryClass.getDeclaredMethod("getFactoryApiVersion").returnType)
+        assertEquals(
+            openResultClass,
+            factoryClass.getDeclaredMethod(
+                "open",
+                File::class.java,
+                File::class.java,
+                Long::class.javaPrimitiveType,
+                String::class.java
+            ).returnType
+        )
+
+        // Value equality & hashCode
+        val predA = PluginSrScenePrediction(
+            statusCode = PluginSrScenePrediction.STATUS_OK,
+            animeProb = 0.91f,
+            liveProb = 0.06f,
+            uiProb = 0.03f,
+            isTransition = false,
+            errorCode = PluginSrScenePrediction.ERROR_NONE
+        )
+        val predB = PluginSrScenePrediction(
+            statusCode = PluginSrScenePrediction.STATUS_OK,
+            animeProb = 0.91f,
+            liveProb = 0.06f,
+            uiProb = 0.03f,
+            isTransition = false,
+            errorCode = PluginSrScenePrediction.ERROR_NONE
+        )
+        val predDiff = PluginSrScenePrediction(
+            statusCode = PluginSrScenePrediction.STATUS_TRANSITION,
+            animeProb = 0.0f,
+            liveProb = 1.0f,
+            uiProb = 0.0f,
+            isTransition = true,
+            errorCode = PluginSrScenePrediction.ERROR_NONE
+        )
+        assertEquals(predA, predB)
+        assertEquals(predA.hashCode(), predB.hashCode())
+        assertNotEquals(predA, predDiff)
+        assertTrue(predA.toString().contains("statusCode=0"))
+
+        // End-to-end pure-JVM lifecycle check (open -> classify -> close -> post-close rejection)
+        val factory = object : PluginSrSceneClassifierFactory {
+            override val factoryApiVersion: Int = 1
+
+            override fun open(
+                nativeDir: File,
+                weightsFile: File,
+                expectedSize: Long,
+                expectedSha256: String
+            ): PluginSrSceneClassifierOpenResult {
+                if (expectedSize <= 0L) {
+                    return PluginSrSceneClassifierOpenResult(
+                        statusCode = PluginSrSceneClassifierOpenResult.STATUS_WEIGHTS_INVALID,
+                        classifier = null,
+                        backendCode = PluginSrSceneClassifier.BACKEND_UNKNOWN,
+                        errorCode = PluginSrSceneClassifierOpenResult.ERROR_WEIGHTS_SIZE_MISMATCH
+                    )
+                }
+                val session = object : PluginSrSceneClassifier {
+                    private var closed = false
+                    override val inputSize: Int = 224
+                    override val enterAnimeThreshold: Float = 0.84f
+                    override val exitAnimeThreshold: Float = 0.52f
+                    override val isAvailable: Boolean get() = !closed
+                    override val isNativeLoaded: Boolean = true
+                    override val backendCode: Int = PluginSrSceneClassifier.BACKEND_NEON
+
+                    override fun classifyRgba(
+                        rgba: ByteArray,
+                        width: Int,
+                        height: Int,
+                        flipVertical: Boolean
+                    ): PluginSrScenePrediction {
+                        if (closed) {
+                            return PluginSrScenePrediction(
+                                statusCode = PluginSrScenePrediction.STATUS_CLOSED,
+                                animeProb = 0f,
+                                liveProb = 0f,
+                                uiProb = 0f,
+                                isTransition = false,
+                                errorCode = PluginSrScenePrediction.ERROR_SESSION_CLOSED
+                            )
+                        }
+                        if (width <= 0 || height <= 0) {
+                            return PluginSrScenePrediction(
+                                statusCode = PluginSrScenePrediction.STATUS_INVALID_INPUT,
+                                animeProb = 0f,
+                                liveProb = 0f,
+                                uiProb = 0f,
+                                isTransition = false,
+                                errorCode = PluginSrScenePrediction.ERROR_INVALID_DIMENSIONS
+                            )
+                        }
+                        if (rgba.size < width * height * 4) {
+                            return PluginSrScenePrediction(
+                                statusCode = PluginSrScenePrediction.STATUS_INVALID_INPUT,
+                                animeProb = 0f,
+                                liveProb = 0f,
+                                uiProb = 0f,
+                                isTransition = false,
+                                errorCode = PluginSrScenePrediction.ERROR_BUFFER_TOO_SMALL
+                            )
+                        }
+                        return predA
+                    }
+
+                    override fun close() {
+                        closed = true
+                    }
+                }
+                return PluginSrSceneClassifierOpenResult(
+                    statusCode = PluginSrSceneClassifierOpenResult.STATUS_OK,
+                    classifier = session,
+                    backendCode = session.backendCode,
+                    errorCode = PluginSrSceneClassifierOpenResult.ERROR_NONE
+                )
+            }
+        }
+
+        val badOpen = factory.open(File("native"), File("weights.bin"), 0L, "")
+        assertEquals(PluginSrSceneClassifierOpenResult.STATUS_WEIGHTS_INVALID, badOpen.statusCode)
+        assertNull(badOpen.classifier)
+        assertEquals(PluginSrSceneClassifierOpenResult.ERROR_WEIGHTS_SIZE_MISMATCH, badOpen.errorCode)
+        assertEquals(
+            badOpen,
+            PluginSrSceneClassifierOpenResult(
+                PluginSrSceneClassifierOpenResult.STATUS_WEIGHTS_INVALID,
+                null,
+                PluginSrSceneClassifier.BACKEND_UNKNOWN,
+                PluginSrSceneClassifierOpenResult.ERROR_WEIGHTS_SIZE_MISMATCH
+            )
+        )
+
+        val opened = factory.open(File("native"), File("weights.bin"), 985_733L, "d5c1c629")
+        assertEquals(PluginSrSceneClassifierOpenResult.STATUS_OK, opened.statusCode)
+        assertEquals(PluginSrSceneClassifier.BACKEND_NEON, opened.backendCode)
+        val classifier = requireNotNull(opened.classifier)
+        assertSame(classifier, opened.classifier)
+        assertEquals(1, factory.factoryApiVersion)
+        assertEquals(224, classifier.inputSize)
+        assertEquals(0.84f, classifier.enterAnimeThreshold, 1e-6f)
+        assertEquals(0.52f, classifier.exitAnimeThreshold, 1e-6f)
+        assertTrue(classifier.isAvailable)
+        assertTrue(classifier.isNativeLoaded)
+        assertEquals(predA, classifier.classifyRgba(ByteArray(16), 2, 2, true))
+        assertEquals(
+            PluginSrScenePrediction.ERROR_INVALID_DIMENSIONS,
+            classifier.classifyRgba(ByteArray(16), 0, 2, false).errorCode
+        )
+        assertEquals(
+            PluginSrScenePrediction.ERROR_BUFFER_TOO_SMALL,
+            classifier.classifyRgba(ByteArray(4), 2, 2, false).errorCode
+        )
+
+        classifier.close()
+        classifier.close() // idempotent
+        assertFalse(classifier.isAvailable)
+        val closedPred = classifier.classifyRgba(ByteArray(16), 2, 2, true)
+        assertEquals(PluginSrScenePrediction.STATUS_CLOSED, closedPred.statusCode)
+        assertEquals(PluginSrScenePrediction.ERROR_SESSION_CLOSED, closedPred.errorCode)
     }
 }

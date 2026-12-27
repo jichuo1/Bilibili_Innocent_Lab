@@ -9,6 +9,9 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.Process
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ModuleNativeLoader
+import com.bilab.plugin.api.spi.PluginSrSceneClassifier
+import com.bilab.plugin.api.spi.PluginSrScenePrediction
 import java.nio.ByteBuffer
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
@@ -31,6 +34,7 @@ import java.util.concurrent.atomic.AtomicReference
 internal class VisualSrAutoClassifierController(
     private val progBlit: Int,
     private val uBlitSrc: Int,
+    private val clsProvider: VisualSrClsPluginProvider,
     private val log: (String, String) -> Unit = { _, _ -> }
 ) {
     private val currentScene = AtomicReference(VisualSrScene.LIVE)
@@ -59,11 +63,16 @@ internal class VisualSrAutoClassifierController(
     // Background worker (lazily initialized under workerLock)
     private var workerThread: HandlerThread? = null
     private var workerHandler: Handler? = null
-    private var classifier: AutoSrSceneClassifier? = null
+    @Volatile private var session: VisualSrClsSessionHandle? = null
     @Volatile private var classifierLoadFailed = false
+    @Volatile var isDegraded: Boolean = false
+        private set
     @Volatile var lastLoadFailureReason: String? = null
         private set
-    private var hysteresis: AutoSrModeHysteresis? = null
+    @Volatile var lastBackendCode: Int = PluginSrSceneClassifier.BACKEND_UNKNOWN
+        private set
+    private val degradedLogged = AtomicBoolean(false)
+    private var hysteresis: VisualSrModeHysteresis? = null
     private var workerGen = -1L
 
     @Volatile var lastInferenceMs: Float = 0f
@@ -325,58 +334,142 @@ internal class VisualSrAutoClassifierController(
         }
     }
 
-    private fun runInferenceOnWorker(jobGen: Long, sampleNs: Long) {
-        if (released.get() || jobGen != generation.get()) return
-        val cls = classifier ?: run {
+    internal fun invokeWorkerForTest(
+        jobGen: Long,
+        sampleNs: Long,
+        runtimeAbi: String? = ModuleNativeLoader.runtimeAbi()
+    ) {
+        runInferenceOnWorker(jobGen, sampleNs, runtimeAbi)
+    }
+
+    private fun runInferenceOnWorker(
+        jobGen: Long,
+        sampleNs: Long,
+        runtimeAbi: String? = ModuleNativeLoader.runtimeAbi()
+    ) {
+        if (released.get() || classifierLoadFailed || jobGen != generation.get()) return
+        val handle = session ?: run {
             val t0 = System.nanoTime()
-            val loaded = try {
-                AutoSrSceneClassifier.loadBundled()
+            val preparedState = try {
+                clsProvider.prepare(runtimeAbi)
             } catch (err: Throwable) {
-                lastLoadFailureReason = err.javaClass.simpleName
-                classifierLoadFailed = true
-                log("sr.auto.load_failed", err.javaClass.simpleName)
+                latchDegraded(err.javaClass.simpleName)
                 return
             }
-            if (loaded == null) {
-                lastLoadFailureReason = "missing"
-                classifierLoadFailed = true
-                log("sr.auto.weights_missing", AutoSrSceneClassifier.BUNDLED_WEIGHTS_RESOURCE)
+            if (preparedState != VisualSrClsProviderState.READY) {
+                latchDegraded(clsProvider.lastFailureReason ?: preparedState.name.lowercase(Locale.US))
                 return
             }
-            classifier = loaded
-            hysteresis = AutoSrModeHysteresis(
-                enterThreshold = loaded.enterAnimeThreshold,
-                exitThreshold = loaded.exitAnimeThreshold
+            val opened = try {
+                clsProvider.openSession()
+            } catch (err: Throwable) {
+                latchDegraded(err.javaClass.simpleName)
+                return
+            }
+            if (opened == null) {
+                latchDegraded(clsProvider.lastFailureReason ?: "session_open_failed")
+                return
+            }
+            if (released.get()) {
+                runCatching { opened.close() }
+                return
+            }
+            session = opened
+            lastBackendCode = opened.backendCode
+            hysteresis = VisualSrModeHysteresis(
+                enterThreshold = opened.enterAnimeThreshold,
+                exitThreshold = opened.exitAnimeThreshold
             )
             val loadMs = (System.nanoTime() - t0) / 1_000_000f
             log(
                 "sr.auto.loaded",
-                "in=${loaded.inputSize} enter=${loaded.enterAnimeThreshold} exit=${loaded.exitAnimeThreshold} loadMs=${String.format(Locale.US, "%.1f", loadMs)} native=${AutoSrClsNative.isAvailable}"
+                "in=${opened.inputSize} enter=${opened.enterAnimeThreshold} exit=${opened.exitAnimeThreshold} loadMs=${String.format(Locale.US, "%.1f", loadMs)} native=${opened.isNativeLoaded} backend=${opened.backendCode}"
             )
-            loaded
+            opened
         }
         val hyst = hysteresis ?: return
+        if (released.get() || jobGen != generation.get()) return
         if (workerGen != jobGen) {
             hyst.reset()
             workerGen = jobGen
         }
         val t0 = System.nanoTime()
-        val pred = cls.classifyRgba(transferBuf, SAMPLE_W, SAMPLE_H, flipVertical = true)
+        val pred = try {
+            handle.classifyRgba(transferBuf, SAMPLE_W, SAMPLE_H, flipVertical = true)
+        } catch (err: Throwable) {
+            latchDegraded(err.javaClass.simpleName)
+            closeSessionOnWorker()
+            return
+        }
         val inferMs = (System.nanoTime() - t0) / 1_000_000f
         if (released.get() || jobGen != generation.get()) return
+        lastBackendCode = handle.backendCode
 
-        val nextMode = hyst.update(pred, sampleNs)
-        val nextScene = if (nextMode == AutoSrModeHysteresis.Mode.ANIME) VisualSrScene.ANIME else VisualSrScene.LIVE
-        lastInferenceMs = inferMs
-        lastAnimeProb = pred.probAnime
-        inferencesCompleted++
+        when (pred.statusCode) {
+            PluginSrScenePrediction.STATUS_OK -> {
+                if (pred.isTransition) {
+                    // Transition frame: freeze hysteresis without updating mode or probabilities.
+                    return
+                }
+                val nextMode = hyst.update(
+                    probLive = pred.liveProb,
+                    probAnime = pred.animeProb,
+                    probUi = pred.uiProb,
+                    isTransition = false,
+                    nowNs = sampleNs
+                )
+                val nextScene = if (nextMode == VisualSrModeHysteresis.Mode.ANIME) {
+                    VisualSrScene.ANIME
+                } else {
+                    VisualSrScene.LIVE
+                }
+                lastInferenceMs = inferMs
+                lastAnimeProb = pred.animeProb
+                inferencesCompleted++
 
-        val prevScene = currentScene.getAndSet(nextScene)
-        if (prevScene != nextScene) {
-            log(
-                "sr.auto.switch",
-                "${prevScene.wireValue}->${nextScene.wireValue} pAnime=${String.format(Locale.US, "%.3f", pred.probAnime)} pUi=${String.format(Locale.US, "%.3f", pred.probUi)} ms=${String.format(Locale.US, "%.1f", inferMs)}"
-            )
+                val prevScene = currentScene.getAndSet(nextScene)
+                if (prevScene != nextScene) {
+                    log(
+                        "sr.auto.switch",
+                        "${prevScene.wireValue}->${nextScene.wireValue} pAnime=${String.format(Locale.US, "%.3f", pred.animeProb)} pUi=${String.format(Locale.US, "%.3f", pred.uiProb)} ms=${String.format(Locale.US, "%.1f", inferMs)}"
+                    )
+                }
+            }
+            PluginSrScenePrediction.STATUS_TRANSITION,
+            PluginSrScenePrediction.STATUS_INVALID_INPUT -> {
+                // Never feed placeholder zeros into hysteresis on transition or malformed frames.
+                return
+            }
+            PluginSrScenePrediction.STATUS_CLOSED,
+            PluginSrScenePrediction.STATUS_INFERENCE_ERROR -> {
+                latchDegraded("status_${pred.statusCode}_err_${pred.errorCode}")
+                closeSessionOnWorker()
+                return
+            }
+            else -> {
+                latchDegraded("status_${pred.statusCode}_err_${pred.errorCode}")
+                closeSessionOnWorker()
+                return
+            }
+        }
+    }
+
+    private fun latchDegraded(reason: String) {
+        lastLoadFailureReason = reason
+        classifierLoadFailed = true
+        isDegraded = true
+        currentScene.set(VisualSrScene.LIVE)
+        if (degradedLogged.compareAndSet(false, true)) {
+            log("sr.auto.degraded", "reason=$reason")
+        }
+    }
+
+    private fun closeSessionOnWorker() {
+        val toClose = session
+        session = null
+        hysteresis = null
+        if (toClose != null) {
+            runCatching { toClose.close() }
         }
     }
 
@@ -395,14 +488,16 @@ internal class VisualSrAutoClassifierController(
         if (handler != null && thread != null) {
             val posted = handler.post {
                 HostThreadGuard.run("visual.sr.auto_cls.release") {
-                    classifier = null
-                    hysteresis = null
+                    closeSessionOnWorker()
                     thread.quitSafely()
                 }
             }
             if (!posted) {
+                closeSessionOnWorker()
                 runCatching { thread.quitSafely() }
             }
+        } else {
+            closeSessionOnWorker()
         }
     }
 

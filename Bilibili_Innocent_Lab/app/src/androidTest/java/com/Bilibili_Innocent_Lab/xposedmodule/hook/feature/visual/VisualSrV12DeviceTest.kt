@@ -12,7 +12,6 @@ import android.opengl.GLES30
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -28,7 +27,7 @@ import java.util.Locale
  *    Soft MWSR, MWSR 1x, T1-Fast) compile, link, and execute with 0 GL errors and valid pixel output.
  * 2. Startup compile time (`prepare()`) stays well under VisualSrOnlyBridge's 1,500 ms latch.
  * 3. Per-frame GPU timing across 720p->1.5K and 1080p->1.5K/1x.
- * 4. Zero-stall double-buffered PBO readback + background `AutoSrSceneClassifier` end-to-end execution.
+ * 4. Graceful degradation of Auto mode without optional `.bilp` classifier plugin.
  */
 @RunWith(AndroidJUnit4::class)
 class VisualSrV12DeviceTest {
@@ -249,77 +248,32 @@ class VisualSrV12DeviceTest {
     }
 
     @Test
-    fun autoPboReadbackAndClassifierRunsEndToEndOnDevice() {
-        // 1. Direct CPU latency benchmark + native NEON vs Kotlin numerical parity check on device SoC
-        val tLoad0 = System.nanoTime()
-        val cls = AutoSrSceneClassifier.loadBundled()
-        val loadMs = (System.nanoTime() - tLoad0) / 1_000_000.0
-        assertNotNull("AutoSrSceneClassifier.loadBundled() must succeed on device APK", cls)
-        cls!!
-        assertTrue("Expected ARM NEON native AutoSrClsNative to be available on device", AutoSrClsNative.isAvailable)
-        val dummyRgba = ByteArray(256 * 144 * 4) { i -> ((i * 37) and 0xFF).toByte() }
-        val nativePred = cls.classifyRgba(dummyRgba, 256, 144, flipVertical = true)
-        val kotlinPred = try {
-            AutoSrClsNative.setDisabledForTest(true)
-            cls.classifyRgba(dummyRgba, 256, 144, flipVertical = true)
-        } finally {
-            AutoSrClsNative.setDisabledForTest(false)
-        }
-        val parityErr = maxOf(
-            kotlin.math.abs(nativePred.probLive - kotlinPred.probLive),
-            kotlin.math.abs(nativePred.probAnime - kotlinPred.probAnime),
-            kotlin.math.abs(nativePred.probUi - kotlinPred.probUi)
-        )
-        assertTrue("Native NEON vs Kotlin parity error too large: $parityErr", parityErr < 1e-4f)
-        // Warmup 2 runs + measure 10 runs
-        repeat(2) { cls.classifyRgba(dummyRgba, 256, 144, flipVertical = true) }
-        val tInf0 = System.nanoTime()
-        repeat(10) { cls.classifyRgba(dummyRgba, 256, 144, flipVertical = true) }
-        val cpuAvgMs = (System.nanoTime() - tInf0) / 1_000_000.0 / 10.0
-        Log.i(
-            TAG,
-            String.format(
-                Locale.US,
-                "AUTO_CPU_BENCH native=%s load=%.1fms inferAvg=%.2fms parityErr=%.2e",
-                AutoSrClsNative.isAvailable, loadMs, cpuAvgMs, parityErr
-            )
-        )
-        assertTrue("Native NEON CPU inference should finish well within 100ms budget (got $cpuAvgMs ms)", cpuAvgMs < 100.0)
-
-        // 2. Full GLES3 double-buffered PBO readback -> worker inference loop
+    fun autoModeDegradesGracefullyWithoutClsPluginOnDevice() {
+        VisualSrClsProviderBridge.resetForTest()
+        VisualSrClsProviderBridge.markBootstrapSettled()
         val egl = OffscreenEgl(1920, 1080)
         try {
             val cfg = VisualSrConfig(enabled = true, mode = VisualSrMode.AUTO, qualityTier = VisualSrQualityTier.BALANCED)
-            val pipeline = VisualSrGlPipeline(cfg) { ev, dt -> Log.i(TAG, "[AutoE2E] $ev $dt") }
-            assertTrue("Auto pipeline prepare() failed", pipeline.prepare())
-
-            var pts = 1_000_000_000L
-            val deadline = System.nanoTime() + 3_000_000_000L
-            while (System.nanoTime() < deadline && pipeline.autoInferencesCompleted < 2L) {
-                uploadSyntheticPatternToLr(pipeline, 1280, 720)
-                assertTrue(pipeline.renderCurrentLrToScreen(1280, 720, pts, 1920, 1080))
-                assertEquals("GL error during Auto PBO loop", GLES30.GL_NO_ERROR, GLES30.glGetError())
-                pts += 33_333_333L
-                Thread.sleep(35L)
+            val events = mutableListOf<String>()
+            val pipeline = VisualSrGlPipeline(cfg) { ev, dt ->
+                events += "$ev:$dt"
+                Log.i(TAG, "[AutoDegrade] $ev $dt")
             }
-            Log.i(
-                TAG,
-                String.format(
-                    Locale.US,
-                    "AUTO_E2E inferences=%d lastMs=%.2f lastProb=%.3f active=%s",
-                    pipeline.autoInferencesCompleted,
-                    pipeline.autoLastInferenceMs,
-                    pipeline.autoLastAnimeProb,
-                    pipeline.activeModeLabel()
-                )
-            )
+            assertTrue("Auto pipeline prepare() must still succeed without cls plugin", pipeline.prepare())
             assertTrue(
-                "Expected >=2 async PBO classifications within 3s, got ${pipeline.autoInferencesCompleted}",
-                pipeline.autoInferencesCompleted >= 2L
+                "Expected auto->live(...) label without cls plugin, got ${pipeline.activeModeLabel()}",
+                pipeline.activeModeLabel().startsWith("auto->live(")
             )
+
+            uploadSyntheticPatternToLr(pipeline, 1280, 720)
+            assertTrue(pipeline.renderCurrentLrToScreen(1280, 720, 1_000_000_000L, 1920, 1080))
+            assertEquals("GL error during Auto degrade render", GLES30.GL_NO_ERROR, GLES30.glGetError())
+            assertEquals(0L, pipeline.autoInferencesCompleted)
+            assertTrue("Expected sr.auto.degraded log event", events.any { it.startsWith("sr.auto.degraded:") })
             pipeline.release()
-            assertEquals("GL error after Auto release", GLES30.GL_NO_ERROR, GLES30.glGetError())
+            assertEquals("GL error after Auto degrade release", GLES30.GL_NO_ERROR, GLES30.glGetError())
         } finally {
+            VisualSrClsProviderBridge.resetForTest()
             egl.release()
         }
     }

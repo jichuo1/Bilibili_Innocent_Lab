@@ -20,6 +20,9 @@ import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ModuleNativeLoader
 import com.bilab.plugin.api.model.PluginQuarantineReason
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.Executor
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 internal enum class MediaPluginUiState {
     NOT_INSTALLED,
@@ -39,12 +42,15 @@ internal data class MediaPluginStatusSnapshot(
 )
 
 /**
- * UI-safe status inspector for official self-contained `.bilp v2` media plugins
- * (`com.bilab.plugin.audio.ort` and `com.bilab.plugin.frame.rife`).
+ * UI-safe status inspector for official self-contained `.bilp v2` plugins
+ * (audio, frame interpolation, comment classifier, SponsorBlock, visual SR classifier).
  */
 internal object MediaPluginUiStatus {
     private val SUPPORTED_ABIS = setOf("arm64-v8a", "armeabi-v7a")
     private val localProbeBindLock = Any()
+    private val inspectExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "bil-plugin-ui-status").apply { isDaemon = true }
+    }
 
     fun ensureLocalFramePluginBoundForProbe(context: Context): Boolean {
         val abi = ModuleNativeLoader.runtimeAbi()
@@ -223,14 +229,60 @@ internal object MediaPluginUiStatus {
         onResult: (MediaPluginStatusSnapshot) -> Unit
     ) {
         val appContext = context.applicationContext ?: context
-        HostReceiptClient.queryPluginDiagnostics(appContext, allowWake = false) { snapshot ->
-            val resolved = inspect(
-                context = appContext,
-                pluginId = pluginId,
-                diagnosticsSnapshot = snapshot,
-                requireNativeAbi = requireNativeAbi
-            )
-            onResult(resolved)
+        inspectAsyncWithQuery(
+            pluginId = pluginId,
+            queryDiagnostics = { onSnapshot ->
+                HostReceiptClient.queryPluginDiagnostics(appContext, allowWake = false, callback = onSnapshot)
+            },
+            inspectSnapshot = { snapshot ->
+                inspect(
+                    context = appContext,
+                    pluginId = pluginId,
+                    diagnosticsSnapshot = snapshot,
+                    requireNativeAbi = requireNativeAbi
+                )
+            },
+            onResult = onResult
+        )
+    }
+
+    internal fun inspectAsyncWithQuery(
+        pluginId: String,
+        queryDiagnostics: ((PluginRuntimeDiagnosticsSnapshot?) -> Unit) -> Unit,
+        inspectSnapshot: (PluginRuntimeDiagnosticsSnapshot?) -> MediaPluginStatusSnapshot,
+        onResult: (MediaPluginStatusSnapshot) -> Unit,
+        executor: Executor = inspectExecutor
+    ) {
+        val deliverFallback = {
+            runCatching {
+                onResult(
+                    MediaPluginStatusSnapshot(
+                        pluginId = pluginId,
+                        state = MediaPluginUiState.NOT_INSTALLED
+                    )
+                )
+            }
+        }
+        try {
+            queryDiagnostics { snapshot ->
+                try {
+                    executor.execute {
+                        val resolved = try {
+                            inspectSnapshot(snapshot)
+                        } catch (_: Throwable) {
+                            MediaPluginStatusSnapshot(
+                                pluginId = pluginId,
+                                state = MediaPluginUiState.NOT_INSTALLED
+                            )
+                        }
+                        runCatching { onResult(resolved) }
+                    }
+                } catch (_: Throwable) {
+                    deliverFallback()
+                }
+            }
+        } catch (_: Throwable) {
+            deliverFallback()
         }
     }
 }

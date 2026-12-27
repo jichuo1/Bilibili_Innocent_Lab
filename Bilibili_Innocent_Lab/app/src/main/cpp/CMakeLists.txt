@@ -51,15 +51,3 @@ elseif(CMAKE_BUILD_TYPE STREQUAL "Release")
 else()
     message(WARNING "danmaku wire skipped: cargo or supported ABI unavailable (debug tolerance; Kotlin falls back)")
 endif()
-
-# 纯 C++17 + ARM NEON 场景分类内核独立于 Rust danmaku-wire，不随 cargo 缺失而降级。
-add_library(innocent_visual_sr_cls SHARED visual_sr_cls_jni.cpp)
-target_compile_options(innocent_visual_sr_cls PRIVATE
-    -Wall -Wextra -Werror -fvisibility=hidden
-    -fno-exceptions -fno-rtti -ffunction-sections -fdata-sections
-    $<$<NOT:$<CONFIG:Debug>>:-O3>)
-target_link_options(innocent_visual_sr_cls PRIVATE
-    "-Wl,-z,max-page-size=16384"
-    "-Wl,--exclude-libs,ALL"
-    "-Wl,--gc-sections"
-    "-Wl,--icf=safe")

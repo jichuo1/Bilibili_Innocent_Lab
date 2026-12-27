@@ -217,16 +217,18 @@ texts are provided both under `third_party/` and bundled inside the APK under
 
 ## Auto super-resolution scene classifier weights & test fixtures
 
-- **Bundled classifier weights**: `Bilibili_Innocent_Lab/app/src/main/resources/bil_sr/auto_cls_weights.bin`
+- **Optional plugin classifier weights**: `Bilibili_Innocent_Lab/plugins/visual-sr-cls/src/main/models/auto_cls_weights.bin`
   (`BIL2`, `mv3s_full_224_int8`, `985,733` bytes, SHA-256
-  `d5c1c62993f49834858c5bde0d2c7df5f7e41a6eb964095d70d77c8331917df8`).
+  `d5c1c62993f49834858c5bde0d2c7df5f7e41a6eb964095d70d77c8331917df8`; extracted out of
+  the main APK and distributed inside the optional official `com.bilab.plugin.visual.sr_cls`
+  `.bilp` plugin).
   - **Provenance disclosure gap**: This repository's commit history (`ac49078c`) records
     the architecture label (`INT8 MobileNetV3-Small`) without recording upstream
     pretraining weight lineage (e.g., whether initialized from torchvision / ImageNet
     pretrained weights), training dataset sources/rights, or an explicit standalone
     weight license. The model author must supply verifiable provenance, dataset
     compliance documentation, and weight licensing terms before public redistribution.
-- **Unit-test fixture disclosure**: `Bilibili_Innocent_Lab/app/src/test/resources/visual_sr/golden_vectors_mini.json`
+- **Unit-test fixture disclosure**: `Bilibili_Innocent_Lab/plugins/visual-sr-cls/src/test/resources/visual_sr/golden_vectors_mini.json`
   contains three 224×224 RGB frame extracts labeled with Bilibili video IDs
   (`bili_BV1cVezz2ESG_f05`, `bili_BV1DCo1Y8EMw_f04`, `bili_BV1yfWVzXEKx_f04`).
   These third-party video frames should be evaluated for redistribution rights and

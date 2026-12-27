@@ -1,13 +1,14 @@
 // Copyright (c) 2026 jichuo1
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual
+package com.bilab.plugin.visual.srcls
 
-import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ModuleResourceLoader
+import java.io.File
 import java.lang.ref.SoftReference
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
+import java.util.Locale
 import kotlin.math.exp
 import kotlin.math.floor
 import kotlin.math.max
@@ -16,13 +17,13 @@ import kotlin.math.sqrt
 
 /**
  * Ultra-lightweight Auto SR Scene Classifier (Anime vs Live/General) using compact 'BIL2' INT8/INT4
- * weights.
+ * weights inside the official `visual-sr-cls` plugin.
  *
- * - Zero external ML framework dependencies; optional standalone NEON JNI (`libinnocent_visual_sr_cls.so`)
+ * - Zero external ML framework dependencies; optional standalone NEON JNI (`libbil_visual_sr_cls.so`)
  *   with automatic pure-Kotlin fallback.
- * - Immutable [ModelWeights] are verified (magic, version, exact length, SHA-256 for bundled model,
+ * - Immutable [ModelWeights] are verified (magic, version, exact length, constant-time SHA-256,
  *   full static graph/shape validation) and cached process-wide behind a [SoftReference].
- * - Mutable scratch buffers remain strictly instance-private so workers never share writable state.
+ * - Mutable scratch buffers remain strictly instance-private so sessions never share writable state.
  */
 internal class AutoSrSceneClassifier private constructor(
     private val weights: ModelWeights,
@@ -677,11 +678,16 @@ internal class AutoSrSceneClassifier private constructor(
         }
     }
 
+    internal class WeightsSizeMismatchException(message: String) : IllegalArgumentException(message)
+    internal class WeightsHashMismatchException(message: String) : IllegalArgumentException(message)
+    internal class WeightsUnsupportedFormatException(message: String) : IllegalArgumentException(message)
+
     companion object {
-        const val BUNDLED_WEIGHTS_RESOURCE = "bil_sr/auto_cls_weights.bin"
+        const val WEIGHTS_FILE_NAME = "auto_cls_weights.bin"
+        const val EXPECTED_WEIGHT_FILE_SIZE = 985_733L
         internal const val EXPECTED_BUNDLED_SHA256 =
             "d5c1c62993f49834858c5bde0d2c7df5f7e41a6eb964095d70d77c8331917df8"
-        private const val MAX_WEIGHT_FILE_BYTES = 4 * 1024 * 1024
+        internal const val MAX_WEIGHT_FILE_BYTES = 4 * 1024 * 1024
         private const val MAX_INPUT_SIZE = 512
         private const val MAX_OPS = 256
         private const val MAX_HEAD_LAYERS = 8
@@ -692,33 +698,81 @@ internal class AutoSrSceneClassifier private constructor(
         private const val MAX_TENSOR_ELEMENTS = 16 * 1024 * 1024
         private const val MAX_HEAD_FEATURES = 16384
         private const val NUM_CLASSES = 3
+        private const val READ_CHUNK_BYTES = 16 * 1024
 
-        private val bundledCacheLock = Any()
-        private var bundledWeightsCache: SoftReference<ModelWeights>? = null
+        private class CachedWeights(val cacheKey: String, val weights: ModelWeights)
 
-        internal fun clearBundledCacheForTest() {
-            synchronized(bundledCacheLock) {
-                bundledWeightsCache = null
+        private val fileCacheLock = Any()
+        private var fileWeightsCache: SoftReference<CachedWeights>? = null
+
+        internal fun clearWeightsCacheForTest() {
+            synchronized(fileCacheLock) {
+                fileWeightsCache = null
             }
         }
 
-        fun loadBundled(classLoader: ClassLoader? = AutoSrSceneClassifier::class.java.classLoader): AutoSrSceneClassifier? {
-            val useDefaultCache = classLoader === AutoSrSceneClassifier::class.java.classLoader
-            if (useDefaultCache) {
-                synchronized(bundledCacheLock) {
-                    bundledWeightsCache?.get()?.let { return AutoSrSceneClassifier(it) }
+        /**
+         * Reads [weightsFile] with strict bounded size enforcement (`<= MAX_WEIGHT_FILE_BYTES` and
+         * exact [expectedSize]) and constant-time SHA-256 verification ([MessageDigest.isEqual]).
+         *
+         * Parsed immutable [ModelWeights] are cached process-wide behind a [SoftReference] keyed
+         * by canonical file path, size, last-modified timestamp, and expected digest; each returned
+         * [AutoSrSceneClassifier] owns strictly instance-private scratch buffers.
+         */
+        fun loadFromFile(
+            weightsFile: File,
+            expectedSize: Long,
+            expectedSha256Hex: String
+        ): AutoSrSceneClassifier {
+            if (expectedSize !in 20L..MAX_WEIGHT_FILE_BYTES.toLong()) {
+                throw WeightsSizeMismatchException("Invalid BIL2 expected size: $expectedSize")
+            }
+            val canonical = weightsFile.canonicalFile
+            if (!canonical.isFile || canonical.length() != expectedSize) {
+                throw WeightsSizeMismatchException("Unexpected BIL2 file size: ${canonical.length()}")
+            }
+            val expectedNormalized = expectedSha256Hex.lowercase(Locale.ROOT)
+            val cacheKey = "${canonical.path}:$expectedSize:${canonical.lastModified()}:$expectedNormalized"
+            synchronized(fileCacheLock) {
+                val cached = fileWeightsCache?.get()
+                if (cached != null && cached.cacheKey == cacheKey) {
+                    return AutoSrSceneClassifier(cached.weights)
                 }
             }
-            val bytes = ModuleResourceLoader.readBytes(
-                entryPath = BUNDLED_WEIGHTS_RESOURCE,
-                maxBytes = MAX_WEIGHT_FILE_BYTES,
-                fallbackClassLoader = classLoader
-            ) ?: return null
-            val weights = parseWeights(bytes, expectedSha256Hex = EXPECTED_BUNDLED_SHA256)
-            if (useDefaultCache) {
-                synchronized(bundledCacheLock) {
-                    bundledWeightsCache = SoftReference(weights)
+
+            val targetSize = expectedSize.toInt()
+            val bytes = ByteArray(targetSize)
+            val digest = MessageDigest.getInstance("SHA-256")
+            val chunk = ByteArray(READ_CHUNK_BYTES)
+            var total = 0
+            canonical.inputStream().buffered().use { input ->
+                while (true) {
+                    val read = input.read(chunk)
+                    if (read < 0) break
+                    if (read == 0) continue
+                    if (total + read > targetSize) {
+                        throw WeightsSizeMismatchException("BIL2 stream exceeded expectedSize: $expectedSize")
+                    }
+                    System.arraycopy(chunk, 0, bytes, total, read)
+                    digest.update(chunk, 0, read)
+                    total += read
                 }
+            }
+            if (total != targetSize) {
+                throw WeightsSizeMismatchException("Incomplete BIL2 stream: $total != $targetSize")
+            }
+            val actualHex = digestToHex(digest.digest())
+            if (!MessageDigest.isEqual(
+                    actualHex.toByteArray(Charsets.US_ASCII),
+                    expectedNormalized.toByteArray(Charsets.US_ASCII)
+                )
+            ) {
+                throw WeightsHashMismatchException("BIL2 SHA-256 mismatch")
+            }
+
+            val weights = parseWeights(bytes, expectedSha256Hex = null)
+            synchronized(fileCacheLock) {
+                fileWeightsCache = SoftReference(CachedWeights(cacheKey, weights))
             }
             return AutoSrSceneClassifier(weights)
         }
@@ -735,8 +789,10 @@ internal class AutoSrSceneClassifier private constructor(
         fun load(bytes: ByteArray, expectedSha256Hex: String? = null): AutoSrSceneClassifier =
             AutoSrSceneClassifier(parseWeights(bytes, expectedSha256Hex))
 
-        internal fun sha256Hex(bytes: ByteArray): String {
-            val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+        internal fun sha256Hex(bytes: ByteArray): String =
+            digestToHex(MessageDigest.getInstance("SHA-256").digest(bytes))
+
+        private fun digestToHex(digest: ByteArray): String {
             val chars = CharArray(digest.size * 2)
             val hex = "0123456789abcdef"
             for (i in digest.indices) {
@@ -764,22 +820,31 @@ internal class AutoSrSceneClassifier private constructor(
         }
 
         private fun parseWeights(bytes: ByteArray, expectedSha256Hex: String?): ModelWeights {
-            require(bytes.size in 20..MAX_WEIGHT_FILE_BYTES) { "Invalid BIL2 byte length: ${bytes.size}" }
+            if (bytes.size !in 20..MAX_WEIGHT_FILE_BYTES) {
+                throw WeightsSizeMismatchException("Invalid BIL2 byte length: ${bytes.size}")
+            }
             if (expectedSha256Hex != null) {
                 val actual = sha256Hex(bytes)
-                require(actual.equals(expectedSha256Hex, ignoreCase = true)) {
-                    "BIL2 SHA-256 mismatch"
+                val expectedNormalized = expectedSha256Hex.lowercase(Locale.ROOT)
+                if (!MessageDigest.isEqual(
+                        actual.toByteArray(Charsets.US_ASCII),
+                        expectedNormalized.toByteArray(Charsets.US_ASCII)
+                    )
+                ) {
+                    throw WeightsHashMismatchException("BIL2 SHA-256 mismatch")
                 }
             }
 
             val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
             requireRemaining(bb, 20L, "header")
             val magic = ByteArray(4).also { bb.get(it) }
-            require(magic.contentEquals(byteArrayOf('B'.code.toByte(), 'I'.code.toByte(), 'L'.code.toByte(), '2'.code.toByte()))) {
-                "Invalid BIL2 weight magic"
+            if (!magic.contentEquals(byteArrayOf('B'.code.toByte(), 'I'.code.toByte(), 'L'.code.toByte(), '2'.code.toByte()))) {
+                throw WeightsUnsupportedFormatException("Invalid BIL2 weight magic")
             }
             val ver = bb.short.toInt() and 0xFFFF
-            require(ver == 1 || ver == 2) { "Unsupported BIL2 version: $ver" }
+            if (ver != 1 && ver != 2) {
+                throw WeightsUnsupportedFormatException("Unsupported BIL2 version: $ver")
+            }
             val inputSize = bb.short.toInt() and 0xFFFF
             val nOps = bb.short.toInt() and 0xFFFF
             val nHead = bb.short.toInt() and 0xFFFF
@@ -1127,87 +1192,5 @@ internal class AutoSrSceneClassifier private constructor(
                 }
             }
         }
-    }
-}
-
-/**
- * Asymmetric temporal hysteresis state machine:
- * - Starts safely in LIVE mode.
- * - Transition frames (black/white/fade) and UI/text-dominant frames (`probUi >= uiFreezeThreshold`)
- *   freeze the current mode so anime title cards / PPT overlays never flicker back to LIVE.
- * - LIVE -> ANIME requires `enterHits` consecutive high-confidence anime frames (>= enterThreshold).
- * - ANIME -> LIVE reacts fast only on genuine live-action frames: single strong live frame
- *   (`probAnime < fastExitThreshold && probLive >= fastExitLiveThreshold`) or `exitHits` frames (< exitThreshold).
- * - Enforces `minDwellNs` between switches when monotonic `nowNs >= 0L` is provided.
- */
-internal class AutoSrModeHysteresis(
-    private val enterThreshold: Float,
-    private val exitThreshold: Float,
-    private val fastExitThreshold: Float = 0.25f,
-    private val fastExitLiveThreshold: Float = 0.60f,
-    private val uiFreezeThreshold: Float = 0.60f,
-    private val enterHits: Int = 2,
-    private val exitHits: Int = 2,
-    private val minDwellNs: Long = DEFAULT_MIN_DWELL_NS,
-) {
-    enum class Mode { LIVE, ANIME }
-
-    var currentMode: Mode = Mode.LIVE
-        private set
-
-    private var consecEnter = 0
-    private var consecExit = 0
-    private var lastSwitchNs = Long.MIN_VALUE
-
-    fun reset() {
-        currentMode = Mode.LIVE
-        consecEnter = 0
-        consecExit = 0
-        lastSwitchNs = Long.MIN_VALUE
-    }
-
-    fun update(pred: AutoSrSceneClassifier.Prediction, nowNs: Long = -1L): Mode {
-        if (pred.isTransition || pred.probUi >= uiFreezeThreshold) return currentMode
-        if (nowNs >= 0L && lastSwitchNs >= 0L && nowNs >= lastSwitchNs && (nowNs - lastSwitchNs) < minDwellNs) {
-            consecEnter = 0
-            consecExit = 0
-            return currentMode
-        }
-        val p = pred.probAnime
-        if (currentMode == Mode.LIVE) {
-            if (p >= enterThreshold) {
-                consecEnter++
-                if (consecEnter >= enterHits) {
-                    currentMode = Mode.ANIME
-                    consecEnter = 0
-                    consecExit = 0
-                    if (nowNs >= 0L) lastSwitchNs = nowNs
-                }
-            } else {
-                consecEnter = 0
-            }
-        } else {
-            if (p < fastExitThreshold && pred.probLive >= fastExitLiveThreshold) {
-                currentMode = Mode.LIVE
-                consecEnter = 0
-                consecExit = 0
-                if (nowNs >= 0L) lastSwitchNs = nowNs
-            } else if (p < exitThreshold) {
-                consecExit++
-                if (consecExit >= exitHits) {
-                    currentMode = Mode.LIVE
-                    consecEnter = 0
-                    consecExit = 0
-                    if (nowNs >= 0L) lastSwitchNs = nowNs
-                }
-            } else {
-                consecExit = 0
-            }
-        }
-        return currentMode
-    }
-
-    companion object {
-        const val DEFAULT_MIN_DWELL_NS = 2_000_000_000L
     }
 }

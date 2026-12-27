@@ -64,7 +64,7 @@ abstract class LumenContractJvmArguments : CommandLineArgumentProvider {
     override fun asArguments(): Iterable<String> = listOf("-DinnocentLab.lumenSources=${sources.asPath}")
 }
 
-/** Guard the built APK itself: core `:app` must carry zero ORT/QCOM/RIFE native libs, weights, or DEX bindings. */
+/** Guard the built APK itself: core `:app` must carry zero optional plugin native libs, weights, or DEX bindings. */
 abstract class VerifyMediaApk : DefaultTask() {
     @get:InputDirectory @get:org.gradle.api.tasks.PathSensitive(PathSensitivity.RELATIVE)
     abstract val apkDirectory: DirectoryProperty
@@ -77,7 +77,10 @@ abstract class VerifyMediaApk : DefaultTask() {
         val requireWire = requireDanmakuWire.getOrElse(false)
         val forbiddenDexDescriptors = listOf(
             "Lai/onnxruntime/",
-            "Lio/github/jichuo1/meguviz/media/"
+            "Lio/github/jichuo1/meguviz/media/",
+            "Lcom/Bilibili_Innocent_Lab/xposedmodule/hook/feature/visual/AutoSrClsNative;",
+            "Lcom/Bilibili_Innocent_Lab/xposedmodule/hook/feature/visual/AutoSrSceneClassifier;",
+            "Lcom/bilab/plugin/visual/srcls/"
         )
         for (apk in apks) {
             val arm64Sos = mutableSetOf<String>()
@@ -89,9 +92,11 @@ abstract class VerifyMediaApk : DefaultTask() {
                         entry.name.endsWith("/libmeguviz_media_rife_ncnn.so") ||
                         entry.name.endsWith("/libmeguviz_qcom_motion.so") ||
                         entry.name.endsWith("/libbil_frame_window.so") ||
+                        entry.name.endsWith("/libinnocent_visual_sr_cls.so") ||
+                        entry.name.endsWith("/libbil_visual_sr_cls.so") ||
                         (entry.name.startsWith("assets/native-packing/") && entry.name.endsWith("/VisionTool.zip")) ||
                         entry.name.endsWith(".onnx") ||
-                        entry.name.substringAfterLast('/') in setOf("flownet.param", "flownet.bin")
+                        entry.name.substringAfterLast('/') in setOf("flownet.param", "flownet.bin", "auto_cls_weights.bin")
                 }.map { it.name }.toList()
                 check(forbidden.isEmpty()) { "Optional plugin payload leaked into core APK: $forbidden" }
 
@@ -120,9 +125,6 @@ abstract class VerifyMediaApk : DefaultTask() {
                 if (requireWire) {
                     check(abis.isNotEmpty() && abis.all { (zip.getEntry("lib/$it/libinnocent_danmaku_wire.so")?.size ?: 0L) > 0 }) {
                         "Danmaku wire library missing for a packaged ABI in release build: $abis"
-                    }
-                    check(abis.isNotEmpty() && abis.all { (zip.getEntry("lib/$it/libinnocent_visual_sr_cls.so")?.size ?: 0L) > 0 }) {
-                        "Visual SR classifier library missing for a packaged ABI in release build: $abis"
                     }
                 }
                 val arm64Entries = zip.entries().asSequence().filter { entry ->

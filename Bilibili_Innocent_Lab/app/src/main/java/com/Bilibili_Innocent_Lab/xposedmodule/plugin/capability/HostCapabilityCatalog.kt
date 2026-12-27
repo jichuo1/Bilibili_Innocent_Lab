@@ -27,7 +27,7 @@ internal data class HostCapabilitySpec(
  * - 依赖注入的 `AdaptPlanCatalog.closure` 仅扩大定位范围，绝不顺带授予被依赖家族的业务访问权（例如 `MINE_ENTRY`）。
  */
 internal object HostCapabilityCatalog {
-    const val CATALOG_VERSION = 2
+    const val CATALOG_VERSION = 3
 
     private val specs: List<HostCapabilitySpec> = listOf(
         // Wave 2 首批只读家族能力（无需额外后台 DEX）
@@ -301,6 +301,19 @@ internal object HostCapabilityCatalog {
                 requiresNativePayload = true
             ),
             pointIds = setOf("direct.media_codec.render", "direct.surface_view.frame"),
+            requiresDirectLocator = true
+        ),
+        HostCapabilitySpec(
+            descriptor = HostCapabilityDescriptor(
+                capabilityId = "host.media.visual_sr_cls",
+                version = 1,
+                displayName = "超分自动场景识别原生推理",
+                supportedAccessModes = setOf(PluginCapabilityAccessMode.OBSERVE),
+                supportedProcesses = setOf(PluginProcessScope.MAIN, PluginProcessScope.IJK_SERVICE),
+                requiredPermission = PluginPermission.L3_NATIVE_OR_PRIVILEGED,
+                requiresNativePayload = true
+            ),
+            pointIds = setOf("direct.surface_view.frame"),
             requiresDirectLocator = true
         )
     )

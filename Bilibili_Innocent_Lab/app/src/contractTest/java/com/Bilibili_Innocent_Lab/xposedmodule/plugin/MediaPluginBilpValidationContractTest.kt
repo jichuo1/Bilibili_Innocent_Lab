@@ -31,7 +31,8 @@ class MediaPluginBilpValidationContractTest {
             "plugins/audio-ort/build.gradle.kts",
             "plugins/frame-rife/build.gradle.kts",
             "plugins/comment-classifier/build.gradle.kts",
-            "plugins/sponsorblock/build.gradle.kts"
+            "plugins/sponsorblock/build.gradle.kts",
+            "plugins/visual-sr-cls/build.gradle.kts"
         )) {
             val script = SourceContract.readRepoFile(relPath)
             assertTrue(
@@ -151,7 +152,9 @@ class MediaPluginBilpValidationContractTest {
         for ((fault, missing) in listOf(
             AbiFault.RENAMED_ON_LOAD to "BilPlugin;->onLoad(",
             AbiFault.STATIC_ON_LOAD to "BilPlugin;->onLoad(",
-            AbiFault.INHERITED_MANIFEST_CONSTRUCTOR to "PluginManifest;-><init>("
+            AbiFault.INHERITED_MANIFEST_CONSTRUCTOR to "PluginManifest;-><init>(",
+            AbiFault.RENAMED_SR_CLASSIFY_RGBA to "PluginSrSceneClassifier;->classifyRgba(",
+            AbiFault.WRONG_SR_OPEN_RESULT_CTOR to "PluginSrSceneClassifierOpenResult;-><init>("
         )) {
             assertInvocationFailsWith(IllegalStateException::class.java, missing) {
                 verifyAbi.invoke(null, listOf(buildSyntheticAbiDex(fault)), fault.name)
@@ -264,7 +267,15 @@ class MediaPluginBilpValidationContractTest {
         }
     }
 
-    private enum class AbiFault { NONE, OBFUSCATED_MARKER, RENAMED_ON_LOAD, STATIC_ON_LOAD, INHERITED_MANIFEST_CONSTRUCTOR }
+    private enum class AbiFault {
+        NONE,
+        OBFUSCATED_MARKER,
+        RENAMED_ON_LOAD,
+        STATIC_ON_LOAD,
+        INHERITED_MANIFEST_CONSTRUCTOR,
+        RENAMED_SR_CLASSIFY_RGBA,
+        WRONG_SR_OPEN_RESULT_CTOR
+    }
 
     private fun buildSyntheticAbiDex(fault: AbiFault = AbiFault.NONE): ByteArray {
         val markerDesc = if (fault == AbiFault.OBFUSCATED_MARKER) "Ld20;" else "Lkotlin/jvm/internal/DefaultConstructorMarker;"
@@ -272,12 +283,17 @@ class MediaPluginBilpValidationContractTest {
         val context = "Lcom/bilab/plugin/api/spi/PluginHostContext;"
         val session = "Lcom/bilab/plugin/api/spi/PluginSession;"
         val manifest = "Lcom/bilab/plugin/api/model/PluginManifest;"
+        val srPrediction = "Lcom/bilab/plugin/api/spi/PluginSrScenePrediction;"
+        val srClassifier = "Lcom/bilab/plugin/api/spi/PluginSrSceneClassifier;"
+        val srOpenResult = "Lcom/bilab/plugin/api/spi/PluginSrSceneClassifierOpenResult;"
+        val srFactory = "Lcom/bilab/plugin/api/spi/PluginSrSceneClassifierFactory;"
         val setsFacade = "Lkotlin/collections/SetsKt;"
         val setsImplementation = "Lkotlin/collections/SetsKt__SetsKt;"
         val manifestParent = "Lfixture/ManifestBase;"
         val requiredClasses = listOf(
             plugin, context, session, manifest, manifestParent, setsImplementation,
             "Lcom/bilab/plugin/api/spi/PluginFrameRifeOpenResult;",
+            srPrediction, srClassifier, srOpenResult, srFactory,
             "Lkotlin/jvm/internal/DefaultConstructorMarker;",
             "Lkotlin/jvm/internal/Intrinsics;",
             setsFacade,
@@ -298,7 +314,8 @@ class MediaPluginBilpValidationContractTest {
             "Lkotlin/text/Charsets;"
         )
         val extraTypes = listOf(
-            "V", "I", "J", "Z",
+            "V", "I", "J", "F", "Z", "[B",
+            "Ljava/io/File;",
             "Ljava/lang/String;",
             "Lcom/bilab/plugin/api/model/PluginTier;",
             "Ljava/util/Set;",
@@ -325,6 +342,16 @@ class MediaPluginBilpValidationContractTest {
             )
         )
         val protoRifeCtor = ProtoSpec("V", listOf("I", "Lcom/bilab/plugin/api/spi/PluginFrameRifeEngine;", "I", markerDesc))
+        val protoSrPredictionCtor = ProtoSpec("V", listOf("I", "F", "F", "F", "Z", "I"))
+        val protoSrOpenResultCtor = if (fault == AbiFault.WRONG_SR_OPEN_RESULT_CTOR) {
+            ProtoSpec("V", listOf("I", srClassifier, "I", "I", markerDesc))
+        } else {
+            ProtoSpec("V", listOf("I", srClassifier, "I", "I"))
+        }
+        val protoVoid = ProtoSpec("V", emptyList())
+        val protoInt = ProtoSpec("I", emptyList())
+        val protoFloat = ProtoSpec("F", emptyList())
+        val protoBool = ProtoSpec("Z", emptyList())
         val protoSetOf = ProtoSpec("Ljava/util/Set;", listOf("[Ljava/lang/Object;"))
         val protoCreateFailure = ProtoSpec("Ljava/lang/Object;", listOf("Ljava/lang/Throwable;"))
         val protoAreEqual = ProtoSpec("Z", listOf("Ljava/lang/Object;", "Ljava/lang/Object;"))
@@ -337,6 +364,36 @@ class MediaPluginBilpValidationContractTest {
             MethodSpec(session, "getPluginId", ProtoSpec("Ljava/lang/String;", emptyList())),
             MethodSpec(if (fault == AbiFault.INHERITED_MANIFEST_CONSTRUCTOR) manifestParent else manifest, "<init>", protoManifestCtor),
             MethodSpec("Lcom/bilab/plugin/api/spi/PluginFrameRifeOpenResult;", "<init>", protoRifeCtor),
+            MethodSpec(srPrediction, "<init>", protoSrPredictionCtor),
+            MethodSpec(srPrediction, "getStatusCode", protoInt),
+            MethodSpec(srPrediction, "getAnimeProb", protoFloat),
+            MethodSpec(srPrediction, "getLiveProb", protoFloat),
+            MethodSpec(srPrediction, "getUiProb", protoFloat),
+            MethodSpec(srPrediction, "isTransition", protoBool),
+            MethodSpec(srPrediction, "getErrorCode", protoInt),
+            MethodSpec(srClassifier, "getInputSize", protoInt),
+            MethodSpec(srClassifier, "getEnterAnimeThreshold", protoFloat),
+            MethodSpec(srClassifier, "getExitAnimeThreshold", protoFloat),
+            MethodSpec(srClassifier, "isAvailable", protoBool),
+            MethodSpec(srClassifier, "isNativeLoaded", protoBool),
+            MethodSpec(srClassifier, "getBackendCode", protoInt),
+            MethodSpec(
+                srClassifier,
+                if (fault == AbiFault.RENAMED_SR_CLASSIFY_RGBA) "c" else "classifyRgba",
+                ProtoSpec(srPrediction, listOf("[B", "I", "I", "Z"))
+            ),
+            MethodSpec(srClassifier, "close", protoVoid),
+            MethodSpec(srOpenResult, "<init>", protoSrOpenResultCtor),
+            MethodSpec(srOpenResult, "getStatusCode", protoInt),
+            MethodSpec(srOpenResult, "getClassifier", ProtoSpec(srClassifier, emptyList())),
+            MethodSpec(srOpenResult, "getBackendCode", protoInt),
+            MethodSpec(srOpenResult, "getErrorCode", protoInt),
+            MethodSpec(srFactory, "getFactoryApiVersion", protoInt),
+            MethodSpec(
+                srFactory,
+                "open",
+                ProtoSpec(srOpenResult, listOf("Ljava/io/File;", "Ljava/io/File;", "J", "Ljava/lang/String;"))
+            ),
             MethodSpec(setsImplementation, "setOf", protoSetOf, isStatic = true),
             MethodSpec("Lkotlin/ResultKt;", "createFailure", protoCreateFailure, isStatic = true),
             MethodSpec("Lkotlin/jvm/internal/Intrinsics;", "areEqual", protoAreEqual, isStatic = true)

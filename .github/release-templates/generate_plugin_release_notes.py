@@ -47,11 +47,13 @@ PLUGIN_MODULE_PATHSPECS: dict[str, tuple[str, ...]] = {
     "frame-rife": ("Bilibili_Innocent_Lab/plugins/frame-rife",),
     "comment-classifier": ("Bilibili_Innocent_Lab/plugins/comment-classifier",),
     "sponsorblock": ("Bilibili_Innocent_Lab/plugins/sponsorblock",),
+    "visual-sr-cls": ("Bilibili_Innocent_Lab/plugins/visual-sr-cls",),
     "all": (
         "Bilibili_Innocent_Lab/plugins/audio-ort",
         "Bilibili_Innocent_Lab/plugins/frame-rife",
         "Bilibili_Innocent_Lab/plugins/comment-classifier",
         "Bilibili_Innocent_Lab/plugins/sponsorblock",
+        "Bilibili_Innocent_Lab/plugins/visual-sr-cls",
     ),
 }
 
