@@ -56,8 +56,7 @@ internal object DexMeguvizQueries {
         DexAssistQuery.COMMENT_QUICK_REPLY_COLLECTOR, DexAssistQuery.PAUSED_AD_COUNTDOWN,
         DexAssistQuery.BRAND_SPLASH_KNTR_EXIT, DexAssistQuery.AI_PLAYLIST_DIRECTOR,
         DexAssistQuery.FOLLOW_UP_RECOMMEND_BODY, DexAssistQuery.DETAIL_RELATE_GAME_COMPONENT,
-        DexAssistQuery.LEGACY_STORY_DANMAKU_BIND, DexAssistQuery.PLAYER_SPEED_THESEUS2_LONG_PRESS,
-        DexAssistQuery.HOST_PERF_FEE_MMA_PROCESSOR, DexAssistQuery.HOST_PERF_AD_UI_EVENT_QUEUE -> emptyList()
+        DexAssistQuery.LEGACY_STORY_DANMAKU_BIND, DexAssistQuery.PLAYER_SPEED_THESEUS2_LONG_PRESS -> emptyList()
         else -> listOf(rule { configure(query) }) + fallbackRules(query)
     }
 
@@ -130,11 +129,9 @@ internal object DexMeguvizQueries {
                 modifiers(Modifier.STATIC); name = "provideIDownloader"
                 returnType = HostPerfOptimizationAdapter.KDOWNLOADER_INTERFACE; paramCount(1..2)
             }
-            DexAssistQuery.HOST_PERF_GAME_DOWNLOAD_CLIENT -> {
-                name = "actionAutoResumeDownload"; returnType = "void"; params(HostPerfOptimizationAdapter.ANDROID_CONTEXT)
-            }
-            DexAssistQuery.HOST_PERF_AD_APK_DOWNLOAD_HELPER -> {
-                name = "updateMaxTask"; returnType = "void"; params(HostPerfOptimizationAdapter.ANDROID_CONTEXT)
+            DexAssistQuery.HOST_PERF_FEE_MMA_PROCESSOR -> {
+                within(HostPerfOptimizationAdapter.FEE_MMA_PACKAGE)
+                returnType = "void"; paramCount(2)
             }
             DexAssistQuery.HOST_PERF_FEE_MMA_FACADE -> {
                 returnType = "boolean"
@@ -149,11 +146,14 @@ internal object DexMeguvizQueries {
                 params(STR, HostPerfOptimizationAdapter.AD_REPORT_PRESET, HostPerfOptimizationAdapter.KOTLIN_FUNCTION1)
                 addInvoke(HostPerfOptimizationAdapter.AD_EXECUTOR, "post", "void") { params("int", "java.lang.Runnable") }
             }
+            DexAssistQuery.HOST_PERF_AD_UI_EVENT_QUEUE -> {
+                modifiers(Modifier.STATIC); returnType = "void"
+                params(HostPerfOptimizationAdapter.FASTJSON_OBJECT)
+            }
             DexAssistQuery.COMMENT_QUICK_REPLY_COLLECTOR, DexAssistQuery.PAUSED_AD_COUNTDOWN,
             DexAssistQuery.BRAND_SPLASH_KNTR_EXIT, DexAssistQuery.AI_PLAYLIST_DIRECTOR,
             DexAssistQuery.FOLLOW_UP_RECOMMEND_BODY, DexAssistQuery.DETAIL_RELATE_GAME_COMPONENT,
-            DexAssistQuery.LEGACY_STORY_DANMAKU_BIND, DexAssistQuery.PLAYER_SPEED_THESEUS2_LONG_PRESS,
-            DexAssistQuery.HOST_PERF_FEE_MMA_PROCESSOR, DexAssistQuery.HOST_PERF_AD_UI_EVENT_QUEUE -> error("Expected a graph-only query: $query")
+            DexAssistQuery.LEGACY_STORY_DANMAKU_BIND, DexAssistQuery.PLAYER_SPEED_THESEUS2_LONG_PRESS -> error("Expected a graph-only query: $query")
             DexAssistQuery.PLAYER_SPEED_MENU, DexAssistQuery.STORY_QUALITY_DEFAULT,
             DexAssistQuery.WECHAT_SHARE_WRAPPER_DISCOVERY, DexAssistQuery.FOLLOW_FEED_DECORATION_CONSTRUCTORS,
             DexAssistQuery.SPONSOR_RUN_PLAYABLE, DexAssistQuery.SPONSOR_PLAYER_WRAPPER,

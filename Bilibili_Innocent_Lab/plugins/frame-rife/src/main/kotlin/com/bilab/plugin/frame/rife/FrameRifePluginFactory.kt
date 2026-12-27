@@ -192,7 +192,11 @@ class FrameRifePluginFactory : PluginFrameRifeFactory {
                 return null
             }
             stage = "qualified"
-            val modelId = session.modelId()?.takeIf { it.isNotEmpty() }
+            val modelId = try {
+                session.modelId()?.takeIf { it.isNotEmpty() }
+            } catch (_: LinkageError) {
+                null
+            }
             return if (modelId != null) {
                 profile.qualifyRife(width, height, path, flow, robustNs, modelId)
             } else {
@@ -447,7 +451,11 @@ class FrameRifePluginFactory : PluginFrameRifeFactory {
                         transferred = FrameGenerationSession.openQualified(profile, fresh, live, null)
                         if (transferred != null) {
                             (request.hostContext as? Context)?.let { appContext ->
-                                runCatching { live.setAdpfExperimentEnabled(appContext, period, true) }
+                                try {
+                                    live.setAdpfExperimentEnabled(appContext, period, true)
+                                } catch (failure: Throwable) {
+                                    onProbeLog("adpf_enable_failed=${failure.javaClass.simpleName}")
+                                }
                             }
                             owned = null
                             onProbeLog(
@@ -470,8 +478,7 @@ class FrameRifePluginFactory : PluginFrameRifeFactory {
                     val selected = transferred
                     throw PluginWindowRetirementPendingException(
                         AutoCloseable {
-                            selected?.close()
-                            retire.close()
+                            FrameRifeConfigPolicy.closeWithRetirement(selected, retire)
                         },
                         failure
                     )
@@ -556,7 +563,18 @@ class FrameRifePluginFactory : PluginFrameRifeFactory {
             val weights = sliceRegion(storage, alignedParam, weightsSize.toInt())
             readVerified(paramCanonical, paramSize, paramSha256, param)
             readVerified(weightsCanonical, weightsSize, weightsSha256, weights)
-            openResult = openVerifiedModel(backendNativeValue, threads, maxPixels, flags, param, weights)
+            openResult = openVerifiedModel(
+                backendNativeValue = backendNativeValue,
+                threads = threads,
+                maxPixels = maxPixels,
+                flags = flags,
+                paramSize = paramSize,
+                paramSha256 = paramSha256,
+                weightsSize = weightsSize,
+                weightsSha256 = weightsSha256,
+                param = param,
+                weights = weights
+            )
         }
         return openResult
     }
@@ -572,7 +590,11 @@ class FrameRifePluginFactory : PluginFrameRifeFactory {
 
     override fun discardPreparedAhbAsync() {
         if (MediaRuntime.isAttached()) {
-            runCatching { AndroidMediaSession.discardPreparedCreationAsync() }
+            try {
+                AndroidMediaSession.discardPreparedCreationAsync()
+            } catch (failure: Throwable) {
+                lastConfigDiagnostic = "discard_ahb:${failure.javaClass.simpleName}"
+            }
         }
     }
 
@@ -581,98 +603,99 @@ class FrameRifePluginFactory : PluginFrameRifeFactory {
         threads: Int,
         maxPixels: Long,
         flags: Int,
+        paramSize: Long,
+        paramSha256: String,
+        weightsSize: Long,
+        weightsSha256: String,
         param: ByteBuffer,
         weights: ByteBuffer
     ): PluginFrameRifeOpenResult {
-        val created = runCatching {
+        val created = try {
             MediaNative.frameCreate(backendNativeValue, 0, threads, maxPixels)
-        }.getOrElse {
-            return PluginFrameRifeOpenResult(STATUS_NATIVE_UNAVAILABLE)
+        } catch (failure: Throwable) {
+            lastConfigDiagnostic = "create:${failure.javaClass.simpleName}"
+            return PluginFrameRifeOpenResult(FrameRifeConfigPolicy.STATUS_NATIVE_UNAVAILABLE)
         }
         if (created.size != 2 || created[0] != 0L || created[1] <= 0L) {
             val code = created.firstOrNull()?.let { if (it == 0L) 9 else it.toInt() } ?: -1
             return PluginFrameRifeOpenResult(code)
         }
         val handle = created[1]
-        val configured = configureEngine(handle, backendNativeValue, flags)
+        val configured = configureEngine(handle, backendNativeValue, flags, paramSize, paramSha256, weightsSize, weightsSha256)
         if (configured != 0) {
-            runCatching { MediaNative.frameClose(handle) }
+            safeCloseHandle(handle)
             return PluginFrameRifeOpenResult(configured)
         }
-        val loaded = runCatching { MediaNative.frameLoad(handle, param, weights) }
-            .getOrElse { STATUS_MODEL_LOAD_FAILED }
+        val loaded = try {
+            MediaNative.frameLoad(handle, param, weights)
+        } catch (failure: Throwable) {
+            lastConfigDiagnostic = "load:${failure.javaClass.simpleName}"
+            STATUS_MODEL_LOAD_FAILED
+        }
         if (loaded != 0) {
-            runCatching { MediaNative.frameClose(handle) }
+            safeCloseHandle(handle)
             return PluginFrameRifeOpenResult(loaded)
         }
         return try {
             PluginFrameRifeOpenResult(0, RifeEngineAdapter(handle, maxPixels))
         } catch (failure: Throwable) {
-            runCatching { MediaNative.frameClose(handle) }
+            safeCloseHandle(handle)
             if (failure is OutOfMemoryError) PluginFrameRifeOpenResult(9) else throw failure
+        }
+    }
+
+    private fun safeCloseHandle(handle: Long) {
+        try {
+            MediaNative.frameClose(handle)
+        } catch (failure: Throwable) {
+            lastConfigDiagnostic = "close:${failure.javaClass.simpleName}"
         }
     }
 
     /**
      * Configures MeguvizMedia 1.2.3 for `rife-v4.22-lite`:
      * - Vulkan FP16 requests `PRECISION_VULKAN_FP16_STORAGE_FP32_MATH` so small residual `beta`
-     *   scales (~3.65e-5) stay free of FP16 arithmetic drift while keeping FP16 storage bandwidth.
-     * - Enables `OPT_RIFE_V422_RECOMMENDED` (tail prune, direct reduced input, AddLeaky fusion,
-     *   Conv+beta folding, identity op pruning) when reduced-scale Vulkan GPU I/O + fused warp is active,
-     *   or the safe graph-folding subset otherwise.
+     *   scales (~3.65e-5) stay free of FP16 arithmetic drift while keeping FP16 storage bandwidth,
+     *   falling back to `PRECISION_VULKAN_FP32_LEGACY` or legacy `frameConfigure` on unsupported/older DSOs.
+     * - Enables `OPT_RIFE_V422_RECOMMENDED` strictly when the verified model matches `rife-v4.22-lite`
+     *   and reduced-scale Vulkan GPU I/O + fused warp is active; leaves CPU and `flags == 0` untouched.
      */
-    private fun configureEngine(handle: Long, backendNativeValue: Int, flags: Int): Int {
-        val fp16 = (flags and 1) != 0
-        val flowScale = when (flags and 6) {
-            6 -> 8
-            4 -> 4
-            2 -> 2
-            else -> 1
-        }
-        val gpuIo = (flags and 8) != 0
-        val protectStaticDetails = (flags and 16) != 0
-        val fusedWarp = (flags and 32) != 0
-        val rawGpuInput = (flags and 64) != 0
-        val adaptiveFlow = (flags and 128) != 0
-
-        val configured = if (backendNativeValue == BACKEND_VULKAN) {
-            val precision = if (fp16) {
-                MediaNative.PRECISION_VULKAN_FP16_STORAGE_FP32_MATH
-            } else {
-                MediaNative.PRECISION_VULKAN_FP32_LEGACY
-            }
-            val executionFlags =
-                (if (adaptiveFlow) MediaNative.EXECUTION_ADAPTIVE_FLOW else 0) or
-                (if (!fusedWarp && flowScale > 1) MediaNative.EXECUTION_SEPARATE_WARP else 0) or
-                (if (rawGpuInput) MediaNative.EXECUTION_RAW_GPU_INPUT else 0) or
-                (if (!gpuIo) MediaNative.EXECUTION_GPU_IO_DISABLED else 0)
-            val guardFlags =
-                (if (protectStaticDetails) MediaNative.GUARD_STATIC_DETAIL else 0) or
-                MediaNative.GUARD_MOTION
-            val exResult = runCatching {
+    private fun configureEngine(
+        handle: Long,
+        backendNativeValue: Int,
+        flags: Int,
+        paramSize: Long,
+        paramSha256: String,
+        weightsSize: Long,
+        weightsSha256: String
+    ): Int {
+        val isV422Lite = FrameRifeConfigPolicy.isRifeV422LiteModel(paramSize, paramSha256, weightsSize, weightsSha256)
+        return FrameRifeConfigPolicy.configureWithFallback(
+            backendNativeValue = backendNativeValue,
+            flags = flags,
+            isV422LiteModel = isV422Lite,
+            precisionFp16StorageFp32Math = MediaNative.PRECISION_VULKAN_FP16_STORAGE_FP32_MATH,
+            precisionFp32Legacy = MediaNative.PRECISION_VULKAN_FP32_LEGACY,
+            execAdaptiveFlow = MediaNative.EXECUTION_ADAPTIVE_FLOW,
+            execSeparateWarp = MediaNative.EXECUTION_SEPARATE_WARP,
+            execRawGpuInput = MediaNative.EXECUTION_RAW_GPU_INPUT,
+            execGpuIoDisabled = MediaNative.EXECUTION_GPU_IO_DISABLED,
+            guardStaticDetail = MediaNative.GUARD_STATIC_DETAIL,
+            guardMotion = MediaNative.GUARD_MOTION,
+            optV422Recommended = MediaNative.OPT_RIFE_V422_RECOMMENDED,
+            optFoldConvBeta = MediaNative.OPT_FOLD_CONV_BETA,
+            optPruneIdentityOps = MediaNative.OPT_PRUNE_IDENTITY_OPS,
+            callConfigureEx = { precision, flowScale, executionFlags, guardFlags ->
                 MediaNative.frameConfigureEx(handle, precision, flowScale, executionFlags, guardFlags)
-            }.getOrElse { STATUS_NATIVE_UNAVAILABLE }
-            if (exResult == STATUS_UNSUPPORTED_BACKEND && flags != 0) {
-                runCatching { MediaNative.frameConfigure(handle, flags) }.getOrElse { STATUS_NATIVE_UNAVAILABLE }
-            } else {
-                exResult
-            }
-        } else if (flags != 0) {
-            runCatching { MediaNative.frameConfigure(handle, flags) }.getOrElse { STATUS_NATIVE_UNAVAILABLE }
-        } else {
-            0
-        }
-        if (configured != 0) return configured
-
-        val optFlags = if (backendNativeValue == BACKEND_VULKAN && flowScale > 1 && gpuIo && fusedWarp) {
-            MediaNative.OPT_RIFE_V422_RECOMMENDED
-        } else {
-            MediaNative.OPT_FOLD_CONV_BETA or MediaNative.OPT_PRUNE_IDENTITY_OPS
-        }
-        val optResult = runCatching { MediaNative.frameSetOptimizationFlags(handle, optFlags) }
-            .getOrElse { STATUS_NATIVE_UNAVAILABLE }
-        // Older/unsupported DSOs may reject extended opt flags; keep base configuration rather than hard-failing.
-        return if (optResult == STATUS_UNSUPPORTED_BACKEND) 0 else optResult
+            },
+            callConfigureLegacy = { rawFlags ->
+                MediaNative.frameConfigure(handle, rawFlags)
+            },
+            callSetOptFlags = { optFlags ->
+                MediaNative.frameSetOptimizationFlags(handle, optFlags)
+            },
+            onDiagnostic = { lastConfigDiagnostic = it }
+        )
     }
 
     companion object {
@@ -680,13 +703,10 @@ class FrameRifePluginFactory : PluginFrameRifeFactory {
         private const val FRAME_INFERRED = 1
         private const val INFERRED = 2
         private const val MGC_DEVICE_LOST = -11
-        private const val BACKEND_VULKAN = 1
-        private const val STATUS_UNSUPPORTED_BACKEND = 2
         private const val STATUS_INVALID_MODEL = 5
         private const val STATUS_MODEL_LOAD_FAILED = 6
         private const val STATUS_NOT_LOADED = 7
         private const val STATUS_INVALID_OUTPUT = 11
-        private const val STATUS_NATIVE_UNAVAILABLE = -1
         private const val MAX_PART_BYTES = 32L * 1024L * 1024L
         private val TEMPORARY = setOf(-7, -8, -12)
 
@@ -694,6 +714,11 @@ class FrameRifePluginFactory : PluginFrameRifeFactory {
 
         @Volatile
         private var attachedDirCanonical: String? = null
+
+        @Volatile
+        private var lastConfigDiagnostic: String? = null
+
+        internal fun lastConfigDiagnostic(): String? = lastConfigDiagnostic
 
         private fun ensureNativeAttached(nativeDir: File) {
             val so = File(nativeDir.canonicalFile, LIB_RIFE).canonicalFile
@@ -784,6 +809,201 @@ class FrameRifePluginFactory : PluginFrameRifeFactory {
                 h = even(sourceHeight * scale, heightLimit)
             }
             return if (w < 64 || h < 64) null else w to h
+        }
+    }
+}
+
+/**
+ * Pure-JVM configuration, fallback, and retirement policy helpers kept free of `MediaNative` / Android
+ * types so unit tests can exercise real production branches without native libraries.
+ */
+internal object FrameRifeConfigPolicy {
+    internal const val BACKEND_VULKAN = 1
+    internal const val STATUS_UNSUPPORTED_BACKEND = 2
+    internal const val STATUS_NATIVE_UNAVAILABLE = -1
+
+    internal const val RIFE_V422_LITE_PARAM_SIZE = 28_965L
+    internal const val RIFE_V422_LITE_PARAM_SHA256 = "091119e19a5891a5477de8f90b3c9e979baece5ee57c27d4e4138a6cc2552cc3"
+    internal const val RIFE_V422_LITE_WEIGHTS_SIZE = 9_759_728L
+    internal const val RIFE_V422_LITE_WEIGHTS_SHA256 = "792da5d62937199886bf8bb781ab8e0eddf663854d57e4a43cd7b32e4e81b29b"
+
+    data class DecodedFlags(
+        val fp16: Boolean,
+        val flowScale: Int,
+        val gpuIo: Boolean,
+        val protectStaticDetails: Boolean,
+        val fusedWarp: Boolean,
+        val rawGpuInput: Boolean,
+        val adaptiveFlow: Boolean
+    )
+
+    fun decodeFlags(flags: Int): DecodedFlags = DecodedFlags(
+        fp16 = (flags and 1) != 0,
+        flowScale = when (flags and 6) {
+            6 -> 8
+            4 -> 4
+            2 -> 2
+            else -> 1
+        },
+        gpuIo = (flags and 8) != 0,
+        protectStaticDetails = (flags and 16) != 0,
+        fusedWarp = (flags and 32) != 0,
+        rawGpuInput = (flags and 64) != 0,
+        adaptiveFlow = (flags and 128) != 0
+    )
+
+    fun isRifeV422LiteModel(
+        paramSize: Long,
+        paramSha256: String,
+        weightsSize: Long,
+        weightsSha256: String
+    ): Boolean {
+        if (paramSize != RIFE_V422_LITE_PARAM_SIZE || weightsSize != RIFE_V422_LITE_WEIGHTS_SIZE) {
+            return false
+        }
+        val pNorm = paramSha256.lowercase(Locale.ROOT).toByteArray(Charsets.US_ASCII)
+        val wNorm = weightsSha256.lowercase(Locale.ROOT).toByteArray(Charsets.US_ASCII)
+        return MessageDigest.isEqual(pNorm, RIFE_V422_LITE_PARAM_SHA256.toByteArray(Charsets.US_ASCII)) &&
+            MessageDigest.isEqual(wNorm, RIFE_V422_LITE_WEIGHTS_SHA256.toByteArray(Charsets.US_ASCII))
+    }
+
+    fun selectOptimizationFlags(
+        backendNativeValue: Int,
+        flags: Int,
+        isV422LiteModel: Boolean,
+        optV422Recommended: Int,
+        optFoldConvBeta: Int,
+        optPruneIdentityOps: Int
+    ): Int {
+        if (backendNativeValue != BACKEND_VULKAN || flags == 0 || !isV422LiteModel) return 0
+        val decoded = decodeFlags(flags)
+        return if (decoded.flowScale > 1 && decoded.gpuIo && decoded.fusedWarp) {
+            optV422Recommended
+        } else {
+            optFoldConvBeta or optPruneIdentityOps
+        }
+    }
+
+    fun configureWithFallback(
+        backendNativeValue: Int,
+        flags: Int,
+        isV422LiteModel: Boolean,
+        precisionFp16StorageFp32Math: Int,
+        precisionFp32Legacy: Int,
+        execAdaptiveFlow: Int,
+        execSeparateWarp: Int,
+        execRawGpuInput: Int,
+        execGpuIoDisabled: Int,
+        guardStaticDetail: Int,
+        guardMotion: Int,
+        optV422Recommended: Int,
+        optFoldConvBeta: Int,
+        optPruneIdentityOps: Int,
+        callConfigureEx: (precision: Int, flowScale: Int, executionFlags: Int, guardFlags: Int) -> Int,
+        callConfigureLegacy: (rawFlags: Int) -> Int,
+        callSetOptFlags: (optFlags: Int) -> Int,
+        onDiagnostic: (String) -> Unit = {}
+    ): Int {
+        if (flags == 0) return 0
+        val decoded = decodeFlags(flags)
+        val configured = if (backendNativeValue == BACKEND_VULKAN) {
+            val executionFlags =
+                (if (decoded.adaptiveFlow) execAdaptiveFlow else 0) or
+                (if (!decoded.fusedWarp && decoded.flowScale > 1) execSeparateWarp else 0) or
+                (if (decoded.rawGpuInput) execRawGpuInput else 0) or
+                (if (!decoded.gpuIo) execGpuIoDisabled else 0)
+            val guardFlags =
+                (if (decoded.protectStaticDetails) guardStaticDetail else 0) or
+                guardMotion
+            val initialPrecision = if (decoded.fp16) precisionFp16StorageFp32Math else precisionFp32Legacy
+            var fallbackToLegacy = false
+            var exResult = try {
+                callConfigureEx(initialPrecision, decoded.flowScale, executionFlags, guardFlags)
+            } catch (err: LinkageError) {
+                onDiagnostic("configure_ex_linkage:${err.javaClass.simpleName}")
+                fallbackToLegacy = true
+                STATUS_NATIVE_UNAVAILABLE
+            } catch (err: Throwable) {
+                onDiagnostic("configure_ex_error:${err.javaClass.simpleName}")
+                return STATUS_NATIVE_UNAVAILABLE
+            }
+            if (!fallbackToLegacy && exResult == STATUS_UNSUPPORTED_BACKEND && decoded.fp16) {
+                onDiagnostic("configure_ex_fp16_unsupported")
+                exResult = try {
+                    callConfigureEx(precisionFp32Legacy, decoded.flowScale, executionFlags, guardFlags)
+                } catch (err: LinkageError) {
+                    onDiagnostic("configure_ex_fp32_linkage:${err.javaClass.simpleName}")
+                    fallbackToLegacy = true
+                    STATUS_NATIVE_UNAVAILABLE
+                } catch (err: Throwable) {
+                    onDiagnostic("configure_ex_fp32_error:${err.javaClass.simpleName}")
+                    return STATUS_NATIVE_UNAVAILABLE
+                }
+            }
+            if (fallbackToLegacy || exResult == STATUS_UNSUPPORTED_BACKEND) {
+                onDiagnostic("configure_fallback_legacy:ex=$exResult")
+                try {
+                    callConfigureLegacy(flags)
+                } catch (err: Throwable) {
+                    onDiagnostic("configure_legacy_error:${err.javaClass.simpleName}")
+                    STATUS_NATIVE_UNAVAILABLE
+                }
+            } else {
+                exResult
+            }
+        } else {
+            try {
+                callConfigureLegacy(flags)
+            } catch (err: Throwable) {
+                onDiagnostic("configure_legacy_error:${err.javaClass.simpleName}")
+                STATUS_NATIVE_UNAVAILABLE
+            }
+        }
+        if (configured != 0) return configured
+
+        val optFlags = selectOptimizationFlags(
+            backendNativeValue = backendNativeValue,
+            flags = flags,
+            isV422LiteModel = isV422LiteModel,
+            optV422Recommended = optV422Recommended,
+            optFoldConvBeta = optFoldConvBeta,
+            optPruneIdentityOps = optPruneIdentityOps
+        )
+        if (optFlags == 0) return 0
+        return try {
+            val optResult = callSetOptFlags(optFlags)
+            if (optResult == STATUS_UNSUPPORTED_BACKEND) {
+                onDiagnostic("opt_flags_unsupported")
+                0
+            } else {
+                optResult
+            }
+        } catch (err: LinkageError) {
+            onDiagnostic("opt_flags_linkage:${err.javaClass.simpleName}")
+            0
+        } catch (err: Throwable) {
+            onDiagnostic("opt_flags_error:${err.javaClass.simpleName}")
+            STATUS_NATIVE_UNAVAILABLE
+        }
+    }
+
+    fun closeWithRetirement(selected: AutoCloseable?, retire: AutoCloseable) {
+        var primary: Throwable? = null
+        try {
+            selected?.close()
+        } catch (failure: Throwable) {
+            primary = failure
+            throw failure
+        } finally {
+            if (primary != null) {
+                try {
+                    retire.close()
+                } catch (secondary: Throwable) {
+                    primary.addSuppressed(secondary)
+                }
+            } else {
+                retire.close()
+            }
         }
     }
 }

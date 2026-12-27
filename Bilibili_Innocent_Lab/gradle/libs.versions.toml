@@ -2,6 +2,8 @@
 agp = "9.5.3"
 kotlin = "2.5.0"
 libxposed = "102.0.0"
+# Keep BOM on 1.2.0 until full-stack Meguviz modules are upgraded together; media/memory are explicitly
+# pinned ahead only for RIFE v4.22 Lite (frame-rife plugin) and managed memory fixes.
 meguviz-bom = "1.2.0"
 meguviz-media = "1.2.3"
 meguviz-memory = "1.2.2"

@@ -12,8 +12,8 @@ import org.json.JSONObject
 
 /**
  * [AdaptResult] JSON 编解码器：
- * 29 个同步家族由 [SyncFamilyRegistry] 驱动，30 个独立 DEX 字段由 [DexFeatureRegistry] 驱动，
- * 严格维持 68 个 JSON 缓存键与 `SCHEMA_VERSION = 62`，且不触发 `VersionAdapter.<clinit>`。
+ * 29 个同步家族由 [SyncFamilyRegistry] 驱动，31 个独立 DEX 字段由 [DexFeatureRegistry] 驱动，
+ * 严格维持 69 个 JSON 缓存键与 `SCHEMA_VERSION = 62`，且不触发 `VersionAdapter.<clinit>`。
  */
 internal object AdaptResultCodec {
 

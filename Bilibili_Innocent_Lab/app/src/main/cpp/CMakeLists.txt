@@ -34,8 +34,7 @@ if(DANMAKU_CARGO_EXECUTABLE AND danmaku_rust_triple)
     # custom target 承载生成顺序，.a 经全路径 target_link_libraries 上链接行：
     # 把 .a 直接当 add_library 源文件的隐式行为在 CMake 4.x 不可靠（实测不上链接行）。
     add_custom_target(danmaku_wire_rust_archive DEPENDS "${danmaku_wire_static}")
-    add_library(innocent_danmaku_wire SHARED danmaku_wire_jni.cpp visual_sr_cls_jni.cpp)
-    set_source_files_properties(visual_sr_cls_jni.cpp PROPERTIES COMPILE_OPTIONS "-O3")
+    add_library(innocent_danmaku_wire SHARED danmaku_wire_jni.cpp)
     add_dependencies(innocent_danmaku_wire danmaku_wire_rust_archive)
     target_link_libraries(innocent_danmaku_wire PRIVATE "${danmaku_wire_static}")
     target_compile_options(innocent_danmaku_wire PRIVATE
@@ -52,3 +51,15 @@ elseif(CMAKE_BUILD_TYPE STREQUAL "Release")
 else()
     message(WARNING "danmaku wire skipped: cargo or supported ABI unavailable (debug tolerance; Kotlin falls back)")
 endif()
+
+# 纯 C++17 + ARM NEON 场景分类内核独立于 Rust danmaku-wire，不随 cargo 缺失而降级。
+add_library(innocent_visual_sr_cls SHARED visual_sr_cls_jni.cpp)
+target_compile_options(innocent_visual_sr_cls PRIVATE
+    -Wall -Wextra -Werror -fvisibility=hidden
+    -fno-exceptions -fno-rtti -ffunction-sections -fdata-sections
+    $<$<NOT:$<CONFIG:Debug>>:-O3>)
+target_link_options(innocent_visual_sr_cls PRIVATE
+    "-Wl,-z,max-page-size=16384"
+    "-Wl,--exclude-libs,ALL"
+    "-Wl,--gc-sections"
+    "-Wl,--icf=safe")

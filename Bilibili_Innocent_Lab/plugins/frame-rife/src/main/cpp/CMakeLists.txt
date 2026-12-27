@@ -12,6 +12,7 @@ if(NOT media_sources_sha STREQUAL "314d5f3ae71662c6b8d32de5c2a178247298846c9d997
     message(FATAL_ERROR "Unexpected MeguvizMedia source archive for QCOM motion")
 endif()
 set(qcom_source "source/MeguvizMedia/src/android/qcom_motion")
+file(REMOVE_RECURSE "${CMAKE_CURRENT_BINARY_DIR}/media")
 file(ARCHIVE_EXTRACT INPUT "${BIL_MEDIA_SOURCE_ARCHIVE}"
     DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/media" PATTERNS "${qcom_source}/*")
 set(MGM_WITH_QCOM_MOTION ON)

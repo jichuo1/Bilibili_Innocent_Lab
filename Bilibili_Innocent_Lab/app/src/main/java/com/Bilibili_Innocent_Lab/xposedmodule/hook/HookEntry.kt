@@ -15,9 +15,11 @@ import io.github.libxposed.api.XposedModule
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.AdaptRetryableInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.AdaptValueSlot
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.CloudKeyFreezeFeatureInstaller
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HostIdleRenderOptimizationFeatureInstaller
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HostLazyProcessOptimizationFeatureInstaller
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HostRuntimeOptimizationFeatureInstaller
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.hostperf.HostIdleRenderFeatureInstaller
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.hostperf.HostLazyProcessFeatureInstaller
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.hostperf.HostPerfConfig
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.hostperf.HostRuntimeTrimFeatureInstaller
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.hostperf.chronos.HostChronosPerfFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HostWindowBlurFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HostPredictiveBackFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.SystemEnvironmentFeatureInstaller
@@ -1196,12 +1198,18 @@ class HookEntry : XposedModule() {
                 enabled = hookConfig.getBoolean(FeaturePreferences.BLOCK_SYSTEM_ENV_DETECTION, false),
                 cachedPoints = systemEnvPointsSlot::read
             )
-            val hostLazyProcessInstaller = HostLazyProcessOptimizationFeatureInstaller(
-                enabled = HostUiPowerPolicy.current.enabled,
+            val hostPerfConfig = HostPerfConfig(
+                idleRenderEnabled = prefs.getBoolean(FeaturePreferences.HOST_PERF_IDLE_RENDER, false),
+                chronosEnabled = prefs.getBoolean(FeaturePreferences.HOST_PERF_CHRONOS, false),
+                lazyProcessEnabled = prefs.getBoolean(FeaturePreferences.HOST_PERF_LAZY_PROCESS, false),
+                runtimeTrimEnabled = prefs.getBoolean(FeaturePreferences.HOST_PERF_RUNTIME_TRIM, false)
+            )
+            val hostLazyProcessInstaller = HostLazyProcessFeatureInstaller(
+                enabled = hostPerfConfig.lazyProcessEnabled,
                 hostPerfOptProvider = hostPerfOptSlot::read
             )
-            val hostRuntimeOptInstaller = HostRuntimeOptimizationFeatureInstaller(
-                enabled = HostUiPowerPolicy.current.enabled,
+            val hostRuntimeTrimInstaller = HostRuntimeTrimFeatureInstaller(
+                enabled = hostPerfConfig.runtimeTrimEnabled,
                 hostPerfOptProvider = hostPerfOptSlot::read
             )
             // 商单区间的本地缓存：宿主私有 files/bil_sponsor/，只存有区间的视频（文件名为单向摘要），联网失败时回退。
@@ -2641,9 +2649,10 @@ class HookEntry : XposedModule() {
                     ).also { cloudKeyFreezeInstaller = it },
                     systemEnvInstaller,
                     HostWindowBlurFeatureInstaller(prefs.getBoolean(FeaturePreferences.HOST_WINDOW_BLUR, false)),
-                    HostIdleRenderOptimizationFeatureInstaller(HostUiPowerPolicy.current.enabled),
+                    HostIdleRenderFeatureInstaller(enabled = hostPerfConfig.idleRenderEnabled),
+                    HostChronosPerfFeatureInstaller(enabled = hostPerfConfig.chronosEnabled),
                     hostLazyProcessInstaller,
-                    hostRuntimeOptInstaller,
+                    hostRuntimeTrimInstaller,
                     HostPredictiveBackFeatureInstaller(
                         enabled = prefs.getBoolean(
                             FeaturePreferences.HOST_PREDICTIVE_BACK_ENABLED,
@@ -2723,25 +2732,15 @@ class HookEntry : XposedModule() {
                 hostLazyProcessInstaller.asAdaptRetryable(
                     requiresRetry = { requiresAdaptationRetry },
                     onUpdate = { adapted -> adapted?.hostPerfOpt?.let { hostPerfOptSlot.value = it } },
-                    onRetry = { _, coordinator ->
-                        if (requiresAdaptationRetry) {
-                            coordinator.installAll(listOf(this))
-                            markAdaptationFinished()
-                        }
-                    },
+                    onRetry = { _, coordinator -> retryAdaptation(coordinator) },
                     onFail = { markAdaptationFinished() }
                 )
             )
             featureInstallCoordinator.registerRetryable(
-                hostRuntimeOptInstaller.asAdaptRetryable(
+                hostRuntimeTrimInstaller.asAdaptRetryable(
                     requiresRetry = { requiresAdaptationRetry },
                     onUpdate = { adapted -> adapted?.hostPerfOpt?.let { hostPerfOptSlot.value = it } },
-                    onRetry = { _, coordinator ->
-                        if (requiresAdaptationRetry) {
-                            coordinator.installAll(listOf(this))
-                            markAdaptationFinished()
-                        }
-                    },
+                    onRetry = { _, coordinator -> retryAdaptation(coordinator) },
                     onFail = { markAdaptationFinished() }
                 )
             )
@@ -2996,7 +2995,7 @@ class HookEntry : XposedModule() {
                                     prefs.getInt(FeaturePreferences.PLAYER_LONG_PRESS_SPEED_PERCENT, 0)
                                 )
                             ) != null,
-                        hostPerfOptEnabled = HostUiPowerPolicy.current.enabled,
+                        hostPerfOptEnabled = hostPerfConfig.requiresPerfAdapter,
                         plan = adaptPlan
                     ) }
                 }.onFailure { throwable ->

@@ -4,14 +4,11 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual
 
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameHostMediaSignals
-import com.bilab.plugin.api.spi.VisualCapabilityKind
-import com.bilab.plugin.api.spi.VisualCostTier
-import com.bilab.plugin.api.spi.VisualEngineDescriptor
-import com.bilab.plugin.api.spi.VisualSceneTag
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -214,29 +211,129 @@ class VisualSrPolicyAndConfigTest {
     }
 
     @Test
-    fun registryMergesBuiltInAndPluginEnginesWithCoreFallback() {
-        val pluginSr = VisualEngineDescriptor(
-            engineId = "plugin.sr.mobile_tiny",
-            displayName = "Mobile AI SR",
-            capabilityKind = VisualCapabilityKind.SR,
-            sceneTags = setOf(VisualSceneTag.ANIME),
-            costTier = VisualCostTier.MEDIUM,
-            pluginId = "com.bilab.plugin.visual.sr"
-        )
-        val merged = VisualEnhancementRegistry.merge(
-            listOf(pluginSr) + VisualEnhancementRegistry.pluginVfiDescriptors(qcomAvailable = true, rifeAvailable = true)
-        )
-        assertEquals(pluginSr, VisualEnhancementRegistry.resolveOrFallback("plugin.sr.mobile_tiny", VisualCapabilityKind.SR, merged))
+    fun streamEligibilityHandlesUnknownDisplayBoundsDeferredHdrAndRuntimeChecks() {
+        val cfg = VisualSrConfig(enabled = true)
+        val sdr = FrameHostMediaSignals.Values(colorStandard = 1, colorTransfer = 3)
+        val unknownColor = FrameHostMediaSignals.Values()
+        val hdrPq = FrameHostMediaSignals.Values(colorStandard = 6, colorTransfer = 6)
 
-        val coreOnly = VisualEnhancementRegistry.merge(emptyList())
-        val fallback = VisualEnhancementRegistry.resolveOrFallback("plugin.sr.mobile_tiny", VisualCapabilityKind.SR, coreOnly)
-        assertNotNull(fallback)
-        assertTrue(fallback!!.isBuiltIn)
-        assertEquals(VisualEnhancementRegistry.ENGINE_CORE_SR_CUNNY_DS, fallback.engineId)
+        // When displayBounds is unknown, >=1440p/4K (landscape or portrait) must still be rejected as NATIVE_EXTENT.
+        assertEquals(
+            VisualStreamEligibility.AttachDecision.NATIVE_EXTENT,
+            VisualStreamEligibility.evaluateAttach(
+                configured = sdr, decoded = sdr, width = 3840, height = 2160,
+                displayBounds = null, protectedContent = false, secureDecoder = false, tunneled = false,
+                config = cfg, hasOutputFormat = true
+            )
+        )
+        assertEquals(
+            VisualStreamEligibility.AttachDecision.NATIVE_EXTENT,
+            VisualStreamEligibility.evaluateAttach(
+                configured = sdr, decoded = sdr, width = 2160, height = 3840,
+                displayBounds = null, protectedContent = false, secureDecoder = false, tunneled = false,
+                config = cfg, hasOutputFormat = true
+            )
+        )
+        assertEquals(
+            VisualStreamEligibility.AttachDecision.NATIVE_EXTENT,
+            VisualStreamEligibility.evaluateAttach(
+                configured = sdr, decoded = sdr, width = 2560, height = 1440,
+                displayBounds = null, protectedContent = false, secureDecoder = false, tunneled = false,
+                config = cfg, hasOutputFormat = true
+            )
+        )
+        // Missing outputFormat + unknown color/bit-depth defers briefly to prevent 1-frame SDR hijack on HDR streams.
+        assertEquals(
+            VisualStreamEligibility.AttachDecision.WAIT_FOR_MEDIA,
+            VisualStreamEligibility.evaluateAttach(
+                configured = unknownColor, decoded = null, width = 1920, height = 1080,
+                displayBounds = 1220 to 2712, protectedContent = false, secureDecoder = false, tunneled = false,
+                config = cfg, hasOutputFormat = false
+            )
+        )
+        assertEquals(
+            VisualStreamEligibility.AttachDecision.ELIGIBLE,
+            VisualStreamEligibility.evaluateAttach(
+                configured = sdr, decoded = null, width = 1280, height = 720,
+                displayBounds = null, protectedContent = false, secureDecoder = false, tunneled = false,
+                config = cfg, hasOutputFormat = false
+            )
+        )
+        assertEquals(
+            VisualStreamEligibility.AttachDecision.INELIGIBLE_STREAM,
+            VisualStreamEligibility.evaluateAttach(
+                configured = unknownColor, decoded = hdrPq, width = 1920, height = 1080,
+                displayBounds = 1220 to 2712, protectedContent = false, secureDecoder = false, tunneled = false,
+                config = cfg, hasOutputFormat = true
+            )
+        )
+        assertTrue(
+            VisualStreamEligibility.isRuntimeEligible(
+                configuredSource = sdr, input = null, output = sdr,
+                protectedContent = false, secureDecoder = false, tunneled = false, codecName = "c2.qti.avc.decoder"
+            )
+        )
+        assertFalse(
+            VisualStreamEligibility.isRuntimeEligible(
+                configuredSource = sdr, input = null, output = sdr,
+                protectedContent = false, secureDecoder = false, tunneled = false, codecName = "c2.qti.avc.decoder.secure"
+            )
+        )
+        assertFalse(
+            VisualStreamEligibility.isRuntimeEligible(
+                configuredSource = sdr, input = null, output = hdrPq,
+                protectedContent = false, secureDecoder = false, tunneled = false, codecName = "c2.qti.hevc.decoder"
+            )
+        )
     }
 
     @Test
-    fun embeddedV12Gles300ShadersAreWellFormedAndUseMediumpCompute() {
+    fun surfaceTextureSizerDetectsBothAspectMismatchAndNativeReset() {
+        // Portrait window overwrite (non-aspect-aligned) must reapply.
+        assertTrue(
+            VisualSurfaceTextureSizer.shouldReapplyAfterHostResize(
+                srcWidth = 852, srcHeight = 480, actualWidth = 1080, actualHeight = 2250,
+                displayBounds = 1080 to 2340, enhance1080p = true
+            )
+        )
+        // Host render thread resetting 720p back to native 1280x720 on a 1080p display must reapply SR target.
+        assertTrue(
+            VisualSurfaceTextureSizer.shouldReapplyAfterHostResize(
+                srcWidth = 1280, srcHeight = 720, actualWidth = 1280, actualHeight = 720,
+                displayBounds = 1080 to 2340, enhance1080p = true
+            )
+        )
+        // Already at upscaled SR target (1920x1080) -> no reapply needed.
+        assertFalse(
+            VisualSurfaceTextureSizer.shouldReapplyAfterHostResize(
+                srcWidth = 1280, srcHeight = 720, actualWidth = 1920, actualHeight = 1080,
+                displayBounds = 1080 to 2340, enhance1080p = true
+            )
+        )
+        // 1080p on 1080p display where target == native 1080p -> no reapply loop.
+        assertFalse(
+            VisualSurfaceTextureSizer.shouldReapplyAfterHostResize(
+                srcWidth = 1920, srcHeight = 1080, actualWidth = 1920, actualHeight = 1080,
+                displayBounds = 1080 to 2340, enhance1080p = true
+            )
+        )
+        // Exact GL extension tokenization rejects substring false positives.
+        val exts = VisualSrGlPipeline.parseExtensions("GL_OES_EGL_image_external GL_EXT_color_buffer_float_fake")
+        assertTrue("GL_OES_EGL_image_external" in exts)
+        assertFalse("GL_OES_EGL_image_external_essl3" in exts)
+        assertFalse("GL_EXT_color_buffer_float" in exts)
+    }
+
+    @Test
+    fun bundledAnimeShadersDecompressVerifyIntegrityAndCoreShadersAreWellFormed() {
+        val bundled = VisualSrAnimeShaderBundle.loadAllOrNull()
+        assertNotNull("Expected bil_sr/anime_shaders.bin.gz to load on JVM classpath", bundled)
+        assertEquals(VisualSrAnimeShaderBundle.EXPECTED_ENTRY_COUNT, bundled!!.size)
+        // Tampered payload must fail SHA-256 verification.
+        assertThrows(IllegalArgumentException::class.java) {
+            VisualSrAnimeShaderBundle.parseAndVerify(ByteArray(32))
+        }
+
         val fragmentShaders = listOf(
             VisualSrShaders.OES_TO_2D_FRAG,
             VisualSrShaders.BLIT_2D_FRAG,
@@ -270,16 +367,33 @@ class VisualSrPolicyAndConfigTest {
         )
         assertTrue(VisualSrShaders.FULLSCREEN_VERT.trimStart().startsWith("#version 300 es"))
         assertTrue(VisualSrShaders.FULLSCREEN_VERT.contains("void main()"))
+        assertTrue(VisualSrShaders.FULLSCREEN_VERT_ESSL1.trimStart().startsWith("#version 100"))
+        assertTrue(VisualSrShaders.OES_TO_2D_FRAG_ESSL1.trimStart().startsWith("#version 100"))
+        assertTrue(VisualSrShaders.OES_TO_2D_FRAG_ESSL1.contains("GL_OES_EGL_image_external"))
         fragmentShaders.forEach { frag ->
             assertTrue("Missing #version 300 es", frag.trimStart().startsWith("#version 300 es"))
             assertTrue("Missing void main()", frag.contains("void main()"))
             assertTrue("Fragment shader should use mediump FP16 compute", frag.contains("precision mediump float;"))
             assertTrue("Fragment shader should keep highp UV", frag.contains("in highp vec2 v_uv;"))
         }
-        // Verify upright GL FBO orientation in both CuNNy and ArtCNN depth-to-space passes
+        // Verify upright GL FBO orientation in CuNNy, ArtCNN, and Anime4K Restore passes
         assertTrue(VisualSrCunnyShaders.PASS_4_DEPTH_TO_SPACE.contains("((c.y & 1) == 1) ? feat.xy : feat.zw"))
         assertTrue(VisualSrArtCnnShaders.PASS_7_DEPTH_TO_SPACE.contains("((c.y & 1) == 1) ? feat.xy : feat.zw"))
-        // Verify MWSR keeps highp gradient normalization to prevent FP16 subnormal flush-to-zero
+        listOf(
+            VisualSrAnime4kShaders.RESTORE_PASS_0_CONV0,
+            VisualSrAnime4kShaders.RESTORE_PASS_1_CONV1,
+            VisualSrAnime4kShaders.RESTORE_PASS_2_CONV2,
+            VisualSrAnime4kShaders.RESTORE_PASS_3_CONV3_CLAMP
+        ).forEach { pass ->
+            assertTrue("Anime4K pass must negate y_off for GL upright FBO", pass.contains("vec2(x_off, -(y_off))"))
+            assertFalse("Anime4K pass must not keep unflipped mpv y_off", pass.contains("vec2(x_off, y_off)"))
+        }
+        // Verify MWSR 1x sharpen uses normalized v_uv + u_src_pt (never raw gl_FragCoord.xy texelFetch)
+        assertTrue(VisualSrShaders.MWSR_SHARPEN_1X_FRAG.contains("uniform highp vec2 u_src_pt;"))
+        assertFalse(VisualSrShaders.MWSR_SHARPEN_1X_FRAG.contains("gl_FragCoord"))
+        // Verify MWSR up keeps highp luma & gradient normalization
+        assertTrue(VisualSrShaders.MWSR_UP_FRAG.contains("const highp vec3 MWSR_LUMA"))
+        assertTrue(VisualSrShaders.MWSR_UP_FRAG.contains("highp vec3 rMh = rM;"))
         assertTrue(VisualSrShaders.MWSR_UP_FRAG.contains("highp float g2 = dot(gM, gM);"))
         assertTrue(VisualSrShaders.MWSR_UP_FRAG.contains("textureLod"))
     }

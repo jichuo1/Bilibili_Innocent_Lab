@@ -6,6 +6,8 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual
 import android.opengl.GLES11Ext
 import android.opengl.GLES30
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameGl
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 /**
  * Self-contained OpenGL ES 3.0 video super-resolution v1.2, `T1-Fast` temporal anti-flicker,
@@ -15,14 +17,16 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameGl
  * - Anime <=900p: `CuNNy-fast-DS` (3-MRT fragment, Balanced) or `ArtCNN-C4F16-DS` (split 2-MRT fragment, Quality).
  * - Anime 1080p: `Anime4K Restore-S + Clamp_Highlights` (+ 1-Pass soft `MWSR` for 1.5K/2K).
  * - Live <=1080p -> 1.5K/2K: 1-Pass soft-tuned `MWSR`.
- * - Live 1080p 1x: 5-tap cross clamped `MWSR 1x` (30%).
- * - >=1440p / 4K / downscale: passthrough.
+ * - Live 1080p 1x: 5-tap cross clamped `MWSR 1x` (30%, normalized UV).
+ * - >=1440p / 4K / downscale: passthrough (zero classifier wakeups, idle scratch VRAM reclaimed).
  *
- * Heavy anime CNN shaders are compiled lazily on first demand so startup stays well under 100 ms.
+ * Heavy anime CNN shaders are loaded lazily from compressed `bil_sr/anime_shaders.bin.gz` on first
+ * demand so startup stays well under 100 ms and DEX carries zero CNN shader bloat.
  * Must be created, invoked, and released exclusively on a single owning EGL 3.0 thread.
  */
 internal class VisualSrGlPipeline(
     private val config: VisualSrConfig,
+    private val requireOesInput: Boolean = false,
     private val log: (String, String) -> Unit = { _, _ -> }
 ) {
     private class RenderTarget(
@@ -48,7 +52,11 @@ internal class VisualSrGlPipeline(
     private var supportsMrt2 = false
     private var supportsMrt3 = false
     private var supportsOesEssl3 = false
+    private var supportsOesLegacy = false
+    private var oesUsesEssl1 = false
     private var vao = 0
+    private var oesEssl1Vao = 0
+    private var oesEssl1Vbo = 0
 
     // Core lightweight shader programs (compiled eagerly in prepare())
     private var progOesTo2d = 0
@@ -83,7 +91,7 @@ internal class VisualSrGlPipeline(
     private var uMwsrAcross = -1
 
     private var uMwsr1xSrc = -1
-    private var uMwsr1xMaxCoord = -1
+    private var uMwsr1xSrcPt = -1
     private var uMwsr1xGain = -1
 
     private var uT1Curr = -1
@@ -151,6 +159,7 @@ internal class VisualSrGlPipeline(
     private var currentResolvedScene: VisualSrScene = VisualSrPolicy.defaultSceneFor(config.mode)
 
     val isReady: Boolean get() = initialized && healthy
+    val canAcceptOesInput: Boolean get() = isReady && progOesTo2d != 0
     val activeScene: VisualSrScene get() = currentResolvedScene
     val lastExecutedPlan: VisualSrExecutionPlan? get() = prevExecutedPlan
     val autoInferencesCompleted: Long get() = autoController?.inferencesCompleted ?: 0L
@@ -170,10 +179,11 @@ internal class VisualSrGlPipeline(
     fun prepare(): Boolean {
         if (initialized) return healthy
         initialized = true
-        val extensions = runCatching { GLES30.glGetString(GLES30.GL_EXTENSIONS).orEmpty() }.getOrDefault("")
-        supportsOesEssl3 = extensions.contains("GL_OES_EGL_image_external_essl3")
-        supportsHalfFloatFbo = extensions.contains("GL_EXT_color_buffer_half_float") ||
-            extensions.contains("GL_EXT_color_buffer_float")
+        val extensions = parseExtensions(runCatching { GLES30.glGetString(GLES30.GL_EXTENSIONS) }.getOrNull())
+        supportsOesEssl3 = "GL_OES_EGL_image_external_essl3" in extensions
+        supportsOesLegacy = "GL_OES_EGL_image_external" in extensions
+        supportsHalfFloatFbo = "GL_EXT_color_buffer_half_float" in extensions ||
+            "GL_EXT_color_buffer_float" in extensions
 
         val limits = IntArray(2)
         GLES30.glGetIntegerv(GLES30.GL_MAX_COLOR_ATTACHMENTS, limits, 0)
@@ -197,12 +207,11 @@ internal class VisualSrGlPipeline(
         }
         uBlitSrc = GLES30.glGetUniformLocation(progBlit, "u_src")
 
-        if (supportsOesEssl3) {
-            progOesTo2d = FrameGl.program(VisualSrShaders.FULLSCREEN_VERT, VisualSrShaders.OES_TO_2D_FRAG) ?: 0
-            if (progOesTo2d != 0) {
-                uOesSampler = GLES30.glGetUniformLocation(progOesTo2d, "u_oes")
-                uOesMatrix = GLES30.glGetUniformLocation(progOesTo2d, "u_tex_matrix")
-            }
+        compileOesProgram()
+        if (requireOesInput && progOesTo2d == 0) {
+            log("sr.init.failed", "oes_shader")
+            release()
+            return false
         }
 
         if (!compileMwsr()) {
@@ -240,8 +249,64 @@ internal class VisualSrGlPipeline(
         healthy = true
         log(
             "sr.ready",
-            "mode=${config.mode.wireValue} quality=${config.qualityTier.wireValue} mrt=$maxMrt fp16=$supportsHalfFloatFbo auto=${autoController != null} t1=${progT1Fast != 0} oes3=$supportsOesEssl3"
+            "mode=${config.mode.wireValue} quality=${config.qualityTier.wireValue} mrt=$maxMrt fp16=$supportsHalfFloatFbo auto=${autoController != null} t1=${progT1Fast != 0} oes=${if (progOesTo2d == 0) "none" else if (oesUsesEssl1) "essl1" else "essl3"}"
         )
+        return true
+    }
+
+    private fun compileOesProgram() {
+        if (supportsOesEssl3) {
+            val prog = FrameGl.program(VisualSrShaders.FULLSCREEN_VERT, VisualSrShaders.OES_TO_2D_FRAG) ?: 0
+            if (prog != 0) {
+                progOesTo2d = prog
+                oesUsesEssl1 = false
+                uOesSampler = GLES30.glGetUniformLocation(prog, "u_oes")
+                uOesMatrix = GLES30.glGetUniformLocation(prog, "u_tex_matrix")
+                return
+            }
+        }
+        if (supportsOesLegacy) {
+            val prog = FrameGl.program(VisualSrShaders.FULLSCREEN_VERT_ESSL1, VisualSrShaders.OES_TO_2D_FRAG_ESSL1) ?: 0
+            if (prog != 0) {
+                val posLoc = GLES30.glGetAttribLocation(prog, "a_pos")
+                if (posLoc >= 0 && initOesEssl1Geometry(posLoc)) {
+                    progOesTo2d = prog
+                    oesUsesEssl1 = true
+                    uOesSampler = GLES30.glGetUniformLocation(prog, "u_oes")
+                    uOesMatrix = GLES30.glGetUniformLocation(prog, "u_tex_matrix")
+                    return
+                }
+                deleteProgram(prog)
+            }
+        }
+    }
+
+    private fun initOesEssl1Geometry(posLoc: Int): Boolean {
+        val vaoArr = IntArray(1)
+        val vboArr = IntArray(1)
+        GLES30.glGenVertexArrays(1, vaoArr, 0)
+        GLES30.glGenBuffers(1, vboArr, 0)
+        if (vaoArr[0] == 0 || vboArr[0] == 0) {
+            if (vaoArr[0] != 0) GLES30.glDeleteVertexArrays(1, vaoArr, 0)
+            if (vboArr[0] != 0) GLES30.glDeleteBuffers(1, vboArr, 0)
+            return false
+        }
+        val verts = ByteBuffer.allocateDirect(6 * 4)
+            .order(ByteOrder.nativeOrder())
+            .asFloatBuffer()
+            .apply {
+                put(floatArrayOf(-1f, -1f, 3f, -1f, -1f, 3f))
+                position(0)
+            }
+        GLES30.glBindVertexArray(vaoArr[0])
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vboArr[0])
+        GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, 6 * 4, verts, GLES30.GL_STATIC_DRAW)
+        GLES30.glEnableVertexAttribArray(posLoc)
+        GLES30.glVertexAttribPointer(posLoc, 2, GLES30.GL_FLOAT, false, 2 * 4, 0)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
+        GLES30.glBindVertexArray(0)
+        oesEssl1Vao = vaoArr[0]
+        oesEssl1Vbo = vboArr[0]
         return true
     }
 
@@ -290,6 +355,7 @@ internal class VisualSrGlPipeline(
         val lrCurr = ensureLrTarget(lrIndex, srcWidth, srcHeight) ?: return false
         beginGlState()
         try {
+            if (oesUsesEssl1) GLES30.glBindVertexArray(oesEssl1Vao)
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, lrCurr.fbo)
             GLES30.glViewport(0, 0, srcWidth, srcHeight)
             GLES30.glUseProgram(progOesTo2d)
@@ -298,6 +364,8 @@ internal class VisualSrGlPipeline(
             GLES30.glUniform1i(uOesSampler, 0)
             GLES30.glUniformMatrix4fv(uOesMatrix, 1, false, texMatrix, 0)
             GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
+            GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, 0)
+            if (oesUsesEssl1) GLES30.glBindVertexArray(vao)
 
             return executeFromLrToScreen(lrCurr, srcWidth, srcHeight, ptsNs, outWidth, outHeight)
         } finally {
@@ -346,6 +414,17 @@ internal class VisualSrGlPipeline(
         currentResolvedScene = VisualSrPolicy.defaultSceneFor(config.mode)
     }
 
+    /**
+     * Releases all intermediate spatial/temporal FBO pools while keeping compiled shader programs
+     * intact (used when entering standby/passthrough on window shrink to return VRAM immediately).
+     */
+    fun releaseScratchTargets() {
+        resetHistory()
+        releaseSpatialScratchTargets(keepPlan = VisualSrExecutionPlan.PASSTHROUGH)
+        releaseTemporalTargets()
+        for (i in lrTargets.indices) { deleteTarget(lrTargets[i]); lrTargets[i] = null }
+    }
+
     fun release() {
         healthy = false
         initialized = false
@@ -354,12 +433,8 @@ internal class VisualSrGlPipeline(
         autoController = null
 
         for (i in lrTargets.indices) { deleteTarget(lrTargets[i]); lrTargets[i] = null }
-        for (i in mrtGroups.indices) { deleteMrtGroup(mrtGroups[i]); mrtGroups[i] = null }
-        for (i in artPairs.indices) { deleteMrtGroup(artPairs[i]); artPairs[i] = null }
-        for (i in restoreConvTargets.indices) { deleteTarget(restoreConvTargets[i]); restoreConvTargets[i] = null }
-        deleteTarget(restoreMidTarget); restoreMidTarget = null
-        deleteTarget(srStageTarget); srStageTarget = null
-        for (i in histTargets.indices) { deleteTarget(histTargets[i]); histTargets[i] = null }
+        releaseSpatialScratchTargets(keepPlan = VisualSrExecutionPlan.PASSTHROUGH)
+        releaseTemporalTargets()
 
         deleteProgram(progOesTo2d); progOesTo2d = 0
         deleteProgram(progBlit); progBlit = 0
@@ -376,6 +451,15 @@ internal class VisualSrGlPipeline(
         animeRestoreReady = false
         animeRestoreFailed = false
 
+        if (oesEssl1Vao != 0) {
+            try { GLES30.glDeleteVertexArrays(1, intArrayOf(oesEssl1Vao), 0) } catch (_: Throwable) {}
+            oesEssl1Vao = 0
+        }
+        if (oesEssl1Vbo != 0) {
+            try { GLES30.glDeleteBuffers(1, intArrayOf(oesEssl1Vbo), 0) } catch (_: Throwable) {}
+            oesEssl1Vbo = 0
+        }
+        oesUsesEssl1 = false
         if (vao != 0) {
             try { GLES30.glDeleteVertexArrays(1, intArrayOf(vao), 0) } catch (_: Throwable) {}
             vao = 0
@@ -390,10 +474,27 @@ internal class VisualSrGlPipeline(
         outWidth: Int,
         outHeight: Int
     ): Boolean {
+        // Skip Auto classifier PBO readback & release idle VRAM immediately on passthrough extents.
+        if (!VisualSrPolicy.canActivateForExtent(srcWidth, srcHeight, outWidth, outHeight, config)) {
+            if (prevExecutedPlan != VisualSrExecutionPlan.PASSTHROUGH) {
+                releaseSpatialScratchTargets(keepPlan = VisualSrExecutionPlan.PASSTHROUGH)
+                releaseTemporalTargets()
+                val idleLrIdx = 1 - lrIndex
+                if (lrTargets[idleLrIdx] != null) {
+                    deleteTarget(lrTargets[idleLrIdx])
+                    lrTargets[idleLrIdx] = null
+                }
+            }
+            resetHistory()
+            prevExecutedPlan = VisualSrExecutionPlan.PASSTHROUGH
+            drawBlit(lrCurr.tex, 0, outWidth, outHeight)
+            return true
+        }
+
         val resolvedScene = if (config.mode == VisualSrMode.AUTO) {
             val ctrl = autoController
             if (ctrl != null) {
-                ctrl.onFrame(lrCurr.tex)
+                ctrl.onFrame(lrCurr.tex, ptsNs = ptsNs)
                 ctrl.activeScene
             } else {
                 VisualSrScene.LIVE
@@ -412,14 +513,19 @@ internal class VisualSrGlPipeline(
             resolvedScene = resolvedScene
         )
         val plan = resolveExecutablePlan(rawPlan)
+        val planChanged = prevExecutedPlan != null && prevExecutedPlan != plan
+        if (planChanged) {
+            releaseSpatialScratchTargets(keepPlan = plan)
+        }
         if (plan == VisualSrExecutionPlan.PASSTHROUGH) {
+            releaseTemporalTargets()
             resetHistory()
+            prevExecutedPlan = VisualSrExecutionPlan.PASSTHROUGH
             drawBlit(lrCurr.tex, 0, outWidth, outHeight)
             return true
         }
 
         val useTemporal = config.antiFlicker.enabled && progT1Fast != 0
-        val planChanged = prevExecutedPlan != null && prevExecutedPlan != plan
         val reset = planChanged || VisualSrPolicy.shouldResetHistory(
             hasHistory = hasHistory,
             prevPtsNs = prevPtsNs,
@@ -442,13 +548,22 @@ internal class VisualSrGlPipeline(
             return true
         }
 
-        // Temporal path: spatial SR -> srStageTarget -> T1-Fast -> histNext -> FBO 0
-        val srOut = ensureStageTarget(outWidth, outHeight) ?: return false
+        // Temporal path: spatial SR -> srStageTarget -> T1-Fast -> histNext -> FBO 0.
+        // If HR stage/history FBO allocation fails (e.g. VRAM pressure), degrade cleanly to direct spatial SR.
+        val srOut = ensureStageTarget(outWidth, outHeight)
+        val histNextIdx = histIndex
+        val histNext = if (srOut != null) ensureHistTarget(histNextIdx, outWidth, outHeight) else null
+        if (srOut == null || histNext == null) {
+            log("sr.t1.bypass_oom", "${outWidth}x${outHeight}")
+            releaseTemporalTargets()
+            hasHistory = false
+            prevPtsNs = Long.MIN_VALUE
+            return runSpatialPlan(plan, lrCurr, targetFbo = 0, outWidth = outWidth, outHeight = outHeight)
+        }
+
         if (!runSpatialPlan(plan, lrCurr, targetFbo = srOut.fbo, outWidth = outWidth, outHeight = outHeight)) return false
 
-        val histNextIdx = histIndex
         val histPrevIdx = 1 - histIndex
-        val histNext = ensureHistTarget(histNextIdx, outWidth, outHeight) ?: return false
         val histPrev = histTargets[histPrevIdx]
         val lrPrev = lrTargets[1 - lrIndex]
 
@@ -503,7 +618,8 @@ internal class VisualSrGlPipeline(
             }
             VisualSrExecutionPlan.ENHANCE_ANIME_1X -> when {
                 supportsHalfFloatFbo && ensureRestoreCompiled() -> VisualSrExecutionPlan.ENHANCE_ANIME_1X
-                else -> VisualSrExecutionPlan.ENHANCE_LIVE_MWSR_1X
+                progMwsrSharpen1x != 0 -> VisualSrExecutionPlan.ENHANCE_LIVE_MWSR_1X
+                else -> VisualSrExecutionPlan.PASSTHROUGH
             }
             VisualSrExecutionPlan.ENHANCE_ANIME_MWSR -> when {
                 supportsHalfFloatFbo && ensureRestoreCompiled() -> VisualSrExecutionPlan.ENHANCE_ANIME_MWSR
@@ -542,8 +658,15 @@ internal class VisualSrGlPipeline(
     private fun runCunnyFastDs(lrCurr: RenderTarget, targetFbo: Int, outWidth: Int, outHeight: Int): Boolean {
         val sw = lrCurr.width
         val sh = lrCurr.height
-        val g0 = ensureMrtGroup(0, 3, sw, sh) ?: return runMwsrUp(lrCurr.tex, sw, sh, targetFbo, outWidth, outHeight)
-        val g1 = ensureMrtGroup(1, 3, sw, sh) ?: return runMwsrUp(lrCurr.tex, sw, sh, targetFbo, outWidth, outHeight)
+        val g0 = ensureMrtGroup(0, 3, sw, sh)
+        val g1 = if (g0 != null) ensureMrtGroup(1, 3, sw, sh) else null
+        if (g0 == null || g1 == null) {
+            // Circuit-break unsupported 3-MRT FP16 FBO so subsequent frames do not thrash allocations.
+            supportsMrt3 = false
+            for (i in mrtGroups.indices) { deleteMrtGroup(mrtGroups[i]); mrtGroups[i] = null }
+            log("sr.cunny.mrt_disabled", "${sw}x${sh}")
+            return runMwsrUp(lrCurr.tex, sw, sh, targetFbo, outWidth, outHeight)
+        }
         val maxX = sw - 1
         val maxY = sh - 1
 
@@ -598,12 +721,18 @@ internal class VisualSrGlPipeline(
     private fun runArtCnnC4F16Ds(lrCurr: RenderTarget, targetFbo: Int, outWidth: Int, outHeight: Int): Boolean {
         val sw = lrCurr.width
         val sh = lrCurr.height
-        val saveLo = ensureArtPair(0, sw, sh) ?: return runArtCnnFallback(lrCurr, targetFbo, outWidth, outHeight)
-        val saveHi = ensureArtPair(1, sw, sh) ?: return runArtCnnFallback(lrCurr, targetFbo, outWidth, outHeight)
-        val pingLo = ensureArtPair(2, sw, sh) ?: return runArtCnnFallback(lrCurr, targetFbo, outWidth, outHeight)
-        val pingHi = ensureArtPair(3, sw, sh) ?: return runArtCnnFallback(lrCurr, targetFbo, outWidth, outHeight)
-        val pongLo = ensureArtPair(4, sw, sh) ?: return runArtCnnFallback(lrCurr, targetFbo, outWidth, outHeight)
-        val pongHi = ensureArtPair(5, sw, sh) ?: return runArtCnnFallback(lrCurr, targetFbo, outWidth, outHeight)
+        val saveLo = ensureArtPair(0, sw, sh)
+        val saveHi = if (saveLo != null) ensureArtPair(1, sw, sh) else null
+        val pingLo = if (saveHi != null) ensureArtPair(2, sw, sh) else null
+        val pingHi = if (pingLo != null) ensureArtPair(3, sw, sh) else null
+        val pongLo = if (pingHi != null) ensureArtPair(4, sw, sh) else null
+        val pongHi = if (pongLo != null) ensureArtPair(5, sw, sh) else null
+        if (saveLo == null || saveHi == null || pingLo == null || pingHi == null || pongLo == null || pongHi == null) {
+            supportsMrt2 = false
+            for (i in artPairs.indices) { deleteMrtGroup(artPairs[i]); artPairs[i] = null }
+            log("sr.artcnn.mrt_disabled", "${sw}x${sh}")
+            return runArtCnnFallback(lrCurr, targetFbo, outWidth, outHeight)
+        }
         val maxX = sw - 1
         val maxY = sh - 1
 
@@ -703,8 +832,20 @@ internal class VisualSrGlPipeline(
     ): Boolean {
         val sw = lrCurr.width
         val sh = lrCurr.height
-        val c0 = ensureRestoreConvTarget(0, sw, sh) ?: return runMwsrUp(lrCurr.tex, sw, sh, targetFbo, outWidth, outHeight)
-        val c1 = ensureRestoreConvTarget(1, sw, sh) ?: return runMwsrUp(lrCurr.tex, sw, sh, targetFbo, outWidth, outHeight)
+        val c0 = ensureRestoreConvTarget(0, sw, sh)
+        val c1 = if (c0 != null) ensureRestoreConvTarget(1, sw, sh) else null
+        if (c0 == null || c1 == null) {
+            supportsHalfFloatFbo = false
+            supportsMrt2 = false
+            supportsMrt3 = false
+            for (i in restoreConvTargets.indices) { deleteTarget(restoreConvTargets[i]); restoreConvTargets[i] = null }
+            log("sr.restore.fp16_disabled", "${sw}x${sh}")
+            return if (upscaleWithMwsr) {
+                runMwsrUp(lrCurr.tex, sw, sh, targetFbo, outWidth, outHeight)
+            } else {
+                runMwsrSharpen1x(lrCurr, targetFbo, outWidth, outHeight)
+            }
+        }
         val ptX = 1f / sw.toFloat()
         val ptY = 1f / sh.toFloat()
 
@@ -743,7 +884,10 @@ internal class VisualSrGlPipeline(
         val restoreDestW: Int
         val restoreDestH: Int
         if (upscaleWithMwsr) {
-            restoreMid = ensureRestoreMidTarget(sw, sh) ?: return false
+            restoreMid = ensureRestoreMidTarget(sw, sh) ?: run {
+                log("sr.restore.mid_oom", "${sw}x${sh}")
+                return runMwsrUp(lrCurr.tex, sw, sh, targetFbo, outWidth, outHeight)
+            }
             restoreDestFbo = restoreMid.fbo
             restoreDestW = sw
             restoreDestH = sh
@@ -791,7 +935,7 @@ internal class VisualSrGlPipeline(
         return true
     }
 
-    /** Single-pass 5-tap cross clamped MWSR sharpener (30%) for 1x native 1080p live-action enhancement. */
+    /** Single-pass 5-tap cross clamped MWSR sharpener (30%) using normalized `v_uv` + `u_src_pt`. */
     private fun runMwsrSharpen1x(lrCurr: RenderTarget, targetFbo: Int, outWidth: Int, outHeight: Int): Boolean {
         if (progMwsrSharpen1x == 0) {
             drawBlit(lrCurr.tex, targetFbo, outWidth, outHeight)
@@ -801,7 +945,7 @@ internal class VisualSrGlPipeline(
         GLES30.glViewport(0, 0, outWidth, outHeight)
         GLES30.glUseProgram(progMwsrSharpen1x)
         bind2d(0, lrCurr.tex, uMwsr1xSrc)
-        GLES30.glUniform2i(uMwsr1xMaxCoord, lrCurr.width - 1, lrCurr.height - 1)
+        GLES30.glUniform2f(uMwsr1xSrcPt, 1f / lrCurr.width.toFloat(), 1f / lrCurr.height.toFloat())
         GLES30.glUniform1f(uMwsr1xGain, VisualSrMwsrParams.SHARPEN_1X_GAIN)
         GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
         return true
@@ -827,7 +971,7 @@ internal class VisualSrGlPipeline(
         progMwsrSharpen1x = FrameGl.program(VisualSrShaders.FULLSCREEN_VERT, VisualSrShaders.MWSR_SHARPEN_1X_FRAG) ?: 0
         if (progMwsrSharpen1x != 0) {
             uMwsr1xSrc = GLES30.glGetUniformLocation(progMwsrSharpen1x, "u_src")
-            uMwsr1xMaxCoord = GLES30.glGetUniformLocation(progMwsrSharpen1x, "u_max_coord")
+            uMwsr1xSrcPt = GLES30.glGetUniformLocation(progMwsrSharpen1x, "u_src_pt")
             uMwsr1xGain = GLES30.glGetUniformLocation(progMwsrSharpen1x, "u_gain")
         }
         return true
@@ -837,13 +981,11 @@ internal class VisualSrGlPipeline(
         if (cunnyReady) return true
         if (cunnyFailed) return false
         val t0 = System.nanoTime()
-        val sources = arrayOf(
-            VisualSrCunnyShaders.PASS_0_IN,
-            VisualSrCunnyShaders.PASS_1_CONV1,
-            VisualSrCunnyShaders.PASS_2_CONV2,
-            VisualSrCunnyShaders.PASS_3_OUT,
-            VisualSrCunnyShaders.PASS_4_DEPTH_TO_SPACE
-        )
+        val sources = VisualSrCunnyShaders.loadPassesOrNull() ?: run {
+            cunnyFailed = true
+            log("sr.cunny.bundle_missing", VisualSrAnimeShaderBundle.RESOURCE_PATH)
+            return false
+        }
         for (i in sources.indices) {
             val prog = FrameGl.program(VisualSrShaders.FULLSCREEN_VERT, sources[i]) ?: run {
                 for (j in 0 until i) { deleteProgram(progCunny[j]); progCunny[j] = 0 }
@@ -878,22 +1020,11 @@ internal class VisualSrGlPipeline(
         if (artCnnReady) return true
         if (artCnnFailed) return false
         val t0 = System.nanoTime()
-        val sources = arrayOf(
-            VisualSrArtCnnShaders.PASS_0A_CONV0,
-            VisualSrArtCnnShaders.PASS_0B_CONV0,
-            VisualSrArtCnnShaders.PASS_1A_CONV1_RELU,
-            VisualSrArtCnnShaders.PASS_1B_CONV1_RELU,
-            VisualSrArtCnnShaders.PASS_2A_CONV2_RELU,
-            VisualSrArtCnnShaders.PASS_2B_CONV2_RELU,
-            VisualSrArtCnnShaders.PASS_3A_CONV3_RELU,
-            VisualSrArtCnnShaders.PASS_3B_CONV3_RELU,
-            VisualSrArtCnnShaders.PASS_4A_CONV4_RELU,
-            VisualSrArtCnnShaders.PASS_4B_CONV4_RELU,
-            VisualSrArtCnnShaders.PASS_5A_CONV5,
-            VisualSrArtCnnShaders.PASS_5B_CONV5,
-            VisualSrArtCnnShaders.PASS_6_CONV6_SKIP,
-            VisualSrArtCnnShaders.PASS_7_DEPTH_TO_SPACE
-        )
+        val sources = VisualSrArtCnnShaders.loadPassesOrNull() ?: run {
+            artCnnFailed = true
+            log("sr.artcnn.bundle_missing", VisualSrAnimeShaderBundle.RESOURCE_PATH)
+            return false
+        }
         for (i in sources.indices) {
             val prog = FrameGl.program(VisualSrShaders.FULLSCREEN_VERT, sources[i]) ?: run {
                 for (j in 0 until i) { deleteProgram(progArtCnn[j]); progArtCnn[j] = 0 }
@@ -935,13 +1066,11 @@ internal class VisualSrGlPipeline(
         if (animeRestoreReady) return true
         if (animeRestoreFailed) return false
         val t0 = System.nanoTime()
-        val sources = arrayOf(
-            VisualSrAnime4kShaders.RESTORE_PASS_0_CONV0,
-            VisualSrAnime4kShaders.RESTORE_PASS_1_CONV1,
-            VisualSrAnime4kShaders.RESTORE_PASS_2_CONV2,
-            VisualSrAnime4kShaders.CLAMP_HIGHLIGHTS_H,
-            VisualSrAnime4kShaders.RESTORE_PASS_3_CONV3_CLAMP
-        )
+        val sources = VisualSrAnime4kShaders.loadPassesOrNull() ?: run {
+            animeRestoreFailed = true
+            log("sr.restore.bundle_missing", VisualSrAnimeShaderBundle.RESOURCE_PATH)
+            return false
+        }
         for (i in sources.indices) {
             val prog = FrameGl.program(VisualSrShaders.FULLSCREEN_VERT, sources[i]) ?: run {
                 for (j in 0 until i) { deleteProgram(progAnime4kRestore[j]); progAnime4kRestore[j] = 0 }
@@ -962,10 +1091,38 @@ internal class VisualSrGlPipeline(
         return true
     }
 
+    private fun releaseSpatialScratchTargets(keepPlan: VisualSrExecutionPlan) {
+        if (keepPlan != VisualSrExecutionPlan.UPSCALE_ANIME_CUNNY) {
+            for (i in mrtGroups.indices) { deleteMrtGroup(mrtGroups[i]); mrtGroups[i] = null }
+        }
+        if (keepPlan != VisualSrExecutionPlan.UPSCALE_ANIME_ARTCNN) {
+            for (i in artPairs.indices) { deleteMrtGroup(artPairs[i]); artPairs[i] = null }
+        }
+        if (keepPlan != VisualSrExecutionPlan.ENHANCE_ANIME_1X && keepPlan != VisualSrExecutionPlan.ENHANCE_ANIME_MWSR) {
+            for (i in restoreConvTargets.indices) { deleteTarget(restoreConvTargets[i]); restoreConvTargets[i] = null }
+        }
+        if (keepPlan != VisualSrExecutionPlan.ENHANCE_ANIME_MWSR) {
+            deleteTarget(restoreMidTarget); restoreMidTarget = null
+        }
+    }
+
+    private fun releaseTemporalTargets() {
+        deleteTarget(srStageTarget); srStageTarget = null
+        for (i in histTargets.indices) { deleteTarget(histTargets[i]); histTargets[i] = null }
+    }
+
     private fun ensureLrTarget(slot: Int, w: Int, h: Int): RenderTarget? {
         val existing = lrTargets[slot]
         if (existing != null && existing.width == w && existing.height == h) return existing
+        val other = 1 - slot
+        lrTargets[other]?.let { prev ->
+            if (prev.width != w || prev.height != h) {
+                deleteTarget(prev)
+                lrTargets[other] = null
+            }
+        }
         deleteTarget(existing)
+        lrTargets[slot] = null
         return createTarget(w, h, halfFloat = false).also { lrTargets[slot] = it }
     }
 
@@ -973,6 +1130,7 @@ internal class VisualSrGlPipeline(
         val existing = mrtGroups[slot]
         if (existing != null && existing.width == w && existing.height == h && existing.count >= count) return existing
         deleteMrtGroup(existing)
+        mrtGroups[slot] = null
         return createMrtGroup(count, w, h).also { mrtGroups[slot] = it }
     }
 
@@ -980,6 +1138,7 @@ internal class VisualSrGlPipeline(
         val existing = artPairs[slot]
         if (existing != null && existing.width == w && existing.height == h && existing.count == 2) return existing
         deleteMrtGroup(existing)
+        artPairs[slot] = null
         return createMrtGroup(2, w, h).also { artPairs[slot] = it }
     }
 
@@ -987,6 +1146,7 @@ internal class VisualSrGlPipeline(
         val existing = restoreConvTargets[slot]
         if (existing != null && existing.width == w && existing.height == h && existing.halfFloat) return existing
         deleteTarget(existing)
+        restoreConvTargets[slot] = null
         return createTarget(w, h, halfFloat = true).also { restoreConvTargets[slot] = it }
     }
 
@@ -994,6 +1154,7 @@ internal class VisualSrGlPipeline(
         val existing = restoreMidTarget
         if (existing != null && existing.width == w && existing.height == h) return existing
         deleteTarget(existing)
+        restoreMidTarget = null
         return createTarget(w, h, halfFloat = false).also { restoreMidTarget = it }
     }
 
@@ -1001,17 +1162,34 @@ internal class VisualSrGlPipeline(
         val existing = srStageTarget
         if (existing != null && existing.width == w && existing.height == h) return existing
         deleteTarget(existing)
+        srStageTarget = null
         return createTarget(w, h, halfFloat = false).also { srStageTarget = it }
     }
 
     private fun ensureHistTarget(slot: Int, w: Int, h: Int): RenderTarget? {
         val existing = histTargets[slot]
         if (existing != null && existing.width == w && existing.height == h) return existing
+        val other = 1 - slot
+        histTargets[other]?.let { prev ->
+            if (prev.width != w || prev.height != h) {
+                deleteTarget(prev)
+                histTargets[other] = null
+            }
+        }
         deleteTarget(existing)
+        histTargets[slot] = null
         return createTarget(w, h, halfFloat = false).also { histTargets[slot] = it }
     }
 
+    private fun drainGlErrors() {
+        var guard = 0
+        while (GLES30.glGetError() != GLES30.GL_NO_ERROR && guard++ < 8) {
+            // Clear pre-existing error state before probing texture allocation.
+        }
+    }
+
     private fun createTarget(w: Int, h: Int, halfFloat: Boolean): RenderTarget? {
+        drainGlErrors()
         val texArr = IntArray(1)
         val fboArr = IntArray(1)
         GLES30.glGenTextures(1, texArr, 0)
@@ -1033,6 +1211,13 @@ internal class VisualSrGlPipeline(
         } else {
             GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA8, w, h, 0, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null)
         }
+        val allocErr = GLES30.glGetError()
+        if (allocErr != GLES30.GL_NO_ERROR) {
+            GLES30.glDeleteFramebuffers(1, fboArr, 0)
+            GLES30.glDeleteTextures(1, texArr, 0)
+            log("sr.tex.alloc_err", "w=$w h=$h fp16=$halfFloat err=0x${allocErr.toString(16)}")
+            return null
+        }
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo)
         GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_TEXTURE_2D, tex, 0)
         val status = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER)
@@ -1047,6 +1232,7 @@ internal class VisualSrGlPipeline(
     }
 
     private fun createMrtGroup(count: Int, w: Int, h: Int): MrtGroup? {
+        drainGlErrors()
         val textures = IntArray(count)
         val fboArr = IntArray(1)
         GLES30.glGenTextures(count, textures, 0)
@@ -1065,6 +1251,14 @@ internal class VisualSrGlPipeline(
             GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
             GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
             GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA16F, w, h, 0, GLES30.GL_RGBA, GLES30.GL_HALF_FLOAT, null)
+            val allocErr = GLES30.glGetError()
+            if (allocErr != GLES30.GL_NO_ERROR) {
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+                GLES30.glDeleteFramebuffers(1, fboArr, 0)
+                GLES30.glDeleteTextures(count, textures, 0)
+                log("sr.mrt.alloc_err", "n=$count w=$w h=$h err=0x${allocErr.toString(16)}")
+                return null
+            }
             GLES30.glFramebufferTexture2D(
                 GLES30.GL_FRAMEBUFFER,
                 GLES30.GL_COLOR_ATTACHMENT0 + i,
@@ -1115,9 +1309,14 @@ internal class VisualSrGlPipeline(
 
     private fun beginGlState() {
         GLES30.glDisable(GLES30.GL_DEPTH_TEST)
+        GLES30.glDisable(GLES30.GL_STENCIL_TEST)
         GLES30.glDisable(GLES30.GL_BLEND)
         GLES30.glDisable(GLES30.GL_CULL_FACE)
         GLES30.glDisable(GLES30.GL_SCISSOR_TEST)
+        GLES30.glDisable(GLES30.GL_DITHER)
+        GLES30.glDisable(GLES30.GL_RASTERIZER_DISCARD)
+        GLES30.glColorMask(true, true, true, true)
+        GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0)
         GLES30.glBindVertexArray(vao)
     }
 
@@ -1126,10 +1325,11 @@ internal class VisualSrGlPipeline(
         GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0)
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
         GLES30.glUseProgram(0)
     }
 
-    private companion object {
+    internal companion object {
         val DRAW_BUFFERS_1 = intArrayOf(GLES30.GL_COLOR_ATTACHMENT0)
         val DRAW_BUFFERS_2 = intArrayOf(GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_COLOR_ATTACHMENT1)
         val DRAW_BUFFERS_3 = intArrayOf(
@@ -1143,5 +1343,21 @@ internal class VisualSrGlPipeline(
             GLES30.GL_COLOR_ATTACHMENT2,
             GLES30.GL_COLOR_ATTACHMENT3
         )
+
+        internal fun parseExtensions(raw: String?): Set<String> {
+            if (raw.isNullOrBlank()) return emptySet()
+            val out = HashSet<String>(64)
+            var start = 0
+            val len = raw.length
+            while (start < len) {
+                while (start < len && raw[start].isWhitespace()) start++
+                if (start >= len) break
+                var end = start + 1
+                while (end < len && !raw[end].isWhitespace()) end++
+                out.add(raw.substring(start, end))
+                start = end
+            }
+            return out
+        }
     }
 }

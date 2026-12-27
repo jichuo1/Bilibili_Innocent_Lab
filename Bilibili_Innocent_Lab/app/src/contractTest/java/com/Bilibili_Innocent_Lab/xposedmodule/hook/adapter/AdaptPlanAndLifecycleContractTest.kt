@@ -189,6 +189,17 @@ class AdaptPlanAndLifecycleContractTest {
         )
         val ensureCall = entry.after("VersionAdapter.ensureAdapted(").before("}.onFailure")
         assertTrue(ensureCall.contains("plan = adaptPlan"))
+        assertTrue(ensureCall.contains("hostPerfOptEnabled = hostPerfConfig.requiresPerfAdapter"))
+        assertTrue(entry.contains("idleRenderEnabled = prefs.getBoolean(FeaturePreferences.HOST_PERF_IDLE_RENDER, false)"))
+        assertTrue(entry.contains("chronosEnabled = prefs.getBoolean(FeaturePreferences.HOST_PERF_CHRONOS, false)"))
+        assertTrue(entry.contains("lazyProcessEnabled = prefs.getBoolean(FeaturePreferences.HOST_PERF_LAZY_PROCESS, false)"))
+        assertTrue(entry.contains("runtimeTrimEnabled = prefs.getBoolean(FeaturePreferences.HOST_PERF_RUNTIME_TRIM, false)"))
+        val lazyRetry = entry.after("hostLazyProcessInstaller.asAdaptRetryable(").before("hostRuntimeTrimInstaller.asAdaptRetryable(")
+        assertTrue(lazyRetry.contains("onRetry = { _, coordinator -> retryAdaptation(coordinator) }"))
+        assertTrue(lazyRetry.contains("onFail = { markAdaptationFinished() }"))
+        val trimRetry = entry.after("hostRuntimeTrimInstaller.asAdaptRetryable(").before("classicInstaller.asAdaptRetryable(")
+        assertTrue(trimRetry.contains("onRetry = { _, coordinator -> retryAdaptation(coordinator) }"))
+        assertTrue(trimRetry.contains("onFail = { markAdaptationFinished() }"))
         // 配置代际随快照一起交付，计划记录自己由哪一代生成。
         assertTrue(entry.contains("SnapshotHookConfigSource(config.values, config.generation)"))
 

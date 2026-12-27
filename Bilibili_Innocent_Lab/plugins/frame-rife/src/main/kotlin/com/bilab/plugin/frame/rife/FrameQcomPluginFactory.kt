@@ -54,7 +54,13 @@ class FrameQcomPluginFactory : PluginFrameQcomFactory {
 
         override fun release(frame: Any) = delegate.release(frame)
 
-        override fun close() = delegate.close()
+        override fun close() {
+            try {
+                delegate.close()
+            } catch (bp: WindowBackend.Backpressure) {
+                throw PluginWindowBackpressureException(bp.status, bp.message ?: "close backpressure")
+            }
+        }
     }
 
     override fun probeSurfaceExtent(surface: Any): IntArray? {
@@ -98,6 +104,11 @@ class FrameQcomPluginFactory : PluginFrameQcomFactory {
         @Volatile
         private var qcomLoaded = false
 
+        @Volatile
+        private var lastQcomLoadError: Throwable? = null
+
+        internal fun lastQcomLoadErrorForDiagnostics(): Throwable? = lastQcomLoadError
+
         private fun ensureWindowLibLoaded(): Boolean {
             if (windowLoaded) return true
             synchronized(windowLock) {
@@ -131,28 +142,36 @@ class FrameQcomPluginFactory : PluginFrameQcomFactory {
             if (qcomLoaded) return true
             synchronized(qcomLock) {
                 if (qcomLoaded) return true
-                val preloadedPath = runCatching {
+                val preloadedPath = try {
                     (FrameQcomPluginFactory::class.java.classLoader as? BaseDexClassLoader)
                         ?.findLibrary("meguviz_qcom_motion")
-                }.getOrNull()
-                return runCatching {
+                } catch (_: Throwable) {
+                    null
+                }
+                return try {
                     val cls = Class.forName(
                         "io.github.jichuo1.meguviz.media.QcomMotionNative",
                         true,
                         FrameQcomPluginFactory::class.java.classLoader
                     )
                     val ensureMethod = cls.getDeclaredMethod("ensureLoaded").apply { isAccessible = true }
-                    runCatching { ensureMethod.invoke(null) }.recoverCatching {
+                    try {
+                        ensureMethod.invoke(null)
+                    } catch (primary: Throwable) {
                         if (!preloadedPath.isNullOrEmpty()) {
                             System.load(preloadedPath)
                             ensureMethod.invoke(null)
                         } else {
-                            throw it
+                            throw primary
                         }
-                    }.getOrThrow()
+                    }
+                    lastQcomLoadError = null
                     qcomLoaded = true
                     true
-                }.getOrDefault(false)
+                } catch (failure: Throwable) {
+                    lastQcomLoadError = failure
+                    false
+                }
             }
         }
     }

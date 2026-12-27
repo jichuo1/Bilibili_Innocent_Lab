@@ -23,16 +23,24 @@ internal object DiagnosticCapabilityCatalog {
      * 客户端是按 "比我已知的版本更新" 做增量的，
      * VERSION 涨了却没有任何条目标在新版本上，增量就是空集（有测试钉住）。
      */
-    const val VERSION = 57
+    const val VERSION = 58
     val definitions = listOf(
+        DiagnosticCapabilityDefinition("host_perf_idle_render", "host_perf_idle_render", R.string.host_perf_idle_render,
+            setOf(SettingsCatalog.ID_HOST_PERF_IDLE_RENDER), introducedCatalogVersion = 58),
+        DiagnosticCapabilityDefinition("host_perf_chronos", "host_perf_chronos", R.string.host_perf_chronos,
+            setOf(SettingsCatalog.ID_HOST_PERF_CHRONOS), introducedCatalogVersion = 58),
+        DiagnosticCapabilityDefinition("host_perf_lazy_process", "host_perf_lazy_process", R.string.host_perf_lazy_process,
+            setOf(SettingsCatalog.ID_HOST_PERF_LAZY_PROCESS), introducedCatalogVersion = 58),
+        DiagnosticCapabilityDefinition("host_perf_runtime_trim", "host_perf_runtime_trim", R.string.host_perf_runtime_trim,
+            setOf(SettingsCatalog.ID_HOST_PERF_RUNTIME_TRIM), introducedCatalogVersion = 58),
         DiagnosticCapabilityDefinition(
             "player_super_resolution",
             "player_capabilities",
             R.string.player_super_resolution,
             setOf(
-                "player.super_resolution.enabled",
-                "player.super_resolution.quality",
-                "player.super_resolution.mode"
+                SettingsCatalog.ID_PLAYER_SUPER_RESOLUTION,
+                SettingsCatalog.ID_PLAYER_SUPER_RESOLUTION_QUALITY,
+                SettingsCatalog.ID_PLAYER_SUPER_RESOLUTION_MODE
             ),
             introducedCatalogVersion = 57
         ),

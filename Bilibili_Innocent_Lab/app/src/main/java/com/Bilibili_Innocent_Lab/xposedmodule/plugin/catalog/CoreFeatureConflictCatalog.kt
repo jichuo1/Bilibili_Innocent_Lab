@@ -142,6 +142,7 @@ internal object CoreFeatureConflictCatalog {
         CoreFeatureConflictSpec("player.popup_promotion", "player_ui", FeatureSuspensionMode.COLD_ONLY, FeatureLocatorOrigin.OUTSIDE_PLAN),
         CoreFeatureConflictSpec("media.audio_rescue", "player_ui", FeatureSuspensionMode.COLD_ONLY, FeatureLocatorOrigin.DIRECT_LOCATOR, note = "双进程 AudioTrack + ORT 会话需冷启动生效"),
         CoreFeatureConflictSpec("media.frame_interpolation", "player_ui", FeatureSuspensionMode.COLD_ONLY, FeatureLocatorOrigin.DIRECT_LOCATOR, note = "MediaCodec/QCOM/RIFE 插帧渲染链路需冷启动生效"),
+        CoreFeatureConflictSpec("player.super_resolution", "player_ui", FeatureSuspensionMode.COLD_ONLY, FeatureLocatorOrigin.DIRECT_LOCATOR, note = "主播放器 GLES 3.0 超分渲染与 Surface 接管链路需冷启动生效"),
         CoreFeatureConflictSpec("comment.purify", "comment", FeatureSuspensionMode.COLD_ONLY, FeatureLocatorOrigin.MIXED, setOf("comment_purify")),
         CoreFeatureConflictSpec(
             COMMENT_AI_RULE, "comment", FeatureSuspensionMode.HOT_GATE, FeatureLocatorOrigin.OUTSIDE_PLAN,
@@ -171,7 +172,11 @@ internal object CoreFeatureConflictCatalog {
         CoreFeatureConflictSpec("hostui.bottom_bar", "home_chrome", FeatureSuspensionMode.COLD_ONLY, FeatureLocatorOrigin.MIXED, setOf("bottom_bar")),
         CoreFeatureConflictSpec("hostui.top_bar", "home_chrome", FeatureSuspensionMode.COLD_ONLY, FeatureLocatorOrigin.MIXED, setOf("home_top")),
         CoreFeatureConflictSpec("hostui.card_style", "follow_page", FeatureSuspensionMode.COLD_ONLY, FeatureLocatorOrigin.MIXED),
-        CoreFeatureConflictSpec("hostui.background_pages", "follow_page", FeatureSuspensionMode.COLD_ONLY, FeatureLocatorOrigin.MIXED)
+        CoreFeatureConflictSpec("hostui.background_pages", "follow_page", FeatureSuspensionMode.COLD_ONLY, FeatureLocatorOrigin.MIXED),
+        CoreFeatureConflictSpec("host_perf.idle_render", "host_perf", FeatureSuspensionMode.COLD_ONLY, FeatureLocatorOrigin.DIRECT_LOCATOR, note = "宿主离屏动画与跑马灯渲染节流需冷启动生效"),
+        CoreFeatureConflictSpec("host_perf.chronos", "host_perf", FeatureSuspensionMode.COLD_ONLY, FeatureLocatorOrigin.DIRECT_LOCATOR, note = "Chronos 弹幕空闲节流与文本排版缓存需冷启动生效"),
+        CoreFeatureConflictSpec("host_perf.lazy_process", "host_perf", FeatureSuspensionMode.COLD_ONLY, FeatureLocatorOrigin.OUTSIDE_PLAN, note = "宿主子进程预热、KDownloader 与小组件广播延迟优化需冷启动生效"),
+        CoreFeatureConflictSpec("host_perf.runtime_trim", "host_perf", FeatureSuspensionMode.COLD_ONLY, FeatureLocatorOrigin.OUTSIDE_PLAN, note = "宿主 AVIF/Fresco/广告队列与日志裁剪优化需冷启动生效")
     )
 
     private val byId: Map<String, CoreFeatureConflictSpec> =

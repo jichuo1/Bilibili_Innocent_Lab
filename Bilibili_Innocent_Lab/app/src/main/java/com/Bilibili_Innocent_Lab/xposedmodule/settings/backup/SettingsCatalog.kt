@@ -7,6 +7,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.SemanticSurface
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.specs.CommentCatalogSpecs
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.specs.DynamicCatalogSpecs
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.specs.HomeCatalogSpecs
+import com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.specs.HostPerfCatalogSpecs
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.specs.HostUiCatalogSpecs
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.specs.PlayerCatalogSpecs
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.specs.PrivacyAndCompatCatalogSpecs
@@ -21,7 +22,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.specs.SystemAndAge
 internal object SettingsCatalog {
     const val PRODUCT_ID = "bilibili-innocent-lab.settings"
     const val SCOPE_ID = "core-user-settings"
-    const val CATALOG_VERSION = 101
+    const val CATALOG_VERSION = 102
     private val LOGICAL_ID_PATTERN = Regex("[a-z0-9][a-z0-9._-]{0,127}")
     const val ID_PLAYER_LANDSCAPE_ELEMENTS_ENABLED = "player.landscape_elements.enabled"
     const val ID_PLAYER_LANDSCAPE_ELEMENTS_HIDDEN = "player.landscape_elements.hidden"
@@ -102,6 +103,13 @@ internal object SettingsCatalog {
     const val ID_COMMENT_REPORT_DEFAULT_UNBLOCK = "comments.report_default_unblock.enabled"
     const val ID_COMMENT_AUTO_EXPAND = "comments.auto_expand.enabled"
     const val ID_DETAIL_AUTO_EXPAND = "video.detail.auto_expand.enabled"
+    const val ID_PLAYER_SUPER_RESOLUTION = "player.super_resolution.enabled"
+    const val ID_PLAYER_SUPER_RESOLUTION_QUALITY = "player.super_resolution.quality"
+    const val ID_PLAYER_SUPER_RESOLUTION_MODE = "player.super_resolution.mode"
+    const val ID_HOST_PERF_IDLE_RENDER = "host_perf.idle_render.enabled"
+    const val ID_HOST_PERF_CHRONOS = "host_perf.chronos.enabled"
+    const val ID_HOST_PERF_LAZY_PROCESS = "host_perf.lazy_process.enabled"
+    const val ID_HOST_PERF_RUNTIME_TRIM = "host_perf.runtime_trim.enabled"
 
     /** 各过滤面的"判定来源 / 自定义类型"目录 id。 */
     fun semanticRouteId(surface: SemanticSurface): String = when (surface) {
@@ -162,7 +170,8 @@ internal object SettingsCatalog {
             HostUiCatalogSpecs.hostWindowBlurSpecs +
             SystemAndAgentCatalogSpecs.vipAutoClaimSpecs +
             PlayerCatalogSpecs.livePipEdgeHideSpecs +
-            PlayerCatalogSpecs.liveOfflineAutoRedirectSpecs
+            PlayerCatalogSpecs.liveOfflineAutoRedirectSpecs +
+            HostPerfCatalogSpecs.hostPerfSpecs
 
     val byId: Map<String, SettingSpec> = specs.associateBy(SettingSpec::id)
 
@@ -176,7 +185,7 @@ internal object SettingsCatalog {
     val byStorageKey: Map<String, SettingSpec> = specs.associateBy(SettingSpec::storageKey)
 
     init {
-        check(specs.size == 308) { "Expected 308 catalog settings, found ${specs.size}" }
+        check(specs.size == 312) { "Expected 312 catalog settings, found ${specs.size}" }
         check(byId.size == specs.size) { "Duplicate logical setting id" }
         check(byStorageKey.size == specs.size) {
             "Duplicate settings storage key"

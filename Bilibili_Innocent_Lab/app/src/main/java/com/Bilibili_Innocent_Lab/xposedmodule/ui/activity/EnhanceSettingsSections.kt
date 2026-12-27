@@ -350,6 +350,99 @@ internal fun MainActivity.enhanceSystemCategory(scope: LinearSettingsScope) = wi
         textColor = colorResource(R.color.colorTextDark)
         textSize = 12f
     }
+    textView(key = "EnhanceSettingsSections:hostPerfTitle",
+        lparams = params(widthMatchParent = true) {
+            topMargin = AdvancedSubsectionStyle.TOP_MARGIN_DP.dp
+            bottomMargin = AdvancedSubsectionStyle.BOTTOM_MARGIN_DP.dp
+        }
+    ) {
+        text = stringResource(R.string.host_perf_title)
+        applyAdvancedSubsectionStyle()
+    }
+    materialSwitch(key = "setting:${FeaturePreferences.HOST_PERF_IDLE_RENDER}",
+        lparams = params(widthMatchParent = true) { topMargin = 12.dp; bottomMargin = 5.dp }
+    ) {
+        bindFavoriteSwitch(this, FeaturePreferences.HOST_PERF_IDLE_RENDER, directToggle = true)
+        bindSettingDestination(this, FeaturePreferences.HOST_PERF_IDLE_RENDER)
+        text = stringResource(R.string.host_perf_idle_render)
+        isAllCaps = false
+        textColor = colorResource(R.color.colorTextGray)
+        textSize = 15f
+        isChecked = hostPerfIdleRender
+        setOnCheckedChangeListener { button, checked ->
+            applyModeledToggle(FeaturePreferences.HOST_PERF_IDLE_RENDER, checked, button)
+        }
+    }
+    textView(key = "setting-tip:${FeaturePreferences.HOST_PERF_IDLE_RENDER}", lparams = params(widthMatchParent = true)) {
+        alpha = 0.6f
+        setLineSpacing(3.dp.toFloat(), 1f)
+        text = stringResource(R.string.host_perf_idle_render_tip)
+        textColor = colorResource(R.color.colorTextDark)
+        textSize = 12f
+    }
+    materialSwitch(key = "setting:${FeaturePreferences.HOST_PERF_CHRONOS}",
+        lparams = params(widthMatchParent = true) { topMargin = 12.dp; bottomMargin = 5.dp }
+    ) {
+        bindFavoriteSwitch(this, FeaturePreferences.HOST_PERF_CHRONOS, directToggle = true)
+        bindSettingDestination(this, FeaturePreferences.HOST_PERF_CHRONOS)
+        text = stringResource(R.string.host_perf_chronos)
+        isAllCaps = false
+        textColor = colorResource(R.color.colorTextGray)
+        textSize = 15f
+        isChecked = hostPerfChronos
+        setOnCheckedChangeListener { button, checked ->
+            applyModeledToggle(FeaturePreferences.HOST_PERF_CHRONOS, checked, button)
+        }
+    }
+    textView(key = "setting-tip:${FeaturePreferences.HOST_PERF_CHRONOS}", lparams = params(widthMatchParent = true)) {
+        alpha = 0.6f
+        setLineSpacing(3.dp.toFloat(), 1f)
+        text = stringResource(R.string.host_perf_chronos_tip)
+        textColor = colorResource(R.color.colorTextDark)
+        textSize = 12f
+    }
+    materialSwitch(key = "setting:${FeaturePreferences.HOST_PERF_LAZY_PROCESS}",
+        lparams = params(widthMatchParent = true) { topMargin = 12.dp; bottomMargin = 5.dp }
+    ) {
+        bindFavoriteSwitch(this, FeaturePreferences.HOST_PERF_LAZY_PROCESS, directToggle = true)
+        bindSettingDestination(this, FeaturePreferences.HOST_PERF_LAZY_PROCESS)
+        text = stringResource(R.string.host_perf_lazy_process)
+        isAllCaps = false
+        textColor = colorResource(R.color.colorTextGray)
+        textSize = 15f
+        isChecked = hostPerfLazyProcess
+        setOnCheckedChangeListener { button, checked ->
+            applyModeledToggle(FeaturePreferences.HOST_PERF_LAZY_PROCESS, checked, button)
+        }
+    }
+    textView(key = "setting-tip:${FeaturePreferences.HOST_PERF_LAZY_PROCESS}", lparams = params(widthMatchParent = true)) {
+        alpha = 0.6f
+        setLineSpacing(3.dp.toFloat(), 1f)
+        text = stringResource(R.string.host_perf_lazy_process_tip)
+        textColor = colorResource(R.color.colorTextDark)
+        textSize = 12f
+    }
+    materialSwitch(key = "setting:${FeaturePreferences.HOST_PERF_RUNTIME_TRIM}",
+        lparams = params(widthMatchParent = true) { topMargin = 12.dp; bottomMargin = 5.dp }
+    ) {
+        bindFavoriteSwitch(this, FeaturePreferences.HOST_PERF_RUNTIME_TRIM, directToggle = true)
+        bindSettingDestination(this, FeaturePreferences.HOST_PERF_RUNTIME_TRIM)
+        text = stringResource(R.string.host_perf_runtime_trim)
+        isAllCaps = false
+        textColor = colorResource(R.color.colorTextGray)
+        textSize = 15f
+        isChecked = hostPerfRuntimeTrim
+        setOnCheckedChangeListener { button, checked ->
+            applyModeledToggle(FeaturePreferences.HOST_PERF_RUNTIME_TRIM, checked, button)
+        }
+    }
+    textView(key = "setting-tip:${FeaturePreferences.HOST_PERF_RUNTIME_TRIM}", lparams = params(widthMatchParent = true)) {
+        alpha = 0.6f
+        setLineSpacing(3.dp.toFloat(), 1f)
+        text = stringResource(R.string.host_perf_runtime_trim_tip)
+        textColor = colorResource(R.color.colorTextDark)
+        textSize = 12f
+    }
 }
 
 /** 进阶增强 · ENHANCE_DISPLAY 分类；标题即 marker，必须是本组第一个子控件。 */

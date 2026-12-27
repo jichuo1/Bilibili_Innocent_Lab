@@ -111,6 +111,8 @@ jobs:
           release_tag="v${INPUT_VERSION_NAME}"
           if [[ "$INPUT_PLUGIN" == "audio-ort" ]]; then
             release_tag="audio-ort-$release_tag"
+          elif [[ "$INPUT_PLUGIN" == "frame-rife" ]]; then
+            release_tag="frame-rife-$release_tag"
           elif [[ "$INPUT_PLUGIN" == "comment-classifier" ]]; then
             release_tag="comment-classifier-$release_tag"
           elif [[ "$INPUT_PLUGIN" == "sponsorblock" ]]; then
@@ -200,7 +202,7 @@ jobs:
             tasks+=(":plugins:audio-ort:packageBilp" ":plugins:audio-ort:validateBilp")
           fi
           if [[ "$INPUT_PLUGIN" == "all" || "$INPUT_PLUGIN" == "frame-rife" ]]; then
-            tasks+=(":plugins:frame-rife:packageBilp" ":plugins:frame-rife:validateBilp")
+            tasks+=(":plugins:frame-rife:testDebugUnitTest" ":plugins:frame-rife:packageBilp" ":plugins:frame-rife:validateBilp")
           fi
           if [[ "$INPUT_PLUGIN" == "all" || "$INPUT_PLUGIN" == "comment-classifier" ]]; then
             tasks+=(":plugins:comment-classifier:packageBilp" ":plugins:comment-classifier:validateBilp")
@@ -247,6 +249,7 @@ jobs:
           mkdir -p "$dist_dir"
 
           copied=0
+          shopt -s nullglob
           if [[ "$INPUT_PLUGIN" == "all" || "$INPUT_PLUGIN" == "audio-ort" ]]; then
             for f in plugins/audio-ort/build/outputs/bilp/*.bilp; do
               cp "$f" "$dist_dir/"
@@ -271,6 +274,7 @@ jobs:
               copied=$((copied + 1))
             done
           fi
+          shopt -u nullglob
           if [[ "$copied" -eq 0 ]]; then
             echo "No .bilp files produced!"
             exit 1

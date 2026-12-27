@@ -38,13 +38,13 @@ class SettingsCatalogTest {
 
     @Test
     fun `current catalog satisfies global schema security and normalization invariants`() {
-        assertEquals(101, SettingsCatalog.CATALOG_VERSION)
-        assertEquals(308, SettingsCatalog.specs.size)
-        assertEquals(308, SettingsCatalog.specs.map { it.id }.distinct().size)
-        assertEquals(308, SettingsCatalog.specs.map { it.storageKey }.distinct().size)
-        assertEquals(302, SettingsCatalog.specs.count { it.restorePolicy == RestorePolicy.AUTOMATIC })
+        assertEquals(102, SettingsCatalog.CATALOG_VERSION)
+        assertEquals(312, SettingsCatalog.specs.size)
+        assertEquals(312, SettingsCatalog.specs.map { it.id }.distinct().size)
+        assertEquals(312, SettingsCatalog.specs.map { it.storageKey }.distinct().size)
+        assertEquals(306, SettingsCatalog.specs.count { it.restorePolicy == RestorePolicy.AUTOMATIC })
         assertEquals(6, SettingsCatalog.specs.count { it.restorePolicy == RestorePolicy.MANUAL })
-        assertEquals(193, SettingsCatalog.specs.count { it.type == SettingValueType.BOOLEAN })
+        assertEquals(197, SettingsCatalog.specs.count { it.type == SettingValueType.BOOLEAN })
         assertEquals(25, SettingsCatalog.specs.count { it.type == SettingValueType.INTEGER })
         assertEquals(90, SettingsCatalog.specs.count { it.type == SettingValueType.STRING })
         assertTrue(SettingsCatalog.specs.all { it.accepts(it.defaultValue) })
@@ -259,22 +259,49 @@ class SettingsCatalogTest {
         val added101 = SettingsCatalog.specs.filter { it.introducedCatalogVersion == 101 }.associateBy { it.id }
         assertEquals(
             setOf(
-                "player.super_resolution.enabled",
-                "player.super_resolution.quality",
-                "player.super_resolution.mode"
+                SettingsCatalog.ID_PLAYER_SUPER_RESOLUTION,
+                SettingsCatalog.ID_PLAYER_SUPER_RESOLUTION_QUALITY,
+                SettingsCatalog.ID_PLAYER_SUPER_RESOLUTION_MODE
             ),
             added101.keys
         )
-        val srQuality = added101.getValue("player.super_resolution.quality")
+        val srEnabled = added101.getValue(SettingsCatalog.ID_PLAYER_SUPER_RESOLUTION)
+        assertEquals(FeaturePreferences.PLAYER_SUPER_RESOLUTION, srEnabled.storageKey)
+        assertEquals(SettingValue.Bool(false), srEnabled.defaultValue)
+        assertEquals(RestorePolicy.AUTOMATIC, srEnabled.restorePolicy)
+        assertTrue(ImportEffect.RESTART_BILIBILI in srEnabled.effects)
+        val srQuality = added101.getValue(SettingsCatalog.ID_PLAYER_SUPER_RESOLUTION_QUALITY)
         assertEquals(FeaturePreferences.PLAYER_SUPER_RESOLUTION_QUALITY, srQuality.storageKey)
         assertEquals(SettingValue.Text("balanced"), srQuality.defaultValue)
+        assertTrue(srQuality.accepts(SettingValue.Text("balanced")))
+        assertTrue(srQuality.accepts(SettingValue.Text("quality")))
+        assertFalse(srQuality.accepts(SettingValue.Text("invalid")))
+        assertEquals(SettingValue.Text("balanced"), srQuality.normalizeForBackup(SettingValue.Text("invalid")))
         assertTrue(ImportEffect.RESTART_BILIBILI in srQuality.effects)
-        val srMode = added101.getValue("player.super_resolution.mode")
+        val srMode = added101.getValue(SettingsCatalog.ID_PLAYER_SUPER_RESOLUTION_MODE)
         assertEquals(FeaturePreferences.PLAYER_SUPER_RESOLUTION_MODE, srMode.storageKey)
         assertEquals(SettingValue.Text("auto"), srMode.defaultValue)
         assertTrue(srMode.accepts(SettingValue.Text("auto")))
         assertTrue(srMode.accepts(SettingValue.Text("anime")))
         assertTrue(srMode.accepts(SettingValue.Text("live")))
+        assertFalse(srMode.accepts(SettingValue.Text("invalid")))
+        assertEquals(SettingValue.Text("auto"), srMode.normalizeForBackup(SettingValue.Text("invalid")))
         assertTrue(ImportEffect.RESTART_BILIBILI in srMode.effects)
+
+        val added102 = SettingsCatalog.specs.filter { it.introducedCatalogVersion == 102 }.associateBy { it.id }
+        val expectedHostPerf = mapOf(
+            SettingsCatalog.ID_HOST_PERF_IDLE_RENDER to FeaturePreferences.HOST_PERF_IDLE_RENDER,
+            SettingsCatalog.ID_HOST_PERF_CHRONOS to FeaturePreferences.HOST_PERF_CHRONOS,
+            SettingsCatalog.ID_HOST_PERF_LAZY_PROCESS to FeaturePreferences.HOST_PERF_LAZY_PROCESS,
+            SettingsCatalog.ID_HOST_PERF_RUNTIME_TRIM to FeaturePreferences.HOST_PERF_RUNTIME_TRIM
+        )
+        assertEquals(expectedHostPerf.keys, added102.keys)
+        expectedHostPerf.forEach { (id, storageKey) ->
+            val spec = added102.getValue(id)
+            assertEquals(storageKey, spec.storageKey)
+            assertEquals(SettingValue.Bool(false), spec.defaultValue)
+            assertEquals(RestorePolicy.AUTOMATIC, spec.restorePolicy)
+            assertTrue(ImportEffect.RESTART_BILIBILI in spec.effects)
+        }
     }
 }

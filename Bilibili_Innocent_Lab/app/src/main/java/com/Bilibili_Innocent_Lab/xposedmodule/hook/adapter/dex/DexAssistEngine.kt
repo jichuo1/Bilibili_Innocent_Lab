@@ -26,7 +26,7 @@ internal enum class DexAssistQuery {
     BRAND_SPLASH_KNTR_PAGE, HOME_TAB_RESOURCE, AI_PLAYLIST_DIRECTOR, FOLLOW_UP_RECOMMEND_BODY,
     DETAIL_RELATE_GAME_COMPONENT, LEGACY_STORY_DANMAKU_BIND, PLAYER_SPEED_THESEUS2_LONG_PRESS, MINE_MODULE_MENU_BUILDER,
     COMMENT_KMP_DISLIKE_HTTP,
-    HOST_PERF_KDOWNLOADER_PROVIDER, HOST_PERF_GAME_DOWNLOAD_CLIENT, HOST_PERF_AD_APK_DOWNLOAD_HELPER,
+    HOST_PERF_KDOWNLOADER_PROVIDER,
     HOST_PERF_FEE_MMA_PROCESSOR, HOST_PERF_FEE_MMA_FACADE, HOST_PERF_FEE_MMA_BASE_REPORTER,
     HOST_PERF_AD_UI_EVENT_DISPATCHER, HOST_PERF_AD_UI_EVENT_QUEUE
 }
@@ -86,7 +86,7 @@ internal object DexAssistCandidateSelector {
     private fun inheritedInterfaces(root: Class<*>): Set<Class<*>> {
         val visited = linkedSetOf<Class<*>>()
         val queue = ArrayDeque<Class<*>>()
-        generateSequence(root) { it.superclass }.forEach { it.interfaces.forEach(queue::addLast) }
+        generateSequence<Class<*>>(root) { it.superclass }.forEach { it.interfaces.forEach(queue::addLast) }
         while (queue.isNotEmpty()) {
             val iface = queue.removeFirst()
             if (visited.add(iface)) iface.interfaces.forEach(queue::addLast)

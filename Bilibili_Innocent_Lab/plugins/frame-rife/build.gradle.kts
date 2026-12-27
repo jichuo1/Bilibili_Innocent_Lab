@@ -102,6 +102,8 @@ dependencies {
     compileOnly(project(":plugin-api"))
     implementation(platform(libs.meguviz.bom))
     implementation(libs.meguviz.media)
+    testImplementation(project(":plugin-api"))
+    testImplementation(libs.junit)
 }
 
 val mediaNativeSources = configurations.create("mediaNativeSources") {
@@ -339,7 +341,10 @@ abstract class PackageFrameRifeBilpTask : DefaultTask() {
         val (keyId, algorithm, privateKey, pubSha256) = resolveSigningKey()
         val vCode = pluginVersionCode.get()
         val vName = pluginVersionName.get()
-        val manifestJson = """{"id":"$PLUGIN_ID","versionCode":$vCode,"versionName":"$vName","displayName":"QCOM & RIFE v4.22 Lite Frame Interpolation","tier":"SIGNED_CODE","minApiLevel":1,"maxApiLevel":1,"minHostVersionCode":1,"permissions":["L2_ADAPT_AND_HOOK","L3_NATIVE_OR_PRIVILEGED"],"entryClass":"com.bilab.plugin.frame.rife.FrameRifePluginEntry","publicKeySha256":"$pubSha256","targetProcesses":["MAIN","IJK_SERVICE"]}"""
+        check(vCode >= MIN_PLUGIN_VERSION_CODE) {
+            "frame-rife RIFE v4.22 Lite requires versionCode >= $MIN_PLUGIN_VERSION_CODE, got $vCode"
+        }
+        val manifestJson = """{"id":"$PLUGIN_ID","versionCode":$vCode,"versionName":"$vName","displayName":"$PLUGIN_DISPLAY_NAME","tier":"SIGNED_CODE","minApiLevel":$PLUGIN_MIN_API_LEVEL,"maxApiLevel":$PLUGIN_MAX_API_LEVEL,"minHostVersionCode":$PLUGIN_MIN_HOST_VERSION_CODE,"permissions":["L2_ADAPT_AND_HOOK","L3_NATIVE_OR_PRIVILEGED"],"entryClass":"com.bilab.plugin.frame.rife.FrameRifePluginEntry","publicKeySha256":"$pubSha256","targetProcesses":["MAIN","IJK_SERVICE"]}"""
             .toByteArray(Charsets.UTF_8)
         entries["manifest.json"] = manifestJson
 
@@ -473,6 +478,11 @@ abstract class PackageFrameRifeBilpTask : DefaultTask() {
 
     companion object {
         private const val PLUGIN_ID = "com.bilab.plugin.frame.rife"
+        private const val PLUGIN_DISPLAY_NAME = "QCOM & RIFE v4.22 Lite Frame Interpolation"
+        private const val MIN_PLUGIN_VERSION_CODE = 6
+        private const val PLUGIN_MIN_API_LEVEL = 2
+        private const val PLUGIN_MAX_API_LEVEL = 2
+        private const val PLUGIN_MIN_HOST_VERSION_CODE = 1L
         private const val CAP_FRAME_QCOM = "host.media.frame_qcom"
         private const val CAP_FRAME_RIFE = "host.media.frame_interpolation"
         private const val LIB_QCOM = "libmeguviz_qcom_motion.so"
@@ -601,6 +611,16 @@ abstract class ValidateFrameRifeBilpTask : DefaultTask() {
             val entries = zip.entries().asSequence().map { it.name to zip.getInputStream(it).use { s -> s.readAllBytes() } }.toMap()
             check("manifest.json" in entries && "payload-index.json" in entries && "META-INF/BILP_SIG.json" in entries)
             check("META-INF/BILP_SIGNER.json" !in entries)
+            val manifest = entries.getValue("manifest.json").toString(Charsets.UTF_8)
+            check(manifest.contains("\"minApiLevel\":2") && manifest.contains("\"maxApiLevel\":2") && manifest.contains("\"minHostVersionCode\":1")) {
+                "frame-rife manifest API/host compatibility fields drifted: $manifest"
+            }
+            check(manifest.contains("\"displayName\":\"QCOM & RIFE v4.22 Lite Frame Interpolation\"")) {
+                "frame-rife manifest displayName drifted: $manifest"
+            }
+            val versionCode = Regex("\"versionCode\":([0-9]+)").find(manifest)?.groupValues?.get(1)?.toIntOrNull()
+                ?: error("Missing versionCode in frame-rife manifest")
+            check(versionCode >= 6) { "frame-rife versionCode must be >= 6 for RIFE v4.22 Lite, got $versionCode" }
             val rootDex = entries["classes.dex"]?.toString(Charsets.ISO_8859_1) ?: error("Missing classes.dex")
             check(!rootDex.contains("Lio/github/jichuo1/meguviz/media/")) { "Root classes.dex leaked MeguvizMedia" }
             val qcomDex = entries["payloads/host.media.frame_qcom/frame_qcom.dex"]?.toString(Charsets.ISO_8859_1)

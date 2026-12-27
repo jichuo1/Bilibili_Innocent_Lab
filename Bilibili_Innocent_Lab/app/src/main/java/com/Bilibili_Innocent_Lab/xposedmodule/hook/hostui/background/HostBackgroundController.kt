@@ -9,7 +9,6 @@ import android.os.SystemClock
 import android.view.ViewGroup
 import android.view.View
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostRecyclerTypes
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostRuntimeOptimizationPolicy
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostUiExecutors
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
 import io.github.jichuo1.meguviz.android.runtime.platform.MainThreadDispatcher
@@ -24,6 +23,7 @@ internal class HostBackgroundController(private val config: HostBackgroundConfig
         var contentOffset = 0L
         var mayBeAtTop = true
         var lastScrollDownAtMs = 0L
+        val topCheckGate = HostBackgroundScrollPolicy.ListTopCheckGate()
     }
     private val surfaces = WeakHashMap<ViewGroup, Surface>()
     private val loadingFooter = HostBackgroundLoadingFooter()
@@ -95,18 +95,35 @@ internal class HostBackgroundController(private val config: HostBackgroundConfig
         }
         val surface = state.drawable
         // 稳定布局中首条内容确实回到顶部才归零，不能依赖滚动条的临时边界报告。
-        if (config.preset != HostBackgroundPreset.CUSTOM &&
-            HostRuntimeOptimizationPolicy.shouldCheckListAtTop(
-                offset = state.contentOffset,
-                mayBeAtTop = state.mayBeAtTop,
-                lastScrollDownUptimeMs = state.lastScrollDownAtMs,
-                nowUptimeMs = safeUptimeMs()
-            ) &&
-            state.position.isAtTop(list)
-        ) {
-            state.contentOffset = 0L
-            state.mayBeAtTop = true
-            surface.scrollOffset = 0L
+        if (config.preset != HostBackgroundPreset.CUSTOM) {
+            val childCount = list.childCount
+            val firstChild = if (childCount > 0) list.getChildAt(0) else null
+            val firstChildTop = firstChild?.top ?: 0
+            val firstChildId = System.identityHashCode(firstChild)
+            if (state.topCheckGate.shouldCheck(
+                    offset = state.contentOffset,
+                    mayBeAtTop = state.mayBeAtTop,
+                    lastScrollDownUptimeMs = state.lastScrollDownAtMs,
+                    nowUptimeMs = safeUptimeMs(),
+                    childCount = childCount,
+                    firstChildTop = firstChildTop,
+                    firstChildIdentity = firstChildId
+                )
+            ) {
+                if (state.position.isAtTop(list)) {
+                    state.contentOffset = 0L
+                    state.mayBeAtTop = true
+                    state.topCheckGate.reset()
+                    surface.scrollOffset = 0L
+                } else {
+                    state.topCheckGate.recordNotAtTop(
+                        offset = state.contentOffset,
+                        childCount = childCount,
+                        firstChildTop = firstChildTop,
+                        firstChildIdentity = firstChildId
+                    )
+                }
+            }
         }
         if (surface.night != night) { surface.night = night; surface.invalidateSelf() }
         if (list.background !== surface) list.background = surface

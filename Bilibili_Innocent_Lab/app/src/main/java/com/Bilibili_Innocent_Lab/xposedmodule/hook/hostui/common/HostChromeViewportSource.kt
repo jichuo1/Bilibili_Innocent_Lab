@@ -7,6 +7,7 @@ import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.RectF
 import android.graphics.drawable.ColorDrawable
+import android.os.Build
 import android.view.View
 import android.view.ViewGroup
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.skin.geometry.ViewSamplingMatrix
@@ -37,6 +38,10 @@ internal class HostChromeViewportSource private constructor(
     private var preDrawCachedVersion = 0L
     private var preDrawCachedSourceVersion = 0L
     private var preDrawCachedNano = 0L
+    private var preDrawCachedLeft = 0
+    private var preDrawCachedTop = 0
+    private var preDrawCachedWidth = 0
+    private var preDrawCachedHeight = 0
     private var dirtyEpoch = 0L
     private var lastLeafDirtySignature = 0L
     private var hasGroupBgSnapshot = false
@@ -79,13 +84,18 @@ internal class HostChromeViewportSource private constructor(
     override val contentVersion: Long
         get() {
             if (preDrawCacheArmed) {
-                val armed = preDrawCacheArmed
-                preDrawCacheArmed = false
-                if (armed && System.nanoTime() - preDrawCachedNano in 0L..PRE_DRAW_COALESCE_WINDOW_NS &&
-                    source.contentVersion == preDrawCachedSourceVersion
+                val withinWindow = System.nanoTime() - preDrawCachedNano in 0L..PRE_DRAW_COALESCE_WINDOW_NS
+                if (withinWindow &&
+                    source.contentVersion == preDrawCachedSourceVersion &&
+                    coordinateView.left == preDrawCachedLeft &&
+                    coordinateView.top == preDrawCachedTop &&
+                    coordinateView.width == preDrawCachedWidth &&
+                    coordinateView.height == preDrawCachedHeight
                 ) {
+                    // 同帧窗口内允许多个 Lumen Group 共享同一次快照，不再首个读取后立即清掉触发二次遍历。
                     return preDrawCachedVersion
                 }
+                preDrawCacheArmed = false
             }
             return computeContentVersion()
         }
@@ -97,6 +107,10 @@ internal class HostChromeViewportSource private constructor(
         preDrawCachedSourceVersion = baseVersion
         preDrawCachedVersion = computed
         preDrawCachedNano = System.nanoTime()
+        preDrawCachedLeft = coordinateView.left
+        preDrawCachedTop = coordinateView.top
+        preDrawCachedWidth = coordinateView.width
+        preDrawCachedHeight = coordinateView.height
         preDrawCacheArmed = true
         return computed
     }
@@ -145,6 +159,21 @@ internal class HostChromeViewportSource private constructor(
                         }
                     } else {
                         val background = view.background
+                        val hasMutableBg = background != null &&
+                            background !is ColorDrawable &&
+                            background !is HostSceneBackground
+                        val hasForeground = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && view.foreground != null
+                        val selfDraws = hasMutableBg ||
+                            hasForeground ||
+                            HostRecyclerAccess.isRecyclerView(view) ||
+                            (!view.willNotDraw() && background == null)
+                        if (selfDraws && view.isDirty) {
+                            // 保留会自绘/带装饰/带可变背景的 ViewGroup 脏检测（RecyclerView ItemDecoration、
+                            // TabLayout 指示条、MaterialShapeDrawable/GradientDrawable/LayerDrawable 等）。
+                            anyLeafDirty = true
+                            leafDirtySignature = leafDirtySignature * 31L + System.identityHashCode(view).toLong()
+                            leafDirtySignature = leafDirtySignature * 31L + view.drawingTime
+                        }
                         groupBgSignature = groupBgSignature * 31L + System.identityHashCode(background).toLong()
                         if (background != null) {
                             groupBgSignature = groupBgSignature * 31L + background.alpha.toLong()

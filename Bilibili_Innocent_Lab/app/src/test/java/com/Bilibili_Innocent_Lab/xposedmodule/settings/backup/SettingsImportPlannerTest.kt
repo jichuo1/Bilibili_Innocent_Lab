@@ -9,6 +9,78 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SettingsImportPlannerTest {
+    fun `v100 backups preserve v101 super resolution choices and v101 backups restore them`() {
+        val enabled = SettingsCatalog.byId.getValue(SettingsCatalog.ID_PLAYER_SUPER_RESOLUTION)
+        val quality = SettingsCatalog.byId.getValue(SettingsCatalog.ID_PLAYER_SUPER_RESOLUTION_QUALITY)
+        val mode = SettingsCatalog.byId.getValue(SettingsCatalog.ID_PLAYER_SUPER_RESOLUTION_MODE)
+        val specs = listOf(enabled, quality, mode)
+        val current = snapshot(
+            enabled to StoredSetting(true, SettingValue.Bool(true)),
+            quality to StoredSetting(true, SettingValue.Text("quality")),
+            mode to StoredSetting(true, SettingValue.Text("anime"))
+        )
+        val planner = SettingsImportPlanner(specs, SettingsCatalog.CATALOG_VERSION)
+        val older = planner.plan(document(100, emptyList()), current)
+        assertEquals(3, older.entries.size)
+        assertTrue(older.entries.all { it.status == ImportStatus.NEW_IN_CURRENT })
+        assertTrue(older.writes.isEmpty())
+
+        val restored = planner.plan(
+            document(
+                101,
+                listOf(
+                    record(enabled, true, SettingValue.Bool(false)),
+                    record(quality, true, SettingValue.Text("balanced")),
+                    record(mode, true, SettingValue.Text("live"))
+                )
+            ),
+            current
+        )
+        assertTrue(restored.entries.all { it.status == ImportStatus.EXACT })
+        assertEquals(
+            mapOf(
+                enabled.id to SettingValue.Bool(false),
+                quality.id to SettingValue.Text("balanced"),
+                mode.id to SettingValue.Text("live")
+            ),
+            restored.writes.associate { it.spec.id to it.value }
+        )
+
+        val invalid = planner.plan(
+            document(101, listOf(record(mode, true, SettingValue.Text("legacy_invalid")))),
+            current
+        )
+        assertEquals(
+            ImportStatus.INVALID_VALUE,
+            invalid.entries.single { it.id == mode.id }.status
+        )
+        assertTrue(invalid.writes.isEmpty())
+    }
+
+    fun `v101 backups preserve v102 host perf choices and v102 backups restore them`() {
+        val specs = listOf(
+            SettingsCatalog.ID_HOST_PERF_IDLE_RENDER,
+            SettingsCatalog.ID_HOST_PERF_CHRONOS,
+            SettingsCatalog.ID_HOST_PERF_LAZY_PROCESS,
+            SettingsCatalog.ID_HOST_PERF_RUNTIME_TRIM
+        ).map(SettingsCatalog.byId::getValue)
+        val current = snapshot(*specs.map { it to StoredSetting(true, SettingValue.Bool(true)) }.toTypedArray())
+        val planner = SettingsImportPlanner(specs, SettingsCatalog.CATALOG_VERSION)
+        for (version in listOf(100, 101)) {
+            val older = planner.plan(document(version, emptyList()), current)
+            assertEquals(4, older.entries.size)
+            assertTrue(older.entries.all { it.status == ImportStatus.NEW_IN_CURRENT })
+            assertTrue(older.writes.isEmpty())
+        }
+        val restored = planner.plan(
+            document(102, specs.map { record(it, true, SettingValue.Bool(false)) }),
+            current
+        )
+        assertEquals(4, restored.writes.size)
+        assertTrue(restored.entries.all { it.status == ImportStatus.EXACT })
+        assertTrue(restored.writes.all { it.value == SettingValue.Bool(false) })
+    }
+
     fun `v76 backups preserve a saved strong mode choice and v77 can restore it`() {
         val spec = SettingsCatalog.byId.getValue(SettingsCatalog.ID_COMMENT_FISH_STRONG_MODE)
         val current = snapshot(spec to StoredSetting(true, SettingValue.Bool(true)))
@@ -792,6 +864,8 @@ class SettingsImportPlannerTest {
             val s = SettingsImportPlannerTest()
             block(s)
         }
+        runIsolated { s -> s.`v100 backups preserve v101 super resolution choices and v101 backups restore them`() }
+        runIsolated { s -> s.`v101 backups preserve v102 host perf choices and v102 backups restore them`() }
         runIsolated { s -> s.`v76 backups preserve a saved strong mode choice and v77 can restore it`() }
         runIsolated { s -> s.`older backups retain disabled mine dimming and current backups restore both choices`() }
         runIsolated { s -> s.`older backups preserve a confirmed interpolation thermal choice`() }

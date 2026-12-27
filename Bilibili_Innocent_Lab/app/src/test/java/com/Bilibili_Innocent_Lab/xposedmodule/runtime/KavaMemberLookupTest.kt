@@ -282,6 +282,9 @@ class KavaMemberLookupTest {
                 return super.loadClass(name, resolve)
             }
         }
+        assertFalse(KavaMemberLookup.isCacheableLoader(flakyLoader))
+        KavaMemberLookup.registerHostClassLoader(flakyLoader)
+        assertTrue(KavaMemberLookup.isCacheableLoader(flakyLoader))
         assertNull(KavaMemberLookup.classOrNull(flakyLoader, HiddenMethods::class.java.name))
         assertEquals(1L, KavaMemberLookup.diagnostics().lookupFailures)
         assertSame(HiddenMethods::class.java, KavaMemberLookup.classOrNull(flakyLoader, HiddenMethods::class.java.name))
@@ -469,6 +472,79 @@ class KavaMemberLookupTest {
         assertTrue(fields.any { it.name == "inheritedPublic" })
     }
 
+    private class LinkageDepFixture
+    private class LinkageMethodFixture {
+        @Suppress("unused")
+        fun fetchDep(): LinkageDepFixture? = null
+    }
+
+    private open class GenericBridgeBase<T> {
+        open fun accept(value: T): T = value
+    }
+
+    private class StringBridgeChild : GenericBridgeBase<String>() {
+        override fun accept(value: String): String = value
+    }
+
+    fun `linkage error during exact member lookup increments lookupFailures without poisoning negative cache`() {
+        val parent = requireNotNull(LinkageMethodFixture::class.java.classLoader)
+        val fixtureResource = LinkageMethodFixture::class.java.name.replace('.', '/') + ".class"
+        val fixtureBytes = requireNotNull(parent.getResourceAsStream(fixtureResource)).use { it.readBytes() }
+        var failDep = true
+        val linkageLoader = object : ClassLoader(parent) {
+            fun defineFixture(): Class<*> = defineClass(LinkageMethodFixture::class.java.name, fixtureBytes, 0, fixtureBytes.size)
+            override fun loadClass(name: String, resolve: Boolean): Class<*> {
+                if (name == LinkageDepFixture::class.java.name && failDep) {
+                    throw NoClassDefFoundError("simulated transient missing dep")
+                }
+                return super.loadClass(name, resolve)
+            }
+        }
+        KavaMemberLookup.registerHostClassLoader(linkageLoader)
+        val defined = linkageLoader.defineFixture()
+        assertSame(linkageLoader, defined.classLoader)
+
+        val failuresBefore = KavaMemberLookup.diagnostics().lookupFailures
+        assertNull(KavaMemberLookup.methodOrNull(defined, "fetchDep"))
+        assertEquals(failuresBefore + 1L, KavaMemberLookup.diagnostics().lookupFailures)
+        assertEquals(0, KavaMemberLookup.diagnostics().cachedMethods)
+
+        failDep = false
+        val resolved = requireNotNull(KavaMemberLookup.methodOrNull(defined, "fetchDep"))
+        assertEquals("fetchDep", resolved.name)
+        assertEquals(1, KavaMemberLookup.diagnostics().cachedMethods)
+    }
+
+    fun `exact lookup skips synthetic bridge methods and resolves host kotlin Unit`() {
+        val inheritedErased = requireNotNull(
+            KavaMemberLookup.inheritedMethodOrNull(StringBridgeChild::class.java, "accept", Any::class.java)
+        )
+        assertFalse(inheritedErased.isBridge)
+        assertEquals(GenericBridgeBase::class.java, inheritedErased.declaringClass)
+
+        val declaredSpecific = requireNotNull(
+            KavaMemberLookup.methodOrNull(StringBridgeChild::class.java, "accept", String::class.java)
+        )
+        assertFalse(declaredSpecific.isBridge)
+        assertEquals("ok", declaredSpecific.invoke(StringBridgeChild(), "ok"))
+
+        val covariantDeclared = requireNotNull(KavaMemberLookup.methodOrNull(CovariantImpl::class.java, "contractValue"))
+        assertFalse(covariantDeclared.isBridge)
+        assertEquals(String::class.java, covariantDeclared.returnType)
+
+        assertSame(Unit, KavaMemberLookup.kotlinUnitOrNull(requireNotNull(javaClass.classLoader)))
+        val cachedClassesBeforeHiding = KavaMemberLookup.diagnostics().cachedClasses
+        val hidingUnitLoader = object : ClassLoader(javaClass.classLoader) {
+            override fun loadClass(name: String, resolve: Boolean): Class<*> {
+                if (name == "kotlin.Unit") throw ClassNotFoundException(name)
+                return super.loadClass(name, resolve)
+            }
+        }
+        assertNull(KavaMemberLookup.kotlinUnitOrNull(hidingUnitLoader))
+        assertFalse(KavaMemberLookup.isCacheableLoader(hidingUnitLoader))
+        assertEquals(cachedClassesBeforeHiding, KavaMemberLookup.diagnostics().cachedClasses)
+    }
+
     private fun assertFalse(condition: Boolean) = org.junit.Assert.assertFalse(condition)
 
     @org.junit.Test
@@ -497,5 +573,7 @@ class KavaMemberLookupTest {
         runIsolated { s -> s.`isolated and url class loaders bypass persistent loaderCaches and remain collectable`() }
         runIsolated { s -> s.`negative cache separation preserves positive hits when clearNegativeCaches runs`() }
         runIsolated { s -> s.`public lookup covers interfaces, covariant overrides, public fields, and fail-closed declared helpers`() }
+        runIsolated { s -> s.`linkage error during exact member lookup increments lookupFailures without poisoning negative cache`() }
+        runIsolated { s -> s.`exact lookup skips synthetic bridge methods and resolves host kotlin Unit`() }
     }
 }

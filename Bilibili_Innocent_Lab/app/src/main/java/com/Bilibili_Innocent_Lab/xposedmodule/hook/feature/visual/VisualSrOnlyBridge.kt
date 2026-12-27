@@ -61,6 +61,7 @@ internal class VisualSrOnlyBridge private constructor(
     private var released = false
     private var restored = false
     private var resizedSurfaceTexture = false
+    private var hostReapplyAttempts = 0
     private var nextEligibilityCheckNs = 0L
     private var framesRendered = 0L
     private var lastReportNs = 0L
@@ -81,7 +82,9 @@ internal class VisualSrOnlyBridge private constructor(
                 val route = playback ?: return@post
                 if (closed.get() || !route.isCurrent()) return@post
                 egl.prepare(sourceWidth, sourceHeight)
-                val pipeline = VisualSrGlPipeline(srConfig) { ev, dt -> route.host.log(ev, dt) }
+                val pipeline = VisualSrGlPipeline(srConfig, requireOesInput = true) { ev, dt ->
+                    route.host.log(ev, dt)
+                }
                 if (!pipeline.prepare()) {
                     pipeline.release()
                     return@post
@@ -150,37 +153,33 @@ internal class VisualSrOnlyBridge private constructor(
     }
 
     private fun applySurfaceTextureBufferSize() {
-        val st = backingSurfaceTexture ?: return
-        val bounds = displayBounds ?: return
-        val target = VisualSrPolicy.surfaceTextureTargetExtent(
+        val applied = VisualSurfaceTextureSizer.apply(
+            surfaceTexture = backingSurfaceTexture,
             srcWidth = sourceWidth,
             srcHeight = sourceHeight,
-            displayWidth = bounds.first,
-            displayHeight = bounds.second,
-            enhance1080p = srConfig.enhance1080p
+            displayBounds = displayBounds,
+            enhance1080p = srConfig.enhance1080p,
+            resetToSourceWhenNoTarget = true
         )
-        val targetW = target?.first ?: sourceWidth
-        val targetH = target?.second ?: sourceHeight
-        try {
-            st.setDefaultBufferSize(targetW, targetH)
-            resizedSurfaceTexture = true
-        } catch (_: Throwable) {
-        }
+        if (applied) resizedSurfaceTexture = true
     }
 
     private fun restoreSurfaceTextureBufferSize() {
-        if (!resizedSurfaceTexture) return
+        VisualSurfaceTextureSizer.restore(
+            surfaceTexture = backingSurfaceTexture,
+            srcWidth = sourceWidth,
+            srcHeight = sourceHeight,
+            wasResized = resizedSurfaceTexture
+        )
         resizedSurfaceTexture = false
-        val st = backingSurfaceTexture ?: return
-        try {
-            st.setDefaultBufferSize(sourceWidth, sourceHeight)
-        } catch (_: Throwable) {
-        }
     }
 
     override fun onFlush() {
         handler.post {
-            if (!stopping && !released) srPipeline?.resetSceneAndHistory()
+            if (!stopping && !released) {
+                hostReapplyAttempts = 0
+                srPipeline?.resetSceneAndHistory()
+            }
         }
     }
 
@@ -233,10 +232,19 @@ internal class VisualSrOnlyBridge private constructor(
 
         if (egl.refreshExtent()) {
             if (backingSurfaceTexture != null &&
-                !VisualSrPolicy.isAspectAligned(sourceWidth, sourceHeight, egl.width, egl.height)
+                hostReapplyAttempts < VisualSurfaceTextureSizer.MAX_HOST_REAPPLY_ATTEMPTS &&
+                VisualSurfaceTextureSizer.shouldReapplyAfterHostResize(
+                    srcWidth = sourceWidth,
+                    srcHeight = sourceHeight,
+                    actualWidth = egl.width,
+                    actualHeight = egl.height,
+                    displayBounds = displayBounds,
+                    enhance1080p = srConfig.enhance1080p
+                )
             ) {
+                hostReapplyAttempts++
                 applySurfaceTextureBufferSize()
-                egl.refreshExtent()
+                egl.syncExtent()
             }
             pipeline.resetHistory()
         }
@@ -271,28 +279,36 @@ internal class VisualSrOnlyBridge private constructor(
         val format = runCatching { codec.outputFormat }.getOrNull() ?: return true
         val input = runCatching { codec.inputFormat }.getOrNull()?.let(FrameCaptureBridge::values)
         val outputVals = FrameCaptureBridge.values(format)
-        val currentSource = input?.let(configuredSource::fillFrom) ?: configuredSource
-        val actual = outputVals.fillFrom(currentSource)
-        val merged = currentSource.fillFrom(actual)
-        val depth = FrameHostMediaSignals.decodedBitDepth(outputVals, currentSource)
-        val signal = FrameHostMediaSignals.signal(merged, depth)
-        val decoded = FrameHostMediaSignals.signal(actual, depth)
-        val isProtected = protectedContent || FrameHostMediaSignals.hasProtectedSignal(merged)
-        val isSecure = secureDecoder || runCatching { codec.name.endsWith(".secure") }.getOrDefault(false) ||
-            FrameHostMediaSignals.hasSecureSignal(merged)
-        val isTunneled = tunneled || FrameHostMediaSignals.hasTunneledSignal(merged)
-        if (!VisualSrPolicy.isStreamEligible(signal, decoded, isProtected, isSecure, isTunneled)) {
+        val codecName = runCatching { codec.name }.getOrNull()
+        if (!VisualStreamEligibility.isRuntimeEligible(
+                configuredSource = configuredSource,
+                input = input,
+                output = outputVals,
+                protectedContent = protectedContent,
+                secureDecoder = secureDecoder,
+                tunneled = tunneled,
+                codecName = codecName
+            )
+        ) {
             return false
         }
         FrameCaptureBridge.formatExtent(format, sourceWidth, sourceHeight)?.let { (w, h) ->
-            if (w in VisualSrPolicy.MIN_DIMENSION..VisualSrPolicy.MAX_SOURCE_WIDTH &&
-                h in VisualSrPolicy.MIN_DIMENSION..VisualSrPolicy.MAX_SOURCE_HEIGHT &&
-                (w != sourceWidth || h != sourceHeight)
-            ) {
-                sourceWidth = w
-                sourceHeight = h
-                applySurfaceTextureBufferSize()
-                srPipeline?.resetSceneAndHistory()
+            if (w != sourceWidth || h != sourceHeight) {
+                if (VisualSrPolicy.isNativeHighResSource(w, h) ||
+                    (displayBounds != null &&
+                        !VisualSrPolicy.canActivateOnDisplay(w, h, displayBounds.first, displayBounds.second, srConfig))
+                ) {
+                    log("sr.only.stream_highres", "${w}x${h}")
+                    return false
+                }
+                if (w >= VisualSrPolicy.MIN_DIMENSION && h >= VisualSrPolicy.MIN_DIMENSION) {
+                    sourceWidth = w
+                    sourceHeight = h
+                    hostReapplyAttempts = 0
+                    applySurfaceTextureBufferSize()
+                    egl.syncExtent()
+                    srPipeline?.resetSceneAndHistory()
+                }
             }
         }
         return true
@@ -315,11 +331,7 @@ internal class VisualSrOnlyBridge private constructor(
             restoreSurfaceTextureBufferSize()
             playback?.let { route ->
                 if (connectedToCodec && decoder.get() != null && route.isCurrent() && !restored) {
-                    try {
-                        route.attach(route.display)
-                    } catch (_: Throwable) {
-                    }
-                    restored = true
+                    restored = runCatching { route.attach(route.display) }.getOrDefault(false)
                 }
                 playback = null
             }

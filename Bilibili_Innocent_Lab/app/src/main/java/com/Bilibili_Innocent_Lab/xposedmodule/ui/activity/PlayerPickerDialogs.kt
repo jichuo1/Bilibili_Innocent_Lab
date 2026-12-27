@@ -166,7 +166,7 @@ internal fun MainActivity.showPlayerQualityDialog(anchor: View? = null) {
 }
 
 private data class PlayerChoiceOption(
-    val value: Int,
+    val value: String,
     val title: String,
     val subtitle: String = ""
 )
@@ -179,18 +179,18 @@ private fun MainActivity.showPlayerChoiceDialog(
     onSelected: (Int) -> Boolean
 ) = showPlayerChoiceDialogWithSubtitles(
     title = title,
-    current = current,
-    options = options.map { (value, label) -> PlayerChoiceOption(value, label) },
+    current = current.toString(),
+    options = options.map { (value, label) -> PlayerChoiceOption(value.toString(), label) },
     anchor = anchor,
-    onSelected = onSelected
+    onSelected = { selected -> selected.toIntOrNull()?.let(onSelected) ?: false }
 )
 
 private fun MainActivity.showPlayerChoiceDialogWithSubtitles(
     title: String,
-    current: Int,
+    current: String,
     options: List<PlayerChoiceOption>,
     anchor: View?,
-    onSelected: (Int) -> Boolean
+    onSelected: (String) -> Boolean
 ) {
     val density = resources.displayMetrics.density
     val dialog = Dialog(this).also { installDialogElasticInteraction(it) }
@@ -214,8 +214,8 @@ private fun MainActivity.showPlayerChoiceDialogWithSubtitles(
         )
     }
     // 按选项数收敛：内容少就按内容高，只有多到超过上限才停住并开始滚动。
-    // 上限再与屏高取小，横屏/小屏下不会把下面的关闭按钮顶出面板。
-    val listCap = modalScrollMaxHeight(if (hasSubtitles) 460 else 360, if (hasSubtitles) 0.56f else 0.44f)
+    // 带副标题弹窗上限取屏高 50%（与插帧方式面板一致），避免小屏横屏挤占关闭按钮。
+    val listCap = modalScrollMaxHeight(if (hasSubtitles) 460 else 360, if (hasSubtitles) 0.50f else 0.44f)
     container.addView(MaxHeightScrollView(this, listCap).apply {
         addView(rows, NativeFrameLayout.LayoutParams(-1, -2))
     }, NativeLinearLayout.LayoutParams(-1, -2))
@@ -291,16 +291,15 @@ internal fun MainActivity.showSuperResolutionQualityDialog(
     anchor: View?,
     onSaved: (VisualSrQualityTier) -> Unit
 ) {
-    val tiers = VisualSrQualityTier.entries
-    val options = tiers.map { tier ->
+    val options = VisualSrQualityTier.entries.map { tier ->
         when (tier) {
             VisualSrQualityTier.BALANCED -> PlayerChoiceOption(
-                value = tier.ordinal,
+                value = tier.wireValue,
                 title = getString(R.string.player_super_resolution_quality_balanced_option),
                 subtitle = getString(R.string.player_super_resolution_quality_balanced_tip)
             )
             VisualSrQualityTier.QUALITY -> PlayerChoiceOption(
-                value = tier.ordinal,
+                value = tier.wireValue,
                 title = getString(R.string.player_super_resolution_quality_high),
                 subtitle = getString(R.string.player_super_resolution_quality_high_tip)
             )
@@ -308,11 +307,12 @@ internal fun MainActivity.showSuperResolutionQualityDialog(
     }
     showPlayerChoiceDialogWithSubtitles(
         title = getString(R.string.player_super_resolution_quality),
-        current = current.ordinal,
+        current = current.wireValue,
         options = options,
         anchor = anchor
-    ) { index ->
-        val selected = tiers.getOrNull(index) ?: return@showPlayerChoiceDialogWithSubtitles false
+    ) { wireValue ->
+        val selected = VisualSrQualityTier.entries.firstOrNull { it.wireValue == wireValue }
+            ?: return@showPlayerChoiceDialogWithSubtitles false
         if (!savePlayerStringPreference(
                 FeaturePreferences.PLAYER_SUPER_RESOLUTION_QUALITY,
                 selected.wireValue,
@@ -332,21 +332,20 @@ internal fun MainActivity.showSuperResolutionModeDialog(
     anchor: View?,
     onSaved: (VisualSrMode) -> Unit
 ) {
-    val modes = VisualSrMode.entries
-    val options = modes.map { mode ->
+    val options = VisualSrMode.entries.map { mode ->
         when (mode) {
             VisualSrMode.AUTO -> PlayerChoiceOption(
-                value = mode.ordinal,
-                title = getString(R.string.player_super_resolution_mode_auto),
+                value = mode.wireValue,
+                title = getString(R.string.player_super_resolution_mode_auto_option),
                 subtitle = getString(R.string.player_super_resolution_mode_auto_tip)
             )
             VisualSrMode.ANIME -> PlayerChoiceOption(
-                value = mode.ordinal,
+                value = mode.wireValue,
                 title = getString(R.string.player_super_resolution_mode_anime),
                 subtitle = getString(R.string.player_super_resolution_mode_anime_tip)
             )
             VisualSrMode.LIVE -> PlayerChoiceOption(
-                value = mode.ordinal,
+                value = mode.wireValue,
                 title = getString(R.string.player_super_resolution_mode_live),
                 subtitle = getString(R.string.player_super_resolution_mode_live_tip)
             )
@@ -354,11 +353,12 @@ internal fun MainActivity.showSuperResolutionModeDialog(
     }
     showPlayerChoiceDialogWithSubtitles(
         title = getString(R.string.player_super_resolution_mode),
-        current = current.ordinal,
+        current = current.wireValue,
         options = options,
         anchor = anchor
-    ) { index ->
-        val selected = modes.getOrNull(index) ?: return@showPlayerChoiceDialogWithSubtitles false
+    ) { wireValue ->
+        val selected = VisualSrMode.entries.firstOrNull { it.wireValue == wireValue }
+            ?: return@showPlayerChoiceDialogWithSubtitles false
         if (!savePlayerStringPreference(
                 FeaturePreferences.PLAYER_SUPER_RESOLUTION_MODE,
                 selected.wireValue,

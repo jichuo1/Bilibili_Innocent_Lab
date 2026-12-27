@@ -38,8 +38,8 @@ internal object SettingsDependencies {
                 requiredWith = listOf(FeaturePreferences.PLAYER_FRAME_INTERPOLATION_FORCE_MODE)))
         children(
             FeaturePreferences.PLAYER_SUPER_RESOLUTION,
-            "player.super_resolution.quality",
-            "player.super_resolution.mode"
+            SettingsCatalog.ID_PLAYER_SUPER_RESOLUTION_QUALITY,
+            SettingsCatalog.ID_PLAYER_SUPER_RESOLUTION_MODE
         )
         children(FeaturePreferences.SPONSORBLOCK_ENABLED, "player.sponsorblock.automatic", "player.sponsorblock.story",
             SettingsCatalog.ID_SPONSORBLOCK_SEEKBAR_HIGHLIGHT)

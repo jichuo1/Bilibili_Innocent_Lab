@@ -118,8 +118,10 @@ internal class StandardDexFeatureAdapter<T>(
         refreshPredicate?.let { return it(context, value) }
         val p = planner ?: return false
         val out = linkedSetOf<DexAssistQuery>()
-        p(DexAdaptContext(context.loader, context.hostVersionCode, context.flags, AdaptPlan.full(), value, AdaptResultDraft(), AdaptAssistGate::isAttemptedInCache, isRefreshOnly = true), out)
-        return out.isNotEmpty()
+        return p(
+            DexAdaptContext(context.loader, context.hostVersionCode, context.flags, AdaptPlan.full(), value, AdaptResultDraft(), AdaptAssistGate::isAttemptedInCache, isRefreshOnly = true),
+            out
+        ).let { out.isNotEmpty() }
     }
 
     companion object {
@@ -187,7 +189,7 @@ internal class StandardDexFeatureAdapter<T>(
     }
 }
 
-/** 全量 DEX 特性单一真值注册表（38 项）：统一驱动刷新判定、后台规划、编解码、校验、合并与域剥离。 */
+/** 全量 DEX 特性单一真值注册表（40 项）：统一驱动刷新判定、后台规划、编解码、校验、合并与域剥离。 */
 internal object DexFeatureRegistry {
 
     internal fun AdaptResult.isDiagnosticAttemptedInCache(id: String): Boolean = diagnosticsById[id]?.let(AdaptAssistGate::isAttemptedInCache) == true
@@ -306,7 +308,7 @@ internal object DexFeatureRegistry {
         }
     )
 
-    // --- 38 项单一真值适配器注册 ---
+    // --- 40 项单一真值适配器注册 ---
 
     private val pageBoundariesAdapter = objAdapter(
         "page_boundaries", AdaptDomain.FOLLOW_PAGE, PageBoundaryAdapter.queries.mapTo(linkedSetOf(), PageBoundaryAdapter::diagnostic),

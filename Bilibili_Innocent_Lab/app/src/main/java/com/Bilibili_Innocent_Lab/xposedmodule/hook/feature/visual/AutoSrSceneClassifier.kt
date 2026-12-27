@@ -3,8 +3,11 @@
 
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual
 
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ModuleResourceLoader
+import java.lang.ref.SoftReference
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.security.MessageDigest
 import kotlin.math.exp
 import kotlin.math.floor
 import kotlin.math.max
@@ -12,20 +15,22 @@ import kotlin.math.min
 import kotlin.math.sqrt
 
 /**
- * Ultra-lightweight Auto SR Scene Classifier (Anime vs Live/General) using compact 'BIL2' INT8 weights.
+ * Ultra-lightweight Auto SR Scene Classifier (Anime vs Live/General) using compact 'BIL2' INT8/INT4
+ * weights.
  *
- * - Zero external ML libraries / zero .so dependencies.
- * - Supports BN-folded MobileNetV2 & MobileNetV3-Small truncated backbones (Conv, DWConv k=3/5,
- *   Pointwise Conv, ReLU/ReLU6/HardSwish, Residual Add, Squeeze-and-Excitation, GAP+GMP, Linear).
- * - Intended to run on a background worker thread at 2-3 Hz via async double-buffered PBO readback.
+ * - Zero external ML framework dependencies; optional standalone NEON JNI (`libinnocent_visual_sr_cls.so`)
+ *   with automatic pure-Kotlin fallback.
+ * - Immutable [ModelWeights] are verified (magic, version, exact length, SHA-256 for bundled model,
+ *   full static graph/shape validation) and cached process-wide behind a [SoftReference].
+ * - Mutable scratch buffers remain strictly instance-private so workers never share writable state.
  */
 internal class AutoSrSceneClassifier private constructor(
-    val inputSize: Int,
-    val enterAnimeThreshold: Float,
-    val exitAnimeThreshold: Float,
-    private val ops: List<Op>,
-    private val headLayers: List<LinearLayer>,
+    private val weights: ModelWeights,
 ) {
+    val inputSize: Int get() = weights.inputSize
+    val enterAnimeThreshold: Float get() = weights.enterAnimeThreshold
+    val exitAnimeThreshold: Float get() = weights.exitAnimeThreshold
+
     data class Prediction(
         val probLive: Float,
         val probAnime: Float,
@@ -66,15 +71,48 @@ internal class AutoSrSceneClassifier private constructor(
         val bias: FloatArray,
     )
 
-    private val inputBuf = FloatArray(3 * inputSize * inputSize)
-    private var bufA = FloatArray(64 * 64 * 32)
-    private var bufB = FloatArray(64 * 64 * 32)
-    private var resBuf = FloatArray(64 * 64 * 32)
-    private val pooledBuf = FloatArray(headLayers.first().inF)
-    private val headBufs = Array(headLayers.size) { FloatArray(headLayers[it].outF) }
+    private class ModelWeights(
+        val inputSize: Int,
+        val enterAnimeThreshold: Float,
+        val exitAnimeThreshold: Float,
+        val ops: List<Op>,
+        val headLayers: List<LinearLayer>,
+        val maxActElements: Int,
+        val maxResElements: Int,
+        val maxSeChannels: Int,
+        val maxSeMid: Int,
+    )
 
-    private fun ensureCap(buf: FloatArray, needed: Int): FloatArray =
-        if (buf.size >= needed) buf else FloatArray(needed)
+    // Strictly instance-private workspaces (never shared across threads/controllers).
+    private val inputBuf = FloatArray(3 * weights.inputSize * weights.inputSize)
+    private val bufA = FloatArray(weights.maxActElements)
+    private val bufB = FloatArray(weights.maxActElements)
+    private val resBuf = FloatArray(weights.maxResElements)
+    private val pooledBuf = FloatArray(weights.headLayers.first().inF)
+    private val headBufs = Array(weights.headLayers.size) { FloatArray(weights.headLayers[it].outF) }
+    private val seGapBuf = FloatArray(weights.maxSeChannels)
+    private val seMidBuf = FloatArray(weights.maxSeMid)
+    private var rowMeanBuf = FloatArray(0)
+    private var rowStdBuf = FloatArray(0)
+    private var colSumBuf = FloatArray(0)
+    private var colSqBuf = FloatArray(0)
+    private val activeBoxOut = IntArray(4)
+
+    internal val sharedWeightsToken: Any get() = weights
+
+    private fun ensureActiveBoxScratch(sh: Int, sw: Int) {
+        if (rowMeanBuf.size < sh) {
+            rowMeanBuf = FloatArray(sh)
+            rowStdBuf = FloatArray(sh)
+        }
+        if (colSumBuf.size < sw) {
+            colSumBuf = FloatArray(sw)
+            colSqBuf = FloatArray(sw)
+        } else {
+            colSumBuf.fill(0f, 0, sw)
+            colSqBuf.fill(0f, 0, sw)
+        }
+    }
 
     private fun poolGapOnlyInto(buf: FloatArray, channels: Int, spatial: Int, dst: FloatArray, offset: Int): Int {
         val invSpatial = 1f / spatial.toFloat()
@@ -111,18 +149,33 @@ internal class AutoSrSceneClassifier private constructor(
      *                     to avoid extra buffer copies.
      */
     fun classifyRgba(rgba: ByteArray, width: Int, height: Int, flipVertical: Boolean = false): Prediction {
-        if (width < 32 || height < 32 || rgba.size < width * height * 4) {
+        if (width < 32 || height < 32 || width.toLong() * height.toLong() * 4L > rgba.size.toLong()) {
             return Prediction(1f, 0f, 0f, isTransition = true)
         }
         if (isTransitionFrameRgba(rgba, width, height)) {
             return Prediction(0f, 0f, 0f, isTransition = true)
         }
-        val box = detectActiveBoxRgba(rgba, width, height, flipVertical)
+        val box = if (width < 64 || height < 64) {
+            activeBoxOut[0] = 0
+            activeBoxOut[1] = 0
+            activeBoxOut[2] = width
+            activeBoxOut[3] = height
+            activeBoxOut
+        } else {
+            val sh = (height + 7) / 8
+            val sw = (width + 7) / 8
+            ensureActiveBoxScratch(sh, sw)
+            detectActiveBoxRgbaInto(
+                rgba, width, height, flipVertical,
+                rowMeanBuf, rowStdBuf, colSumBuf, colSqBuf, activeBoxOut
+            )
+            activeBoxOut
+        }
         val x0 = box[0]
         val y0 = box[1]
         val cw = box[2] - x0
         val ch = box[3] - y0
-        preprocessRgbaToNormalizedChw(rgba, width, height, x0, y0, cw, ch, inputSize, flipVertical, inputBuf)
+        preprocessRgbaToNormalizedChw(rgba, width, height, x0, y0, cw, ch, weights.inputSize, flipVertical, inputBuf)
         return inferNormalizedChw(inputBuf)
     }
 
@@ -131,7 +184,7 @@ internal class AutoSrSceneClassifier private constructor(
      * Used directly by golden numerical parity unit tests.
      */
     fun classifyResizedRgb(rgb: ByteArray): Prediction {
-        val plane = inputSize * inputSize
+        val plane = weights.inputSize * weights.inputSize
         require(rgb.size == plane * 3) { "Expected ${plane * 3} RGB bytes, got ${rgb.size}" }
         for (i in 0 until plane) {
             val p = i * 3
@@ -149,6 +202,11 @@ internal class AutoSrSceneClassifier private constructor(
      * Run forward pass on ImageNet-normalized CHW float32 input.
      */
     fun inferNormalizedChw(inputChw: FloatArray): Prediction {
+        val inputSize = weights.inputSize
+        val expectedInputLen = 3 * inputSize * inputSize
+        require(inputChw.size >= expectedInputLen) {
+            "Expected >= $expectedInputLen input floats, got ${inputChw.size}"
+        }
         var curH = inputSize
         var curW = inputSize
         var curC = 3
@@ -157,11 +215,10 @@ internal class AutoSrSceneClassifier private constructor(
         var resLen = 0
         var poolOff = 0
 
-        for (op in ops) {
+        for (op in weights.ops) {
             when (op) {
                 is Op.ResStart -> {
                     resLen = curC * curH * curW
-                    resBuf = ensureCap(resBuf, resLen)
                     System.arraycopy(curBuf, 0, resBuf, 0, resLen)
                 }
                 is Op.ResAdd -> {
@@ -178,14 +235,7 @@ internal class AutoSrSceneClassifier private constructor(
                 is Op.Conv -> {
                     val outH = (curH + op.stride - 1) / op.stride
                     val outW = (curW + op.stride - 1) / op.stride
-                    val needed = op.outC * outH * outW
-                    val outBuf = if (useA) {
-                        bufA = ensureCap(bufA, needed)
-                        bufA
-                    } else {
-                        bufB = ensureCap(bufB, needed)
-                        bufB
-                    }
+                    val outBuf = if (useA) bufA else bufB
                     if (op.k == 1 && op.groups == 1 && op.stride == 1) {
                         val plane = curH * curW
                         if (!AutoSrClsNative.conv1x1(curBuf, op.inC, op.outC, plane, op.weight, op.bias, op.act, outBuf)) {
@@ -209,15 +259,16 @@ internal class AutoSrSceneClassifier private constructor(
             }
         }
 
-        // Append final feature map pooling (auto-detects GAP-only vs GAP+GMP from head input size)
+        // Exact pooling contract already verified in load() (no stale pooledBuf reuse possible).
         val remaining = pooledBuf.size - poolOff
-        if (remaining == curC) {
-            poolGapOnlyInto(curBuf, curC, curH * curW, pooledBuf, poolOff)
-        } else if (remaining >= curC * 2) {
-            poolGapGmpInto(curBuf, curC, curH * curW, pooledBuf, poolOff)
+        when (remaining) {
+            curC -> poolGapOnlyInto(curBuf, curC, curH * curW, pooledBuf, poolOff)
+            curC * 2 -> poolGapGmpInto(curBuf, curC, curH * curW, pooledBuf, poolOff)
+            else -> error("BIL2 head pool dimension mismatch: remaining=$remaining curC=$curC")
         }
 
         var vec = pooledBuf
+        val headLayers = weights.headLayers
         for (i in headLayers.indices) {
             val lyr = headLayers[i]
             val out = headBufs[i]
@@ -229,7 +280,7 @@ internal class AutoSrSceneClassifier private constructor(
                 var sum = b[o]
                 val rowOff = o * inF
                 for (j in 0 until inF) sum += w[rowOff + j] * vec[j]
-                out[o] = if (applyRelu && sum < 0f) 0f else sum
+                out[o] = if (applyRelu && !(sum > 0f)) 0f else sum
             }
             vec = out
         }
@@ -262,14 +313,14 @@ internal class AutoSrSceneClassifier private constructor(
 
     private fun applySEInPlace(buf: FloatArray, channels: Int, spatial: Int, se: Op.SE) {
         val invSp = 1f / spatial.toFloat()
-        val gap = FloatArray(channels)
+        val gap = seGapBuf
         for (c in 0 until channels) {
             val base = c * spatial
             var s = 0f
             for (i in 0 until spatial) s += buf[base + i]
             gap[c] = s * invSp
         }
-        val mid = FloatArray(se.midC)
+        val mid = seMidBuf
         for (m in 0 until se.midC) {
             var acc = se.b1[m]
             val off = m * channels
@@ -398,7 +449,8 @@ internal class AutoSrSceneClassifier private constructor(
             1 -> {
                 var p = start
                 while (p < end) {
-                    if (dst[p] < 0f) dst[p] = 0f
+                    val v = dst[p]
+                    dst[p] = if (v > 0f) v else 0f
                     p++
                 }
             }
@@ -432,7 +484,7 @@ internal class AutoSrSceneClassifier private constructor(
         val inPlane = inH * inW
         val outPlane = outH * outW
 
-        if (k == 3 && outH >= 3 && outW >= 3) {
+        if (k == 3 && outH >= 3 && outW >= 3 && inH >= outH && inW >= outW) {
             val yEnd = if ((outH - 1) * stride + 1 < inH) outH else outH - 1
             val xEnd = if ((outW - 1) * stride + 1 < inW) outW else outW - 1
             for (c in 0 until channels) {
@@ -444,7 +496,6 @@ internal class AutoSrSceneClassifier private constructor(
                 val k6 = w[wb + 6]; val k7 = w[wb + 7]; val k8 = w[wb + 8]
                 val biasVal = b[c]
 
-                // Fast branchless interior
                 var oy = 1
                 while (oy < yEnd) {
                     val iy = oy * stride
@@ -465,7 +516,6 @@ internal class AutoSrSceneClassifier private constructor(
                     }
                     oy++
                 }
-                // Borders (top row, bottom rows, left/right columns)
                 for (by in 0 until outH) {
                     val isInnerY = by in 1 until yEnd
                     val iyBase = by * stride - 1
@@ -492,7 +542,7 @@ internal class AutoSrSceneClassifier private constructor(
             return
         }
 
-        if (k == 5 && outH >= 5 && outW >= 5) {
+        if (k == 5 && outH >= 5 && outW >= 5 && inH >= outH && inW >= outW) {
             val yStart = if (stride == 1) 2 else 1
             val xStart = if (stride == 1) 2 else 1
             val yEnd = if ((outH - 1) * stride + 2 < inH) outH else outH - (if (stride == 1) 2 else 1)
@@ -503,7 +553,6 @@ internal class AutoSrSceneClassifier private constructor(
                 val wb = c * 25
                 val biasVal = b[c]
 
-                // Fast branchless interior for 5x5 DWConv
                 var oy = yStart
                 while (oy < yEnd) {
                     val iy = oy * stride
@@ -516,7 +565,7 @@ internal class AutoSrSceneClassifier private constructor(
                     var ox = xStart
                     var ix = xStart * stride
                     while (ox < xEnd) {
-                        var acc = biasVal +
+                        val acc = biasVal +
                             src[r0 + ix - 2] * w[wb] + src[r0 + ix - 1] * w[wb + 1] + src[r0 + ix] * w[wb + 2] + src[r0 + ix + 1] * w[wb + 3] + src[r0 + ix + 2] * w[wb + 4] +
                             src[r1 + ix - 2] * w[wb + 5] + src[r1 + ix - 1] * w[wb + 6] + src[r1 + ix] * w[wb + 7] + src[r1 + ix + 1] * w[wb + 8] + src[r1 + ix + 2] * w[wb + 9] +
                             src[r2 + ix - 2] * w[wb + 10] + src[r2 + ix - 1] * w[wb + 11] + src[r2 + ix] * w[wb + 12] + src[r2 + ix + 1] * w[wb + 13] + src[r2 + ix + 2] * w[wb + 14] +
@@ -528,7 +577,6 @@ internal class AutoSrSceneClassifier private constructor(
                     }
                     oy++
                 }
-                // Borders
                 for (by in 0 until outH) {
                     val isInnerY = by in yStart until yEnd
                     val iyBase = by * stride - 2
@@ -631,12 +679,50 @@ internal class AutoSrSceneClassifier private constructor(
 
     companion object {
         const val BUNDLED_WEIGHTS_RESOURCE = "bil_sr/auto_cls_weights.bin"
+        internal const val EXPECTED_BUNDLED_SHA256 =
+            "d5c1c62993f49834858c5bde0d2c7df5f7e41a6eb964095d70d77c8331917df8"
+        private const val MAX_WEIGHT_FILE_BYTES = 4 * 1024 * 1024
+        private const val MAX_INPUT_SIZE = 512
+        private const val MAX_OPS = 256
+        private const val MAX_HEAD_LAYERS = 8
+        private const val MAX_CHANNELS = 2048
+        private const val MAX_KERNEL = 15
+        private const val MAX_STRIDE = 16
+        private const val MAX_LAYER_WEIGHTS = 4 * 1024 * 1024
+        private const val MAX_TENSOR_ELEMENTS = 16 * 1024 * 1024
+        private const val MAX_HEAD_FEATURES = 16384
+        private const val NUM_CLASSES = 3
+
+        private val bundledCacheLock = Any()
+        private var bundledWeightsCache: SoftReference<ModelWeights>? = null
+
+        internal fun clearBundledCacheForTest() {
+            synchronized(bundledCacheLock) {
+                bundledWeightsCache = null
+            }
+        }
 
         fun loadBundled(classLoader: ClassLoader? = AutoSrSceneClassifier::class.java.classLoader): AutoSrSceneClassifier? {
-            val stream = classLoader?.getResourceAsStream(BUNDLED_WEIGHTS_RESOURCE) ?: return null
-            val bytes = stream.use { it.readBytes() }
-            return load(bytes)
+            val useDefaultCache = classLoader === AutoSrSceneClassifier::class.java.classLoader
+            if (useDefaultCache) {
+                synchronized(bundledCacheLock) {
+                    bundledWeightsCache?.get()?.let { return AutoSrSceneClassifier(it) }
+                }
+            }
+            val bytes = ModuleResourceLoader.readBytes(
+                entryPath = BUNDLED_WEIGHTS_RESOURCE,
+                maxBytes = MAX_WEIGHT_FILE_BYTES,
+                fallbackClassLoader = classLoader
+            ) ?: return null
+            val weights = parseWeights(bytes, expectedSha256Hex = EXPECTED_BUNDLED_SHA256)
+            if (useDefaultCache) {
+                synchronized(bundledCacheLock) {
+                    bundledWeightsCache = SoftReference(weights)
+                }
+            }
+            return AutoSrSceneClassifier(weights)
         }
+
         private const val INV_255 = 1f / 255f
         private const val INV_6 = 1f / 6f
         private const val MEAN_R = 0.485f
@@ -646,8 +732,48 @@ internal class AutoSrSceneClassifier private constructor(
         private const val INV_STD_G = 1f / 0.224f
         private const val INV_STD_B = 1f / 0.225f
 
-        fun load(bytes: ByteArray): AutoSrSceneClassifier {
+        fun load(bytes: ByteArray, expectedSha256Hex: String? = null): AutoSrSceneClassifier =
+            AutoSrSceneClassifier(parseWeights(bytes, expectedSha256Hex))
+
+        internal fun sha256Hex(bytes: ByteArray): String {
+            val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+            val chars = CharArray(digest.size * 2)
+            val hex = "0123456789abcdef"
+            for (i in digest.indices) {
+                val v = digest[i].toInt() and 0xFF
+                chars[i * 2] = hex[v ushr 4]
+                chars[i * 2 + 1] = hex[v and 0x0F]
+            }
+            return String(chars)
+        }
+
+        private fun checkedMul(a: Int, b: Int, limit: Int, label: String): Int {
+            require(a > 0 && b > 0 && a <= limit / b) { "BIL2 $label overflow/out-of-bounds: $a * $b" }
+            return a * b
+        }
+
+        private fun checkedAdd(a: Int, b: Int, limit: Int, label: String): Int {
+            require(a >= 0 && b >= 0 && a <= limit - b) { "BIL2 $label overflow/out-of-bounds: $a + $b" }
+            return a + b
+        }
+
+        private fun requireRemaining(bb: ByteBuffer, needed: Long, label: String) {
+            require(needed >= 0L && bb.remaining().toLong() >= needed) {
+                "BIL2 truncated at $label: need=$needed remaining=${bb.remaining()}"
+            }
+        }
+
+        private fun parseWeights(bytes: ByteArray, expectedSha256Hex: String?): ModelWeights {
+            require(bytes.size in 20..MAX_WEIGHT_FILE_BYTES) { "Invalid BIL2 byte length: ${bytes.size}" }
+            if (expectedSha256Hex != null) {
+                val actual = sha256Hex(bytes)
+                require(actual.equals(expectedSha256Hex, ignoreCase = true)) {
+                    "BIL2 SHA-256 mismatch"
+                }
+            }
+
             val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            requireRemaining(bb, 20L, "header")
             val magic = ByteArray(4).also { bb.get(it) }
             require(magic.contentEquals(byteArrayOf('B'.code.toByte(), 'I'.code.toByte(), 'L'.code.toByte(), '2'.code.toByte()))) {
                 "Invalid BIL2 weight magic"
@@ -660,11 +786,32 @@ internal class AutoSrSceneClassifier private constructor(
             val enterThr = bb.float
             val exitThr = bb.float
 
-            fun readScaledWeights(rows: Int, cols: Int): Pair<FloatArray, FloatArray> {
-                val qbits = if (ver >= 2) (bb.get().toInt() and 0xFF) else 8
-                val scales = FloatArray(rows) { bb.float }
-                val bias = FloatArray(rows) { bb.float }
-                val total = rows * cols
+            require(inputSize in 32..MAX_INPUT_SIZE) { "Invalid BIL2 inputSize: $inputSize" }
+            require(nOps in 1..MAX_OPS) { "Invalid BIL2 nOps: $nOps" }
+            require(nHead in 1..MAX_HEAD_LAYERS) { "Invalid BIL2 nHead: $nHead" }
+            require(enterThr.isFinite() && exitThr.isFinite() && exitThr > 0f && exitThr < enterThr && enterThr < 1f) {
+                "Invalid BIL2 hysteresis thresholds: enter=$enterThr exit=$exitThr"
+            }
+
+            fun readScaledWeights(rows: Int, cols: Int, label: String): Pair<FloatArray, FloatArray> {
+                require(rows > 0 && cols > 0) { "Invalid BIL2 weight dims at $label: ${rows}x$cols" }
+                val total = checkedMul(rows, cols, MAX_LAYER_WEIGHTS, label)
+                val qbits = if (ver >= 2) {
+                    requireRemaining(bb, 1L, "$label.qbits")
+                    bb.get().toInt() and 0xFF
+                } else {
+                    8
+                }
+                require(qbits == 8 || qbits == 4) { "Unsupported BIL2 qbits at $label: $qbits" }
+                val payloadBytes = if (qbits == 8) total.toLong() else (total.toLong() + 1L) / 2L
+                requireRemaining(bb, rows.toLong() * 8L + payloadBytes, "$label.data")
+
+                val scales = FloatArray(rows) {
+                    bb.float.also { require(it.isFinite()) { "Non-finite BIL2 scale at $label" } }
+                }
+                val bias = FloatArray(rows) {
+                    bb.float.also { require(it.isFinite()) { "Non-finite BIL2 bias at $label" } }
+                }
                 val w = FloatArray(total)
                 if (qbits == 8) {
                     for (r in 0 until rows) {
@@ -672,8 +819,8 @@ internal class AutoSrSceneClassifier private constructor(
                         val base = r * cols
                         for (c in 0 until cols) w[base + c] = bb.get().toFloat() * s
                     }
-                } else if (qbits == 4) {
-                    val packedLen = (total + 1) / 2
+                } else {
+                    val packedLen = payloadBytes.toInt()
                     val packed = ByteArray(packedLen).also { bb.get(it) }
                     var idx = 0
                     for (r in 0 until rows) {
@@ -686,46 +833,132 @@ internal class AutoSrSceneClassifier private constructor(
                             idx++
                         }
                     }
-                } else {
-                    error("Unsupported BIL2 qbits: $qbits")
                 }
                 return w to bias
             }
 
+            var curC = 3
+            var curH = inputSize
+            var curW = inputSize
+            var resC = 0
+            var resH = 0
+            var resW = 0
+            var hasRes = false
+            var poolDim = 0
+            var maxActElements = checkedMul(3, checkedMul(inputSize, inputSize, MAX_TENSOR_ELEMENTS, "input"), MAX_TENSOR_ELEMENTS, "input")
+            var maxResElements = 0
+            var maxSeChannels = 0
+            var maxSeMid = 0
+
             val ops = ArrayList<Op>(nOps)
-            repeat(nOps) {
+            for (opIdx in 0 until nOps) {
+                requireRemaining(bb, 1L, "op[$opIdx].type")
                 when (val opType = bb.get().toInt() and 0xFF) {
                     1 -> {
+                        requireRemaining(bb, 9L, "op[$opIdx].conv")
                         val inC = bb.short.toInt() and 0xFFFF
                         val outC = bb.short.toInt() and 0xFFFF
                         val k = bb.get().toInt() and 0xFF
                         val stride = bb.get().toInt() and 0xFF
                         val groups = bb.short.toInt() and 0xFFFF
                         val act = bb.get().toInt() and 0xFF
-                        val (w, b) = readScaledWeights(outC, (inC / groups) * k * k)
+
+                        require(inC == curC && inC in 1..MAX_CHANNELS) { "BIL2 conv[$opIdx] inC mismatch: $inC vs $curC" }
+                        require(outC in 1..MAX_CHANNELS) { "BIL2 conv[$opIdx] invalid outC: $outC" }
+                        require(k in 1..MAX_KERNEL && (k and 1) == 1) { "BIL2 conv[$opIdx] invalid kernel: $k" }
+                        require(stride in 1..MAX_STRIDE) { "BIL2 conv[$opIdx] invalid stride: $stride" }
+                        require(groups > 0 && inC % groups == 0 && (groups == 1 || groups == inC)) {
+                            "BIL2 conv[$opIdx] unsupported groups=$groups for inC=$inC"
+                        }
+                        require(act in 0..3) { "BIL2 conv[$opIdx] invalid act: $act" }
+
+                        val cols = checkedMul(inC / groups, checkedMul(k, k, MAX_LAYER_WEIGHTS, "k*k"), MAX_LAYER_WEIGHTS, "conv[$opIdx].cols")
+                        val (w, b) = readScaledWeights(outC, cols, "conv[$opIdx]")
                         ops.add(Op.Conv(inC, outC, k, stride, groups, act, w, b))
+
+                        curH = (curH + stride - 1) / stride
+                        curW = (curW + stride - 1) / stride
+                        curC = outC
+                        val elems = checkedMul(curC, checkedMul(curH, curW, MAX_TENSOR_ELEMENTS, "plane"), MAX_TENSOR_ELEMENTS, "act[$opIdx]")
+                        if (elems > maxActElements) maxActElements = elems
                     }
-                    2 -> ops.add(Op.ResStart)
-                    3 -> ops.add(Op.ResAdd)
+                    2 -> {
+                        require(!hasRes) { "BIL2 nested ResStart at op[$opIdx]" }
+                        hasRes = true
+                        resC = curC
+                        resH = curH
+                        resW = curW
+                        val elems = checkedMul(resC, checkedMul(resH, resW, MAX_TENSOR_ELEMENTS, "resPlane"), MAX_TENSOR_ELEMENTS, "res[$opIdx]")
+                        if (elems > maxResElements) maxResElements = elems
+                        ops.add(Op.ResStart)
+                    }
+                    3 -> {
+                        require(hasRes && curC == resC && curH == resH && curW == resW) {
+                            "BIL2 unmatched ResAdd at op[$opIdx]"
+                        }
+                        hasRes = false
+                        ops.add(Op.ResAdd)
+                    }
                     4 -> {
+                        requireRemaining(bb, 4L, "op[$opIdx].se")
                         val inC = bb.short.toInt() and 0xFFFF
                         val midC = bb.short.toInt() and 0xFFFF
-                        val (w1, b1) = readScaledWeights(midC, inC)
-                        val (w2, b2) = readScaledWeights(inC, midC)
+                        require(inC == curC && inC in 1..MAX_CHANNELS) { "BIL2 se[$opIdx] inC mismatch: $inC vs $curC" }
+                        require(midC in 1..MAX_CHANNELS) { "BIL2 se[$opIdx] invalid midC: $midC" }
+                        val (w1, b1) = readScaledWeights(midC, inC, "se[$opIdx].fc1")
+                        val (w2, b2) = readScaledWeights(inC, midC, "se[$opIdx].fc2")
+                        if (inC > maxSeChannels) maxSeChannels = inC
+                        if (midC > maxSeMid) maxSeMid = midC
                         ops.add(Op.SE(inC, midC, w1, b1, w2, b2))
                     }
-                    5 -> ops.add(Op.TapPool)
+                    5 -> {
+                        poolDim = checkedAdd(poolDim, checkedMul(curC, 2, MAX_HEAD_FEATURES, "tap"), MAX_HEAD_FEATURES, "poolDim")
+                        ops.add(Op.TapPool)
+                    }
                     else -> error("Unknown BIL2 op code: $opType")
                 }
             }
+            require(!hasRes) { "BIL2 dangling ResStart without ResAdd" }
 
-            val headLayers = List(nHead) {
+            var expectedInF = -1
+            val headLayers = List(nHead) { headIdx ->
+                requireRemaining(bb, 4L, "head[$headIdx]")
                 val inF = bb.short.toInt() and 0xFFFF
                 val outF = bb.short.toInt() and 0xFFFF
-                val (w, b) = readScaledWeights(outF, inF)
+                require(inF in 1..MAX_HEAD_FEATURES && outF in 1..MAX_HEAD_FEATURES) {
+                    "BIL2 head[$headIdx] invalid dims: ${inF}x$outF"
+                }
+                if (headIdx == 0) {
+                    val gapOnly = checkedAdd(poolDim, curC, MAX_HEAD_FEATURES, "head.gap")
+                    val gapGmp = checkedAdd(poolDim, checkedMul(curC, 2, MAX_HEAD_FEATURES, "head.gmp"), MAX_HEAD_FEATURES, "head.gapGmp")
+                    require(inF == gapOnly || inF == gapGmp) {
+                        "BIL2 head[0] inF=$inF does not match poolDim=$poolDim curC=$curC"
+                    }
+                } else {
+                    require(inF == expectedInF) {
+                        "BIL2 head[$headIdx] inF=$inF does not match previous outF=$expectedInF"
+                    }
+                }
+                val (w, b) = readScaledWeights(outF, inF, "head[$headIdx]")
+                expectedInF = outF
                 LinearLayer(inF, outF, w, b)
             }
-            return AutoSrSceneClassifier(inputSize, enterThr, exitThr, ops, headLayers)
+            require(headLayers.last().outF == NUM_CLASSES) {
+                "BIL2 final head outF must be $NUM_CLASSES, got ${headLayers.last().outF}"
+            }
+            require(!bb.hasRemaining()) { "BIL2 has ${bb.remaining()} trailing bytes" }
+
+            return ModelWeights(
+                inputSize = inputSize,
+                enterAnimeThreshold = enterThr,
+                exitAnimeThreshold = exitThr,
+                ops = ops,
+                headLayers = headLayers,
+                maxActElements = maxActElements,
+                maxResElements = maxResElements,
+                maxSeChannels = maxSeChannels,
+                maxSeMid = maxSeMid,
+            )
         }
 
         fun isTransitionFrameRgba(rgba: ByteArray, width: Int, height: Int): Boolean {
@@ -761,10 +994,27 @@ internal class AutoSrSceneClassifier private constructor(
             if (width < 64 || height < 64) return intArrayOf(0, 0, width, height)
             val sh = (height + 7) / 8
             val sw = (width + 7) / 8
-            val rowMean = FloatArray(sh)
-            val rowStd = FloatArray(sh)
-            val colSum = FloatArray(sw)
-            val colSq = FloatArray(sw)
+            val out = IntArray(4)
+            detectActiveBoxRgbaInto(
+                rgba, width, height, flipVertical,
+                FloatArray(sh), FloatArray(sh), FloatArray(sw), FloatArray(sw), out
+            )
+            return out
+        }
+
+        private fun detectActiveBoxRgbaInto(
+            rgba: ByteArray,
+            width: Int,
+            height: Int,
+            flipVertical: Boolean,
+            rowMean: FloatArray,
+            rowStd: FloatArray,
+            colSum: FloatArray,
+            colSq: FloatArray,
+            out: IntArray,
+        ) {
+            val sh = (height + 7) / 8
+            val sw = (width + 7) / 8
 
             for (sy in 0 until sh) {
                 val logicalY = sy * 8
@@ -810,13 +1060,19 @@ internal class AutoSrSceneClassifier private constructor(
                     validC++
                 }
             }
-            if (validR < sh * 0.35f || validC < sw * 0.35f) return intArrayOf(0, 0, width, height)
+            if (validR < sh * 0.35f || validC < sw * 0.35f) {
+                out[0] = 0; out[1] = 0; out[2] = width; out[3] = height
+                return
+            }
             val y0 = rFirst * 8
             val y1 = min(height, (rLast + 1) * 8)
             val x0 = cFirst * 8
             val x1 = min(width, (cLast + 1) * 8)
-            if (y1 - y0 < 64 || x1 - x0 < 64) return intArrayOf(0, 0, width, height)
-            return intArrayOf(x0, y0, x1, y1)
+            if (y1 - y0 < 64 || x1 - x0 < 64) {
+                out[0] = 0; out[1] = 0; out[2] = width; out[3] = height
+                return
+            }
+            out[0] = x0; out[1] = y0; out[2] = x1; out[3] = y1
         }
 
         private fun preprocessRgbaToNormalizedChw(
@@ -877,16 +1133,22 @@ internal class AutoSrSceneClassifier private constructor(
 /**
  * Asymmetric temporal hysteresis state machine:
  * - Starts safely in LIVE mode.
+ * - Transition frames (black/white/fade) and UI/text-dominant frames (`probUi >= uiFreezeThreshold`)
+ *   freeze the current mode so anime title cards / PPT overlays never flicker back to LIVE.
  * - LIVE -> ANIME requires `enterHits` consecutive high-confidence anime frames (>= enterThreshold).
- * - ANIME -> LIVE reacts fast: single strong non-anime frame (< fastExitThreshold) or `exitHits` frames (< exitThreshold).
- * - Transition frames (black/white/fade) freeze the current mode.
+ * - ANIME -> LIVE reacts fast only on genuine live-action frames: single strong live frame
+ *   (`probAnime < fastExitThreshold && probLive >= fastExitLiveThreshold`) or `exitHits` frames (< exitThreshold).
+ * - Enforces `minDwellNs` between switches when monotonic `nowNs >= 0L` is provided.
  */
 internal class AutoSrModeHysteresis(
     private val enterThreshold: Float,
     private val exitThreshold: Float,
     private val fastExitThreshold: Float = 0.25f,
+    private val fastExitLiveThreshold: Float = 0.60f,
+    private val uiFreezeThreshold: Float = 0.60f,
     private val enterHits: Int = 2,
     private val exitHits: Int = 2,
+    private val minDwellNs: Long = DEFAULT_MIN_DWELL_NS,
 ) {
     enum class Mode { LIVE, ANIME }
 
@@ -895,15 +1157,22 @@ internal class AutoSrModeHysteresis(
 
     private var consecEnter = 0
     private var consecExit = 0
+    private var lastSwitchNs = Long.MIN_VALUE
 
     fun reset() {
         currentMode = Mode.LIVE
         consecEnter = 0
         consecExit = 0
+        lastSwitchNs = Long.MIN_VALUE
     }
 
-    fun update(pred: AutoSrSceneClassifier.Prediction): Mode {
-        if (pred.isTransition) return currentMode
+    fun update(pred: AutoSrSceneClassifier.Prediction, nowNs: Long = -1L): Mode {
+        if (pred.isTransition || pred.probUi >= uiFreezeThreshold) return currentMode
+        if (nowNs >= 0L && lastSwitchNs >= 0L && nowNs >= lastSwitchNs && (nowNs - lastSwitchNs) < minDwellNs) {
+            consecEnter = 0
+            consecExit = 0
+            return currentMode
+        }
         val p = pred.probAnime
         if (currentMode == Mode.LIVE) {
             if (p >= enterThreshold) {
@@ -912,26 +1181,33 @@ internal class AutoSrModeHysteresis(
                     currentMode = Mode.ANIME
                     consecEnter = 0
                     consecExit = 0
+                    if (nowNs >= 0L) lastSwitchNs = nowNs
                 }
             } else {
                 consecEnter = 0
             }
         } else {
-            if (p < fastExitThreshold) {
+            if (p < fastExitThreshold && pred.probLive >= fastExitLiveThreshold) {
                 currentMode = Mode.LIVE
                 consecEnter = 0
                 consecExit = 0
+                if (nowNs >= 0L) lastSwitchNs = nowNs
             } else if (p < exitThreshold) {
                 consecExit++
                 if (consecExit >= exitHits) {
                     currentMode = Mode.LIVE
                     consecEnter = 0
                     consecExit = 0
+                    if (nowNs >= 0L) lastSwitchNs = nowNs
                 }
             } else {
                 consecExit = 0
             }
         }
         return currentMode
+    }
+
+    companion object {
+        const val DEFAULT_MIN_DWELL_NS = 2_000_000_000L
     }
 }

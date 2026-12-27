@@ -34,7 +34,7 @@ internal enum class VisualSrMode(val wireValue: String) {
 /**
  * User-facing quality preference (`画质偏好`) controlling anime <=900p CNN tier.
  * - [BALANCED]: Default. `CuNNy-fast-DS` (3-MRT, ultra-low GPU load & power).
- * - [QUALITY]: `ArtCNN-C4F16-DS` (4-MRT, sharpest anime line reconstruction on capable GPUs).
+ * - [QUALITY]: `ArtCNN-C4F16-DS` (split 2-MRT, sharpest anime line reconstruction on capable GPUs).
  */
 internal enum class VisualSrQualityTier(val wireValue: String) {
     BALANCED("balanced"),

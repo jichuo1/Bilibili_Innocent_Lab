@@ -225,6 +225,14 @@ internal object FeaturePreferences {
     /** 默认关闭：浮动底栏下数量角标改用强调色；修改后重启宿主生效。 */
     const val HOST_BOTTOM_BAR_BADGE_ACCENT = "host_bottom_bar_badge_accent"
     const val HOST_UI_POWER_SAVING = "host_ui_power_saving"
+    /** 默认关闭：宿主离屏动画与跑马灯渲染节流；重启宿主生效，与宿主界面省电模式解耦。 */
+    const val HOST_PERF_IDLE_RENDER = "host_perf_idle_render"
+    /** 默认关闭：Chronos 弹幕引擎暂停/关弹幕空闲节流与文本排版缓存；重启宿主生效。 */
+    const val HOST_PERF_CHRONOS = "host_perf_chronos"
+    /** 默认关闭：宿主 :web 预热子进程、KDownloader 反射与桌面小组件广播延迟优化；重启宿主生效。 */
+    const val HOST_PERF_LAZY_PROCESS = "host_perf_lazy_process"
+    /** 默认关闭：宿主 AVIF 线程上限、Fresco 缓存节流、内联日志与安全子集技术埋点/日志裁剪；重启宿主生效。 */
+    const val HOST_PERF_RUNTIME_TRIM = "host_perf_runtime_trim"
     const val HOST_BOTTOM_BAR_TOUCH_GLOW = "host_bottom_bar_touch_glow"
     const val HOST_VIDEO_CARDS = "host_video_cards"
     // 仅供已发布的布尔设置迁移；新界面与运行时只使用 HOST_CARD_MATERIAL。

@@ -91,8 +91,10 @@ class FrameRifeBilpVerificationDeviceTest {
             signerRegistry = testRegistry
         )
         assertEquals(OFFICIAL_RIFE_PLUGIN_ID, bundle.manifest.id)
-        assertEquals("1.1.0", bundle.manifest.versionName)
-        assertEquals(6, bundle.manifest.versionCode)
+        assertEquals(EXPECTED_VERSION_NAME, bundle.manifest.versionName)
+        assertEquals(EXPECTED_VERSION_CODE, bundle.manifest.versionCode)
+        assertEquals(2, bundle.manifest.minApiLevel)
+        assertEquals(2, bundle.manifest.maxApiLevel)
 
         val provider = BilpRifePluginProvider(
             bundle = bundle,
@@ -153,7 +155,7 @@ class FrameRifeBilpVerificationDeviceTest {
                 FrameInterpolationBackend.Status.OK,
                 cpuEngine.process(left, right, cpuOut, width, height, 0.5f)
             )
-            ByteArray(cpuOut.capacity()).also { cpuOut.duplicate().get(it) }
+            val cpuBytes = snapshotBytes(cpuOut)
         }
 
         val vkOptOpened = FrameInterpolationBackend.openFromPlugin(
@@ -176,9 +178,10 @@ class FrameRifeBilpVerificationDeviceTest {
                 vkOptEngine.process(left, right, vkOptOut, width, height, 0.5f)
             )
             assertFalse("Vulkan device lost", vkOptEngine.deviceLost())
-            val vkOptBytes = ByteArray(vkOptOut.capacity()).also { vkOptOut.duplicate().get(it) }
+            val vkOptBytes = snapshotBytes(vkOptOut)
             val psnrDb = psnr(cpuBytes, vkOptBytes)
-            sendStatus("vk_opt_vs_cpu_psnr", "%.2fdB".format(psnrDb))
+            val diffStats = diffStats(cpuBytes, vkOptBytes)
+            sendStatus("vk_opt_vs_cpu_psnr", "%.2fdB mae=%.3f max=%d".format(psnrDb, diffStats.first, diffStats.second))
             assertTrue("unexpectedly low PSNR vs CPU FP32 ref: $psnrDb dB", psnrDb >= 24.0)
         }
     }
@@ -218,8 +221,9 @@ class FrameRifeBilpVerificationDeviceTest {
                 ms
             }.sorted()
 
-            assertFalse("output must not equal left input", optOut == left)
-            assertFalse("output must not equal right input", optOut == right)
+            val outBytes = snapshotBytes(optOut)
+            assertFalse("output must not equal left input", outBytes.contentEquals(snapshotBytes(left)))
+            assertFalse("output must not equal right input", outBytes.contentEquals(snapshotBytes(right)))
             assertFalse("Vulkan device lost", optEngine.deviceLost())
             val median = times[times.size / 2]
             val p90 = times[(times.size * 9 / 10).coerceAtMost(times.size - 1)]
@@ -358,7 +362,9 @@ class FrameRifeBilpVerificationDeviceTest {
                 val warp = try {
                     factory!!.openQcomWindow(width, height, asyncReadback = true, useAhb = false)
                 } catch (unsupported: Throwable) {
-                    if (unsupported.javaClass.simpleName == "Unsupported") {
+                    if (unsupported.javaClass.name.endsWith("\$Unsupported") ||
+                        unsupported.javaClass.simpleName == "Unsupported"
+                    ) {
                         sendStatus("qcom_pbo", "UNSUPPORTED_ON_THIS_GPU: ${unsupported.message}")
                         return
                     }
@@ -445,6 +451,23 @@ class FrameRifeBilpVerificationDeviceTest {
         return buffer
     }
 
+    private fun snapshotBytes(buffer: ByteBuffer): ByteArray {
+        val dup = buffer.duplicate()
+        dup.clear()
+        return ByteArray(dup.remaining()).also(dup::get)
+    }
+
+    private fun diffStats(reference: ByteArray, candidate: ByteArray): Pair<Double, Int> {
+        var sum = 0L
+        var maxDiff = 0
+        for (i in reference.indices) {
+            val d = kotlin.math.abs((reference[i].toInt() and 0xff) - (candidate[i].toInt() and 0xff))
+            sum += d
+            if (d > maxDiff) maxDiff = d
+        }
+        return (sum.toDouble() / reference.size) to maxDiff
+    }
+
     private fun psnr(reference: ByteArray, candidate: ByteArray): Double {
         var sum = 0.0
         for (i in reference.indices) {
@@ -473,6 +496,8 @@ class FrameRifeBilpVerificationDeviceTest {
 
     private companion object {
         const val TAG = "FrameRifeBilpVerify"
+        const val EXPECTED_VERSION_NAME = "1.1.0"
+        const val EXPECTED_VERSION_CODE = 6
         const val TIMEOUT_NS = 5_000_000_000L
     }
 }

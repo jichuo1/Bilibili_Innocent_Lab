@@ -51,4 +51,20 @@ internal class FrameModelFiles(private val parts: List<FrameModelSpec.Part> = Fr
         // All files must be readable together after writes, including a connection change during publication.
         return parts.all { part -> open(part.remoteName).buffered().use { FrameModelSpec.matches(part, it) } }
     }
+
+    /** Only removes allowlisted legacy model cache directories strictly beneath [downloadRoot]. */
+    fun cleanupLegacyCache(downloadRoot: File, legacyDirNames: Set<String> = FrameModelSpec.LEGACY_CACHE_DIR_NAMES): Int {
+        val rootCanonical = runCatching { downloadRoot.canonicalFile }.getOrNull() ?: return 0
+        if (!rootCanonical.isDirectory) return 0
+        var removed = 0
+        for (name in legacyDirNames) {
+            if (name.isBlank() || name == FrameModelSpec.NAME || name.contains('/') || name.contains('\\') || name.contains("..")) {
+                continue
+            }
+            val candidate = runCatching { File(rootCanonical, name).canonicalFile }.getOrNull() ?: continue
+            if (candidate.parentFile != rootCanonical || !candidate.exists()) continue
+            if (candidate.deleteRecursively()) removed++
+        }
+        return removed
+    }
 }

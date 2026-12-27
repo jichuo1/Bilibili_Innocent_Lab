@@ -4,11 +4,6 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual
 
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameMediaPolicy
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.OFFICIAL_RIFE_PLUGIN_ID
-import com.bilab.plugin.api.spi.VisualCapabilityKind
-import com.bilab.plugin.api.spi.VisualCostTier
-import com.bilab.plugin.api.spi.VisualEngineDescriptor
-import com.bilab.plugin.api.spi.VisualSceneTag
 import kotlin.math.abs
 
 /**
@@ -20,7 +15,7 @@ internal enum class VisualSrExecutionPlan {
     PASSTHROUGH,
     /** Anime <=900p Balanced: CuNNy-fast-DS (3-MRT 4-pass conv + 4-tap 2x subpixel bilinear D2S). */
     UPSCALE_ANIME_CUNNY,
-    /** Anime <=900p Quality: ArtCNN-C4F16-DS (4-MRT 7-pass conv with skip + 4-tap 2x subpixel bilinear D2S). */
+    /** Anime <=900p Quality: ArtCNN-C4F16-DS (split 2-MRT 14-pass conv with skip + 4-tap 2x subpixel bilinear D2S). */
     UPSCALE_ANIME_ARTCNN,
     /** Anime 1080p native 1x: Anime4K Restore CNN (S) + fused 5x5 Clamp_Highlights. */
     ENHANCE_ANIME_1X,
@@ -62,6 +57,17 @@ internal object VisualSrPolicy {
     }
 
     /**
+     * Identifies native high-resolution streams (>=1440p / 4K in either landscape or portrait
+     * orientation) that must stay zero-overhead native passthrough even when display bounds are unknown.
+     */
+    fun isNativeHighResSource(srcWidth: Int, srcHeight: Int): Boolean {
+        if (srcWidth <= 0 || srcHeight <= 0) return false
+        val longEdge = maxOf(srcWidth, srcHeight)
+        val shortEdge = minOf(srcWidth, srcHeight)
+        return longEdge > ENHANCE_1080P_MAX_LONG || shortEdge > ENHANCE_1080P_MAX_SHORT
+    }
+
+    /**
      * Identifies 1080p-class streams (standard 1920x1080, cinema 1920x800, 4:3 1440x1080, portrait 1080x1920)
      * while routing <=900p (including 1600x900, 1280x720, 960x540, 856x480) to the 2x CNN domain
      * and keeping >=1440p/4K as zero-overhead native passthrough.
@@ -89,6 +95,9 @@ internal object VisualSrPolicy {
         resolvedScene: VisualSrScene = defaultSceneFor(config.mode)
     ): VisualSrExecutionPlan {
         if (!config.enabled || !validExtents(srcWidth, srcHeight, outWidth, outHeight)) {
+            return VisualSrExecutionPlan.PASSTHROUGH
+        }
+        if (isNativeHighResSource(srcWidth, srcHeight)) {
             return VisualSrExecutionPlan.PASSTHROUGH
         }
         val scaleX = outWidth.toFloat() / srcWidth.toFloat()
@@ -119,6 +128,29 @@ internal object VisualSrPolicy {
         }
     }
 
+    /**
+     * Returns `true` when [config] produces a non-passthrough plan for at least one scene
+     * reachable under `config.mode` (checks both `LIVE` and `ANIME` when `mode == AUTO`).
+     */
+    fun canActivateForExtent(
+        srcWidth: Int,
+        srcHeight: Int,
+        outWidth: Int,
+        outHeight: Int,
+        config: VisualSrConfig
+    ): Boolean {
+        if (!config.enabled) return false
+        return when (config.mode) {
+            VisualSrMode.AUTO ->
+                resolvePlan(srcWidth, srcHeight, outWidth, outHeight, config, VisualSrScene.LIVE) != VisualSrExecutionPlan.PASSTHROUGH ||
+                    resolvePlan(srcWidth, srcHeight, outWidth, outHeight, config, VisualSrScene.ANIME) != VisualSrExecutionPlan.PASSTHROUGH
+            VisualSrMode.ANIME ->
+                resolvePlan(srcWidth, srcHeight, outWidth, outHeight, config, VisualSrScene.ANIME) != VisualSrExecutionPlan.PASSTHROUGH
+            VisualSrMode.LIVE ->
+                resolvePlan(srcWidth, srcHeight, outWidth, outHeight, config, VisualSrScene.LIVE) != VisualSrExecutionPlan.PASSTHROUGH
+        }
+    }
+
     fun defaultSceneFor(mode: VisualSrMode): VisualSrScene = when (mode) {
         VisualSrMode.ANIME -> VisualSrScene.ANIME
         // AUTO starts conservatively in LIVE until the classifier confirms ANIME.
@@ -137,7 +169,7 @@ internal object VisualSrPolicy {
         displayHeight: Int,
         config: VisualSrConfig
     ): Boolean {
-        if (!config.enabled) return false
+        if (!config.enabled || isNativeHighResSource(srcWidth, srcHeight)) return false
         val target = surfaceTextureTargetExtent(
             srcWidth = srcWidth,
             srcHeight = srcHeight,
@@ -145,12 +177,16 @@ internal object VisualSrPolicy {
             displayHeight = displayHeight,
             enhance1080p = config.enhance1080p
         ) ?: return false
-        return resolvePlan(srcWidth, srcHeight, target.first, target.second, config) != VisualSrExecutionPlan.PASSTHROUGH
+        return canActivateForExtent(srcWidth, srcHeight, target.first, target.second, config)
     }
 
     private fun validExtents(srcWidth: Int, srcHeight: Int, outWidth: Int, outHeight: Int): Boolean {
-        return srcWidth in MIN_DIMENSION..MAX_SOURCE_WIDTH &&
-            srcHeight in MIN_DIMENSION..MAX_SOURCE_HEIGHT &&
+        val srcLong = maxOf(srcWidth, srcHeight)
+        val srcShort = minOf(srcWidth, srcHeight)
+        return srcWidth >= MIN_DIMENSION &&
+            srcHeight >= MIN_DIMENSION &&
+            srcLong <= MAX_SOURCE_WIDTH &&
+            srcShort <= MAX_SOURCE_HEIGHT &&
             outWidth in MIN_DIMENSION..MAX_OUTPUT_DIMENSION &&
             outHeight in MIN_DIMENSION..MAX_OUTPUT_DIMENSION
     }
@@ -223,7 +259,9 @@ internal object VisualSrPolicy {
         displayHeight: Int,
         enhance1080p: Boolean = true
     ): Pair<Int, Int>? {
-        if (srcWidth !in MIN_DIMENSION..MAX_SOURCE_WIDTH || srcHeight !in MIN_DIMENSION..MAX_SOURCE_HEIGHT) return null
+        if (srcWidth < MIN_DIMENSION || srcHeight < MIN_DIMENSION || isNativeHighResSource(srcWidth, srcHeight)) {
+            return null
+        }
         if (displayWidth <= 0 || displayHeight <= 0) return null
         val is1080p = is1080pClassSource(srcWidth, srcHeight)
         if (is1080p && !enhance1080p) return null
@@ -243,97 +281,5 @@ internal object VisualSrPolicy {
             return srcWidth to srcHeight
         }
         return null
-    }
-}
-
-/**
- * Scheme C unified visual engine catalog combining built-in core GLSL engines with
- * dynamically discovered plugin descriptors, providing automatic core fallback.
- */
-internal object VisualEnhancementRegistry {
-    const val ENGINE_CORE_SR_CUNNY_DS = "core.sr.cunny_fast_ds"
-    const val ENGINE_CORE_SR_ARTCNN_DS = "core.sr.artcnn_c4f16_ds"
-    const val ENGINE_CORE_SR_MWSR = "core.sr.mwsr_soft"
-    const val ENGINE_PLUGIN_VFI_QCOM = "plugin.vfi.qcom"
-    const val ENGINE_PLUGIN_VFI_RIFE = "plugin.vfi.rife"
-
-    val builtInEngines: List<VisualEngineDescriptor> = listOf(
-        VisualEngineDescriptor(
-            engineId = ENGINE_CORE_SR_CUNNY_DS,
-            displayName = "CuNNy-fast-DS (Balanced Anime)",
-            capabilityKind = VisualCapabilityKind.SR,
-            sceneTags = setOf(VisualSceneTag.ANIME),
-            costTier = VisualCostTier.LIGHT
-        ),
-        VisualEngineDescriptor(
-            engineId = ENGINE_CORE_SR_ARTCNN_DS,
-            displayName = "ArtCNN-C4F16-DS (Quality Anime)",
-            capabilityKind = VisualCapabilityKind.SR,
-            sceneTags = setOf(VisualSceneTag.ANIME),
-            costTier = VisualCostTier.MEDIUM
-        ),
-        VisualEngineDescriptor(
-            engineId = ENGINE_CORE_SR_MWSR,
-            displayName = "MWSR Soft (Live & General)",
-            capabilityKind = VisualCapabilityKind.SR,
-            sceneTags = setOf(VisualSceneTag.LIVE, VisualSceneTag.GENERAL),
-            costTier = VisualCostTier.LIGHT
-        )
-    )
-
-    fun pluginVfiDescriptors(qcomAvailable: Boolean, rifeAvailable: Boolean): List<VisualEngineDescriptor> = buildList {
-        if (qcomAvailable) {
-            add(
-                VisualEngineDescriptor(
-                    engineId = ENGINE_PLUGIN_VFI_QCOM,
-                    displayName = "QCOM Hardware Motion",
-                    capabilityKind = VisualCapabilityKind.VFI,
-                    sceneTags = setOf(VisualSceneTag.GENERAL),
-                    costTier = VisualCostTier.LIGHT,
-                    pluginId = OFFICIAL_RIFE_PLUGIN_ID
-                )
-            )
-        }
-        if (rifeAvailable) {
-            add(
-                VisualEngineDescriptor(
-                    engineId = ENGINE_PLUGIN_VFI_RIFE,
-                    displayName = "RIFE Neural Interpolation",
-                    capabilityKind = VisualCapabilityKind.VFI,
-                    sceneTags = setOf(VisualSceneTag.ANIME, VisualSceneTag.LIVE),
-                    costTier = VisualCostTier.HEAVY,
-                    pluginId = OFFICIAL_RIFE_PLUGIN_ID
-                )
-            )
-        }
-    }
-
-    /**
-     * Merges built-in and plugin descriptors (deduplicated by `engineId`, built-ins first).
-     */
-    fun merge(pluginEngines: List<VisualEngineDescriptor>): List<VisualEngineDescriptor> {
-        val merged = LinkedHashMap<String, VisualEngineDescriptor>()
-        builtInEngines.forEach { merged[it.engineId] = it }
-        pluginEngines.forEach { descriptor ->
-            if (descriptor.engineId !in merged) merged[descriptor.engineId] = descriptor
-        }
-        return merged.values.toList()
-    }
-
-    /**
-     * Resolves a saved engine ID for a capability, gracefully falling back to the built-in default
-     * when a previously selected plugin engine is missing or disabled.
-     */
-    fun resolveOrFallback(
-        selectedEngineId: String?,
-        kind: VisualCapabilityKind,
-        available: List<VisualEngineDescriptor>
-    ): VisualEngineDescriptor? {
-        val matchingKind = available.filter { it.capabilityKind == kind }
-        if (matchingKind.isEmpty()) return null
-        if (!selectedEngineId.isNullOrBlank()) {
-            matchingKind.firstOrNull { it.engineId == selectedEngineId }?.let { return it }
-        }
-        return matchingKind.firstOrNull { it.isBuiltIn } ?: matchingKind.first()
     }
 }

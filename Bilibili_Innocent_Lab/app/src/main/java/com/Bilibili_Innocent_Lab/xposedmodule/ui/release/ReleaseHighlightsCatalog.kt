@@ -55,6 +55,8 @@ internal object ReleaseHighlightsCatalog {
     // 横屏播放器隐藏扩展、阻止点踩后自动屏蔽评论、阻止举报评论后自动拉黑评论者）均已随各自功能在批次 59 登记公告条目与导航目标；
     // 其余改动（折叠屏显示模式与 EGL/音频隔离/推荐写回治理及退出原因诊断、商单提示重绘与进度条映射修复、评论页级上下文融合推理、
     // 评论回复抽屉物理动画修复、动态带货误删修复、平行视窗悬浮顶栏修复、frame-rife 插件 1.0.3 EGL 回收加固）未引入新设置，本次改版本号不新增条目。
+    // 27 内后续批次复核：批次 62（画质增强 / 视频超分辨率，SettingsCatalog 101、DiagnosticCapabilityCatalog 57）、
+    // 批次 63（4 项默认关闭的宿主性能优化开关，SettingsCatalog 102、DiagnosticCapabilityCatalog 58）及 RIFE v4.22 Lite 升级均已登记公告与导航目标。
     // 注意以后改版本号都要改一下这个地方的版本号，下面这个REVIEWED，不然过不了ci
     const val REVIEWED_VERSION_CODE = 27
     const val SETTINGS_BASELINE_VERSION = 13
@@ -495,14 +497,23 @@ internal object ReleaseHighlightsCatalog {
         ReleaseHighlight("detail-auto-expand", HighlightKind.NEW, R.string.detail_auto_expand_tip,
             HighlightDestination(SettingsCatalog.ID_DETAIL_AUTO_EXPAND))
     ), automatic = false), ReleaseHighlightsBatch(62, listOf(
-        ReleaseHighlight("player-super-resolution", HighlightKind.NEW, R.string.player_super_resolution_tip,
+        ReleaseHighlight("player-super-resolution", HighlightKind.NEW, R.string.highlights_player_super_resolution,
             HighlightDestination(
-                "player.super_resolution.enabled",
+                SettingsCatalog.ID_PLAYER_SUPER_RESOLUTION,
                 alsoCovers = setOf(
-                    "player.super_resolution.quality",
-                    "player.super_resolution.mode"
+                    SettingsCatalog.ID_PLAYER_SUPER_RESOLUTION_QUALITY,
+                    SettingsCatalog.ID_PLAYER_SUPER_RESOLUTION_MODE
                 )
             ))
+    ), automatic = false), ReleaseHighlightsBatch(63, listOf(
+        ReleaseHighlight("host-perf-idle-render", HighlightKind.NEW, R.string.highlights_host_perf_idle_render,
+            HighlightDestination(SettingsCatalog.ID_HOST_PERF_IDLE_RENDER)),
+        ReleaseHighlight("host-perf-chronos", HighlightKind.NEW, R.string.highlights_host_perf_chronos,
+            HighlightDestination(SettingsCatalog.ID_HOST_PERF_CHRONOS)),
+        ReleaseHighlight("host-perf-lazy-process", HighlightKind.NEW, R.string.highlights_host_perf_lazy_process,
+            HighlightDestination(SettingsCatalog.ID_HOST_PERF_LAZY_PROCESS)),
+        ReleaseHighlight("host-perf-runtime-trim", HighlightKind.NEW, R.string.highlights_host_perf_runtime_trim,
+            HighlightDestination(SettingsCatalog.ID_HOST_PERF_RUNTIME_TRIM))
     ), automatic = false))
     val currentRevision: Int get() = batches.maxOf { it.revision }
     val destinations get() = batches.sortedByDescending { it.revision }.flatMap { it.entries }

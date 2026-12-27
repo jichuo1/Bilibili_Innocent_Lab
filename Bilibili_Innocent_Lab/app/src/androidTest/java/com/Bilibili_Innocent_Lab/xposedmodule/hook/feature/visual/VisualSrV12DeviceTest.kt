@@ -209,6 +209,43 @@ class VisualSrV12DeviceTest {
         // 1080p -> 1080p (1x)
         benchmarkPlan("Restore_1080p_1x", balancedAnime, VisualSrExecutionPlan.ENHANCE_ANIME_1X, 1920, 1080, 1920, 1080)
         benchmarkPlan("MWSR_1080p_1x", live, VisualSrExecutionPlan.ENHANCE_LIVE_MWSR_1X, 1920, 1080, 1920, 1080)
+
+        // Near-1:1 1080p windows (0.95 <= scale < 1.10): verifies normalized UV sampling without border smearing or crop
+        benchmarkPlan("MWSR_1080p_106x", live, VisualSrExecutionPlan.ENHANCE_LIVE_MWSR_1X, 1920, 1080, 2040, 1148)
+        benchmarkPlan("MWSR_1080p_096x", live, VisualSrExecutionPlan.ENHANCE_LIVE_MWSR_1X, 1920, 1080, 1840, 1035)
+        benchmarkPlan("Restore_1080p_106x", balancedAnime, VisualSrExecutionPlan.ENHANCE_ANIME_1X, 1920, 1080, 2040, 1148)
+    }
+
+    @Test
+    fun passthroughReclaimsScratchAndSkipsClassifierCleanlyOnDevice() {
+        val egl = OffscreenEgl(2168, 1220)
+        try {
+            val cfg = VisualSrConfig(enabled = true, mode = VisualSrMode.AUTO, qualityTier = VisualSrQualityTier.BALANCED)
+            val pipeline = VisualSrGlPipeline(cfg) { ev, dt -> Log.i(TAG, "[Transition] $ev $dt") }
+            assertTrue("Transition pipeline prepare() failed", pipeline.prepare())
+
+            // Active SR frame at 720p -> 1.5K
+            uploadSyntheticPatternToLr(pipeline, 1280, 720)
+            assertTrue(pipeline.renderCurrentLrToScreen(1280, 720, 1_000_000_000L, 2168, 1220))
+            assertEquals(VisualSrExecutionPlan.UPSCALE_LIVE_MWSR, pipeline.lastExecutedPlan)
+
+            // Shrink to mini-window passthrough (720p -> 480x270): must keep GL error-free and not crash on recovery.
+            uploadSyntheticPatternToLr(pipeline, 1280, 720)
+            assertTrue(pipeline.renderCurrentLrToScreen(1280, 720, 1_033_333_333L, 480, 270))
+            assertEquals(VisualSrExecutionPlan.PASSTHROUGH, pipeline.lastExecutedPlan)
+
+            // Standby scratch reclaim + return to fullscreen 1.5K
+            pipeline.releaseScratchTargets()
+            uploadSyntheticPatternToLr(pipeline, 1280, 720)
+            assertTrue(pipeline.renderCurrentLrToScreen(1280, 720, 1_066_666_666L, 2168, 1220))
+            assertEquals(VisualSrExecutionPlan.UPSCALE_LIVE_MWSR, pipeline.lastExecutedPlan)
+            assertEquals(GLES30.GL_NO_ERROR, GLES30.glGetError())
+
+            pipeline.release()
+            assertEquals(GLES30.GL_NO_ERROR, GLES30.glGetError())
+        } finally {
+            egl.release()
+        }
     }
 
     @Test

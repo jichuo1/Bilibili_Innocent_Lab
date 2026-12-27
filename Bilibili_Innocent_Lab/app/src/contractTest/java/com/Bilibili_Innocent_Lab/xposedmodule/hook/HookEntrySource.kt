@@ -11,8 +11,8 @@ import java.io.File
  * Hook 入口与功能外移分卷源码扫描器。
  *
  * 覆盖 `hook/HookEntry.kt`、`hook/feature/FeatureInstaller.kt`、`hook/feature/freecopy` 下分卷、
- * `hook/feature/CommentTopologyFeatureInstaller.kt` 与 `hook/feature/comment` 下分卷
- * （以及可选的 `hook/feature/MossRpcChannel.kt`）。
+ * `hook/feature/CommentTopologyFeatureInstaller.kt`、`hook/feature/comment` 下分卷、
+ * `hook/feature/visual` 与 `hook/feature/hostperf` 下分卷（以及可选的 `hook/feature/MossRpcChannel.kt`）。
  *
  * 所有函数/属性切片与 [SettingsUiSource] 共用 [KotlinSourceScanner] 的花括号深度配对与单趟词法扫描，
  * 找不到或重名时直接失败，禁止退化成全文件子串断言。
@@ -45,6 +45,8 @@ internal object HookEntrySource {
 
     val freeCopyExtractedPaths: List<String> by lazy { collectRelativeKt("freecopy") }
     val commentExtractedPaths: List<String> by lazy { collectRelativeKt("comment") }
+    val visualExtractedPaths: List<String> by lazy { collectRelativeKt("visual") }
+    val hostPerfExtractedPaths: List<String> by lazy { collectRelativeKt("hostperf") }
 
     val scannedPaths: List<String> by lazy {
         buildList {
@@ -56,6 +58,8 @@ internal object HookEntrySource {
             addAll(freeCopyExtractedPaths)
             add("hook/feature/CommentTopologyFeatureInstaller.kt")
             addAll(commentExtractedPaths)
+            addAll(visualExtractedPaths)
+            addAll(hostPerfExtractedPaths)
         }.distinct()
     }
 
@@ -128,7 +132,7 @@ internal object HookEntrySource {
      */
     fun unscannedFeatureExtractions(): List<String> {
         val allowedTopFeatureDirs = setOf(
-            "audio", "comment", "danmakuwire", "detail", "freecopy", "insight", "interpolation", "live", "livepip", "privacy", "sponsor", "vip", "visual"
+            "audio", "comment", "danmakuwire", "detail", "freecopy", "hostperf", "insight", "interpolation", "live", "livepip", "privacy", "sponsor", "vip", "visual"
         )
         val freeCopyImplMarkers = listOf(
             "private val freeCopyLongPressRunnable",

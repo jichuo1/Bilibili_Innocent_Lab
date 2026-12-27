@@ -3,6 +3,8 @@
 
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation
 
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrConfig
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualStreamEligibility
 import com.bilab.plugin.api.spi.PluginFrameReceipt
 import com.bilab.plugin.api.spi.PluginFrameWindowBackend
 import org.junit.Assert.assertEquals
@@ -447,5 +449,69 @@ class FrameQcomRoutingTest {
         ownership.updateSpeed(playerOwner, 2.0f, allowNew = true)
         assertEquals(1.0, ownership.rateReader(offscreenStSurface, allowServiceAlias = false)(), 1e-6)
         assertEquals(2.0, ownership.rateReader(offscreenStSurface, allowServiceAlias = true)(), 1e-6)
+    }
+
+    @Test
+    fun verifySrChainStateTransitionsRotationCoverageAndCapabilityIsolation() {
+        val srOn = VisualSrConfig(enabled = true)
+
+        // Symmetric STANDBY <-> ACTIVE transitions across portrait mini-window and fullscreen resizes.
+        assertFalse(FrameQcomBridge.canChainSrForExtent(FrameStatus.Backend.QCOM, 1280, 720, 1080, 608, srOn))
+        assertTrue(FrameQcomBridge.canChainSrForExtent(FrameStatus.Backend.QCOM, 1280, 720, 2168, 1220, srOn))
+        // QCOM requires out >= src for FBO 0 capture; RIFE allows 0.95..1.0 near-native 1080p.
+        assertFalse(FrameQcomBridge.canChainSrForExtent(FrameStatus.Backend.QCOM, 1920, 1080, 1840, 1035, srOn))
+        assertTrue(FrameQcomBridge.canChainSrForExtent(FrameStatus.Backend.RIFE, 1920, 1080, 1840, 1035, srOn))
+
+        assertEquals(
+            FrameQcomBridge.SrChainState.ACTIVE,
+            FrameQcomBridge.transitionSrChainState(FrameQcomBridge.SrChainState.STANDBY, canChain = true)
+        )
+        assertEquals(
+            FrameQcomBridge.SrChainState.STANDBY,
+            FrameQcomBridge.transitionSrChainState(FrameQcomBridge.SrChainState.ACTIVE, canChain = false)
+        )
+        // FAULTED and DISABLED are absorbing (SR errors bypass SR without reviving or crashing VFI).
+        assertEquals(
+            FrameQcomBridge.SrChainState.FAULTED,
+            FrameQcomBridge.transitionSrChainState(FrameQcomBridge.SrChainState.FAULTED, canChain = true)
+        )
+        assertEquals(
+            FrameQcomBridge.SrChainState.DISABLED,
+            FrameQcomBridge.transitionSrChainState(FrameQcomBridge.SrChainState.DISABLED, canChain = true)
+        )
+
+        // KEY_ROTATION 90/270 swaps coded width/height so SR & SurfaceTexture match upright display aspect.
+        assertEquals(1920 to 1080, FrameCaptureBridge.applyRotationToExtent(1920, 1080, null))
+        assertEquals(1920 to 1080, FrameCaptureBridge.applyRotationToExtent(1920, 1080, 0))
+        assertEquals(1920 to 1080, FrameCaptureBridge.applyRotationToExtent(1920, 1080, 180))
+        assertEquals(1080 to 1920, FrameCaptureBridge.applyRotationToExtent(1920, 1080, 90))
+        assertEquals(1080 to 1920, FrameCaptureBridge.applyRotationToExtent(1920, 1080, 270))
+        assertEquals(1080 to 1920, FrameCaptureBridge.applyRotationToExtent(1920, 1080, -90))
+
+        // Pure-SR hook coverage does not require AudioTrack hooks, whereas interpolation still requires audio.ctor.
+        val srMainRoles = setOf(
+            "display", "op", "surface", "surface.holder", "surface.release", "speed",
+            "configure", "start", "output.surface", "flush", "stop", "reset", "release"
+        )
+        assertTrue(FrameHookCoverage.complete(srMainRoles, playerProcess = false, audioRequired = false))
+        assertFalse(FrameHookCoverage.complete(srMainRoles, playerProcess = false, audioRequired = true))
+        assertTrue(FrameHookCoverage.complete(srMainRoles + "audio.ctor", playerProcess = false, audioRequired = true))
+
+        // capabilityIds strictly isolates player_super_resolution from player_frame_interpolation.
+        val srOnly = FrameInterpolationFeatureInstaller(enabled = false, verificationAllowed = false, moduleApk = null, srConfig = srOn)
+        assertEquals(listOf(FrameInterpolationFeatureInstaller.SR_ID), srOnly.capabilityIds)
+        val vfiOnly = FrameInterpolationFeatureInstaller(enabled = true, verificationAllowed = false, moduleApk = null, srConfig = VisualSrConfig.DISABLED)
+        assertEquals(listOf(FrameInterpolationFeatureInstaller.ID), vfiOnly.capabilityIds)
+        val both = FrameInterpolationFeatureInstaller(enabled = true, verificationAllowed = false, moduleApk = null, srConfig = srOn)
+        assertEquals(listOf(FrameInterpolationFeatureInstaller.ID, FrameInterpolationFeatureInstaller.SR_ID), both.capabilityIds)
+        val neither = FrameInterpolationFeatureInstaller(enabled = false, verificationAllowed = false, moduleApk = null, srConfig = VisualSrConfig.DISABLED)
+        assertTrue(neither.capabilityIds.isEmpty())
+
+        // Bounded SR metadata wait avoids infinite WaitForMedia loops when outputFormat omits color keys.
+        val attempt = FramePlaybackRoutes.Attempt()
+        repeat(VisualStreamEligibility.MAX_SR_METADATA_WAIT_ATTEMPTS) {
+            assertTrue(attempt.waitForSrMetadata())
+        }
+        assertFalse(attempt.waitForSrMetadata())
     }
 }

@@ -9,7 +9,7 @@ import android.media.MediaFormat
 import android.view.Surface
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrConfig
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrOnlyBridge
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrPolicy
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualStreamEligibility
 
 internal interface FramePlaybackBridge {
     /** Called after this decoder's active bridge can resolve external surface requests. */
@@ -68,6 +68,7 @@ internal class FramePlaybackRoutes(
         private var consecutiveRifeReopens = 0
         private var consecutiveQcomResizes = 0
         private var mediaWaitAttempts = 0
+        private var srMetadataWaitAttempts = 0
         @Volatile var mediaRetryDelayMs = 0L
             private set
 
@@ -76,6 +77,13 @@ internal class FramePlaybackRoutes(
             mediaWaitAttempts++
             // Preloaded or paused decoders can expose their first output/PCM track much later.
             mediaRetryDelayMs = (mediaRetryDelayMs * 2).coerceIn(150L, 3_000L)
+            return true
+        }
+
+        @Synchronized fun waitForSrMetadata(): Boolean {
+            if (srMetadataWaitAttempts >= VisualStreamEligibility.MAX_SR_METADATA_WAIT_ATTEMPTS) return false
+            srMetadataWaitAttempts++
+            mediaRetryDelayMs = (mediaRetryDelayMs * 2).coerceIn(150L, 1_000L)
             return true
         }
 
@@ -146,7 +154,9 @@ internal class FramePlaybackRoutes(
         val isTunneled = FrameHostMediaSignals.hasTunneledSignal(merged)
         if (isProtected || isSecureDecoder || isTunneled) {
             host.log("route.native", "media=protected=$isProtected:secure=$isSecureDecoder:tunneled=$isTunneled")
-            host.onStatus(FrameStatus.Inactive(if (isProtected || isSecureDecoder) FrameStatus.Reason.MEDIA else FrameStatus.Reason.FORMAT))
+            if (interpolationEnabled) {
+                host.onStatus(FrameStatus.Inactive(if (isProtected || isSecureDecoder) FrameStatus.Reason.MEDIA else FrameStatus.Reason.FORMAT))
+            }
             return Result.Original
         }
         fun evidence(value: Boolean) = if (value) FrameMediaPolicy.Evidence.YES else FrameMediaPolicy.Evidence.NO
@@ -162,18 +172,36 @@ internal class FramePlaybackRoutes(
 
         fun attachSrOnly(): Result {
             if (!srConfig.enabled || !isCurrent()) return Result.Original
-            if (!VisualSrPolicy.isStreamEligible(signal, decodedSignal, isProtected, isSecureDecoder, isTunneled)) {
-                host.log("sr.only.skip", "ineligible_stream")
-                return Result.Original
-            }
-            if (displayBounds != null &&
-                !VisualSrPolicy.canActivateOnDisplay(width, height, displayBounds.first, displayBounds.second, srConfig)
-            ) {
-                host.log(
-                    "sr.only.skip",
-                    "native_extent ${width}x${height} disp=${displayBounds.first}x${displayBounds.second} mode=${srConfig.mode.wireValue} quality=${srConfig.qualityTier.wireValue} st=${backingSt != null}"
+            when (
+                VisualStreamEligibility.evaluateAttach(
+                    configured = source,
+                    decoded = output,
+                    width = width,
+                    height = height,
+                    displayBounds = displayBounds,
+                    protectedContent = isProtected,
+                    secureDecoder = isSecureDecoder,
+                    tunneled = isTunneled,
+                    config = srConfig,
+                    hasOutputFormat = outputFormat != null
                 )
-                return Result.Original
+            ) {
+                VisualStreamEligibility.AttachDecision.INELIGIBLE_STREAM -> {
+                    host.log("sr.only.skip", "ineligible_stream")
+                    return Result.Original
+                }
+                VisualStreamEligibility.AttachDecision.NATIVE_EXTENT -> {
+                    val dispLabel = displayBounds?.let { "${it.first}x${it.second}" } ?: "unknown"
+                    host.log(
+                        "sr.only.skip",
+                        "native_extent ${width}x${height} disp=$dispLabel mode=${srConfig.mode.wireValue} quality=${srConfig.qualityTier.wireValue} st=${backingSt != null}"
+                    )
+                    return Result.Original
+                }
+                VisualStreamEligibility.AttachDecision.WAIT_FOR_MEDIA -> {
+                    if (attempt.waitForSrMetadata()) return Result.WaitForMedia
+                }
+                VisualStreamEligibility.AttachDecision.ELIGIBLE -> Unit
             }
             val srBridge = VisualSrOnlyBridge.create(
                 codec = codec,
@@ -298,6 +326,9 @@ internal class FramePlaybackRoutes(
         if (fallback.restoringNative) {
             host.log("route.retiring", "rife-rgb")
             return Result.Attached(fallback, "rife-rgb-retiring")
+        }
+        if (srConfig.enabled) {
+            host.log("sr.skipped", "reason=rife_rgb_unsupported ${width}x${height}")
         }
         host.log("route.selected", "rife")
         return Result.Attached(fallback, "rife")

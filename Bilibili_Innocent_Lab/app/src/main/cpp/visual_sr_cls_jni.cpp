@@ -1,14 +1,16 @@
 // Copyright (c) 2026 jichuo1
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Native C++17 + ARM NEON conv kernels for AutoSrSceneClassifier (mv3s_full_224_int8).
-// Linked into libinnocent_danmaku_wire.so so zero extra .so files are added to the APK.
-// Uses GetPrimitiveArrayCritical (zero-copy pinned access in ART) with strict bounds
-// validation before entry and pure-Kotlin fallback on any rejection.
+// Standalone C++17 + ARM NEON conv kernels for AutoSrSceneClassifier (mv3s_full_224_int8).
+// Built as independent libinnocent_visual_sr_cls.so (decoupled from Rust danmaku-wire).
+// Uses GetFloatArrayRegion/SetFloatArrayRegion (zero ART GCLocker stall, zero __restrict aliasing
+// against JVM heap pointers) with overflow-safe validation and pure-Kotlin fallback on rejection.
 #include <jni.h>
 #include <algorithm>
+#include <climits>
 #include <cstddef>
 #include <cstdint>
+#include <new>
 
 #if defined(__ARM_NEON) || defined(__aarch64__)
 #include <arm_neon.h>
@@ -20,7 +22,112 @@
 namespace {
 
 constexpr jint kAutoClsAbiVersion = 1;
+constexpr jint kMaxKernel = 15;
+constexpr jint kMaxStride = 16;
+// 16M floats = 64 MiB per tensor (matches AutoSrSceneClassifier.MAX_TENSOR_ELEMENTS); strictly < INT32_MAX elements and < UINT32_MAX bytes on 32-bit.
+constexpr int64_t kMaxTensorElements = 16LL * 1024LL * 1024LL;
+constexpr size_t kStackFloats = 1024;
 constexpr float kInv6 = 1.0f / 6.0f;
+
+static inline void clearPending(JNIEnv* env) {
+    if (env->ExceptionCheck()) env->ExceptionClear();
+}
+
+static inline bool checked_mul_i64(int64_t a, int64_t b, int64_t limit, int64_t* out) {
+    if (a <= 0 || b <= 0 || limit <= 0) return false;
+    if (a > limit / b) return false;
+    *out = a * b;
+    return true;
+}
+
+static inline bool checked_mul3_i64(int64_t a, int64_t b, int64_t c, int64_t limit, int64_t* out) {
+    int64_t tmp = 0;
+    return checked_mul_i64(a, b, limit, &tmp) && checked_mul_i64(tmp, c, limit, out);
+}
+
+static inline bool checked_mul4_i64(
+    int64_t a, int64_t b, int64_t c, int64_t d, int64_t limit, int64_t* out
+) {
+    int64_t tmp = 0;
+    return checked_mul3_i64(a, b, c, limit, &tmp) && checked_mul_i64(tmp, d, limit, out);
+}
+
+static inline bool valid_act(jint act) {
+    return act >= 0 && act <= 3;
+}
+
+static inline bool valid_spatial_params(
+    jint inH, jint inW, jint k, jint stride, jint outH, jint outW
+) {
+    if (inH <= 0 || inW <= 0 || outH <= 0 || outW <= 0) return false;
+    if (k <= 0 || k > kMaxKernel || (k & 1) == 0) return false;
+    if (stride <= 0 || stride > kMaxStride) return false;
+    const int64_t expH = (static_cast<int64_t>(inH) + stride - 1) / stride;
+    const int64_t expW = (static_cast<int64_t>(inW) + stride - 1) / stride;
+    return static_cast<int64_t>(outH) == expH && static_cast<int64_t>(outW) == expW;
+}
+
+static inline bool has_len(JNIEnv* env, jfloatArray arr, int64_t required) {
+    if (arr == nullptr || required <= 0 || required > kMaxTensorElements) return false;
+    const jsize len = env->GetArrayLength(arr);
+    if (env->ExceptionCheck()) {
+        clearPending(env);
+        return false;
+    }
+    return static_cast<int64_t>(len) >= required;
+}
+
+static inline bool no_dst_alias(
+    JNIEnv* env, jfloatArray dstArr, jfloatArray srcArr, jfloatArray wArr, jfloatArray bArr
+) {
+    return !env->IsSameObject(dstArr, srcArr) &&
+           !env->IsSameObject(dstArr, wArr) &&
+           !env->IsSameObject(dstArr, bArr);
+}
+
+struct NativeFloatBuf {
+    float stack[kStackFloats];
+    float* heap = nullptr;
+    float* ptr = nullptr;
+
+    explicit NativeFloatBuf(size_t count) {
+        if (count <= kStackFloats) {
+            ptr = stack;
+        } else {
+            heap = new (std::nothrow) float[count];
+            ptr = heap;
+        }
+    }
+
+    ~NativeFloatBuf() {
+        delete[] heap;
+    }
+
+    NativeFloatBuf(const NativeFloatBuf&) = delete;
+    NativeFloatBuf& operator=(const NativeFloatBuf&) = delete;
+
+    explicit operator bool() const { return ptr != nullptr; }
+};
+
+static inline bool copy_in(JNIEnv* env, jfloatArray arr, int64_t count, float* dst) {
+    if (count <= 0 || count > INT32_MAX || dst == nullptr) return false;
+    env->GetFloatArrayRegion(arr, 0, static_cast<jsize>(count), dst);
+    if (env->ExceptionCheck()) {
+        clearPending(env);
+        return false;
+    }
+    return true;
+}
+
+static inline bool copy_out(JNIEnv* env, jfloatArray arr, int64_t count, const float* src) {
+    if (count <= 0 || count > INT32_MAX || src == nullptr) return false;
+    env->SetFloatArrayRegion(arr, 0, static_cast<jsize>(count), src);
+    if (env->ExceptionCheck()) {
+        clearPending(env);
+        return false;
+    }
+    return true;
+}
 
 static inline float apply_act_scalar(float v, int act) {
     if (act == 1) return v > 0.0f ? v : 0.0f;
@@ -44,13 +151,22 @@ static inline float32x4_t fma_n(float32x4_t acc, float32x4_t v, float s) {
 static inline float32x4_t apply_act_neon(float32x4_t v, int act) {
     if (act == 0) return v;
     const float32x4_t zero = vdupq_n_f32(0.0f);
-    if (act == 1) return vmaxq_f32(v, zero);
+    if (act == 1) {
+        return vbslq_f32(vcgtq_f32(v, zero), v, zero);
+    }
     const float32x4_t six = vdupq_n_f32(6.0f);
-    if (act == 2) return vminq_f32(vmaxq_f32(v, zero), six);
+    if (act == 2) {
+        const uint32x4_t le0 = vcleq_f32(v, zero);
+        const uint32x4_t ge6 = vcgeq_f32(v, six);
+        return vbslq_f32(le0, zero, vbslq_f32(ge6, six, v));
+    }
     if (act == 3) {
         const float32x4_t three = vdupq_n_f32(3.0f);
-        const float32x4_t h = vminq_f32(vmaxq_f32(vaddq_f32(v, three), zero), six);
-        return vmulq_f32(vmulq_f32(v, h), vdupq_n_f32(kInv6));
+        const float32x4_t h = vaddq_f32(v, three);
+        const float32x4_t scaled = vmulq_f32(vmulq_f32(v, h), vdupq_n_f32(kInv6));
+        const uint32x4_t le0 = vcleq_f32(h, zero);
+        const uint32x4_t ge6 = vcgeq_f32(h, six);
+        return vbslq_f32(le0, zero, vbslq_f32(ge6, v, scaled));
     }
     return v;
 }
@@ -58,24 +174,25 @@ static inline float32x4_t apply_act_neon(float32x4_t v, int act) {
 
 static void conv1x1_impl(
     const float* __restrict src,
-    int inC,
-    int outC,
-    int plane,
+    size_t inC,
+    size_t outC,
+    size_t plane,
     const float* __restrict w,
     const float* __restrict b,
     int act,
     float* __restrict dst
 ) {
-    constexpr int kTileP = 64;
-    for (int pBlock = 0; pBlock < plane; pBlock += kTileP) {
-        const int pEnd = std::min(pBlock + kTileP, plane);
-        int oc = 0;
+    constexpr size_t kTileP = 64;
+    for (size_t pBlock = 0; pBlock < plane; ) {
+        const size_t tileLen = std::min(kTileP, plane - pBlock);
+        const size_t pEnd = pBlock + tileLen;
+        size_t oc = 0;
         for (; oc + 4 <= outC; oc += 4) {
-            const float* w0 = w + static_cast<size_t>(oc) * inC;
+            const float* w0 = w + oc * inC;
             const float* w1 = w0 + inC;
             const float* w2 = w1 + inC;
             const float* w3 = w2 + inC;
-            float* d0 = dst + static_cast<size_t>(oc) * plane;
+            float* d0 = dst + oc * plane;
             float* d1 = d0 + plane;
             float* d2 = d1 + plane;
             float* d3 = d2 + plane;
@@ -84,7 +201,7 @@ static void conv1x1_impl(
             const float b2 = b[oc + 2];
             const float b3 = b[oc + 3];
 
-            int p = pBlock;
+            size_t p = pBlock;
 #if BIL_HAVE_NEON
             for (; p + 8 <= pEnd; p += 8) {
                 float32x4_t a00 = vdupq_n_f32(b0), a01 = vdupq_n_f32(b0);
@@ -92,7 +209,7 @@ static void conv1x1_impl(
                 float32x4_t a20 = vdupq_n_f32(b2), a21 = vdupq_n_f32(b2);
                 float32x4_t a30 = vdupq_n_f32(b3), a31 = vdupq_n_f32(b3);
                 const float* sp = src + p;
-                for (int ic = 0; ic < inC; ++ic) {
+                for (size_t ic = 0; ic < inC; ++ic) {
                     const float32x4_t s0 = vld1q_f32(sp);
                     const float32x4_t s1 = vld1q_f32(sp + 4);
                     const float c0 = w0[ic], c1 = w1[ic], c2 = w2[ic], c3 = w3[ic];
@@ -117,7 +234,7 @@ static void conv1x1_impl(
                 float32x4_t a2 = vdupq_n_f32(b2);
                 float32x4_t a3 = vdupq_n_f32(b3);
                 const float* sp = src + p;
-                for (int ic = 0; ic < inC; ++ic) {
+                for (size_t ic = 0; ic < inC; ++ic) {
                     const float32x4_t s0 = vld1q_f32(sp);
                     a0 = fma_n(a0, s0, w0[ic]);
                     a1 = fma_n(a1, s0, w1[ic]);
@@ -134,7 +251,7 @@ static void conv1x1_impl(
             for (; p < pEnd; ++p) {
                 float s0 = b0, s1 = b1, s2 = b2, s3 = b3;
                 const float* sp = src + p;
-                for (int ic = 0; ic < inC; ++ic) {
+                for (size_t ic = 0; ic < inC; ++ic) {
                     const float sv = *sp;
                     s0 += sv * w0[ic];
                     s1 += sv * w1[ic];
@@ -149,15 +266,15 @@ static void conv1x1_impl(
             }
         }
         for (; oc < outC; ++oc) {
-            const float* w0 = w + static_cast<size_t>(oc) * inC;
-            float* d0 = dst + static_cast<size_t>(oc) * plane;
+            const float* w0 = w + oc * inC;
+            float* d0 = dst + oc * plane;
             const float b0 = b[oc];
-            int p = pBlock;
+            size_t p = pBlock;
 #if BIL_HAVE_NEON
             for (; p + 8 <= pEnd; p += 8) {
                 float32x4_t a00 = vdupq_n_f32(b0), a01 = vdupq_n_f32(b0);
                 const float* sp = src + p;
-                for (int ic = 0; ic < inC; ++ic) {
+                for (size_t ic = 0; ic < inC; ++ic) {
                     const float c0 = w0[ic];
                     a00 = fma_n(a00, vld1q_f32(sp), c0);
                     a01 = fma_n(a01, vld1q_f32(sp + 4), c0);
@@ -169,7 +286,7 @@ static void conv1x1_impl(
             for (; p + 4 <= pEnd; p += 4) {
                 float32x4_t a0 = vdupq_n_f32(b0);
                 const float* sp = src + p;
-                for (int ic = 0; ic < inC; ++ic) {
+                for (size_t ic = 0; ic < inC; ++ic) {
                     a0 = fma_n(a0, vld1q_f32(sp), w0[ic]);
                     sp += plane;
                 }
@@ -179,53 +296,54 @@ static void conv1x1_impl(
             for (; p < pEnd; ++p) {
                 float s0 = b0;
                 const float* sp = src + p;
-                for (int ic = 0; ic < inC; ++ic) {
+                for (size_t ic = 0; ic < inC; ++ic) {
                     s0 += (*sp) * w0[ic];
                     sp += plane;
                 }
                 d0[p] = apply_act_scalar(s0, act);
             }
         }
+        pBlock = pEnd;
     }
 }
 
 static void dw_conv_impl(
     const float* __restrict src,
-    int inH,
-    int inW,
-    int channels,
-    int k,
-    int stride,
+    size_t inH,
+    size_t inW,
+    size_t channels,
+    size_t k,
+    size_t stride,
     const float* __restrict w,
     const float* __restrict b,
     int act,
     float* __restrict dst,
-    int outH,
-    int outW
+    size_t outH,
+    size_t outW
 ) {
-    const size_t inPlane = static_cast<size_t>(inH) * inW;
-    const size_t outPlane = static_cast<size_t>(outH) * outW;
-    const int pad = k / 2;
-    const int kk = k * k;
+    const size_t inPlane = inH * inW;
+    const size_t outPlane = outH * outW;
+    const int64_t pad = static_cast<int64_t>(k / 2);
+    const size_t kk = k * k;
 
     if (k == 3 && stride == 1 && outH >= 3 && outW >= 3 && inH >= outH && inW >= outW) {
-        const int yEnd = outH - 1;
-        const int xEnd = outW - 1;
-        for (int c = 0; c < channels; ++c) {
-            const float* inC = src + static_cast<size_t>(c) * inPlane;
-            float* outC = dst + static_cast<size_t>(c) * outPlane;
-            const float* wc = w + static_cast<size_t>(c) * 9;
+        const size_t yEnd = outH - 1;
+        const size_t xEnd = outW - 1;
+        for (size_t c = 0; c < channels; ++c) {
+            const float* inC = src + c * inPlane;
+            float* outC = dst + c * outPlane;
+            const float* wc = w + c * 9;
             const float k0 = wc[0], k1 = wc[1], k2 = wc[2];
             const float k3 = wc[3], k4 = wc[4], k5 = wc[5];
             const float k6 = wc[6], k7 = wc[7], k8 = wc[8];
             const float bv = b[c];
 
-            for (int oy = 1; oy < yEnd; ++oy) {
-                const float* r0 = inC + static_cast<size_t>(oy - 1) * inW;
+            for (size_t oy = 1; oy < yEnd; ++oy) {
+                const float* r0 = inC + (oy - 1) * inW;
                 const float* r1 = r0 + inW;
                 const float* r2 = r1 + inW;
-                float* outRow = outC + static_cast<size_t>(oy) * outW;
-                int ox = 1;
+                float* outRow = outC + oy * outW;
+                size_t ox = 1;
 #if BIL_HAVE_NEON
                 for (; ox + 4 <= xEnd; ox += 4) {
                     float32x4_t acc = vdupq_n_f32(bv);
@@ -249,21 +367,96 @@ static void dw_conv_impl(
                     outRow[ox] = apply_act_scalar(acc, act);
                 }
             }
-            for (int by = 0; by < outH; ++by) {
+            for (size_t by = 0; by < outH; ++by) {
                 const bool innerY = (by >= 1 && by < yEnd);
-                float* outRow = outC + static_cast<size_t>(by) * outW;
-                for (int bx = 0; bx < outW; ++bx) {
+                float* outRow = outC + by * outW;
+                for (size_t bx = 0; bx < outW; ++bx) {
                     if (innerY && bx >= 1 && bx < xEnd) continue;
                     float acc = bv;
-                    for (int ky = 0; ky < 3; ++ky) {
-                        const int iy = by + ky - 1;
-                        if (iy < 0 || iy >= inH) continue;
+                    for (size_t ky = 0; ky < 3; ++ky) {
+                        const int64_t iy = static_cast<int64_t>(by) + static_cast<int64_t>(ky) - 1;
+                        if (iy < 0 || static_cast<size_t>(iy) >= inH) continue;
                         const float* inRow = inC + static_cast<size_t>(iy) * inW;
                         const float* wRow = wc + ky * 3;
-                        for (int kx = 0; kx < 3; ++kx) {
-                            const int ix = bx + kx - 1;
-                            if (ix < 0 || ix >= inW) continue;
-                            acc += inRow[ix] * wRow[kx];
+                        for (size_t kx = 0; kx < 3; ++kx) {
+                            const int64_t ix = static_cast<int64_t>(bx) + static_cast<int64_t>(kx) - 1;
+                            if (ix < 0 || static_cast<size_t>(ix) >= inW) continue;
+                            acc += inRow[static_cast<size_t>(ix)] * wRow[kx];
+                        }
+                    }
+                    outRow[bx] = apply_act_scalar(acc, act);
+                }
+            }
+        }
+        return;
+    }
+
+    if (k == 3 && stride == 2 && inH >= 3 && inW >= 3 && outH >= 2 && outW >= 2) {
+        const size_t yEnd = std::min(outH, inH / 2);
+        const size_t xEnd = std::min(outW, inW / 2);
+        for (size_t c = 0; c < channels; ++c) {
+            const float* inC = src + c * inPlane;
+            float* outC = dst + c * outPlane;
+            const float* wc = w + c * 9;
+            const float k0 = wc[0], k1 = wc[1], k2 = wc[2];
+            const float k3 = wc[3], k4 = wc[4], k5 = wc[5];
+            const float k6 = wc[6], k7 = wc[7], k8 = wc[8];
+            const float bv = b[c];
+
+            for (size_t oy = 1; oy < yEnd; ++oy) {
+                const size_t iy = oy * 2;
+                const float* r0 = inC + (iy - 1) * inW;
+                const float* r1 = r0 + inW;
+                const float* r2 = r1 + inW;
+                float* outRow = outC + oy * outW;
+                size_t ox = 1;
+                size_t ix = 2;
+#if BIL_HAVE_NEON
+                for (; ox + 4 <= xEnd && ix + 9 <= inW; ox += 4, ix += 8) {
+                    const float32x4x2_t a0 = vld2q_f32(r0 + ix - 1);
+                    const float32x4x2_t a1 = vld2q_f32(r0 + ix + 1);
+                    const float32x4x2_t b0 = vld2q_f32(r1 + ix - 1);
+                    const float32x4x2_t b1 = vld2q_f32(r1 + ix + 1);
+                    const float32x4x2_t c0 = vld2q_f32(r2 + ix - 1);
+                    const float32x4x2_t c1 = vld2q_f32(r2 + ix + 1);
+                    float32x4_t acc = vdupq_n_f32(bv);
+                    acc = fma_n(acc, a0.val[0], k0);
+                    acc = fma_n(acc, a0.val[1], k1);
+                    acc = fma_n(acc, a1.val[0], k2);
+                    acc = fma_n(acc, b0.val[0], k3);
+                    acc = fma_n(acc, b0.val[1], k4);
+                    acc = fma_n(acc, b1.val[0], k5);
+                    acc = fma_n(acc, c0.val[0], k6);
+                    acc = fma_n(acc, c0.val[1], k7);
+                    acc = fma_n(acc, c1.val[0], k8);
+                    vst1q_f32(outRow + ox, apply_act_neon(acc, act));
+                }
+#endif
+                for (; ox < xEnd; ++ox, ix += 2) {
+                    const float acc = bv +
+                        r0[ix - 1] * k0 + r0[ix] * k1 + r0[ix + 1] * k2 +
+                        r1[ix - 1] * k3 + r1[ix] * k4 + r1[ix + 1] * k5 +
+                        r2[ix - 1] * k6 + r2[ix] * k7 + r2[ix + 1] * k8;
+                    outRow[ox] = apply_act_scalar(acc, act);
+                }
+            }
+            for (size_t by = 0; by < outH; ++by) {
+                const bool innerY = (by >= 1 && by < yEnd);
+                const int64_t iyBase = static_cast<int64_t>(by) * 2 - 1;
+                float* outRow = outC + by * outW;
+                for (size_t bx = 0; bx < outW; ++bx) {
+                    if (innerY && bx >= 1 && bx < xEnd) continue;
+                    const int64_t ixBase = static_cast<int64_t>(bx) * 2 - 1;
+                    float acc = bv;
+                    for (size_t ky = 0; ky < 3; ++ky) {
+                        const int64_t iy = iyBase + static_cast<int64_t>(ky);
+                        if (iy < 0 || static_cast<size_t>(iy) >= inH) continue;
+                        const float* inRow = inC + static_cast<size_t>(iy) * inW;
+                        const float* wRow = wc + ky * 3;
+                        for (size_t kx = 0; kx < 3; ++kx) {
+                            const int64_t ix = ixBase + static_cast<int64_t>(kx);
+                            if (ix < 0 || static_cast<size_t>(ix) >= inW) continue;
+                            acc += inRow[static_cast<size_t>(ix)] * wRow[kx];
                         }
                     }
                     outRow[bx] = apply_act_scalar(acc, act);
@@ -274,31 +467,32 @@ static void dw_conv_impl(
     }
 
     if (k == 5 && stride == 1 && outH >= 5 && outW >= 5 && inH >= outH && inW >= outW) {
-        const int yEnd = outH - 2;
-        const int xEnd = outW - 2;
-        for (int c = 0; c < channels; ++c) {
-            const float* inC = src + static_cast<size_t>(c) * inPlane;
-            float* outC = dst + static_cast<size_t>(c) * outPlane;
-            const float* wc = w + static_cast<size_t>(c) * 25;
+        const size_t yEnd = outH - 2;
+        const size_t xEnd = outW - 2;
+        for (size_t c = 0; c < channels; ++c) {
+            const float* inC = src + c * inPlane;
+            float* outC = dst + c * outPlane;
+            const float* wc = w + c * 25;
             const float bv = b[c];
 
-            for (int oy = 2; oy < yEnd; ++oy) {
-                const float* r0 = inC + static_cast<size_t>(oy - 2) * inW;
+            for (size_t oy = 2; oy < yEnd; ++oy) {
+                const float* r0 = inC + (oy - 2) * inW;
                 const float* r1 = r0 + inW;
                 const float* r2 = r1 + inW;
                 const float* r3 = r2 + inW;
                 const float* r4 = r3 + inW;
-                float* outRow = outC + static_cast<size_t>(oy) * outW;
-                int ox = 2;
+                float* outRow = outC + oy * outW;
+                size_t ox = 2;
 #if BIL_HAVE_NEON
                 for (; ox + 4 <= xEnd; ox += 4) {
                     float32x4_t acc = vdupq_n_f32(bv);
                     for (int kx = -2; kx <= 2; ++kx) {
-                        acc = fma_n(acc, vld1q_f32(r0 + ox + kx), wc[kx + 2]);
-                        acc = fma_n(acc, vld1q_f32(r1 + ox + kx), wc[5 + kx + 2]);
-                        acc = fma_n(acc, vld1q_f32(r2 + ox + kx), wc[10 + kx + 2]);
-                        acc = fma_n(acc, vld1q_f32(r3 + ox + kx), wc[15 + kx + 2]);
-                        acc = fma_n(acc, vld1q_f32(r4 + ox + kx), wc[20 + kx + 2]);
+                        const size_t wIdx = static_cast<size_t>(kx + 2);
+                        acc = fma_n(acc, vld1q_f32(r0 + ox + kx), wc[wIdx]);
+                        acc = fma_n(acc, vld1q_f32(r1 + ox + kx), wc[5 + wIdx]);
+                        acc = fma_n(acc, vld1q_f32(r2 + ox + kx), wc[10 + wIdx]);
+                        acc = fma_n(acc, vld1q_f32(r3 + ox + kx), wc[15 + wIdx]);
+                        acc = fma_n(acc, vld1q_f32(r4 + ox + kx), wc[20 + wIdx]);
                     }
                     vst1q_f32(outRow + ox, apply_act_neon(acc, act));
                 }
@@ -306,30 +500,31 @@ static void dw_conv_impl(
                 for (; ox < xEnd; ++ox) {
                     float acc = bv;
                     for (int kx = -2; kx <= 2; ++kx) {
-                        acc += r0[ox + kx] * wc[kx + 2] +
-                               r1[ox + kx] * wc[5 + kx + 2] +
-                               r2[ox + kx] * wc[10 + kx + 2] +
-                               r3[ox + kx] * wc[15 + kx + 2] +
-                               r4[ox + kx] * wc[20 + kx + 2];
+                        const size_t wIdx = static_cast<size_t>(kx + 2);
+                        acc += r0[ox + kx] * wc[wIdx] +
+                               r1[ox + kx] * wc[5 + wIdx] +
+                               r2[ox + kx] * wc[10 + wIdx] +
+                               r3[ox + kx] * wc[15 + wIdx] +
+                               r4[ox + kx] * wc[20 + wIdx];
                     }
                     outRow[ox] = apply_act_scalar(acc, act);
                 }
             }
-            for (int by = 0; by < outH; ++by) {
+            for (size_t by = 0; by < outH; ++by) {
                 const bool innerY = (by >= 2 && by < yEnd);
-                float* outRow = outC + static_cast<size_t>(by) * outW;
-                for (int bx = 0; bx < outW; ++bx) {
+                float* outRow = outC + by * outW;
+                for (size_t bx = 0; bx < outW; ++bx) {
                     if (innerY && bx >= 2 && bx < xEnd) continue;
                     float acc = bv;
-                    for (int ky = 0; ky < 5; ++ky) {
-                        const int iy = by + ky - 2;
-                        if (iy < 0 || iy >= inH) continue;
+                    for (size_t ky = 0; ky < 5; ++ky) {
+                        const int64_t iy = static_cast<int64_t>(by) + static_cast<int64_t>(ky) - 2;
+                        if (iy < 0 || static_cast<size_t>(iy) >= inH) continue;
                         const float* inRow = inC + static_cast<size_t>(iy) * inW;
                         const float* wRow = wc + ky * 5;
-                        for (int kx = 0; kx < 5; ++kx) {
-                            const int ix = bx + kx - 2;
-                            if (ix < 0 || ix >= inW) continue;
-                            acc += inRow[ix] * wRow[kx];
+                        for (size_t kx = 0; kx < 5; ++kx) {
+                            const int64_t ix = static_cast<int64_t>(bx) + static_cast<int64_t>(kx) - 2;
+                            if (ix < 0 || static_cast<size_t>(ix) >= inW) continue;
+                            acc += inRow[static_cast<size_t>(ix)] * wRow[kx];
                         }
                     }
                     outRow[bx] = apply_act_scalar(acc, act);
@@ -339,26 +534,102 @@ static void dw_conv_impl(
         return;
     }
 
-    for (int c = 0; c < channels; ++c) {
-        const float* inC = src + static_cast<size_t>(c) * inPlane;
-        float* outC = dst + static_cast<size_t>(c) * outPlane;
-        const float* wc = w + static_cast<size_t>(c) * kk;
+    if (k == 5 && stride == 2 && inH >= 5 && inW >= 5 && outH >= 2 && outW >= 2) {
+        const size_t yEnd = std::min(outH, (inH - 1) / 2);
+        const size_t xEnd = std::min(outW, (inW - 1) / 2);
+        for (size_t c = 0; c < channels; ++c) {
+            const float* inC = src + c * inPlane;
+            float* outC = dst + c * outPlane;
+            const float* wc = w + c * 25;
+            const float bv = b[c];
+
+            for (size_t oy = 1; oy < yEnd; ++oy) {
+                const size_t iy = oy * 2;
+                const float* rows[5] = {
+                    inC + (iy - 2) * inW,
+                    inC + (iy - 1) * inW,
+                    inC + iy * inW,
+                    inC + (iy + 1) * inW,
+                    inC + (iy + 2) * inW
+                };
+                float* outRow = outC + oy * outW;
+                size_t ox = 1;
+                size_t ix = 2;
+#if BIL_HAVE_NEON
+                for (; ox + 4 <= xEnd && ix + 10 <= inW; ox += 4, ix += 8) {
+                    float32x4_t acc = vdupq_n_f32(bv);
+                    for (size_t ky = 0; ky < 5; ++ky) {
+                        const float* r = rows[ky];
+                        const float* wr = wc + ky * 5;
+                        const float32x4x2_t p0 = vld2q_f32(r + ix - 2);
+                        const float32x4x2_t p1 = vld2q_f32(r + ix);
+                        const float32x4x2_t p2 = vld2q_f32(r + ix + 2);
+                        acc = fma_n(acc, p0.val[0], wr[0]);
+                        acc = fma_n(acc, p0.val[1], wr[1]);
+                        acc = fma_n(acc, p1.val[0], wr[2]);
+                        acc = fma_n(acc, p1.val[1], wr[3]);
+                        acc = fma_n(acc, p2.val[0], wr[4]);
+                    }
+                    vst1q_f32(outRow + ox, apply_act_neon(acc, act));
+                }
+#endif
+                for (; ox < xEnd; ++ox, ix += 2) {
+                    float acc = bv;
+                    for (size_t ky = 0; ky < 5; ++ky) {
+                        const float* r = rows[ky];
+                        const float* wr = wc + ky * 5;
+                        acc += r[ix - 2] * wr[0] + r[ix - 1] * wr[1] + r[ix] * wr[2] +
+                               r[ix + 1] * wr[3] + r[ix + 2] * wr[4];
+                    }
+                    outRow[ox] = apply_act_scalar(acc, act);
+                }
+            }
+            for (size_t by = 0; by < outH; ++by) {
+                const bool innerY = (by >= 1 && by < yEnd);
+                const int64_t iyBase = static_cast<int64_t>(by) * 2 - 2;
+                float* outRow = outC + by * outW;
+                for (size_t bx = 0; bx < outW; ++bx) {
+                    if (innerY && bx >= 1 && bx < xEnd) continue;
+                    const int64_t ixBase = static_cast<int64_t>(bx) * 2 - 2;
+                    float acc = bv;
+                    for (size_t ky = 0; ky < 5; ++ky) {
+                        const int64_t iy = iyBase + static_cast<int64_t>(ky);
+                        if (iy < 0 || static_cast<size_t>(iy) >= inH) continue;
+                        const float* inRow = inC + static_cast<size_t>(iy) * inW;
+                        const float* wRow = wc + ky * 5;
+                        for (size_t kx = 0; kx < 5; ++kx) {
+                            const int64_t ix = ixBase + static_cast<int64_t>(kx);
+                            if (ix < 0 || static_cast<size_t>(ix) >= inW) continue;
+                            acc += inRow[static_cast<size_t>(ix)] * wRow[kx];
+                        }
+                    }
+                    outRow[bx] = apply_act_scalar(acc, act);
+                }
+            }
+        }
+        return;
+    }
+
+    for (size_t c = 0; c < channels; ++c) {
+        const float* inC = src + c * inPlane;
+        float* outC = dst + c * outPlane;
+        const float* wc = w + c * kk;
         const float bv = b[c];
-        for (int oy = 0; oy < outH; ++oy) {
-            const int iyBase = oy * stride - pad;
-            float* outRow = outC + static_cast<size_t>(oy) * outW;
-            for (int ox = 0; ox < outW; ++ox) {
-                const int ixBase = ox * stride - pad;
+        for (size_t oy = 0; oy < outH; ++oy) {
+            const int64_t iyBase = static_cast<int64_t>(oy) * static_cast<int64_t>(stride) - pad;
+            float* outRow = outC + oy * outW;
+            for (size_t ox = 0; ox < outW; ++ox) {
+                const int64_t ixBase = static_cast<int64_t>(ox) * static_cast<int64_t>(stride) - pad;
                 float acc = bv;
-                for (int ky = 0; ky < k; ++ky) {
-                    const int iy = iyBase + ky;
-                    if (iy < 0 || iy >= inH) continue;
+                for (size_t ky = 0; ky < k; ++ky) {
+                    const int64_t iy = iyBase + static_cast<int64_t>(ky);
+                    if (iy < 0 || static_cast<size_t>(iy) >= inH) continue;
                     const float* inRow = inC + static_cast<size_t>(iy) * inW;
                     const float* wRow = wc + ky * k;
-                    for (int kx = 0; kx < k; ++kx) {
-                        const int ix = ixBase + kx;
-                        if (ix < 0 || ix >= inW) continue;
-                        acc += inRow[ix] * wRow[kx];
+                    for (size_t kx = 0; kx < k; ++kx) {
+                        const int64_t ix = ixBase + static_cast<int64_t>(kx);
+                        if (ix < 0 || static_cast<size_t>(ix) >= inW) continue;
+                        acc += inRow[static_cast<size_t>(ix)] * wRow[kx];
                     }
                 }
                 outRow[ox] = apply_act_scalar(acc, act);
@@ -369,60 +640,146 @@ static void dw_conv_impl(
 
 static void std_conv_impl(
     const float* __restrict src,
-    int inH,
-    int inW,
-    int inC,
-    int outC,
-    int k,
-    int stride,
+    size_t inH,
+    size_t inW,
+    size_t inC,
+    size_t outC,
+    size_t k,
+    size_t stride,
     const float* __restrict w,
     const float* __restrict b,
     int act,
     float* __restrict dst,
-    int outH,
-    int outW
+    size_t outH,
+    size_t outW
 ) {
-    const size_t inPlane = static_cast<size_t>(inH) * inW;
-    const size_t outPlane = static_cast<size_t>(outH) * outW;
-    const int pad = k / 2;
-    const int kk = k * k;
+    const size_t inPlane = inH * inW;
+    const size_t outPlane = outH * outW;
+    const int64_t pad = static_cast<int64_t>(k / 2);
+    const size_t kk = k * k;
 
-    for (int oc = 0; oc < outC; ++oc) {
-        float* outPtr = dst + static_cast<size_t>(oc) * outPlane;
-        const float* wOc = w + static_cast<size_t>(oc) * inC * kk;
+    if (inC == 3 && k == 3 && stride == 2 && inH >= 3 && inW >= 3 && outH >= 2 && outW >= 2) {
+        const size_t yEnd = std::min(outH, inH / 2);
+        const size_t xEnd = std::min(outW, inW / 2);
+        for (size_t oc = 0; oc < outC; ++oc) {
+            float* outPtr = dst + oc * outPlane;
+            const float* wOc = w + oc * 27;
+            const float bv = b[oc];
+
+            for (size_t oy = 1; oy < yEnd; ++oy) {
+                const size_t iy = oy * 2;
+                float* outRow = outPtr + oy * outW;
+                size_t ox = 1;
+                size_t ix = 2;
+#if BIL_HAVE_NEON
+                for (; ox + 4 <= xEnd && ix + 9 <= inW; ox += 4, ix += 8) {
+                    float32x4_t acc = vdupq_n_f32(bv);
+                    for (size_t ic = 0; ic < 3; ++ic) {
+                        const float* inCh = src + ic * inPlane;
+                        const float* wc = wOc + ic * 9;
+                        const float* r0 = inCh + (iy - 1) * inW;
+                        const float* r1 = r0 + inW;
+                        const float* r2 = r1 + inW;
+                        const float32x4x2_t a0 = vld2q_f32(r0 + ix - 1);
+                        const float32x4x2_t a1 = vld2q_f32(r0 + ix + 1);
+                        const float32x4x2_t b0 = vld2q_f32(r1 + ix - 1);
+                        const float32x4x2_t b1 = vld2q_f32(r1 + ix + 1);
+                        const float32x4x2_t c0 = vld2q_f32(r2 + ix - 1);
+                        const float32x4x2_t c1 = vld2q_f32(r2 + ix + 1);
+                        acc = fma_n(acc, a0.val[0], wc[0]);
+                        acc = fma_n(acc, a0.val[1], wc[1]);
+                        acc = fma_n(acc, a1.val[0], wc[2]);
+                        acc = fma_n(acc, b0.val[0], wc[3]);
+                        acc = fma_n(acc, b0.val[1], wc[4]);
+                        acc = fma_n(acc, b1.val[0], wc[5]);
+                        acc = fma_n(acc, c0.val[0], wc[6]);
+                        acc = fma_n(acc, c0.val[1], wc[7]);
+                        acc = fma_n(acc, c1.val[0], wc[8]);
+                    }
+                    vst1q_f32(outRow + ox, apply_act_neon(acc, act));
+                }
+#endif
+                for (; ox < xEnd; ++ox, ix += 2) {
+                    float acc = bv;
+                    for (size_t ic = 0; ic < 3; ++ic) {
+                        const float* inCh = src + ic * inPlane;
+                        const float* wc = wOc + ic * 9;
+                        const float* r0 = inCh + (iy - 1) * inW;
+                        const float* r1 = r0 + inW;
+                        const float* r2 = r1 + inW;
+                        acc += r0[ix - 1] * wc[0] + r0[ix] * wc[1] + r0[ix + 1] * wc[2] +
+                               r1[ix - 1] * wc[3] + r1[ix] * wc[4] + r1[ix + 1] * wc[5] +
+                               r2[ix - 1] * wc[6] + r2[ix] * wc[7] + r2[ix + 1] * wc[8];
+                    }
+                    outRow[ox] = apply_act_scalar(acc, act);
+                }
+            }
+            for (size_t by = 0; by < outH; ++by) {
+                const bool innerY = (by >= 1 && by < yEnd);
+                const int64_t iyBase = static_cast<int64_t>(by) * 2 - 1;
+                float* outRow = outPtr + by * outW;
+                for (size_t bx = 0; bx < outW; ++bx) {
+                    if (innerY && bx >= 1 && bx < xEnd) continue;
+                    const int64_t ixBase = static_cast<int64_t>(bx) * 2 - 1;
+                    float acc = bv;
+                    for (size_t ic = 0; ic < 3; ++ic) {
+                        const float* inCh = src + ic * inPlane;
+                        const float* wc = wOc + ic * 9;
+                        for (size_t ky = 0; ky < 3; ++ky) {
+                            const int64_t iy = iyBase + static_cast<int64_t>(ky);
+                            if (iy < 0 || static_cast<size_t>(iy) >= inH) continue;
+                            const float* inRow = inCh + static_cast<size_t>(iy) * inW;
+                            const float* wRow = wc + ky * 3;
+                            for (size_t kx = 0; kx < 3; ++kx) {
+                                const int64_t ix = ixBase + static_cast<int64_t>(kx);
+                                if (ix < 0 || static_cast<size_t>(ix) >= inW) continue;
+                                acc += inRow[static_cast<size_t>(ix)] * wRow[kx];
+                            }
+                        }
+                    }
+                    outRow[bx] = apply_act_scalar(acc, act);
+                }
+            }
+        }
+        return;
+    }
+
+    for (size_t oc = 0; oc < outC; ++oc) {
+        float* outPtr = dst + oc * outPlane;
+        const float* wOc = w + oc * inC * kk;
         const float bv = b[oc];
-        for (int oy = 0; oy < outH; ++oy) {
-            const int iyBase = oy * stride - pad;
-            float* outRow = outPtr + static_cast<size_t>(oy) * outW;
-            const bool innerY = (iyBase >= 0 && iyBase + k <= inH);
-            for (int ox = 0; ox < outW; ++ox) {
-                const int ixBase = ox * stride - pad;
+        for (size_t oy = 0; oy < outH; ++oy) {
+            const int64_t iyBase = static_cast<int64_t>(oy) * static_cast<int64_t>(stride) - pad;
+            float* outRow = outPtr + oy * outW;
+            const bool innerY = (iyBase >= 0 && iyBase + static_cast<int64_t>(k) <= static_cast<int64_t>(inH));
+            for (size_t ox = 0; ox < outW; ++ox) {
+                const int64_t ixBase = static_cast<int64_t>(ox) * static_cast<int64_t>(stride) - pad;
                 float acc = bv;
-                if (innerY && ixBase >= 0 && ixBase + k <= inW) {
-                    for (int ic = 0; ic < inC; ++ic) {
-                        const float* inCh = src + static_cast<size_t>(ic) * inPlane;
-                        const float* wCh = wOc + static_cast<size_t>(ic) * kk;
-                        for (int ky = 0; ky < k; ++ky) {
-                            const float* inRow = inCh + static_cast<size_t>(iyBase + ky) * inW + ixBase;
+                if (innerY && ixBase >= 0 && ixBase + static_cast<int64_t>(k) <= static_cast<int64_t>(inW)) {
+                    for (size_t ic = 0; ic < inC; ++ic) {
+                        const float* inCh = src + ic * inPlane;
+                        const float* wCh = wOc + ic * kk;
+                        for (size_t ky = 0; ky < k; ++ky) {
+                            const float* inRow = inCh + (static_cast<size_t>(iyBase) + ky) * inW + static_cast<size_t>(ixBase);
                             const float* wRow = wCh + ky * k;
-                            for (int kx = 0; kx < k; ++kx) {
+                            for (size_t kx = 0; kx < k; ++kx) {
                                 acc += inRow[kx] * wRow[kx];
                             }
                         }
                     }
                 } else {
-                    for (int ic = 0; ic < inC; ++ic) {
-                        const float* inCh = src + static_cast<size_t>(ic) * inPlane;
-                        const float* wCh = wOc + static_cast<size_t>(ic) * kk;
-                        for (int ky = 0; ky < k; ++ky) {
-                            const int iy = iyBase + ky;
-                            if (iy < 0 || iy >= inH) continue;
+                    for (size_t ic = 0; ic < inC; ++ic) {
+                        const float* inCh = src + ic * inPlane;
+                        const float* wCh = wOc + ic * kk;
+                        for (size_t ky = 0; ky < k; ++ky) {
+                            const int64_t iy = iyBase + static_cast<int64_t>(ky);
+                            if (iy < 0 || static_cast<size_t>(iy) >= inH) continue;
                             const float* inRow = inCh + static_cast<size_t>(iy) * inW;
                             const float* wRow = wCh + ky * k;
-                            for (int kx = 0; kx < k; ++kx) {
-                                const int ix = ixBase + kx;
-                                if (ix < 0 || ix >= inW) continue;
-                                acc += inRow[ix] * wRow[kx];
+                            for (size_t kx = 0; kx < k; ++kx) {
+                                const int64_t ix = ixBase + static_cast<int64_t>(kx);
+                                if (ix < 0 || static_cast<size_t>(ix) >= inW) continue;
+                                acc += inRow[static_cast<size_t>(ix)] * wRow[kx];
                             }
                         }
                     }
@@ -431,11 +788,6 @@ static void std_conv_impl(
             }
         }
     }
-}
-
-static inline bool has_len(JNIEnv* env, jfloatArray arr, int64_t required) {
-    if (arr == nullptr || required < 0) return false;
-    return static_cast<int64_t>(env->GetArrayLength(arr)) >= required;
 }
 
 } // namespace
@@ -451,31 +803,41 @@ Java_com_Bilibili_1Innocent_1Lab_xposedmodule_hook_feature_visual_AutoSrClsNativ
     JNIEnv* env, jclass,
     jfloatArray srcArr, jint inC, jint outC, jint plane,
     jfloatArray wArr, jfloatArray bArr, jint act, jfloatArray dstArr) {
-    if (inC <= 0 || outC <= 0 || plane <= 0) return JNI_FALSE;
-    const int64_t srcNeed = static_cast<int64_t>(inC) * plane;
-    const int64_t wNeed = static_cast<int64_t>(outC) * inC;
-    const int64_t dstNeed = static_cast<int64_t>(outC) * plane;
+    if (inC <= 0 || outC <= 0 || plane <= 0 || !valid_act(act)) return JNI_FALSE;
+    int64_t srcNeed = 0, wNeed = 0, dstNeed = 0;
+    if (!checked_mul_i64(inC, plane, kMaxTensorElements, &srcNeed) ||
+        !checked_mul_i64(outC, inC, kMaxTensorElements, &wNeed) ||
+        !checked_mul_i64(outC, plane, kMaxTensorElements, &dstNeed)) {
+        return JNI_FALSE;
+    }
     if (!has_len(env, srcArr, srcNeed) || !has_len(env, wArr, wNeed) ||
-        !has_len(env, bArr, outC) || !has_len(env, dstArr, dstNeed)) {
+        !has_len(env, bArr, outC) || !has_len(env, dstArr, dstNeed) ||
+        !no_dst_alias(env, dstArr, srcArr, wArr, bArr)) {
         return JNI_FALSE;
     }
 
-    auto* src = static_cast<const float*>(env->GetPrimitiveArrayCritical(srcArr, nullptr));
-    auto* w = src ? static_cast<const float*>(env->GetPrimitiveArrayCritical(wArr, nullptr)) : nullptr;
-    auto* b = w ? static_cast<const float*>(env->GetPrimitiveArrayCritical(bArr, nullptr)) : nullptr;
-    auto* dst = b ? static_cast<float*>(env->GetPrimitiveArrayCritical(dstArr, nullptr)) : nullptr;
-
-    jboolean ok = JNI_FALSE;
-    if (src && w && b && dst) {
-        conv1x1_impl(src, inC, outC, plane, w, b, act, dst);
-        ok = JNI_TRUE;
+    NativeFloatBuf src(static_cast<size_t>(srcNeed));
+    NativeFloatBuf w(static_cast<size_t>(wNeed));
+    NativeFloatBuf b(static_cast<size_t>(outC));
+    NativeFloatBuf dst(static_cast<size_t>(dstNeed));
+    if (!src || !w || !b || !dst) return JNI_FALSE;
+    if (!copy_in(env, srcArr, srcNeed, src.ptr) ||
+        !copy_in(env, wArr, wNeed, w.ptr) ||
+        !copy_in(env, bArr, outC, b.ptr)) {
+        return JNI_FALSE;
     }
 
-    if (dst) env->ReleasePrimitiveArrayCritical(dstArr, dst, 0);
-    if (b) env->ReleasePrimitiveArrayCritical(bArr, const_cast<float*>(b), JNI_ABORT);
-    if (w) env->ReleasePrimitiveArrayCritical(wArr, const_cast<float*>(w), JNI_ABORT);
-    if (src) env->ReleasePrimitiveArrayCritical(srcArr, const_cast<float*>(src), JNI_ABORT);
-    return ok;
+    conv1x1_impl(
+        src.ptr,
+        static_cast<size_t>(inC),
+        static_cast<size_t>(outC),
+        static_cast<size_t>(plane),
+        w.ptr,
+        b.ptr,
+        act,
+        dst.ptr
+    );
+    return copy_out(env, dstArr, dstNeed, dst.ptr) ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -484,33 +846,47 @@ Java_com_Bilibili_1Innocent_1Lab_xposedmodule_hook_feature_visual_AutoSrClsNativ
     jfloatArray srcArr, jint inH, jint inW, jint channels, jint k, jint stride,
     jfloatArray wArr, jfloatArray bArr, jint act,
     jfloatArray dstArr, jint outH, jint outW) {
-    if (inH <= 0 || inW <= 0 || channels <= 0 || k <= 0 || stride <= 0 || outH <= 0 || outW <= 0) {
+    if (channels <= 0 || !valid_act(act) || !valid_spatial_params(inH, inW, k, stride, outH, outW)) {
         return JNI_FALSE;
     }
-    const int64_t srcNeed = static_cast<int64_t>(channels) * inH * inW;
-    const int64_t wNeed = static_cast<int64_t>(channels) * k * k;
-    const int64_t dstNeed = static_cast<int64_t>(channels) * outH * outW;
+    int64_t srcNeed = 0, wNeed = 0, dstNeed = 0;
+    if (!checked_mul3_i64(channels, inH, inW, kMaxTensorElements, &srcNeed) ||
+        !checked_mul3_i64(channels, k, k, kMaxTensorElements, &wNeed) ||
+        !checked_mul3_i64(channels, outH, outW, kMaxTensorElements, &dstNeed)) {
+        return JNI_FALSE;
+    }
     if (!has_len(env, srcArr, srcNeed) || !has_len(env, wArr, wNeed) ||
-        !has_len(env, bArr, channels) || !has_len(env, dstArr, dstNeed)) {
+        !has_len(env, bArr, channels) || !has_len(env, dstArr, dstNeed) ||
+        !no_dst_alias(env, dstArr, srcArr, wArr, bArr)) {
         return JNI_FALSE;
     }
 
-    auto* src = static_cast<const float*>(env->GetPrimitiveArrayCritical(srcArr, nullptr));
-    auto* w = src ? static_cast<const float*>(env->GetPrimitiveArrayCritical(wArr, nullptr)) : nullptr;
-    auto* b = w ? static_cast<const float*>(env->GetPrimitiveArrayCritical(bArr, nullptr)) : nullptr;
-    auto* dst = b ? static_cast<float*>(env->GetPrimitiveArrayCritical(dstArr, nullptr)) : nullptr;
-
-    jboolean ok = JNI_FALSE;
-    if (src && w && b && dst) {
-        dw_conv_impl(src, inH, inW, channels, k, stride, w, b, act, dst, outH, outW);
-        ok = JNI_TRUE;
+    NativeFloatBuf src(static_cast<size_t>(srcNeed));
+    NativeFloatBuf w(static_cast<size_t>(wNeed));
+    NativeFloatBuf b(static_cast<size_t>(channels));
+    NativeFloatBuf dst(static_cast<size_t>(dstNeed));
+    if (!src || !w || !b || !dst) return JNI_FALSE;
+    if (!copy_in(env, srcArr, srcNeed, src.ptr) ||
+        !copy_in(env, wArr, wNeed, w.ptr) ||
+        !copy_in(env, bArr, channels, b.ptr)) {
+        return JNI_FALSE;
     }
 
-    if (dst) env->ReleasePrimitiveArrayCritical(dstArr, dst, 0);
-    if (b) env->ReleasePrimitiveArrayCritical(bArr, const_cast<float*>(b), JNI_ABORT);
-    if (w) env->ReleasePrimitiveArrayCritical(wArr, const_cast<float*>(w), JNI_ABORT);
-    if (src) env->ReleasePrimitiveArrayCritical(srcArr, const_cast<float*>(src), JNI_ABORT);
-    return ok;
+    dw_conv_impl(
+        src.ptr,
+        static_cast<size_t>(inH),
+        static_cast<size_t>(inW),
+        static_cast<size_t>(channels),
+        static_cast<size_t>(k),
+        static_cast<size_t>(stride),
+        w.ptr,
+        b.ptr,
+        act,
+        dst.ptr,
+        static_cast<size_t>(outH),
+        static_cast<size_t>(outW)
+    );
+    return copy_out(env, dstArr, dstNeed, dst.ptr) ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -519,31 +895,46 @@ Java_com_Bilibili_1Innocent_1Lab_xposedmodule_hook_feature_visual_AutoSrClsNativ
     jfloatArray srcArr, jint inH, jint inW, jint inC, jint outC, jint k, jint stride,
     jfloatArray wArr, jfloatArray bArr, jint act,
     jfloatArray dstArr, jint outH, jint outW) {
-    if (inH <= 0 || inW <= 0 || inC <= 0 || outC <= 0 || k <= 0 || stride <= 0 || outH <= 0 || outW <= 0) {
+    if (inC <= 0 || outC <= 0 || !valid_act(act) || !valid_spatial_params(inH, inW, k, stride, outH, outW)) {
         return JNI_FALSE;
     }
-    const int64_t srcNeed = static_cast<int64_t>(inC) * inH * inW;
-    const int64_t wNeed = static_cast<int64_t>(outC) * inC * k * k;
-    const int64_t dstNeed = static_cast<int64_t>(outC) * outH * outW;
+    int64_t srcNeed = 0, wNeed = 0, dstNeed = 0;
+    if (!checked_mul3_i64(inC, inH, inW, kMaxTensorElements, &srcNeed) ||
+        !checked_mul4_i64(outC, inC, k, k, kMaxTensorElements, &wNeed) ||
+        !checked_mul3_i64(outC, outH, outW, kMaxTensorElements, &dstNeed)) {
+        return JNI_FALSE;
+    }
     if (!has_len(env, srcArr, srcNeed) || !has_len(env, wArr, wNeed) ||
-        !has_len(env, bArr, outC) || !has_len(env, dstArr, dstNeed)) {
+        !has_len(env, bArr, outC) || !has_len(env, dstArr, dstNeed) ||
+        !no_dst_alias(env, dstArr, srcArr, wArr, bArr)) {
         return JNI_FALSE;
     }
 
-    auto* src = static_cast<const float*>(env->GetPrimitiveArrayCritical(srcArr, nullptr));
-    auto* w = src ? static_cast<const float*>(env->GetPrimitiveArrayCritical(wArr, nullptr)) : nullptr;
-    auto* b = w ? static_cast<const float*>(env->GetPrimitiveArrayCritical(bArr, nullptr)) : nullptr;
-    auto* dst = b ? static_cast<float*>(env->GetPrimitiveArrayCritical(dstArr, nullptr)) : nullptr;
-
-    jboolean ok = JNI_FALSE;
-    if (src && w && b && dst) {
-        std_conv_impl(src, inH, inW, inC, outC, k, stride, w, b, act, dst, outH, outW);
-        ok = JNI_TRUE;
+    NativeFloatBuf src(static_cast<size_t>(srcNeed));
+    NativeFloatBuf w(static_cast<size_t>(wNeed));
+    NativeFloatBuf b(static_cast<size_t>(outC));
+    NativeFloatBuf dst(static_cast<size_t>(dstNeed));
+    if (!src || !w || !b || !dst) return JNI_FALSE;
+    if (!copy_in(env, srcArr, srcNeed, src.ptr) ||
+        !copy_in(env, wArr, wNeed, w.ptr) ||
+        !copy_in(env, bArr, outC, b.ptr)) {
+        return JNI_FALSE;
     }
 
-    if (dst) env->ReleasePrimitiveArrayCritical(dstArr, dst, 0);
-    if (b) env->ReleasePrimitiveArrayCritical(bArr, const_cast<float*>(b), JNI_ABORT);
-    if (w) env->ReleasePrimitiveArrayCritical(wArr, const_cast<float*>(w), JNI_ABORT);
-    if (src) env->ReleasePrimitiveArrayCritical(srcArr, const_cast<float*>(src), JNI_ABORT);
-    return ok;
+    std_conv_impl(
+        src.ptr,
+        static_cast<size_t>(inH),
+        static_cast<size_t>(inW),
+        static_cast<size_t>(inC),
+        static_cast<size_t>(outC),
+        static_cast<size_t>(k),
+        static_cast<size_t>(stride),
+        w.ptr,
+        b.ptr,
+        act,
+        dst.ptr,
+        static_cast<size_t>(outH),
+        static_cast<size_t>(outW)
+    );
+    return copy_out(env, dstArr, dstNeed, dst.ptr) ? JNI_TRUE : JNI_FALSE;
 }

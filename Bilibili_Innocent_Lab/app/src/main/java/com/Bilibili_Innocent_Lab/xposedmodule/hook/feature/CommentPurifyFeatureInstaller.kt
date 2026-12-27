@@ -622,10 +622,7 @@ internal class CommentPurifyFeatureInstaller(
     }
 
     private fun resolveHostKotlinUnit(loader: ClassLoader?): Any? =
-        loader?.let { KavaMemberLookup.classOrNull(it, "kotlin.Unit") }
-            ?.let { unitClass -> KavaMemberLookup.fieldOrNull(unitClass, "INSTANCE") }
-            ?.takeIf { it.isStatic }
-            ?.let { field -> runCatching { field.get(null) }.getOrNull() }
+        loader?.let(KavaMemberLookup::kotlinUnitOrNull)
 
     private fun registerQuickReplyMethods(
         environment: HookEnvironment,

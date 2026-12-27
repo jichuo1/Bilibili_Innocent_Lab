@@ -27,8 +27,6 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 data class HostPerfOptimizationPoints(
     val kdownloaderProvider: String? = null,
-    val gameDownloadClient: String? = null,
-    val adApkDownloadHelper: String? = null,
     val feeMmaProcessor: String? = null,
     val feeMmaFacade: String? = null,
     val feeMmaBaseReporter: String? = null,
@@ -37,8 +35,6 @@ data class HostPerfOptimizationPoints(
 ) {
     fun isEmpty(): Boolean =
         kdownloaderProvider == null &&
-            gameDownloadClient == null &&
-            adApkDownloadHelper == null &&
             feeMmaProcessor == null &&
             feeMmaFacade == null &&
             feeMmaBaseReporter == null &&
@@ -47,8 +43,6 @@ data class HostPerfOptimizationPoints(
 
     internal fun classNameFor(family: HostPerfOptimizationAdapter.Family): String? = when (family) {
         HostPerfOptimizationAdapter.Family.KDOWNLOADER_PROVIDER -> kdownloaderProvider
-        HostPerfOptimizationAdapter.Family.GAME_DOWNLOAD_CLIENT -> gameDownloadClient
-        HostPerfOptimizationAdapter.Family.AD_APK_DOWNLOAD_HELPER -> adApkDownloadHelper
         HostPerfOptimizationAdapter.Family.FEE_MMA_PROCESSOR -> feeMmaProcessor
         HostPerfOptimizationAdapter.Family.FEE_MMA_FACADE -> feeMmaFacade
         HostPerfOptimizationAdapter.Family.FEE_MMA_BASE_REPORTER -> feeMmaBaseReporter
@@ -81,8 +75,6 @@ data class HostPerfOptimizationPoints(
             if (values.isEmpty()) return null
             return HostPerfOptimizationPoints(
                 kdownloaderProvider = values[HostPerfOptimizationAdapter.Family.KDOWNLOADER_PROVIDER],
-                gameDownloadClient = values[HostPerfOptimizationAdapter.Family.GAME_DOWNLOAD_CLIENT],
-                adApkDownloadHelper = values[HostPerfOptimizationAdapter.Family.AD_APK_DOWNLOAD_HELPER],
                 feeMmaProcessor = values[HostPerfOptimizationAdapter.Family.FEE_MMA_PROCESSOR],
                 feeMmaFacade = values[HostPerfOptimizationAdapter.Family.FEE_MMA_FACADE],
                 feeMmaBaseReporter = values[HostPerfOptimizationAdapter.Family.FEE_MMA_BASE_REPORTER],
@@ -103,17 +95,14 @@ data class HostPerfOptimizationPoints(
 }
 
 /**
- * 宿主子进程懒启动与运行时优化的 8 个混淆边界结构适配器。
+ * 宿主子进程懒启动与运行时精简的 6 个混淆边界结构适配器。
  *
- * 所有 8 条查询与运行时复验规则均经 HostLab 16 版本（8.84.0–9.25.0）交叉核实，覆盖包内单字母混淆与
+ * 所有 6 条查询均优先在 Tier-1 流式索引完成（图计划仅作 `fallbackOnly = true` 兜底），覆盖包内单字母混淆与
  * 9.21+/9.25+ R8 根包扁平化形态。
  */
 internal object HostPerfOptimizationAdapter {
-    const val ANDROID_CONTEXT = "android.content.Context"
     const val KDOWNLOADER_INTERFACE = "kntr.base.downloader.IDownloader"
     const val KDOWNLOADER_FEATURE = "kntr.base.downloader.KDownloaderFeature"
-    const val GAME_DOWNLOAD_SERVICE_INTERFACE = "com.bilibili.game.IDownloadService"
-    const val GAD_DOWNLOAD_INTERFACE = "com.bilibili.gripper.api.ad.core.GAdDownload"
     const val FEE_MMA_BASE_RECORD = "com.bilibili.ad.core.report.fee_mma.BaseRecord"
     const val AD_REPORT_INFO = "com.bilibili.adcommon.data.IAdReportInfo"
     const val AD_EXTRA_PARAMS = "com.bilibili.gripper.api.ad.core.report.ExtraParams"
@@ -123,27 +112,15 @@ internal object HostPerfOptimizationAdapter {
     const val AD_EXECUTOR = "com.bilibili.ad.comm.utils.Executor"
     const val FASTJSON_OBJECT = "com.alibaba.fastjson.JSONObject"
     const val KOTLIN_FUNCTION1 = "kotlin.jvm.functions.Function1"
+    const val FEE_MMA_PACKAGE = "com.bilibili.ad.core.report.fee_mma."
 
     private const val KDOWNLOADER_PACKAGE = "kntr.base.downloader."
-    private const val GAME_PACKAGE = "com.bilibili.game."
-    private const val AD_APK_DOWNLOAD_PACKAGE = "com.bilibili.ad.core.apkdownload."
-    private const val FEE_MMA_PACKAGE = "com.bilibili.ad.core.report.fee_mma."
 
     enum class Family(val query: DexAssistQuery, val diagnostic: String, val jsonKey: String) {
         KDOWNLOADER_PROVIDER(
             DexAssistQuery.HOST_PERF_KDOWNLOADER_PROVIDER,
             "dex.assist.host_perf.kdownloader_provider",
             "kdownloader_provider"
-        ),
-        GAME_DOWNLOAD_CLIENT(
-            DexAssistQuery.HOST_PERF_GAME_DOWNLOAD_CLIENT,
-            "dex.assist.host_perf.game_download_client",
-            "game_download_client"
-        ),
-        AD_APK_DOWNLOAD_HELPER(
-            DexAssistQuery.HOST_PERF_AD_APK_DOWNLOAD_HELPER,
-            "dex.assist.host_perf.ad_apk_download_helper",
-            "ad_apk_download_helper"
         ),
         FEE_MMA_PROCESSOR(
             DexAssistQuery.HOST_PERF_FEE_MMA_PROCESSOR,
@@ -173,9 +150,7 @@ internal object HostPerfOptimizationAdapter {
     }
 
     val lazyProcessFamilies: Set<Family> = setOf(
-        Family.KDOWNLOADER_PROVIDER,
-        Family.GAME_DOWNLOAD_CLIENT,
-        Family.AD_APK_DOWNLOAD_HELPER
+        Family.KDOWNLOADER_PROVIDER
     )
 
     val runtimeOptFamilies: Set<Family> = setOf(
@@ -186,10 +161,25 @@ internal object HostPerfOptimizationAdapter {
         Family.AD_UI_EVENT_QUEUE
     )
 
+    internal fun isAdDomainDescriptor(descriptor: String): Boolean =
+        descriptor.startsWith("Lcom/bilibili/ad/") ||
+            descriptor.startsWith("Lcom/bilibili/adcommon/") ||
+            descriptor.startsWith("Lcom/bilibili/gripper/api/ad/")
+
+    fun hasAdExecutorPostMethod(loader: ClassLoader): Boolean {
+        val executorClass = Lookup.classOrNull(loader, AD_EXECUTOR) ?: return false
+        return Lookup.methods(executorClass, includeSuperclasses = true) {
+            it.isConcreteMethod() &&
+                it.name == "post" &&
+                it.returnType == Void.TYPE &&
+                it.parameterCount == 2 &&
+                it.parameterTypes[0] == Int::class.javaPrimitiveType &&
+                it.parameterTypes[1] == Runnable::class.java
+        }.isNotEmpty()
+    }
+
     fun allowedOwnerName(family: Family, name: String): Boolean = when (family) {
         Family.KDOWNLOADER_PROVIDER -> allowedOwner(name, KDOWNLOADER_PACKAGE)
-        Family.GAME_DOWNLOAD_CLIENT -> allowedOwner(name, GAME_PACKAGE)
-        Family.AD_APK_DOWNLOAD_HELPER -> allowedOwner(name, AD_APK_DOWNLOAD_PACKAGE)
         Family.FEE_MMA_PROCESSOR,
         Family.FEE_MMA_FACADE,
         Family.FEE_MMA_BASE_REPORTER -> allowedOwner(name, FEE_MMA_PACKAGE)
@@ -199,13 +189,11 @@ internal object HostPerfOptimizationAdapter {
 
     fun applicable(loader: ClassLoader, family: Family): Boolean = when (family) {
         Family.KDOWNLOADER_PROVIDER -> Lookup.hasClass(loader, KDOWNLOADER_INTERFACE)
-        Family.GAME_DOWNLOAD_CLIENT -> Lookup.hasClass(loader, GAME_DOWNLOAD_SERVICE_INTERFACE)
-        Family.AD_APK_DOWNLOAD_HELPER -> Lookup.hasClass(loader, GAD_DOWNLOAD_INTERFACE)
         Family.FEE_MMA_PROCESSOR -> Lookup.hasClass(loader, FEE_MMA_BASE_RECORD)
         Family.FEE_MMA_FACADE -> hasAllClasses(loader, AD_REPORT_INFO, AD_EXTRA_PARAMS, AD_MOTION)
         Family.FEE_MMA_BASE_REPORTER -> hasAllClasses(loader, FEE_MMA_BASE_RECORD, AD_ALARM_EVENT)
         Family.AD_UI_EVENT_DISPATCHER -> hasAllClasses(loader, AD_REPORT_PRESET, AD_EXECUTOR, KOTLIN_FUNCTION1)
-        Family.AD_UI_EVENT_QUEUE -> Lookup.hasClass(loader, FASTJSON_OBJECT)
+        Family.AD_UI_EVENT_QUEUE -> hasAllClasses(loader, FASTJSON_OBJECT, AD_REPORT_PRESET, AD_EXECUTOR)
     }
 
     fun findProvideIDownloaderMethod(owner: Class<*>, iDownloaderClass: Class<*>): Method? =
@@ -227,24 +215,72 @@ internal object HostPerfOptimizationAdapter {
                 allowedNonSystemOwner(it.parameterTypes[1].name)
         }
 
-    fun findAdUiDispatcherMethods(owner: Class<*>, reportPresetClass: Class<*>): List<Method> =
+    fun findFeeMmaContentBuilderMethods(owner: Class<*>): List<Method> =
+        Lookup.declaredMethods(owner, makeAccessible = true) {
+            it.isConcreteMethod(static = false) &&
+                it.returnType == Void.TYPE &&
+                it.parameterCount >= 9 &&
+                it.parameterTypes[0] == Boolean::class.javaPrimitiveType &&
+                it.parameterTypes[1] == String::class.java
+        }
+
+    fun findAdUiDispatcherMethods(owner: Class<*>, reportPresetClass: Class<*>): List<Method> {
+        val loader = owner.classLoader
+        val function1 = loader?.let { Lookup.classOrNull(it, KOTLIN_FUNCTION1) }
+        val extraParams = loader?.let { Lookup.classOrNull(it, AD_EXTRA_PARAMS) }
+        val adReportInfo = loader?.let { Lookup.classOrNull(it, AD_REPORT_INFO) }
+        return Lookup.declaredMethods(owner, makeAccessible = true) {
+            if (!it.isConcreteMethod(static = true) ||
+                it.returnType != Void.TYPE ||
+                it.parameterCount !in 3..4 ||
+                it.parameterTypes[0] != String::class.java ||
+                it.parameterTypes[1] != reportPresetClass
+            ) {
+                return@declaredMethods false
+            }
+            val isDefaultBridge = it.parameterCount >= 4 &&
+                it.parameterTypes[it.parameterCount - 2] == Int::class.javaPrimitiveType &&
+                it.parameterTypes[it.parameterCount - 1] == Any::class.java
+            if (isDefaultBridge) return@declaredMethods false
+            val tail = it.parameterTypes.asSequence().drop(2)
+            val hasKnownPayload = tail.any { param ->
+                (function1 != null && param == function1) ||
+                    (extraParams != null && param == extraParams) ||
+                    (adReportInfo != null && param == adReportInfo)
+            }
+            hasKnownPayload && tail.all { param ->
+                (function1 != null && param == function1) ||
+                    (extraParams != null && param == extraParams) ||
+                    (adReportInfo != null && param == adReportInfo) ||
+                    param == Boolean::class.javaPrimitiveType ||
+                    param == Int::class.javaPrimitiveType ||
+                    param == String::class.java
+            }
+        }
+    }
+
+    fun findAdUiQueueEnqueueMethod(loader: ClassLoader, owner: Class<*>): Method? {
+        val fastJson = Lookup.classOrNull(loader, FASTJSON_OBJECT) ?: return null
+        return Lookup.declaredMethods(owner, makeAccessible = true) {
+            it.isConcreteMethod(static = true) &&
+                it.returnType == Void.TYPE &&
+                it.parameterCount == 1 &&
+                it.parameterTypes[0] == fastJson
+        }.singleOrNull()
+    }
+
+    fun findAdUiQueueFlushMethod(owner: Class<*>): Method? =
         Lookup.declaredMethods(owner, makeAccessible = true) {
             it.isConcreteMethod(static = true) &&
                 it.returnType == Void.TYPE &&
-                it.parameterCount in 3..4 &&
-                it.parameterTypes[0] == String::class.java &&
-                it.parameterTypes[1] == reportPresetClass &&
-                !(it.parameterCount >= 4 &&
-                    it.parameterTypes[it.parameterCount - 2] == Int::class.javaPrimitiveType &&
-                    it.parameterTypes[it.parameterCount - 1] == Any::class.java)
-        }
+                it.parameterCount == 1 &&
+                it.parameterTypes[0] == Boolean::class.javaPrimitiveType
+        }.singleOrNull()
 
     fun verify(loader: ClassLoader, family: Family, owner: Class<*>): Boolean = runCatching {
         if (!allowedOwnerName(family, owner.name)) return false
         when (family) {
             Family.KDOWNLOADER_PROVIDER -> verifyKDownloaderProvider(loader, owner)
-            Family.GAME_DOWNLOAD_CLIENT -> verifyGameDownloadClient(loader, owner)
-            Family.AD_APK_DOWNLOAD_HELPER -> verifyAdApkDownloadHelper(loader, owner)
             Family.FEE_MMA_PROCESSOR -> verifyFeeMmaProcessor(loader, owner)
             Family.FEE_MMA_FACADE -> verifyFeeMmaFacade(loader, owner)
             Family.FEE_MMA_BASE_REPORTER -> verifyFeeMmaBaseReporter(loader, owner)
@@ -259,52 +295,12 @@ internal object HostPerfOptimizationAdapter {
         return findProvideIDownloaderMethod(owner, iDownloader) != null
     }
 
-    private fun verifyGameDownloadClient(loader: ClassLoader, owner: Class<*>): Boolean {
-        if (!owner.isConcreteClass()) return false
-        val serviceInterface = Lookup.classOrNull(loader, GAME_DOWNLOAD_SERVICE_INTERFACE) ?: return false
-        if (!serviceInterface.isAssignableFrom(owner)) return false
-        val hasAutoResume = Lookup.declaredMethods(owner) {
-            it.isConcreteMethod(static = false) &&
-                it.name == "actionAutoResumeDownload" &&
-                it.returnType == Void.TYPE &&
-                it.parameterCount == 1 &&
-                it.parameterTypes[0].name == ANDROID_CONTEXT
-        }.singleOrNull() != null
-        val hasIsBound = Lookup.declaredMethods(owner) {
-            it.isConcreteMethod(static = false) &&
-                it.name == "isServiceBound" &&
-                it.parameterCount == 0 &&
-                it.returnType == Boolean::class.javaPrimitiveType
-        }.singleOrNull() != null
-        return hasAutoResume && hasIsBound
-    }
-
-    private fun verifyAdApkDownloadHelper(loader: ClassLoader, owner: Class<*>): Boolean {
-        if (!owner.isConcreteClass()) return false
-        val gAdDownload = Lookup.classOrNull(loader, GAD_DOWNLOAD_INTERFACE) ?: return false
-        if (!gAdDownload.isAssignableFrom(owner)) return false
-        val hasUpdateMaxTask = Lookup.declaredMethods(owner) {
-            it.isConcreteMethod(static = false) &&
-                it.name == "updateMaxTask" &&
-                it.returnType == Void.TYPE &&
-                it.parameterCount == 1 &&
-                it.parameterTypes[0].name == ANDROID_CONTEXT
-        }.singleOrNull() != null
-        val hasInit = Lookup.declaredMethods(owner) {
-            it.isConcreteMethod(static = false) &&
-                it.name == "init" &&
-                it.returnType == Void.TYPE &&
-                it.parameterCount == 3 &&
-                it.parameterTypes[0].name == ANDROID_CONTEXT
-        }.singleOrNull() != null
-        return hasUpdateMaxTask && hasInit
-    }
-
     private fun verifyFeeMmaProcessor(loader: ClassLoader, owner: Class<*>): Boolean {
         if (!owner.isConcreteClass()) return false
         val baseRecord = Lookup.classOrNull(loader, FEE_MMA_BASE_RECORD) ?: return false
         val alarmEvent = Lookup.classOrNull(loader, AD_ALARM_EVENT)
-        val looksLikeBaseReporter = alarmEvent != null && Lookup.declaredMethods(owner) {
+        // 必须沿继承链排除 BaseReporter 及其所有具体子类，防止仅查 declaredMethods 放过子类。
+        val looksLikeBaseReporter = alarmEvent != null && Lookup.methods(owner, includeSuperclasses = true) {
             it.isConcreteMethod() &&
                 it.returnType == Void.TYPE &&
                 it.parameterCount == 4 &&
@@ -313,7 +309,9 @@ internal object HostPerfOptimizationAdapter {
                 it.parameterTypes[2] == String::class.java &&
                 it.parameterTypes[3] == baseRecord
         }.isNotEmpty()
-        return !looksLikeBaseReporter && findFeeMmaDispatchMethods(owner, baseRecord).isNotEmpty()
+        return !looksLikeBaseReporter &&
+            findFeeMmaDispatchMethods(owner, baseRecord).isNotEmpty() &&
+            findFeeMmaContentBuilderMethods(owner).isNotEmpty()
     }
 
     private fun verifyFeeMmaFacade(loader: ClassLoader, owner: Class<*>): Boolean {
@@ -365,6 +363,7 @@ internal object HostPerfOptimizationAdapter {
 
     private fun verifyAdUiEventDispatcher(loader: ClassLoader, owner: Class<*>): Boolean {
         if (!owner.isConcreteClass()) return false
+        if (!hasAdExecutorPostMethod(loader)) return false
         val reportPreset = Lookup.classOrNull(loader, AD_REPORT_PRESET) ?: return false
         val function1 = Lookup.classOrNull(loader, KOTLIN_FUNCTION1) ?: return false
         return Lookup.declaredMethods(owner) {
@@ -379,26 +378,16 @@ internal object HostPerfOptimizationAdapter {
 
     private fun verifyAdUiEventQueue(loader: ClassLoader, owner: Class<*>): Boolean {
         if (!owner.isConcreteClass()) return false
-        val fastJson = Lookup.classOrNull(loader, FASTJSON_OBJECT) ?: return false
-        val hasEnqueue = Lookup.declaredMethods(owner) {
-            it.isConcreteMethod(static = true) &&
-                it.returnType == Void.TYPE &&
-                it.parameterCount == 1 &&
-                it.parameterTypes[0] == fastJson
-        }.singleOrNull() != null
-        val hasFlush = Lookup.declaredMethods(owner) {
-            it.isConcreteMethod(static = true) &&
-                it.returnType == Void.TYPE &&
-                it.parameterCount == 1 &&
-                it.parameterTypes[0] == Boolean::class.javaPrimitiveType
-        }.singleOrNull() != null
-        if (!hasEnqueue || !hasFlush) return false
+        if (!Lookup.hasClass(loader, AD_REPORT_PRESET) || !hasAdExecutorPostMethod(loader)) return false
+        if (findAdUiQueueEnqueueMethod(loader, owner) == null) return false
+        if (findAdUiQueueFlushMethod(owner) == null) return false
         val fields = Lookup.declaredFields(owner) { !it.isSynthetic }
-        return fields.size in 4..6 &&
+        return fields.size >= 4 &&
             fields.any { Modifier.isStatic(it.modifiers) && it.type == owner } &&
             fields.count { it.type == AtomicBoolean::class.java } == 1 &&
-            fields.count { it.type == Int::class.javaPrimitiveType } in 1..2 &&
-            fields.any { !it.type.isPrimitive && it.type != owner && allowedNonSystemOwner(it.type.name) }
+            fields.any { it.type == Int::class.javaPrimitiveType } &&
+            fields.any { !it.type.isPrimitive && it.type != owner && allowedNonSystemOwner(it.type.name) } &&
+            fields.none { it.type.name.startsWith("android.view.") || it.type.name.startsWith("android.app.") }
     }
 
     fun resolveClass(loader: ClassLoader, family: Family, cached: HostPerfOptimizationPoints?): Class<*>? {
@@ -429,11 +418,19 @@ internal object HostPerfOptimizationAdapter {
     ): String? {
         resolveClass(loader, family, cached)?.let { return it.name }
         if (family !in planned || !applicable(loader, family)) return null
+        val result = session?.result(family.query) as? DexAssistResult.Candidates ?: return null
         val owners = session.boundedOwners(family.query) ?: return null
-        return owners.filter { verify(loader, family, it) }
+        val verified = owners.filter { verify(loader, family, it) }
             .distinctBy(Class<*>::getName)
-            .singleOrNull()
-            ?.name
+        if (family == Family.AD_UI_EVENT_QUEUE) {
+            val anchoredNames = result.relatedClasses.entries
+                .asSequence()
+                .filter { (_, related) -> related.any { it.name == AD_EXECUTOR } }
+                .map { (method, _) -> method.declaringClass.name }
+                .toSet()
+            return verified.filter { it.name in anchoredNames }.singleOrNull()?.name
+        }
+        return verified.singleOrNull()?.name
     }
 
     fun locate(

@@ -371,13 +371,13 @@ internal object PlayerCatalogSpecs {
             introducedCatalogVersion = 84
         ),
         boolSpec(
-            "player.super_resolution.enabled",
+            SettingsCatalog.ID_PLAYER_SUPER_RESOLUTION,
             FeaturePreferences.PLAYER_SUPER_RESOLUTION,
             R.string.player_super_resolution,
             introducedCatalogVersion = 101
         ),
         textSpec(
-            "player.super_resolution.quality",
+            SettingsCatalog.ID_PLAYER_SUPER_RESOLUTION_QUALITY,
             FeaturePreferences.PLAYER_SUPER_RESOLUTION_QUALITY,
             R.string.player_super_resolution_quality,
             default = VisualSrQualityTier.DEFAULT_WIRE_VALUE,
@@ -385,7 +385,7 @@ internal object PlayerCatalogSpecs {
             introducedCatalogVersion = 101
         ),
         textSpec(
-            "player.super_resolution.mode",
+            SettingsCatalog.ID_PLAYER_SUPER_RESOLUTION_MODE,
             FeaturePreferences.PLAYER_SUPER_RESOLUTION_MODE,
             R.string.player_super_resolution_mode,
             default = VisualSrMode.DEFAULT_WIRE_VALUE,

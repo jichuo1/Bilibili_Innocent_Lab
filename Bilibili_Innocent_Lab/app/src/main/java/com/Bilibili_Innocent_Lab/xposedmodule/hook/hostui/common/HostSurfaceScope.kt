@@ -103,12 +103,22 @@ internal class HostSurfaceScope(anchor: View, colors: HostChromeColors,
     private var backdropVersion: Long? = null
     private val backdropPreDraw = ViewTreeObserver.OnPreDrawListener { HostThreadGuard.call("host.surface.backdrop.predraw", true) {
         var hasActivePrism = false
+        var visibleSamplingSig = 17L
         for ((view, spec) in surfaces) {
             val prism = spec.prismSurface()
+            val visibleNow = view.isShown && view.alpha > 0f && view.width > 0 && view.height > 0
             if (prism != null) {
                 prism.sync(spec.insetX, spec.insetY)
-                if (view.isShown && view.alpha > 0f && view.width > 0 && view.height > 0) hasActivePrism = true
+                if (visibleNow) hasActivePrism = true
             }
+            if (visibleNow && spec.options.sampling.enabled && spec.options.material != LumenSurfaceMaterial.STATIC) {
+                visibleSamplingSig = visibleSamplingSig * 31L + System.identityHashCode(view).toLong()
+            }
+        }
+        // 可见采样表面集合变化（如顶部融合玻璃从 alpha=0 淡入或尺寸从 0 变正）立即失效 GPU 后端缓存，避免首帧漏唤醒。
+        if (visibleSamplingSig != lastVisibleSamplingSig) {
+            lastVisibleSamplingSig = visibleSamplingSig
+            gpuCheckedAt = 0L
         }
         if (contentRef?.get()?.isShown == false) return@call true
         if (viewportSource?.sync() == true) session?.notifyPositionChanged()
@@ -146,6 +156,7 @@ internal class HostSurfaceScope(anchor: View, colors: HostChromeColors,
     private val gpuRecheckMs = LumenSurfaceSampling().minIntervalMs
     private var gpuCheckedAt = 0L
     private var gpuBacked = false
+    private var lastVisibleSamplingSig = 0L
 
     private fun canRetainGpuFrame(now: Long): Boolean =
         HostUiPowerPolicy.canRetainGpuFrame(reuseGpuFrames, AndroidVersion.code) {

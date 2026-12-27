@@ -706,6 +706,10 @@ class MainActivity : SkinnedActivity() {
     internal var hostBottomBarBadgeAccent = false
     internal var hostWindowBlur = false
     internal var hostUiPowerSaving = true
+    internal var hostPerfIdleRender = false
+    internal var hostPerfChronos = false
+    internal var hostPerfLazyProcess = false
+    internal var hostPerfRuntimeTrim = false
     internal var hostTopBarLiquidGlass = false
     internal var hostTopBarGlassAppearance = com.Bilibili_Innocent_Lab.xposedmodule.settings.appearance.HostChromeAppearance()
     internal var hostTopBarTouchGlow = false
@@ -4108,6 +4112,10 @@ class MainActivity : SkinnedActivity() {
         hostBottomBarBadgeAccent = uiSettings.bool(FeaturePreferences.HOST_BOTTOM_BAR_BADGE_ACCENT)
         hostWindowBlur = uiSettings.bool(FeaturePreferences.HOST_WINDOW_BLUR)
         hostUiPowerSaving = uiSettings.bool(FeaturePreferences.HOST_UI_POWER_SAVING)
+        hostPerfIdleRender = uiSettings.bool(FeaturePreferences.HOST_PERF_IDLE_RENDER)
+        hostPerfChronos = uiSettings.bool(FeaturePreferences.HOST_PERF_CHRONOS)
+        hostPerfLazyProcess = uiSettings.bool(FeaturePreferences.HOST_PERF_LAZY_PROCESS)
+        hostPerfRuntimeTrim = uiSettings.bool(FeaturePreferences.HOST_PERF_RUNTIME_TRIM)
         hostTopBarLiquidGlass = uiSettings.bool(FeaturePreferences.HOST_TOP_BAR_LIQUID_GLASS)
         hostTopBarGlassAppearance = com.Bilibili_Innocent_Lab.xposedmodule.settings.appearance.HostChromeAppearance.read(
             uiSettings.string(FeaturePreferences.HOST_TOP_BAR_GLASS_MATERIAL),

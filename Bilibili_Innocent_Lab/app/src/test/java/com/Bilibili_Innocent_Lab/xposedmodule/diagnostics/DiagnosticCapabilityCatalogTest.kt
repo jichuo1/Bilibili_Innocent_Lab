@@ -15,6 +15,54 @@ import org.junit.Test
 import java.io.File
 
 class DiagnosticCapabilityCatalogTest {
+    fun `v58 host perf capabilities are four independent self-parent leaves within server budget`() {
+        assertTrue(DiagnosticCapabilityCatalog.VERSION >= 58)
+        assertTrue(
+            "Server MAX_FEATURES hard cap is 256; found ${DiagnosticCapabilityCatalog.leafIds.size}",
+            DiagnosticCapabilityCatalog.leafIds.size <= 256
+        )
+        val expected = mapOf(
+            "host_perf_idle_render" to SettingsCatalog.ID_HOST_PERF_IDLE_RENDER,
+            "host_perf_chronos" to SettingsCatalog.ID_HOST_PERF_CHRONOS,
+            "host_perf_lazy_process" to SettingsCatalog.ID_HOST_PERF_LAZY_PROCESS,
+            "host_perf_runtime_trim" to SettingsCatalog.ID_HOST_PERF_RUNTIME_TRIM
+        )
+        val added = DiagnosticCapabilityCatalog.definitions.filter { it.introducedCatalogVersion == 58 }
+        assertEquals(expected.keys, added.map { it.id }.toSet())
+        expected.forEach { (capabilityId, settingId) ->
+            val leaf = DiagnosticCapabilityCatalog.byId.getValue(capabilityId)
+            assertEquals(capabilityId, leaf.parentId)
+            assertEquals(setOf(settingId), leaf.settingIds)
+            assertEquals(SettingsCatalog.byId.getValue(settingId).labelRes, leaf.labelRes)
+            assertEquals(2, DiagnosticCapabilityCatalog.runtimeSupport(capabilityId))
+            assertFalse(capabilityId in DiagnosticCapabilityCatalog.splitParents)
+            val descriptor = requireNotNull(DiagnosticFeatureRegistry.descriptorOrNull(capabilityId))
+            assertEquals(DiagnosticFeatureCategory.GENERAL, descriptor.category)
+            assertTrue(descriptor.runtimeEvidenceExpected)
+        }
+    }
+
+    fun `v57 player super resolution leaf covers all three settings without invented runtime evidence`() {
+        assertTrue(DiagnosticCapabilityCatalog.VERSION >= 57)
+        val added = DiagnosticCapabilityCatalog.definitions.filter { it.introducedCatalogVersion == 57 }
+        assertEquals(setOf("player_super_resolution"), added.map { it.id }.toSet())
+        val leaf = added.single()
+        assertEquals("player_capabilities", leaf.parentId)
+        assertEquals(
+            setOf(
+                SettingsCatalog.ID_PLAYER_SUPER_RESOLUTION,
+                SettingsCatalog.ID_PLAYER_SUPER_RESOLUTION_QUALITY,
+                SettingsCatalog.ID_PLAYER_SUPER_RESOLUTION_MODE
+            ),
+            leaf.settingIds
+        )
+        assertEquals(SettingsCatalog.byId.getValue(SettingsCatalog.ID_PLAYER_SUPER_RESOLUTION).labelRes, leaf.labelRes)
+        assertEquals(0, DiagnosticCapabilityCatalog.runtimeSupport(leaf.id))
+        val descriptor = requireNotNull(DiagnosticFeatureRegistry.descriptorOrNull(leaf.id))
+        assertEquals(DiagnosticFeatureCategory.PLAYER_AND_DETAIL, descriptor.category)
+        assertFalse(descriptor.runtimeEvidenceExpected)
+    }
+
     fun `v56 live offline redirect and auto expand leaves are independent self-parent capabilities`() {
         assertTrue(DiagnosticCapabilityCatalog.VERSION >= 56)
         val added = DiagnosticCapabilityCatalog.definitions.filter { it.introducedCatalogVersion == 56 }
@@ -431,6 +479,8 @@ class DiagnosticCapabilityCatalogTest {
         val toolbar = DiagnosticCapabilityCatalog.childrenOf("player_toolbar_elements")
         assertEquals(4, toolbar.size)
         toolbar.forEach { assertEquals(2, DiagnosticCapabilityCatalog.runtimeSupport(it.id)) }
+        runIsolated { s -> s.`v58 host perf capabilities are four independent self-parent leaves within server budget`() }
+        runIsolated { s -> s.`v57 player super resolution leaf covers all three settings without invented runtime evidence`() }
         runIsolated { s -> s.`v56 live offline redirect and auto expand leaves are independent self-parent capabilities`() }
         runIsolated { s -> s.`v55 comment promo filter is an independent capability under comment_filter`() }
         runIsolated { s -> s.`v54 live pip player toolbar landscape extension and comment actions are independent capabilities`() }

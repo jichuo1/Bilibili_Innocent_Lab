@@ -337,25 +337,29 @@ internal object DexMeguvizGraphPlans {
 
     private fun hostPerfFeeMmaProcessorPlan(): DexGraphPlan = methodEntityPlan(
         TAG_HOST_PERF_FEE_MMA_PROCESSOR,
-        E_NORMAL, E_NON_STATIC, eRet("V"), eParamCount(2),
+        E_NORMAL, E_NON_STATIC, E_NON_ABSTRACT, eRet("V"), eParamCount(2),
         eParam(0, dexType(HostPerfOptimizationAdapter.FEE_MMA_BASE_RECORD)),
-        nonSystemParameter(1L)
+        nonSystemParameter(1L),
+        fallbackOnly = true
     )
 
     private fun hostPerfAdUiEventQueuePlan(): DexGraphPlan = graphPlan(
         TAG_HOST_PERF_AD_UI_EVENT_QUEUE,
         ownerGroup(
-            3, 32,
+            4, 32,
             "enqueue" to methodScan(E_NORMAL, E_STATIC, eProto("(${dexType(HostPerfOptimizationAdapter.FASTJSON_OBJECT)})V")),
             "flush" to methodScan(E_NORMAL, E_STATIC, eProto("(Z)V")),
-            "flag" to fieldType("Ljava/util/concurrent/atomic/AtomicBoolean;")
-        )
+            "flag" to fieldType("Ljava/util/concurrent/atomic/AtomicBoolean;"),
+            "count" to fieldType("I")
+        ),
+        fallbackOnly = true
     )
 
     // --- 零额外嵌套 QueryIR DSL 辅助 ---
     private val E_NORMAL = EntityPredicate.normalMethod(); private val E_CTOR = EntityPredicate.constructor()
     private val E_STATIC = EntityPredicate.flags(RawFlagOperation.CONTAINS, RawDexFlags(Modifier.STATIC.toLong()))
     private val E_NON_STATIC = EntityPredicate.not(E_STATIC)
+    private val E_NON_ABSTRACT = EntityPredicate.not(EntityPredicate.flags(RawFlagOperation.CONTAINS, RawDexFlags(Modifier.ABSTRACT.toLong())))
     private val E_PUBLIC = EntityPredicate.flags(RawFlagOperation.CONTAINS, RawDexFlags(Modifier.PUBLIC.toLong()))
     private val E_IFACE = EntityPredicate.flags(RawFlagOperation.CONTAINS, RawDexFlags(Modifier.INTERFACE.toLong()))
     private val M_NORMAL = MethodPredicate.normalMethod()

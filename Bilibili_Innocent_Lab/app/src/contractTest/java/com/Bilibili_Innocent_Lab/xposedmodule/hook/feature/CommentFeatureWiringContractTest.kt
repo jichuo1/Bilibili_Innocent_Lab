@@ -288,6 +288,11 @@ class CommentFeatureWiringContractTest {
             quickReplyFn.contains("resolveHostKotlinUnit(environment.classLoader)") &&
                 quickReplyFn.contains("result = hostUnit ?: Unit")
         )
+        assertTrue(
+            "CommentPurify.resolveHostKotlinUnit must delegate to shared KavaMemberLookup.kotlinUnitOrNull",
+            purifyFull.contains("KavaMemberLookup::kotlinUnitOrNull") ||
+                purifyFull.contains("KavaMemberLookup.kotlinUnitOrNull(")
+        )
         assertTrue(bridge.after("fun install(environment").before("val loader").contains("if (!enabled()) return emptyMap()"))
         assertTrue(bridge.contains("setter.declaringClass"))
         assertTrue(bridge.contains("it.declaringClass != classOf<TextView>()"))

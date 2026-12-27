@@ -6,6 +6,7 @@ package com.Bilibili_Innocent_Lab.xposedmodule.runtime
 import com.Bilibili_Innocent_Lab.xposedmodule.BuildConfig
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginApiBridgeClassLoader
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isPublic
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isStatic
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.loadClassOrNull
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.makeAccessible
 import io.github.jichuo1.meguviz.ref.api.descriptor.MemberKind
@@ -115,6 +116,10 @@ internal object KavaMemberLookup {
         }
     }
 
+    private const val MAX_CACHED_CLASSES = 4096
+    private const val MAX_CACHED_MEMBERS = 8192
+    private const val MAX_CACHED_COLLECTIONS = 2048
+
     private val EMPTY_CLASS_ARRAY: Array<Class<*>> = emptyArray()
     private val bootCache = LoaderCache()
     private val loaderCaches = WeakHashMap<ClassLoader, LoaderCache>()
@@ -145,7 +150,11 @@ internal object KavaMemberLookup {
         if (isAncestorLoader(loader, moduleLoader)) {
             return true
         }
-        return !isIsolatedOrDynamicLoader(loader, system, platform)
+        if (isIsolatedOrDynamicLoader(loader, system, platform)) {
+            return false
+        }
+        // 宿主 ClassLoader 尚未登记前采用严格白名单：不缓存未知自定义/第三方加载器，防止 WeakHashMap Value -> Key 强引用环。
+        return false
     }
 
     private fun isAncestorLoader(candidate: ClassLoader, descendant: ClassLoader?): Boolean {
@@ -198,6 +207,16 @@ internal object KavaMemberLookup {
         return false
     }
 
+    private fun cacheableBucketOrNull(loader: ClassLoader?): LoaderCache? {
+        if (loader == null) return bootCache
+        val slot = lastLoaderSlot
+        if (slot != null && slot.loaderRef.get() === loader) {
+            return slot.cache
+        }
+        if (!isCacheableLoader(loader)) return null
+        return loaderCache(loader)
+    }
+
     private fun loaderCache(loader: ClassLoader?): LoaderCache {
         if (loader == null) return bootCache
         val slot = lastLoaderSlot
@@ -212,7 +231,7 @@ internal object KavaMemberLookup {
             loaderCaches[loader] ?: LoaderCache().also { loaderCaches[loader] = it }
         }
         val host = hostLoaderRef?.get()
-        if (host == null || loader === host) {
+        if (host != null && loader === host) {
             lastLoaderSlot = LoaderSlot(WeakReference(loader), resolved)
         }
         return resolved
@@ -268,10 +287,33 @@ internal object KavaMemberLookup {
     private val cacheMisses = AtomicLong()
     private val lookupFailures = AtomicLong()
 
+    private fun <V : Any> uncachedValue(resolver: () -> V?): V? = StartupTrace.measure("lookup.value") {
+        cacheMisses.incrementAndGet()
+        try {
+            resolver()
+        } catch (failure: Throwable) {
+            if (failure is VirtualMachineError) throw failure
+            lookupFailures.incrementAndGet()
+            null
+        }
+    }
+
+    private fun <V> uncachedListOrNull(resolver: () -> List<V>): List<V>? = StartupTrace.measure("lookup.list") {
+        cacheMisses.incrementAndGet()
+        try {
+            resolver()
+        } catch (failure: Throwable) {
+            if (failure is VirtualMachineError) throw failure
+            lookupFailures.incrementAndGet()
+            null
+        }
+    }
+
     private fun <K : Any, V : Any> cachedValue(
         cache: ConcurrentHashMap<K, V>,
         negativeCache: MutableSet<K>,
         key: K,
+        maxEntries: Int,
         resolver: () -> V?
     ): V? = StartupTrace.measure("lookup.value") {
         cache[key]?.let {
@@ -291,15 +333,22 @@ internal object KavaMemberLookup {
             return@measure null
         }
         if (resolved == null) {
-            negativeCache.add(key)
+            if (negativeCache.size < maxEntries) {
+                negativeCache.add(key)
+            }
             return@measure null
         }
-        cache.putIfAbsent(key, resolved) ?: resolved
+        if (cache.size < maxEntries) {
+            cache.putIfAbsent(key, resolved) ?: resolved
+        } else {
+            resolved
+        }
     }
 
     private fun <K, V> cachedListOrNull(
         cache: ConcurrentHashMap<K, List<V>>,
         key: K,
+        maxEntries: Int,
         resolver: () -> List<V>
     ): List<V>? = StartupTrace.measure("lookup.list") {
         cache[key]?.let {
@@ -314,21 +363,42 @@ internal object KavaMemberLookup {
             lookupFailures.incrementAndGet()
             return@measure null
         }
-        cache.putIfAbsent(key, resolved) ?: resolved
+        if (cache.size < maxEntries) {
+            cache.putIfAbsent(key, resolved) ?: resolved
+        } else {
+            resolved
+        }
     }
 
     private fun <K, V> cachedList(
         cache: ConcurrentHashMap<K, List<V>>,
         key: K,
+        maxEntries: Int,
         resolver: () -> List<V>
-    ): List<V> = cachedListOrNull(cache, key, resolver) ?: emptyList()
+    ): List<V> = cachedListOrNull(cache, key, maxEntries, resolver) ?: emptyList()
 
     /** 通过指定宿主 ClassLoader 加载类，不触发类初始化；版本漂移时返回 null。 */
     fun classOrNull(classLoader: ClassLoader?, name: String): Class<*>? {
         if (classLoader == null) return null
-        val bucket = loaderCache(classLoader)
-        return cachedValue(bucket.classes, bucket.negativeClasses, name) {
+        val bucket = cacheableBucketOrNull(classLoader)
+            ?: return uncachedValue { classLoader.loadClassOrNull(name) }
+        return cachedValue(bucket.classes, bucket.negativeClasses, name, MAX_CACHED_CLASSES) {
             classLoader.loadClassOrNull(name)
+        }
+    }
+
+    /** 解析宿主 ClassLoader 下的 `kotlin.Unit.INSTANCE`；缺失或访问失败返回 null，不吞 `LinkageError` 写负缓存。 */
+    internal fun kotlinUnitOrNull(loader: ClassLoader): Any? {
+        val unitClass = classOrNull(loader, "kotlin.Unit") ?: return null
+        val instanceField = fieldOrNull(unitClass, "INSTANCE")
+            ?.takeIf { it.isStatic }
+            ?: return null
+        return try {
+            instanceField.get(null)
+        } catch (failure: Throwable) {
+            if (failure is VirtualMachineError) throw failure
+            lookupFailures.incrementAndGet()
+            null
         }
     }
 
@@ -363,13 +433,23 @@ internal object KavaMemberLookup {
         parameterTypes: Array<out Class<*>>,
         hierarchy: Hierarchy
     ): Method? {
-        val bucket = loaderCache(declaringClass.classLoader)
         val allowPublicFallback = hierarchy == Hierarchy.JAVA_PUBLIC
+        val bucket = cacheableBucketOrNull(declaringClass.classLoader)
+            ?: return uncachedValue {
+                firstMember(
+                    declaringClass,
+                    MemberKind.METHOD,
+                    name,
+                    if (parameterTypes.isEmpty()) EMPTY_CLASS_ARRAY else parameterTypes,
+                    hierarchy
+                )?.let { it as Method }?.takeIf { it.ensureAccessible(allowPublicFallback) }
+            }
         if (parameterTypes.isEmpty()) {
             return cachedValue(
                 bucket.zeroArgMethods,
                 bucket.negativeZeroArgMethods,
-                ZeroArgMethodKey(declaringClass, name, hierarchy)
+                ZeroArgMethodKey(declaringClass, name, hierarchy),
+                MAX_CACHED_MEMBERS
             ) {
                 firstMember(declaringClass, MemberKind.METHOD, name, EMPTY_CLASS_ARRAY, hierarchy)
                     ?.let { it as Method }
@@ -379,7 +459,8 @@ internal object KavaMemberLookup {
         return cachedValue(
             bucket.methods,
             bucket.negativeMethods,
-            MethodKey(declaringClass, name, parameterTypes.toList(), hierarchy)
+            MethodKey(declaringClass, name, parameterTypes.toList(), hierarchy),
+            MAX_CACHED_MEMBERS
         ) {
             firstMember(declaringClass, MemberKind.METHOD, name, parameterTypes, hierarchy)
                 ?.let { it as Method }
@@ -432,11 +513,16 @@ internal object KavaMemberLookup {
     }
 
     /** 解析当前类声明的方法集合；失败（如 LinkageError 或覆盖不完整）时返回 null，供 fail-closed 策略使用。 */
-    fun declaredMethodsOrNull(declaringClass: Class<*>): List<Method>? = cachedListOrNull(
-        loaderCache(declaringClass.classLoader).methodCollections,
-        MethodCollectionKey(declaringClass, includeSuperclasses = false)
-    ) {
-        rawMembers(declaringClass, MemberKind.METHOD).map { it as Method }
+    fun declaredMethodsOrNull(declaringClass: Class<*>): List<Method>? {
+        val bucket = cacheableBucketOrNull(declaringClass.classLoader)
+            ?: return uncachedListOrNull { rawMembers(declaringClass, MemberKind.METHOD).map { it as Method } }
+        return cachedListOrNull(
+            bucket.methodCollections,
+            MethodCollectionKey(declaringClass, includeSuperclasses = false),
+            MAX_CACHED_COLLECTIONS
+        ) {
+            rawMembers(declaringClass, MemberKind.METHOD).map { it as Method }
+        }
     }
 
     fun firstDeclaredMethodOrNull(
@@ -446,25 +532,43 @@ internal object KavaMemberLookup {
     ): Method? = firstMethodOrNull(declaringClass, includeSuperclasses = false, makeAccessible = makeAccessible, predicate = predicate)
 
     private fun declaredMethodsCachedOrThrow(owner: Class<*>): List<Method> {
-        val cache = loaderCache(owner.classLoader).methodCollections
+        val bucket = cacheableBucketOrNull(owner.classLoader)
+            ?: return rawMembers(owner, MemberKind.METHOD).map { it as Method }
+        val cache = bucket.methodCollections
         val key = MethodCollectionKey(owner, includeSuperclasses = false)
         cache[key]?.let { return it }
         val resolved = rawMembers(owner, MemberKind.METHOD).map { it as Method }
-        return cache.putIfAbsent(key, resolved) ?: resolved
+        return if (cache.size < MAX_CACHED_COLLECTIONS) cache.putIfAbsent(key, resolved) ?: resolved else resolved
     }
 
     private fun methodCollection(declaringClass: Class<*>, includeSuperclasses: Boolean): List<Method> {
-        val cache = loaderCache(declaringClass.classLoader).methodCollections
+        val bucket = cacheableBucketOrNull(declaringClass.classLoader)
+        if (bucket == null) {
+            return uncachedListOrNull {
+                if (!includeSuperclasses) {
+                    rawMembers(declaringClass, MemberKind.METHOD).map { it as Method }
+                } else {
+                    val collected = ArrayList<Method>()
+                    var current: Class<*>? = declaringClass
+                    while (current != null) {
+                        collected.addAll(declaredMethodsCachedOrThrow(current))
+                        current = current.superclass
+                    }
+                    collected
+                }
+            } ?: emptyList()
+        }
+        val cache = bucket.methodCollections
         if (!includeSuperclasses) {
-            return cachedList(cache, MethodCollectionKey(declaringClass, includeSuperclasses = false)) {
+            return cachedList(cache, MethodCollectionKey(declaringClass, includeSuperclasses = false), MAX_CACHED_COLLECTIONS) {
                 rawMembers(declaringClass, MemberKind.METHOD).map { it as Method }
             }
         }
-        return cachedList(cache, MethodCollectionKey(declaringClass, includeSuperclasses = true)) {
+        return cachedList(cache, MethodCollectionKey(declaringClass, includeSuperclasses = true), MAX_CACHED_COLLECTIONS) {
             val superType = declaringClass.superclass ?: return@cachedList declaredMethodsCachedOrThrow(declaringClass)
-            val inherited = loaderCache(superType.classLoader).methodCollections[
+            val inherited = cacheableBucketOrNull(superType.classLoader)?.methodCollections?.get(
                 MethodCollectionKey(superType, includeSuperclasses = true)
-            ]
+            )
             if (inherited != null) {
                 val declared = declaredMethodsCachedOrThrow(declaringClass)
                 return@cachedList ArrayList<Method>(declared.size + inherited.size).apply {
@@ -504,12 +608,18 @@ internal object KavaMemberLookup {
         name: String,
         hierarchy: Hierarchy
     ): Field? {
-        val bucket = loaderCache(declaringClass.classLoader)
         val allowPublicFallback = hierarchy == Hierarchy.JAVA_PUBLIC
+        val bucket = cacheableBucketOrNull(declaringClass.classLoader)
+            ?: return uncachedValue {
+                firstMember(declaringClass, MemberKind.FIELD, name, hierarchy = hierarchy)
+                    ?.let { it as Field }
+                    ?.takeIf { it.ensureAccessible(allowPublicFallback) }
+            }
         return cachedValue(
             bucket.fields,
             bucket.negativeFields,
-            FieldKey(declaringClass, name, hierarchy)
+            FieldKey(declaringClass, name, hierarchy),
+            MAX_CACHED_MEMBERS
         ) {
             firstMember(declaringClass, MemberKind.FIELD, name, hierarchy = hierarchy)
                 ?.let { it as Field }
@@ -556,11 +666,16 @@ internal object KavaMemberLookup {
     }
 
     /** 解析当前类声明的字段集合；失败（如 LinkageError 或覆盖不完整）时返回 null，供 fail-closed 策略使用。 */
-    fun declaredFieldsOrNull(declaringClass: Class<*>): List<Field>? = cachedListOrNull(
-        loaderCache(declaringClass.classLoader).fieldCollections,
-        FieldCollectionKey(declaringClass, includeSuperclasses = false)
-    ) {
-        rawMembers(declaringClass, MemberKind.FIELD).map { it as Field }
+    fun declaredFieldsOrNull(declaringClass: Class<*>): List<Field>? {
+        val bucket = cacheableBucketOrNull(declaringClass.classLoader)
+            ?: return uncachedListOrNull { rawMembers(declaringClass, MemberKind.FIELD).map { it as Field } }
+        return cachedListOrNull(
+            bucket.fieldCollections,
+            FieldCollectionKey(declaringClass, includeSuperclasses = false),
+            MAX_CACHED_COLLECTIONS
+        ) {
+            rawMembers(declaringClass, MemberKind.FIELD).map { it as Field }
+        }
     }
 
     fun firstDeclaredFieldOrNull(
@@ -570,25 +685,43 @@ internal object KavaMemberLookup {
     ): Field? = firstFieldOrNull(declaringClass, includeSuperclasses = false, makeAccessible = makeAccessible, predicate = predicate)
 
     private fun declaredFieldsCachedOrThrow(owner: Class<*>): List<Field> {
-        val cache = loaderCache(owner.classLoader).fieldCollections
+        val bucket = cacheableBucketOrNull(owner.classLoader)
+            ?: return rawMembers(owner, MemberKind.FIELD).map { it as Field }
+        val cache = bucket.fieldCollections
         val key = FieldCollectionKey(owner, includeSuperclasses = false)
         cache[key]?.let { return it }
         val resolved = rawMembers(owner, MemberKind.FIELD).map { it as Field }
-        return cache.putIfAbsent(key, resolved) ?: resolved
+        return if (cache.size < MAX_CACHED_COLLECTIONS) cache.putIfAbsent(key, resolved) ?: resolved else resolved
     }
 
     private fun fieldCollection(declaringClass: Class<*>, includeSuperclasses: Boolean): List<Field> {
-        val cache = loaderCache(declaringClass.classLoader).fieldCollections
+        val bucket = cacheableBucketOrNull(declaringClass.classLoader)
+        if (bucket == null) {
+            return uncachedListOrNull {
+                if (!includeSuperclasses) {
+                    rawMembers(declaringClass, MemberKind.FIELD).map { it as Field }
+                } else {
+                    val collected = ArrayList<Field>()
+                    var current: Class<*>? = declaringClass
+                    while (current != null) {
+                        collected.addAll(declaredFieldsCachedOrThrow(current))
+                        current = current.superclass
+                    }
+                    collected
+                }
+            } ?: emptyList()
+        }
+        val cache = bucket.fieldCollections
         if (!includeSuperclasses) {
-            return cachedList(cache, FieldCollectionKey(declaringClass, includeSuperclasses = false)) {
+            return cachedList(cache, FieldCollectionKey(declaringClass, includeSuperclasses = false), MAX_CACHED_COLLECTIONS) {
                 rawMembers(declaringClass, MemberKind.FIELD).map { it as Field }
             }
         }
-        return cachedList(cache, FieldCollectionKey(declaringClass, includeSuperclasses = true)) {
+        return cachedList(cache, FieldCollectionKey(declaringClass, includeSuperclasses = true), MAX_CACHED_COLLECTIONS) {
             val superType = declaringClass.superclass ?: return@cachedList declaredFieldsCachedOrThrow(declaringClass)
-            val inherited = loaderCache(superType.classLoader).fieldCollections[
+            val inherited = cacheableBucketOrNull(superType.classLoader)?.fieldCollections?.get(
                 FieldCollectionKey(superType, includeSuperclasses = true)
-            ]
+            )
             if (inherited != null) {
                 val declared = declaredFieldsCachedOrThrow(declaringClass)
                 return@cachedList ArrayList<Field>(declared.size + inherited.size).apply {
@@ -611,9 +744,21 @@ internal object KavaMemberLookup {
         declaringClass: Class<*>,
         vararg parameterTypes: Class<*>
     ): Constructor<*>? {
-        val bucket = loaderCache(declaringClass.classLoader)
+        val bucket = cacheableBucketOrNull(declaringClass.classLoader)
+            ?: return uncachedValue {
+                firstMember(
+                    declaringClass,
+                    MemberKind.CONSTRUCTOR,
+                    parameterTypes = if (parameterTypes.isEmpty()) EMPTY_CLASS_ARRAY else parameterTypes
+                )?.let { it as Constructor<*> }?.takeIf { it.makeAccessible() }
+            }
         if (parameterTypes.isEmpty()) {
-            return cachedValue(bucket.zeroArgConstructors, bucket.negativeZeroArgConstructors, declaringClass) {
+            return cachedValue(
+                bucket.zeroArgConstructors,
+                bucket.negativeZeroArgConstructors,
+                declaringClass,
+                MAX_CACHED_MEMBERS
+            ) {
                 firstMember(declaringClass, MemberKind.CONSTRUCTOR, parameterTypes = EMPTY_CLASS_ARRAY)
                     ?.let { it as Constructor<*> }?.takeIf { it.makeAccessible() }
             }
@@ -621,7 +766,8 @@ internal object KavaMemberLookup {
         return cachedValue(
             bucket.constructors,
             bucket.negativeConstructors,
-            ConstructorKey(declaringClass, parameterTypes.toList())
+            ConstructorKey(declaringClass, parameterTypes.toList()),
+            MAX_CACHED_MEMBERS
         ) {
             firstMember(declaringClass, MemberKind.CONSTRUCTOR, parameterTypes = parameterTypes)
                 ?.let { it as Constructor<*> }?.takeIf { it.makeAccessible() }
@@ -633,12 +779,20 @@ internal object KavaMemberLookup {
         declaringClass: Class<*>,
         makeAccessible: Boolean = false,
         predicate: (Constructor<*>) -> Boolean = { true }
-    ): List<Constructor<*>> = cachedList(loaderCache(declaringClass.classLoader).constructorCollections, declaringClass) {
-        rawMembers(declaringClass, MemberKind.CONSTRUCTOR).map { it as Constructor<*> }
-    }.asSequence()
-        .filter(predicate)
-        .filter { !makeAccessible || it.makeAccessible() }
-        .toList()
+    ): List<Constructor<*>> {
+        val bucket = cacheableBucketOrNull(declaringClass.classLoader)
+        val all = if (bucket == null) {
+            uncachedListOrNull { rawMembers(declaringClass, MemberKind.CONSTRUCTOR).map { it as Constructor<*> } } ?: emptyList()
+        } else {
+            cachedList(bucket.constructorCollections, declaringClass, MAX_CACHED_COLLECTIONS) {
+                rawMembers(declaringClass, MemberKind.CONSTRUCTOR).map { it as Constructor<*> }
+            }
+        }
+        return all.asSequence()
+            .filter(predicate)
+            .filter { !makeAccessible || it.makeAccessible() }
+            .toList()
+    }
 
     private class IncompleteMemberLookup(status: ResolutionStatus) : IllegalStateException("Incomplete member lookup: $status")
 
@@ -680,12 +834,17 @@ internal object KavaMemberLookup {
         if (BuildConfig.MEGUVIZ_LEGACY_LOOKUP) {
             if (hierarchy == Hierarchy.JAVA_PUBLIC) {
                 return when (kind) {
-                    MemberKind.METHOD -> runCatching {
-                        owner.getMethod(name ?: return null, *(parameterTypes ?: EMPTY_CLASS_ARRAY))
-                    }.getOrNull()
-                    MemberKind.FIELD -> runCatching {
+                    MemberKind.METHOD -> {
+                        val methodName = name ?: return null
+                        val params = parameterTypes ?: EMPTY_CLASS_ARRAY
+                        val matches = owner.methods.filter { it.name == methodName && it.parameterTypes.contentEquals(params) }
+                        selectMostSpecificMethod(matches)
+                    }
+                    MemberKind.FIELD -> try {
                         owner.getField(name ?: return null)
-                    }.getOrNull()
+                    } catch (_: NoSuchFieldException) {
+                        null
+                    }
                     MemberKind.CONSTRUCTOR -> null
                 }
             }
@@ -732,6 +891,38 @@ internal object KavaMemberLookup {
 
     private val EXACT_LOOKUP_UNHANDLED = Any()
 
+    private fun resolveDeclaredMethodDisambiguated(
+        owner: Class<*>,
+        name: String,
+        parameterTypes: Array<out Class<*>>
+    ): Method? = selectMostSpecificMethod(
+        owner.declaredMethods.filter { it.name == name && it.parameterTypes.contentEquals(parameterTypes) }
+    )
+
+    private fun resolveSuperclassMethodDirect(
+        owner: Class<*>,
+        name: String,
+        parameterTypes: Array<out Class<*>>
+    ): Method? {
+        var current: Class<*>? = owner
+        var bridgeFallback: Method? = null
+        while (current != null) {
+            if (Thread.currentThread().isInterrupted) throw IncompleteMemberLookup(ResolutionStatus.CANCELLED)
+            val found = try {
+                val direct = current.getDeclaredMethod(name, *parameterTypes)
+                if (direct.isBridge) resolveDeclaredMethodDisambiguated(current, name, parameterTypes) ?: direct else direct
+            } catch (_: NoSuchMethodException) {
+                null
+            }
+            if (found != null) {
+                if (!found.isBridge) return found
+                if (bridgeFallback == null) bridgeFallback = found
+            }
+            current = current.superclass
+        }
+        return bridgeFallback
+    }
+
     private fun resolveExactDirectMember(
         owner: Class<*>,
         kind: MemberKind,
@@ -743,7 +934,8 @@ internal object KavaMemberLookup {
             Hierarchy.DECLARED -> when (kind) {
                 MemberKind.METHOD -> if (name != null && parameterTypes != null) {
                     try {
-                        owner.getDeclaredMethod(name, *parameterTypes)
+                        val direct = owner.getDeclaredMethod(name, *parameterTypes)
+                        if (direct.isBridge) resolveDeclaredMethodDisambiguated(owner, name, parameterTypes) ?: direct else direct
                     } catch (_: NoSuchMethodException) {
                         null
                     }
@@ -771,17 +963,7 @@ internal object KavaMemberLookup {
             }
             Hierarchy.SUPERCLASSES -> when (kind) {
                 MemberKind.METHOD -> if (name != null && parameterTypes != null) {
-                    var current: Class<*>? = owner
-                    var found: Method? = null
-                    while (current != null && found == null) {
-                        found = try {
-                            current.getDeclaredMethod(name, *parameterTypes)
-                        } catch (_: NoSuchMethodException) {
-                            null
-                        }
-                        current = current.superclass
-                    }
-                    found
+                    resolveSuperclassMethodDirect(owner, name, parameterTypes)
                 } else {
                     EXACT_LOOKUP_UNHANDLED
                 }
@@ -789,6 +971,7 @@ internal object KavaMemberLookup {
                     var current: Class<*>? = owner
                     var found: Field? = null
                     while (current != null && found == null) {
+                        if (Thread.currentThread().isInterrupted) throw IncompleteMemberLookup(ResolutionStatus.CANCELLED)
                         found = try {
                             current.getDeclaredField(name)
                         } catch (_: NoSuchFieldException) {
@@ -805,7 +988,10 @@ internal object KavaMemberLookup {
             Hierarchy.JAVA_PUBLIC -> when (kind) {
                 MemberKind.METHOD -> if (name != null && parameterTypes != null) {
                     try {
-                        owner.getMethod(name, *parameterTypes)
+                        val direct = owner.getMethod(name, *parameterTypes)
+                        // 同返回类型合成桥接方法（如 package-private 父类公共方法在 public 子类生成的 bridge）
+                        // 回退到完整消歧路径（CodeScope / selectMostSpecificMethod），确保优先返回非 bridge 真实方法。
+                        if (direct.isBridge) EXACT_LOOKUP_UNHANDLED else direct
                     } catch (_: NoSuchMethodException) {
                         null
                     }
@@ -824,8 +1010,6 @@ internal object KavaMemberLookup {
                 MemberKind.CONSTRUCTOR -> EXACT_LOOKUP_UNHANDLED
             }
         }
-    } catch (_: LinkageError) {
-        null
     } catch (_: SecurityException) {
         EXACT_LOOKUP_UNHANDLED
     }

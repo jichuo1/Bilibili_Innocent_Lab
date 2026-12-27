@@ -82,7 +82,7 @@ internal object AdaptJsonCodec {
         decodeStrictObj(key, { raw -> HookPoint.fromJson(raw).takeIf(valid) }, assign)
 }
 
-/** [AdaptResult] 的内部可变装配草稿：收束全量 68 字段的唯一构造点。 */
+/** [AdaptResult] 的内部可变装配草稿：收束全量 69 字段的唯一构造点。 */
 internal class AdaptResultDraft(
     var biliVersionCode: Int = 0, var ts: Long = 0L,
     var commentLow: HookPoint? = null, var commentHigh: HookPoint? = null,

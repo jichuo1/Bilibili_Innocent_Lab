@@ -5,26 +5,28 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common
 
 import android.content.res.Resources
 import android.os.SystemClock
-import android.util.SparseArray
 import android.view.View
 import java.util.WeakHashMap
 
 /** UI 线程使用。资源名不随滚动或换肤变化；不同宿主/插件的资源表不能混用同一 id。 */
 internal object HostViewResourceNames {
-    private const val MISSING_TTL_MS = 10_000L
-    private const val MAX_MISSING_PER_TABLE = 512
+    internal const val MISSING_TTL_MS = 2_000L
+    internal const val MAX_MISSING_PER_TABLE = 512
+    internal const val MAX_NAMES_PER_TABLE = 2048
 
-    private val tables = WeakHashMap<Resources, SparseArray<String>>()
-    private val missing = WeakHashMap<Resources, HashMap<Int, Long>>()
+    private val tables = WeakHashMap<Resources, LinkedHashMap<Int, String>>()
+    private val missing = WeakHashMap<Resources, LinkedHashMap<Int, Long>>()
+    private val passMissing = WeakHashMap<Resources, HashSet<Int>>()
     private var passDepth = 0
     private var passNowMs = 0L
+    private var clockProvider: () -> Long = ::safeSystemUptimeMs
     private var systemClockAvailable = true
 
-    /** 同一帧同步遍历内复用时间戳，失败条目保留 10s 短 TTL（有界），避免每帧重复抛 NotFoundException。 */
+    /** 同一帧同步遍历内复用时间戳；有界 LRU 淘汰最旧条目避免雪崩，时钟不可用时仅在当轮遍历内缓存失败。 */
     fun <T> inPass(block: () -> T): T {
-        if (passDepth++ == 0) passNowMs = safeUptimeMs()
+        if (passDepth++ == 0) passNowMs = clockProvider()
         try { return block() } finally {
-            --passDepth
+            if (--passDepth == 0) passMissing.clear()
         }
     }
 
@@ -37,27 +39,40 @@ internal object HostViewResourceNames {
     internal fun name(resources: Resources, id: Int): String {
         // generateViewId 的无资源 id 没有包号，不向 AssetManager 查询，也不积累缓存。
         if (id == View.NO_ID || id ushr 24 == 0) return ""
-        val names = tables.getOrPut(resources) { SparseArray() }
+        val names = tables.getOrPut(resources) { boundedLru(MAX_NAMES_PER_TABLE) }
         names[id]?.let { return it }
-        val nowMs = if (passDepth > 0) passNowMs else safeUptimeMs()
-        val missingTable = missing[resources]
-        val recordedAt = missingTable?.get(id)
-        if (recordedAt != null && nowMs >= recordedAt && nowMs - recordedAt < MISSING_TTL_MS) {
+        val nowMs = if (passDepth > 0) passNowMs else clockProvider()
+        if (nowMs > 0L) {
+            val missingTable = missing[resources]
+            val recordedAt = missingTable?.get(id)
+            if (recordedAt != null && recordedAt > 0L && nowMs >= recordedAt && nowMs - recordedAt < MISSING_TTL_MS) {
+                return ""
+            }
+        } else if (passDepth > 0 && passMissing[resources]?.contains(id) == true) {
             return ""
         }
         return try {
-            resources.getResourceEntryName(id).orEmpty().also { names.put(id, it) }
+            resources.getResourceEntryName(id).orEmpty().also { names[id] = it }
         } catch (_: Resources.NotFoundException) {
-            val table = missingTable ?: HashMap<Int, Long>().also { missing[resources] = it }
-            if (table.size >= MAX_MISSING_PER_TABLE) table.clear()
-            table[id] = nowMs
+            if (nowMs > 0L) {
+                val table = missing.getOrPut(resources) { boundedLru(MAX_MISSING_PER_TABLE) }
+                table[id] = nowMs
+            } else if (passDepth > 0) {
+                val table = passMissing.getOrPut(resources) { HashSet() }
+                if (table.size < MAX_MISSING_PER_TABLE) table.add(id)
+            }
             ""
         } catch (_: Throwable) {
             ""
         }
     }
 
-    private fun safeUptimeMs(): Long {
+    private fun <K, V> boundedLru(maxEntries: Int): LinkedHashMap<K, V> =
+        object : LinkedHashMap<K, V>(16, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>?): Boolean = size > maxEntries
+        }
+
+    private fun safeSystemUptimeMs(): Long {
         if (!systemClockAvailable) return 0L
         return try {
             SystemClock.uptimeMillis()
@@ -66,4 +81,16 @@ internal object HostViewResourceNames {
             0L
         }
     }
+
+    internal fun setClockForTests(provider: (() -> Long)?) {
+        clockProvider = provider ?: ::safeSystemUptimeMs
+        tables.clear()
+        missing.clear()
+        passMissing.clear()
+        passDepth = 0
+        passNowMs = 0L
+    }
+
+    internal fun missingSizeForTests(resources: Resources): Int = missing[resources]?.size ?: 0
+    internal fun namesSizeForTests(resources: Resources): Int = tables[resources]?.size ?: 0
 }

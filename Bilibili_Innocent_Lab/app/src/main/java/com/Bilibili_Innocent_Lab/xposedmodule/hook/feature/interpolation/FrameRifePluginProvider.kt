@@ -28,6 +28,7 @@ internal const val CAPABILITY_FRAME_INTERPOLATION = "host.media.frame_interpolat
 internal const val RIFE_SO_NAME = "libmeguviz_media_rife_ncnn.so"
 internal const val QCOM_SO_NAME = "libmeguviz_qcom_motion.so"
 internal const val FRAME_WINDOW_SO_NAME = "libbil_frame_window.so"
+internal const val MIN_RIFE_V422_PLUGIN_VERSION_CODE = 6
 
 internal enum class FrameRifeProviderState {
     NOT_INSTALLED,
@@ -36,6 +37,7 @@ internal enum class FrameRifeProviderState {
     READY,
     ABI_UNSUPPORTED,
     HASH_MISMATCH,
+    PLUGIN_UPDATE_REQUIRED,
     CLASSLOADER_MISMATCH,
     RESTART_REQUIRED,
     FAILED
@@ -219,6 +221,13 @@ internal object FrameRifeAtomicValidator {
             )
         }
         val models = selected.filter { it.kind == BilpPayloadKind.MODEL_ASSET }
+        if (models.any { FrameModelSpec.isLegacyV46ModelEntry(it.size, it.sha256) }) {
+            return FrameRifeValidationResult(
+                valid = false,
+                state = FrameRifeProviderState.PLUGIN_UPDATE_REQUIRED,
+                detail = "legacy_v46_model_requires_plugin_update:versionCode=${bundle.manifest.versionCode},min=$MIN_RIFE_V422_PLUGIN_VERSION_CODE"
+            )
+        }
         val hasParam = models.any {
             val file = it.path.substringAfterLast('/').lowercase()
             file.contains("param") || file.endsWith(".param")
@@ -623,6 +632,7 @@ internal object FrameInterpolationProviderBridge {
             FrameRifeProviderState.READY -> "ready"
             FrameRifeProviderState.ABI_UNSUPPORTED -> "unsupported_abi"
             FrameRifeProviderState.HASH_MISMATCH -> "hash_mismatch"
+            FrameRifeProviderState.PLUGIN_UPDATE_REQUIRED -> "plugin_update_required"
             FrameRifeProviderState.CLASSLOADER_MISMATCH -> "classloader_mismatch"
             FrameRifeProviderState.RESTART_REQUIRED -> "restart_required"
             FrameRifeProviderState.FAILED -> "runtime_failed"

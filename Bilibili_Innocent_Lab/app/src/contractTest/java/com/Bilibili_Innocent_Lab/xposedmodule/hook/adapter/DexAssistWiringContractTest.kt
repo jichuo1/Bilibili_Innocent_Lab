@@ -438,10 +438,15 @@ class DexAssistWiringContractTest {
             "FollowUpRecommendAdapter.locate",
             "DetailRelateGameAdapter.locate",
             "LegacyStoryDanmakuAdapter.locate",
-            "PlayerSpeedLocator.locateTheseus2LongPress"
+            "PlayerSpeedLocator.locateTheseus2LongPress",
+            "HostPerfOptimizationAdapter",
+            "HOST_PERF_"
         )) {
             assertFalse("quickLocate must not contain $forbidden", quickLocate.contains(forbidden))
         }
+        assertTrue(registry.contains("HostPerfOptimizationAdapter.Family.entries"))
+        assertTrue(registry.contains("ctx.flags.hostPerfOptEnabled"))
+        assertTrue(registry.contains("AdaptDomain.HOST_PERF"))
 
         for (token in listOf(
             "NormalQualityLocator.DIAGNOSTIC",

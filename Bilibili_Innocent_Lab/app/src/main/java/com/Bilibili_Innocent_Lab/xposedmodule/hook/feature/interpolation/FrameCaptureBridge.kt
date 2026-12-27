@@ -620,7 +620,7 @@ internal class FrameCaptureBridge private constructor(
             width to height
         }.getOrDefault(0 to 0)
 
-        /** 统一提取 crop 有效宽高，缺失 crop 时回退到 coded KEY_WIDTH / KEY_HEIGHT。 */
+        /** 统一提取 crop 有效宽高并结合 `KEY_ROTATION`（90°/270° 交换宽高），缺失 crop 时回退到 coded KEY_WIDTH / KEY_HEIGHT。 */
         internal fun formatExtent(format: MediaFormat?, fallbackWidth: Int = 0, fallbackHeight: Int = 0): Pair<Int, Int>? {
             if (format == null) return null
             fun integer(key: String) = runCatching { if (format.containsKey(key)) format.getInteger(key) else null }.getOrNull()
@@ -630,7 +630,14 @@ internal class FrameCaptureBridge private constructor(
             val height = FrameHostMediaSignals.displayExtent(
                 integer(MediaFormat.KEY_HEIGHT), integer("crop-top"), integer("crop-bottom")
             ) ?: fallbackHeight.takeIf { it > 0 } ?: return null
-            return width to height
+            val rotation = integer(MediaFormat.KEY_ROTATION)
+            return applyRotationToExtent(width, height, rotation)
+        }
+
+        internal fun applyRotationToExtent(width: Int, height: Int, rotationDegrees: Int?): Pair<Int, Int> {
+            val deg = rotationDegrees ?: return width to height
+            val normalized = ((deg % 180) + 180) % 180
+            return if (normalized == 90) height to width else width to height
         }
 
         /** ijk 在 configure 格式里给出 operating-rate（真机：29.97 fps 源为 29、23.976 fps 源为 23、30 fps 源为 30），也可能给 frame-rate。 */

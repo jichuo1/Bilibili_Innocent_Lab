@@ -25,7 +25,7 @@ import android.os.PowerManager
 @RunWith(AndroidJUnit4::class)
 class FrameInterpolationModelBenchmarkTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
-    private val modelDir: File? get() = context.filesDir.resolve("rife-v4.22-lite")
+    private val modelDir: File? get() = context.filesDir.resolve(FrameModelSpec.NAME)
 
     private fun ensurePluginReady(model: File? = modelDir) {
         assumeTrue("model not pushed", model != null && File(model, "flownet.bin").isFile)

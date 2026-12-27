@@ -20,6 +20,7 @@ internal class HostBackgroundListPosition(type: Class<*>) {
     fun isAtTop(list: ViewGroup): Boolean {
         if (list.childCount == 0 || list.isLayoutRequested) return false
         return runCatching {
+            if (computingLayout?.invoke(list) != false || pendingUpdates?.invoke(list) != false) return@runCatching false
             val position = childPosition ?: return@runCatching false
             // 先定位适配器位置 0 的可见子项；离顶状态无需触发昂贵的 RecyclerView.computeVerticalScrollOffset()。
             var firstItem: View? = null
@@ -32,7 +33,6 @@ internal class HostBackgroundListPosition(type: Class<*>) {
             }
             val target = firstItem ?: return@runCatching false
             if (list.canScrollVertically(-1)) return@runCatching false
-            if (computingLayout?.invoke(list) != false || pendingUpdates?.invoke(list) != false) return@runCatching false
             val manager = getManager?.invoke(list) ?: return@runCatching false
             if (managerType != manager.javaClass) {
                 managerType = manager.javaClass

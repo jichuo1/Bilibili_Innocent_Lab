@@ -304,6 +304,11 @@ class AdaptDomainCacheTest {
             .mapNotNull { key -> AdaptDomain.entries.firstOrNull { it.key == key } }
             .toSet()
         assertEquals(expectedBumpedDomains, AdaptDomainCatalog.staleDomains(legacyRestored.domainRuleVersions))
+        assertEquals(0, VersionAdapterContract.DOMAIN_RULE_VERSIONS[AdaptDomain.HOST_PERF.key])
+        assertTrue(
+            "Legacy 13-domain cache lacking host_perf must not mark HOST_PERF stale",
+            AdaptDomainCatalog.staleDomains(VersionAdapterContract.DOMAIN_RULE_VERSIONS - AdaptDomain.HOST_PERF.key).isEmpty()
+        )
 
         val partialJson = JSONObject(json.toString()).apply {
             put("drv", JSONObject().put("update", 1))
@@ -637,8 +642,6 @@ class AdaptDomainCacheTest {
             TargetBinding(DexAssistQuery.PRIVACY_KNEURON, PrivacyChannelAdapter.DIAGNOSTIC_KNEURON) { it.privacyKNeuron == null },
             TargetBinding(DexAssistQuery.WECHAT_SHARE_WRAPPER_DISCOVERY, WeChatShareCompatAccess.DIAGNOSTIC) { it.weChatShare == null },
             TargetBinding(DexAssistQuery.HOST_PERF_KDOWNLOADER_PROVIDER, HostPerfOptimizationAdapter.Family.KDOWNLOADER_PROVIDER.diagnostic) { it.hostPerfOpt == null },
-            TargetBinding(DexAssistQuery.HOST_PERF_GAME_DOWNLOAD_CLIENT, HostPerfOptimizationAdapter.Family.GAME_DOWNLOAD_CLIENT.diagnostic) { it.hostPerfOpt == null },
-            TargetBinding(DexAssistQuery.HOST_PERF_AD_APK_DOWNLOAD_HELPER, HostPerfOptimizationAdapter.Family.AD_APK_DOWNLOAD_HELPER.diagnostic) { it.hostPerfOpt == null },
             TargetBinding(DexAssistQuery.HOST_PERF_FEE_MMA_PROCESSOR, HostPerfOptimizationAdapter.Family.FEE_MMA_PROCESSOR.diagnostic) { it.hostPerfOpt == null },
             TargetBinding(DexAssistQuery.HOST_PERF_FEE_MMA_FACADE, HostPerfOptimizationAdapter.Family.FEE_MMA_FACADE.diagnostic) { it.hostPerfOpt == null },
             TargetBinding(DexAssistQuery.HOST_PERF_FEE_MMA_BASE_REPORTER, HostPerfOptimizationAdapter.Family.FEE_MMA_BASE_REPORTER.diagnostic) { it.hostPerfOpt == null },
@@ -809,8 +812,6 @@ class AdaptDomainCacheTest {
             ),
             hostPerfOpt = HostPerfOptimizationPoints(
                 kdownloaderProvider = "kntr.base.downloader.FakeProvider",
-                gameDownloadClient = "com.bilibili.game.FakeClient",
-                adApkDownloadHelper = "com.bilibili.ad.core.apkdownload.FakeHelper",
                 feeMmaProcessor = "com.bilibili.ad.core.report.fee_mma.FakeProcessor",
                 feeMmaFacade = "com.bilibili.ad.core.report.fee_mma.FakeFacade",
                 feeMmaBaseReporter = "com.bilibili.ad.core.report.fee_mma.FakeReporter",
