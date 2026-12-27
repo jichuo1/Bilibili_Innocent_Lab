@@ -41,6 +41,11 @@ internal object SettingsDependencies {
             SettingsCatalog.ID_PLAYER_SUPER_RESOLUTION_QUALITY,
             SettingsCatalog.ID_PLAYER_SUPER_RESOLUTION_MODE
         )
+        children(
+            FeaturePreferences.PLAYER_AUTO_HDR,
+            SettingsCatalog.ID_PLAYER_AUTO_HDR_SCOPE,
+            SettingsCatalog.ID_PLAYER_AUTO_HDR_STRENGTH
+        )
         children(FeaturePreferences.SPONSORBLOCK_ENABLED, "player.sponsorblock.automatic", "player.sponsorblock.story",
             SettingsCatalog.ID_SPONSORBLOCK_SEEKBAR_HIGHLIGHT)
         children(FeaturePreferences.AI_INSIGHT_ENABLED, "compat.ai_insight.auto_chapters")

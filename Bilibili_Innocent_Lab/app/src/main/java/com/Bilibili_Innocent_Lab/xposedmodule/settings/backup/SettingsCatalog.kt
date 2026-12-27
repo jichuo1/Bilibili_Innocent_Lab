@@ -22,7 +22,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.specs.SystemAndAge
 internal object SettingsCatalog {
     const val PRODUCT_ID = "bilibili-innocent-lab.settings"
     const val SCOPE_ID = "core-user-settings"
-    const val CATALOG_VERSION = 102
+    const val CATALOG_VERSION = 103
     private val LOGICAL_ID_PATTERN = Regex("[a-z0-9][a-z0-9._-]{0,127}")
     const val ID_PLAYER_LANDSCAPE_ELEMENTS_ENABLED = "player.landscape_elements.enabled"
     const val ID_PLAYER_LANDSCAPE_ELEMENTS_HIDDEN = "player.landscape_elements.hidden"
@@ -110,6 +110,9 @@ internal object SettingsCatalog {
     const val ID_HOST_PERF_CHRONOS = "host_perf.chronos.enabled"
     const val ID_HOST_PERF_LAZY_PROCESS = "host_perf.lazy_process.enabled"
     const val ID_HOST_PERF_RUNTIME_TRIM = "host_perf.runtime_trim.enabled"
+    const val ID_PLAYER_AUTO_HDR = "player.auto_hdr.enabled"
+    const val ID_PLAYER_AUTO_HDR_SCOPE = "player.auto_hdr.scope"
+    const val ID_PLAYER_AUTO_HDR_STRENGTH = "player.auto_hdr.strength"
 
     /** 各过滤面的"判定来源 / 自定义类型"目录 id。 */
     fun semanticRouteId(surface: SemanticSurface): String = when (surface) {
@@ -185,7 +188,7 @@ internal object SettingsCatalog {
     val byStorageKey: Map<String, SettingSpec> = specs.associateBy(SettingSpec::storageKey)
 
     init {
-        check(specs.size == 312) { "Expected 312 catalog settings, found ${specs.size}" }
+        check(specs.size == 315) { "Expected 315 catalog settings, found ${specs.size}" }
         check(byId.size == specs.size) { "Duplicate logical setting id" }
         check(byStorageKey.size == specs.size) {
             "Duplicate settings storage key"

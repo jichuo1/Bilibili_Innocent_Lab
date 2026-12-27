@@ -824,6 +824,7 @@ class MainActivity : SkinnedActivity() {
         ENHANCE_LIVE(SettingsSearchSection.ENHANCEMENT_ADVANCED, R.string.advanced_enhance_live),
         ENHANCE_COMMENTS(SettingsSearchSection.ENHANCEMENT_ADVANCED, R.string.advanced_enhance_comments),
         ENHANCE_DISPLAY(SettingsSearchSection.ENHANCEMENT_ADVANCED, R.string.number_display_settings),
+        ENHANCE_PERFORMANCE(SettingsSearchSection.ENHANCEMENT_ADVANCED, R.string.advanced_enhance_performance),
         ENHANCE_SYSTEM(SettingsSearchSection.ENHANCEMENT_ADVANCED, R.string.advanced_enhance_system);
 
         val collapsible: Boolean

@@ -70,7 +70,7 @@ class SettingsPageStepwiseBuildContractTest {
 
     @Test
     fun pagePlansDeferCategoriesInOrderReadSnapshotsAtStepTimeAndFinishOnce() {
-        for ((card, count) in listOf("purifySettingsCard" to 9, "enhancementSettingsCard" to 6)) {
+        for ((card, count) in listOf("purifySettingsCard" to 9, "enhancementSettingsCard" to 7)) {
             val body = SettingsUiSource.function(card)
             val deferred = Regex("""deferStep \{ (\w+)\(advancedCategoryScope\(AdvancedSettingsCategory\.(\w+)\)""").findAll(body).toList()
             assertEquals("$card should defer every category", count, deferred.size)
@@ -169,7 +169,7 @@ class SettingsPageStepwiseBuildContractTest {
         val counts = splitCards.associateWith { deferredCount(model.function(it)) }
         assertTrue("deferStep must be the last thing a block registers: ${model.violations}", model.violations.isEmpty())
         assertEquals(9, counts.getValue("purifySettingsCard"))
-        assertEquals(6, counts.getValue("enhancementSettingsCard"))
+        assertEquals(7, counts.getValue("enhancementSettingsCard"))
         assertEquals(8, counts.getValue("beautificationSettingsCard"))
         assertEquals(8, counts.getValue("experimentalFeaturesCard"))
         assertEquals(1, counts.getValue("hostBottomBarAppearanceRows"))
@@ -203,8 +203,8 @@ class SettingsPageStepwiseBuildContractTest {
         }
 
         val executedPages = (1..4).map { model.execute(model.pageSteps(it, expand = true)) }
-        assertEquals(listOf(10, 7, 9, 12), executedPages.map { it.executedSteps })
-        assertEquals("steps plus one finish unit each", listOf(11, 8, 10, 13), executedPages.map { it.units })
+        assertEquals(listOf(10, 8, 9, 12), executedPages.map { it.executedSteps })
+        assertEquals("steps plus one finish unit each", listOf(11, 9, 10, 13), executedPages.map { it.units })
         val beautificationSizes = executedPages[2].stepSizes
         val moduleSizes = executedPages[3].stepSizes
         assertTrue("beautification steps: $beautificationSizes", beautificationSizes.max() <= BEAUTIFICATION_STEP_MAX)

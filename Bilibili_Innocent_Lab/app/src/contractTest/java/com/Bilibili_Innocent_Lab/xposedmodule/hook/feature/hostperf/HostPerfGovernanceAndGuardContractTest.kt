@@ -132,6 +132,34 @@ class HostPerfGovernanceAndGuardContractTest {
             "HostChronosIdleGuard must wrap Handler.post targets with HostThreadGuard",
             chronosGuard.contains("HostThreadGuard.runnable(") && !chronosGuard.contains("mainHandler.post({")
         )
+
+        val idleRender = KotlinSourceScanner.code(SourceContract.read("hook/feature/hostperf/HostIdleRenderFeatureInstaller.kt"))
+        assertFalse(
+            "HostIdleRenderFeatureInstaller must not hook AnimatedVectorDrawable (no public repeatCount API)",
+            idleRender.contains("AnimatedVectorDrawable")
+        )
+
+        val chronosInstaller = KotlinSourceScanner.code(SourceContract.read("hook/feature/hostperf/chronos/HostChronosPerfFeatureInstaller.kt"))
+        val chronosBinder = KotlinSourceScanner.code(SourceContract.read("hook/feature/hostperf/chronos/HostChronosSignalBinder.kt"))
+        for ((name, code) in listOf(
+            "HostChronosPerfFeatureInstaller" to chronosInstaller,
+            "HostChronosSignalBinder" to chronosBinder
+        )) {
+            assertTrue("$name must register Chronos hooks via HostPerfHookSupport.registerExactGuarded", code.contains("HostPerfHookSupport.registerExactGuarded("))
+            assertFalse("$name must not bypass HostPerfHookSupport via raw registrar.register", code.contains("registrar.register("))
+        }
+        assertTrue(
+            "HostChronosSignalBinder must check rightMaterial via hasOptionalProtobufOverlay (not bare != null)",
+            chronosBinder.contains("hasOptionalProtobufOverlay(guide, hasRightMaterial, getRightMaterial)")
+        )
+        assertTrue(
+            "HostChronosSignalBinder must check contractCard via hasOptionalProtobufOverlay",
+            chronosBinder.contains("hasOptionalProtobufOverlay(guide, hasContractCard, getContractCard)")
+        )
+        assertFalse(
+            "HostChronosSignalBinder must not use bare getRightMaterial != null checks (proto3 default instance trap)",
+            Regex("""getRightMaterial(?:\?\.invoke\([^)]*\)|\(\))\s*!=\s*null""").containsMatchIn(chronosBinder)
+        )
     }
 
     @Test
@@ -173,5 +201,25 @@ class HostPerfGovernanceAndGuardContractTest {
             assertEquals("host_perf", conflict!!.domainKey)
             assertEquals(FeatureSuspensionMode.COLD_ONLY, conflict.mode)
         }
+
+        // 防止 b7310aa5 的默认开启总开关与重复旧键回流（维持 Round 1 4 独立默认关开关架构）。
+        val hostPerfSpecs = SettingsCatalog.specs.filter { it.id.startsWith("host_perf.") }
+        assertEquals(
+            expectedDomains.map { it.first.first }.toSet(),
+            hostPerfSpecs.map { it.id }.toSet()
+        )
+        assertTrue(
+            "All host_perf.* settings must default to false",
+            hostPerfSpecs.all { it.defaultValue == SettingValue.Bool(false) }
+        )
+        for (legacyKey in listOf("host_perf_optimization", "host_perf_runtime")) {
+            assertEquals("Legacy storage key $legacyKey must not be reintroduced", null, SettingsCatalog.byStorageKey[legacyKey])
+        }
+        for (legacyDiag in listOf("host_lazy_process_opt", "host_runtime_opt", "host_idle_render_opt")) {
+            assertEquals("Legacy diagnostic leaf $legacyDiag must not be reintroduced", null, DiagnosticCapabilityCatalog.byId[legacyDiag])
+        }
+        val hookEntryCode = KotlinSourceScanner.code(SourceContract.read("hook/HookEntry.kt"))
+        assertFalse("HookEntry must not reference legacy master switch HOST_PERF_OPTIMIZATION", hookEntryCode.contains("HOST_PERF_OPTIMIZATION"))
+        assertFalse("HookEntry must not reference legacy storage key host_perf_optimization", hookEntryCode.contains("host_perf_optimization"))
     }
 }

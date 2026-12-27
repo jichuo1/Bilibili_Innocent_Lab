@@ -15,6 +15,33 @@ import org.junit.Test
 import java.io.File
 
 class DiagnosticCapabilityCatalogTest {
+    fun `v59 player auto hdr leaf covers all three settings without invented runtime evidence`() {
+        assertTrue(DiagnosticCapabilityCatalog.VERSION >= 59)
+        assertTrue(
+            "Server MAX_FEATURES hard cap is 256; found ${DiagnosticCapabilityCatalog.leafIds.size}",
+            DiagnosticCapabilityCatalog.leafIds.size <= 256
+        )
+        assertEquals(252, DiagnosticCapabilityCatalog.leafIds.size)
+        val added = DiagnosticCapabilityCatalog.definitions.filter { it.introducedCatalogVersion == 59 }
+        assertEquals(setOf("player_auto_hdr"), added.map { it.id }.toSet())
+        val leaf = added.single()
+        assertEquals("player_capabilities", leaf.parentId)
+        assertEquals(
+            setOf(
+                SettingsCatalog.ID_PLAYER_AUTO_HDR,
+                SettingsCatalog.ID_PLAYER_AUTO_HDR_SCOPE,
+                SettingsCatalog.ID_PLAYER_AUTO_HDR_STRENGTH
+            ),
+            leaf.settingIds
+        )
+        assertEquals(SettingsCatalog.byId.getValue(SettingsCatalog.ID_PLAYER_AUTO_HDR).labelRes, leaf.labelRes)
+        assertEquals(0, DiagnosticCapabilityCatalog.runtimeSupport(leaf.id))
+        assertFalse(leaf.id in DiagnosticCapabilityCatalog.splitParents)
+        val descriptor = DiagnosticFeatureRegistry.descriptorOrNull(leaf.id)
+        assertNotNull(descriptor)
+        assertFalse(descriptor!!.runtimeEvidenceExpected)
+    }
+
     fun `v58 host perf capabilities are four independent self-parent leaves within server budget`() {
         assertTrue(DiagnosticCapabilityCatalog.VERSION >= 58)
         assertTrue(
@@ -479,6 +506,7 @@ class DiagnosticCapabilityCatalogTest {
         val toolbar = DiagnosticCapabilityCatalog.childrenOf("player_toolbar_elements")
         assertEquals(4, toolbar.size)
         toolbar.forEach { assertEquals(2, DiagnosticCapabilityCatalog.runtimeSupport(it.id)) }
+        runIsolated { s -> s.`v59 player auto hdr leaf covers all three settings without invented runtime evidence`() }
         runIsolated { s -> s.`v58 host perf capabilities are four independent self-parent leaves within server budget`() }
         runIsolated { s -> s.`v57 player super resolution leaf covers all three settings without invented runtime evidence`() }
         runIsolated { s -> s.`v56 live offline redirect and auto expand leaves are independent self-parent capabilities`() }

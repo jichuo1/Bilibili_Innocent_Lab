@@ -29,8 +29,12 @@ internal enum class PlayerDecodeMode(val value: Int) {
 
 internal object PlayerCodecForcePolicy {
     const val AV1_FNVAL = 2048L
+    const val IJK_OPT_CATEGORY_PLAYER = 4
+    const val OPT_HDR_VIDEO_TYPE = "hdr-video-type"
+    val DECODER_RACE_KEYS: Set<String> = linkedSetOf("enable-decoder-race", "enable_decoder_race")
 
     internal data class BundleRewrite(val bundle: Bundle, val changed: Int)
+    internal data class DecoderRaceRewrite(val bundle: Bundle, val matchedKey: String)
 
     fun expectedFnval(original: Long, preference: PlayerCodecPreference): Long? = when (preference) {
         PlayerCodecPreference.FOLLOW_HOST -> null
@@ -61,13 +65,13 @@ internal object PlayerCodecForcePolicy {
         PlayerDecodeMode.FOLLOW_HOST -> null
         PlayerDecodeMode.FORCE_HARDWARE -> when (key) {
             "decoder_type", "decoder-type" -> 0L
-            "enable_decoder_race", "enable-decoder-race" -> 0L
+            in DECODER_RACE_KEYS -> 0L
             in MEDIA_CODEC_KEYS -> 1L
             else -> null
         }
         PlayerDecodeMode.FORCE_SOFTWARE -> when (key) {
             "decoder_type", "decoder-type" -> 1L
-            "enable_decoder_race", "enable-decoder-race" -> 0L
+            in DECODER_RACE_KEYS -> 0L
             in MEDIA_CODEC_KEYS -> 0L
             else -> null
         }
@@ -107,14 +111,77 @@ internal object PlayerCodecForcePolicy {
         return BundleRewrite(copy, edits.size)
     }
 
-    val OPTION_KEYS = setOf(
+    /**
+     * Checks whether an ijk option value represents an enabled / non-zero flag across `Int`, `Long`,
+     * `Short`, and numeric `String` payloads used across Bilibili 8.84–9.25.
+     */
+    fun isNonZeroOptionValue(value: Any?): Boolean = when (value) {
+        is Long -> value != 0L
+        is Int -> value != 0
+        is Short -> value.toInt() != 0
+        is String -> value.trim().let { it.isNotEmpty() && it != "0" }
+        else -> false
+    }
+
+    fun findActiveDecoderRaceKey(readValue: (String) -> Any?): String? =
+        DECODER_RACE_KEYS.firstOrNull { key -> isNonZeroOptionValue(readValue(key)) }
+
+    /**
+     * Copy-on-change rewrite that disables ijk soft/hard decoder race (`enable-decoder-race` /
+     * `enable_decoder_race`) on non-native-HDR streams so MediaCodec binds directly to the target
+     * Surface instead of routing through an 8-bit `JNISurfaceTexture` middleman.
+     */
+    fun rewriteDecoderRaceOffBundle(
+        bundle: Bundle,
+        hdrVideoTypeKey: String = OPT_HDR_VIDEO_TYPE
+    ): DecoderRaceRewrite? {
+        if (isNonZeroOptionValue(readBundleOption(bundle, hdrVideoTypeKey))) return null
+        val matchedKey = findActiveDecoderRaceKey { key -> readBundleOption(bundle, key) } ?: return null
+        val copy = Bundle(bundle)
+        var changed = false
+        for (key in DECODER_RACE_KEYS) {
+            val current = readBundleOption(bundle, key) ?: continue
+            if (!isNonZeroOptionValue(current)) continue
+            when (current) {
+                is Int -> {
+                    copy.putInt(key, 0)
+                    changed = true
+                }
+                is Long -> {
+                    copy.putLong(key, 0L)
+                    changed = true
+                }
+                is String -> {
+                    copy.putString(key, "0")
+                    changed = true
+                }
+            }
+        }
+        return if (changed) DecoderRaceRewrite(copy, matchedKey) else null
+    }
+
+    /**
+     * Rewrites a single `_setOption(category, key, value)` argument to `0` / `0L` / `"0"` when
+     * [key] is in [DECODER_RACE_KEYS] and [current] is non-zero; returns `null` when unchanged.
+     */
+    fun rewriteDecoderRaceOptionArg(key: String, current: Any?): Any? {
+        if (key !in DECODER_RACE_KEYS || !isNonZeroOptionValue(current)) return null
+        return when (current) {
+            is Long -> 0L
+            is Int -> 0
+            is String -> "0"
+            else -> null
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun readBundleOption(bundle: Bundle, key: String): Any? =
+        if (bundle.containsKey(key)) bundle.get(key) else null
+
+    val OPTION_KEYS: Set<String> = setOf(
         "decoder_type", "decoder-type",
-        "enable_decoder_race", "enable-decoder-race",
         "mediacodec", "mediacodec-hevc",
         "mediacodec-av1", "mediacodec-vvc", "mediacodec-all-videos"
-    )
-    private val MEDIA_CODEC_KEYS = OPTION_KEYS - setOf(
-        "decoder_type", "decoder-type",
-        "enable_decoder_race", "enable-decoder-race"
-    )
+    ) + DECODER_RACE_KEYS
+    private val MEDIA_CODEC_KEYS: Set<String> = OPTION_KEYS - setOf("decoder_type", "decoder-type") - DECODER_RACE_KEYS
 }

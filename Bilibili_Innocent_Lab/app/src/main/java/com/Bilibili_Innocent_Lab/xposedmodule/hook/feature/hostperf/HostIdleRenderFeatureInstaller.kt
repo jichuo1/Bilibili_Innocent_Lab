@@ -6,7 +6,6 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.hostperf
 import android.graphics.Canvas
 import android.graphics.drawable.Animatable2
 import android.graphics.drawable.AnimatedImageDrawable
-import android.graphics.drawable.AnimatedVectorDrawable
 import android.graphics.drawable.Drawable
 import android.view.View
 import android.widget.TextView
@@ -33,8 +32,9 @@ import kotlin.math.abs
  *
  * 保留并加固三类低风险优化：
  * 1. 完全离屏 Fresco `AnimatedDrawable2` 帧调度抑制（通过 `declaredClasses` 唯一语义锚点定位）；
- * 2. 完全离屏且无限循环的 RenderThread 原生动画暂停（`AnimatedImageDrawable` / `AnimatedVectorDrawable`，
- *    双侧均补全回调代理并在 `unregister`/`clearAnimationCallbacks` 清理映射）；
+ * 2. 完全离屏且无限循环的 RenderThread 原生动画暂停（API 28+ `AnimatedImageDrawable`，补全回调代理并在
+ *    `unregister`/`clearAnimationCallbacks` 清理映射；`AnimatedVectorDrawable` 无公开 `repeatCount`，
+ *    保守豁免且不挂接空转钩子）；
  * 3. `CustomMarqueeTextView` 离屏停绘与可见态节流平滑滚动（移除无关 `String`/`Int` 字段硬计数）。
  *
  * 已彻底移除：`HostOffscreenComposeGuard`（整窗 `Recomposer` 误冻结）、`FpsMonitor.start()`（`emptyFlow` 劫持）；
@@ -178,7 +178,9 @@ internal class HostIdleRenderFeatureInstaller(
         environment: HookEnvironment,
         coverage: HostPerfHookSupport.UnitCoverage
     ) {
-        val registries = ArrayList<AnimationCallbackRegistry>(2)
+        // AnimatedVectorDrawable 未公开 repeatCount，保守豁免且不挂空转钩子；仅 API 28+ AnimatedImageDrawable 可判无限循环。
+        if (!AndroidVersion.isAtLeast(AndroidVersion.P)) return
+        val imageRegistry = AnimationCallbackRegistry()
         val firstApplied = AtomicBoolean(false)
         val guard = HostOffscreenRtAnimationGuard(
             onFirstPaused = { drawable, owner ->
@@ -192,11 +194,10 @@ internal class HostIdleRenderFeatureInstaller(
                 )
             },
             onStateRemoved = { drawable ->
-                for (index in 0 until registries.size) {
-                    registries[index].pruneFor(drawable)
-                }
+                imageRegistry.pruneFor(drawable)
             }
         )
+        imageRegistry.attachGuard(guard)
         val breaker = HostPerfHookSupport.CircuitBreaker()
 
         val composeViewClass = HostPerfHookSupport.resolveClassTracked(
@@ -227,42 +228,21 @@ internal class HostIdleRenderFeatureInstaller(
             }
         }
 
-        if (AndroidVersion.isAtLeast(AndroidVersion.P)) {
-            val imageRegistry = AnimationCallbackRegistry().also {
-                it.attachGuard(guard)
-                registries.add(it)
-            }
-            coverage.addExpected(1)
-            coverage.record(
-                installAnimatable2Hooks(
-                    environment = environment,
-                    targetClass = AnimatedImageDrawable::class.java,
-                    keyPrefix = "$ID.animated_image",
-                    guard = guard,
-                    callbackRegistry = imageRegistry,
-                    breaker = breaker
-                )
-            )
-        }
-        val vectorRegistry = AnimationCallbackRegistry().also {
-            it.attachGuard(guard)
-            registries.add(it)
-        }
         coverage.addExpected(1)
         coverage.record(
             installAnimatable2Hooks(
                 environment = environment,
-                targetClass = AnimatedVectorDrawable::class.java,
-                keyPrefix = "$ID.animated_vector",
+                targetClass = AnimatedImageDrawable::class.java,
+                keyPrefix = "$ID.animated_image",
                 guard = guard,
-                callbackRegistry = vectorRegistry,
+                callbackRegistry = imageRegistry,
                 breaker = breaker
             )
         )
     }
 
     /**
-     * 对 `AnimatedImageDrawable` / `AnimatedVectorDrawable` 对等安装回调代理与生命周期钩子。
+     * 对 API 28+ `AnimatedImageDrawable` 安装回调代理与生命周期钩子。
      * 必须先成功挂上 `register`/`unregister`/`clearAnimationCallbacks` 才挂载 `draw`/`start`/`stop`，
      * 防止回调代理失败时向业务监听泄漏合成 `onAnimationEnd`。
      */

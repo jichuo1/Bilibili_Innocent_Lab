@@ -81,6 +81,66 @@ class SettingsImportPlannerTest {
         assertTrue(restored.writes.all { it.value == SettingValue.Bool(false) })
     }
 
+    fun `v102 backups preserve v103 auto hdr choices and v103 backups restore them`() {
+        val enabled = SettingsCatalog.byId.getValue(SettingsCatalog.ID_PLAYER_AUTO_HDR)
+        val scope = SettingsCatalog.byId.getValue(SettingsCatalog.ID_PLAYER_AUTO_HDR_SCOPE)
+        val strength = SettingsCatalog.byId.getValue(SettingsCatalog.ID_PLAYER_AUTO_HDR_STRENGTH)
+        val specs = listOf(enabled, scope, strength)
+        val current = snapshot(
+            enabled to StoredSetting(true, SettingValue.Bool(true)),
+            scope to StoredSetting(true, SettingValue.Text("all")),
+            strength to StoredSetting(true, SettingValue.Text("vivid"))
+        )
+        val planner = SettingsImportPlanner(specs, SettingsCatalog.CATALOG_VERSION)
+        for (version in listOf(100, 101, 102)) {
+            val older = planner.plan(document(version, emptyList()), current)
+            assertEquals(3, older.entries.size)
+            assertTrue(older.entries.all { it.status == ImportStatus.NEW_IN_CURRENT })
+            assertTrue(older.writes.isEmpty())
+        }
+
+        val restored = planner.plan(
+            document(
+                103,
+                listOf(
+                    record(enabled, true, SettingValue.Bool(false)),
+                    record(scope, true, SettingValue.Text("fullscreen")),
+                    record(strength, true, SettingValue.Text("gentle"))
+                )
+            ),
+            current
+        )
+        assertTrue(restored.entries.all { it.status == ImportStatus.EXACT })
+        assertEquals(
+            mapOf(
+                enabled.id to SettingValue.Bool(false),
+                scope.id to SettingValue.Text("fullscreen"),
+                strength.id to SettingValue.Text("gentle")
+            ),
+            restored.writes.associate { it.spec.id to it.value }
+        )
+
+        val invalidScope = planner.plan(
+            document(103, listOf(record(scope, true, SettingValue.Text("ALL")))),
+            current
+        )
+        assertEquals(
+            ImportStatus.INVALID_VALUE,
+            invalidScope.entries.single { it.id == scope.id }.status
+        )
+        assertTrue(invalidScope.writes.isEmpty())
+
+        val invalidStrength = planner.plan(
+            document(103, listOf(record(strength, true, SettingValue.Text("legacy_invalid")))),
+            current
+        )
+        assertEquals(
+            ImportStatus.INVALID_VALUE,
+            invalidStrength.entries.single { it.id == strength.id }.status
+        )
+        assertTrue(invalidStrength.writes.isEmpty())
+    }
+
     fun `v76 backups preserve a saved strong mode choice and v77 can restore it`() {
         val spec = SettingsCatalog.byId.getValue(SettingsCatalog.ID_COMMENT_FISH_STRONG_MODE)
         val current = snapshot(spec to StoredSetting(true, SettingValue.Bool(true)))
@@ -866,6 +926,7 @@ class SettingsImportPlannerTest {
         }
         runIsolated { s -> s.`v100 backups preserve v101 super resolution choices and v101 backups restore them`() }
         runIsolated { s -> s.`v101 backups preserve v102 host perf choices and v102 backups restore them`() }
+        runIsolated { s -> s.`v102 backups preserve v103 auto hdr choices and v103 backups restore them`() }
         runIsolated { s -> s.`v76 backups preserve a saved strong mode choice and v77 can restore it`() }
         runIsolated { s -> s.`older backups retain disabled mine dimming and current backups restore both choices`() }
         runIsolated { s -> s.`older backups preserve a confirmed interpolation thermal choice`() }

@@ -294,6 +294,49 @@ class SettingsDependenciesTest {
         assertTrue(PlayerToolbarElement.parse("").isEmpty())
     }
 
+    fun `player auto hdr options follow only its own switch and retain saved choices`() {
+        val enabledKey = FeaturePreferences.PLAYER_AUTO_HDR
+        val scopeKey = FeaturePreferences.PLAYER_AUTO_HDR_SCOPE
+        val strengthKey = FeaturePreferences.PLAYER_AUTO_HDR_STRENGTH
+        val children = listOf(
+            SettingsCatalog.ID_PLAYER_AUTO_HDR_SCOPE,
+            SettingsCatalog.ID_PLAYER_AUTO_HDR_STRENGTH
+        )
+        val savedOff = ModuleUiSettings.EMPTY
+            .with(scopeKey, "all")
+            .with(strengthKey, "vivid")
+        assertFalse(savedOff.bool(enabledKey))
+        assertTrue(SettingsDependencies.available(SettingsCatalog.ID_PLAYER_AUTO_HDR, savedOff))
+        children.forEach { assertFalse(it, SettingsDependencies.available(it, savedOff)) }
+
+        val on = savedOff.with(enabledKey, true)
+        children.forEach { assertTrue(it, SettingsDependencies.available(it, on)) }
+        assertEquals("all", on.with(enabledKey, false).string(scopeKey))
+        assertEquals("vivid", on.with(enabledKey, false).string(strengthKey))
+
+        val neighborOn = savedOff
+            .with(FeaturePreferences.PLAYER_SUPER_RESOLUTION, true)
+            .with(FeaturePreferences.PLAYER_FRAME_INTERPOLATION, true)
+        children.forEach { assertFalse(it, SettingsDependencies.available(it, neighborOn)) }
+        assertFalse(SettingsDependencies.available(SettingsCatalog.ID_PLAYER_SUPER_RESOLUTION_QUALITY, on))
+        assertFalse(SettingsDependencies.available(SettingsCatalog.ID_PLAYER_SUPER_RESOLUTION_MODE, on))
+    }
+
+    fun `host perf switches remain independent without a master lock`() {
+        val hostPerfIds = listOf(
+            SettingsCatalog.ID_HOST_PERF_IDLE_RENDER,
+            SettingsCatalog.ID_HOST_PERF_CHRONOS,
+            SettingsCatalog.ID_HOST_PERF_LAZY_PROCESS,
+            SettingsCatalog.ID_HOST_PERF_RUNTIME_TRIM
+        )
+        val powerSavingOff = ModuleUiSettings.EMPTY.with(FeaturePreferences.HOST_UI_POWER_SAVING, false)
+        hostPerfIds.forEach { id ->
+            assertTrue(id, SettingsDependencies.available(id, ModuleUiSettings.EMPTY))
+            assertTrue(id, SettingsDependencies.available(id, powerSavingOff))
+            assertFalse(id, id in SettingsDependencies.requirements)
+        }
+    }
+
     @org.junit.Test
     fun verifyAllCases() {
         fun runIsolated(block: (SettingsDependenciesTest) -> Unit) {
@@ -303,6 +346,8 @@ class SettingsDependenciesTest {
         runIsolated { s -> s.`live room element choices require the master switch and retain their selection`() }
         runIsolated { s -> s.`player landscape element choices require the master switch and retain their selection`() }
         runIsolated { s -> s.`player toolbar element choices require the master switch and retain their selection`() }
+        runIsolated { s -> s.`player auto hdr options follow only its own switch and retain saved choices`() }
+        runIsolated { s -> s.`host perf switches remain independent without a master lock`() }
         runIsolated { s -> s.`mine dimming follows the capsule without discarding a disabled choice`() }
         runIsolated { s -> s.`every preference dependency uses real catalog identities and boolean parents`() }
         runIsolated { s -> s.`frame options lock while off and restore without discarding saved values`() }

@@ -232,3 +232,11 @@ texts are provided both under `third_party/` and bundled inside the APK under
   These third-party video frames should be evaluated for redistribution rights and
   replaced with synthetic or permissively licensed (e.g., CC0) fixtures prior to
   public release.
+
+## Auto HDR color and transfer standards
+
+The built-in Auto HDR inverse tone-mapping pipeline (`VisualHdrGlPass`) is an original
+implementation written directly against published public broadcast and display standards:
+ITU-R BT.709, ITU-R BT.2020, ITU-R BT.2408, ITU-R BT.2100 (HLG), SMPTE ST 2084 (PQ),
+SMPTE ST 2086, and CTA-861.3 static metadata. No third-party shader source code,
+look-up tables, or additional license texts are incorporated.

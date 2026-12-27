@@ -788,6 +788,7 @@ internal fun MainActivity.enhancementSettingsCard(
                 deferStep { enhanceLiveCategory(advancedCategoryScope(AdvancedSettingsCategory.ENHANCE_LIVE)) }
                 deferStep { enhanceCommentsCategory(advancedCategoryScope(AdvancedSettingsCategory.ENHANCE_COMMENTS)) }
                 deferStep { enhanceDisplayCategory(advancedCategoryScope(AdvancedSettingsCategory.ENHANCE_DISPLAY)) }
+                deferStep { enhancePerformanceCategory(advancedCategoryScope(AdvancedSettingsCategory.ENHANCE_PERFORMANCE)) }
                 deferStep { enhanceSystemCategory(advancedCategoryScope(AdvancedSettingsCategory.ENHANCE_SYSTEM)) }
             }
         }

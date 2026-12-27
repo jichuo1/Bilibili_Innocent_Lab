@@ -272,6 +272,12 @@ internal object FeaturePreferences {
     const val PLAYER_SUPER_RESOLUTION_QUALITY = "player_super_resolution_quality"
     /** 画面类型（"auto" = 自动，"anime" = 动漫，"live" = 实拍）。 */
     const val PLAYER_SUPER_RESOLUTION_MODE = "player_super_resolution_mode"
+    /** 默认关闭：主播放器内置 10-bit PQ/HLG 自动 HDR（SDR 转 HDR，PQ10 优先并支持 HLG10 回退）；重启宿主生效。 */
+    const val PLAYER_AUTO_HDR = "player_auto_hdr"
+    /** 自动 HDR 生效场景（"fullscreen" = 仅全屏，"all" = 全屏与竖屏半屏）。 */
+    const val PLAYER_AUTO_HDR_SCOPE = "player_auto_hdr_scope"
+    /** 自动 HDR 增强强度（"gentle" = 柔和，"standard" = 标准，"vivid" = 鲜明）。 */
+    const val PLAYER_AUTO_HDR_STRENGTH = "player_auto_hdr_strength"
     const val PLAYER_DECODE_MODE = "player_decode_mode"
     const val PLAYER_BUFFER_MODE = "player_buffer_mode"
     const val PLAYER_BUFFER_SECONDS = "player_buffer_seconds"

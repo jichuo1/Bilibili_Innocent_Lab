@@ -7,6 +7,8 @@ import com.Bilibili_Innocent_Lab.xposedmodule.contract.KotlinSourceScanner
 import com.Bilibili_Innocent_Lab.xposedmodule.contract.SourceContract
 import com.Bilibili_Innocent_Lab.xposedmodule.contract.after
 import com.Bilibili_Innocent_Lab.xposedmodule.contract.before
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.catalog.CoreFeatureConflictCatalog
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.catalog.FeatureSuspensionMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -101,7 +103,8 @@ class VisualSrContractTest {
         assertTrue(pipeline.contains("glDeleteProgram"))
 
         val bridge = KotlinSourceScanner.code(SourceContract.read("hook/feature/visual/VisualSrOnlyBridge.kt"))
-        assertTrue(bridge.contains("if (!srConfig.enabled || !display.isValid || !isCurrent()) return null"))
+        assertTrue(bridge.contains("val hdrAllowed = hdrConfig.enabled && backingSurfaceTexture == null"))
+        assertTrue(bridge.contains("if ((!srConfig.enabled && !hdrAllowed) || !display.isValid || !isCurrent()) return null"))
         assertTrue(bridge.contains("VisualStreamEligibility.isRuntimeEligible("))
         assertTrue(bridge.contains("VisualSurfaceTextureSizer.apply("))
         assertTrue(bridge.contains("VisualSurfaceTextureSizer.restore("))
@@ -114,7 +117,83 @@ class VisualSrContractTest {
             val code = KotlinSourceScanner.code(raw)
             assertFalse("$rel must not revive PluginVisualEngineCatalog", code.contains("PluginVisualEngineCatalog"))
             assertFalse("$rel must not revive VisualEnhancementRegistry", code.contains("VisualEnhancementRegistry"))
+            assertFalse("$rel must not revive VisualEngineDescriptor", code.contains("VisualEngineDescriptor"))
+            assertFalse("$rel must not revive VisualCapabilityKind", code.contains("VisualCapabilityKind"))
+            assertFalse("$rel must not revive VisualSceneTag", code.contains("VisualSceneTag"))
+            assertFalse("$rel must not revive VisualCostTier", code.contains("VisualCostTier"))
         }
+    }
+
+    @Test
+    fun autoHdrPipelineSafetyApiGuardsUiDisciplineAndGovernanceHold() {
+        val hdrConfig = KotlinSourceScanner.code(SourceContract.read("hook/feature/visual/VisualHdrConfig.kt"))
+        assertTrue(hdrConfig.contains("val enabled: Boolean = false"))
+        assertTrue(hdrConfig.contains("val scope: VisualHdrScope = VisualHdrScope.FULLSCREEN_ONLY"))
+        assertTrue(hdrConfig.contains("val strength: VisualHdrStrength = VisualHdrStrength.STANDARD"))
+        assertTrue(hdrConfig.contains(".coerceIn(1.0f, base)"))
+        assertFalse(hdrConfig.contains("PluginVisual"))
+
+        val hdrPass = KotlinSourceScanner.code(SourceContract.read("hook/feature/visual/VisualHdrGlPass.kt"))
+        assertFalse("VisualHdrGlPass must not call glFinish", hdrPass.contains("glFinish"))
+        assertFalse("VisualHdrGlPass must not call glReadPixels", hdrPass.contains("glReadPixels"))
+        assertTrue(hdrPass.contains("if (u_reset > 0.5)"))
+        assertTrue(hdrPass.contains("out highp vec4 fragColor;"))
+        assertTrue(hdrPass.contains("GLES30.GL_RGBA8"))
+        assertTrue(hdrPass.contains("freezeTemporal: Boolean = false"))
+        assertTrue(hdrPass.contains("GLES30.glDeleteTextures"))
+        assertTrue(hdrPass.contains("GLES30.glDeleteFramebuffers"))
+        assertTrue(hdrPass.contains("GLES30.glDeleteProgram"))
+        assertTrue(hdrPass.contains("GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)"))
+
+        val srPolicy = KotlinSourceScanner.code(SourceContract.read("hook/feature/visual/VisualSrPolicy.kt"))
+        assertTrue(srPolicy.contains("internal fun isDolbyVision("))
+        assertTrue(srPolicy.contains("\"video/dolby-vision\""))
+        assertTrue(srPolicy.contains("FrameMediaPolicy.Transfer.LINEAR"))
+        assertTrue(srPolicy.contains("if (isDolbyVision(s)) return true"))
+
+        val eligibility = KotlinSourceScanner.code(SourceContract.read("hook/feature/visual/VisualStreamEligibility.kt"))
+        assertTrue(eligibility.contains("hdrActive: Boolean = false"))
+        assertTrue(eligibility.contains("\"dolby\""))
+
+        val pipeline = KotlinSourceScanner.code(SourceContract.read("hook/feature/visual/VisualSrGlPipeline.kt"))
+        assertTrue(pipeline.contains("GLES30.glBlitFramebuffer("))
+        assertTrue(pipeline.contains("fun resetSrTemporalHistory()"))
+        assertTrue(pipeline.contains("fun resetHdrTemporalHistory()"))
+        assertTrue(pipeline.contains("freezeTemporal: Boolean = true"))
+
+        val caps = KotlinSourceScanner.code(SourceContract.read("hook/feature/visual/VisualHdrCapabilities.kt"))
+        assertTrue(caps.contains("Build.VERSION_CODES.UPSIDE_DOWN_CAKE"))
+        assertTrue(caps.contains("Build.VERSION_CODES.VANILLA_ICE_CREAM"))
+        assertTrue(caps.contains("fun cachedDisplaySupportsHdr("))
+        assertTrue(caps.contains("WeakReference(surfaceView)"))
+        assertTrue(caps.contains("catch (_: LinkageError)"))
+
+        val egl = KotlinSourceScanner.code(SourceContract.read("hook/feature/interpolation/FrameQcomEgl.kt"))
+        assertTrue(egl.contains("private val failedColorSpaces = mutableSetOf<SurfaceColorSpace>()"))
+        assertTrue(egl.contains("EGL14.eglGetError()"))
+        assertTrue(egl.contains("internal const val HDR10_MASTERING_MAX_NITS = 1000"))
+        assertTrue(egl.contains("internal const val HDR10_MAX_CLL_NITS = 1000"))
+        assertTrue(egl.contains("internal const val HDR10_MAX_FALL_NITS = 350"))
+
+        val presenter = KotlinSourceScanner.code(SourceContract.read("ui/activity/PlayerAutoHdrPresenter.kt"))
+        assertFalse("PlayerAutoHdrPresenter must not use enum ordinal", presenter.contains(".ordinal"))
+        assertFalse("PlayerAutoHdrPresenter must not hardcode px line spacing", presenter.contains("setLineSpacing(6f,"))
+        assertTrue(presenter.contains("setLineSpacing(3.dp.toFloat(), 1f)"))
+        assertTrue(presenter.contains("VisualHdrCapabilities.displaySupportsHdr("))
+        assertTrue(presenter.contains("R.string.player_auto_hdr_display_unsupported_hint"))
+        assertTrue(presenter.contains("SettingsCatalog.ID_PLAYER_AUTO_HDR_SCOPE"))
+        assertTrue(presenter.contains("SettingsCatalog.ID_PLAYER_AUTO_HDR_STRENGTH"))
+        assertTrue(presenter.contains("bindFavoriteSwitch(this, enabledKey, directToggle = true)"))
+
+        val dialogs = KotlinSourceScanner.code(SourceContract.read("ui/activity/PlayerPickerDialogs.kt"))
+        assertFalse("PlayerPickerDialogs must not use enum ordinal", dialogs.contains(".ordinal"))
+        assertTrue(dialogs.contains("internal fun MainActivity.showAutoHdrScopeDialog("))
+        assertTrue(dialogs.contains("internal fun MainActivity.showAutoHdrStrengthDialog("))
+
+        val conflict = CoreFeatureConflictCatalog.spec("player.auto_hdr")
+        assertTrue("CoreFeatureConflictCatalog must register player.auto_hdr", conflict != null)
+        assertEquals("player_ui", conflict!!.domainKey)
+        assertEquals(FeatureSuspensionMode.COLD_ONLY, conflict.mode)
     }
 
     private fun sha256Hex(bytes: ByteArray): String =

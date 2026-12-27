@@ -23,8 +23,19 @@ internal object DiagnosticCapabilityCatalog {
      * 客户端是按 "比我已知的版本更新" 做增量的，
      * VERSION 涨了却没有任何条目标在新版本上，增量就是空集（有测试钉住）。
      */
-    const val VERSION = 58
+    const val VERSION = 59
     val definitions = listOf(
+        DiagnosticCapabilityDefinition(
+            "player_auto_hdr",
+            "player_capabilities",
+            R.string.player_auto_hdr,
+            setOf(
+                SettingsCatalog.ID_PLAYER_AUTO_HDR,
+                SettingsCatalog.ID_PLAYER_AUTO_HDR_SCOPE,
+                SettingsCatalog.ID_PLAYER_AUTO_HDR_STRENGTH
+            ),
+            introducedCatalogVersion = 59
+        ),
         DiagnosticCapabilityDefinition("host_perf_idle_render", "host_perf_idle_render", R.string.host_perf_idle_render,
             setOf(SettingsCatalog.ID_HOST_PERF_IDLE_RENDER), introducedCatalogVersion = 58),
         DiagnosticCapabilityDefinition("host_perf_chronos", "host_perf_chronos", R.string.host_perf_chronos,

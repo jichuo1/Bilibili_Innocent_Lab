@@ -350,14 +350,17 @@ internal fun MainActivity.enhanceSystemCategory(scope: LinearSettingsScope) = wi
         textColor = colorResource(R.color.colorTextDark)
         textSize = 12f
     }
-    textView(key = "EnhanceSettingsSections:hostPerfTitle",
-        lparams = params(widthMatchParent = true) {
-            topMargin = AdvancedSubsectionStyle.TOP_MARGIN_DP.dp
-            bottomMargin = AdvancedSubsectionStyle.BOTTOM_MARGIN_DP.dp
-        }
-    ) {
-        text = stringResource(R.string.host_perf_title)
-        applyAdvancedSubsectionStyle()
+}
+
+/** 进阶增强 · ENHANCE_PERFORMANCE 分类；标题即 marker，必须是本组第一个子控件。 */
+internal fun MainActivity.enhancePerformanceCategory(scope: LinearSettingsScope) = with(scope) {
+    advancedCategoryTitle(AdvancedSettingsCategory.ENHANCE_PERFORMANCE) {
+        advancedCategoryMarkers[AdvancedSettingsCategory.ENHANCE_PERFORMANCE] = this
+        alpha = 0.9f
+        text = stringResource(R.string.advanced_enhance_performance)
+        textColor = monetColors.primary
+        textSize = 12f
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     }
     materialSwitch(key = "setting:${FeaturePreferences.HOST_PERF_IDLE_RENDER}",
         lparams = params(widthMatchParent = true) { topMargin = 12.dp; bottomMargin = 5.dp }
@@ -879,6 +882,7 @@ internal fun MainActivity.enhancePlaybackCategory(
     playerBufferSettingsRows(this)
     playerAudioRescueSettingsRows(this, uiSettings)
     playerSuperResolutionSettingsRows(this, uiSettings)
+    playerAutoHdrSettingsRows(this, uiSettings)
     playerFrameInterpolationSettingsRows(this, uiSettings)
     textView(key = "EnhanceSettingsSections:583",
         lparams = params(widthMatchParent = true) {

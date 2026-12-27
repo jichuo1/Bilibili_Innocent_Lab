@@ -10,6 +10,8 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerBufferConfig
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerQualityConfig
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerSpeedConfig
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameInterpolationMode
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualHdrScope
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualHdrStrength
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrMode
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrQualityTier
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.backup.SettingSpec
@@ -391,6 +393,28 @@ internal object PlayerCatalogSpecs {
             default = VisualSrMode.DEFAULT_WIRE_VALUE,
             allowed = VisualSrMode.ALLOWED_STORAGE_VALUES,
             introducedCatalogVersion = 101
+        ),
+        boolSpec(
+            SettingsCatalog.ID_PLAYER_AUTO_HDR,
+            FeaturePreferences.PLAYER_AUTO_HDR,
+            R.string.player_auto_hdr,
+            introducedCatalogVersion = 103
+        ),
+        textSpec(
+            SettingsCatalog.ID_PLAYER_AUTO_HDR_SCOPE,
+            FeaturePreferences.PLAYER_AUTO_HDR_SCOPE,
+            R.string.player_auto_hdr_scope,
+            default = VisualHdrScope.DEFAULT_WIRE_VALUE,
+            allowed = VisualHdrScope.ALLOWED_STORAGE_VALUES,
+            introducedCatalogVersion = 103
+        ),
+        textSpec(
+            SettingsCatalog.ID_PLAYER_AUTO_HDR_STRENGTH,
+            FeaturePreferences.PLAYER_AUTO_HDR_STRENGTH,
+            R.string.player_auto_hdr_strength,
+            default = VisualHdrStrength.DEFAULT_WIRE_VALUE,
+            allowed = VisualHdrStrength.ALLOWED_STORAGE_VALUES,
+            introducedCatalogVersion = 103
         ),
         boolSpec(
             "player.long_press.disabled",

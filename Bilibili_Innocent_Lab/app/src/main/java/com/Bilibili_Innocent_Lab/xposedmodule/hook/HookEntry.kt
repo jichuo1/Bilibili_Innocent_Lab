@@ -29,6 +29,9 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.freecopy.FreeCopyFeat
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameInterpolationEntryGate
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameInterpolationFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameRateTarget
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualHdrConfig
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualHdrScope
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualHdrStrength
 import io.github.libxposed.api.XposedModuleInterface
 import java.lang.reflect.Constructor
 import java.lang.reflect.Method
@@ -786,7 +789,7 @@ class HookEntry : XposedModule() {
             )
 
             fun buildFrameInterpolationInstaller(prefs: HookConfigSource) =
-                // 入口门控关闭时发布版不安装插帧路径；本体内置纯 Shader 超分不依赖原生插件门控。
+                // 入口门控关闭时发布版不安装插帧路径；本体内置纯 Shader 超分与自动 HDR 不依赖原生插件门控。
                 FrameInterpolationFeatureInstaller(
                     enabled = prefs.getBoolean(FeaturePreferences.PLAYER_FRAME_INTERPOLATION, false) &&
                         FrameInterpolationEntryGate.entryOpen(),
@@ -813,6 +816,21 @@ class HookEntry : XposedModule() {
                             prefs.getString(
                                 FeaturePreferences.PLAYER_SUPER_RESOLUTION_QUALITY,
                                 com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrQualityTier.DEFAULT_WIRE_VALUE
+                            )
+                        )
+                    ),
+                    hdrConfig = VisualHdrConfig(
+                        enabled = prefs.getBoolean(FeaturePreferences.PLAYER_AUTO_HDR, false),
+                        scope = VisualHdrScope.fromWire(
+                            prefs.getString(
+                                FeaturePreferences.PLAYER_AUTO_HDR_SCOPE,
+                                VisualHdrScope.DEFAULT_WIRE_VALUE
+                            )
+                        ),
+                        strength = VisualHdrStrength.fromWire(
+                            prefs.getString(
+                                FeaturePreferences.PLAYER_AUTO_HDR_STRENGTH,
+                                VisualHdrStrength.DEFAULT_WIRE_VALUE
                             )
                         )
                     )

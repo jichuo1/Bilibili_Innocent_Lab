@@ -158,62 +158,6 @@ internal fun MainActivity.playerSuperResolutionSettingsRows(
             }
         }
 
-        val attached = AtomicBoolean(false)
-        var observedPrefs: SharedPreferences? = null
-        val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { source, changedKey ->
-            if (changedKey == null || changedKey == qualityKey || changedKey == modeKey) {
-                runOnUiThread {
-                    if (attached.get() && !isDestroyed) {
-                        currentQuality = VisualSrQualityTier.fromWire(
-                            source.getString(qualityKey, VisualSrQualityTier.DEFAULT_WIRE_VALUE)
-                        )
-                        currentMode = VisualSrMode.fromWire(
-                            source.getString(modeKey, VisualSrMode.DEFAULT_WIRE_VALUE)
-                        )
-                        refreshQualitySummary()
-                        refreshModeSummary()
-                    }
-                }
-            }
-        }
-
-        fun stopObserving() {
-            observedPrefs?.unregisterOnSharedPreferenceChangeListener(prefListener)
-            observedPrefs = null
-            attached.set(false)
-        }
-
-        fun startObserving() {
-            if (attached.get() || modeSummary?.isAttachedToWindow != true ||
-                !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
-            ) {
-                return
-            }
-            if (!attached.compareAndSet(false, true)) return
-            runCatching { prefs() }.getOrNull()?.let { currentPrefs ->
-                observedPrefs = currentPrefs
-                currentPrefs.registerOnSharedPreferenceChangeListener(prefListener)
-                currentQuality = VisualSrQualityTier.fromWire(
-                    currentPrefs.getString(qualityKey, VisualSrQualityTier.DEFAULT_WIRE_VALUE)
-                )
-                currentMode = VisualSrMode.fromWire(
-                    currentPrefs.getString(modeKey, VisualSrMode.DEFAULT_WIRE_VALUE)
-                )
-                refreshQualitySummary()
-                refreshModeSummary()
-            } ?: run {
-                attached.set(false)
-            }
-        }
-
-        val lifecycleObserver = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_START -> startObserving()
-                Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> stopObserving()
-                else -> Unit
-            }
-        }
-
         textView(
             key = "PlayerSuperResolutionPresenter:tip",
             lparams = params(widthMatchParent = true) { topMargin = 8.dp }
@@ -223,21 +167,87 @@ internal fun MainActivity.playerSuperResolutionSettingsRows(
             text = stringResource(R.string.player_super_resolution_tip)
             textColor = colorResource(R.color.colorTextDark)
             textSize = 12f
-            if (isAttachedToWindow) {
-                lifecycle.addObserver(lifecycleObserver)
-                startObserving()
+            bindVisualPickerPreferenceSync(
+                anchorView = this,
+                observedKeys = setOf(qualityKey, modeKey)
+            ) { source ->
+                currentQuality = VisualSrQualityTier.fromWire(
+                    source.getString(qualityKey, VisualSrQualityTier.DEFAULT_WIRE_VALUE)
+                )
+                currentMode = VisualSrMode.fromWire(
+                    source.getString(modeKey, VisualSrMode.DEFAULT_WIRE_VALUE)
+                )
+                refreshQualitySummary()
+                refreshModeSummary()
             }
-            addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-                override fun onViewAttachedToWindow(view: View) {
-                    lifecycle.addObserver(lifecycleObserver)
-                    startObserving()
-                }
-
-                override fun onViewDetachedFromWindow(view: View) {
-                    stopObserving()
-                    lifecycle.removeObserver(lifecycleObserver)
-                }
-            })
         }
     }
+}
+
+/**
+ * 为视觉增强设置行（超分辨率、自动 HDR）统一绑定生命周期感知的偏好监听，
+ * 备份恢复或外部偏好写入后自动刷新摘要，离开窗口或停止生命周期时立即注销以防泄漏。
+ */
+internal fun MainActivity.bindVisualPickerPreferenceSync(
+    anchorView: View,
+    observedKeys: Set<String>,
+    syncFromPrefs: (SharedPreferences) -> Unit
+) {
+    val attached = AtomicBoolean(false)
+    var observedPrefs: SharedPreferences? = null
+    val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { source, changedKey ->
+        if (changedKey == null || changedKey in observedKeys) {
+            runOnUiThread {
+                if (attached.get() && !isDestroyed) {
+                    syncFromPrefs(source)
+                }
+            }
+        }
+    }
+
+    fun stopObserving() {
+        observedPrefs?.unregisterOnSharedPreferenceChangeListener(prefListener)
+        observedPrefs = null
+        attached.set(false)
+    }
+
+    fun startObserving() {
+        if (attached.get() || !anchorView.isAttachedToWindow ||
+            !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        ) {
+            return
+        }
+        if (!attached.compareAndSet(false, true)) return
+        runCatching { prefs() }.getOrNull()?.let { currentPrefs ->
+            observedPrefs = currentPrefs
+            currentPrefs.registerOnSharedPreferenceChangeListener(prefListener)
+            syncFromPrefs(currentPrefs)
+        } ?: run {
+            attached.set(false)
+        }
+    }
+
+    val lifecycleObserver = LifecycleEventObserver { _, event ->
+        when (event) {
+            Lifecycle.Event.ON_START -> startObserving()
+            Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> stopObserving()
+            else -> Unit
+        }
+    }
+
+    if (anchorView.isAttachedToWindow) {
+        lifecycle.addObserver(lifecycleObserver)
+        startObserving()
+    }
+    anchorView.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+        override fun onViewAttachedToWindow(view: View) {
+            lifecycle.addObserver(lifecycleObserver)
+            startObserving()
+        }
+
+        override fun onViewDetachedFromWindow(view: View) {
+            stopObserving()
+            lifecycle.removeObserver(lifecycleObserver)
+        }
+    })
 }

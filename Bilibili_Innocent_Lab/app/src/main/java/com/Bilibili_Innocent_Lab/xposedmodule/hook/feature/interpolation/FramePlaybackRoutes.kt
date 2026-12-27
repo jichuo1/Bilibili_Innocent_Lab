@@ -6,7 +6,10 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation
 import android.graphics.SurfaceTexture
 import android.media.MediaCodec
 import android.media.MediaFormat
+import android.view.Display
 import android.view.Surface
+import android.view.SurfaceView
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualHdrConfig
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrConfig
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrOnlyBridge
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualStreamEligibility
@@ -16,6 +19,8 @@ internal interface FramePlaybackBridge {
     fun onPublished() = Unit
     fun onFlush()
     fun close()
+    /** Notifies the bridge that its display surface resized or display orientation changed (null matches any active surface). */
+    fun onWindowGeometryChanged(surface: Surface? = null) = Unit
     /** Acquire the current codec input for a repeat of its exact logical display. */
     fun decoderInputFor(display: Surface): Surface? = null
     fun finishDecoderInput() = Unit
@@ -27,8 +32,13 @@ internal class FramePlaybackRoutes(
     private val strategy: Strategy = Strategy.Auto,
     private val interpolationEnabled: Boolean = true,
     private val srConfig: VisualSrConfig = VisualSrConfig.DISABLED,
+    private val hdrConfig: VisualHdrConfig = VisualHdrConfig.DISABLED,
     private val resolveSurfaceTexture: (Surface) -> SurfaceTexture? = { null },
-    private val displayBoundsProvider: () -> Pair<Int, Int>? = { null }
+    private val isExternalRenderSurface: (Surface) -> Boolean = { false },
+    private val resolveSurfaceView: (Surface) -> SurfaceView? = { null },
+    private val displayBoundsProvider: () -> Pair<Int, Int>? = { null },
+    private val displaySupportsHdrProvider: () -> Boolean = { false },
+    private val activeDisplayIdProvider: () -> Int = { Display.DEFAULT_DISPLAY }
 ) {
     sealed interface Strategy {
         val allowsQcom: Boolean
@@ -168,10 +178,25 @@ internal class FramePlaybackRoutes(
         )
 
         val backingSt = resolveSurfaceTexture(display)
+        val externalRender = isExternalRenderSurface(display)
+        val surfaceView = resolveSurfaceView(display)
         val displayBounds = displayBoundsProvider()
+        val hdrDisplaySupported = hdrConfig.enabled && displaySupportsHdrProvider()
+        val hdrSurface = evaluateHdrSurface(
+            hdrConfig = hdrConfig,
+            displaySupportsHdr = hdrDisplaySupported,
+            hasBackingSurfaceTexture = backingSt != null,
+            isExternalRenderSurface = externalRender
+        )
+        val hdrEligibleForSurface = hdrSurface.hdrEligible
+        val effectiveHdrConfig = if (hdrEligibleForSurface) hdrConfig else VisualHdrConfig.DISABLED
 
         fun attachSrOnly(): Result {
-            if (!srConfig.enabled || !isCurrent()) return Result.Original
+            if (!isCurrent()) return Result.Original
+            if (!srConfig.enabled && !hdrEligibleForSurface) {
+                hdrSurface.skipReason?.let { host.log("hdr.only.skip", it) }
+                return Result.Original
+            }
             when (
                 VisualStreamEligibility.evaluateAttach(
                     configured = source,
@@ -183,11 +208,12 @@ internal class FramePlaybackRoutes(
                     secureDecoder = isSecureDecoder,
                     tunneled = isTunneled,
                     config = srConfig,
-                    hasOutputFormat = outputFormat != null
+                    hasOutputFormat = outputFormat != null,
+                    hdrActive = hdrEligibleForSurface
                 )
             ) {
                 VisualStreamEligibility.AttachDecision.INELIGIBLE_STREAM -> {
-                    host.log("sr.only.skip", "ineligible_stream")
+                    host.log(if (srConfig.enabled) "sr.only.skip" else "hdr.only.skip", "ineligible_stream")
                     return Result.Original
                 }
                 VisualStreamEligibility.AttachDecision.NATIVE_EXTENT -> {
@@ -217,10 +243,17 @@ internal class FramePlaybackRoutes(
                 secureDecoder = isSecureDecoder,
                 tunneled = isTunneled,
                 backingSurfaceTexture = backingSt,
-                displayBounds = displayBounds
+                displayBounds = displayBounds,
+                hdrConfig = effectiveHdrConfig,
+                targetSurfaceView = surfaceView,
+                activeDisplayIdProvider = activeDisplayIdProvider
             ) ?: return Result.Original
-            host.log("route.selected", "sr-only ${width}x${height} mode=${srConfig.mode.wireValue} quality=${srConfig.qualityTier.wireValue} st=${backingSt != null}")
-            return Result.Attached(srBridge, "sr-only")
+            val backend = selectVisualOnlyBackend(srConfig.enabled, hdrEligibleForSurface)
+            host.log(
+                "route.selected",
+                "$backend ${width}x${height} sr=${srConfig.enabled}(${srConfig.mode.wireValue}/${srConfig.qualityTier.wireValue}) hdr=$hdrEligibleForSurface(${hdrConfig.scope.wireValue}/${hdrConfig.strength.wireValue}) st=${backingSt != null} ext=$externalRender sv=${surfaceView != null}"
+            )
+            return Result.Attached(srBridge, backend)
         }
 
         if (!interpolationEnabled) {
@@ -255,14 +288,17 @@ internal class FramePlaybackRoutes(
                     protectedContent = isProtected, secureDecoder = isSecureDecoder, tunneled = isTunneled,
                     srConfig = srConfig,
                     backingSurfaceTexture = backingSt,
-                    displayBounds = displayBounds) { reason, hadMidpoint ->
+                    displayBounds = displayBounds,
+                    hdrConfig = effectiveHdrConfig,
+                    targetSurfaceView = surfaceView,
+                    activeDisplayIdProvider = activeDisplayIdProvider) { reason, hadMidpoint ->
                     val retryQcom = attempt.retireQcom(reason, hadMidpoint, allowRifeFallback = strategy.allowsRife)
                     if (retryQcom) onWindowFailed("qcom-resize")
                     else if (strategy.allowsRife) onWindowFailed("qcom")
                     else host.onStatus(FrameStatus.Inactive(forcedQcomFailureReason(reason)))
                 }
                 if (qcom != null) {
-                    host.log("route.selected", "qcom ${width}x${height} target=$target std=${signal.standard}/${decodedSignal.standard} forced=${!strategy.allowsRife} sr=${srConfig.enabled}")
+                    host.log("route.selected", "qcom ${width}x${height} target=$target std=${signal.standard}/${decodedSignal.standard} forced=${!strategy.allowsRife} sr=${srConfig.enabled} hdr=$hdrEligibleForSurface")
                     return Result.Attached(qcom, "qcom")
                 }
             }
@@ -294,7 +330,10 @@ internal class FramePlaybackRoutes(
                 protectedContent = isProtected, secureDecoder = isSecureDecoder, tunneled = isTunneled,
                 srConfig = srConfig,
                 backingSurfaceTexture = backingSt,
-                displayBounds = displayBounds) { reason, hadMidpoint ->
+                displayBounds = displayBounds,
+                hdrConfig = effectiveHdrConfig,
+                targetSurfaceView = surfaceView,
+                activeDisplayIdProvider = activeDisplayIdProvider) { reason, hadMidpoint ->
                 attempt.retireRifeWindow(reason, hadMidpoint)
                 onWindowFailed("rife-ahb")
             }
@@ -303,7 +342,7 @@ internal class FramePlaybackRoutes(
                     host.log("route.retiring", "rife-ahb")
                     return Result.Attached(window, "rife-ahb-retiring")
                 }
-                host.log("route.selected", "rife-ahb ${width}x${height} target=$target sr=${srConfig.enabled}")
+                host.log("route.selected", "rife-ahb ${width}x${height} target=$target sr=${srConfig.enabled} hdr=$hdrEligibleForSurface")
                 return Result.Attached(window, "rife-ahb")
             }
             host.log("route.fallback", "rife-rgb ${width}x${height}")
@@ -330,6 +369,9 @@ internal class FramePlaybackRoutes(
         if (srConfig.enabled) {
             host.log("sr.skipped", "reason=rife_rgb_unsupported ${width}x${height}")
         }
+        if (effectiveHdrConfig.enabled) {
+            host.log("hdr.skipped", "reason=rife_rgb_unsupported ${width}x${height}")
+        }
         host.log("route.selected", "rife")
         return Result.Attached(fallback, "rife")
     }
@@ -348,6 +390,48 @@ internal class FramePlaybackRoutes(
         private val SDR_WINDOW_STANDARDS = setOf(FrameMediaPolicy.Standard.BT601, FrameMediaPolicy.Standard.BT709)
         private val WAITABLE = setOf(FrameMediaPolicy.Reason.UNKNOWN_COLOR, FrameMediaPolicy.Reason.UNKNOWN_BIT_DEPTH,
             FrameMediaPolicy.Reason.UNKNOWN_AUDIO_PATH)
+
+        internal data class VisualSurfaceEligibility(
+            val displaySupported: Boolean,
+            val directSurface: Boolean,
+            val hdrEligible: Boolean,
+            val skipReason: String?
+        )
+
+        internal fun evaluateHdrSurface(
+            hdrConfig: VisualHdrConfig,
+            displaySupportsHdr: Boolean,
+            hasBackingSurfaceTexture: Boolean,
+            isExternalRenderSurface: Boolean
+        ): VisualSurfaceEligibility {
+            val directSurface = !hasBackingSurfaceTexture && !isExternalRenderSurface
+            if (!hdrConfig.enabled) {
+                return VisualSurfaceEligibility(
+                    displaySupported = false,
+                    directSurface = directSurface,
+                    hdrEligible = false,
+                    skipReason = null
+                )
+            }
+            val reason = when {
+                !displaySupportsHdr -> "display_unsupported"
+                isExternalRenderSurface -> "external_render_surface"
+                hasBackingSurfaceTexture -> "backing_surface_texture"
+                else -> null
+            }
+            return VisualSurfaceEligibility(
+                displaySupported = displaySupportsHdr,
+                directSurface = directSurface,
+                hdrEligible = reason == null,
+                skipReason = reason
+            )
+        }
+
+        internal fun selectVisualOnlyBackend(srEnabled: Boolean, hdrEligible: Boolean): String = when {
+            srEnabled && hdrEligible -> "sr+hdr"
+            srEnabled -> "sr-only"
+            else -> "hdr-only"
+        }
 
         internal fun qcomColorEligible(signal: FrameMediaPolicy.Signal, decoded: FrameMediaPolicy.Signal): Boolean =
             signal.standard in SDR_WINDOW_STANDARDS && decoded.standard in SDR_WINDOW_STANDARDS

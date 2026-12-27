@@ -40,6 +40,8 @@ internal object HostChronosSignalBinder {
         private val guideListGetters: List<Method>,
         private val hasContractCard: Method?,
         private val getContractCard: Method?,
+        private val hasRightMaterial: Method? = null,
+        private val getRightMaterial: Method? = null,
         private val getDmResource: Method?,
         private val getAttentionCard: Method?,
         private val getShowTimeList: Method?,
@@ -77,11 +79,18 @@ internal object HostChronosSignalBinder {
                 val list = guideListGetters[index].invoke(guide) as? Collection<*>
                 if (list?.isNotEmpty() == true) return true
             }
-            if (hasContractCard != null) {
-                if (hasContractCard.invoke(guide) == true) return true
-            } else if (getContractCard != null) {
-                val card = getContractCard.invoke(guide)
-                if (card != null && !isDefaultProtobufLike(card)) return true
+            if (hasOptionalProtobufOverlay(guide, hasContractCard, getContractCard)) return true
+            if (hasOptionalProtobufOverlay(guide, hasRightMaterial, getRightMaterial)) return true
+            return false
+        }
+
+        private fun hasOptionalProtobufOverlay(target: Any, hasMethod: Method?, getMethod: Method?): Boolean {
+            if (hasMethod != null) {
+                return hasMethod.invoke(target) == true
+            }
+            if (getMethod != null) {
+                val value = getMethod.invoke(target)
+                return value != null && !isDefaultProtobufLike(value)
             }
             return false
         }
@@ -112,7 +121,8 @@ internal object HostChronosSignalBinder {
                 "getOperationCardList",
                 "getOperationCardNewList",
                 "getCardsSecondList",
-                "getAttentionList"
+                "getAttentionList",
+                "getMaterialList"
             )
 
             private val DM_RESOURCE_LIST_METHOD_NAMES = listOf(
@@ -140,6 +150,10 @@ internal object HostChronosSignalBinder {
                     noArgMethod(it, "hasContractCard")?.takeIf { m -> m.returnType == classOf<Boolean>() }
                 }
                 val getContractCard = guideClass?.let { noArgMethod(it, "getContractCard") }
+                val hasRightMaterial = guideClass?.let {
+                    noArgMethod(it, "hasRightMaterial")?.takeIf { m -> m.returnType == classOf<Boolean>() }
+                }
+                val getRightMaterial = guideClass?.let { noArgMethod(it, "getRightMaterial") }
 
                 val getDmResource = detailClass?.let { noArgMethod(it, "getDmResource") }
                 val dmResClass = getDmResource?.returnType
@@ -157,6 +171,8 @@ internal object HostChronosSignalBinder {
                     guideListGetters = guideListGetters,
                     hasContractCard = hasContractCard,
                     getContractCard = getContractCard,
+                    hasRightMaterial = hasRightMaterial,
+                    getRightMaterial = getRightMaterial,
                     getDmResource = getDmResource,
                     getAttentionCard = getAttentionCard,
                     getShowTimeList = getShowTimeList,
@@ -330,20 +346,21 @@ internal object HostChronosSignalBinder {
             HostChronosIdleGuard.SAFE_DEEP_SLEEP_BIZES
         )
 
-        // 1. 弹幕开关状态变更
-        val danmakuStateClass = HostPerfHookSupport.resolveClassTracked(
-            environment,
-            "$featureId.danmaku_state",
-            DANMAKU_STATE_CLASS
-        )
-        val danmakuIsVisibleMethod = danmakuStateClass?.let { cls ->
-            KavaMemberLookup.declaredMethods(cls, makeAccessible = true) {
-                !it.isStatic && it.name == "isVisible" && it.parameterCount == 0 && it.returnType == booleanType
-            }.singleOrNull()
-        }
-        val danmakuStateHooked = KavaMemberLookup.declaredMethods(remoteHandlerClass, makeAccessible = true) {
+        // 1. 弹幕开关状态变更：跨代并存 onDanmakuStateChanged(DanmakuState) 与旧版 onDanmakuVisibleChanged(Boolean)
+        val danmakuStateMethod = KavaMemberLookup.declaredMethods(remoteHandlerClass, makeAccessible = true) {
             !it.isStatic && it.name == "onDanmakuStateChanged" && it.parameterCount == 1
-        }.singleOrNull()?.let { m ->
+        }.singleOrNull()
+        val danmakuStateHooked = danmakuStateMethod?.let { m ->
+            val danmakuStateClass = HostPerfHookSupport.resolveClassTracked(
+                environment,
+                "$featureId.danmaku_state",
+                DANMAKU_STATE_CLASS
+            )
+            val danmakuIsVisibleMethod = danmakuStateClass?.let { cls ->
+                KavaMemberLookup.declaredMethods(cls, makeAccessible = true) {
+                    !it.isStatic && it.name == "isVisible" && it.parameterCount == 0 && it.returnType == booleanType
+                }.singleOrNull()
+            }
             HostPerfHookSupport.registerExactGuarded(
                 env = environment,
                 featureId = featureId,
@@ -363,6 +380,26 @@ internal object HostChronosSignalBinder {
                 }
             )
         } == true
+
+        val danmakuVisibleHooked = KavaMemberLookup.declaredMethods(remoteHandlerClass, makeAccessible = true) {
+            !it.isStatic && it.name == "onDanmakuVisibleChanged" &&
+                it.parameterCount == 1 && it.parameterTypes[0] == booleanType
+        }.singleOrNull()?.let { m ->
+            HostPerfHookSupport.registerExactGuarded(
+                env = environment,
+                featureId = featureId,
+                hookKey = "$featureId.chronos_remote_dm_visible",
+                method = m,
+                access = ParameterAccess.READ_ARGS_VIEW,
+                breaker = breaker,
+                before = before@{
+                    val handler = instance ?: return@before
+                    val visible = argOrNull(0) as? Boolean ?: return@before
+                    guard.onDanmakuVisibilityChanged(handler, visible)
+                }
+            )
+        } == true
+        val danmakuToggleHooked = danmakuStateHooked || danmakuVisibleHooked
 
         // 2. 场景/业务类型变更
         val sceneBizHooked = KavaMemberLookup.declaredMethods(remoteHandlerClass, makeAccessible = true) {
@@ -541,6 +578,56 @@ internal object HostChronosSignalBinder {
                 )
             }
         }
+        // 弹幕交互 RPC 手势：绕过 ChronosView.onTouchEvent；before 仅唤醒暂停态，
+        // 若手势被弹幕弹窗/按钮消费（handled == true），将唤醒窗延长至覆盖 5s 弹窗生命周期。
+        KavaMemberLookup.declaredMethods(remoteHandlerClass, makeAccessible = true) {
+            !it.isStatic && it.name == "dispatchRpcGesture"
+        }.forEach { m ->
+            HostPerfHookSupport.registerExactGuarded(
+                env = environment,
+                featureId = featureId,
+                hookKey = "$featureId.chronos_remote_rpc_gesture_${HostPerfHookSupport.methodSignatureTag(m)}",
+                method = m,
+                access = ParameterAccess.NO_ARGS,
+                breaker = breaker,
+                before = before@{
+                    val handler = instance ?: return@before
+                    guard.onTransientActivity(
+                        handler,
+                        durationMs = HostChronosIdleGuard.INTERACTION_WAKE_MS,
+                        wakeDeepSleep = false
+                    )
+                },
+                after = after@{
+                    if (hasThrowable) return@after
+                    val handler = instance ?: return@after
+                    if (result as? Boolean == true) {
+                        guard.onTransientActivity(
+                            handler,
+                            durationMs = HostChronosIdleGuard.GESTURE_HANDLED_WAKE_MS,
+                            wakeDeepSleep = true
+                        )
+                    }
+                }
+            )
+        }
+        // 指令/互动弹幕（投票、评分、关联视频、一键三连引导卡）即使在关弹幕场景也可能出现，直接阻断 DEEP_SLEEP
+        KavaMemberLookup.declaredMethods(remoteHandlerClass, makeAccessible = true) {
+            !it.isStatic && it.name == "appendCommandDanmaku"
+        }.forEach { m ->
+            HostPerfHookSupport.registerExactGuarded(
+                env = environment,
+                featureId = featureId,
+                hookKey = "$featureId.chronos_remote_cmd_dm_${HostPerfHookSupport.methodSignatureTag(m)}",
+                method = m,
+                access = ParameterAccess.NO_ARGS,
+                breaker = breaker,
+                before = before@{
+                    val handler = instance ?: return@before
+                    guard.onInteractiveOverlayDetected(handler)
+                }
+            )
+        }
         for (methodName in PASSIVE_WAKE_METHODS) {
             KavaMemberLookup.declaredMethods(remoteHandlerClass, makeAccessible = true) {
                 !it.isStatic && it.name == methodName
@@ -554,7 +641,11 @@ internal object HostChronosSignalBinder {
                     breaker = breaker,
                     before = before@{
                         val handler = instance ?: return@before
-                        guard.onTransientActivity(handler, wakeDeepSleep = false)
+                        guard.onTransientActivity(
+                            handler,
+                            durationMs = HostChronosIdleGuard.INTERACTION_WAKE_MS,
+                            wakeDeepSleep = false
+                        )
                     }
                 )
             }
@@ -572,13 +663,17 @@ internal object HostChronosSignalBinder {
                     breaker = breaker,
                     before = before@{
                         val handler = instance ?: return@before
-                        guard.onTransientActivity(handler, wakeDeepSleep = true)
+                        guard.onTransientActivity(
+                            handler,
+                            durationMs = HostChronosIdleGuard.GESTURE_HANDLED_WAKE_MS,
+                            wakeDeepSleep = true
+                        )
                     }
                 )
             }
         }
 
-        // 5. Runner sendMessageAsync 统一捕获配置/全屏/字幕/互动消息
+        // 5. Runner sendMessageAsync / sendMessageSync 统一捕获配置/全屏/字幕/时钟/互动消息
         val runnerSendMsgHooked = bindRunnerMessages(
             environment = environment,
             featureId = featureId,
@@ -590,7 +685,7 @@ internal object HostChronosSignalBinder {
         )
 
         return RemoteProtectionState(
-            danmakuStateHooked = danmakuStateHooked,
+            danmakuStateHooked = danmakuToggleHooked,
             sceneBizHooked = sceneBizHooked,
             viewProgressHooked = viewProgressHooked,
             runnerSendMsgHooked = runnerSendMsgHooked
@@ -640,6 +735,17 @@ internal object HostChronosSignalBinder {
         val dmVisibleEnabledGetter = dmVisibleReqClass?.let { cls ->
             KavaMemberLookup.methodOrNull(cls, "getEnabled")?.takeIf { it.makeAccessible() }
         }
+        val dmVisibleSwitchStateGetter = dmVisibleReqClass?.let { cls ->
+            KavaMemberLookup.methodOrNull(cls, "getSwitchState")?.takeIf { it.makeAccessible() }
+        }
+        val playbackStatusReqClass = HostPerfHookSupport.resolveClassTracked(
+            environment,
+            "$featureId.req_playback_status",
+            PLAYBACK_STATUS_CHANGE_REQUEST_CLASS
+        )
+        val playbackRateGetter = playbackStatusReqClass?.let { cls ->
+            KavaMemberLookup.methodOrNull(cls, "getPlaybackRate")?.takeIf { it.makeAccessible() }
+        }
         val featureListReqClass = HostPerfHookSupport.resolveClassTracked(
             environment,
             "$featureId.req_feature_list",
@@ -659,6 +765,30 @@ internal object HostChronosSignalBinder {
         val audioOnlyGetter = audioOnlyReqClass?.let { cls ->
             KavaMemberLookup.methodOrNull(cls, "getAudioOnly")?.takeIf { it.makeAccessible() }
         }
+        val gestureRespClass = HostPerfHookSupport.resolveClassTracked(
+            environment,
+            "$featureId.resp_gesture_event",
+            GESTURE_EVENT_RECEIVED_RESPONSE_CLASS
+        )
+        val gestureRespHandledGetter = gestureRespClass?.let { cls ->
+            KavaMemberLookup.methodOrNull(cls, "getHandled")?.takeIf { it.makeAccessible() }
+        }
+        val liveGestureRespClass = HostPerfHookSupport.resolveClassTracked(
+            environment,
+            "$featureId.resp_live_gesture_event",
+            LIVE_GESTURE_EVENT_RECEIVED_RESPONSE_CLASS
+        )
+        val liveGestureRespHandledGetter = liveGestureRespClass?.let { cls ->
+            KavaMemberLookup.methodOrNull(cls, "getHandled")?.takeIf { it.makeAccessible() }
+        }
+        val kotlinPairClass = HostPerfHookSupport.resolveClassTracked(
+            environment,
+            "$featureId.host_kotlin_pair",
+            KOTLIN_PAIR_CLASS
+        )
+        val pairFirstGetter = kotlinPairClass?.let { cls ->
+            KavaMemberLookup.methodOrNull(cls, "getFirst")?.takeIf { it.makeAccessible() }
+        }
 
         fun handleRunnerMessage(runner: Any, msg: Any) {
             val underlying = runCatching { runnerUnderlyingField.get(runner) }.getOrNull() ?: return
@@ -677,23 +807,41 @@ internal object HostChronosSignalBinder {
                 } else {
                     false
                 }
-                if (dmConfigHasSubGetter != null && !explicitSubConfig) return
-                val subCfg = dmConfigSubGetter?.let { runCatching { it.invoke(msg) }.getOrNull() } ?: return
-                val lang = subCfgLangGetter?.let { runCatching { it.invoke(subCfg) as? String }.getOrNull() }
-                val secLang = subCfgSecLangGetter?.let { runCatching { it.invoke(subCfg) as? String }.getOrNull() }
-                val active = HostChronosIdleGuard.isActiveSubtitleLanguage(lang) ||
-                    HostChronosIdleGuard.isActiveSubtitleLanguage(secLang)
-                if (active) {
-                    guard.onSubtitleStateChangedForView(underlying, true)
-                } else if (explicitSubConfig && isExplicitSubtitleDisabled(lang, secLang)) {
-                    guard.onSubtitleStateChangedForView(underlying, false)
+                if (dmConfigHasSubGetter == null || explicitSubConfig) {
+                    val subCfg = dmConfigSubGetter?.let { runCatching { it.invoke(msg) }.getOrNull() }
+                    if (subCfg != null) {
+                        val lang = subCfgLangGetter?.let { runCatching { it.invoke(subCfg) as? String }.getOrNull() }
+                        val secLang = subCfgSecLangGetter?.let { runCatching { it.invoke(subCfg) as? String }.getOrNull() }
+                        val active = HostChronosIdleGuard.isActiveSubtitleLanguage(lang) ||
+                            HostChronosIdleGuard.isActiveSubtitleLanguage(secLang)
+                        if (active) {
+                            guard.onSubtitleStateChangedForView(underlying, true)
+                        } else if (explicitSubConfig && isExplicitSubtitleDisabled(lang, secLang)) {
+                            guard.onSubtitleStateChangedForView(underlying, false)
+                        }
+                    }
                 }
+                // 弹幕字号/透明度/区域/防挡等配置变更在暂停态需立即重绘，且不打断关弹幕 DEEP_SLEEP
+                guard.onTransientActivityForView(
+                    underlying,
+                    durationMs = HostChronosIdleGuard.STATE_CHANGE_WAKE_MS,
+                    wakeDeepSleep = false
+                )
                 return
             }
             if (dmVisibleReqClass != null && dmVisibleReqClass.isInstance(msg)) {
                 val enabled = dmVisibleEnabledGetter?.let { runCatching { it.invoke(msg) as? Boolean }.getOrNull() }
-                if (enabled != null) {
-                    guard.onDanmakuVisibilityChangedForView(underlying, enabled)
+                val switchState = dmVisibleSwitchStateGetter?.let { runCatching { it.invoke(msg) as? Int }.getOrNull() }
+                val visible = HostChronosIdleGuard.resolveDanmakuVisibleFromSwitch(enabled, switchState)
+                if (visible != null) {
+                    guard.onDanmakuVisibilityChangedForView(underlying, visible)
+                }
+                return
+            }
+            if (playbackStatusReqClass != null && playbackStatusReqClass.isInstance(msg)) {
+                val rate = playbackRateGetter?.let { runCatching { it.invoke(msg) as? Float }.getOrNull() }
+                if (rate != null) {
+                    guard.onPlayerClockChangedForView(underlying, rate)
                 }
                 return
             }
@@ -717,9 +865,31 @@ internal object HostChronosSignalBinder {
                 guard.onAudioOnlyModeChangedForView(underlying, audioOnly)
                 return
             }
-            if (HostChronosIdleGuard.isInteractiveOverlayMessageClassName(msg.javaClass.name)) {
+            val msgClassName = msg.javaClass.name
+            if (HostChronosIdleGuard.isInteractiveOverlayMessageClassName(msgClassName)) {
                 guard.onInteractiveOverlayDetectedForView(underlying)
+                return
             }
+            if (HostChronosIdleGuard.isUserInteractionMessageClassName(msgClassName)) {
+                guard.onTransientActivityForView(
+                    underlying,
+                    durationMs = HostChronosIdleGuard.INTERACTION_WAKE_MS,
+                    wakeDeepSleep = false
+                )
+            }
+        }
+
+        fun isHandledGestureSyncResult(syncResult: Any?): Boolean {
+            if (syncResult == null || kotlinPairClass == null || pairFirstGetter == null) return false
+            if (!kotlinPairClass.isInstance(syncResult)) return false
+            val response = runCatching { pairFirstGetter.invoke(syncResult) }.getOrNull() ?: return false
+            if (gestureRespClass != null && gestureRespHandledGetter != null && gestureRespClass.isInstance(response)) {
+                return runCatching { gestureRespHandledGetter.invoke(response) as? Boolean }.getOrNull() == true
+            }
+            if (liveGestureRespClass != null && liveGestureRespHandledGetter != null && liveGestureRespClass.isInstance(response)) {
+                return runCatching { liveGestureRespHandledGetter.invoke(response) as? Boolean }.getOrNull() == true
+            }
+            return false
         }
 
         val methods = KavaMemberLookup.declaredMethods(enhancedRunnerClass, makeAccessible = true) {
@@ -744,6 +914,41 @@ internal object HostChronosSignalBinder {
                 }
             )
             if (!ok) allHooked = false
+        }
+
+        // 同步消息（如同步点选手势 RPC）：before 按消息类别过滤避免非交互 RPC 打断降频，
+        // after 检出 handled == true 后延长至 GESTURE_HANDLED_WAKE_MS；作为可选增强不阻断 runnerSendMsgHooked。
+        KavaMemberLookup.declaredMethods(enhancedRunnerClass, makeAccessible = true) {
+            !it.isStatic && it.name == "sendMessageSync" &&
+                (it.parameterCount == 3 || it.parameterCount == 4) &&
+                it.parameterTypes[0] == Any::class.java
+        }.forEach { m ->
+            HostPerfHookSupport.registerExactGuarded(
+                env = environment,
+                featureId = featureId,
+                hookKey = "$featureId.chronos_runner_send_sync_${HostPerfHookSupport.methodSignatureTag(m)}",
+                method = m,
+                access = ParameterAccess.READ_ARGS_VIEW,
+                breaker = breaker,
+                before = before@{
+                    val runner = instance ?: return@before
+                    val msg = argOrNull(0) ?: return@before
+                    handleRunnerMessage(runner, msg)
+                },
+                after = after@{
+                    if (hasThrowable) return@after
+                    val runner = instance ?: return@after
+                    if (!isHandledGestureSyncResult(result)) return@after
+                    val underlying = runCatching { runnerUnderlyingField.get(runner) }.getOrNull() ?: return@after
+                    if (chronosViewClass.isInstance(underlying)) {
+                        guard.onTransientActivityForView(
+                            underlying,
+                            durationMs = HostChronosIdleGuard.GESTURE_HANDLED_WAKE_MS,
+                            wakeDeepSleep = true
+                        )
+                    }
+                }
+            )
         }
         return allHooked
     }
@@ -968,19 +1173,33 @@ internal object HostChronosSignalBinder {
         return primaryExplicitOff && secondaryOffOrEmpty
     }
 
+    internal fun shouldWakeOnSyncMessage(className: String?): Boolean =
+        HostChronosIdleGuard.isInteractiveOverlayMessageClassName(className) ||
+            HostChronosIdleGuard.isUserInteractionMessageClassName(className)
+
     private val PASSIVE_WAKE_METHODS = listOf(
+        "dispatchRpcTouch",
+        "onReceiveChronosGestureAction",
+        "onPlayerControlBarChanged",
         "onVideoSeeking",
+        "onVideoSpeeding",
         "onVideoSizeChanged",
         "onViewPortUpdate",
+        "onPlayerComponentsHeightChanged",
+        "onWindowInsetChanged",
+        "setVisibleRect",
         "onPreferenceChanged",
-        "filtersChanged"
+        "filtersChanged",
+        "updateDanmakuParam",
+        "onCommandDanmakuDeleted"
     )
 
     private val USER_ACTION_WAKE_METHODS = listOf(
         "addDanmaku",
         "likeDanmaku",
         "deleteDanmaku",
-        "reCallDanmaku"
+        "reCallDanmaku",
+        "sendOnlineDanmaku"
     )
 
     private const val CHRONOS_PACKAGE_RUNNER_CLASS = "com.bilibili.cron.ChronosPackageRunner"
@@ -1000,8 +1219,15 @@ internal object HostChronosSignalBinder {
         "tv.danmaku.biliplayerv2.service.interact.biz.chronos.chronosrpc.methods.send.DanmakuConfigChange\$Request"
     private const val DANMAKU_VISIBLE_CHANGE_REQUEST_CLASS =
         "tv.danmaku.biliplayerv2.service.interact.biz.chronos.chronosrpc.methods.send.DanmakuVisibleChange\$Request"
+    private const val PLAYBACK_STATUS_CHANGE_REQUEST_CLASS =
+        "tv.danmaku.biliplayerv2.service.interact.biz.chronos.chronosrpc.methods.send.PlaybackStatusChange\$Request"
+    private const val GESTURE_EVENT_RECEIVED_RESPONSE_CLASS =
+        "tv.danmaku.biliplayerv2.service.interact.biz.chronos.chronosrpc.methods.send.GestureEventReceived\$Response"
+    private const val LIVE_GESTURE_EVENT_RECEIVED_RESPONSE_CLASS =
+        "com.bilibili.bilibili.chronos.methods.send.LiveGestureEventReceived\$Response"
     private const val FEATURE_LIST_CHANGE_REQUEST_CLASS =
         "tv.danmaku.biliplayerv2.service.interact.biz.chronos.chronosrpc.methods.send.FeatureListChange\$Request"
     private const val AUDIO_ONLY_CHANGE_REQUEST_CLASS =
         "tv.danmaku.biliplayerv2.service.interact.biz.chronos.chronosrpc.methods.send.AudioOnlyModeChange\$Request"
+    private const val KOTLIN_PAIR_CLASS = "kotlin.Pair"
 }

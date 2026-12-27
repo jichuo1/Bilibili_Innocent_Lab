@@ -12,19 +12,27 @@ import android.app.Activity
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameAudioClockCompensation.Mode as AudioMode
 import android.view.Surface
 import android.view.SurfaceHolder
+import android.view.SurfaceView
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FeatureInstallResult
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HookEnvironment
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.MediaPreparationQueue
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerCodecForcePolicy
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualHdrCapabilities
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualHdrConfig
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualHdrPolicy
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrConfig
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ReflectAccess
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.InjectedUiLocale
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ModuleNativeLoader
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isStatic
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.makeAccessible
 import io.github.jichuo1.meguviz.android.extensions.toast
 import java.io.File
 import java.lang.ref.WeakReference
+import java.lang.reflect.Method
 import java.nio.ByteBuffer
 import java.util.Collections
 import java.util.WeakHashMap
@@ -62,15 +70,18 @@ internal class FrameInterpolationFeatureInstaller(
     /** 指定的插帧方式（"" / "qcom" / "rife"）。 */
     private val forcedMode: String = FrameInterpolationMode.AUTO_DEFAULT,
     /** 本体内置纯 GLES 3.0 超分与时域抗闪配置（独立生效，亦可与插帧零拷贝 FBO 串联）。 */
-    private val srConfig: VisualSrConfig = VisualSrConfig.DISABLED
+    private val srConfig: VisualSrConfig = VisualSrConfig.DISABLED,
+    /** 本体内置自动 HDR（10-bit PQ/HLG 直出 + 局部防过曝）配置（独立生效，亦可与超分、插帧零拷贝串联）。 */
+    private val hdrConfig: VisualHdrConfig = VisualHdrConfig.DISABLED
 ) : FeatureInstaller {
     override val id: String = ID
     private val interpolationRequested: Boolean get() = enabled || verificationAllowed
-    private val anyVisualEnabled: Boolean get() = enabled || srConfig.enabled
+    private val anyVisualEnabled: Boolean get() = enabled || srConfig.enabled || hdrConfig.enabled
     override val capabilityIds: List<String>
         get() = buildList {
             if (interpolationRequested) add(ID)
             if (srConfig.enabled) add(SR_ID)
+            if (hdrConfig.enabled) add(HDR_ID)
         }
 
     private val mainSurfaces = FrameSurfaceOwnership<Any, Surface>()
@@ -78,8 +89,24 @@ internal class FrameInterpolationFeatureInstaller(
     private val localClientSurfaces = FrameSurfaceOwnership<Any, Surface>()
     /** 经 `IjkMediaPlayerClient.setExternalRenderSurface` / `setExternalRenderInternalSurface` 精确登记的外置渲染 Surface。 */
     private val externalRenderSurfaces = Collections.synchronizedMap(WeakHashMap<Surface, Boolean>())
-    /** 仅开启超分时记录 `Surface(SurfaceTexture)` 映射，供已归属的外置渲染 Surface 按显示目标调整缓冲尺寸。 */
+    /** 仅开启超分或自动 HDR 时记录 `Surface(SurfaceTexture)` 映射，供外置渲染判定与尺寸调整。 */
     private val surfaceTextures = Collections.synchronizedMap(WeakHashMap<Surface, WeakReference<SurfaceTexture>>())
+    /** 仅开启自动 HDR 时按需登记原生 `SurfaceVideoRenderLayer`（`SurfaceView`）与其底层 `Surface` 映射。 */
+    private val surfaceViews by lazy {
+        Collections.synchronizedMap(WeakHashMap<Surface, WeakReference<SurfaceView>>())
+    }
+    /** 跨进程 `:ijkservice` 场景下主进程直管 `SurfaceView` 的 API 35+ headroom 状态记录。 */
+    private val surfaceViewHeadrooms by lazy {
+        Collections.synchronizedMap(WeakHashMap<SurfaceView, Float>())
+    }
+    /** 主进程已归属主播放器的本地 `IjkMediaPlayer` 实例，防止误改广告/开屏播放器选项。 */
+    private val mainPlayerOptionOwners by lazy {
+        Collections.synchronizedMap(WeakHashMap<Any, Boolean>())
+    }
+    /** 已观察到原生 HDR 选项（`hdr-video-type != 0`）的播放器实例，跳过 `_setOption` 竞速改写。 */
+    private val nativeHdrOptionOwners by lazy {
+        Collections.synchronizedMap(WeakHashMap<Any, Boolean>())
+    }
     private val bridges = Collections.synchronizedMap(WeakHashMap<MediaCodec, FramePlaybackBridge>())
     private val audioTracks = Collections.synchronizedMap(WeakHashMap<AudioTrack, FrameAudioDelay>())
     @Volatile private var lastValidPcmAudioNs = 0L
@@ -123,8 +150,10 @@ internal class FrameInterpolationFeatureInstaller(
     /** 本进程实测到的系统实际刷新上限（帧率上限自适应）；会随新视频会话与显示模式变化重置，null 表示未发现限制。 */
     @Volatile private var displayLimit: Float? = null
     private val displayListenerRegistered = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val hdrDisplayListenerRegistered = java.util.concurrent.atomic.AtomicBoolean(false)
     private val pluginListenerRegistered = java.util.concurrent.atomic.AtomicBoolean(false)
     @Volatile private var activeDisplayId: Int = android.view.Display.DEFAULT_DISPLAY
+    @Volatile private var lastObservedRotation: Int = -1
     private val lastObservedModes = LinkedHashMap<Int, Pair<Int, Float>>()
 
     /** Explicit debug opt-in, shared by the UI and dedicated decoder processes. */
@@ -147,6 +176,21 @@ internal class FrameInterpolationFeatureInstaller(
         ModuleNativeLoader.registerModuleApk(apk.path)
         this.environment = environment
         playerProcess = environment.processName == PLAYER_PROCESS
+        val installApp = ReflectAccess.currentApplication()
+        val hdrDisplaySupportedAtInstall = if (hdrConfig.enabled && installApp != null) {
+            VisualHdrCapabilities.prewarmDisplaySupport(installApp, activeDisplayId)
+        } else {
+            hdrConfig.enabled
+        }
+        val hdrActiveAtInstall = hdrConfig.enabled && hdrDisplaySupportedAtInstall
+        if (hdrConfig.enabled && !hdrActiveAtInstall) {
+            environment.capabilityEvidence?.invoke(HDR_ID, FeatureInstallResult.Skipped("not-applicable-host"))
+            if (!interpolationRequested && !srConfig.enabled) {
+                environment.reportStatus(HDR_STATUS, "not-applicable-host")
+                log("hdr.skip", "not-applicable-host process=${environment.processName}")
+                return FeatureInstallResult.Skipped("not-applicable-host")
+            }
+        }
         val adapter = KavaMemberLookup.classOrNull(loader, ADAPTER)
         if (adapter == null && !playerProcess) return skipped(environment, "missing-adapter")
         val player = KavaMemberLookup.classOrNull(loader, PLAYER)
@@ -308,6 +352,10 @@ internal class FrameInterpolationFeatureInstaller(
                 }
             }
         }
+        var hdrHooksComplete = !hdrActiveAtInstall
+        if (hdrActiveAtInstall) {
+            hdrHooksComplete = installHdrRenderLayerHooks(environment, registrar, ::hook)
+        }
         runCatching {
             val contextImpl = KavaMemberLookup.classOrNull(loader, MEDIA_PLAY_CONTEXT) ?: return@runCatching
             val videoDisplay = KavaMemberLookup.classOrNull(loader, "tv.danmaku.videoplayer.coreV2.VideoDisplay") ?: return@runCatching
@@ -326,6 +374,7 @@ internal class FrameInterpolationFeatureInstaller(
                     val owner = instance ?: return@before
                     val surface = argOrNull(0) as? Surface
                     if (mainSurfaces.bind(owner, surface, playerProcess || inMainDisplay.active)) {
+                        if (hdrActiveAtInstall && (playerProcess || inMainDisplay.active)) mainPlayerOptionOwners[owner] = true
                         log("surface.observed", "surface")
                         triggerActivate(apk)
                     } else {
@@ -341,6 +390,7 @@ internal class FrameInterpolationFeatureInstaller(
                     val owner = instance ?: return@before
                     val surface = (argOrNull(0) as? SurfaceHolder)?.surface
                     if (mainSurfaces.bind(owner, surface, playerProcess || inMainDisplay.active)) {
+                        if (hdrActiveAtInstall && (playerProcess || inMainDisplay.active)) mainPlayerOptionOwners[owner] = true
                         log("surface.observed.holder", "holder")
                         triggerActivate(apk)
                     } else {
@@ -357,6 +407,7 @@ internal class FrameInterpolationFeatureInstaller(
                         val owner = instance ?: return@before
                         val surface = (argOrNull(0) as? SurfaceHolder)?.surface
                         if (mainSurfaces.bind(owner, surface, playerProcess || inMainDisplay.active)) {
+                            if (hdrActiveAtInstall && (playerProcess || inMainDisplay.active)) mainPlayerOptionOwners[owner] = true
                             log("surface.observed.handover", "handover")
                             triggerActivate(apk)
                         } else {
@@ -369,7 +420,15 @@ internal class FrameInterpolationFeatureInstaller(
         }
         hook("surface.release") {
             registrar.exact("$ID.surface.release", player, "release") {
-                before { instance?.let(mainSurfaces::release) }
+                before {
+                    instance?.let { owner ->
+                        mainSurfaces.release(owner)
+                        if (hdrActiveAtInstall) {
+                            mainPlayerOptionOwners.remove(owner)
+                            nativeHdrOptionOwners.remove(owner)
+                        }
+                    }
+                }
             }
         }
         val client = KavaMemberLookup.classOrNull(loader, CLIENT)
@@ -507,6 +566,7 @@ internal class FrameInterpolationFeatureInstaller(
                         val owner = instance ?: return@before
                         mainSurfaces.release(owner)
                         if (!playerProcess) localClientSurfaces.release(owner)
+                        if (hdrActiveAtInstall) nativeHdrOptionOwners.remove(owner)
                         if (verificationAllowed) playerClocks.remove(owner)
                     }
                 }
@@ -533,7 +593,7 @@ internal class FrameInterpolationFeatureInstaller(
                 }
             }
         }
-        if (srConfig.enabled) {
+        if (srConfig.enabled || hdrActiveAtInstall) {
             try {
                 val stCtor = KavaMemberLookup.declaredConstructors(Surface::class.java)
                     .firstOrNull { it.parameterTypes.size == 1 && it.parameterTypes[0] == SurfaceTexture::class.java }
@@ -700,6 +760,9 @@ internal class FrameInterpolationFeatureInstaller(
                     } finally {
                         borrowed?.finishDecoderInput()
                     }
+                    if (hdrActiveAtInstall && !hasThrowable && borrowed != null) {
+                        borrowed.onWindowGeometryChanged(argOrNull(0) as? Surface)
+                    }
                 }
             }
         }
@@ -723,9 +786,23 @@ internal class FrameInterpolationFeatureInstaller(
         if (srConfig.enabled) {
             environment.capabilityEvidence?.invoke(SR_ID, FeatureInstallResult.Installed(hooks, complete = srComplete))
         }
+        if (hdrActiveAtInstall) {
+            environment.capabilityEvidence?.invoke(
+                HDR_ID,
+                FeatureInstallResult.Installed(hooks, complete = srComplete && hdrHooksComplete)
+            )
+        }
         if (!interpolationRequested) {
-            environment.reportStatus(SR_STATUS, "installed:$hooks")
-            log("sr.installed", "hooks=$hooks complete=$srComplete process=${environment.processName}")
+            if (srConfig.enabled) {
+                environment.reportStatus(SR_STATUS, "installed:$hooks")
+            }
+            if (hdrActiveAtInstall) {
+                environment.reportStatus(HDR_STATUS, "installed:$hooks")
+            }
+            log(
+                if (srConfig.enabled) "sr.installed" else "hdr.installed",
+                "hooks=$hooks complete=$srComplete hdrHooks=$hdrHooksComplete process=${environment.processName}"
+            )
             return FeatureInstallResult.Skipped("interpolation_disabled")
         }
         environment.reportStatus(STATUS, "installed:$hooks")
@@ -1069,6 +1146,328 @@ internal class FrameInterpolationFeatureInstaller(
     private fun backingSurfaceTexture(surface: Surface): SurfaceTexture? =
         surfaceTextures[surface]?.get()
 
+    private fun isExternalRenderSurface(surface: Surface): Boolean =
+        externalRenderSurfaces.containsKey(surface)
+
+    private fun resolveSurfaceView(surface: Surface): SurfaceView? =
+        if (hdrConfig.enabled) surfaceViews[surface]?.get() else null
+
+    /** Hot-path cache-only HDR display check (zero Binder IPC on hook/render threads). */
+    private fun cachedDisplaySupportsHdrForHotPath(): Boolean =
+        VisualHdrCapabilities.cachedDisplaySupportsHdr(activeDisplayId) == true
+
+    private fun isMainPlayerOptionOwner(owner: Any, isServiceItemClient: Boolean): Boolean =
+        isMainPlayerOptionTarget(
+            playerProcess = playerProcess,
+            isServiceItemClient = isServiceItemClient,
+            inMainOp = inMainOp.active,
+            inMainDisplay = inMainDisplay.active,
+            trackedMainPlayerOwner = mainPlayerOptionOwners.containsKey(owner)
+        )
+
+    private fun notifyBridgesForSurface(surface: Surface): Int {
+        val matchedCodecs = synchronized(configured) {
+            configured.entries.mapNotNull { (codec, decoder) ->
+                if (decoder.display === surface) codec else null
+            }
+        }
+        if (matchedCodecs.isEmpty()) return 0
+        val matchedBridges = synchronized(bridges) {
+            matchedCodecs.mapNotNull { bridges[it] }
+        }
+        for (bridge in matchedBridges) {
+            bridge.onWindowGeometryChanged(surface)
+        }
+        return matchedBridges.size
+    }
+
+    /**
+     * In cross-process `:ijkservice` playback, the decoder bridge cannot hold the main-process
+     * `SurfaceView`. Reconcile API 35+ headroom directly on the main-process `SurfaceView` using
+     * zero-IPC view/configuration metrics and the single-source [VisualHdrPolicy].
+     */
+    private fun reconcileMainProcessSurfaceViewHeadroom(surfaceView: SurfaceView, width: Int, height: Int) {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.VANILLA_ICE_CREAM) return
+        if (!hdrConfig.enabled || !cachedDisplaySupportsHdrForHotPath()) return
+        val outW = if (width > 0) width else surfaceView.width
+        val outH = if (height > 0) height else surfaceView.height
+        if (outW <= 0 || outH <= 0) return
+        val res = surfaceView.resources ?: return
+        val dm = res.displayMetrics
+        val isLandscape = res.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+        val isFullscreen = VisualHdrPolicy.isFullscreenExtent(
+            outWidth = outW,
+            outHeight = outH,
+            displayWidth = dm.widthPixels,
+            displayHeight = dm.heightPixels,
+            isLandscapeDisplay = isLandscape
+        )
+        val desired = VisualHdrPolicy.desiredHeadroom(hdrConfig, isFullscreen)
+        val previous = surfaceViewHeadrooms[surfaceView] ?: Float.NaN
+        VisualHdrCapabilities.applySurfaceViewHeadroom(surfaceView, desired, previous) { applied ->
+            surfaceViewHeadrooms[surfaceView] = applied
+        }
+    }
+
+    /**
+     * Auto HDR 宿主渲染层接入（跨代非混淆锚点，仅 `hdrConfig.enabled` 且屏幕支持 HDR 时注册）：
+     * 1. 复用 [PlayerCodecForcePolicy] 在三类 ijk 选项入口关闭软硬解竞速（`Bundle` copy-on-change +
+     *    `_setOption` 类型安全改写，校验 `category == 4`、主播放器归属与原生 HDR 跳过）；
+     * 2. 挂钩 `PlayerConfiguration.getVideoRenderLayerType()`，仅对主播放器默认层（排除 Multi / 浮窗 /
+     *    小窗 / 全景 / 外置渲染标志）返回 `IVideoRenderLayer$Type.TypeSurfaceView`；
+     * 3. 挂钩 `SurfaceVideoRenderLayer` 追踪 `Surface -> SurfaceView`，定向通知匹配 `surface` 的 bridge，
+     *    并在跨进程 `:ijkservice` 场景下直控 API 35+ `SurfaceView` headroom 与销毁复位。
+     */
+    private fun installHdrRenderLayerHooks(
+        environment: HookEnvironment,
+        registrar: com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.HookRegistrar,
+        hook: (String, () -> Unit) -> Unit
+    ): Boolean {
+        var optionHooksInstalled = 0
+        val hookedSignatures = HashSet<String>()
+        val intType = Int::class.javaPrimitiveType!!
+        val longType = Long::class.javaPrimitiveType!!
+
+        for (className in HDR_IJK_OPTION_CLASSES) {
+            val isServiceItemClient = className != PLAYER
+            val ownerClass = environment.hookPoints.resolveClass("$ID.hdr.option_owner.${className.substringAfterLast('.')}", className)
+                ?: continue
+            val ownerTag = if (className == HDR_IJK_OPTION_CLASSES.first()) "" else ".${ownerClass.simpleName}"
+
+            val bundleMethod = KavaMemberLookup.methods(ownerClass, includeSuperclasses = true, makeAccessible = true) {
+                it.name == "setOptionBundle" &&
+                    !it.isStatic &&
+                    it.parameterTypes.contentEquals(arrayOf(intType, android.os.Bundle::class.java))
+            }.singleOrNull()
+            if (bundleMethod != null && hookedSignatures.add("${bundleMethod.declaringClass.name}#${bundleMethod.toGenericString()}")) {
+                hook("hdr.item_options$ownerTag") {
+                    registrar.exact(
+                        "$ID.hdr.item_options$ownerTag",
+                        bundleMethod.declaringClass,
+                        bundleMethod.name,
+                        *bundleMethod.parameterTypes
+                    ) {
+                        before {
+                            HostThreadGuard.run("frame_interp.hdr.item_options") {
+                                if ((argOrNull(0) as? Number)?.toInt() != PlayerCodecForcePolicy.IJK_OPT_CATEGORY_PLAYER) return@run
+                                val owner = instance ?: return@run
+                                if (!isMainPlayerOptionOwner(owner, isServiceItemClient)) return@run
+                                val bundle = argOrNull(1) as? android.os.Bundle ?: return@run
+                                if (bundleHasNonZeroHdrType(bundle)) {
+                                    nativeHdrOptionOwners[owner] = true
+                                    return@run
+                                }
+                                if (!cachedDisplaySupportsHdrForHotPath()) return@run
+                                val rewrite = PlayerCodecForcePolicy.rewriteDecoderRaceOffBundle(bundle) ?: return@run
+                                args[1] = rewrite.bundle
+                                log("hdr.decoder_race.disabled", "direct_surface key=${rewrite.matchedKey}")
+                            }
+                        }
+                    }
+                    optionHooksInstalled++
+                }
+            }
+
+            val optionMethods = KavaMemberLookup.declaredMethods(ownerClass, makeAccessible = true) {
+                it.name == "_setOption" &&
+                    !it.isStatic &&
+                    it.parameterCount == 3 &&
+                    it.parameterTypes[0] == intType &&
+                    it.parameterTypes[1] == String::class.java &&
+                    (it.parameterTypes[2] == longType || it.parameterTypes[2] == String::class.java)
+            }.distinctBy(Method::toGenericString)
+            optionMethods.forEachIndexed { index, method ->
+                if (!hookedSignatures.add("${method.declaringClass.name}#${method.toGenericString()}")) return@forEachIndexed
+                hook("hdr.option$ownerTag.$index") {
+                    registrar.exact(
+                        "$ID.hdr.option$ownerTag.$index",
+                        method.declaringClass,
+                        method.name,
+                        *method.parameterTypes
+                    ) {
+                        before {
+                            HostThreadGuard.run("frame_interp.hdr.option") {
+                                if ((argOrNull(0) as? Number)?.toInt() != PlayerCodecForcePolicy.IJK_OPT_CATEGORY_PLAYER) return@run
+                                val owner = instance ?: return@run
+                                if (!isMainPlayerOptionOwner(owner, isServiceItemClient)) return@run
+                                val key = argOrNull(1) as? String ?: return@run
+                                val current = argOrNull(2)
+                                if (key == PlayerCodecForcePolicy.OPT_HDR_VIDEO_TYPE) {
+                                    if (PlayerCodecForcePolicy.isNonZeroOptionValue(current)) {
+                                        nativeHdrOptionOwners[owner] = true
+                                    } else {
+                                        nativeHdrOptionOwners.remove(owner)
+                                    }
+                                    return@run
+                                }
+                                if (nativeHdrOptionOwners.containsKey(owner)) return@run
+                                if (!cachedDisplaySupportsHdrForHotPath()) return@run
+                                val rewritten = PlayerCodecForcePolicy.rewriteDecoderRaceOptionArg(key, current) ?: return@run
+                                args[2] = rewritten
+                                log("hdr.decoder_race.disabled", "option key=$key")
+                            }
+                        }
+                    }
+                    optionHooksInstalled++
+                }
+            }
+        }
+
+        if (playerProcess) return optionHooksInstalled > 0
+
+        // 轻量 Activity.onResume 同步：不触碰窗口属性/120Hz/AudioTrack，仅在主进程提前更新 activeDisplayId
+        // 并在缓存未命中时经后台执行器异步预热 HDR 显示能力，消除冷启动首播空窗与纯 HDR 折叠屏副屏失配。
+        runCatching {
+            hook("hdr.display.resume") {
+                registrar.exact("$ID.hdr.display.resume", Activity::class.java, "onResume") {
+                    after {
+                        HostThreadGuard.run("frame_interp.hdr.display_resume") {
+                            val activity = instance as? Activity ?: return@run
+                            if (activity.isDestroyed || activity.isFinishing) return@run
+                            val displayId = currentDisplay(activity)?.displayId ?: android.view.Display.DEFAULT_DISPLAY
+                            activeDisplayId = displayId
+                            if (VisualHdrCapabilities.cachedDisplaySupportsHdr(displayId) == null) {
+                                val appContext = activity.applicationContext ?: return@run
+                                runCatching {
+                                    activationExecutor.execute(HostThreadGuard.runnable("frame_interp.hdr.resume_prewarm") {
+                                        VisualHdrCapabilities.prewarmDisplaySupport(appContext, displayId)
+                                    })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }.onFailure { log("hdr.hook.missing", "display_resume:${it.javaClass.simpleName}") }
+
+        var renderLayerHooked = false
+        runCatching {
+            val cfgClass = environment.hookPoints.resolveClass("$ID.hdr.player_config", PLAYER_CONFIGURATION)
+                ?: return@runCatching
+            val typeEnumClass = environment.hookPoints.resolveClass("$ID.hdr.render_layer_type_enum", VIDEO_RENDER_LAYER_TYPE)
+                ?: return@runCatching
+            val surfaceViewType = typeEnumClass.enumConstants?.firstOrNull {
+                (it as? Enum<*>)?.name == "TypeSurfaceView"
+            } ?: return@runCatching
+            val getRenderLayerMethod = environment.hookPoints.resolveExact(
+                "$ID.hdr.render_layer_type",
+                cfgClass,
+                "getVideoRenderLayerType"
+            ) ?: return@runCatching
+            val playerTypeMethod = KavaMemberLookup.methodOrNull(cfgClass, "getPlayerType")?.takeIf { it.makeAccessible() }
+            val disallowedFlagGetters = KavaMemberLookup.declaredMethods(cfgClass, makeAccessible = true) { m ->
+                !m.isStatic &&
+                    m.parameterCount == 0 &&
+                    (m.returnType == Boolean::class.javaPrimitiveType || m.returnType == Boolean::class.javaObjectType) &&
+                    isDisallowedRenderLayerFlagGetterName(m.name)
+            }
+            hook("hdr.render_layer_type") {
+                registrar.exact("$ID.hdr.render_layer_type", getRenderLayerMethod.declaringClass, getRenderLayerMethod.name) {
+                    after {
+                        HostThreadGuard.run("frame_interp.hdr.render_layer_type") {
+                            if (hasThrowable || result != null) return@run
+                            val cfg = instance ?: return@run
+                            if (!cachedDisplaySupportsHdrForHotPath()) return@run
+                            val playerTypeName = playerTypeMethod?.let {
+                                runCatching { (it.invoke(cfg) as? Enum<*>)?.name }.getOrNull()
+                            }
+                            val disallowedFlagActive = disallowedFlagGetters.any { getter ->
+                                runCatching { getter.invoke(cfg) as? Boolean }.getOrNull() == true
+                            }
+                            if (!shouldForceSurfaceViewRenderLayer(playerTypeName, disallowedFlagActive)) return@run
+                            result = surfaceViewType
+                            log("hdr.render_layer.bypass", "TypeSurfaceView type=${playerTypeName ?: "default"}")
+                        }
+                    }
+                }
+                renderLayerHooked = true
+            }
+        }.onFailure { log("hdr.hook.missing", "render_layer_type:${it.javaClass.simpleName}") }
+
+        var surfaceLayerHooks = 0
+        runCatching {
+            val layerClass = environment.hookPoints.resolveClass("$ID.hdr.surface_layer", SURFACE_VIDEO_RENDER_LAYER)
+                ?: return@runCatching
+            environment.hookPoints.resolveExact("$ID.hdr.sv_created", layerClass, "surfaceCreated", SurfaceHolder::class.java)
+                ?.let { m ->
+                    hook("hdr.sv_created") {
+                        registrar.exact("$ID.hdr.sv_created", m.declaringClass, m.name, *m.parameterTypes) {
+                            before {
+                                HostThreadGuard.run("frame_interp.hdr.sv_created") {
+                                    val sv = instance as? SurfaceView ?: return@run
+                                    val surface = (argOrNull(0) as? SurfaceHolder)?.surface ?: return@run
+                                    surfaceViews[surface] = WeakReference(sv)
+                                }
+                            }
+                        }
+                        surfaceLayerHooks++
+                    }
+                }
+            environment.hookPoints.resolveExact(
+                "$ID.hdr.sv_changed",
+                layerClass,
+                "surfaceChanged",
+                SurfaceHolder::class.java,
+                intType,
+                intType,
+                intType
+            )?.let { m ->
+                hook("hdr.sv_changed") {
+                    registrar.exact("$ID.hdr.sv_changed", m.declaringClass, m.name, *m.parameterTypes) {
+                        before {
+                            HostThreadGuard.run("frame_interp.hdr.sv_changed.before") {
+                                val sv = instance as? SurfaceView ?: return@run
+                                val surface = (argOrNull(0) as? SurfaceHolder)?.surface ?: return@run
+                                surfaceViews[surface] = WeakReference(sv)
+                            }
+                        }
+                        after {
+                            HostThreadGuard.run("frame_interp.hdr.sv_changed.after") {
+                                val sv = instance as? SurfaceView
+                                val surface = (argOrNull(0) as? SurfaceHolder)?.surface ?: return@run
+                                val notified = notifyBridgesForSurface(surface)
+                                if (notified == 0 && sv != null) {
+                                    val w = (argOrNull(2) as? Int) ?: 0
+                                    val h = (argOrNull(3) as? Int) ?: 0
+                                    reconcileMainProcessSurfaceViewHeadroom(sv, w, h)
+                                }
+                            }
+                        }
+                    }
+                    surfaceLayerHooks++
+                }
+            }
+            environment.hookPoints.resolveExact("$ID.hdr.sv_destroyed", layerClass, "surfaceDestroyed", SurfaceHolder::class.java)
+                ?.let { m ->
+                    hook("hdr.sv_destroyed") {
+                        registrar.exact("$ID.hdr.sv_destroyed", m.declaringClass, m.name, *m.parameterTypes) {
+                            before {
+                                HostThreadGuard.run("frame_interp.hdr.sv_destroyed") {
+                                    val surface = (argOrNull(0) as? SurfaceHolder)?.surface
+                                    if (surface != null) {
+                                        surfaceViews.remove(surface)
+                                    }
+                                    val sv = instance as? SurfaceView ?: return@run
+                                    val previousHeadroom = surfaceViewHeadrooms.remove(sv)
+                                    if (previousHeadroom != null && previousHeadroom.isFinite() && previousHeadroom > 1.01f) {
+                                        VisualHdrCapabilities.applySurfaceViewHeadroom(sv, 1.0f, previousHeadroom)
+                                    }
+                                }
+                            }
+                        }
+                        surfaceLayerHooks++
+                    }
+                }
+        }.onFailure { log("hdr.hook.missing", "surface_layer:${it.javaClass.simpleName}") }
+
+        return optionHooksInstalled > 0 && renderLayerHooked && surfaceLayerHooks == 3
+    }
+
+    @Suppress("DEPRECATION")
+    private fun bundleHasNonZeroHdrType(bundle: android.os.Bundle): Boolean =
+        bundle.containsKey(PlayerCodecForcePolicy.OPT_HDR_VIDEO_TYPE) &&
+            PlayerCodecForcePolicy.isNonZeroOptionValue(bundle.get(PlayerCodecForcePolicy.OPT_HDR_VIDEO_TYPE))
+
     private fun physicalDisplayBounds(): Pair<Int, Int>? = runCatching {
         val app = ReflectAccess.currentApplication()
         val mode = app?.getSystemService(android.hardware.display.DisplayManager::class.java)
@@ -1315,23 +1714,30 @@ internal class FrameInterpolationFeatureInstaller(
             val external = if (verificationAllowed) host.getExternalFilesDir(null) else null
             val verifying = verificationAllowed && external != null && File(external, "$VERIFY_DIR/enable").isFile
             val interpolationActive = enabled || verifying
-            val decided = interpolationActive || srConfig.enabled
+            val hdrActive = hdrConfig.enabled && VisualHdrCapabilities.prewarmDisplaySupport(host, activeDisplayId)
+            val decided = interpolationActive || srConfig.enabled || hdrActive
             if (interpolationActive) ensureDisplayModeListener(host)
+            if (hdrActive) ensureHdrDisplayListener(host)
             nativeOnly = verificationAllowed && external != null && File(external, "$VERIFY_DIR/native-only").isFile
             gpuDiagnostics = verificationAllowed && external != null && File(external, "$VERIFY_DIR/measure-gpu").isFile
             if (decided && !nativeOnly) {
                 if (!interpolationActive) {
-                    // 纯超分模式：无需等待插帧插件或加载 RIFE 权重，直接发布纯 GLSL 路由。
+                    // 纯超分/自动 HDR 模式：无需等待插帧插件或加载 RIFE 权重，直接发布纯 GLES 路由。
                     val srOnlyRoutes = FramePlaybackRoutes(
                         rife = null,
                         strategy = FramePlaybackRoutes.Strategy.Unavailable,
                         interpolationEnabled = false,
                         srConfig = srConfig,
+                        hdrConfig = if (hdrActive) hdrConfig else VisualHdrConfig.DISABLED,
                         resolveSurfaceTexture = ::backingSurfaceTexture,
-                        displayBoundsProvider = ::physicalDisplayBounds
+                        isExternalRenderSurface = ::isExternalRenderSurface,
+                        resolveSurfaceView = ::resolveSurfaceView,
+                        displayBoundsProvider = ::physicalDisplayBounds,
+                        displaySupportsHdrProvider = ::cachedDisplaySupportsHdrForHotPath,
+                        activeDisplayIdProvider = { activeDisplayId }
                     )
                     providerRoutes = ProviderRoutes(FrameInterpolationProviderBridge.activeProvider(), srOnlyRoutes)
-                    log("sr.routes.ready", "mode=${srConfig.mode.wireValue} antiFlicker=${srConfig.antiFlicker.wireValue}")
+                    log("sr.routes.ready", "sr=${srConfig.enabled}(${srConfig.mode.wireValue}) hdr=$hdrActive(${hdrConfig.scope.wireValue}/${hdrConfig.strength.wireValue})")
                     schedulePendingTakeover()
                 } else {
                 val debugModel = external?.let { File(it, "$VERIFY_DIR/${FrameModelSpec.NAME}") }
@@ -1378,12 +1784,17 @@ internal class FrameInterpolationFeatureInstaller(
                         strategy = routeStrategy,
                         interpolationEnabled = true,
                         srConfig = srConfig,
+                        hdrConfig = if (hdrActive) hdrConfig else VisualHdrConfig.DISABLED,
                         resolveSurfaceTexture = ::backingSurfaceTexture,
-                        displayBoundsProvider = ::physicalDisplayBounds
+                        isExternalRenderSurface = ::isExternalRenderSurface,
+                        resolveSurfaceView = ::resolveSurfaceView,
+                        displayBoundsProvider = ::physicalDisplayBounds,
+                        displaySupportsHdrProvider = ::cachedDisplaySupportsHdrForHotPath,
+                        activeDisplayIdProvider = { activeDisplayId }
                     )
                     providerRoutes = ProviderRoutes(provider, routes, probeVerified = provider == null || capabilities != null)
                     previous?.value?.rife?.retire()
-                    log(logEvent, "force=$forceMode configured=$forcedMode strategy=${routeStrategy.logName} sr=${srConfig.enabled}")
+                    log(logEvent, "force=$forceMode configured=$forcedMode strategy=${routeStrategy.logName} sr=${srConfig.enabled} hdr=$hdrActive")
                     schedulePendingTakeover()
                 }
 
@@ -1402,7 +1813,7 @@ internal class FrameInterpolationFeatureInstaller(
                 if (routes == null) scheduleProviderRefresh(FrameInterpolationProviderBridge.activeProvider())
                 }
             }
-            log("activate", "enabled=$enabled sr=${srConfig.enabled} verifying=$verifying decided=$decided")
+            log("activate", "enabled=$enabled sr=${srConfig.enabled} hdr=$hdrActive verifying=$verifying decided=$decided")
             active = decided
         }
     }
@@ -1614,6 +2025,62 @@ internal class FrameInterpolationFeatureInstaller(
     }
 
     /**
+     * Lightweight display listener dedicated to Auto HDR rotation / display capability invalidation.
+     * Strictly isolated from 120Hz high-refresh window voting and `AudioTrack` hooks.
+     */
+    private fun ensureHdrDisplayListener(context: android.content.Context) {
+        if (!hdrDisplayListenerRegistered.compareAndSet(false, true)) return
+        runCatching {
+            val appContext = context.applicationContext ?: context
+            val manager = appContext.getSystemService(android.hardware.display.DisplayManager::class.java)
+                ?: run {
+                    hdrDisplayListenerRegistered.set(false)
+                    return@runCatching
+                }
+            manager.getDisplay(activeDisplayId)?.let { initialDisplay ->
+                lastObservedRotation = initialDisplay.rotation
+            }
+            val listener = object : android.hardware.display.DisplayManager.DisplayListener {
+                override fun onDisplayAdded(displayId: Int) {
+                    HostThreadGuard.run("frame_interp.hdr.display_added") {
+                        VisualHdrCapabilities.invalidateProbe(displayId)
+                    }
+                }
+                override fun onDisplayRemoved(displayId: Int) {
+                    HostThreadGuard.run("frame_interp.hdr.display_removed") {
+                        VisualHdrCapabilities.invalidateProbe(displayId)
+                    }
+                }
+                override fun onDisplayChanged(displayId: Int) {
+                    HostThreadGuard.run("frame_interp.hdr.display_changed") {
+                        VisualHdrCapabilities.invalidateProbe(displayId)
+                        if (displayId != activeDisplayId) return@run
+                        runCatching {
+                            activationExecutor.execute(HostThreadGuard.runnable("frame_interp.hdr.prewarm") {
+                                VisualHdrCapabilities.prewarmDisplaySupport(appContext, displayId)
+                            })
+                        }
+                        val newRotation = runCatching { manager.getDisplay(displayId)?.rotation }.getOrNull() ?: return@run
+                        val prevRotation = lastObservedRotation
+                        if (prevRotation != newRotation) {
+                            lastObservedRotation = newRotation
+                            if (prevRotation != -1) {
+                                val snapshot = synchronized(bridges) { bridges.values.toList() }
+                                for (bridge in snapshot) {
+                                    bridge.onWindowGeometryChanged(null)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            manager.registerDisplayListener(listener, android.os.Handler(android.os.Looper.getMainLooper()))
+        }.onFailure {
+            hdrDisplayListenerRegistered.set(false)
+        }
+    }
+
+    /**
      * Foldable panel transitions with `configChanges` may fire `onDisplayChanged` without `onPause`/`onResume`.
      * Reconcile tracked window attributes on the main thread so panel A's `preferredDisplayModeId` never lingers on panel B.
      */
@@ -1805,11 +2272,66 @@ internal class FrameInterpolationFeatureInstaller(
     companion object {
         const val ID = "player_frame_interpolation"
         const val SR_ID = "player_super_resolution"
+        const val HDR_ID = "player_auto_hdr"
         private const val STATUS = "player_frame_interpolation"
         private const val SR_STATUS = "player_super_resolution"
+        private const val HDR_STATUS = "player_auto_hdr"
         private const val ADAPTER = "tv.danmaku.videoplayer.coreV2.adapter.ijk.IjkMediaPlayAdapter"
         private const val MEDIA_PLAY_CONTEXT = "tv.danmaku.videoplayer.coreV2.MediaPlayContextImpl"
         private const val PLAYER = "tv.danmaku.ijk.media.player.IjkMediaPlayer"
+        private const val PLAYER_CONFIGURATION = "tv.danmaku.biliplayerv2.PlayerConfiguration"
+        private const val VIDEO_RENDER_LAYER_TYPE = "tv.danmaku.render.core.IVideoRenderLayer\$Type"
+        private const val SURFACE_VIDEO_RENDER_LAYER = "tv.danmaku.render.core.SurfaceVideoRenderLayer"
+        private val HDR_IJK_OPTION_CLASSES = listOf(
+            "tv.danmaku.ijk.media.player.services.IjkMediaPlayerItemClient",
+            "tv.danmaku.ijk.media.player.IIjkMediaPlayerItem\$Stub\$Proxy",
+            PLAYER
+        )
+
+        internal fun isMainPlayerOptionTarget(
+            playerProcess: Boolean,
+            isServiceItemClient: Boolean,
+            inMainOp: Boolean,
+            inMainDisplay: Boolean,
+            trackedMainPlayerOwner: Boolean
+        ): Boolean = playerProcess || isServiceItemClient || inMainOp || inMainDisplay || trackedMainPlayerOwner
+
+        internal fun isDisallowedRenderLayerFlagGetterName(methodName: String): Boolean {
+            if (!methodName.startsWith("is") && !methodName.startsWith("get") && !methodName.startsWith("has")) {
+                return false
+            }
+            return methodName.contains("Panorama", ignoreCase = true) ||
+                methodName.contains("Panoramic", ignoreCase = true) ||
+                methodName.contains("Vr", ignoreCase = true) ||
+                methodName.contains("Float", ignoreCase = true) ||
+                methodName.contains("Mini", ignoreCase = true) ||
+                methodName.contains("SmallWindow", ignoreCase = true) ||
+                methodName.contains("Pip", ignoreCase = true) ||
+                methodName.contains("ExternalRender", ignoreCase = true)
+        }
+
+        internal fun shouldForceSurfaceViewRenderLayer(
+            playerTypeName: String?,
+            disallowedFlagActive: Boolean
+        ): Boolean {
+            if (disallowedFlagActive) return false
+            if (playerTypeName.isNullOrBlank()) return true
+            return when {
+                playerTypeName.equals("Multi", ignoreCase = true) -> false
+                playerTypeName.contains("Float", ignoreCase = true) -> false
+                playerTypeName.contains("Mini", ignoreCase = true) -> false
+                playerTypeName.contains("Pip", ignoreCase = true) -> false
+                playerTypeName.contains("Small", ignoreCase = true) -> false
+                playerTypeName.contains("Preview", ignoreCase = true) -> false
+                playerTypeName.contains("Story", ignoreCase = true) -> false
+                playerTypeName.contains("Feed", ignoreCase = true) -> false
+                playerTypeName.contains("Inline", ignoreCase = true) -> false
+                playerTypeName.contains("Banner", ignoreCase = true) -> false
+                playerTypeName.contains("Panorama", ignoreCase = true) -> false
+                playerTypeName.contains("Vr", ignoreCase = true) -> false
+                else -> true
+            }
+        }
         private const val VERIFY_DIR = "innocent-frame-verify"
         private const val MAIN_PROCESS = "tv.danmaku.bili"
         private const val PLAYER_PROCESS = "tv.danmaku.bili:ijkservice"

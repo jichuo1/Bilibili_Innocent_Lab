@@ -306,9 +306,6 @@ internal fun MainActivity.executeModeledToggle(storageKey: String, requested: Bo
         FeaturePreferences.PLAYER_FRAME_INTERPOLATION -> {
             settingsState.persistBoolean(storageKey, !requested, requested, "write frame interpolation prefs failed").confirmed
         }
-        FeaturePreferences.PLAYER_SUPER_RESOLUTION -> {
-            settingsState.persistBoolean(storageKey, !requested, requested, "write super resolution prefs failed").confirmed
-        }
         FeaturePreferences.PLAYER_FRAME_INTERPOLATION_STATUS_TOAST -> {
             settingsState.persistBoolean(storageKey, !requested, requested, "write frame status toast prefs failed").confirmed
         }
@@ -325,6 +322,8 @@ internal fun MainActivity.executeModeledToggle(storageKey: String, requested: Bo
                 verifyReadback = true
             ).confirmed
         }
+        FeaturePreferences.PLAYER_SUPER_RESOLUTION,
+        FeaturePreferences.PLAYER_AUTO_HDR,
         FeaturePreferences.PLAYER_SUBTITLE_STYLE,
         FeaturePreferences.PLAYER_AI_SUBTITLE,
         FeaturePreferences.AI_INSIGHT_ENABLED,
@@ -497,6 +496,7 @@ internal val modeledToggleKeys = setOf(
     FeaturePreferences.PLAYER_FRAME_INTERPOLATION_STATUS_TOAST,
     FeaturePreferences.PLAYER_FRAME_INTERPOLATION_FORCE_MODE,
     FeaturePreferences.PLAYER_SUPER_RESOLUTION,
+    FeaturePreferences.PLAYER_AUTO_HDR,
     FeaturePreferences.PLAYER_SUBTITLE_STYLE,
     FeaturePreferences.PLAYER_AI_SUBTITLE,
     FeaturePreferences.HOST_UI_POWER_SAVING,

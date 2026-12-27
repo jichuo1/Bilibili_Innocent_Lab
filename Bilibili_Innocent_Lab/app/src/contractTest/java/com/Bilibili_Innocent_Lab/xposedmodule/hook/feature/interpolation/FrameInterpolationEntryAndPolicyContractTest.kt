@@ -93,6 +93,7 @@ class FrameInterpolationEntryAndPolicyContractTest {
         val capIds = installer.after("override val capabilityIds: List<String>").before("private val mainSurfaces")
         assertTrue(capIds.contains("if (interpolationRequested) add(ID)"))
         assertTrue(capIds.contains("if (srConfig.enabled) add(SR_ID)"))
+        assertTrue(capIds.contains("if (hdrConfig.enabled) add(HDR_ID)"))
         assertTrue(install.contains("if (((enabled && maxFps > 60) || verificationAllowed) && !playerProcess)"))
         assertTrue(install.contains("if (interpolationRequested) {\n            hook(\"audio.ctor\") { installAudio(registrar) }") ||
             install.contains("if (interpolationRequested) {\r\n            hook(\"audio.ctor\") { installAudio(registrar) }"))
@@ -206,8 +207,9 @@ class FrameInterpolationEntryAndPolicyContractTest {
         assertTrue(attach.contains("if (!strategy.allowsRife)"))
         assertTrue(attach.contains("if (!isCurrent() || !strategy.allowsRife) return attachSrOnly()"))
         val attachSrOnly = attach.after("fun attachSrOnly(): Result {").before("if (!interpolationEnabled)")
-        assertTrue(attachSrOnly.contains("if (!srConfig.enabled || !isCurrent()) return Result.Original"))
+        assertTrue(attachSrOnly.contains("if (!srConfig.enabled && !hdrEligibleForSurface)"))
         assertTrue(attachSrOnly.contains("VisualStreamEligibility.evaluateAttach("))
+        assertTrue(attachSrOnly.contains("hdrActive = hdrEligibleForSurface"))
         val srOnlySetup = installer.after("if (!interpolationActive) {").before("val debugModel =")
         assertTrue(srOnlySetup.contains("interpolationEnabled = false"))
         assertFalse(srOnlySetup.contains("ensureDisplayModeListener"))
@@ -387,5 +389,39 @@ class FrameInterpolationEntryAndPolicyContractTest {
 
         val qcom = SourceContract.read("$dir/FrameQcomBridge.kt")
         assertTrue(qcom.after("private fun openBackend(").before("override fun onFlush()").contains("QCOM_PLUGIN_NOT_READY_MESSAGE"))
+    }
+
+    @Test
+    fun `auto hdr only stays isolated from interpolation and reuses shared decoder race policy`() {
+        val installer = SourceContract.read("$dir/FrameInterpolationFeatureInstaller.kt")
+        assertTrue(installer.contains("const val HDR_ID = \"player_auto_hdr\""))
+        assertTrue(installer.contains("private val hdrConfig: VisualHdrConfig = VisualHdrConfig.DISABLED"))
+        assertTrue(installer.contains("private val anyVisualEnabled: Boolean get() = enabled || srConfig.enabled || hdrConfig.enabled"))
+
+        val install = installer.after("override fun install(environment: HookEnvironment)")
+        assertTrue(install.contains("if (hdrConfig.enabled && !hdrActiveAtInstall)"))
+        assertTrue(install.contains("environment.capabilityEvidence?.invoke(HDR_ID, FeatureInstallResult.Skipped(\"not-applicable-host\"))"))
+        assertTrue(install.contains("complete = srComplete && hdrHooksComplete"))
+        assertTrue(install.contains("if (interpolationRequested) {"))
+        assertTrue(installer.after("private fun showStatus(status: FrameStatus)").contains("if (!interpolationRequested) return"))
+
+        val hdrHooks = installer.after("private fun installHdrRenderLayerHooks(")
+        assertTrue(hdrHooks.contains("PlayerCodecForcePolicy.IJK_OPT_CATEGORY_PLAYER"))
+        assertTrue(hdrHooks.contains("PlayerCodecForcePolicy.rewriteDecoderRaceOffBundle("))
+        assertTrue(hdrHooks.contains("PlayerCodecForcePolicy.rewriteDecoderRaceOptionArg("))
+        assertTrue(hdrHooks.contains("PlayerCodecForcePolicy.OPT_HDR_VIDEO_TYPE"))
+
+        val codecPolicy = SourceContract.read("hook/feature/PlayerCodecForcePolicy.kt")
+        assertTrue(codecPolicy.contains("\"enable-decoder-race\""))
+        assertTrue(codecPolicy.contains("\"enable_decoder_race\""))
+        assertTrue(codecPolicy.contains("val DECODER_RACE_KEYS"))
+
+        val routes = SourceContract.read("$dir/FramePlaybackRoutes.kt")
+        val attach = routes.after("fun attach(").before("fun rifeCanAdvance(")
+        assertTrue(attach.contains("val hdrDisplaySupported = hdrConfig.enabled && displaySupportsHdrProvider()"))
+        assertTrue(attach.contains("hasBackingSurfaceTexture = backingSt != null"))
+        assertTrue(attach.contains("isExternalRenderSurface = externalRender"))
+        assertTrue(attach.contains("rife_rgb_unsupported"))
+        assertTrue(attach.contains("hdr.skipped"))
     }
 }

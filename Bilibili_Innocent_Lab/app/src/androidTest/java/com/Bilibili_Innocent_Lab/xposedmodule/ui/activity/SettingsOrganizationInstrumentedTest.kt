@@ -316,7 +316,8 @@ class SettingsOrganizationInstrumentedTest {
                 listOf(
                     R.string.advanced_enhance_browsing, R.string.advanced_enhance_playback,
                     R.string.advanced_enhance_live, R.string.advanced_enhance_comments,
-                    R.string.number_display_settings, R.string.advanced_enhance_system
+                    R.string.number_display_settings, R.string.advanced_enhance_performance,
+                    R.string.advanced_enhance_system
                 ).forEach { menu(activity, it).performClick() }
                 menu(activity, R.string.experimental_compatibility).performClick()
             }
@@ -333,6 +334,8 @@ class SettingsOrganizationInstrumentedTest {
                     R.string.block_live_room_switch, R.string.live_room_double_tap_pause,
                     R.string.reply_topology_enabled, R.string.block_comment_quick_reply,
                     R.string.show_full_numbers, R.string.show_bv_as_av,
+                    R.string.host_perf_idle_render, R.string.host_perf_chronos,
+                    R.string.host_perf_lazy_process, R.string.host_perf_runtime_trim,
                     R.string.system_media_notification,
                     R.string.force_external_browser
                 ).forEach { title ->
@@ -409,7 +412,8 @@ class SettingsOrganizationInstrumentedTest {
                 listOf(
                     R.string.advanced_enhance_browsing, R.string.advanced_enhance_playback,
                     R.string.advanced_enhance_live, R.string.advanced_enhance_comments,
-                    R.string.number_display_settings, R.string.advanced_enhance_system
+                    R.string.number_display_settings, R.string.advanced_enhance_performance,
+                    R.string.advanced_enhance_system
                 ).forEach { assertEquals(View.GONE, menuContent(activity, it).visibility) }
                 scrollTo(activity, menu(activity, R.string.enhancement_advanced_settings))
             }

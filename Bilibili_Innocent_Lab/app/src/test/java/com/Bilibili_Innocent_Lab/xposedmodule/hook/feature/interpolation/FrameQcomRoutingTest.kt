@@ -3,12 +3,17 @@
 
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation
 
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerCodecForcePolicy
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualHdrConfig
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualHdrScope
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualHdrStrength
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrConfig
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualStreamEligibility
 import com.bilab.plugin.api.spi.PluginFrameReceipt
 import com.bilab.plugin.api.spi.PluginFrameWindowBackend
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -513,5 +518,325 @@ class FrameQcomRoutingTest {
             assertTrue(attempt.waitForSrMetadata())
         }
         assertFalse(attempt.waitForSrMetadata())
+    }
+
+    @Test
+    fun verifyAutoHdrCombinationsSurfaceIsolationDolbyVisionAndDecoderRacePolicy() {
+        val srOn = VisualSrConfig(enabled = true)
+        val hdrOn = VisualHdrConfig(
+            enabled = true,
+            scope = VisualHdrScope.FULLSCREEN_ONLY,
+            strength = VisualHdrStrength.STANDARD
+        )
+
+        // 1. capabilityIds isolation across HDR-only, SR+HDR, FI+HDR, FI+SR+HDR, and all-off.
+        val hdrOnly = FrameInterpolationFeatureInstaller(
+            enabled = false,
+            verificationAllowed = false,
+            moduleApk = null,
+            srConfig = VisualSrConfig.DISABLED,
+            hdrConfig = hdrOn
+        )
+        assertEquals(listOf(FrameInterpolationFeatureInstaller.HDR_ID), hdrOnly.capabilityIds)
+
+        val srAndHdr = FrameInterpolationFeatureInstaller(
+            enabled = false,
+            verificationAllowed = false,
+            moduleApk = null,
+            srConfig = srOn,
+            hdrConfig = hdrOn
+        )
+        assertEquals(
+            listOf(FrameInterpolationFeatureInstaller.SR_ID, FrameInterpolationFeatureInstaller.HDR_ID),
+            srAndHdr.capabilityIds
+        )
+
+        val fiAndHdr = FrameInterpolationFeatureInstaller(
+            enabled = true,
+            verificationAllowed = false,
+            moduleApk = null,
+            srConfig = VisualSrConfig.DISABLED,
+            hdrConfig = hdrOn
+        )
+        assertEquals(
+            listOf(FrameInterpolationFeatureInstaller.ID, FrameInterpolationFeatureInstaller.HDR_ID),
+            fiAndHdr.capabilityIds
+        )
+
+        val fiSrHdr = FrameInterpolationFeatureInstaller(
+            enabled = true,
+            verificationAllowed = false,
+            moduleApk = null,
+            srConfig = srOn,
+            hdrConfig = hdrOn
+        )
+        assertEquals(
+            listOf(
+                FrameInterpolationFeatureInstaller.ID,
+                FrameInterpolationFeatureInstaller.SR_ID,
+                FrameInterpolationFeatureInstaller.HDR_ID
+            ),
+            fiSrHdr.capabilityIds
+        )
+
+        val allOff = FrameInterpolationFeatureInstaller(
+            enabled = false,
+            verificationAllowed = false,
+            moduleApk = null,
+            srConfig = VisualSrConfig.DISABLED,
+            hdrConfig = VisualHdrConfig.DISABLED
+        )
+        assertTrue(allOff.capabilityIds.isEmpty())
+
+        // 2. Surface eligibility strictly blocks non-HDR displays, backing SurfaceTexture, and
+        //    cross-process :ijkservice external render surfaces (prevents 8-bit mis-promotion).
+        val directHdr = FramePlaybackRoutes.evaluateHdrSurface(
+            hdrConfig = hdrOn,
+            displaySupportsHdr = true,
+            hasBackingSurfaceTexture = false,
+            isExternalRenderSurface = false
+        )
+        assertTrue(directHdr.hdrEligible)
+        assertTrue(directHdr.directSurface)
+        assertNull(directHdr.skipReason)
+
+        val nonHdrDisplay = FramePlaybackRoutes.evaluateHdrSurface(
+            hdrConfig = hdrOn,
+            displaySupportsHdr = false,
+            hasBackingSurfaceTexture = false,
+            isExternalRenderSurface = false
+        )
+        assertFalse(nonHdrDisplay.hdrEligible)
+        assertEquals("display_unsupported", nonHdrDisplay.skipReason)
+
+        val externalRenderInIjkService = FramePlaybackRoutes.evaluateHdrSurface(
+            hdrConfig = hdrOn,
+            displaySupportsHdr = true,
+            hasBackingSurfaceTexture = false,
+            isExternalRenderSurface = true
+        )
+        assertFalse(externalRenderInIjkService.hdrEligible)
+        assertFalse(externalRenderInIjkService.directSurface)
+        assertEquals("external_render_surface", externalRenderInIjkService.skipReason)
+
+        val backingStInMainProcess = FramePlaybackRoutes.evaluateHdrSurface(
+            hdrConfig = hdrOn,
+            displaySupportsHdr = true,
+            hasBackingSurfaceTexture = true,
+            isExternalRenderSurface = false
+        )
+        assertFalse(backingStInMainProcess.hdrEligible)
+        assertFalse(backingStInMainProcess.directSurface)
+        assertEquals("backing_surface_texture", backingStInMainProcess.skipReason)
+
+        val disabledHdr = FramePlaybackRoutes.evaluateHdrSurface(
+            hdrConfig = VisualHdrConfig.DISABLED,
+            displaySupportsHdr = true,
+            hasBackingSurfaceTexture = false,
+            isExternalRenderSurface = false
+        )
+        assertFalse(disabledHdr.hdrEligible)
+        assertNull(disabledHdr.skipReason)
+
+        // 3. Visual-only backend selection covers HDR-only, SR-only, and SR+HDR cleanly.
+        assertEquals("hdr-only", FramePlaybackRoutes.selectVisualOnlyBackend(srEnabled = false, hdrEligible = true))
+        assertEquals("sr-only", FramePlaybackRoutes.selectVisualOnlyBackend(srEnabled = true, hdrEligible = false))
+        assertEquals("sr+hdr", FramePlaybackRoutes.selectVisualOnlyBackend(srEnabled = true, hdrEligible = true))
+
+        // 4. Stream eligibility: 4K SDR passes in HDR-only & SR+HDR, while Dolby Vision, PQ/HLG,
+        //    Linear transfer, and unknown-metadata first frame (WAIT_FOR_MEDIA) are properly gated.
+        val sdr4k = FrameHostMediaSignals.Values(
+            mime = "video/hevc",
+            colorStandard = 1, // COLOR_STANDARD_BT709
+            colorTransfer = 3, // COLOR_TRANSFER_SDR_VIDEO
+            profile = 1 // HEVCProfileMain (8-bit)
+        )
+        assertEquals(
+            VisualStreamEligibility.AttachDecision.NATIVE_EXTENT,
+            VisualStreamEligibility.evaluateAttach(
+                configured = sdr4k,
+                decoded = sdr4k,
+                width = 3840,
+                height = 2160,
+                displayBounds = 1080 to 2400,
+                protectedContent = false,
+                secureDecoder = false,
+                tunneled = false,
+                config = srOn,
+                hasOutputFormat = true,
+                hdrActive = false
+            )
+        )
+        assertEquals(
+            VisualStreamEligibility.AttachDecision.ELIGIBLE,
+            VisualStreamEligibility.evaluateAttach(
+                configured = sdr4k,
+                decoded = sdr4k,
+                width = 3840,
+                height = 2160,
+                displayBounds = 1080 to 2400,
+                protectedContent = false,
+                secureDecoder = false,
+                tunneled = false,
+                config = VisualSrConfig.DISABLED,
+                hasOutputFormat = true,
+                hdrActive = true
+            )
+        )
+        assertEquals(
+            VisualStreamEligibility.AttachDecision.ELIGIBLE,
+            VisualStreamEligibility.evaluateAttach(
+                configured = sdr4k,
+                decoded = sdr4k,
+                width = 3840,
+                height = 2160,
+                displayBounds = 1080 to 2400,
+                protectedContent = false,
+                secureDecoder = false,
+                tunneled = false,
+                config = srOn,
+                hasOutputFormat = true,
+                hdrActive = true
+            )
+        )
+
+        val dolbyVisionMime = FrameHostMediaSignals.Values(mime = "video/dolby-vision")
+        assertEquals(
+            VisualStreamEligibility.AttachDecision.INELIGIBLE_STREAM,
+            VisualStreamEligibility.evaluateAttach(
+                configured = dolbyVisionMime,
+                decoded = dolbyVisionMime,
+                width = 1920,
+                height = 1080,
+                displayBounds = 1080 to 2400,
+                protectedContent = false,
+                secureDecoder = false,
+                tunneled = false,
+                config = VisualSrConfig.DISABLED,
+                hasOutputFormat = true,
+                hdrActive = true
+            )
+        )
+        val dolbyVisionCodec = FrameHostMediaSignals.Values(mime = "video/hevc", codecs = "dvh1.05.06")
+        assertEquals(
+            VisualStreamEligibility.AttachDecision.INELIGIBLE_STREAM,
+            VisualStreamEligibility.evaluateAttach(
+                configured = dolbyVisionCodec,
+                decoded = dolbyVisionCodec,
+                width = 1920,
+                height = 1080,
+                displayBounds = 1080 to 2400,
+                protectedContent = false,
+                secureDecoder = false,
+                tunneled = false,
+                config = srOn,
+                hasOutputFormat = true,
+                hdrActive = true
+            )
+        )
+        val linearTransfer = FrameHostMediaSignals.Values(
+            mime = "video/avc",
+            colorStandard = 1,
+            colorTransfer = 1 // COLOR_TRANSFER_LINEAR
+        )
+        assertEquals(
+            VisualStreamEligibility.AttachDecision.INELIGIBLE_STREAM,
+            VisualStreamEligibility.evaluateAttach(
+                configured = linearTransfer,
+                decoded = linearTransfer,
+                width = 1920,
+                height = 1080,
+                displayBounds = 1080 to 2400,
+                protectedContent = false,
+                secureDecoder = false,
+                tunneled = false,
+                config = VisualSrConfig.DISABLED,
+                hasOutputFormat = true,
+                hdrActive = true
+            )
+        )
+        val unknownInitial = FrameHostMediaSignals.Values(mime = "video/hevc")
+        assertEquals(
+            VisualStreamEligibility.AttachDecision.WAIT_FOR_MEDIA,
+            VisualStreamEligibility.evaluateAttach(
+                configured = unknownInitial,
+                decoded = null,
+                width = 1920,
+                height = 1080,
+                displayBounds = 1080 to 2400,
+                protectedContent = false,
+                secureDecoder = false,
+                tunneled = false,
+                config = VisualSrConfig.DISABLED,
+                hasOutputFormat = false,
+                hdrActive = true
+            )
+        )
+
+        // 5. Render-layer & main-player option gating prevents leaking into Multi/Float/Pip/Panorama/Ad players.
+        assertTrue(FrameInterpolationFeatureInstaller.shouldForceSurfaceViewRenderLayer(null, disallowedFlagActive = false))
+        assertTrue(FrameInterpolationFeatureInstaller.shouldForceSurfaceViewRenderLayer("Single", disallowedFlagActive = false))
+        assertFalse(FrameInterpolationFeatureInstaller.shouldForceSurfaceViewRenderLayer("Multi", disallowedFlagActive = false))
+        assertFalse(FrameInterpolationFeatureInstaller.shouldForceSurfaceViewRenderLayer("FloatWindow", disallowedFlagActive = false))
+        assertFalse(FrameInterpolationFeatureInstaller.shouldForceSurfaceViewRenderLayer("MiniPlayer", disallowedFlagActive = false))
+        assertFalse(FrameInterpolationFeatureInstaller.shouldForceSurfaceViewRenderLayer("PipMode", disallowedFlagActive = false))
+        assertFalse(FrameInterpolationFeatureInstaller.shouldForceSurfaceViewRenderLayer("StoryFeed", disallowedFlagActive = false))
+        assertFalse(FrameInterpolationFeatureInstaller.shouldForceSurfaceViewRenderLayer("Panorama360", disallowedFlagActive = false))
+        assertFalse(FrameInterpolationFeatureInstaller.shouldForceSurfaceViewRenderLayer("Single", disallowedFlagActive = true))
+
+        assertTrue(FrameInterpolationFeatureInstaller.isDisallowedRenderLayerFlagGetterName("isPanoramic"))
+        assertTrue(FrameInterpolationFeatureInstaller.isDisallowedRenderLayerFlagGetterName("isFloatWindow"))
+        assertTrue(FrameInterpolationFeatureInstaller.isDisallowedRenderLayerFlagGetterName("getExternalRenderEnabled"))
+        assertFalse(FrameInterpolationFeatureInstaller.isDisallowedRenderLayerFlagGetterName("getPlayerType"))
+
+        assertTrue(
+            FrameInterpolationFeatureInstaller.isMainPlayerOptionTarget(
+                playerProcess = true,
+                isServiceItemClient = false,
+                inMainOp = false,
+                inMainDisplay = false,
+                trackedMainPlayerOwner = false
+            )
+        )
+        assertTrue(
+            FrameInterpolationFeatureInstaller.isMainPlayerOptionTarget(
+                playerProcess = false,
+                isServiceItemClient = true,
+                inMainOp = false,
+                inMainDisplay = false,
+                trackedMainPlayerOwner = false
+            )
+        )
+        assertFalse(
+            FrameInterpolationFeatureInstaller.isMainPlayerOptionTarget(
+                playerProcess = false,
+                isServiceItemClient = false,
+                inMainOp = false,
+                inMainDisplay = false,
+                trackedMainPlayerOwner = false
+            )
+        )
+        assertTrue(
+            FrameInterpolationFeatureInstaller.isMainPlayerOptionTarget(
+                playerProcess = false,
+                isServiceItemClient = false,
+                inMainOp = false,
+                inMainDisplay = false,
+                trackedMainPlayerOwner = true
+            )
+        )
+
+        // 6. Single-source PlayerCodecForcePolicy decoder-race helpers cover Long/Int/String and both keys.
+        assertEquals(setOf("enable-decoder-race", "enable_decoder_race"), PlayerCodecForcePolicy.DECODER_RACE_KEYS)
+        assertTrue(PlayerCodecForcePolicy.OPTION_KEYS.containsAll(PlayerCodecForcePolicy.DECODER_RACE_KEYS))
+        assertEquals("enable-decoder-race", PlayerCodecForcePolicy.findActiveDecoderRaceKey { if (it == "enable-decoder-race") 1L else null })
+        assertEquals("enable_decoder_race", PlayerCodecForcePolicy.findActiveDecoderRaceKey { if (it == "enable_decoder_race") 1 else null })
+        assertEquals("enable-decoder-race", PlayerCodecForcePolicy.findActiveDecoderRaceKey { if (it == "enable-decoder-race") "1" else "0" })
+        assertNull(PlayerCodecForcePolicy.findActiveDecoderRaceKey { 0L })
+        assertEquals(0L, PlayerCodecForcePolicy.rewriteDecoderRaceOptionArg("enable-decoder-race", 1L))
+        assertEquals(0, PlayerCodecForcePolicy.rewriteDecoderRaceOptionArg("enable_decoder_race", 1))
+        assertEquals("0", PlayerCodecForcePolicy.rewriteDecoderRaceOptionArg("enable-decoder-race", "1"))
+        assertNull(PlayerCodecForcePolicy.rewriteDecoderRaceOptionArg("enable-decoder-race", 0L))
+        assertNull(PlayerCodecForcePolicy.rewriteDecoderRaceOptionArg("unrelated-option", 1L))
     }
 }

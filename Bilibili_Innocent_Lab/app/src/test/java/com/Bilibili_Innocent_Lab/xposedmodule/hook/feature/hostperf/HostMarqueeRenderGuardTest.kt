@@ -400,4 +400,37 @@ class HostMarqueeRenderGuardTest {
         // Still-attached child view receives restore invalidate on root detach.
         assertEquals(1, h.view.invalidateCount)
     }
+
+    @Test
+    fun `throttled predraw schedules trailing wake`() {
+        val h = Harness(visible = false, geometryVisible = false)
+        h.guard.onInitialized(h.view)
+
+        assertEquals(HostMarqueeRenderGuard.DrawAction.SKIP_OFFSCREEN, h.guard.onBeforeDraw(h.view))
+        assertEquals(1, h.guard.pausedCountFor(h.root))
+        assertTrue(h.observer.preDrawListeners.isNotEmpty())
+
+        // Advance past initial registration check window so first preDraw wakes immediately.
+        h.nowMs = 1060L
+        h.observer.preDrawListeners.first().onPreDraw()
+        assertEquals(0, h.view.invalidateCount)
+        assertTrue(h.trailingTasks.isEmpty())
+
+        // Inside the 50ms throttle window after t=1060, visibility flips true and UI settles:
+        // must coalesce a single trailing wake for remaining 30ms (at t=1110).
+        h.visible = true
+        h.nowMs = 1080L
+        h.observer.preDrawListeners.first().onPreDraw()
+        h.nowMs = 1090L
+        h.observer.preDrawListeners.first().onPreDraw()
+        assertEquals(0, h.view.invalidateCount)
+        assertEquals(1, h.trailingTasks.size)
+        assertEquals(1110L, h.trailingTasks.first().runAtMs)
+
+        h.nowMs = 1110L
+        h.drainDueTrailingTasks()
+        assertEquals(1, h.view.invalidateCount)
+        assertEquals(0, h.guard.pausedCountFor(h.root))
+        assertTrue(h.observer.preDrawListeners.isEmpty())
+    }
 }

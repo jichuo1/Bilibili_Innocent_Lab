@@ -82,6 +82,8 @@ internal object SettingsActionCatalog {
             FeaturePreferences.CLOUD_KEY_FREEZE_PICKED,
             FeaturePreferences.PLAYER_SUPER_RESOLUTION_QUALITY,
             FeaturePreferences.PLAYER_SUPER_RESOLUTION_MODE,
+            FeaturePreferences.PLAYER_AUTO_HDR_SCOPE,
+            FeaturePreferences.PLAYER_AUTO_HDR_STRENGTH,
         ).forEach { byKey(it, 2, "ENHANCEMENT_ADVANCED") }
         if (FrameInterpolationEntryGate.entryOpen()) {
             byKey(FeaturePreferences.PLAYER_FRAME_INTERPOLATION_MAX_FPS, 2, "ENHANCEMENT_ADVANCED")

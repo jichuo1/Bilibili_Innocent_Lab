@@ -212,6 +212,12 @@ class PluginBaselineFreezeContractTest {
         assertEquals(FeatureSuspensionMode.COLD_ONLY, srSpec.mode)
         assertEquals(FeatureLocatorOrigin.DIRECT_LOCATOR, srSpec.locatorOrigin)
 
+        val hdrSpec = CoreFeatureConflictCatalog.spec("player.auto_hdr")
+        assertNotNull("Missing conflict catalog spec for player.auto_hdr", hdrSpec)
+        assertEquals("player_ui", hdrSpec!!.domainKey)
+        assertEquals(FeatureSuspensionMode.COLD_ONLY, hdrSpec.mode)
+        assertEquals(FeatureLocatorOrigin.DIRECT_LOCATOR, hdrSpec.locatorOrigin)
+
         val hostPerfOrigins = mapOf(
             "host_perf.idle_render" to FeatureLocatorOrigin.DIRECT_LOCATOR,
             "host_perf.chronos" to FeatureLocatorOrigin.DIRECT_LOCATOR,

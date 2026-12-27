@@ -54,7 +54,7 @@ It keeps the official layout and navigation habits intact while clearing out ads
 | 🧹 **Cleanup** | Ads, promotions and unwanted cards across Home, Dynamics, Search, Player and detail pages; splash ads; 12 category filters in the portrait feed |
 | 🔎 **Filtering** | Keywords, uploaders, tags, duration, view count and publish time; offline AI comment scoring; optional BYO-API semantic filters |
 | 📋 **Free copy** | Long-press comments, descriptions or titles for a selection bubble with system text handles |
-| ▶️ **Player** | Preferred quality/codec, custom speed menu, buffering strategy, video super-resolution & enhancement, frame interpolation (QCOM / RIFE selectable), audio rescue, subtitle styling and SponsorBlock skipping |
+| ▶️ **Player** | Preferred quality/codec, custom speed menu, buffering strategy, video super-resolution & enhancement, Auto HDR (SDR to HDR), frame interpolation (QCOM / RIFE selectable), audio rescue, subtitle styling and SponsorBlock skipping |
 | 🎨 **Appearance** | Floating glass top/bottom bars, custom page backgrounds, rounded card styles and dark-aware splash screen |
 | ⚡ **Performance** | 4 opt-in host performance switches (off by default): offscreen animation pause, Chronos throttling, preload filtering, and log/cache trimming |
 | 🔒 **Privacy** | Browse without login, incognito sessions, share-link tracking cleanup and plain link cards |
@@ -291,7 +291,15 @@ A built-in GLES 3.0 super-resolution and 1080p enhancement pipeline (no plugin r
 
 - **Enhancement strategy**: **Real-time auto** (default) periodically samples frames on a background thread to switch between the `2D anime` and `live-action / general` paths (falls back to live-action if weights fail to load). Manual locking disables the classifier and is recommended only for troubleshooting or comparison.
 - **Quality preference** (applies only to `<=900p` 2D anime upscaling): **Balanced** (`CuNNy-fast-DS`, default) or **High quality** (`ArtCNN-C4F16-DS`, finer lines with higher GPU load on mid-range or older devices). 1080p anime uses `Anime4K Restore-S` + `Clamp_Highlights`; live/general streams use soft-tuned `MWSR`.
-- **Limits & coexistence**: `1440p`/`4K`, unscaled small windows, HDR, and protected streams play natively. It works alongside frame interpolation, though combining both increases GPU load, heat, and battery drain.
+- **Limits & coexistence**: `1440p`/`4K`, unscaled small windows, HDR, and protected streams play natively. It works alongside Auto HDR and frame interpolation, though combining them further increases GPU load, heat, and battery drain.
+
+#### Auto HDR (SDR to HDR, phase 1)
+
+A built-in 10-bit `BT2020_PQ` (with static metadata, falling back to `BT2020_HLG`) inverse tone-mapping pipeline under **Advanced settings → Player** with one toggle and two pickers (off by default). Restart Bilibili to apply:
+
+- **Active scope**: **Fullscreen only** (default) keeps portrait half-screen standard SDR to reduce light comment dimming, graying, or brightness jumps; **All views** activates in half-screen with a lower headroom cap.
+- **Enhancement strength**: **Gentle**, **Standard** (default), or **Vivid** (brighter highlights with higher power draw and heat); highlight expansion softens automatically at low screen brightness.
+- **Requirements & limits**: Requires an HDR10/HLG-capable display and EGL support; otherwise playback stays standard SDR. Native HDR (including Dolby Vision) and protected streams play natively. While HDR direct output is active, mirror flip, pinch zoom, and panorama effects may be unavailable. Can chain with super-resolution and frame interpolation at additional GPU, thermal, and battery cost.
 
 #### Video frame interpolation `Experimental`
 
@@ -307,7 +315,7 @@ Install and enable the official QCOM & RIFE plugin in **Plugin management** to i
 
 #### Host performance optimizations (off by default)
 
-Under **Advanced settings → System**, four independent opt-in switches ship off by default and take effect after restarting Bilibili:
+Under **Enhancements → Advanced enhancements → Performance**, four independent opt-in switches ship off by default (separate from **Beautification material power saving**) and take effect after restarting Bilibili:
 
 | Switch | Description |
 | --- | --- |

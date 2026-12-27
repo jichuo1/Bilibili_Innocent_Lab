@@ -38,15 +38,15 @@ class SettingsCatalogTest {
 
     @Test
     fun `current catalog satisfies global schema security and normalization invariants`() {
-        assertEquals(102, SettingsCatalog.CATALOG_VERSION)
-        assertEquals(312, SettingsCatalog.specs.size)
-        assertEquals(312, SettingsCatalog.specs.map { it.id }.distinct().size)
-        assertEquals(312, SettingsCatalog.specs.map { it.storageKey }.distinct().size)
-        assertEquals(306, SettingsCatalog.specs.count { it.restorePolicy == RestorePolicy.AUTOMATIC })
+        assertEquals(103, SettingsCatalog.CATALOG_VERSION)
+        assertEquals(315, SettingsCatalog.specs.size)
+        assertEquals(315, SettingsCatalog.specs.map { it.id }.distinct().size)
+        assertEquals(315, SettingsCatalog.specs.map { it.storageKey }.distinct().size)
+        assertEquals(309, SettingsCatalog.specs.count { it.restorePolicy == RestorePolicy.AUTOMATIC })
         assertEquals(6, SettingsCatalog.specs.count { it.restorePolicy == RestorePolicy.MANUAL })
-        assertEquals(197, SettingsCatalog.specs.count { it.type == SettingValueType.BOOLEAN })
+        assertEquals(198, SettingsCatalog.specs.count { it.type == SettingValueType.BOOLEAN })
         assertEquals(25, SettingsCatalog.specs.count { it.type == SettingValueType.INTEGER })
-        assertEquals(90, SettingsCatalog.specs.count { it.type == SettingValueType.STRING })
+        assertEquals(92, SettingsCatalog.specs.count { it.type == SettingValueType.STRING })
         assertTrue(SettingsCatalog.specs.all { it.accepts(it.defaultValue) })
         assertTrue(SettingsCatalog.specs.all { it.id.matches(Regex("[a-z0-9][a-z0-9._-]{0,127}")) })
 
@@ -303,5 +303,45 @@ class SettingsCatalogTest {
             assertEquals(RestorePolicy.AUTOMATIC, spec.restorePolicy)
             assertTrue(ImportEffect.RESTART_BILIBILI in spec.effects)
         }
+
+        val added103 = SettingsCatalog.specs.filter { it.introducedCatalogVersion == 103 }.associateBy { it.id }
+        assertEquals(
+            setOf(
+                SettingsCatalog.ID_PLAYER_AUTO_HDR,
+                SettingsCatalog.ID_PLAYER_AUTO_HDR_SCOPE,
+                SettingsCatalog.ID_PLAYER_AUTO_HDR_STRENGTH
+            ),
+            added103.keys
+        )
+        val hdrEnabled = added103.getValue(SettingsCatalog.ID_PLAYER_AUTO_HDR)
+        assertEquals(FeaturePreferences.PLAYER_AUTO_HDR, hdrEnabled.storageKey)
+        assertEquals(SettingValue.Bool(false), hdrEnabled.defaultValue)
+        assertEquals(RestorePolicy.AUTOMATIC, hdrEnabled.restorePolicy)
+        assertTrue(ImportEffect.RESTART_BILIBILI in hdrEnabled.effects)
+
+        val hdrScope = added103.getValue(SettingsCatalog.ID_PLAYER_AUTO_HDR_SCOPE)
+        assertEquals(FeaturePreferences.PLAYER_AUTO_HDR_SCOPE, hdrScope.storageKey)
+        assertEquals(SettingValue.Text("fullscreen"), hdrScope.defaultValue)
+        assertEquals(RestorePolicy.AUTOMATIC, hdrScope.restorePolicy)
+        assertTrue(hdrScope.accepts(SettingValue.Text("fullscreen")))
+        assertTrue(hdrScope.accepts(SettingValue.Text("all")))
+        assertFalse(hdrScope.accepts(SettingValue.Text("ALL")))
+        assertFalse(hdrScope.accepts(SettingValue.Text("invalid")))
+        assertEquals(SettingValue.Text("fullscreen"), hdrScope.normalizeForBackup(SettingValue.Text("ALL")))
+        assertEquals(SettingValue.Text("fullscreen"), hdrScope.normalizeForBackup(SettingValue.Text("invalid")))
+        assertTrue(ImportEffect.RESTART_BILIBILI in hdrScope.effects)
+
+        val hdrStrength = added103.getValue(SettingsCatalog.ID_PLAYER_AUTO_HDR_STRENGTH)
+        assertEquals(FeaturePreferences.PLAYER_AUTO_HDR_STRENGTH, hdrStrength.storageKey)
+        assertEquals(SettingValue.Text("standard"), hdrStrength.defaultValue)
+        assertEquals(RestorePolicy.AUTOMATIC, hdrStrength.restorePolicy)
+        assertTrue(hdrStrength.accepts(SettingValue.Text("gentle")))
+        assertTrue(hdrStrength.accepts(SettingValue.Text("standard")))
+        assertTrue(hdrStrength.accepts(SettingValue.Text("vivid")))
+        assertFalse(hdrStrength.accepts(SettingValue.Text("VIVID")))
+        assertFalse(hdrStrength.accepts(SettingValue.Text("invalid")))
+        assertEquals(SettingValue.Text("standard"), hdrStrength.normalizeForBackup(SettingValue.Text("VIVID")))
+        assertEquals(SettingValue.Text("standard"), hdrStrength.normalizeForBackup(SettingValue.Text("invalid")))
+        assertTrue(ImportEffect.RESTART_BILIBILI in hdrStrength.effects)
     }
 }

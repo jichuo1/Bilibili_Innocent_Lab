@@ -16,13 +16,15 @@ import java.util.concurrent.atomic.AtomicInteger
  * 治理宿主 Chronos（弹幕/字幕/互动覆盖层引擎）在静止态与无可见内容态的高频空转：
  *
  * 1. 视频暂停或播完停在重播页（`playbackRate <= 0`）：
- *    在稳定 [PAUSE_SETTLE_MS] 后仅对当前单实例 `ChronosView` 调用 `setMaximumFrameRate` 降至保底帧率，
- *    保留画面静止弹幕与字幕，不触碰进程全局静态帧调度，杜绝多引擎互锁与原生指针失效风险；
- *    交互、切进度、改设置、字幕样式刷新、发弹幕或继续播放时按代次立即恢复原帧率。
- * 2. 点播视频播放中关闭弹幕（`DanmakuState.OFF`）且**全部保护性覆盖层检查完备**（fail-closed）
- *    并确认无字幕、护眼、听视频、章节引导、指令/投票弹幕、运营卡、关注卡、契约卡、PUGV 水印、
- *    全屏在线人数与互动覆盖层且稳定 [DANMAKU_OFF_SETTLE_MS] 后，方允许暂停 `ViewCoordinator`；
- *    任何非弹幕覆盖层出现、打开弹幕、刷新字幕样式或触控交互均立即按代次恢复 `setVisibility(true)`。
+ *    在稳定 [PAUSE_SETTLE_MS]（1500ms）后仅对当前单实例 `ChronosView` 调用 `setMaximumFrameRate`
+ *    降至保底帧率 [PAUSED_FALLBACK_MAX_FPS]（`2.0f`，削减 96.7% 空转帧且单帧上限 500ms 严格低于
+ *    JS `PREPROCESS_TIMEOUT = 800ms`），保留画面静止弹幕与字幕，不触碰进程全局静态帧调度；
+ *    在所有触控/手势 RPC、播控栏、开关弹幕/字幕/配置、字幕样式刷新、发弹幕或继续播放前按代次立即恢复原帧率，
+ *    手势被弹幕弹窗消费后延长至 [GESTURE_HANDLED_WAKE_MS]（6.5s）完整覆盖 5s 弹窗生命周期。
+ * 2. 点播视频播放中关闭弹幕（`DanmakuState.OFF` / `switchState == 3`）且**全部保护性覆盖层检查完备**（fail-closed）
+ *    并确认无字幕、护眼、听视频、章节引导、指令/投票弹幕、运营卡、素材卡、关注卡、契约卡、PUGV 水印、
+ *    全屏在线人数与互动覆盖层且稳定 [DANMAKU_OFF_SETTLE_MS]（1500ms）后，方允许暂停 `ViewCoordinator`；
+ *    开/关弹幕、开/关非弹幕覆盖层（保证清屏帧提交）、刷新字幕样式或主动交互均按代次安全唤醒。
  *
  * 线程与生命周期纪律：
  * - 所有延迟调度与主线程执行入口均包裹 [HostThreadGuard]，杜绝异常逃逸杀进程；
@@ -147,6 +149,11 @@ internal class HostChronosIdleGuard(
                 hasInteractiveOverlay
 
         fun mergeFromPending(pending: SessionState) {
+            if (pending.clockKnown && !clockKnown) {
+                clockKnown = true
+                isPlaying = pending.isPlaying
+                pausedSinceMs = pending.pausedSinceMs
+            }
             if (pending.danmakuStateKnown && !danmakuStateKnown) {
                 danmakuStateKnown = true
                 danmakuVisible = pending.danmakuVisible
@@ -328,12 +335,20 @@ internal class HostChronosIdleGuard(
         executeActions(actions)
     }
 
-    fun onChronosUserInput(view: Any) {
-        wakeByView(view, INTERACTION_WAKE_MS, wakeDeepSleep = true)
+    fun onChronosUserInput(
+        view: Any,
+        durationMs: Long = INTERACTION_WAKE_MS,
+        wakeDeepSleep: Boolean = true
+    ) {
+        wakeByView(view, durationMs, wakeDeepSleep = wakeDeepSleep)
     }
 
-    fun onCoordinatorUserInput(coordinator: Any) {
-        wakeByCoordinator(coordinator, INTERACTION_WAKE_MS, wakeDeepSleep = true)
+    fun onCoordinatorUserInput(
+        coordinator: Any,
+        durationMs: Long = INTERACTION_WAKE_MS,
+        wakeDeepSleep: Boolean = true
+    ) {
+        wakeByCoordinator(coordinator, durationMs, wakeDeepSleep = wakeDeepSleep)
     }
 
     fun onRemoteHandlerBindChronosView(
@@ -369,22 +384,45 @@ internal class HostChronosIdleGuard(
         val actions = ArrayList<Action>(4)
         synchronized(lock) {
             val session = getOrCreateSessionLocked(handler)
-            val wasPlaying = session.isPlaying
-            session.clockKnown = true
-            session.isPlaying = playing
-            if (!playing) {
-                if (wasPlaying || session.pausedSinceMs == 0L) {
-                    session.pausedSinceMs = now
-                }
-            } else {
-                session.pausedSinceMs = 0L
-            }
             val vs = session.viewRef?.get()?.let { views[it] }
-            if (vs != null) {
-                evaluateViewLocked(vs, now, actions)
-            }
+            applyClockChangeLocked(session, vs, playing, now, actions)
         }
         executeActions(actions)
+    }
+
+    fun onPlayerClockChangedForView(view: Any, rate: Float) {
+        markObserved()
+        val playing = rate.isFinite() && rate > PLAYING_RATE_EPSILON
+        val now = nowMs()
+        val actions = ArrayList<Action>(4)
+        synchronized(lock) {
+            val vs = getOrCreateViewLocked(view, coordinator = null)
+            val session = getOrCreateViewSessionLocked(vs)
+            applyClockChangeLocked(session, vs, playing, now, actions)
+        }
+        executeActions(actions)
+    }
+
+    private fun applyClockChangeLocked(
+        session: SessionState,
+        vs: ViewState?,
+        playing: Boolean,
+        now: Long,
+        actions: MutableList<Action>
+    ) {
+        val wasPlaying = session.isPlaying
+        session.clockKnown = true
+        session.isPlaying = playing
+        if (!playing) {
+            if (wasPlaying || session.pausedSinceMs == 0L) {
+                session.pausedSinceMs = now
+            }
+        } else {
+            session.pausedSinceMs = 0L
+        }
+        if (vs != null) {
+            evaluateViewLocked(vs, now, actions)
+        }
     }
 
     fun onDanmakuVisibilityChanged(handler: Any, visible: Boolean) {
@@ -392,23 +430,8 @@ internal class HostChronosIdleGuard(
         val actions = ArrayList<Action>(4)
         synchronized(lock) {
             val session = getOrCreateSessionLocked(handler)
-            val wasVisible = session.danmakuVisible
-            session.danmakuStateKnown = true
-            session.danmakuVisible = visible
-            if (!visible) {
-                if (wasVisible || session.danmakuOffSinceMs == 0L) {
-                    session.danmakuOffSinceMs = now
-                }
-            } else {
-                session.danmakuOffSinceMs = 0L
-            }
             val vs = session.viewRef?.get()?.let { views[it] }
-            if (vs != null) {
-                if (visible) {
-                    vs.wakeUntilMs = maxOf(vs.wakeUntilMs, now + INTERACTION_WAKE_MS)
-                }
-                evaluateViewLocked(vs, now, actions)
-            }
+            applyDanmakuVisibilityLocked(session, vs, visible, now, actions)
         }
         executeActions(actions)
     }
@@ -425,6 +448,9 @@ internal class HostChronosIdleGuard(
             }
             val vs = session.viewRef?.get()?.let { views[it] }
             if (vs != null) {
+                if (wasAllowed != allowed && !vs.ourDeepSleepApplied) {
+                    vs.wakeUntilMs = maxOf(vs.wakeUntilMs, now + STATE_CHANGE_WAKE_MS)
+                }
                 evaluateViewLocked(vs, now, actions)
             }
         }
@@ -432,22 +458,22 @@ internal class HostChronosIdleGuard(
     }
 
     fun onSubtitleStateChanged(handler: Any, active: Boolean) {
-        updateOverlayBlocker(handler, active) {
+        updateOverlayBlocker(handler, active, { it.hasActiveSubtitle }) {
             it.subtitleKnown = true
             it.hasActiveSubtitle = active
         }
     }
 
     fun onEyesProtectionChanged(handler: Any, enabled: Boolean) {
-        updateOverlayBlocker(handler, enabled) { it.eyesProtectionEnabled = enabled }
+        updateOverlayBlocker(handler, enabled, { it.eyesProtectionEnabled }) { it.eyesProtectionEnabled = enabled }
     }
 
     fun onForcedChapterGuideChanged(handler: Any, enabled: Boolean) {
-        updateOverlayBlocker(handler, enabled) { it.forcedChapterGuide = enabled }
+        updateOverlayBlocker(handler, enabled, { it.forcedChapterGuide }) { it.forcedChapterGuide = enabled }
     }
 
     fun onAudioOnlyModeChanged(handler: Any, audioOnly: Boolean) {
-        updateOverlayBlocker(handler, audioOnly) { it.audioOnlyMode = audioOnly }
+        updateOverlayBlocker(handler, audioOnly, { it.audioOnlyMode }) { it.audioOnlyMode = audioOnly }
     }
 
     fun onOnlineInfoChanged(handler: Any, enabled: Boolean) {
@@ -455,11 +481,12 @@ internal class HostChronosIdleGuard(
         val actions = ArrayList<Action>(4)
         synchronized(lock) {
             val session = getOrCreateSessionLocked(handler)
+            val changed = session.onlineInfoEnabled != enabled
             session.onlineInfoEnabled = enabled
             val vs = session.viewRef?.get()?.let { views[it] }
             if (vs != null) {
-                if (enabled && session.isFullScreen) {
-                    vs.wakeUntilMs = maxOf(vs.wakeUntilMs, now + INTERACTION_WAKE_MS)
+                if (changed && session.isFullScreen) {
+                    vs.wakeUntilMs = maxOf(vs.wakeUntilMs, now + STATE_CHANGE_WAKE_MS)
                 }
                 evaluateViewLocked(vs, now, actions)
             }
@@ -473,12 +500,16 @@ internal class HostChronosIdleGuard(
         synchronized(lock) {
             val vs = getOrCreateViewLocked(view, coordinator = null)
             val session = getOrCreateViewSessionLocked(vs)
+            val changed = !session.fullScreenExplicit || session.isFullScreen != fullScreen
             session.fullScreenExplicit = true
             session.isFullScreen = fullScreen
-            if (fullScreen && session.onlineInfoEnabled) {
-                vs.wakeUntilMs = maxOf(vs.wakeUntilMs, now + INTERACTION_WAKE_MS)
-            } else if (!fullScreen && !session.danmakuVisible) {
-                session.danmakuOffSinceMs = now
+            if (changed) {
+                if (!vs.ourDeepSleepApplied || (fullScreen && session.onlineInfoEnabled)) {
+                    vs.wakeUntilMs = maxOf(vs.wakeUntilMs, now + STATE_CHANGE_WAKE_MS)
+                }
+                if (!fullScreen && !session.danmakuVisible) {
+                    session.danmakuOffSinceMs = now
+                }
             }
             evaluateViewLocked(vs, now, actions)
         }
@@ -491,57 +522,76 @@ internal class HostChronosIdleGuard(
         synchronized(lock) {
             val vs = getOrCreateViewLocked(view, coordinator = null)
             val session = getOrCreateViewSessionLocked(vs)
-            val wasVisible = session.danmakuVisible
-            session.danmakuStateKnown = true
-            session.danmakuVisible = visible
-            if (!visible) {
-                if (wasVisible || session.danmakuOffSinceMs == 0L) {
-                    session.danmakuOffSinceMs = now
-                }
-            } else {
-                session.danmakuOffSinceMs = 0L
-                vs.wakeUntilMs = maxOf(vs.wakeUntilMs, now + INTERACTION_WAKE_MS)
-            }
-            evaluateViewLocked(vs, now, actions)
+            applyDanmakuVisibilityLocked(session, vs, visible, now, actions)
         }
         executeActions(actions)
     }
 
+    private fun applyDanmakuVisibilityLocked(
+        session: SessionState,
+        vs: ViewState?,
+        visible: Boolean,
+        now: Long,
+        actions: MutableList<Action>
+    ) {
+        val wasKnown = session.danmakuStateKnown
+        val wasVisible = session.danmakuVisible
+        session.danmakuStateKnown = true
+        session.danmakuVisible = visible
+        if (!visible) {
+            if (wasVisible || !wasKnown || session.danmakuOffSinceMs == 0L) {
+                session.danmakuOffSinceMs = now
+            }
+        } else {
+            session.danmakuOffSinceMs = 0L
+        }
+        if (vs != null) {
+            // 无论开弹幕还是关弹幕（含暂停态下存在字幕/全屏人数等无法进入 DEEP_SLEEP 的场景），
+            // 均需立即唤醒渲染清屏或重新绘制，仅对已处于 DEEP_SLEEP 的重复 OFF 通知跳过唤醒。
+            val redundantOffInDeepSleep = !visible && wasKnown && !wasVisible && vs.ourDeepSleepApplied
+            if (!redundantOffInDeepSleep) {
+                val wakeMs = if (visible) INTERACTION_WAKE_MS else STATE_CHANGE_WAKE_MS
+                vs.wakeUntilMs = maxOf(vs.wakeUntilMs, now + wakeMs)
+            }
+            evaluateViewLocked(vs, now, actions)
+        }
+    }
+
     fun onSubtitleStateChangedForView(view: Any, active: Boolean) {
-        updateOverlayBlockerForView(view, active) {
+        updateOverlayBlockerForView(view, active, { it.hasActiveSubtitle }) {
             it.subtitleKnown = true
             it.hasActiveSubtitle = active
         }
     }
 
     fun onEyesProtectionChangedForView(view: Any, enabled: Boolean) {
-        updateOverlayBlockerForView(view, enabled) { it.eyesProtectionEnabled = enabled }
+        updateOverlayBlockerForView(view, enabled, { it.eyesProtectionEnabled }) { it.eyesProtectionEnabled = enabled }
     }
 
     fun onForcedChapterGuideChangedForView(view: Any, enabled: Boolean) {
-        updateOverlayBlockerForView(view, enabled) { it.forcedChapterGuide = enabled }
+        updateOverlayBlockerForView(view, enabled, { it.forcedChapterGuide }) { it.forcedChapterGuide = enabled }
     }
 
     fun onPugvInfoChanged(handler: Any, active: Boolean) {
-        updateOverlayBlocker(handler, active) { it.pugvActive = active }
+        updateOverlayBlocker(handler, active, { it.pugvActive }) { it.pugvActive = active }
     }
 
     fun onViewProgressChanged(handler: Any, hasNonDanmakuOverlay: Boolean) {
-        updateOverlayBlocker(handler, hasNonDanmakuOverlay) {
+        updateOverlayBlocker(handler, hasNonDanmakuOverlay, { it.hasNonDanmakuViewProgress }) {
             it.hasNonDanmakuViewProgress = hasNonDanmakuOverlay
         }
     }
 
     fun onInteractiveOverlayDetected(handler: Any) {
-        updateOverlayBlocker(handler, true) { it.hasInteractiveOverlay = true }
+        updateOverlayBlocker(handler, true, { it.hasInteractiveOverlay }) { it.hasInteractiveOverlay = true }
     }
 
     fun onAudioOnlyModeChangedForView(view: Any, audioOnly: Boolean) {
-        updateOverlayBlockerForView(view, audioOnly) { it.audioOnlyMode = audioOnly }
+        updateOverlayBlockerForView(view, audioOnly, { it.audioOnlyMode }) { it.audioOnlyMode = audioOnly }
     }
 
     fun onInteractiveOverlayDetectedForView(view: Any) {
-        updateOverlayBlockerForView(view, true) { it.hasInteractiveOverlay = true }
+        updateOverlayBlockerForView(view, true, { it.hasInteractiveOverlay }) { it.hasInteractiveOverlay = true }
     }
 
     fun onWorkChanged(handler: Any) {
@@ -581,12 +631,19 @@ internal class HostChronosIdleGuard(
         synchronized(lock) {
             val session = sessions[handler] ?: return
             val vs = session.viewRef?.get()?.let { views[it] } ?: return
+            if (!wakeDeepSleep && vs.ourDeepSleepApplied) return
             vs.wakeUntilMs = maxOf(vs.wakeUntilMs, now + durationMs)
-            if (wakeDeepSleep || !vs.ourDeepSleepApplied) {
-                evaluateViewLocked(vs, now, actions)
-            }
+            evaluateViewLocked(vs, now, actions)
         }
         executeActions(actions)
+    }
+
+    fun onTransientActivityForView(
+        view: Any,
+        durationMs: Long = INTERACTION_WAKE_MS,
+        wakeDeepSleep: Boolean = false
+    ) {
+        wakeByView(view, durationMs, wakeDeepSleep = wakeDeepSleep)
     }
 
     fun onSubtitleStyleRefreshed(handler: Any) {
@@ -641,16 +698,23 @@ internal class HostChronosIdleGuard(
         }
     }
 
-    private fun updateOverlayBlocker(handler: Any, active: Boolean, mutator: (SessionState) -> Unit) {
+    private inline fun updateOverlayBlocker(
+        handler: Any,
+        active: Boolean,
+        reader: (SessionState) -> Boolean,
+        mutator: (SessionState) -> Unit
+    ) {
         val now = nowMs()
         val actions = ArrayList<Action>(4)
         synchronized(lock) {
             val session = getOrCreateSessionLocked(handler)
+            val prev = reader(session)
             mutator(session)
             val vs = session.viewRef?.get()?.let { views[it] }
             if (vs != null) {
-                if (active) {
-                    vs.wakeUntilMs = maxOf(vs.wakeUntilMs, now + INTERACTION_WAKE_MS)
+                if (active || prev != active) {
+                    val wakeMs = if (active) INTERACTION_WAKE_MS else STATE_CHANGE_WAKE_MS
+                    vs.wakeUntilMs = maxOf(vs.wakeUntilMs, now + wakeMs)
                 }
                 evaluateViewLocked(vs, now, actions)
             }
@@ -658,15 +722,22 @@ internal class HostChronosIdleGuard(
         executeActions(actions)
     }
 
-    private fun updateOverlayBlockerForView(view: Any, active: Boolean, mutator: (SessionState) -> Unit) {
+    private inline fun updateOverlayBlockerForView(
+        view: Any,
+        active: Boolean,
+        reader: (SessionState) -> Boolean,
+        mutator: (SessionState) -> Unit
+    ) {
         val now = nowMs()
         val actions = ArrayList<Action>(4)
         synchronized(lock) {
             val vs = getOrCreateViewLocked(view, coordinator = null)
             val session = getOrCreateViewSessionLocked(vs)
+            val prev = reader(session)
             mutator(session)
-            if (active) {
-                vs.wakeUntilMs = maxOf(vs.wakeUntilMs, now + INTERACTION_WAKE_MS)
+            if (active || prev != active) {
+                val wakeMs = if (active) INTERACTION_WAKE_MS else STATE_CHANGE_WAKE_MS
+                vs.wakeUntilMs = maxOf(vs.wakeUntilMs, now + wakeMs)
             }
             evaluateViewLocked(vs, now, actions)
         }
@@ -922,13 +993,22 @@ internal class HostChronosIdleGuard(
     }
 
     companion object {
-        internal const val PAUSE_SETTLE_MS = 500L
-        internal const val DANMAKU_OFF_SETTLE_MS = 1000L
-        internal const val INTERACTION_WAKE_MS = 1500L
+        internal const val PAUSE_SETTLE_MS = 1500L
+        internal const val DANMAKU_OFF_SETTLE_MS = 1500L
+        internal const val INTERACTION_WAKE_MS = 2000L
+        internal const val GESTURE_HANDLED_WAKE_MS = 6500L
+        internal const val STATE_CHANGE_WAKE_MS = 1500L
         internal const val SURFACE_WAKE_MS = 600L
         internal const val ATTACH_SETTLE_MS = 400L
         internal const val WORK_CHANGE_WAKE_MS = 1500L
-        internal const val PAUSED_FALLBACK_MAX_FPS = 0.25f
+
+        /**
+         * 暂停态低频保底帧率：libchronos `Animator::OnVsync` 会将距上次渲染帧的真实耗时 `dt`
+         * 直接传给 JS `cron.Action`（如弹幕点选 `PREPROCESS_TIMEOUT = 0.8s`、弹窗进出场动画 `0.25s`）。
+         * 维持 `2.0f`（单帧上限 500ms < 800ms）既可削减 96.7% 暂停空转帧，又避免唤醒首帧 `dt`
+         * 越过 `PREPROCESS_TIMEOUT` 导致点选取消或跳过弹窗动画。
+         */
+        internal const val PAUSED_FALLBACK_MAX_FPS = 2.0f
         private const val PLAYING_RATE_EPSILON = 0.001f
 
         // 仅白名单确定走新版 ViewProgressDetail 且无复杂直播/旧版详情覆盖层的点播场景
@@ -948,6 +1028,7 @@ internal class HostChronosIdleGuard(
             "OperationCard",
             "AdDanmaku",
             "CommandDm",
+            "CommandDanmaku",
             "Vote",
             "Grade",
             "Reserve",
@@ -961,6 +1042,21 @@ internal class HostChronosIdleGuard(
             "Clip"
         )
 
+        private val USER_INTERACTION_MESSAGE_TOKENS = arrayOf(
+            "TouchEventReceive",
+            "GestureEventReceived",
+            "InteractiveTouchEvent",
+            "PlayerControlBarChange",
+            "DanmakuFilterChange",
+            "PreferenceChange",
+            "VideoSeeking",
+            "VideoSpeeding",
+            "DanmakuSent",
+            "DanmakuLike",
+            "DanmakuDelete",
+            "DanmakuRecall"
+        )
+
         internal fun isSafeSceneAndBizName(sceneName: String?, bizName: String?): Boolean =
             sceneName in SAFE_DEEP_SLEEP_SCENES && bizName in SAFE_DEEP_SLEEP_BIZES
 
@@ -971,6 +1067,25 @@ internal class HostChronosIdleGuard(
             }
             return false
         }
+
+        internal fun isUserInteractionMessageClassName(className: String?): Boolean {
+            if (className.isNullOrEmpty()) return false
+            for (token in USER_INTERACTION_MESSAGE_TOKENS) {
+                if (className.contains(token, ignoreCase = true)) return true
+            }
+            return false
+        }
+
+        /**
+         * 对齐宿主 JS `DanmakuSwitch.applySwitchState(enabled, switch_state)`：
+         * 三态开关 `switch_state`（1=开、2=精简、3=关）优先级高于旧二态 `enabled`。
+         */
+        internal fun resolveDanmakuVisibleFromSwitch(enabled: Boolean?, switchState: Int?): Boolean? =
+            if (switchState != null && switchState in 1..3) {
+                switchState != 3
+            } else {
+                enabled
+            }
 
         internal fun isActiveSubtitleLanguage(language: String?): Boolean {
             if (language.isNullOrBlank()) return false

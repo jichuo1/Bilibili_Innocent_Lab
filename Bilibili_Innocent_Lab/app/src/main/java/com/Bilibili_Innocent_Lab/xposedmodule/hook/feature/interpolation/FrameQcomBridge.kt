@@ -9,7 +9,12 @@ import android.media.MediaFormat
 import android.opengl.GLES30
 import android.os.Handler
 import android.os.HandlerThread
+import android.view.Display
 import android.view.Surface
+import android.view.SurfaceView
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualHdrConfig
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualHdrSurfaceController
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualHdrTransfer
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrConfig
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrGlPipeline
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrPolicy
@@ -46,7 +51,10 @@ internal class FrameQcomBridge private constructor(
     private var playback: Playback?,
     private val srConfig: VisualSrConfig = VisualSrConfig.DISABLED,
     private val backingSurfaceTexture: SurfaceTexture? = null,
-    private val displayBounds: Pair<Int, Int>? = null
+    private val displayBounds: Pair<Int, Int>? = null,
+    private val hdrConfig: VisualHdrConfig = VisualHdrConfig.DISABLED,
+    private val targetSurfaceView: WeakReference<SurfaceView>? = null,
+    private val activeDisplayIdProvider: () -> Int = { Display.DEFAULT_DISPLAY }
 ) : FramePlaybackBridge {
     private class Playback(val display: Surface, val host: FrameCaptureBridge.Host, val isCurrent: () -> Boolean,
                            val attach: (Surface) -> Boolean, val onBackendFailed: (String, Boolean) -> Unit) {
@@ -72,8 +80,19 @@ internal class FrameQcomBridge private constructor(
     private val delayNs = periodNs + periodNs / 2
     private var power: FramePowerAdvisor? = null
     private var warp: PluginFrameWindowBackend? = null
+    private val hdrController = VisualHdrSurfaceController(
+        hdrConfig = hdrConfig,
+        isDirectSurfaceView = backingSurfaceTexture == null,
+        displayBoundsProvider = { displayBounds },
+        activeDisplayIdProvider = activeDisplayIdProvider,
+        targetSurfaceView = targetSurfaceView,
+        contextProvider = { playback?.host?.context() },
+        log = { ev, dt -> playback?.host?.log(ev, dt) }
+    )
+    private var effectiveHdr: VisualHdrConfig = VisualHdrConfig.DISABLED
+    private val visualEnabled: Boolean get() = srConfig.enabled || effectiveHdr.enabled
     private var srPipeline: VisualSrGlPipeline? = null
-    private var srState: SrChainState = if (srConfig.enabled) SrChainState.STANDBY else SrChainState.DISABLED
+    private var srState: SrChainState = if (srConfig.enabled || hdrConfig.enabled) SrChainState.STANDBY else SrChainState.DISABLED
     private var resizedSurfaceTexture = false
     private var hostReapplyAttempts = 0
     private var preflightRetirement: AutoCloseable? = null
@@ -118,7 +137,9 @@ internal class FrameQcomBridge private constructor(
         var prepared = false
         handler.post {
             try {
-                egl.prepare(sourceWidth, sourceHeight)
+                val prefer10Bit = hdrController.probeForEgl()
+                egl.prepare(sourceWidth, sourceHeight, prefer10Bit = prefer10Bit)
+                effectiveHdr = hdrController.resolveEffectiveConfig(egl)
                 // Querying ANativeWindow does not connect a producer. Keep the codec presenting
                 // originals while any expensive RIFE configuration is measured at the actual extent.
                 val probedExtent = FrameWindowGeometry.size(display)?.also { (width, height) ->
@@ -135,14 +156,16 @@ internal class FrameQcomBridge private constructor(
                 )
                 preparedWidth = resolvedW
                 preparedHeight = resolvedH
-                if (srConfig.enabled) {
+                if (visualEnabled) {
                     srState = SrChainState.STANDBY
-                    if (canChainSr(preparedWidth, preparedHeight) && !ensureSrPipelineActive()) {
+                    if (canChainVisual(preparedWidth, preparedHeight) && !ensureSrPipelineActive()) {
                         // srState already transitioned to FAULTED inside ensureSrPipelineActive().
                     }
+                } else {
+                    srState = SrChainState.DISABLED
                 }
-                val warpWidth = if (srConfig.enabled && srState != SrChainState.FAULTED) sourceWidth else preparedWidth
-                val warpHeight = if (srConfig.enabled && srState != SrChainState.FAULTED) sourceHeight else preparedHeight
+                val warpWidth = if (visualEnabled && srState != SrChainState.FAULTED) sourceWidth else preparedWidth
+                val warpHeight = if (visualEnabled && srState != SrChainState.FAULTED) sourceHeight else preparedHeight
                 warp = openBackend(warpWidth, warpHeight)
                 egl.texture!!.setOnFrameAvailableListener({
                     if (egl.connected) guarded { capture() } else inputArrived = true
@@ -197,9 +220,33 @@ internal class FrameQcomBridge private constructor(
                 if (awaitingRetirement) { fail("preflight_retirement"); return@guarded }
                 if (egl.connected) return@guarded
                 if (srConfig.enabled && srState != SrChainState.FAULTED) applySurfaceTextureBufferSize()
-                egl.connect(display, targetFps)
-                if (srConfig.enabled && srState != SrChainState.FAULTED) {
+                hdrController.refreshTelemetry()
+                val initialCs = if (visualEnabled && srState != SrChainState.FAULTED && canChainVisual(preparedWidth, preparedHeight)) {
+                    hdrController.initialColorSpace(preparedWidth, preparedHeight)
+                } else {
+                    FrameQcomEgl.SurfaceColorSpace.DEFAULT_SDR
+                }
+                egl.connect(
+                    display,
+                    targetFps,
+                    colorSpace = initialCs,
+                    allowHlgFallback = hdrController.allowHlgFallback
+                )
+                if (visualEnabled && srState != SrChainState.FAULTED) {
                     reconcileSrState(egl.width, egl.height)
+                    if (srState == SrChainState.ACTIVE && canChainVisual(egl.width, egl.height)) {
+                        hdrController.reconcile(egl, display, egl.width, egl.height, logName) {
+                            srPipeline?.resetHistory()
+                        }
+                    } else {
+                        hdrController.forceSdr(egl, display, logName) {
+                            srPipeline?.resetHistory()
+                        }
+                    }
+                    if (!egl.connected) {
+                        fail("hdr_surface_lost")
+                        return@guarded
+                    }
                 } else if (egl.width != preparedWidth || egl.height != preparedHeight) {
                     if (mode == FrameStatus.Backend.RIFE) {
                         fail("window_size"); return@guarded
@@ -207,6 +254,11 @@ internal class FrameQcomBridge private constructor(
                         // The public window backend draws at its configured extent. Sample OES directly
                         // into that extent so a smaller playback surface gets the complete image.
                         check(validExtent(egl.width, egl.height))
+                        hdrController.forceSdr(egl, display, logName)
+                        if (!egl.connected) {
+                            fail("hdr_surface_lost")
+                            return@guarded
+                        }
                         warp?.close()
                         warp = null
                         warp = openBackend(egl.width, egl.height)
@@ -215,7 +267,7 @@ internal class FrameQcomBridge private constructor(
                 power?.close()
                 power = FramePowerAdvisor(host.context(), periodNs / 2)
                 rifeFactory = null
-                host.log("$logName.selected", "source=${sourceWidth}x$sourceHeight output=${egl.width}x${egl.height} sourceFps=$sourceFps target=$targetFps input=${if (ahb) "AHB" else "PBO"}")
+                host.log("$logName.selected", "source=${sourceWidth}x$sourceHeight output=${egl.width}x${egl.height} sourceFps=$sourceFps target=$targetFps input=${if (ahb) "AHB" else "PBO"} cs=${egl.activeColorSpace.wireLabel}")
                 // A decoder can deliver its only frame while we are switching the window producer.
                 if (inputArrived) { inputArrived = false; capture() }
             }
@@ -242,6 +294,81 @@ internal class FrameQcomBridge private constructor(
 
     override fun onFlush() {
         handler.post { if (parked) resumeRetirement() else guarded { cadence.reset(); resetTimeline() } }
+    }
+
+    override fun onWindowGeometryChanged(surface: Surface?) {
+        if (closed.get()) return
+        hdrController.scheduleGeometryChange(
+            handler = handler,
+            surface = surface,
+            expectedDisplay = { playback?.display },
+            isActive = { !parked && !stopping && !released && egl.connected }
+        ) {
+            guarded {
+                if (!visualEnabled || !egl.connected) return@guarded
+                val pipeline = srPipeline ?: return@guarded
+                val extentChanged = egl.refreshExtent()
+                val outW = egl.width
+                val outH = egl.height
+                if (outW <= 0 || outH <= 0) return@guarded
+                hdrController.refreshTelemetry()
+                val prevState = srState
+                val prevCs = egl.activeColorSpace
+                val targetActive = canChainVisual(outW, outH) && prevState != SrChainState.DISABLED && prevState != SrChainState.FAULTED
+                if (targetActive) {
+                    reconcileSrState(outW, outH)
+                    val hdrState = hdrController.reconcile(egl, display, outW, outH, logName) {
+                        pipeline.resetHistory()
+                    }
+                    if (!egl.connected) {
+                        fail("hdr_surface_lost")
+                        return@guarded
+                    }
+                    if (extentChanged || egl.activeColorSpace != prevCs) {
+                        pipeline.resetHistory()
+                        if (pipeline.renderLastLrToScreen(
+                                outWidth = outW,
+                                outHeight = outH,
+                                hdrOutputActive = hdrState.active,
+                                hdrBoost = hdrState.boost,
+                                hdrTransfer = hdrState.transfer,
+                                hlgDiffuseWhite = hdrState.hlgDiffuseWhite,
+                                freezeTemporal = true
+                            )
+                        ) {
+                            egl.swapImmediate()
+                        }
+                    }
+                } else {
+                    // When dropping ACTIVE -> STANDBY, redraw one SDR frame while scratch/last-LR targets
+                    // are still alive before reconcileSrState() releases scratch pools.
+                    var switchedToSdr = false
+                    hdrController.forceSdr(egl, display, logName) {
+                        switchedToSdr = true
+                        pipeline.resetHistory()
+                    }
+                    if (!egl.connected) {
+                        fail("hdr_surface_lost")
+                        return@guarded
+                    }
+                    if ((prevState == SrChainState.ACTIVE || switchedToSdr || egl.activeColorSpace != prevCs) &&
+                        pipeline.isReady &&
+                        pipeline.renderLastLrToScreen(
+                            outWidth = outW,
+                            outHeight = outH,
+                            hdrOutputActive = false,
+                            hdrBoost = 0f,
+                            hdrTransfer = hdrController.activeTransfer(egl),
+                            hlgDiffuseWhite = hdrController.hlgDiffuseWhite,
+                            freezeTemporal = true
+                        )
+                    ) {
+                        egl.swapImmediate()
+                    }
+                    reconcileSrState(outW, outH)
+                }
+            }
+        }
     }
 
     override fun decoderInputFor(display: Surface): Surface? {
@@ -289,9 +416,10 @@ internal class FrameQcomBridge private constructor(
         // Check EGL window extent on every frame so SR standby/active transitions stay in sync
         // with resize/PiP without a 1-second stale-extent window or out-of-bounds backbuffer copies.
         if (!egl.extentUnchanged()) {
-            if (srConfig.enabled && srState != SrChainState.DISABLED) {
+            if (visualEnabled && srState != SrChainState.DISABLED) {
                 egl.syncExtent()
-                if (backingSurfaceTexture != null &&
+                if (srConfig.enabled &&
+                    backingSurfaceTexture != null &&
                     srState != SrChainState.FAULTED &&
                     hostReapplyAttempts < VisualSurfaceTextureSizer.MAX_HOST_REAPPLY_ATTEMPTS &&
                     VisualSurfaceTextureSizer.shouldReapplyAfterHostResize(
@@ -307,6 +435,7 @@ internal class FrameQcomBridge private constructor(
                     applySurfaceTextureBufferSize()
                     egl.syncExtent()
                 }
+                hdrController.refreshTelemetry()
                 reconcileSrState(egl.width, egl.height)
             } else {
                 fail("window_size"); return
@@ -314,6 +443,7 @@ internal class FrameQcomBridge private constructor(
         }
         if (now >= nextPolicyCheck) {
             nextPolicyCheck = now + 1_000_000_000L
+            hdrController.refreshTelemetry()
             when (val check = checkRuntimeEligibility()) {
                 RuntimeEligibility.Eligible -> Unit
                 is RuntimeEligibility.MediaRejected -> { fail("media:${check.reason}", FrameStatus.forMediaReason(check.reason)); return }
@@ -515,15 +645,29 @@ internal class FrameQcomBridge private constructor(
     private fun canChainSr(outWidth: Int, outHeight: Int): Boolean =
         canChainSrForExtent(mode, sourceWidth, sourceHeight, outWidth, outHeight, srConfig)
 
+    private fun canChainHdr(outWidth: Int, outHeight: Int): Boolean {
+        if (!effectiveHdr.enabled || backingSurfaceTexture != null) return false
+        if (mode == FrameStatus.Backend.QCOM && (outWidth < sourceWidth || outHeight < sourceHeight)) return false
+        return true
+    }
+
+    private fun canChainVisual(outWidth: Int, outHeight: Int): Boolean =
+        (srConfig.enabled && canChainSr(outWidth, outHeight)) || canChainHdr(outWidth, outHeight)
+
     private fun ensureSrPipelineActive(): Boolean {
-        if (srState == SrChainState.FAULTED || !srConfig.enabled) return false
+        if (srState == SrChainState.FAULTED || !visualEnabled) return false
         val existing = srPipeline
         if (existing != null && existing.isReady) {
             srState = SrChainState.ACTIVE
             return true
         }
-        val pipeline = VisualSrGlPipeline(srConfig) { ev, dt -> host.log(ev, dt) }
-        return if (pipeline.prepare()) {
+        val preferredTransfer = if (hdrController.preferredHdrColorSpace == FrameQcomEgl.SurfaceColorSpace.BT2020_HLG) {
+            VisualHdrTransfer.HLG10
+        } else {
+            VisualHdrTransfer.PQ10
+        }
+        val pipeline = VisualSrGlPipeline(srConfig, effectiveHdr) { ev, dt -> host.log(ev, dt) }
+        return if (pipeline.prepare(preferredTransfer)) {
             srPipeline = pipeline
             srState = SrChainState.ACTIVE
             true
@@ -544,7 +688,7 @@ internal class FrameQcomBridge private constructor(
 
     private fun reconcileSrState(outWidth: Int, outHeight: Int) {
         val previous = srState
-        val eligible = canChainSr(outWidth, outHeight)
+        val eligible = canChainVisual(outWidth, outHeight)
         val next = transitionSrChainState(previous, eligible)
         when (next) {
             SrChainState.ACTIVE -> {
@@ -557,6 +701,7 @@ internal class FrameQcomBridge private constructor(
             }
             SrChainState.STANDBY -> {
                 if (previous == SrChainState.ACTIVE) {
+                    hdrController.forceSdr(egl, display, logName)
                     srPipeline?.releaseScratchTargets()
                     host.log("sr.chain.standby", "${sourceWidth}x${sourceHeight}->${outWidth}x${outHeight}")
                 }
@@ -590,7 +735,14 @@ internal class FrameQcomBridge private constructor(
 
     private fun draw(frame: Any, dueNs: Long, ptsNs: Long, midpoint: Boolean): Boolean {
         val pipeline = srPipeline
-        if (srState == SrChainState.ACTIVE && pipeline != null && pipeline.isReady && canChainSr(egl.width, egl.height)) {
+        if (srState == SrChainState.ACTIVE && pipeline != null && pipeline.isReady && canChainVisual(egl.width, egl.height)) {
+            val hdrState = hdrController.reconcile(egl, display, egl.width, egl.height, logName) {
+                pipeline.resetHistory()
+            }
+            if (!egl.connected) {
+                fail("hdr_surface_lost")
+                return false
+            }
             if (mode == FrameStatus.Backend.RIFE) {
                 // RIFE AHB mgm_android_draw renders directly into the currently bound FBO (zero copy).
                 if (pipeline.bindExternalInputFbo(sourceWidth, sourceHeight)) {
@@ -601,32 +753,65 @@ internal class FrameQcomBridge private constructor(
                     }
                     if (!drawn) return false
                     val rendered = runCatching {
-                        pipeline.renderCurrentLrToScreen(sourceWidth, sourceHeight, ptsNs, egl.width, egl.height)
+                        pipeline.renderCurrentLrToScreen(
+                            srcWidth = sourceWidth,
+                            srcHeight = sourceHeight,
+                            ptsNs = ptsNs,
+                            outWidth = egl.width,
+                            outHeight = egl.height,
+                            hdrOutputActive = hdrState.active,
+                            hdrBoost = hdrState.boost,
+                            hdrTransfer = hdrState.transfer,
+                            hlgDiffuseWhite = hdrState.hlgDiffuseWhite
+                        )
                     }.getOrDefault(false)
                     if (!rendered) {
                         faultSrChain("rife_render")
+                        hdrController.forceSdr(egl, display, logName)
+                        if (!egl.connected) { fail("hdr_surface_lost"); return false }
                         if (!drawVfiFallbackToScreen(frame, midpoint)) return false
                     }
                 } else {
                     faultSrChain("rife_fbo")
+                    hdrController.forceSdr(egl, display, logName)
+                    if (!egl.connected) { fail("hdr_surface_lost"); return false }
                     if (!drawVfiFallbackToScreen(frame, midpoint)) return false
                 }
             } else {
                 // QCOM GlesMotionWarp binds FBO 0 internally; capture bottom-left LR region on-GPU,
-                // then overwrite the full display surface with SR + T1-Fast output before swap.
+                // then overwrite the full display surface with SR/HDR output before swap.
                 if (!drawWarp(frame, sourceWidth, sourceHeight, midpoint)) return false
                 val captured = runCatching {
                     pipeline.captureDefaultFramebufferToLr(sourceWidth, sourceHeight)
                 }.getOrDefault(false)
                 val rendered = captured && runCatching {
-                    pipeline.renderCurrentLrToScreen(sourceWidth, sourceHeight, ptsNs, egl.width, egl.height)
+                    pipeline.renderCurrentLrToScreen(
+                        srcWidth = sourceWidth,
+                        srcHeight = sourceHeight,
+                        ptsNs = ptsNs,
+                        outWidth = egl.width,
+                        outHeight = egl.height,
+                        hdrOutputActive = hdrState.active,
+                        hdrBoost = hdrState.boost,
+                        hdrTransfer = hdrState.transfer,
+                        hlgDiffuseWhite = hdrState.hlgDiffuseWhite
+                    )
                 }.getOrDefault(false)
                 if (!rendered) {
                     faultSrChain(if (!captured) "qcom_capture" else "qcom_render")
+                    hdrController.forceSdr(egl, display, logName)
+                    if (!egl.connected) { fail("hdr_surface_lost"); return false }
                     if (!drawVfiFallbackToScreen(frame, midpoint)) return false
                 }
             }
         } else {
+            // Non-chained frame (e.g. QCOM shrunk back to portrait half-screen or HDR bypassed):
+            // unconditionally reset window surface to SDR and headroom to 1.0f.
+            hdrController.forceSdr(egl, display, logName)
+            if (!egl.connected) {
+                fail("hdr_surface_lost")
+                return false
+            }
             if (!drawWarp(frame, egl.width, egl.height, midpoint)) return false
         }
         egl.swap(dueNs)
@@ -735,6 +920,7 @@ internal class FrameQcomBridge private constructor(
             // The platform call from a repeated host setOutputSurface may still be executing.
             // No generation or codec operation runs under the borrow lock.
             check(output.revoke()) { "host_output_in_flight" }
+            hdrController.resetHeadroom()
             egl.disconnect()
             restoreSurfaceTextureBufferSize()
             playback?.let { route ->
@@ -772,7 +958,7 @@ internal class FrameQcomBridge private constructor(
             previous = null
             srPipeline?.release()
             srPipeline = null
-            srState = if (srConfig.enabled) SrChainState.FAULTED else SrChainState.DISABLED
+            srState = if (visualEnabled) SrChainState.FAULTED else SrChainState.DISABLED
             warp?.close()
             warp = null
             egl.close()
@@ -1005,6 +1191,9 @@ internal class FrameQcomBridge private constructor(
                    srConfig: VisualSrConfig = VisualSrConfig.DISABLED,
                    backingSurfaceTexture: SurfaceTexture? = null,
                    displayBounds: Pair<Int, Int>? = null,
+                   hdrConfig: VisualHdrConfig = VisualHdrConfig.DISABLED,
+                   targetSurfaceView: SurfaceView? = null,
+                   activeDisplayIdProvider: () -> Int = { Display.DEFAULT_DISPLAY },
                    onBackendFailed: (String, Boolean) -> Unit): FrameQcomBridge? {
             val isProtected = protectedContent || FrameHostMediaSignals.hasProtectedSignal(source)
             val isSecure = secureDecoder || runCatching { codec.name.endsWith(".secure") }.getOrDefault(false) ||
@@ -1016,7 +1205,8 @@ internal class FrameQcomBridge private constructor(
                 !ownersReady()) return null
             val bridge = FrameQcomBridge(codec, width, height, sourceFps, targetFps, source, FrameStatus.Backend.QCOM,
                 bypassFrameBudget, initialColorStandard, isProtected, isSecure, isTunneled, null,
-                Playback(display, host, isCurrent, attach, onBackendFailed), srConfig, backingSurfaceTexture, displayBounds)
+                Playback(display, host, isCurrent, attach, onBackendFailed), srConfig, backingSurfaceTexture, displayBounds,
+                hdrConfig, targetSurfaceView?.let(::WeakReference), activeDisplayIdProvider)
             return if (bridge.start()) bridge else null
         }
 
@@ -1032,6 +1222,9 @@ internal class FrameQcomBridge private constructor(
                        srConfig: VisualSrConfig = VisualSrConfig.DISABLED,
                        backingSurfaceTexture: SurfaceTexture? = null,
                        displayBounds: Pair<Int, Int>? = null,
+                       hdrConfig: VisualHdrConfig = VisualHdrConfig.DISABLED,
+                       targetSurfaceView: SurfaceView? = null,
+                       activeDisplayIdProvider: () -> Int = { Display.DEFAULT_DISPLAY },
                        onBackendFailed: (String, Boolean) -> Unit): FrameQcomBridge? {
             val isProtected = protectedContent || FrameHostMediaSignals.hasProtectedSignal(source)
             val isSecure = secureDecoder || runCatching { codec.name.endsWith(".secure") }.getOrDefault(false) ||
@@ -1042,7 +1235,8 @@ internal class FrameQcomBridge private constructor(
                 abs(sourceFps * 2 - targetFps) > 2.1 || !ownersReady()) return null
             val bridge = FrameQcomBridge(codec, width, height, sourceFps, targetFps, source, FrameStatus.Backend.RIFE,
                 bypassFrameBudget, initialColorStandard, isProtected, isSecure, isTunneled, openBackend,
-                Playback(display, host, isCurrent, attach, onBackendFailed), srConfig, backingSurfaceTexture, displayBounds)
+                Playback(display, host, isCurrent, attach, onBackendFailed), srConfig, backingSurfaceTexture, displayBounds,
+                hdrConfig, targetSurfaceView?.let(::WeakReference), activeDisplayIdProvider)
             return if (bridge.start()) bridge else null
         }
     }

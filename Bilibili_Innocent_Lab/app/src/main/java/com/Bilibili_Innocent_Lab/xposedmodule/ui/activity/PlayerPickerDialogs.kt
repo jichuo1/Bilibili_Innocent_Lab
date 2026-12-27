@@ -23,6 +23,8 @@ import com.Bilibili_Innocent_Lab.xposedmodule.R
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameGpuCapabilities
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameInterpolationMode
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameRateTarget
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualHdrScope
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualHdrStrength
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrMode
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrQualityTier
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.GpuArchitecture
@@ -286,6 +288,32 @@ internal fun MainActivity.showFrameInterpolationMaxFpsDialog(current: Int, ancho
     }
 }
 
+private fun MainActivity.showPlayerStringChoiceDialog(
+    title: String,
+    currentWireValue: String,
+    options: List<PlayerChoiceOption>,
+    preferenceKey: String,
+    failureLogMessage: String,
+    anchor: View?,
+    onSaved: (String) -> Unit
+) {
+    val allowedValues = options.mapTo(HashSet(options.size)) { it.value }
+    showPlayerChoiceDialogWithSubtitles(
+        title = title,
+        current = currentWireValue,
+        options = options,
+        anchor = anchor
+    ) { wireValue ->
+        if (wireValue !in allowedValues) return@showPlayerChoiceDialogWithSubtitles false
+        if (!savePlayerStringPreference(preferenceKey, wireValue, failureLogMessage)) {
+            toast(getString(R.string.player_codec_setting_save_failed))
+            return@showPlayerChoiceDialogWithSubtitles false
+        }
+        onSaved(wireValue)
+        true
+    }
+}
+
 internal fun MainActivity.showSuperResolutionQualityDialog(
     current: VisualSrQualityTier,
     anchor: View?,
@@ -305,26 +333,14 @@ internal fun MainActivity.showSuperResolutionQualityDialog(
             )
         }
     }
-    showPlayerChoiceDialogWithSubtitles(
+    showPlayerStringChoiceDialog(
         title = getString(R.string.player_super_resolution_quality),
-        current = current.wireValue,
+        currentWireValue = current.wireValue,
         options = options,
+        preferenceKey = FeaturePreferences.PLAYER_SUPER_RESOLUTION_QUALITY,
+        failureLogMessage = "write super resolution quality failed",
         anchor = anchor
-    ) { wireValue ->
-        val selected = VisualSrQualityTier.entries.firstOrNull { it.wireValue == wireValue }
-            ?: return@showPlayerChoiceDialogWithSubtitles false
-        if (!savePlayerStringPreference(
-                FeaturePreferences.PLAYER_SUPER_RESOLUTION_QUALITY,
-                selected.wireValue,
-                "write super resolution quality failed"
-            )
-        ) {
-            toast(getString(R.string.player_codec_setting_save_failed))
-            return@showPlayerChoiceDialogWithSubtitles false
-        }
-        onSaved(selected)
-        true
-    }
+    ) { wireValue -> onSaved(VisualSrQualityTier.fromWire(wireValue)) }
 }
 
 internal fun MainActivity.showSuperResolutionModeDialog(
@@ -351,26 +367,77 @@ internal fun MainActivity.showSuperResolutionModeDialog(
             )
         }
     }
-    showPlayerChoiceDialogWithSubtitles(
+    showPlayerStringChoiceDialog(
         title = getString(R.string.player_super_resolution_mode),
-        current = current.wireValue,
+        currentWireValue = current.wireValue,
         options = options,
+        preferenceKey = FeaturePreferences.PLAYER_SUPER_RESOLUTION_MODE,
+        failureLogMessage = "write super resolution mode failed",
         anchor = anchor
-    ) { wireValue ->
-        val selected = VisualSrMode.entries.firstOrNull { it.wireValue == wireValue }
-            ?: return@showPlayerChoiceDialogWithSubtitles false
-        if (!savePlayerStringPreference(
-                FeaturePreferences.PLAYER_SUPER_RESOLUTION_MODE,
-                selected.wireValue,
-                "write super resolution mode failed"
+    ) { wireValue -> onSaved(VisualSrMode.fromWire(wireValue)) }
+}
+
+internal fun MainActivity.showAutoHdrScopeDialog(
+    current: VisualHdrScope,
+    anchor: View?,
+    onSaved: (VisualHdrScope) -> Unit
+) {
+    val options = VisualHdrScope.entries.map { scope ->
+        when (scope) {
+            VisualHdrScope.FULLSCREEN_ONLY -> PlayerChoiceOption(
+                value = scope.wireValue,
+                title = getString(R.string.player_auto_hdr_scope_fullscreen_option),
+                subtitle = getString(R.string.player_auto_hdr_scope_fullscreen_tip)
             )
-        ) {
-            toast(getString(R.string.player_codec_setting_save_failed))
-            return@showPlayerChoiceDialogWithSubtitles false
+            VisualHdrScope.ALL -> PlayerChoiceOption(
+                value = scope.wireValue,
+                title = getString(R.string.player_auto_hdr_scope_all),
+                subtitle = getString(R.string.player_auto_hdr_scope_all_tip)
+            )
         }
-        onSaved(selected)
-        true
     }
+    showPlayerStringChoiceDialog(
+        title = getString(R.string.player_auto_hdr_scope),
+        currentWireValue = current.wireValue,
+        options = options,
+        preferenceKey = FeaturePreferences.PLAYER_AUTO_HDR_SCOPE,
+        failureLogMessage = "write auto hdr scope failed",
+        anchor = anchor
+    ) { wireValue -> onSaved(VisualHdrScope.fromWire(wireValue)) }
+}
+
+internal fun MainActivity.showAutoHdrStrengthDialog(
+    current: VisualHdrStrength,
+    anchor: View?,
+    onSaved: (VisualHdrStrength) -> Unit
+) {
+    val options = VisualHdrStrength.entries.map { strength ->
+        when (strength) {
+            VisualHdrStrength.GENTLE -> PlayerChoiceOption(
+                value = strength.wireValue,
+                title = getString(R.string.player_auto_hdr_strength_gentle),
+                subtitle = getString(R.string.player_auto_hdr_strength_gentle_tip)
+            )
+            VisualHdrStrength.STANDARD -> PlayerChoiceOption(
+                value = strength.wireValue,
+                title = getString(R.string.player_auto_hdr_strength_standard_option),
+                subtitle = getString(R.string.player_auto_hdr_strength_standard_tip)
+            )
+            VisualHdrStrength.VIVID -> PlayerChoiceOption(
+                value = strength.wireValue,
+                title = getString(R.string.player_auto_hdr_strength_vivid),
+                subtitle = getString(R.string.player_auto_hdr_strength_vivid_tip)
+            )
+        }
+    }
+    showPlayerStringChoiceDialog(
+        title = getString(R.string.player_auto_hdr_strength),
+        currentWireValue = current.wireValue,
+        options = options,
+        preferenceKey = FeaturePreferences.PLAYER_AUTO_HDR_STRENGTH,
+        failureLogMessage = "write auto hdr strength failed",
+        anchor = anchor
+    ) { wireValue -> onSaved(VisualHdrStrength.fromWire(wireValue)) }
 }
 
 /** 只在明确确认之后回调；返回、取消或点外部均不改变设置。 */

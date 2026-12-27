@@ -165,6 +165,7 @@ internal object SettingsUiCatalog {
         add(FeaturePreferences.HOST_PERF_LAZY_PROCESS, R.string.host_perf_lazy_process, 2, "ENHANCEMENT_ADVANCED", true)
         add(FeaturePreferences.HOST_PERF_RUNTIME_TRIM, R.string.host_perf_runtime_trim, 2, "ENHANCEMENT_ADVANCED", true)
         add(FeaturePreferences.PLAYER_SUPER_RESOLUTION, R.string.player_super_resolution, 2, "ENHANCEMENT_ADVANCED", true)
+        add(FeaturePreferences.PLAYER_AUTO_HDR, R.string.player_auto_hdr, 2, "ENHANCEMENT_ADVANCED", true)
         if (FrameInterpolationEntryGate.entryOpen()) add(FeaturePreferences.PLAYER_FRAME_INTERPOLATION, R.string.player_frame_interpolation, 2, "ENHANCEMENT_ADVANCED", true)
         if (FrameInterpolationEntryGate.entryOpen()) add(FeaturePreferences.PLAYER_FRAME_INTERPOLATION_DISABLE_THERMAL_CONTROL, R.string.player_frame_disable_thermal_control, 2, "ENHANCEMENT_ADVANCED", true)
         if (FrameInterpolationEntryGate.entryOpen()) add(FeaturePreferences.PLAYER_FRAME_INTERPOLATION_STATUS_TOAST, R.string.player_frame_status_toast, 2, "ENHANCEMENT_ADVANCED", true)

@@ -26,6 +26,7 @@ import java.nio.ByteOrder
  */
 internal class VisualSrGlPipeline(
     private val config: VisualSrConfig,
+    private val hdrConfig: VisualHdrConfig = VisualHdrConfig.DISABLED,
     private val requireOesInput: Boolean = false,
     private val log: (String, String) -> Unit = { _, _ -> }
 ) {
@@ -131,6 +132,8 @@ internal class VisualSrGlPipeline(
     // Render targets
     private var lrTargets = arrayOfNulls<RenderTarget>(2)
     private var lrIndex = 0
+    private var lastValidLrIndex = -1
+    private var lastValidPtsNs = Long.MIN_VALUE
     // MRT ping-pong pool for CuNNy-fast-DS (3 attachments each)
     private var mrtGroups = arrayOfNulls<MrtGroup>(2)
     // Split 2-MRT pools for ArtCNN-C4F16-DS: [0..1]=save(lo,hi), [2..3]=ping(lo,hi), [4..5]=pong(lo,hi)
@@ -145,8 +148,11 @@ internal class VisualSrGlPipeline(
     private var histTargets = arrayOfNulls<RenderTarget>(2)
     private var histIndex = 0
 
-    // Async Auto scene classifier (only allocated when config.mode == VisualSrMode.AUTO)
+    // Async Auto scene classifier (only allocated when SR is enabled and config.mode == VisualSrMode.AUTO)
     private var autoController: VisualSrAutoClassifierController? = null
+    // Optional Auto HDR 10-bit PQ/HLG presentation pass (only allocated when hdrConfig.enabled)
+    private var hdrPass: VisualHdrGlPass? = null
+    private var lastHdrTransfer: VisualHdrTransfer? = null
 
     // Temporal history validity tracking
     private var hasHistory = false
@@ -159,6 +165,7 @@ internal class VisualSrGlPipeline(
     private var currentResolvedScene: VisualSrScene = VisualSrPolicy.defaultSceneFor(config.mode)
 
     val isReady: Boolean get() = initialized && healthy
+    val isHdrReady: Boolean get() = hdrPass?.isReady == true
     val canAcceptOesInput: Boolean get() = isReady && progOesTo2d != 0
     val activeScene: VisualSrScene get() = currentResolvedScene
     val lastExecutedPlan: VisualSrExecutionPlan? get() = prevExecutedPlan
@@ -167,18 +174,24 @@ internal class VisualSrGlPipeline(
     val autoLastAnimeProb: Float get() = autoController?.lastAnimeProb ?: 0f
 
     fun activeModeLabel(): String {
-        val scene = currentResolvedScene.wireValue
-        val tier = config.qualityTier.wireValue
-        return if (config.mode == VisualSrMode.AUTO) {
-            "auto:$scene($tier)"
+        val srPart = if (!config.enabled) {
+            "sr:off"
         } else {
-            "$scene($tier)"
+            val scene = currentResolvedScene.wireValue
+            val tier = config.qualityTier.wireValue
+            if (config.mode == VisualSrMode.AUTO) "auto:$scene($tier)" else "$scene($tier)"
         }
+        val hdrLabel = lastHdrTransfer?.wireLabel
+        return if (hdrLabel != null) "$srPart+$hdrLabel" else srPart
     }
 
-    fun prepare(): Boolean {
+    fun prepare(preferredHdrTransfer: VisualHdrTransfer = VisualHdrTransfer.PQ10): Boolean {
         if (initialized) return healthy
         initialized = true
+        if (!config.enabled && !hdrConfig.enabled) {
+            log("sr.init.failed", "no_stage_enabled")
+            return false
+        }
         val extensions = parseExtensions(runCatching { GLES30.glGetString(GLES30.GL_EXTENSIONS) }.getOrNull())
         supportsOesEssl3 = "GL_OES_EGL_image_external_essl3" in extensions
         supportsOesLegacy = "GL_OES_EGL_image_external" in extensions
@@ -214,42 +227,57 @@ internal class VisualSrGlPipeline(
             return false
         }
 
-        if (!compileMwsr()) {
-            log("sr.init.failed", "mwsr")
-            release()
-            return false
-        }
+        if (config.enabled) {
+            if (!compileMwsr()) {
+                log("sr.init.failed", "mwsr")
+                release()
+                return false
+            }
 
-        if (config.antiFlicker.enabled) {
-            progT1Fast = FrameGl.program(VisualSrShaders.FULLSCREEN_VERT, VisualSrShaders.T1_FAST_ANTI_FLICKER_FRAG) ?: 0
-            if (progT1Fast != 0) {
-                uT1Curr = GLES30.glGetUniformLocation(progT1Fast, "u_curr")
-                uT1CurrPt = GLES30.glGetUniformLocation(progT1Fast, "u_curr_pt")
-                uT1Prev = GLES30.glGetUniformLocation(progT1Fast, "u_prev")
-                uT1LrCurr = GLES30.glGetUniformLocation(progT1Fast, "u_lr_curr")
-                uT1LrPrev = GLES30.glGetUniformLocation(progT1Fast, "u_lr_prev")
-                uT1AlphaMax = GLES30.glGetUniformLocation(progT1Fast, "u_alpha_max")
-                uT1Gamma = GLES30.glGetUniformLocation(progT1Fast, "u_gamma")
-                uT1SigmaM = GLES30.glGetUniformLocation(progT1Fast, "u_sigma_m")
-            } else {
-                log("sr.t1.disabled", "compile_failed")
+            if (config.antiFlicker.enabled) {
+                progT1Fast = FrameGl.program(VisualSrShaders.FULLSCREEN_VERT, VisualSrShaders.T1_FAST_ANTI_FLICKER_FRAG) ?: 0
+                if (progT1Fast != 0) {
+                    uT1Curr = GLES30.glGetUniformLocation(progT1Fast, "u_curr")
+                    uT1CurrPt = GLES30.glGetUniformLocation(progT1Fast, "u_curr_pt")
+                    uT1Prev = GLES30.glGetUniformLocation(progT1Fast, "u_prev")
+                    uT1LrCurr = GLES30.glGetUniformLocation(progT1Fast, "u_lr_curr")
+                    uT1LrPrev = GLES30.glGetUniformLocation(progT1Fast, "u_lr_prev")
+                    uT1AlphaMax = GLES30.glGetUniformLocation(progT1Fast, "u_alpha_max")
+                    uT1Gamma = GLES30.glGetUniformLocation(progT1Fast, "u_gamma")
+                    uT1SigmaM = GLES30.glGetUniformLocation(progT1Fast, "u_sigma_m")
+                } else {
+                    log("sr.t1.disabled", "compile_failed")
+                }
+            }
+
+            if (config.mode == VisualSrMode.AUTO) {
+                val ctrl = VisualSrAutoClassifierController(progBlit, uBlitSrc, log)
+                if (ctrl.prepareGl()) {
+                    autoController = ctrl
+                } else {
+                    ctrl.release()
+                    log("sr.auto.disabled", "gl_init_failed")
+                }
             }
         }
 
-        if (config.mode == VisualSrMode.AUTO) {
-            val ctrl = VisualSrAutoClassifierController(progBlit, uBlitSrc, log)
-            if (ctrl.prepareGl()) {
-                autoController = ctrl
+        if (hdrConfig.enabled) {
+            val pass = VisualHdrGlPass(log)
+            if (pass.prepare(supportsHalfFloatFbo, preferredHdrTransfer)) {
+                hdrPass = pass
             } else {
-                ctrl.release()
-                log("sr.auto.disabled", "gl_init_failed")
+                pass.release()
+                if (!config.enabled) {
+                    release()
+                    return false
+                }
             }
         }
 
         healthy = true
         log(
             "sr.ready",
-            "mode=${config.mode.wireValue} quality=${config.qualityTier.wireValue} mrt=$maxMrt fp16=$supportsHalfFloatFbo auto=${autoController != null} t1=${progT1Fast != 0} oes=${if (progOesTo2d == 0) "none" else if (oesUsesEssl1) "essl1" else "essl3"}"
+            "sr=${config.enabled} mode=${config.mode.wireValue} quality=${config.qualityTier.wireValue} hdr=${hdrPass != null} mrt=$maxMrt fp16=$supportsHalfFloatFbo auto=${autoController != null} t1=${progT1Fast != 0} oes=${if (progOesTo2d == 0) "none" else if (oesUsesEssl1) "essl1" else "essl3"}"
         )
         return true
     }
@@ -325,22 +353,51 @@ internal class VisualSrGlPipeline(
 
     /**
      * Copies the bottom-left `srcWidth x srcHeight` region of default framebuffer `0` into the
-     * current low-res 2D texture on-GPU (zero CPU copy). Used when chaining after an upstream
-     * renderer that explicitly binds `FBO 0` internally (such as QCOM `GlesMotionWarp.draw`).
+     * current low-res 2D FBO on-GPU (zero CPU copy). Uses GLES 3.0 `glBlitFramebuffer` first so
+     * 10-bit `GL_RGB10_A2` HDR default framebuffers convert cleanly into `GL_RGBA8` LR textures
+     * without violating `glCopyTexSubImage2D` sized-format compatibility rules.
      */
     fun captureDefaultFramebufferToLr(srcWidth: Int, srcHeight: Int): Boolean {
-        if (!isReady) return false
+        if (!isReady || srcWidth <= 0 || srcHeight <= 0) return false
         val target = ensureLrTarget(lrIndex, srcWidth, srcHeight) ?: return false
+        drainGlErrors()
+        GLES30.glDisable(GLES30.GL_SCISSOR_TEST)
+        GLES30.glColorMask(true, true, true, true)
+        GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, 0)
+        GLES30.glBindFramebuffer(GLES30.GL_DRAW_FRAMEBUFFER, target.fbo)
+        GLES30.glBlitFramebuffer(
+            0, 0, srcWidth, srcHeight,
+            0, 0, srcWidth, srcHeight,
+            GLES30.GL_COLOR_BUFFER_BIT,
+            GLES30.GL_NEAREST
+        )
+        val blitErr = GLES30.glGetError()
+        GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, 0)
+        GLES30.glBindFramebuffer(GLES30.GL_DRAW_FRAMEBUFFER, 0)
+        if (blitErr == GLES30.GL_NO_ERROR) return true
+
+        // Fallback for unusual multisampled/legacy FBO 0 configs where CopyTexSubImage2D is valid.
+        drainGlErrors()
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, target.tex)
         GLES30.glCopyTexSubImage2D(GLES30.GL_TEXTURE_2D, 0, 0, 0, 0, 0, srcWidth, srcHeight)
+        val copyErr = GLES30.glGetError()
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+        if (copyErr != GLES30.GL_NO_ERROR) {
+            log(
+                "sr.capture.failed",
+                "w=$srcWidth h=$srcHeight blit=0x${blitErr.toString(16)} copy=0x${copyErr.toString(16)}"
+            )
+            return false
+        }
         return true
     }
 
     /**
      * Captures a decoder `samplerExternalOES` texture (with SurfaceTexture transform matrix)
-     * into the current LR 2D FBO and renders upscaled (+ anti-flickered) output to screen FBO `0`.
+     * into the current LR 2D FBO and renders upscaled (+ anti-flickered + optional Auto HDR)
+     * output to screen FBO `0`.
      */
     fun renderOesToScreen(
         oesTex: Int,
@@ -349,7 +406,11 @@ internal class VisualSrGlPipeline(
         srcHeight: Int,
         ptsNs: Long,
         outWidth: Int,
-        outHeight: Int
+        outHeight: Int,
+        hdrOutputActive: Boolean = false,
+        hdrBoost: Float = 0f,
+        hdrTransfer: VisualHdrTransfer = VisualHdrTransfer.PQ10,
+        hlgDiffuseWhite: Float = VisualHdrGlPass.FALLBACK_HLG_DIFFUSE_WHITE
     ): Boolean {
         if (!isReady || progOesTo2d == 0) return false
         val lrCurr = ensureLrTarget(lrIndex, srcWidth, srcHeight) ?: return false
@@ -366,52 +427,142 @@ internal class VisualSrGlPipeline(
             GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
             GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, 0)
             if (oesUsesEssl1) GLES30.glBindVertexArray(vao)
+            lastValidLrIndex = lrIndex
+            lastValidPtsNs = ptsNs
 
-            return executeFromLrToScreen(lrCurr, srcWidth, srcHeight, ptsNs, outWidth, outHeight)
+            return executeFromLrToScreen(
+                lrCurr = lrCurr,
+                srcWidth = srcWidth,
+                srcHeight = srcHeight,
+                ptsNs = ptsNs,
+                outWidth = outWidth,
+                outHeight = outHeight,
+                hdrOutputActive = hdrOutputActive,
+                hdrBoost = hdrBoost,
+                hdrTransfer = hdrTransfer,
+                hlgDiffuseWhite = hlgDiffuseWhite
+            )
         } finally {
             endGlState()
         }
     }
 
     /**
-     * Runs super-resolution + `T1-Fast` anti-flicker from the LR texture populated via
-     * [bindExternalInputFbo] or [captureDefaultFramebufferToLr] and draws the final frame to FBO `0`.
+     * Runs super-resolution + `T1-Fast` anti-flicker (+ optional Auto HDR) from the LR texture
+     * populated via [bindExternalInputFbo] or [captureDefaultFramebufferToLr] and draws the final
+     * frame to FBO `0`.
      */
     fun renderCurrentLrToScreen(
         srcWidth: Int,
         srcHeight: Int,
         ptsNs: Long,
         outWidth: Int,
-        outHeight: Int
+        outHeight: Int,
+        hdrOutputActive: Boolean = false,
+        hdrBoost: Float = 0f,
+        hdrTransfer: VisualHdrTransfer = VisualHdrTransfer.PQ10,
+        hlgDiffuseWhite: Float = VisualHdrGlPass.FALLBACK_HLG_DIFFUSE_WHITE
     ): Boolean {
         if (!isReady) return false
         val lrCurr = lrTargets[lrIndex] ?: return false
         if (lrCurr.width != srcWidth || lrCurr.height != srcHeight) return false
+        lastValidLrIndex = lrIndex
+        lastValidPtsNs = ptsNs
         beginGlState()
         try {
-            return executeFromLrToScreen(lrCurr, srcWidth, srcHeight, ptsNs, outWidth, outHeight)
+            return executeFromLrToScreen(
+                lrCurr = lrCurr,
+                srcWidth = srcWidth,
+                srcHeight = srcHeight,
+                ptsNs = ptsNs,
+                outWidth = outWidth,
+                outHeight = outHeight,
+                hdrOutputActive = hdrOutputActive,
+                hdrBoost = hdrBoost,
+                hdrTransfer = hdrTransfer,
+                hlgDiffuseWhite = hlgDiffuseWhite
+            )
         } finally {
             endGlState()
         }
     }
 
     /**
-     * Resets `T1-Fast` temporal history (e.g. on portrait<->fullscreen window resize),
-     * preserving the current video's `Auto` scene classification.
+     * Re-renders the most recently captured LR frame into FBO `0` at [outWidth]x[outHeight]
+     * without advancing temporal history when [freezeTemporal] is `true`. Used when a paused
+     * video resizes (e.g. exiting fullscreen while paused) so the window immediately reflects
+     * the new SDR/HDR colorspace and aspect ratio.
      */
-    fun resetHistory() {
+    fun renderLastLrToScreen(
+        outWidth: Int,
+        outHeight: Int,
+        hdrOutputActive: Boolean = false,
+        hdrBoost: Float = 0f,
+        hdrTransfer: VisualHdrTransfer = VisualHdrTransfer.PQ10,
+        hlgDiffuseWhite: Float = VisualHdrGlPass.FALLBACK_HLG_DIFFUSE_WHITE,
+        freezeTemporal: Boolean = true
+    ): Boolean {
+        if (!isReady || outWidth <= 0 || outHeight <= 0) return false
+        val idx = lastValidLrIndex
+        if (idx !in lrTargets.indices) return false
+        val lrCurr = lrTargets[idx] ?: return false
+        beginGlState()
+        try {
+            val activeHdr = if (hdrOutputActive) hdrPass?.takeIf { it.isReady } else null
+            lastHdrTransfer = if (activeHdr != null) hdrTransfer else null
+            if (activeHdr != null) {
+                return activeHdr.renderToHdr10Screen(
+                    finalSdrTex = lrCurr.tex,
+                    analysisSourceTex = lrCurr.tex,
+                    analysisSrcWidth = lrCurr.width,
+                    analysisSrcHeight = lrCurr.height,
+                    ptsNs = lastValidPtsNs,
+                    outWidth = outWidth,
+                    outHeight = outHeight,
+                    boost = hdrBoost,
+                    transfer = hdrTransfer,
+                    hlgDiffuseWhite = hlgDiffuseWhite,
+                    freezeTemporal = freezeTemporal
+                )
+            }
+            drawBlit(lrCurr.tex, 0, outWidth, outHeight)
+            return true
+        } finally {
+            endGlState()
+        }
+    }
+
+    /** Resets only `T1-Fast` SR temporal history while keeping Auto HDR EMA state intact. */
+    fun resetSrTemporalHistory() {
         hasHistory = false
         prevPtsNs = Long.MIN_VALUE
         prevExecutedPlan = null
     }
 
+    /** Resets only Auto HDR 160x90 temporal EMA state. */
+    fun resetHdrTemporalHistory() {
+        hdrPass?.resetTemporalHistory()
+    }
+
     /**
-     * Resets both `T1-Fast` temporal history and `Auto` scene classification (on flush / seek / new video).
+     * Resets both `T1-Fast` and Auto HDR temporal history (e.g. on portrait<->fullscreen window
+     * resize or colorspace switch), preserving the current video's `Auto` scene classification.
+     */
+    fun resetHistory() {
+        resetSrTemporalHistory()
+        resetHdrTemporalHistory()
+    }
+
+    /**
+     * Resets temporal history, `Auto` scene classification, and paused-redraw cache
+     * (on flush / seek / new video) so stale frames from a prior clip are never redrawn.
      */
     fun resetSceneAndHistory() {
         resetHistory()
         autoController?.resetScene()
         currentResolvedScene = VisualSrPolicy.defaultSceneFor(config.mode)
+        lastValidLrIndex = -1
+        lastValidPtsNs = Long.MIN_VALUE
     }
 
     /**
@@ -423,6 +574,8 @@ internal class VisualSrGlPipeline(
         releaseSpatialScratchTargets(keepPlan = VisualSrExecutionPlan.PASSTHROUGH)
         releaseTemporalTargets()
         for (i in lrTargets.indices) { deleteTarget(lrTargets[i]); lrTargets[i] = null }
+        lastValidLrIndex = -1
+        lastValidPtsNs = Long.MIN_VALUE
     }
 
     fun release() {
@@ -431,8 +584,13 @@ internal class VisualSrGlPipeline(
         resetHistory()
         autoController?.release()
         autoController = null
+        hdrPass?.release()
+        hdrPass = null
+        lastHdrTransfer = null
 
         for (i in lrTargets.indices) { deleteTarget(lrTargets[i]); lrTargets[i] = null }
+        lastValidLrIndex = -1
+        lastValidPtsNs = Long.MIN_VALUE
         releaseSpatialScratchTargets(keepPlan = VisualSrExecutionPlan.PASSTHROUGH)
         releaseTemporalTargets()
 
@@ -472,10 +630,37 @@ internal class VisualSrGlPipeline(
         srcHeight: Int,
         ptsNs: Long,
         outWidth: Int,
-        outHeight: Int
+        outHeight: Int,
+        hdrOutputActive: Boolean,
+        hdrBoost: Float,
+        hdrTransfer: VisualHdrTransfer,
+        hlgDiffuseWhite: Float
     ): Boolean {
-        // Skip Auto classifier PBO readback & release idle VRAM immediately on passthrough extents.
-        if (!VisualSrPolicy.canActivateForExtent(srcWidth, srcHeight, outWidth, outHeight, config)) {
+        val activeHdr = if (hdrOutputActive) hdrPass?.takeIf { it.isReady } else null
+        lastHdrTransfer = if (activeHdr != null) hdrTransfer else null
+
+        fun present(finalTex: Int): Boolean {
+            if (activeHdr != null) {
+                return activeHdr.renderToHdr10Screen(
+                    finalSdrTex = finalTex,
+                    analysisSourceTex = lrCurr.tex,
+                    analysisSrcWidth = srcWidth,
+                    analysisSrcHeight = srcHeight,
+                    ptsNs = ptsNs,
+                    outWidth = outWidth,
+                    outHeight = outHeight,
+                    boost = hdrBoost,
+                    transfer = hdrTransfer,
+                    hlgDiffuseWhite = hlgDiffuseWhite
+                )
+            }
+            drawBlit(finalTex, 0, outWidth, outHeight)
+            return true
+        }
+
+        // Skip Auto classifier PBO readback & release idle SR VRAM immediately on HDR-only or
+        // passthrough extents while preserving Auto HDR's 160x90 temporal EMA history.
+        if (!config.enabled || !VisualSrPolicy.canActivateForExtent(srcWidth, srcHeight, outWidth, outHeight, config)) {
             if (prevExecutedPlan != VisualSrExecutionPlan.PASSTHROUGH) {
                 releaseSpatialScratchTargets(keepPlan = VisualSrExecutionPlan.PASSTHROUGH)
                 releaseTemporalTargets()
@@ -485,10 +670,9 @@ internal class VisualSrGlPipeline(
                     lrTargets[idleLrIdx] = null
                 }
             }
-            resetHistory()
+            resetSrTemporalHistory()
             prevExecutedPlan = VisualSrExecutionPlan.PASSTHROUGH
-            drawBlit(lrCurr.tex, 0, outWidth, outHeight)
-            return true
+            return present(lrCurr.tex)
         }
 
         val resolvedScene = if (config.mode == VisualSrMode.AUTO) {
@@ -519,10 +703,9 @@ internal class VisualSrGlPipeline(
         }
         if (plan == VisualSrExecutionPlan.PASSTHROUGH) {
             releaseTemporalTargets()
-            resetHistory()
+            resetSrTemporalHistory()
             prevExecutedPlan = VisualSrExecutionPlan.PASSTHROUGH
-            drawBlit(lrCurr.tex, 0, outWidth, outHeight)
-            return true
+            return present(lrCurr.tex)
         }
 
         val useTemporal = config.antiFlicker.enabled && progT1Fast != 0
@@ -542,37 +725,73 @@ internal class VisualSrGlPipeline(
         prevExecutedPlan = plan
 
         if (!useTemporal) {
+            if (activeHdr != null) {
+                val srOut = ensureStageTarget(outWidth, outHeight)
+                if (srOut == null) {
+                    log("sr.hdr_stage.bypass_oom", "${outWidth}x${outHeight}")
+                    releaseTemporalTargets()
+                    hasHistory = false
+                    prevPtsNs = Long.MIN_VALUE
+                    return present(lrCurr.tex)
+                }
+                if (!runSpatialPlan(plan, lrCurr, targetFbo = srOut.fbo, outWidth = outWidth, outHeight = outHeight)) {
+                    log("sr.spatial.fallback_lr", "plan=${plan.name} ${outWidth}x${outHeight}")
+                    hasHistory = false
+                    prevPtsNs = Long.MIN_VALUE
+                    return present(lrCurr.tex)
+                }
+                hasHistory = false
+                prevPtsNs = Long.MIN_VALUE
+                return present(srOut.tex)
+            }
             if (!runSpatialPlan(plan, lrCurr, targetFbo = 0, outWidth = outWidth, outHeight = outHeight)) return false
             hasHistory = false
             prevPtsNs = Long.MIN_VALUE
             return true
         }
 
-        // Temporal path: spatial SR -> srStageTarget -> T1-Fast -> histNext -> FBO 0.
-        // If HR stage/history FBO allocation fails (e.g. VRAM pressure), degrade cleanly to direct spatial SR.
+        // Temporal path: spatial SR -> srStageTarget -> T1-Fast -> histNext -> FBO 0 (or Auto HDR -> FBO 0).
+        // Under VRAM pressure, degrade cleanly step-by-step (T1-Fast -> spatial SR -> HDR on LR).
         val srOut = ensureStageTarget(outWidth, outHeight)
         val histNextIdx = histIndex
         val histNext = if (srOut != null) ensureHistTarget(histNextIdx, outWidth, outHeight) else null
         if (srOut == null || histNext == null) {
-            log("sr.t1.bypass_oom", "${outWidth}x${outHeight}")
-            releaseTemporalTargets()
+            log("sr.t1.bypass_oom", "${outWidth}x${outHeight} hdr=${activeHdr != null}")
             hasHistory = false
             prevPtsNs = Long.MIN_VALUE
+            if (activeHdr != null) {
+                for (i in histTargets.indices) { deleteTarget(histTargets[i]); histTargets[i] = null }
+                if (srOut != null && runSpatialPlan(plan, lrCurr, targetFbo = srOut.fbo, outWidth = outWidth, outHeight = outHeight)) {
+                    return present(srOut.tex)
+                }
+                releaseTemporalTargets()
+                return present(lrCurr.tex)
+            }
+            releaseTemporalTargets()
             return runSpatialPlan(plan, lrCurr, targetFbo = 0, outWidth = outWidth, outHeight = outHeight)
         }
 
-        if (!runSpatialPlan(plan, lrCurr, targetFbo = srOut.fbo, outWidth = outWidth, outHeight = outHeight)) return false
+        if (!runSpatialPlan(plan, lrCurr, targetFbo = srOut.fbo, outWidth = outWidth, outHeight = outHeight)) {
+            if (activeHdr != null) {
+                log("sr.spatial.fallback_lr", "plan=${plan.name} ${outWidth}x${outHeight}")
+                hasHistory = false
+                prevPtsNs = Long.MIN_VALUE
+                return present(lrCurr.tex)
+            }
+            return false
+        }
 
         val histPrevIdx = 1 - histIndex
         val histPrev = histTargets[histPrevIdx]
         val lrPrev = lrTargets[1 - lrIndex]
 
+        val presentedTex: Int
         if (reset || histPrev == null || lrPrev == null ||
             histPrev.width != outWidth || histPrev.height != outHeight ||
             lrPrev.width != srcWidth || lrPrev.height != srcHeight
         ) {
             drawBlit(srOut.tex, histNext.fbo, outWidth, outHeight)
-            drawBlit(srOut.tex, 0, outWidth, outHeight)
+            presentedTex = srOut.tex
         } else {
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, histNext.fbo)
             GLES30.glViewport(0, 0, outWidth, outHeight)
@@ -587,8 +806,10 @@ internal class VisualSrGlPipeline(
             GLES30.glUniform1f(uT1SigmaM, config.antiFlicker.motionSigma)
             GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
 
-            drawBlit(histNext.tex, 0, outWidth, outHeight)
+            presentedTex = histNext.tex
         }
+
+        if (!present(presentedTex)) return false
 
         hasHistory = true
         prevPtsNs = ptsNs
@@ -1324,6 +1545,8 @@ internal class VisualSrGlPipeline(
         GLES30.glBindVertexArray(0)
         GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0)
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
         GLES30.glUseProgram(0)

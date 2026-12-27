@@ -143,6 +143,7 @@ internal object CoreFeatureConflictCatalog {
         CoreFeatureConflictSpec("media.audio_rescue", "player_ui", FeatureSuspensionMode.COLD_ONLY, FeatureLocatorOrigin.DIRECT_LOCATOR, note = "双进程 AudioTrack + ORT 会话需冷启动生效"),
         CoreFeatureConflictSpec("media.frame_interpolation", "player_ui", FeatureSuspensionMode.COLD_ONLY, FeatureLocatorOrigin.DIRECT_LOCATOR, note = "MediaCodec/QCOM/RIFE 插帧渲染链路需冷启动生效"),
         CoreFeatureConflictSpec("player.super_resolution", "player_ui", FeatureSuspensionMode.COLD_ONLY, FeatureLocatorOrigin.DIRECT_LOCATOR, note = "主播放器 GLES 3.0 超分渲染与 Surface 接管链路需冷启动生效"),
+        CoreFeatureConflictSpec("player.auto_hdr", "player_ui", FeatureSuspensionMode.COLD_ONLY, FeatureLocatorOrigin.DIRECT_LOCATOR, note = "主播放器 10-bit PQ/HLG 自动 HDR 渲染层与 Surface 接管链路需冷启动生效"),
         CoreFeatureConflictSpec("comment.purify", "comment", FeatureSuspensionMode.COLD_ONLY, FeatureLocatorOrigin.MIXED, setOf("comment_purify")),
         CoreFeatureConflictSpec(
             COMMENT_AI_RULE, "comment", FeatureSuspensionMode.HOT_GATE, FeatureLocatorOrigin.OUTSIDE_PLAN,

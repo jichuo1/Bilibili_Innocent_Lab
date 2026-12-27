@@ -236,8 +236,8 @@
     <string name="host_mine_garb_dim_tip">Dims the theme background on the Me page so text is easier to read. Turning it off keeps the original brightness and corners. Requires the floating bottom bar capsule. Restart Bilibili to apply.</string>
     <string name="host_bottom_bar_badge_accent">Accent-colored tab badges</string>
     <string name="host_bottom_bar_badge_accent_tip">Uses the accent color for message and notification badges. Badge numbers use whichever of black or white gives better contrast. Requires the floating bottom bar capsule. Restart Bilibili to apply.</string>
-    <string name="host_ui_power_saving">Host UI power saving</string>
-    <string name="host_ui_power_saving_tip">Reuses glass and card materials while scrolling to save power. Material updates may occasionally be delayed by one frame. Restart Bilibili to apply.</string>
+    <string name="host_ui_power_saving">Beautification material power saving</string>
+    <string name="host_ui_power_saving_tip">Applies only to top bar, bottom bar, and card beautification. Reuses glass and card materials while scrolling to save power; material updates may occasionally be delayed by one frame. Host performance optimizations live under Enhancements → Advanced enhancements → Performance. Restart Bilibili to apply.</string>
     <string name="host_bottom_bar_touch_glow">Bottom bar touch glow</string>
     <string name="host_bottom_bar_touch_glow_tip">Shows a glow on bottom bar icons that moves and changes as you touch them. Restart Bilibili to apply.</string>
     <string name="host_top_bar_liquid_glass">Floating top bar</string>
@@ -2008,7 +2008,6 @@
     <string name="player_super_resolution_mode_live_tip">For troubleshooting or comparison only. Disables the classifier and locks natural-detail enhancement for all frames, offering weaker line restoration on low-res 2D animation than auto.</string>
     <string name="player_super_resolution_mode_summary">Current: %1$s</string>
     <string name="highlights_player_super_resolution">Added built-in video super-resolution and 1080p enhancement with auto 2D anime / live-action switching and quality preference. 1440p/4K, HDR, and protected videos play normally.</string>
-    <string name="host_perf_title">Host performance optimizations</string>
     <string name="host_perf_idle_render">Pause offscreen idle animations</string>
     <string name="host_perf_idle_render_tip">Pauses offscreen looping drawables/animations and throttles offscreen marquee redraws to cut idle GPU/CPU wakeups. One-shot animations keep their normal completion behavior. Off by default. Restart Bilibili to apply.</string>
     <string name="host_perf_chronos">Optimize Chronos danmaku engine</string>
@@ -2021,4 +2020,26 @@
     <string name="highlights_host_perf_chronos">New optional power-saving switch: idle throttling and fast text layout cache for Chronos danmaku (off by default).</string>
     <string name="highlights_host_perf_lazy_process">New optional power-saving switch: filter web prewarm calls, lazy-init KDownloader, and skip empty widget broadcasts (off by default).</string>
     <string name="highlights_host_perf_runtime_trim">New optional power-saving switch: cap AVIF threads, debounce Fresco purges, and trim redundant host logging and technical telemetry (off by default).</string>
+    <string name="advanced_enhance_performance">Performance</string>
+    <string name="player_visual_auto_hdr_title">Auto HDR</string>
+    <string name="player_auto_hdr">Auto HDR (SDR to HDR)</string>
+    <string name="player_auto_hdr_tip">Expands highlights from standard SDR videos to HDR10/HLG displays while restraining large flat white areas and bottom subtitles, and softens highlight expansion at low brightness. Requires an HDR-capable display and EGL support; otherwise playback stays SDR. Native HDR (including Dolby Vision) and protected videos play normally. While HDR direct output is active, mirror flip, pinch zoom, and panorama effects may be unavailable. Combining Auto HDR with super-resolution or frame interpolation increases GPU load, heat, and battery use. Restart Bilibili to apply.</string>
+    <string name="player_auto_hdr_display_unsupported_hint">This display does not report HDR10/HLG support, so playback will stay in standard SDR automatically.</string>
+    <string name="player_auto_hdr_scope">Active scope</string>
+    <string name="player_auto_hdr_scope_fullscreen">Fullscreen only</string>
+    <string name="player_auto_hdr_scope_fullscreen_option">Fullscreen only (Recommended)</string>
+    <string name="player_auto_hdr_scope_fullscreen_tip">Activates in landscape or vertical fullscreen while keeping portrait half-screen standard to reduce dimming, graying, or brightness jumps when switching views.</string>
+    <string name="player_auto_hdr_scope_all">All views</string>
+    <string name="player_auto_hdr_scope_all_tip">Activates in both fullscreen and portrait half-screen, using a lower headroom limit in half-screen to reduce white UI dimming.</string>
+    <string name="player_auto_hdr_scope_summary">Current: %1$s</string>
+    <string name="player_auto_hdr_strength">Enhancement strength</string>
+    <string name="player_auto_hdr_strength_gentle">Gentle</string>
+    <string name="player_auto_hdr_strength_gentle_tip">Subtle highlight expansion suited for dim rooms and low screen brightness.</string>
+    <string name="player_auto_hdr_strength_standard">Standard</string>
+    <string name="player_auto_hdr_strength_standard_option">Standard (Recommended)</string>
+    <string name="player_auto_hdr_strength_standard_tip">Balances highlight depth and natural color for everyday viewing.</string>
+    <string name="player_auto_hdr_strength_vivid">Vivid</string>
+    <string name="player_auto_hdr_strength_vivid_tip">Pushes lights and visual effects higher for stronger contrast, with higher power draw and heat.</string>
+    <string name="player_auto_hdr_strength_summary">Current: %1$s</string>
+    <string name="highlights_player_auto_hdr">Added built-in 10-bit PQ/HLG Auto HDR (SDR to HDR) with scope and strength options. Requires an HDR-capable display; native HDR and protected videos play normally.</string>
 </resources>

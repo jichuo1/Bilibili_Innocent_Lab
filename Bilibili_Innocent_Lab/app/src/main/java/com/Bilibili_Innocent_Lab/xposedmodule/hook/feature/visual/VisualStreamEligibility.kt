@@ -29,7 +29,8 @@ internal object VisualStreamEligibility {
         protectedContent: Boolean,
         secureDecoder: Boolean,
         tunneled: Boolean,
-        config: VisualSrConfig
+        config: VisualSrConfig,
+        hdrActive: Boolean = false
     ): Boolean = evaluateAttach(
         configured = configured,
         decoded = decoded,
@@ -40,7 +41,8 @@ internal object VisualStreamEligibility {
         secureDecoder = secureDecoder,
         tunneled = tunneled,
         config = config,
-        hasOutputFormat = decoded != null
+        hasOutputFormat = decoded != null,
+        hdrActive = hdrActive
     ) == AttachDecision.ELIGIBLE
 
     fun evaluateAttach(
@@ -53,9 +55,10 @@ internal object VisualStreamEligibility {
         secureDecoder: Boolean,
         tunneled: Boolean,
         config: VisualSrConfig,
-        hasOutputFormat: Boolean
+        hasOutputFormat: Boolean,
+        hdrActive: Boolean = false
     ): AttachDecision {
-        if (!config.enabled) return AttachDecision.INELIGIBLE_STREAM
+        if (!config.enabled && !hdrActive) return AttachDecision.INELIGIBLE_STREAM
         val actual = decoded?.fillFrom(configured) ?: configured
         val merged = configured.fillFrom(actual)
         val outputDecodedDepth = decoded?.let { FrameHostMediaSignals.decodedBitDepth(it, configured) }
@@ -67,13 +70,21 @@ internal object VisualStreamEligibility {
         if (!VisualSrPolicy.isStreamEligible(signal, decodedSignal, isProtected, isSecure, isTunneled)) {
             return AttachDecision.INELIGIBLE_STREAM
         }
-        if (VisualSrPolicy.isNativeHighResSource(width, height)) {
-            return AttachDecision.NATIVE_EXTENT
-        }
-        if (displayBounds != null &&
-            !VisualSrPolicy.canActivateOnDisplay(width, height, displayBounds.first, displayBounds.second, config)
-        ) {
-            return AttachDecision.NATIVE_EXTENT
+        if (!hdrActive) {
+            if (VisualSrPolicy.isNativeHighResSource(width, height)) {
+                return AttachDecision.NATIVE_EXTENT
+            }
+            if (displayBounds != null &&
+                !VisualSrPolicy.canActivateOnDisplay(width, height, displayBounds.first, displayBounds.second, config)
+            ) {
+                return AttachDecision.NATIVE_EXTENT
+            }
+        } else {
+            if (width !in VisualSrPolicy.MIN_DIMENSION..VisualSrPolicy.MAX_OUTPUT_DIMENSION ||
+                height !in VisualSrPolicy.MIN_DIMENSION..VisualSrPolicy.MAX_OUTPUT_DIMENSION
+            ) {
+                return AttachDecision.NATIVE_EXTENT
+            }
         }
         if (!hasOutputFormat && needsDeferredColorMetadata(signal, decodedSignal)) {
             return AttachDecision.WAIT_FOR_MEDIA
@@ -90,6 +101,7 @@ internal object VisualStreamEligibility {
         tunneled: Boolean,
         codecName: String?
     ): Boolean {
+        if (codecName?.contains("dolby", ignoreCase = true) == true) return false
         val currentSource = input?.let(configuredSource::fillFrom) ?: configuredSource
         val actual = output.fillFrom(currentSource)
         val merged = currentSource.fillFrom(actual)

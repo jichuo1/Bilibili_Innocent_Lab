@@ -259,8 +259,8 @@
     <string name="host_mine_garb_dim_tip">开启后，压暗「我的」页的个性装扮背景，提高文字对比度。关闭后保留原有亮度和圆角。需开启底栏悬浮胶囊。重启哔哩哔哩后生效。</string>
     <string name="host_bottom_bar_badge_accent">底栏角标使用强调色</string>
     <string name="host_bottom_bar_badge_accent_tip">开启后，底栏消息和提醒角标使用强调色，数字自动使用对比度较高的黑色或白色。需开启底栏悬浮胶囊。重启哔哩哔哩后生效。</string>
-    <string name="host_ui_power_saving">宿主界面省电模式</string>
-    <string name="host_ui_power_saving_tip">开启后，滚动时复用玻璃和卡片材质以降低功耗，材质更新偶尔会延后一帧。重启哔哩哔哩后生效。</string>
+    <string name="host_ui_power_saving">美化材质省电</string>
+    <string name="host_ui_power_saving_tip">仅作用于顶栏、底栏与卡片美化。开启后，滚动时复用玻璃和卡片材质以降低功耗，材质更新偶尔会延后一帧。宿主性能优化已独立至「增强 → 增强进阶设置 → 性能」。重启哔哩哔哩后生效。</string>
     <string name="host_bottom_bar_touch_glow">底栏触控光晕</string>
     <string name="host_bottom_bar_touch_glow_tip">开启后，触摸底栏图标时显示光晕，光晕随触点移动和变化。重启哔哩哔哩后生效。</string>
     <string name="host_top_bar_liquid_glass">顶栏悬浮胶囊</string>
@@ -2008,7 +2008,6 @@
     <string name="player_super_resolution_mode_live_tip">仅建议用于排查或效果对照。关闭分类器并全程锁定写实清晰度增强，遇到低清 2D 动画时线条修复弱于自动模式。</string>
     <string name="player_super_resolution_mode_summary">当前：%1$s</string>
     <string name="highlights_player_super_resolution">新增内置视频超分辨率与 1080p 画质增强，支持 2D 动漫/实拍自动切换与画质偏好；1440p/4K、HDR 与受保护视频照常播放。</string>
-    <string name="host_perf_title">宿主性能优化</string>
     <string name="host_perf_idle_render">暂停离屏闲置动画</string>
     <string name="host_perf_idle_render_tip">暂停离屏循环动画并节流跑马灯重绘，减少闲置时的 GPU/CPU 唤醒；单次动画保留正常结束行为。默认关闭，重启哔哩哔哩后生效。</string>
     <string name="host_perf_chronos">优化 Chronos 弹幕引擎</string>
@@ -2021,4 +2020,26 @@
     <string name="highlights_host_perf_chronos">新增可选省电开关：Chronos 弹幕闲置降频与简单文本排版缓存（默认关闭）。</string>
     <string name="highlights_host_perf_lazy_process">新增可选省电开关：过滤网页预热、延迟初始化 KDownloader 及跳过空小组件广播（默认关闭）。</string>
     <string name="highlights_host_perf_runtime_trim">新增可选省电开关：限制 AVIF 线程、防抖 Fresco 清理并精简宿主冗余日志与技术遥测（默认关闭）。</string>
+    <string name="advanced_enhance_performance">性能</string>
+    <string name="player_visual_auto_hdr_title">自动 HDR</string>
+    <string name="player_auto_hdr">自动 HDR（SDR 转 HDR）</string>
+    <string name="player_auto_hdr_tip">将普通 SDR 视频的高光平滑扩展到支持 HDR10/HLG 的屏幕，同时压低大面积纯白与底部白字过曝，低亮度下自动减弱高光扩展。需屏幕与渲染环境支持 HDR，否则自动保持普通 SDR；原生 HDR（含杜比视界）与受保护内容照常播放。仅在 HDR 直出激活期间，镜像翻转、双指缩放与全景效果可能暂不可用；开启及叠加超分辨率或插帧会增加 GPU 负载、发热与耗电。重启哔哩哔哩后生效。</string>
+    <string name="player_auto_hdr_display_unsupported_hint">当前屏幕未报告 HDR10/HLG 支持，播放时将自动保持普通 SDR。</string>
+    <string name="player_auto_hdr_scope">生效场景</string>
+    <string name="player_auto_hdr_scope_fullscreen">仅全屏</string>
+    <string name="player_auto_hdr_scope_fullscreen_option">仅全屏（推荐）</string>
+    <string name="player_auto_hdr_scope_fullscreen_tip">横屏或竖屏全屏时开启，半屏保持普通显示，减少白色评论区发灰、变暗或切屏跳亮。</string>
+    <string name="player_auto_hdr_scope_all">全部场景</string>
+    <string name="player_auto_hdr_scope_all_tip">半屏与全屏均开启，半屏自动降低亮度余量以减少白底发灰。</string>
+    <string name="player_auto_hdr_scope_summary">当前：%1$s</string>
+    <string name="player_auto_hdr_strength">增强强度</string>
+    <string name="player_auto_hdr_strength_gentle">柔和</string>
+    <string name="player_auto_hdr_strength_gentle_tip">轻度提亮高光，低亮度与暗室观看更舒适。</string>
+    <string name="player_auto_hdr_strength_standard">标准</string>
+    <string name="player_auto_hdr_strength_standard_option">标准（推荐）</string>
+    <string name="player_auto_hdr_strength_standard_tip">兼顾高光层次与色彩自然度，适合日常观看。</string>
+    <string name="player_auto_hdr_strength_vivid">鲜明</string>
+    <string name="player_auto_hdr_strength_vivid_tip">进一步拉高灯光与特效高光，对比感更强，功耗与发热也更高。</string>
+    <string name="player_auto_hdr_strength_summary">当前：%1$s</string>
+    <string name="highlights_player_auto_hdr">新增内置 10-bit PQ/HLG 自动 HDR（SDR 转 HDR），支持生效场景与强度选择；需 HDR 屏幕支持，原生 HDR 与受保护视频照常播放。</string>
 </resources>

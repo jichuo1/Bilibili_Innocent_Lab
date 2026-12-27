@@ -4,6 +4,7 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual
 
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameMediaPolicy
+import java.util.Locale
 import kotlin.math.abs
 
 /**
@@ -213,8 +214,9 @@ internal object VisualSrPolicy {
     }
 
     /**
-     * Rejects DRM/protected, secure, tunneled, or HDR (10-bit PQ/HLG/BT.2020) streams
-     * so built-in 8-bit SDR super-resolution never breaks protected playback or downgrades native HDR.
+     * Rejects DRM/protected, secure, tunneled, or native HDR (PQ/HLG/Dolby Vision/LINEAR/BT.2020/10-bit+)
+     * streams so built-in SDR super-resolution and Auto HDR never break protected playback or
+     * double-process native HDR content.
      */
     fun isStreamEligible(
         signal: FrameMediaPolicy.Signal,
@@ -228,13 +230,27 @@ internal object VisualSrPolicy {
         return true
     }
 
+    internal fun isDolbyVision(signal: FrameMediaPolicy.Signal): Boolean {
+        if (signal.mime?.trim()?.lowercase(Locale.ROOT) == "video/dolby-vision") return true
+        val codecs = signal.codecs?.takeIf { it.isNotBlank() } ?: return false
+        return codecs.split(',').any { token ->
+            token.trim().substringBefore('.').lowercase(Locale.ROOT) in DOLBY_VISION_PREFIXES
+        }
+    }
+
     private fun isHdrOrHighBitDepth(s: FrameMediaPolicy.Signal): Boolean {
-        if (s.transfer == FrameMediaPolicy.Transfer.PQ || s.transfer == FrameMediaPolicy.Transfer.HLG) return true
+        if (isDolbyVision(s)) return true
+        if (s.transfer == FrameMediaPolicy.Transfer.PQ ||
+            s.transfer == FrameMediaPolicy.Transfer.HLG ||
+            s.transfer == FrameMediaPolicy.Transfer.LINEAR
+        ) return true
         if (s.standard == FrameMediaPolicy.Standard.BT2020) return true
         if (s.hdrStatic == FrameMediaPolicy.Evidence.YES || s.hdrDynamic == FrameMediaPolicy.Evidence.YES) return true
         if ((s.bitDepth ?: 8) > 8) return true
         return false
     }
+
+    private val DOLBY_VISION_PREFIXES = setOf("dvhe", "dvh1", "dvav", "dva1", "dav1")
 
     fun isAspectAligned(srcWidth: Int, srcHeight: Int, outWidth: Int, outHeight: Int): Boolean {
         if (srcWidth <= 0 || srcHeight <= 0 || outWidth <= 0 || outHeight <= 0) return false

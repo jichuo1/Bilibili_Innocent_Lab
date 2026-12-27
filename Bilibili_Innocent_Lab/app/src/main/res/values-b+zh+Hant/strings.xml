@@ -259,8 +259,8 @@
     <string name="host_mine_garb_dim_tip">開啟後，調暗「我的」頁面的個人裝扮背景，提高文字對比。關閉後保留原有亮度和圓角。需開啟底部導覽列懸浮膠囊。重新啟動嗶哩嗶哩後生效。</string>
     <string name="host_bottom_bar_badge_accent">底部導覽列角標使用強調色</string>
     <string name="host_bottom_bar_badge_accent_tip">開啟後，底部導覽列訊息和提醒標記使用強調色，數字自動使用對比較高的黑色或白色。需開啟底部導覽列懸浮膠囊。重新啟動嗶哩嗶哩後生效。</string>
-    <string name="host_ui_power_saving">宿主介面省電模式</string>
-    <string name="host_ui_power_saving_tip">開啟後，捲動時重複使用玻璃和卡片材質以降低耗電，材質更新偶爾會延後一個影格。重新啟動嗶哩嗶哩後生效。</string>
+    <string name="host_ui_power_saving">美化材質省電</string>
+    <string name="host_ui_power_saving_tip">僅作用於頂欄、底部導覽列與卡片美化。開啟後，捲動時重複使用玻璃和卡片材質以降低耗電，材質更新偶爾會延後一個影格。宿主效能最佳化已獨立至「增強 → 增強進階設定 → 效能」。重新啟動嗶哩嗶哩後生效。</string>
     <string name="host_bottom_bar_touch_glow">底部導覽列觸控光暈</string>
     <string name="host_bottom_bar_touch_glow_tip">開啟後，觸碰底部導覽列圖示時顯示光暈，光暈隨觸點移動和變化。重新啟動嗶哩嗶哩後生效。</string>
     <string name="host_top_bar_liquid_glass">頂欄懸浮膠囊</string>
@@ -2008,7 +2008,6 @@
     <string name="player_super_resolution_mode_live_tip">僅建議用於排查或效果對照。關閉分類器並全程鎖定寫實清晰度增強，遇到低清 2D 動畫時線條修復弱於自動模式。</string>
     <string name="player_super_resolution_mode_summary">目前：%1$s</string>
     <string name="highlights_player_super_resolution">新增內建影片超解析度與 1080p 畫質增強，支援 2D 動漫/實拍自動切換與畫質偏好；1440p/4K、HDR 與受保護影片照常播放。</string>
-    <string name="host_perf_title">宿主效能最佳化</string>
     <string name="host_perf_idle_render">暫停離屏閒置動畫</string>
     <string name="host_perf_idle_render_tip">暫停離屏循環動畫並節流跑馬燈重繪，減少閒置時的 GPU/CPU 喚醒；單次動畫保留正常結束行為。預設關閉，重新啟動嗶哩嗶哩後生效。</string>
     <string name="host_perf_chronos">最佳化 Chronos 彈幕引擎</string>
@@ -2021,4 +2020,26 @@
     <string name="highlights_host_perf_chronos">新增可選省電開關：Chronos 彈幕閒置降頻與簡單文字排版快取（預設關閉）。</string>
     <string name="highlights_host_perf_lazy_process">新增可選省電開關：過濾網頁預熱、延遲初始化 KDownloader 及略過空小工具廣播（預設關閉）。</string>
     <string name="highlights_host_perf_runtime_trim">新增可選省電開關：限制 AVIF 執行緒、防抖 Fresco 清理並精簡宿主冗餘日誌與技術遙測（預設關閉）。</string>
+    <string name="advanced_enhance_performance">效能</string>
+    <string name="player_visual_auto_hdr_title">自動 HDR</string>
+    <string name="player_auto_hdr">自動 HDR（SDR 轉 HDR）</string>
+    <string name="player_auto_hdr_tip">將普通 SDR 影片的高光平滑擴展至支援 HDR10/HLG 的螢幕，同時壓低大面積純白與底部白字過曝，低亮度下自動減弱高光擴展。需螢幕與算繪環境支援 HDR，否則自動維持普通 SDR；原生 HDR（含杜比視界）與受保護內容照常播放。僅在 HDR 直出啟用期間，鏡像翻轉、雙指縮放與全景效果可能暫不可用；開啟及疊加超解析度或插幀會增加 GPU 負載、發熱與耗電。重新啟動嗶哩嗶哩後生效。</string>
+    <string name="player_auto_hdr_display_unsupported_hint">目前螢幕未回報 HDR10/HLG 支援，播放時將自動維持普通 SDR。</string>
+    <string name="player_auto_hdr_scope">生效場景</string>
+    <string name="player_auto_hdr_scope_fullscreen">僅全螢幕</string>
+    <string name="player_auto_hdr_scope_fullscreen_option">僅全螢幕（推薦）</string>
+    <string name="player_auto_hdr_scope_fullscreen_tip">橫向或直向全螢幕時開啟，半螢幕保持普通顯示，減少白色評論區發灰、變暗或切換跳亮。</string>
+    <string name="player_auto_hdr_scope_all">全部場景</string>
+    <string name="player_auto_hdr_scope_all_tip">半螢幕與全螢幕皆開啟，半螢幕自動降低亮度餘量以減少白底發灰。</string>
+    <string name="player_auto_hdr_scope_summary">目前：%1$s</string>
+    <string name="player_auto_hdr_strength">增強強度</string>
+    <string name="player_auto_hdr_strength_gentle">柔和</string>
+    <string name="player_auto_hdr_strength_gentle_tip">輕度提亮高光，低亮度與暗室觀看更舒適。</string>
+    <string name="player_auto_hdr_strength_standard">標準</string>
+    <string name="player_auto_hdr_strength_standard_option">標準（推薦）</string>
+    <string name="player_auto_hdr_strength_standard_tip">兼顧高光層次與色彩自然度，適合日常觀看。</string>
+    <string name="player_auto_hdr_strength_vivid">鮮明</string>
+    <string name="player_auto_hdr_strength_vivid_tip">進一步拉高燈光與特效高光，對比感更強，功耗與發熱也更高。</string>
+    <string name="player_auto_hdr_strength_summary">目前：%1$s</string>
+    <string name="highlights_player_auto_hdr">新增內建 10-bit PQ/HLG 自動 HDR（SDR 轉 HDR），支援生效場景與強度選擇；需 HDR 螢幕支援，原生 HDR 與受保護影片照常播放。</string>
 </resources>
