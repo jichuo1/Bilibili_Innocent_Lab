@@ -42,6 +42,8 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.GuestPlayerCoreAdapte
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.HomeChromeAdapter
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.HomeRecommendEarlyLoadAdapter
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.HomeTabResourceAdapter
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.HostPerfOptimizationAdapter
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.HostPerfOptimizationPoints
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.KmpGrpcWireAdapter
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.KotlinDefaultWordsLocator
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.LegacyStoryDanmakuAdapter
@@ -254,9 +256,9 @@ class AdaptDomainCacheTest {
 
     @Test
     fun domainCatalogCompletenessAndDrvJsonSerialization() {
-        // 3. 13-domain catalog completeness & disjointness
+        // 3. 14-domain catalog completeness & disjointness
         assertEquals(VersionAdapterContract.DOMAIN_RULE_VERSIONS.keys, AdaptDomain.entries.map { it.key }.toSet())
-        assertEquals(13, AdaptDomain.entries.size)
+        assertEquals(14, AdaptDomain.entries.size)
 
         val seenFamilies = mutableListOf<PointFamily>()
         AdaptDomain.entries.forEach { domain ->
@@ -383,12 +385,15 @@ class AdaptDomainCacheTest {
                 r.cloudKeyFreezeContract != null,
                 r.privacyIgnetHttp != null,
                 r.privacyKNeuron != null
+            ),
+            AdaptDomain.HOST_PERF to listOf(
+                r.hostPerfOpt != null
             )
         )
 
         val initialFields = outsidePlanFields(full)
-        assertEquals(30, initialFields.values.sumOf { it.size })
-        assertTrue("Full fixture must populate all 30 outsidePlan fields", initialFields.values.flatten().all { it })
+        assertEquals(31, initialFields.values.sumOf { it.size })
+        assertTrue("Full fixture must populate all 31 outsidePlan fields", initialFields.values.flatten().all { it })
 
         for (targetDomain in AdaptDomain.entries) {
             val expectedBumped = VersionAdapterContract.DOMAIN_RULE_VERSIONS.toMutableMap().apply {
@@ -400,7 +405,7 @@ class AdaptDomainCacheTest {
             val stripped = full.withoutDomains(stale)
             assertTrue("Stripped result for $targetDomain must remain usable", stripped.isUsableWith(full.hostFingerprint))
             assertFalse(targetDomain.key in stripped.domainRuleVersions)
-            assertEquals(12, stripped.domainRuleVersions.size)
+            assertEquals(13, stripped.domainRuleVersions.size)
 
             val strippedFamilies = AdaptDomainCatalog.pointFamiliesByDomain.getValue(targetDomain)
             val strippedDiags = AdaptDomainCatalog.diagnosticIdsByDomain.getValue(targetDomain)
@@ -630,7 +635,15 @@ class AdaptDomainCacheTest {
             TargetBinding(DexAssistQuery.CLOUD_KEY_FREEZE_CONTRACT, CloudKeyFreezeAdapter.DIAGNOSTIC) { it.cloudKeyFreezeContract == null },
             TargetBinding(DexAssistQuery.PRIVACY_IGNET_HTTP, PrivacyChannelAdapter.DIAGNOSTIC_IGNET) { it.privacyIgnetHttp == null },
             TargetBinding(DexAssistQuery.PRIVACY_KNEURON, PrivacyChannelAdapter.DIAGNOSTIC_KNEURON) { it.privacyKNeuron == null },
-            TargetBinding(DexAssistQuery.WECHAT_SHARE_WRAPPER_DISCOVERY, WeChatShareCompatAccess.DIAGNOSTIC) { it.weChatShare == null }
+            TargetBinding(DexAssistQuery.WECHAT_SHARE_WRAPPER_DISCOVERY, WeChatShareCompatAccess.DIAGNOSTIC) { it.weChatShare == null },
+            TargetBinding(DexAssistQuery.HOST_PERF_KDOWNLOADER_PROVIDER, HostPerfOptimizationAdapter.Family.KDOWNLOADER_PROVIDER.diagnostic) { it.hostPerfOpt == null },
+            TargetBinding(DexAssistQuery.HOST_PERF_GAME_DOWNLOAD_CLIENT, HostPerfOptimizationAdapter.Family.GAME_DOWNLOAD_CLIENT.diagnostic) { it.hostPerfOpt == null },
+            TargetBinding(DexAssistQuery.HOST_PERF_AD_APK_DOWNLOAD_HELPER, HostPerfOptimizationAdapter.Family.AD_APK_DOWNLOAD_HELPER.diagnostic) { it.hostPerfOpt == null },
+            TargetBinding(DexAssistQuery.HOST_PERF_FEE_MMA_PROCESSOR, HostPerfOptimizationAdapter.Family.FEE_MMA_PROCESSOR.diagnostic) { it.hostPerfOpt == null },
+            TargetBinding(DexAssistQuery.HOST_PERF_FEE_MMA_FACADE, HostPerfOptimizationAdapter.Family.FEE_MMA_FACADE.diagnostic) { it.hostPerfOpt == null },
+            TargetBinding(DexAssistQuery.HOST_PERF_FEE_MMA_BASE_REPORTER, HostPerfOptimizationAdapter.Family.FEE_MMA_BASE_REPORTER.diagnostic) { it.hostPerfOpt == null },
+            TargetBinding(DexAssistQuery.HOST_PERF_AD_UI_EVENT_DISPATCHER, HostPerfOptimizationAdapter.Family.AD_UI_EVENT_DISPATCHER.diagnostic) { it.hostPerfOpt == null },
+            TargetBinding(DexAssistQuery.HOST_PERF_AD_UI_EVENT_QUEUE, HostPerfOptimizationAdapter.Family.AD_UI_EVENT_QUEUE.diagnostic) { it.hostPerfOpt == null }
         )
         assertFalse(targets.any { it.checkCleared(full) })
         targets.forEach { target ->
@@ -793,6 +806,16 @@ class AdaptDomainCacheTest {
             ),
             pause = base.pause.copy(
                 apiEntry = HookPoint("kntr.app.ad.biz.videodetail.pausedpage.b", "c", emptyList())
+            ),
+            hostPerfOpt = HostPerfOptimizationPoints(
+                kdownloaderProvider = "kntr.base.downloader.FakeProvider",
+                gameDownloadClient = "com.bilibili.game.FakeClient",
+                adApkDownloadHelper = "com.bilibili.ad.core.apkdownload.FakeHelper",
+                feeMmaProcessor = "com.bilibili.ad.core.report.fee_mma.FakeProcessor",
+                feeMmaFacade = "com.bilibili.ad.core.report.fee_mma.FakeFacade",
+                feeMmaBaseReporter = "com.bilibili.ad.core.report.fee_mma.FakeReporter",
+                adUiEventDispatcher = "te.FakeDispatcher",
+                adUiEventQueue = "ue.FakeQueue"
             ),
             diagnostics = diagnostics,
             coverage = cov,

@@ -133,7 +133,9 @@ internal object VersionAdapterContract {
         "mine" to 2,
         "splash" to 1,
         "kmp_wire" to 0,
-        "privacy_compat" to 0
+        "privacy_compat" to 0,
+        // 宿主性能优化（子进程懒启动与运行时优化）全版本结构化适配（8.84–9.25，含 9.21+/9.25+ R8 根包扁平化）。
+        "host_perf" to 1
     )
 
     /** 用于 DEX 崩溃保护标记的域版本摘要；全 0 时为 `"0"`，任一域递增立即轮转标记键。 */

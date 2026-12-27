@@ -10,6 +10,7 @@ import android.graphics.drawable.Drawable
 import android.graphics.Rect
 import android.content.res.ColorStateList
 import android.os.Build
+import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
@@ -22,6 +23,7 @@ import android.widget.TextView
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.cards.HostVideoCardHostAccess
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.BoundedClassCache
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostRecyclerTypes
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostRuntimeOptimizationPolicy
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostSystemBarsAppearance
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostViewResourceNames
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostViewVisibility
@@ -45,14 +47,61 @@ internal class HostBackgroundPages(
         maxEntries = 32,
         tag = "host.background.material_fills"
     )
+    private var layoutManagerGetters: BoundedClassCache<java.lang.reflect.Method>? = null
+    private var canScrollVerticalMethods: BoundedClassCache<java.lang.reflect.Method>? = null
     private val visiblePageBounds = Rect()
+    private var lastScrollUptimeMs = 0L
+    private var systemClockAvailable = true
     val requiresNight: Boolean get() = background.requiresNight
+
+    private fun safeUptimeMs(): Long {
+        if (!systemClockAvailable) return 0L
+        return try {
+            SystemClock.uptimeMillis()
+        } catch (_: Throwable) {
+            systemClockAvailable = false
+            0L
+        }
+    }
+
+    /** 弱持有已判定保留的背景 Drawable，避免每帧对同一不变背景重复执行 protected/tabActionSurface 检测。 */
+    private class CheckedBg(
+        drawable: Drawable,
+        val color: Int,
+        val extra: Int,
+        val width: Int,
+        val height: Int,
+        val clickable: Boolean,
+        val pageWidth: Int,
+        val pageHeight: Int
+    ) {
+        val drawable = WeakReference(drawable)
+        fun matches(
+            current: Drawable,
+            currentColor: Int,
+            currentExtra: Int,
+            currentWidth: Int,
+            currentHeight: Int,
+            currentClickable: Boolean,
+            currentPageWidth: Int,
+            currentPageHeight: Int
+        ): Boolean = drawable.get() === current &&
+            color == currentColor &&
+            extra == currentExtra &&
+            width == currentWidth &&
+            height == currentHeight &&
+            clickable == currentClickable &&
+            pageWidth == currentPageWidth &&
+            pageHeight == currentPageHeight
+    }
 
     fun dispose() {
         pages.values.mapNotNull { it.get() }.forEach(Page::dispose)
         pages.clear()
         detailBackgrounds.clear()
         materialFills.close()
+        layoutManagerGetters?.close()
+        canScrollVerticalMethods?.close()
         recyclerTypes.clear()
     }
 
@@ -94,12 +143,11 @@ internal class HostBackgroundPages(
             node = node.parent as? View
         }
         if (!home) return
-        val manager = KavaMemberLookup.inheritedMethodOrNull(list.javaClass, "getLayoutManager")?.invoke(list) ?: return
-        val vertical = KavaMemberLookup.inheritedMethodOrNull(manager.javaClass, "canScrollVertically")?.invoke(manager) == true
-        if (vertical) attach(list, HostBackgroundPagePolicy.Kind.FEED)
+        if (vertical(list) == true) attach(list, HostBackgroundPagePolicy.Kind.FEED)
     }
 
     fun scroll(list: ViewGroup, dy: Int): Boolean {
+        if (dy != 0) lastScrollUptimeMs = safeUptimeMs()
         var node: View? = list
         while (node != null) {
             val page = pages[node]?.get()
@@ -109,7 +157,7 @@ internal class HostBackgroundPages(
         return false
     }
 
-    private fun updateDetailWallpaper(panel: ViewGroup) {
+    private fun updateDetailWallpaper(panel: ViewGroup): Boolean {
         // 图文评论位于正文之后，继承正文已经滚过的距离；视频左右标签则各自从零开始。
         val opus = kinds[panel] == HostBackgroundPagePolicy.Kind.OPUS
         val baseOffset = if (opus) pages[panel]?.get()?.wallpaperOffset(includeHidden = true) ?: 0L else 0L
@@ -124,8 +172,14 @@ internal class HostBackgroundPages(
             visibleWidth += width
         }
         // 左右滑动时两个标签都可见，按可见宽度连续过渡，避免最后一个回调抢走顶栏原点。
-        if (visibleWidth > 0) background.pageOffset(panel, baseOffset + kotlin.math.round(weightedOffset / visibleWidth).toLong())
-        else if (opus) background.pageOffset(panel, baseOffset)
+        if (visibleWidth > 0) {
+            background.pageOffset(panel, baseOffset + kotlin.math.round(weightedOffset / visibleWidth).toLong())
+            return true
+        } else if (opus) {
+            background.pageOffset(panel, baseOffset)
+            return true
+        }
+        return false
     }
 
     private fun recycler(view: View): Boolean = recyclerTypes.matches(view.javaClass)
@@ -133,8 +187,22 @@ internal class HostBackgroundPages(
     private fun name(view: View) = HostViewResourceNames.name(view)
 
     private fun vertical(list: ViewGroup): Boolean? {
-        val manager = KavaMemberLookup.inheritedMethodOrNull(list.javaClass, "getLayoutManager")?.invoke(list) ?: return null
-        return KavaMemberLookup.inheritedMethodOrNull(manager.javaClass, "canScrollVertically")?.invoke(manager) as? Boolean
+        val managerCache = layoutManagerGetters ?: BoundedClassCache.forReflection<java.lang.reflect.Method>(
+            maxEntries = 32,
+            tag = "host.background.layout_manager"
+        ).also { layoutManagerGetters = it }
+        val getManager = managerCache.getOrPutNullable(list.javaClass) { clazz ->
+            KavaMemberLookup.inheritedMethodOrNull(clazz, "getLayoutManager")
+        } ?: return null
+        val manager = getManager.invoke(list) ?: return null
+        val scrollCache = canScrollVerticalMethods ?: BoundedClassCache.forReflection<java.lang.reflect.Method>(
+            maxEntries = 32,
+            tag = "host.background.can_scroll_vertical"
+        ).also { canScrollVerticalMethods = it }
+        val canScroll = scrollCache.getOrPutNullable(manager.javaClass) { clazz ->
+            KavaMemberLookup.inheritedMethodOrNull(clazz, "canScrollVertically")
+        } ?: return null
+        return canScroll.invoke(manager) as? Boolean
     }
 
     private fun media(view: View, depth: Int = 0): Boolean {
@@ -148,7 +216,12 @@ internal class HostBackgroundPages(
         View.OnAttachStateChangeListener, ViewTreeObserver.OnGlobalLayoutListener, ViewTreeObserver.OnPreDrawListener {
         private val root = WeakReference(root)
         private var observer: WeakReference<ViewTreeObserver>? = null
-        private var dirty = true
+        private var structuralDirty = true
+        private var layoutDirty = false
+        private var lastDiscoverUptimeMs = 0L
+        private var lastRootWidth = -1
+        private var lastRootHeight = -1
+        private var trailingDiscoverPosted = false
         private var prepared = false
         private val visibleBounds = Rect()
         private var containers = emptyList<WeakReference<View>>()
@@ -156,6 +229,8 @@ internal class HostBackgroundPages(
         private var texts = emptyList<WeakReference<TextView>>()
         private val textContrast = HostWallpaperText()
         private val positions = WeakHashMap<ViewGroup, Position>()
+        private var checkedBackgrounds: WeakHashMap<View, CheckedBg>? = null
+        private var trailingDiscover: Runnable? = null
         private var activeList: WeakReference<ViewGroup>? = null
         private val window = WeakReference(window)
         private val wallpaperSystemBars = background.requiresNight || window?.context?.javaClass?.name == HostBackgroundPagePolicy.SIDE_CENTER_ACTIVITY
@@ -178,11 +253,27 @@ internal class HostBackgroundPages(
         private val nativeContainers = kind == HostBackgroundPagePolicy.Kind.NATIVE || kind == HostBackgroundPagePolicy.Kind.COMMENT ||
             kind == HostBackgroundPagePolicy.Kind.OPUS
 
-        fun invalidate() { dirty = true }
+        fun invalidate() { structuralDirty = true }
+
+        private fun scheduleTrailingDiscover(page: ViewGroup) {
+            if (trailingDiscoverPosted) return
+            trailingDiscoverPosted = true
+            val task = trailingDiscover ?: HostThreadGuard.runnable("host.background.page.trailing_discover") {
+                trailingDiscoverPosted = false
+                val current = root.get()?.takeIf { it.isAttachedToWindow && it.isShown } ?: return@runnable
+                if (!structuralDirty && !layoutDirty) return@runnable
+                HostViewResourceNames.inPass {
+                    runCatching { discover(current) }.onFailure(onError)
+                }
+            }.also { trailingDiscover = it }
+            page.postOnAnimationDelayed(task, 260L)
+        }
 
         private inner class Position(list: ViewGroup) {
             val top = HostBackgroundListPosition(list.javaClass)
             var offset = 0L
+            var mayBeAtTop = true
+            var lastScrollDownAtMs = 0L
         }
 
         private val visibleListBounds = android.graphics.Rect()
@@ -190,14 +281,25 @@ internal class HostBackgroundPages(
         private fun visible(list: ViewGroup) = list.isShown && list.getGlobalVisibleRect(visibleListBounds)
 
         private fun position(list: ViewGroup) = positions.getOrPut(list) { Position(list) }.also {
-            if (it.offset != 0L && it.top.isAtTop(list)) it.offset = 0L
+            if (HostRuntimeOptimizationPolicy.shouldCheckListAtTop(
+                    offset = it.offset,
+                    mayBeAtTop = it.mayBeAtTop,
+                    lastScrollDownUptimeMs = it.lastScrollDownAtMs,
+                    nowUptimeMs = safeUptimeMs()
+                ) && it.top.isAtTop(list)
+            ) {
+                it.offset = 0L
+                it.mayBeAtTop = true
+            }
         }
 
         fun wallpaperOffset(includeHidden: Boolean = false): Long? {
             val page = root.get() ?: return null
-            if (dirty) discover(page)
-            val list = activeList?.get()?.takeIf { includeHidden || visible(it) }
-                ?: lists.firstNotNullOfOrNull { it.get()?.takeIf { list -> includeHidden || visible(list) } }
+            if (structuralDirty || lists.isEmpty()) {
+                discover(page)
+            }
+            val list = activeList?.get()?.takeIf { owner(it) === page && (includeHidden || visible(it)) }
+                ?: lists.firstNotNullOfOrNull { it.get()?.takeIf { list -> owner(list) === page && (includeHidden || visible(list)) } }
             return list?.let { position(it).offset }
         }
 
@@ -208,10 +310,14 @@ internal class HostBackgroundPages(
             tree.addOnGlobalLayoutListener(this)
             tree.addOnPreDrawListener(this)
             observer = WeakReference(tree)
-            dirty = true
+            structuralDirty = true
         }
 
         private fun stop() {
+            if (trailingDiscoverPosted) {
+                trailingDiscoverPosted = false
+                trailingDiscover?.let { root.get()?.removeCallbacks(it) }
+            }
             observer?.get()?.takeIf { it.isAlive }?.let {
                 it.removeOnGlobalLayoutListener(this)
                 it.removeOnPreDrawListener(this)
@@ -235,6 +341,7 @@ internal class HostBackgroundPages(
                 }
             }
             positions.clear()
+            checkedBackgrounds?.clear()
             activeList = null
             containers = emptyList()
             lists = emptyList()
@@ -245,17 +352,19 @@ internal class HostBackgroundPages(
 
         override fun onViewAttachedToWindow(view: View) = HostThreadGuard.run("host.background.page.attach") { start() }
         override fun onViewDetachedFromWindow(view: View) = HostThreadGuard.run("host.background.page.detach") { stop() }
-        override fun onGlobalLayout() = HostThreadGuard.run("host.background.page.layout") { dirty = true }
+        override fun onGlobalLayout() = HostThreadGuard.run("host.background.page.layout") { layoutDirty = true }
 
         private fun discover(root: ViewGroup) {
             val nextContainers = ArrayList<WeakReference<View>>()
             val nextLists = ArrayList<WeakReference<ViewGroup>>()
             val nextTexts = ArrayList<WeakReference<TextView>>()
+            val maxDepth = if (nativeContainers) 32 else 12
             fun visit(node: View, depth: Int) {
+                if (depth > maxDepth) return
+                if (node !== root && kinds.containsKey(node)) return
                 // 标签末端的操作按钮也用页面底色；图片控件只登记背景，不触及图标内容。
                 if (nativeContainers && tabActionSurface(node)) nextContainers += WeakReference(node)
-                if (depth > (if (nativeContainers) 32 else 12) || node is ImageView) return
-                if (node !== root && kinds.containsKey(node)) return
+                if (node is ImageView) return
                 if (node is TextView) {
                     nextTexts += WeakReference(node)
                     return
@@ -309,7 +418,11 @@ internal class HostBackgroundPages(
             detailSurfaces?.discover()
             pageChrome?.discover()
             readingSurfaces?.discover()
-            dirty = false
+            structuralDirty = false
+            layoutDirty = false
+            lastDiscoverUptimeMs = safeUptimeMs()
+            lastRootWidth = root.width
+            lastRootHeight = root.height
         }
 
         override fun onPreDraw(): Boolean = HostThreadGuard.call("host.background.page.predraw", true) {
@@ -317,7 +430,24 @@ internal class HostBackgroundPages(
                 val page = root.get()?.takeIf { it.isShown } ?: return@runCatching
                 // 预加载页也需一次初始适配，建立共享壁纸归属并清除旧底板；之后才跳过离屏帧。
                 if (prepared && !HostViewVisibility.visible(page, visibleBounds)) return@runCatching
-                if (dirty) discover(page)
+                if (page.width != lastRootWidth || page.height != lastRootHeight) {
+                    structuralDirty = true
+                }
+                if (structuralDirty || layoutDirty) {
+                    if (!HostRuntimeOptimizationPolicy.shouldThrottlePageDiscover(
+                            wholePage = wholePage,
+                            structuralDirty = structuralDirty,
+                            prepared = prepared,
+                            lastDiscoverUptimeMs = lastDiscoverUptimeMs,
+                            lastScrollUptimeMs = lastScrollUptimeMs,
+                            nowUptimeMs = safeUptimeMs()
+                        )
+                    ) {
+                        discover(page)
+                    } else {
+                        scheduleTrailingDiscover(page)
+                    }
+                }
                 prepared = true
                 // 播放窗口保留原生材质；工具栏背景仅按实际收起距离连续过渡。
                 if (mediaWindow) {
@@ -341,11 +471,11 @@ internal class HostBackgroundPages(
                 val wallpaperOwner = sharedWallpaperOwner(page)
                 if (wallpaperOwner != null) {
                     // 首页和视频详情的顶栏、正文透出同一张壁纸，子页面不再从原点重画。
-                    clearNeutral(page, page, false)
+                    clearNeutral(page, page, false, checkedBackgrounds)
                     for (ref in lists) ref.get()?.let {
                         // 列表绑定可早于 Fragment 接入，释放此前由卡片监听器创建的独立壁纸。
                         background.release(it)
-                        clearNeutral(it, page, false)
+                        clearNeutral(it, page, false, checkedBackgrounds)
                     }
                 }
                 window.get()?.let { window ->
@@ -365,14 +495,24 @@ internal class HostBackgroundPages(
                         windowBackground = WeakReference(drawable)
                     }
                 }
-                for (ref in containers) ref.get()?.takeIf { owner(it) === page }?.let { clearNeutral(it, page, nativeContainers) }
+                for (ref in containers) {
+                    val view = ref.get() ?: continue
+                    if (view.background == null) continue
+                    if (view === page || owner(view) === page) {
+                        val cache = checkedBackgrounds ?: WeakHashMap<View, CheckedBg>().also { checkedBackgrounds = it }
+                        clearNeutral(view, page, nativeContainers, cache)
+                    }
+                }
                 if (night) for (ref in texts) ref.get()?.takeIf { owner(it) === page }?.let { textContrast.apply(it, page) }
                 else textContrast.restore()
-                for (ref in lists) ref.get()?.takeIf { owner(it) === page }?.let(background::prepareList)
+                for (ref in lists) {
+                    val list = ref.get() ?: continue
+                    if (list === page || owner(list) === page) background.prepareList(list)
+                }
                 if ((wholePage || wallpaperOwner != null) && kind != HostBackgroundPagePolicy.Kind.COMPOSE) {
                     if (kind == HostBackgroundPagePolicy.Kind.OPUS) updateDetailWallpaper(page)
-                    else if (wallpaperOwner != null && kind != HostBackgroundPagePolicy.Kind.FEED) updateDetailWallpaper(wallpaperOwner)
-                    else wallpaperOffset()?.let { background.pageOffset(wallpaperOwner ?: page, it) }
+                    else if (wallpaperOwner != null) updateDetailWallpaper(wallpaperOwner)
+                    else if (!updateDetailWallpaper(page)) wallpaperOffset()?.let { background.pageOffset(page, it) }
                 }
                 detailSurfaces?.apply(night)
                 opusChrome?.apply(night)
@@ -389,18 +529,58 @@ internal class HostBackgroundPages(
             if (lists.none { it.get() === list } || !visible(list)) return false
             val position = positions.getOrPut(list) { Position(list) }
             position.offset += dy
+            if (dy > 0) {
+                position.mayBeAtTop = false
+                position.lastScrollDownAtMs = safeUptimeMs()
+            } else if (dy < 0) {
+                position.mayBeAtTop = true
+            }
             activeList = WeakReference(list)
             if (kind == HostBackgroundPagePolicy.Kind.OPUS) updateDetailWallpaper(page)
-            else if (wallpaperOwner != null && kind != HostBackgroundPagePolicy.Kind.FEED) updateDetailWallpaper(wallpaperOwner)
-            else background.pageOffset(wallpaperOwner ?: page, position.offset)
+            else if (wallpaperOwner != null) updateDetailWallpaper(wallpaperOwner)
+            else background.pageOffset(page, position.offset)
             return true
         }
     }
 
-    private fun clearNeutral(view: View, page: ViewGroup, nativeContainers: Boolean) {
+    private fun clearNeutral(
+        view: View,
+        page: ViewGroup,
+        nativeContainers: Boolean,
+        checkedBackgrounds: MutableMap<View, CheckedBg>? = null
+    ) {
         // 大部分行内容器已经透明。先排除空背景，避免每帧重新解析它们的保护规则。
         val drawable = view.background ?: return
         if (detailBackgrounds[view] === drawable) return
+        val bgColor = when (drawable) {
+            is ColorDrawable -> drawable.color
+            is GradientDrawable -> drawable.color?.defaultColor ?: 0
+            else -> drawable.alpha
+        }
+        val bgExtra = if (drawable is GradientDrawable) drawable.colors?.contentHashCode() ?: 0 else 0
+        val width = view.width
+        val height = view.height
+        val clickable = view.isClickable
+        val pageWidth = page.width
+        val pageHeight = page.height
+        if (checkedBackgrounds?.get(view)?.matches(
+                drawable, bgColor, bgExtra, width, height, clickable, pageWidth, pageHeight
+            ) == true
+        ) {
+            return
+        }
+        applyClearNeutral(view, page, nativeContainers, drawable)
+        if (view.background === drawable) {
+            checkedBackgrounds?.put(
+                view,
+                CheckedBg(drawable, bgColor, bgExtra, width, height, clickable, pageWidth, pageHeight)
+            )
+        } else {
+            checkedBackgrounds?.remove(view)
+        }
+    }
+
+    private fun applyClearNeutral(view: View, page: ViewGroup, nativeContainers: Boolean, drawable: Drawable) {
         if (nativeContainers && tabActionSurface(view)) {
             if (neutralTabActionBackground(drawable)) {
                 val left = view.paddingLeft
@@ -451,7 +631,7 @@ internal class HostBackgroundPages(
                 view.background = copy
             }
             else -> {
-                if (!nativeContainers || view.isClickable || view.width < page.width * .9f || drawable == null) return
+                if (!nativeContainers || view.isClickable || view.width < page.width * .9f) return
                 val access = materialFills.getOrPutNullable(drawable.javaClass) { clazz ->
                     if (!HostRecyclerTypes.inherits(clazz, MATERIAL_SHAPE_DRAWABLE, maxDepth = 24)) return@getOrPutNullable null
                     val read = KavaMemberLookup.inheritedMethodOrNull(clazz, "getFillColor") ?: return@getOrPutNullable null
@@ -701,8 +881,8 @@ internal class HostBackgroundPages(
             }
             if (view is ImageView) return name(view) == "filter_icon" && name(parent) == "filter_icon_container" &&
                 (parent.parent as? View)?.let(::name) == "container_strip"
-            return view is ViewGroup && view.childCount == 1 && view.getChildAt(0) is ImageView &&
-                name(view.getChildAt(0)) == "history_manage" && name(parent) == "tab_box"
+            return view is ViewGroup && view.childCount == 1 && name(parent) == "tab_box" &&
+                view.getChildAt(0).let { it is ImageView && name(it) == "history_manage" }
         }
         // 合集的吸顶信息栏遮住列表，固定标题栏遮住收起中的信息栏；两层都不能当作页面底板清空。
         private fun selectionChrome(view: View): Boolean {

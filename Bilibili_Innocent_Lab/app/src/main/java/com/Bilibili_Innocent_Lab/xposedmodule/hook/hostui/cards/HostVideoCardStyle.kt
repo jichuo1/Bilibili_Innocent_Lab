@@ -6,6 +6,7 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.cards
 import android.graphics.Outline
 import android.graphics.Rect
 import android.graphics.drawable.Drawable
+import android.os.SystemClock
 import android.util.SparseIntArray
 import android.util.TypedValue
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.appearance.HostCardMaterial
@@ -154,6 +155,9 @@ internal class HostVideoCardStyle(
         private var observer: WeakReference<ViewTreeObserver>? = null
         private var surfaces: HostVideoCardSurface.Scope? = null
         private val visibleBounds = Rect()
+        private var cachedColorNight: Boolean? = null
+        private var cachedColor: Int = 0
+        private var colorReadAt: Long = 0L
 
         fun surfaceScope(night: Boolean, context: android.content.Context): HostVideoCardSurface.Scope? {
             val list = parent.get() ?: return null
@@ -194,7 +198,16 @@ internal class HostVideoCardStyle(
             background?.apply(list, night)
             if (!decorateCards) return@call true
             surfaces?.refresh(night)
-            val color = HostVideoCardSurface.color(night, list.context)
+            val now = SystemClock.uptimeMillis()
+            val color = if (cachedColorNight == night && colorReadAt != 0L && now - colorReadAt < COLOR_CACHE_TTL_MS) {
+                cachedColor
+            } else {
+                HostVideoCardSurface.color(night, list.context).also {
+                    cachedColorNight = night
+                    cachedColor = it
+                    colorReadAt = now
+                }
+            }
             // 宿主换肤可能同时替换列表背景和卡片背景，当前帧绘制前一并恢复。
             for (i in 0 until list.childCount) {
                 val root = list.getChildAt(i) as? ViewGroup ?: continue
@@ -574,6 +587,7 @@ internal class HostVideoCardStyle(
         private const val PLAYER = 4
         private const val MAX_RESOURCE_KINDS = 256
         private const val MAX_RECYCLER_TYPES = 128
+        private const val COLOR_CACHE_TTL_MS = 250L
 
         private val instancesLock = Any()
         private val instances = WeakHashMap<HostVideoCardStyle, Unit>()

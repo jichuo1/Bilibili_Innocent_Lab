@@ -4,21 +4,27 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common
 
 import android.content.res.Resources
+import android.os.SystemClock
 import android.util.SparseArray
 import android.view.View
 import java.util.WeakHashMap
 
 /** UI 线程使用。资源名不随滚动或换肤变化；不同宿主/插件的资源表不能混用同一 id。 */
 internal object HostViewResourceNames {
-    private val tables = WeakHashMap<Resources, SparseArray<String>>()
-    private val missing = HashMap<Resources, MutableSet<Int>>()
-    private var passDepth = 0
+    private const val MISSING_TTL_MS = 10_000L
+    private const val MAX_MISSING_PER_TABLE = 512
 
-    /** 失败仅在同一轮同步遍历中复用，下一帧仍可识别新加载的资源。 */
+    private val tables = WeakHashMap<Resources, SparseArray<String>>()
+    private val missing = WeakHashMap<Resources, HashMap<Int, Long>>()
+    private var passDepth = 0
+    private var passNowMs = 0L
+    private var systemClockAvailable = true
+
+    /** 同一帧同步遍历内复用时间戳，失败条目保留 10s 短 TTL（有界），避免每帧重复抛 NotFoundException。 */
     fun <T> inPass(block: () -> T): T {
-        passDepth++
+        if (passDepth++ == 0) passNowMs = safeUptimeMs()
         try { return block() } finally {
-            if (--passDepth == 0) missing.clear()
+            --passDepth
         }
     }
 
@@ -33,14 +39,31 @@ internal object HostViewResourceNames {
         if (id == View.NO_ID || id ushr 24 == 0) return ""
         val names = tables.getOrPut(resources) { SparseArray() }
         names[id]?.let { return it }
-        if (missing[resources]?.contains(id) == true) return ""
+        val nowMs = if (passDepth > 0) passNowMs else safeUptimeMs()
+        val missingTable = missing[resources]
+        val recordedAt = missingTable?.get(id)
+        if (recordedAt != null && nowMs >= recordedAt && nowMs - recordedAt < MISSING_TTL_MS) {
+            return ""
+        }
         return try {
             resources.getResourceEntryName(id).orEmpty().also { names.put(id, it) }
         } catch (_: Resources.NotFoundException) {
-            if (passDepth > 0) missing.getOrPut(resources) { HashSet() }.add(id)
+            val table = missingTable ?: HashMap<Int, Long>().also { missing[resources] = it }
+            if (table.size >= MAX_MISSING_PER_TABLE) table.clear()
+            table[id] = nowMs
             ""
         } catch (_: Throwable) {
             ""
+        }
+    }
+
+    private fun safeUptimeMs(): Long {
+        if (!systemClockAvailable) return 0L
+        return try {
+            SystemClock.uptimeMillis()
+        } catch (_: Throwable) {
+            systemClockAvailable = false
+            0L
         }
     }
 }

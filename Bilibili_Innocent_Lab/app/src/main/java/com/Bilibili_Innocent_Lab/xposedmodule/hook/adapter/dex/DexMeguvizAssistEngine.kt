@@ -1000,7 +1000,8 @@ internal object DexMeguvizAssistEngine : TieredDexAssistEngine {
                     forEachGraphOwner(result, outcome) { PauseCountdownAdapter.resolve(loader, it, svc)?.entry?.let { e -> outcome.methods += e } }
                 }
                 DexMeguvizGraphPlans.TAG_BRAND_SPLASH_KNTR_EXIT_CURRENT, DexMeguvizGraphPlans.TAG_AI_PLAYLIST_DIRECTOR,
-                DexMeguvizGraphPlans.TAG_THESEUS2_LONG_PRESS_PORT -> forEachGraphOwner(result, outcome) { outcome.classes += it }
+                DexMeguvizGraphPlans.TAG_THESEUS2_LONG_PRESS_PORT,
+                DexMeguvizGraphPlans.TAG_HOST_PERF_AD_UI_EVENT_QUEUE -> forEachGraphOwner(result, outcome) { outcome.classes += it }
                 DexMeguvizGraphPlans.TAG_BRAND_SPLASH_KNTR_DRAW_FALLBACK -> forEachGraphOwner(result, outcome) { cls ->
                     if (BrandSplashKntrAdapter.verified(loader, cls)) KavaMemberLookup.declaredMethods(cls, makeAccessible = true) {
                         !Modifier.isStatic(it.modifiers) && !Modifier.isAbstract(it.modifiers) && it.name == "invoke" && it.parameterCount == 3

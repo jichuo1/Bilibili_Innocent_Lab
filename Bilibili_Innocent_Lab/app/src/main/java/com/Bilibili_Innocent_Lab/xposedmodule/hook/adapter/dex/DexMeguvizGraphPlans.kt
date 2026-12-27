@@ -126,6 +126,8 @@ internal object DexMeguvizGraphPlans {
     const val TAG_THESEUS2_LONG_PRESS_LAUNCH = "theseus2_long_press_launch"
     const val TAG_THESEUS2_LONG_PRESS_PORT = "theseus2_long_press_port"
     const val TAG_KMP_GRPC_WIRE_ENGINE = "kmp_grpc_wire_engine_graph"
+    const val TAG_HOST_PERF_FEE_MMA_PROCESSOR = "host_perf_fee_mma_processor_entity"
+    const val TAG_HOST_PERF_AD_UI_EVENT_QUEUE = "host_perf_ad_ui_event_queue_graph"
 
     private const val MAX_RESULTS = DexMeguvizQueries.MAX_MATCHES + 1
     private val SYSTEM_DESCRIPTOR_PREFIXES = listOf("Ljava/", "Ljavax/", "Lkotlin/", "Lkotlinx/", "Landroid/", "Landroidx/")
@@ -187,6 +189,8 @@ internal object DexMeguvizGraphPlans {
         DexAssistQuery.LEGACY_STORY_DANMAKU_BIND -> listOf(legacyStoryDanmakuBindPlan())
         DexAssistQuery.PLAYER_SPEED_THESEUS2_LONG_PRESS -> listOf(theseus2LongPressLaunchPlan(), theseus2LongPressPortPlan())
         DexAssistQuery.KMP_GRPC_WIRE_ENGINE -> listOf(semiJoinPlan(TAG_KMP_GRPC_WIRE_ENGINE, classScan(E_IFACE), ownerGroup(1, 16, "on_next" to methodScan(E_NORMAL, eName("onNext"), eProto("([B)", TextOperation.PREFIX))), GraphJoinKey.SAME_ENTITY, true))
+        DexAssistQuery.HOST_PERF_FEE_MMA_PROCESSOR -> listOf(hostPerfFeeMmaProcessorPlan())
+        DexAssistQuery.HOST_PERF_AD_UI_EVENT_QUEUE -> listOf(hostPerfAdUiEventQueuePlan())
         else -> emptyList()
     }
 
@@ -330,6 +334,23 @@ internal object DexMeguvizGraphPlans {
         val svc = dexType(PlayerSpeedLocator.THESEUS2_SPEED_SERVICE)
         return graphPlan(TAG_THESEUS2_LONG_PRESS_PORT, ownerGroup(3, 16, "svc" to fieldType(svc), "ctor" to methodScan(E_CTOR, eProto("($svc)V")), "start" to methodScan(E_NORMAL, eProto("()Ljava/lang/Float;"))))
     }
+
+    private fun hostPerfFeeMmaProcessorPlan(): DexGraphPlan = methodEntityPlan(
+        TAG_HOST_PERF_FEE_MMA_PROCESSOR,
+        E_NORMAL, E_NON_STATIC, eRet("V"), eParamCount(2),
+        eParam(0, dexType(HostPerfOptimizationAdapter.FEE_MMA_BASE_RECORD)),
+        nonSystemParameter(1L)
+    )
+
+    private fun hostPerfAdUiEventQueuePlan(): DexGraphPlan = graphPlan(
+        TAG_HOST_PERF_AD_UI_EVENT_QUEUE,
+        ownerGroup(
+            3, 32,
+            "enqueue" to methodScan(E_NORMAL, E_STATIC, eProto("(${dexType(HostPerfOptimizationAdapter.FASTJSON_OBJECT)})V")),
+            "flush" to methodScan(E_NORMAL, E_STATIC, eProto("(Z)V")),
+            "flag" to fieldType("Ljava/util/concurrent/atomic/AtomicBoolean;")
+        )
+    )
 
     // --- 零额外嵌套 QueryIR DSL 辅助 ---
     private val E_NORMAL = EntityPredicate.normalMethod(); private val E_CTOR = EntityPredicate.constructor()

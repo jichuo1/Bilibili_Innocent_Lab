@@ -102,7 +102,14 @@ internal class HostSurfaceScope(anchor: View, colors: HostChromeColors,
     private var focusObserver: WeakReference<ViewTreeObserver>? = null
     private var backdropVersion: Long? = null
     private val backdropPreDraw = ViewTreeObserver.OnPreDrawListener { HostThreadGuard.call("host.surface.backdrop.predraw", true) {
-        surfaces.forEach { (_, spec) -> spec.prismSurface()?.sync(spec.insetX, spec.insetY) }
+        var hasActivePrism = false
+        for ((view, spec) in surfaces) {
+            val prism = spec.prismSurface()
+            if (prism != null) {
+                prism.sync(spec.insetX, spec.insetY)
+                if (view.isShown && view.alpha > 0f && view.width > 0 && view.height > 0) hasActivePrism = true
+            }
+        }
         if (contentRef?.get()?.isShown == false) return@call true
         if (viewportSource?.sync() == true) session?.notifyPositionChanged()
         // Snapshot child invalidations before the software legibility probe can draw the
@@ -113,9 +120,15 @@ internal class HostSurfaceScope(anchor: View, colors: HostChromeColors,
             // Ancestor backgrounds and retained child updates can bypass the owner's dirty
             // flag. Wake the hosts too so both backends adopt the updated scene this frame.
             if (canRetainGpuFrame(SystemClock.uptimeMillis())) {
-                val activeSource = viewportSource ?: contentSource
-                if (activeSource is HostChromeContentSource) activeSource.coordinateViewOrNull?.invalidate()
-                else activeSource?.coordinateView?.invalidate()
+                // Non-Prism bindings already consume LumenVersionedContentSource.contentVersion
+                // inside LumenSurfaceSession$Group.onPreDraw; invalidating an overlay proxy inside
+                // content.overlay would re-dirty content and force an extra VSync traversal.
+                // Prism wraps coordinateView as a plain ViewContentSource and still needs the wake.
+                if (hasActivePrism || viewportSource == null) {
+                    val activeSource = viewportSource ?: contentSource
+                    if (activeSource is HostChromeContentSource) activeSource.coordinateViewOrNull?.invalidate()
+                    else activeSource?.coordinateView?.invalidate()
+                }
             } else {
                 session?.notifyContentChanged()
             }
@@ -148,8 +161,12 @@ internal class HostSurfaceScope(anchor: View, colors: HostChromeColors,
         val active = session?.diagnostics() ?: return false
         if (active.paused || active.lastFailure != LumenSurfaceFailure.NONE) return false
         var sampled = false
-        for (spec in surfaces.values) {
+        for ((view, spec) in surfaces) {
             if (!spec.options.sampling.enabled || spec.options.material == LumenSurfaceMaterial.STATIC) continue
+            // Hidden or zero-alpha surfaces (such as the docked top fusion glass at scroll 0)
+            // are never drawn, so their backend stays unsettled; don't let them disable GPU reuse
+            // for visible surfaces in the same scope.
+            if (!view.isShown || view.alpha <= 0f || view.width <= 0 || view.height <= 0) continue
             val backend = spec.prismSurface()?.diagnostics()?.backdropBackend ?: spec.binding()?.diagnostics()?.backend
             if (backend != LumenSurfaceBackend.GPU) return false
             sampled = true

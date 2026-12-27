@@ -6,6 +6,7 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common
 import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.RectF
+import android.graphics.drawable.ColorDrawable
 import android.view.View
 import android.view.ViewGroup
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.skin.geometry.ViewSamplingMatrix
@@ -36,6 +37,10 @@ internal class HostChromeViewportSource private constructor(
     private var preDrawCachedVersion = 0L
     private var preDrawCachedSourceVersion = 0L
     private var preDrawCachedNano = 0L
+    private var dirtyEpoch = 0L
+    private var lastLeafDirtySignature = 0L
+    private var hasGroupBgSnapshot = false
+    private var lastGroupBgSignature = 0L
 
     companion object {
         private const val PRE_DRAW_COALESCE_WINDOW_NS = 8_000_000L
@@ -102,6 +107,9 @@ internal class HostChromeViewportSource private constructor(
             version = version * 31 + coordinateView.top
             version = version * 31 + coordinateView.width
             version = version * 31 + coordinateView.height
+            var anyLeafDirty = false
+            var leafDirtySignature = 0L
+            var groupBgSignature = 17L
             fun mix(value: Long) { version = version * 31 + value }
             fun visit(view: View, transform: FloatArray, depth: Int) {
                 // GPU ViewGroup invalidation can leave only the descendant dirty. A retained
@@ -122,7 +130,33 @@ internal class HostChromeViewportSource private constructor(
                 mix(System.identityHashCode(view).toLong())
                 mix(view.width.toLong()); mix(view.height.toLong())
                 mix(view.scrollX.toLong()); mix(view.scrollY.toLong()); mix(view.alpha.toBits().toLong())
-                mix(if (view.isDirty) view.drawingTime else -1L)
+                // Container ViewGroup.isDirty is polluted by descendant invalidations outside the
+                // sampling crop (e.g. offscreen ViewPager pages or distant feed items), and mixing
+                // raw isDirty directly causes a second spurious change when the View finishes drawing
+                // and clears isDirty on the next frame. Track dirty leaves and container background
+                // state monotonically via dirtyEpoch instead.
+                mix(-1L)
+                if (intersects) {
+                    if (view !is ViewGroup || view.childCount == 0) {
+                        if (view.isDirty) {
+                            anyLeafDirty = true
+                            leafDirtySignature = leafDirtySignature * 31L + System.identityHashCode(view).toLong()
+                            leafDirtySignature = leafDirtySignature * 31L + view.drawingTime
+                        }
+                    } else {
+                        val background = view.background
+                        groupBgSignature = groupBgSignature * 31L + System.identityHashCode(background).toLong()
+                        if (background != null) {
+                            groupBgSignature = groupBgSignature * 31L + background.alpha.toLong()
+                            if (background is ColorDrawable) {
+                                groupBgSignature = groupBgSignature * 31L + background.color.toLong()
+                            }
+                            if (background is HostSceneBackground) {
+                                groupBgSignature = groupBgSignature * 31L + background.samplingState
+                            }
+                        }
+                    }
+                }
                 // This also versions owner/child property movement inside a fixed Window crop.
                 for (value in transform) mix(value.toBits().toLong())
                 if (view is ViewGroup && depth + 1 < 128) {
@@ -151,6 +185,23 @@ internal class HostChromeViewportSource private constructor(
                 else matrix.getValues(matrixValues)
                 visit(content, matrixValues, 0)
             }
+            if (anyLeafDirty) {
+                val normalized = if (leafDirtySignature == 0L) 1L else leafDirtySignature
+                if (normalized != lastLeafDirtySignature) {
+                    lastLeafDirtySignature = normalized
+                    dirtyEpoch++
+                }
+            } else {
+                lastLeafDirtySignature = 0L
+            }
+            if (!hasGroupBgSnapshot) {
+                hasGroupBgSnapshot = true
+                lastGroupBgSignature = groupBgSignature
+            } else if (groupBgSignature != lastGroupBgSignature) {
+                lastGroupBgSignature = groupBgSignature
+                dirtyEpoch++
+            }
+            if (dirtyEpoch != 0L) mix(dirtyEpoch)
             version and Long.MAX_VALUE
         }
 
@@ -209,6 +260,9 @@ internal class HostChromeViewportSource private constructor(
 
     override fun close() {
         preDrawCacheArmed = false
+        lastLeafDirtySignature = 0L
+        hasGroupBgSnapshot = false
+        lastGroupBgSignature = 0L
         proxyOwner.overlay.remove(coordinateView)
     }
 }
