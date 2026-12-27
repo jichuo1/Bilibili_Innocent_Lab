@@ -30,10 +30,12 @@ internal class SponsorPlaybackController(
     private val applied: () -> Unit,
     private val diagnostic: (String, String) -> Unit = { _, _ -> },
     tailGuardMs: Long = 0L,
-    private val onSegmentsChanged: (List<SponsorPlaybackPolicy.Range>, Long) -> Unit = { _, _ -> }
+    private val onSegmentsChanged: (List<SponsorPlaybackPolicy.Range>, Long) -> Unit = { _, _ -> },
+    initialBlocked: Map<String, String> = emptyMap(),
+    onSegmentBlocked: ((uuid: String, reason: String) -> Unit)? = null
 ) {
     enum class Hint { NONE, SKIP, UNDO }
-    private val policy = SponsorPlaybackPolicy(automatic, tailGuardMs)
+    private val policy = SponsorPlaybackPolicy(automatic, tailGuardMs, initialBlocked, onSegmentBlocked)
     private val alive = AtomicBoolean(true)
     private val gate = AtomicReference<SponsorPlaybackPolicy.Request?>()
     private val executed = AtomicBoolean(false)

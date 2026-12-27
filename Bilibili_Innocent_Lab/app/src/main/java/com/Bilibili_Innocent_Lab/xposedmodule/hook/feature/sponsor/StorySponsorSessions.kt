@@ -35,7 +35,10 @@ internal class StorySponsorSessions(
     private val automatic: Boolean,
     private val repository: SponsorSegmentRepository,
     private val featureId: String,
-    private val seekBarHighlight: Boolean = true
+    private val seekBarHighlight: Boolean = true,
+    private val detailHandoffOnly: Boolean = false,
+    private val detailHandoff: SponsorDetailHandoff? = null,
+    private val hookIdPrefix: String = featureId
 ) {
     private val diagnostics = SponsorRuntimeDiagnostics("sponsorblock_story_runtime", "SponsorBlock-Story") { key, message, failure ->
         if (failure) env.logError(key, message) else env.logInfo(key, message)
@@ -50,7 +53,7 @@ internal class StorySponsorSessions(
 
     /** [lifecycle] 依次为 callActivityOnResume / callActivityOnPause / callActivityOnDestroy。 */
     fun install(lifecycle: List<Method>): Int {
-        env.registrar.exact("$featureId.create", access.onCreate.declaringClass, access.onCreate.name,
+        env.registrar.exact("$hookIdPrefix.create", access.onCreate.declaringClass, access.onCreate.name,
             *access.onCreate.parameterTypes) {
             after {
                 if (!active.get() || hasThrowable) return@after
@@ -59,26 +62,39 @@ internal class StorySponsorSessions(
             }
         }
         listOf("release" to access.release, "destroy" to access.onDestroy).forEach { (name, method) ->
-            env.registrar.exact("$featureId.$name", method.declaringClass, method.name, *method.parameterTypes) {
+            env.registrar.exact("$hookIdPrefix.$name", method.declaringClass, method.name, *method.parameterTypes) {
                 before { if (active.get()) instance?.let(::unbind) }
             }
         }
-        env.registrar.constructor("$featureId.pager", access.pagerConstructor) {
+        env.registrar.constructor("$hookIdPrefix.pager", access.pagerConstructor) {
             after { if (active.get() && !hasThrowable) instance?.let(::registerPager) }
         }
         lifecycle.forEachIndexed { index, method ->
-            env.registrar.exact("$featureId.lifecycle.$index", method.declaringClass, method.name, *method.parameterTypes) {
+            env.registrar.exact("$hookIdPrefix.lifecycle.$index", method.declaringClass, method.name, *method.parameterTypes) {
                 if (index == 0) {
                     after {
                         val activity = argOrNull(0) as? Activity ?: return@after
-                        if (!active.get() || hasThrowable || !access.activityClass.isInstance(activity)) return@after
+                        if (!active.get() || hasThrowable || !access.isStoryActivity(activity)) return@after
                         foreground = WeakReference(activity)
                         diagnostics.record("binding.foreground")
                         main { snapshot().forEach { it.session.resumed() } }
                     }
                 } else before {
                     val activity = argOrNull(0) as? Activity ?: return@before
-                    if (!active.get() || !access.activityClass.isInstance(activity)) return@before
+                    if (!active.get() || !access.isStoryActivity(activity)) return@before
+                    if (index == 1) {
+                        val handoff = detailHandoff
+                        if (handoff != null) {
+                            snapshot().forEach { shell ->
+                                if (shell.activity.get() === activity) {
+                                    val video = shell.session.currentHandoffVideo()
+                                    if (video != null) {
+                                        handoff.recordStoryHandoffPaused(video)
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if (foreground.get() === activity) foreground = WeakReference(null)
                     main {
                         snapshot().forEach { it.session.resumed() }
@@ -144,6 +160,7 @@ internal class StorySponsorSessions(
         private val unregister = mutableListOf<Pair<Method, Any>>()
         private var overlay: SponsorHintOverlay? = null
         private var seekBarOverlay: SponsorSeekBarOverlay? = null
+        private val handoffObserved = AtomicBoolean(false)
         val session: StorySponsorSession
 
         init {
@@ -153,7 +170,12 @@ internal class StorySponsorSessions(
                     SponsorSegmentRepository.Ticket { handler.removeCallbacks(task) } },
                 SystemClock::uptimeMillis, ::render,
                 { env.reportRuntimeEvidence(featureId, FeatureRuntimeStage.APPLIED) }, diagnostics::record,
-                diagnostics::session, ::renderSeekBar)
+                diagnostics::session, ::renderSeekBar, detailHandoffOnly, detailHandoff,
+                onObserved = {
+                    if (detailHandoffOnly && handoffObserved.compareAndSet(false, true)) {
+                        env.reportRuntimeEvidence(featureId, FeatureRuntimeStage.OBSERVED)
+                    }
+                })
         }
 
         override fun alive(): Boolean = !invalid && owner.get() != null && core.get() != null &&
@@ -185,7 +207,9 @@ internal class StorySponsorSessions(
                 stop()
                 return
             }
-            env.reportRuntimeEvidence(featureId, FeatureRuntimeStage.OBSERVED)
+            if (!detailHandoffOnly) {
+                env.reportRuntimeEvidence(featureId, FeatureRuntimeStage.OBSERVED)
+            }
             diagnostics.record("session.registered")
             session.resumed()
         }

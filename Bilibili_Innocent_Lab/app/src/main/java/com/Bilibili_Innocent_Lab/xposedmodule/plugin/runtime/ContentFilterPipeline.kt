@@ -49,6 +49,8 @@ internal class ContentFilterPipeline(
     private val snapshotLock = Any()
     private val contentEntries = ArrayList<ContentFilterEntry>()
     private val danmakuEntries = ArrayList<DanmakuFilterEntry>()
+    private val firstContentFilterListeners = ArrayList<() -> Unit>()
+    private val firstDanmakuFilterListeners = ArrayList<() -> Unit>()
 
     @Volatile
     private var contentSnapshot = EMPTY_CONTENT_SNAPSHOT
@@ -58,6 +60,34 @@ internal class ContentFilterPipeline(
 
     fun setFaultRecorder(recorder: ((pluginId: String, Throwable) -> Unit)?) {
         faultRecorder = recorder
+    }
+
+    fun addFirstContentFilterListener(listener: () -> Unit) {
+        val invokeNow = synchronized(snapshotLock) {
+            if (contentEntries.isNotEmpty()) {
+                true
+            } else {
+                firstContentFilterListeners.add(listener)
+                false
+            }
+        }
+        if (invokeNow) {
+            dispatchFirstListener(listener, SURFACE_CONTENT_LISTENER)
+        }
+    }
+
+    fun addFirstDanmakuFilterListener(listener: () -> Unit) {
+        val invokeNow = synchronized(snapshotLock) {
+            if (danmakuEntries.isNotEmpty()) {
+                true
+            } else {
+                firstDanmakuFilterListeners.add(listener)
+                false
+            }
+        }
+        if (invokeNow) {
+            dispatchFirstListener(listener, SURFACE_DANMAKU_LISTENER)
+        }
     }
 
     fun registerContentFilter(extension: ContentFilterExtension): AutoCloseable =
@@ -70,9 +100,20 @@ internal class ContentFilterPipeline(
     ): AutoCloseable {
         val normalizedId = pluginId.ifBlank { ANONYMOUS_PLUGIN_ID }
         val entry = ContentFilterEntry(normalizedId, extension, onFault)
-        synchronized(snapshotLock) {
+        val listenersToNotify = synchronized(snapshotLock) {
+            val becameNonEmpty = contentEntries.isEmpty()
             contentEntries.add(entry)
             refreshContentSnapshotLocked()
+            if (becameNonEmpty && firstContentFilterListeners.isNotEmpty()) {
+                val snapshot = firstContentFilterListeners.toTypedArray()
+                firstContentFilterListeners.clear()
+                snapshot
+            } else {
+                null
+            }
+        }
+        if (listenersToNotify != null) {
+            dispatchFirstListeners(listenersToNotify, SURFACE_CONTENT_LISTENER)
         }
         val closed = AtomicBoolean(false)
         return AutoCloseable {
@@ -96,9 +137,20 @@ internal class ContentFilterPipeline(
     ): AutoCloseable {
         val normalizedId = pluginId.ifBlank { ANONYMOUS_PLUGIN_ID }
         val entry = DanmakuFilterEntry(normalizedId, filter, onFault)
-        synchronized(snapshotLock) {
+        val listenersToNotify = synchronized(snapshotLock) {
+            val becameNonEmpty = danmakuEntries.isEmpty()
             danmakuEntries.add(entry)
             refreshDanmakuSnapshotLocked()
+            if (becameNonEmpty && firstDanmakuFilterListeners.isNotEmpty()) {
+                val snapshot = firstDanmakuFilterListeners.toTypedArray()
+                firstDanmakuFilterListeners.clear()
+                snapshot
+            } else {
+                null
+            }
+        }
+        if (listenersToNotify != null) {
+            dispatchFirstListeners(listenersToNotify, SURFACE_DANMAKU_LISTENER)
         }
         val closed = AtomicBoolean(false)
         return AutoCloseable {
@@ -309,12 +361,28 @@ internal class ContentFilterPipeline(
         return anyModified
     }
 
+    private fun dispatchFirstListeners(listeners: Array<() -> Unit>, surface: String) {
+        for (listener in listeners) {
+            dispatchFirstListener(listener, surface)
+        }
+    }
+
+    private fun dispatchFirstListener(listener: () -> Unit, surface: String) {
+        try {
+            listener()
+        } catch (throwable: Throwable) {
+            HostThreadGuard.report("plugin.filter.first_listener.$surface", throwable)
+        }
+    }
+
     private companion object {
         private const val ANONYMOUS_PLUGIN_ID = "anonymous"
         private const val SURFACE_FEED = "feed"
         private const val SURFACE_COMMENT = "comment"
         private const val SURFACE_DYNAMIC = "dynamic"
         private const val SURFACE_DANMAKU = "danmaku"
+        private const val SURFACE_CONTENT_LISTENER = "content"
+        private const val SURFACE_DANMAKU_LISTENER = "danmaku"
 
         private val EMPTY_CONTENT_SNAPSHOT = ContentSnapshot(emptyArray())
         private val EMPTY_DANMAKU_SNAPSHOT = DanmakuSnapshot(emptyArray(), emptyList())

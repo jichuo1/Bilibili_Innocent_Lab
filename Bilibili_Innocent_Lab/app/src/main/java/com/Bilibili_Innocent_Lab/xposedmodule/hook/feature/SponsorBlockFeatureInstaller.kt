@@ -8,6 +8,7 @@ import android.app.Instrumentation
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.SponsorPlayerClasses
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.SponsorPlayerLocator
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.sponsor.PluginBackedSponsorSegmentSource
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.sponsor.SponsorDetailHandoff
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.sponsor.SponsorPlayerSessions
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.sponsor.SponsorSegmentRepository
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup as Lookup
@@ -18,6 +19,7 @@ internal class SponsorBlockFeatureInstaller(private val enabled: Boolean, privat
         SponsorSegmentRepository(PluginBackedSponsorSegmentSource(null))
     },
     private val seekBarHighlight: Boolean = true,
+    private val detailHandoff: SponsorDetailHandoff? = null,
     // 保持最后一个参数：现有调用方用尾随 lambda 传它。
     private val cachedClasses: () -> SponsorPlayerClasses? = { null }) : FeatureInstaller {
     @Volatile var requiresAdaptationRetry = false
@@ -49,7 +51,8 @@ internal class SponsorBlockFeatureInstaller(private val enabled: Boolean, privat
             Boolean::class.javaPrimitiveType!!) ?: return FeatureInstallResult.Skipped("missing-wrapper-seek")
         // 只重试尚未解析的结构；注册开始后不重放部分 Hook 或重复创建会话。
         if (!registrationStarted.compareAndSet(false, true)) return FeatureInstallResult.Skipped("already-registered")
-        val sessions = SponsorPlayerSessions(environment, player, seek, detail, automatic, repository(), seekBarHighlight)
+        val sessions = SponsorPlayerSessions(environment, player, seek, detail, automatic, repository(), seekBarHighlight,
+            detailHandoff)
         val count = sessions.install(lifecycle, seekMethod)
         environment.reportStatus("sponsorblock_status", "success")
         return FeatureInstallResult.Installed(count)

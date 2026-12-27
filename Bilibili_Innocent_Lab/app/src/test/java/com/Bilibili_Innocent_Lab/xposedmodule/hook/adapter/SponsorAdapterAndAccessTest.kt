@@ -3,6 +3,7 @@
 
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter
 
+import android.app.Activity
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.VersionAdapter
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex.DexAssistEngine
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex.DexAssistQuery
@@ -12,6 +13,8 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.dex.DexAssistSession
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.sponsor.SponsorVideoId
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.sponsor.StoryDetailSnapshot
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.sponsor.StoryPlayableIdentity
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.sponsor.StorySponsorGate
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.sponsor.StorySponsorVerdict
 import com.Bilibili_Innocent_Lab.xposedmodule.testsupport.TestRenamingClassLoader
 import com.bilibili.app.gemini.base.player.GeminiCommonPlayableParams
 import com.bilibili.app.gemini.base.player.SponsorBusiness
@@ -23,6 +26,7 @@ import com.bilibili.ship.theseus.united.player.oldway.playercontainer.RenamedSpo
 import com.bilibili.ship.theseus.united.player.oldway.playercontainer.RenamedSponsorWrapper
 import com.bilibili.ship.theseus.united.player.oldway.playercontainer.SecondSponsorSeek
 import com.bilibili.video.story.StoryDetail
+import com.bilibili.video.story.StoryVideoActivity
 import com.bilibili.video.story.player.StoryPagerPlayer
 import com.bilibili.video.story.player.StoryPlayer
 import kotlinx.coroutines.CoroutineScope
@@ -69,6 +73,9 @@ class SponsorAdapterAndAccessTest {
         assertEquals("onDestroy", access.onDestroy.name)
         assertEquals(listOf(String::class.java), access.pagerConstructor.parameterTypes.toList())
         assertEquals(SponsorStoryAccess.ACTIVITY, access.activityClass.name)
+        assertEquals(listOf(SponsorStoryAccess.ACTIVITY), access.activityClasses.map { it.name })
+        assertTrue(access.isStoryActivity(allocateWithoutConstructor(StoryVideoActivity::class.java)))
+        assertFalse(access.isStoryActivity(allocateWithoutConstructor(Activity::class.java)))
         assertEquals(SponsorCoreApi.CORE_CLASS, access.core.core.name)
 
         // cursorPlayableIsReadWithItsIdentityAndAdmissionFlags
@@ -96,10 +103,11 @@ class SponsorAdapterAndAccessTest {
         assertNull(access.core.loadedId(empty))
 
         // pagerItemSnapshotCarriesEveryAdmissionFieldAndOnlyPagersOfThePlayerCount
+        // untyped getAdInfo(): Object has no AdInfoPayloadInspector and never falls back to bare != null
         val pager = StoryPagerPlayer("video").also { it.bind(owner, storyDetail(7, 9, "BV1xx", adInfo = Any())) }
         assertTrue(access.isPagerOf(pager, owner))
         assertFalse(access.isPagerOf(StoryPagerPlayer("space").also { it.bind(StoryPlayer(), null) }, owner))
-        assertEquals(StoryDetailSnapshot(7, 9, "BV1xx", ugc = true, playable = true, ad = false, hasAdInfo = true),
+        assertEquals(StoryDetailSnapshot(7, 9, "BV1xx", ugc = true, playable = true, ad = false, hasAdInfo = false),
             access.detail(pager))
         pager.bind(owner, storyDetail(8, 10, ugc = false, playable = false, ad = true))
         assertEquals(StoryDetailSnapshot(8, 10, "", ugc = false, playable = false, ad = true, hasAdInfo = false),
@@ -130,6 +138,189 @@ class SponsorAdapterAndAccessTest {
             }
             assertNull(missing, SponsorStoryAccess.resolve(incomplete))
         }
+    }
+
+    @Test
+    fun storyAccessSupportsActivityFamilyAndTypedAdInfoInspection() {
+        val familyLoader = TestRenamingClassLoader(
+            parent = loader,
+            templates = linkedMapOf(
+                SponsorStoryAccess.PAGER to StoryPagerPlayer::class.java,
+                SponsorStoryAccess.DETAIL to TypedStoryDetail::class.java,
+                SponsorStoryAccess.TRANSPARENT_ACTIVITY to FakeStoryTransparentActivity::class.java
+            )
+        )
+        val access = requireNotNull(SponsorStoryAccess.resolve(familyLoader))
+        assertEquals(
+            listOf(SponsorStoryAccess.ACTIVITY, SponsorStoryAccess.TRANSPARENT_ACTIVITY),
+            access.activityClasses.map { it.name }
+        )
+        assertEquals(SponsorStoryAccess.ACTIVITY, access.activityClass.name)
+        val transparent = allocateWithoutConstructor(
+            familyLoader.loadClass(SponsorStoryAccess.TRANSPARENT_ACTIVITY)
+        ) as Activity
+        assertTrue(access.isStoryActivity(allocateWithoutConstructor(StoryVideoActivity::class.java)))
+        assertTrue(access.isStoryActivity(transparent))
+        assertFalse(access.isStoryActivity(allocateWithoutConstructor(Activity::class.java)))
+        assertSame(transparent, access.activityOf(StoryPlayer(), transparent))
+
+        val owner = StoryPlayer()
+        val pagerClass = familyLoader.loadClass(SponsorStoryAccess.PAGER)
+        val detailClass = familyLoader.loadClass(SponsorStoryAccess.DETAIL)
+        val pager = pagerClass.getConstructor(String::class.java).newInstance("video")
+        val bind = pagerClass.getMethod("bind", StoryPlayer::class.java, detailClass)
+        fun snapshot(
+            ad: Boolean = false,
+            naturalAd: Boolean = false,
+            adInfo: FakeStoryFeedAdInfo? = null,
+            bangumi: Boolean = false,
+            live: Boolean = false,
+            cheese: Boolean = false
+        ): StoryDetailSnapshot {
+            val item = detailClass.getDeclaredConstructor().newInstance()
+            detailClass.getField("aidValue").setLong(item, 7L)
+            detailClass.getField("cidValue").setLong(item, 9L)
+            detailClass.getField("bvidValue").set(item, "BV1xx")
+            detailClass.getField("ugcValue").setBoolean(item, false)
+            detailClass.getField("playableValue").setBoolean(item, true)
+            detailClass.getField("adValue").setBoolean(item, ad)
+            detailClass.getField("naturalAdValue").setBoolean(item, naturalAd)
+            detailClass.getField("adInfoValue").set(item, adInfo)
+            detailClass.getField("bangumiValue").setBoolean(item, bangumi)
+            detailClass.getField("liveValue").setBoolean(item, live)
+            detailClass.getField("cheeseValue").setBoolean(item, cheese)
+            bind.invoke(pager, owner, item)
+            return requireNotNull(access.detail(pager))
+        }
+
+        // Empty FeedAdInfo placeholder (including isAdLoc/creativeId without positive flags) is allowed.
+        assertFalse(snapshot(adInfo = FakeStoryFeedAdInfo()).hasAdInfo)
+        assertFalse(snapshot(adInfo = FakeStoryFeedAdInfo(adLoc = true, creativeId = 999L, natureAd = 2)).hasAdInfo)
+        // Each positive ad signal rejects as advertisement.
+        assertTrue(snapshot(adInfo = FakeStoryFeedAdInfo(ad = true)).hasAdInfo)
+        assertTrue(snapshot(adInfo = FakeStoryFeedAdInfo(feedIsAd = true)).hasAdInfo)
+        assertTrue(snapshot(adInfo = FakeStoryFeedAdInfo(natureAd = 1)).hasAdInfo)
+        assertTrue(snapshot(adInfo = FakeStoryFeedAdInfo(ecomAd = true)).hasAdInfo)
+        assertTrue(snapshot(naturalAd = true).ad)
+        // Vertical category flags propagate cleanly.
+        assertTrue(snapshot(bangumi = true).bangumi)
+        assertTrue(snapshot(live = true).live)
+        assertTrue(snapshot(cheese = true).cheese)
+
+        // When only StoryTransparentActivity exists in host, family resolution still succeeds.
+        val transparentOnlyLoader = TestRenamingClassLoader(
+            parent = loader,
+            templates = linkedMapOf(
+                SponsorStoryAccess.TRANSPARENT_ACTIVITY to FakeStoryTransparentActivity::class.java
+            ),
+            hiddenNames = setOf(SponsorStoryAccess.ACTIVITY)
+        )
+        val transparentOnlyAccess = requireNotNull(SponsorStoryAccess.resolve(transparentOnlyLoader))
+        assertEquals(listOf(SponsorStoryAccess.TRANSPARENT_ACTIVITY), transparentOnlyAccess.activityClasses.map { it.name })
+        assertEquals(SponsorStoryAccess.TRANSPARENT_ACTIVITY, transparentOnlyAccess.activityClass.name)
+        val transparentOnly = allocateWithoutConstructor(
+            transparentOnlyLoader.loadClass(SponsorStoryAccess.TRANSPARENT_ACTIVITY)
+        ) as Activity
+        assertTrue(transparentOnlyAccess.isStoryActivity(transparentOnly))
+        assertFalse(transparentOnlyAccess.isStoryActivity(allocateWithoutConstructor(StoryVideoActivity::class.java)))
+
+        // Older StoryDetail lacking isBangumi/isLive/isCheese/isNaturalAd degrades gracefully to false.
+        val legacyLoader = TestRenamingClassLoader(
+            parent = loader,
+            templates = linkedMapOf(
+                SponsorStoryAccess.PAGER to StoryPagerPlayer::class.java,
+                SponsorStoryAccess.DETAIL to LegacyStoryDetail::class.java
+            )
+        )
+        val legacyAccess = requireNotNull(SponsorStoryAccess.resolve(legacyLoader))
+        val legacyPagerClass = legacyLoader.loadClass(SponsorStoryAccess.PAGER)
+        val legacyDetailClass = legacyLoader.loadClass(SponsorStoryAccess.DETAIL)
+        val legacyPager = legacyPagerClass.getConstructor(String::class.java).newInstance("video")
+        val legacyItem = legacyDetailClass.getDeclaredConstructor().newInstance()
+        legacyDetailClass.getField("aidValue").setLong(legacyItem, 7L)
+        legacyDetailClass.getField("cidValue").setLong(legacyItem, 9L)
+        legacyDetailClass.getField("bvidValue").set(legacyItem, "BV1xx")
+        legacyPagerClass.getMethod("bind", StoryPlayer::class.java, legacyDetailClass).invoke(legacyPager, owner, legacyItem)
+        assertEquals(
+            StoryDetailSnapshot(
+                aid = 7L,
+                cid = 9L,
+                bvid = "BV1xx",
+                ugc = true,
+                playable = true,
+                ad = false,
+                hasAdInfo = false,
+                bangumi = false,
+                live = false,
+                cheese = false
+            ),
+            legacyAccess.detail(legacyPager)
+        )
+    }
+
+    @Test
+    fun storySponsorGateDetailHandoffRespectsFourFoldGuard() {
+        val aid = 117_312_082_479_704L
+        val cid = 42_072_543_108L
+        val bvid = "BV1FnhC6qEck"
+        fun playable(vupload: Boolean = true, ugc: Boolean = true) =
+            StoryPlayableIdentity("p1", aid, cid, vupload, ugc)
+        fun detail(
+            bvidValue: String = bvid,
+            ugc: Boolean = false,
+            playable: Boolean = true,
+            ad: Boolean = false,
+            hasAdInfo: Boolean = false,
+            bangumi: Boolean = false,
+            live: Boolean = false,
+            cheese: Boolean = false
+        ) = StoryDetailSnapshot(aid, cid, bvidValue, ugc, playable, ad, hasAdInfo, bangumi, live, cheese)
+
+        // Matched detail handoff exempts !detail.ugc when all four guard conditions hold.
+        assertEquals(
+            StorySponsorVerdict.Allow(SponsorVideoId(bvid, cid), "p1"),
+            StorySponsorGate.evaluate(playable(), "p1", listOf(detail(ugc = false)), detailHandoffMatched = true)
+        )
+        assertTrue(
+            StorySponsorGate.evaluate(playable(), "p1", listOf(detail(bvidValue = "", ugc = false)), detailHandoffMatched = true)
+                is StorySponsorVerdict.Allow
+        )
+        // Non-handoff Story feed remains fail-closed on !detail.ugc.
+        assertEquals(
+            StorySponsorVerdict.Deny("non-ugc-detail", final = true),
+            StorySponsorGate.evaluate(playable(), "p1", listOf(detail(ugc = false)))
+        )
+        // Even with detail handoff matched, every safety gate stays fail-closed.
+        val handoffDenied = listOf(
+            "non-ugc" to (StorySponsorGate.evaluate(playable(vupload = false), "p1", listOf(detail()), true) to true),
+            "non-ugc" to (StorySponsorGate.evaluate(playable(ugc = false), "p1", listOf(detail()), true) to true),
+            "no-detail" to (StorySponsorGate.evaluate(playable(), "p1", emptyList(), true) to false),
+            "ad" to (StorySponsorGate.evaluate(playable(), "p1", listOf(detail(ad = true)), true) to true),
+            "ad" to (StorySponsorGate.evaluate(playable(), "p1", listOf(detail(hasAdInfo = true)), true) to true),
+            "non-ugc-detail" to (StorySponsorGate.evaluate(playable(), "p1", listOf(detail(bangumi = true)), true) to true),
+            "non-ugc-detail" to (StorySponsorGate.evaluate(playable(), "p1", listOf(detail(live = true)), true) to true),
+            "non-ugc-detail" to (StorySponsorGate.evaluate(playable(), "p1", listOf(detail(cheese = true)), true) to true),
+            "blocked-detail" to (StorySponsorGate.evaluate(playable(), "p1", listOf(detail(playable = false)), true) to false),
+            "bvid-mismatch" to (StorySponsorGate.evaluate(playable(), "p1", listOf(detail(bvidValue = "BV14741127BN")), true) to true),
+            "non-ugc-detail" to (StorySponsorGate.evaluate(playable(), "p1", listOf(detail(), detail(bangumi = true)), true) to true)
+        )
+        for ((expectedReason, verdictAndFinal) in handoffDenied) {
+            val (verdict, expectedFinal) = verdictAndFinal
+            assertEquals(StorySponsorVerdict.Deny(expectedReason, final = expectedFinal), verdict)
+        }
+        // Vertical category flags also reject normal Story items even when isUgc() is true.
+        assertEquals(
+            StorySponsorVerdict.Deny("non-ugc-detail", final = true),
+            StorySponsorGate.evaluate(playable(), "p1", listOf(detail(ugc = true, bangumi = true)))
+        )
+        assertEquals(
+            StorySponsorVerdict.Deny("non-ugc-detail", final = true),
+            StorySponsorGate.evaluate(playable(), "p1", listOf(detail(ugc = true, live = true)))
+        )
+        assertEquals(
+            StorySponsorVerdict.Deny("non-ugc-detail", final = true),
+            StorySponsorGate.evaluate(playable(), "p1", listOf(detail(ugc = true, cheese = true)))
+        )
     }
 
     private fun runPlayerAccessCases() {
@@ -478,6 +669,79 @@ class SponsorAdapterAndAccessTest {
             SponsorSeekAccess.CLASS
         ) - templates.keys
         return TestRenamingClassLoader(loader, templates, replacements, hiddenNames = hidden)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> allocateWithoutConstructor(type: Class<T>): T {
+        val unsafeClass = Class.forName("sun.misc.Unsafe")
+        val field = unsafeClass.getDeclaredField("theUnsafe").apply { isAccessible = true }
+        val unsafe = field.get(null)
+        val allocateInstance = unsafeClass.getMethod("allocateInstance", Class::class.java)
+        return allocateInstance.invoke(unsafe, type) as T
+    }
+
+    class FakeStoryTransparentActivity : Activity()
+
+    class FakeStoryFeedAdInfo(
+        private val ad: Boolean = false,
+        private val feedIsAd: Boolean = false,
+        private val adLoc: Boolean = false,
+        private val natureAd: Int = 0,
+        private val ecomAd: Boolean = false,
+        private val creativeId: Long = 0L
+    ) {
+        fun isAd(): Boolean = ad
+        fun getFeedIsAd(): Boolean = feedIsAd
+        fun isAdLoc(): Boolean = adLoc
+        fun getNatureAd(): Int = natureAd
+        fun getEcomAd(): Boolean = ecomAd
+        fun getCreativeId(): Long = creativeId
+    }
+
+    @Suppress("unused")
+    class TypedStoryDetail {
+        @JvmField var aidValue: Long = 0L
+        @JvmField var cidValue: Long = 0L
+        @JvmField var bvidValue: String = ""
+        @JvmField var ugcValue: Boolean = true
+        @JvmField var playableValue: Boolean = true
+        @JvmField var adValue: Boolean = false
+        @JvmField var naturalAdValue: Boolean = false
+        @JvmField var adInfoValue: FakeStoryFeedAdInfo? = null
+        @JvmField var bangumiValue: Boolean = false
+        @JvmField var liveValue: Boolean = false
+        @JvmField var cheeseValue: Boolean = false
+
+        fun getAid(): Long = aidValue
+        fun getCid(): Long = cidValue
+        fun getBvid(): String = bvidValue
+        fun isUgc(): Boolean = ugcValue
+        fun isPlayableVideo(): Boolean = playableValue
+        fun isAd(): Boolean = adValue
+        fun isNaturalAd(): Boolean = naturalAdValue
+        fun getAdInfo(): FakeStoryFeedAdInfo? = adInfoValue
+        fun isBangumi(): Boolean = bangumiValue
+        fun isLive(): Boolean = liveValue
+        fun isCheese(): Boolean = cheeseValue
+    }
+
+    @Suppress("unused")
+    class LegacyStoryDetail {
+        @JvmField var aidValue: Long = 0L
+        @JvmField var cidValue: Long = 0L
+        @JvmField var bvidValue: String = ""
+        @JvmField var ugcValue: Boolean = true
+        @JvmField var playableValue: Boolean = true
+        @JvmField var adValue: Boolean = false
+        @JvmField var adInfoValue: Any? = null
+
+        fun getAid(): Long = aidValue
+        fun getCid(): Long = cidValue
+        fun getBvid(): String = bvidValue
+        fun isUgc(): Boolean = ugcValue
+        fun isPlayableVideo(): Boolean = playableValue
+        fun isAd(): Boolean = adValue
+        fun getAdInfo(): Any? = adInfoValue
     }
 
     private fun storyDetail(

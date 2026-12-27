@@ -330,7 +330,7 @@ Under **Enhancements → Advanced enhancements → Performance**, four independe
 | --- | --- |
 | Enhanced subtitle styling & AI subtitle flag | Adjust subtitle font, size, backdrop and outline locally; toggle client AI multilingual subtitle rollout flag |
 | Audio rescue `Experimental` | Peak guard (−6 dBFS ceiling), channel repair and basic denoising work out of the box. Install and enable the official Audio ORT plugin for local AI voice enhancement |
-| SponsorBlock integration | Queries `www.bsbsb.top` by video hash prefix (no account data sent) to prompt or auto-skip sponsor segments with a 6-second undo button; optional short-video support |
+| SponsorBlock integration | Requires the official SponsorBlock plugin; queries the configured community server (built-in presets or custom HTTPS URL) by video hash prefix (no account data sent) to prompt or auto-skip sponsor segments with a 6-second undo button; optional short-video support |
 
 ### 💬 Danmaku, live rooms and the portrait feed
 

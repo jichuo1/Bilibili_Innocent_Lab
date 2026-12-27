@@ -1621,12 +1621,12 @@
     <string name="host_bottom_bar_icon_only">底栏无字模式</string>
     <string name="host_bottom_bar_icon_only_tip">开启后，底栏胶囊仅显示居中的图标，并减少留白。需开启底栏悬浮胶囊，可与小底栏同时使用。重启哔哩哔哩后生效。</string>
     <string name="sponsorblock_title">商单片段 · SponsorBlock</string>
-    <string name="highlights_sponsorblock">普通视频详情页可提示社区标注的商单片段，另可选择自动跳过并撤销。默认关闭，开启后会查询 www.bsbsb.top 社区服务。</string>
+    <string name="highlights_sponsorblock">普通视频详情页可提示社区标注的商单片段，另可选择自动跳过并撤销。默认关闭，需配合商单跳过插件使用并向插件配置的社区服务器查询。</string>
     <string name="highlights_host_glass_materials">新增顶栏与底栏独立的柔光、透明玻璃、液态玻璃材质及渲染方式选择。</string>
     <string name="sponsorblock_enabled">商单片段提示</string>
     <string name="sponsorblock_automatic">自动跳过商单片段</string>
     <string name="sponsorblock_story_enabled">短视频也跳过商单片段</string>
-    <string name="highlights_sponsorblock_story">短视频（竖屏）现在也可提示或自动跳过社区标注的商单片段。默认关闭，每停留一个短视频会向 www.bsbsb.top 查询一次（每分钟最多 12 次）；短视频的标注覆盖面很小。</string>
+    <string name="highlights_sponsorblock_story">短视频（竖屏）现在也可提示或自动跳过社区标注的商单片段。默认关闭，每停留一个短视频会向商单跳过插件所选服务器查询一次（每分钟最多 12 次）；短视频的标注覆盖面很小。</string>
     <string name="sponsorblock_tip">需配合商单跳过插件使用。开启提示后，普通视频详情页仅用视频编号的哈希前缀向插件设置中所选的单一服务器查询社区标注的商单片段（内置 3 个预设节点，亦支持自定义 HTTPS 地址）。短视频需单独开启，仅查询停留的普通投稿，每条一次，每分钟最多 12 次。自动跳过需开启提示，暂停和手动拖动优先。标注可能有误，确认跳转后 6 秒内可撤销。不会发送投稿、投票或账号数据。修改开关或插件服务器后重启哔哩哔哩生效。</string>
     <string name="sponsorblock_plugin_entry">商单跳过插件与服务器预设</string>
     <string name="sponsorblock_plugin_checking">正在检查插件状态…</string>

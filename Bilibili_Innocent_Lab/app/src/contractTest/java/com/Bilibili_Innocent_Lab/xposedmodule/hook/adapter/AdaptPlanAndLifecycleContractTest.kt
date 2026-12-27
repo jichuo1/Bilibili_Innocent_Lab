@@ -73,6 +73,7 @@ class AdaptPlanAndLifecycleContractTest {
     /** 构造参数里用局部变量间接引用的配置键。 */
     private val aliases: Map<String, List<String>> = mapOf(
         "videoSemanticJudge" to listOf("VIDEO_SEMANTIC_FILTER_ENABLED", "VIDEO_SEMANTIC_FILTER_RULES"),
+        "commentSemanticJudge" to listOf("COMMENT_SEMANTIC_FILTER_ENABLED", "COMMENT_SEMANTIC_FILTER_RULES"),
         "commentTopologyEnabled" to listOf("REPLY_TOPOLOGY_ENABLED")
     )
 
@@ -214,6 +215,7 @@ class AdaptPlanAndLifecycleContractTest {
         assertTrue(AdaptPlanCatalog.spec(PointFamily.MINE_ENTRY)!!.readers.all { it.gate == AdaptPlanCatalog.Gate.Always })
 
         assertTrue(entry.contains("val videoSemanticJudge = semanticJudge(\n                FeaturePreferences.VIDEO_SEMANTIC_FILTER_ENABLED,\n                FeaturePreferences.VIDEO_SEMANTIC_FILTER_RULES,"))
+        assertTrue(entry.contains("val commentSemanticJudge = semanticJudge(\n                FeaturePreferences.COMMENT_SEMANTIC_FILTER_ENABLED,\n                FeaturePreferences.COMMENT_SEMANTIC_FILTER_RULES,"))
         assertTrue(entry.contains("val commentTopologyEnabled = prefs.getBoolean(FeaturePreferences.REPLY_TOPOLOGY_ENABLED, false)"))
 
         val gatedReaders = AdaptPlanCatalog.specs.flatMap { spec ->

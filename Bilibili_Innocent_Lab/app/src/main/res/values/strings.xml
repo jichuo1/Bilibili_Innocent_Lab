@@ -1621,12 +1621,12 @@
     <string name="host_bottom_bar_icon_only">Icon-only bottom bar</string>
     <string name="host_bottom_bar_icon_only_tip">Shows only centered icons in the bottom bar capsule and reduces padding. Requires the floating bottom bar capsule and works with the compact bar. Restart Bilibili to apply.</string>
     <string name="sponsorblock_title">SponsorBlock</string>
-    <string name="highlights_sponsorblock">Ordinary video details can show community sponsor-segment prompts, with optional automatic skipping and undo. Disabled by default; enabling it queries www.bsbsb.top.</string>
+    <string name="highlights_sponsorblock">Ordinary video details can show community sponsor-segment prompts, with optional automatic skipping and undo. Disabled by default; requires the SponsorBlock plugin and queries the configured community server.</string>
     <string name="highlights_host_glass_materials">Choose soft lens, transparent glass, or liquid glass materials and rendering modes independently for the host top and bottom bars.</string>
     <string name="sponsorblock_enabled">Sponsor segment prompts</string>
     <string name="sponsorblock_automatic">Automatically skip sponsor segments</string>
     <string name="sponsorblock_story_enabled">Also skip sponsor segments in short videos</string>
-    <string name="highlights_sponsorblock_story">Short (vertical) videos can now prompt for or automatically skip community-marked sponsor segments too. Disabled by default; each short video you linger on sends one query (at most 12 per minute) to www.bsbsb.top. Coverage of short videos is small.</string>
+    <string name="highlights_sponsorblock_story">Short (vertical) videos can now prompt for or automatically skip community-marked sponsor segments too. Disabled by default; each short video you linger on sends one query (at most 12 per minute) to the configured SponsorBlock plugin server. Coverage of short videos is small.</string>
     <string name="sponsorblock_tip">Requires the SponsorBlock plugin. With prompts on, ordinary video pages send only a video ID hash prefix to the single server selected in plugin settings (three presets or a custom HTTPS URL). Short videos need their own switch, querying once per ordinary upload you linger on (up to 12/min). Auto-skip requires prompts; pausing and manual seeking take priority. Markings may be inaccurate, and a confirmed skip can be undone for 6 seconds. No submissions, votes, or account data are sent. Restart Bilibili to apply.</string>
     <string name="sponsorblock_plugin_entry">SponsorBlock plugin &amp; server presets</string>
     <string name="sponsorblock_plugin_checking">Checking plugin status…</string>

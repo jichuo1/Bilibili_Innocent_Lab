@@ -11,7 +11,12 @@ import kotlin.math.abs
  * [tailGuardMs] 大于 0 时，终点距视频结尾不足该值的区间不自动跳转，只保留手动「跳过」：
  * 短视频流里 seek 到结尾会让条目播完、循环或触发翻页，自动执行有副作用。
  */
-internal class SponsorPlaybackPolicy(private val automatic: Boolean, private val tailGuardMs: Long = 0L) {
+internal class SponsorPlaybackPolicy(
+    private val automatic: Boolean,
+    private val tailGuardMs: Long = 0L,
+    initialBlocked: Map<String, String> = emptyMap(),
+    private val onSegmentBlocked: ((uuid: String, reason: String) -> Unit)? = null
+) {
     enum class RequestKind { SKIP, UNDO, MARKER_START, MARKER_END }
     data class Range(val startMs: Long, val endMs: Long, val ids: Set<String>)
     data class Request(val serial: Long, val originMs: Long, val targetMs: Long,
@@ -34,6 +39,17 @@ internal class SponsorPlaybackPolicy(private val automatic: Boolean, private val
     private var dismissedSkipRange: Range? = null
     var pending: Request? = null
         private set
+
+    init {
+        var added = 0
+        for ((uuid, reason) in initialBlocked) {
+            if (added >= MAX_SEGMENTS) break
+            if (uuid.isNotEmpty() && reason.isNotEmpty()) {
+                blocked.putIfAbsent(uuid, reason)
+                added++
+            }
+        }
+    }
     val currentRanges: List<Range> get() = ranges
     val currentDurationMs: Long get() = duration
     val currentRange: Range? get() = ranges.firstOrNull { position >= it.startMs && position < it.endMs }
@@ -91,7 +107,13 @@ internal class SponsorPlaybackPolicy(private val automatic: Boolean, private val
         else -> null
     }
 
-    private fun block(ids: Set<String>, cause: String) { ids.forEach { blocked.putIfAbsent(it, cause) } }
+    private fun block(ids: Set<String>, cause: String) {
+        ids.forEach { id ->
+            if (blocked.putIfAbsent(id, cause) == null) {
+                onSegmentBlocked?.invoke(id, cause)
+            }
+        }
+    }
 
     fun confirm(positionMs: Long, nowMs: Long): Boolean {
         val request = pending ?: return false
@@ -200,5 +222,9 @@ internal class SponsorPlaybackPolicy(private val automatic: Boolean, private val
         if (dismissedSkipRange != null && dismissedSkipRange !in ranges) dismissedSkipRange = null
         userTarget?.let { target -> ranges.firstOrNull { target >= it.startMs && target < it.endMs }?.let { block(it.ids, "external-seek") } }
         if (pending?.let { it.targetMs !in 0..duration || it.range !in ranges } == true) pending?.let { fail(it.serial) }
+    }
+
+    private companion object {
+        const val MAX_SEGMENTS = 512
     }
 }

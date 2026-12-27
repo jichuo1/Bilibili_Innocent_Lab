@@ -1248,10 +1248,12 @@ class HookEntry : XposedModule() {
             }
             val sponsorAutomatic = hookConfig.getBoolean(FeaturePreferences.SPONSORBLOCK_AUTOMATIC, false)
             val sponsorSeekBarHighlight = hookConfig.getBoolean(FeaturePreferences.SPONSORBLOCK_SEEKBAR_HIGHLIGHT, true)
+            val sponsorDetailHandoff = com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.sponsor.SponsorDetailHandoff()
             val sponsorInstaller = SponsorBlockFeatureInstaller(
                 enabled = sponsorEnabled,
                 automatic = sponsorAutomatic,
                 seekBarHighlight = sponsorSeekBarHighlight,
+                detailHandoff = sponsorDetailHandoff,
                 cachedClasses = sponsorClassesSlot::read,
                 repository = { sponsorRepository.value }
             )
@@ -1259,6 +1261,8 @@ class HookEntry : XposedModule() {
                 enabled = sponsorEnabled && hookConfig.getBoolean(FeaturePreferences.SPONSORBLOCK_STORY, false),
                 automatic = sponsorAutomatic,
                 seekBarHighlight = sponsorSeekBarHighlight,
+                detailHandoffEnabled = sponsorEnabled,
+                detailHandoff = sponsorDetailHandoff,
                 repository = { sponsorRepository.value }
             )
 
@@ -1608,56 +1612,73 @@ class HookEntry : XposedModule() {
             )
 
             val sharedPluginPipeline = hostPlugins.prepareContentPipeline()
-            if (sharedPluginPipeline == null) {
+            if (!hostPlugins.hasAuthorizedSession()) {
                 HostPluginPackageCache.cleanIfUnused(attachedContext)
+            }
+            val lazyFilterMainHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
+            val lazyContentFiltersRegistered = java.util.concurrent.atomic.AtomicBoolean(false)
+            val lazyDanmakuFiltersRegistered = java.util.concurrent.atomic.AtomicBoolean(false)
+            val dynamicSemanticJudge = semanticJudge(
+                FeaturePreferences.DYNAMIC_SEMANTIC_FILTER_ENABLED,
+                FeaturePreferences.DYNAMIC_SEMANTIC_FILTER_RULES,
+                SemanticSurface.DYNAMIC
+            )
+            val dynamicHasBuiltIn = (prefs.getBoolean(FeaturePreferences.DYNAMIC_KEYWORD_FILTER_ENABLED, false) &&
+                prefs.getString(FeaturePreferences.DYNAMIC_FILTER_KEYWORDS, "").orEmpty().isNotBlank()) ||
+                (prefs.getBoolean(FeaturePreferences.DYNAMIC_AUTHOR_FILTER_ENABLED, false) &&
+                    prefs.getString(FeaturePreferences.DYNAMIC_AUTHOR_FILTER_RULES, "").orEmpty().isNotBlank()) ||
+                prefs.getBoolean(FeaturePreferences.REMOVE_DYNAMIC_PROMOTIONS, false) ||
+                prefs.getBoolean(FeaturePreferences.REMOVE_DYNAMIC_CHARGE_ONLY, false) ||
+                prefs.getBoolean(FeaturePreferences.HIDE_DYNAMIC_FREQUENT_VISITS, false) ||
+                prefs.getBoolean(FeaturePreferences.HIDE_DYNAMIC_TOPIC_LIST, false) ||
+                prefs.getBoolean(FeaturePreferences.REMOVE_DYNAMIC_LIVE_UP_ENTRIES, false) ||
+                dynamicSemanticJudge != null
+            val buildDynamicPurify = { pipeline: com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.ContentFilterPipeline? ->
+                DynamicPurifyFeatureInstaller(
+                    keywordFilterEnabled = prefs.getBoolean(
+                        FeaturePreferences.DYNAMIC_KEYWORD_FILTER_ENABLED,
+                        false
+                    ),
+                    rawKeywords = prefs.getString(
+                        FeaturePreferences.DYNAMIC_FILTER_KEYWORDS,
+                        ""
+                    ).orEmpty(),
+                    authorFilterEnabled = prefs.getBoolean(
+                        FeaturePreferences.DYNAMIC_AUTHOR_FILTER_ENABLED,
+                        false
+                    ),
+                    rawAuthorRules = prefs.getString(
+                        FeaturePreferences.DYNAMIC_AUTHOR_FILTER_RULES,
+                        ""
+                    ).orEmpty(),
+                    removePromotion = prefs.getBoolean(
+                        FeaturePreferences.REMOVE_DYNAMIC_PROMOTIONS,
+                        false
+                    ),
+                    removeLockedChargeOnly = prefs.getBoolean(
+                        FeaturePreferences.REMOVE_DYNAMIC_CHARGE_ONLY,
+                        false
+                    ),
+                    hideFrequentVisits = prefs.getBoolean(FeaturePreferences.HIDE_DYNAMIC_FREQUENT_VISITS, false),
+                    hideTopicList = prefs.getBoolean(
+                        FeaturePreferences.HIDE_DYNAMIC_TOPIC_LIST,
+                        false
+                    ),
+                    removeLiveUpEntries = prefs.getBoolean(
+                        FeaturePreferences.REMOVE_DYNAMIC_LIVE_UP_ENTRIES,
+                        false
+                    ),
+                    // 智能过滤动态：开关关闭、Key 为空或地址非法时为 null，不创建判定器。
+                    semanticJudge = dynamicSemanticJudge,
+                    semanticLogDir = semanticLogDir,
+                    kmpGrpcWireEngine = hostAdaptResult?.kmpGrpcWireEngine,
+                    pluginPipeline = pipeline
+                )
             }
 
             featureInstallCoordinator.installAll(
                 listOf(
-                    DynamicPurifyFeatureInstaller(
-                        keywordFilterEnabled = prefs.getBoolean(
-                            FeaturePreferences.DYNAMIC_KEYWORD_FILTER_ENABLED,
-                            false
-                        ),
-                        rawKeywords = prefs.getString(
-                            FeaturePreferences.DYNAMIC_FILTER_KEYWORDS,
-                            ""
-                        ).orEmpty(),
-                        authorFilterEnabled = prefs.getBoolean(
-                            FeaturePreferences.DYNAMIC_AUTHOR_FILTER_ENABLED,
-                            false
-                        ),
-                        rawAuthorRules = prefs.getString(
-                            FeaturePreferences.DYNAMIC_AUTHOR_FILTER_RULES,
-                            ""
-                        ).orEmpty(),
-                        removePromotion = prefs.getBoolean(
-                            FeaturePreferences.REMOVE_DYNAMIC_PROMOTIONS,
-                            false
-                        ),
-                        removeLockedChargeOnly = prefs.getBoolean(
-                            FeaturePreferences.REMOVE_DYNAMIC_CHARGE_ONLY,
-                            false
-                        ),
-                        hideFrequentVisits = prefs.getBoolean(FeaturePreferences.HIDE_DYNAMIC_FREQUENT_VISITS, false),
-                        hideTopicList = prefs.getBoolean(
-                            FeaturePreferences.HIDE_DYNAMIC_TOPIC_LIST,
-                            false
-                        ),
-                        removeLiveUpEntries = prefs.getBoolean(
-                            FeaturePreferences.REMOVE_DYNAMIC_LIVE_UP_ENTRIES,
-                            false
-                        ),
-                        // 智能过滤动态：开关关闭、Key 为空或地址非法时为 null，不创建判定器。
-                        semanticJudge = semanticJudge(
-                            FeaturePreferences.DYNAMIC_SEMANTIC_FILTER_ENABLED,
-                            FeaturePreferences.DYNAMIC_SEMANTIC_FILTER_RULES,
-                            SemanticSurface.DYNAMIC
-                        ),
-                        semanticLogDir = semanticLogDir,
-                        kmpGrpcWireEngine = hostAdaptResult?.kmpGrpcWireEngine,
-                        pluginPipeline = sharedPluginPipeline
-                    ),
+                    buildDynamicPurify(if (dynamicHasBuiltIn) sharedPluginPipeline else null),
                     searchHomeInstaller,
                     SearchPurifyFeatureInstaller(
                         removeCommercial = prefs.getBoolean(
@@ -1727,100 +1748,125 @@ class HookEntry : XposedModule() {
                 )
             )
 
-            featureInstallCoordinator.installAll(
-                listOf(
-                    HomeRecommendPurifyFeatureInstaller(
-                        removeAds = prefs.getBoolean(
-                            FeaturePreferences.REMOVE_HOME_RECOMMEND_ADS,
-                            false
-                        ),
-                        removeCmV2 = prefs.getBoolean(
-                            FeaturePreferences.REMOVE_HOME_RECOMMEND_CM_V2,
-                            false
-                        ),
-                        removeBanner = prefs.getBoolean(PREF_BANNER_ENABLED, true),
-                        removePictures = prefs.getBoolean(
-                            FeaturePreferences.REMOVE_HOME_RECOMMEND_PICTURES,
-                            false
-                        ),
-                        removeGamePromotions = prefs.getBoolean(
-                            FeaturePreferences.REMOVE_HOME_RECOMMEND_GAME_PROMOTIONS,
-                            false
-                        ),
-                        titleFilterEnabled = prefs.getBoolean(
-                            FeaturePreferences.HOME_RECOMMEND_TITLE_FILTER_ENABLED,
-                            false
-                        ),
-                        rawTitleKeywords = prefs.getString(
-                            FeaturePreferences.HOME_RECOMMEND_TITLE_FILTER_KEYWORDS,
-                            ""
-                        ).orEmpty(),
-                        liveRules = liveConfig?.let { state -> { state.home() } },
-                        removeLive = prefs.getBoolean(
-                            FeaturePreferences.REMOVE_HOME_RECOMMEND_LIVE,
-                            false
-                        ),
-                        removePgc = prefs.getBoolean(FeaturePreferences.REMOVE_HOME_RECOMMEND_PGC, false),
-                        removeComic = prefs.getBoolean(FeaturePreferences.REMOVE_HOME_RECOMMEND_COMIC, false),
-                        removeSpecialCards = prefs.getBoolean(FeaturePreferences.REMOVE_HOME_RECOMMEND_SPECIAL_CARDS, false),
-                        removeCourses = prefs.getBoolean(
-                            FeaturePreferences.REMOVE_HOME_RECOMMEND_COURSES,
-                            false
-                        ),
-                        removeVertical = prefs.getBoolean(
-                            FeaturePreferences.REMOVE_HOME_RECOMMEND_VERTICAL,
-                            false
-                        ),
-                        removeLarge = prefs.getBoolean(
-                            FeaturePreferences.REMOVE_HOME_RECOMMEND_LARGE,
-                            false
-                        ),
-                        minDurationSeconds = prefs.getInt(
-                            FeaturePreferences.RECOMMEND_VIDEO_MIN_DURATION_SECONDS,
-                            0
-                        ),
-                        maxDurationSeconds = prefs.getInt(
-                            FeaturePreferences.RECOMMEND_VIDEO_MAX_DURATION_SECONDS,
-                            0
-                        ),
-                        minPlayCount = prefs.getInt(
-                            FeaturePreferences.RECOMMEND_VIDEO_MIN_PLAY_COUNT,
-                            0
-                        ),
-                        maxPlayCount = prefs.getInt(
-                            FeaturePreferences.RECOMMEND_VIDEO_MAX_PLAY_COUNT,
-                            0
-                        ),
-                        rawPublishTimeRule = prefs.getString(
-                            FeaturePreferences.RECOMMEND_VIDEO_PUBLISH_TIME_RULE,
-                            ""
-                        ).orEmpty(),
-                        points = hostAdaptResult?.homeRecommendFeed,
-                        rawBlockedTids = prefs.getString(
-                            FeaturePreferences.HOME_RECOMMEND_BLOCKED_TIDS,
-                            ""
-                        ).orEmpty(),
-                        rawBlockedAuthors = prefs.getString(
-                            FeaturePreferences.HOME_RECOMMEND_BLOCKED_AUTHORS,
-                            ""
-                        ).orEmpty(),
-                        sectionPickEnabled = prefs.getBoolean(
-                            FeaturePreferences.HOME_RECOMMEND_SECTION_PICK_ENABLED,
-                            false
-                        ),
-                        removeAiDeclared = prefs.getBoolean(
-                            FeaturePreferences.BLOCK_AI_DECLARED_VIDEOS,
-                            false
-                        ),
-                        aiDeclaredStrongMode = prefs.getBoolean(
-                            FeaturePreferences.BLOCK_AI_DECLARED_VIDEOS_STRONG_MODE,
-                            false
-                        ),
-                        semanticJudge = videoSemanticJudge,
-                        semanticLogDir = semanticLogDir,
-                        pluginPipeline = sharedPluginPipeline
-                    )
+            val homeRecommendHasBuiltIn = prefs.getBoolean(FeaturePreferences.REMOVE_HOME_RECOMMEND_ADS, false) ||
+                prefs.getBoolean(FeaturePreferences.REMOVE_HOME_RECOMMEND_CM_V2, false) ||
+                prefs.getBoolean(PREF_BANNER_ENABLED, true) ||
+                prefs.getBoolean(FeaturePreferences.REMOVE_HOME_RECOMMEND_PICTURES, false) ||
+                prefs.getBoolean(FeaturePreferences.REMOVE_HOME_RECOMMEND_GAME_PROMOTIONS, false) ||
+                (prefs.getBoolean(FeaturePreferences.HOME_RECOMMEND_TITLE_FILTER_ENABLED, false) &&
+                    prefs.getString(FeaturePreferences.HOME_RECOMMEND_TITLE_FILTER_KEYWORDS, "").orEmpty().isNotBlank()) ||
+                prefs.getBoolean(FeaturePreferences.REMOVE_HOME_RECOMMEND_LIVE, false) ||
+                prefs.getBoolean(FeaturePreferences.REMOVE_HOME_RECOMMEND_PGC, false) ||
+                prefs.getBoolean(FeaturePreferences.REMOVE_HOME_RECOMMEND_COMIC, false) ||
+                prefs.getBoolean(FeaturePreferences.REMOVE_HOME_RECOMMEND_SPECIAL_CARDS, false) ||
+                prefs.getBoolean(FeaturePreferences.REMOVE_HOME_RECOMMEND_COURSES, false) ||
+                prefs.getBoolean(FeaturePreferences.REMOVE_HOME_RECOMMEND_VERTICAL, false) ||
+                prefs.getBoolean(FeaturePreferences.REMOVE_HOME_RECOMMEND_LARGE, false) ||
+                prefs.getInt(FeaturePreferences.RECOMMEND_VIDEO_MIN_DURATION_SECONDS, 0) > 0 ||
+                prefs.getInt(FeaturePreferences.RECOMMEND_VIDEO_MAX_DURATION_SECONDS, 0) > 0 ||
+                prefs.getInt(FeaturePreferences.RECOMMEND_VIDEO_MIN_PLAY_COUNT, 0) > 0 ||
+                prefs.getInt(FeaturePreferences.RECOMMEND_VIDEO_MAX_PLAY_COUNT, 0) > 0 ||
+                prefs.getString(FeaturePreferences.RECOMMEND_VIDEO_PUBLISH_TIME_RULE, "").orEmpty().isNotBlank() ||
+                prefs.getString(FeaturePreferences.HOME_RECOMMEND_BLOCKED_TIDS, "").orEmpty().isNotBlank() ||
+                prefs.getString(FeaturePreferences.HOME_RECOMMEND_BLOCKED_AUTHORS, "").orEmpty().isNotBlank() ||
+                prefs.getBoolean(FeaturePreferences.HOME_RECOMMEND_SECTION_PICK_ENABLED, false) ||
+                prefs.getBoolean(FeaturePreferences.BLOCK_AI_DECLARED_VIDEOS, false) ||
+                videoSemanticJudge != null
+            val buildHomeRecommendPurify = { pipeline: com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.ContentFilterPipeline? ->
+                HomeRecommendPurifyFeatureInstaller(
+                    removeAds = prefs.getBoolean(
+                        FeaturePreferences.REMOVE_HOME_RECOMMEND_ADS,
+                        false
+                    ),
+                    removeCmV2 = prefs.getBoolean(
+                        FeaturePreferences.REMOVE_HOME_RECOMMEND_CM_V2,
+                        false
+                    ),
+                    removeBanner = prefs.getBoolean(PREF_BANNER_ENABLED, true),
+                    removePictures = prefs.getBoolean(
+                        FeaturePreferences.REMOVE_HOME_RECOMMEND_PICTURES,
+                        false
+                    ),
+                    removeGamePromotions = prefs.getBoolean(
+                        FeaturePreferences.REMOVE_HOME_RECOMMEND_GAME_PROMOTIONS,
+                        false
+                    ),
+                    titleFilterEnabled = prefs.getBoolean(
+                        FeaturePreferences.HOME_RECOMMEND_TITLE_FILTER_ENABLED,
+                        false
+                    ),
+                    rawTitleKeywords = prefs.getString(
+                        FeaturePreferences.HOME_RECOMMEND_TITLE_FILTER_KEYWORDS,
+                        ""
+                    ).orEmpty(),
+                    liveRules = liveConfig?.let { state -> { state.home() } },
+                    removeLive = prefs.getBoolean(
+                        FeaturePreferences.REMOVE_HOME_RECOMMEND_LIVE,
+                        false
+                    ),
+                    removePgc = prefs.getBoolean(FeaturePreferences.REMOVE_HOME_RECOMMEND_PGC, false),
+                    removeComic = prefs.getBoolean(FeaturePreferences.REMOVE_HOME_RECOMMEND_COMIC, false),
+                    removeSpecialCards = prefs.getBoolean(FeaturePreferences.REMOVE_HOME_RECOMMEND_SPECIAL_CARDS, false),
+                    removeCourses = prefs.getBoolean(
+                        FeaturePreferences.REMOVE_HOME_RECOMMEND_COURSES,
+                        false
+                    ),
+                    removeVertical = prefs.getBoolean(
+                        FeaturePreferences.REMOVE_HOME_RECOMMEND_VERTICAL,
+                        false
+                    ),
+                    removeLarge = prefs.getBoolean(
+                        FeaturePreferences.REMOVE_HOME_RECOMMEND_LARGE,
+                        false
+                    ),
+                    minDurationSeconds = prefs.getInt(
+                        FeaturePreferences.RECOMMEND_VIDEO_MIN_DURATION_SECONDS,
+                        0
+                    ),
+                    maxDurationSeconds = prefs.getInt(
+                        FeaturePreferences.RECOMMEND_VIDEO_MAX_DURATION_SECONDS,
+                        0
+                    ),
+                    minPlayCount = prefs.getInt(
+                        FeaturePreferences.RECOMMEND_VIDEO_MIN_PLAY_COUNT,
+                        0
+                    ),
+                    maxPlayCount = prefs.getInt(
+                        FeaturePreferences.RECOMMEND_VIDEO_MAX_PLAY_COUNT,
+                        0
+                    ),
+                    rawPublishTimeRule = prefs.getString(
+                        FeaturePreferences.RECOMMEND_VIDEO_PUBLISH_TIME_RULE,
+                        ""
+                    ).orEmpty(),
+                    points = hostAdaptResult?.homeRecommendFeed,
+                    rawBlockedTids = prefs.getString(
+                        FeaturePreferences.HOME_RECOMMEND_BLOCKED_TIDS,
+                        ""
+                    ).orEmpty(),
+                    rawBlockedAuthors = prefs.getString(
+                        FeaturePreferences.HOME_RECOMMEND_BLOCKED_AUTHORS,
+                        ""
+                    ).orEmpty(),
+                    sectionPickEnabled = prefs.getBoolean(
+                        FeaturePreferences.HOME_RECOMMEND_SECTION_PICK_ENABLED,
+                        false
+                    ),
+                    removeAiDeclared = prefs.getBoolean(
+                        FeaturePreferences.BLOCK_AI_DECLARED_VIDEOS,
+                        false
+                    ),
+                    aiDeclaredStrongMode = prefs.getBoolean(
+                        FeaturePreferences.BLOCK_AI_DECLARED_VIDEOS_STRONG_MODE,
+                        false
+                    ),
+                    semanticJudge = videoSemanticJudge,
+                    semanticLogDir = semanticLogDir,
+                    pluginPipeline = pipeline
                 )
+            }
+            featureInstallCoordinator.installAll(
+                listOf(buildHomeRecommendPurify(if (homeRecommendHasBuiltIn) sharedPluginPipeline else null))
             )
 
             featureInstallCoordinator.installAll(
@@ -2391,105 +2437,146 @@ class HookEntry : XposedModule() {
                 )
             )
 
-            featureInstallCoordinator.installAll(
-                listOf(
-                    CommentFilterFeatureInstaller(
-                        keywordFilterEnabled = prefs.getBoolean(
-                            FeaturePreferences.COMMENT_KEYWORD_FILTER_ENABLED,
-                            false
-                        ),
-                        rawKeywords = prefs.getString(
-                            FeaturePreferences.COMMENT_FILTER_KEYWORDS,
-                            ""
-                        ).orEmpty(),
-                        minimumLevelFilterEnabled = prefs.getBoolean(
-                            FeaturePreferences.COMMENT_MIN_LEVEL_FILTER_ENABLED,
-                            false
-                        ),
-                        minimumLevel = prefs.getInt(
-                            FeaturePreferences.COMMENT_MIN_LEVEL,
-                            CommentFilterFeatureInstaller.DEFAULT_MIN_LEVEL
-                        ),
-                        removeAtOnlyComments = prefs.getBoolean(
-                            FeaturePreferences.REMOVE_AT_ONLY_COMMENTS,
-                            false
-                        ),
-                        userFilterEnabled = prefs.getBoolean(
-                            FeaturePreferences.COMMENT_USER_FILTER_ENABLED,
-                            false
-                        ),
-                        rawUserRules = prefs.getString(
-                            FeaturePreferences.COMMENT_USER_FILTER_RULES,
-                            ""
-                        ).orEmpty(),
-                        points = hostAdaptResult?.commentFilter,
-                        semanticJudge = semanticJudge(
-                            FeaturePreferences.COMMENT_SEMANTIC_FILTER_ENABLED,
-                            FeaturePreferences.COMMENT_SEMANTIC_FILTER_RULES,
-                            SemanticSurface.COMMENT
-                        ),
-                        semanticLogDir = semanticLogDir,
-                        fishFilter = com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FishScorePolicy.Config(
-                            enabled = prefs.getBoolean(FeaturePreferences.COMMENT_FISH_FILTER_ENABLED, false),
-                            sensitivityId = prefs.getString(FeaturePreferences.COMMENT_FISH_SENSITIVITY, "").orEmpty(),
-                            rawNicknameWords = prefs.getString(FeaturePreferences.COMMENT_FISH_NICKNAME_WORDS, "").orEmpty(),
-                            rawTextWords = prefs.getString(FeaturePreferences.COMMENT_FISH_TEXT_WORDS, "").orEmpty(),
-                            rawWhitelist = prefs.getString(FeaturePreferences.COMMENT_FISH_WHITELIST, "").orEmpty(),
-                            protectHighLevel = prefs.getBoolean(FeaturePreferences.COMMENT_FISH_PROTECT_HIGH_LEVEL, true),
-                            strongMode = prefs.getBoolean(FeaturePreferences.COMMENT_FISH_STRONG_MODE, false),
-                            engineModeId = prefs.getString(FeaturePreferences.COMMENT_FISH_ENGINE_MODE, "").orEmpty(),
-                            builtInRuleId = prefs.getString(FeaturePreferences.COMMENT_FISH_BUILT_IN_RULE, "").orEmpty(),
-                            promoEnabled = prefs.getBoolean(FeaturePreferences.COMMENT_PROMO_FILTER_ENABLED, false)
-                        ),
-                        kmpGrpcWireEngine = hostAdaptResult?.kmpGrpcWireEngine,
-                        pluginPipeline = sharedPluginPipeline,
-                        hostCodeCacheDir = attachedContext.codeCacheDir,
-                        suppressionRegistry = hostPlugins.featureSuppressionRegistry()
-                    )
+            val commentSemanticJudge = semanticJudge(
+                FeaturePreferences.COMMENT_SEMANTIC_FILTER_ENABLED,
+                FeaturePreferences.COMMENT_SEMANTIC_FILTER_RULES,
+                SemanticSurface.COMMENT
+            )
+            val commentHasBuiltIn = (prefs.getBoolean(FeaturePreferences.COMMENT_KEYWORD_FILTER_ENABLED, false) &&
+                prefs.getString(FeaturePreferences.COMMENT_FILTER_KEYWORDS, "").orEmpty().isNotBlank()) ||
+                prefs.getBoolean(FeaturePreferences.COMMENT_MIN_LEVEL_FILTER_ENABLED, false) ||
+                prefs.getBoolean(FeaturePreferences.REMOVE_AT_ONLY_COMMENTS, false) ||
+                (prefs.getBoolean(FeaturePreferences.COMMENT_USER_FILTER_ENABLED, false) &&
+                    prefs.getString(FeaturePreferences.COMMENT_USER_FILTER_RULES, "").orEmpty().isNotBlank()) ||
+                commentSemanticJudge != null ||
+                prefs.getBoolean(FeaturePreferences.COMMENT_FISH_FILTER_ENABLED, false) ||
+                prefs.getBoolean(FeaturePreferences.COMMENT_PROMO_FILTER_ENABLED, false)
+            val buildCommentFilter = { pipeline: com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.ContentFilterPipeline? ->
+                CommentFilterFeatureInstaller(
+                    keywordFilterEnabled = prefs.getBoolean(
+                        FeaturePreferences.COMMENT_KEYWORD_FILTER_ENABLED,
+                        false
+                    ),
+                    rawKeywords = prefs.getString(
+                        FeaturePreferences.COMMENT_FILTER_KEYWORDS,
+                        ""
+                    ).orEmpty(),
+                    minimumLevelFilterEnabled = prefs.getBoolean(
+                        FeaturePreferences.COMMENT_MIN_LEVEL_FILTER_ENABLED,
+                        false
+                    ),
+                    minimumLevel = prefs.getInt(
+                        FeaturePreferences.COMMENT_MIN_LEVEL,
+                        CommentFilterFeatureInstaller.DEFAULT_MIN_LEVEL
+                    ),
+                    removeAtOnlyComments = prefs.getBoolean(
+                        FeaturePreferences.REMOVE_AT_ONLY_COMMENTS,
+                        false
+                    ),
+                    userFilterEnabled = prefs.getBoolean(
+                        FeaturePreferences.COMMENT_USER_FILTER_ENABLED,
+                        false
+                    ),
+                    rawUserRules = prefs.getString(
+                        FeaturePreferences.COMMENT_USER_FILTER_RULES,
+                        ""
+                    ).orEmpty(),
+                    points = hostAdaptResult?.commentFilter,
+                    semanticJudge = commentSemanticJudge,
+                    semanticLogDir = semanticLogDir,
+                    fishFilter = com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FishScorePolicy.Config(
+                        enabled = prefs.getBoolean(FeaturePreferences.COMMENT_FISH_FILTER_ENABLED, false),
+                        sensitivityId = prefs.getString(FeaturePreferences.COMMENT_FISH_SENSITIVITY, "").orEmpty(),
+                        rawNicknameWords = prefs.getString(FeaturePreferences.COMMENT_FISH_NICKNAME_WORDS, "").orEmpty(),
+                        rawTextWords = prefs.getString(FeaturePreferences.COMMENT_FISH_TEXT_WORDS, "").orEmpty(),
+                        rawWhitelist = prefs.getString(FeaturePreferences.COMMENT_FISH_WHITELIST, "").orEmpty(),
+                        protectHighLevel = prefs.getBoolean(FeaturePreferences.COMMENT_FISH_PROTECT_HIGH_LEVEL, true),
+                        strongMode = prefs.getBoolean(FeaturePreferences.COMMENT_FISH_STRONG_MODE, false),
+                        engineModeId = prefs.getString(FeaturePreferences.COMMENT_FISH_ENGINE_MODE, "").orEmpty(),
+                        builtInRuleId = prefs.getString(FeaturePreferences.COMMENT_FISH_BUILT_IN_RULE, "").orEmpty(),
+                        promoEnabled = prefs.getBoolean(FeaturePreferences.COMMENT_PROMO_FILTER_ENABLED, false)
+                    ),
+                    kmpGrpcWireEngine = hostAdaptResult?.kmpGrpcWireEngine,
+                    pluginPipeline = pipeline,
+                    hostCodeCacheDir = attachedContext.codeCacheDir,
+                    suppressionRegistry = hostPlugins.featureSuppressionRegistry()
                 )
+            }
+            featureInstallCoordinator.installAll(
+                listOf(buildCommentFilter(if (commentHasBuiltIn) sharedPluginPipeline else null))
             )
 
-            val pluginDanmakuEnabled = sharedPluginPipeline != null
-            val pluginDanmakuFiltersProvider: () -> List<com.bilab.plugin.api.spi.DanmakuBatchFilter> =
-                if (sharedPluginPipeline != null) {
-                    val provider: () -> List<com.bilab.plugin.api.spi.DanmakuBatchFilter> = {
-                        sharedPluginPipeline.danmakuFiltersSnapshot()
+            val danmakuSemanticJudge = semanticJudge(
+                FeaturePreferences.DANMAKU_SEMANTIC_FILTER_ENABLED,
+                FeaturePreferences.DANMAKU_SEMANTIC_FILTER_RULES,
+                SemanticSurface.DANMAKU,
+                batchSize = DanmakuPurifyFeatureInstaller.SEMANTIC_BATCH_SIZE,
+                timeoutMs = DanmakuPurifyFeatureInstaller.SEMANTIC_TIMEOUT_MS
+            )
+            val danmakuHasBuiltIn = prefs.getBoolean(FeaturePreferences.DANMAKU_WEIGHT_FILTER_ENABLED, false) ||
+                prefs.getBoolean(FeaturePreferences.REMOVE_VIP_COLORFUL_DANMAKU, false) ||
+                danmakuSemanticJudge != null
+            val buildDanmakuPurify = { pipeline: com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.ContentFilterPipeline? ->
+                val pluginFiltersProvider: () -> List<com.bilab.plugin.api.spi.DanmakuBatchFilter> =
+                    if (pipeline != null) {
+                        { pipeline.danmakuFiltersSnapshot() }
+                    } else {
+                        { emptyList() }
                     }
-                    provider
-                } else {
-                    { emptyList() }
+                DanmakuPurifyFeatureInstaller(
+                    weightFilterEnabled = prefs.getBoolean(
+                        FeaturePreferences.DANMAKU_WEIGHT_FILTER_ENABLED,
+                        false
+                    ),
+                    minimumWeight = prefs.getInt(
+                        FeaturePreferences.DANMAKU_WEIGHT_FILTER_MINIMUM,
+                        DanmakuPurifyPolicy.DEFAULT_MINIMUM_WEIGHT
+                    ),
+                    liveRules = liveConfig?.let { state -> { state.danmaku() } },
+                    removeVipColorful = prefs.getBoolean(
+                        FeaturePreferences.REMOVE_VIP_COLORFUL_DANMAKU,
+                        false
+                    ),
+                    semanticJudge = danmakuSemanticJudge,
+                    semanticLogDir = semanticLogDir,
+                    kmpGrpcWireEngine = hostAdaptResult?.kmpGrpcWireEngine,
+                    pluginBatchFilters = pluginFiltersProvider,
+                    pluginFiltersEnabled = pipeline != null,
+                    pluginPipeline = pipeline,
+                    coreSuppressionChecker = hostPlugins.suppressionChecker()
+                )
+            }
+            if (sharedPluginPipeline != null) {
+                if (!dynamicHasBuiltIn || !homeRecommendHasBuiltIn || !commentHasBuiltIn) {
+                    sharedPluginPipeline.addFirstContentFilterListener {
+                        if (!lazyContentFiltersRegistered.compareAndSet(false, true)) return@addFirstContentFilterListener
+                        lazyFilterMainHandler.post(
+                            com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard.runnable("plugin.filter.lazy_content") {
+                                val pending = buildList {
+                                    if (!dynamicHasBuiltIn) add(buildDynamicPurify(sharedPluginPipeline))
+                                    if (!homeRecommendHasBuiltIn) add(buildHomeRecommendPurify(sharedPluginPipeline))
+                                    if (!commentHasBuiltIn) add(buildCommentFilter(sharedPluginPipeline))
+                                }
+                                if (pending.isNotEmpty()) featureInstallCoordinator.installAll(pending)
+                            }
+                        )
+                    }
                 }
+                if (!danmakuHasBuiltIn) {
+                    sharedPluginPipeline.addFirstDanmakuFilterListener {
+                        if (!lazyDanmakuFiltersRegistered.compareAndSet(false, true)) return@addFirstDanmakuFilterListener
+                        lazyFilterMainHandler.post(
+                            com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard.runnable("plugin.filter.lazy_danmaku") {
+                                featureInstallCoordinator.installAll(listOf(buildDanmakuPurify(sharedPluginPipeline)))
+                            }
+                        )
+                    }
+                }
+            }
 
             featureInstallCoordinator.installAll(
                 listOf(
-                    DanmakuPurifyFeatureInstaller(
-                        weightFilterEnabled = prefs.getBoolean(
-                            FeaturePreferences.DANMAKU_WEIGHT_FILTER_ENABLED,
-                            false
-                        ),
-                        minimumWeight = prefs.getInt(
-                            FeaturePreferences.DANMAKU_WEIGHT_FILTER_MINIMUM,
-                            DanmakuPurifyPolicy.DEFAULT_MINIMUM_WEIGHT
-                        ),
-                        liveRules = liveConfig?.let { state -> { state.danmaku() } },
-                        removeVipColorful = prefs.getBoolean(
-                            FeaturePreferences.REMOVE_VIP_COLORFUL_DANMAKU,
-                            false
-                        ),
-                        semanticJudge = semanticJudge(
-                            FeaturePreferences.DANMAKU_SEMANTIC_FILTER_ENABLED,
-                            FeaturePreferences.DANMAKU_SEMANTIC_FILTER_RULES,
-                            SemanticSurface.DANMAKU,
-                            batchSize = DanmakuPurifyFeatureInstaller.SEMANTIC_BATCH_SIZE,
-                            timeoutMs = DanmakuPurifyFeatureInstaller.SEMANTIC_TIMEOUT_MS
-                        ),
-                        semanticLogDir = semanticLogDir,
-                        kmpGrpcWireEngine = hostAdaptResult?.kmpGrpcWireEngine,
-                        pluginBatchFilters = pluginDanmakuFiltersProvider,
-                        pluginFiltersEnabled = pluginDanmakuEnabled,
-                        pluginPipeline = sharedPluginPipeline,
-                        coreSuppressionChecker = hostPlugins.suppressionChecker()
-                    ),
+                    buildDanmakuPurify(if (danmakuHasBuiltIn) sharedPluginPipeline else null),
                     LiveRoomElementsFeatureInstaller(
                         enabled = hookConfig.getBoolean(FeaturePreferences.LIVE_ROOM_ELEMENTS_ENABLED, false),
                         selected = LiveRoomElement.parse(hookConfig.getString(FeaturePreferences.LIVE_ROOM_ELEMENTS_HIDDEN, "")),

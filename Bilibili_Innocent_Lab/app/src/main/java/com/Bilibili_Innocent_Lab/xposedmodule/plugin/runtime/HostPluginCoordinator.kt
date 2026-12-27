@@ -84,6 +84,8 @@ internal class HostPluginCoordinator {
         )
     }
 
+    fun hasAuthorizedSession(): Boolean = session.get() != null
+
     fun prepareContentPipeline(): ContentFilterPipeline? = session.get()?.takeIf { it.isMainProcess }?.pipeline
 
     fun onHostAdaptation(result: VersionAdapter.AdaptResult?) {

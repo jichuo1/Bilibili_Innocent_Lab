@@ -40,10 +40,13 @@ internal class StorySponsorSession(
     private val diagnostic: (String, String) -> Unit,
     /** 每个新控制器取一个会话级记录器（每个条目各记各的）；默认退回进程级的 [diagnostic]。 */
     private val controllerDiagnostic: () -> (String, String) -> Unit = { diagnostic },
-    private val onSegmentsChanged: (List<SponsorPlaybackPolicy.Range>, Long) -> Unit = { _, _ -> }
+    private val onSegmentsChanged: (List<SponsorPlaybackPolicy.Range>, Long) -> Unit = { _, _ -> },
+    private val detailHandoffOnly: Boolean = false,
+    private val detailHandoff: SponsorDetailHandoff? = null,
+    private val onObserved: () -> Unit = {}
 ) {
     private class Bound(val video: SponsorVideoId, val playableId: String, val controller: SponsorPlaybackController,
-        val port: SponsorPlayerPort)
+        val port: SponsorPlayerPort, val handoffMatched: Boolean)
 
     @Volatile private var live: Bound? = null
     private var progressSeen = false
@@ -57,6 +60,8 @@ internal class StorySponsorSession(
     private val granted = LinkedHashMap<SponsorVideoId, Long>()
 
     val bound: SponsorVideoId? get() = live?.video
+
+    internal fun currentHandoffVideo(): SponsorVideoId? = live?.takeIf { it.handoffMatched }?.video
 
     fun progressTick() {
         if (stopped) return
@@ -114,6 +119,9 @@ internal class StorySponsorSession(
     private fun unbind() {
         val old = live ?: return
         live = null
+        if (old.handoffMatched) {
+            detailHandoff?.recordStoryHandoffPaused(old.video)
+        }
         old.controller.stop()
     }
 
@@ -133,30 +141,60 @@ internal class StorySponsorSession(
             diagnostic("bind.denied.clip", "")
             return
         }
-        when (val verdict = StorySponsorGate.evaluate(host.playable(), loaded, host.details())) {
+        val playable = host.playable()
+        val cursorMatched = playable != null && playable.id.isNotEmpty() && loaded != null && loaded == playable.id
+        val handoffVideo = if (playable != null && cursorMatched &&
+            playable.vupload && playable.ugc && playable.aid > 0 && playable.cid > 0
+        ) {
+            SponsorVideoId.bvidFromAvid(playable.aid)?.let { bvid ->
+                runCatching { SponsorVideoId(bvid, playable.cid) }.getOrNull()
+            }
+        } else {
+            null
+        }
+        val detailHandoffMatched = handoffVideo != null && detailHandoff?.matchesDetailHandoff(handoffVideo) == true
+        if (detailHandoffOnly && !detailHandoffMatched) {
+            if (cursorMatched) {
+                diagnostic("bind.denied.handoff-only", "")
+                rejected = loaded
+            }
+            return
+        }
+        when (val verdict = StorySponsorGate.evaluate(playable, loaded, host.details(), detailHandoffMatched)) {
             is StorySponsorVerdict.Deny -> {
                 diagnostic("bind.denied.${verdict.reason}", "")
                 if (verdict.final) rejected = loaded
             }
-            is StorySponsorVerdict.Allow -> bind(verdict)
+            is StorySponsorVerdict.Allow -> bind(verdict, detailHandoffMatched)
         }
     }
 
-    private fun bind(verdict: StorySponsorVerdict.Allow) {
+    private fun bind(verdict: StorySponsorVerdict.Allow, handoffMatched: Boolean) {
+        if (handoffMatched) {
+            detailHandoff?.recordStoryHandoffActive(verdict.video)
+        }
         val port = Port(verdict.video, verdict.playableId)
+        val initialBlocked = detailHandoff?.readBlockedReasons(verdict.video).orEmpty()
+        val onSegmentBlocked: ((String, String) -> Unit)? = detailHandoff?.let { handoff ->
+            { uuid, reason -> handoff.recordBlockedReason(verdict.video, uuid, reason) }
+        }
         val controller = SponsorPlaybackController(verdict.video, automatic, port, ::admitted, main, after, now,
-            hint, applied, controllerDiagnostic(), TAIL_GUARD_MS, onSegmentsChanged)
-        live = Bound(verdict.video, verdict.playableId, controller, port)
+            hint, applied, controllerDiagnostic(), TAIL_GUARD_MS, onSegmentsChanged, initialBlocked, onSegmentBlocked)
+        live = Bound(verdict.video, verdict.playableId, controller, port, handoffMatched)
+        if (!detailHandoffOnly || handoffMatched) {
+            onObserved()
+        }
         diagnostic("session.bound", "")
         controller.start()
     }
 
-    /** 同一条目短时间内重新绑定不重复消耗额度，仓库缓存本身会命中。 */
+    /** 同一条目短时间内重新绑定不重复消耗额度，仓库缓存本身会命中；详情页交接视频跳过 Story 配额扣费。 */
     private fun admitted(video: SponsorVideoId, deliver: (SponsorFetchResult) -> Unit): SponsorSegmentRepository.Ticket {
+        val handoffAuthorized = live?.let { it.video == video && it.handoffMatched } == true
         val current = now()
         val last = granted[video]
         val free = last != null && current - last < REGRANT_MS
-        if (!free && !budget.tryAcquire()) {
+        if (!handoffAuthorized && !free && !budget.tryAcquire()) {
             diagnostic("query.budget", "")
             deliver(SponsorFetchResult.Unavailable("budget"))
             return SponsorSegmentRepository.Ticket { }

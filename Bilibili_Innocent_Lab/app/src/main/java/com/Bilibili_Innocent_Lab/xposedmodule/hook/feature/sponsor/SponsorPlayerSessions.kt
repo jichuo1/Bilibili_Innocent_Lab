@@ -22,12 +22,14 @@ import com.Bilibili_Innocent_Lab.xposedmodule.runtime.InjectedUiLocale
 import java.lang.ref.WeakReference
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
+import java.util.WeakHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** 不轮询、不全局 Hook 触摸；只有显式归属前台详情 Activity 的普通 UGC 会话才查询。 */
 internal class SponsorPlayerSessions(private val env: HookEnvironment, private val access: SponsorPlayerAccess,
     private val seekAccess: SponsorSeekAccess, private val detail: Class<*>, private val automatic: Boolean,
-    private val repository: SponsorSegmentRepository, private val seekBarHighlight: Boolean = true) {
+    private val repository: SponsorSegmentRepository, private val seekBarHighlight: Boolean = true,
+    private val detailHandoff: SponsorDetailHandoff? = null) {
     private val bindings = SponsorPlayerBindings()
     private val diagnostics = SponsorRuntimeDiagnostics { key, message, failure ->
         if (failure) env.logError(key, message) else env.logInfo(key, message)
@@ -35,6 +37,7 @@ internal class SponsorPlayerSessions(private val env: HookEnvironment, private v
     private val active = AtomicBoolean(false)
     private val handler = Handler(Looper.getMainLooper())
     private val guard = SponsorSeekGuard()
+    private val lastActivityVideos = WeakHashMap<Activity, SponsorVideoId>()
     @Volatile private var foreground = WeakReference<Activity>(null)
     @Volatile private var current: Session? = null
 
@@ -163,11 +166,21 @@ internal class SponsorPlayerSessions(private val env: HookEnvironment, private v
                     val activity = argOrNull(0) as? Activity ?: return@before
                     if (!active.get() || !detail.isInstance(activity)) return@before
                     if (foreground.get() === activity) {
+                        if (index == 1) {
+                            val activeVideo = current?.takeIf { it.activity.get() === activity }?.video
+                                ?: synchronized(lastActivityVideos) { lastActivityVideos[activity] }
+                            activeVideo?.let { detailHandoff?.recordDetailPaused(it) }
+                        }
                         foreground = WeakReference(null)
                         current?.invalid?.set(true)
                         main { if (current?.activity?.get() === activity) detach() }
                     }
-                    if (index == 2) bindings.destroy(activity)
+                    if (index == 2) {
+                        val destroyedVideo = synchronized(lastActivityVideos) { lastActivityVideos.remove(activity) }
+                            ?: current?.takeIf { it.activity.get() === activity }?.video
+                        destroyedVideo?.let { detailHandoff?.clearDetailSession(it) }
+                        bindings.destroy(activity)
+                    }
                 }
             }
         }
@@ -189,10 +202,19 @@ internal class SponsorPlayerSessions(private val env: HookEnvironment, private v
         val candidate = entry.second
         val wrapper = candidate.wrapper.get() ?: run { detach(); return }
         val video = access.video(owner) { diagnostics.record("binding.media.$it") }
-            ?: run { diagnostics.record("binding.invalid-media"); detach(); return }
+            ?: run {
+                synchronized(lastActivityVideos) { lastActivityVideos.remove(activity) }
+                    ?.let { detailHandoff?.clearDetailSession(it) }
+                diagnostics.record("binding.invalid-media")
+                detach()
+                return
+            }
         val epoch = candidate.epoch.get()
         if (current?.let { !it.invalid.get() && it.owner.get() === owner && it.wrapper.get() === wrapper &&
-                it.video == video && it.epoch == epoch && it.activity.get() === activity } == true) return
+                it.video == video && it.epoch == epoch && it.activity.get() === activity } == true) {
+            detailHandoff?.recordDetailActive(video)
+            return
+        }
         detach()
         val root = activity.findViewById<FrameLayout>(android.R.id.content) ?: run {
             diagnostics.record("binding.failed.root"); return
@@ -254,7 +276,11 @@ internal class SponsorPlayerSessions(private val env: HookEnvironment, private v
             { delay, block -> val task = HostThreadGuard.runnable("sponsorblock.timer", block); handler.postDelayed(task, delay)
                 SponsorSegmentRepository.Ticket { handler.removeCallbacks(task) } }, SystemClock::uptimeMillis,
             ::render, { env.reportRuntimeEvidence(SponsorBlockFeatureInstaller.ID, FeatureRuntimeStage.APPLIED) },
-            log, onSegmentsChanged = ::renderSeekBar)
+            log, onSegmentsChanged = ::renderSeekBar,
+            initialBlocked = detailHandoff?.readBlockedReasons(video).orEmpty(),
+            onSegmentBlocked = detailHandoff?.let { handoff ->
+                { uuid, reason -> handoff.recordBlockedReason(video, uuid, reason) }
+            })
 
         override fun valid(video: SponsorVideoId): Boolean {
             val owner = owner.get() ?: return false
@@ -282,6 +308,12 @@ internal class SponsorPlayerSessions(private val env: HookEnvironment, private v
                 if (name == "onPlayerWillRelease") {
                     invalid.set(true)
                     owner.get()?.let { bindings.release(it, epoch) }
+                    activity.get()?.let { hostActivity ->
+                        synchronized(lastActivityVideos) {
+                            if (lastActivityVideos[hostActivity] == video) lastActivityVideos.remove(hostActivity)
+                        }
+                    }
+                    detailHandoff?.clearDetailSession(video)
                     main { if (current === this) detach() }
                 } else if (name == "onPlayerItemWillChanged" || name == "onPlayerItemRelease") {
                     progressSeen.set(false)
@@ -311,6 +343,10 @@ internal class SponsorPlayerSessions(private val env: HookEnvironment, private v
                 intArrayOf(4, 5)) { name, _ -> if (name == "onPlayerStateChanged") main {
                     if (current === this) controller.stateChanged()
                 } }
+            activity.get()?.let { hostActivity ->
+                synchronized(lastActivityVideos) { lastActivityVideos[hostActivity] = video }
+            }
+            detailHandoff?.recordDetailActive(video)
             env.reportRuntimeEvidence(SponsorBlockFeatureInstaller.ID, FeatureRuntimeStage.OBSERVED)
             log("session.bound", "")
             controller.start()

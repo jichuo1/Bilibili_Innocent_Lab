@@ -1621,12 +1621,12 @@
     <string name="host_bottom_bar_icon_only">底部導覽列無字模式</string>
     <string name="host_bottom_bar_icon_only_tip">開啟後，底部導覽列膠囊僅顯示置中的圖示，並減少留白。需開啟底部導覽列懸浮膠囊，可與小底部導覽列同時使用。重新啟動嗶哩嗶哩後生效。</string>
     <string name="sponsorblock_title">商單片段 · SponsorBlock</string>
-    <string name="highlights_sponsorblock">普通影片詳情頁可提示社群標註的商單片段，另可選擇自動略過並復原。預設關閉，開啟後會查詢 www.bsbsb.top 社群服務。</string>
+    <string name="highlights_sponsorblock">普通影片詳情頁可提示社群標註的商單片段，另可選擇自動略過並復原。預設關閉，需搭配商單略過外掛使用並向外掛設定的社群伺服器查詢。</string>
     <string name="highlights_host_glass_materials">新增頂欄與底欄獨立的柔光、透明玻璃、液態玻璃材質及渲染方式選擇。</string>
     <string name="sponsorblock_enabled">商單片段提示</string>
     <string name="sponsorblock_automatic">自動略過商單片段</string>
     <string name="sponsorblock_story_enabled">短影片也略過商單片段</string>
-    <string name="highlights_sponsorblock_story">短影片（直式）現在也可提示或自動略過社群標註的商單片段。預設關閉，每停留一支短影片會向 www.bsbsb.top 查詢一次（每分鐘最多 12 次）；短影片的標註覆蓋面很小。</string>
+    <string name="highlights_sponsorblock_story">短影片（直式）現在也可提示或自動略過社群標註的商單片段。預設關閉，每停留一支短影片會向商單略過外掛所選伺服器查詢一次（每分鐘最多 12 次）；短影片的標註覆蓋面很小。</string>
     <string name="sponsorblock_tip">需搭配商單略過外掛使用。開啟提示後，普通影片詳情頁僅用影片編號的雜湊前綴向外掛設定中所選的單一伺服器查詢社群標記的商單片段（內建 3 個預設節點，亦支援自訂 HTTPS 位址）。短影片需另外開啟，僅查詢停留的一般投稿，每則一次，每分鐘最多 12 次。自動略過需開啟提示，暫停和手動拖曳優先。標記可能有誤，確認跳轉後 6 秒內可復原。不會傳送投稿、投票或帳號資料。修改開關或外掛伺服器後重新啟動嗶哩嗶哩生效。</string>
     <string name="sponsorblock_plugin_entry">商單略過外掛與伺服器預設</string>
     <string name="sponsorblock_plugin_checking">正在檢查外掛狀態…</string>
