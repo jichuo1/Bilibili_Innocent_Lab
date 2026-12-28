@@ -3,7 +3,10 @@
 
 package com.Bilibili_Innocent_Lab.xposedmodule
 
+import com.Bilibili_Innocent_Lab.xposedmodule.contract.KotlinSourceScanner
 import com.Bilibili_Innocent_Lab.xposedmodule.contract.SourceContract
+import com.Bilibili_Innocent_Lab.xposedmodule.contract.after
+import com.Bilibili_Innocent_Lab.xposedmodule.contract.before
 import javax.xml.parsers.DocumentBuilderFactory
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -124,6 +127,54 @@ class LocalizationResourcesTest {
             assertFalse("$locale telemetry summary unexpectedly uses Latin parentheses", label.contains("(Per 24h)"))
         }
         assertTrue(enStrings.getValue("telemetry_enabled_summary").contains("(Per 24h)"))
+    }
+
+    @Test
+    fun `androidResources localeFilters stay aligned with locales_config and use valid aapt2 qualifiers`() {
+        val buildScript = SourceContract.readRepoFile("app/build.gradle.kts")
+        val androidResourcesBlock = buildScript
+            .after("    androidResources {")
+            .before("\n    externalNativeBuild {")
+        val androidResourcesCode = KotlinSourceScanner.code(androidResourcesBlock)
+        assertTrue(
+            "app/build.gradle.kts androidResources must declare localeFilters",
+            androidResourcesCode.contains("localeFilters")
+        )
+
+        val localeFiltersExpr = androidResourcesCode.after("localeFilters").before(")")
+        val configuredFilters = Regex("\"([^\"]+)\"")
+            .findAll(localeFiltersExpr)
+            .map { it.groupValues[1] }
+            .toSet()
+
+        val expectedByLocaleConfig = mapOf(
+            "en" to "en",
+            "zh-CN" to "zh-rCN",
+            "zh-Hant" to "b+zh+Hant"
+        )
+        assertEquals(
+            "locales_config.xml released locales must match localeFilters contract mapping",
+            expectedByLocaleConfig.keys,
+            localeConfigLocales
+        )
+        val requiredQualifiers = expectedByLocaleConfig.values.toSet() + setOf("zh-rTW", "zh-rHK")
+        assertTrue(
+            "localeFilters missing required Android qualifiers: ${requiredQualifiers - configuredFilters} (actual=$configuredFilters)",
+            configuredFilters.containsAll(requiredQualifiers)
+        )
+
+        val invalidAapt2Bcp47Tags = setOf("zh-CN", "zh-Hant", "zh-TW", "zh-HK")
+        val forbiddenHits = configuredFilters.intersect(invalidAapt2Bcp47Tags)
+        assertTrue(
+            "localeFilters must use Android resource qualifiers instead of aapt2-invalid BCP-47 tags: $forbiddenHits",
+            forbiddenHits.isEmpty()
+        )
+        invalidAapt2Bcp47Tags.forEach { badTag ->
+            assertFalse(
+                "androidResources code must not contain aapt2-invalid locale tag '$badTag'",
+                androidResourcesCode.contains("\"$badTag\"")
+            )
+        }
     }
 
     @Test

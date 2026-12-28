@@ -4179,8 +4179,6 @@ class MainActivity : SkinnedActivity() {
         refreshFishMethodEntry()
 
         // Direct typed View factories; Lumen retains visual and motion ownership.
-        // Don't like it or want to switch back to XML writing? Can refer to res/layout/activity_main.xml
-        // 不喜欢或者想切换回 XML 写法？可以参考 res/layout/activity_main.xml
         try {
             meguvizSession = setMeguvizContentView {
                 linearLayout(key = "MainActivity:4569",

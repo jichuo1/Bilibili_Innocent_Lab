@@ -13,7 +13,7 @@ class LintProfilesContractTest {
 
     @Test
     fun fullLintRemainsDefaultAndFastReportsAreSeparate() {
-        val lint = buildScript.after("    lint {").before("\n    sourceSets {")
+        val lint = buildScript.after("    lint {").before("\n    packaging {")
         assertTrue(buildScript.contains("val fastLintRequested = requestedTaskNames.contains(\"lintFast\")"))
         assertFalse(lint.contains("disable"))
         assertTrue(buildScript.contains("val lintProfile = if (fastLintRequested) \"fast\" else \"full\""))

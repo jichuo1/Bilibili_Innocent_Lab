@@ -86,6 +86,38 @@ abstract class VerifyMediaApk : DefaultTask() {
             val arm64Sos = mutableSetOf<String>()
             val armeabiSos = mutableSetOf<String>()
             ZipFile(apk).use { zip ->
+                val unsafeZipEntries = zip.entries().asSequence().map { it.name }.filter { name ->
+                    name.startsWith("/") || name.contains('\\') || name.split('/').any { it == ".." }
+                }.toList()
+                check(unsafeZipEntries.isEmpty()) {
+                    "Unsafe absolute or traversal ZIP entry in ${apk.name}: $unsafeZipEntries"
+                }
+
+                val requiredMetadataEntries = listOf(
+                    "META-INF/xposed/java_init.list",
+                    "META-INF/xposed/module.prop",
+                    "META-INF/xposed/scope.list",
+                    "org/commonmark/internal/util/entities.properties",
+                    "kotlin/kotlin.kotlin_builtins"
+                )
+                val missingMetadata = requiredMetadataEntries.filter { path ->
+                    val entry = zip.getEntry(path)
+                    entry == null || entry.isDirectory || entry.size <= 0L
+                }
+                check(missingMetadata.isEmpty()) {
+                    "Required runtime metadata missing or empty in ${apk.name}: $missingMetadata"
+                }
+
+                val hasBundledLicenseAsset = zip.entries().asSequence().any { entry ->
+                    !entry.isDirectory &&
+                        entry.size > 0L &&
+                        entry.name.startsWith("assets/") &&
+                        (entry.name.contains("LICENSE", ignoreCase = true) || entry.name.contains("NOTICE", ignoreCase = true))
+                }
+                check(hasBundledLicenseAsset) {
+                    "Expected at least one non-empty LICENSE/NOTICE file under assets/ in ${apk.name}"
+                }
+
                 val forbidden = zip.entries().asSequence().filter { entry ->
                     entry.name.endsWith("/libonnxruntime.so") ||
                         entry.name.endsWith("/libonnxruntime4j_jni.so") ||
@@ -310,6 +342,11 @@ android {
             // x86 模拟器上验证原生 DEX 查询时需要单独构建对应 ABI。
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
+    }
+    androidResources {
+        // 与 res/xml/locales_config.xml（en / zh-CN / zh-Hant）对齐，同时保留 AppCompat/Material 的繁中变体，
+        // 剔除依赖库带入的 80+ 种未用语言表（resources.arsc 为未压缩 STORED，Debug 约省 1.3 MiB / Release 约省 0.6 MiB）。
+        localeFilters += listOf("en", "zh-rCN", "b+zh+Hant", "zh-rTW", "zh-rHK")
     }
     externalNativeBuild {
         cmake {
@@ -612,7 +649,13 @@ tasks.register("contractsFor") {
                 runGit("ls-files", "--others", "--exclude-standard")
             changed.distinct()
                 .filter { path ->
-                    (path.contains("/src/main/") && (path.endsWith(".kt") || path.endsWith(".java") || path.endsWith("AndroidManifest.xml"))) ||
+                    (path.contains("/src/main/") && (
+                        path.endsWith(".kt") ||
+                            path.endsWith(".java") ||
+                            path.endsWith("AndroidManifest.xml") ||
+                            path.endsWith("res/xml/locales_config.xml") ||
+                            path.endsWith("res/raw/keep.xml")
+                        )) ||
                         path.endsWith("app/build.gradle.kts")
                 }
                 .map { path ->

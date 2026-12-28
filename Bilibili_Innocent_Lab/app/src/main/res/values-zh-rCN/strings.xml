@@ -56,7 +56,6 @@
     <string name="component_picker_block_all">全量禁止</string>
     <string name="component_picker_block_all_summary">扫描不到候选时可直接拦截全部资源池。⚠️ 直播间、番剧、创作中心、小程序、前端离线页都会缺少资源。</string>
     <string name="module_version">模块版本：%1$s</string>
-    <string name="module_not_activated">模块未激活</string>
     <string name="module_is_activated">模块已激活</string>
     <string name="module_activation_checking">正在确认模块激活状态</string>
     <string name="module_activation_not_detected">未检测到模块激活</string>

@@ -56,7 +56,6 @@
     <string name="component_picker_block_all">全量禁止</string>
     <string name="component_picker_block_all_summary">掃描不到候選時可直接攔截全部資源池。⚠️ 直播間、番劇、創作中心、小程式、前端離線頁都會缺少資源。</string>
     <string name="module_version">模組版本：%1$s</string>
-    <string name="module_not_activated">模組尚未啟用</string>
     <string name="module_is_activated">模組已啟用</string>
     <string name="module_activation_checking">正在確認模組啟用狀態</string>
     <string name="module_activation_not_detected">未偵測到模組啟用</string>
