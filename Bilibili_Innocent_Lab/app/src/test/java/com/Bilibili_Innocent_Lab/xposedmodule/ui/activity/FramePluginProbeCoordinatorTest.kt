@@ -193,11 +193,11 @@ class FramePluginProbeCoordinatorTest {
         assertFalse(taskRan)
         assertFalse("Rejected submit must reset inFlight", coldCoordinator.isInFlight())
         assertFalse("Rejected submit must clear pendingRefresh to prevent retry storm", coldCoordinator.hasPendingRefresh())
-        assertNotNull(rejectedCompletion)
-        assertTrue(rejectedCompletion!!.accepted)
-        assertTrue(rejectedCompletion!!.state.probeFinished)
-        assertEquals(FrameGpuProbeResult.TransientFailure("executor_shutdown"), rejectedCompletion!!.state.probeResult)
-        assertNull(rejectedCompletion!!.nextRequest)
+        val completion = requireNotNull(rejectedCompletion)
+        assertTrue(completion.accepted)
+        assertTrue(completion.state.probeFinished)
+        assertEquals(FrameGpuProbeResult.TransientFailure("executor_shutdown"), completion.state.probeResult)
+        assertNull(completion.nextRequest)
 
         // Subsequent refresh after recovery is no longer wedged.
         val reqAfterReject = coldCoordinator.requestRefresh(forceProbe = false)

@@ -408,8 +408,8 @@ class PluginWave5And6MediaPluginsTest {
         val dualPayloads = listOf(
             "payloads/$CAPABILITY_FRAME_INTERPOLATION/media.dex" to Triple(CAPABILITY_FRAME_INTERPOLATION, null to BilpPayloadKind.DEX, mediaDex),
             "payloads/$CAPABILITY_FRAME_INTERPOLATION/arm64-v8a/$RIFE_SO_NAME" to Triple(CAPABILITY_FRAME_INTERPOLATION, "arm64-v8a" to BilpPayloadKind.NATIVE_LIB, elf64Rife),
-            "payloads/$CAPABILITY_FRAME_INTERPOLATION/models/rife.param" to Triple(CAPABILITY_FRAME_INTERPOLATION, null to BilpPayloadKind.MODEL_ASSET, "param".toByteArray()),
-            "payloads/$CAPABILITY_FRAME_INTERPOLATION/models/rife.weights" to Triple(CAPABILITY_FRAME_INTERPOLATION, null to BilpPayloadKind.MODEL_ASSET, "weights".toByteArray()),
+            "payloads/$CAPABILITY_FRAME_INTERPOLATION/common/rife.param" to Triple(CAPABILITY_FRAME_INTERPOLATION, null to BilpPayloadKind.MODEL_ASSET, "param".toByteArray()),
+            "payloads/$CAPABILITY_FRAME_INTERPOLATION/common/rife.weights" to Triple(CAPABILITY_FRAME_INTERPOLATION, null to BilpPayloadKind.MODEL_ASSET, "weights".toByteArray()),
             "payloads/$CAPABILITY_FRAME_QCOM/qcom.dex" to Triple(CAPABILITY_FRAME_QCOM, null to BilpPayloadKind.DEX, mediaDex),
             "payloads/$CAPABILITY_FRAME_QCOM/arm64-v8a/$QCOM_SO_NAME" to Triple(CAPABILITY_FRAME_QCOM, "arm64-v8a" to BilpPayloadKind.NATIVE_LIB, elf64Qcom),
             "payloads/$CAPABILITY_FRAME_QCOM/arm64-v8a/$FRAME_WINDOW_SO_NAME" to Triple(CAPABILITY_FRAME_QCOM, "arm64-v8a" to BilpPayloadKind.NATIVE_LIB, elf64Window)
