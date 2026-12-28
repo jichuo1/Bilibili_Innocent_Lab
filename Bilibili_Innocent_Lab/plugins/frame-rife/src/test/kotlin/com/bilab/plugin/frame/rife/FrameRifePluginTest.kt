@@ -35,8 +35,8 @@ class FrameRifePluginTest {
     fun entryManifestMatchesPackagedCompatibilityContract() {
         val manifest = FrameRifePluginEntry().manifest
         assertEquals(FrameRifePluginEntry.PLUGIN_ID, manifest.id)
-        assertEquals(6, manifest.versionCode)
-        assertEquals("1.1.0", manifest.versionName)
+        assertEquals(7, manifest.versionCode)
+        assertEquals("1.1.1", manifest.versionName)
         assertEquals("QCOM & RIFE v4.22 Lite Frame Interpolation", manifest.displayName)
         assertEquals(PluginTier.SIGNED_CODE, manifest.tier)
         assertEquals(PluginApiVersion.CURRENT_API_LEVEL, manifest.minApiLevel)
@@ -295,5 +295,47 @@ class FrameRifePluginTest {
         assertEquals(1, retireCalls)
         assertSame(primary, caught)
         assertEquals(listOf(secondary), caught!!.suppressed.toList())
+    }
+
+    @Test
+    fun qcomMotionPreloadLoadsAbsolutePathBeforeEnsureLoadedAndFallsBackWhenAbsent() {
+        val calls = mutableListOf<String>()
+        FrameQcomPluginFactory.loadQcomMotionWithPreload(
+            preloadedPath = "/data/user/0/pkg/libmeguviz_qcom_motion.so",
+            loadAbsolutePath = { path -> calls += "load:$path" },
+            invokeEnsureLoaded = { calls += "ensure" }
+        )
+        assertEquals(listOf("load:/data/user/0/pkg/libmeguviz_qcom_motion.so", "ensure"), calls)
+
+        calls.clear()
+        val preloadErr = UnsatisfiedLinkError("preload failed")
+        val ensureErr = IllegalStateException("ensure failed")
+        var caught: Throwable? = null
+        try {
+            FrameQcomPluginFactory.loadQcomMotionWithPreload(
+                preloadedPath = "/data/user/0/pkg/libmeguviz_qcom_motion.so",
+                loadAbsolutePath = {
+                    calls += "load"
+                    throw preloadErr
+                },
+                invokeEnsureLoaded = {
+                    calls += "ensure"
+                    throw ensureErr
+                }
+            )
+        } catch (t: Throwable) {
+            caught = t
+        }
+        assertEquals(listOf("load", "ensure"), calls)
+        assertSame(ensureErr, caught)
+        assertEquals(listOf(preloadErr), caught!!.suppressed.toList())
+
+        calls.clear()
+        FrameQcomPluginFactory.loadQcomMotionWithPreload(
+            preloadedPath = null,
+            loadAbsolutePath = { calls += "load" },
+            invokeEnsureLoaded = { calls += "ensure" }
+        )
+        assertEquals(listOf("ensure"), calls)
     }
 }

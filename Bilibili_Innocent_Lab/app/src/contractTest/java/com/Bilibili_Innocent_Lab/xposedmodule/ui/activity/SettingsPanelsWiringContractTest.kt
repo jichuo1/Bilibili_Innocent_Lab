@@ -266,22 +266,37 @@ class SettingsPanelsWiringContractTest {
         assertFalse("插件状态行不得置灰不可点", pluginBlock.contains(".isEnabled = false"))
         assertTrue(pluginBlock.contains("setLineSpacing(3.dp.toFloat(), 1f)"))
         assertFalse(pluginBlock.contains("setLineSpacing(6f,"))
-        assertFalse("AUTO 模式不得因缺插件被禁用", srRows.contains("VisualSrMode.AUTO") && srRows.contains("isEnabled = false"))
+        assertFalse("外层模式行不得因缺插件被禁用", srRows.contains("VisualSrMode.AUTO") && srRows.contains(".isEnabled = false"))
+        assertTrue(srRows.contains("showSuperResolutionModeDialog("))
+        assertTrue(srRows.contains("pluginSnapshot = latestPluginSnapshot"))
+        assertTrue(srRows.contains("onRequestPluginManager ="))
+        assertTrue(srRows.contains("!it.isTransientError && !it.allowsFeatureSelection"))
 
         val bind = SettingsUiSource.code(SettingsUiSource.function("bindVisualSrClsPluginSummary"))
-        assertTrue(bind.contains("visualSrClsPluginUiExecutor.submit"))
-        assertTrue(bind.contains("MediaPluginUiStatus.inspectAsync("))
+        assertTrue(bind.contains("MediaPluginUiLifecycleBinder.bind("))
         assertTrue(bind.contains("OFFICIAL_VISUAL_SR_CLS_PLUGIN_ID"))
         assertTrue(bind.contains("requireNativeAbi = true"))
+        assertTrue(bind.contains("latestSnapshot?.isTransientError == true"))
         assertTrue(bind.contains("openPluginQuickPanel("))
         assertTrue(bind.contains("highlightPluginId = OFFICIAL_VISUAL_SR_CLS_PLUGIN_ID"))
-        assertTrue(bind.contains("runOnUiThread {"))
-        assertTrue(bind.contains("Lifecycle.Event.ON_STOP"))
-        assertTrue(bind.contains("Lifecycle.Event.ON_DESTROY"))
-        assertTrue(bind.contains("onViewDetachedFromWindow"))
-        assertTrue(bind.contains("generation.incrementAndGet()"))
+        assertTrue(bind.contains("onDismissed = { binder.refresh() }"))
+
+        val lifecycleBinder = SettingsUiSource.code(SourceContract.read("ui/activity/MediaPluginUiLifecycleBinder.kt"))
+        assertTrue(lifecycleBinder.contains("MediaPluginUiStatus.inspectAsync("))
+        assertTrue(lifecycleBinder.contains("if (anchor.isAttachedToWindow)"))
+        assertTrue(lifecycleBinder.contains("MediaPluginUiChangeBus.subscribe(pluginId)"))
+        assertTrue(lifecycleBinder.contains("MediaPluginUiChangeBus.currentRevision(pluginId)"))
+        assertTrue(lifecycleBinder.contains("Lifecycle.Event.ON_START"))
+        assertTrue(lifecycleBinder.contains("Lifecycle.Event.ON_RESUME"))
+        assertTrue(lifecycleBinder.contains("Lifecycle.Event.ON_STOP"))
+        assertTrue(lifecycleBinder.contains("Lifecycle.Event.ON_DESTROY"))
+        assertTrue(lifecycleBinder.contains("onViewDetachedFromWindow"))
+        assertTrue(lifecycleBinder.contains("generation.incrementAndGet()"))
+        assertTrue(lifecycleBinder.contains("removeObserver("))
+        assertTrue(lifecycleBinder.contains("WeakReference("))
 
         val format = SettingsUiSource.code(SettingsUiSource.function("formatVisualSrClsPluginStatus"))
+        assertTrue("formatVisualSrClsPluginStatus must handle transient inspectError", format.contains("snapshot.inspectError"))
         listOf(
             "MediaPluginUiState.READY",
             "MediaPluginUiState.INSTALLED_RESTART_REQUIRED",
@@ -293,9 +308,96 @@ class SettingsPanelsWiringContractTest {
             assertTrue("formatVisualSrClsPluginStatus must handle $state", format.contains(state))
         }
 
+        val srFallback = SettingsUiSource.code(SettingsUiSource.function("formatVisualSrClsAutoFallbackReason"))
+        listOf(
+            "R.string.player_plugin_reason_not_installed",
+            "R.string.player_plugin_reason_disabled",
+            "R.string.player_plugin_reason_quarantined",
+            "R.string.player_plugin_reason_abi_unsupported"
+        ).forEach { key ->
+            assertTrue("formatVisualSrClsAutoFallbackReason must use concise key $key", srFallback.contains(key))
+        }
+        assertFalse(
+            "outer SR fallback summary must not embed dialog tap-to-open-manager copy",
+            srFallback.contains("player_choice_state_plugin_required") ||
+                srFallback.contains("player_choice_state_plugin_disabled")
+        )
+        assertTrue(srRows.contains("R.string.player_super_resolution_mode_auto_fallback_summary"))
+
         val mediaUiStatus = SettingsUiSource.code(SourceContract.read("plugin/state/MediaPluginUiStatus.kt"))
         assertFalse("MediaPluginUiStatus must not reverse-import ui.activity", mediaUiStatus.contains("ui.activity"))
         assertFalse("MediaPluginUiStatus must not depend on ShutdownSafeExecutor", mediaUiStatus.contains("ShutdownSafeExecutor"))
         assertTrue(mediaUiStatus.contains("inspectAsyncWithQuery"))
+        assertTrue(mediaUiStatus.contains("allowsFeatureSelection"))
+        assertTrue(mediaUiStatus.contains("canGuideToPluginManager"))
+        assertTrue(mediaUiStatus.contains("isTransientError"))
+
+        val changeBus = SettingsUiSource.code(SourceContract.read("plugin/state/MediaPluginUiChangeBus.kt"))
+        assertFalse("MediaPluginUiChangeBus must not reverse-import ui.activity", changeBus.contains("ui.activity"))
+        assertFalse("MediaPluginUiChangeBus must not depend on ShutdownSafeExecutor", changeBus.contains("ShutdownSafeExecutor"))
+        assertTrue(changeBus.contains("MAX_TRACKED_PLUGIN_REVISIONS = 64"))
+        assertTrue(changeBus.contains("fun subscribe("))
+        assertTrue(changeBus.contains("fun notifyChanged("))
+
+        val audioRescue = SettingsUiSource.code(SettingsUiSource.function("showAudioRescueDialog"))
+        assertTrue(audioRescue.contains("val guard = option(audioKeys[0],"))
+        assertTrue(audioRescue.contains("val noise = option(audioKeys[2],"))
+        assertTrue(audioRescue.contains("val voice = option(audioKeys[3],"))
+        assertTrue(audioRescue.contains("currentSnapshot == null || currentSnapshot.isTransientError"))
+        assertTrue("audio rescue neural switches must allow turning off when already checked", audioRescue.contains("control.isEnabled = allows || control.isChecked"))
+        assertTrue(audioRescue.contains("applyNeuralSwitchState(noise)"))
+        assertTrue(audioRescue.contains("applyNeuralSwitchState(voice)"))
+        assertFalse("pure DSP peak guard must not be gated by plugin snapshot", audioRescue.contains("applyNeuralSwitchState(guard)"))
+        assertTrue(audioRescue.contains("ViewCompat.setStateDescription("))
+
+        val audioAssets = SettingsUiSource.code(SourceContract.read("ui/activity/PlayerAudioAssetsPresenter.kt"))
+        assertTrue(audioAssets.contains("MediaPluginUiLifecycleBinder.bind("))
+        assertTrue(audioAssets.contains("OFFICIAL_AUDIO_ORT_PLUGIN_ID"))
+        assertFalse(audioAssets.contains("audioPluginUiExecutor"))
+
+        val sponsorUi = SettingsUiSource.code(SourceContract.read("ui/activity/SponsorBlockPluginPresenter.kt"))
+        assertTrue(sponsorUi.contains("MediaPluginUiLifecycleBinder.bind("))
+        assertTrue(sponsorUi.contains("requireNativeAbi = false"))
+        assertTrue(sponsorUi.contains("latestSnapshot?.isTransientError == true"))
+        assertTrue(sponsorUi.contains("binder.refresh()"))
+        assertFalse(sponsorUi.contains("sponsorBlockPluginUiExecutor"))
+
+        val commentUi = SettingsUiSource.code(SourceContract.read("ui/activity/CommentFishFilterPresenter.kt"))
+        assertTrue(commentUi.contains("MediaPluginUiChangeBus.subscribe(OFFICIAL_COMMENT_CLASSIFIER_PLUGIN_ID)"))
+        assertTrue(commentUi.contains("WeakHashMap<View, AtomicLong>()"))
+        assertTrue(commentUi.contains("promoTipGeneration("))
+        assertTrue(commentUi.contains("pluginStatusGeneration"))
+        assertTrue(commentUi.contains("isTransientError"))
+
+        val managerController = SettingsUiSource.code(SourceContract.read("plugin/ui/PluginManagementDialogController.kt"))
+        assertTrue(managerController.contains("MediaPluginUiChangeBus.notifyChanged(changedPluginId)"))
+        assertTrue(managerController.contains("activeListSession?.takeIf { it.dialogRef?.get() === dialog }?.transitioningToChild = true"))
+        assertTrue(managerController.contains("if (!session.transitioningToChild)"))
+        assertTrue(managerController.contains("session.onDismissed?.invoke()"))
+
+        val mainMenuRow = SettingsUiSource.code(SourceContract.read("ui/activity/MainActivity.kt"))
+            .after("internal fun createGitHubMenuRow(")
+        assertTrue(mainMenuRow.contains("alpha = if (enabled) 1f else 0.45f"))
+        assertTrue(mainMenuRow.contains("ViewCompat.setStateDescription(this, stateDescription)"))
+        assertTrue(mainMenuRow.contains("ViewCompat.replaceAccessibilityAction("))
+
+        val pickerDialogs = SettingsUiSource.code(SourceContract.read("ui/activity/PlayerPickerDialogs.kt"))
+        assertTrue(pickerDialogs.contains("val onDisabledClick: (() -> Unit)? = null"))
+        assertTrue(pickerDialogs.contains("dismissWithAnimation(dialog, container) { disabledAction() }"))
+        val srDialog = pickerDialogs
+            .after("internal fun MainActivity.showSuperResolutionModeDialog(")
+            .before("internal fun MainActivity.showFrameInterpolationModeDialog(")
+        assertTrue(srDialog.contains("val autoGateSnapshot = pluginSnapshot?.takeIf { !it.isTransientError && !it.allowsFeatureSelection }"))
+        assertTrue(srDialog.contains("VisualSrMode.AUTO"))
+        assertTrue(srDialog.contains("MediaPluginUiState.ABI_UNSUPPORTED"))
+        assertTrue(srDialog.contains("onDisabledClick = guideAction"))
+        val fiDialog = pickerDialogs.after("internal fun MainActivity.showFrameInterpolationModeDialog(")
+        assertTrue(fiDialog.contains("val pluginGateSnapshot = pluginSnapshot?.takeIf { !it.isTransientError && !it.allowsFeatureSelection }"))
+        assertTrue(fiDialog.contains("FrameInterpolationMode.QCOM -> createGitHubMenuRow("))
+        assertTrue(fiDialog.contains("FrameInterpolationMode.RIFE -> {"))
+        assertTrue(fiDialog.contains("R.string.player_frame_mode_rife_subtitle_tap_install"))
+        assertTrue(fiDialog.contains("FrameGpuProbeResult.RestartRequired"))
+        assertTrue(fiDialog.contains("FrameGpuProbeResult.TransientFailure"))
+        assertTrue(fiDialog.contains("R.string.player_frame_mode_probe_retry"))
     }
 }

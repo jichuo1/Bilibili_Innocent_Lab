@@ -657,8 +657,8 @@ abstract class ValidateFrameRifeBilpTask : DefaultTask() {
 
 val packageBilp = tasks.register<PackageFrameRifeBilpTask>("packageBilp") {
     sdkDirectoryPath.set(androidComponents.sdkComponents.sdkDirectory.map { it.asFile.absolutePath })
-    pluginVersionCode.set(providers.gradleProperty("bilp.versionCode").map { it.toInt() }.orElse(6))
-    pluginVersionName.set(providers.gradleProperty("bilp.versionName").orElse("1.1.0"))
+    pluginVersionCode.set(providers.gradleProperty("bilp.versionCode").map { it.toInt() }.orElse(7))
+    pluginVersionName.set(providers.gradleProperty("bilp.versionName").orElse("1.1.1"))
     val releaseCompile = configurations.named("releaseCompileClasspath")
     val releaseRuntime = configurations.named("releaseRuntimeClasspath")
     mediaAarFiles.from(

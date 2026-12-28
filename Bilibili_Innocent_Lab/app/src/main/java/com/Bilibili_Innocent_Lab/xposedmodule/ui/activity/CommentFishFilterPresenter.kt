@@ -33,9 +33,16 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.OFFICIAL_COMM
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.OfficialCommentModelSpec
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostReceiptClient
 import java.util.Locale
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.MediaPluginStatusSnapshot
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.MediaPluginUiChangeBus
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.MediaPluginUiState
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.MediaPluginUiStatus
+import java.io.Closeable
+import java.util.WeakHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.store.CommentClassifierModelStore
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.store.CommentClassifierReleaseClient
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.store.CommentModelDeviceBenchmark
@@ -52,6 +59,11 @@ import android.widget.TextView as NativeTextView
 
 private val fishPluginUiExecutor = ShutdownSafeExecutor("bil-fish-plugin-ui")
 private val fishMethodUiExecutor = ShutdownSafeExecutor("bil-fish-method-ui")
+private val commentPromoTipGenerations = WeakHashMap<View, AtomicLong>()
+
+private fun promoTipGeneration(view: View): AtomicLong = synchronized(commentPromoTipGenerations) {
+    commentPromoTipGenerations.getOrPut(view) { AtomicLong(0L) }
+}
 
 /**
  * 「屏蔽 AI 评论与回复」及其判定方式、敏感度、自定义词和保护设置。
@@ -104,13 +116,72 @@ internal fun MainActivity.commentFishFilterSettingsRows(performer: LinearSetting
             textColor = colorResource(R.color.colorTextDark)
             textSize = 12f
             commentPromoTipView = this
+            val tipView = this
+            val observerAdded = AtomicBoolean(false)
+            val observing = AtomicBoolean(false)
+            var changeSubscription: Closeable? = null
+            var lastSeenRevision = -1L
+
+            fun stopTipObserving() {
+                observing.set(false)
+                promoTipGeneration(tipView).incrementAndGet()
+                changeSubscription?.close()
+                changeSubscription = null
+            }
+
+            fun startTipObserving() {
+                if (!tipView.isAttachedToWindow || !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return
+                if (!observing.compareAndSet(false, true)) return
+                lastSeenRevision = MediaPluginUiChangeBus.currentRevision(OFFICIAL_COMMENT_CLASSIFIER_PLUGIN_ID)
+                changeSubscription?.close()
+                changeSubscription = MediaPluginUiChangeBus.subscribe(OFFICIAL_COMMENT_CLASSIFIER_PLUGIN_ID) {
+                    if (observing.get() && tipView.isAttachedToWindow && !isDestroyed) {
+                        lastSeenRevision = MediaPluginUiChangeBus.currentRevision(OFFICIAL_COMMENT_CLASSIFIER_PLUGIN_ID)
+                        refreshCommentPromoTip(tipView)
+                    }
+                }
+                refreshCommentPromoTip(tipView)
+            }
+
+            val tipLifecycleObserver = LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_START -> startTipObserving()
+                    Lifecycle.Event.ON_RESUME -> {
+                        if (observing.get() && tipView.isAttachedToWindow && !isDestroyed) {
+                            val currentRevision = MediaPluginUiChangeBus.currentRevision(OFFICIAL_COMMENT_CLASSIFIER_PLUGIN_ID)
+                            if (currentRevision != lastSeenRevision) {
+                                lastSeenRevision = currentRevision
+                                refreshCommentPromoTip(tipView)
+                            }
+                        }
+                    }
+                    Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> stopTipObserving()
+                    else -> Unit
+                }
+            }
+
+            fun attachTipObserver() {
+                if (observerAdded.compareAndSet(false, true)) {
+                    lifecycle.addObserver(tipLifecycleObserver)
+                }
+                startTipObserving()
+            }
+
             addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
                 override fun onViewAttachedToWindow(view: View) {
-                    refreshCommentPromoTip(view as NativeTextView)
+                    attachTipObserver()
                 }
 
-                override fun onViewDetachedFromWindow(view: View) = Unit
+                override fun onViewDetachedFromWindow(view: View) {
+                    stopTipObserving()
+                    if (observerAdded.compareAndSet(true, false)) {
+                        lifecycle.removeObserver(tipLifecycleObserver)
+                    }
+                }
             })
+            if (isAttachedToWindow) {
+                attachTipObserver()
+            }
         }
         textViewAction(
             key = "CommentFishFilterPresenter:detection-method",
@@ -384,7 +455,9 @@ internal fun MainActivity.inspectCommentPromoReadinessAsync(
 internal fun MainActivity.refreshCommentPromoTip(targetView: NativeTextView? = commentPromoTipView) {
     val tipView = targetView ?: commentPromoTipView ?: return
     if (isDestroyed || !tipView.isAttachedToWindow) return
-    val gen = ++commentPromoRefreshGen
+    val genCounter = promoTipGeneration(tipView)
+    val gen = genCounter.incrementAndGet()
+    commentPromoRefreshGen = gen.toInt()
     val appContext = applicationContext
     val store = CommentClassifierModelStore.fromContext(appContext)
     fishMethodUiExecutor.submit {
@@ -394,7 +467,19 @@ internal fun MainActivity.refreshCommentPromoTip(targetView: NativeTextView? = c
             MediaPluginUiStatus.inspect(appContext, OFFICIAL_COMMENT_CLASSIFIER_PLUGIN_ID)
         }.getOrNull()
         runOnUiThread {
-            if (isDestroyed || gen != commentPromoRefreshGen || !tipView.isAttachedToWindow) return@runOnUiThread
+            if (isDestroyed || gen != genCounter.get() || !tipView.isAttachedToWindow) return@runOnUiThread
+            if (localSnapshot?.isTransientError == true) {
+                if (commentPromoFilterEnabled) {
+                    tipView.text = formatFishPluginStatus(localSnapshot)
+                    tipView.textColor = getColor(R.color.colorTextDark)
+                    tipView.alpha = 0.72f
+                } else {
+                    tipView.text = getString(R.string.comment_promo_filter_tip)
+                    tipView.textColor = getColor(R.color.colorTextDark)
+                    tipView.alpha = 0.6f
+                }
+                return@runOnUiThread
+            }
             val localReadiness = CommentPromoReadinessEvaluator.evaluate(
                 selectedEngineModeId = commentFishEngineMode,
                 records = inventory.records,
@@ -404,7 +489,7 @@ internal fun MainActivity.refreshCommentPromoTip(targetView: NativeTextView? = c
             renderCommentPromoTip(tipView, localReadiness)
             if (!localReadiness.pluginUsable) return@runOnUiThread
             HostReceiptClient.queryPluginDiagnostics(appContext, allowWake = false) { diagnosticsSnapshot ->
-                if (diagnosticsSnapshot == null || isDestroyed || gen != commentPromoRefreshGen) return@queryPluginDiagnostics
+                if (diagnosticsSnapshot == null || isDestroyed || gen != genCounter.get()) return@queryPluginDiagnostics
                 fishMethodUiExecutor.submit {
                     val runtimeSnapshot = runCatching {
                         MediaPluginUiStatus.inspect(
@@ -414,7 +499,8 @@ internal fun MainActivity.refreshCommentPromoTip(targetView: NativeTextView? = c
                         )
                     }.getOrNull() ?: return@submit
                     runOnUiThread {
-                        if (isDestroyed || gen != commentPromoRefreshGen || !tipView.isAttachedToWindow) return@runOnUiThread
+                        if (isDestroyed || gen != genCounter.get() || !tipView.isAttachedToWindow) return@runOnUiThread
+                        if (runtimeSnapshot.isTransientError) return@runOnUiThread
                         val runtimeReadiness = CommentPromoReadinessEvaluator.evaluate(
                             selectedEngineModeId = commentFishEngineMode,
                             records = inventory.records,
@@ -439,8 +525,10 @@ private fun MainActivity.commentPromoModelLabel(readiness: CommentPromoReadiness
     }
 }
 
-private fun MainActivity.formatCommentPromoIssueReason(readiness: CommentPromoReadiness): String =
-    when (readiness.status) {
+private fun MainActivity.formatCommentPromoIssueReason(readiness: CommentPromoReadiness): String {
+    val transient = readiness.pluginSnapshot?.takeIf { it.isTransientError }
+    if (transient != null) return formatFishPluginStatus(transient)
+    return when (readiness.status) {
         CommentPromoReadinessStatus.READY ->
             getString(R.string.comment_promo_filter_tip_ready, commentPromoModelLabel(readiness))
         CommentPromoReadinessStatus.READY_RESTART_REQUIRED ->
@@ -457,6 +545,7 @@ private fun MainActivity.formatCommentPromoIssueReason(readiness: CommentPromoRe
             getString(R.string.comment_promo_filter_tip_plugin_needed, detail)
         }
     }
+}
 
 private fun MainActivity.renderCommentPromoTip(tipView: NativeTextView, readiness: CommentPromoReadiness) {
     if (!commentPromoFilterEnabled) {
@@ -467,6 +556,13 @@ private fun MainActivity.renderCommentPromoTip(tipView: NativeTextView, readines
         }
         tipView.textColor = getColor(R.color.colorTextDark)
         tipView.alpha = 0.6f
+        return
+    }
+    val transient = readiness.pluginSnapshot?.takeIf { it.isTransientError }
+    if (transient != null) {
+        tipView.text = formatFishPluginStatus(transient)
+        tipView.textColor = getColor(R.color.colorTextDark)
+        tipView.alpha = 0.72f
         return
     }
     tipView.text = formatCommentPromoIssueReason(readiness)
@@ -641,6 +737,9 @@ private fun MainActivity.saveFishDetectionMethod(choice: FishDetectionMethod): B
 }
 
 private fun MainActivity.formatFishPluginStatus(snapshot: MediaPluginStatusSnapshot): String {
+    if (snapshot.isTransientError) {
+        return getString(R.string.player_plugin_status_check_failed, snapshot.inspectError ?: "UNKNOWN")
+    }
     val versionSuffix = snapshot.versionName?.takeIf(String::isNotBlank)?.let { " ($it)" }.orEmpty()
     return when (snapshot.state) {
         MediaPluginUiState.READY -> getString(R.string.comment_fish_method_runtime_ready, versionSuffix)
@@ -898,17 +997,26 @@ internal fun MainActivity.showCommentClassifierModelsDialog(
     )
 
     var detailRefreshCallback: (() -> Unit)? = null
+    val pluginStatusGeneration = AtomicLong(0L)
+    var pluginChangeSubscription: Closeable? = null
     val pluginStatus = createModalStatusCard().apply {
         text = getString(R.string.comment_fish_plugin_checking)
     }
     fun refreshPluginStatus() {
+        if (dialogDismissed || isDestroyed) return
+        val token = pluginStatusGeneration.incrementAndGet()
         MediaPluginUiStatus.inspectAsync(applicationContext, OFFICIAL_COMMENT_CLASSIFIER_PLUGIN_ID) { snapshot ->
             runOnUiThread {
-                if (!isDestroyed && !dialogDismissed && pluginStatus.isAttachedToWindow) {
+                if (!isDestroyed && !dialogDismissed && token == pluginStatusGeneration.get() && pluginStatus.isAttachedToWindow) {
                     pluginStatus.text = formatFishPluginStatus(snapshot)
                 }
             }
         }
+    }
+    fun cleanupPluginObserver() {
+        pluginStatusGeneration.incrementAndGet()
+        pluginChangeSubscription?.close()
+        pluginChangeSubscription = null
     }
     val managePlugin = createTermsActionButton(getString(R.string.comment_fish_plugin_manager), filled = false) {
         val cover = modalSurfaceBounds(dialog, container) ?: return@createTermsActionButton
@@ -1236,6 +1344,7 @@ internal fun MainActivity.showCommentClassifierModelsDialog(
 
     val closeBtn = createTermsActionButton(getString(R.string.dialog_close), filled = false) {
         dialogDismissed = true
+        cleanupPluginObserver()
         detailRefreshCallback = null
         for (ctrl in activeControls.values) ctrl.cancel()
         dismissWithAnimation(dialog, container) {}
@@ -1247,6 +1356,11 @@ internal fun MainActivity.showCommentClassifierModelsDialog(
             ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = (12 * density).toInt() }
     )
+    pluginChangeSubscription = MediaPluginUiChangeBus.subscribe(OFFICIAL_COMMENT_CLASSIFIER_PLUGIN_ID) {
+        if (!dialogDismissed && !isDestroyed) {
+            refreshPluginStatus()
+        }
+    }
     presentModalDialog(
         dialog,
         container,
@@ -1255,6 +1369,7 @@ internal fun MainActivity.showCommentClassifierModelsDialog(
         coverBounds = coverBounds,
         onDismissed = {
             dialogDismissed = true
+            cleanupPluginObserver()
             detailRefreshCallback = null
             for (ctrl in activeControls.values) ctrl.cancel()
             onModelsChanged()

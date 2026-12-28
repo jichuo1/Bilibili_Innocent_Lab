@@ -2049,4 +2049,24 @@
     <string name="player_auto_hdr_strength_vivid_tip">進一步拉高燈光與特效高光，對比感更強，功耗與發熱也更高。</string>
     <string name="player_auto_hdr_strength_summary">目前：%1$s</string>
     <string name="highlights_player_auto_hdr">新增內建 10-bit PQ/HLG 自動 HDR（SDR 轉 HDR），支援生效場景與強度選擇；需 HDR 螢幕支援，原生 HDR 與受保護影片照常播放。</string>
+    <string name="player_plugin_status_check_failed">外掛狀態讀取暫未完成（%1$s），點按重試。</string>
+    <string name="player_choice_state_plugin_required">需要外掛，點按開啟外掛管理</string>
+    <string name="player_choice_state_plugin_disabled">外掛已停用，點按開啟外掛管理</string>
+    <string name="player_choice_state_plugin_abi_unsupported">目前架構暫不支援</string>
+    <string name="player_super_resolution_mode_auto_fallback_summary">目前：即時自動（%1$s，暫回退實拍/通用）</string>
+    <string name="player_super_resolution_mode_auto_plugin_missing">需要可選的官方場景識別外掛（.bilp），目前回退實拍/通用方案。點按開啟外掛管理。</string>
+    <string name="player_super_resolution_mode_auto_plugin_disabled">官方場景識別外掛已安裝%1$s但處於停用狀態，目前回退實拍/通用方案。點按開啟外掛管理。</string>
+    <string name="player_super_resolution_mode_auto_plugin_quarantined">官方場景識別外掛已在宿主中被隔離（%1$s），目前回退實拍/通用方案。點按開啟外掛管理。</string>
+    <string name="player_super_resolution_mode_auto_plugin_abi_unsupported">目前程序 ABI（%1$s）暫不受場景識別外掛支援，已回退實拍/通用方案。</string>
+    <string name="player_frame_mode_rife_subtitle_tap_install">利用 MeguvizRIFE + MeguvizCompute Vulkan GPU 加速（%1$s）。外掛未就緒，點按開啟外掛管理。</string>
+    <string name="player_frame_mode_probe_retry">重新偵測</string>
+    <string name="player_frame_mode_probe_failed_summary">GPU 能力偵測暫未完成（%1$s），點按重試。</string>
+    <string name="player_frame_mode_probe_failed_dialog">GPU 能力偵測暫未完成（%1$s），這不一定代表裝置不支援插幀硬體。</string>
+    <string name="player_frame_mode_restart_module_summary">插幀外掛已變更或發生載入衝突，請重新啟動本模組應用程式後重新偵測。</string>
+    <string name="player_frame_mode_restart_module_dialog">目前模組程序無法重複載入新版插幀原生函式庫，請重新啟動模組應用程式後再試。</string>
+    <string name="player_audio_rescue_plugin_switch_disabled_state">需安裝並啟用官方音訊拯救 AI 外掛</string>
+    <string name="player_plugin_reason_not_installed">未安裝外掛</string>
+    <string name="player_plugin_reason_disabled">外掛已停用</string>
+    <string name="player_plugin_reason_quarantined">外掛已隔離：%1$s</string>
+    <string name="player_plugin_reason_abi_unsupported">不支援目前架構 %1$s</string>
 </resources>

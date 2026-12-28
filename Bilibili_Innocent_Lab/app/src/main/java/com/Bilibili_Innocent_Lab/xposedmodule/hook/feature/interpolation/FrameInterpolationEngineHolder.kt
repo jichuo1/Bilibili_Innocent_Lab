@@ -670,6 +670,7 @@ internal class FrameInterpolationEngineHolder(
         lowFlowScale = 4
         standardFlowScale = 4
         measuredMs.clear()
+        measuredByScale.clear()
         loadWindowStartNs = 0L
         loadWindowUs = 0L
         recoveryTask?.cancel(false)

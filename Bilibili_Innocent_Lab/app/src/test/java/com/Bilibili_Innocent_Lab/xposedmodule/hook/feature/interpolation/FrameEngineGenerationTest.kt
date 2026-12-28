@@ -51,16 +51,24 @@ class FrameEngineGenerationTest {
         assertFalse(holder.releaseIfIdle())
         val state = holder.javaClass.getDeclaredField("state").apply { isAccessible = true }
         val current = holder.javaClass.getDeclaredField("backend").apply { isAccessible = true }
+        val byScaleField = holder.javaClass.getDeclaredField("measuredByScale").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val byScale = byScaleField.get(holder) as MutableMap<Pair<Long, Int>, Double>
+        byScale[1280L * 720L to 4] = 6.5
         current.set(holder, engine(0L))
         state.set(holder, FrameInterpolationEngineHolder.State.READY)
+        assertTrue(byScale.isNotEmpty())
 
         val syn = holder.synthesizer()
         assertFalse(holder.releaseIfIdle())
         assertEquals(FrameInterpolationEngineHolder.State.READY, holder.state)
+        assertTrue(byScale.isNotEmpty())
 
         syn.close()
         assertTrue(holder.releaseIfIdle())
         assertEquals(FrameInterpolationEngineHolder.State.IDLE, holder.state)
+        assertTrue("releaseIfIdle must clear per-scale capability measurements", byScale.isEmpty())
+        assertEquals(0.0, holder.inferenceMsFor(1280L * 720L), 0.001)
         assertFalse(holder.releaseIfIdle())
     }
 

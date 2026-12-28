@@ -8,6 +8,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.PluginInstallReje
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.PluginRepository
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.settings.PluginSettingsRestoreReport
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.settings.PluginSettingsStore
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.MediaPluginUiChangeBus
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginInstallAction
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginInstallOptions
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginInstallRejectReason
@@ -269,6 +270,7 @@ internal object PluginBackupManager {
         val entryByName = inspection.zipEntries.associateBy { it.name }
         val tempDir = Files.createTempDirectory("bilab_bak_restore_").toFile()
         val reports = ArrayList<BackupRestoreItemReport>(inspection.manifest.plugins.size)
+        var anyMutated = false
         try {
             for (spec in inspection.manifest.plugins) {
                 val pkgMeta = entryByName[spec.packageEntryName]
@@ -328,6 +330,7 @@ internal object PluginBackupManager {
                     )
                     continue
                 }
+                anyMutated = true
 
                 var settingsReport: PluginSettingsRestoreReport? = null
                 if (spec.settingsEntryName != null && spec.settingsSha256 != null) {
@@ -386,6 +389,7 @@ internal object PluginBackupManager {
             }
         } finally {
             runCatching { tempDir.deleteRecursively() }
+            if (anyMutated) MediaPluginUiChangeBus.notifyChanged(null)
         }
         PluginBackupRestoreReport(items = Collections.unmodifiableList(reports))
     }

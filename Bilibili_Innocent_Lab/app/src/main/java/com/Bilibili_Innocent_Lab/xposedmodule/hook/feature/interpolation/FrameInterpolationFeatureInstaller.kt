@@ -135,6 +135,11 @@ internal class FrameInterpolationFeatureInstaller(
     )
 
     @Volatile private var providerRoutes: ProviderRoutes? = null
+    @Volatile private var unverifiedReprobeAction: ((FrameRifePluginProvider) -> Unit)? = null
+    private val unverifiedReprobeLock = Any()
+    private var unverifiedReprobeProvider: FrameRifePluginProvider? = null
+    private var unverifiedReprobeAttempts = 0
+    private var lastUnverifiedReprobeNs = 0L
     private val routes: FramePlaybackRoutes?
         get() = providerRoutes?.takeIf {
             it.value.rife == null || it.provider === FrameInterpolationProviderBridge.activeProvider()
@@ -1525,8 +1530,35 @@ internal class FrameInterpolationFeatureInstaller(
         return detached
     }
 
+    private fun maybeScheduleUnverifiedReprobe() {
+        val current = providerRoutes ?: return
+        if (current.probeVerified) return
+        val provider = current.provider ?: return
+        if (provider !== FrameInterpolationProviderBridge.activeProvider()) return
+        val action = unverifiedReprobeAction ?: return
+        val nowNs = System.nanoTime()
+        val allowed = synchronized(unverifiedReprobeLock) {
+            if (unverifiedReprobeProvider !== provider) {
+                unverifiedReprobeProvider = provider
+                unverifiedReprobeAttempts = 0
+                lastUnverifiedReprobeNs = 0L
+            }
+            if (!shouldAllowUnverifiedReprobe(unverifiedReprobeAttempts, lastUnverifiedReprobeNs, nowNs)) {
+                false
+            } else {
+                unverifiedReprobeAttempts++
+                lastUnverifiedReprobeNs = nowNs
+                true
+            }
+        }
+        if (allowed) {
+            action(provider)
+        }
+    }
+
     /** 引擎就绪后接管冷启动期间已原生播放的解码器：在 worker 上把其输出切到捕获 Surface。 */
     private fun attachPending() {
+        maybeScheduleUnverifiedReprobe()
         val routes = routes ?: return
         val waiting = pending.takeReady(::canAttempt)
         for ((codec, decoder) in waiting) {
@@ -1766,9 +1798,62 @@ internal class FrameInterpolationFeatureInstaller(
                     if ((previous != null && previous.provider === provider && previous.probeVerified) ||
                         provider !== FrameInterpolationProviderBridge.activeProvider()
                     ) return
-                    val capabilities = if (provider != null) runCatching { FrameGpuCapabilityProbe.probe() }.getOrNull() else null
+                    var capabilities: FrameGpuCapabilities? = null
+                    var probeVerified = provider == null
+                    var probeOutcomeTag = if (provider == null) "no_provider" else "unknown"
+                    if (provider != null) {
+                        when (val probeResult = FrameGpuCapabilityProbe.probeDetailed(provider)) {
+                            is FrameGpuProbeResult.Ready -> {
+                                capabilities = probeResult.capabilities
+                                probeVerified = true
+                                probeOutcomeTag = "ready"
+                            }
+                            is FrameGpuProbeResult.HardwareUnsupported -> {
+                                capabilities = probeResult.capabilities
+                                probeVerified = true
+                                probeOutcomeTag = "hardware_unsupported"
+                            }
+                            is FrameGpuProbeResult.RestartRequired -> {
+                                probeVerified = true
+                                probeOutcomeTag = "restart_required:${probeResult.detail ?: "unknown"}"
+                            }
+                            is FrameGpuProbeResult.PluginUnavailable -> {
+                                probeVerified = false
+                                probeOutcomeTag = "plugin_unavailable:${probeResult.detail ?: "unknown"}"
+                            }
+                            is FrameGpuProbeResult.TransientFailure -> {
+                                probeVerified = false
+                                probeOutcomeTag = "transient:${probeResult.reason}"
+                            }
+                        }
+                    }
                     if (provider !== FrameInterpolationProviderBridge.activeProvider()) return
-                    if (previous != null && previous.provider === provider && capabilities == null) return
+                    if (previous != null && previous.provider === provider && capabilities == null) {
+                        if (probeVerified && !previous.probeVerified) {
+                            providerRoutes = previous.copy(probeVerified = true)
+                        }
+                        log(logEvent, "probe=$probeOutcomeTag keep_previous=true")
+                        return
+                    }
+                    if (!probeVerified && provider != null) {
+                        synchronized(unverifiedReprobeLock) {
+                            if (unverifiedReprobeProvider !== provider) {
+                                unverifiedReprobeProvider = provider
+                                unverifiedReprobeAttempts = 0
+                                lastUnverifiedReprobeNs = System.nanoTime()
+                            } else if (lastUnverifiedReprobeNs == 0L) {
+                                lastUnverifiedReprobeNs = System.nanoTime()
+                            }
+                        }
+                    } else {
+                        synchronized(unverifiedReprobeLock) {
+                            if (unverifiedReprobeProvider === provider) {
+                                unverifiedReprobeProvider = null
+                                unverifiedReprobeAttempts = 0
+                                lastUnverifiedReprobeNs = 0L
+                            }
+                        }
+                    }
                     val routeStrategy = if (provider == null && !verifying) {
                         FramePlaybackRoutes.Strategy.Unavailable
                     } else {
@@ -1792,22 +1877,23 @@ internal class FrameInterpolationFeatureInstaller(
                         displaySupportsHdrProvider = ::cachedDisplaySupportsHdrForHotPath,
                         activeDisplayIdProvider = { activeDisplayId }
                     )
-                    providerRoutes = ProviderRoutes(provider, routes, probeVerified = provider == null || capabilities != null)
+                    providerRoutes = ProviderRoutes(provider, routes, probeVerified = probeVerified)
                     previous?.value?.rife?.retire()
-                    log(logEvent, "force=$forceMode configured=$forcedMode strategy=${routeStrategy.logName} sr=${srConfig.enabled} hdr=$hdrActive")
+                    log(logEvent, "force=$forceMode configured=$forcedMode strategy=${routeStrategy.logName} probe=$probeOutcomeTag sr=${srConfig.enabled} hdr=$hdrActive")
                     schedulePendingTakeover()
                 }
 
-                fun scheduleProviderRefresh(provider: FrameRifePluginProvider?) {
+                fun scheduleProviderRefresh(provider: FrameRifePluginProvider?, logEvent: String = "plugin.updated") {
                     if (provider !== FrameInterpolationProviderBridge.activeProvider()) return
                     providerRefresh.submit(provider, demanded = true) {
-                        HostThreadGuard.run("frame_interp.plugin_refresh") { publishRoutes(provider, "plugin.updated") }
+                        HostThreadGuard.run("frame_interp.plugin_refresh") { publishRoutes(provider, logEvent) }
                     }
                 }
 
+                unverifiedReprobeAction = { target -> scheduleProviderRefresh(target, "probe.retry") }
                 publishRoutes(FrameInterpolationProviderBridge.activeProvider(), "mode.policy")
                 if (pluginListenerRegistered.compareAndSet(false, true)) {
-                    FrameInterpolationProviderBridge.addListener(::scheduleProviderRefresh)
+                    FrameInterpolationProviderBridge.addListener { updated -> scheduleProviderRefresh(updated) }
                 }
                 // Provider publication can race initial probing before the listener is attached.
                 if (routes == null) scheduleProviderRefresh(FrameInterpolationProviderBridge.activeProvider())
@@ -2346,8 +2432,24 @@ internal class FrameInterpolationFeatureInstaller(
         private const val DROPPED = "innocent.frame.audio.dropped"
         private const val STATUS_REPEAT_NS = 4_000_000_000L
         internal const val AUDIO_RELEASE_GRACE_NS = 2_000_000_000L
+        internal const val MAX_UNVERIFIED_REPROBES = 3
+        internal const val UNVERIFIED_REPROBE_MIN_INTERVAL_NS = 5_000_000_000L
         private const val MAX_AUDIO_CHANNELS = 8
         internal const val MAX_TRACKED_DISPLAYS = 8
+
+        internal fun shouldAllowUnverifiedReprobe(
+            attempts: Int,
+            lastAttemptNs: Long,
+            nowNs: Long
+        ): Boolean {
+            if (attempts >= MAX_UNVERIFIED_REPROBES) return false
+            if (lastAttemptNs != 0L && nowNs >= lastAttemptNs &&
+                (nowNs - lastAttemptNs) < UNVERIFIED_REPROBE_MIN_INTERVAL_NS
+            ) {
+                return false
+            }
+            return true
+        }
 
         internal fun recordObservedDisplayMode(
             observed: LinkedHashMap<Int, Pair<Int, Float>>,

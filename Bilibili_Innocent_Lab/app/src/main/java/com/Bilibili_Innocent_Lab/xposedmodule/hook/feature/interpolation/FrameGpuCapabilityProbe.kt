@@ -55,6 +55,14 @@ internal data class FrameGpuCapabilities(
         get() = vulkanCompute && supportedRuntimeAbi
 }
 
+internal sealed class FrameGpuProbeResult {
+    data class Ready(val capabilities: FrameGpuCapabilities) : FrameGpuProbeResult()
+    data class HardwareUnsupported(val capabilities: FrameGpuCapabilities) : FrameGpuProbeResult()
+    data class PluginUnavailable(val detail: String?) : FrameGpuProbeResult()
+    data class RestartRequired(val detail: String?) : FrameGpuProbeResult()
+    data class TransientFailure(val reason: String) : FrameGpuProbeResult()
+}
+
 internal object FrameGpuCapabilityProbe {
     const val FLAG_VULKAN_AVAILABLE = 1L shl 0
     const val FLAG_VULKAN_COMPUTE = 1L shl 1
@@ -68,18 +76,29 @@ internal object FrameGpuCapabilityProbe {
     const val FLAG_DOT_PRODUCT = 1L shl 9
 
     private val SUPPORTED_ABIS = setOf("arm64-v8a", "armeabi-v7a")
+    private val TRANSIENT_RETRY_BACKOFF_MS = longArrayOf(30L, 80L)
 
     private data class ProviderCapabilities(
         val provider: WeakReference<FrameRifePluginProvider>,
-        val capabilities: FrameGpuCapabilities
+        val result: FrameGpuProbeResult
     )
+
     @Volatile private var cachedResult: ProviderCapabilities? = null
     @Volatile private var cacheGeneration = 0L
 
-    fun cached(): FrameGpuCapabilities? = cachedResult?.takeIf {
-        val provider = it.provider.get()
-        provider != null && provider === FrameInterpolationProviderBridge.activeProvider()
-    }?.capabilities
+    private fun cachedResultFor(provider: FrameRifePluginProvider?): FrameGpuProbeResult? {
+        if (provider == null) return null
+        val snapshot = cachedResult ?: return null
+        val cachedProvider = snapshot.provider.get() ?: return null
+        return if (cachedProvider === provider) snapshot.result else null
+    }
+
+    fun cached(provider: FrameRifePluginProvider? = FrameInterpolationProviderBridge.activeProvider()): FrameGpuCapabilities? =
+        when (val hit = cachedResultFor(provider)) {
+            is FrameGpuProbeResult.Ready -> hit.capabilities
+            is FrameGpuProbeResult.HardwareUnsupported -> hit.capabilities
+            else -> null
+        }
 
     fun resetCache() {
         synchronized(this) {
@@ -88,38 +107,144 @@ internal object FrameGpuCapabilityProbe {
         }
     }
 
-    /** Runs native Vulkan physical-device enumeration on a background worker and caches the result. */
-    fun probe(): FrameGpuCapabilities {
-        cached()?.let { return it }
-        check(Looper.myLooper() != Looper.getMainLooper()) { "GPU capability probe requires a background worker" }
-        synchronized(this) {
-            cached()?.let { return it }
-            val generation = cacheGeneration
-            val provider = FrameInterpolationProviderBridge.activeProvider()
-            cachedResult = null
-            val runtimeAbi = ModuleNativeLoader.runtimeAbi()
-            val runtimeAbiSupported = runtimeAbi != null && runtimeAbi in SUPPORTED_ABIS
-            val raw = FrameWindowGeometry.rawGpuCapabilitiesOrNull()
-            check(raw != null && raw != 0L) { "GPU capability probe helper unavailable" }
-            val qcomLibraryReady = runtimeAbiSupported &&
-                (raw and FLAG_QCOM_BLOCK_MATCH) != 0L &&
-                probeQcomMotionLibrary(provider, runtimeAbi)
-            val unpacked = unpack(
-                raw = raw,
-                qcomLibraryReady = qcomLibraryReady,
-                supportedRuntimeAbi = runtimeAbiSupported
-            )
-            // Cache once the official plugin capability is active and no transient QCOM library load failure occurred.
-            val transientQcomLibraryMiss = unpacked.qcomBlockMatch && !unpacked.qcomLibraryReady
-            if (!transientQcomLibraryMiss &&
-                generation == cacheGeneration &&
-                provider?.qcomFactoryOrNull() != null &&
-                provider === FrameInterpolationProviderBridge.activeProvider()
-            ) {
-                cachedResult = ProviderCapabilities(WeakReference(provider), unpacked)
-            }
-            return unpacked
+    /**
+     * Runs native Vulkan physical-device enumeration on a background worker against a single locked
+     * [provider] snapshot, distinguishing verified hardware capability from plugin/restart/transient failures.
+     */
+    fun probeDetailed(
+        provider: FrameRifePluginProvider? = FrameInterpolationProviderBridge.activeProvider(),
+        forceRefresh: Boolean = false,
+        sleepMs: (Long) -> Unit = Thread::sleep,
+        runtimeAbi: String? = ModuleNativeLoader.runtimeAbi()
+    ): FrameGpuProbeResult {
+        if (!forceRefresh) {
+            cachedResultFor(provider)?.let { return it }
         }
+        val mainLooper = runCatching { Looper.getMainLooper() }.getOrNull()
+        if (mainLooper != null) {
+            check(Looper.myLooper() != mainLooper) { "GPU capability probe requires a background worker" }
+        }
+        synchronized(this) {
+            if (!forceRefresh) {
+                cachedResultFor(provider)?.let { return it }
+            }
+            val generation = cacheGeneration
+            if (provider == null) {
+                return FrameGpuProbeResult.PluginUnavailable("provider_missing")
+            }
+            if (provider.qcomStatus() == FrameRifeProviderState.RESTART_REQUIRED ||
+                provider.qcomStatus() == FrameRifeProviderState.CLASSLOADER_MISMATCH
+            ) {
+                clearCacheIfMatchesLocked(provider)
+                return FrameGpuProbeResult.RestartRequired(provider.lastQcomError() ?: "qcom_restart_required")
+            }
+            val runtimeAbiSupported = runtimeAbi != null && runtimeAbi in SUPPORTED_ABIS
+
+            var attempt = 0
+            while (true) {
+                when (val rawOutcome = FrameWindowGeometry.rawGpuCapabilitiesDetailed(provider, runtimeAbi)) {
+                    is RawGpuProbeOutcome.RestartRequired -> {
+                        clearCacheIfMatchesLocked(provider)
+                        return FrameGpuProbeResult.RestartRequired(rawOutcome.detail)
+                    }
+                    is RawGpuProbeOutcome.PluginUnavailable -> {
+                        clearCacheIfMatchesLocked(provider)
+                        return FrameGpuProbeResult.PluginUnavailable(rawOutcome.detail)
+                    }
+                    is RawGpuProbeOutcome.Failed -> {
+                        return FrameGpuProbeResult.TransientFailure(rawOutcome.errorType)
+                    }
+                    is RawGpuProbeOutcome.Value -> {
+                        val raw = rawOutcome.raw
+                        val vulkanCompute = (raw and FLAG_VULKAN_COMPUTE) != 0L
+                        val vendorId = (raw ushr 32).toInt()
+                        val incompleteEnumeration = raw == 0L || (!vulkanCompute && vendorId == 0)
+                        if (incompleteEnumeration) {
+                            if (attempt < TRANSIENT_RETRY_BACKOFF_MS.size) {
+                                sleepMs(TRANSIENT_RETRY_BACKOFF_MS[attempt])
+                                attempt++
+                                continue
+                            }
+                            return FrameGpuProbeResult.TransientFailure(
+                                if (raw == 0L) "vulkan_probe_zero" else "vulkan_probe_incomplete"
+                            )
+                        }
+
+                        if (!vulkanCompute) {
+                            val unsupported = unpack(
+                                raw = raw,
+                                qcomLibraryReady = false,
+                                supportedRuntimeAbi = runtimeAbiSupported
+                            )
+                            val result = FrameGpuProbeResult.HardwareUnsupported(unsupported)
+                            cacheTerminalResultLocked(provider, generation, result)
+                            return result
+                        }
+
+                        val wantsQcomProbe = runtimeAbiSupported && (raw and FLAG_QCOM_BLOCK_MATCH) != 0L
+                        val qcomLibraryReady = if (wantsQcomProbe) {
+                            probeQcomMotionLibrary(provider, runtimeAbi)
+                        } else {
+                            false
+                        }
+                        if (wantsQcomProbe && !qcomLibraryReady &&
+                            provider.qcomStatus() == FrameRifeProviderState.RESTART_REQUIRED
+                        ) {
+                            clearCacheIfMatchesLocked(provider)
+                            return FrameGpuProbeResult.RestartRequired(
+                                provider.lastQcomError() ?: "qcom_restart_required"
+                            )
+                        }
+                        val unpacked = unpack(
+                            raw = raw,
+                            qcomLibraryReady = qcomLibraryReady,
+                            supportedRuntimeAbi = runtimeAbiSupported
+                        )
+                        val transientQcomLibraryMiss = unpacked.qcomBlockMatch && !unpacked.qcomLibraryReady
+                        val result = if (FrameInterpolationMode.supportedCandidates(unpacked).isEmpty()) {
+                            FrameGpuProbeResult.HardwareUnsupported(unpacked)
+                        } else {
+                            FrameGpuProbeResult.Ready(unpacked)
+                        }
+                        if (!transientQcomLibraryMiss) {
+                            cacheTerminalResultLocked(provider, generation, result)
+                        }
+                        return result
+                    }
+                }
+            }
+        }
+    }
+
+    private fun clearCacheIfMatchesLocked(provider: FrameRifePluginProvider) {
+        if (cachedResult?.provider?.get() === provider) {
+            cachedResult = null
+        }
+    }
+
+    private fun cacheTerminalResultLocked(
+        provider: FrameRifePluginProvider,
+        generation: Long,
+        result: FrameGpuProbeResult
+    ) {
+        if (generation == cacheGeneration &&
+            provider.qcomFactoryOrNull() != null &&
+            provider === FrameInterpolationProviderBridge.activeProvider()
+        ) {
+            cachedResult = ProviderCapabilities(WeakReference(provider), result)
+        }
+    }
+
+    /** Runs native Vulkan physical-device enumeration on a background worker and caches the result. */
+    fun probe(): FrameGpuCapabilities = when (val outcome = probeDetailed()) {
+        is FrameGpuProbeResult.Ready -> outcome.capabilities
+        is FrameGpuProbeResult.HardwareUnsupported -> outcome.capabilities
+        is FrameGpuProbeResult.RestartRequired ->
+            throw IllegalStateException("GPU capability probe requires restart: ${outcome.detail ?: "unknown"}")
+        is FrameGpuProbeResult.PluginUnavailable ->
+            throw IllegalStateException("GPU capability probe helper unavailable: ${outcome.detail ?: "unavailable"}")
+        is FrameGpuProbeResult.TransientFailure ->
+            throw IllegalStateException("GPU capability probe transient failure: ${outcome.reason}")
     }
 
     fun unpack(

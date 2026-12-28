@@ -274,7 +274,71 @@ class FrameInterpolationPipelineContractTest {
             "plugins/frame-rife/src/main/kotlin/com/bilab/plugin/frame/rife/FrameQcomPluginFactory.kt"
         )
         assertTrue(pluginQcomFactory.contains("findLibrary(\"bil_frame_window\")"))
-        assertTrue(read("FrameGpuCapabilityProbe.kt").contains("rawGpuCapabilitiesOrNull()"))
+        val ensureQcomLoaded = pluginQcomFactory
+            .after("private fun ensureQcomMotionLoaded(): Boolean {")
+            .before("internal fun loadQcomMotionWithPreload(")
+        assertTrue(ensureQcomLoaded.contains("loadQcomMotionWithPreload("))
+        assertTrue(
+            "QCOM motion library preload must be configured ahead of Class.forName(QcomMotionNative)",
+            ensureQcomLoaded.indexOf("loadAbsolutePath = { path -> System.load(path) }") in
+                0 until ensureQcomLoaded.indexOf("Class.forName(")
+        )
+        val preloadHelper = pluginQcomFactory.after("internal fun loadQcomMotionWithPreload(")
+        assertTrue(
+            "Preload must attempt System.load before invoking QcomMotionNative.<clinit>/ensureLoaded",
+            preloadHelper.indexOf("loadAbsolutePath(preloadedPath)") in
+                0 until preloadHelper.indexOf("invokeEnsureLoaded()")
+        )
+
+        val frameWindowCpp = SourceContract.readRepoFile(
+            "plugins/frame-rife/src/main/cpp/frame_window.cpp"
+        )
+        assertTrue(frameWindowCpp.contains("pthread_mutex_t gVulkanMutex = PTHREAD_MUTEX_INITIALIZER;"))
+        assertFalse(
+            "libvulkan dlopen must stay mutex-guarded and retryable rather than latched by pthread_once",
+            frameWindowCpp.contains("pthread_once(") || frameWindowCpp.contains("pthread_once_t")
+        )
+        val cppProbe = frameWindowCpp.after(
+            "Java_com_bilab_plugin_frame_rife_FrameWindowGeometryNative_probeGpuCapabilities("
+        )
+        assertTrue(cppProbe.contains("MutexGuard lock(&gVulkanMutex);"))
+        assertTrue(cppProbe.contains("VK_INCOMPLETE"))
+        assertTrue(
+            cppProbe.contains("if (bestPacked != 0) {") &&
+                cppProbe.contains("gHasCachedGpuCapabilities = true;")
+        )
+        assertFalse(
+            "Failed Vulkan physical-device enumeration must return 0 rather than bare kFlagVulkanAvailable",
+            cppProbe.contains("return kFlagVulkanAvailable;")
+        )
+
+        val windowGeometry = read("FrameWindowGeometry.kt")
+        val detailedWindow = windowGeometry
+            .after("fun rawGpuCapabilitiesDetailed(")
+            .before("fun rawGpuCapabilitiesOrNull(")
+        assertFalse(
+            "rawGpuCapabilitiesDetailed must stay bound to the locked provider parameter instead of global bridge state",
+            detailedWindow.contains("FrameInterpolationProviderBridge")
+        )
+
+        val gpuProbe = read("FrameGpuCapabilityProbe.kt")
+        assertTrue(gpuProbe.contains("rawGpuCapabilitiesDetailed(provider, runtimeAbi)"))
+        val failedBranch = gpuProbe
+            .after("is RawGpuProbeOutcome.Failed -> {")
+            .before("is RawGpuProbeOutcome.Value -> {")
+        assertFalse(
+            "Transient probe failures must never populate negative cache",
+            failedBranch.contains("cacheTerminalResultLocked(") || failedBranch.contains("cachedResult =")
+        )
+        val incompleteBranch = gpuProbe
+            .after("if (incompleteEnumeration) {")
+            .before("if (!vulkanCompute) {")
+        assertTrue(incompleteBranch.contains("TRANSIENT_RETRY_BACKOFF_MS"))
+        assertTrue(incompleteBranch.contains("FrameGpuProbeResult.TransientFailure("))
+        assertFalse(
+            "Bare 1L / 0L incomplete Vulkan enumerations must never populate negative cache",
+            incompleteBranch.contains("cacheTerminalResultLocked(") || incompleteBranch.contains("cachedResult =")
+        )
         val qcomDisconnect = read("FrameQcomEgl.kt").after("fun disconnect()").before("fun close()")
         assertFalse(qcomDisconnect.contains("check("))
         assertTrue(qcomDisconnect.contains("owner.isValid"))

@@ -2049,4 +2049,24 @@
     <string name="player_auto_hdr_strength_vivid_tip">Pushes lights and visual effects higher for stronger contrast, with higher power draw and heat.</string>
     <string name="player_auto_hdr_strength_summary">Current: %1$s</string>
     <string name="highlights_player_auto_hdr">Added built-in 10-bit PQ/HLG Auto HDR (SDR to HDR) with scope and strength options. Requires an HDR-capable display; native HDR and protected videos play normally.</string>
+    <string name="player_plugin_status_check_failed">Plugin status check failed (%1$s). Tap to retry.</string>
+    <string name="player_choice_state_plugin_required">Plugin required. Tap to open Plugin Management</string>
+    <string name="player_choice_state_plugin_disabled">Plugin disabled. Tap to open Plugin Management</string>
+    <string name="player_choice_state_plugin_abi_unsupported">Unavailable on this ABI</string>
+    <string name="player_super_resolution_mode_auto_fallback_summary">Current: Real-time auto (%1$s, falling back to live-action/general)</string>
+    <string name="player_super_resolution_mode_auto_plugin_missing">Requires the optional official scene classifier plugin (.bilp). Currently falls back to live-action/general. Tap to open Plugin Management.</string>
+    <string name="player_super_resolution_mode_auto_plugin_disabled">Official scene classifier plugin%1$s is installed but disabled. Currently falls back to live-action/general. Tap to open Plugin Management.</string>
+    <string name="player_super_resolution_mode_auto_plugin_quarantined">Official scene classifier plugin is quarantined (%1$s). Currently falls back to live-action/general. Tap to open Plugin Management.</string>
+    <string name="player_super_resolution_mode_auto_plugin_abi_unsupported">Current process ABI (%1$s) is not supported by the scene classifier plugin. Falls back to live-action/general.</string>
+    <string name="player_frame_mode_rife_subtitle_tap_install">Uses MeguvizRIFE + MeguvizCompute Vulkan GPU acceleration (%1$s). Plugin not ready; tap to open Plugin Management.</string>
+    <string name="player_frame_mode_probe_retry">Retry detection</string>
+    <string name="player_frame_mode_probe_failed_summary">GPU capability detection failed temporarily (%1$s). Tap to retry.</string>
+    <string name="player_frame_mode_probe_failed_dialog">GPU capability detection failed temporarily (%1$s). This does not necessarily mean your device lacks hardware support.</string>
+    <string name="player_frame_mode_restart_module_summary">Interpolation plugin updated or hit a load conflict. Restart this module app to reload native libraries.</string>
+    <string name="player_frame_mode_restart_module_dialog">The current module process cannot reload the updated interpolation native library. Please restart Bilibili Innocent Lab and check again.</string>
+    <string name="player_audio_rescue_plugin_switch_disabled_state">Requires official Audio Rescue AI plugin</string>
+    <string name="player_plugin_reason_not_installed">plugin not installed</string>
+    <string name="player_plugin_reason_disabled">plugin disabled</string>
+    <string name="player_plugin_reason_quarantined">plugin quarantined: %1$s</string>
+    <string name="player_plugin_reason_abi_unsupported">ABI %1$s unsupported</string>
 </resources>

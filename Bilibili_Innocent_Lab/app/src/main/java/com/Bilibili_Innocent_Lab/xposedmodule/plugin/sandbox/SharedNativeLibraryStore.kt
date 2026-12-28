@@ -3,8 +3,10 @@
 
 package com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox
 
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.payload.PayloadVerifyException
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.payload.SecurePayloadStore
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.nio.channels.FileChannel
 import java.nio.channels.FileLock
@@ -201,18 +203,23 @@ internal class SharedNativeLibraryStore(
                     status = MaterializeStatus.FAILED,
                     detail = "isolated_dir_prepare_failed"
                 )
-            val step = installIntoDirectory(
-                targetDir = isolatedDir,
-                abi = normalizedAbi,
-                sources = sortedSources,
-                ownerTag = ownerTag,
-                pruneExtraFiles = true,
-                allowHardLinkFromVerifiedPool = false,
-                enforcePosixPermissions = enforcePosixPermissions
-            ) ?: return SharedNativeMaterializeResult(
-                status = MaterializeStatus.HASH_MISMATCH,
-                detail = "isolated_install_verify_failed"
-            )
+            val step = when (
+                val outcome = installIntoDirectory(
+                    targetDir = isolatedDir,
+                    abi = normalizedAbi,
+                    sources = sortedSources,
+                    ownerTag = ownerTag,
+                    pruneExtraFiles = true,
+                    allowHardLinkFromVerifiedPool = false,
+                    enforcePosixPermissions = enforcePosixPermissions
+                )
+            ) {
+                is InstallStepOutcome.Ready -> outcome.stats
+                is InstallStepOutcome.Failed -> return SharedNativeMaterializeResult(
+                    status = outcome.status,
+                    detail = "isolated_${outcome.detail}"
+                )
+            }
             return SharedNativeMaterializeResult(
                 status = MaterializeStatus.READY,
                 primaryDir = isolatedDir.canonicalFile,
@@ -297,18 +304,23 @@ internal class SharedNativeLibraryStore(
                     status = MaterializeStatus.FAILED,
                     detail = "blob_dir_prepare_failed:${src.soName}"
                 )
-            val step = installIntoDirectory(
-                targetDir = blobDir,
-                abi = normalizedAbi,
-                sources = listOf(src),
-                ownerTag = ownerTag,
-                pruneExtraFiles = true,
-                allowHardLinkFromVerifiedPool = true,
-                enforcePosixPermissions = enforcePosixPermissions
-            ) ?: return SharedNativeMaterializeResult(
-                status = MaterializeStatus.HASH_MISMATCH,
-                detail = "blob_install_verify_failed:${src.soName}"
-            )
+            val step = when (
+                val outcome = installIntoDirectory(
+                    targetDir = blobDir,
+                    abi = normalizedAbi,
+                    sources = listOf(src),
+                    ownerTag = ownerTag,
+                    pruneExtraFiles = true,
+                    allowHardLinkFromVerifiedPool = true,
+                    enforcePosixPermissions = enforcePosixPermissions
+                )
+            ) {
+                is InstallStepOutcome.Ready -> outcome.stats
+                is InstallStepOutcome.Failed -> return SharedNativeMaterializeResult(
+                    status = outcome.status,
+                    detail = "blob_${outcome.detail}"
+                )
+            }
             searchDirs += blobDir.canonicalFile
             totalExtractedCount += step.extractedCount
             totalExtractedBytes += step.extractedBytes
@@ -370,18 +382,23 @@ internal class SharedNativeLibraryStore(
                 status = MaterializeStatus.FAILED,
                 detail = "bundle_dir_prepare_failed"
             )
-        val step = installIntoDirectory(
-            targetDir = bundleDir,
-            abi = abi,
-            sources = sources,
-            ownerTag = ownerTag,
-            pruneExtraFiles = true,
-            allowHardLinkFromVerifiedPool = true,
-            enforcePosixPermissions = enforcePosixPermissions
-        ) ?: return SharedNativeMaterializeResult(
-            status = MaterializeStatus.HASH_MISMATCH,
-            detail = "bundle_install_verify_failed"
-        )
+        val step = when (
+            val outcome = installIntoDirectory(
+                targetDir = bundleDir,
+                abi = abi,
+                sources = sources,
+                ownerTag = ownerTag,
+                pruneExtraFiles = true,
+                allowHardLinkFromVerifiedPool = true,
+                enforcePosixPermissions = enforcePosixPermissions
+            )
+        ) {
+            is InstallStepOutcome.Ready -> outcome.stats
+            is InstallStepOutcome.Failed -> return SharedNativeMaterializeResult(
+                status = outcome.status,
+                detail = "bundle_${outcome.detail}"
+            )
+        }
         val canonicalDir = bundleDir.canonicalFile
         return SharedNativeMaterializeResult(
             status = MaterializeStatus.READY,
@@ -405,6 +422,11 @@ internal class SharedNativeLibraryStore(
         val deduplicatedBytes: Long
     )
 
+    private sealed class InstallStepOutcome {
+        data class Ready(val stats: InstallStepStats) : InstallStepOutcome()
+        data class Failed(val status: MaterializeStatus, val detail: String) : InstallStepOutcome()
+    }
+
     private fun installIntoDirectory(
         targetDir: File,
         abi: String,
@@ -413,23 +435,27 @@ internal class SharedNativeLibraryStore(
         pruneExtraFiles: Boolean,
         allowHardLinkFromVerifiedPool: Boolean,
         enforcePosixPermissions: Boolean
-    ): InstallStepStats? {
+    ): InstallStepOutcome {
         val canonicalTarget = runCatching { targetDir.canonicalFile }.getOrElse { targetDir }
         val dirKey = canonicalTarget.absolutePath
         val lock = DIR_LOCKS.computeIfAbsent(dirKey) { ReentrantLock() }
         return lock.withLock {
-            if (!SecurePayloadStore.isSafeDirectory(targetDir)) return@withLock null
+            if (!SecurePayloadStore.isSafeDirectory(targetDir)) {
+                return@withLock InstallStepOutcome.Failed(MaterializeStatus.FAILED, "unsafe_target_dir")
+            }
             val expectedDirPath = runCatching { targetDir.canonicalFile.toPath() }.getOrNull()
-                ?: return@withLock null
+                ?: return@withLock InstallStepOutcome.Failed(MaterializeStatus.FAILED, "target_dir_canonical_failed")
             val lockFile = File(targetDir, DIR_LOCK_FILE_NAME)
             val lockPath = lockFile.toPath()
-            if (Files.isSymbolicLink(lockPath)) return@withLock null
+            if (Files.isSymbolicLink(lockPath)) {
+                return@withLock InstallStepOutcome.Failed(MaterializeStatus.FAILED, "unsafe_lock_symlink")
+            }
             var fileChannel: FileChannel? = null
             var fileLock: FileLock? = null
             try {
                 val canonicalLockParent = runCatching { lockFile.canonicalFile.toPath().parent }.getOrNull()
                 if (canonicalLockParent == null || canonicalLockParent != expectedDirPath) {
-                    return@withLock null
+                    return@withLock InstallStepOutcome.Failed(MaterializeStatus.FAILED, "unsafe_lock_parent")
                 }
                 try {
                     fileChannel = FileChannel.open(lockPath, CREATE, WRITE)
@@ -439,9 +465,12 @@ internal class SharedNativeLibraryStore(
                     runCatching { fileChannel?.close() }
                     fileChannel = null
                     fileLock = null
-                } catch (_: Throwable) {
+                } catch (err: Throwable) {
                     runCatching { fileChannel?.close() }
-                    return@withLock null
+                    return@withLock InstallStepOutcome.Failed(
+                        status = MaterializeStatus.FAILED,
+                        detail = "dir_lock_io_failed:${err.javaClass.simpleName}"
+                    )
                 }
                 if (enforcePosixPermissions) {
                     runCatching {
@@ -519,8 +548,29 @@ internal class SharedNativeLibraryStore(
                         enforcePermissions = enforcePosixPermissions,
                         fileMode = SecurePayloadStore.MODE_FILE_READONLY,
                         validateStagedFile = src.validateStagedElf
-                    ).getOrElse {
-                        return@withLock null
+                    ).getOrElse { err ->
+                        val (status, reason) = when {
+                            err is PayloadVerifyException && err.code == "cancelled" ->
+                                MaterializeStatus.FAILED to "install_cancelled"
+                            err is PayloadVerifyException ->
+                                MaterializeStatus.HASH_MISMATCH to "install_verify_${err.code}"
+                            err is SecurityException ||
+                                err is IllegalArgumentException ||
+                                err is IllegalStateException ->
+                                MaterializeStatus.HASH_MISMATCH to "install_verify_${err.javaClass.simpleName}"
+                            err is IOException && (
+                                err.cause is IllegalArgumentException ||
+                                    err.cause is IllegalStateException ||
+                                    err.message?.contains("alignment", ignoreCase = true) == true
+                                ) ->
+                                MaterializeStatus.HASH_MISMATCH to "install_elf_verify_failed"
+                            else ->
+                                MaterializeStatus.FAILED to "install_io_${err.javaClass.simpleName}"
+                        }
+                        return@withLock InstallStepOutcome.Failed(
+                            status = status,
+                            detail = "$reason:${src.soName}"
+                        )
                     }
                     extractedCount++
                     extractedBytes += src.expectedSize
@@ -528,12 +578,14 @@ internal class SharedNativeLibraryStore(
                 }
 
                 owners.add(ownerTag)
-                InstallStepStats(
-                    extractedCount = extractedCount,
-                    extractedBytes = extractedBytes,
-                    reusedCount = reusedCount,
-                    deduplicatedCount = deduplicatedCount,
-                    deduplicatedBytes = deduplicatedBytes
+                InstallStepOutcome.Ready(
+                    InstallStepStats(
+                        extractedCount = extractedCount,
+                        extractedBytes = extractedBytes,
+                        reusedCount = reusedCount,
+                        deduplicatedCount = deduplicatedCount,
+                        deduplicatedBytes = deduplicatedBytes
+                    )
                 )
             } finally {
                 runCatching { fileLock?.release() }

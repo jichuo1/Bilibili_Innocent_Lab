@@ -2160,9 +2160,14 @@ class MainActivity : SkinnedActivity() {
         title: CharSequence,
         subtitle: CharSequence,
         highlight: Boolean,
-        onClick: () -> Unit
+        enabled: Boolean = true,
+        stateDescription: CharSequence? = null,
+        clickActionLabel: CharSequence? = null,
+        onClick: (() -> Unit)? = null
     ): NativeLinearLayout {
         val density = resources.displayMetrics.density
+        val effectiveHighlight = highlight && enabled
+        val interactive = onClick != null
         return NativeLinearLayout(this).apply {
             orientation = NativeLinearLayout.VERTICAL
             setPadding(
@@ -2171,21 +2176,47 @@ class MainActivity : SkinnedActivity() {
                 (16 * density).toInt(),
                 (13 * density).toInt()
             )
-            if (highlight) {
+            alpha = if (enabled) 1f else 0.45f
+            if (effectiveHighlight) {
                 // 高亮行走选中面背景；涟漪放前景，避免被皮肤表面整份覆盖后丢失按压反馈。
                 skinSelectionControl(this, 14f, selected = true)
-                foreground = selfRippleBackground(14f)
-            } else {
+                if (interactive) {
+                    foreground = selfRippleBackground(14f)
+                }
+            } else if (interactive) {
                 background = selfRippleBackground(14f)
+            } else {
+                background = null
+                foreground = null
             }
-            isClickable = true
-            isFocusable = true
-            setOnClickListener { onClick() }
+            if (onClick != null) {
+                isEnabled = true
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { onClick() }
+            } else {
+                isEnabled = false
+                isClickable = false
+                isFocusable = false
+                clearFocus()
+                setOnClickListener(null)
+            }
+            if (!stateDescription.isNullOrBlank()) {
+                ViewCompat.setStateDescription(this, stateDescription)
+            }
+            if (interactive && !clickActionLabel.isNullOrBlank()) {
+                ViewCompat.replaceAccessibilityAction(
+                    this,
+                    androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_CLICK,
+                    clickActionLabel,
+                    null
+                )
+            }
 
             addView(
                 NativeTextView(this@MainActivity).apply {
                     text = title
-                    textColor = if (highlight) monetColors.primary
+                    textColor = if (effectiveHighlight) monetColors.primary
                     else getColor(R.color.colorTextGray)
                     textSize = 16f
                     typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)

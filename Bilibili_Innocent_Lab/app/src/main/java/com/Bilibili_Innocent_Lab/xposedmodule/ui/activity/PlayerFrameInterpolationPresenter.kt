@@ -13,13 +13,16 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.Bilibili_Innocent_Lab.xposedmodule.R
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FeaturePreferences
-import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameGpuCapabilities
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameGpuCapabilityProbe
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameGpuProbeResult
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameInterpolationEntryGate
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameInterpolationMode
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameInterpolationProviderBridge
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameRateTarget
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.OFFICIAL_RIFE_PLUGIN_ID
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.LocalFrameBindResult
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.MediaPluginStatusSnapshot
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.MediaPluginUiChangeBus
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.MediaPluginUiState
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.MediaPluginUiStatus
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.ModuleUiSettings
@@ -29,8 +32,11 @@ import com.Bilibili_Innocent_Lab.xposedmodule.settings.remote.RemoteHookConfigSt
 import io.github.jichuo1.meguviz.android.extensions.textColor
 import io.github.jichuo1.meguviz.android.extensions.toast
 import io.github.jichuo1.meguviz.android.extensions.updatePadding
+import java.io.Closeable
+import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 private val framePluginUiExecutor = ShutdownSafeExecutor("bil-frame-plugin-ui")
 
@@ -185,43 +191,82 @@ internal fun MainActivity.playerFrameInterpolationSettingsRows(
 
         val modeKey = FeaturePreferences.PLAYER_FRAME_INTERPOLATION_MODE
         var configuredMode = uiSettings.string(modeKey)
-        var gpuCapabilities: FrameGpuCapabilities? = FrameGpuCapabilityProbe.cached()
-        var gpuProbeFinished = gpuCapabilities != null
-        var latestPluginSnapshot: MediaPluginStatusSnapshot? = null
+        val initialProvider = FrameInterpolationProviderBridge.activeProvider()
+        val probeCoordinator = FramePluginProbeCoordinator(
+            initialCapabilities = FrameGpuCapabilityProbe.cached(initialProvider),
+            initialProvider = initialProvider
+        )
+        var probeUiState = probeCoordinator.currentState()
         var modeSummary: NativeTextView? = null
         var summary: NativeTextView? = null
-        var refreshPluginAndCapabilitiesAction: (() -> Unit)? = null
-
-        fun isPluginReadyState(state: MediaPluginUiState?): Boolean =
-            state == MediaPluginUiState.READY || state == MediaPluginUiState.INSTALLED_RESTART_REQUIRED
+        var triggerRefreshAction: ((Boolean) -> Unit)? = null
 
         fun openPluginManagerAction(anchor: View? = null) {
             openPluginQuickPanel(
                 highlightPluginId = OFFICIAL_RIFE_PLUGIN_ID,
                 anchor = anchor,
-                onDismissed = { refreshPluginAndCapabilitiesAction?.invoke() }
+                onDismissed = { triggerRefreshAction?.invoke(false) }
             )
         }
 
         fun refreshModeSummary() {
             val view = modeSummary ?: return
-            if (!gpuProbeFinished) {
+            val state = probeUiState
+            if (!state.probeFinished) {
                 view.text = getString(R.string.player_frame_mode_checking)
                 return
             }
-            val pluginState = latestPluginSnapshot?.state
-            val caps = gpuCapabilities
+            val pluginSnapshot = state.pluginSnapshot
+            val caps = state.capabilities
+            val probeResult = state.probeResult
             if (caps == null) {
-                view.text = if (!isPluginReadyState(pluginState)) {
-                    getString(R.string.player_frame_mode_plugin_required_summary)
-                } else {
-                    getString(R.string.player_frame_mode_unavailable_summary)
+                view.text = when {
+                    pluginSnapshot != null && !pluginSnapshot.isTransientError && !pluginSnapshot.allowsFeatureSelection ->
+                        when (pluginSnapshot.state) {
+                            MediaPluginUiState.ABI_UNSUPPORTED ->
+                                getString(
+                                    R.string.player_frame_plugin_abi_unsupported,
+                                    pluginSnapshot.runtimeAbi ?: "unknown"
+                                )
+                            else -> getString(R.string.player_frame_mode_plugin_required_summary)
+                        }
+                    probeResult is FrameGpuProbeResult.RestartRequired ->
+                        getString(R.string.player_frame_mode_restart_module_summary)
+                    probeResult is FrameGpuProbeResult.TransientFailure ->
+                        getString(
+                            R.string.player_frame_mode_probe_failed_summary,
+                            probeResult.reason.ifBlank { "unknown" }
+                        )
+                    pluginSnapshot?.isTransientError == true ->
+                        getString(
+                            R.string.player_frame_mode_probe_failed_summary,
+                            pluginSnapshot.inspectError.orEmpty().ifBlank { "inspect_error" }
+                        )
+                    probeResult is FrameGpuProbeResult.PluginUnavailable ->
+                        getString(R.string.player_frame_mode_plugin_required_summary)
+                    else -> getString(R.string.player_frame_mode_unavailable_summary)
                 }
                 return
             }
             val candidates = FrameInterpolationMode.supportedCandidates(caps)
             if (candidates.isEmpty()) {
-                view.text = getString(R.string.player_frame_mode_unavailable_summary)
+                view.text = when {
+                    pluginSnapshot != null &&
+                        !pluginSnapshot.isTransientError &&
+                        pluginSnapshot.state == MediaPluginUiState.ABI_UNSUPPORTED ->
+                        getString(
+                            R.string.player_frame_plugin_abi_unsupported,
+                            pluginSnapshot.runtimeAbi ?: "unknown"
+                        )
+                    probeResult is FrameGpuProbeResult.RestartRequired ->
+                        getString(R.string.player_frame_mode_restart_module_summary)
+                    probeResult is FrameGpuProbeResult.TransientFailure ->
+                        getString(
+                            R.string.player_frame_mode_probe_failed_summary,
+                            probeResult.reason.ifBlank { "unknown" }
+                        )
+                    else -> getString(R.string.player_frame_mode_unavailable_summary)
+                }
                 return
             }
             val archLabel = frameInterpolationArchitectureLabel(caps)
@@ -249,11 +294,17 @@ internal fun MainActivity.playerFrameInterpolationSettingsRows(
                 }
                 getString(R.string.player_frame_mode_forced_summary, selectedLabel, features)
             }
-            val needPluginSuffix = pluginState != null && !isPluginReadyState(pluginState)
+            val needPluginSuffix = pluginSnapshot != null &&
+                !pluginSnapshot.isTransientError &&
+                !pluginSnapshot.allowsFeatureSelection
             view.text = if (needPluginSuffix) "$base\n${getString(R.string.player_frame_mode_need_model_suffix)}" else base
         }
 
         fun formatFramePluginStatus(snapshot: MediaPluginStatusSnapshot): String {
+            val error = snapshot.inspectError
+            if (error != null) {
+                return getString(R.string.player_plugin_status_check_failed, error)
+            }
             val versionSuffix = snapshot.versionName?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
             return when (snapshot.state) {
                 MediaPluginUiState.READY -> getString(R.string.player_frame_plugin_ready, versionSuffix)
@@ -281,25 +332,80 @@ internal fun MainActivity.playerFrameInterpolationSettingsRows(
                 bindSettingDependency(this, "player.frame_interpolation.mode")
                 setOnClickListener { anchor ->
                     if (!isEnabled) return@setOnClickListener
-                    if (!gpuProbeFinished) {
+                    val state = probeUiState
+                    if (!state.probeFinished) {
                         toast(getString(R.string.player_frame_mode_checking))
                         return@setOnClickListener
                     }
-                    val caps = gpuCapabilities
+                    val caps = state.capabilities
+                    val pluginSnapshot = state.pluginSnapshot
+                    val probeResult = state.probeResult
+                    val retryProbeAction: () -> Unit = {
+                        modeSummary?.text = getString(R.string.player_frame_mode_checking)
+                        triggerRefreshAction?.invoke(true)
+                    }
                     if (caps == null) {
-                        openPluginManagerAction(anchor)
+                        if (pluginSnapshot != null &&
+                            !pluginSnapshot.isTransientError &&
+                            !pluginSnapshot.allowsFeatureSelection
+                        ) {
+                            if (pluginSnapshot.canGuideToPluginManager) {
+                                openPluginManagerAction(anchor)
+                            } else {
+                                showFrameInterpolationModeDialog(
+                                    currentMode = configuredMode,
+                                    capabilities = null,
+                                    modelReady = false,
+                                    anchor = anchor,
+                                    onSaved = { value ->
+                                        configuredMode = value
+                                        refreshModeSummary()
+                                    },
+                                    onRequestDownloadModel = { openPluginManagerAction(anchor) },
+                                    probeResult = probeResult,
+                                    pluginSnapshot = pluginSnapshot,
+                                    onRetryProbe = null
+                                )
+                            }
+                            return@setOnClickListener
+                        }
+                        if (probeResult is FrameGpuProbeResult.TransientFailure ||
+                            pluginSnapshot?.isTransientError == true
+                        ) {
+                            retryProbeAction()
+                            return@setOnClickListener
+                        }
+                        showFrameInterpolationModeDialog(
+                            currentMode = configuredMode,
+                            capabilities = null,
+                            modelReady = pluginSnapshot?.let { it.isTransientError || it.allowsFeatureSelection } ?: true,
+                            anchor = anchor,
+                            onSaved = { value ->
+                                configuredMode = value
+                                refreshModeSummary()
+                            },
+                            onRequestDownloadModel = { openPluginManagerAction(anchor) },
+                            probeResult = probeResult,
+                            pluginSnapshot = pluginSnapshot,
+                            onRetryProbe = retryProbeAction
+                        )
                         return@setOnClickListener
                     }
+                    // 冷启插件快照尚未回包时按待确认处理，避免把已装插件误判为未安装。
+                    val modelReady = pluginSnapshot?.let { it.isTransientError || it.allowsFeatureSelection } ?: true
                     showFrameInterpolationModeDialog(
                         currentMode = configuredMode,
                         capabilities = caps,
-                        modelReady = isPluginReadyState(latestPluginSnapshot?.state),
+                        modelReady = modelReady,
                         anchor = anchor,
                         onSaved = { value ->
                             configuredMode = value
                             refreshModeSummary()
                         },
-                        onRequestDownloadModel = { openPluginManagerAction(anchor) }
+                        onRequestDownloadModel = { openPluginManagerAction(anchor) },
+                        probeResult = probeResult,
+                        pluginSnapshot = pluginSnapshot,
+                        onRetryProbe = retryProbeAction
                     )
                 }
             }
@@ -323,55 +429,166 @@ internal fun MainActivity.playerFrameInterpolationSettingsRows(
         }
 
         val attached = AtomicBoolean(false)
-        val generation = AtomicLong(0L)
-        val probeDispatched = AtomicBoolean(false)
+        val observerAdded = AtomicBoolean(false)
+        val lastSeenRevision = AtomicLong(-1L)
+        val busSubscription = AtomicReference<Closeable?>(null)
+        val appContext = applicationContext
+        val activityRef = WeakReference(this@playerFrameInterpolationSettingsRows)
+        val completionHandlerRef = AtomicReference<((FramePluginProbeCompletion, MediaPluginStatusSnapshot?) -> Unit)?>(null)
+        lateinit var dispatchWave: (FramePluginProbeRequest) -> Unit
 
-        fun refreshStatusAndCapabilities() {
-            if (!probeDispatched.compareAndSet(false, true)) return
-            val token = generation.get()
-            framePluginUiExecutor.submit {
+        fun applyCompletionOnUi(
+            completion: FramePluginProbeCompletion,
+            fallbackSnapshot: MediaPluginStatusSnapshot? = null
+        ) {
+            if (!completion.accepted) return
+            if (attached.get() && !isDestroyed && !isFinishing) {
+                probeUiState = completion.state
+                (completion.state.pluginSnapshot ?: fallbackSnapshot)?.let { snapshot ->
+                    summary?.text = formatFramePluginStatus(snapshot)
+                }
+                refreshModeSummary()
+            }
+            completion.nextRequest?.let(dispatchWave)
+        }
+        val uiCompletionHandler: (FramePluginProbeCompletion, MediaPluginStatusSnapshot?) -> Unit =
+            { completion, fallbackSnapshot -> applyCompletionOnUi(completion, fallbackSnapshot) }
+        completionHandlerRef.set(uiCompletionHandler)
+
+        fun postCompletionToUi(
+            completion: FramePluginProbeCompletion,
+            fallbackSnapshot: MediaPluginStatusSnapshot? = null
+        ) {
+            if (!completion.accepted) return
+            val act = activityRef.get() ?: return
+            if (act.isDestroyed || act.isFinishing) return
+            act.runOnUiThread {
+                completionHandlerRef.get()?.invoke(completion, fallbackSnapshot)
+            }
+        }
+
+        fun requestRefresh(forceProbe: Boolean = false) {
+            if (!attached.get() || isDestroyed || isFinishing) return
+            probeCoordinator.requestRefresh(forceProbe = forceProbe)?.let(dispatchWave)
+        }
+
+        dispatchWave = { request ->
+            val token = request.token
+            if (probeCoordinator.isCurrent(token)) {
                 try {
-                    MediaPluginUiStatus.inspectAsync(applicationContext, OFFICIAL_RIFE_PLUGIN_ID) { pluginSnapshot ->
-                        framePluginUiExecutor.submit {
+                    MediaPluginUiStatus.inspectAsync(
+                        context = appContext,
+                        pluginId = OFFICIAL_RIFE_PLUGIN_ID
+                    ) { pluginSnapshot ->
+                        if (!probeCoordinator.isCurrent(token)) return@inspectAsync
+                        if (pluginSnapshot.isTransientError || !pluginSnapshot.allowsFeatureSelection) {
+                            val activeProvider = FrameInterpolationProviderBridge.activeProvider()
+                            val nonReadyResult = if (pluginSnapshot.isTransientError) {
+                                FrameGpuProbeResult.TransientFailure(
+                                    pluginSnapshot.inspectError.orEmpty().ifBlank { "inspect_error" }
+                                )
+                            } else {
+                                FrameGpuProbeResult.PluginUnavailable(pluginSnapshot.state.name)
+                            }
+                            val act = activityRef.get() ?: return@inspectAsync
+                            if (act.isDestroyed || act.isFinishing) return@inspectAsync
+                            act.runOnUiThread {
+                                val completion = probeCoordinator.complete(
+                                    token = token,
+                                    pluginSnapshot = pluginSnapshot,
+                                    probeResult = nonReadyResult,
+                                    provider = activeProvider
+                                )
+                                completionHandlerRef.get()?.invoke(completion, null)
+                            }
+                            return@inspectAsync
+                        }
+
+                        val submitted = probeCoordinator.submitWithGuard(
+                            token = token,
+                            submit = { task -> framePluginUiExecutor.submit(task) },
+                            onRejected = { rejectedCompletion ->
+                                postCompletionToUi(rejectedCompletion, pluginSnapshot)
+                            }
+                        ) {
+                            if (!probeCoordinator.isCurrent(token)) return@submitWithGuard
+                            var probeProvider: Any? = FrameInterpolationProviderBridge.activeProvider()
                             try {
-                                if (isPluginReadyState(pluginSnapshot.state)) {
-                                    val bound = MediaPluginUiStatus.ensureLocalFramePluginBoundForProbe(applicationContext)
-                                    if (bound) FrameGpuCapabilityProbe.resetCache()
-                                }
-                                val probed = if (isPluginReadyState(pluginSnapshot.state)) {
-                                    runCatching { FrameGpuCapabilityProbe.probe() }.getOrNull()
-                                } else {
-                                    null
-                                }
-                                runOnUiThread {
-                                    if (token == generation.get()) {
-                                        probeDispatched.set(false)
-                                        if (attached.get() && !isDestroyed) {
-                                            latestPluginSnapshot = pluginSnapshot
-                                            gpuCapabilities = probed
-                                            gpuProbeFinished = true
-                                            summary?.text = formatFramePluginStatus(pluginSnapshot)
-                                            refreshModeSummary()
-                                        }
+                                val probeResult = when (
+                                    val bind = MediaPluginUiStatus.bindLocalFramePluginForProbe(appContext)
+                                ) {
+                                    is LocalFrameBindResult.Ready -> {
+                                        probeProvider = bind.provider
+                                        if (!probeCoordinator.isCurrent(token)) return@submitWithGuard
+                                        FrameGpuCapabilityProbe.probeDetailed(
+                                            provider = bind.provider,
+                                            forceRefresh = request.forceProbe || bind.newlyBound
+                                        )
                                     }
+                                    is LocalFrameBindResult.RestartRequired ->
+                                        FrameGpuProbeResult.RestartRequired(bind.detail)
+                                    is LocalFrameBindResult.TransientError ->
+                                        FrameGpuProbeResult.TransientFailure(bind.errorType)
+                                    is LocalFrameBindResult.NotInstalled ->
+                                        FrameGpuProbeResult.PluginUnavailable("not_installed")
+                                    is LocalFrameBindResult.Disabled ->
+                                        FrameGpuProbeResult.PluginUnavailable("disabled")
+                                    is LocalFrameBindResult.Quarantined ->
+                                        FrameGpuProbeResult.PluginUnavailable(bind.reason?.name ?: "quarantined")
+                                    is LocalFrameBindResult.AbiUnsupported ->
+                                        FrameGpuProbeResult.PluginUnavailable(bind.runtimeAbi ?: "abi_unsupported")
+                                }
+                                val act = activityRef.get() ?: return@submitWithGuard
+                                if (act.isDestroyed || act.isFinishing) return@submitWithGuard
+                                act.runOnUiThread {
+                                    val completion = probeCoordinator.complete(
+                                        token = token,
+                                        pluginSnapshot = pluginSnapshot,
+                                        probeResult = probeResult,
+                                        provider = probeProvider
+                                    )
+                                    completionHandlerRef.get()?.invoke(completion, null)
                                 }
                             } catch (t: Throwable) {
-                                runOnUiThread {
-                                    if (token == generation.get()) probeDispatched.set(false)
+                                val reason = t.javaClass.simpleName.ifBlank { "probe_failed" }
+                                val act = activityRef.get()
+                                if (act != null && !act.isDestroyed && !act.isFinishing) {
+                                    act.runOnUiThread {
+                                        val completion = probeCoordinator.fail(
+                                            token = token,
+                                            errorReason = reason,
+                                            pluginSnapshot = pluginSnapshot,
+                                            provider = probeProvider
+                                        )
+                                        completionHandlerRef.get()?.invoke(completion, null)
+                                    }
+                                } else {
+                                    probeCoordinator.fail(
+                                        token = token,
+                                        errorReason = reason,
+                                        pluginSnapshot = pluginSnapshot,
+                                        provider = probeProvider
+                                    )
                                 }
-                                throw t
+                                if (t is Error) throw t
                             }
                         }
+                        if (!submitted) return@inspectAsync
                     }
                 } catch (t: Throwable) {
-                    runOnUiThread {
-                        if (token == generation.get()) probeDispatched.set(false)
-                    }
-                    throw t
+                    val reason = t.javaClass.simpleName.ifBlank { "inspect_dispatch_failed" }
+                    val activeProvider = FrameInterpolationProviderBridge.activeProvider()
+                    val completion = probeCoordinator.fail(
+                        token = token,
+                        errorReason = reason,
+                        provider = activeProvider
+                    )
+                    postCompletionToUi(completion)
+                    if (t is Error) throw t
                 }
             }
         }
-        refreshPluginAndCapabilitiesAction = ::refreshStatusAndCapabilities
+        triggerRefreshAction = { forceProbe -> requestRefresh(forceProbe) }
 
         var observedPrefs: SharedPreferences? = null
         val modePrefListener = SharedPreferences.OnSharedPreferenceChangeListener { source, changedKey ->
@@ -389,27 +606,42 @@ internal fun MainActivity.playerFrameInterpolationSettingsRows(
         }
         val frameworkListener = ModernFrameworkStatusListener {
             runOnUiThread {
-                if (attached.get() && !isDestroyed) refreshStatusAndCapabilities()
+                if (attached.get() && !isDestroyed && !isFinishing) requestRefresh(forceProbe = false)
             }
         }
 
         fun stopObserving() {
             observedPrefs?.unregisterOnSharedPreferenceChangeListener(modePrefListener)
             observedPrefs = null
+            busSubscription.getAndSet(null)?.let { runCatching { it.close() } }
+            completionHandlerRef.set(null)
             if (!attached.compareAndSet(true, false)) return
-            generation.incrementAndGet()
-            probeDispatched.set(false)
+            probeCoordinator.invalidate()
             RemoteHookConfigStore.removeStatusListener(frameworkListener)
         }
 
         fun startObserving() {
             if (attached.get() || summary?.isAttachedToWindow != true ||
-                !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+                !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) ||
+                isDestroyed || isFinishing
             ) {
                 return
             }
             if (!attached.compareAndSet(false, true)) return
-            generation.incrementAndGet()
+            completionHandlerRef.set(uiCompletionHandler)
+            val subscription = MediaPluginUiChangeBus.subscribe(OFFICIAL_RIFE_PLUGIN_ID) {
+                if (!attached.get() || isDestroyed || isFinishing) return@subscribe
+                val latestRev = MediaPluginUiChangeBus.currentRevision(OFFICIAL_RIFE_PLUGIN_ID)
+                if (lastSeenRevision.getAndSet(latestRev) != latestRev) {
+                    requestRefresh(forceProbe = false)
+                }
+            }
+            busSubscription.getAndSet(subscription)?.let { runCatching { it.close() } }
+            if (!attached.get()) {
+                busSubscription.getAndSet(null)?.let { runCatching { it.close() } }
+                return
+            }
+            lastSeenRevision.set(MediaPluginUiChangeBus.currentRevision(OFFICIAL_RIFE_PLUGIN_ID))
             runCatching { prefs() }.getOrNull()?.let { currentPrefs ->
                 observedPrefs = currentPrefs
                 currentPrefs.registerOnSharedPreferenceChangeListener(modePrefListener)
@@ -419,14 +651,36 @@ internal fun MainActivity.playerFrameInterpolationSettingsRows(
                 refreshMaxFps()
                 refreshModeSummary()
             }
-            refreshStatusAndCapabilities()
+            requestRefresh(forceProbe = false)
             RemoteHookConfigStore.addStatusListener(frameworkListener)
         }
 
-        val lifecycleObserver = LifecycleEventObserver { _, event ->
+        lateinit var lifecycleObserver: LifecycleEventObserver
+        fun detachLifecycle() {
+            if (observerAdded.compareAndSet(true, false)) {
+                lifecycle.removeObserver(lifecycleObserver)
+            }
+        }
+
+        lifecycleObserver = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START -> startObserving()
-                Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> stopObserving()
+                Lifecycle.Event.ON_RESUME -> {
+                    if (!attached.get()) {
+                        startObserving()
+                    } else if (summary?.isAttachedToWindow == true && !isDestroyed && !isFinishing) {
+                        val currentRev = MediaPluginUiChangeBus.currentRevision(OFFICIAL_RIFE_PLUGIN_ID)
+                        if (lastSeenRevision.getAndSet(currentRev) != currentRev) {
+                            requestRefresh(forceProbe = false)
+                        }
+                    }
+                }
+                Lifecycle.Event.ON_STOP -> stopObserving()
+                Lifecycle.Event.ON_DESTROY -> {
+                    stopObserving()
+                    detachLifecycle()
+                    completionHandlerRef.set(null)
+                }
                 else -> Unit
             }
         }
@@ -443,6 +697,11 @@ internal fun MainActivity.playerFrameInterpolationSettingsRows(
                 bindSettingDependency(this, SettingsDependencies.FRAME_MODEL)
                 setOnClickListener { anchor ->
                     if (!isEnabled) return@setOnClickListener
+                    if (probeUiState.pluginSnapshot?.isTransientError == true) {
+                        summary?.text = getString(R.string.player_frame_model_checking)
+                        triggerRefreshAction?.invoke(false)
+                        return@setOnClickListener
+                    }
                     openPluginManagerAction(anchor)
                 }
             }
@@ -461,15 +720,24 @@ internal fun MainActivity.playerFrameInterpolationSettingsRows(
                 textSize = 12f
                 text = stringResource(R.string.player_frame_model_checking)
                 summary = this
+                fun attachLifecycle() {
+                    if (isDestroyed || lifecycle.currentState == Lifecycle.State.DESTROYED) return
+                    if (observerAdded.compareAndSet(false, true)) {
+                        lifecycle.addObserver(lifecycleObserver)
+                    }
+                    startObserving()
+                }
+                if (isAttachedToWindow) {
+                    attachLifecycle()
+                }
                 addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
                     override fun onViewAttachedToWindow(view: View) {
-                        lifecycle.addObserver(lifecycleObserver)
-                        startObserving()
+                        attachLifecycle()
                     }
 
                     override fun onViewDetachedFromWindow(view: View) {
                         stopObserving()
-                        lifecycle.removeObserver(lifecycleObserver)
+                        detachLifecycle()
                     }
                 })
             }

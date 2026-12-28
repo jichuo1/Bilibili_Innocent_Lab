@@ -279,6 +279,41 @@ class PluginWave1RepositoryAndStoresTest {
     }
 
     @Test
+    fun readInstalledPackageSnapshotReturnsAtomicSnapshotAndPropagatesCorruptOrIoErrors() {
+        val repoRoot = tempFolder.newFolder("atomic-snapshot-repo")
+        val repo = PluginRepository(repoRoot, enforcePosixPermissions = false)
+        val pkgId = "com.example.wave1.snapshot"
+
+        // 1. Confirmed absent plugin returns clean (null, null).
+        val absent = repo.readInstalledPackageSnapshot(pkgId)
+        assertNull(absent.entry)
+        assertNull(absent.packageFile)
+
+        // 2. Installed plugin returns matching entry + verified immutable package file.
+        val v1Bytes = buildDeclarativeBilp(pluginId = pkgId, versionCode = 1)
+        val installed = repo.installWithPolicy(v1Bytes, HOST_VERSION).getOrThrow()
+        val present = repo.readInstalledPackageSnapshot(pkgId)
+        assertEquals(pkgId, present.entry?.pluginId)
+        assertEquals(installed.packageSha256, present.entry?.packageSha256)
+        assertNotNull(present.packageFile)
+        assertTrue(present.packageFile!!.isFile)
+
+        // 3. Missing physical package file yields (entry, null) without throwing.
+        val pkgFile = requireNotNull(present.packageFile)
+        assertTrue(pkgFile.delete())
+        val missingFile = repo.readInstalledPackageSnapshot(pkgId)
+        assertEquals(pkgId, missingFile.entry?.pluginId)
+        assertNull(missingFile.packageFile)
+
+        // 4. Corrupt index must propagate PluginIndexCorruptException rather than masquerading as uninstalled.
+        val indexFile = File(repoRoot, "store/plugin_index.json")
+        indexFile.writeText("{corrupt-snapshot-index", Charsets.UTF_8)
+        assertThrows(PluginIndexCorruptException::class.java) {
+            repo.readInstalledPackageSnapshot(pkgId)
+        }
+    }
+
+    @Test
     fun verifiedSignerPropagatedWhenOmittedFromManifestAndBootstrapRejectsMismatch() {
         val signerA = createEcdsaSigner("key-a")
         val signerB = createEcdsaSigner("key-b")

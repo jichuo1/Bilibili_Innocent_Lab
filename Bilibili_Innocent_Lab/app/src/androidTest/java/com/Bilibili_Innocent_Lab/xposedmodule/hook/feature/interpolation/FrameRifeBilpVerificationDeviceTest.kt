@@ -91,8 +91,11 @@ class FrameRifeBilpVerificationDeviceTest {
             signerRegistry = testRegistry
         )
         assertEquals(OFFICIAL_RIFE_PLUGIN_ID, bundle.manifest.id)
-        assertEquals(EXPECTED_VERSION_NAME, bundle.manifest.versionName)
-        assertEquals(EXPECTED_VERSION_CODE, bundle.manifest.versionCode)
+        assertTrue("Expected non-blank versionName", bundle.manifest.versionName.isNotBlank())
+        assertTrue(
+            "Expected versionCode >= $MIN_RIFE_V422_PLUGIN_VERSION_CODE, got ${bundle.manifest.versionCode}",
+            bundle.manifest.versionCode >= MIN_RIFE_V422_PLUGIN_VERSION_CODE
+        )
         assertEquals(2, bundle.manifest.minApiLevel)
         assertEquals(2, bundle.manifest.maxApiLevel)
 
@@ -351,7 +354,7 @@ class FrameRifeBilpVerificationDeviceTest {
 
     private fun verifyQcomPboWindow() {
         val factory = FrameInterpolationProviderBridge.prepareQcom()
-        assertNotNull("QCOM plugin factory should load from 1.1.0 bilp", factory)
+        assertNotNull("QCOM plugin factory should load from frame-rife bilp", factory)
         val width = 640
         val height = 360
         val egl = FrameQcomEgl()
@@ -496,8 +499,6 @@ class FrameRifeBilpVerificationDeviceTest {
 
     private companion object {
         const val TAG = "FrameRifeBilpVerify"
-        const val EXPECTED_VERSION_NAME = "1.1.0"
-        const val EXPECTED_VERSION_CODE = 6
         const val TIMEOUT_NS = 5_000_000_000L
     }
 }

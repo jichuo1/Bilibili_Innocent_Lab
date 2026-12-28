@@ -132,8 +132,10 @@ internal object PluginInstallPreviewCoordinator {
             ),
             apiLevel = apiLevel
         ).getOrThrow()
+        MediaPluginUiChangeBus.notifyChanged(outcome.pluginId)
         if (authorize && !outcome.enabledAfterAction) {
             repo.authorizeAndEnable(outcome.pluginId, hostVersionCode, apiLevel).getOrThrow()
+            MediaPluginUiChangeBus.notifyChanged(outcome.pluginId)
             outcome.copy(enabledAfterAction = true, requiresReauthorization = false)
         } else {
             outcome
@@ -163,11 +165,13 @@ internal object PluginInstallPreviewCoordinator {
             apiLevel = apiLevel,
             expectedPackageSha256 = expectedPackageSha256
         ).getOrThrow()
+        MediaPluginUiChangeBus.notifyChanged(outcome.pluginId)
         onPackageInstalled(outcome)
         if (authorize && !outcome.enabledAfterAction) {
             repo.authorizeAndEnable(
                 outcome.pluginId, hostVersionCode, apiLevel, expectedPackageSha256 = outcome.packageSha256
             ).getOrThrow()
+            MediaPluginUiChangeBus.notifyChanged(outcome.pluginId)
             outcome.copy(enabledAfterAction = true, requiresReauthorization = false)
         } else {
             outcome

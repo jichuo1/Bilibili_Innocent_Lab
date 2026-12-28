@@ -2049,4 +2049,24 @@
     <string name="player_auto_hdr_strength_vivid_tip">进一步拉高灯光与特效高光，对比感更强，功耗与发热也更高。</string>
     <string name="player_auto_hdr_strength_summary">当前：%1$s</string>
     <string name="highlights_player_auto_hdr">新增内置 10-bit PQ/HLG 自动 HDR（SDR 转 HDR），支持生效场景与强度选择；需 HDR 屏幕支持，原生 HDR 与受保护视频照常播放。</string>
+    <string name="player_plugin_status_check_failed">插件状态读取暂未完成（%1$s），点按重试。</string>
+    <string name="player_choice_state_plugin_required">需要插件，点按打开插件管理</string>
+    <string name="player_choice_state_plugin_disabled">插件已停用，点按打开插件管理</string>
+    <string name="player_choice_state_plugin_abi_unsupported">当前架构暂不支持</string>
+    <string name="player_super_resolution_mode_auto_fallback_summary">当前：实时自动（%1$s，暂回退实拍/通用）</string>
+    <string name="player_super_resolution_mode_auto_plugin_missing">需要可选的官方场景识别插件（.bilp），当前回退实拍/通用方案。点按打开插件管理。</string>
+    <string name="player_super_resolution_mode_auto_plugin_disabled">官方场景识别插件已安装%1$s但处于停用状态，当前回退实拍/通用方案。点按打开插件管理。</string>
+    <string name="player_super_resolution_mode_auto_plugin_quarantined">官方场景识别插件已在宿主中被隔离（%1$s），当前回退实拍/通用方案。点按打开插件管理。</string>
+    <string name="player_super_resolution_mode_auto_plugin_abi_unsupported">当前进程 ABI（%1$s）暂不受场景识别插件支持，已回退实拍/通用方案。</string>
+    <string name="player_frame_mode_rife_subtitle_tap_install">利用 MeguvizRIFE + MeguvizCompute Vulkan GPU 加速（%1$s）。插件未就绪，点按打开插件管理。</string>
+    <string name="player_frame_mode_probe_retry">重新检测</string>
+    <string name="player_frame_mode_probe_failed_summary">GPU 能力检测暂未完成（%1$s），点按重试。</string>
+    <string name="player_frame_mode_probe_failed_dialog">GPU 能力检测暂未完成（%1$s），这不一定代表设备不支持插帧硬件。</string>
+    <string name="player_frame_mode_restart_module_summary">插帧插件已变更或发生加载冲突，请重启本模块应用后重新检测。</string>
+    <string name="player_frame_mode_restart_module_dialog">当前模块进程无法重复加载新版插帧原生库，请重启模块应用后再试。</string>
+    <string name="player_audio_rescue_plugin_switch_disabled_state">需安装并启用官方音频拯救 AI 插件</string>
+    <string name="player_plugin_reason_not_installed">未安装插件</string>
+    <string name="player_plugin_reason_disabled">插件已停用</string>
+    <string name="player_plugin_reason_quarantined">插件已隔离：%1$s</string>
+    <string name="player_plugin_reason_abi_unsupported">不支持当前架构 %1$s</string>
 </resources>

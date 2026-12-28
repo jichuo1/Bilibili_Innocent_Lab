@@ -22,6 +22,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginRevocationSourc
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginRevocationStore
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginStoreCorruptException
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.RevocationCheckResult
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.payload.PayloadVerifyException
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.payload.SecurePayloadStore
 import com.bilab.plugin.api.model.PluginApiVersion
 import com.bilab.plugin.api.model.PluginManifest
@@ -29,6 +30,7 @@ import com.bilab.plugin.api.model.PluginPermission
 import com.bilab.plugin.api.model.PluginQuarantineReason
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.nio.channels.FileChannel
 import java.nio.channels.OverlappingFileLockException
@@ -1166,6 +1168,27 @@ internal class PluginRepository(
 
     fun currentRemoteDigest(): String = PluginIndexCodec.expectedRemoteDigest(exportIndexDocument())
 
+    data class InstalledPackageSnapshot(
+        val entry: PluginIndexEntry?,
+        val packageFile: File?
+    )
+
+    /**
+     * 在单次仓库锁内原子读取目标插件索引条目与候选路径，锁外校验文件摘要：
+     * - 确认未安装或包文件缺失时返回 `InstalledPackageSnapshot(entry, null)` / `(null, null)`；
+     * - 仓库锁超时、索引损坏或已有包文件读取 I/O 异常直接向上抛出，避免调用方误判为未安装。
+     */
+    fun readInstalledPackageSnapshot(pluginId: String): InstalledPackageSnapshot {
+        val lookup = withRepoLock(createLockDir = false) {
+            if (!isValidPluginId(pluginId)) return@withRepoLock null
+            val doc = readIndexDocumentStrictLocked()
+            val entry = doc.entries.firstOrNull { it.pluginId == pluginId } ?: return@withRepoLock null
+            CandidatePackageLookup(entry, collectCandidatePackageFilesLocked(entry))
+        } ?: return InstalledPackageSnapshot(entry = null, packageFile = null)
+        val file = verifyCandidatePackageFileStrict(lookup.entry, lookup.candidates)
+        return InstalledPackageSnapshot(entry = lookup.entry, packageFile = file)
+    }
+
     fun installedPackageFile(pluginId: String): File? = withRepoLock(createLockDir = false) {
         if (!isValidPluginId(pluginId)) return@withRepoLock null
         val doc = readIndexDocumentStrictLocked()
@@ -1250,6 +1273,33 @@ internal class PluginRepository(
 
     private fun resolveVerifiedEntryFileLocked(entry: PluginIndexEntry): File? =
         verifyCandidatePackageFile(entry, collectCandidatePackageFilesLocked(entry))
+
+    private fun verifyCandidatePackageFileStrict(entry: PluginIndexEntry, candidates: List<File>): File? {
+        var lastIoFailure: Throwable? = null
+        for (candidate in candidates) {
+            val path = candidate.toPath()
+            if (!Files.exists(path, NOFOLLOW_LINKS)) continue
+            if (!SecurePayloadStore.isSafeRegularFile(candidate)) continue
+            val actual = try {
+                Files.newInputStream(path, NOFOLLOW_LINKS).use { input ->
+                    SecurePayloadStore.digestStream(input, maxBytes = BilpPackageBudgets.MAX_V2_PACKAGE_BYTES)
+                }
+            } catch (err: PayloadVerifyException) {
+                if (err.code == "cancelled") {
+                    lastIoFailure = err
+                }
+                continue
+            } catch (err: IOException) {
+                lastIoFailure = err
+                continue
+            }
+            if (actual.sha256 == entry.packageSha256) {
+                return candidate
+            }
+        }
+        if (lastIoFailure != null) throw lastIoFailure
+        return null
+    }
 
     private fun verifyCandidatePackageFile(entry: PluginIndexEntry, candidates: List<File>): File? {
         for (candidate in candidates) {

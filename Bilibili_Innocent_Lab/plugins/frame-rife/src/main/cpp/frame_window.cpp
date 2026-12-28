@@ -71,16 +71,31 @@ private:
     uint32_t count_;
 };
 
+pthread_mutex_t gVulkanMutex = PTHREAD_MUTEX_INITIALIZER;
 void* gVulkanLib = nullptr;
-pthread_once_t gVulkanLibOnce = PTHREAD_ONCE_INIT;
+bool gHasCachedGpuCapabilities = false;
+jlong gCachedGpuCapabilities = 0;
 
-void initVulkanLib() {
-    // Keep libvulkan.so resident once opened so vendor ICDs never tear down TLS on dlclose.
-    gVulkanLib = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
-}
+class MutexGuard {
+public:
+    explicit MutexGuard(pthread_mutex_t* mutex) : mutex_(mutex) {
+        pthread_mutex_lock(mutex_);
+    }
+    ~MutexGuard() {
+        pthread_mutex_unlock(mutex_);
+    }
+    MutexGuard(const MutexGuard&) = delete;
+    MutexGuard& operator=(const MutexGuard&) = delete;
+private:
+    pthread_mutex_t* mutex_;
+};
 
-PFN_vkGetInstanceProcAddr loadVkGetInstanceProcAddr() {
-    pthread_once(&gVulkanLibOnce, initVulkanLib);
+PFN_vkGetInstanceProcAddr loadVkGetInstanceProcAddrLocked() {
+    if (!gVulkanLib) {
+        // Keep libvulkan.so resident once opened so vendor ICDs never tear down TLS on dlclose.
+        // Guarded by gVulkanMutex instead of pthread_once so transient dlopen failures remain retryable.
+        gVulkanLib = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
+    }
     if (!gVulkanLib) return nullptr;
     return reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(gVulkanLib, "vkGetInstanceProcAddr"));
 }
@@ -187,7 +202,12 @@ Java_com_bilab_plugin_frame_rife_FrameWindowGeometryNative_extent(
 extern "C" JNIEXPORT jlong JNICALL
 Java_com_bilab_plugin_frame_rife_FrameWindowGeometryNative_probeGpuCapabilities(
         JNIEnv*, jobject) {
-    PFN_vkGetInstanceProcAddr getProc = loadVkGetInstanceProcAddr();
+    MutexGuard lock(&gVulkanMutex);
+    if (gHasCachedGpuCapabilities && gCachedGpuCapabilities != 0) {
+        return gCachedGpuCapabilities;
+    }
+
+    PFN_vkGetInstanceProcAddr getProc = loadVkGetInstanceProcAddrLocked();
     if (!getProc) return 0;
 
     auto createInstance = instanceProc<PFN_vkCreateInstance>(getProc, nullptr, "vkCreateInstance");
@@ -262,17 +282,26 @@ Java_com_bilab_plugin_frame_rife_FrameWindowGeometryNative_probeGpuCapabilities(
             getProc, instance, "vkGetPhysicalDeviceExternalSemaphoreProperties")
         : nullptr;
 
-    jlong bestPacked = kFlagVulkanAvailable;
+    jlong bestPacked = 0;
     int bestScore = 0;
+    bool sawCpuDevice = false;
+    uint32_t firstCpuVendorId = 0;
+    bool sawNonComputeDevice = false;
+    uint32_t firstNonComputeVendorId = 0;
 
     if (enumeratePhysicalDevices && enumerateDeviceExt && getProps && getQueues) {
         uint32_t deviceCount = 0;
-        if (enumeratePhysicalDevices(instance, &deviceCount, nullptr) == VK_SUCCESS && deviceCount > 0) {
+        const VkResult countRes = enumeratePhysicalDevices(instance, &deviceCount, nullptr);
+        if ((countRes == VK_SUCCESS || countRes == VK_INCOMPLETE) && deviceCount > 0) {
             deviceCount = std::min(deviceCount, 16u);
             ScopedArray<VkPhysicalDevice> devices(deviceCount);
-            if (!devices.empty() &&
-                enumeratePhysicalDevices(instance, &deviceCount, devices.data()) == VK_SUCCESS) {
-                for (uint32_t d = 0; d < deviceCount; ++d) {
+            uint32_t writtenDevices = deviceCount;
+            const VkResult listRes = !devices.empty()
+                ? enumeratePhysicalDevices(instance, &writtenDevices, devices.data())
+                : VK_ERROR_OUT_OF_HOST_MEMORY;
+            if (listRes == VK_SUCCESS || listRes == VK_INCOMPLETE) {
+                const uint32_t validDevices = std::min(writtenDevices, devices.size());
+                for (uint32_t d = 0; d < validDevices; ++d) {
                     VkPhysicalDevice physical = devices[d];
                     jlong flags = kFlagVulkanAvailable;
                     uint32_t subgroupSize = 0;
@@ -280,6 +309,10 @@ Java_com_bilab_plugin_frame_rife_FrameWindowGeometryNative_probeGpuCapabilities(
                     VkPhysicalDeviceProperties baseProps{};
                     getProps(physical, &baseProps);
                     if (baseProps.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) {
+                        if (!sawCpuDevice) {
+                            sawCpuDevice = true;
+                            firstCpuVendorId = baseProps.vendorID;
+                        }
                         // Never expose CPU software rasterizers (SwiftShader/Lavapipe) as RIFE/QCOM compute devices.
                         continue;
                     }
@@ -302,6 +335,10 @@ Java_com_bilab_plugin_frame_rife_FrameWindowGeometryNative_probeGpuCapabilities(
                         }
                     }
                     if (!hasComputeQueue) {
+                        if (!sawNonComputeDevice) {
+                            sawNonComputeDevice = true;
+                            firstNonComputeVendorId = baseProps.vendorID;
+                        }
                         const int score = scoreCandidate(flags, baseProps.deviceType);
                         if (score > bestScore) {
                             bestScore = score;
@@ -519,5 +556,21 @@ Java_com_bilab_plugin_frame_rife_FrameWindowGeometryNative_probeGpuCapabilities(
     }
 
     if (destroyInstance) destroyInstance(instance, nullptr);
+    if (bestPacked == 0 && (sawNonComputeDevice || sawCpuDevice)) {
+        const uint32_t fallbackVendor = firstNonComputeVendorId != 0
+            ? firstNonComputeVendorId
+            : firstCpuVendorId;
+        // Pack a non-zero vendorId so the host classifies verified CPU-only / non-compute devices
+        // as HardwareUnsupported instead of ambiguous bare 1L / transient failure.
+        bestPacked = packCapabilities(
+            kFlagVulkanAvailable,
+            0,
+            fallbackVendor != 0 ? fallbackVendor : 0xFFFFu
+        );
+    }
+    if (bestPacked != 0) {
+        gCachedGpuCapabilities = bestPacked;
+        gHasCachedGpuCapabilities = true;
+    }
     return bestPacked;
 }

@@ -8,21 +8,17 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.view.View
 import android.widget.LinearLayout
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
 import com.Bilibili_Innocent_Lab.xposedmodule.R
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.audio.OFFICIAL_AUDIO_ORT_PLUGIN_ID
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.MediaPluginStatusSnapshot
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.MediaPluginUiState
-import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.MediaPluginUiStatus
 import io.github.jichuo1.meguviz.android.extensions.toast
-
-private val audioPluginUiExecutor = ShutdownSafeExecutor("bil-audio-plugin-ui")
 
 internal fun MainActivity.addAudioAssetControls(
     body: LinearLayout,
     parentDialog: Dialog? = null,
-    parentContainer: View? = null
+    parentContainer: View? = null,
+    onSnapshot: ((MediaPluginStatusSnapshot) -> Unit)? = null
 ) {
     val density = resources.displayMetrics.density
     fun gap(dp: Int) = LinearLayout.LayoutParams(-1, -2).apply { topMargin = (dp * density).toInt() }
@@ -42,21 +38,15 @@ internal fun MainActivity.addAudioAssetControls(
         createTermsActionButton(getString(resource), filled, onClick).also { body.addView(it, gap(8)) }
 
     var latestSnapshot: MediaPluginStatusSnapshot? = null
-    var observing = false
-    var generation = 0L
-
-    fun refreshStatus() {
-        val token = generation
-        audioPluginUiExecutor.submit {
-            MediaPluginUiStatus.inspectAsync(applicationContext, OFFICIAL_AUDIO_ORT_PLUGIN_ID) { snapshot ->
-                runOnUiThread {
-                    if (observing && token == generation && status.isAttachedToWindow && !isDestroyed) {
-                        latestSnapshot = snapshot
-                        status.text = formatAudioPluginStatus(snapshot)
-                    }
-                }
-            }
-        }
+    val binder = MediaPluginUiLifecycleBinder.bind(
+        activity = this,
+        anchor = status,
+        pluginId = OFFICIAL_AUDIO_ORT_PLUGIN_ID,
+        requireNativeAbi = true
+    ) { snapshot ->
+        latestSnapshot = snapshot
+        status.text = formatAudioPluginStatus(snapshot)
+        onSnapshot?.invoke(snapshot)
     }
 
     var openManagerButton: View? = null
@@ -70,53 +60,28 @@ internal fun MainActivity.addAudioAssetControls(
             } else {
                 null
             },
-            onDismissed = { refreshStatus() },
+            onDismissed = { binder.refresh() },
             recoilAnchor = source
         )
     }
     action(R.string.player_audio_plugin_refresh) {
-        refreshStatus()
+        binder.refresh()
     }
     action(R.string.player_audio_assets_diagnostics) {
         val s = latestSnapshot
         val summary = if (s == null) {
             "plugin=$OFFICIAL_AUDIO_ORT_PLUGIN_ID state=uninspected"
         } else {
-            "plugin=${s.pluginId} state=${s.state} version=${s.versionName ?: "-"} abi=${s.runtimeAbi ?: "-"} reason=${s.quarantineReason ?: "-"}"
+            "plugin=${s.pluginId} state=${s.state} version=${s.versionName ?: "-"} abi=${s.runtimeAbi ?: "-"} reason=${s.quarantineReason ?: "-"} error=${s.inspectError ?: "-"}"
         }
         copyText(summary)
     }
-
-    fun start() {
-        if (observing || !status.isAttachedToWindow || !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return
-        observing = true
-        generation++
-        refreshStatus()
-    }
-
-    fun stop() {
-        observing = false
-        generation++
-    }
-
-    val observer = LifecycleEventObserver { _, event ->
-        if (event == Lifecycle.Event.ON_START) start()
-        else if (event == Lifecycle.Event.ON_STOP || event == Lifecycle.Event.ON_DESTROY) stop()
-    }
-    status.addOnAttachStateChangeListener(object : android.view.View.OnAttachStateChangeListener {
-        override fun onViewAttachedToWindow(v: android.view.View) {
-            lifecycle.addObserver(observer)
-            start()
-        }
-
-        override fun onViewDetachedFromWindow(v: android.view.View) {
-            stop()
-            lifecycle.removeObserver(observer)
-        }
-    })
 }
 
 private fun MainActivity.formatAudioPluginStatus(snapshot: MediaPluginStatusSnapshot): String {
+    if (snapshot.isTransientError) {
+        return getString(R.string.player_plugin_status_check_failed, snapshot.inspectError ?: "UNKNOWN")
+    }
     val versionSuffix = snapshot.versionName?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
     return when (snapshot.state) {
         MediaPluginUiState.READY -> getString(R.string.player_audio_plugin_ready, versionSuffix)

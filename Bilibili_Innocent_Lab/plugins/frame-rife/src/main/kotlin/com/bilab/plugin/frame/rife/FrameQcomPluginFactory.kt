@@ -149,22 +149,21 @@ class FrameQcomPluginFactory : PluginFrameQcomFactory {
                     null
                 }
                 return try {
-                    val cls = Class.forName(
-                        "io.github.jichuo1.meguviz.media.QcomMotionNative",
-                        true,
-                        FrameQcomPluginFactory::class.java.classLoader
-                    )
-                    val ensureMethod = cls.getDeclaredMethod("ensureLoaded").apply { isAccessible = true }
-                    try {
-                        ensureMethod.invoke(null)
-                    } catch (primary: Throwable) {
-                        if (!preloadedPath.isNullOrEmpty()) {
-                            System.load(preloadedPath)
+                    // Preload the native library before initializing QcomMotionNative so a failed
+                    // <clinit> cannot permanently poison the class inside this ClassLoader.
+                    loadQcomMotionWithPreload(
+                        preloadedPath = preloadedPath,
+                        loadAbsolutePath = { path -> System.load(path) },
+                        invokeEnsureLoaded = {
+                            val cls = Class.forName(
+                                "io.github.jichuo1.meguviz.media.QcomMotionNative",
+                                true,
+                                FrameQcomPluginFactory::class.java.classLoader
+                            )
+                            val ensureMethod = cls.getDeclaredMethod("ensureLoaded").apply { isAccessible = true }
                             ensureMethod.invoke(null)
-                        } else {
-                            throw primary
                         }
-                    }
+                    )
                     lastQcomLoadError = null
                     qcomLoaded = true
                     true
@@ -172,6 +171,25 @@ class FrameQcomPluginFactory : PluginFrameQcomFactory {
                     lastQcomLoadError = failure
                     false
                 }
+            }
+        }
+
+        internal fun loadQcomMotionWithPreload(
+            preloadedPath: String?,
+            loadAbsolutePath: (String) -> Unit,
+            invokeEnsureLoaded: () -> Unit
+        ) {
+            var preloadFailure: Throwable? = null
+            if (!preloadedPath.isNullOrEmpty()) {
+                preloadFailure = runCatching { loadAbsolutePath(preloadedPath) }.exceptionOrNull()
+            }
+            try {
+                invokeEnsureLoaded()
+            } catch (primary: Throwable) {
+                if (preloadFailure != null && preloadFailure !== primary) {
+                    runCatching { primary.addSuppressed(preloadFailure) }
+                }
+                throw primary
             }
         }
     }

@@ -43,7 +43,9 @@ import com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.PluginPackageSource
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.TierBPluginRuntime
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.InMemoryBootLedgerStore
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginBootLedger
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.SharedNativeLibraryStore
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.TierCPluginRuntime
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.MediaPluginUiStatus
 import com.bilab.plugin.api.model.HostAppInfo
 import com.bilab.plugin.api.model.HostThemeSnapshot
 import com.bilab.plugin.api.model.PluginManifest
@@ -51,6 +53,8 @@ import com.bilab.plugin.api.model.PluginPermission
 import com.bilab.plugin.api.model.PluginProcessScope
 import com.bilab.plugin.api.model.PluginTier
 import com.bilab.plugin.api.spi.BilPlugin
+import com.bilab.plugin.api.spi.PluginFrameQcomFactory
+import com.bilab.plugin.api.spi.PluginFrameWindowBackend
 import com.bilab.plugin.api.spi.PluginHostContext
 import com.bilab.plugin.api.spi.PluginSession
 import com.bilab.testfixtures.TestElf16KbBuilder
@@ -59,7 +63,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -387,6 +393,146 @@ class PluginWave5And6MediaPluginsTest {
             "QCOM preparation must not materialize RIFE libraries or weights",
             dualCacheRoot.walkTopDown().none { it.name == RIFE_SO_NAME || it.name == "rife.param" || it.name == "rife.weights" }
         )
+    }
+
+    @Test
+    fun wave6QcomDeferredPerSoTrackingAndRestartLockBoundaries() {
+        val official = createEcdsaSigner("official-rife-tracking")
+        val registry = TrustedSignerRegistry(listOf(official.signer))
+        val mediaDex = byteArrayOf(0x64, 0x65, 0x78, 0x0a, 0x30, 0x33, 0x35, 0x00, 0x44, 0x55)
+        val elf64Rife = TestElf16KbBuilder.buildElf64(16384L)
+        val elf64Qcom = TestElf16KbBuilder.buildElf64WithSegments(listOf(16384L, 32768L))
+        val elf64Window = TestElf16KbBuilder.buildElf64WithSegments(listOf(16384L, 32768L, 49152L))
+        val otherSha = "f".repeat(64)
+
+        val dualPayloads = listOf(
+            "payloads/$CAPABILITY_FRAME_INTERPOLATION/media.dex" to Triple(CAPABILITY_FRAME_INTERPOLATION, null to BilpPayloadKind.DEX, mediaDex),
+            "payloads/$CAPABILITY_FRAME_INTERPOLATION/arm64-v8a/$RIFE_SO_NAME" to Triple(CAPABILITY_FRAME_INTERPOLATION, "arm64-v8a" to BilpPayloadKind.NATIVE_LIB, elf64Rife),
+            "payloads/$CAPABILITY_FRAME_INTERPOLATION/models/rife.param" to Triple(CAPABILITY_FRAME_INTERPOLATION, null to BilpPayloadKind.MODEL_ASSET, "param".toByteArray()),
+            "payloads/$CAPABILITY_FRAME_INTERPOLATION/models/rife.weights" to Triple(CAPABILITY_FRAME_INTERPOLATION, null to BilpPayloadKind.MODEL_ASSET, "weights".toByteArray()),
+            "payloads/$CAPABILITY_FRAME_QCOM/qcom.dex" to Triple(CAPABILITY_FRAME_QCOM, null to BilpPayloadKind.DEX, mediaDex),
+            "payloads/$CAPABILITY_FRAME_QCOM/arm64-v8a/$QCOM_SO_NAME" to Triple(CAPABILITY_FRAME_QCOM, "arm64-v8a" to BilpPayloadKind.NATIVE_LIB, elf64Qcom),
+            "payloads/$CAPABILITY_FRAME_QCOM/arm64-v8a/$FRAME_WINDOW_SO_NAME" to Triple(CAPABILITY_FRAME_QCOM, "arm64-v8a" to BilpPayloadKind.NATIVE_LIB, elf64Window)
+        )
+        val dualFile = tempFolder.newFile("rife-deferred-tracking.bilp")
+        writeV2Package(
+            target = dualFile,
+            pluginId = OFFICIAL_RIFE_PLUGIN_ID,
+            signer = official.signer,
+            privateKey = official.privateKey,
+            payloadSpecs = dualPayloads
+        )
+        val dualBundle = BilpPackageVerifier.verify(dualFile, HOST_VERSION, registry)
+        val qcomNativeEntries = dualBundle.payloadIndex
+            ?.entriesFor(CAPABILITY_FRAME_QCOM, "arm64-v8a")
+            ?.filter { it.kind == BilpPayloadKind.NATIVE_LIB }
+            .orEmpty()
+        assertEquals(2, qcomNativeEntries.size)
+
+        SharedNativeLibraryStore.resetForTest()
+        MediaPluginUiStatus.resetLocalFrameProbeCacheForTest()
+        try {
+            val cacheRoot = File(tempFolder.root, "deferred_qcom_cache")
+            val provider = BilpRifePluginProvider(
+                bundle = dualBundle,
+                packageFile = dualFile,
+                pluginCacheRoot = cacheRoot,
+                enforcePosixPermissions = false
+            )
+            val probeStore = SharedNativeLibraryStore(File(tempFolder.root, "conflict_probe"))
+
+            // 1. Failing prepareQcom (missing FrameQcomPluginFactory in synthetic DEX) records FAILED,
+            // never locks RESTART_REQUIRED, and never prematurely marks native libs loaded.
+            assertNull(provider.prepareQcom("arm64-v8a"))
+            assertEquals(FrameRifeProviderState.FAILED, provider.qcomStatus())
+            assertTrue(
+                "Expected sanitized qcom_prepare error, got ${provider.lastQcomError()}",
+                provider.lastQcomError()?.startsWith("qcom_prepare:") == true
+            )
+            assertNull(probeStore.checkProcessConflict("arm64-v8a", FRAME_WINDOW_SO_NAME, otherSha))
+            assertNull(probeStore.checkProcessConflict("arm64-v8a", QCOM_SO_NAME, otherSha))
+
+            // 2. TrackingPluginFrameQcomFactory marks each .so ONLY after its actual native path succeeds.
+            var qcomAvailableResult = false
+            var probeAction: () -> Long = { (0x5143L shl 32) or 3L }
+            val fakeDelegate = object : PluginFrameQcomFactory {
+                override fun probeSurfaceExtent(surface: Any): IntArray? = null
+                override fun probeGpuCapabilities(): Long = probeAction()
+                override fun isQcomAvailable(): Boolean = qcomAvailableResult
+                override fun openQcomWindow(
+                    width: Int,
+                    height: Int,
+                    asyncReadback: Boolean,
+                    useAhb: Boolean
+                ): PluginFrameWindowBackend = throw UnsupportedOperationException("unused")
+            }
+
+            val trackingCls = BilpRifePluginProvider::class.java.declaredClasses
+                .first { it.simpleName == "TrackingPluginFrameQcomFactory" }
+            val trackingCtor = trackingCls.getDeclaredConstructor(
+                BilpRifePluginProvider::class.java,
+                PluginFrameQcomFactory::class.java,
+                String::class.java,
+                List::class.java
+            ).apply { isAccessible = true }
+            val tracking = trackingCtor.newInstance(
+                provider,
+                fakeDelegate,
+                "arm64-v8a",
+                qcomNativeEntries
+            ) as PluginFrameQcomFactory
+
+            val cachedField = BilpRifePluginProvider::class.java.getDeclaredField("cachedQcomFactory")
+                .apply { isAccessible = true }
+            val stateField = BilpRifePluginProvider::class.java.getDeclaredField("currentQcomState")
+                .apply { isAccessible = true }
+            cachedField.set(provider, tracking)
+            stateField.set(provider, FrameRifeProviderState.READY)
+
+            // Before any call on tracking: neither .so is marked loaded.
+            assertNull(probeStore.checkProcessConflict("arm64-v8a", FRAME_WINDOW_SO_NAME, otherSha))
+            assertNull(probeStore.checkProcessConflict("arm64-v8a", QCOM_SO_NAME, otherSha))
+
+            // probeGpuCapabilities() succeeds -> marks ONLY libbil_frame_window.so, NOT libmeguviz_qcom_motion.so.
+            assertEquals((0x5143L shl 32) or 3L, tracking.probeGpuCapabilities())
+            assertNotNull(
+                "libbil_frame_window.so must be marked loaded after probeGpuCapabilities succeeds",
+                probeStore.checkProcessConflict("arm64-v8a", FRAME_WINDOW_SO_NAME, otherSha)
+            )
+            assertNull(
+                "libmeguviz_qcom_motion.so must remain unmarked until QCOM motion native loads",
+                probeStore.checkProcessConflict("arm64-v8a", QCOM_SO_NAME, otherSha)
+            )
+
+            // isQcomAvailable() == false -> still must not mark libmeguviz_qcom_motion.so.
+            assertFalse(tracking.isQcomAvailable())
+            assertNull(probeStore.checkProcessConflict("arm64-v8a", QCOM_SO_NAME, otherSha))
+
+            // isQcomAvailable() == true -> now marks libmeguviz_qcom_motion.so.
+            qcomAvailableResult = true
+            assertTrue(tracking.isQcomAvailable())
+            assertNotNull(
+                "libmeguviz_qcom_motion.so must be marked loaded once isQcomAvailable returns true",
+                probeStore.checkProcessConflict("arm64-v8a", QCOM_SO_NAME, otherSha)
+            )
+
+            // Non-LinkageError failure records error but does NOT lock qcomRestartLocked or null out factory.
+            probeAction = { throw IllegalStateException("transient_vk_error") }
+            assertThrows(IllegalStateException::class.java) { tracking.probeGpuCapabilities() }
+            assertEquals("qcom_gpu_probe:IllegalStateException", provider.lastQcomError())
+            assertEquals(FrameRifeProviderState.READY, provider.qcomStatus())
+            assertNotNull(provider.qcomFactoryOrNull())
+
+            // Wrapped LinkageError permanently locks qcomRestartLocked and hides qcomFactoryOrNull().
+            probeAction = { throw RuntimeException("jni_wrap", UnsatisfiedLinkError("already opened by ClassLoader")) }
+            assertThrows(RuntimeException::class.java) { tracking.probeGpuCapabilities() }
+            assertEquals(FrameRifeProviderState.RESTART_REQUIRED, provider.qcomStatus())
+            assertEquals("qcom_gpu_probe:UnsatisfiedLinkError", provider.lastQcomError())
+            assertNull("Restart-locked provider must stop vending cachedQcomFactory", provider.qcomFactoryOrNull())
+        } finally {
+            SharedNativeLibraryStore.resetForTest()
+            MediaPluginUiStatus.resetLocalFrameProbeCacheForTest()
+        }
     }
 
     @Test

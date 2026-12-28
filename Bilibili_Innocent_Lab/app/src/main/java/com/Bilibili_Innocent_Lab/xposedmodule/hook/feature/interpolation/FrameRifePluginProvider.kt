@@ -3,6 +3,7 @@
 
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation
 
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPayloadEntry
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPayloadKind
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.VerifiedBilpBundle
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.LazyPayloadMaterializer
@@ -11,15 +12,19 @@ import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.MaterializeStatus
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginApiBridgeClassLoader
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginClassLoaderFactory
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.SharedNativeLibraryStore
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.MediaPluginUiStatus
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginTrustOrigin
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ModuleNativeLoader
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.StartupTrace
 import com.bilab.plugin.api.spi.PluginFrameQcomFactory
 import com.bilab.plugin.api.spi.PluginFrameRifeFactory
+import com.bilab.plugin.api.spi.PluginFrameWindowBackend
 import java.io.File
 import java.nio.ByteBuffer
+import java.util.Locale
 import java.util.concurrent.CopyOnWriteArraySet
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 internal const val OFFICIAL_RIFE_PLUGIN_ID = "com.bilab.plugin.frame.rife"
@@ -265,6 +270,9 @@ internal interface FrameRifePluginProvider {
     val materializeCount: Int
     val qcomMaterializeCount: Int get() = 0
     val isPluginEnabled: Boolean get() = state != FrameRifeProviderState.DISABLED
+    fun qcomStatus(): FrameRifeProviderState =
+        if (qcomFactoryOrNull() != null) FrameRifeProviderState.READY else state
+    fun lastQcomError(): String? = null
     fun prepare(runtimeAbi: String?): FrameRifeProviderState
     fun prepareQcom(runtimeAbi: String?): PluginFrameQcomFactory? = null
     fun qcomFactoryOrNull(): PluginFrameQcomFactory? = null
@@ -301,6 +309,13 @@ internal class BilpRifePluginProvider(
         if (enabled) FrameRifeProviderState.NOT_INSTALLED else FrameRifeProviderState.DISABLED
 
     @Volatile
+    private var currentQcomState: FrameRifeProviderState =
+        if (enabled) FrameRifeProviderState.NOT_INSTALLED else FrameRifeProviderState.DISABLED
+
+    @Volatile
+    private var lastQcomErrorReason: String? = null
+
+    @Volatile
     private var restartLocked = false
 
     @Volatile
@@ -330,7 +345,16 @@ internal class BilpRifePluginProvider(
     override val isPluginEnabled: Boolean
         get() = enabled
 
-    override fun qcomFactoryOrNull(): PluginFrameQcomFactory? = cachedQcomFactory
+    override fun qcomStatus(): FrameRifeProviderState = when {
+        !enabled -> FrameRifeProviderState.DISABLED
+        qcomRestartLocked -> FrameRifeProviderState.RESTART_REQUIRED
+        else -> currentQcomState
+    }
+
+    override fun lastQcomError(): String? = lastQcomErrorReason
+
+    override fun qcomFactoryOrNull(): PluginFrameQcomFactory? =
+        if (!enabled || qcomRestartLocked) null else cachedQcomFactory
 
     override fun rifeFactoryOrNull(): PluginFrameRifeFactory? = cachedRifeFactory
 
@@ -341,16 +365,46 @@ internal class BilpRifePluginProvider(
     override fun prepareQcom(runtimeAbi: String?): PluginFrameQcomFactory? =
         StartupTrace.measure("plugin.prewarm.qcom") { prepareQcomBackend(runtimeAbi) }
 
+    private fun recordQcomFailure(stage: String, err: Throwable) {
+        val linkage = findLinkageErrorInCauseChain(err)
+        if (linkage != null) {
+            qcomRestartLocked = true
+            currentQcomState = FrameRifeProviderState.RESTART_REQUIRED
+            lastQcomErrorReason = "$stage:${linkage.javaClass.simpleName}"
+        } else {
+            lastQcomErrorReason = "$stage:${err.javaClass.simpleName}"
+        }
+    }
+
     private fun prepareQcomBackend(runtimeAbi: String?): PluginFrameQcomFactory? {
-        if (!enabled || qcomRestartLocked) return null
+        if (!enabled) {
+            currentQcomState = FrameRifeProviderState.DISABLED
+            return null
+        }
+        if (qcomRestartLocked) {
+            currentQcomState = FrameRifeProviderState.RESTART_REQUIRED
+            return null
+        }
         cachedQcomFactory?.let { return it }
         synchronized(qcomLock) {
-            if (!enabled || qcomRestartLocked) return null
+            if (!enabled) {
+                currentQcomState = FrameRifeProviderState.DISABLED
+                return null
+            }
+            if (qcomRestartLocked) {
+                currentQcomState = FrameRifeProviderState.RESTART_REQUIRED
+                return null
+            }
             cachedQcomFactory?.let { return it }
 
             val preValidation = FrameQcomAtomicValidator.validateBundle(bundle, runtimeAbi)
-            if (!preValidation.valid) return null
+            if (!preValidation.valid) {
+                currentQcomState = preValidation.state
+                lastQcomErrorReason = "qcom_validate:${preValidation.state.name.lowercase(Locale.ROOT)}"
+                return null
+            }
 
+            currentQcomState = FrameRifeProviderState.PREPARING
             qcomPrepareCounter.incrementAndGet()
             val materialized = materializer.prepareCapability(
                 packageFile = packageFile,
@@ -360,9 +414,16 @@ internal class BilpRifePluginProvider(
                 enforcePosixPermissions = enforcePosixPermissions
             )
             if (materialized.status != MaterializeStatus.READY) {
-                if (materialized.status == MaterializeStatus.RESTART_REQUIRED) {
-                    qcomRestartLocked = true
+                currentQcomState = when (materialized.status) {
+                    MaterializeStatus.ABI_UNSUPPORTED -> FrameRifeProviderState.ABI_UNSUPPORTED
+                    MaterializeStatus.HASH_MISMATCH -> FrameRifeProviderState.HASH_MISMATCH
+                    MaterializeStatus.RESTART_REQUIRED -> {
+                        qcomRestartLocked = true
+                        FrameRifeProviderState.RESTART_REQUIRED
+                    }
+                    else -> FrameRifeProviderState.FAILED
                 }
+                lastQcomErrorReason = "qcom_materialize:${materialized.status.name.lowercase(Locale.ROOT)}"
                 return null
             }
 
@@ -388,22 +449,95 @@ internal class BilpRifePluginProvider(
                 val cls = checkNotNull(KavaMemberLookup.classOrNull(qcomLoader, QCOM_FACTORY_CLASS)) {
                     "Missing $QCOM_FACTORY_CLASS"
                 }
-                val factory = cls.getDeclaredConstructor().newInstance() as? PluginFrameQcomFactory
+                val rawFactory = cls.getDeclaredConstructor().newInstance() as? PluginFrameQcomFactory
                     ?: error("$QCOM_FACTORY_CLASS does not implement PluginFrameQcomFactory")
-                for (lib in nativeEntries) {
-                    materializer.markNativeLoaded(
-                        pluginId = bundle.manifest.id,
-                        capabilityId = CAPABILITY_FRAME_QCOM,
-                        runtimeAbi = runtimeAbi,
-                        soName = lib.path.substringAfterLast('/'),
-                        sha256 = lib.sha256
-                    )
-                }
+                val factory = TrackingPluginFrameQcomFactory(
+                    delegate = rawFactory,
+                    runtimeAbi = runtimeAbi,
+                    nativeEntries = nativeEntries
+                )
                 cachedQcomFactory = factory
+                currentQcomState = FrameRifeProviderState.READY
+                lastQcomErrorReason = null
                 factory
-            } catch (_: Throwable) {
+            } catch (err: Throwable) {
+                recordQcomFailure("qcom_prepare", err)
+                if (!qcomRestartLocked) {
+                    currentQcomState = FrameRifeProviderState.FAILED
+                }
                 null
             }
+        }
+    }
+
+    /**
+     * 按 `.so` 精确分账延迟登记原生加载状态，避免工厂实例化阶段提前污染进程级 native 登记表。
+     */
+    private inner class TrackingPluginFrameQcomFactory(
+        private val delegate: PluginFrameQcomFactory,
+        private val runtimeAbi: String?,
+        private val nativeEntries: List<BilpPayloadEntry>
+    ) : PluginFrameQcomFactory {
+        private val windowLibMarked = AtomicBoolean(false)
+        private val qcomLibMarked = AtomicBoolean(false)
+
+        private fun markSoLoadedOnce(soName: String, marked: AtomicBoolean) {
+            if (!marked.compareAndSet(false, true)) return
+            val lib = nativeEntries.firstOrNull { it.path.substringAfterLast('/') == soName }
+            if (lib != null) {
+                materializer.markNativeLoaded(
+                    pluginId = bundle.manifest.id,
+                    capabilityId = CAPABILITY_FRAME_QCOM,
+                    runtimeAbi = runtimeAbi,
+                    soName = soName,
+                    sha256 = lib.sha256
+                )
+            }
+            MediaPluginUiStatus.noteLocalNativeLoaded(bundle.packageSha256)
+        }
+
+        override fun probeSurfaceExtent(surface: Any): IntArray? = try {
+            delegate.probeSurfaceExtent(surface)?.also {
+                markSoLoadedOnce(FRAME_WINDOW_SO_NAME, windowLibMarked)
+            }
+        } catch (err: Throwable) {
+            recordQcomFailure("qcom_extent", err)
+            throw err
+        }
+
+        override fun probeGpuCapabilities(): Long = try {
+            delegate.probeGpuCapabilities().also {
+                // probeGpuCapabilities 正常返回（含 0L/1L）即表明 libbil_frame_window.so 已绑定至当前 ClassLoader。
+                markSoLoadedOnce(FRAME_WINDOW_SO_NAME, windowLibMarked)
+            }
+        } catch (err: Throwable) {
+            recordQcomFailure("qcom_gpu_probe", err)
+            throw err
+        }
+
+        override fun isQcomAvailable(): Boolean = try {
+            delegate.isQcomAvailable().also { available ->
+                if (available) {
+                    markSoLoadedOnce(QCOM_SO_NAME, qcomLibMarked)
+                }
+            }
+        } catch (err: Throwable) {
+            recordQcomFailure("qcom_available", err)
+            throw err
+        }
+
+        override fun openQcomWindow(
+            width: Int,
+            height: Int,
+            asyncReadback: Boolean,
+            useAhb: Boolean
+        ): PluginFrameWindowBackend = try {
+            delegate.openQcomWindow(width, height, asyncReadback, useAhb).also {
+                markSoLoadedOnce(QCOM_SO_NAME, qcomLibMarked)
+            }
+        } catch (err: Throwable) {
+            recordQcomFailure("qcom_open_window", err)
+            throw err
         }
     }
 
@@ -526,6 +660,9 @@ internal class BilpRifePluginProvider(
                         sha256 = lib.sha256
                     )
                 }
+                if (nativeEntries.isNotEmpty()) {
+                    MediaPluginUiStatus.noteLocalNativeLoaded(bundle.packageSha256)
+                }
                 if (paramFile != null && weightsFile != null) {
                     cachedRifeModelFiles = paramFile to weightsFile
                 }
@@ -550,6 +687,20 @@ internal class BilpRifePluginProvider(
     companion object {
         internal const val QCOM_FACTORY_CLASS = "com.bilab.plugin.frame.rife.FrameQcomPluginFactory"
         internal const val RIFE_FACTORY_CLASS = "com.bilab.plugin.frame.rife.FrameRifePluginFactory"
+        private const val MAX_CAUSE_CHAIN_DEPTH = 8
+
+        internal fun findLinkageErrorInCauseChain(error: Throwable): LinkageError? {
+            var current: Throwable? = error
+            var depth = 0
+            while (current != null && depth < MAX_CAUSE_CHAIN_DEPTH) {
+                if (current is LinkageError) return current
+                val next = current.cause
+                if (next === current) break
+                current = next
+                depth++
+            }
+            return null
+        }
     }
 }
 
@@ -569,7 +720,8 @@ internal object FrameInterpolationProviderBridge {
 
     fun install(provider: FrameRifePluginProvider?) {
         this.provider = provider
-        for (listener in listeners) {
+        val snapshot = listeners.toList()
+        for (listener in snapshot) {
             runCatching { listener(provider) }
         }
     }
@@ -579,7 +731,8 @@ internal object FrameInterpolationProviderBridge {
     fun markBootstrapSettled() {
         bootstrapSettled = true
         val active = provider
-        for (listener in listeners) {
+        val snapshot = listeners.toList()
+        for (listener in snapshot) {
             runCatching { listener(active) }
         }
     }

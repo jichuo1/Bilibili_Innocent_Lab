@@ -21,6 +21,7 @@ import androidx.core.content.edit
 import androidx.core.view.setPadding
 import com.Bilibili_Innocent_Lab.xposedmodule.R
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameGpuCapabilities
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameGpuProbeResult
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameInterpolationMode
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameRateTarget
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualHdrScope
@@ -34,6 +35,8 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerQualityConfig
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerCodecPreference
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerDecodeMode
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.PlayerSpeedConfig
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.MediaPluginStatusSnapshot
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.MediaPluginUiState
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.prefs
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.widget.MaxHeightScrollView
 import io.github.jichuo1.meguviz.android.extensions.textColor
@@ -170,7 +173,11 @@ internal fun MainActivity.showPlayerQualityDialog(anchor: View? = null) {
 private data class PlayerChoiceOption(
     val value: String,
     val title: String,
-    val subtitle: String = ""
+    val subtitle: String = "",
+    val enabled: Boolean = true,
+    val stateDescription: String? = null,
+    val clickActionLabel: String? = null,
+    val onDisabledClick: (() -> Unit)? = null
 )
 
 private fun MainActivity.showPlayerChoiceDialog(
@@ -206,10 +213,31 @@ private fun MainActivity.showPlayerChoiceDialogWithSubtitles(
     val hasSubtitles = options.any { it.subtitle.isNotEmpty() }
     val rows = NativeLinearLayout(this).apply { orientation = NativeLinearLayout.VERTICAL }
     options.forEachIndexed { index, option ->
+        val rowOnClick: (() -> Unit)? = when {
+            option.enabled -> {
+                {
+                    if (onSelected(option.value)) dismissWithAnimation(dialog, container) {}
+                }
+            }
+            option.onDisabledClick != null -> {
+                val disabledAction = option.onDisabledClick
+                {
+                    // 软置灰仅在当前弹窗收起后跳转引导，严禁叠窗或改写已存偏好。
+                    dismissWithAnimation(dialog, container) { disabledAction() }
+                }
+            }
+            else -> null
+        }
         rows.addView(
-            createGitHubMenuRow(option.title, option.subtitle, option.value == current) {
-                if (onSelected(option.value)) dismissWithAnimation(dialog, container) {}
-            },
+            createGitHubMenuRow(
+                title = option.title,
+                subtitle = option.subtitle,
+                highlight = option.value == current,
+                enabled = option.enabled,
+                stateDescription = option.stateDescription,
+                clickActionLabel = option.clickActionLabel,
+                onClick = rowOnClick
+            ),
             NativeLinearLayout.LayoutParams(-1, -2).apply {
                 if (index > 0) topMargin = ((if (hasSubtitles) 6 else 4) * density).toInt()
             }
@@ -297,7 +325,9 @@ private fun MainActivity.showPlayerStringChoiceDialog(
     anchor: View?,
     onSaved: (String) -> Unit
 ) {
-    val allowedValues = options.mapTo(HashSet(options.size)) { it.value }
+    val allowedValues = options.asSequence()
+        .filter { it.enabled }
+        .mapTo(HashSet(options.size)) { it.value }
     showPlayerChoiceDialogWithSubtitles(
         title = title,
         current = currentWireValue,
@@ -346,15 +376,69 @@ internal fun MainActivity.showSuperResolutionQualityDialog(
 internal fun MainActivity.showSuperResolutionModeDialog(
     current: VisualSrMode,
     anchor: View?,
+    pluginSnapshot: MediaPluginStatusSnapshot? = null,
+    onRequestPluginManager: (() -> Unit)? = null,
     onSaved: (VisualSrMode) -> Unit
 ) {
+    val autoGateSnapshot = pluginSnapshot?.takeIf { !it.isTransientError && !it.allowsFeatureSelection }
     val options = VisualSrMode.entries.map { mode ->
         when (mode) {
-            VisualSrMode.AUTO -> PlayerChoiceOption(
-                value = mode.wireValue,
-                title = getString(R.string.player_super_resolution_mode_auto_option),
-                subtitle = getString(R.string.player_super_resolution_mode_auto_tip)
-            )
+            VisualSrMode.AUTO -> if (autoGateSnapshot == null) {
+                PlayerChoiceOption(
+                    value = mode.wireValue,
+                    title = getString(R.string.player_super_resolution_mode_auto_option),
+                    subtitle = getString(R.string.player_super_resolution_mode_auto_tip)
+                )
+            } else {
+                val versionSuffix = autoGateSnapshot.versionName
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { " ($it)" }
+                    .orEmpty()
+                val (subtitle, stateDesc, canGuide) = when (autoGateSnapshot.state) {
+                    MediaPluginUiState.NOT_INSTALLED -> Triple(
+                        getString(R.string.player_super_resolution_mode_auto_plugin_missing),
+                        getString(R.string.player_choice_state_plugin_required),
+                        true
+                    )
+                    MediaPluginUiState.DISABLED -> Triple(
+                        getString(R.string.player_super_resolution_mode_auto_plugin_disabled, versionSuffix),
+                        getString(R.string.player_choice_state_plugin_disabled),
+                        true
+                    )
+                    MediaPluginUiState.QUARANTINED -> Triple(
+                        getString(
+                            R.string.player_super_resolution_mode_auto_plugin_quarantined,
+                            autoGateSnapshot.quarantineReason?.name ?: "UNKNOWN"
+                        ),
+                        getString(R.string.player_choice_state_plugin_required),
+                        true
+                    )
+                    MediaPluginUiState.ABI_UNSUPPORTED -> Triple(
+                        getString(
+                            R.string.player_super_resolution_mode_auto_plugin_abi_unsupported,
+                            autoGateSnapshot.runtimeAbi ?: "unknown"
+                        ),
+                        getString(R.string.player_choice_state_plugin_abi_unsupported),
+                        false
+                    )
+                    MediaPluginUiState.READY,
+                    MediaPluginUiState.INSTALLED_RESTART_REQUIRED -> Triple(
+                        getString(R.string.player_super_resolution_mode_auto_tip),
+                        null,
+                        false
+                    )
+                }
+                val guideAction = if (canGuide) onRequestPluginManager else null
+                PlayerChoiceOption(
+                    value = mode.wireValue,
+                    title = getString(R.string.player_super_resolution_mode_auto_option),
+                    subtitle = subtitle,
+                    enabled = false,
+                    stateDescription = stateDesc,
+                    clickActionLabel = if (guideAction != null) stateDesc else null,
+                    onDisabledClick = guideAction
+                )
+            }
             VisualSrMode.ANIME -> PlayerChoiceOption(
                 value = mode.wireValue,
                 title = getString(R.string.player_super_resolution_mode_anime),
@@ -522,14 +606,17 @@ private fun MainActivity.frameInterpolationAllFeatures(capabilities: FrameGpuCap
     if (capabilities.rifeVulkanSupported) add(frameInterpolationRifeFeatures(capabilities))
 }.joinToString(" · ").ifEmpty { getString(R.string.player_frame_gpu_arch_unavailable) }
 
-/** 根据检测到的硬件与 GPU 架构能力展示可用的插帧方式，并在仅支持 RIFE 且缺模型时引导下载。 */
+/** 根据检测到的硬件与 GPU 架构能力展示可用的插帧方式；插件未就绪时软/硬置灰 RIFE 并保留 QCOM，无候选时按失败原因分级提示。 */
 internal fun MainActivity.showFrameInterpolationModeDialog(
     currentMode: String,
-    capabilities: FrameGpuCapabilities,
+    capabilities: FrameGpuCapabilities?,
     modelReady: Boolean,
     anchor: View?,
     onSaved: (String) -> Unit,
-    onRequestDownloadModel: () -> Unit
+    onRequestDownloadModel: () -> Unit,
+    probeResult: FrameGpuProbeResult? = null,
+    pluginSnapshot: MediaPluginStatusSnapshot? = null,
+    onRetryProbe: (() -> Unit)? = null
 ) {
     val density = resources.displayMetrics.density
     val dialog = Dialog(this).also { installDialogElasticInteraction(it) }
@@ -542,16 +629,22 @@ internal fun MainActivity.showFrameInterpolationModeDialog(
         setLineSpacing(4 * density, 1f)
     }, NativeLinearLayout.LayoutParams(-1, -2).apply { bottomMargin = (8 * density).toInt() })
 
-    val archLabel = frameInterpolationArchitectureLabel(capabilities)
-    val featureLabel = frameInterpolationAllFeatures(capabilities)
-    container.addView(NativeTextView(this).apply {
-        text = getString(R.string.player_frame_mode_panel_hint, archLabel, featureLabel)
-        textColor = getColor(R.color.colorTextGray)
-        textSize = 12f
-        setLineSpacing(4 * density, 1f)
-    }, NativeLinearLayout.LayoutParams(-1, -2).apply { bottomMargin = (12 * density).toInt() })
+    if (capabilities != null) {
+        val archLabel = frameInterpolationArchitectureLabel(capabilities)
+        val featureLabel = frameInterpolationAllFeatures(capabilities)
+        container.addView(NativeTextView(this).apply {
+            text = getString(R.string.player_frame_mode_panel_hint, archLabel, featureLabel)
+            textColor = getColor(R.color.colorTextGray)
+            textSize = 12f
+            setLineSpacing(4 * density, 1f)
+        }, NativeLinearLayout.LayoutParams(-1, -2).apply { bottomMargin = (12 * density).toInt() })
+    }
 
-    val candidates = FrameInterpolationMode.supportedCandidates(capabilities)
+    val candidates = if (capabilities != null) {
+        FrameInterpolationMode.supportedCandidates(capabilities)
+    } else {
+        emptyList()
+    }
     val effectiveSelected = FrameInterpolationMode.resolveCandidate(currentMode, candidates)
     val rows = NativeLinearLayout(this).apply { orientation = NativeLinearLayout.VERTICAL }
 
@@ -569,49 +662,184 @@ internal fun MainActivity.showFrameInterpolationModeDialog(
         return true
     }
 
+    val pluginGateSnapshot = pluginSnapshot?.takeIf { !it.isTransientError && !it.allowsFeatureSelection }
+    val rifePluginNotReady = when {
+        pluginSnapshot == null -> !modelReady
+        pluginSnapshot.isTransientError -> false
+        else -> !pluginSnapshot.allowsFeatureSelection
+    }
+    val rifeAbiUnsupported = pluginGateSnapshot?.state == MediaPluginUiState.ABI_UNSUPPORTED
+    val rifeCanGuidePlugin = rifePluginNotReady && !rifeAbiUnsupported
+
     if (candidates.isEmpty()) {
+        val (message, showRetry, showPluginAction) = when {
+            pluginGateSnapshot != null -> {
+                val versionSuffix = pluginGateSnapshot.versionName
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { " ($it)" }
+                    .orEmpty()
+                when (pluginGateSnapshot.state) {
+                    MediaPluginUiState.ABI_UNSUPPORTED -> Triple(
+                        getString(
+                            R.string.player_frame_plugin_abi_unsupported,
+                            pluginGateSnapshot.runtimeAbi ?: "unknown"
+                        ),
+                        false,
+                        false
+                    )
+                    MediaPluginUiState.DISABLED -> Triple(
+                        getString(R.string.player_frame_plugin_disabled, versionSuffix),
+                        false,
+                        true
+                    )
+                    MediaPluginUiState.QUARANTINED -> Triple(
+                        getString(
+                            R.string.player_frame_plugin_quarantined,
+                            pluginGateSnapshot.quarantineReason?.name ?: "UNKNOWN"
+                        ),
+                        false,
+                        true
+                    )
+                    MediaPluginUiState.NOT_INSTALLED,
+                    MediaPluginUiState.READY,
+                    MediaPluginUiState.INSTALLED_RESTART_REQUIRED -> Triple(
+                        getString(R.string.player_frame_mode_plugin_required_summary),
+                        false,
+                        true
+                    )
+                }
+            }
+            probeResult is FrameGpuProbeResult.RestartRequired -> Triple(
+                getString(R.string.player_frame_mode_restart_module_dialog),
+                false,
+                false
+            )
+            probeResult is FrameGpuProbeResult.TransientFailure -> Triple(
+                getString(
+                    R.string.player_frame_mode_probe_failed_dialog,
+                    probeResult.reason.ifBlank { "unknown" }
+                ),
+                onRetryProbe != null,
+                false
+            )
+            pluginSnapshot?.isTransientError == true -> Triple(
+                getString(
+                    R.string.player_frame_mode_probe_failed_dialog,
+                    pluginSnapshot.inspectError.orEmpty().ifBlank { "inspect_error" }
+                ),
+                onRetryProbe != null,
+                false
+            )
+            probeResult is FrameGpuProbeResult.PluginUnavailable -> Triple(
+                getString(R.string.player_frame_mode_plugin_required_summary),
+                false,
+                true
+            )
+            else -> Triple(
+                getString(R.string.player_frame_mode_unavailable_dialog),
+                onRetryProbe != null,
+                false
+            )
+        }
         rows.addView(NativeTextView(this).apply {
-            text = getString(R.string.player_frame_mode_unavailable_dialog)
+            text = message
             textColor = getColor(R.color.colorTextGray)
             textSize = 13f
             setLineSpacing(4 * density, 1f)
         }, NativeLinearLayout.LayoutParams(-1, -2))
-    } else {
-        candidates.forEachIndexed { index, mode ->
-            val title = when (mode) {
-                FrameInterpolationMode.QCOM -> getString(R.string.player_frame_mode_qcom_title)
-                FrameInterpolationMode.RIFE -> getString(R.string.player_frame_mode_rife_title)
-            }
-            val subtitle = when (mode) {
-                FrameInterpolationMode.QCOM -> getString(
-                    R.string.player_frame_mode_qcom_subtitle,
-                    frameInterpolationQcomFeatures(capabilities)
-                )
-                FrameInterpolationMode.RIFE -> getString(
-                    if (modelReady) R.string.player_frame_mode_rife_subtitle_ready
-                    else R.string.player_frame_mode_rife_subtitle_missing,
-                    frameInterpolationRifeFeatures(capabilities)
-                )
-            }
+        if (showRetry && onRetryProbe != null) {
             rows.addView(
-                createGitHubMenuRow(title, subtitle, mode == effectiveSelected) {
-                    if (persistMode(mode)) dismissWithAnimation(dialog, container) {}
+                createGitHubMenuRow(
+                    title = getString(R.string.player_frame_mode_probe_retry),
+                    subtitle = "",
+                    highlight = false
+                ) {
+                    dismissWithAnimation(dialog, container) { onRetryProbe() }
                 },
-                NativeLinearLayout.LayoutParams(-1, -2).apply {
-                    if (index > 0) topMargin = (6 * density).toInt()
-                }
+                NativeLinearLayout.LayoutParams(-1, -2).apply { topMargin = (10 * density).toInt() }
             )
         }
-        if (!modelReady && FrameInterpolationMode.RIFE in candidates) {
+        if (showPluginAction) {
             rows.addView(
                 createGitHubMenuRow(
                     title = getString(R.string.player_frame_mode_download_model_action),
                     subtitle = getString(R.string.player_frame_mode_download_model_tip),
                     highlight = false
                 ) {
-                    if (persistMode(FrameInterpolationMode.RIFE)) {
-                        dismissWithAnimation(dialog, container) { onRequestDownloadModel() }
+                    dismissWithAnimation(dialog, container) { onRequestDownloadModel() }
+                },
+                NativeLinearLayout.LayoutParams(-1, -2).apply { topMargin = (10 * density).toInt() }
+            )
+        }
+    } else if (capabilities != null) {
+        candidates.forEachIndexed { index, mode ->
+            val marginParams = NativeLinearLayout.LayoutParams(-1, -2).apply {
+                if (index > 0) topMargin = (6 * density).toInt()
+            }
+            val row = when (mode) {
+                FrameInterpolationMode.QCOM -> createGitHubMenuRow(
+                    title = getString(R.string.player_frame_mode_qcom_title),
+                    subtitle = getString(
+                        R.string.player_frame_mode_qcom_subtitle,
+                        frameInterpolationQcomFeatures(capabilities)
+                    ),
+                    highlight = mode == effectiveSelected
+                ) {
+                    if (persistMode(mode)) dismissWithAnimation(dialog, container) {}
+                }
+                FrameInterpolationMode.RIFE -> {
+                    val rifeFeatures = frameInterpolationRifeFeatures(capabilities)
+                    when {
+                        !rifePluginNotReady -> createGitHubMenuRow(
+                            title = getString(R.string.player_frame_mode_rife_title),
+                            subtitle = getString(R.string.player_frame_mode_rife_subtitle_ready, rifeFeatures),
+                            highlight = mode == effectiveSelected
+                        ) {
+                            if (persistMode(mode)) dismissWithAnimation(dialog, container) {}
+                        }
+                        rifeAbiUnsupported -> createGitHubMenuRow(
+                            title = getString(R.string.player_frame_mode_rife_title),
+                            subtitle = getString(R.string.player_frame_mode_rife_subtitle_missing, rifeFeatures),
+                            highlight = mode == effectiveSelected,
+                            enabled = false,
+                            stateDescription = getString(R.string.player_choice_state_plugin_abi_unsupported),
+                            clickActionLabel = null,
+                            onClick = null
+                        )
+                        else -> {
+                            val stateDesc = when (pluginGateSnapshot?.state) {
+                                MediaPluginUiState.DISABLED -> getString(R.string.player_choice_state_plugin_disabled)
+                                else -> getString(R.string.player_choice_state_plugin_required)
+                            }
+                            createGitHubMenuRow(
+                                title = getString(R.string.player_frame_mode_rife_title),
+                                subtitle = getString(
+                                    R.string.player_frame_mode_rife_subtitle_tap_install,
+                                    rifeFeatures
+                                ),
+                                highlight = mode == effectiveSelected,
+                                enabled = false,
+                                stateDescription = stateDesc,
+                                clickActionLabel = stateDesc,
+                                onClick = {
+                                    // 软置灰先收起弹窗再跳转插件管理，不改写已存插帧方式偏好。
+                                    dismissWithAnimation(dialog, container) { onRequestDownloadModel() }
+                                }
+                            )
+                        }
                     }
+                }
+            }
+            rows.addView(row, marginParams)
+        }
+        if (rifeCanGuidePlugin && FrameInterpolationMode.RIFE in candidates) {
+            rows.addView(
+                createGitHubMenuRow(
+                    title = getString(R.string.player_frame_mode_download_model_action),
+                    subtitle = getString(R.string.player_frame_mode_download_model_tip),
+                    highlight = false
+                ) {
+                    dismissWithAnimation(dialog, container) { onRequestDownloadModel() }
                 },
                 NativeLinearLayout.LayoutParams(-1, -2).apply { topMargin = (8 * density).toInt() }
             )

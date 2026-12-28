@@ -10,8 +10,10 @@ import android.view.View
 import android.widget.FrameLayout
 import android.widget.LinearLayout as NativeLinearLayout
 import android.widget.TextView as NativeTextView
+import androidx.core.view.ViewCompat
 import com.Bilibili_Innocent_Lab.xposedmodule.R
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FeaturePreferences
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.MediaPluginStatusSnapshot
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.ModuleUiSettings
 import com.Bilibili_Innocent_Lab.xposedmodule.settings.prefs
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.meguviz.LinearSettingsScope
@@ -83,7 +85,12 @@ private fun MainActivity.showAudioRescueDialog(anchor: View, onSaved: () -> Unit
         updatePadding(horizontal = dp(12), vertical = dp(14))
     }
     body.addView(createModalTip(getString(R.string.player_audio_scope)))
-    addAudioAssetControls(body, dialog, container)
+    var latestPluginSnapshot: MediaPluginStatusSnapshot? = null
+    var updateNeuralSwitches: (() -> Unit)? = null
+    addAudioAssetControls(body, dialog, container) { pluginSnapshot ->
+        latestPluginSnapshot = pluginSnapshot
+        updateNeuralSwitches?.invoke()
+    }
     // Engine standard controls: MaterialSwitch for each option, the sliding selection for the channel mode,
     // the shared tip line and action buttons. No raw CheckBox / RadioButton / text-as-button rows.
     fun option(key: String, title: Int, tip: Int, top: Int): MaterialSwitch {
@@ -110,6 +117,29 @@ private fun MainActivity.showAudioRescueDialog(anchor: View, onSaved: () -> Unit
     body.addView(createModalTip(getString(R.string.player_audio_channels_tip)), gap(6))
     val noise = option(audioKeys[2], R.string.player_audio_noise_reduction, R.string.player_audio_noise_tip, 14)
     val voice = option(audioKeys[3], R.string.player_audio_voice_focus, R.string.player_audio_voice_tip, 14)
+    fun applyNeuralSwitchState(control: MaterialSwitch) {
+        val currentSnapshot = latestPluginSnapshot
+        if (currentSnapshot == null || currentSnapshot.isTransientError) {
+            control.isEnabled = true
+            control.alpha = 1f
+            ViewCompat.setStateDescription(control, null)
+            return
+        }
+        val allows = currentSnapshot.allowsFeatureSelection
+        control.isEnabled = allows || control.isChecked
+        control.alpha = if (control.isEnabled) 1f else 0.45f
+        ViewCompat.setStateDescription(
+            control,
+            if (allows) null else getString(R.string.player_audio_rescue_plugin_switch_disabled_state)
+        )
+    }
+    updateNeuralSwitches = {
+        applyNeuralSwitchState(noise)
+        applyNeuralSwitchState(voice)
+    }
+    noise.setOnCheckedChangeListener { _, _ -> applyNeuralSwitchState(noise) }
+    voice.setOnCheckedChangeListener { _, _ -> applyNeuralSwitchState(voice) }
+    updateNeuralSwitches?.invoke()
     body.addView(createModalTip(getString(R.string.player_audio_optional_tip)), gap(14))
     container.addView(MaxHeightScrollView(this, modalScrollMaxHeight(520, 0.6f)).apply {
         addView(body, FrameLayout.LayoutParams(-1, -2))

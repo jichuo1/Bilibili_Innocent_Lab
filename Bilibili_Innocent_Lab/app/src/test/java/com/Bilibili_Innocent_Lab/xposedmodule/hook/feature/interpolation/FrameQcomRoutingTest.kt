@@ -9,8 +9,11 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualHdrScope
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualHdrStrength
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrConfig
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualStreamEligibility
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.MediaPluginUiStatus
+import com.bilab.plugin.api.spi.PluginFrameQcomFactory
 import com.bilab.plugin.api.spi.PluginFrameReceipt
 import com.bilab.plugin.api.spi.PluginFrameWindowBackend
+import java.lang.reflect.InvocationTargetException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -352,6 +355,250 @@ class FrameQcomRoutingTest {
             } finally {
                 FrameInterpolationProviderBridge.reset()
             }
+        }
+    }
+
+    @Test
+    fun verifyDetailedGpuCapabilityProbeRetryCachingAndUnverifiedReprobeBounds() {
+        fun fakeFactory(
+            probeRaw: () -> Long,
+            qcomAvailable: () -> Boolean = { true }
+        ): PluginFrameQcomFactory = object : PluginFrameQcomFactory {
+            override fun probeSurfaceExtent(surface: Any): IntArray? = null
+            override fun probeGpuCapabilities(): Long = probeRaw()
+            override fun isQcomAvailable(): Boolean = qcomAvailable()
+            override fun openQcomWindow(
+                width: Int,
+                height: Int,
+                asyncReadback: Boolean,
+                useAhb: Boolean
+            ): PluginFrameWindowBackend = FakeWindowBackend()
+        }
+
+        fun fakeProvider(
+            factory: PluginFrameQcomFactory?,
+            qcomState: () -> FrameRifeProviderState = {
+                if (factory != null) FrameRifeProviderState.READY else FrameRifeProviderState.FAILED
+            },
+            qcomError: () -> String? = { null }
+        ): FrameRifePluginProvider = object : FrameRifePluginProvider {
+            override val state: FrameRifeProviderState = FrameRifeProviderState.READY
+            override val materializeCount: Int = 0
+            override fun qcomStatus(): FrameRifeProviderState = qcomState()
+            override fun lastQcomError(): String? = qcomError()
+            override fun prepare(runtimeAbi: String?): FrameRifeProviderState = FrameRifeProviderState.READY
+            override fun prepareQcom(runtimeAbi: String?): PluginFrameQcomFactory? = factory
+            override fun qcomFactoryOrNull(): PluginFrameQcomFactory? = factory
+        }
+
+        val adrenoRaw = packRaw(
+            vendorId = 0x5143,
+            subgroupSize = 64,
+            flags = FrameGpuCapabilityProbe.FLAG_VULKAN_AVAILABLE or
+                FrameGpuCapabilityProbe.FLAG_VULKAN_COMPUTE or
+                FrameGpuCapabilityProbe.FLAG_QCOM_BLOCK_MATCH or
+                FrameGpuCapabilityProbe.FLAG_SHADER_FP16
+        )
+        val cpuOnlyRaw = packRaw(
+            vendorId = 0x1AE0,
+            flags = FrameGpuCapabilityProbe.FLAG_VULKAN_AVAILABLE
+        )
+
+        FrameGpuCapabilityProbe.resetCache()
+        FrameInterpolationProviderBridge.reset()
+        try {
+            // 1. Legacy frame_window.cpp bare 1L fails twice then recovers on 3rd attempt with bounded backoff.
+            run {
+                var calls = 0
+                val delays = mutableListOf<Long>()
+                val provider = fakeProvider(fakeFactory(probeRaw = {
+                    calls++
+                    if (calls <= 2) FrameGpuCapabilityProbe.FLAG_VULKAN_AVAILABLE else adrenoRaw
+                }))
+                FrameInterpolationProviderBridge.install(provider)
+                val res = FrameGpuCapabilityProbe.probeDetailed(
+                    provider = provider,
+                    sleepMs = { delays += it },
+                    runtimeAbi = "arm64-v8a"
+                )
+                assertTrue("Expected Ready after transient bare-1L recovery, got $res", res is FrameGpuProbeResult.Ready)
+                assertEquals(3, calls)
+                assertEquals(listOf(30L, 80L), delays)
+                assertEquals(GpuArchitecture.QUALCOMM_ADRENO, (res as FrameGpuProbeResult.Ready).capabilities.architecture)
+                assertTrue(res.capabilities.qcomMotionSupported)
+                assertEquals(res.capabilities, FrameGpuCapabilityProbe.cached(provider))
+
+                // Cached hit must not re-invoke native probe.
+                val cachedRes = FrameGpuCapabilityProbe.probeDetailed(
+                    provider = provider,
+                    sleepMs = { delays += it },
+                    runtimeAbi = "arm64-v8a"
+                )
+                assertEquals(res, cachedRes)
+                assertEquals(3, calls)
+            }
+
+            // 2. Persistent bare 1L / 0L returns TransientFailure and NEVER populates negative cache.
+            FrameGpuCapabilityProbe.resetCache()
+            run {
+                var returnRaw = FrameGpuCapabilityProbe.FLAG_VULKAN_AVAILABLE
+                var calls = 0
+                val delays = mutableListOf<Long>()
+                val provider = fakeProvider(fakeFactory(probeRaw = {
+                    calls++
+                    returnRaw
+                }))
+                FrameInterpolationProviderBridge.install(provider)
+
+                val bareOneRes = FrameGpuCapabilityProbe.probeDetailed(
+                    provider = provider,
+                    sleepMs = { delays += it },
+                    runtimeAbi = "arm64-v8a"
+                )
+                assertEquals(FrameGpuProbeResult.TransientFailure("vulkan_probe_incomplete"), bareOneRes)
+                assertEquals(listOf(30L, 80L), delays)
+                assertNull("Transient bare-1L must never poison cache", FrameGpuCapabilityProbe.cached(provider))
+
+                delays.clear()
+                returnRaw = 0L
+                val zeroRes = FrameGpuCapabilityProbe.probeDetailed(
+                    provider = provider,
+                    sleepMs = { delays += it },
+                    runtimeAbi = "arm64-v8a"
+                )
+                assertEquals(FrameGpuProbeResult.TransientFailure("vulkan_probe_zero"), zeroRes)
+                assertEquals(listOf(30L, 80L), delays)
+                assertNull("Transient 0L must never poison cache", FrameGpuCapabilityProbe.cached(provider))
+
+                // Once ICD recovers, next probe immediately transitions to Ready.
+                delays.clear()
+                returnRaw = adrenoRaw
+                val recovered = FrameGpuCapabilityProbe.probeDetailed(
+                    provider = provider,
+                    sleepMs = { delays += it },
+                    runtimeAbi = "arm64-v8a"
+                )
+                assertTrue(recovered is FrameGpuProbeResult.Ready)
+                assertTrue(delays.isEmpty())
+                assertEquals((recovered as FrameGpuProbeResult.Ready).capabilities, FrameGpuCapabilityProbe.cached(provider))
+            }
+
+            // 3. Verified non-compute / CPU-only device with non-zero vendorId maps to HardwareUnsupported without retry.
+            FrameGpuCapabilityProbe.resetCache()
+            run {
+                val delays = mutableListOf<Long>()
+                val provider = fakeProvider(fakeFactory(probeRaw = { cpuOnlyRaw }))
+                FrameInterpolationProviderBridge.install(provider)
+                val res = FrameGpuCapabilityProbe.probeDetailed(
+                    provider = provider,
+                    sleepMs = { delays += it },
+                    runtimeAbi = "arm64-v8a"
+                )
+                assertTrue(res is FrameGpuProbeResult.HardwareUnsupported)
+                assertTrue("Verified HardwareUnsupported must not trigger transient backoff", delays.isEmpty())
+                assertEquals(
+                    (res as FrameGpuProbeResult.HardwareUnsupported).capabilities,
+                    FrameGpuCapabilityProbe.cached(provider)
+                )
+            }
+
+            // 4. TOCTOU guard: concurrent clearLocalFramePluginBridge mid-probe must not crash locked probe or pollute active cache.
+            FrameGpuCapabilityProbe.resetCache()
+            run {
+                var calls = 0
+                val lockedProvider = fakeProvider(fakeFactory(probeRaw = {
+                    calls++
+                    MediaPluginUiStatus.clearLocalFramePluginBridge(OFFICIAL_RIFE_PLUGIN_ID)
+                    adrenoRaw
+                }))
+                FrameInterpolationProviderBridge.install(lockedProvider)
+                val res = FrameGpuCapabilityProbe.probeDetailed(
+                    provider = lockedProvider,
+                    sleepMs = {},
+                    runtimeAbi = "arm64-v8a"
+                )
+                assertTrue("Locked provider probe must survive concurrent bridge clear, got $res", res is FrameGpuProbeResult.Ready)
+                assertEquals(1, calls)
+                assertNull(FrameInterpolationProviderBridge.activeProvider())
+                assertNull("Cleared bridge must not retain stale provider cache", FrameGpuCapabilityProbe.cached())
+                assertNull(FrameGpuCapabilityProbe.cached(lockedProvider))
+            }
+
+            // 5. LinkageError cause-chain & RESTART_REQUIRED evict stale cache and surface RestartRequired.
+            FrameGpuCapabilityProbe.resetCache()
+            run {
+                val wrapped = RuntimeException(
+                    "outer",
+                    InvocationTargetException(UnsatisfiedLinkError("dlopen conflict"))
+                )
+                assertTrue(BilpRifePluginProvider.findLinkageErrorInCauseChain(wrapped) is UnsatisfiedLinkError)
+
+                // Self-cycle and >8 depth cause chains must terminate cleanly without hanging.
+                val selfCycle = object : RuntimeException("cycle") {
+                    override val cause: Throwable get() = this
+                }
+                assertNull(BilpRifePluginProvider.findLinkageErrorInCauseChain(selfCycle))
+                var deep: Throwable = UnsatisfiedLinkError("too-deep")
+                repeat(10) { deep = RuntimeException("layer-$it", deep) }
+                assertNull(BilpRifePluginProvider.findLinkageErrorInCauseChain(deep))
+
+                var state = FrameRifeProviderState.READY
+                var errDetail: String? = null
+                var shouldThrowWrappedLinkage = false
+                val provider = fakeProvider(
+                    factory = fakeFactory(probeRaw = {
+                        if (shouldThrowWrappedLinkage) throw wrapped
+                        adrenoRaw
+                    }),
+                    qcomState = { state },
+                    qcomError = { errDetail }
+                )
+                FrameInterpolationProviderBridge.install(provider)
+                assertTrue(
+                    FrameGpuCapabilityProbe.probeDetailed(provider, runtimeAbi = "arm64-v8a") is FrameGpuProbeResult.Ready
+                )
+                assertTrue(FrameGpuCapabilityProbe.cached(provider) != null)
+
+                shouldThrowWrappedLinkage = true
+                val linkageOutcome = FrameGpuCapabilityProbe.probeDetailed(
+                    provider = provider,
+                    forceRefresh = true,
+                    runtimeAbi = "arm64-v8a"
+                )
+                assertTrue(linkageOutcome is FrameGpuProbeResult.RestartRequired)
+                assertNull("RestartRequired must evict stale provider cache", FrameGpuCapabilityProbe.cached(provider))
+
+                state = FrameRifeProviderState.RESTART_REQUIRED
+                errDetail = "qcom_gpu_probe:UnsatisfiedLinkError"
+                val lockedOutcome = FrameGpuCapabilityProbe.probeDetailed(provider, runtimeAbi = "arm64-v8a")
+                assertEquals(FrameGpuProbeResult.RestartRequired("qcom_gpu_probe:UnsatisfiedLinkError"), lockedOutcome)
+            }
+
+            // 6. Host unverified reprobe policy enforces 5s cooldown and MAX_UNVERIFIED_REPROBES=3 cap.
+            run {
+                val interval = FrameInterpolationFeatureInstaller.UNVERIFIED_REPROBE_MIN_INTERVAL_NS
+                assertTrue(FrameInterpolationFeatureInstaller.shouldAllowUnverifiedReprobe(0, 0L, 1_000L))
+                assertFalse(FrameInterpolationFeatureInstaller.shouldAllowUnverifiedReprobe(0, 10_000L, 10_000L + interval - 1L))
+                assertTrue(FrameInterpolationFeatureInstaller.shouldAllowUnverifiedReprobe(0, 10_000L, 10_000L + interval))
+                assertTrue(
+                    FrameInterpolationFeatureInstaller.shouldAllowUnverifiedReprobe(
+                        FrameInterpolationFeatureInstaller.MAX_UNVERIFIED_REPROBES - 1,
+                        10_000L,
+                        10_000L + interval
+                    )
+                )
+                assertFalse(
+                    FrameInterpolationFeatureInstaller.shouldAllowUnverifiedReprobe(
+                        FrameInterpolationFeatureInstaller.MAX_UNVERIFIED_REPROBES,
+                        0L,
+                        10_000L + interval
+                    )
+                )
+            }
+        } finally {
+            MediaPluginUiStatus.resetLocalFrameProbeCacheForTest()
+            FrameGpuCapabilityProbe.resetCache()
+            FrameInterpolationProviderBridge.reset()
         }
     }
 

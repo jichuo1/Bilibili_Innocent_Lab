@@ -47,8 +47,8 @@ class FrameRifePluginEntry : BilPlugin {
 
     companion object {
         const val PLUGIN_ID = "com.bilab.plugin.frame.rife"
-        const val VERSION_CODE = 6
-        const val VERSION_NAME = "1.1.0"
+        const val VERSION_CODE = 7
+        const val VERSION_NAME = "1.1.1"
         const val DISPLAY_NAME = "QCOM & RIFE v4.22 Lite Frame Interpolation"
         const val MIN_API_LEVEL = 2
         const val MAX_API_LEVEL = 2

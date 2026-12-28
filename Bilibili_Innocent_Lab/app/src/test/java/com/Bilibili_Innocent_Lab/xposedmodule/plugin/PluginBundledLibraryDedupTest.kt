@@ -299,6 +299,69 @@ class PluginBundledLibraryDedupTest {
     }
 
     @Test
+    fun sharedNativeLibraryStoreDistinguishesLockIoFailureFromHashMismatch() {
+        val elfBytes = TestElf16KbBuilder.buildElf64(16384L)
+        val elfSha = sha256Hex(elfBytes)
+        val soName = "libtest_lock_io.so"
+        val bundleDigest = SharedRuntimeFamilyRegistry.computeBundleDigest(
+            listOf(soName to elfSha.lowercase(Locale.ROOT))
+        )
+
+        // 1. Pre-create a directory at .dir.lock so FileChannel.open(CREATE, WRITE) throws IOException.
+        val lockFailureRoot = tempFolder.newFolder("shared_native_lock_io_fail")
+        val lockPathAsDir = File(
+            lockFailureRoot,
+            "bundles/arm64-v8a/$bundleDigest/${SharedNativeLibraryStore.DIR_LOCK_FILE_NAME}"
+        )
+        assertTrue("Failed to pre-create blocking lock directory", lockPathAsDir.mkdirs())
+
+        val lockFailStore = SharedNativeLibraryStore(lockFailureRoot)
+        val lockResult = lockFailStore.prepareNativeBundle(
+            pluginId = "com.bilab.plugin.frame.rife",
+            capabilityId = "host.media.frame_qcom",
+            abi = "arm64-v8a",
+            sources = listOf(
+                NativeLibrarySource(
+                    soName = soName,
+                    expectedSize = elfBytes.size.toLong(),
+                    expectedSha256 = elfSha,
+                    openStream = { ByteArrayInputStream(elfBytes) }
+                )
+            ),
+            enforcePosixPermissions = false
+        )
+        assertEquals(
+            "Directory lock I/O error must map to MaterializeStatus.FAILED, not HASH_MISMATCH",
+            MaterializeStatus.FAILED,
+            lockResult.status
+        )
+        assertTrue(
+            "Expected dir_lock_io_failed detail, got ${lockResult.detail}",
+            lockResult.detail.contains("dir_lock_io_failed")
+        )
+
+        // 2. Real digest corruption on a healthy directory still fails closed with HASH_MISMATCH.
+        val mismatchRoot = tempFolder.newFolder("shared_native_real_mismatch")
+        val corruptedBytes = elfBytes.copyOf().also { it[it.lastIndex] = (it[it.lastIndex].toInt() xor 0x5A).toByte() }
+        val mismatchStore = SharedNativeLibraryStore(mismatchRoot)
+        val mismatchResult = mismatchStore.prepareNativeBundle(
+            pluginId = "com.bilab.plugin.frame.rife",
+            capabilityId = "host.media.frame_qcom",
+            abi = "arm64-v8a",
+            sources = listOf(
+                NativeLibrarySource(
+                    soName = soName,
+                    expectedSize = elfBytes.size.toLong(),
+                    expectedSha256 = elfSha,
+                    openStream = { ByteArrayInputStream(corruptedBytes) }
+                )
+            ),
+            enforcePosixPermissions = false
+        )
+        assertEquals(MaterializeStatus.HASH_MISMATCH, mismatchResult.status)
+    }
+
+    @Test
     fun audioOrtAndCommentClassifierProvidersShareSingleCanonicalNativeBundleDir() {
         val official = createEcdsaSigner("official-shared-media")
         val registry = TrustedSignerRegistry(listOf(official.signer))

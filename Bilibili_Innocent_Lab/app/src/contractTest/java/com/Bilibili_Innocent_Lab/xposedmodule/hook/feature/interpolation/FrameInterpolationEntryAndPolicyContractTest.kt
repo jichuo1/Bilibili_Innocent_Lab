@@ -188,7 +188,7 @@ class FrameInterpolationEntryAndPolicyContractTest {
         val installer = SourceContract.read("$dir/FrameInterpolationFeatureInstaller.kt")
         val activation = installer.after("private fun prepareActivation(").before("private val bridgeHost")
         assertTrue(activation.contains("FrameInterpolationModePolicy(forceMode, forcedMode)"))
-        assertTrue(activation.contains("FrameGpuCapabilityProbe.probe()"))
+        assertTrue(activation.contains("FrameGpuCapabilityProbe.probeDetailed(provider)"))
         assertTrue(activation.contains("bypassFrameBudget = modePolicy.bypassFrameBudget"))
         assertTrue(activation.contains("FramePlaybackRoutes("))
         assertTrue(activation.contains("rife = holder"))
@@ -198,7 +198,8 @@ class FrameInterpolationEntryAndPolicyContractTest {
         val fastActivate = installer.after("private fun activate(").before("private fun prepareActivation(")
         assertFalse(
             "UI/hook thread activation must never probe Vulkan directly",
-            fastActivate.contains("FrameGpuCapabilityProbe.probe()")
+            fastActivate.contains("FrameGpuCapabilityProbe.probe(") ||
+                fastActivate.contains("FrameGpuCapabilityProbe.probeDetailed(")
         )
 
         val routes = SourceContract.read("$dir/FramePlaybackRoutes.kt")
@@ -247,6 +248,47 @@ class FrameInterpolationEntryAndPolicyContractTest {
         assertTrue(
             ui.after("fun stopObserving()").before("fun startObserving()")
                 .contains("unregisterOnSharedPreferenceChangeListener")
+        )
+        assertFalse(
+            "PlayerFrameInterpolationPresenter must never unconditionally reset GPU probe cache on refresh",
+            ui.contains("FrameGpuCapabilityProbe.resetCache(")
+        )
+        assertTrue(
+            "PlayerFrameInterpolationPresenter must bind local provider and probe against the locked instance",
+            ui.contains("MediaPluginUiStatus.bindLocalFramePluginForProbe(") &&
+                ui.contains("FrameGpuCapabilityProbe.probeDetailed(")
+        )
+        assertTrue(
+            "PlayerFrameInterpolationPresenter must prune stale generation tokens in inspectAsync callback",
+            ui.contains("if (!probeCoordinator.isCurrent(token)) return@inspectAsync")
+        )
+        assertTrue(
+            "PlayerFrameInterpolationPresenter must guard executor submission and handle submit() == false rejection",
+            ui.contains("probeCoordinator.submitWithGuard(") &&
+                ui.contains("submit = { task -> framePluginUiExecutor.submit(task) }") &&
+                ui.contains("onRejected =")
+        )
+        assertFalse(
+            "PlayerFrameInterpolationPresenter must not invoke unguarded framePluginUiExecutor.submit outside submitWithGuard",
+            ui.replace("submit = { task -> framePluginUiExecutor.submit(task) }", "")
+                .contains("framePluginUiExecutor.submit")
+        )
+        assertTrue(
+            "PlayerFrameInterpolationPresenter must observe MediaPluginUiChangeBus and handle already-attached views",
+            ui.contains("MediaPluginUiChangeBus.subscribe(OFFICIAL_RIFE_PLUGIN_ID)") &&
+                ui.contains("if (isAttachedToWindow)")
+        )
+
+        val coordinatorCode = SourceContract.read("ui/activity/FramePluginProbeCoordinator.kt")
+        val submitGuard = coordinatorCode.after("fun submitWithGuard(").before("fun onSubmitRejected(")
+        assertTrue(
+            "submitWithGuard must handle submit() returning false via onSubmitRejected",
+            submitGuard.contains("if (!accepted)") && submitGuard.contains("onSubmitRejected(token")
+        )
+        val rejectedFn = coordinatorCode.after("fun onSubmitRejected(").before("fun complete(")
+        assertTrue(
+            "onSubmitRejected must reset inFlight to false so UI never wedges",
+            rejectedFn.contains("inFlight = false")
         )
 
         val dialog = SourceContract.read("ui/activity/PlayerPickerDialogs.kt")
@@ -374,11 +416,36 @@ class FrameInterpolationEntryAndPolicyContractTest {
         assertTrue(providerBridge.contains("fun isBootstrapSettled(): Boolean"))
         assertTrue(providerBridge.contains("fun markBootstrapSettled()"))
         assertTrue(providerBridge.after("fun reset()").contains("bootstrapSettled = false"))
-        val prepareQcom = provider.after("private fun prepareQcomBackend(").before("override fun prepareRifeFactory(")
+        val prepareQcom = provider.after("private fun prepareQcomBackend(")
+            .before("private inner class TrackingPluginFrameQcomFactory(")
+        assertFalse(
+            "prepareQcomBackend must defer markNativeLoaded until actual native invocation succeeds",
+            prepareQcom.contains("materializer.markNativeLoaded(")
+        )
         assertTrue(
-            "QCOM factory lookup must succeed before marking native libs loaded",
+            "QCOM factory lookup must precede wrapping in TrackingPluginFrameQcomFactory",
             prepareQcom.indexOf("KavaMemberLookup.classOrNull(qcomLoader, QCOM_FACTORY_CLASS)") in
-                0 until prepareQcom.indexOf("materializer.markNativeLoaded(")
+                0 until prepareQcom.indexOf("TrackingPluginFrameQcomFactory(")
+        )
+        val trackingQcom = provider.after("private inner class TrackingPluginFrameQcomFactory(")
+            .before("override fun prepareRifeFactory(")
+        assertTrue(
+            "TrackingPluginFrameQcomFactory must record native libs via materializer.markNativeLoaded",
+            trackingQcom.contains("materializer.markNativeLoaded(")
+        )
+        val gpuProbeDelegate = trackingQcom.after("override fun probeGpuCapabilities(): Long")
+            .before("override fun isQcomAvailable(): Boolean")
+        assertTrue(
+            "probeGpuCapabilities must mark FRAME_WINDOW_SO_NAME only after delegate returns",
+            gpuProbeDelegate.indexOf("delegate.probeGpuCapabilities()") in
+                0 until gpuProbeDelegate.indexOf("markSoLoadedOnce(FRAME_WINDOW_SO_NAME")
+        )
+        val qcomAvailDelegate = trackingQcom.after("override fun isQcomAvailable(): Boolean")
+            .before("override fun openQcomWindow(")
+        assertTrue(
+            "isQcomAvailable must mark QCOM_SO_NAME only after delegate returns true",
+            qcomAvailDelegate.indexOf("delegate.isQcomAvailable()") in
+                0 until qcomAvailDelegate.indexOf("markSoLoadedOnce(QCOM_SO_NAME")
         )
         val prepareRife = provider.after("private fun prepareRifeBackend(").before("companion object")
         assertTrue(

@@ -557,5 +557,59 @@ class PluginSystemSecurityContractTest {
             "SharedNativeLibraryStore must fail closed with RESTART_REQUIRED on native version conflicts",
             storeCode.contains("MaterializeStatus.RESTART_REQUIRED")
         )
+        val lockCatch = storeCode
+            .after("catch (_: OverlappingFileLockException)")
+            .before("if (enforcePosixPermissions)")
+        assertTrue(
+            "SharedNativeLibraryStore must classify directory lock/IO failures as MaterializeStatus.FAILED",
+            lockCatch.contains("MaterializeStatus.FAILED")
+        )
+        assertFalse(
+            "SharedNativeLibraryStore must never misclassify directory lock/IO failures as HASH_MISMATCH",
+            lockCatch.contains("MaterializeStatus.HASH_MISMATCH")
+        )
+
+        val uiStatusCode = KotlinSourceScanner.code(
+            SourceContract.read("plugin/state/MediaPluginUiStatus.kt")
+        )
+        val bindReadCatch = uiStatusCode
+            .after("fun bindLocalFramePluginForProbe(")
+            .after("repo.readInstalledPackageSnapshot(OFFICIAL_RIFE_PLUGIN_ID)")
+            .before("val entry = packageSnapshot.entry")
+        assertTrue(
+            "bindLocalFramePluginForProbe must surface repository read errors as TransientError",
+            bindReadCatch.contains("LocalFrameBindResult.TransientError(")
+        )
+        assertFalse(
+            "bindLocalFramePluginForProbe must never tear down active frame bridge on repository read error",
+            bindReadCatch.contains("clearLocalFramePluginBridge")
+        )
+        val inspectReadCatch = uiStatusCode
+            .after("fun inspect(")
+            .after("repo.readInstalledPackageSnapshot(pluginId)")
+            .before("val entry = packageSnapshot.entry")
+        assertTrue(
+            "inspect must surface repository read errors via inspectError",
+            inspectReadCatch.contains("inspectError =")
+        )
+        assertFalse(
+            "inspect must never tear down active frame bridge on repository read error",
+            inspectReadCatch.contains("clearLocalFramePluginBridge")
+        )
+        val noteLoaded = uiStatusCode
+            .after("fun noteLocalNativeLoaded(")
+            .before("fun bindLocalFramePluginForProbe(")
+        assertFalse(
+            "noteLocalNativeLoaded must remain lock-free to prevent L3 -> L1 lock inversion",
+            noteLoaded.contains("localProbeBindLock") || noteLoaded.contains("synchronized(")
+        )
+        val providerRestartCheck = uiStatusCode
+            .after("private fun isProviderRestartLocked(")
+            .before("private fun scheduleBridgeStateLocked(")
+        assertTrue(
+            "isProviderRestartLocked must inspect both RIFE state and QCOM sub-channel qcomStatus()",
+            providerRestartCheck.contains("provider.state") &&
+                providerRestartCheck.contains("provider.qcomStatus()")
+        )
     }
 }

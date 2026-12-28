@@ -41,6 +41,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.isEmpty
 import androidx.core.view.isNotEmpty
 import com.Bilibili_Innocent_Lab.xposedmodule.R
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.OFFICIAL_RIFE_PLUGIN_ID
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.activity.SectionExpansionController
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.view.ExpandingSkinCard
 import com.lumen.coacervation.engine.widget.LumenSlider
@@ -52,6 +53,7 @@ import com.lumen.coacervation.engine.widget.LumenSliderValueFormatter
 import com.lumen.coacervation.engine.widget.LumenSliderValueListener
 import com.lumen.coacervation.engine.widget.LumenSlidingSelection
 import kotlin.math.roundToInt
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.backup.BackupRestorePluginStatus
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.backup.PluginBackupInspection
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.backup.PluginBackupManager
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.backup.PluginBackupManifest
@@ -70,6 +72,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginBootLedger
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginBundledLibraryDetector
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.settings.PluginSettingsStore
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.settings.SharedPreferencesPluginPreferenceBackend
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.MediaPluginUiChangeBus
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.MediaPluginUiStatus
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginGenerationState
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginInstallAction
@@ -372,12 +375,17 @@ internal object PluginManagementDialogController {
 
     fun invalidateSnapshots(
         clearPackageInspection: Boolean = false,
-        clearHostVersion: Boolean = false
+        clearHostVersion: Boolean = false,
+        notifyChanged: Boolean = true,
+        changedPluginId: String? = null
     ) {
         PluginManagerSnapshotCache.invalidateUiSnapshots(
             clearPackageInspection = clearPackageInspection,
             clearHostVersion = clearHostVersion
         )
+        if (notifyChanged) {
+            MediaPluginUiChangeBus.notifyChanged(changedPluginId)
+        }
     }
 
     /**
@@ -563,9 +571,15 @@ internal object PluginManagementDialogController {
 
     fun notifyEmbeddedChanged(
         pendingRestartNotice: Boolean? = null,
-        clearPackageInspection: Boolean = false
+        clearPackageInspection: Boolean = false,
+        notifyChanged: Boolean = true,
+        changedPluginId: String? = null
     ) {
-        invalidateSnapshots(clearPackageInspection = clearPackageInspection)
+        invalidateSnapshots(
+            clearPackageInspection = clearPackageInspection,
+            notifyChanged = notifyChanged,
+            changedPluginId = changedPluginId
+        )
         val session = activeListSession?.takeIf { it.isEmbedded } ?: return
         val host = session.hostRef.get() ?: return
         refreshEmbedded(host, pendingRestartNotice = pendingRestartNotice)
@@ -873,7 +887,7 @@ internal object PluginManagementDialogController {
                 }
             }.getOrDefault(false)
             mainHandler.post {
-                if (success) notifyEmbeddedChanged()
+                if (success) notifyEmbeddedChanged(notifyChanged = false)
                 if (!isHostLive(host)) return@post
                 onFinished(success)
             }
@@ -884,7 +898,8 @@ internal object PluginManagementDialogController {
         val applied: Int,
         val skipped: Int,
         val digestSynced: Boolean,
-        val membershipSaved: Boolean
+        val membershipSaved: Boolean,
+        val appliedPluginId: String? = null
     )
 
     fun confirmPluginGroupAction(
@@ -985,13 +1000,20 @@ internal object PluginManagementDialogController {
                 val membershipSaved = action != PluginGroupBulkAction.UNINSTALL || appliedIds.isEmpty() ||
                     runCatching { groupStore.removeMembers(appliedIds.toSet()) }.isSuccess
                 val synced = appliedIds.isEmpty() || runCatching { syncRemotePluginDigest(context, repo) }.getOrDefault(false)
-                GroupBatchResult(appliedIds.size, confirmedMembers.size - appliedIds.size, synced, membershipSaved)
+                GroupBatchResult(
+                    appliedIds.size,
+                    confirmedMembers.size - appliedIds.size,
+                    synced,
+                    membershipSaved,
+                    appliedIds.singleOrNull()
+                )
             }.getOrNull()
             mainHandler.post {
                 if (result != null && result.applied > 0) {
                     notifyEmbeddedChanged(
                         pendingRestartNotice = true,
-                        clearPackageInspection = action == PluginGroupBulkAction.UNINSTALL
+                        clearPackageInspection = action == PluginGroupBulkAction.UNINSTALL,
+                        changedPluginId = result.appliedPluginId
                     )
                 }
                 if (!isHostLive(host)) return@post
@@ -1085,7 +1107,10 @@ internal object PluginManagementDialogController {
             }.getOrDefault(false to false)
             mainHandler.post {
                 if (changed || restartPending) {
-                    notifyEmbeddedChanged(pendingRestartNotice = if (restartPending) true else null)
+                    notifyEmbeddedChanged(
+                        pendingRestartNotice = if (restartPending) true else null,
+                        changedPluginId = entry.pluginId
+                    )
                 }
                 if (!isHostLive(host)) return@post
                 onFinished(changed)
@@ -1170,6 +1195,7 @@ internal object PluginManagementDialogController {
                     darkTheme = darkTheme,
                     density = density
                 ) {
+                    activeListSession?.takeIf { it.dialogRef?.get() === dialog }?.transitioningToChild = true
                     dismissModal(host, dialog, container) {
                         host.openFullPluginManager(highlightPluginId)
                     }
@@ -2322,7 +2348,7 @@ internal object PluginManagementDialogController {
                 return
             }
             activeListSession?.pendingRestartNotice = true
-            invalidateSnapshots(clearPackageInspection = false)
+            invalidateSnapshots(clearPackageInspection = false, changedPluginId = entry.pluginId)
             showToggleResult(result, rejection)
             reloadListInto(
                 host = host,
@@ -2373,7 +2399,7 @@ internal object PluginManagementDialogController {
                                 expectedPackageSha256 = entry.packageSha256
                             ).getOrThrow()
                             syncRemotePluginDigest(appContext, repo)
-                            invalidateSnapshots(clearPackageInspection = false)
+                            invalidateSnapshots(clearPackageInspection = false, changedPluginId = entry.pluginId)
                         }
                         mainHandler.post {
                             val rejection = (authorized.exceptionOrNull() as? BilpVerifyException)
@@ -2443,7 +2469,12 @@ internal object PluginManagementDialogController {
                     }
                 }.getOrDefault(PluginRepository.ToggleResult.REJECTED)
                 mainHandler.post {
-                    if (!isSessionLive(generation, host)) return@post
+                    if (!isSessionLive(generation, host)) {
+                        if (result == PluginRepository.ToggleResult.APPLIED) {
+                            invalidateSnapshots(clearPackageInspection = false, changedPluginId = entry.pluginId)
+                        }
+                        return@post
+                    }
                     if (result == PluginRepository.ToggleResult.AUTHORIZATION_REQUIRED) {
                         promptAuthorization()
                     } else {
@@ -2485,11 +2516,16 @@ internal object PluginManagementDialogController {
 
                 mainHandler.post {
                     val activity = host.activity
-                    if (!isSessionLive(generation, host)) return@post
+                    if (!isSessionLive(generation, host)) {
+                        if (clearResult.isSuccess) {
+                            invalidateSnapshots(clearPackageInspection = false, changedPluginId = entry.pluginId)
+                        }
+                        return@post
+                    }
                     val result = clearResult.getOrNull()
                     if (result != null) {
                         val (cleared, synced) = result
-                        invalidateSnapshots(clearPackageInspection = false)
+                        invalidateSnapshots(clearPackageInspection = false, changedPluginId = entry.pluginId)
                         val session = activeListSession
                         if (synced) {
                             session?.pendingRestartNotice = true
@@ -2576,7 +2612,7 @@ internal object PluginManagementDialogController {
                 if (outcome != null) {
                     MediaPluginUiStatus.clearLocalFramePluginBridge(outcome.pluginId)
                     syncRemotePluginDigest(appContext, repo)
-                    invalidateSnapshots(clearPackageInspection = true)
+                    invalidateSnapshots(clearPackageInspection = true, changedPluginId = outcome.pluginId)
                 }
                 mainHandler.post { callback(res) }
             }
@@ -2598,7 +2634,7 @@ internal object PluginManagementDialogController {
                     repo.revokePlugin(pluginId, PluginRevocationSource.USER_LOCAL)
                     MediaPluginUiStatus.clearLocalFramePluginBridge(pluginId)
                     syncRemotePluginDigest(appContext, repo)
-                    invalidateSnapshots(clearPackageInspection = true)
+                    invalidateSnapshots(clearPackageInspection = true, changedPluginId = pluginId)
                 }.isSuccess
                 mainHandler.post { callback(ok) }
             }
@@ -2625,7 +2661,7 @@ internal object PluginManagementDialogController {
                     createModuleBootLedger(appContext).clear(pluginId)
                     MediaPluginUiStatus.clearLocalFramePluginBridge(pluginId)
                     syncRemotePluginDigest(appContext, repo)
-                    invalidateSnapshots(clearPackageInspection = true)
+                    invalidateSnapshots(clearPackageInspection = true, changedPluginId = pluginId)
                 }
                 mainHandler.post { callback(res) }
             }
@@ -2661,7 +2697,7 @@ internal object PluginManagementDialogController {
                             PluginGroupStore.fromContext(appContext).removeMembers(setOf(pluginId))
                         }.isSuccess
                         syncRemotePluginDigest(appContext, repo)
-                        invalidateSnapshots(clearPackageInspection = true)
+                        invalidateSnapshots(clearPackageInspection = true, changedPluginId = pluginId)
                         if (!membershipSaved) mainHandler.post {
                             Toast.makeText(appContext, R.string.plugin_groups_single_cleanup_failed, Toast.LENGTH_LONG).show()
                         }
@@ -3717,9 +3753,16 @@ internal object PluginManagementDialogController {
                     hostVersionCode = resolveHostVersionCode(appContext)
                 )
                 if (res.isSuccess) {
-                    MediaPluginUiStatus.clearLocalFramePluginBridge()
+                    val restoredRife = res.getOrNull()?.items?.any {
+                        it.pluginId == OFFICIAL_RIFE_PLUGIN_ID &&
+                            (it.status == BackupRestorePluginStatus.RESTORED_DISABLED ||
+                                it.status == BackupRestorePluginStatus.KEPT_EXISTING_SETTINGS_RESTORED)
+                    } == true
+                    if (restoredRife) {
+                        MediaPluginUiStatus.clearLocalFramePluginBridge(OFFICIAL_RIFE_PLUGIN_ID)
+                    }
                     syncRemotePluginDigest(appContext, repo)
-                    invalidateSnapshots(clearPackageInspection = true)
+                    invalidateSnapshots(clearPackageInspection = true, changedPluginId = null)
                 }
                 mainHandler.post { callback(res) }
             }
