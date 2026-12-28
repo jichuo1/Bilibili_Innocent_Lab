@@ -439,7 +439,7 @@ class PluginWave5And6MediaPluginsTest {
                 pluginCacheRoot = cacheRoot,
                 enforcePosixPermissions = false
             )
-            val probeStore = SharedNativeLibraryStore(File(tempFolder.root, "conflict_probe"))
+            val probeStore = SharedNativeLibraryStore(File(cacheRoot, "shared_native"))
 
             // 1. Failing prepareQcom (missing FrameQcomPluginFactory in synthetic DEX) records FAILED,
             // never locks RESTART_REQUIRED, and never prematurely marks native libs loaded.
