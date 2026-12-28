@@ -311,6 +311,11 @@ android {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
     }
+    androidResources {
+        // 与 res/xml/locales_config.xml（en / zh-CN / zh-Hant）对齐，同时保留 AppCompat/Material 的繁中变体，
+        // 剔除依赖库带入的 80+ 种未用语言表（resources.arsc 为未压缩 STORED，直降约 1 MB+）。
+        localeFilters += listOf("en", "zh-rCN", "b+zh+Hant", "zh-rTW", "zh-rHK")
+    }
     externalNativeBuild {
         cmake {
             path = file("src/main/cpp/CMakeLists.txt")
@@ -379,6 +384,16 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = false
+        }
+        resources {
+            // 仅排除编译期/调试器元数据，保留全部 LICENSE/NOTICE、xposed java_init.list 与 commonmark 实体表。
+            excludes += setOf(
+                "DebugProbesKt.bin",
+                "META-INF/*.version",
+                "**/*.kotlin_module",
+                "**/*.kotlin_builtins",
+                "META-INF/com.android.tools/**"
+            )
         }
     }
 
