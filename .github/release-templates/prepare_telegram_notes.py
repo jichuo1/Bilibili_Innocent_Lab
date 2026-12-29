@@ -12,7 +12,13 @@ import generate_release_notes as release_notes
 import llm_providers
 from generate_canary_notes import SHA, TAG
 from release_context import build_context, load_config
-from release_note_common import plugin_ecosystem_footer, translate_subject
+from release_note_common import (
+    CATEGORY_ICONS,
+    category_for_subject,
+    is_build_maintenance,
+    plugin_ecosystem_footer,
+    translate_subject,
+)
 from telegram_delivery_state import previous_commit
 
 MAX_NOTES_BYTES = 256 * 1024
@@ -42,22 +48,105 @@ def validate_identity(repo: Path, tag: str, commit: str, before: str) -> None:
         subprocess.run(["git", "cat-file", "-e", revision + "^{commit}"], cwd=repo, check=True, capture_output=True)
 
 
-def generate(repo: Path, tag: str, commit: str, before: str = "") -> str:
-    validate_identity(repo, tag, commit, before)
+def _collect_commits(repo: Path, before: str, commit: str) -> list[tuple[str, str]]:
     revision = f"{before}..{commit}" if before else commit
     subjects = subprocess.check_output(
         ["git", "log", "--reverse", "--topo-order", "--format=%h%x1f%s", revision],
         cwd=repo, text=True, encoding="utf-8", timeout=60,
     ).splitlines()
     # 不限提交数、不按标题去重、不过滤维护或 merge：每项保留提交短 SHA。
-    entries = []
-    for row in subjects:
-        short_sha, subject = row.split("\x1f", 1)
-        entries.append(f"- {translate_subject(subject) or subject} ({short_sha})")
-    start = f"上一次成功发布到 Telegram 的源码：{before}。" if before else "首次发布到 Telegram，包含所选源码的完整提交历史。"
-    notes = f"{tag}\n\n{start}\n本次源码：{commit}。\n本次共 {len(entries)} 个提交。\n\n"
-    notes += "\n".join(entries) if entries else "本次没有新增提交，仅重新发布所选构建。"
-    notes += f"\n\n{plugin_ecosystem_footer(markdown=False)}\n"
+    return [tuple(row.split("\x1f", 1)) for row in subjects]  # type: ignore[misc]
+
+
+def _canary_header(tag: str, commit: str, before: str, total: int) -> str:
+    if before:
+        range_line = f"基线：{before} → {commit} · 共 {total} 个提交"
+    else:
+        range_line = f"首次发布（含所选源码完整提交历史） · 源码：{commit} · 共 {total} 个提交"
+    return f"🧪 Bilibili Innocent Lab {tag}\nCanary 开发版 · 更新公告\n\n{range_line}"
+
+
+def _render_rule_sections(entries: list[tuple[str, str]]) -> list[str]:
+    grouped: dict[str, list[str]] = {category: [] for category in release_notes.CATEGORY_KEYS.values()}
+    seen_subjects: set[str] = set()
+    seen_rendered: set[str] = set()
+    for _, subject in entries:
+        if not subject or subject in seen_subjects:
+            continue
+        seen_subjects.add(subject)
+        if is_build_maintenance(subject):
+            continue
+        translated = translate_subject(subject) or subject
+        if translated in seen_rendered:
+            continue
+        seen_rendered.add(translated)
+        category = category_for_subject(subject)
+        if category in grouped:
+            grouped[category].append(translated)
+    sections: list[str] = []
+    for category in release_notes.CATEGORY_KEYS.values():
+        items = grouped[category]
+        if not items:
+            continue
+        sections.append("\n".join([f"{CATEGORY_ICONS[category]} {category}", *(f"• {item}" for item in items)]))
+    if not sections:
+        sections.append("本次以构建与维护调整为主，功能与界面没有可感知的变化。")
+    return sections
+
+
+def _render_ai_sections(notes: release_notes.ReleaseNotes) -> list[str]:
+    sections: list[str] = []
+    summary = "".join(notes.summary).strip()
+    if summary:
+        sections.append(summary)
+    for category, title in release_notes.CATEGORY_KEYS.items():
+        entries = [item for item in notes.items if item.category == category]
+        if not entries:
+            continue
+        block = [f"{CATEGORY_ICONS[title]} {title}"]
+        groups: dict[str, list[release_notes.NoteItem]] = {}
+        for item in entries:
+            groups.setdefault(item.group, []).append(item)
+        first_group = True
+        for group, grouped in sorted(groups.items(), key=lambda pair: pair[0] != ""):
+            if not first_group:
+                block.append("")
+            first_group = False
+            if group:
+                block.append(group)
+            block.extend(f"• {item.text}" for item in grouped)
+        sections.append("\n".join(block))
+    if not notes.items:
+        sections.append("本次以构建与维护调整为主，功能与界面没有可感知的变化。")
+    return sections
+
+
+def _render_canary_announcement(tag: str, commit: str, before: str, entries: list[tuple[str, str]], *,
+                                ai_notes: release_notes.ReleaseNotes | None = None,
+                                repository_url: str = "") -> str:
+    sections = [_canary_header(tag, commit, before, len(entries))]
+    if ai_notes is not None:
+        sections.extend(_render_ai_sections(ai_notes))
+    elif entries:
+        sections.extend(_render_rule_sections(entries))
+    else:
+        sections.append("本次没有新增提交，仅重新发布所选构建。")
+    if entries:
+        archive_lines = [f"📜 完整提交记录（{len(entries)}）"]
+        for short_sha, subject in entries:
+            archive_lines.append(f"- {translate_subject(subject) or subject} ({short_sha})")
+        sections.append("\n".join(archive_lines))
+    repo_url = repository_url.strip().rstrip("/")
+    if repo_url and before and before != commit and entries:
+        sections.append(f"完整代码差异：{repo_url}/compare/{before}...{commit}")
+    sections.append(f"🧩 {plugin_ecosystem_footer(markdown=False)}")
+    return "\n\n".join(sections) + "\n"
+
+
+def generate(repo: Path, tag: str, commit: str, before: str = "", *, repository_url: str = "") -> str:
+    validate_identity(repo, tag, commit, before)
+    entries = _collect_commits(repo, before, commit)
+    notes = _render_canary_announcement(tag, commit, before, entries, repository_url=repository_url)
     if len(notes.encode("utf-8")) > MAX_NOTES_BYTES:
         raise ValueError("Complete Telegram announcement exceeds the delivery budget; no entries were truncated")
     return notes
@@ -65,8 +154,10 @@ def generate(repo: Path, tag: str, commit: str, before: str = "") -> str:
 
 def generate_announcement(repo: Path, tag: str, commit: str, before: str = "", *,
                           use_llm: bool = True, config: dict | None = None,
-                          slots: list[llm_providers.ProviderSlot] | None = None) -> release_notes.GenerationResult:
+                          slots: list[llm_providers.ProviderSlot] | None = None,
+                          repository_url: str = "") -> release_notes.GenerationResult:
     embedded = EMBEDDED_TAG.fullmatch(tag) is not None
+    entries: list[tuple[str, str]] = []
     if embedded:
         validate_identity(repo, tag, commit, before)
         # 回滚的范围也可能为空，必须先验证后继关系，不能将回滚说成没有变化。
@@ -76,7 +167,11 @@ def generate_announcement(repo: Path, tag: str, commit: str, before: str = "", *
         # 完整范围只作为 AI 证据，不生成提交档案，也不对历史文本应用交付预算。
         complete = f"{tag}\n\n本次源码：{commit}。\n\n"
     else:
-        complete = generate(repo, tag, commit, before)
+        validate_identity(repo, tag, commit, before)
+        entries = _collect_commits(repo, before, commit)
+        complete = _render_canary_announcement(tag, commit, before, entries, repository_url=repository_url)
+        if len(complete.encode("utf-8")) > MAX_NOTES_BYTES:
+            raise ValueError("Complete Telegram announcement exceeds the delivery budget; no entries were truncated")
     revision = f"{before}..{commit}" if before else commit
     count = int(subprocess.check_output(["git", "rev-list", "--count", "--no-merges", revision],
                                        cwd=repo, text=True, timeout=60))
@@ -118,20 +213,19 @@ def generate_announcement(repo: Path, tag: str, commit: str, before: str = "", *
         result.warnings.append("AI 总结未通过完整覆盖校验，已回退整个范围的完整提交记录。")
         return result
     notes, source = outcome
-    lines = list(notes.summary)
-    for category, title in release_notes.CATEGORY_KEYS.items():
-        items = [item for item in notes.items if item.category == category]
-        if items:
-            lines.extend(["", title])
-            lines.extend("- " + (item.group + "：" if item.group else "") + item.text for item in items)
-    if not notes.items:
-        lines.append("本次以构建与维护调整为主，功能与界面没有可感知的变化。")
     if embedded:
+        lines = list(notes.summary)
+        for category, title in release_notes.CATEGORY_KEYS.items():
+            items = [item for item in notes.items if item.category == category]
+            if items:
+                lines.extend(["", title])
+                lines.extend("- " + (item.group + "：" if item.group else "") + item.text for item in items)
+        if not notes.items:
+            lines.append("本次以构建与维护调整为主，功能与界面没有可感知的变化。")
         announcement = complete + "本次更新\n" + "\n".join(lines).strip() + "\n"
     else:
-        heading, identity, archive = complete.split("\n\n", 2)
-        announcement = (f"{heading}\n\n{identity}\n\n本次更新\n" + "\n".join(lines).strip()
-                        + "\n\n完整提交记录\n" + archive)
+        announcement = _render_canary_announcement(tag, commit, before, entries,
+                                                   ai_notes=notes, repository_url=repository_url)
     if len(announcement.encode("utf-8")) > MAX_NOTES_BYTES:
         if embedded:
             raise _embedded_failure("Embedded AI 摘要超出公告预算，拒绝发布，不回退提交档案。", result)
@@ -179,12 +273,15 @@ def main() -> None:
     parser.add_argument("--summary", type=Path)
     parser.add_argument("--baseline-commit", default="",
                         help="Manual Embedded dispatch only: source of the last post when no delivery is confirmed")
+    parser.add_argument("--repository-url", default="",
+                        help="Optional repository URL used to render the Canary compare link")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="[release-notes] %(message)s")
     before = resolve_baseline(args.tag, previous_commit(args.channel), args.baseline_commit.strip())
     report_channel = "embedded" if EMBEDDED_TAG.fullmatch(args.tag) else "canary"
     try:
-        result = generate_announcement(args.repo_root, args.tag, args.commit, before, use_llm=not args.no_llm)
+        result = generate_announcement(args.repo_root, args.tag, args.commit, before,
+                                       use_llm=not args.no_llm, repository_url=args.repository_url)
     except EmbeddedNotesError as error:
         _write_report(error.result, report_channel, args.tag, args.report_output, args.summary)
         raise

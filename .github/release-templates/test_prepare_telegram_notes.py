@@ -62,12 +62,16 @@ class TelegramNotesTest(unittest.TestCase):
         self.commit("fix: main branch")
         self.git("merge", "--no-ff", "-qm", "Merge feature branch", "feature")
         notes = generate(self.repo, "v1.2.1-canary.3", self.git("rev-parse", "HEAD"), self.before)
-        self.assertEqual(2, notes.count("repeated subject"))
-        self.assertIn(first[:7], notes)
-        self.assertIn(second[:7], notes)
-        self.assertIn("build maintenance", notes)
-        self.assertIn("Merge feature branch", notes)
-        self.assertEqual(6, sum(line.startswith("- ") for line in notes.splitlines()))
+        archive = notes.split("📜 完整提交记录（6）\n", 1)[1].split("\n\n🧩 插件生态", 1)[0]
+        self.assertEqual(2, archive.count("repeated subject"))
+        self.assertIn(first[:7], archive)
+        self.assertIn(second[:7], archive)
+        self.assertIn("build maintenance", archive)
+        self.assertIn("Merge feature branch", archive)
+        self.assertEqual(6, sum(line.startswith("- ") for line in archive.splitlines()))
+        self.assertNotIn("build maintenance", notes.split("📜 完整提交记录", 1)[0])
+        self.assertIn("🛠️ 修复", notes)
+        self.assertIn("✨ 新增", notes)
 
     def test_first_delivery_repeat_and_selected_older_build_have_explicit_ranges(self):
         current = self.commit("fix: current")
@@ -228,9 +232,31 @@ class TelegramNotesTest(unittest.TestCase):
             )
             self.assertNotIn("官方插件仓库", caption_text)
             self.assertNotIn("第三方插件开发标准仓库", caption_text)
-            messages = publish_telegram.announcement_messages(notes_text)
+            self.assertNotIn("• ", caption_text)
+            self.assertNotIn("- ", caption_text)
+            self.assertIn("完整更新公告见后续消息。", caption_text)
+            payloads = publish_telegram.announcement_payloads(notes_text)
+            messages = [item["text"] for item in payloads]
             self.assertIn(official_url, messages[-1])
             self.assertIn(standard_url, messages[-1])
+            if notes_text is empty_result.changelog:
+                self.assertTrue(all(entity["type"] != "expandable_blockquote"
+                                    for item in payloads for entity in item.get("entities", [])))
+            else:
+                collapsed = []
+                for item in payloads:
+                    encoded = item["text"].encode("utf-16-le")
+                    for entity in item.get("entities", []):
+                        start = entity["offset"] * 2
+                        end = start + entity["length"] * 2
+                        if entity["type"] == "expandable_blockquote":
+                            collapsed.append(encoded[start:end].decode("utf-16-le"))
+                self.assertEqual(1, len(collapsed))
+                self.assertIn(current[:7], collapsed[0])
+                self.assertNotIn("插件生态", collapsed[0])
+                self.assertNotIn("✨ 新增", collapsed[0])
+                self.assertNotIn("🛠️ 修复", collapsed[0])
+                self.assertNotIn("完整提交记录", collapsed[0])
 
         with patch.object(llm_providers, "complete", return_value=payload([current])):
             embedded_result = generate_announcement(self.repo, "v1.2.1-embedded.3", current, self.before,
@@ -271,6 +297,50 @@ class TelegramNotesTest(unittest.TestCase):
         self.assertIn("槽位 2", result.source)
         self.assertEqual(self.before, result.previous_tag)
         self.assertEqual(2, result.commit_count)
+
+    def test_canary_ai_groups_items_renders_summary_icons_and_compare_link(self):
+        first = self.commit("feat(sponsorblock,plugin): hand off story skip")
+        second = self.commit("feat(plugin): add scene classifier")
+        current = self.commit("fix(ui,interpolation): guard empty surface")
+        ai_reply = json.dumps({
+            "summary": ["得益于插件能力扩展，整体体验进一步优化。", "修复了若干界面稳定性问题。"],
+            "items": [
+                {"category": "new", "group": "插件", "text": "支持将详情页商单跳过交接给竖屏模式。", "commits": [first[:7]]},
+                {"category": "new", "group": "插件", "text": "支持自动超分场景分类扩展。", "commits": [second[:7]]},
+                {"category": "new", "group": "", "text": "新增一项独立快捷入口。", "commits": [second[:7]]},
+                {"category": "fixed", "group": "界面", "text": "修复了无可用插件选项时的状态闪烁。", "commits": [current[:7]]},
+            ],
+            "maintenance": [],
+        }, ensure_ascii=False)
+        repo_url = "https://github.com/jichuo1/Bilibili_Innocent_Lab"
+        with patch.object(llm_providers, "complete", return_value=ai_reply):
+            result = generate_announcement(
+                self.repo, "v1.2.1-canary.9", current, self.before,
+                config=CONFIG, slots=[SLOT], repository_url=repo_url,
+            )
+        text = result.changelog
+        self.assertTrue(text.startswith("🧪 Bilibili Innocent Lab v1.2.1-canary.9\nCanary 开发版 · 更新公告\n\n"))
+        self.assertIn("得益于插件能力扩展，整体体验进一步优化。修复了若干界面稳定性问题。", text)
+        self.assertIn("✨ 新增\n• 新增一项独立快捷入口。\n\n插件\n• 支持将详情页商单跳过交接给竖屏模式。\n• 支持自动超分场景分类扩展。", text)
+        self.assertIn("🛠️ 修复\n界面\n• 修复了无可用插件选项时的状态闪烁。", text)
+        self.assertNotIn("⚡ 优化", text)
+        self.assertIn("📜 完整提交记录（3）\n- 新增商单跳过/插件：hand off story skip", text)
+        self.assertIn(f"完整代码差异：{repo_url}/compare/{self.before}...{current}", text)
+        self.assertIn("🧩 插件生态", text)
+        self.assertLess(text.index("完整代码差异："), text.index("🧩 插件生态"))
+        payloads = publish_telegram.announcement_payloads(text)
+        self.assertEqual(1, len(payloads))
+        self.assertNotIn("完整更新公告（1/1）", payloads[0]["text"])
+        bold = []
+        encoded = payloads[0]["text"].encode("utf-16-le")
+        for entity in payloads[0].get("entities", []):
+            if entity["type"] == "bold":
+                bold.append(encoded[entity["offset"] * 2:(entity["offset"] + entity["length"]) * 2].decode("utf-16-le"))
+        self.assertEqual(
+            ["🧪 Bilibili Innocent Lab v1.2.1-canary.9", "✨ 新增", "插件", "🛠️ 修复", "界面", "📜 完整提交记录（3）", "🧩 插件生态"],
+            bold,
+        )
+        self.assertEqual(3, result.commit_count)
 
     def test_embedded_first_delivery_uses_all_evidence_but_never_appends_history(self):
         self.git("tag", "v1.2.0", self.before)

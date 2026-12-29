@@ -67,6 +67,28 @@ SCOPE_TRANSLATIONS = {
     "release": "发布",
     "build": "构建",
     "runtime": "运行时",
+    "plugin": "插件",
+    "sponsorblock": "商单跳过",
+    "visual": "视觉",
+    "hostperf": "宿主性能",
+    "media": "媒体",
+    "insight": "AI 脉络",
+    "home-vertical": "竖屏首页",
+    "home": "首页",
+    "interpolation": "插帧",
+    "danmaku": "弹幕",
+    "audio": "音频",
+    "settings": "设置",
+    "update": "更新",
+    "telegram": "Telegram",
+    "search": "搜索",
+    "live": "直播",
+    "story": "竖屏故事",
+    "video": "视频",
+    "hdr": "HDR",
+    "rife": "插帧",
+    "license": "许可",
+    "res": "资源",
 }
 
 # 英文 Conventional Commit 类型 → 中文动作词
@@ -166,7 +188,14 @@ def translate_conventional_subject(subject: str) -> str | None:
     action = TYPE_TRANSLATIONS.get(commit_type)
     if action is None:
         return None
-    scope_cn = SCOPE_TRANSLATIONS.get(inner.group("scope") or "", "")
+    raw_scope = (inner.group("scope") or "").strip()
+    translated_scopes: list[str] = []
+    if raw_scope:
+        for part in raw_scope.split(","):
+            label = SCOPE_TRANSLATIONS.get(part.strip().lower(), "")
+            if label and label not in translated_scopes:
+                translated_scopes.append(label)
+    scope_cn = "/".join(translated_scopes)
     desc = translate_description(inner.group("desc"))
     if scope_cn:
         return f"{action}{scope_cn}：{desc}"

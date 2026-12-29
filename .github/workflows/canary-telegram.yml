@@ -193,7 +193,8 @@ jobs:
           fi
           python3 .github/release-templates/prepare_telegram_notes.py \
             --repo-root . --tag "$BUILD_TAG" --commit "$SOURCE_COMMIT" \
-            --channel "$TELEGRAM_CHAT_ID" --output "$RUNNER_TEMP/TELEGRAM_CHANGELOG.txt" \
+            --channel "$TELEGRAM_CHAT_ID" --repository-url "https://github.com/${{ github.repository }}" \
+            --output "$RUNNER_TEMP/TELEGRAM_CHANGELOG.txt" \
             --report-output "$RUNNER_TEMP/TELEGRAM_NOTES_REPORT.md" --summary "$GITHUB_STEP_SUMMARY" \
             "${notes_args[@]}"
 

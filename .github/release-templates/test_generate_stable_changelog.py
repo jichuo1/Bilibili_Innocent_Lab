@@ -78,6 +78,14 @@ class GenerateStableChangelogTest(unittest.TestCase):
             with self.subTest(subject=subject):
                 self.assertEqual(expected, category_for_subject(subject))
 
+    def test_translates_extended_and_compound_scopes(self) -> None:
+        from release_note_common import translate_subject
+        self.assertEqual("修复商单跳过/插件：hand off detail", translate_subject("fix(sponsorblock,plugin): hand off detail"))
+        self.assertEqual("修复界面/插帧：gate options", translate_subject("fix(ui,interpolation): gate options"))
+        self.assertEqual("优化视觉/插件：extract classifier", translate_subject("refactor(visual,plugin): extract classifier"))
+        self.assertEqual("新增视觉/宿主性能：consolidate hdr", translate_subject("feat(visual,hostperf): consolidate hdr"))
+        self.assertEqual("修复：keep unknown scope clean", translate_subject("fix(unknownscope): keep unknown scope clean"))
+
 
 if __name__ == "__main__":
     unittest.main()

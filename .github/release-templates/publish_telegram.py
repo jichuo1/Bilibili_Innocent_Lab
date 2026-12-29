@@ -13,12 +13,20 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
+from release_note_common import CATEGORY_ICONS
 from telegram_receipt import receipt_context, validate_receipt
 
 MAX_FILE_BYTES = 50_000_000
 MAX_RESPONSE_BYTES = 256 * 1024
 DEFAULT_CHAT = "@Bilibili_Innocent_LabRelease"
 REPOSITORY_PATH = "/jichuo1/Bilibili_Innocent_Lab/actions/runs/"
+BRANDED_HEADER_PREFIX = "🧪 Bilibili Innocent Lab v"
+BRANDED_SUBTITLE = "Canary 开发版 · 更新公告"
+CATEGORY_HEADINGS = frozenset(f"{CATEGORY_ICONS[name]} {name}" for name in ("新增", "修复", "优化"))
+COMMIT_ARCHIVE_HEADING = re.compile(r"^(?:📜 )?完整提交记录(?:（[1-9]\d*）)?$")
+PLUGIN_FOOTER_HEADINGS = frozenset({"插件生态", "🧩 插件生态"})
+RULE_COMMIT_COUNT = re.compile(r"^本次共 [1-9]\d* 个提交。$")
+FULL_SHA_PATTERN = re.compile(r"\b[0-9a-f]{40}\b")
 
 class DeliveryError(Exception):pass
 
@@ -46,16 +54,17 @@ def validate_identity(apk: Path, info: Path, tag: str, commit: str, source_url: 
         raise DeliveryError("Verified signing identity is missing")
     return digest
 
-def caption(tag: str, commit: str, digest: str, source_url: str, notes: str) -> str:
-    entries=[line[2:].strip() for line in notes.splitlines() if line.startswith("- ")]
-    summary="\n".join("• "+entry for entry in entries)
-    header=f"Bilibili Innocent Lab · Canary\n{tag}\n\n"
-    footer=f"\n\n完整更新记录见后续消息。\n源码：{commit[:8]}\nSHA-256：{digest}\n构建：{source_url}"
-    # Telegram 字符预算按 UTF-16 计数，截断点不能切开代理对。
-    budget=1000-len((header+footer).encode("utf-16-le"))//2
-    if budget < 0:raise DeliveryError("Canary caption identity exceeds its delivery budget")
-    summary=split_text(summary,budget)[0] if summary and budget else ""
-    return header+summary+footer
+def utf16_len(text: str) -> int:
+    return len(text.encode("utf-16-le"))//2
+
+
+def caption(tag: str, commit: str, digest: str, source_url: str, notes: str = "") -> str:
+    # 安装包附言仅保留构建身份与跳转提示，完整更新公告在后续消息中一次发出，避免截断与重复。
+    text=(f"Bilibili Innocent Lab · Canary\n{tag}\n\n"
+          f"完整更新公告见后续消息。\n源码：{commit[:8]}\nSHA-256：{digest}\n构建：{source_url}")
+    # Telegram 字符预算按 UTF-16 计数，确保身份信息不超限。
+    if utf16_len(text)>1000:raise DeliveryError("Canary caption identity exceeds its delivery budget")
+    return text
 
 
 def split_text(text: str, budget: int = 3800) -> list[str]:
@@ -73,10 +82,107 @@ def split_text(text: str, budget: int = 3800) -> list[str]:
     return parts
 
 
-def announcement_messages(notes: str, *, title: str="完整更新记录") -> list[str]:
+def _consume_bullet_block(lines: list[str], offsets: list[int], start_index: int) -> tuple[int,int,int] | None:
+    index=start_index
+    while index<len(lines) and lines[index].startswith("- "):
+        index+=1
+    if index==start_index:return None
+    start=offsets[start_index]
+    end=offsets[index-1]+len(lines[index-1].rstrip())
+    return (start,end,index) if end>start else None
+
+
+def announcement_style_spans(text: str) -> list[tuple[int,int,str]]:
+    lines=text.splitlines(keepends=True)
+    offsets=[];pos=0
+    for line in lines:
+        offsets.append(pos);pos+=len(line)
+    spans: list[tuple[int,int,str]]=[]
+    seen_ai_section=False;in_category=False;in_header=False;index=0
+    while index<len(lines):
+        raw_line=lines[index]
+        stripped=raw_line.rstrip("\r\n")
+        clean_end=offsets[index]+len(raw_line.rstrip())
+        at_paragraph_start=index==0 or lines[index-1].strip()==""
+        if index==0 and stripped.startswith(BRANDED_HEADER_PREFIX):
+            spans.append((offsets[0],clean_end,"bold"))
+            in_header=True
+        elif index==1 and in_header and stripped==BRANDED_SUBTITLE:
+            spans.append((offsets[index],clean_end,"italic"))
+        elif in_header and stripped.startswith(("基线：","首次发布")):
+            for match in FULL_SHA_PATTERN.finditer(stripped):
+                spans.append((offsets[index]+match.start(),offsets[index]+match.end(),"code"))
+            in_header=False
+        elif at_paragraph_start and stripped=="本次更新":
+            seen_ai_section=True;in_category=False;in_header=False
+        elif at_paragraph_start and stripped in CATEGORY_HEADINGS:
+            spans.append((offsets[index],clean_end,"bold"))
+            in_category=True;in_header=False
+        elif at_paragraph_start and COMMIT_ARCHIVE_HEADING.fullmatch(stripped):
+            in_category=False;in_header=False
+            if stripped.startswith("📜 "):
+                spans.append((offsets[index],clean_end,"bold"))
+            block=_consume_bullet_block(lines,offsets,index+1)
+            if block is not None:
+                spans.append((block[0],block[1],"expandable_blockquote"));index=block[2];continue
+        elif at_paragraph_start and stripped in PLUGIN_FOOTER_HEADINGS:
+            in_category=False;in_header=False
+            if stripped.startswith("🧩 "):
+                spans.append((offsets[index],clean_end,"bold"))
+        elif stripped.startswith(("完整代码差异：","查看从")):
+            in_category=False;in_header=False
+        elif in_category and stripped and not stripped.startswith(("• ","- ")):
+            if index+1<len(lines) and lines[index+1].startswith("• "):
+                spans.append((offsets[index],clean_end,"bold"))
+        elif not seen_ai_section and not in_category and RULE_COMMIT_COUNT.fullmatch(stripped):
+            in_header=False
+            if index+1<len(lines) and lines[index+1].strip()=="":
+                block=_consume_bullet_block(lines,offsets,index+2)
+                if block is not None:
+                    spans.append((block[0],block[1],"expandable_blockquote"));index=block[2];continue
+        index+=1
+    return spans
+
+
+def commit_archive_spans(text: str) -> list[tuple[int,int]]:
+    return [(start,end) for start,end,kind in announcement_style_spans(text) if kind=="expandable_blockquote"]
+
+
+def _chunk_entities(part: str, chunk_start: int, prefix_units: int,
+                    spans: list[tuple[int,int,str]]) -> list[dict[str,int|str]]:
+    chunk_end=chunk_start+len(part);entities=[]
+    for span_start,span_end,kind in spans:
+        if span_end<=chunk_start or span_start>=chunk_end:continue
+        rel_start=max(span_start,chunk_start)-chunk_start
+        rel_end=min(span_end,chunk_end)-chunk_start
+        segment=part[rel_start:rel_end]
+        lead=len(segment)-len(segment.lstrip())
+        trimmed=segment.strip()
+        if not trimmed:continue
+        # Telegram 实体偏移与长度按 UTF-16 代码单元计数，且尾部不得包含换行或空白。
+        offset=prefix_units+utf16_len(part[:rel_start+lead])
+        entities.append({"type":kind,"offset":offset,"length":utf16_len(trimmed)})
+    return entities
+
+
+def announcement_payloads(notes: str, *, title: str="完整更新公告") -> list[dict[str,object]]:
     if len(notes.encode("utf-8"))>256*1024:raise DeliveryError("Complete announcement exceeds the delivery budget")
-    parts=split_text(notes.rstrip())
-    return [f"{title}（{index}/{len(parts)}）\n\n{part}" for index,part in enumerate(parts,1)]
+    body=notes.rstrip()
+    spans=announcement_style_spans(body)
+    parts=split_text(body)
+    omit_single_prefix=len(parts)==1 and body.startswith(BRANDED_HEADER_PREFIX)
+    payloads=[];cursor=0
+    for index,part in enumerate(parts,1):
+        prefix="" if omit_single_prefix else f"{title}（{index}/{len(parts)}）\n\n"
+        item: dict[str,object]={"text":prefix+part}
+        entities=_chunk_entities(part,cursor,utf16_len(prefix),spans)
+        if entities:item["entities"]=entities
+        payloads.append(item);cursor+=len(part)
+    return payloads
+
+
+def announcement_messages(notes: str, *, title: str="完整更新公告") -> list[str]:
+    return [str(item["text"]) for item in announcement_payloads(notes,title=title)]
 
 def multipart(fields: dict[str,str], apk: Path) -> tuple[bytes,str]:
     boundary="CanaryUpload"+uuid.uuid4().hex
@@ -135,8 +241,8 @@ def message_time(value: int, label: str) -> datetime:
         raise DeliveryError(f"Telegram did not confirm the {label} message time") from None
 
 
-def deliver(api: Telegram,chat: str,apk: Path,text: str,notes: str="", *, announcement_title: str="完整更新记录") -> dict:
-    messages=announcement_messages(notes,title=announcement_title)
+def deliver(api: Telegram,chat: str,apk: Path,text: str,notes: str="", *, announcement_title: str="完整更新公告") -> dict:
+    payloads=announcement_payloads(notes,title=announcement_title)
     if not re.fullmatch(r"@[A-Za-z][A-Za-z0-9_]{4,31}|-100\d+",chat):raise DeliveryError("Invalid Telegram channel ID")
     me=api.call("getMe",{});target=api.call("getChat",{"chat_id":chat})
     if target.get("type")!="channel":raise DeliveryError("Telegram destination must be a channel")
@@ -149,11 +255,12 @@ def deliver(api: Telegram,chat: str,apk: Path,text: str,notes: str="", *, announ
         raise DeliveryError("Telegram did not confirm the APK message identity")
     completed=message_time(result.get("date"),"APK")
     message_ids=[]
-    for message in messages:
+    for payload in payloads:
         time.sleep(1)
-        sent=api.call("sendMessage",{"chat_id":str(target["id"]),"text":message,
+        fields={"chat_id":str(target["id"]),**payload,
             "reply_parameters":{"message_id":result["message_id"]},
-            "link_preview_options":{"is_disabled":True}})
+            "link_preview_options":{"is_disabled":True}}
+        sent=api.call("sendMessage",fields)
         if type(sent.get("message_id")) is not int or sent["message_id"]<=0:
             raise DeliveryError("Telegram did not confirm the announcement message identity")
         sent_time=message_time(sent.get("date"),"announcement")
@@ -177,14 +284,18 @@ def main() -> int:
         digest=validate_identity(args.apk,args.build_info,args.tag,args.commit,args.source_url)
         notes=args.notes.read_text(encoding="utf-8")
         text=caption(args.tag,args.commit,digest,args.source_url,notes)
-        messages=announcement_messages(notes)
+        payloads=announcement_payloads(notes)
         token=os.environ.get("TELEGRAM_BOT_TOKEN","");chat=os.environ.get("TELEGRAM_CHAT_ID",DEFAULT_CHAT)
-        if args.dry_run:status=f"Validated Telegram payload and {len(messages)} complete announcement message(s); dry-run only"
+        if args.dry_run:
+            collapsed=sum(1 for item in payloads for ent in item.get("entities",())
+                          if ent["type"]=="expandable_blockquote")
+            status=(f"Validated Telegram payload and {len(payloads)} complete announcement message(s) "
+                    f"({collapsed} collapsed commit block(s)); dry-run only")
         elif not token:raise DeliveryError("Telegram delivery not configured: add TELEGRAM_BOT_TOKEN and grant channel posting permission")
         else:
             context={}
             if args.receipt:
-                if not messages:
+                if not payloads:
                     raise DeliveryError("Complete announcement is empty")
                 context=receipt_context(
                     "https://github.com/"+os.environ.get("GITHUB_REPOSITORY","")+"/actions/runs/"+os.environ.get("GITHUB_RUN_ID",""),

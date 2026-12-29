@@ -6,7 +6,9 @@ import unittest
 import io
 from contextlib import redirect_stdout
 from unittest.mock import patch,Mock,call
-from publish_telegram import validate_identity,caption,multipart,deliver,split_text,announcement_messages,main,DeliveryError,MAX_FILE_BYTES,MAX_RESPONSE_BYTES,Telegram
+from publish_telegram import (validate_identity,caption,multipart,deliver,split_text,
+                              announcement_messages,announcement_payloads,commit_archive_spans,
+                              main,DeliveryError,MAX_FILE_BYTES,MAX_RESPONSE_BYTES,Telegram)
 
 class TelegramDeliveryTest(unittest.TestCase):
     def fixture(self):
@@ -238,11 +240,188 @@ class TelegramDeliveryTest(unittest.TestCase):
         self.assertEqual("-100123",calls[-1][1]["chat_id"])
         self.assertEqual(apk,calls[-1][2])
 
-    def test_caption_is_no_longer_limited_to_four_entries(self):
-        text=caption("v1.2.1-canary.3","a"*40,"b"*64,
-            "https://github.com/jichuo1/Bilibili_Innocent_Lab/actions/runs/123",
+    def extract_entity_text(self, payload: dict, entity_type: str | None = "expandable_blockquote") -> list[str]:
+        encoded=payload["text"].encode("utf-16-le")
+        extracted=[];last_end=0
+        for entity in payload.get("entities",[]):
+            self.assertGreaterEqual(entity["offset"],0)
+            self.assertGreater(entity["length"],0)
+            self.assertGreaterEqual(entity["offset"],last_end)
+            start=entity["offset"]*2;end=start+entity["length"]*2
+            self.assertLessEqual(end,len(encoded))
+            last_end=entity["offset"]+entity["length"]
+            segment=encoded[start:end].decode("utf-16-le")
+            self.assertEqual(segment,segment.strip())
+            if entity_type is None or entity["type"]==entity_type:
+                extracted.append(segment)
+        return extracted
+
+    def test_caption_omits_update_entries_and_keeps_only_identity(self):
+        url="https://github.com/jichuo1/Bilibili_Innocent_Lab/actions/runs/123"
+        text=caption("v1.2.1-canary.3","a"*40,"b"*64,url,
             "\n".join(f"- change {index}" for index in range(10)))
-        self.assertIn("change 9",text)
+        self.assertIn("Bilibili Innocent Lab · Canary",text)
+        self.assertIn("v1.2.1-canary.3",text)
+        self.assertIn("完整更新公告见后续消息。",text)
+        self.assertIn("源码："+"a"*8,text)
+        self.assertIn("SHA-256："+"b"*64,text)
+        self.assertIn("构建："+url,text)
+        self.assertNotIn("change 0",text)
+        self.assertNotIn("change 9",text)
+        self.assertNotIn("• ",text)
+        self.assertNotIn("- ",text)
+        self.assertLessEqual(len(text.encode("utf-16-le"))//2,1000)
+
+    def test_ai_announcement_collapses_only_commits_with_utf16_offsets(self):
+        notes=(
+            "v1.2.1-canary.3\n\n"
+            "上一次成功发布到 Telegram 的源码："+"a"*40+"。\n"
+            "本次源码："+"b"*40+"。\n"
+            "本次共 2 个提交。\n\n"
+            "本次更新\n"
+            "✨ 新增\n"
+            "- 评论：支持表情🙂过滤。\n\n"
+            "完整提交记录\n"
+            "- 新增评论🙂过滤 (1111111)\n"
+            "- 修复 <b>转义</b> & 边界 (2222222)   \n\n"
+            "插件生态\n"
+            "官方插件仓库： https://example.invalid/plugins\n"
+        )
+        payloads=announcement_payloads(notes)
+        self.assertEqual(1,len(payloads))
+        self.assertTrue(payloads[0]["text"].startswith("完整更新公告（1/1）\n\n"))
+        self.assertNotIn("parse_mode",payloads[0])
+        self.assertEqual(["- 新增评论🙂过滤 (1111111)\n- 修复 <b>转义</b> & 边界 (2222222)"],
+                         self.extract_entity_text(payloads[0]))
+
+    def test_rule_announcement_collapses_only_commit_entries(self):
+        notes=(
+            "v1.2.1-canary.3\n\n"
+            "首次发布到 Telegram，包含所选源码的完整提交历史。\n"
+            "本次源码："+"b"*40+"。\n"
+            "本次共 2 个提交。\n\n"
+            "- 优化列表 (1111111)\n"
+            "- 修复闪退🙂 (2222222)\n\n"
+            "插件生态\n"
+            "官方插件仓库： https://example.invalid/plugins\n"
+        )
+        payloads=announcement_payloads(notes)
+        self.assertEqual(1,len(payloads))
+        self.assertEqual(["- 优化列表 (1111111)\n- 修复闪退🙂 (2222222)"],
+                         self.extract_entity_text(payloads[0]))
+
+    def test_long_commit_archive_keeps_expandable_entities_across_split_messages(self):
+        commits=[f"- 更新 {index:03d}："+"🙂说明"*12+f" ({index:07x})" for index in range(120)]
+        notes=(
+            "v1.2.1-canary.3\n\n"
+            "本次源码："+"b"*40+"。\n"
+            f"本次共 {len(commits)} 个提交。\n\n"
+            "本次更新\n"
+            "✨ 新增\n"
+            "- 评论：优化显示🙂。\n\n"
+            "完整提交记录\n"+"\n".join(commits)+"\n\n"
+            "插件生态\n"
+            "官方插件仓库： https://example.invalid/plugins\n"
+        )
+        payloads=announcement_payloads(notes)
+        self.assertGreater(len(payloads),2)
+        collapsed=[part for payload in payloads for part in self.extract_entity_text(payload)]
+        self.assertEqual(len(payloads),len(collapsed))
+        for commit in commits:
+            self.assertEqual(1,sum(commit in part for part in collapsed))
+        self.assertTrue(all("插件生态" not in part and "✨ 新增" not in part and "完整提交记录" not in part for part in collapsed))
+        self.assertTrue(all(len(payload["text"].encode("utf-16-le"))//2<=4096 for payload in payloads))
+
+    def test_non_archive_and_embedded_notes_emit_no_entities(self):
+        samples=[
+            "v1.2.1-canary.3\n\n本次源码："+"b"*40+"。\n本次共 0 个提交。\n\n本次没有新增提交，仅重新发布所选构建。\n",
+            "v1.2.1-embedded.3\n\n本次源码："+"b"*40+"。\n\n本次更新\n✨ 新增\n- 评论：优化显示。\n",
+            "普通文本\n完整提交记录\n- 不是独立段落\n",
+            "完整提交记录\n没有短划线开头\n",
+        ]
+        for sample in samples:
+            with self.subTest(sample=sample[:24]):
+                self.assertEqual([],commit_archive_spans(sample))
+                payloads=announcement_payloads(sample)
+                self.assertTrue(all("entities" not in item and "parse_mode" not in item for item in payloads))
+
+    def test_deliver_sends_expandable_entities_without_parse_mode(self):
+        apk,_,_=self.fixture();api,calls=self.announcement_api()
+        notes=(
+            "v1.2.1-canary.3\n\n"
+            "本次源码："+"b"*40+"。\n"
+            "本次共 2 个提交。\n\n"
+            "完整提交记录\n"
+            "- 修复🙂 (1111111)\n"
+            "- 优化 (2222222)\n"
+        )
+        with patch("publish_telegram.time.sleep"):
+            deliver(api,"@Bilibili_Innocent_LabRelease",apk,"caption",notes)
+        sent=[fields for method,fields,_ in calls if method=="sendMessage"]
+        self.assertEqual(1,len(sent))
+        self.assertNotIn("parse_mode",sent[0])
+        self.assertEqual(["- 修复🙂 (1111111)\n- 优化 (2222222)"],self.extract_entity_text(sent[0]))
+
+    def test_branded_canary_announcement_formats_headers_groups_shas_and_archive(self):
+        before="a"*40;commit="b"*40
+        notes=(
+            "🧪 Bilibili Innocent Lab v1.2.1-canary.9\n"
+            "Canary 开发版 · 更新公告\n\n"
+            f"基线：{before} → {commit} · 共 2 个提交\n\n"
+            "评论体验进一步优化。\n\n"
+            "✨ 新增\n"
+            "• 未分组条目。\n\n"
+            "评论\n"
+            "• 支持🙂过滤。\n\n"
+            "🛠️ 修复\n"
+            "播放器\n"
+            "• 修复闪烁。\n\n"
+            "📜 完整提交记录（2）\n"
+            "- 新增评论：支持🙂过滤 (1111111)\n"
+            "- 修复播放器：修复闪烁 (2222222)\n\n"
+            f"完整代码差异：https://github.com/jichuo1/Bilibili_Innocent_Lab/compare/{before}...{commit}\n\n"
+            "🧩 插件生态\n"
+            "官方插件仓库： https://example.invalid/plugins\n"
+        )
+        payloads=announcement_payloads(notes)
+        self.assertEqual(1,len(payloads))
+        payload=payloads[0]
+        self.assertTrue(payload["text"].startswith("🧪 Bilibili Innocent Lab v1.2.1-canary.9\n"))
+        self.assertNotIn("完整更新公告（1/1）",payload["text"])
+        self.assertNotIn("parse_mode",payload)
+        self.assertEqual(
+            ["🧪 Bilibili Innocent Lab v1.2.1-canary.9","✨ 新增","评论","🛠️ 修复","播放器","📜 完整提交记录（2）","🧩 插件生态"],
+            self.extract_entity_text(payload,"bold"),
+        )
+        self.assertEqual(["Canary 开发版 · 更新公告"],self.extract_entity_text(payload,"italic"))
+        self.assertEqual([before,commit],self.extract_entity_text(payload,"code"))
+        self.assertEqual(["- 新增评论：支持🙂过滤 (1111111)\n- 修复播放器：修复闪烁 (2222222)"],
+                         self.extract_entity_text(payload,"expandable_blockquote"))
+
+    def test_branded_canary_multi_part_keeps_part_prefix_and_collapses_continuations(self):
+        commits=[f"- 更新 {index:03d}："+"🙂说明"*12+f" ({index:07x})" for index in range(120)]
+        notes=(
+            "🧪 Bilibili Innocent Lab v1.2.1-canary.10\n"
+            "Canary 开发版 · 更新公告\n\n"
+            f"基线：{'a'*40} → {'b'*40} · 共 {len(commits)} 个提交\n\n"
+            "✨ 新增\n"
+            "评论\n"
+            "• 优化显示。\n\n"
+            f"📜 完整提交记录（{len(commits)}）\n"+"\n".join(commits)+"\n\n"
+            "🧩 插件生态\n"
+            "官方插件仓库： https://example.invalid/plugins\n"
+        )
+        payloads=announcement_payloads(notes)
+        self.assertGreater(len(payloads),2)
+        for index,payload in enumerate(payloads,1):
+            self.assertTrue(payload["text"].startswith(f"完整更新公告（{index}/{len(payloads)}）\n\n"))
+            self.extract_entity_text(payload,None)
+        self.assertIn("🧪 Bilibili Innocent Lab v1.2.1-canary.10",self.extract_entity_text(payloads[0],"bold"))
+        self.assertIn("🧩 插件生态",self.extract_entity_text(payloads[-1],"bold"))
+        collapsed=[part for payload in payloads for part in self.extract_entity_text(payload,"expandable_blockquote")]
+        self.assertEqual(len(payloads),len(collapsed))
+        for commit in commits:
+            self.assertEqual(1,sum(commit in part for part in collapsed))
 
     def test_complete_long_announcement_preserves_every_unicode_character(self):
         notes="\n".join(f"- 更新 {index}："+"🙂"*100 for index in range(60))
