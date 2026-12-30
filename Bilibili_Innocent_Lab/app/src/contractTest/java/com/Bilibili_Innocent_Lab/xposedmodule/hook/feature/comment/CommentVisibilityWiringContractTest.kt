@@ -71,6 +71,7 @@ class CommentVisibilityWiringContractTest {
 
         val sendInstaller = SourceContract.read("hook/feature/comment/CommentVisibilitySendFeatureInstaller.kt")
         assertTrue(sendInstaller.contains("okhttp3.OkHttpClient"))
+        assertTrue(sendInstaller.contains("getInterceptors"))
         assertTrue(sendInstaller.contains("peekBody"))
         assertTrue(sendInstaller.contains("/x/v2/reply/add"))
         assertTrue(sendInstaller.contains("MossRpcChannel.mountAll("))
@@ -80,6 +81,7 @@ class CommentVisibilityWiringContractTest {
 
         val autoCoordinator = SourceContract.read("hook/feature/comment/CommentVisibilityAutoProbeCoordinator.kt")
         assertTrue(autoCoordinator.contains("WeakReference<Activity>"))
+        assertTrue(autoCoordinator.contains("fun cancelAllPending()"))
         assertTrue(autoCoordinator.contains("https://www.bilibili.com/h5/comment/appeal"))
         assertTrue(autoCoordinator.contains("PluginCommentProbeMode.POST_SEND_INITIAL"))
         assertTrue(autoCoordinator.contains("PluginCommentProbeMode.POST_SEND_RECHECK"))

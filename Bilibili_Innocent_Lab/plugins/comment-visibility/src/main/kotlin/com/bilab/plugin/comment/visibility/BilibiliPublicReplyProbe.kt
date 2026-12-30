@@ -11,6 +11,7 @@ import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.UnknownHostException
+import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SSLException
 
 internal sealed interface MainSeekFetchResult {
@@ -115,6 +116,7 @@ internal class BilibiliPublicReplyProbe(
         seekRpid: Long,
         mode: Int? = MODE_TIME,
         pageSize: Int = 5,
+        activeConnection: AtomicReference<HttpURLConnection?>? = null,
         isAborted: () -> Boolean
     ): MainSeekFetchResult {
         if (replyType < 0L || oid <= 0L || seekRpid <= 0L || pageSize !in 1..20) {
@@ -122,8 +124,14 @@ internal class BilibiliPublicReplyProbe(
         }
         val modeParam = mode?.let { "&mode=$it" }.orEmpty()
         val endpoint = "$REPLY_MAIN_ENDPOINT?type=$replyType&oid=$oid&seek_rpid=$seekRpid$modeParam&ps=$pageSize"
-        return when (val raw = executeGet(endpoint, isAborted)) {
-            is RawHttpResult.Ok -> parseMainSeekResponse(raw.body, targetRpid = seekRpid)
+        return when (val raw = executeGet(endpoint, isAborted, activeConnection)) {
+            is RawHttpResult.Ok -> {
+                val parsed = parseMainSeekResponse(raw.body, targetRpid = seekRpid)
+                if (parsed is MainSeekFetchResult.Failed && parsed.platformCode == CODE_RISK_CONTROL) {
+                    fingerprint?.invalidate()
+                }
+                parsed
+            }
             is RawHttpResult.Failed -> MainSeekFetchResult.Failed(raw.failure, raw.httpStatus)
         }
     }
@@ -134,18 +142,25 @@ internal class BilibiliPublicReplyProbe(
         rootRpid: Long,
         pageNum: Int,
         pageSize: Int,
+        activeConnection: AtomicReference<HttpURLConnection?>? = null,
         isAborted: () -> Boolean
     ): PublicReplyFetchResult {
         if (replyType < 0L || oid <= 0L || rootRpid <= 0L || pageNum < 1 || pageSize !in 1..20) {
             return PublicReplyFetchResult.Failed(ObservationFailureKind.CONTRACT_MISMATCH)
         }
         val endpoint = "$REPLY_THREAD_ENDPOINT?type=$replyType&oid=$oid&root=$rootRpid&pn=$pageNum&ps=$pageSize"
-        return when (val raw = executeGet(endpoint, isAborted)) {
-            is RawHttpResult.Ok -> parseThreadResponse(
-                rawJson = raw.body,
-                expectedRootRpid = rootRpid,
-                expectedPageNum = pageNum
-            )
+        return when (val raw = executeGet(endpoint, isAborted, activeConnection)) {
+            is RawHttpResult.Ok -> {
+                val parsed = parseThreadResponse(
+                    rawJson = raw.body,
+                    expectedRootRpid = rootRpid,
+                    expectedPageNum = pageNum
+                )
+                if (parsed is PublicReplyFetchResult.Failed && parsed.platformCode == CODE_RISK_CONTROL) {
+                    fingerprint?.invalidate()
+                }
+                parsed
+            }
             is RawHttpResult.Failed -> PublicReplyFetchResult.Failed(raw.failure, raw.httpStatus)
         }
     }
@@ -156,14 +171,21 @@ internal class BilibiliPublicReplyProbe(
         rootRpid: Long,
         dialogId: Long,
         size: Int = 20,
+        activeConnection: AtomicReference<HttpURLConnection?>? = null,
         isAborted: () -> Boolean
     ): DialogCursorFetchResult {
         if (replyType < 0L || oid <= 0L || rootRpid <= 0L || dialogId <= 0L || size !in 1..30) {
             return DialogCursorFetchResult.Failed(ObservationFailureKind.CONTRACT_MISMATCH)
         }
         val endpoint = "$REPLY_DIALOG_ENDPOINT?type=$replyType&oid=$oid&root=$rootRpid&dialog=$dialogId&size=$size"
-        return when (val raw = executeGet(endpoint, isAborted)) {
-            is RawHttpResult.Ok -> parseDialogResponse(raw.body)
+        return when (val raw = executeGet(endpoint, isAborted, activeConnection)) {
+            is RawHttpResult.Ok -> {
+                val parsed = parseDialogResponse(raw.body)
+                if (parsed is DialogCursorFetchResult.Failed && parsed.platformCode == CODE_RISK_CONTROL) {
+                    fingerprint?.invalidate()
+                }
+                parsed
+            }
             is RawHttpResult.Failed -> DialogCursorFetchResult.Failed(raw.failure, raw.httpStatus)
         }
     }
@@ -173,14 +195,21 @@ internal class BilibiliPublicReplyProbe(
         oid: Long,
         targetRpid: Long,
         pageSize: Int = 5,
+        activeConnection: AtomicReference<HttpURLConnection?>? = null,
         isAborted: () -> Boolean
     ): JumpPageFetchResult {
         if (replyType < 0L || oid <= 0L || targetRpid <= 0L || pageSize !in 1..20) {
             return JumpPageFetchResult.Failed(ObservationFailureKind.CONTRACT_MISMATCH)
         }
         val endpoint = "$REPLY_JUMP_ENDPOINT?type=$replyType&oid=$oid&rpid=$targetRpid&ps=$pageSize"
-        return when (val raw = executeGet(endpoint, isAborted)) {
-            is RawHttpResult.Ok -> parseJumpResponse(raw.body, targetRpid = targetRpid)
+        return when (val raw = executeGet(endpoint, isAborted, activeConnection)) {
+            is RawHttpResult.Ok -> {
+                val parsed = parseJumpResponse(raw.body, targetRpid = targetRpid)
+                if (parsed is JumpPageFetchResult.Failed && parsed.platformCode == CODE_RISK_CONTROL) {
+                    fingerprint?.invalidate()
+                }
+                parsed
+            }
             is RawHttpResult.Failed -> JumpPageFetchResult.Failed(raw.failure, raw.httpStatus)
         }
     }
@@ -190,11 +219,15 @@ internal class BilibiliPublicReplyProbe(
         data class Failed(val failure: ObservationFailureKind, val httpStatus: Int? = null) : RawHttpResult
     }
 
-    private fun executeGet(endpoint: String, isAborted: () -> Boolean): RawHttpResult {
+    private fun executeGet(
+        endpoint: String,
+        isAborted: () -> Boolean,
+        activeConnection: AtomicReference<HttpURLConnection?>?
+    ): RawHttpResult {
         var connection: HttpURLConnection? = null
         try {
             if (isAborted()) return RawHttpResult.Failed(ObservationFailureKind.UNKNOWN)
-            val anonCookie = fingerprint?.cookieHeaderOrNull(isAborted)
+            val anonCookie = fingerprint?.cookieHeaderOrNull(activeConnection, isAborted)
             if (isAborted()) return RawHttpResult.Failed(ObservationFailureKind.UNKNOWN)
             val request = openConnection(URL(endpoint)).apply {
                 requestMethod = "GET"
@@ -210,6 +243,7 @@ internal class BilibiliPublicReplyProbe(
                 }
             }
             connection = request
+            activeConnection?.set(request)
             if (isAborted()) return RawHttpResult.Failed(ObservationFailureKind.UNKNOWN)
             val status = request.responseCode
             when {
@@ -246,6 +280,7 @@ internal class BilibiliPublicReplyProbe(
                 else -> RawHttpResult.Failed(ObservationFailureKind.PARSE_ERROR)
             }
         } finally {
+            activeConnection?.compareAndSet(connection, null)
             try {
                 connection?.disconnect()
             } catch (_: Throwable) {

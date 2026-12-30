@@ -754,6 +754,8 @@ internal class ReplyTopologyPanelView(
             HostThreadGuard.run("reply_topology.full_tree") { showTreeExplorer(workflowAdapter.selectedNode(), path = false) }
         }
         probeView.visibility = View.GONE
+        probeView.maxLines = 1
+        probeView.ellipsize = TextUtils.TruncateAt.END
         probeView.setOnClickListener {
             HostThreadGuard.run("reply_topology.probe_visibility") {
                 val selected = workflowAdapter.selectedNode() ?: return@run
@@ -774,6 +776,8 @@ internal class ReplyTopologyPanelView(
             handled
         }
         appealView.visibility = View.GONE
+        appealView.maxLines = 1
+        appealView.ellipsize = TextUtils.TruncateAt.END
         appealView.setOnClickListener {
             HostThreadGuard.run("reply_topology.probe_appeal") {
                 val selected = workflowAdapter.selectedNode() ?: return@run
@@ -800,7 +804,7 @@ internal class ReplyTopologyPanelView(
         probeView.visibility = if (showProbe) View.VISIBLE else View.GONE
         probeView.isEnabled = showProbe && !currentState.probingVisibility
         probeView.alpha = if (probeView.isEnabled) 1f else 0.45f
-        probeView.text = if (currentState.probingVisibility) strings.probingVisibility else strings.probeVisibility
+        probeView.text = if (currentState.probingVisibility) strings.probingVisibilityChip else strings.probeVisibility
         val showAppeal = showProbe && currentState.canAppealVisibility && !currentState.probingVisibility
         appealView.visibility = if (showAppeal) View.VISIBLE else View.GONE
         appealView.isEnabled = showAppeal

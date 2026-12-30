@@ -137,6 +137,13 @@ class CommentVisibilityPluginProviderTest {
                 fallbackOid = 170001L
             )
         )
+        assertNull(
+            CommentVisibilitySendFeatureInstaller.parseHttpReplyAddReceipt(
+                rawJson = "\u001f\u008bnot-json-gzip",
+                fallbackType = 1L,
+                fallbackOid = 170001L
+            )
+        )
     }
 
     @Test

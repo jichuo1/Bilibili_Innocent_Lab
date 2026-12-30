@@ -25,10 +25,12 @@ import com.bilab.plugin.comment.visibility.evidence.ObservationFailureKind
 import com.bilab.plugin.comment.visibility.evidence.ObservationPerspective
 import com.bilab.plugin.comment.visibility.evidence.SendReceiptStatus
 import com.bilab.plugin.comment.visibility.evidence.SubjectKind
+import java.net.HttpURLConnection
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Coordinates Bilibili's multi-endpoint anonymous public lookup (`reply/main?seek_rpid`, `reply/reply`,
@@ -56,14 +58,14 @@ internal class CommentVisibilityProbeClient(
     private val sessionEpochCounter = AtomicLong(1L)
     private val eventIdCounter = AtomicLong(1L)
     private val cacheLock = Any()
-    private val cache = object : LinkedHashMap<DiscussionIdentity, CachedOutcome>(16, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<DiscussionIdentity, CachedOutcome>?): Boolean =
+    private val cache = object : LinkedHashMap<ProbeCacheKey, CachedOutcome>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<ProbeCacheKey, CachedOutcome>?): Boolean =
             size > MAX_CACHED_TARGETS
     }
     private val historyLock = Any()
-    private val history = object : LinkedHashMap<DiscussionIdentity, PluginCommentProbeHistoryEntry>(16, 0.75f, true) {
+    private val history = object : LinkedHashMap<ProbeCacheKey, PluginCommentProbeHistoryEntry>(16, 0.75f, true) {
         override fun removeEldestEntry(
-            eldest: MutableMap.MutableEntry<DiscussionIdentity, PluginCommentProbeHistoryEntry>?
+            eldest: MutableMap.MutableEntry<ProbeCacheKey, PluginCommentProbeHistoryEntry>?
         ): Boolean = size > MAX_HISTORY_ENTRIES
     }
 
@@ -97,6 +99,7 @@ internal class CommentVisibilityProbeClient(
             filteredLocally = target.filteredLocally
         )
         val isRoot = identity.targetCommentId == identity.rootCommentId
+        val cacheKey = ProbeCacheKey(target.replyType, target.oid, target.rootRpid, target.targetRpid)
 
         val bypassCache = target.forceRefresh ||
             target.sendReceiptCode != null ||
@@ -105,7 +108,7 @@ internal class CommentVisibilityProbeClient(
             target.probeMode == PluginCommentProbeMode.POST_SEND_RECHECK
 
         if (!bypassCache) {
-            val cached = synchronized(cacheLock) { cache[identity] }
+            val cached = synchronized(cacheLock) { cache[cacheKey] }
             if (cached != null) {
                 val refreshed = reducer.refresh(cached.state)
                 val ageMs = refreshed.clockHighWaterMillis - cached.recordedAtMillis
@@ -133,9 +136,22 @@ internal class CommentVisibilityProbeClient(
 
         val cancelledFlag = AtomicBoolean(false)
         val delayLatch = CountDownLatch(1)
+        val activeConnection = AtomicReference<HttpURLConnection?>(null)
         cancellation.onCancel {
             cancelledFlag.set(true)
             delayLatch.countDown()
+            val conn = activeConnection.getAndSet(null)
+            if (conn != null) {
+                try {
+                    Thread({
+                        try {
+                            conn.disconnect()
+                        } catch (_: Throwable) {
+                        }
+                    }, "BIL-CvAbort").apply { isDaemon = true }.start()
+                } catch (_: Throwable) {
+                }
+            }
         }
         fun isAborted(): Boolean =
             closed.get() || cancelledFlag.get() || cancellation.isCancelled || Thread.currentThread().isInterrupted
@@ -173,7 +189,7 @@ internal class CommentVisibilityProbeClient(
                     previousVerdict = null,
                     observedAtEpochMs = nowEpoch
                 )
-                return recordHistoryAndReturn(identity, target, rejected)
+                return recordHistoryAndReturn(cacheKey, identity, target, rejected)
             }
         }
 
@@ -233,20 +249,36 @@ internal class CommentVisibilityProbeClient(
             seekRpid = target.targetRpid,
             mode = BilibiliPublicReplyProbe.MODE_TIME,
             pageSize = 5,
-            isAborted = ::isAborted
+            isAborted = ::isAborted,
+            activeConnection = activeConnection
         )
-        val seekResult = if (seekFirst is MainSeekFetchResult.Failed &&
-            seekFirst.failure == ObservationFailureKind.CONTRACT_MISMATCH &&
-            !isAborted()
-        ) {
-            probe.fetchMainSeek(
+        val shouldTryHotMode = !isAborted() && (
+            (seekFirst is MainSeekFetchResult.Failed &&
+                seekFirst.failure == ObservationFailureKind.CONTRACT_MISMATCH) ||
+                (seekFirst is MainSeekFetchResult.Ok &&
+                    !seekFirst.found &&
+                    seekFirst.threadHealth != PluginCommentThreadHealth.INPUT_DISABLED)
+            )
+        val seekResult = if (shouldTryHotMode) {
+            val seekHot = probe.fetchMainSeek(
                 replyType = target.replyType,
                 oid = target.oid,
                 seekRpid = target.targetRpid,
                 mode = BilibiliPublicReplyProbe.MODE_HOT,
                 pageSize = 5,
-                isAborted = ::isAborted
+                isAborted = ::isAborted,
+                activeConnection = activeConnection
             )
+            when {
+                seekHot is MainSeekFetchResult.Ok && seekHot.found -> seekHot
+                seekHot is MainSeekFetchResult.Ok && seekFirst !is MainSeekFetchResult.Ok -> seekHot
+                seekFirst is MainSeekFetchResult.Ok && seekHot is MainSeekFetchResult.Ok ->
+                    if (seekHot.topCount > seekFirst.topCount ||
+                        (seekFirst.threadHealth == PluginCommentThreadHealth.UNKNOWN &&
+                            seekHot.threadHealth != PluginCommentThreadHealth.UNKNOWN)
+                    ) seekHot else seekFirst
+                else -> seekFirst
+            }
         } else {
             seekFirst
         }
@@ -254,8 +286,9 @@ internal class CommentVisibilityProbeClient(
 
         when (seekResult) {
             is MainSeekFetchResult.Ok -> {
-                seekSucceededCleanly = true
                 threadHealth = seekResult.threadHealth
+                seekSucceededCleanly = seekResult.topCount > 0 &&
+                    threadHealth != PluginCommentThreadHealth.INPUT_DISABLED
                 val now = clock.nowMillis().coerceAtLeast(state.sessionStartedAtMillis)
                 if (seekResult.found) {
                     resolvedPositivelyOrExplicitly = true
@@ -284,6 +317,8 @@ internal class CommentVisibilityProbeClient(
                             )
                         ).state
                     }
+                } else if (threadHealth == PluginCommentThreadHealth.INPUT_DISABLED) {
+                    failure = PluginCommentProbeFailure.ACCESS_UNAVAILABLE
                 }
             }
             is MainSeekFetchResult.Failed -> {
@@ -310,7 +345,8 @@ internal class CommentVisibilityProbeClient(
                 rootRpid = target.rootRpid,
                 pageNum = 1,
                 pageSize = if (isRoot) 1 else config.pageSize,
-                isAborted = ::isAborted
+                isAborted = ::isAborted,
+                activeConnection = activeConnection
             )
             if (isAborted()) return cancelledResult(target, isRoot)
 
@@ -432,7 +468,8 @@ internal class CommentVisibilityProbeClient(
                                         rootRpid = target.rootRpid,
                                         dialogId = target.dialogId,
                                         size = 20,
-                                        isAborted = ::isAborted
+                                        isAborted = ::isAborted,
+                                        activeConnection = activeConnection
                                     )
                                 ) {
                                     is DialogCursorFetchResult.Ok -> {
@@ -477,7 +514,9 @@ internal class CommentVisibilityProbeClient(
                                 val page1CoversAll = threadResp.itemCount == 0 ||
                                     (total != null && total.toLong() <= size.toLong()) ||
                                     (total == null && threadResp.itemCount < size)
-                                if (seekSucceededCleanly || page1CoversAll) {
+                                if (threadHealth == PluginCommentThreadHealth.INPUT_DISABLED) {
+                                    failure = PluginCommentProbeFailure.ACCESS_UNAVAILABLE
+                                } else if (seekSucceededCleanly || page1CoversAll) {
                                     // Server-side seek_rpid returned code=0 without finding target AND thread is reachable,
                                     // OR the entire sub-reply thread fits within page 1 without finding target.
                                     failure = PluginCommentProbeFailure.NONE
@@ -581,7 +620,8 @@ internal class CommentVisibilityProbeClient(
                     oid = target.oid,
                     targetRpid = target.targetRpid,
                     pageSize = 5,
-                    isAborted = ::isAborted
+                    isAborted = ::isAborted,
+                    activeConnection = activeConnection
                 )
             ) {
                 is JumpPageFetchResult.Ok -> {
@@ -638,12 +678,12 @@ internal class CommentVisibilityProbeClient(
         } else {
             rawResult
         }
-        val finalResult = recordHistoryAndReturn(identity, target, withCode)
+        val finalResult = recordHistoryAndReturn(cacheKey, identity, target, withCode)
 
         if (failure == PluginCommentProbeFailure.NONE && isCacheableVerdict(state.assessment)) {
             synchronized(cacheLock) {
                 if (!closed.get()) {
-                    cache[identity] = CachedOutcome(
+                    cache[cacheKey] = CachedOutcome(
                         state = state,
                         recordedAtMillis = state.clockHighWaterMillis,
                         failure = failure,
@@ -672,17 +712,18 @@ internal class CommentVisibilityProbeClient(
     }
 
     private fun recordHistoryAndReturn(
+        cacheKey: ProbeCacheKey,
         identity: DiscussionIdentity,
         target: PluginCommentProbeTarget,
         result: PluginCommentProbeResult
     ): PluginCommentProbeResult {
         if (result.failure == PluginCommentProbeFailure.CANCELLED) return result
         val updated = synchronized(historyLock) {
-            val prev = history[identity]
+            val prev = history[cacheKey]
             val prevVerdict = prev?.verdict?.takeIf { it != result.verdict }
             val recheckCount = if (prev != null) prev.recheckCount + 1 else 0
             if (!closed.get()) {
-                history[identity] = PluginCommentProbeHistoryEntry(
+                history[cacheKey] = PluginCommentProbeHistoryEntry(
                     replyType = target.replyType,
                     oid = target.oid,
                     rootRpid = identity.rootCommentId,
@@ -794,6 +835,13 @@ internal class CommentVisibilityProbeClient(
         EvidenceAssessment.EXPLICIT_SELF_ONLY -> true
         else -> false
     }
+
+    private data class ProbeCacheKey(
+        val replyType: Long,
+        val oid: Long,
+        val rootRpid: Long,
+        val targetRpid: Long
+    )
 
     private data class CachedOutcome(
         val state: CommentEvidenceState,

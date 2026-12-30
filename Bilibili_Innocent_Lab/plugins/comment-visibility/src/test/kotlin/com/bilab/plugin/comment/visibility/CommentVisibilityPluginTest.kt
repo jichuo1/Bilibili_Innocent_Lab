@@ -330,7 +330,9 @@ class CommentVisibilityPluginTest {
         )
         assertEquals(PluginCommentVisibilityVerdict.PUBLIC_VISIBLE, res.verdict)
         assertEquals("seek_main+reply_thread+dialog", res.probeStrategy)
-        assertEquals(3, urls.size)
+        assertEquals(4, urls.size)
+        assertTrue(urls.any { it.contains("mode=2") })
+        assertTrue(urls.any { it.contains("mode=3") })
     }
 
     @Test
@@ -480,6 +482,112 @@ class CommentVisibilityPluginTest {
         )
         assertTrue(deleted is PublicReplyFetchResult.ExplicitRemoved)
         assertEquals(12022, (deleted as PublicReplyFetchResult.ExplicitRemoved).platformCode)
+    }
+
+    @Test
+    fun mainSeekFallsBackToHotModeWhenTimeModeMissesAndRespectsClosedThreadHonesty() {
+        val now = AtomicLong(1_000L)
+        val hotHitClient = createClient(
+            now = now,
+            responder = { url ->
+                val q = url.query.orEmpty()
+                when {
+                    q.contains("mode=2") -> FakeHttpURLConnection(
+                        url,
+                        200,
+                        """{"code":0,"data":{"control":{"web_selection":true},"replies":[{"rpid":111}]}}"""
+                    )
+                    q.contains("mode=3") -> FakeHttpURLConnection(
+                        url,
+                        200,
+                        """{"code":0,"data":{"control":{"web_selection":true},"replies":[{"rpid":500,"replies":[{"rpid":555}]}]}}"""
+                    )
+                    else -> error("unexpected request: $url")
+                }
+            }
+        )
+        val hotRes = hotHitClient.probe(
+            PluginCommentProbeTarget(1L, 100L, 500L, 555L, seenInCurrentView = true),
+            FakeCancellation()
+        )
+        assertEquals(PluginCommentVisibilityVerdict.PUBLIC_VISIBLE, hotRes.verdict)
+        assertEquals(PluginCommentThreadHealth.SELECTION_ONLY, hotRes.threadHealth)
+
+        val closedClient = createClient(
+            now = now,
+            responder = { url ->
+                if (url.path.endsWith("/x/v2/reply/main")) {
+                    FakeHttpURLConnection(
+                        url,
+                        200,
+                        """{"code":0,"data":{"control":{"input_disable":true},"replies":[]}}"""
+                    )
+                } else {
+                    FakeHttpURLConnection(
+                        url,
+                        200,
+                        """{"code":0,"data":{"root":{"rpid":500},"page":{"num":1,"size":20,"count":0},"replies":[]}}"""
+                    )
+                }
+            }
+        )
+        val closedRes = closedClient.probe(
+            PluginCommentProbeTarget(1L, 100L, 500L, 555L, seenInCurrentView = true),
+            FakeCancellation()
+        )
+        assertEquals(PluginCommentVisibilityVerdict.INSUFFICIENT_EVIDENCE, closedRes.verdict)
+        assertEquals(PluginCommentProbeFailure.ACCESS_UNAVAILABLE, closedRes.failure)
+        assertEquals(PluginCommentThreadHealth.INPUT_DISABLED, closedRes.threadHealth)
+    }
+
+    @Test
+    fun cacheIsolatesDistinctReplyTypesAndRiskControlInvalidatesFingerprint() {
+        val now = AtomicLong(1_000L)
+        var mainHits = 0
+        val client = createClient(
+            now = now,
+            responder = { url ->
+                mainHits++
+                FakeHttpURLConnection(
+                    url,
+                    200,
+                    """{"code":0,"data":{"replies":[{"rpid":500}]}}"""
+                )
+            }
+        )
+        val type11 = client.probe(PluginCommentProbeTarget(11L, 100L, 500L, 500L), FakeCancellation())
+        val type17 = client.probe(PluginCommentProbeTarget(17L, 100L, 500L, 500L), FakeCancellation())
+        assertFalse(type11.fromCache)
+        assertFalse(type17.fromCache)
+        assertEquals(2, mainHits)
+
+        var spiCalls = 0
+        val clock = MonotonicClock { now.get() }
+        val fp = BilibiliAnonymousFingerprint(
+            enabled = true,
+            clock = clock,
+            openConnection = { url ->
+                spiCalls++
+                FakeHttpURLConnection(
+                    url,
+                    200,
+                    """{"code":0,"data":{"b_3":"ABCDEF12:34%56.infoc","b_4":"TOKEN_4_VAL==/+"}}"""
+                )
+            }
+        )
+        val probe = BilibiliPublicReplyProbe(
+            moduleVersion = "1.2.7",
+            fingerprint = fp,
+            openConnection = { url ->
+                FakeHttpURLConnection(url, 200, """{"code":-352,"message":"risk control"}""")
+            }
+        )
+        val first = probe.fetchMainSeek(1L, 100L, 500L, isAborted = { false })
+        assertTrue(first is MainSeekFetchResult.Failed)
+        assertEquals(1, spiCalls)
+        // Because -352 invalidated the cached fingerprint, a subsequent probe fetches a fresh one.
+        probe.fetchMainSeek(1L, 100L, 500L, isAborted = { false })
+        assertEquals(2, spiCalls)
     }
 
     private fun createClient(

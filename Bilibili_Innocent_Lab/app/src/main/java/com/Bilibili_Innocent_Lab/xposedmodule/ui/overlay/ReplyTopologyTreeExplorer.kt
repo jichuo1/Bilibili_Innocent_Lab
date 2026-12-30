@@ -254,7 +254,7 @@ internal class ReplyTopologyTreeExplorer(
         val canProbeNode = value != null && index >= 0 && probeAllowed(value, index)
         probeButton.visibility = if (canProbeVisibility) View.VISIBLE else View.GONE
         probeButton.isEnabled = canProbeVisibility && !probingVisibility && canProbeNode
-        probeButton.text = if (probingVisibility) strings.probingVisibility else strings.probeVisibility
+        probeButton.text = if (probingVisibility) strings.probingVisibilityChip else strings.probeVisibility
         probeButton.alpha = if (probeButton.isEnabled) 1f else 0.45f
         val showAppeal = canProbeVisibility && canAppealVisibility && !probingVisibility && canProbeNode
         appealButton.visibility = if (showAppeal) View.VISIBLE else View.GONE

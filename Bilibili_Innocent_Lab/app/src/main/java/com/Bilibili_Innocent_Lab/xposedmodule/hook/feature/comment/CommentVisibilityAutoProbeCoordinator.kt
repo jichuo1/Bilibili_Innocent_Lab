@@ -120,6 +120,18 @@ internal object CommentVisibilityAutoProbeCoordinator {
         }
     }
 
+    fun cancelAllPending() {
+        val toCancel = synchronized(lock) {
+            val snapshot = ArrayList(activeTasks.values)
+            activeTasks.clear()
+            recentSendTimestamps.clear()
+            snapshot
+        }
+        for (task in toCancel) {
+            task.cancel()
+        }
+    }
+
     fun onSendObserved(event: CommentSendReceiptEvent) {
         val provider = CommentVisibilityProviderBridge.activeProvider() ?: return
         if (event.replyType < 0L || event.oid <= 0L) return
@@ -199,51 +211,57 @@ internal object CommentVisibilityAutoProbeCoordinator {
             val initialFuture = worker.schedule(
                 {
                     HostThreadGuard.run("comment_visibility.auto_initial") {
-                        if (tracked.cancellation.isCancelled) return@run
-                        val active = CommentVisibilityProviderBridge.activeProvider() ?: return@run
-                        val initialResult = active.probe(initialTarget, tracked.cancellation)
-                        if (tracked.cancellation.isCancelled ||
-                            initialResult.failure == PluginCommentProbeFailure.CANCELLED
-                        ) {
-                            return@run
-                        }
-                        notifyUser(initialResult, isRecheck = false)
+                        var recheckScheduled = false
+                        try {
+                            if (tracked.cancellation.isCancelled) return@run
+                            val active = CommentVisibilityProviderBridge.activeProvider() ?: return@run
+                            val initialResult = active.probe(initialTarget, tracked.cancellation)
+                            if (tracked.cancellation.isCancelled ||
+                                initialResult.failure == PluginCommentProbeFailure.CANCELLED
+                            ) {
+                                return@run
+                            }
+                            notifyUser(initialResult, isRecheck = false)
 
-                        val recheckDelayMs = active.delayedRecheckDelayMillis()
-                        if (recheckDelayMs > 0L && shouldScheduleRecheck(initialResult)) {
-                            val recheckTarget = initialTarget.copy(
-                                platformMarkedInvisible = null,
-                                sendReceiptCode = null,
-                                sendAccepted = null,
-                                forceRefresh = true,
-                                probeMode = PluginCommentProbeMode.POST_SEND_RECHECK
-                            )
-                            val recheckFuture = worker.schedule(
-                                {
-                                    HostThreadGuard.run("comment_visibility.auto_recheck") {
-                                        try {
-                                            if (tracked.cancellation.isCancelled) return@run
-                                            val currentProvider =
-                                                CommentVisibilityProviderBridge.activeProvider() ?: return@run
-                                            val recheckResult =
-                                                currentProvider.probe(recheckTarget, tracked.cancellation)
-                                            if (tracked.cancellation.isCancelled ||
-                                                recheckResult.failure == PluginCommentProbeFailure.CANCELLED
-                                            ) {
-                                                return@run
+                            val recheckDelayMs = active.delayedRecheckDelayMillis()
+                            if (recheckDelayMs > 0L && shouldScheduleRecheck(initialResult)) {
+                                val recheckTarget = initialTarget.copy(
+                                    platformMarkedInvisible = null,
+                                    sendReceiptCode = null,
+                                    sendAccepted = null,
+                                    forceRefresh = true,
+                                    probeMode = PluginCommentProbeMode.POST_SEND_RECHECK
+                                )
+                                val recheckFuture = worker.schedule(
+                                    {
+                                        HostThreadGuard.run("comment_visibility.auto_recheck") {
+                                            try {
+                                                if (tracked.cancellation.isCancelled) return@run
+                                                val currentProvider =
+                                                    CommentVisibilityProviderBridge.activeProvider() ?: return@run
+                                                val recheckResult =
+                                                    currentProvider.probe(recheckTarget, tracked.cancellation)
+                                                if (tracked.cancellation.isCancelled ||
+                                                    recheckResult.failure == PluginCommentProbeFailure.CANCELLED
+                                                ) {
+                                                    return@run
+                                                }
+                                                notifyUser(recheckResult, isRecheck = true)
+                                            } finally {
+                                                removeTracked(event.targetRpid, tracked)
                                             }
-                                            notifyUser(recheckResult, isRecheck = true)
-                                        } finally {
-                                            removeTracked(event.targetRpid, tracked)
                                         }
-                                    }
-                                },
-                                recheckDelayMs,
-                                TimeUnit.MILLISECONDS
-                            )
-                            tracked.setFuture(recheckFuture)
-                        } else {
-                            removeTracked(event.targetRpid, tracked)
+                                    },
+                                    recheckDelayMs,
+                                    TimeUnit.MILLISECONDS
+                                )
+                                tracked.setFuture(recheckFuture)
+                                recheckScheduled = true
+                            }
+                        } finally {
+                            if (!recheckScheduled) {
+                                removeTracked(event.targetRpid, tracked)
+                            }
                         }
                     }
                 },

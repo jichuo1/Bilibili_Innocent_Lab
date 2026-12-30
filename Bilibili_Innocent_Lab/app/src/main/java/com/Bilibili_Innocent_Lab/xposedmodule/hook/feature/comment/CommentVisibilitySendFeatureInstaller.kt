@@ -174,7 +174,9 @@ internal class CommentVisibilitySendFeatureInstaller(
         val requestType = Lookup.classOrNull(loader, "okhttp3.Request") ?: return false
         val responseType = Lookup.classOrNull(loader, "okhttp3.Response") ?: return false
         val responseBodyType = Lookup.classOrNull(loader, "okhttp3.ResponseBody") ?: return false
-        val interceptorsGetter = Lookup.methodOrNull(client, "interceptors") ?: return false
+        val interceptorsGetter = Lookup.methodOrNull(client, "interceptors")
+            ?: Lookup.methodOrNull(client, "getInterceptors")
+            ?: return false
         val chainRequest = Lookup.methodOrNull(chainType, "request") ?: return false
         val chainProceed = Lookup.methodOrNull(chainType, "proceed", requestType) ?: return false
         val reqMethod = Lookup.methodOrNull(requestType, "method") ?: return false
@@ -460,6 +462,7 @@ internal class CommentVisibilitySendFeatureInstaller(
             fallbackParent: Long = 0L
         ): CommentSendReceiptEvent? {
             if (rawJson.length > MAX_PEEK_BYTES.toInt()) return null
+            if (rawJson.firstOrNull { !it.isWhitespace() } != '{') return null
             val rootObj = try {
                 JSONObject(rawJson)
             } catch (_: Throwable) {

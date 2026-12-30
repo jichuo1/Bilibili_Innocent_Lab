@@ -61,7 +61,11 @@ internal object CommentVisibilityProviderBridge {
     private var provider: CommentVisibilityPluginProvider? = null
 
     fun install(next: CommentVisibilityPluginProvider?) {
+        val prev = provider
         provider = next
+        if (next == null || prev !== next) {
+            CommentVisibilityAutoProbeCoordinator.cancelAllPending()
+        }
     }
 
     fun activeProvider(): CommentVisibilityPluginProvider? = provider

@@ -7,6 +7,7 @@ import com.bilab.plugin.comment.visibility.evidence.MonotonicClock
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Ephemeral, zero-account anonymous browser device fingerprint (`buvid3` / `buvid4`) obtained from
@@ -23,11 +24,15 @@ internal class BilibiliAnonymousFingerprint(
     private val openConnection: (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection }
 ) {
     private val lock = Any()
+    private val fetchLock = Any()
     private var cachedCookieHeader: String? = null
     private var cachedAtMillis: Long = -1L
     private var lastFailureAtMillis: Long = -1L
 
-    fun cookieHeaderOrNull(isAborted: () -> Boolean): String? {
+    fun cookieHeaderOrNull(
+        activeConnection: AtomicReference<HttpURLConnection?>? = null,
+        isAborted: () -> Boolean
+    ): String? {
         if (!enabled || isAborted()) return null
         val now = clock.nowMillis()
         synchronized(lock) {
@@ -39,18 +44,35 @@ internal class BilibiliAnonymousFingerprint(
                 return null
             }
         }
-        val fetched = fetchFresh(isAborted)
-        val finishedAt = clock.nowMillis()
-        synchronized(lock) {
-            if (fetched != null) {
-                cachedCookieHeader = fetched
-                cachedAtMillis = finishedAt
-                lastFailureAtMillis = -1L
-            } else if (!isAborted()) {
-                lastFailureAtMillis = finishedAt
+        synchronized(fetchLock) {
+            if (isAborted()) return null
+            val recheckNow = clock.nowMillis()
+            synchronized(lock) {
+                val existing = cachedCookieHeader
+                if (existing != null && cachedAtMillis >= 0L &&
+                    (recheckNow - cachedAtMillis) in 0L..FINGERPRINT_TTL_MS
+                ) {
+                    return existing
+                }
+                if (lastFailureAtMillis >= 0L &&
+                    (recheckNow - lastFailureAtMillis) in 0L..FAILURE_BACKOFF_MS
+                ) {
+                    return null
+                }
             }
+            val fetched = fetchFresh(isAborted, activeConnection)
+            val finishedAt = clock.nowMillis()
+            synchronized(lock) {
+                if (fetched != null) {
+                    cachedCookieHeader = fetched
+                    cachedAtMillis = finishedAt
+                    lastFailureAtMillis = -1L
+                } else if (!isAborted()) {
+                    lastFailureAtMillis = finishedAt
+                }
+            }
+            return fetched
         }
-        return fetched
     }
 
     fun invalidate() {
@@ -61,7 +83,10 @@ internal class BilibiliAnonymousFingerprint(
         }
     }
 
-    private fun fetchFresh(isAborted: () -> Boolean): String? {
+    private fun fetchFresh(
+        isAborted: () -> Boolean,
+        activeConnection: AtomicReference<HttpURLConnection?>?
+    ): String? {
         var connection: HttpURLConnection? = null
         return try {
             if (isAborted()) return null
@@ -76,6 +101,7 @@ internal class BilibiliAnonymousFingerprint(
                 setRequestProperty("Referer", STANDARD_REFERER)
             }
             connection = request
+            activeConnection?.set(request)
             if (isAborted() || request.responseCode != 200) return null
             val body = ByteArrayOutputStream()
             request.inputStream.use { input ->
@@ -92,6 +118,7 @@ internal class BilibiliAnonymousFingerprint(
         } catch (_: Exception) {
             null
         } finally {
+            activeConnection?.compareAndSet(connection, null)
             try {
                 connection?.disconnect()
             } catch (_: Throwable) {
@@ -110,7 +137,7 @@ internal class BilibiliAnonymousFingerprint(
         private const val MAX_SPI_BYTES = 64 * 1024
         private const val FINGERPRINT_TTL_MS = 1_800_000L
         private const val FAILURE_BACKOFF_MS = 60_000L
-        private val TOKEN_REGEX = Regex("^[A-Za-z0-9._=+/\\-]{8,192}$")
+        private val TOKEN_REGEX = Regex("^[A-Za-z0-9._=+/:%-]{8,256}$")
 
         internal fun parseSpiCookieHeader(rawJson: String): String? {
             val root = try {
