@@ -6,6 +6,7 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment
 import com.Bilibili_Innocent_Lab.xposedmodule.contract.SourceContract
 import com.Bilibili_Innocent_Lab.xposedmodule.contract.after
 import com.Bilibili_Innocent_Lab.xposedmodule.contract.before
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -40,26 +41,43 @@ class CommentVisibilityWiringContractTest {
         assertTrue(pager.contains("override fun onNodeVisibilityAppealRequested(rpid: Long)"))
         assertTrue(pager.contains("dialogId = dialogId"))
         assertTrue(pager.contains("canAppealVisibility = result.appealSupported"))
+        assertTrue(pager.contains("CommentVisibilitySelfAuthorResolver.isSelfAuthored("))
         assertTrue(pager.contains("CommentVisibilityProviderBridge.activeProvider()"))
         assertTrue(pager.contains("cancelVisibilityProbe(state)"))
         assertTrue(pager.contains("state.visibilityWorker?.shutdownNow()"))
         assertTrue(pager.contains("HostThreadGuard.run(\"comment_visibility.probe\")"))
 
         val panel = SourceContract.read("ui/overlay/ReplyTopologyPanelView.kt")
+        assertTrue(panel.contains("onNodeProbe = { rpid ->"))
+        assertTrue(panel.contains("onNodeForceRefresh = { rpid ->"))
+        assertTrue(panel.contains("workflowAdapter.updateVisibilityProbeState("))
         assertTrue(panel.contains("onProbeVisibility = { selected -> panelListener?.onNodeVisibilityProbeRequested(selected) }"))
         assertTrue(panel.contains("onForceRefreshVisibility = { selected -> panelListener?.onNodeVisibilityForceRefreshRequested(selected) }"))
         assertTrue(panel.contains("onAppealVisibility = { selected -> panelListener?.onNodeVisibilityAppealRequested(selected) }"))
-        assertTrue(panel.contains("probeView.setOnClickListener(null)"))
-        assertTrue(panel.contains("probeView.setOnLongClickListener(null)"))
+        assertFalse(panel.contains("private val probeView ="))
         assertTrue(panel.contains("appealView.setOnClickListener(null)"))
+
+        val adapter = SourceContract.read("ui/overlay/ReplyTopologyWorkflowAdapter.kt")
+        assertTrue(adapter.contains("HostThreadGuard.run(\"reply_topology.row_probe_visibility\")"))
+        assertTrue(adapter.contains("HostThreadGuard.run(\"reply_topology.row_probe_refresh\")"))
+        assertTrue(adapter.contains("isSelfAuthored(current.authorMids[graphIndex], holder.boundRpid)"))
+        assertTrue(adapter.contains("nodeProbe = null"))
+        assertTrue(adapter.contains("nodeForceRefresh = null"))
 
         val explorer = SourceContract.read("ui/overlay/ReplyTopologyTreeExplorer.kt")
         assertTrue(explorer.contains("HostThreadGuard.run(\"reply_topology.tree_probe_visibility\")"))
         assertTrue(explorer.contains("HostThreadGuard.run(\"reply_topology.tree_probe_refresh\")"))
         assertTrue(explorer.contains("HostThreadGuard.run(\"reply_topology.tree_probe_appeal\")"))
+        assertTrue(explorer.contains("isSelfAuthoredNode(value, index)"))
         assertTrue(explorer.contains("probeVisibility = null"))
         assertTrue(explorer.contains("forceRefreshVisibility = null"))
         assertTrue(explorer.contains("appealVisibility = null"))
+
+        val selfResolver = SourceContract.read("hook/feature/comment/CommentVisibilitySelfAuthorResolver.kt")
+        assertTrue(selfResolver.contains("com.bilibili.lib.accounts.BiliAccounts"))
+        assertFalse(selfResolver.contains("getAccessToken"))
+        assertFalse(selfResolver.contains("getAccessKey"))
+        assertFalse(selfResolver.contains("getAccountCookie"))
     }
 
     @Test

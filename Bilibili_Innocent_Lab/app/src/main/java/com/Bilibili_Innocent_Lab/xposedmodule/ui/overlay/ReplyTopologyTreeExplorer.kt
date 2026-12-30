@@ -66,6 +66,8 @@ internal class ReplyTopologyTreeExplorer(
     private var canProbeVisibility = false
     private var probingVisibility = false
     private var canAppealVisibility = false
+    private var selfMid: Long = 0L
+    private var selfSentRpids: Set<Long> = emptySet()
     private var locate: ((Long) -> Boolean)? = onLocate
     private var text: ((View, CharSequence) -> Unit)? = onText
     private var retry: (() -> Unit)? = onRetry
@@ -242,6 +244,8 @@ internal class ReplyTopologyTreeExplorer(
         canProbeVisibility = state.canProbeVisibility
         probingVisibility = state.probingVisibility
         canAppealVisibility = state.canAppealVisibility
+        selfMid = state.selfMid
+        selfSentRpids = state.selfSentRpids
         val visText = state.visibilityMessage?.takeIf { it.isNotBlank() }
         visibilityStatus.visibility = if (visText != null) View.VISIBLE else View.GONE
         visibilityStatus.text = visText.orEmpty()
@@ -251,14 +255,23 @@ internal class ReplyTopologyTreeExplorer(
     private fun updateProbeButtonState() {
         val value = graph
         val index = selectedRpid?.let { pathIndex?.indexOf(it) } ?: -1
-        val canProbeNode = value != null && index >= 0 && probeAllowed(value, index)
-        probeButton.visibility = if (canProbeVisibility) View.VISIBLE else View.GONE
+        val canProbeNode = value != null && index >= 0 &&
+            probeAllowed(value, index) &&
+            isSelfAuthoredNode(value, index)
+        probeButton.visibility = if (canProbeVisibility && canProbeNode) View.VISIBLE else View.GONE
         probeButton.isEnabled = canProbeVisibility && !probingVisibility && canProbeNode
         probeButton.text = if (probingVisibility) strings.probingVisibilityChip else strings.probeVisibility
         probeButton.alpha = if (probeButton.isEnabled) 1f else 0.45f
         val showAppeal = canProbeVisibility && canAppealVisibility && !probingVisibility && canProbeNode
         appealButton.visibility = if (showAppeal) View.VISIBLE else View.GONE
         appealButton.isEnabled = showAppeal
+    }
+
+    private fun isSelfAuthoredNode(value: ReplyTopologyGraph, index: Int): Boolean {
+        val authorMid = value.authorMids[index]
+        if (selfMid > 0L && authorMid > 0L && authorMid == selfMid) return true
+        val rpid = value.rpids[index]
+        return rpid > 0L && rpid in selfSentRpids
     }
 
     private fun updateSelection() {
@@ -343,6 +356,7 @@ internal class ReplyTopologyTreeExplorer(
         controls.forEach { it.setOnLongClickListener(null) }
         controls.clear()
         graph = null; pathIndex = null; layout = null; selectedRpid = null; pathRpid = null
+        selfSentRpids = emptySet()
         locate = null; text = null; retry = null; continueLoading = null; close = null
         probeVisibility = null; forceRefreshVisibility = null; appealVisibility = null
     }

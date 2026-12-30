@@ -38,7 +38,10 @@ internal data class ReplyTopologyPanelState(
     val canProbeVisibility: Boolean = false,
     val probingVisibility: Boolean = false,
     val visibilityMessage: String? = null,
-    val canAppealVisibility: Boolean = false
+    val canAppealVisibility: Boolean = false,
+    val selfMid: Long = 0L,
+    val selfSentRpids: Set<Long> = emptySet(),
+    val probingRpid: Long? = null
 ) {
     init {
         require(loadedCount >= 0) { "loadedCount must not be negative" }

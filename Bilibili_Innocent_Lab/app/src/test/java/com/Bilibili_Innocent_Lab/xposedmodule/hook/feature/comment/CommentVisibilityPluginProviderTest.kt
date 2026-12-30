@@ -247,6 +247,29 @@ class CommentVisibilityPluginProviderTest {
     }
 
     @Test
+    fun selfAuthorResolverMatchesOnlyOwnMidOrSelfSentRpidsAndCapsMemory() {
+        CommentVisibilitySelfAuthorResolver.clearForTest()
+        try {
+            assertFalse(CommentVisibilitySelfAuthorResolver.isSelfAuthored(authorMid = 12345L, rpid = 9001L, selfMid = 0L))
+            assertFalse(CommentVisibilitySelfAuthorResolver.isSelfAuthored(authorMid = 12345L, rpid = 9001L, selfMid = 99999L))
+            assertTrue(CommentVisibilitySelfAuthorResolver.isSelfAuthored(authorMid = 12345L, rpid = 9001L, selfMid = 12345L))
+
+            CommentVisibilitySelfAuthorResolver.recordSelfSentRpid(9002L)
+            assertTrue(CommentVisibilitySelfAuthorResolver.isSelfAuthored(authorMid = 0L, rpid = 9002L, selfMid = 0L))
+            assertTrue(9002L in CommentVisibilitySelfAuthorResolver.snapshotSelfSentRpids())
+
+            for (i in 1L..80L) {
+                CommentVisibilitySelfAuthorResolver.recordSelfSentRpid(10_000L + i)
+            }
+            assertEquals(64, CommentVisibilitySelfAuthorResolver.snapshotSelfSentRpids().size)
+            assertFalse(CommentVisibilitySelfAuthorResolver.isSelfSentRpid(9002L))
+            assertTrue(CommentVisibilitySelfAuthorResolver.isSelfSentRpid(10_080L))
+        } finally {
+            CommentVisibilitySelfAuthorResolver.clearForTest()
+        }
+    }
+
+    @Test
     fun bridgeInstallsAndClearsProviderCleanly() {
         val fake = object : CommentVisibilityPluginProvider {
             override val state = CommentVisibilityProviderState.READY

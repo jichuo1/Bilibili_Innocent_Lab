@@ -133,6 +133,9 @@ internal object CommentVisibilityAutoProbeCoordinator {
     }
 
     fun onSendObserved(event: CommentSendReceiptEvent) {
+        if (event.accepted && event.targetRpid > 0L) {
+            CommentVisibilitySelfAuthorResolver.recordSelfSentRpid(event.targetRpid)
+        }
         val provider = CommentVisibilityProviderBridge.activeProvider() ?: return
         if (event.replyType < 0L || event.oid <= 0L) return
         if (event.accepted && event.targetRpid <= 0L) return

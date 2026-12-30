@@ -132,12 +132,14 @@ internal class ReplyTopologyCoordinator(
                     state.selectedRpid = rpid
                     if (state.panelState.visibilityMessage != null ||
                         state.panelState.probingVisibility ||
-                        state.panelState.canAppealVisibility
+                        state.panelState.canAppealVisibility ||
+                        state.panelState.probingRpid != null
                     ) {
                         updatePanelState(
                             state,
                             state.panelState.copy(
                                 probingVisibility = false,
+                                probingRpid = null,
                                 visibilityMessage = null,
                                 canAppealVisibility = false
                             )
@@ -473,12 +475,18 @@ internal class ReplyTopologyCoordinator(
 
     private fun updatePanelState(state: Active, panelState: ReplyTopologyPanelState) {
         if (!gate.accepts(state.token) || active !== state) return
+        if (state.selfMid <= 0L) {
+            state.selfMid = CommentVisibilitySelfAuthorResolver.resolveCurrentMid(state.activityRef.get())
+        }
         val canProbe = state.token.key.isValid && CommentVisibilityProviderBridge.activeProvider() != null
         val enriched = panelState.copy(
             canProbeVisibility = canProbe,
             probingVisibility = if (canProbe) panelState.probingVisibility else false,
+            probingRpid = if (canProbe && panelState.probingVisibility) panelState.probingRpid else null,
             visibilityMessage = if (canProbe) panelState.visibilityMessage else null,
-            canAppealVisibility = if (canProbe) panelState.canAppealVisibility else false
+            canAppealVisibility = if (canProbe) panelState.canAppealVisibility else false,
+            selfMid = state.selfMid,
+            selfSentRpids = CommentVisibilitySelfAuthorResolver.snapshotSelfSentRpids()
         )
         state.panelState = enriched
         state.panelSession?.let { panelController.updateState(it, enriched) }
@@ -494,8 +502,15 @@ internal class ReplyTopologyCoordinator(
         }
         val key = state.token.key
         if (!key.isValid) return
+        if (state.selfMid <= 0L) {
+            state.selfMid = CommentVisibilitySelfAuthorResolver.resolveCurrentMid(state.activityRef.get())
+        }
         val graph = state.graph
         val nodeIndex = graph?.let { g -> (0 until g.size).firstOrNull { g.rpids[it] == rpid } } ?: -1
+        val authorMid = if (nodeIndex >= 0 && graph != null) graph.authorMids[nodeIndex] else 0L
+        if (!CommentVisibilitySelfAuthorResolver.isSelfAuthored(authorMid, rpid, state.selfMid)) {
+            return
+        }
         val flags = if (nodeIndex >= 0 && graph != null) graph.flags[nodeIndex] else 0
         val seenInCurrentView = nodeIndex >= 0 && flags and
             (ReplyTopologyNodeFlags.PLACEHOLDER or ReplyTopologyNodeFlags.UNAVAILABLE) == 0
@@ -535,6 +550,7 @@ internal class ReplyTopologyCoordinator(
             state.panelState.copy(
                 canProbeVisibility = true,
                 probingVisibility = true,
+                probingRpid = rpid,
                 visibilityMessage = state.strings.probingVisibility,
                 canAppealVisibility = false
             )
@@ -558,6 +574,7 @@ internal class ReplyTopologyCoordinator(
                                 state,
                                 state.panelState.copy(
                                     probingVisibility = false,
+                                    probingRpid = null,
                                     visibilityMessage = null,
                                     canAppealVisibility = false
                                 )
@@ -569,6 +586,7 @@ internal class ReplyTopologyCoordinator(
                             state,
                             state.panelState.copy(
                                 probingVisibility = false,
+                                probingRpid = null,
                                 visibilityMessage = formatted,
                                 canAppealVisibility = result.appealSupported
                             )
@@ -673,7 +691,8 @@ internal class ReplyTopologyCoordinator(
         var currentCall: PendingPageCall? = null,
         var visibilityWorker: ExecutorService? = null,
         var activeProbe: ProbeCancellationHandle? = null,
-        var probeGeneration: Long = 0L
+        var probeGeneration: Long = 0L,
+        var selfMid: Long = 0L
     )
 
     private class ProbeCancellationHandle : PluginCommentProbeCancellation {

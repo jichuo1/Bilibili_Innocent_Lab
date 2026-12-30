@@ -83,7 +83,6 @@ internal class ReplyTopologyPanelView(
     private val filterInput = EditText(context)
     private val keywordRow: View by lazy(LazyThreadSafetyMode.NONE) { createKeywordRow() }
     private val fullTreeView = actionChip(strings.completeTree)
-    private val probeView = actionChip(strings.probeVisibility)
     private val appealView = actionChip(strings.probeAppealAction)
     private val explorationHint = TextView(context)
     private val explorationRow: View by lazy(LazyThreadSafetyMode.NONE) { createExplorationRow() }
@@ -102,7 +101,17 @@ internal class ReplyTopologyPanelView(
             updateExplorationAvailability()
         },
         { anchor, _, text -> panelListener?.onNodeFullTextRequested(anchor, text) },
-        { rpid -> showTreeExplorer(rpid, path = true) }
+        { rpid -> showTreeExplorer(rpid, path = true) },
+        onNodeProbe = { rpid ->
+            selectAndCenter(rpid)
+            panelListener?.onNodeVisibilityProbeRequested(rpid)
+            updateExplorationAvailability()
+        },
+        onNodeForceRefresh = { rpid ->
+            selectAndCenter(rpid)
+            panelListener?.onNodeVisibilityForceRefreshRequested(rpid)
+            updateExplorationAvailability()
+        }
     )
     private val trackDecoration = ReplyTopologyTrackDecoration(workflowAdapter, theme, density)
     private val keywordWatcher = object : TextWatcher {
@@ -316,6 +325,12 @@ internal class ReplyTopologyPanelView(
         )
         retryView.visibility = if (state.canRetry) View.VISIBLE else View.GONE
         continueView.visibility = if (state.canContinue) View.VISIBLE else View.GONE
+        workflowAdapter.updateVisibilityProbeState(
+            canProbe = state.canProbeVisibility,
+            currentSelfMid = state.selfMid,
+            currentSelfSentRpids = state.selfSentRpids,
+            currentProbingRpid = state.probingRpid
+        )
         treeExplorer?.updateState(state)
         updateExportAvailability()
         updateExplorationAvailability()
@@ -753,28 +768,6 @@ internal class ReplyTopologyPanelView(
         fullTreeView.setOnClickListener {
             HostThreadGuard.run("reply_topology.full_tree") { showTreeExplorer(workflowAdapter.selectedNode(), path = false) }
         }
-        probeView.visibility = View.GONE
-        probeView.maxLines = 1
-        probeView.ellipsize = TextUtils.TruncateAt.END
-        probeView.setOnClickListener {
-            HostThreadGuard.run("reply_topology.probe_visibility") {
-                val selected = workflowAdapter.selectedNode() ?: return@run
-                if (currentState.canProbeVisibility && !currentState.probingVisibility) {
-                    panelListener?.onNodeVisibilityProbeRequested(selected)
-                }
-            }
-        }
-        probeView.setOnLongClickListener {
-            var handled = false
-            HostThreadGuard.run("reply_topology.probe_visibility_refresh") {
-                val selected = workflowAdapter.selectedNode() ?: return@run
-                if (currentState.canProbeVisibility && !currentState.probingVisibility) {
-                    panelListener?.onNodeVisibilityForceRefreshRequested(selected)
-                    handled = true
-                }
-            }
-            handled
-        }
         appealView.visibility = View.GONE
         appealView.maxLines = 1
         appealView.ellipsize = TextUtils.TruncateAt.END
@@ -788,7 +781,6 @@ internal class ReplyTopologyPanelView(
         }
         row.addView(explorationHint, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
         row.addView(appealView, LayoutParams(LayoutParams.WRAP_CONTENT, dp(32)).apply { marginEnd = dp(6) })
-        row.addView(probeView, LayoutParams(LayoutParams.WRAP_CONTENT, dp(32)).apply { marginEnd = dp(6) })
         row.addView(fullTreeView, LayoutParams(LayoutParams.WRAP_CONTENT, dp(32)))
         return row
     }
@@ -799,13 +791,11 @@ internal class ReplyTopologyPanelView(
         fullTreeAvailable = (workflowAdapter.currentGraph()?.size ?: 0) > 0
         explorationHint.visibility = if (workflowAdapter.hasCompressedDepth(layout.maxLane)) View.VISIBLE else View.INVISIBLE
         fullTreeView.isEnabled = fullTreeAvailable && !isReleased && !exitTouchTransparent
-        val showProbe = currentState.canProbeVisibility && workflowAdapter.selectedNode() != null &&
+        val showAppeal = currentState.canProbeVisibility &&
+            currentState.canAppealVisibility &&
+            !currentState.probingVisibility &&
+            workflowAdapter.selectedNode() != null &&
             !isReleased && !exitTouchTransparent
-        probeView.visibility = if (showProbe) View.VISIBLE else View.GONE
-        probeView.isEnabled = showProbe && !currentState.probingVisibility
-        probeView.alpha = if (probeView.isEnabled) 1f else 0.45f
-        probeView.text = if (currentState.probingVisibility) strings.probingVisibilityChip else strings.probeVisibility
-        val showAppeal = showProbe && currentState.canAppealVisibility && !currentState.probingVisibility
         appealView.visibility = if (showAppeal) View.VISIBLE else View.GONE
         appealView.isEnabled = showAppeal
         if (!compactAnimating) explorationRow.visibility = if (fullTreeAvailable && !userCollapsed) View.VISIBLE else View.GONE
@@ -958,8 +948,6 @@ internal class ReplyTopologyPanelView(
 
     private fun releaseKeywordControls() {
         fullTreeView.setOnClickListener(null)
-        probeView.setOnClickListener(null)
-        probeView.setOnLongClickListener(null)
         appealView.setOnClickListener(null)
         filterInput.removeTextChangedListener(keywordWatcher)
         filterInput.setOnEditorActionListener(null)

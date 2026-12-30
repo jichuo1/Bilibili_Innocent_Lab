@@ -36,7 +36,9 @@ internal class ReplyTopologyWorkflowAdapter(
     private val strings: ReplyTopologyPanelStrings,
     onNodeClick: (Long) -> Unit,
     onNodeLongPress: (anchor: View, rpid: Long, text: String) -> Unit = { _, _, _ -> },
-    onViewPath: (Long) -> Unit = {}
+    onViewPath: (Long) -> Unit = {},
+    onNodeProbe: (Long) -> Unit = {},
+    onNodeForceRefresh: (Long) -> Unit = {}
 ) : RecyclerView.Adapter<ReplyTopologyWorkflowAdapter.NodeHolder>() {
 
     private var graph: ReplyTopologyGraph? = null
@@ -49,7 +51,13 @@ internal class ReplyTopologyWorkflowAdapter(
     private var selectedRpid: Long? = null
     private var nodeClick: ((Long) -> Unit)? = onNodeClick
     private var nodePath: ((Long) -> Unit)? = onViewPath
+    private var nodeProbe: ((Long) -> Unit)? = onNodeProbe
+    private var nodeForceRefresh: ((Long) -> Unit)? = onNodeForceRefresh
     private var visibleMaxDepth = 0
+    private var canProbeVisibility = false
+    private var selfMid: Long = 0L
+    private var selfSentRpids: Set<Long> = emptySet()
+    private var probingRpid: Long? = null
 
     /** 长按节点请求全文查看；anchor 为节点行（气泡定位锚点），text 为该行当前完整文本。 */
     private var nodeLongPress: ((anchor: View, rpid: Long, text: String) -> Unit)? = onNodeLongPress
@@ -81,6 +89,37 @@ internal class ReplyTopologyWorkflowAdapter(
                 if (displayPositionOfGraphIndex(index) >= 0) nodePath?.invoke(holder.boundRpid)
             }
         }
+        row.setOnProbeRequested(
+            onClick = {
+                HostThreadGuard.run("reply_topology.row_probe_visibility") {
+                    if (!canProbeVisibility || probingRpid != null) return@run
+                    val current = graph ?: return@run
+                    val rpid = holder.boundRpid
+                    val index = indexOf(current, rpid)
+                    if (index !in 0 until current.size || displayPositionOfGraphIndex(index) < 0) return@run
+                    if (!isSelfAuthored(current.authorMids[index], rpid)) return@run
+                    if (selectRpid(rpid) != RecyclerView.NO_POSITION) {
+                        nodeProbe?.invoke(rpid)
+                    }
+                }
+            },
+            onLongClick = {
+                var handled = false
+                HostThreadGuard.run("reply_topology.row_probe_refresh") {
+                    if (!canProbeVisibility || probingRpid != null) return@run
+                    val current = graph ?: return@run
+                    val rpid = holder.boundRpid
+                    val index = indexOf(current, rpid)
+                    if (index !in 0 until current.size || displayPositionOfGraphIndex(index) < 0) return@run
+                    if (!isSelfAuthored(current.authorMids[index], rpid)) return@run
+                    if (selectRpid(rpid) != RecyclerView.NO_POSITION) {
+                        nodeForceRefresh?.invoke(rpid)
+                        handled = true
+                    }
+                }
+                handled
+            }
+        )
         // bindingAdapterPosition 在分页 notify、图重建、跳滚布局等窗口内会短暂返回
         // NO_POSITION——此时以该行绑定时缓存的 rpid/文本兜底：行内容即绑定节点，
         // 语义确定，点击与长按都不丢。
@@ -118,10 +157,10 @@ internal class ReplyTopologyWorkflowAdapter(
     }
 
     override fun onBindViewHolder(holder: NodeHolder, position: Int, payloads: MutableList<Any>) {
-        if (payloads.any { it === SELECTION_PAYLOAD }) {
-            bind(holder, position, selectionOnly = true)
-        } else {
-            bind(holder, position, selectionOnly = false)
+        when {
+            payloads.any { it === PROBE_STATE_PAYLOAD } -> bindProbeStateOnly(holder, position)
+            payloads.any { it === SELECTION_PAYLOAD } -> bind(holder, position, selectionOnly = true)
+            else -> bind(holder, position, selectionOnly = false)
         }
     }
 
@@ -200,10 +239,57 @@ internal class ReplyTopologyWorkflowAdapter(
         return index in current.rpids.indices && current.rpids[index] == selectedRpid
     }
 
+    fun updateVisibilityProbeState(
+        canProbe: Boolean,
+        currentSelfMid: Long,
+        currentSelfSentRpids: Set<Long>,
+        currentProbingRpid: Long?
+    ) {
+        if (canProbeVisibility == canProbe &&
+            selfMid == currentSelfMid &&
+            selfSentRpids == currentSelfSentRpids &&
+            probingRpid == currentProbingRpid
+        ) {
+            return
+        }
+        canProbeVisibility = canProbe
+        selfMid = currentSelfMid
+        selfSentRpids = currentSelfSentRpids
+        probingRpid = currentProbingRpid
+        if (itemCount > 0) {
+            notifyItemRangeChanged(0, itemCount, PROBE_STATE_PAYLOAD)
+        }
+    }
+
+    private fun isSelfAuthored(authorMid: Long, rpid: Long): Boolean =
+        (selfMid > 0L && authorMid > 0L && authorMid == selfMid) ||
+            (rpid > 0L && rpid in selfSentRpids)
+
+    private fun bindProbeStateOnly(holder: NodeHolder, position: Int) {
+        val current = graph ?: return
+        if (position !in displayIndexes.indices) return
+        val graphIndex = graphIndexAtDisplay(position)
+        val rpid = current.rpids[graphIndex]
+        val flags = current.flags[graphIndex]
+        val nonActionable = ReplyTopologyNodeFlags.has(flags, ReplyTopologyNodeFlags.PLACEHOLDER) ||
+            ReplyTopologyNodeFlags.has(flags, ReplyTopologyNodeFlags.UNAVAILABLE)
+        val showProbe = canProbeVisibility && rpid > 0L && !nonActionable &&
+            isSelfAuthored(current.authorMids[graphIndex], rpid)
+        holder.row.bindProbeState(
+            visible = showProbe,
+            probing = showProbe && probingRpid == rpid,
+            busy = probingRpid != null
+        )
+    }
+
     fun release() {
         nodeClick = null
         nodePath = null
         nodeLongPress = null
+        nodeProbe = null
+        nodeForceRefresh = null
+        selfSentRpids = emptySet()
+        probingRpid = null
         selectedRpid = null
         graph = null
         displayIndexes = IntArray(0)
@@ -254,6 +340,13 @@ internal class ReplyTopologyWorkflowAdapter(
             root = root,
             placeholder = placeholder || unavailable || filtered,
             depth = current.depths[graphIndex]
+        )
+        val showProbe = canProbeVisibility && holder.boundRpid > 0L && !placeholder && !unavailable &&
+            isSelfAuthored(current.authorMids[graphIndex], holder.boundRpid)
+        holder.row.bindProbeState(
+            visible = showProbe,
+            probing = showProbe && probingRpid == holder.boundRpid,
+            busy = probingRpid != null
         )
     }
 
@@ -326,6 +419,7 @@ internal class ReplyTopologyWorkflowAdapter(
 
     private companion object {
         val SELECTION_PAYLOAD = Any()
+        val PROBE_STATE_PAYLOAD = Any()
     }
 }
 
@@ -340,6 +434,7 @@ internal class ReplyTopologyNodeRow(
     private val authorView = TextView(context)
     private val messageView = TextView(context)
     private val metaView = TextView(context)
+    private val probeView = TextView(context)
     private val pathView = TextView(context)
     private var metaText = ""
     private var trueDepth = 0
@@ -380,6 +475,20 @@ internal class ReplyTopologyNodeRow(
         addView(authorView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         addView(messageView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         val metaRow = LinearLayout(context).apply { orientation = HORIZONTAL; gravity = android.view.Gravity.CENTER_VERTICAL }
+        probeView.apply {
+            text = strings.probeVisibility
+            textSize = 11f
+            setTextColor(theme.accentColor)
+            gravity = android.view.Gravity.CENTER
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(7), 0, dp(7), 0)
+            minimumHeight = dp(30)
+            isClickable = true
+            isFocusable = true
+            visibility = View.GONE
+            foreground = RippleDrawable(ColorStateList.valueOf(theme.rippleColor), null, null)
+        }
         pathView.apply {
             text = strings.viewPath
             textSize = 11f
@@ -392,6 +501,7 @@ internal class ReplyTopologyNodeRow(
             foreground = RippleDrawable(ColorStateList.valueOf(theme.rippleColor), null, null)
         }
         metaRow.addView(metaView, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        metaRow.addView(probeView, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)))
         metaRow.addView(pathView, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)))
         addView(metaRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
     }
@@ -423,6 +533,18 @@ internal class ReplyTopologyNodeRow(
     }
 
     fun setOnPathRequested(block: () -> Unit) { pathView.setOnClickListener { block() } }
+
+    fun setOnProbeRequested(onClick: () -> Unit, onLongClick: () -> Boolean) {
+        probeView.setOnClickListener { onClick() }
+        probeView.setOnLongClickListener { onLongClick() }
+    }
+
+    fun bindProbeState(visible: Boolean, probing: Boolean, busy: Boolean) {
+        probeView.visibility = if (visible) View.VISIBLE else View.GONE
+        probeView.isEnabled = visible && !busy
+        probeView.alpha = if (visible && !busy) 1f else 0.45f
+        probeView.text = if (probing) strings.probingVisibilityChip else strings.probeVisibility
+    }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         // RecyclerView 首次布局／邻近预取都必须先确定内容盒；onSizeChanged 已晚于子控件测量，
@@ -481,6 +603,7 @@ internal class ReplyTopologyNodeRow(
         metaText = ""
         trueDepth = 0
         pathView.visibility = View.GONE
+        probeView.visibility = View.GONE
         contentDescription = null
         setSelectedState(false)
     }
