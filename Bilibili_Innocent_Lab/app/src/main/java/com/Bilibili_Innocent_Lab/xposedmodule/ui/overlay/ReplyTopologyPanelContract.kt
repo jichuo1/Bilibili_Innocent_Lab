@@ -34,7 +34,11 @@ internal data class ReplyTopologyPanelState(
     val expectedCount: Int? = null,
     val message: String? = null,
     val canRetry: Boolean = false,
-    val canContinue: Boolean = false
+    val canContinue: Boolean = false,
+    val canProbeVisibility: Boolean = false,
+    val probingVisibility: Boolean = false,
+    val visibilityMessage: String? = null,
+    val canAppealVisibility: Boolean = false
 ) {
     init {
         require(loadedCount >= 0) { "loadedCount must not be negative" }
@@ -198,7 +202,35 @@ internal data class ReplyTopologyPanelStrings(
     val invalidPageMessage: String,
     val partialRepliesMessage: String,
     val descriptionSeparator: String,
-    private val branchUnit: String?
+    private val branchUnit: String?,
+    val probeVisibility: String,
+    val probingVisibility: String,
+    val probePluginUnavailable: String,
+    val probeResultPublic: String,
+    val probeResultNotSeenWithCurrent: String,
+    val probeResultNotSeen: String,
+    val probeResultRemoved: String,
+    val probeResultSelfOnly: String,
+    val probeResultSendRejected: String,
+    val probeResultCurrentOnly: String,
+    val probeResultConflict: String,
+    val probeResultStale: String,
+    val probeResultRateLimited: String,
+    val probeResultAccessUnavailable: String,
+    val probeResultNetworkFailed: String,
+    val probeResultIncompleteFormat: String,
+    val probeResultInsufficient: String,
+    val probeResultRevoked: String,
+    val probeResultLocalFilteredSuffix: String,
+    val probeResultCacheSuffix: String,
+    val probeAutoPrefix: String,
+    val probeAutoRecheckDegraded: String,
+    val probeAutoRecheckRecovered: String,
+    val probeThreadSelectionSuffix: String,
+    val probeThreadClosedSuffix: String,
+    val probeRecheckDegradedSuffix: String,
+    val probeAppealAction: String,
+    val probeAppealOpenFailed: String
 ) {
     fun depthLabel(depth: Int): String = depthFormat.format(depth.toLong().coerceAtLeast(0L) + 1L)
     fun branchCount(count: Int): String = if (branchUnit != null) {
@@ -289,7 +321,35 @@ internal data class ReplyTopologyPanelStrings(
             invalidPageMessage = "分页数据无效，已保留当前脉络",
             partialRepliesMessage = "当前显示部分回复脉络",
             descriptionSeparator = "，",
-            branchUnit = "个分支"
+            branchUnit = "个分支",
+            probeVisibility = "核验可见性",
+            probingVisibility = "正在匿名核验评论可见性…",
+            probePluginUnavailable = "请先安装并启用「评论可见性核验」官方插件",
+            probeResultPublic = "公开可见（匿名视角可查得）",
+            probeResultNotSeenWithCurrent = "当前视角可见，完整匿名扫描未见（可能为仅自己可见或审核中）",
+            probeResultNotSeen = "完整匿名扫描未见（未直接确认删除）",
+            probeResultRemoved = "平台返回已删除或不存在",
+            probeResultSelfOnly = "平台标注仅自己可见",
+            probeResultSendRejected = "发送回执已被平台拒绝",
+            probeResultCurrentOnly = "仅确认当前视角可见（匿名核验未完成）",
+            probeResultConflict = "观察证据存在冲突，建议稍后重试",
+            probeResultStale = "核验结果已过期，请重新核验",
+            probeResultRateLimited = "触发风控或限流，本次未完成匿名核验",
+            probeResultAccessUnavailable = "评论区关闭、需登录或内容不可用，无法匿名核验",
+            probeResultNetworkFailed = "网络或超时异常，本次未完成匿名核验",
+            probeResultIncompleteFormat = "已匿名扫描 %d/%s 页但未扫完，暂无法确认",
+            probeResultInsufficient = "证据不足，暂无法确认公开可见状态",
+            probeResultRevoked = "会话已失效，请重新打开回复脉络",
+            probeResultLocalFilteredSuffix = "（同时被本地规则过滤）",
+            probeResultCacheSuffix = " · 缓存",
+            probeAutoPrefix = "发评核验：",
+            probeAutoRecheckDegraded = "评论复查告警：此前公开可见的评论现已匿名不可见（疑似后续被审核或仅自己可见）",
+            probeAutoRecheckRecovered = "评论复查通过：该评论现已公开可见",
+            probeThreadSelectionSuffix = " · 精选评论区",
+            probeThreadClosedSuffix = " · 评论区已关闭",
+            probeRecheckDegradedSuffix = " · 状态较上次降级",
+            probeAppealAction = "去申诉",
+            probeAppealOpenFailed = "未能打开官方申诉页，请在 B 站客户端内提交申诉"
         )
 
         private val TRADITIONAL_CHINESE = ReplyTopologyPanelStrings(
@@ -358,7 +418,35 @@ internal data class ReplyTopologyPanelStrings(
             invalidPageMessage = "分頁資料無效，已保留目前脈絡",
             partialRepliesMessage = "目前顯示部分回覆脈絡",
             descriptionSeparator = "，",
-            branchUnit = "個分支"
+            branchUnit = "個分支",
+            probeVisibility = "核驗可見性",
+            probingVisibility = "正在匿名核驗評論可見性…",
+            probePluginUnavailable = "請先安裝並啟用「評論可見性核驗」官方外掛",
+            probeResultPublic = "公開可見（匿名視角可查得）",
+            probeResultNotSeenWithCurrent = "目前視角可見，完整匿名掃描未見（可能為僅自己可見或審核中）",
+            probeResultNotSeen = "完整匿名掃描未見（未直接確認刪除）",
+            probeResultRemoved = "平台回傳已刪除或不存在",
+            probeResultSelfOnly = "平台標註僅自己可見",
+            probeResultSendRejected = "傳送回執已被平台拒絕",
+            probeResultCurrentOnly = "僅確認目前視角可見（匿名核驗未完成）",
+            probeResultConflict = "觀察證據存在衝突，建議稍後重試",
+            probeResultStale = "核驗結果已過期，請重新核驗",
+            probeResultRateLimited = "觸發風控或限流，本次未完成匿名核驗",
+            probeResultAccessUnavailable = "評論區關閉、需登入或內容不可用，無法匿名核驗",
+            probeResultNetworkFailed = "網路或逾時異常，本次未完成匿名核驗",
+            probeResultIncompleteFormat = "已匿名掃描 %d/%s 頁但未掃完，暫無法確認",
+            probeResultInsufficient = "證據不足，暫無法確認公開可見狀態",
+            probeResultRevoked = "工作階段已失效，請重新開啟回覆脈絡",
+            probeResultLocalFilteredSuffix = "（同時被本機規則過濾）",
+            probeResultCacheSuffix = " · 快取",
+            probeAutoPrefix = "發評核驗：",
+            probeAutoRecheckDegraded = "評論複查告警：此前公開可見的評論現已匿名不可見（疑似後續被審核或僅自己可見）",
+            probeAutoRecheckRecovered = "評論複查通過：該評論現已公開可見",
+            probeThreadSelectionSuffix = " · 精選評論區",
+            probeThreadClosedSuffix = " · 評論區已關閉",
+            probeRecheckDegradedSuffix = " · 狀態較上次降級",
+            probeAppealAction = "去申訴",
+            probeAppealOpenFailed = "未能開啟官方申訴頁，請在 B 站用戶端內提交申訴"
         )
 
         private val ENGLISH = ReplyTopologyPanelStrings(
@@ -427,7 +515,35 @@ internal data class ReplyTopologyPanelStrings(
             invalidPageMessage = "Invalid page data; current context was kept",
             partialRepliesMessage = "Showing partial reply context",
             descriptionSeparator = ", ",
-            branchUnit = null
+            branchUnit = null,
+            probeVisibility = "Check visibility",
+            probingVisibility = "Checking comment visibility anonymously…",
+            probePluginUnavailable = "Install and enable the Comment Visibility plugin first",
+            probeResultPublic = "Publicly visible (found anonymously)",
+            probeResultNotSeenWithCurrent = "Visible to you, not found in full anonymous scan (may be self-only or under review)",
+            probeResultNotSeen = "Not found in full anonymous scan (deletion not explicitly confirmed)",
+            probeResultRemoved = "Platform reported removed or missing",
+            probeResultSelfOnly = "Platform marked self-only",
+            probeResultSendRejected = "Send receipt rejected by platform",
+            probeResultCurrentOnly = "Visible in current view only (anonymous check incomplete)",
+            probeResultConflict = "Conflicting evidence observed; try again later",
+            probeResultStale = "Evidence expired; check again",
+            probeResultRateLimited = "Rate limited or risk-checked; anonymous scan incomplete",
+            probeResultAccessUnavailable = "Thread closed, login required, or unavailable anonymously",
+            probeResultNetworkFailed = "Network error or timeout; anonymous scan incomplete",
+            probeResultIncompleteFormat = "Scanned %d/%s pages anonymously without finishing",
+            probeResultInsufficient = "Insufficient evidence to confirm public visibility",
+            probeResultRevoked = "Session expired; reopen reply context",
+            probeResultLocalFilteredSuffix = " (also filtered locally)",
+            probeResultCacheSuffix = " · cached",
+            probeAutoPrefix = "Post check: ",
+            probeAutoRecheckDegraded = "Recheck alert: previously public comment is no longer found anonymously",
+            probeAutoRecheckRecovered = "Recheck passed: comment is now publicly visible",
+            probeThreadSelectionSuffix = " · Curated thread",
+            probeThreadClosedSuffix = " · Thread closed",
+            probeRecheckDegradedSuffix = " · Degraded since last check",
+            probeAppealAction = "Appeal",
+            probeAppealOpenFailed = "Could not open the official appeal page"
         )
     }
 }
@@ -553,6 +669,9 @@ internal interface ReplyTopologyPanelListener {
      * text 为该节点当前绑定的完整纯文本。实现方负责弹出气泡并自行 fail-open。
      */
     fun onNodeFullTextRequested(anchor: android.view.View, text: CharSequence) = Unit
+    fun onNodeVisibilityProbeRequested(rpid: Long) = Unit
+    fun onNodeVisibilityForceRefreshRequested(rpid: Long) = Unit
+    fun onNodeVisibilityAppealRequested(rpid: Long) = Unit
     fun onRetryRequested() = Unit
     fun onContinueRequested() = Unit
     fun onFullTreeRequested() = Unit

@@ -217,6 +217,17 @@ internal object HostCapabilityCatalog {
         ),
         HostCapabilitySpec(
             descriptor = HostCapabilityDescriptor(
+                capabilityId = "host.comment.visibility_evidence",
+                version = 1,
+                displayName = "评论可见性匿名核验与证据归并",
+                supportedAccessModes = setOf(PluginCapabilityAccessMode.OBSERVE),
+                supportedProcesses = setOf(PluginProcessScope.MAIN),
+                requiredPermission = PluginPermission.L1_CONTENT_FILTER,
+                requiresNativePayload = false
+            )
+        ),
+        HostCapabilitySpec(
+            descriptor = HostCapabilityDescriptor(
                 capabilityId = CoreFeatureConflictCatalog.COMMENT_CLASSIFIER_CAPABILITY,
                 version = 1,
                 displayName = "评论分类器原生推理",

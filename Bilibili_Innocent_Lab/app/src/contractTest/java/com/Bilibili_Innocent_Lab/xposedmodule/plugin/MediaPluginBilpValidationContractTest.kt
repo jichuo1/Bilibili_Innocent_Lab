@@ -4,6 +4,8 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.plugin
 
 import com.Bilibili_Innocent_Lab.xposedmodule.contract.SourceContract
+import com.Bilibili_Innocent_Lab.xposedmodule.contract.after
+import com.Bilibili_Innocent_Lab.xposedmodule.contract.before
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.lang.reflect.InvocationTargetException
@@ -11,6 +13,12 @@ import java.net.URLClassLoader
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
+import java.security.KeyPairGenerator
+import java.security.PrivateKey
+import java.security.Signature
+import java.security.spec.ECGenParameterSpec
+import java.util.Base64
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -31,6 +39,7 @@ class MediaPluginBilpValidationContractTest {
             "plugins/audio-ort/build.gradle.kts",
             "plugins/frame-rife/build.gradle.kts",
             "plugins/comment-classifier/build.gradle.kts",
+            "plugins/comment-visibility/build.gradle.kts",
             "plugins/sponsorblock/build.gradle.kts",
             "plugins/visual-sr-cls/build.gradle.kts"
         )) {
@@ -168,6 +177,285 @@ class MediaPluginBilpValidationContractTest {
         assertInvocationFailsWith(IllegalStateException::class.java, "missingClasses") {
             verifyAbi.invoke(null, listOf(strippedDex), "synthetic-stripped")
         }
+    }
+
+    @Test
+    fun commentVisibilityModuleIsRegisteredInsideMediaPluginsGate() {
+        val settings = SourceContract.readRepoFile("settings.gradle.kts")
+        val gateAnchor = "if (providers.gradleProperty(\"innocentLab.includeMediaPlugins\").orNull == \"true\")"
+        val mediaPluginsBlock = settings.after(gateAnchor).before("\n}")
+        assertTrue(
+            "comment-visibility must be included inside innocentLab.includeMediaPlugins gate",
+            mediaPluginsBlock.contains("\":plugins:comment-visibility\"")
+        )
+        assertFalse(
+            "comment-visibility must not be unconditionally included before the mediaPlugins gate",
+            settings.before(gateAnchor).contains("\":plugins:comment-visibility\"")
+        )
+        assertFalse(
+            "comment-visibility must not be unconditionally included after the mediaPlugins gate",
+            settings.after(gateAnchor).after("\n}").contains("\":plugins:comment-visibility\"")
+        )
+    }
+
+    @Test
+    fun commentVisibilityBilpScriptDeclaresPureDexSplitSettingsAndStrictValidation() {
+        val script = SourceContract.readRepoFile("plugins/comment-visibility/build.gradle.kts")
+        val pkgTask = script
+            .after("abstract class PackageCommentVisibilityBilpTask : DefaultTask()")
+            .before("abstract class ValidateCommentVisibilityBilpTask : DefaultTask()")
+        val validateTask = script
+            .after("abstract class ValidateCommentVisibilityBilpTask : DefaultTask()")
+            .before("val bilpVersionCode =")
+
+        for (token in listOf(
+            "namespace = \"com.bilab.plugin.comment.visibility\"",
+            "compileOnly(project(\":plugin-api\"))",
+            "testImplementation(project(\":plugin-api\"))",
+            "testImplementation(libs.junit)",
+            "private const val PLUGIN_ID = \"com.bilab.plugin.comment.visibility\"",
+            "private const val ENTRY_CLASS = \"com.bilab.plugin.comment.visibility.CommentVisibilityPluginEntry\"",
+            "private const val CAPABILITY_EVIDENCE = \"host.comment.visibility_evidence\"",
+            "private const val PAYLOAD_DEX_PATH = \"payloads/host.comment.visibility_evidence/comment_visibility.dex\"",
+            "tasks.register<PackageCommentVisibilityBilpTask>(\"packageBilp\")",
+            "tasks.register<ValidateCommentVisibilityBilpTask>(\"validateBilp\")",
+            "providers.gradleProperty(\"bilp.versionCode\")",
+            "providers.gradleProperty(\"bilp.versionName\")",
+            ".orElse(1)",
+            ".orElse(\"1.0.0\")",
+            "\"displayName\":\"评论可见性核验\"",
+            "\"tier\":\"SIGNED_CODE\"",
+            "\"minApiLevel\":2,\"maxApiLevel\":2,\"minHostVersionCode\":1",
+            "\"permissions\":[\"L1_CONTENT_FILTER\"]",
+            "\"targetProcesses\":[\"MAIN\"]",
+            "\"minVersion\":1,\"maxVersion\":1,\"accessMode\":\"OBSERVE\"",
+            "\"key\":\"plg.com.bilab.plugin.comment.visibility.freshness\"",
+            "\"options\":[\"1 分钟\",\"5 分钟\",\"15 分钟\"]",
+            "\"defaultValue\":\"5 分钟\"",
+            "过期后只展示证据不足",
+            "修改后重启生效",
+            "不提供虚假的公开可见核验承诺",
+            "plg.com.bilab.plugin.comment.visibility.auto_check_on_send",
+            "plg.com.bilab.plugin.comment.visibility.recheck_delay",
+            "plg.com.bilab.plugin.comment.visibility.anonymous_fingerprint"
+        )) {
+            assertTrue("comment-visibility build script missing required token: $token", script.contains(token))
+        }
+
+        for (token in listOf(
+            "BilBilpPureDexSupport.isRootEntryClassFile(rel)",
+            "BilBilpPureDexSupport.verifyCommentVisibilityDexLayout(rootDex, runtimeDex)",
+            "BilBilpPureDexSupport.resolveSigningMaterial(",
+            "BilBilpPureDexSupport.computeSignableDigest(entries)",
+            "BilBilpPureDexSupport.signEnvelope(material, signableDigest)",
+            "BilBilpPureDexSupport.writeDeterministicZip(target, entries)"
+        )) {
+            assertTrue("packageBilp task missing required logic: $token", pkgTask.contains(token))
+        }
+
+        for (token in listOf(
+            "BilDexClassDefCheck.verifyNoDefinedPackagePrefix(",
+            "BilBilpPureDexSupport.verifyCommentVisibilityDexLayout(rootDex, payloadDex)",
+            "BilBilpPureDexSupport.computeSignableDigest(entries)",
+            "\"META-INF/BILP_SIGNER.json\" !in entries",
+            "\"payload-index.json\" in entries",
+            "\"settings_schema.json\" in entries",
+            "\"META-INF/BILP_SIG.json\" in entries",
+            "pe[\"sha256\"] == BilBilpPureDexSupport.sha256Hex(payloadDex)",
+            "4L * 1024L * 1024L",
+            "MAX_SINGLE_ENTRY_BYTES",
+            "MAX_TOTAL_UNCOMPRESSED_BYTES"
+        )) {
+            assertTrue("validateBilp task missing required check: $token", validateTask.contains(token))
+        }
+
+        for (forbidden in listOf(
+            "externalNativeBuild",
+            "abiFilters",
+            "CMakeLists.txt",
+            "allowExternalSelfSigned",
+            "\"NATIVE_LIB\""
+        )) {
+            assertFalse("Pure-DEX comment-visibility build must not reference $forbidden", script.contains(forbidden))
+        }
+        assertFalse(
+            "comment-visibility must not add implementation(...) production dependencies",
+            Regex("""\bimplementation\s*\(""").containsMatchIn(script)
+        )
+    }
+
+    @Test
+    fun commentVisibilityDexShardSeparationAndFactoryPresenceAreEnforced() {
+        val supportClass = loadBilBilpPureDexSupport()
+        val verifyLayout = supportClass.getMethod(
+            "verifyCommentVisibilityDexLayout",
+            ByteArray::class.java,
+            ByteArray::class.java
+        )
+        val isRootEntryFile = supportClass.getMethod("isRootEntryClassFile", String::class.java)
+
+        val entryPrefix = "com/bilab/plugin/comment/visibility/"
+        assertTrue(isRootEntryFile.invoke(null, "${entryPrefix}CommentVisibilityPluginEntry.class") as Boolean)
+        assertTrue(isRootEntryFile.invoke(null, "${entryPrefix}CommentVisibilityPluginEntry\$Session.class") as Boolean)
+        assertFalse(isRootEntryFile.invoke(null, "${entryPrefix}CommentVisibilityPluginEntryKt.class") as Boolean)
+        assertFalse(isRootEntryFile.invoke(null, "${entryPrefix}CommentVisibilityPluginFactory.class") as Boolean)
+        assertFalse(isRootEntryFile.invoke(null, "${entryPrefix}evidence/CommentEvidenceReducer.class") as Boolean)
+
+        val apiDesc = "Lcom/bilab/plugin/api/model/PluginManifest;"
+        val entryDesc = "Lcom/bilab/plugin/comment/visibility/CommentVisibilityPluginEntry;"
+        val entryInnerDesc = "Lcom/bilab/plugin/comment/visibility/CommentVisibilityPluginEntry\$Session;"
+        val factoryDesc = "Lcom/bilab/plugin/comment/visibility/CommentVisibilityPluginFactory;"
+        val evidenceDesc = "Lcom/bilab/plugin/comment/visibility/evidence/CommentEvidenceReducer;"
+        val runtimeHelperDesc = "Lcom/bilab/plugin/comment/visibility/CommentVisibilityRuntime;"
+        val kotlinIntrinsicsDesc = "Lkotlin/jvm/internal/Intrinsics;"
+
+        fun dexWith(defined: List<String>, referenced: List<String> = listOf(apiDesc)): ByteArray {
+            val all = (defined + referenced).distinct()
+            val indices = defined.map { all.indexOf(it) }
+            return buildSyntheticDex(all, indices)
+        }
+
+        // Root references PluginManifest/Factory and payload references Entry via type_ids only:
+        // class_defs inspection must allow cross-shard and :plugin-api external references.
+        val validRoot = dexWith(
+            defined = listOf(entryDesc, entryInnerDesc),
+            referenced = listOf(apiDesc, factoryDesc)
+        )
+        val validPayload = dexWith(
+            defined = listOf(factoryDesc, evidenceDesc, runtimeHelperDesc, kotlinIntrinsicsDesc),
+            referenced = listOf(entryDesc, apiDesc)
+        )
+        verifyLayout.invoke(null, validRoot, validPayload)
+
+        assertInvocationFailsWith(IllegalStateException::class.java, "Root classes.dex") {
+            verifyLayout.invoke(null, dexWith(listOf(entryDesc, factoryDesc)), validPayload)
+        }
+        assertInvocationFailsWith(IllegalStateException::class.java, "Root classes.dex") {
+            verifyLayout.invoke(null, dexWith(listOf(entryDesc, evidenceDesc)), validPayload)
+        }
+        assertInvocationFailsWith(IllegalStateException::class.java, "Root classes.dex") {
+            verifyLayout.invoke(null, dexWith(listOf(entryDesc, kotlinIntrinsicsDesc)), validPayload)
+        }
+        assertInvocationFailsWith(IllegalStateException::class.java, "missing required entry") {
+            verifyLayout.invoke(null, dexWith(listOf(entryInnerDesc)), validPayload)
+        }
+        assertInvocationFailsWith(IllegalStateException::class.java, "contains zero class_defs") {
+            verifyLayout.invoke(null, dexWith(emptyList(), listOf(entryDesc)), validPayload)
+        }
+        assertInvocationFailsWith(IllegalStateException::class.java, "defined forbidden classes") {
+            verifyLayout.invoke(null, dexWith(listOf(entryDesc, apiDesc)), validPayload)
+        }
+        assertInvocationFailsWith(IllegalStateException::class.java, "missing required factory") {
+            verifyLayout.invoke(null, validRoot, dexWith(listOf(evidenceDesc, runtimeHelperDesc)))
+        }
+        assertInvocationFailsWith(IllegalStateException::class.java, "must not define root entry") {
+            verifyLayout.invoke(null, validRoot, dexWith(listOf(factoryDesc, evidenceDesc, entryDesc)))
+        }
+        assertInvocationFailsWith(IllegalStateException::class.java, "must not define root entry") {
+            verifyLayout.invoke(null, validRoot, dexWith(listOf(factoryDesc, evidenceDesc, entryInnerDesc)))
+        }
+        assertInvocationFailsWith(IllegalStateException::class.java, "evidence runtime classes") {
+            verifyLayout.invoke(null, validRoot, dexWith(listOf(factoryDesc, runtimeHelperDesc)))
+        }
+        assertInvocationFailsWith(IllegalStateException::class.java, "defined forbidden classes") {
+            verifyLayout.invoke(null, validRoot, dexWith(listOf(factoryDesc, evidenceDesc, apiDesc)))
+        }
+        assertInvocationFailsWith(IllegalStateException::class.java, "too small to be a valid DEX") {
+            verifyLayout.invoke(null, byteArrayOf(100, 101, 120), validPayload)
+        }
+    }
+
+    @Test
+    fun commentVisibilityCanonicalDigestSignatureAndKeyFailClosedAreEnforced() {
+        val supportClass = loadBilBilpPureDexSupport()
+        val materialClass = Class.forName(
+            "com.bilibili.innocentlab.buildlogic.BilBilpPureDexSupport\$SigningMaterial",
+            true,
+            supportClass.classLoader
+        )
+        val digestMethod = supportClass.getMethod("computeSignableDigest", Map::class.java)
+        val sha256Hex = supportClass.getMethod("sha256Hex", ByteArray::class.java)
+
+        val entriesA = linkedMapOf(
+            "manifest.json" to "{}".toByteArray(StandardCharsets.UTF_8),
+            "classes.dex" to byteArrayOf(1, 2, 3, 4),
+            "payloads/host.comment.visibility_evidence/comment_visibility.dex" to byteArrayOf(5, 6, 7)
+        )
+        val entriesB = linkedMapOf(
+            "payloads/host.comment.visibility_evidence/comment_visibility.dex" to byteArrayOf(5, 6, 7),
+            "classes.dex" to byteArrayOf(1, 2, 3, 4),
+            "META-INF/BILP_SIG.json" to "must-be-excluded".toByteArray(StandardCharsets.UTF_8),
+            "manifest.json" to "{}".toByteArray(StandardCharsets.UTF_8)
+        )
+        val digest = digestMethod.invoke(null, entriesA) as String
+        assertEquals(digest, digestMethod.invoke(null, entriesB))
+
+        val tamperedEntries = linkedMapOf(
+            "manifest.json" to "{}".toByteArray(StandardCharsets.UTF_8),
+            "classes.dex" to byteArrayOf(1, 2, 3, 9),
+            "payloads/host.comment.visibility_evidence/comment_visibility.dex" to byteArrayOf(5, 6, 7)
+        )
+        assertFalse(digest == digestMethod.invoke(null, tamperedEntries))
+
+        // Pure in-memory EC key pair: no files, environment secrets or real signing identity are touched.
+        val kpg = KeyPairGenerator.getInstance("EC")
+        kpg.initialize(ECGenParameterSpec("secp256r1"))
+        val kp = kpg.generateKeyPair()
+        val pubSha = sha256Hex.invoke(null, kp.public.encoded) as String
+        val material = materialClass.getConstructor(
+            String::class.java,
+            String::class.java,
+            PrivateKey::class.java,
+            String::class.java
+        ).newInstance("contract-in-memory-ec", "SHA256withECDSA", kp.private, pubSha)
+
+        val signEnvelope = supportClass.getMethod("signEnvelope", materialClass, String::class.java)
+        val envelope = JSONObject(signEnvelope.invoke(null, material, digest) as String)
+        assertEquals(1, envelope.getInt("schemaVersion"))
+        assertEquals("contract-in-memory-ec", envelope.getString("keyId"))
+        assertEquals("SHA256withECDSA", envelope.getString("algorithm"))
+        assertEquals(digest, envelope.getString("payloadSha256"))
+        assertEquals(pubSha, envelope.getString("publicKeySha256"))
+
+        val signedBytes = Base64.getDecoder().decode(envelope.getString("signature"))
+        val verifier = Signature.getInstance("SHA256withECDSA")
+        verifier.initVerify(kp.public)
+        verifier.update("bilp.sig.v1:$digest".toByteArray(StandardCharsets.UTF_8))
+        assertTrue(verifier.verify(signedBytes))
+
+        val wrongDigestVerifier = Signature.getInstance("SHA256withECDSA")
+        wrongDigestVerifier.initVerify(kp.public)
+        wrongDigestVerifier.update("bilp.sig.v1:${"0".repeat(64)}".toByteArray(StandardCharsets.UTF_8))
+        assertFalse(wrongDigestVerifier.verify(signedBytes))
+
+        val resolveSigning = supportClass.getMethod(
+            "resolveSigningMaterial",
+            File::class.java,
+            String::class.java,
+            String::class.java,
+            String::class.java,
+            String::class.java,
+            Boolean::class.javaPrimitiveType!!
+        )
+        assertInvocationFailsWith(IllegalStateException::class.java, "Missing BILP signing key") {
+            resolveSigning.invoke(
+                null, null, null, "bilab-root-ecdsa-p256-v1", "SHA256withECDSA", null, false
+            )
+        }
+    }
+
+    private fun loadBilBilpPureDexSupport(): Class<*> {
+        val root = SourceContract.projectRoot()
+        val candidates = listOf(
+            File(root, "build-logic/build/classes/java/main"),
+            File(root, "build-logic/build/libs/build-logic.jar")
+        ).filter { it.exists() }
+        assertTrue(
+            "Expected compiled build-logic outputs under ${root.absolutePath}/build-logic/build",
+            candidates.isNotEmpty()
+        )
+        val loader = URLClassLoader(candidates.map { it.toURI().toURL() }.toTypedArray(), javaClass.classLoader)
+        return Class.forName("com.bilibili.innocentlab.buildlogic.BilBilpPureDexSupport", true, loader)
     }
 
     private fun loadBilDexClassDefCheck(): Class<*> {

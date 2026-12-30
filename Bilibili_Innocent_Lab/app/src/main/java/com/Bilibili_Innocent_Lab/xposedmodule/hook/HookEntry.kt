@@ -78,6 +78,8 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.CommentReportUnblockF
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.CommentAutoExpandFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.CommentFilterFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.CommentTopologyFeatureInstaller
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CommentVisibilityAutoProbeCoordinator
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CommentVisibilitySendFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.CommentSectionFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.CommentClassicStyleFeatureInstaller
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.DanmakuPurifyFeatureInstaller
@@ -2875,6 +2877,17 @@ class HookEntry : XposedModule() {
                         kmpGrpcWireEngine = hostAdaptResult?.kmpGrpcWireEngine
                     )
             featureInstallCoordinator.installAll(listOf(commentTopologyInstaller))
+
+            val commentVisibilitySendInstaller = CommentVisibilitySendFeatureInstaller(
+                kmpGrpcWireEngine = hostAdaptResult?.kmpGrpcWireEngine
+            )
+            featureInstallCoordinator.installAll(listOf(commentVisibilitySendInstaller))
+            if (processName == TARGET_PACKAGE) {
+                val hostApp = hostApplicationRef.get() ?: (attachedContext as? android.app.Application)
+                if (hostApp != null) {
+                    CommentVisibilityAutoProbeCoordinator.attachApplication(hostApp)
+                }
+            }
 
             featureInstallCoordinator.installAll(
                 listOf(

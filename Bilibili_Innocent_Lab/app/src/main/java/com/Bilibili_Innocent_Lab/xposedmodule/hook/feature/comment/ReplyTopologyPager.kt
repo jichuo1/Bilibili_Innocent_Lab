@@ -18,7 +18,15 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.freecopy.FreeCopyPopu
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.replytopology.ReplyTopologyGraph
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.replytopology.ReplyTopologyGraphBuilder
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.replytopology.ReplyTopologyNodeFlags
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.replytopology.ReplyTopologyNodeStore
+import com.bilab.plugin.api.spi.PluginCommentProbeCancellation
+import com.bilab.plugin.api.spi.PluginCommentProbeFailure
+import com.bilab.plugin.api.spi.PluginCommentProbeMode
+import com.bilab.plugin.api.spi.PluginCommentProbeResult
+import com.bilab.plugin.api.spi.PluginCommentProbeTarget
+import com.bilab.plugin.api.spi.PluginCommentVisibilityVerdict
+import io.github.jichuo1.meguviz.android.extensions.toast
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.replytopology.ReplyTopologyPagingBudget
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.replytopology.ReplyTopologyPagingDecision
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.replytopology.ReplyTopologyPagingGuard
@@ -119,7 +127,38 @@ internal class ReplyTopologyCoordinator(
         )
         val listener = object : ReplyTopologyPanelListener {
             override fun onNodeSelected(rpid: Long) {
-                state.selectedRpid = rpid
+                if (state.selectedRpid != rpid) {
+                    cancelVisibilityProbe(state)
+                    state.selectedRpid = rpid
+                    if (state.panelState.visibilityMessage != null ||
+                        state.panelState.probingVisibility ||
+                        state.panelState.canAppealVisibility
+                    ) {
+                        updatePanelState(
+                            state,
+                            state.panelState.copy(
+                                probingVisibility = false,
+                                visibilityMessage = null,
+                                canAppealVisibility = false
+                            )
+                        )
+                    }
+                }
+            }
+
+            override fun onNodeVisibilityProbeRequested(rpid: Long) {
+                startVisibilityProbe(state, rpid, forceRefresh = false)
+            }
+
+            override fun onNodeVisibilityForceRefreshRequested(rpid: Long) {
+                startVisibilityProbe(state, rpid, forceRefresh = true)
+            }
+
+            override fun onNodeVisibilityAppealRequested(rpid: Long) {
+                val activity = state.activityRef.get()?.takeIf { !it.isFinishing && !it.isDestroyed } ?: return
+                if (!CommentVisibilityAutoProbeCoordinator.openOfficialAppealPage(activity)) {
+                    activity.toast(state.strings.probeAppealOpenFailed)
+                }
             }
 
             override fun onNodeFullTextRequested(anchor: View, text: CharSequence) {
@@ -434,8 +473,119 @@ internal class ReplyTopologyCoordinator(
 
     private fun updatePanelState(state: Active, panelState: ReplyTopologyPanelState) {
         if (!gate.accepts(state.token) || active !== state) return
-        state.panelState = panelState
-        state.panelSession?.let { panelController.updateState(it, panelState) }
+        val canProbe = state.token.key.isValid && CommentVisibilityProviderBridge.activeProvider() != null
+        val enriched = panelState.copy(
+            canProbeVisibility = canProbe,
+            probingVisibility = if (canProbe) panelState.probingVisibility else false,
+            visibilityMessage = if (canProbe) panelState.visibilityMessage else null,
+            canAppealVisibility = if (canProbe) panelState.canAppealVisibility else false
+        )
+        state.panelState = enriched
+        state.panelSession?.let { panelController.updateState(it, enriched) }
+    }
+
+    private fun startVisibilityProbe(state: Active, rpid: Long, forceRefresh: Boolean = false) {
+        if (active !== state || !gate.accepts(state.token) || rpid <= 0L) return
+        val provider = CommentVisibilityProviderBridge.activeProvider()
+        if (provider == null) {
+            state.activityRef.get()?.takeIf { !it.isFinishing && !it.isDestroyed }
+                ?.toast(state.strings.probePluginUnavailable)
+            return
+        }
+        val key = state.token.key
+        if (!key.isValid) return
+        val graph = state.graph
+        val nodeIndex = graph?.let { g -> (0 until g.size).firstOrNull { g.rpids[it] == rpid } } ?: -1
+        val flags = if (nodeIndex >= 0 && graph != null) graph.flags[nodeIndex] else 0
+        val seenInCurrentView = nodeIndex >= 0 && flags and
+            (ReplyTopologyNodeFlags.PLACEHOLDER or ReplyTopologyNodeFlags.UNAVAILABLE) == 0
+        val filteredLocally = if (nodeIndex >= 0) {
+            ReplyTopologyNodeFlags.has(flags, ReplyTopologyNodeFlags.FILTERED)
+        } else {
+            null
+        }
+        val dialogId = if (nodeIndex >= 0 && graph != null) graph.dialogIds[nodeIndex] else 0L
+        val parentRpid = if (nodeIndex >= 0 && graph != null) {
+            graph.parentIndexes[nodeIndex]
+                .takeIf { it in 0 until graph.size }
+                ?.let { graph.rpids[it] }
+                ?: 0L
+        } else {
+            0L
+        }
+        val target = PluginCommentProbeTarget(
+            replyType = key.type,
+            oid = key.oid,
+            rootRpid = key.rootRpid,
+            targetRpid = rpid,
+            seenInCurrentView = seenInCurrentView,
+            filteredLocally = filteredLocally,
+            forceRefresh = forceRefresh,
+            dialogId = dialogId,
+            parentRpid = parentRpid,
+            probeMode = if (forceRefresh) PluginCommentProbeMode.MANUAL_DEEP else PluginCommentProbeMode.AUTO
+        )
+        cancelVisibilityProbe(state)
+        state.selectedRpid = rpid
+        val gen = ++state.probeGeneration
+        val handle = ProbeCancellationHandle()
+        state.activeProbe = handle
+        updatePanelState(
+            state,
+            state.panelState.copy(
+                canProbeVisibility = true,
+                probingVisibility = true,
+                visibilityMessage = state.strings.probingVisibility,
+                canAppealVisibility = false
+            )
+        )
+        val executor = state.visibilityWorker ?: Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "BIL-CommentVisibility").apply { isDaemon = true }
+        }.also { state.visibilityWorker = it }
+        try {
+            executor.execute {
+                HostThreadGuard.run("comment_visibility.probe") {
+                    val result = provider.probe(target, handle)
+                    mainHandler.post {
+                        if (active !== state || !gate.accepts(state.token) ||
+                            state.probeGeneration != gen || state.selectedRpid != rpid
+                        ) {
+                            return@post
+                        }
+                        if (state.activeProbe === handle) state.activeProbe = null
+                        if (result.failure == PluginCommentProbeFailure.CANCELLED) {
+                            updatePanelState(
+                                state,
+                                state.panelState.copy(
+                                    probingVisibility = false,
+                                    visibilityMessage = null,
+                                    canAppealVisibility = false
+                                )
+                            )
+                            return@post
+                        }
+                        val formatted = formatVisibilityProbeMessage(state.strings, result)
+                        updatePanelState(
+                            state,
+                            state.panelState.copy(
+                                probingVisibility = false,
+                                visibilityMessage = formatted,
+                                canAppealVisibility = result.appealSupported
+                            )
+                        )
+                        state.activityRef.get()?.takeIf { !it.isFinishing && !it.isDestroyed }?.toast(formatted)
+                    }
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+            if (state.activeProbe === handle) state.activeProbe = null
+        }
+    }
+
+    private fun cancelVisibilityProbe(state: Active) {
+        state.probeGeneration++
+        state.activeProbe?.cancel()
+        state.activeProbe = null
     }
 
     private fun close(token: ReplyTopologySessionToken) {
@@ -459,6 +609,9 @@ internal class ReplyTopologyCoordinator(
         state.currentCall = null
         state.nextBatch?.let { mainHandler.removeCallbacks(it) }
         state.nextBatch = null
+        cancelVisibilityProbe(state)
+        state.visibilityWorker?.shutdownNow()
+        state.visibilityWorker = null
         state.worker.shutdownNow()
         val panel = state.panelSession
         state.panelSession = null
@@ -517,8 +670,48 @@ internal class ReplyTopologyCoordinator(
         var pendingCompletion: ReplyTopologyPanelState? = null,
         var graphRevision: Long = 0L,
         var timeout: PendingTimeout? = null,
-        var currentCall: PendingPageCall? = null
+        var currentCall: PendingPageCall? = null,
+        var visibilityWorker: ExecutorService? = null,
+        var activeProbe: ProbeCancellationHandle? = null,
+        var probeGeneration: Long = 0L
     )
+
+    private class ProbeCancellationHandle : PluginCommentProbeCancellation {
+        @Volatile
+        private var cancelled = false
+        private val actions = ArrayList<() -> Unit>(2)
+
+        override val isCancelled: Boolean get() = cancelled
+
+        override fun onCancel(action: () -> Unit) {
+            val runNow = synchronized(this) {
+                if (cancelled) true else {
+                    actions += action
+                    false
+                }
+            }
+            if (runNow) {
+                try {
+                    action()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+
+        fun cancel() {
+            val snapshot = synchronized(this) {
+                if (cancelled) return
+                cancelled = true
+                ArrayList(actions).also { actions.clear() }
+            }
+            snapshot.forEach { action ->
+                try {
+                    action()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+    }
 
     private data class PendingTimeout(
         val request: ReplyTopologyRequestToken,
@@ -534,6 +727,57 @@ internal class ReplyTopologyCoordinator(
         private const val REQUEST_TIMEOUT_MS = 15_000L
         private const val GRAPH_BUILD_INTERVAL_MS = 350L
         private const val FULL_TREE_PAGE_YIELD_MS = 150L
+
+        internal fun formatVisibilityProbeMessage(
+            strings: ReplyTopologyPanelStrings,
+            result: PluginCommentProbeResult
+        ): String {
+            val base = when (result.verdict) {
+                PluginCommentVisibilityVerdict.PUBLIC_VISIBLE -> strings.probeResultPublic
+                PluginCommentVisibilityVerdict.NOT_SEEN_IN_COMPLETE_SCAN ->
+                    if (result.seenInCurrentView) strings.probeResultNotSeenWithCurrent else strings.probeResultNotSeen
+                PluginCommentVisibilityVerdict.PLATFORM_REMOVED -> strings.probeResultRemoved
+                PluginCommentVisibilityVerdict.PLATFORM_SELF_ONLY -> strings.probeResultSelfOnly
+                PluginCommentVisibilityVerdict.SEND_REJECTED -> strings.probeResultSendRejected
+                PluginCommentVisibilityVerdict.CURRENT_VIEW_ONLY -> strings.probeResultCurrentOnly
+                PluginCommentVisibilityVerdict.CONFLICTING_EVIDENCE -> strings.probeResultConflict
+                PluginCommentVisibilityVerdict.STALE_EVIDENCE -> strings.probeResultStale
+                PluginCommentVisibilityVerdict.REVOKED -> strings.probeResultRevoked
+                PluginCommentVisibilityVerdict.INSUFFICIENT_EVIDENCE -> when (result.failure) {
+                    PluginCommentProbeFailure.RATE_LIMITED -> strings.probeResultRateLimited
+                    PluginCommentProbeFailure.ACCESS_UNAVAILABLE -> strings.probeResultAccessUnavailable
+                    PluginCommentProbeFailure.NETWORK,
+                    PluginCommentProbeFailure.TIMEOUT -> strings.probeResultNetworkFailed
+                    PluginCommentProbeFailure.NONE ->
+                        if (result.coveredPages > 0 && !result.completeScan) {
+                            strings.probeResultIncompleteFormat.format(
+                                result.coveredPages,
+                                result.totalExpectedPages?.toString() ?: "?"
+                            )
+                        } else {
+                            strings.probeResultInsufficient
+                        }
+                    else -> strings.probeResultInsufficient
+                }
+            }
+            return buildString {
+                append(base)
+                val healthSuffix = CommentVisibilityAutoProbeCoordinator.formatThreadHealthSuffix(
+                    strings,
+                    result.threadHealth
+                )
+                if (healthSuffix.isNotEmpty()) append(healthSuffix)
+                if (result.previousVerdict == PluginCommentVisibilityVerdict.PUBLIC_VISIBLE &&
+                    (result.verdict == PluginCommentVisibilityVerdict.NOT_SEEN_IN_COMPLETE_SCAN ||
+                        result.verdict == PluginCommentVisibilityVerdict.PLATFORM_SELF_ONLY ||
+                        result.verdict == PluginCommentVisibilityVerdict.PLATFORM_REMOVED)
+                ) {
+                    append(strings.probeRecheckDegradedSuffix)
+                }
+                if (result.filteredLocally == true) append(strings.probeResultLocalFilteredSuffix)
+                if (result.fromCache) append(strings.probeResultCacheSuffix)
+            }
+        }
         private val AUTO_BUDGET = ReplyTopologyPagingBudget(
             maxPages = 60,
             maxUniqueNodes = 1_500,

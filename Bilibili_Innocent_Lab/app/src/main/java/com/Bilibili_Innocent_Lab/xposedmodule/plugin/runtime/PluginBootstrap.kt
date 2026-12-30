@@ -12,8 +12,11 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.audio.AudioSpeechProv
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.audio.BilpAudioOrtPluginProvider
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.audio.OFFICIAL_AUDIO_ORT_PLUGIN_ID
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.BilpCommentClassifierPluginProvider
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.BilpCommentVisibilityPluginProvider
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CommentClassifierProviderBridge
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CommentVisibilityProviderBridge
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.OFFICIAL_COMMENT_CLASSIFIER_PLUGIN_ID
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.OFFICIAL_COMMENT_VISIBILITY_PLUGIN_ID
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.BilpRifePluginProvider
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameInterpolationProviderBridge
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.OFFICIAL_RIFE_PLUGIN_ID
@@ -415,6 +418,23 @@ internal object PluginBootstrap {
             AutoCloseable {
                 if (SponsorBlockProviderBridge.activeProvider() === provider) {
                     SponsorBlockProviderBridge.install(null)
+                }
+                provider.close()
+            }
+        }
+        OFFICIAL_COMMENT_VISIBILITY_PLUGIN_ID -> {
+            val provider = BilpCommentVisibilityPluginProvider(
+                bundle = bundle,
+                packageFile = packageFile,
+                pluginCacheRoot = File(cacheDir, "media_cache"),
+                moduleVersion = BuildConfig.VERSION_NAME,
+                pluginSettings = pluginSettings,
+                enabled = true
+            )
+            CommentVisibilityProviderBridge.install(provider)
+            AutoCloseable {
+                if (CommentVisibilityProviderBridge.activeProvider() === provider) {
+                    CommentVisibilityProviderBridge.install(null)
                 }
                 provider.close()
             }

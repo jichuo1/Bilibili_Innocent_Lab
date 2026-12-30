@@ -54,6 +54,7 @@ if (providers.gradleProperty("innocentLab.includeMediaPlugins").orNull == "true"
         ":plugins:audio-ort",
         ":plugins:frame-rife",
         ":plugins:comment-classifier",
+        ":plugins:comment-visibility",
         ":plugins:sponsorblock",
         ":plugins:visual-sr-cls"
     )

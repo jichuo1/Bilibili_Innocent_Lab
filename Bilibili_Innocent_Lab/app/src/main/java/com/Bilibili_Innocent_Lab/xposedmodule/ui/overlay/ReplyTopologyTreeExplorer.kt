@@ -35,7 +35,10 @@ internal class ReplyTopologyTreeExplorer(
     onText: (View, CharSequence) -> Unit,
     onRetry: () -> Unit,
     onContinue: () -> Unit,
-    onClose: (ReplyTopologyTreeExplorer) -> Unit
+    onClose: (ReplyTopologyTreeExplorer) -> Unit,
+    onProbeVisibility: ((Long) -> Unit)? = null,
+    onForceRefreshVisibility: ((Long) -> Unit)? = null,
+    onAppealVisibility: ((Long) -> Unit)? = null
 ) : LinearLayout(context) {
     private val density = resources.displayMetrics.density
     private val surfaces = HostOverlaySurfaces(this, theme.backgroundColor, theme.strokeColor,
@@ -45,23 +48,32 @@ internal class ReplyTopologyTreeExplorer(
     private val title = TextView(context)
     private val scope = TextView(context)
     private val selection = TextView(context)
+    private val visibilityStatus = TextView(context)
     private val status = TextView(context)
     private val retryButton = chip(strings.retry)
     private val continueButton = chip(strings.continueLoading)
     private val pathButton = chip(strings.viewPath)
     private val locateButton = chip(strings.treeLocate)
     private val textButton = chip(strings.treeText)
+    private val probeButton = chip(strings.probeVisibility)
+    private val appealButton = chip(strings.probeAppealAction)
     private val fullButton = chip(strings.completeTree)
     private var graph: ReplyTopologyGraph? = null
     private var pathIndex: ReplyTopologyPath.Index? = null
     private var layout: ReplyTopologyTreeLayout? = null
     private var selectedRpid: Long? = null
     private var pathRpid: Long? = null
+    private var canProbeVisibility = false
+    private var probingVisibility = false
+    private var canAppealVisibility = false
     private var locate: ((Long) -> Boolean)? = onLocate
     private var text: ((View, CharSequence) -> Unit)? = onText
     private var retry: (() -> Unit)? = onRetry
     private var continueLoading: (() -> Unit)? = onContinue
     private var close: ((ReplyTopologyTreeExplorer) -> Unit)? = onClose
+    private var probeVisibility: ((Long) -> Unit)? = onProbeVisibility
+    private var forceRefreshVisibility: ((Long) -> Unit)? = onForceRefreshVisibility
+    private var appealVisibility: ((Long) -> Unit)? = onAppealVisibility
     private var released = false
     private var backDispatcher: Any? = null
     private var backCallback: Any? = null
@@ -109,6 +121,14 @@ internal class ReplyTopologyTreeExplorer(
         addView(tree, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
         selection.apply { textSize = 12f; setTextColor(theme.secondaryTextColor); maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
         addView(selection, LayoutParams(LayoutParams.MATCH_PARENT, dp(28)))
+        visibilityStatus.apply {
+            textSize = 11f
+            setTextColor(theme.secondaryTextColor)
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            visibility = View.GONE
+        }
+        addView(visibilityStatus, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         val actions = LinearLayout(context).apply { orientation = HORIZONTAL }
         pathButton.setOnClickListener {
             HostThreadGuard.run("reply_topology.tree_path") { selectedRpid?.let { showPath(it) } }
@@ -127,7 +147,35 @@ internal class ReplyTopologyTreeExplorer(
                 if (index >= 0 && textAllowed(value, index)) text?.invoke(textButton, value.messagePreviews[index])
             }
         }
-        listOf(pathButton, locateButton, textButton).forEach { actions.addView(it, LayoutParams(LayoutParams.WRAP_CONTENT, dp(36))) }
+        probeButton.setOnClickListener {
+            HostThreadGuard.run("reply_topology.tree_probe_visibility") {
+                val rpid = selectedRpid ?: return@run
+                if (canProbeVisibility && !probingVisibility) probeVisibility?.invoke(rpid)
+            }
+        }
+        probeButton.setOnLongClickListener {
+            var handled = false
+            HostThreadGuard.run("reply_topology.tree_probe_refresh") {
+                val rpid = selectedRpid ?: return@run
+                if (canProbeVisibility && !probingVisibility) {
+                    forceRefreshVisibility?.invoke(rpid)
+                    handled = true
+                }
+            }
+            handled
+        }
+        appealButton.visibility = View.GONE
+        appealButton.setOnClickListener {
+            HostThreadGuard.run("reply_topology.tree_probe_appeal") {
+                val rpid = selectedRpid ?: return@run
+                if (canProbeVisibility && canAppealVisibility && !probingVisibility) {
+                    appealVisibility?.invoke(rpid)
+                }
+            }
+        }
+        listOf(pathButton, locateButton, textButton, probeButton, appealButton).forEach {
+            actions.addView(it, LayoutParams(LayoutParams.WRAP_CONTENT, dp(36)))
+        }
         addView(scroll(actions), LayoutParams(LayoutParams.MATCH_PARENT, dp(40)))
         updateState(ReplyTopologyPanelState(ReplyTopologyPanelPhase.IDLE))
         updateSelection()
@@ -191,6 +239,26 @@ internal class ReplyTopologyTreeExplorer(
         status.setTextColor(if (state.phase == ReplyTopologyPanelPhase.ERROR) theme.errorColor else theme.secondaryTextColor)
         retryButton.visibility = if (state.canRetry) View.VISIBLE else View.GONE
         continueButton.visibility = if (state.canContinue) View.VISIBLE else View.GONE
+        canProbeVisibility = state.canProbeVisibility
+        probingVisibility = state.probingVisibility
+        canAppealVisibility = state.canAppealVisibility
+        val visText = state.visibilityMessage?.takeIf { it.isNotBlank() }
+        visibilityStatus.visibility = if (visText != null) View.VISIBLE else View.GONE
+        visibilityStatus.text = visText.orEmpty()
+        updateProbeButtonState()
+    }
+
+    private fun updateProbeButtonState() {
+        val value = graph
+        val index = selectedRpid?.let { pathIndex?.indexOf(it) } ?: -1
+        val canProbeNode = value != null && index >= 0 && probeAllowed(value, index)
+        probeButton.visibility = if (canProbeVisibility) View.VISIBLE else View.GONE
+        probeButton.isEnabled = canProbeVisibility && !probingVisibility && canProbeNode
+        probeButton.text = if (probingVisibility) strings.probingVisibility else strings.probeVisibility
+        probeButton.alpha = if (probeButton.isEnabled) 1f else 0.45f
+        val showAppeal = canProbeVisibility && canAppealVisibility && !probingVisibility && canProbeNode
+        appealButton.visibility = if (showAppeal) View.VISIBLE else View.GONE
+        appealButton.isEnabled = showAppeal
     }
 
     private fun updateSelection() {
@@ -200,10 +268,15 @@ internal class ReplyTopologyTreeExplorer(
         locateButton.isEnabled = index >= 0
         textButton.isEnabled = value != null && index >= 0 && textAllowed(value, index)
         listOf(pathButton, locateButton, textButton).forEach { it.alpha = if (it.isEnabled) 1f else 0.45f }
+        updateProbeButtonState()
         selection.text = if (value != null && index >= 0) {
             "${value.authorNames[index].ifBlank { strings.unknownAuthor }} · ${strings.depthLabel(value.depths[index])}"
         } else strings.treeSelectHint
     }
+
+    private fun probeAllowed(value: ReplyTopologyGraph, index: Int): Boolean =
+        value.rpids[index] > 0L && value.flags[index] and
+            (ReplyTopologyNodeFlags.PLACEHOLDER or ReplyTopologyNodeFlags.UNAVAILABLE) == 0
 
     private fun textAllowed(value: ReplyTopologyGraph, index: Int): Boolean =
         value.messagePreviews[index].isNotBlank() && value.flags[index] and
@@ -266,10 +339,14 @@ internal class ReplyTopologyTreeExplorer(
         }
         backDispatcher = null; backCallback = null
         tree.release()
-        controls.forEach { it.setOnClickListener(null) }
+        controls.forEach {
+            it.setOnClickListener(null)
+            it.setOnLongClickListener(null)
+        }
         controls.clear()
         graph = null; pathIndex = null; layout = null; selectedRpid = null; pathRpid = null
         locate = null; text = null; retry = null; continueLoading = null; close = null
+        probeVisibility = null; forceRefreshVisibility = null; appealVisibility = null
     }
 
     private fun chip(label: String) = TextView(context).apply {
