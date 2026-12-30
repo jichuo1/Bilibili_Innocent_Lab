@@ -4,6 +4,7 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation
 
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ModuleNativeLoader
+import io.github.jichuo1.meguviz.memory.android.ManagedMemoryDomain
 import java.io.File
 import java.nio.ByteBuffer
 import java.util.concurrent.ArrayBlockingQueue
@@ -31,7 +32,17 @@ internal class FrameInterpolationEngineHolder(
      */
     private val dumpDir: File? = null,
     /** 开启「强制指定插帧方式」后不因推理耗时超出 24 ms 门槛而拒用或运行期降档。 */
-    private val bypassFrameBudget: Boolean = false
+    private val bypassFrameBudget: Boolean = false,
+    private val nativePreparer: () -> FrameInterpolationNative.Status = FrameInterpolationNative::prepare,
+    private val vulkanOpener: (fp16: Boolean, maxPixels: Long, modelDirectory: File?) -> FrameInterpolationBackend.OpenResult =
+        { fp16, maxPixels, modelDirectory ->
+            FrameInterpolationBackend.openFromPlugin(
+                FrameInterpolationBackend.Backend.VULKAN, 1, fp16 = fp16, flowScale = 4,
+                gpuIo = true, protectStaticDetails = protectStaticDetails,
+                maxPixels = maxPixels, adaptiveFlow = true,
+                overrideModelDirectory = modelDirectory
+            )
+        }
 ) {
     constructor(moduleApk: File, hostCodeCache: File, modelDirectory: File, log: (String, String) -> Unit,
                 protectStaticDetails: Boolean = true, workObserver: ((WorkSample) -> Unit)? = null) :
@@ -107,6 +118,9 @@ internal class FrameInterpolationEngineHolder(
         private set
     @Volatile private var backend: FrameInterpolationBackend? = null
     @Volatile private var retired = false
+    @Volatile private var fp16Disabled = false
+    @Volatile private var activeEngineFp16 = false
+    private var pendingFp32Reload = false
     private var modelOnly = false
     private val activeUsers = java.util.WeakHashMap<Any, Boolean>()
     fun ahbCandidateLoaded(): Boolean = !retired && backend != null && state != State.PREPARING
@@ -205,12 +219,15 @@ internal class FrameInterpolationEngineHolder(
             else {
                 backend?.close()
                 backend = null
+                activeEngineFp16 = false
                 measuredMs.clear()
+                measuredByScale.clear()
                 load()
             }
         } catch (failure: Throwable) {
             runCatching { backend?.close() }
             backend = null
+            activeEngineFp16 = false
             fail("prepare:${failure.javaClass.simpleName}")
         } finally {
             if (retired) synchronized(this) {
@@ -221,7 +238,7 @@ internal class FrameInterpolationEngineHolder(
     }
 
     private fun load() {
-        val native = runCatching { FrameInterpolationNative.prepare() }
+        val native = runCatching { nativePreparer() }
             .getOrDefault(FrameInterpolationNative.Status.FAILED)
         if (native == FrameInterpolationNative.Status.UNSUPPORTED_ABI ||
             native == FrameInterpolationNative.Status.RESTART_REQUIRED
@@ -233,17 +250,52 @@ internal class FrameInterpolationEngineHolder(
         // 2026-10-19 真机（Adreno 840，宿主稳态）：720p 11 ms、1080p 21 ms、1440p 16 ms、4K 32 ms。
         val modelDirectory = runCatching { modelSource() }.getOrNull()
         val largest = capabilitySizes.maxOf { (width, height) -> width.toLong() * height }
-        fun openVulkan(fp16: Boolean) = FrameInterpolationBackend.openFromPlugin(
-            FrameInterpolationBackend.Backend.VULKAN, 1, fp16 = fp16, flowScale = 4,
-            gpuIo = true, protectStaticDetails = protectStaticDetails,
-            maxPixels = maxOf(FrameInterpolationBackend.MAX_PIXELS, largest), adaptiveFlow = true,
-            overrideModelDirectory = modelDirectory)
-        var opened = openVulkan(true)
-        if (opened.status == FrameInterpolationBackend.Status.UNSUPPORTED_BACKEND ||
-            opened.status == FrameInterpolationBackend.Status.MODEL_LOAD_FAILED) {
+        val maxPixelsBudget = maxOf(FrameInterpolationBackend.MAX_PIXELS, largest)
+        lowFlowScale = STANDARD_TIERS.first()
+        standardFlowScale = STANDARD_TIERS.first()
+        fun openVulkan(fp16: Boolean) = vulkanOpener(fp16, maxPixelsBudget, modelDirectory)
+        var usingFp16 = !fp16Disabled
+        var opened = openVulkan(usingFp16)
+        if (usingFp16 && (opened.status == FrameInterpolationBackend.Status.UNSUPPORTED_BACKEND ||
+            opened.status == FrameInterpolationBackend.Status.MODEL_LOAD_FAILED)
+        ) {
             // A driver may accept Vulkan but reject the half-precision model or its pipelines.
+            if (retired) return
             log("engine.precision", "fp16=${opened.status} retry=fp32")
+            usingFp16 = false
             opened = openVulkan(false)
+            if (opened.status == FrameInterpolationBackend.Status.OK && opened.engine != null) {
+                fp16Disabled = true
+            }
+        } else if (usingFp16 && opened.status == FrameInterpolationBackend.Status.OK && opened.engine != null) {
+            val fp16Engine = opened.engine
+            val probeStatus = probeFp16Pipeline(fp16Engine)
+            if (probeStatus != FrameInterpolationBackend.Status.OK) {
+                val lost = runCatching { fp16Engine.deviceLost() }.getOrDefault(false)
+                try {
+                    fp16Engine.close()
+                } catch (_: Throwable) {
+                }
+                if (retired) return
+                if (lost) {
+                    log("engine.precision", "fp16.probe=$probeStatus device-lost")
+                    fail("device-lost", FramePreparationRetry.Work.LOAD); return
+                }
+                if (probeStatus in FP16_FALLBACK_STATUSES) {
+                    // Some Vulkan drivers accept FP16 configure/load with OK but emit non-finite
+                    // outputs or fail on the first inference dispatch. Fall back to FP32 before
+                    // publishing the engine so both AHB (modelOnly=true) and RGB paths recover.
+                    log("engine.precision", "fp16.probe=$probeStatus retry=fp32")
+                    usingFp16 = false
+                    opened = openVulkan(false)
+                    if (opened.status == FrameInterpolationBackend.Status.OK && opened.engine != null) {
+                        fp16Disabled = true
+                    }
+                } else {
+                    log("engine.precision", "fp16.probe=$probeStatus abort=retry")
+                    fail("probe:$probeStatus", FramePreparationRetry.Work.LOAD); return
+                }
+            }
         }
         val engine = opened.engine
         if (opened.status != FrameInterpolationBackend.Status.OK || engine == null) {
@@ -252,10 +304,14 @@ internal class FrameInterpolationEngineHolder(
             fail("model:${opened.status}", if (terminal) null else FramePreparationRetry.Work.LOAD); return
         }
         if (retired) {
-            engine.close()
+            try {
+                engine.close()
+            } catch (_: Throwable) {
+            }
             return
         }
         backend = engine
+        activeEngineFp16 = usingFp16
         modelName = modelDirectory?.name ?: OFFICIAL_RIFE_PLUGIN_ID
         if (modelOnly) {
             preparationRetry.ready()
@@ -268,13 +324,69 @@ internal class FrameInterpolationEngineHolder(
         warmAndMeasureCapability(engine)
     }
 
+    private fun probeFp16Pipeline(engine: FrameInterpolationBackend): FrameInterpolationBackend.Status {
+        val size = WARM_SIZES.last()
+        var status = FrameInterpolationBackend.Status.INFERENCE_FAILED
+        val claimed = engine.claimWarmup(size)
+        try {
+            withScratch(listOf(size), inputs = 2) { arena ->
+                status = warm(engine, size, arena)
+            }
+        } catch (_: OutOfMemoryError) {
+            status = FrameInterpolationBackend.Status.ALLOCATION_FAILED
+            log("engine.precision.probe", "OutOfMemoryError")
+        } catch (_: ManagedMemoryDomain.ManagedException) {
+            status = FrameInterpolationBackend.Status.ALLOCATION_FAILED
+            log("engine.precision.probe", "ManagedException")
+        } catch (failure: Throwable) {
+            status = FrameInterpolationBackend.Status.INFERENCE_FAILED
+            log("engine.precision.probe", failure.javaClass.simpleName)
+        } finally {
+            if (claimed) engine.finishWarmup(size, status)
+        }
+        return status
+    }
+
+    private fun retireFp16ForCapabilityFallback(
+        engine: FrameInterpolationBackend,
+        status: FrameInterpolationBackend.Status?
+    ): Boolean {
+        val canReload = synchronized(this) {
+            if (retired || state != State.PREPARING || backend !== engine ||
+                !activeEngineFp16 || fp16Disabled || activeUsers.isNotEmpty()
+            ) {
+                false
+            } else {
+                fp16Disabled = true
+                activeEngineFp16 = false
+                backend = null
+                capability = FrameProcessingSize.Capability(0L, 0L)
+                measuredMs.clear()
+                measuredByScale.clear()
+                true
+            }
+        }
+        if (!canReload) return false
+        log("engine.precision", "fp16.capability=${status ?: FrameInterpolationBackend.Status.INFERENCE_FAILED} retry=fp32")
+        try {
+            engine.close()
+        } catch (_: Throwable) {
+        }
+        return true
+    }
+
     private fun warmAndMeasureCapability(engine: FrameInterpolationBackend) {
+        pendingFp32Reload = false
         withScratch(WARM_SIZES + capabilitySizes) { arena ->
             for (size in WARM_SIZES + capabilitySizes) {
                 if (engine.claimWarmup(size)) engine.finishWarmup(size, warm(engine, size, arena))
                 if (backend !== engine) return@withScratch
             }
             measureCapability(engine, arena)
+        }
+        if (pendingFp32Reload) {
+            pendingFp32Reload = false
+            if (!retired) load()
         }
     }
 
@@ -311,6 +423,10 @@ internal class FrameInterpolationEngineHolder(
         val probe = FrameCapabilityProbe(arena) { left, right, output, width, height, leftId, rightId, flowScale ->
             engine.probeInterpolation(left, right, output, width, height, flowScale, leftId, rightId)
         }
+        var anyMeasured = false
+        var failureCount = 0
+        var allFailuresFp16Eligible = true
+        var lastFailureStatus: FrameInterpolationBackend.Status? = null
         fun assignStandardFlowScale(pixels: Long, scale: Int) {
             if (pixels <= 1280L * 720L) lowFlowScale = scale
             else if (pixels <= FrameProcessingSize.STANDARD_FLOW_PIXELS) standardFlowScale = scale
@@ -325,8 +441,13 @@ internal class FrameInterpolationEngineHolder(
             var fastestMs = Double.POSITIVE_INFINITY
             val tier = tiers.firstOrNull { scale ->
                 // 预运行或任一计时样本失败（非 OK）的档位不可用，失败样本不进入耗时分布。
-                val measured = robustMs(probe, width, height, scale)
+                val measured = robustMs(probe, width, height, scale) { status ->
+                    failureCount++
+                    if (status in FP16_FALLBACK_STATUSES) lastFailureStatus = status
+                    else allFailuresFp16Eligible = false
+                }
                 if (measured != null) {
+                    anyMeasured = true
                     measuredByScale[pixels to scale] = measured
                     if (bypassFrameBudget && measured < fastestMs) {
                         fastestMs = measured
@@ -367,6 +488,12 @@ internal class FrameInterpolationEngineHolder(
         capability = FrameProcessingSize.Capability(
             standard = effective.filter { it <= FrameProcessingSize.STANDARD_FLOW_PIXELS }.maxOrNull() ?: 0L,
             high = effective.filter { it > FrameProcessingSize.STANDARD_FLOW_PIXELS }.maxOrNull() ?: 0L)
+        if (maxPixels == 0L && !anyMeasured && failureCount > 0 && allFailuresFp16Eligible &&
+            retireFp16ForCapabilityFallback(engine, lastFailureStatus)
+        ) {
+            pendingFp32Reload = true
+            return
+        }
         if (maxPixels == 0L) { fail("capability", FramePreparationRetry.Work.CAPABILITY); return }
         val published = synchronized(this) {
             if (retired || backend !== engine) {
@@ -422,7 +549,13 @@ internal class FrameInterpolationEngineHolder(
      * 播放中的实际负载由 observeLoad 按推理占用降档或缩小处理尺寸，两者分工：启动看能力，运行看负载。
      * 预运行或任一样本返回非 OK 时本档作废并返回 null，不产生耗时。
      */
-    private fun robustMs(probe: FrameCapabilityProbe, width: Int, height: Int, flowScale: Int): Double? =
+    private fun robustMs(
+        probe: FrameCapabilityProbe,
+        width: Int,
+        height: Int,
+        flowScale: Int,
+        onFailure: ((FrameInterpolationBackend.Status) -> Unit)? = null
+    ): Double? =
         when (val result = probe.measure(width, height, flowScale)) {
             is FrameCapabilityProbe.Result.Measured -> {
                 log("engine.capability", "${width}x$height flow=1/$flowScale robust=%.1fms all=%s".format(result.robustMs,
@@ -430,6 +563,7 @@ internal class FrameInterpolationEngineHolder(
                 result.robustMs
             }
             is FrameCapabilityProbe.Result.Failed -> {
+                onFailure?.invoke(result.status)
                 log("engine.capability.failed", "${width}x$height flow=1/$flowScale step=${result.step} status=${result.status}")
                 null
             }
@@ -440,10 +574,12 @@ internal class FrameInterpolationEngineHolder(
         if (backend !== engine || !engine.deviceLost()) return false
         state = State.FAILED
         backend = null
+        activeEngineFp16 = false
         capability = FrameProcessingSize.Capability(0L, 0L)
         lowFlowScale = 4
         standardFlowScale = 4
         measuredMs.clear()
+        measuredByScale.clear()
         try {
             engine.close()
         } finally {
@@ -466,6 +602,14 @@ internal class FrameInterpolationEngineHolder(
         val WARM_SIZES = listOf(854 to 480, 640 to 360)
         val DEFAULT_CAPABILITY_SIZES = listOf(1280 to 720, 1920 to 1080, 2560 to 1440)
         val STANDARD_TIERS = listOf(4, 6, 8)
+        /** 首次 FP16 推理探活或全量能力测量失败后允许自动降级到 FP32 的状态集合（排除 OOM/设备丢失/忙状态）。 */
+        internal val FP16_FALLBACK_STATUSES = setOf(
+            FrameInterpolationBackend.Status.INVALID_MODEL,
+            FrameInterpolationBackend.Status.INFERENCE_FAILED,
+            FrameInterpolationBackend.Status.INVALID_OUTPUT,
+            FrameInterpolationBackend.Status.MODEL_LOAD_FAILED,
+            FrameInterpolationBackend.Status.UNSUPPORTED_BACKEND
+        )
         /** 不可靠像素达到此千分比即视为转场；由 FrameInterpolationModelBenchmarkTest#transitionGuard 标定。 */
         const val TRANSITION_PERMILLE = 300
         const val CUT_PERMILLE = 100
@@ -664,6 +808,7 @@ internal class FrameInterpolationEngineHolder(
         if (activeUsers.isNotEmpty() || state == State.PREPARING) return false
         val engine = backend ?: return false
         backend = null
+        activeEngineFp16 = false
         state = State.IDLE
         modelOnly = false
         capability = FrameProcessingSize.Capability(0L, 0L)

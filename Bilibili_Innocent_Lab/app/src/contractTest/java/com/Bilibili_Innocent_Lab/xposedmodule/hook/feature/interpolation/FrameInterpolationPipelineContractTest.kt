@@ -141,6 +141,30 @@ class FrameInterpolationPipelineContractTest {
         val warm = holder.after("private fun warm(").before("private fun robustMs(")
         assertTrue(warm.contains("if (status != FrameInterpolationBackend.Status.OK) retireLostDevice(engine)"))
 
+        val loadFn = holder.after("private fun load()").before("private fun probeFp16Pipeline(")
+        val probeIdx = loadFn.indexOf("probeFp16Pipeline(fp16Engine)")
+        val modelOnlyIdx = loadFn.indexOf("if (modelOnly)")
+        assertTrue("FP16 inference probe must run before modelOnly early return", probeIdx in 0 until modelOnlyIdx)
+        val closeIdx = loadFn.indexOf("fp16Engine.close()")
+        val fallbackIdx = loadFn.indexOf("if (probeStatus in FP16_FALLBACK_STATUSES)")
+        val lostIdx = loadFn.indexOf("if (lost)")
+        assertTrue("deviceLost must be handled before FP16 fallback", lostIdx in 0 until fallbackIdx)
+        assertTrue("FP16 engine must close before retrying FP32", closeIdx in 0 until fallbackIdx)
+        assertTrue(loadFn.contains("fp16Disabled = true"))
+
+        val fp16Probe = holder.after("private fun probeFp16Pipeline(").before("private fun retireFp16ForCapabilityFallback(")
+        assertTrue(fp16Probe.contains("val size = WARM_SIZES.last()"))
+        assertTrue(fp16Probe.contains("engine.claimWarmup(size)"))
+        assertTrue(fp16Probe.contains("withScratch(listOf(size), inputs = 2)"))
+        assertTrue(fp16Probe.contains("OutOfMemoryError") && fp16Probe.contains("ManagedMemoryDomain.ManagedException"))
+        assertTrue(fp16Probe.after("finally {").contains("engine.finishWarmup(size, status)"))
+
+        val warmAndMeasure = holder.after("private fun warmAndMeasureCapability(").before("private fun withScratch(")
+        assertTrue(
+            "capability FP32 reload must execute after withScratch releases managed memory",
+            warmAndMeasure.indexOf("if (pendingFp32Reload)") > warmAndMeasure.indexOf("measureCapability(engine, arena)")
+        )
+
         val session = holder.after("private fun withScratch(").before("@Volatile private var modelName")
         assertTrue(session.contains("FrameScratchArena.withMemory(bytes, inputs)"))
         val arena = read("FrameScratchArena.kt")
