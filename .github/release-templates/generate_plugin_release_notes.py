@@ -38,6 +38,7 @@ VERSION_TAG_RE = re.compile(r"^v([0-9]+)\.([0-9]+)\.([0-9]+)(?:-([0-9A-Za-z.-]+)
 
 COMMON_PLUGIN_PATHSPECS: tuple[str, ...] = (
     "Bilibili_Innocent_Lab/plugin-api",
+    "Bilibili_Innocent_Lab/build-logic/src/main/java/com/bilibili/innocentlab/buildlogic/BilBilpPureDexSupport.java",
     "Bilibili_Innocent_Lab/build-logic/src/main/java/com/bilibili/innocentlab/buildlogic/BilDexClassDefCheck.java",
     "Bilibili_Innocent_Lab/build-logic/src/main/java/com/bilibili/innocentlab/buildlogic/BilMediaElf16KbCheck.java",
 )
@@ -46,12 +47,14 @@ PLUGIN_MODULE_PATHSPECS: dict[str, tuple[str, ...]] = {
     "audio-ort": ("Bilibili_Innocent_Lab/plugins/audio-ort",),
     "frame-rife": ("Bilibili_Innocent_Lab/plugins/frame-rife",),
     "comment-classifier": ("Bilibili_Innocent_Lab/plugins/comment-classifier",),
+    "comment-visibility": ("Bilibili_Innocent_Lab/plugins/comment-visibility",),
     "sponsorblock": ("Bilibili_Innocent_Lab/plugins/sponsorblock",),
     "visual-sr-cls": ("Bilibili_Innocent_Lab/plugins/visual-sr-cls",),
     "all": (
         "Bilibili_Innocent_Lab/plugins/audio-ort",
         "Bilibili_Innocent_Lab/plugins/frame-rife",
         "Bilibili_Innocent_Lab/plugins/comment-classifier",
+        "Bilibili_Innocent_Lab/plugins/comment-visibility",
         "Bilibili_Innocent_Lab/plugins/sponsorblock",
         "Bilibili_Innocent_Lab/plugins/visual-sr-cls",
     ),

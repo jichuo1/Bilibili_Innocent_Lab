@@ -96,6 +96,7 @@ class PluginWorkflowContractTest(unittest.TestCase):
         )
 
         self.assertIn('release_tag="comment-classifier-$release_tag"', text)
+        self.assertIn('release_tag="comment-visibility-$release_tag"', text)
         self.assertIn('release_tag="audio-ort-$release_tag"', text)
         self.assertIn('release_tag="sponsorblock-$release_tag"', text)
         self.assertIn('release_tag="visual-sr-cls-$release_tag"', text)
@@ -105,6 +106,9 @@ class PluginWorkflowContractTest(unittest.TestCase):
         source = "Bilibili_Innocent_Lab/plugins/comment-classifier"
         self.assertIn(source, plugin_notes.plugin_pathspecs("comment-classifier"))
         self.assertIn(source, plugin_notes.plugin_pathspecs("all"))
+        cv_source = "Bilibili_Innocent_Lab/plugins/comment-visibility"
+        self.assertIn(cv_source, plugin_notes.plugin_pathspecs("comment-visibility"))
+        self.assertIn(cv_source, plugin_notes.plugin_pathspecs("all"))
         sb_source = "Bilibili_Innocent_Lab/plugins/sponsorblock"
         self.assertIn(sb_source, plugin_notes.plugin_pathspecs("sponsorblock"))
         self.assertIn(sb_source, plugin_notes.plugin_pathspecs("all"))
