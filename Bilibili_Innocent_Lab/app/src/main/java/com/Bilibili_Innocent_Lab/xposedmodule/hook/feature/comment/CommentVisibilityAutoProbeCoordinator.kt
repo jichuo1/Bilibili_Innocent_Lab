@@ -64,7 +64,9 @@ internal object CommentVisibilityAutoProbeCoordinator {
     private const val MAX_DEDUP_KEYS = 32
     private const val MAX_TRACKED_TASKS = 8
 
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private val mainHandler: Handler by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        Handler(Looper.getMainLooper())
+    }
     private val lifecycleInstalled = AtomicBoolean(false)
     private val resumedActivityRef = AtomicReference<WeakReference<Activity>?>(null)
 

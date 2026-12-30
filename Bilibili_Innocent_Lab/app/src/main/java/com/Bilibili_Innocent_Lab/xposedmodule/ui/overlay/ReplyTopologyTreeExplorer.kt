@@ -339,10 +339,8 @@ internal class ReplyTopologyTreeExplorer(
         }
         backDispatcher = null; backCallback = null
         tree.release()
-        controls.forEach {
-            it.setOnClickListener(null)
-            it.setOnLongClickListener(null)
-        }
+        controls.forEach { it.setOnClickListener(null) }
+        controls.forEach { it.setOnLongClickListener(null) }
         controls.clear()
         graph = null; pathIndex = null; layout = null; selectedRpid = null; pathRpid = null
         locate = null; text = null; retry = null; continueLoading = null; close = null
