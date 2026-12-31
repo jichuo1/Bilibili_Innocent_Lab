@@ -1,4 +1,5 @@
 from pathlib import Path
+import socket
 import tempfile
 import hashlib
 import json
@@ -8,7 +9,9 @@ from contextlib import redirect_stdout
 from unittest.mock import patch,Mock,call
 from publish_telegram import (validate_identity,caption,multipart,deliver,split_text,
                               announcement_messages,announcement_payloads,commit_archive_spans,
-                              main,DeliveryError,MAX_FILE_BYTES,MAX_RESPONSE_BYTES,Telegram)
+                              main,DeliveryError,MAX_FILE_BYTES,MAX_RESPONSE_BYTES,
+                              REQUEST_TIMEOUT_SECONDS,UPLOAD_TIMEOUT_SECONDS,
+                              enable_tcp_keepalive,Telegram)
 
 class TelegramDeliveryTest(unittest.TestCase):
     def fixture(self):
@@ -87,7 +90,8 @@ class TelegramDeliveryTest(unittest.TestCase):
                 sleep.side_effect=wait
                 result=Telegram("1:test").call(method,{"chat_id":"-100123"},apk if method=="sendDocument" else None)
                 self.assertEqual({"message_id":7},result)
-                self.assertEqual([call("api.telegram.org",timeout=180)]*2,factory.call_args_list)
+                expected_timeout=UPLOAD_TIMEOUT_SECONDS if method=="sendDocument" else REQUEST_TIMEOUT_SECONDS
+                self.assertEqual([call("api.telegram.org",timeout=expected_timeout)]*2,factory.call_args_list)
                 sleep.assert_called_once_with(31)
                 self.assertEqual(1 if method=="sendDocument" else 0,prepare.call_count)
             for connection in connections:
@@ -218,7 +222,41 @@ class TelegramDeliveryTest(unittest.TestCase):
                     for item in previous:item.request.assert_called_once();item.close.assert_called_once()
                     self.assertNotIn("1:test",str(error.exception)+output.getvalue())
                     self.assertNotIn("fixture failure",str(error.exception)+output.getvalue())
+                    expected_stage="init" if stage=="connect" else stage
+                    self.assertIn(f"stage={expected_stage}",str(error.exception))
+                    self.assertIn(f"type={exception.__name__}",str(error.exception))
+                    self.assertIn("elapsed=",str(error.exception))
                     self.assertTrue(error.exception.__suppress_context__)
+
+    def test_connect_handshake_failure_never_emits_post_marker_and_includes_sanitized_diagnostics(self):
+        apk,_,_=self.fixture()
+        for method in ["sendDocument","sendMessage"]:
+            connection=self.telegram_connection(200,{"ok":True,"result":{"message_id":7}})
+            connection.connect.side_effect=TimeoutError("secret /bot1:test handshake timeout")
+            output=io.StringIO()
+            with self.subTest(method=method),\
+                 patch("publish_telegram.http.client.HTTPSConnection",return_value=connection) as factory,\
+                 redirect_stdout(output):
+                with self.assertRaises(DeliveryError) as error:
+                    Telegram("1:test").call(method,{"chat_id":"-100123"},apk if method=="sendDocument" else None)
+                factory.assert_called_once()
+            connection.connect.assert_called_once()
+            connection.request.assert_not_called()
+            connection.close.assert_called_once()
+            self.assertNotIn("TELEGRAM_POST_ATTEMPT:",output.getvalue())
+            message=str(error.exception)
+            self.assertIn(f"({method}, stage=connect, type=TimeoutError, elapsed=",message)
+            self.assertEqual(method=="sendDocument",", bytes=" in message)
+            self.assertNotIn("1:test",message+output.getvalue())
+            self.assertNotIn("handshake timeout",message+output.getvalue())
+            self.assertTrue(error.exception.__suppress_context__)
+
+    def test_enable_tcp_keepalive_configures_real_socket_and_ignores_non_sockets(self):
+        self.assertFalse(enable_tcp_keepalive(None))
+        self.assertFalse(enable_tcp_keepalive(Mock()))
+        with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as real_sock:
+            self.assertTrue(enable_tcp_keepalive(real_sock))
+            self.assertNotEqual(0,real_sock.getsockopt(socket.SOL_SOCKET,socket.SO_KEEPALIVE))
 
     def test_multipart_or_json_preparation_failure_has_no_post_marker(self):
         for method,fields,apk,error in [("sendDocument",{},Path("invalid upload name.apk"),DeliveryError),

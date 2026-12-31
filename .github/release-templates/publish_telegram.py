@@ -7,6 +7,7 @@ import http.client
 import json
 import os
 import re
+import socket
 import sys
 import time
 import uuid
@@ -18,6 +19,11 @@ from telegram_receipt import receipt_context, validate_receipt
 
 MAX_FILE_BYTES = 50_000_000
 MAX_RESPONSE_BYTES = 256 * 1024
+REQUEST_TIMEOUT_SECONDS = 180
+UPLOAD_TIMEOUT_SECONDS = 300
+TCP_KEEPIDLE_SECONDS = 30
+TCP_KEEPINTVL_SECONDS = 10
+TCP_KEEPCNT = 3
 DEFAULT_CHAT = "@Bilibili_Innocent_LabRelease"
 REPOSITORY_PATH = "/jichuo1/Bilibili_Innocent_Lab/actions/runs/"
 BRANDED_HEADER_PREFIX = "🧪 Bilibili Innocent Lab v"
@@ -195,6 +201,28 @@ def multipart(fields: dict[str,str], apk: Path) -> tuple[bytes,str]:
     parts.append(apk.read_bytes());parts.append(f"\r\n--{boundary}--\r\n".encode())
     return b"".join(parts),"multipart/form-data; boundary="+boundary
 
+def enable_tcp_keepalive(sock: object) -> bool:
+    """Enable TCP keepalive on real sockets to keep NAT mappings alive during large uploads."""
+    if not isinstance(sock, socket.socket):
+        return False
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+    except OSError:
+        return False
+    for name, value in (
+        ("TCP_KEEPIDLE", TCP_KEEPIDLE_SECONDS),
+        ("TCP_KEEPINTVL", TCP_KEEPINTVL_SECONDS),
+        ("TCP_KEEPCNT", TCP_KEEPCNT),
+    ):
+        opt = getattr(socket, name, None)
+        if opt is not None:
+            try:
+                sock.setsockopt(socket.IPPROTO_TCP, opt, value)
+            except OSError:
+                pass
+    return True
+
+
 class Telegram:
     def __init__(self,token: str):
         if not re.fullmatch(r"\d+:[A-Za-z0-9_-]+",token):raise DeliveryError("Invalid Telegram secret format")
@@ -205,16 +233,31 @@ class Telegram:
         if apk is None:
             body=json.dumps(fields).encode();content_type="application/json"
         else:body,content_type=multipart(fields,apk)
+        timeout=UPLOAD_TIMEOUT_SECONDS if method=="sendDocument" else REQUEST_TIMEOUT_SECONDS
         waited=0
+        stage="init"
+        started=time.monotonic()
         try:
             for attempt in range(4):
-                connection=http.client.HTTPSConnection("api.telegram.org",timeout=180)
+                stage="init"
+                started=time.monotonic()
+                connection=http.client.HTTPSConnection("api.telegram.org",timeout=timeout)
+                failed=False
                 try:
+                    stage="connect"
+                    connection.connect()
+                    enable_tcp_keepalive(getattr(connection,"sock",None))
                     if method in {"sendDocument","sendMessage"}:
                         print("TELEGRAM_POST_ATTEMPT: "+method,flush=True)
-                    connection.request("POST",f"/bot{self.token}/{method}",body,{"Content-Type":content_type})
-                    response=connection.getresponse();data=response.read(MAX_RESPONSE_BYTES+1)
+                    stage="request"
+                    connection.request("POST",f"/bot{self.token}/{method}",body,
+                                       {"Content-Type":content_type,"Connection":"close"})
+                    stage="getresponse"
+                    response=connection.getresponse()
+                    stage="read"
+                    data=response.read(MAX_RESPONSE_BYTES+1)
                     if len(data)>MAX_RESPONSE_BYTES:raise DeliveryError("Telegram response exceeds budget")
+                    stage="parse"
                     value=json.loads(data)
                     if response.status==200 and value.get("ok") is True:return value["result"]
                     parameters=value.get("parameters")
@@ -224,14 +267,30 @@ class Telegram:
                             and type(retry_after) is int and retry_after>0 and attempt<3 and waited+retry_after<=120):
                         detail=str(value.get("description","request rejected")).replace(self.token,"[redacted]")[:200]
                         raise DeliveryError(f"Telegram rejected {method}: {detail}")
-                finally:connection.close()
+                except BaseException:
+                    failed=True
+                    raise
+                finally:
+                    if not failed:
+                        stage="close"
+                    try:
+                        connection.close()
+                    except Exception:
+                        if not failed:
+                            raise
                 waited+=retry_after
                 print(f"Telegram rate limited {method}; waiting {retry_after}s before retry {attempt+1}/3",flush=True)
                 time.sleep(retry_after)
         except DeliveryError:raise
-        except Exception:
+        except Exception as error:
+            elapsed=max(0.0,time.monotonic()-started)
+            size_info=f", bytes={len(body)}" if method=="sendDocument" else ""
             # 发送请求超时可能已经投递：不自动重发，避免频道出现重复 APK。异常不含带令牌 URL。
-            raise DeliveryError("Telegram network/protocol failure; check delivery before retrying") from None
+            raise DeliveryError(
+                f"Telegram network/protocol failure ({method}, stage={stage}, "
+                f"type={type(error).__name__}, elapsed={elapsed:.1f}s{size_info}); "
+                "check delivery before retrying"
+            ) from None
 
 def message_time(value: int, label: str) -> datetime:
     if type(value) is not int or value<=0:

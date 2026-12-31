@@ -2,8 +2,8 @@ name: Sync Canary to Telegram
 
 on:
   schedule:
-    # UTC 14:00 = 北京时间 22:00。
-    - cron: '0 14 * * *'
+    # UTC 14:17 = 北京时间 22:17（避开 GitHub 整点 :00 全球调度积压）。
+    - cron: '17 14 * * *'
   workflow_dispatch:
     inputs:
       canary_run_url:

@@ -204,7 +204,7 @@ class DailyCanaryDeliveryTest(unittest.TestCase):
 
     def test_workflow_wires_schedule_shared_lock_and_final_send_guard(self):
         workflow = (Path(__file__).resolve().parents[1] / "workflows/canary-telegram.yml").read_text(encoding="utf-8")
-        self.assertIn("cron: '0 14 * * *'", workflow)
+        self.assertIn("cron: '17 14 * * *'", workflow)
         self.assertIn("group: canary-telegram\n  cancel-in-progress: false", workflow)
         self.assertIn("if: needs.select.outputs.should_publish == 'true'", workflow)
         self.assertIn("if: steps.eligibility.outputs.should_publish == 'true'", workflow)

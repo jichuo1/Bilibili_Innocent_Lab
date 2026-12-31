@@ -6,7 +6,7 @@ Canary 每次 `main` 推送通过检查后，使用现有 Alpha 固定签名环�
 
 ## 每日定时同步到 Telegram
 
-`Sync Canary to Telegram` 每天北京时间（UTC+8）22:00 触发，使用 `0 14 * * *` UTC cron。GitHub Actions 可能排队延迟；定时任务只在默认分支 `main` 上运行，需要先将工作流合入该分支。
+`Sync Canary to Telegram` 每天北京时间（UTC+8）22:17 触发，使用 `17 14 * * *` UTC cron（错开整点 `:00` 调度洪峰）。GitHub Actions 仍可能存在少量排队延迟；定时任务只在默认分支 `main` 上运行，需要先将工作流合入该分支。
 
 定时任务选择本仓库 `main` 上最新成功的 `Build and upload Canary`，复用手动流程下载、校验并发送现有 APK，不重新构建。以下任一情况会跳过，并在 Actions Summary 中记录原因：
 
