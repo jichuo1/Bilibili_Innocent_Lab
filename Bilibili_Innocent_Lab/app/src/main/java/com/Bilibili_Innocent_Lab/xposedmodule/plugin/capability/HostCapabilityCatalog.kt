@@ -7,6 +7,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.adapter.PointFamily
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.catalog.CoreFeatureConflictCatalog
 import com.bilab.plugin.api.model.HostCapabilityDescriptor
 import com.bilab.plugin.api.model.PluginCapabilityAccessMode
+import com.bilab.plugin.api.model.PluginCapabilityRequirement
 import com.bilab.plugin.api.model.PluginPermission
 import com.bilab.plugin.api.model.PluginProcessScope
 import java.util.Collections
@@ -337,6 +338,18 @@ internal object HostCapabilityCatalog {
     fun allSpecs(): List<HostCapabilitySpec> = Collections.unmodifiableList(specs)
 
     fun allDescriptors(): List<HostCapabilityDescriptor> = specs.map { it.descriptor }
+
+    /**
+     * 单一真源强制能力校验：仅拦截 `optional == false` 且当前模块不认识或版本区间不匹配的宿主能力；
+     * `optional == true` 的未来能力继续放行，访问模式与权限闭包仍由 [PluginAdaptDemand] 在运行时预检。
+     */
+    fun unsupportedMandatoryRequirements(
+        requires: List<PluginCapabilityRequirement>
+    ): List<PluginCapabilityRequirement> = requires.filter { req ->
+        if (req.optional) return@filter false
+        val spec = spec(req.capabilityId) ?: return@filter true
+        spec.descriptor.version !in req.versionRange
+    }
 
     private fun observeFamily(
         capabilityId: String,

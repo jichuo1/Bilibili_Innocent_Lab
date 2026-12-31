@@ -4,6 +4,8 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.plugin.container
 
 import android.content.Context
+import com.Bilibili_Innocent_Lab.xposedmodule.BuildConfig
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.capability.HostCapabilityCatalog
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginActivationJournalEntry
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginActivationJournalStatus
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginGenerationRecord
@@ -227,6 +229,7 @@ internal class PluginRepository(
         recoverPendingJournalLocked()
         val pluginId = bundle.manifest.id
         val verifiedSigner = bundle.verifiedPublicKeySha256?.lowercase(Locale.ROOT)
+        enforceCapabilityAndModuleCompatibilityLocked(bundle)
         enforceRevocationAdmissionLocked(
             pluginId = pluginId,
             versionCode = bundle.manifest.versionCode,
@@ -519,6 +522,7 @@ internal class PluginRepository(
     ): PluginInstallOutcome {
         val pluginId = bundle.manifest.id
         val verifiedSigner = bundle.verifiedPublicKeySha256?.lowercase(Locale.ROOT)
+        enforceCapabilityAndModuleCompatibilityLocked(bundle)
         enforceRevocationAdmissionLocked(
             pluginId = pluginId,
             versionCode = bundle.manifest.versionCode,
@@ -1318,6 +1322,24 @@ internal class PluginRepository(
 
     private fun currentRevokedSigners(): Set<String> =
         revocationStore.readDocument().revokedSignerKeyHashes.keys
+
+    private fun enforceCapabilityAndModuleCompatibilityLocked(bundle: VerifiedBilpBundle) {
+        val pluginId = bundle.manifest.id
+        val currentModuleVersion = BuildConfig.VERSION_CODE.toLong()
+        if (bundle.minModuleVersionCode > 0L && currentModuleVersion < bundle.minModuleVersionCode) {
+            throw PluginInstallRejectedException(
+                PluginInstallRejectReason.MODULE_VERSION_INCOMPATIBLE,
+                "Plugin '$pluginId' requires module version >= ${bundle.minModuleVersionCode}, current=$currentModuleVersion"
+            )
+        }
+        val unsupportedMandatory = HostCapabilityCatalog.unsupportedMandatoryRequirements(bundle.manifest.requires)
+        if (unsupportedMandatory.isNotEmpty()) {
+            throw PluginInstallRejectedException(
+                PluginInstallRejectReason.UNSUPPORTED_CAPABILITY,
+                "Plugin '$pluginId' requires unsupported capabilities: ${unsupportedMandatory.joinToString(", ") { it.capabilityId }}"
+            )
+        }
+    }
 
     private fun enforceRevocationAdmissionLocked(
         pluginId: String,

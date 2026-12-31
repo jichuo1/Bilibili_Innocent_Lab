@@ -63,12 +63,39 @@ internal object MossRpcChannel {
         logKey: String,
         what: String,
         transform: (request: Any?, reply: Any) -> Any
+    ): Boolean = mountJavaSync(
+        environment = environment,
+        mossClass = mossClass,
+        syncMethod = syncMethod,
+        requestClass = requestClass,
+        hookId = hookId,
+        logKey = logKey,
+        what = what,
+        onErrorWithRequest = null,
+        transform = transform
+    )
+
+    fun mountJavaSync(
+        environment: HookEnvironment,
+        mossClass: Class<*>?,
+        syncMethod: String?,
+        requestClass: Class<*>?,
+        hookId: String,
+        logKey: String,
+        what: String,
+        onErrorWithRequest: ((Any?, Throwable) -> Unit)?,
+        transform: (request: Any?, reply: Any) -> Any
     ): Boolean {
         if (mossClass == null || syncMethod.isNullOrEmpty() || requestClass == null) return false
         return runCatching {
             environment.registrar.exact(hookId, mossClass, syncMethod, requestClass) {
                 after {
-                    if (hasThrowable) return@after
+                    if (hasThrowable) {
+                        if (onErrorWithRequest != null) {
+                            throwable?.let { err -> runCatching { onErrorWithRequest(argOrNull(0), err) } }
+                        }
+                        return@after
+                    }
                     val original = result ?: return@after
                     val updated = transform(argOrNull(0), original)
                     if (updated !== original) result = updated
@@ -92,6 +119,34 @@ internal object MossRpcChannel {
         handlerArgIndex: Int = 1,
         requestArgIndex: Int = 0,
         transform: (request: Any?, reply: Any) -> Any
+    ): Boolean = mountJavaAsync(
+        environment = environment,
+        mossClass = mossClass,
+        asyncMethod = asyncMethod,
+        requestClass = requestClass,
+        handlerClass = handlerClass,
+        hookId = hookId,
+        logKey = logKey,
+        what = what,
+        handlerArgIndex = handlerArgIndex,
+        requestArgIndex = requestArgIndex,
+        onErrorWithRequest = null,
+        transform = transform
+    )
+
+    fun mountJavaAsync(
+        environment: HookEnvironment,
+        mossClass: Class<*>?,
+        asyncMethod: String,
+        requestClass: Class<*>?,
+        handlerClass: Class<*>?,
+        hookId: String,
+        logKey: String,
+        what: String,
+        handlerArgIndex: Int = 1,
+        requestArgIndex: Int = 0,
+        onErrorWithRequest: ((Any?, Throwable) -> Unit)?,
+        transform: (request: Any?, reply: Any) -> Any
     ): Boolean {
         if (mossClass == null || requestClass == null || handlerClass == null) return false
         return runCatching {
@@ -104,7 +159,10 @@ internal object MossRpcChannel {
                 before {
                     val original = argOrNull(handlerArgIndex) ?: return@before
                     val request = argOrNull(requestArgIndex)
-                    val proxy = MossResponseHandlerProxy.wrapTransform(handlerClass, original) { reply ->
+                    val onError: ((Throwable) -> Unit)? = onErrorWithRequest?.let { cb ->
+                        { err -> cb(request, err) }
+                    }
+                    val proxy = MossResponseHandlerProxy.wrapTransform(handlerClass, original, onError) { reply ->
                         transform(request, reply)
                     } ?: return@before
                     args[handlerArgIndex] = proxy
@@ -137,6 +195,7 @@ internal object MossRpcChannel {
         resolvedKotlinEntry: Method? = null,
         confirmedTransform: ((Any) -> KotlinMossResponseHandlerProxy.ConfirmedReply)? = null,
         transformWithRequest: ((Any?, Any) -> Any)? = null,
+        onErrorWithRequest: ((Any?, Throwable) -> Unit)? = null,
         transformJava: (Any) -> Any
     ): KmpMountResult {
         if (wireActive.get()) {
@@ -159,6 +218,7 @@ internal object MossRpcChannel {
                 transformRequest = transformRequest,
                 confirmedTransform = confirmedTransform,
                 transformWithRequest = transformWithRequest,
+                onErrorWithRequest = onErrorWithRequest,
                 wireActive = wireActive,
                 transformJava = transformJava
             )
@@ -174,6 +234,7 @@ internal object MossRpcChannel {
                 transformRequest = transformRequest,
                 confirmedTransform = confirmedTransform,
                 transformWithRequest = transformWithRequest,
+                onErrorWithRequest = onErrorWithRequest,
                 wireActive = wireActive,
                 transformJava = transformJava
             )
@@ -206,6 +267,8 @@ internal object MossRpcChannel {
                     resolvedEntry = resolvedKotlinEntry,
                     confirmedTransform = confirmedTransform,
                     supersededBy = wireActive,
+                    transformWithRequest = transformWithRequest,
+                    onErrorWithRequest = onErrorWithRequest,
                     transformJava = transformJava
                 )
             } else {
@@ -249,6 +312,7 @@ internal object MossRpcChannel {
         resolvedKotlinEntry: Method? = null,
         confirmedTransform: ((Any) -> KotlinMossResponseHandlerProxy.ConfirmedReply)? = null,
         transformWithRequest: ((Any?, Any) -> Any)? = null,
+        onErrorWithRequest: ((Any?, Throwable) -> Unit)? = null,
         transformJava: (request: Any?, reply: Any) -> Any
     ): AllMountResult {
         val syncOk = mountJavaSync(
@@ -259,6 +323,7 @@ internal object MossRpcChannel {
             hookId = "$hookIdPrefix.sync.${syncMethod.orEmpty()}",
             logKey = "${logKey}_sync",
             what = what,
+            onErrorWithRequest = onErrorWithRequest,
             transform = transformJava
         )
         val asyncOk = mountJavaAsync(
@@ -270,6 +335,7 @@ internal object MossRpcChannel {
             hookId = "$hookIdPrefix.async.$rpc",
             logKey = "${logKey}_async",
             what = what,
+            onErrorWithRequest = onErrorWithRequest,
             transform = transformJava
         )
         val kmpOutcome = mountKmpWireOrKotlin(
@@ -293,6 +359,7 @@ internal object MossRpcChannel {
             resolvedKotlinEntry = resolvedKotlinEntry,
             confirmedTransform = confirmedTransform,
             transformWithRequest = transformWithRequest,
+            onErrorWithRequest = onErrorWithRequest,
             transformJava = { reply -> transformJava(null, reply) }
         )
         return AllMountResult(

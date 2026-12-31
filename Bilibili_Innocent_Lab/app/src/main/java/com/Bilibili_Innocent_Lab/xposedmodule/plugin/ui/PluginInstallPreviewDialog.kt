@@ -847,6 +847,8 @@ internal object PluginInstallPreviewDialog {
                 PluginInstallRejectReason.INDEX_CORRUPT -> "插件仓储索引损坏，无法提交安装"
                 PluginInstallRejectReason.UNSAFE_PATH -> "包路径异常或不安全"
                 PluginInstallRejectReason.NO_PREVIOUS_GENERATION -> "不存在可切换的历史代次"
+                PluginInstallRejectReason.UNSUPPORTED_CAPABILITY -> "当前模块版本不支持该插件必需的宿主能力（${detail.orEmpty()}），请先升级模块"
+                PluginInstallRejectReason.MODULE_VERSION_INCOMPATIBLE -> "当前模块版本过低（${detail.orEmpty()}），请先升级模块"
             }
         }
 
@@ -905,6 +907,8 @@ internal object PluginInstallPreviewDialog {
                 PluginInstallRejectReason.INDEX_CORRUPT -> "外掛程式索引損毀，無法寫入"
                 PluginInstallRejectReason.UNSAFE_PATH -> "路徑不安全"
                 PluginInstallRejectReason.NO_PREVIOUS_GENERATION -> "無先前版本可切換"
+                PluginInstallRejectReason.UNSUPPORTED_CAPABILITY -> "目前模組版本不支援此外掛程式必需的宿主能力（${detail.orEmpty()}），請先升級模組"
+                PluginInstallRejectReason.MODULE_VERSION_INCOMPATIBLE -> "目前模組版本過低（${detail.orEmpty()}），請先升級模組"
             }
         }
 
@@ -963,6 +967,8 @@ internal object PluginInstallPreviewDialog {
                 PluginInstallRejectReason.INDEX_CORRUPT -> "Plugin repository index is corrupt"
                 PluginInstallRejectReason.UNSAFE_PATH -> "Unsafe package path"
                 PluginInstallRejectReason.NO_PREVIOUS_GENERATION -> "No previous generation available"
+                PluginInstallRejectReason.UNSUPPORTED_CAPABILITY -> "Current module does not support required host capability (${detail.orEmpty()}); update module first"
+                PluginInstallRejectReason.MODULE_VERSION_INCOMPATIBLE -> "Module version too old (${detail.orEmpty()}); update module first"
             }
         }
     }

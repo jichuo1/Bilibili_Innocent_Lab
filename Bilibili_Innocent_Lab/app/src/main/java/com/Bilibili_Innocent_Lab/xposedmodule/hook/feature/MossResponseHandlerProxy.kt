@@ -25,6 +25,7 @@ import java.lang.reflect.Proxy
 internal object MossResponseHandlerProxy {
 
     private const val ON_NEXT = "onNext"
+    private const val ON_ERROR = "onError"
 
     fun wrap(
         handlerClass: Class<*>,
@@ -33,20 +34,33 @@ internal object MossResponseHandlerProxy {
     ): Any? = wrapTransform(handlerClass, delegate) { reply -> onNext(reply); reply }
 
     /** 变换器必须在副本上工作；抛异常时仍向宿主交付原响应。其他回调语义不变。 */
-    fun wrapTransform(handlerClass: Class<*>, delegate: Any, transform: (Any) -> Any): Any? {
+    fun wrapTransform(
+        handlerClass: Class<*>,
+        delegate: Any,
+        transform: (Any) -> Any
+    ): Any? = wrapTransform(handlerClass, delegate, null, transform)
+
+    /** 带只读 `onError` 观测的异步响应包装；`onError` 异常被隔离且原异常透传给宿主。 */
+    fun wrapTransform(
+        handlerClass: Class<*>,
+        delegate: Any,
+        onError: ((Throwable) -> Unit)?,
+        transform: (Any) -> Any
+    ): Any? {
         if (!handlerClass.isInterface || !handlerClass.isInstance(delegate)) return null
         val loader = handlerClass.classLoader ?: return null
         return runCatching {
             Proxy.newProxyInstance(
                 loader,
                 arrayOf(handlerClass),
-                ForwardingHandler(delegate, transform)
+                ForwardingHandler(delegate, onError, transform)
             )
         }.getOrNull()
     }
 
     private class ForwardingHandler(
         private val delegate: Any,
+        private val onError: ((Throwable) -> Unit)?,
         private val transform: (Any) -> Any
     ) : InvocationHandler {
 
@@ -56,6 +70,13 @@ internal object MossResponseHandlerProxy {
                 arguments[0]?.let { reply ->
                     val updated = runCatching { transform(reply) }.getOrDefault(reply)
                     if (updated !== reply) arguments = arrayOf(updated)
+                }
+            } else if (method.name == ON_ERROR && arguments.size == 1) {
+                val callback = onError
+                if (callback != null) {
+                    (arguments[0] as? Throwable)?.let { error ->
+                        runCatching { callback.invoke(error) }
+                    }
                 }
             }
             return try {

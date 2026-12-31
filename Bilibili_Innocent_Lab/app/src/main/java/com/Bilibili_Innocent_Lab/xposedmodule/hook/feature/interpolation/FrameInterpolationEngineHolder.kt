@@ -162,6 +162,7 @@ internal class FrameInterpolationEngineHolder(
     private var recoveryTask: java.util.concurrent.ScheduledFuture<*>? = null
 
     fun ready(): Boolean = !retired && state == State.READY
+    fun isRetired(): Boolean = retired
     fun recoveryPending(): Boolean = !retired && state == State.FAILED && preparationRetry.canSchedule()
 
     /**
@@ -203,13 +204,27 @@ internal class FrameInterpolationEngineHolder(
 
     @Synchronized fun warmUp(windowOnly: Boolean = false) {
         if (retired) return
+        if (state == State.PREPARING) {
+            if (!windowOnly && modelOnly) {
+                modelOnly = false
+            }
+            return
+        }
         val measureLoaded = state == State.MODEL_READY && !windowOnly
         if (state != State.IDLE && !measureLoaded) return
         modelOnly = windowOnly
         state = State.PREPARING
         val work = if (measureLoaded) FramePreparationRetry.Work.CAPABILITY else FramePreparationRetry.Work.LOAD
         val accepted = runCatching { executor.execute { prepareOnWorker(work) } }.isSuccess
-        if (!accepted) fail("queue")
+        if (!accepted) {
+            if (measureLoaded) {
+                state = State.MODEL_READY
+                modelOnly = true
+                log("engine.queue.busy", "capability")
+            } else {
+                fail("queue")
+            }
+        }
     }
 
     private fun prepareOnWorker(work: FramePreparationRetry.Work) {
@@ -303,19 +318,32 @@ internal class FrameInterpolationEngineHolder(
                 FrameInterpolationBackend.Status.INVALID_ARGUMENT, FrameInterpolationBackend.Status.MODEL_TOO_LARGE)
             fail("model:${opened.status}", if (terminal) null else FramePreparationRetry.Work.LOAD); return
         }
-        if (retired) {
+        var retiredBeforePublish = false
+        val stopAtModelReady = synchronized(this) {
+            if (retired) {
+                retiredBeforePublish = true
+                false
+            } else {
+                backend = engine
+                activeEngineFp16 = usingFp16
+                modelName = modelDirectory?.name ?: OFFICIAL_RIFE_PLUGIN_ID
+                if (modelOnly) {
+                    preparationRetry.ready()
+                    state = State.MODEL_READY
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+        if (retiredBeforePublish) {
             try {
                 engine.close()
             } catch (_: Throwable) {
             }
             return
         }
-        backend = engine
-        activeEngineFp16 = usingFp16
-        modelName = modelDirectory?.name ?: OFFICIAL_RIFE_PLUGIN_ID
-        if (modelOnly) {
-            preparationRetry.ready()
-            state = State.MODEL_READY
+        if (stopAtModelReady) {
             runCatching { onPreparationChanged?.invoke() }
             return
         }

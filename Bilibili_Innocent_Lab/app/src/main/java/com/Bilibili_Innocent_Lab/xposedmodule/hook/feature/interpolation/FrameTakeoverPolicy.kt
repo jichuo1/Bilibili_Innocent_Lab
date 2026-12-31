@@ -15,7 +15,10 @@ internal class FrameCallScope {
 }
 
 /** Both ends are weak; identity, rather than host-defined equals(), determines ownership. */
-internal class FrameSurfaceOwnership<O : Any, S : Any>(private val maxOwners: Int = 16) {
+internal class FrameSurfaceOwnership<O : Any, S : Any>(
+    private val maxOwners: Int = 16,
+    private val surfaceValid: (S) -> Boolean = { true }
+) {
     private class Binding<O : Any, S : Any>(owner: O) {
         val owner = WeakReference(owner)
         var surface = WeakReference<S>(null)
@@ -24,14 +27,21 @@ internal class FrameSurfaceOwnership<O : Any, S : Any>(private val maxOwners: In
         var hasSurface = false
     }
     private val bindings = ArrayList<Binding<O, S>>()
+
+    private fun isActiveBinding(binding: Binding<O, S>): Boolean {
+        if (!binding.hasSurface || binding.owner.get() == null) return false
+        val surface = binding.surface.get() ?: return false
+        return surfaceValid(surface)
+    }
+
     private fun binding(owner: O, allowNew: Boolean, attachingSurface: Boolean = false): Binding<O, S>? {
         bindings.removeAll { it.owner.get() == null }
         bindings.firstOrNull { it.owner.get() === owner }?.let { return it }
         if (!allowNew) return null
         if (bindings.size >= maxOwners) {
-            // A rate can arrive before the surface. Provisional owners must not block an active display.
+            // A rate can arrive before the surface. Provisional or stale owners must not block an active display.
             if (!attachingSurface) return null
-            val unused = bindings.indexOfFirst { !it.hasSurface }
+            val unused = bindings.indexOfFirst { !isActiveBinding(it) }
             if (unused < 0) return null
             bindings.removeAt(unused)
         }
@@ -61,7 +71,7 @@ internal class FrameSurfaceOwnership<O : Any, S : Any>(private val maxOwners: In
         var active: Binding<O, S>? = null
         var activeCount = 0
         for (current in bindings) {
-            if (!current.hasSurface || current.owner.get() == null) continue
+            if (!isActiveBinding(current)) continue
             activeCount++
             active = current
             if (current.surface.get() === surface) {
@@ -77,9 +87,10 @@ internal class FrameSurfaceOwnership<O : Any, S : Any>(private val maxOwners: In
         }
     }
 
-    @Synchronized fun contains(surface: S): Boolean = bindings.any { it.owner.get() != null && it.surface.get() === surface }
-    @Synchronized fun hasActiveSurface(): Boolean = bindings.any { it.owner.get() != null && it.hasSurface }
-    @Synchronized fun hasSingleActiveSurface(): Boolean = bindings.count { it.owner.get() != null && it.hasSurface } == 1
+    @Synchronized fun contains(surface: S): Boolean =
+        surfaceValid(surface) && bindings.any { it.owner.get() != null && it.surface.get() === surface }
+    @Synchronized fun hasActiveSurface(): Boolean = bindings.any(::isActiveBinding)
+    @Synchronized fun hasSingleActiveSurface(): Boolean = bindings.count(::isActiveBinding) == 1
     @Synchronized fun release(owner: O) {
         bindings.removeAll {
             val released = it.owner.get() == null || it.owner.get() === owner

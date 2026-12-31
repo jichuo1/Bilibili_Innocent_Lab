@@ -223,9 +223,26 @@ class FrameQcomRoutingTest {
 
     @Test
     fun verifyQcomBridgeFallbackAndEglPresentationTime() {
-        // openQcomBackend latches off qcom without pbo retry on missing matcher or linkage error
+        // openQcomBackend retries async PBO when AHB throws VULKAN_QCOM_UNAVAILABLE_MESSAGE,
+        // and only latches off QCOM when async PBO also fails or on LinkageError.
         run {
             FrameQcomBridge.resetQcomUnavailableForTest()
+            try {
+                val attempts = mutableListOf<Pair<Boolean, Boolean>>()
+                val pboBackend = FakeWindowBackend()
+                val (opened, usedAhb) = FrameQcomBridge.openQcomBackend(1920, 1080, tryAhb = true) { _, _, asyncReadback, useAhb ->
+                    attempts += asyncReadback to useAhb
+                    if (useAhb) throw IllegalStateException(FrameQcomBridge.VULKAN_QCOM_UNAVAILABLE_MESSAGE)
+                    pboBackend
+                }
+                assertSame(pboBackend, opened)
+                assertFalse(usedAhb)
+                assertEquals(listOf(false to true, true to false), attempts)
+                assertFalse(FrameQcomBridge.isQcomUnavailable())
+            } finally {
+                FrameQcomBridge.resetQcomUnavailableForTest()
+            }
+
             try {
                 val attempts = mutableListOf<Pair<Boolean, Boolean>>()
                 val failure = assertThrows(IllegalStateException::class.java) {
@@ -235,7 +252,7 @@ class FrameQcomRoutingTest {
                     }
                 }
                 assertEquals(FrameQcomBridge.VULKAN_QCOM_UNAVAILABLE_MESSAGE, failure.message)
-                assertEquals(listOf(false to true), attempts)
+                assertEquals(listOf(false to true, true to false), attempts)
                 assertTrue(FrameQcomBridge.isQcomUnavailable())
 
                 assertThrows(IllegalStateException::class.java) {
@@ -244,7 +261,7 @@ class FrameQcomRoutingTest {
                         FakeWindowBackend()
                     }
                 }
-                assertEquals(1, attempts.size)
+                assertEquals(2, attempts.size)
             } finally {
                 FrameQcomBridge.resetQcomUnavailableForTest()
             }
@@ -1085,5 +1102,166 @@ class FrameQcomRoutingTest {
         assertEquals("0", PlayerCodecForcePolicy.rewriteDecoderRaceOptionArg("enable-decoder-race", "1"))
         assertNull(PlayerCodecForcePolicy.rewriteDecoderRaceOptionArg("enable-decoder-race", 0L))
         assertNull(PlayerCodecForcePolicy.rewriteDecoderRaceOptionArg("unrelated-option", 1L))
+    }
+
+    @Test
+    fun verifyCadenceAlignmentColorInitRetiredAdvanceAndTransientQcomPolicy() {
+        // 1. FrameQcomCadence handles 25fps (40_000_000ns) on 30fps default period (33_333_333ns) without 1ns truncation bug
+        val cadence30 = FrameQcomCadence(33_333_333L)
+        assertTrue(cadence30.matches(40_000_000L))
+        assertFalse(cadence30.matches(16_666_667L))
+
+        // 2. normalizeObservedCadence normalizes 24/25/30fps and rejects 60fps
+        assertEquals(24, FrameQcomBridge.normalizeObservedCadence(longArrayOf(41_666_667L, 41_700_000L, 41_600_000L, 41_667_000L, 41_650_000L, 41_680_000L)))
+        assertEquals(25, FrameQcomBridge.normalizeObservedCadence(longArrayOf(40_000_000L, 40_000_000L, 39_999_000L, 40_001_000L, 40_000_000L, 40_000_000L)))
+        assertEquals(30, FrameQcomBridge.normalizeObservedCadence(longArrayOf(33_366_667L, 33_333_333L, 33_366_667L, 33_300_000L, 33_366_667L, 33_333_333L)))
+        assertNull(FrameQcomBridge.normalizeObservedCadence(longArrayOf(16_666_667L, 16_666_667L, 16_666_667L, 16_666_667L, 16_666_667L, 16_666_667L)))
+
+        // 3. Symmetric < 64px alignment tolerance vs genuine ABR resolution switch
+        val bt709 = FrameHostMediaSignals.Values(
+            mime = "video/hevc",
+            colorStandard = 1, // COLOR_STANDARD_BT709
+            colorTransfer = 3, // COLOR_TRANSFER_SDR_VIDEO
+            colorRange = 2,    // COLOR_RANGE_LIMITED
+            profile = 1        // HEVCProfileMain (8-bit)
+        )
+        val bt601Pal = FrameHostMediaSignals.Values(
+            mime = "video/hevc",
+            colorStandard = 4, // COLOR_STANDARD_BT601_PAL
+            colorTransfer = 3, // COLOR_TRANSFER_SDR_VIDEO
+            colorRange = 2,    // COLOR_RANGE_LIMITED
+            profile = 1        // HEVCProfileMain (8-bit)
+        )
+        val pcmAudio = FrameMediaPolicy.Audio(
+            output = FrameMediaPolicy.AudioOutput.PCM,
+            offloaded = FrameMediaPolicy.Evidence.NO,
+            tunneled = FrameMediaPolicy.Evidence.NO
+        )
+        assertEquals(
+            FrameQcomBridge.RuntimeEligibility.Eligible,
+            FrameQcomBridge.evaluateRuntimeEligibility(
+                mode = FrameStatus.Backend.QCOM,
+                sourceWidth = 1920,
+                sourceHeight = 1080,
+                configuredSource = bt709,
+                input = null,
+                output = bt709,
+                audio = pcmAudio,
+                outputWidth = 1920,
+                outputHeight = 1088,
+                initialColorStandard = 1,
+                rawOutputWidth = 1920,
+                rawOutputHeight = 1088
+            )
+        )
+        assertEquals(
+            FrameQcomBridge.RuntimeEligibility.SourceSizeChanged,
+            FrameQcomBridge.evaluateRuntimeEligibility(
+                mode = FrameStatus.Backend.QCOM,
+                sourceWidth = 1920,
+                sourceHeight = 1080,
+                configuredSource = bt709,
+                input = null,
+                output = bt709,
+                audio = pcmAudio,
+                outputWidth = 1280,
+                outputHeight = 720,
+                initialColorStandard = 1,
+                rawOutputWidth = 1280,
+                rawOutputHeight = 720
+            )
+        )
+
+        // 4. RIFE AHB initial color discovery after attach returns ColorInitialized (not wasting error budget)
+        assertEquals(
+            FrameQcomBridge.RuntimeEligibility.ColorInitialized,
+            FrameQcomBridge.evaluateRuntimeEligibility(
+                mode = FrameStatus.Backend.RIFE,
+                sourceWidth = 1920,
+                sourceHeight = 1080,
+                configuredSource = bt601Pal,
+                input = null,
+                output = bt709,
+                audio = pcmAudio,
+                outputWidth = 1920,
+                outputHeight = 1080,
+                initialColorStandard = 4,
+                outputColorInitializedBefore = false
+            )
+        )
+        assertEquals(
+            FrameQcomBridge.RuntimeEligibility.ColorChanged,
+            FrameQcomBridge.evaluateRuntimeEligibility(
+                mode = FrameStatus.Backend.RIFE,
+                sourceWidth = 1920,
+                sourceHeight = 1080,
+                configuredSource = bt601Pal,
+                input = null,
+                output = bt709,
+                audio = pcmAudio,
+                outputWidth = 1920,
+                outputHeight = 1080,
+                initialColorStandard = 4,
+                outputColorInitializedBefore = true
+            )
+        )
+
+        // 5. retireQcom allows bounded source_size reattach; retireRifeWindow gives free one-time color_initialized reopen
+        val qcomAttempt = FramePlaybackRoutes.Attempt()
+        assertTrue(qcomAttempt.retireQcom("source_size", hadMidpoint = false, allowRifeFallback = false))
+        assertTrue(qcomAttempt.retireQcom("source_size", hadMidpoint = false, allowRifeFallback = false))
+        assertFalse(qcomAttempt.retireQcom("source_size", hadMidpoint = false, allowRifeFallback = false))
+
+        val rifeAttempt = FramePlaybackRoutes.Attempt()
+        assertTrue(rifeAttempt.claimRifeAhb(modelLoaded = true))
+        rifeAttempt.retireRifeWindow("color_initialized", hadMidpoint = false)
+        assertFalse(rifeAttempt.rifeAhbTried)
+        assertTrue(rifeAttempt.claimRifeAhb(modelLoaded = true))
+        // Second color_initialized must NOT loop forever
+        rifeAttempt.retireRifeWindow("color_initialized", hadMidpoint = false)
+        assertTrue(rifeAttempt.rifeAhbTried)
+
+        // 6. Forced QCOM on Qualcomm transientQcomLibraryMiss must NOT silently switch to RIFE,
+        // while Mali (!qcomBlockMatch) preserves backup-restore fallback to RIFE.
+        val adrenoTransient = FrameGpuCapabilities(
+            vulkanAvailable = true,
+            vulkanCompute = true,
+            qcomBlockMatch = true,
+            qcomLibraryReady = false,
+            qcomAhbZeroCopy = false,
+            vulkanAhbZeroCopy = true,
+            vulkanSyncFd = true,
+            fp16 = true,
+            subgroupOps = true,
+            subgroupSize = 64,
+            cooperativeMatrix = false,
+            integerDotProduct = true,
+            architecture = GpuArchitecture.QUALCOMM_ADRENO,
+            supportedRuntimeAbi = true
+        )
+        assertTrue(adrenoTransient.transientQcomLibraryMiss)
+        val forcedQcomPolicy = FrameInterpolationModePolicy(forceMode = true, configuredMode = "qcom")
+        assertNull(forcedQcomPolicy.resolveForcedMode(adrenoTransient))
+
+        val maliCaps = adrenoTransient.copy(
+            qcomBlockMatch = false,
+            architecture = GpuArchitecture.ARM_MALI
+        )
+        assertFalse(maliCaps.transientQcomLibraryMiss)
+        assertEquals(FrameInterpolationMode.RIFE, forcedQcomPolicy.resolveForcedMode(maliCaps))
+
+        // 7. FrameInterpolationProviderBridge deferred reprobe on bootstrap unavailable
+        FrameInterpolationProviderBridge.reset()
+        try {
+            var reprobeCalls = 0
+            FrameInterpolationProviderBridge.registerDeferredReprobe { reprobeCalls++ }
+            FrameInterpolationProviderBridge.markBootstrapSettled(unavailable = true)
+            assertTrue(FrameInterpolationProviderBridge.isBootstrapSettled())
+            assertTrue(FrameInterpolationProviderBridge.isBootstrapUnavailable())
+            assertTrue(FrameInterpolationProviderBridge.requestDeferredReprobe())
+            assertEquals(1, reprobeCalls)
+        } finally {
+            FrameInterpolationProviderBridge.reset()
+        }
     }
 }

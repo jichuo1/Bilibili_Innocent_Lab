@@ -9,12 +9,14 @@ import com.Bilibili_Innocent_Lab.xposedmodule.BuildConfig
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.VersionAdapter
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.config.HookConfigSource
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CommentModelSourceBridge
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.CommentVisibilityProviderBridge
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment.ProviderCommentModelSource
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.freecopy.FreeCopyRuntimeConfig
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.interpolation.FrameInterpolationProviderBridge
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.sponsor.SponsorBlockProviderBridge
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrClsProviderBridge
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.HookExceptionPolicy
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ModernHookLog
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ModernHookRuntime
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.capability.HostPointSnapshot
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.conflict.FeatureSuppressionRegistry
@@ -46,6 +48,8 @@ import com.bilab.plugin.api.model.PluginProcessScope
 import io.github.jichuo1.meguviz.android.extensions.versionCodeCompat
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /** Owns the admitted plugin set, runtime, and core filter projection for one host process. */
@@ -63,7 +67,10 @@ internal class HostPluginCoordinator {
         val pluginIndexDigest = config.getString(RemoteHookConfigContract.KEY_PLUGIN_INDEX_DIGEST, "").orEmpty()
         if (pluginIndexDigest.isBlank()) {
             val scope = PluginProcessMatcher.resolveScope(processName, targetPackage)
-            if (scope == PluginProcessScope.MAIN) SponsorBlockProviderBridge.markBootstrapSettled()
+            if (scope == PluginProcessScope.MAIN) {
+                SponsorBlockProviderBridge.markBootstrapSettled()
+                CommentVisibilityProviderBridge.markBootstrapSettled()
+            }
             if (scope == PluginProcessScope.MAIN || scope == PluginProcessScope.IJK_SERVICE) {
                 VisualSrClsProviderBridge.markBootstrapSettled()
             }
@@ -122,6 +129,10 @@ internal class HostPluginCoordinator {
         @Volatile var runtime: TierCPluginRuntime? = null
             private set
         private val started = AtomicBoolean(false)
+        private val reprobeRunning = AtomicBoolean(false)
+        private val reprobeAttempts = AtomicInteger(0)
+        private val lastReprobeNs = AtomicLong(0L)
+        @Volatile private var reprobeAction: (() -> PluginBootstrapResult?)? = null
 
         fun publishHostPoints(result: VersionAdapter.AdaptResult?) {
             hostPointSnapshots.set(HostPointSnapshot.fromAdaptation(result, hostClassLoader))
@@ -305,36 +316,127 @@ internal class HostPluginCoordinator {
             }
             if (isMainProcess) CommentModelSourceBridge.install(ProviderCommentModelSource(appContext))
             val source = ProviderPluginPackageSource(appContext)
+            val executeBootstrap: () -> PluginBootstrapResult = {
+                PluginBootstrap.bootstrap(
+                    pluginIndexDigest = pluginIndexDigest,
+                    hostVersionCode = hostVersionCode,
+                    hostAppInfo = hostAppInfo,
+                    themeSnapshot = themeSnapshot,
+                    hostClassLoader = hostClassLoader,
+                    source = source,
+                    tierBRuntime = tierBRuntime,
+                    tierCRuntime = tierCRuntime,
+                    hookBridge = hookBridge,
+                    diagnosticsSink = diagnosticsSink,
+                    apkPaths = apkPaths,
+                    revocationCoordinator = revocationCoordinator,
+                    securityGateway = securityGateway,
+                    cacheDir = cacheRoot,
+                    allowExternalSelfSigned = true,
+                    moduleVersionCode = BuildConfig.VERSION_CODE.toLong()
+                )
+            }
+            var bootstrapResult: PluginBootstrapResult? = null
             try {
-                runBootstrapWithRetry {
-                    PluginBootstrap.bootstrap(
-                        pluginIndexDigest = pluginIndexDigest,
-                        hostVersionCode = hostVersionCode,
-                        hostAppInfo = hostAppInfo,
-                        themeSnapshot = themeSnapshot,
-                        hostClassLoader = hostClassLoader,
-                        source = source,
-                        tierBRuntime = tierBRuntime,
-                        tierCRuntime = tierCRuntime,
-                        hookBridge = hookBridge,
-                        diagnosticsSink = diagnosticsSink,
-                        apkPaths = apkPaths,
-                        revocationCoordinator = revocationCoordinator,
-                        securityGateway = securityGateway,
-                        cacheDir = cacheRoot,
-                        allowExternalSelfSigned = true,
-                        moduleVersionCode = BuildConfig.VERSION_CODE.toLong()
-                    )
-                }
+                bootstrapResult = runBootstrapWithRetry(attempt = executeBootstrap)
             } finally {
+                logBootstrapDiagnostics(processName, targetPackage, bootstrapResult, isReprobe = false)
                 if (isMainProcess) SponsorBlockProviderBridge.markBootstrapSettled()
                 val scope = PluginProcessMatcher.resolveScope(processName, targetPackage)
                 if (scope == PluginProcessScope.MAIN || scope == PluginProcessScope.IJK_SERVICE) {
                     VisualSrClsProviderBridge.markBootstrapSettled()
                 }
-                FrameInterpolationProviderBridge.markBootstrapSettled()
+                val frameBootstrapUnavailable = bootstrapResult == null ||
+                    bootstrapResult.status == PluginBootstrapStatus.INDEX_UNAVAILABLE ||
+                    (FrameInterpolationProviderBridge.activeProvider() == null &&
+                        bootstrapResult.offlineMissingPluginIds.isNotEmpty())
+                val commentBootstrapUnavailable = isMainProcess && (
+                    bootstrapResult == null ||
+                        bootstrapResult.status == PluginBootstrapStatus.INDEX_UNAVAILABLE ||
+                        (CommentVisibilityProviderBridge.activeProvider() == null &&
+                            bootstrapResult.offlineMissingPluginIds.isNotEmpty())
+                    )
+                if (frameBootstrapUnavailable || commentBootstrapUnavailable) {
+                    reprobeAction = { runBootstrapWithRetry(maxRetries = 0, attempt = executeBootstrap) }
+                } else {
+                    reprobeAction = null
+                }
+                if (frameBootstrapUnavailable) {
+                    FrameInterpolationProviderBridge.registerDeferredReprobe {
+                        scheduleDeferredReprobe()
+                    }
+                } else {
+                    FrameInterpolationProviderBridge.registerDeferredReprobe(null)
+                }
+                if (isMainProcess) {
+                    if (commentBootstrapUnavailable) {
+                        CommentVisibilityProviderBridge.registerDeferredReprobe {
+                            scheduleDeferredReprobe()
+                        }
+                    } else {
+                        CommentVisibilityProviderBridge.registerDeferredReprobe(null)
+                    }
+                    CommentVisibilityProviderBridge.markBootstrapSettled(unavailable = commentBootstrapUnavailable)
+                }
+                FrameInterpolationProviderBridge.markBootstrapSettled(unavailable = frameBootstrapUnavailable)
             }
             HostReceiptHost.publishPluginDiagnostics()
+        }
+
+        private fun scheduleDeferredReprobe() {
+            val action = reprobeAction ?: return
+            val frameStillNeeded = FrameInterpolationProviderBridge.isBootstrapUnavailable()
+            val commentStillNeeded = CommentVisibilityProviderBridge.isBootstrapUnavailable()
+            if (!frameStillNeeded && !commentStillNeeded) return
+            val nowNs = System.nanoTime()
+            val lastNs = lastReprobeNs.get()
+            if (lastNs != 0L && nowNs - lastNs < DEFERRED_REPROBE_COOLDOWN_NS) return
+            if (reprobeAttempts.get() >= MAX_DEFERRED_REPROBE_ATTEMPTS) return
+            if (!reprobeRunning.compareAndSet(false, true)) return
+            lastReprobeNs.set(nowNs)
+            val attemptNo = reprobeAttempts.incrementAndGet()
+            val isMain = PluginProcessMatcher.resolveScope(processName, targetPackage) == PluginProcessScope.MAIN
+            var threadStarted = false
+            try {
+                HostThreadGuard.run("plugin.bootstrap.reprobe.start") {
+                    Thread(HostThreadGuard.runnable("plugin.bootstrap.reprobe") {
+                        try {
+                            val result = action()
+                            logBootstrapDiagnostics(processName, targetPackage, result, isReprobe = true, attempt = attemptNo)
+                            val frameUnavailable = result == null ||
+                                result.status == PluginBootstrapStatus.INDEX_UNAVAILABLE ||
+                                (FrameInterpolationProviderBridge.activeProvider() == null &&
+                                    result.offlineMissingPluginIds.isNotEmpty())
+                            val commentUnavailable = isMain && (
+                                result == null ||
+                                    result.status == PluginBootstrapStatus.INDEX_UNAVAILABLE ||
+                                    (CommentVisibilityProviderBridge.activeProvider() == null &&
+                                        result.offlineMissingPluginIds.isNotEmpty())
+                                )
+                            val exhausted = attemptNo >= MAX_DEFERRED_REPROBE_ATTEMPTS
+                            if (!frameUnavailable || exhausted) {
+                                FrameInterpolationProviderBridge.registerDeferredReprobe(null)
+                                FrameInterpolationProviderBridge.markBootstrapSettled(unavailable = false)
+                            }
+                            if (isMain && (!commentUnavailable || exhausted)) {
+                                CommentVisibilityProviderBridge.registerDeferredReprobe(null)
+                                CommentVisibilityProviderBridge.markBootstrapSettled(unavailable = false)
+                            }
+                            if ((!frameUnavailable && !commentUnavailable) || exhausted) {
+                                reprobeAction = null
+                            }
+                            HostReceiptHost.publishPluginDiagnostics()
+                        } finally {
+                            reprobeRunning.set(false)
+                        }
+                    }, "bil-plugin-reprobe").apply { isDaemon = true }.start()
+                    threadStarted = true
+                }
+            } finally {
+                if (!threadStarted) {
+                    reprobeRunning.set(false)
+                }
+            }
         }
     }
 
@@ -343,6 +445,32 @@ internal class HostPluginCoordinator {
         private val KEEP_CORE_ACTIVE: (String) -> Boolean = { false }
         internal const val MAX_BOOTSTRAP_RETRIES = 2
         internal val BOOTSTRAP_RETRY_DELAYS_MS = longArrayOf(250L, 500L)
+        internal const val MAX_DEFERRED_REPROBE_ATTEMPTS = 4
+        internal const val DEFERRED_REPROBE_COOLDOWN_NS = 15_000_000_000L
+
+        private fun logBootstrapDiagnostics(
+            processName: String,
+            targetPackage: String,
+            result: PluginBootstrapResult?,
+            isReprobe: Boolean,
+            attempt: Int = 0
+        ) {
+            val scope = PluginProcessMatcher.resolveScope(processName, targetPackage)?.name ?: "OTHER"
+            val status = result?.status?.name ?: "FAILED"
+            val activeTierB = result?.activeTierBIds?.size ?: 0
+            val activeTierC = result?.activeTierCIds?.size ?: 0
+            val quarantined = result?.quarantined?.size ?: 0
+            val offlineCache = result?.offlineCacheUsed == true
+            val offlineMissing = result?.offlineMissingPluginIds?.size ?: 0
+            val phase = if (isReprobe) "reprobe#$attempt" else "initial"
+            runCatching {
+                ModernHookLog.info(
+                    "[BIL] plugin.bootstrap phase=$phase scope=$scope status=$status " +
+                        "activeTierB=$activeTierB activeTierC=$activeTierC quarantined=$quarantined " +
+                        "offlineCacheUsed=$offlineCache offlineMissing=$offlineMissing"
+                )
+            }
+        }
 
         internal fun runBootstrapWithRetry(
             maxRetries: Int = MAX_BOOTSTRAP_RETRIES,

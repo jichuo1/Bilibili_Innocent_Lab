@@ -30,27 +30,40 @@ import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPayloadEntry
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPayloadIndex
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPayloadIndexCodec
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPayloadKind
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpVerifyException
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.PluginIndexCodec
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.PluginIndexDocument
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.PluginIndexEntry
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.PluginInstallRejectedException
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.PluginRepository
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.PluginSignatureVerifier
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.TrustedSigner
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.TrustedSignerRegistry
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.VerifiedBilpBundle
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.diagnostics.PluginRuntimeStatus
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.ContentFilterPipeline
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.HostPluginPackageCache
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.PluginBootstrap
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.PluginBootstrapStatus
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.PluginPackageSource
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime.TierBPluginRuntime
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.InMemoryBootLedgerStore
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginBootLedger
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.PluginDiagnosticSink
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.SharedNativeLibraryStore
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.TierCPluginRuntime
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.MediaPluginUiStatus
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginInstallPreviewCoordinator
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginInstallRejectReason
+import com.bilab.plugin.api.model.CapabilityVersionRange
 import com.bilab.plugin.api.model.HostAppInfo
 import com.bilab.plugin.api.model.HostThemeSnapshot
+import com.bilab.plugin.api.model.PluginCapabilityAccessMode
+import com.bilab.plugin.api.model.PluginCapabilityRequirement
 import com.bilab.plugin.api.model.PluginManifest
 import com.bilab.plugin.api.model.PluginPermission
 import com.bilab.plugin.api.model.PluginProcessScope
+import com.bilab.plugin.api.model.PluginQuarantineReason
 import com.bilab.plugin.api.model.PluginTier
 import com.bilab.plugin.api.spi.BilPlugin
 import com.bilab.plugin.api.spi.PluginFrameQcomFactory
@@ -627,6 +640,306 @@ class PluginWave5And6MediaPluginsTest {
     }
 
     @Test
+    fun offlinePluginCacheSupportsFrozenProviderWithoutFalseQuarantineAndEnforcesGates() {
+        val official = createEcdsaSigner("official-offline-cache")
+        val registry = TrustedSignerRegistry(listOf(official.signer))
+        val audioDex = byteArrayOf(0x64, 0x65, 0x78, 0x0a, 0x30, 0x33, 0x35, 0x00)
+        val elfOrt = TestElf16KbBuilder.buildElf64(16384L)
+        val pkgFile = tempFolder.newFile("audio-ort-offline.bilp")
+        writeV2Package(
+            target = pkgFile,
+            pluginId = OFFICIAL_AUDIO_ORT_PLUGIN_ID,
+            signer = official.signer,
+            privateKey = official.privateKey,
+            entryClass = Wave6BootstrapMediaPlugin::class.java.name,
+            payloadSpecs = listOf(
+                "payloads/$CAPABILITY_AUDIO_ORT/audio_ort.dex" to Triple(CAPABILITY_AUDIO_ORT, null to BilpPayloadKind.DEX, audioDex),
+                "payloads/$CAPABILITY_AUDIO_ORT/arm64-v8a/${AudioOrtAtomicValidator.LIB_ORT}" to Triple(CAPABILITY_AUDIO_ORT, "arm64-v8a" to BilpPayloadKind.NATIVE_LIB, elfOrt)
+            )
+        )
+        val pkgBytes = pkgFile.readBytes()
+        val pkgSha = sha256Hex(pkgBytes)
+        val cacheRoot = tempFolder.newFolder("offline_cache_root")
+
+        val entry = PluginIndexEntry(
+            pluginId = OFFICIAL_AUDIO_ORT_PLUGIN_ID,
+            versionCode = 1,
+            versionName = "1.0.0",
+            tier = PluginTier.SIGNED_CODE,
+            enabled = true,
+            packageSha256 = pkgSha,
+            publicKeySha256 = official.signer.publicKeySha256,
+            permissions = setOf(PluginPermission.L2_ADAPT_AND_HOOK, PluginPermission.L3_NATIVE_OR_PRIVILEGED),
+            targetProcesses = listOf(PluginProcessScope.MAIN.name, PluginProcessScope.IJK_SERVICE.name)
+        )
+        val indexDoc = PluginIndexDocument(revision = 7L, entries = listOf(entry))
+        val indexJson = PluginIndexCodec.encodeJson(indexDoc)
+        val indexDigest = PluginIndexCodec.canonicalDigest(indexDoc)
+        val onlineSettings = JSONObject()
+            .put("plg.$OFFICIAL_AUDIO_ORT_PLUGIN_ID.enabled_flag", true)
+            .put("plg.$OFFICIAL_AUDIO_ORT_PLUGIN_ID.threshold", 3)
+            .put("non_plugin_secret", "must_not_persist")
+            .toString()
+
+        // 1. Online bootstrap caches index.json, filtered plg.* settings.json, and verified .bilp file.
+        val onlineSource = object : PluginPackageSource {
+            override fun fetchIndexJson(): String = indexJson
+            override fun fetchSettingsJson(): String = onlineSettings
+            override fun fetchPackageBytes(entry: PluginIndexEntry): ByteArray = pkgBytes
+        }
+        val runtime1 = TierCPluginRuntime(
+            bootLedger = PluginBootLedger(InMemoryBootLedgerStore()),
+            classLoaderFactory = { manifest, _, parent -> Wave6BootstrapLoader(manifest.entryClass!!, parent) }
+        )
+        val onlineResult = PluginBootstrap.bootstrap(
+            pluginIndexDigest = indexDigest,
+            hostVersionCode = HOST_VERSION,
+            hostAppInfo = HostAppInfo("tv.danmaku.bili", HOST_VERSION, "9.24.0", "tv.danmaku.bili", "arm64-v8a"),
+            themeSnapshot = THEME_SNAPSHOT,
+            hostClassLoader = javaClass.classLoader,
+            source = onlineSource,
+            tierBRuntime = TierBPluginRuntime(ContentFilterPipeline()),
+            tierCRuntime = runtime1,
+            signerRegistry = registry,
+            diagnosticsSink = null,
+            cacheDir = cacheRoot,
+            mediaPluginBinder = { _, _, _ -> AutoCloseable {} }
+        )
+        assertEquals(PluginBootstrapStatus.SUCCEEDED, onlineResult.status)
+        assertFalse(onlineResult.offlineCacheUsed)
+        assertTrue(File(cacheRoot, PluginBootstrap.CACHED_INDEX_FILE).isFile)
+        val cachedSettingsFile = File(cacheRoot, PluginBootstrap.CACHED_SETTINGS_FILE)
+        assertTrue(cachedSettingsFile.isFile)
+        assertFalse(cachedSettingsFile.readText().contains("non_plugin_secret"))
+        runtime1.unloadAll()
+
+        // 2. Offline bootstrap (provider tombstone-frozen returning null) succeeds from local verified cache.
+        val frozenSource = object : PluginPackageSource {
+            override fun fetchIndexJson(): String? = null
+            override fun fetchSettingsJson(): String? = null
+            override fun fetchPackageBytes(entry: PluginIndexEntry): ByteArray? = null
+        }
+        val runtime2 = TierCPluginRuntime(
+            bootLedger = PluginBootLedger(InMemoryBootLedgerStore()),
+            classLoaderFactory = { manifest, _, parent -> Wave6BootstrapLoader(manifest.entryClass!!, parent) }
+        )
+        val offlineResult = PluginBootstrap.bootstrap(
+            pluginIndexDigest = indexDigest,
+            hostVersionCode = HOST_VERSION,
+            hostAppInfo = HostAppInfo("tv.danmaku.bili", HOST_VERSION, "9.24.0", "tv.danmaku.bili", "arm64-v8a"),
+            themeSnapshot = THEME_SNAPSHOT,
+            hostClassLoader = javaClass.classLoader,
+            source = frozenSource,
+            tierBRuntime = TierBPluginRuntime(ContentFilterPipeline()),
+            tierCRuntime = runtime2,
+            signerRegistry = registry,
+            diagnosticsSink = null,
+            cacheDir = cacheRoot,
+            mediaPluginBinder = { _, _, _ -> AutoCloseable {} }
+        )
+        assertEquals(PluginBootstrapStatus.SUCCEEDED, offlineResult.status)
+        assertTrue(offlineResult.offlineCacheUsed)
+        assertEquals(listOf(OFFICIAL_AUDIO_ORT_PLUGIN_ID), offlineResult.activeTierCIds)
+        runtime2.unloadAll()
+
+        // 3. Offline digest mismatch returns INDEX_UNAVAILABLE and MUST NOT emit QUARANTINED / SIGNATURE_MISMATCH.
+        val diagStatuses = mutableListOf<Pair<PluginRuntimeStatus, PluginQuarantineReason?>>()
+        val mismatchResult = PluginBootstrap.bootstrap(
+            pluginIndexDigest = "0".repeat(64),
+            hostVersionCode = HOST_VERSION,
+            hostAppInfo = HostAppInfo("tv.danmaku.bili", HOST_VERSION, "9.24.0", "tv.danmaku.bili", "arm64-v8a"),
+            themeSnapshot = THEME_SNAPSHOT,
+            hostClassLoader = javaClass.classLoader,
+            source = frozenSource,
+            tierBRuntime = TierBPluginRuntime(ContentFilterPipeline()),
+            tierCRuntime = TierCPluginRuntime(bootLedger = PluginBootLedger(InMemoryBootLedgerStore())),
+            signerRegistry = registry,
+            diagnosticsSink = PluginDiagnosticSink { _, _, status, reason, _, _ -> diagStatuses += status to reason },
+            cacheDir = cacheRoot
+        )
+        assertEquals(PluginBootstrapStatus.INDEX_UNAVAILABLE, mismatchResult.status)
+        assertTrue(mismatchResult.offlineCacheUsed)
+        assertTrue(diagStatuses.isEmpty())
+
+        // 4. Multi-process partial cache offline: missing .bilp skips transiently without calling quarantineEntry(INVALID_PACKAGE).
+        val partialCacheRoot = tempFolder.newFolder("partial_offline_root")
+        assertTrue(PluginBootstrap.persistCachedJsonAtomically(partialCacheRoot, PluginBootstrap.CACHED_INDEX_FILE, indexJson))
+        val partialResult = PluginBootstrap.bootstrap(
+            pluginIndexDigest = indexDigest,
+            hostVersionCode = HOST_VERSION,
+            hostAppInfo = HostAppInfo("tv.danmaku.bili", HOST_VERSION, "9.24.0", "tv.danmaku.bili", "arm64-v8a"),
+            themeSnapshot = THEME_SNAPSHOT,
+            hostClassLoader = javaClass.classLoader,
+            source = frozenSource,
+            tierBRuntime = TierBPluginRuntime(ContentFilterPipeline()),
+            tierCRuntime = TierCPluginRuntime(bootLedger = PluginBootLedger(InMemoryBootLedgerStore())),
+            signerRegistry = registry,
+            diagnosticsSink = PluginDiagnosticSink { _, _, status, reason, _, _ -> diagStatuses += status to reason },
+            cacheDir = partialCacheRoot
+        )
+        assertEquals(PluginBootstrapStatus.INDEX_UNAVAILABLE, partialResult.status)
+        assertTrue(partialResult.quarantined.isEmpty())
+        assertEquals(listOf(OFFICIAL_AUDIO_ORT_PLUGIN_ID), partialResult.offlineMissingPluginIds)
+        assertTrue(diagStatuses.isEmpty())
+
+        // 5. Official v2 payload plugin whose mediaPluginBinder returns null is unloaded and quarantined instead of ACTIVE.
+        val runtimeNullBind = TierCPluginRuntime(
+            bootLedger = PluginBootLedger(InMemoryBootLedgerStore()),
+            classLoaderFactory = { manifest, _, parent -> Wave6BootstrapLoader(manifest.entryClass!!, parent) }
+        )
+        val nullBindResult = PluginBootstrap.bootstrap(
+            pluginIndexDigest = indexDigest,
+            hostVersionCode = HOST_VERSION,
+            hostAppInfo = HostAppInfo("tv.danmaku.bili", HOST_VERSION, "9.24.0", "tv.danmaku.bili", "arm64-v8a"),
+            themeSnapshot = THEME_SNAPSHOT,
+            hostClassLoader = javaClass.classLoader,
+            source = frozenSource,
+            tierBRuntime = TierBPluginRuntime(ContentFilterPipeline()),
+            tierCRuntime = runtimeNullBind,
+            signerRegistry = registry,
+            diagnosticsSink = null,
+            cacheDir = cacheRoot,
+            mediaPluginBinder = { _, _, _ -> null }
+        )
+        assertEquals(PluginBootstrapStatus.PARTIAL_QUARANTINED, nullBindResult.status)
+        assertTrue(nullBindResult.activeTierCIds.isEmpty())
+        assertEquals(PluginQuarantineReason.API_LEVEL_INCOMPATIBLE, nullBindResult.quarantined[OFFICIAL_AUDIO_ORT_PLUGIN_ID])
+        assertFalse(runtimeNullBind.isActive(OFFICIAL_AUDIO_ORT_PLUGIN_ID))
+
+        // 6. HostPluginPackageCache.deleteCachedMetadataFiles cleans index.json & settings.json even without packages/ dir.
+        val metaOnlyRoot = tempFolder.newFolder("meta_only_root")
+        assertTrue(PluginBootstrap.persistCachedJsonAtomically(metaOnlyRoot, PluginBootstrap.CACHED_INDEX_FILE, indexJson))
+        assertTrue(PluginBootstrap.persistCachedJsonAtomically(metaOnlyRoot, PluginBootstrap.CACHED_SETTINGS_FILE, "{}"))
+        HostPluginPackageCache.deleteCachedMetadataFiles(metaOnlyRoot)
+        assertFalse(File(metaOnlyRoot, PluginBootstrap.CACHED_INDEX_FILE).exists())
+        assertFalse(File(metaOnlyRoot, PluginBootstrap.CACHED_SETTINGS_FILE).exists())
+    }
+
+    @Test
+    fun mandatoryCapabilityAndMinModuleVersionCodeGatesBlockIncompatiblePlugins() {
+        val official = createEcdsaSigner("official-compat-gate")
+        val registry = TrustedSignerRegistry(listOf(official.signer))
+        val audioDex = byteArrayOf(0x64, 0x65, 0x78, 0x0a, 0x30, 0x33, 0x35, 0x00)
+        val elfOrt = TestElf16KbBuilder.buildElf64(16384L)
+        val repoRoot = tempFolder.newFolder("compat_gate_repo")
+        val repo = PluginRepository(repoRoot, signerRegistry = registry, enforcePosixPermissions = false)
+
+        // Mandatory unknown capability -> blocked in preview, rejected in repository, quarantined in runtime.
+        val unknownCapFile = tempFolder.newFile("unknown-cap.bilp")
+        writeV2Package(
+            target = unknownCapFile,
+            pluginId = OFFICIAL_AUDIO_ORT_PLUGIN_ID,
+            signer = official.signer,
+            privateKey = official.privateKey,
+            entryClass = Wave6BootstrapMediaPlugin::class.java.name,
+            requiresJson = JSONArray().put(
+                JSONObject().put("capabilityId", "host.future.nonexistent").put("optional", false)
+            ),
+            payloadSpecs = listOf(
+                "payloads/$CAPABILITY_AUDIO_ORT/audio_ort.dex" to Triple(CAPABILITY_AUDIO_ORT, null to BilpPayloadKind.DEX, audioDex),
+                "payloads/$CAPABILITY_AUDIO_ORT/arm64-v8a/${AudioOrtAtomicValidator.LIB_ORT}" to Triple(CAPABILITY_AUDIO_ORT, "arm64-v8a" to BilpPayloadKind.NATIVE_LIB, elfOrt)
+            )
+        )
+        val capPreview = PluginInstallPreviewCoordinator.inspectPackageFile(
+            packageFile = unknownCapFile,
+            hostVersionCode = HOST_VERSION,
+            repo = repo,
+            signerRegistry = registry
+        ).getOrThrow()
+        assertEquals(PluginInstallRejectReason.UNSUPPORTED_CAPABILITY, capPreview.blockedReason)
+        val capInstallErr = repo.installWithPolicy(unknownCapFile, HOST_VERSION).exceptionOrNull()
+        assertTrue(capInstallErr is PluginInstallRejectedException)
+        assertEquals(PluginInstallRejectReason.UNSUPPORTED_CAPABILITY, (capInstallErr as PluginInstallRejectedException).rejectReason)
+
+        val verifiedUnknownCap = BilpPackageVerifier.verify(unknownCapFile, HOST_VERSION, registry)
+        val runtime = TierCPluginRuntime(
+            bootLedger = PluginBootLedger(InMemoryBootLedgerStore()),
+            classLoaderFactory = { manifest, _, parent -> Wave6BootstrapLoader(manifest.entryClass!!, parent) }
+        )
+        val diag = mutableListOf<PluginQuarantineReason?>()
+        assertNull(
+            runtime.activate(
+                bundle = verifiedUnknownCap,
+                packageFile = unknownCapFile,
+                hostAppInfo = HostAppInfo("tv.danmaku.bili", HOST_VERSION, "9.24.0", "tv.danmaku.bili", "arm64-v8a"),
+                themeSnapshot = THEME_SNAPSHOT,
+                hostClassLoader = javaClass.classLoader,
+                diagnosticsSink = PluginDiagnosticSink { _, _, _, reason, _, _ -> diag += reason }
+            )
+        )
+        assertEquals(listOf(PluginQuarantineReason.API_LEVEL_INCOMPATIBLE), diag)
+
+        // minModuleVersionCode > current module version -> blocked in preview, rejected in verifier & runtime.
+        val highModuleVerFile = tempFolder.newFile("high-module-ver.bilp")
+        writeV2Package(
+            target = highModuleVerFile,
+            pluginId = OFFICIAL_AUDIO_ORT_PLUGIN_ID,
+            signer = official.signer,
+            privateKey = official.privateKey,
+            entryClass = Wave6BootstrapMediaPlugin::class.java.name,
+            minModuleVersionCode = 999_999L,
+            payloadSpecs = listOf(
+                "payloads/$CAPABILITY_AUDIO_ORT/audio_ort.dex" to Triple(CAPABILITY_AUDIO_ORT, null to BilpPayloadKind.DEX, audioDex),
+                "payloads/$CAPABILITY_AUDIO_ORT/arm64-v8a/${AudioOrtAtomicValidator.LIB_ORT}" to Triple(CAPABILITY_AUDIO_ORT, "arm64-v8a" to BilpPayloadKind.NATIVE_LIB, elfOrt)
+            )
+        )
+        val verPreview = PluginInstallPreviewCoordinator.inspectPackageFile(
+            packageFile = highModuleVerFile,
+            hostVersionCode = HOST_VERSION,
+            repo = repo,
+            signerRegistry = registry,
+            moduleVersionCode = 27L
+        ).getOrThrow()
+        assertEquals(PluginInstallRejectReason.MODULE_VERSION_INCOMPATIBLE, verPreview.blockedReason)
+        assertTrue(
+            runCatching {
+                BilpPackageVerifier.verify(highModuleVerFile, HOST_VERSION, registry, moduleVersionCode = 27L)
+            }.exceptionOrNull() is BilpVerifyException
+        )
+        val verifiedWhenNewEnough = BilpPackageVerifier.verify(highModuleVerFile, HOST_VERSION, registry, moduleVersionCode = 999_999L)
+        assertEquals(999_999L, verifiedWhenNewEnough.minModuleVersionCode)
+
+        // Tier B mandatory unknown capability must be blocked at both TierBPluginRuntime and PluginBootstrap,
+        // while unknown optional capability remains allowed.
+        val tierBMandatoryUnknown = VerifiedBilpBundle(
+            manifest = PluginManifest(
+                id = "com.test.tierb.mandatory.unknown",
+                versionCode = 1,
+                versionName = "1.0.0",
+                displayName = "TierB Mandatory Unknown",
+                tier = PluginTier.DECLARATIVE_BUNDLE,
+                permissions = setOf(PluginPermission.L0_DATA_ONLY),
+                requires = listOf(
+                    PluginCapabilityRequirement(
+                        capabilityId = "host.future.tierb.required",
+                        versionRange = CapabilityVersionRange(1, 1),
+                        accessMode = PluginCapabilityAccessMode.OBSERVE,
+                        optional = false
+                    )
+                )
+            ),
+            packageSha256 = "a".repeat(64)
+        )
+        val tierBRuntime = TierBPluginRuntime(ContentFilterPipeline())
+        assertNull(tierBRuntime.activate(tierBMandatoryUnknown, HOST_VERSION))
+
+        val tierBOptionalUnknown = tierBMandatoryUnknown.copy(
+            manifest = tierBMandatoryUnknown.manifest.copy(
+                id = "com.test.tierb.optional.unknown",
+                requires = listOf(
+                    PluginCapabilityRequirement(
+                        capabilityId = "host.future.tierb.optional",
+                        versionRange = CapabilityVersionRange(1, 1),
+                        accessMode = PluginCapabilityAccessMode.OBSERVE,
+                        optional = true
+                    )
+                )
+            )
+        )
+        assertNotNull(tierBRuntime.activate(tierBOptionalUnknown, HOST_VERSION))
+    }
+
+    @Test
     fun wave5AudioOrtEnforcePinnedSpecSupports132And131PairsWithoutMixing() {
         val official = createEcdsaSigner("official-audio-pinned")
         val registry = TrustedSignerRegistry(listOf(official.signer))
@@ -717,7 +1030,9 @@ class PluginWave5And6MediaPluginsTest {
         privateKey: PrivateKey,
         payloadSpecs: List<Pair<String, Triple<String, Pair<String?, BilpPayloadKind>, ByteArray>>>,
         includeExternalSigner: Boolean = false,
-        entryClass: String = "$pluginId.Entry"
+        entryClass: String = "$pluginId.Entry",
+        requiresJson: JSONArray? = null,
+        minModuleVersionCode: Long = 0L
     ) {
         val indexEntries = payloadSpecs.map { (path, spec) ->
             val (capId, abiAndKind, rawBytes) = spec
@@ -757,6 +1072,12 @@ class PluginWave5And6MediaPluginsTest {
             .put("targetProcesses", JSONArray(listOf(PluginProcessScope.MAIN.name, PluginProcessScope.IJK_SERVICE.name)))
             .put("entryClass", entryClass)
             .put("publicKeySha256", signer.publicKeySha256)
+        if (requiresJson != null) {
+            manifestObj.put("requires", requiresJson)
+        }
+        if (minModuleVersionCode > 0L) {
+            manifestObj.put("minModuleVersionCode", minModuleVersionCode)
+        }
 
         val unsigned = LinkedHashMap<String, ByteArray>().apply {
             put(BilpPackageVerifier.ENTRY_MANIFEST, manifestObj.toString().toByteArray(Charsets.UTF_8))

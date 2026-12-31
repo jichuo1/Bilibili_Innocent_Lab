@@ -48,6 +48,10 @@ internal data class FrameInterpolationModePolicy(
 
     fun resolveForcedMode(capabilities: FrameGpuCapabilities): FrameInterpolationMode? {
         if (!forceMode) return null
+        val requested = FrameInterpolationMode.fromWireValue(configuredMode)
+        if (requested == FrameInterpolationMode.QCOM && capabilities.transientQcomLibraryMiss) {
+            return null
+        }
         val candidates = FrameInterpolationMode.supportedCandidates(capabilities)
         return FrameInterpolationMode.resolveCandidate(configuredMode, candidates)
     }

@@ -71,6 +71,10 @@ internal object KotlinMossChannel {
         confirmedTransform: ((Any) -> KotlinMossResponseHandlerProxy.ConfirmedReply)? = null,
         /** 当延迟 wire 通道激活后置 true，立即跳过 KotlinMoss 回调避免双重处理。 */
         supersededBy: AtomicBoolean? = null,
+        /** 可选：携带解码后的 Java 请求对象一并观测/变换响应。 */
+        transformWithRequest: ((Any?, Any) -> Any)? = null,
+        /** 可选：携带解码后的 Java 请求对象只读观察 `onError`。 */
+        onErrorWithRequest: ((Any?, Throwable) -> Unit)? = null,
         transformJava: (Any) -> Any
     ): Boolean {
         fun skip(reason: String): Boolean {
@@ -93,8 +97,14 @@ internal object KotlinMossChannel {
         val fallbackProtoBuf = if (hasProtoBufParam) null else members.defaultProtoBuf()
             ?: return skip("no-default-protobuf")
         val handlerClass = entry.parameterTypes[3]
-        val requestCodec = javaRequestClass?.takeIf { transformRequest != null }
-            ?.let { KotlinMossBridgeMembers.JavaReplyCodec.resolve(it) ?: return skip("no-java-request-codec") }
+        val needsRequestBridge = transformRequest != null || transformWithRequest != null || onErrorWithRequest != null
+        val requestCodec = if (javaRequestClass != null && needsRequestBridge) {
+            val resolved = KotlinMossBridgeMembers.JavaReplyCodec.resolve(javaRequestClass)
+            if (resolved == null && transformRequest != null) return skip("no-java-request-codec")
+            resolved
+        } else {
+            null
+        }
         val called = AtomicBoolean(false)
         val failedLogged = AtomicBoolean(false)
         val requestFailedLogged = AtomicBoolean(false)
@@ -106,21 +116,31 @@ internal object KotlinMossChannel {
                         environment.logInfo("${logKey}_call", "[BIL] $what 新通道请求已进入 ${kotlinMoss.simpleName}#${entry.name}")
                     }
                     val protoBuf = if (hasProtoBufParam) argOrNull(4) else fallbackProtoBuf
-                    if (requestCodec != null && transformRequest != null) {
+                    var capturedJavaRequest: Any? = null
+                    if (requestCodec != null && needsRequestBridge) {
                         val request = argOrNull(0)
                         // 请求的生成 `$serializer` 同时是序列化与反序列化策略，可以原样往返。
                         val requestBridge = members.bridgeFor(protoBuf, argOrNull(1), requestCodec)
                         if (request != null && requestBridge != null) {
-                            runCatching { requestBridge.transform(request, transformRequest) }
-                                .onSuccess { updated -> if (updated !== request) setArg(0, updated) }
-                                .onFailure { throwable ->
-                                    if (requestFailedLogged.compareAndSet(false, true)) {
-                                        environment.logError(
-                                            "${logKey}_request_failed",
-                                            "[BIL] $what 新通道请求改写失败，已放行原请求(${entry.name}): $throwable"
-                                        )
+                            runCatching {
+                                val parsedJava = requestBridge.read(request)
+                                if (transformRequest != null) {
+                                    val updatedJava = transformRequest(parsedJava)
+                                    capturedJavaRequest = updatedJava
+                                    if (updatedJava !== parsedJava) {
+                                        setArg(0, requestBridge.write(updatedJava))
                                     }
+                                } else {
+                                    capturedJavaRequest = parsedJava
                                 }
+                            }.onFailure { throwable ->
+                                if (requestFailedLogged.compareAndSet(false, true)) {
+                                    environment.logError(
+                                        "${logKey}_request_failed",
+                                        "[BIL] $what 新通道请求改写失败，已放行原请求(${entry.name}): $throwable"
+                                    )
+                                }
+                            }
                         }
                     }
                     val delegate = argOrNull(3) ?: return@before
@@ -132,12 +152,29 @@ internal object KotlinMossChannel {
                                 "[BIL] $what 新通道过滤失败，已放行原响应(${entry.name}): $throwable")
                         }
                     }
+                    val effectiveTransform: (Any) -> Any = if (transformWithRequest != null) {
+                        { reply -> transformWithRequest(capturedJavaRequest, reply) }
+                    } else {
+                        transformJava
+                    }
+                    val errorObserver: ((Throwable) -> Unit)? = onErrorWithRequest?.let { callback ->
+                        { error -> callback(capturedJavaRequest, error) }
+                    }
                     val proxy = if (shareUnchangedReply || confirmedTransform != null) {
                         val safeProtoBuf = protoBuf ?: return@before
                         val key = KotlinMossResponseHandlerProxy.Key(entry, javaReplyClass, safeProtoBuf, serializer)
-                        KotlinMossResponseHandlerProxy.wrap(handlerClass, delegate, key, bridge, failed, transformJava, confirmedTransform)
-                    } else MossResponseHandlerProxy.wrapTransform(handlerClass, delegate) { reply ->
-                        runCatching { bridge.transform(reply, transformJava) }.getOrElse { throwable ->
+                        KotlinMossResponseHandlerProxy.wrap(
+                            handlerClass,
+                            delegate,
+                            key,
+                            bridge,
+                            failed,
+                            effectiveTransform,
+                            confirmedTransform,
+                            errorObserver
+                        )
+                    } else MossResponseHandlerProxy.wrapTransform(handlerClass, delegate, errorObserver) { reply ->
+                        runCatching { bridge.transform(reply, effectiveTransform) }.getOrElse { throwable ->
                             failed(throwable)
                             reply
                         }

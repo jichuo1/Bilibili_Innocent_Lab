@@ -68,6 +68,8 @@ internal class FrameCaptureBridge private constructor(
         fun onDisplayLimited(codec: MediaCodec, hz: Float) = Unit
         /** 引擎过载、本实例的处理尺寸已不可用：已切回原生并拆除，宿主应按当前能力重新接管。在呈现线程调用。 */
         fun onRebuild(codec: MediaCodec) = Unit
+        /** 缺省帧率提示下运行期实测到真实片源帧率（如 24/25fps）：交还原生后由宿主按实测帧率重建。 */
+        fun onSourceFpsObserved(codec: MediaCodec, sourceFps: Float) = Unit
         /** 仅 debug 验证构建：开启额外的逐帧诊断（GPU 完成耗时）。 */
         fun diagnostics(): Boolean = false
         /** 仅 debug 验证构建：在线调整提交提前量（测定取帧相位）；null 用默认。 */
@@ -153,6 +155,7 @@ internal class FrameCaptureBridge private constructor(
     /** 实测 vsync（帧率上限自适应）：显式验证档位不测。 */
     private val vsync = FrameVsyncMeter()
     @Volatile private var limitedHz: Float? = null
+    @Volatile private var observedSourceFps: Float? = null
     @Volatile private var rebuild = false
     private val closed = AtomicBoolean(false)
     /** 交给宿主 configure 的替换 Surface（捕获 SurfaceTexture）。 */
@@ -271,6 +274,25 @@ internal class FrameCaptureBridge private constructor(
         // 捕获包含阻塞式 GPU 读回；ADPF 的 CPU 提示尚未按实际 CPU 工作分离，保持关闭以免错误提频。
         cadence.add(pts)
         if (cadence.verdict() == FrameSourceCadence.Verdict.UNSUITABLE) {
+            if (config.sourceFps == null) {
+                val measured = cadence.sourceFps()?.toFloat()
+                val normalized = measured?.let(FrameRateTarget::normalizeSource)
+                if (normalized != null) {
+                    val candidateTarget = FrameRateTarget.choose(
+                        normalized.toFloat(),
+                        host.maxFps(),
+                        displayModes(host.context()),
+                        host.displayLimitHz(),
+                        engine.inferenceMsFor(width.toLong() * height),
+                        ignoreInferenceBudget = config.bypassFrameBudget
+                    )
+                    if (candidateTarget != null && candidateTarget != config.targetFps) {
+                        observedSourceFps = normalized.toFloat()
+                        returnToNative("cadence-retarget:${normalized}fps")
+                        return
+                    }
+                }
+            }
             returnToNative("cadence:${cadence.describe()}")
             return
         }
@@ -453,8 +475,10 @@ internal class FrameCaptureBridge private constructor(
         host.log("bridge.restored", "${report.state}:${report.cause}:switched=$switched")
         // 系统实际刷新低于目标：解码器已回到显示 Surface，交给宿主按实测上限重新接管。
         val limit = limitedHz
+        val adaptedFps = observedSourceFps
         if (!isCurrent()) return
         if (decoder != null && switched && limit != null) host.onDisplayLimited(decoder, limit)
+        else if (decoder != null && switched && adaptedFps != null) host.onSourceFpsObserved(decoder, adaptedFps)
         else if (decoder != null && switched && rebuild) host.onRebuild(decoder)
         // 降档与重建会按新目标重新接管并另报生效；其余回原生（本回调只在交还原生时发生）如实提示原因。
         else host.onStatus(FrameStatus.Inactive(nativeStatusReason(nativeReason)))
@@ -521,7 +545,8 @@ internal class FrameCaptureBridge private constructor(
                    engine: FrameInterpolationEngineHolder, host: Host, requestedTargetFps: Int? = null,
                    attach: ((Surface) -> Boolean)? = null,
                    isCurrent: () -> Boolean = { true },
-                   configureFlags: Int = 0): FrameCaptureBridge? {
+                   configureFlags: Int = 0,
+                   observedSourceFps: Float? = null): FrameCaptureBridge? {
             if (!engine.ready()) {
                 host.log("bridge.skip", "engine:${engine.state}")
                 host.onStatus(FrameStatus.Inactive(if (engine.state == FrameInterpolationEngineHolder.State.FAILED)
@@ -529,7 +554,9 @@ internal class FrameCaptureBridge private constructor(
                 return null
             }
             val outputFormat = runCatching { codec.outputFormat }.getOrNull()
-            val (width, height) = formatExtent(outputFormat) ?: formatExtent(format)
+            val configureRotation = formatRotation(format)
+            val (width, height) = formatExtent(outputFormat, fallbackRotation = configureRotation)
+                ?: formatExtent(format)
                 ?: run { host.log("bridge.skip", "extent_unknown"); host.onStatus(FrameStatus.Inactive(FrameStatus.Reason.FORMAT)); return null }
             val configuredValues = values(format)
             val cryptoAsync = FrameHostMediaSignals.hasProtectedSignal(configuredValues, configureFlags)
@@ -556,7 +583,8 @@ internal class FrameCaptureBridge private constructor(
                 return null
             }
             // 25 fps 源按 2 倍插到 50 fps（30/29.97 → 60）；目标随后由实测节奏复核，不符即回原生。
-            val hint = sourceFpsHint(format)
+            val inputFormat = runCatching { codec.inputFormat }.getOrNull()
+            val hint = observedSourceFps ?: resolveFpsHintAcrossFormats(format, inputFormat, outputFormat)
             // 帧率上限自适应：用户上限、面板模式、此前实测的系统实际刷新与本机推理能力取最小，再取源帧率整数倍。
             // 源已达上限（如 60 fps 视频在 60 Hz 下）没有可补的帧，不接管。
             val modes = displayModes(host.context())
@@ -620,8 +648,20 @@ internal class FrameCaptureBridge private constructor(
             width to height
         }.getOrDefault(0 to 0)
 
+        internal fun formatRotation(format: MediaFormat?): Int? {
+            if (format == null) return null
+            return runCatching {
+                if (format.containsKey(MediaFormat.KEY_ROTATION)) format.getInteger(MediaFormat.KEY_ROTATION) else null
+            }.getOrNull()
+        }
+
         /** 统一提取 crop 有效宽高并结合 `KEY_ROTATION`（90°/270° 交换宽高），缺失 crop 时回退到 coded KEY_WIDTH / KEY_HEIGHT。 */
-        internal fun formatExtent(format: MediaFormat?, fallbackWidth: Int = 0, fallbackHeight: Int = 0): Pair<Int, Int>? {
+        internal fun formatExtent(
+            format: MediaFormat?,
+            fallbackWidth: Int = 0,
+            fallbackHeight: Int = 0,
+            fallbackRotation: Int? = null
+        ): Pair<Int, Int>? {
             if (format == null) return null
             fun integer(key: String) = runCatching { if (format.containsKey(key)) format.getInteger(key) else null }.getOrNull()
             val width = FrameHostMediaSignals.displayExtent(
@@ -630,7 +670,7 @@ internal class FrameCaptureBridge private constructor(
             val height = FrameHostMediaSignals.displayExtent(
                 integer(MediaFormat.KEY_HEIGHT), integer("crop-top"), integer("crop-bottom")
             ) ?: fallbackHeight.takeIf { it > 0 } ?: return null
-            val rotation = integer(MediaFormat.KEY_ROTATION)
+            val rotation = integer(MediaFormat.KEY_ROTATION) ?: fallbackRotation
             return applyRotationToExtent(width, height, rotation)
         }
 
@@ -639,6 +679,15 @@ internal class FrameCaptureBridge private constructor(
             val normalized = ((deg % 180) + 180) % 180
             return if (normalized == 90) height to width else width to height
         }
+
+        /** 依次从 configure 格式、解码器 inputFormat、outputFormat 提取源帧率提示。 */
+        internal fun resolveFpsHintAcrossFormats(
+            configureFormat: MediaFormat,
+            inputFormat: MediaFormat?,
+            outputFormat: MediaFormat?
+        ): Float? = sourceFpsHint(configureFormat)
+            ?: inputFormat?.let(::sourceFpsHint)
+            ?: outputFormat?.let(::sourceFpsHint)
 
         /** ijk 在 configure 格式里给出 operating-rate（真机：29.97 fps 源为 29、23.976 fps 源为 23、30 fps 源为 30），也可能给 frame-rate。 */
         internal fun sourceFpsHint(format: MediaFormat): Float? {

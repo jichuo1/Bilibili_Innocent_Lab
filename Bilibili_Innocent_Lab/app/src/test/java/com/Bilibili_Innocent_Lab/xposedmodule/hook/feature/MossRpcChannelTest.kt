@@ -20,6 +20,16 @@ class MossRpcChannelTest {
 
     data class FakeReq(val id: String)
 
+    data class FakeProtoReq(val id: String) {
+        fun toByteArray(): ByteArray = id.toByteArray(Charsets.UTF_8)
+
+        companion object {
+            @JvmStatic
+            fun parseFrom(bytes: ByteArray): FakeProtoReq =
+                FakeProtoReq(String(bytes, Charsets.UTF_8).removePrefix("K:"))
+        }
+    }
+
     data class FakeReply(val label: String) {
         fun toByteArray(): ByteArray = label.toByteArray(Charsets.UTF_8)
 
@@ -290,6 +300,116 @@ class MossRpcChannelTest {
         assertEquals(3, outcome.totalInstalledCount)
     }
 
+    fun `mountJavaSyncAsyncAndKotlinFallbackDeliverRequestContextAndErrorCallbacks`() {
+        // 1) Java sync onErrorWithRequest
+        val syncRegistrar = PlayerPortTestRegistrar()
+        val syncErrors = mutableListOf<Pair<Any?, Throwable>>()
+        assertTrue(
+            MossRpcChannel.mountJavaSync(
+                environment = env(syncRegistrar),
+                mossClass = FakeJavaMoss::class.java,
+                syncMethod = "executeFetch",
+                requestClass = FakeReq::class.java,
+                hookId = "test.moss.sync.err",
+                logKey = "test_sync_err",
+                what = "TestSyncErr",
+                onErrorWithRequest = { req, err -> syncErrors += req to err }
+            ) { _, reply -> reply }
+        )
+        val syncReq = FakeReq("sync-42")
+        val syncBoom = IllegalStateException("sync-err")
+        assertTrue(
+            runCatching {
+                syncRegistrar.invoke("test.moss.sync.err", FakeJavaMoss(), arrayOf(syncReq)) { throw syncBoom }
+            }.isFailure
+        )
+        assertEquals(1, syncErrors.size)
+        assertSame(syncReq, syncErrors.single().first)
+        assertSame(syncBoom, syncErrors.single().second)
+
+        // 2) Java async onErrorWithRequest
+        val asyncRegistrar = PlayerPortTestRegistrar()
+        val asyncErrors = mutableListOf<Pair<Any?, Throwable>>()
+        assertTrue(
+            MossRpcChannel.mountJavaAsync(
+                environment = env(asyncRegistrar),
+                mossClass = FakeJavaMoss::class.java,
+                asyncMethod = "fetch",
+                requestClass = FakeReq::class.java,
+                handlerClass = FakeMossHandler::class.java,
+                hookId = "test.moss.async.err",
+                logKey = "test_async_err",
+                what = "TestAsyncErr",
+                onErrorWithRequest = { req, err -> asyncErrors += req to err }
+            ) { _, reply -> reply }
+        )
+        val asyncReq = FakeReq("async-99")
+        val asyncBoom = IllegalArgumentException("async-err")
+        var propagatedErr: Throwable? = null
+        val asyncHandler = object : FakeMossHandler {
+            override fun onNext(reply: Any?) = Unit
+            override fun onError(t: Throwable) { propagatedErr = t }
+            override fun onCompleted() = Unit
+        }
+        asyncRegistrar.invoke("test.moss.async.err", FakeJavaMoss(), arrayOf(asyncReq, asyncHandler)) { args ->
+            (args[1] as FakeMossHandler).onError(asyncBoom)
+            null
+        }
+        assertSame(asyncBoom, propagatedErr)
+        assertEquals(1, asyncErrors.size)
+        assertSame(asyncReq, asyncErrors.single().first)
+        assertSame(asyncBoom, asyncErrors.single().second)
+
+        // 3) KotlinMoss fallback forwards decoded request to transformWithRequest AND onErrorWithRequest
+        val kotlinRegistrar = PlayerPortTestRegistrar()
+        val kEntry = FakeKotlinMoss::class.java.declaredMethods.single { it.name == "fetch" }
+        val seenTransformReqs = mutableListOf<Any?>()
+        val seenKotlinErrors = mutableListOf<Pair<Any?, Throwable>>()
+        val result = MossRpcChannel.mountKmpWireOrKotlin(
+            environment = env(kotlinRegistrar),
+            loader = javaClass.classLoader!!,
+            javaMossClassName = "fake.pkg.FallbackReqMoss",
+            rpc = "fetch",
+            javaReplyClass = FakeReply::class.java,
+            what = "TestKotlinFallbackReq",
+            logKey = "test_kotlin_fallback_req",
+            kotlinHookId = "test.kotlin.fallback.req",
+            wireSurface = null,
+            deferWireIfUnavailable = false,
+            javaRequestClass = FakeProtoReq::class.java,
+            resolvedKotlinEntry = kEntry,
+            allowKotlinFallback = true,
+            transformWithRequest = { req, reply ->
+                seenTransformReqs += req
+                reply
+            },
+            onErrorWithRequest = { req, err -> seenKotlinErrors += req to err },
+            transformJava = { it }
+        )
+        assertTrue(result.kotlinMossInstalled)
+        val kBoom = IllegalStateException("kotlin-err")
+        var kErrDelivered: Throwable? = null
+        val kHandler = object : FakeMossHandler {
+            override fun onNext(reply: Any?) = Unit
+            override fun onError(t: Throwable) { kErrDelivered = t }
+            override fun onCompleted() = Unit
+        }
+        kotlinRegistrar.invoke(
+            "test.kotlin.fallback.req",
+            FakeKotlinMoss(),
+            arrayOf("req-777", WireLabelSerializer, WireLabelSerializer, kHandler, ProtoBuf.Default)
+        ) { args ->
+            (args[3] as FakeMossHandler).onNext("ok")
+            (args[3] as FakeMossHandler).onError(kBoom)
+            null
+        }
+        assertEquals(listOf(FakeProtoReq("req-777")), seenTransformReqs)
+        assertSame(kBoom, kErrDelivered)
+        assertEquals(1, seenKotlinErrors.size)
+        assertEquals(FakeProtoReq("req-777"), seenKotlinErrors.single().first)
+        assertSame(kBoom, seenKotlinErrors.single().second)
+    }
+
     @Test
     fun verifyAllCases() {
         fun runIsolated(block: (MossRpcChannelTest) -> Unit) {
@@ -300,5 +420,6 @@ class MossRpcChannelTest {
         runIsolated { s -> s.`mountJavaAsync wraps handler arg and transforms response`() }
         runIsolated { s -> s.`mountKmpWireOrKotlin skips KotlinMoss when wire surface mounts directly and prevents double execution on deferred wire`() }
         runIsolated { s -> s.`mountAll composes Java sync Java async and KMP wire channels cleanly`() }
+        runIsolated { s -> s.`mountJavaSyncAsyncAndKotlinFallbackDeliverRequestContextAndErrorCallbacks`() }
     }
 }

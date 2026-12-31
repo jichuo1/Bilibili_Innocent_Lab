@@ -50,7 +50,9 @@ internal enum class PluginInstallRejectReason {
     SIGNER_MISMATCH,
     TIER_MISMATCH,
     UNSAFE_PATH,
-    NO_PREVIOUS_GENERATION
+    NO_PREVIOUS_GENERATION,
+    UNSUPPORTED_CAPABILITY,
+    MODULE_VERSION_INCOMPATIBLE
 }
 
 /** 安装或升级的显式策略选项。 */

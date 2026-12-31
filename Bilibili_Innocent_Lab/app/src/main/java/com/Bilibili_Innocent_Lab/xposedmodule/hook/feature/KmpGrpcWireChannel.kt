@@ -52,6 +52,7 @@ internal object KmpGrpcWireChannel {
         val transformRawRequest: ((ByteArray) -> ByteArray)?,
         val confirmedTransform: ((Any) -> ConfirmedReply)?,
         val transformWithRequest: ((Any?, Any) -> Any)?,
+        val onErrorWithRequest: ((Any?, Throwable) -> Unit)?,
         val transformJava: ((Any) -> Any)?,
         val transformRawReply: ((ByteArray) -> ByteArray)?,
         val onRawReplyApplied: (() -> Unit)?,
@@ -134,7 +135,7 @@ internal object KmpGrpcWireChannel {
                     }
                     val codec = step.requestCodec ?: continue
                     val transform = step.transformRequest
-                    val capturesRequest = step.transformWithRequest != null
+                    val capturesRequest = step.transformWithRequest != null || step.onErrorWithRequest != null
                     if (transform == null && !capturesRequest) continue
                     try {
                         if (parsedRequestClass !== step.javaRequestClass) {
@@ -363,6 +364,15 @@ internal object KmpGrpcWireChannel {
                         receipts = null
                     }
                 }
+            } else if (method.name == "onError" && arguments.size == 1) {
+                val error = arguments[0] as? Throwable
+                if (error != null) {
+                    for (index in steps.indices) {
+                        val callback = steps[index].onErrorWithRequest ?: continue
+                        val req = capturedRequests?.getOrNull(index)
+                        HostThreadGuard.run("kmp.grpc.wire.error") { callback(req, error) }
+                    }
+                }
             }
             val forwarded = if (received != null) timing.forwarding() else 0L
             var delivered = false
@@ -407,6 +417,7 @@ internal object KmpGrpcWireChannel {
         transformRequest: ((Any) -> Any)? = null,
         confirmedTransform: ((Any) -> ConfirmedReply)? = null,
         transformWithRequest: ((Any?, Any) -> Any)? = null,
+        onErrorWithRequest: ((Any?, Throwable) -> Unit)? = null,
         wireActive: AtomicBoolean? = null,
         transformJava: (Any) -> Any
     ): Boolean {
@@ -421,6 +432,7 @@ internal object KmpGrpcWireChannel {
             transformRequest = transformRequest,
             confirmedTransform = confirmedTransform,
             transformWithRequest = transformWithRequest,
+            onErrorWithRequest = onErrorWithRequest,
             wireActive = wireActive,
             transformJava = transformJava
         ) ?: return false
@@ -439,6 +451,7 @@ internal object KmpGrpcWireChannel {
         transformRequest: ((Any) -> Any)? = null,
         confirmedTransform: ((Any) -> ConfirmedReply)? = null,
         transformWithRequest: ((Any?, Any) -> Any)? = null,
+        onErrorWithRequest: ((Any?, Throwable) -> Unit)? = null,
         wireActive: AtomicBoolean? = null,
         transformJava: (Any) -> Any
     ): Boolean {
@@ -453,6 +466,7 @@ internal object KmpGrpcWireChannel {
             transformRequest = transformRequest,
             confirmedTransform = confirmedTransform,
             transformWithRequest = transformWithRequest,
+            onErrorWithRequest = onErrorWithRequest,
             wireActive = wireActive,
             transformJava = transformJava
         ) ?: return false
@@ -539,6 +553,7 @@ internal object KmpGrpcWireChannel {
         transformRequest: ((Any) -> Any)?,
         confirmedTransform: ((Any) -> ConfirmedReply)?,
         transformWithRequest: ((Any?, Any) -> Any)?,
+        onErrorWithRequest: ((Any?, Throwable) -> Unit)?,
         wireActive: AtomicBoolean?,
         transformJava: (Any) -> Any
     ): PendingRegistration? {
@@ -548,8 +563,9 @@ internal object KmpGrpcWireChannel {
         }
         val rpcFullName = fullMethodName(javaMossClassName, rpc) ?: return skip("no-full-method-name")
         val replyCodec = JavaReplyCodec.resolve(javaReplyClass) ?: return skip("no-java-codec")
-        val requestCodec = javaRequestClass?.takeIf { transformRequest != null || transformWithRequest != null }
-            ?.let { JavaReplyCodec.resolve(it) ?: return skip("no-java-request-codec") }
+        val requestCodec = javaRequestClass?.takeIf {
+            transformRequest != null || transformWithRequest != null || onErrorWithRequest != null
+        }?.let { JavaReplyCodec.resolve(it) ?: return skip("no-java-request-codec") }
         return PendingRegistration(
             rpc = rpc,
             rpcFullName = rpcFullName,
@@ -568,6 +584,7 @@ internal object KmpGrpcWireChannel {
                 transformRawRequest = null,
                 confirmedTransform = confirmedTransform,
                 transformWithRequest = transformWithRequest,
+                onErrorWithRequest = onErrorWithRequest,
                 transformJava = transformJava,
                 transformRawReply = null,
                 wireActive = wireActive
@@ -609,6 +626,7 @@ internal object KmpGrpcWireChannel {
                 transformRawRequest = transformRawRequest,
                 confirmedTransform = null,
                 transformWithRequest = null,
+                onErrorWithRequest = null,
                 transformJava = null,
                 transformRawReply = transformRawReply,
                 wireActive = wireActive,
@@ -632,6 +650,7 @@ internal object KmpGrpcWireChannel {
         transformRawRequest: ((ByteArray) -> ByteArray)?,
         confirmedTransform: ((Any) -> ConfirmedReply)?,
         transformWithRequest: ((Any?, Any) -> Any)?,
+        onErrorWithRequest: ((Any?, Throwable) -> Unit)?,
         transformJava: ((Any) -> Any)?,
         transformRawReply: ((ByteArray) -> ByteArray)?,
         wireActive: AtomicBoolean?,
@@ -652,6 +671,7 @@ internal object KmpGrpcWireChannel {
             transformRawRequest = transformRawRequest,
             confirmedTransform = confirmedTransform,
             transformWithRequest = transformWithRequest,
+            onErrorWithRequest = onErrorWithRequest,
             transformJava = transformJava,
             transformRawReply = transformRawReply,
             onRawReplyApplied = onRawReplyApplied,
@@ -712,9 +732,9 @@ internal object KmpGrpcWireChannel {
             }
             val needsRequestHandle = updatedSteps.any {
                 it.transformRawRequest != null ||
-                    (it.requestCodec != null && (it.transformRequest != null || it.transformWithRequest != null))
+                    (it.requestCodec != null && (it.transformRequest != null || it.transformWithRequest != null || it.onErrorWithRequest != null))
             }
-            val capturesRequest = updatedSteps.any { it.transformWithRequest != null }
+            val capturesRequest = updatedSteps.any { it.transformWithRequest != null || it.onErrorWithRequest != null }
             dispatcher.registrations[pendingReg.rpcFullName] = RpcSlot(
                 steps = updatedSteps,
                 needsRequestHandle = needsRequestHandle,

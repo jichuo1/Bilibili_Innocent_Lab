@@ -60,15 +60,59 @@ internal object CommentVisibilityProviderBridge {
     @Volatile
     private var provider: CommentVisibilityPluginProvider? = null
 
+    @Volatile
+    private var bootstrapUnavailable = false
+
+    @Volatile
+    private var deferredReprobe: (() -> Unit)? = null
+
     fun install(next: CommentVisibilityPluginProvider?) {
         val prev = provider
         provider = next
-        if (next == null || prev !== next) {
+        if (next != null) {
+            bootstrapUnavailable = false
+            deferredReprobe = null
+        }
+        // Preserve in-flight auto-probe tasks scheduled during deferred bootstrap recovery (null -> provider);
+        // only cancel on uninstall or live provider replacement.
+        if (next == null || (prev != null && prev !== next)) {
             CommentVisibilityAutoProbeCoordinator.cancelAllPending()
         }
     }
 
     fun activeProvider(): CommentVisibilityPluginProvider? = provider
+
+    fun isBootstrapUnavailable(): Boolean = bootstrapUnavailable && provider == null
+
+    fun registerDeferredReprobe(action: (() -> Unit)?) {
+        deferredReprobe = action
+    }
+
+    fun requestDeferredReprobe(): Boolean {
+        if (provider != null || !bootstrapUnavailable) return false
+        val action = deferredReprobe ?: return false
+        return runCatching {
+            action()
+            true
+        }.getOrDefault(false)
+    }
+
+    fun markBootstrapSettled(unavailable: Boolean = false) {
+        bootstrapUnavailable = unavailable && provider == null
+        if (!bootstrapUnavailable) {
+            deferredReprobe = null
+        }
+    }
+
+    fun reset() {
+        val hadProvider = provider != null
+        provider = null
+        bootstrapUnavailable = false
+        deferredReprobe = null
+        if (hadProvider) {
+            CommentVisibilityAutoProbeCoordinator.cancelAllPending()
+        }
+    }
 }
 
 internal object CommentVisibilityAtomicValidator {

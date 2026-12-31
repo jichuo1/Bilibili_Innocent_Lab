@@ -38,6 +38,15 @@ internal object HostPluginPackageCache {
                 val root = File(appContext.noBackupFilesDir, "bil_plugins")
                 if (File(root, "packages").isDirectory) {
                     prepare(appContext, root, emptyList())
+                } else {
+                    synchronized(this@HostPluginPackageCache) {
+                        if (processLease == null &&
+                            !File(root, "packages").isDirectory &&
+                            isSoloHostProcess(appContext)
+                        ) {
+                            deleteCachedMetadataFiles(root)
+                        }
+                    }
                 }
             }
         }, "bil-plugin-cache-clean")
@@ -61,13 +70,12 @@ internal object HostPluginPackageCache {
         try {
             channel.tryLock()?.use {
                 // A host still running the older module has no reader lock.
-                val processes = context.getSystemService(ActivityManager::class.java)?.runningAppProcesses
-                if (processes != null && processes.any { it.pid == Process.myPid() } &&
-                    processes.none { it.uid == Process.myUid() && it.pid != Process.myPid() &&
-                        PluginProcessMatcher.resolveScope(it.processName, context.packageName) != null }
-                ) {
+                if (isSoloHostProcess(context)) {
                     prune(dir, keep)
                     pruneSharedNativeStore(root, dir, entries, keep)
+                    if (keep.isEmpty()) {
+                        deleteCachedMetadataFiles(root)
+                    }
                 }
             }
             if (keep.isNotEmpty()) processLease = channel.lock(0, Long.MAX_VALUE, true)
@@ -80,6 +88,28 @@ internal object HostPluginPackageCache {
         for (file in directory.listFiles().orEmpty()) {
             if (packageName.matches(file.name) && file.name !in keep && SecurePayloadStore.isSafeRegularFile(file)) {
                 Files.deleteIfExists(file.toPath())
+            }
+        }
+    }
+
+    private fun isSoloHostProcess(context: Context): Boolean {
+        val processes = context.getSystemService(ActivityManager::class.java)?.runningAppProcesses
+            ?: return false
+        return processes.any { it.pid == Process.myPid() } &&
+            processes.none {
+                it.uid == Process.myUid() &&
+                    it.pid != Process.myPid() &&
+                    PluginProcessMatcher.resolveScope(it.processName, context.packageName) != null
+            }
+    }
+
+    internal fun deleteCachedMetadataFiles(root: File) {
+        if (!Files.exists(root.toPath(), NOFOLLOW_LINKS)) return
+        if (!SecurePayloadStore.isSafeDirectory(root)) return
+        for (name in listOf(PluginBootstrap.CACHED_INDEX_FILE, PluginBootstrap.CACHED_SETTINGS_FILE)) {
+            val target = File(root, name)
+            if (SecurePayloadStore.isSafeRegularFile(target)) {
+                runCatching { Files.deleteIfExists(target.toPath()) }
             }
         }
     }

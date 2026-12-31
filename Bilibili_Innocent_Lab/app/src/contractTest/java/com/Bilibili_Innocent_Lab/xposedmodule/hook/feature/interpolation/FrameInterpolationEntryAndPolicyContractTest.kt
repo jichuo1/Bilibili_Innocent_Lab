@@ -490,5 +490,47 @@ class FrameInterpolationEntryAndPolicyContractTest {
         assertTrue(attach.contains("isExternalRenderSurface = externalRender"))
         assertTrue(attach.contains("rife_rgb_unsupported"))
         assertTrue(attach.contains("hdr.skipped"))
+
+        // Subsequent playback stability, forced AHB single-period budget, and QCOM cadence/PBO resilience guards.
+        assertTrue(installer.contains("listOf(\"reset\", \"syncReset\")"))
+        assertTrue(installer.contains("listOf(\"reset\", \"_reset\")"))
+        assertTrue(installer.contains("if (playerProcess) mainSurfaces.bind(owner, surface, true)"))
+        assertTrue(installer.contains("else localClientSurfaces.bind(owner, surface, true)"))
+        assertTrue(installer.contains("surfaceValid = Surface::isValid"))
+        assertTrue(installer.contains("probeVerified = !probeResult.capabilities.transientQcomLibraryMiss"))
+
+        val qcom = SourceContract.read("$dir/FrameQcomBridge.kt")
+        assertTrue(qcom.contains("fun checkZeroMidpointStartup()"))
+        assertTrue(qcom.contains("midpoint_zero_startup"))
+        assertTrue(qcom.contains("normalizeObservedCadence("))
+        assertTrue(qcom.contains("activeRetirements"))
+        val captureBeforeRebuild = qcom.after("private fun capture(").before("rebuildQcomWarpInPlace()")
+        assertFalse(
+            "capture() must not hoist val backend = checkNotNull(warp) before rebuildQcomWarpInPlace()",
+            captureBeforeRebuild.contains("val backend = checkNotNull(warp)")
+        )
+        assertTrue(qcom.contains("registerActiveRetirement()"))
+        assertTrue(qcom.contains("requestedTargetFps ?: host.maxFps()"))
+
+        val publishRoutesBody = installer.after("fun publishRoutes(").before("fun scheduleProviderRefresh(")
+        assertTrue(
+            "publishRoutes must reuse live engine holder when provider and routeStrategy are unchanged",
+            publishRoutesBody.contains("previous.value.strategy == routeStrategy")
+        )
+
+        val ahbBackend = SourceContract.read("$dir/FrameRifeAhbBackend.kt")
+        assertTrue(ahbBackend.contains("pendingDiscardTask?.cancel(false)"))
+
+        val rifeCanAdvance = routes.after("fun rifeCanAdvance(").before("companion object")
+        assertTrue(rifeCanAdvance.contains("if (rifeHolder.isRetired()) return false"))
+
+        val pluginRifeFactory = SourceContract.readRepoFile(
+            "plugins/frame-rife/src/main/kotlin/com/bilab/plugin/frame/rife/FrameRifePluginFactory.kt"
+        )
+        val openAhb = pluginRifeFactory.after("override fun openAhbWindow(").before("val targetFrameNanos")
+        assertFalse(
+            "Forced AHB window qualification must stay bounded by 1 source period instead of 120ms",
+            openAhb.contains("TimeUnit.MILLISECONDS.toNanos(120)")
+        )
     }
 }

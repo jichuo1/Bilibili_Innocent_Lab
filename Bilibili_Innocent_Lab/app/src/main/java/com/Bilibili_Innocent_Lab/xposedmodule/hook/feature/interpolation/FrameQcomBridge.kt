@@ -9,6 +9,7 @@ import android.media.MediaFormat
 import android.opengl.GLES30
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Looper
 import android.view.Display
 import android.view.Surface
 import android.view.SurfaceView
@@ -38,8 +39,8 @@ internal class FrameQcomBridge private constructor(
     codec: MediaCodec,
     private val sourceWidth: Int,
     private val sourceHeight: Int,
-    private val sourceFps: Float,
-    private val targetFps: Int,
+    private var sourceFps: Float,
+    private var targetFps: Int,
     private val source: FrameHostMediaSignals.Values,
     private val mode: FrameStatus.Backend,
     private val bypassFrameBudget: Boolean,
@@ -54,7 +55,11 @@ internal class FrameQcomBridge private constructor(
     private val displayBounds: Pair<Int, Int>? = null,
     private val hdrConfig: VisualHdrConfig = VisualHdrConfig.DISABLED,
     private val targetSurfaceView: WeakReference<SurfaceView>? = null,
-    private val activeDisplayIdProvider: () -> Int = { Display.DEFAULT_DISPLAY }
+    private val activeDisplayIdProvider: () -> Int = { Display.DEFAULT_DISPLAY },
+    private val fpsHintExplicit: Boolean = true,
+    private val configuredRotation: Int? = null,
+    private val outputFormatReadyAtAttach: Boolean = true,
+    private val requestedTargetFps: Int? = null
 ) : FramePlaybackBridge {
     private class Playback(val display: Surface, val host: FrameCaptureBridge.Host, val isCurrent: () -> Boolean,
                            val attach: (Surface) -> Boolean, val onBackendFailed: (String, Boolean) -> Unit) {
@@ -73,11 +78,16 @@ internal class FrameQcomBridge private constructor(
     private val output = FrameQcomOutputBorrow<Surface>()
     private val closed = AtomicBoolean()
     private val transform = FloatArray(16)
-    private val periodNs = (2_000_000_000.0 / targetFps).roundToLong()
+    private var periodNs = (2_000_000_000.0 / targetFps).roundToLong()
     private var preparedWidth = sourceWidth
     private var preparedHeight = sourceHeight
     // The right endpoint is required before estimation. Leave one full source period to finish it.
-    private val delayNs = periodNs + periodNs / 2
+    private var delayNs = periodNs + periodNs / 2
+    private var cadenceCalibrated = fpsHintExplicit
+    private val calibrationGaps = LongArray(CADENCE_CALIBRATION_SAMPLES)
+    private var calibrationCount = 0
+    private var outputColorConfirmed = outputFormatReadyAtAttach
+    private var inPlaceResizeRebuilds = 0
     private var power: FramePowerAdvisor? = null
     private var warp: PluginFrameWindowBackend? = null
     private val hdrController = VisualHdrSurfaceController(
@@ -98,7 +108,11 @@ internal class FrameQcomBridge private constructor(
     private var preflightRetirement: AutoCloseable? = null
     @Volatile var awaitingRetirement = false
         private set
-    private var ahb = true
+    private var ahb = if (mode == FrameStatus.Backend.QCOM) {
+        FrameGpuCapabilityProbe.cached()?.qcomAhbZeroCopy ?: true
+    } else {
+        true
+    }
     private var previous: Original? = null
     /** The previous source remains ours while the async PBOs become readable. */
     private var waitingLeft: Original? = null
@@ -112,7 +126,7 @@ internal class FrameQcomBridge private constructor(
     private var midPts = 0L
     private var jobObsolete = false
     private var failures = 0
-    private val cadence = FrameQcomCadence(periodNs)
+    private var cadence = FrameQcomCadence(periodNs)
     private var nextPolicyCheck = 0L
     private var lastReport = 0L
     private var originals = 0L
@@ -128,7 +142,7 @@ internal class FrameQcomBridge private constructor(
     private var allowNextBackend = false
     private var afterRetirement: (() -> Unit)? = null
     private var stopAttempts = 0
-    private var released = false
+    @Volatile private var released = false
     @Volatile private var parked = false
 
     /** Only preflight runs before takeover. A late preflight can never attach to a superseded codec. */
@@ -383,7 +397,13 @@ internal class FrameQcomBridge private constructor(
     override fun close() {
         if (closed.compareAndSet(false, true)) {
             output.revoke()
-            handler.post { if (parked) resumeRetirement() else stop() }
+            registerActiveRetirement()
+            if (!handler.post { if (parked) resumeRetirement() else stop() }) {
+                synchronized(ownersLock) {
+                    activeRetirements.remove(this)
+                    ownersLock.notifyAll()
+                }
+            }
         }
     }
 
@@ -399,7 +419,6 @@ internal class FrameQcomBridge private constructor(
 
     private val captureRetry = Runnable { guarded { if (captureRetryUntil != 0L) capture(retry = true) } }
     private fun capture(retry: Boolean = false) {
-        val backend = checkNotNull(warp)
         val tex = checkNotNull(egl.texture)
         if (!retry) {
             handler.removeCallbacks(captureRetry)
@@ -407,6 +426,7 @@ internal class FrameQcomBridge private constructor(
                 missed++
                 captureRetryUntil = 0L
                 if (!bypassFrameBudget && ++failures >= MAX_MISSES) { fail("capture_pressure"); return }
+                if (checkZeroMidpointStartup()) return
             }
             tex.updateTexImage()
         }
@@ -437,6 +457,13 @@ internal class FrameQcomBridge private constructor(
                 }
                 hdrController.refreshTelemetry()
                 reconcileSrState(egl.width, egl.height)
+            } else if (!visualEnabled &&
+                mode == FrameStatus.Backend.QCOM &&
+                inPlaceResizeRebuilds < MAX_IN_PLACE_RESIZE_REBUILDS &&
+                (ahb || job == 0L) &&
+                rebuildQcomWarpInPlace()
+            ) {
+                // QCOM warp rebuilt in place at the new window extent without tearing down EGL/codec takeover.
             } else {
                 fail("window_size"); return
             }
@@ -447,6 +474,7 @@ internal class FrameQcomBridge private constructor(
             when (val check = checkRuntimeEligibility()) {
                 RuntimeEligibility.Eligible -> Unit
                 is RuntimeEligibility.MediaRejected -> { fail("media:${check.reason}", FrameStatus.forMediaReason(check.reason)); return }
+                RuntimeEligibility.ColorInitialized -> { fail("color_initialized"); return }
                 RuntimeEligibility.ColorChanged -> { fail("color_changed"); return }
                 RuntimeEligibility.SourceSizeChanged -> { fail("source_size"); return }
                 RuntimeEligibility.DecoderUnavailable -> { fail("decoder_gone"); return }
@@ -458,11 +486,25 @@ internal class FrameQcomBridge private constructor(
         if (previous?.ptsNs == pts) return
         poll()
         if (stopping || fallback) return
+        val initialPrev = previous
+        val initialGap = if (initialPrev == null) 0L else pts - initialPrev.ptsNs
+        val calibratingBeforeFrame = !cadenceCalibrated
+        if (!cadenceCalibrated && !retry && initialPrev != null &&
+            initialGap in MIN_CALIBRATION_GAP_NS..MAX_CALIBRATION_GAP_NS
+        ) {
+            calibrationGaps[calibrationCount++] = initialGap
+            if (calibrationCount >= CADENCE_CALIBRATION_SAMPLES) {
+                if (!applyObservedCadence()) return
+            }
+        }
+        // Re-read previous after cadence adaptation because applyObservedCadence() may call resetTimeline().
         val prev = previous
-        val gap = if (prev == null) 0 else pts - prev.ptsNs
-        val adjacent = prev != null && (if (retry) cadence.matches(gap) else cadence.observe(gap))
+        val gap = if (prev == null) 0L else pts - prev.ptsNs
+        val adjacent = prev != null && (if (retry || !cadenceCalibrated) cadence.matches(gap) else cadence.observe(gap))
         if (cadence.unsuitable) { fail("cadence", FrameStatus.Reason.RATE); return }
-        if (prev != null && (gap <= 0 || gap > periodNs * 4 || abs(now - (anchorNs + pts - anchorPts)) > 180_000_000L)) {
+        if (prev != null && (gap <= 0 || gap > periodNs * 4 ||
+                (anchorPts != Long.MIN_VALUE && abs(now - (anchorNs + pts - anchorPts)) > 180_000_000L))
+        ) {
             resetTimeline()
         }
         if (anchorPts == Long.MIN_VALUE) {
@@ -470,6 +512,8 @@ internal class FrameQcomBridge private constructor(
             anchorNs = now
             host.setAudioDelayUs(delayNs / 1_000L)
         }
+        // Resolve backend after rebuildQcomWarpInPlace() and poll() so in-place resize uses the live warp.
+        val backend = checkNotNull(warp)
         val left = previous
         if (left != null && !left.shown) {
             // A newer input arrived while the prior midpoint was running. Preserve the
@@ -478,7 +522,11 @@ internal class FrameQcomBridge private constructor(
                 jobObsolete = true
                 backend.cancel(job)
             }
-            if (waitingLeft != null) { releaseWaiting(); missed++; if (!bypassFrameBudget) failures++ }
+            if (waitingLeft != null) {
+                releaseWaiting(); missed++
+                if (!bypassFrameBudget) failures++
+                if (checkZeroMidpointStartup()) return
+            }
             if (!showOriginal(left)) { fail("original_backpressure"); return }
         }
         tex.getTransformMatrix(transform)
@@ -516,9 +564,12 @@ internal class FrameQcomBridge private constructor(
                     return
                 }
             }
-            missed++
             showOriginal(right)
-            if (!bypassFrameBudget && ++failures >= MAX_MISSES) fail("midpoint_pressure")
+            if (!calibratingBeforeFrame || adjacent) {
+                missed++
+                if (!bypassFrameBudget && ++failures >= MAX_MISSES) fail("midpoint_pressure")
+                else checkZeroMidpointStartup()
+            }
         } finally {
             if (left != null && waitingLeft !== left) backend.release(left.frame)
         }
@@ -541,6 +592,7 @@ internal class FrameQcomBridge private constructor(
                 missed++
                 showOriginal(right)
                 if (!bypassFrameBudget && ++failures >= MAX_MISSES) fail("readback_deadline")
+                else checkZeroMidpointStartup()
             } else if (backend.inputsReady(left.frame, right.frame)) {
                 val accepted = backend.submit(left.frame, right.frame, midDue)
                 if (accepted > 0L) {
@@ -597,6 +649,73 @@ internal class FrameQcomBridge private constructor(
         if (right != null && !right.shown) showOriginal(right)
         if (receipt.status != 0 && receipt.status != -9 && !(jobObsolete && receipt.status == -13) ||
             (!bypassFrameBudget && failures >= MAX_MISSES)) fail("worker:${receipt.status}")
+        else checkZeroMidpointStartup()
+    }
+
+    private fun checkZeroMidpointStartup(): Boolean {
+        if (midpoints == 0L && missed >= MAX_MISSES) {
+            fail("midpoint_zero_startup")
+            return true
+        }
+        return false
+    }
+
+    private fun applyObservedCadence(): Boolean {
+        cadenceCalibrated = true
+        val normalized = normalizeObservedCadence(calibrationGaps, calibrationCount) ?: return true
+        val adaptedTarget = FrameRateTarget.midpoint(
+            normalized.toFloat(),
+            requestedTargetFps ?: host.maxFps(),
+            FrameCaptureBridge.displayModes(host.context()),
+            host.displayLimitHz()
+        )
+        if (adaptedTarget == null) {
+            fail("cadence", FrameStatus.Reason.RATE)
+            return false
+        }
+        val changed = adaptedTarget != targetFps || abs(sourceFps - normalized.toFloat()) > 0.5f
+        sourceFps = normalized.toFloat()
+        targetFps = adaptedTarget
+        periodNs = (2_000_000_000.0 / adaptedTarget).roundToLong()
+        delayNs = periodNs + periodNs / 2
+        cadence = FrameQcomCadence(periodNs)
+        if (changed) {
+            egl.updateFrameRate(display, adaptedTarget)
+            power?.close()
+            power = FramePowerAdvisor(host.context(), periodNs / 2)
+            resetTimeline()
+            if (midpoints == 0L) missed = 0L
+            host.log("$logName.cadence.adapted", "sourceFps=$normalized target=$adaptedTarget")
+        }
+        return true
+    }
+
+    private fun rebuildQcomWarpInPlace(): Boolean {
+        egl.syncExtent()
+        if (!validExtent(egl.width, egl.height)) return false
+        return try {
+            if (job != 0L) {
+                val backend = warp ?: return false
+                if (!jobObsolete) {
+                    jobObsolete = true
+                    backend.cancel(job)
+                }
+                val receipt = backend.poll() ?: return false
+                job = 0L
+                receipt.frame?.let(backend::release)
+            }
+            resetTimeline()
+            warp?.close()
+            warp = null
+            warp = openBackend(egl.width, egl.height)
+            preparedWidth = egl.width
+            preparedHeight = egl.height
+            inPlaceResizeRebuilds++
+            host.log("$logName.window.rebuilt", "output=${egl.width}x${egl.height} count=$inPlaceResizeRebuilds")
+            true
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     private val originalRetry = Runnable { guarded {
@@ -817,6 +936,7 @@ internal class FrameQcomBridge private constructor(
         egl.swap(dueNs)
         val submitted = System.nanoTime()
         if (midpoint) {
+            inPlaceResizeRebuilds = 0
             if (++midpoints == 1L) {
                 StartupTrace.mark("plugin.effect.frame_submit")
                 host.onStatus(FrameStatus.Active(sourceFps, targetFps, mode))
@@ -835,10 +955,24 @@ internal class FrameQcomBridge private constructor(
         val format = runCatching { codec.outputFormat }.getOrNull() ?: return RuntimeEligibility.DecoderUnavailable
         val input = runCatching { codec.inputFormat }.getOrNull()?.let(FrameCaptureBridge::values)
         val output = FrameCaptureBridge.values(format)
-        val rawWidth = runCatching { if (format.containsKey(MediaFormat.KEY_WIDTH)) format.getInteger(MediaFormat.KEY_WIDTH) else null }.getOrNull()
-        val rawHeight = runCatching { if (format.containsKey(MediaFormat.KEY_HEIGHT)) format.getInteger(MediaFormat.KEY_HEIGHT) else null }.getOrNull()
-        val (outputWidth, outputHeight) = FrameCaptureBridge.formatExtent(format, sourceWidth, sourceHeight)
-            ?: (sourceWidth to sourceHeight)
+        val rawW = runCatching { if (format.containsKey(MediaFormat.KEY_WIDTH)) format.getInteger(MediaFormat.KEY_WIDTH) else null }.getOrNull()
+        val rawH = runCatching { if (format.containsKey(MediaFormat.KEY_HEIGHT)) format.getInteger(MediaFormat.KEY_HEIGHT) else null }.getOrNull()
+        val effectiveRotation = FrameCaptureBridge.formatRotation(format) ?: configuredRotation
+        val (rotatedRawW, rotatedRawH) = if (rawW != null && rawH != null) {
+            FrameCaptureBridge.applyRotationToExtent(rawW, rawH, effectiveRotation)
+        } else {
+            rawW to rawH
+        }
+        val (outputWidth, outputHeight) = FrameCaptureBridge.formatExtent(
+            format,
+            sourceWidth,
+            sourceHeight,
+            fallbackRotation = configuredRotation
+        ) ?: (sourceWidth to sourceHeight)
+        val wasOutputColorConfirmed = outputColorConfirmed
+        if (!outputColorConfirmed && output.colorStandard != null) {
+            outputColorConfirmed = true
+        }
         return evaluateRuntimeEligibility(
             mode = mode,
             sourceWidth = sourceWidth,
@@ -854,8 +988,9 @@ internal class FrameQcomBridge private constructor(
             secureDecoder = secureDecoder,
             tunneled = tunneled,
             codecName = runCatching { codec.name }.getOrNull(),
-            rawOutputWidth = rawWidth,
-            rawOutputHeight = rawHeight
+            rawOutputWidth = rotatedRawW,
+            rawOutputHeight = rotatedRawH,
+            outputColorInitializedBefore = wasOutputColorConfirmed
         )
     }
 
@@ -876,7 +1011,7 @@ internal class FrameQcomBridge private constructor(
         }
         jobObsolete = true
         releaseWaiting()
-        previous?.let { warp!!.release(it.frame) }
+        previous?.let { warp?.release(it.frame) }
         previous = null
         srPipeline?.resetSceneAndHistory()
         hostReapplyAttempts = 0
@@ -886,8 +1021,16 @@ internal class FrameQcomBridge private constructor(
     }
 
     private fun releaseWaiting() {
-        waitingLeft?.let { warp!!.release(it.frame) }
+        waitingLeft?.let { warp?.release(it.frame) }
         waitingLeft = null
+    }
+
+    private fun registerActiveRetirement() {
+        synchronized(ownersLock) {
+            if (!released && !parked) {
+                activeRetirements.add(this)
+            }
+        }
     }
 
     private fun fail(reason: String, nativeReason: FrameStatus.Reason? = null) {
@@ -898,14 +1041,21 @@ internal class FrameQcomBridge private constructor(
         failureReason = reason
         allowNextBackend = nativeReason == null
         if (nativeReason != null) host.onStatus(FrameStatus.Inactive(nativeReason))
+        registerActiveRetirement()
         // Let the active capture/draw callback return its local frame references first.
-        handler.post(::stop)
+        if (!handler.post(::stop)) {
+            synchronized(ownersLock) {
+                activeRetirements.remove(this)
+                ownersLock.notifyAll()
+            }
+        }
     }
 
     private fun stop() {
         if (released || parked) return
         if (!stopping) {
             stopping = true
+            registerActiveRetirement()
             handler.removeCallbacks(pollTask)
             handler.removeCallbacks(originalRetry)
             handler.removeCallbacks(captureRetry)
@@ -944,38 +1094,62 @@ internal class FrameQcomBridge private constructor(
             }
             preflightRetirement?.close()
             preflightRetirement = null
-            if (!ahb && job != 0L) {
-                // Media 1.2.2's PBO close waits for its Future without a deadline.
-                // Poll first on the owner, using the same bounded retirement retries as AHB.
+            if (job != 0L) {
                 val backend = checkNotNull(warp)
-                val receipt = checkNotNull(backend.poll()) { "PBO job still retiring" }
-                check(receipt.jobId == job)
-                job = 0
-                receipt.frame?.let(backend::release)
+                if (ahb) {
+                    if (!jobObsolete) {
+                        jobObsolete = true
+                        if (mode == FrameStatus.Backend.RIFE) backend.invalidate() else backend.cancel(job)
+                    }
+                    val receipt = backend.poll()
+                    if (receipt != null) {
+                        job = 0L
+                        receipt.frame?.let(backend::release)
+                    } else if (mode == FrameStatus.Backend.RIFE) {
+                        error("AHB job still retiring")
+                    }
+                } else {
+                    // Media 1.2.2's PBO close waits for its Future without a deadline.
+                    // Poll first on the owner, using the same bounded retirement retries as AHB.
+                    val receipt = checkNotNull(backend.poll()) { "PBO job still retiring" }
+                    check(receipt.jobId == job)
+                    job = 0
+                    receipt.frame?.let(backend::release)
+                }
             }
             releaseWaiting()
-            previous?.let { warp!!.release(it.frame) }
+            previous?.let { warp?.release(it.frame) }
             previous = null
             srPipeline?.release()
             srPipeline = null
             srState = if (visualEnabled) SrChainState.FAULTED else SrChainState.DISABLED
             warp?.close()
+            job = 0L
             warp = null
             egl.close()
-            released = true
-            synchronized(unresolvedOwners) { unresolvedOwners.remove(this) }
+            synchronized(ownersLock) {
+                released = true
+                unresolvedOwners.remove(this)
+                activeRetirements.remove(this)
+                ownersLock.notifyAll()
+            }
             thread.quitSafely()
             val next = afterRetirement
             afterRetirement = null
             next?.invoke()
         } catch (failure: Throwable) {
             if (++stopAttempts <= MAX_RETIRE_RETRIES) {
-                handler.postDelayed(::stop, 250L * stopAttempts)
+                val delayMs = if (stopAttempts == 1) 40L else 150L * stopAttempts
+                handler.postDelayed(::stop, delayMs)
             } else {
                 // Unproven fences or a still-attached codec must keep their original owner/context.
                 // Suspend new QCOM admissions; a subsequent codec lifecycle event can resume cleanup.
-                parked = true
-                synchronized(unresolvedOwners) { unresolvedOwners.add(this) }
+                synchronized(ownersLock) {
+                    parked = true
+                    activeRetirements.remove(this)
+                    unresolvedOwners.add(this)
+                    ownersLock.notifyAll()
+                }
                 observer.get()?.log("$logName.retirement.parked", "restored=$restored cause=${failure.javaClass.simpleName}")
             }
         }
@@ -997,6 +1171,7 @@ internal class FrameQcomBridge private constructor(
     internal sealed interface RuntimeEligibility {
         object Eligible : RuntimeEligibility
         data class MediaRejected(val reason: FrameMediaPolicy.Reason) : RuntimeEligibility
+        object ColorInitialized : RuntimeEligibility
         object ColorChanged : RuntimeEligibility
         object SourceSizeChanged : RuntimeEligibility
         object DecoderUnavailable : RuntimeEligibility
@@ -1004,16 +1179,34 @@ internal class FrameQcomBridge private constructor(
 
     companion object {
         private const val MAX_MISSES = 12
-        private const val MAX_RETIRE_RETRIES = 3
+        private const val MAX_RETIRE_RETRIES = 4
+        private const val MAX_IN_PLACE_RESIZE_REBUILDS = 4
+        private const val CADENCE_CALIBRATION_SAMPLES = 6
+        private const val MIN_CALIBRATION_GAP_NS = 10_000_000L
+        private const val MAX_CALIBRATION_GAP_NS = 120_000_000L
+        private const val ACTIVE_RETIREMENT_WAIT_NS = 400_000_000L
         private const val WORKER_HANG_SAFETY_NS = 500_000_000L
         private const val ORIGINAL_HANG_SAFETY_NS = 250_000_000L
         internal const val VULKAN_QCOM_UNAVAILABLE_MESSAGE = "Vulkan QCOM block matcher unavailable"
         internal const val COMPACT_LUMA_AHB_PREFLIGHT_FAILED_MESSAGE = "compact luma AHB preflight failed"
         internal const val QCOM_PLUGIN_NOT_READY_MESSAGE = "QCOM plugin capability unavailable"
         private fun temporary(status: Int) = status == -7 || status == -8 || status == -12
+        private val ownersLock = Object()
         private val unresolvedOwners = mutableSetOf<FrameQcomBridge>()
+        private val activeRetirements = mutableSetOf<FrameQcomBridge>()
         private var nextRetirementWakeNs = 0L
         private val qcomUnavailable = AtomicBoolean(false)
+
+        internal fun normalizeObservedCadence(gapsNs: LongArray, count: Int = gapsNs.size): Int? {
+            val n = minOf(count, gapsNs.size)
+            if (n <= 0) return null
+            val copy = gapsNs.copyOf(n)
+            copy.sort()
+            val medianNs = copy[n / 2]
+            if (medianNs <= 0L) return null
+            val observedFps = (1_000_000_000.0 / medianNs).toFloat()
+            return FrameRateTarget.normalizeSource(observedFps)
+        }
 
         internal fun isQcomUnavailable(): Boolean = qcomUnavailable.get()
 
@@ -1030,29 +1223,32 @@ internal class FrameQcomBridge private constructor(
             if (qcomUnavailable.get()) {
                 throw IllegalStateException(VULKAN_QCOM_UNAVAILABLE_MESSAGE)
             }
-            fun invoke(asyncReadback: Boolean, useAhb: Boolean): PluginFrameWindowBackend = try {
+            fun invoke(asyncReadback: Boolean, useAhb: Boolean, latchOnMissingMatcher: Boolean): PluginFrameWindowBackend = try {
                 createWarp(width, height, asyncReadback, useAhb)
             } catch (error: LinkageError) {
                 qcomUnavailable.set(true)
                 throw error
             } catch (failure: IllegalStateException) {
-                if (failure.message == VULKAN_QCOM_UNAVAILABLE_MESSAGE) {
+                if (latchOnMissingMatcher && failure.message == VULKAN_QCOM_UNAVAILABLE_MESSAGE) {
                     qcomUnavailable.set(true)
                 }
                 throw failure
             }
             if (tryAhb) {
                 try {
-                    return invoke(false, true) to true
+                    return invoke(asyncReadback = false, useAhb = true, latchOnMissingMatcher = false) to true
                 } catch (failure: IllegalStateException) {
-                    // 1.2.2 rethrows capability rejections after constructor cleanup. Only compact luma
-                    // AHB preflight failure may fall back to async PBO; missing matcher or LinkageError latches off QCOM.
-                    if (failure.message != COMPACT_LUMA_AHB_PREFLIGHT_FAILED_MESSAGE) {
+                    // On newer Adreno/Android drivers, AHB zero-copy creation can throw either
+                    // COMPACT_LUMA_AHB_PREFLIGHT_FAILED_MESSAGE or VULKAN_QCOM_UNAVAILABLE_MESSAGE
+                    // while async PBO still works. Always retry async PBO before latching off QCOM.
+                    if (failure.message != COMPACT_LUMA_AHB_PREFLIGHT_FAILED_MESSAGE &&
+                        failure.message != VULKAN_QCOM_UNAVAILABLE_MESSAGE
+                    ) {
                         throw failure
                     }
                 }
             }
-            return invoke(true, false) to false
+            return invoke(asyncReadback = true, useAhb = false, latchOnMissingMatcher = true) to false
         }
 
         internal fun supportsSdrWindowColorStandard(colorStandard: Int?): Boolean =
@@ -1074,7 +1270,8 @@ internal class FrameQcomBridge private constructor(
             tunneled: Boolean = false,
             codecName: String? = null,
             rawOutputWidth: Int? = null,
-            rawOutputHeight: Int? = null
+            rawOutputHeight: Int? = null,
+            outputColorInitializedBefore: Boolean = true
         ): RuntimeEligibility {
             val currentSource = input?.let(configuredSource::fillFrom) ?: configuredSource
             val actual = output.fillFrom(currentSource)
@@ -1098,20 +1295,45 @@ internal class FrameQcomBridge private constructor(
                     FrameHostMediaSignals.converterStandard(decoded.standard) == null) {
                     return RuntimeEligibility.MediaRejected(FrameMediaPolicy.Reason.UNSUPPORTED_COLOR)
                 }
-            } else if (!supportsSdrWindowColorStandard(actual.colorStandard) || actual.colorStandard != initialColorStandard) {
+            } else if (!supportsSdrWindowColorStandard(actual.colorStandard)) {
                 return RuntimeEligibility.ColorChanged
+            } else if (actual.colorStandard != initialColorStandard) {
+                return if (!outputColorInitializedBefore && output.colorStandard != null) {
+                    RuntimeEligibility.ColorInitialized
+                } else {
+                    RuntimeEligibility.ColorChanged
+                }
             }
-            val codedPaddingMatch = rawOutputWidth == sourceWidth && rawOutputHeight == sourceHeight &&
-                outputWidth in 1..sourceWidth && outputHeight in 1..sourceHeight &&
-                (sourceWidth - outputWidth) < 64 && (sourceHeight - outputHeight) < 64
-            if ((outputWidth != sourceWidth || outputHeight != sourceHeight) && !codedPaddingMatch) {
+            val alignmentMatch = outputWidth > 0 && outputHeight > 0 &&
+                abs(outputWidth - sourceWidth) < 64 && abs(outputHeight - sourceHeight) < 64
+            val codedPaddingMatch = rawOutputWidth != null && rawOutputHeight != null &&
+                rawOutputWidth == sourceWidth && rawOutputHeight == sourceHeight &&
+                outputWidth in (sourceWidth - 64)..sourceWidth &&
+                outputHeight in (sourceHeight - 64)..sourceHeight
+            if ((outputWidth != sourceWidth || outputHeight != sourceHeight) && !alignmentMatch && !codedPaddingMatch) {
                 return RuntimeEligibility.SourceSizeChanged
             }
             return RuntimeEligibility.Eligible
         }
 
         private fun ownersReady(): Boolean {
-            val owners = synchronized(unresolvedOwners) {
+            val mainLooper = runCatching { Looper.getMainLooper() }.getOrNull()
+            val isMainThread = mainLooper != null && runCatching { Looper.myLooper() === mainLooper }.getOrDefault(false)
+            val waitDeadlineNs = System.nanoTime() + ACTIVE_RETIREMENT_WAIT_NS
+            synchronized(ownersLock) {
+                while (activeRetirements.isNotEmpty()) {
+                    if (isMainThread) return false
+                    val remainingMs = (waitDeadlineNs - System.nanoTime()) / 1_000_000L
+                    if (remainingMs <= 0L) return false
+                    try {
+                        ownersLock.wait(remainingMs)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        return false
+                    }
+                }
+            }
+            val owners = synchronized(ownersLock) {
                 if (unresolvedOwners.isEmpty()) return true
                 val now = System.nanoTime()
                 if (now < nextRetirementWakeNs) return false
@@ -1126,10 +1348,12 @@ internal class FrameQcomBridge private constructor(
                     try { if (owner.parked) owner.resumeRetirement() } finally { checked.countDown() }
                 }) checked.countDown()
             }
-            try { checked.await(120, TimeUnit.MILLISECONDS) } catch (_: InterruptedException) {
-                Thread.currentThread().interrupt()
+            if (!isMainThread) {
+                try { checked.await(120, TimeUnit.MILLISECONDS) } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                }
             }
-            return synchronized(unresolvedOwners) { unresolvedOwners.isEmpty() }
+            return synchronized(ownersLock) { unresolvedOwners.isEmpty() && activeRetirements.isEmpty() }
         }
 
         internal fun canChainSrForExtent(
@@ -1194,6 +1418,10 @@ internal class FrameQcomBridge private constructor(
                    hdrConfig: VisualHdrConfig = VisualHdrConfig.DISABLED,
                    targetSurfaceView: SurfaceView? = null,
                    activeDisplayIdProvider: () -> Int = { Display.DEFAULT_DISPLAY },
+                   fpsHintExplicit: Boolean = true,
+                   configuredRotation: Int? = null,
+                   outputFormatReadyAtAttach: Boolean = true,
+                   requestedTargetFps: Int? = null,
                    onBackendFailed: (String, Boolean) -> Unit): FrameQcomBridge? {
             val isProtected = protectedContent || FrameHostMediaSignals.hasProtectedSignal(source)
             val isSecure = secureDecoder || runCatching { codec.name.endsWith(".secure") }.getOrDefault(false) ||
@@ -1206,7 +1434,8 @@ internal class FrameQcomBridge private constructor(
             val bridge = FrameQcomBridge(codec, width, height, sourceFps, targetFps, source, FrameStatus.Backend.QCOM,
                 bypassFrameBudget, initialColorStandard, isProtected, isSecure, isTunneled, null,
                 Playback(display, host, isCurrent, attach, onBackendFailed), srConfig, backingSurfaceTexture, displayBounds,
-                hdrConfig, targetSurfaceView?.let(::WeakReference), activeDisplayIdProvider)
+                hdrConfig, targetSurfaceView?.let(::WeakReference), activeDisplayIdProvider,
+                fpsHintExplicit, configuredRotation, outputFormatReadyAtAttach, requestedTargetFps)
             return if (bridge.start()) bridge else null
         }
 
@@ -1225,6 +1454,10 @@ internal class FrameQcomBridge private constructor(
                        hdrConfig: VisualHdrConfig = VisualHdrConfig.DISABLED,
                        targetSurfaceView: SurfaceView? = null,
                        activeDisplayIdProvider: () -> Int = { Display.DEFAULT_DISPLAY },
+                       fpsHintExplicit: Boolean = true,
+                       configuredRotation: Int? = null,
+                       outputFormatReadyAtAttach: Boolean = true,
+                       requestedTargetFps: Int? = null,
                        onBackendFailed: (String, Boolean) -> Unit): FrameQcomBridge? {
             val isProtected = protectedContent || FrameHostMediaSignals.hasProtectedSignal(source)
             val isSecure = secureDecoder || runCatching { codec.name.endsWith(".secure") }.getOrDefault(false) ||
@@ -1236,7 +1469,8 @@ internal class FrameQcomBridge private constructor(
             val bridge = FrameQcomBridge(codec, width, height, sourceFps, targetFps, source, FrameStatus.Backend.RIFE,
                 bypassFrameBudget, initialColorStandard, isProtected, isSecure, isTunneled, openBackend,
                 Playback(display, host, isCurrent, attach, onBackendFailed), srConfig, backingSurfaceTexture, displayBounds,
-                hdrConfig, targetSurfaceView?.let(::WeakReference), activeDisplayIdProvider)
+                hdrConfig, targetSurfaceView?.let(::WeakReference), activeDisplayIdProvider,
+                fpsHintExplicit, configuredRotation, outputFormatReadyAtAttach, requestedTargetFps)
             return if (bridge.start()) bridge else null
         }
     }
@@ -1247,7 +1481,10 @@ internal class FrameQcomCadence(private val periodNs: Long) {
     private var offRate = 0
     val unsuitable: Boolean get() = offRate >= 8
 
-    fun matches(gapNs: Long) = gapNs in (periodNs - periodNs / 5)..(periodNs + periodNs / 5)
+    fun matches(gapNs: Long): Boolean {
+        val tolerance = (periodNs + 4L) / 5L
+        return gapNs in (periodNs - tolerance)..(periodNs + tolerance)
+    }
 
     fun observe(gapNs: Long): Boolean {
         val matches = matches(gapNs)

@@ -51,6 +51,9 @@ internal data class FrameGpuCapabilities(
     val qcomMotionSupported: Boolean
         get() = qcomBlockMatch && qcomLibraryReady && supportedRuntimeAbi
 
+    val transientQcomLibraryMiss: Boolean
+        get() = qcomBlockMatch && !qcomLibraryReady && supportedRuntimeAbi
+
     val rifeVulkanSupported: Boolean
         get() = vulkanCompute && supportedRuntimeAbi
 }
@@ -200,7 +203,7 @@ internal object FrameGpuCapabilityProbe {
                             qcomLibraryReady = qcomLibraryReady,
                             supportedRuntimeAbi = runtimeAbiSupported
                         )
-                        val transientQcomLibraryMiss = unpacked.qcomBlockMatch && !unpacked.qcomLibraryReady
+                        val transientQcomLibraryMiss = unpacked.transientQcomLibraryMiss
                         val result = if (FrameInterpolationMode.supportedCandidates(unpacked).isEmpty()) {
                             FrameGpuProbeResult.HardwareUnsupported(unpacked)
                         } else {

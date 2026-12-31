@@ -95,6 +95,9 @@ internal class CommentVisibilitySendFeatureInstaller(
             transformWithRequest = { req, resp ->
                 observeMossReceipt(environment, members, req, resp, "kmp_wire")
                 resp
+            },
+            onErrorWithRequest = { req, err ->
+                observeMossError(environment, members, req, err, "kmp_wire")
             }
         ) { resp ->
             observeMossReceipt(environment, members, null, resp, "kmp_wire")
@@ -142,6 +145,9 @@ internal class CommentVisibilitySendFeatureInstaller(
                 transformWithRequest = { req, resp ->
                     observeMossReceipt(environment, mossMembers, req, resp, "moss_kmp")
                     resp
+                },
+                onErrorWithRequest = { req, err ->
+                    observeMossError(environment, mossMembers, req, err, "moss_error")
                 }
             ) { req, resp ->
                 observeMossReceipt(environment, mossMembers, req, resp, "moss_java")
@@ -203,7 +209,10 @@ internal class CommentVisibilitySendFeatureInstaller(
                     val chain = requireNotNull(args?.getOrNull(0))
                     val original = requireNotNull(chainRequest.invoke(chain))
                     val provider = CommentVisibilityProviderBridge.activeProvider()
-                    if (provider == null || !provider.isAutoCheckOnSendEnabled()) {
+                    val deferBootstrap = provider == null && CommentVisibilityProviderBridge.isBootstrapUnavailable()
+                    if ((provider == null && !deferBootstrap) ||
+                        (provider != null && !provider.isAutoCheckOnSendEnabled())
+                    ) {
                         return@newProxyInstance proceedSafely(chainProceed, chain, original)
                     }
                     val isReplyAddPost = try {
@@ -220,6 +229,9 @@ internal class CommentVisibilitySendFeatureInstaller(
                     }
                     if (!isReplyAddPost) {
                         return@newProxyInstance proceedSafely(chainProceed, chain, original)
+                    }
+                    if (deferBootstrap) {
+                        CommentVisibilityProviderBridge.requestDeferredReprobe()
                     }
 
                     val reqMeta = try {
@@ -269,8 +281,6 @@ internal class CommentVisibilitySendFeatureInstaller(
             environment.registrar.exact("comment.visibility.http.interceptors", client, interceptorsGetter.name) {
                 after {
                     if (!hasThrowable) {
-                        val provider = CommentVisibilityProviderBridge.activeProvider() ?: return@after
-                        if (!provider.isAutoCheckOnSendEnabled()) return@after
                         val existing = result as? List<*> ?: return@after
                         if (existing.any { it === proxy }) return@after
                         result = existing + proxy
@@ -329,7 +339,7 @@ internal class CommentVisibilitySendFeatureInstaller(
         }
         val url = reqUrl.invoke(request)
         if (url != null && urlQueryParam != null) {
-            if (type < 0L) (urlQueryParam.invoke(url, "type") as? String)?.toLongOrNull()?.let { type = it }
+            if (type <= 0L) (urlQueryParam.invoke(url, "type") as? String)?.toLongOrNull()?.let { type = it }
             if (oid <= 0L) (urlQueryParam.invoke(url, "oid") as? String)?.toLongOrNull()?.let { oid = it }
             if (root <= 0L) (urlQueryParam.invoke(url, "root") as? String)?.toLongOrNull()?.let { root = it }
             if (parent <= 0L) (urlQueryParam.invoke(url, "parent") as? String)?.toLongOrNull()?.let { parent = it }
@@ -391,8 +401,13 @@ internal class CommentVisibilitySendFeatureInstaller(
         response: Any,
         channel: String
     ) {
-        val provider = CommentVisibilityProviderBridge.activeProvider() ?: return
-        if (!provider.isAutoCheckOnSendEnabled()) return
+        val provider = CommentVisibilityProviderBridge.activeProvider()
+        if (provider == null) {
+            if (!CommentVisibilityProviderBridge.isBootstrapUnavailable()) return
+            CommentVisibilityProviderBridge.requestDeferredReprobe()
+        } else if (!provider.isAutoCheckOnSendEnabled()) {
+            return
+        }
         try {
             val reply = members.respReply.invoke(response) ?: return
             val targetRpid = (members.replyId.invoke(reply) as? Number)?.toLong() ?: return
@@ -404,7 +419,7 @@ internal class CommentVisibilitySendFeatureInstaller(
             val reqParent = request?.let { (members.reqParent?.invoke(it) as? Number)?.toLong() } ?: 0L
 
             val oid = ((members.replyOid?.invoke(reply) as? Number)?.toLong() ?: 0L).takeIf { it > 0L } ?: reqOid
-            val type = ((members.replyType?.invoke(reply) as? Number)?.toLong() ?: -1L).takeIf { it >= 0L } ?: reqType
+            val type = ((members.replyType?.invoke(reply) as? Number)?.toLong() ?: 0L).takeIf { it > 0L } ?: reqType
             val rawRoot = ((members.replyRoot?.invoke(reply) as? Number)?.toLong() ?: 0L).takeIf { it > 0L } ?: reqRoot
             val rootRpid = if (rawRoot > 0L) rawRoot else targetRpid
             val parentRpid = ((members.replyParent?.invoke(reply) as? Number)?.toLong() ?: 0L).takeIf { it > 0L } ?: reqParent
@@ -414,7 +429,7 @@ internal class CommentVisibilitySendFeatureInstaller(
             val invisible = control?.let { (members.controlInvisible?.invoke(it) as? Boolean) == true } == true ||
                 control?.let { (members.controlBlocked?.invoke(it) as? Boolean) == true } == true
 
-            if (oid <= 0L || type < 0L) return
+            if (oid <= 0L || type <= 0L) return
             environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.OBSERVED)
             onReceipt(
                 CommentSendReceiptEvent(
@@ -432,6 +447,48 @@ internal class CommentVisibilitySendFeatureInstaller(
             )
         } catch (_: Throwable) {
             // 只读观察器绝不抛出到宿主 Moss 响应链。
+        }
+    }
+
+    private fun observeMossError(
+        environment: HookEnvironment,
+        members: MossAddReplyMembers,
+        request: Any?,
+        throwable: Throwable,
+        channel: String
+    ) {
+        val provider = CommentVisibilityProviderBridge.activeProvider()
+        if (provider == null) {
+            if (!CommentVisibilityProviderBridge.isBootstrapUnavailable()) return
+            CommentVisibilityProviderBridge.requestDeferredReprobe()
+        } else if (!provider.isAutoCheckOnSendEnabled()) {
+            return
+        }
+        if (request == null) return
+        try {
+            val code = extractBusinessErrorCode(throwable) ?: return
+            val oid = (members.reqOid?.invoke(request) as? Number)?.toLong() ?: 0L
+            val type = (members.reqType?.invoke(request) as? Number)?.toLong() ?: 0L
+            if (oid <= 0L || type <= 0L) return
+            val root = (members.reqRoot?.invoke(request) as? Number)?.toLong() ?: 0L
+            val parent = (members.reqParent?.invoke(request) as? Number)?.toLong() ?: 0L
+            environment.reportRuntimeEvidence(ID, FeatureRuntimeStage.OBSERVED)
+            onReceipt(
+                CommentSendReceiptEvent(
+                    replyType = type,
+                    oid = oid,
+                    rootRpid = root,
+                    targetRpid = 0L,
+                    parentRpid = parent,
+                    dialogId = 0L,
+                    platformCode = code,
+                    accepted = false,
+                    platformMarkedInvisible = null,
+                    channel = channel
+                )
+            )
+        } catch (_: Throwable) {
+            // 只读观察器绝不抛出到宿主 Moss 异常链。
         }
     }
 
@@ -487,9 +544,9 @@ internal class CommentVisibilitySendFeatureInstaller(
                 data?.optLong("oid", 0L),
                 fallbackOid
             )
-            val type = firstNonNegativeLong(
-                reply?.takeIf { it.has("type") }?.optLong("type", -1L),
-                data?.takeIf { it.has("type") }?.optLong("type", -1L),
+            val type = firstPositiveLong(
+                reply?.takeIf { it.has("type") }?.optLong("type", 0L),
+                data?.takeIf { it.has("type") }?.optLong("type", 0L),
                 fallbackType
             )
             val rawRoot = firstPositiveLong(
@@ -510,7 +567,7 @@ internal class CommentVisibilitySendFeatureInstaller(
                 (replyControl?.optBoolean("invisible", false) == true) ||
                 (replyControl?.optBoolean("blocked", false) == true)
 
-            if (oid <= 0L || type < 0L) return null
+            if (oid <= 0L || type <= 0L) return null
             val accepted = code == 0
             if (accepted && targetRpid <= 0L) return null
             val rootRpid = if (rawRoot > 0L) rawRoot else targetRpid
@@ -536,11 +593,50 @@ internal class CommentVisibilitySendFeatureInstaller(
             return 0L
         }
 
-        private fun firstNonNegativeLong(vararg candidates: Long?): Long {
-            for (c in candidates) {
-                if (c != null && c >= 0L) return c
+        private fun findBusinessCodeGetter(type: Class<*>): Method? {
+            var current: Class<*>? = type
+            var matchedFamily = false
+            var getter: Method? = null
+            var depth = 0
+            while (current != null && current != Any::class.java && depth < 8) {
+                val simple = current.simpleName
+                if (simple == "BusinessException" ||
+                    simple == "KBusinessException" ||
+                    simple == "BiliApiException" ||
+                    simple == "MossException" ||
+                    simple == "KMossException" ||
+                    simple.endsWith("BusinessException") ||
+                    simple.endsWith("MossException")
+                ) {
+                    matchedFamily = true
+                }
+                if (getter == null) {
+                    getter = Lookup.methodOrNull(current, "getCode")
+                        ?.takeIf { it.parameterCount == 0 }
+                }
+                if (matchedFamily && getter != null) return getter
+                current = current.superclass
+                depth++
             }
-            return -1L
+            return if (matchedFamily) getter else null
+        }
+
+        internal fun extractBusinessErrorCode(throwable: Throwable): Int? {
+            var current: Throwable? = throwable
+            var depth = 0
+            while (current != null && depth < 5) {
+                val getter = findBusinessCodeGetter(current.javaClass)
+                if (getter != null) {
+                    val raw = runCatching { getter.invoke(current) }.getOrNull()
+                    val code = (raw as? Number)?.toInt()
+                    if (code != null && code != 0) return code
+                }
+                val next = current.cause
+                if (next === current) break
+                current = next
+                depth++
+            }
+            return null
         }
     }
 }

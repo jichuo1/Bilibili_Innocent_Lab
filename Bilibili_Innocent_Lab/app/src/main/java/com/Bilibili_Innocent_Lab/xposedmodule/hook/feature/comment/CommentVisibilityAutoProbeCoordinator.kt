@@ -5,12 +5,14 @@ package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.comment
 
 import android.app.Activity
 import android.app.Application
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ReflectAccess
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
 import com.Bilibili_Innocent_Lab.xposedmodule.ui.overlay.ReplyTopologyPanelStrings
 import com.bilab.plugin.api.spi.PluginCommentProbeCancellation
@@ -69,6 +71,7 @@ internal object CommentVisibilityAutoProbeCoordinator {
     }
     private val lifecycleInstalled = AtomicBoolean(false)
     private val resumedActivityRef = AtomicReference<WeakReference<Activity>?>(null)
+    private val applicationRef = AtomicReference<WeakReference<Application>?>(null)
 
     private val lock = Any()
     private var scheduler: ScheduledExecutorService? = null
@@ -88,6 +91,7 @@ internal object CommentVisibilityAutoProbeCoordinator {
 
     fun attachApplication(application: Application?) {
         val app = application ?: return
+        applicationRef.set(WeakReference(app))
         if (!lifecycleInstalled.compareAndSet(false, true)) return
         val callbacks = object : Application.ActivityLifecycleCallbacks {
             override fun onActivityResumed(activity: Activity) {
@@ -136,10 +140,15 @@ internal object CommentVisibilityAutoProbeCoordinator {
         if (event.accepted && event.targetRpid > 0L) {
             CommentVisibilitySelfAuthorResolver.recordSelfSentRpid(event.targetRpid)
         }
-        val provider = CommentVisibilityProviderBridge.activeProvider() ?: return
-        if (event.replyType < 0L || event.oid <= 0L) return
+        val provider = CommentVisibilityProviderBridge.activeProvider()
+        val deferredBootstrap = provider == null && CommentVisibilityProviderBridge.isBootstrapUnavailable()
+        if (provider == null && !deferredBootstrap) return
+        if (event.replyType <= 0L || event.oid <= 0L) return
         if (event.accepted && event.targetRpid <= 0L) return
-        if (!provider.isAutoCheckOnSendEnabled()) return
+        if (provider != null && !provider.isAutoCheckOnSendEnabled()) return
+        if (deferredBootstrap) {
+            CommentVisibilityProviderBridge.requestDeferredReprobe()
+        }
 
         val nowMs = SystemClock.elapsedRealtime()
         val dedupKey = if (event.accepted) {
@@ -176,13 +185,19 @@ internal object CommentVisibilityAutoProbeCoordinator {
                 probeMode = PluginCommentProbeMode.POST_SEND_INITIAL
             )
             val cancellation = SimpleCancellation()
+            val runRejected = Runnable {
+                HostThreadGuard.run("comment_visibility.auto_rejected") {
+                    val active = CommentVisibilityProviderBridge.activeProvider() ?: return@run
+                    if (!active.isAutoCheckOnSendEnabled()) return@run
+                    val result = active.probe(target, cancellation)
+                    notifyUser(result, isRecheck = false)
+                }
+            }
             try {
-                worker.execute {
-                    HostThreadGuard.run("comment_visibility.auto_rejected") {
-                        val active = CommentVisibilityProviderBridge.activeProvider() ?: return@run
-                        val result = active.probe(target, cancellation)
-                        notifyUser(result, isRecheck = false)
-                    }
+                if (deferredBootstrap) {
+                    worker.schedule(runRejected, 400L, TimeUnit.MILLISECONDS)
+                } else {
+                    worker.execute(runRejected)
                 }
             } catch (_: Throwable) {
             }
@@ -218,6 +233,7 @@ internal object CommentVisibilityAutoProbeCoordinator {
                         try {
                             if (tracked.cancellation.isCancelled) return@run
                             val active = CommentVisibilityProviderBridge.activeProvider() ?: return@run
+                            if (!active.isAutoCheckOnSendEnabled()) return@run
                             val initialResult = active.probe(initialTarget, tracked.cancellation)
                             if (tracked.cancellation.isCancelled ||
                                 initialResult.failure == PluginCommentProbeFailure.CANCELLED
@@ -242,6 +258,7 @@ internal object CommentVisibilityAutoProbeCoordinator {
                                                 if (tracked.cancellation.isCancelled) return@run
                                                 val currentProvider =
                                                     CommentVisibilityProviderBridge.activeProvider() ?: return@run
+                                                if (!currentProvider.isAutoCheckOnSendEnabled()) return@run
                                                 val recheckResult =
                                                     currentProvider.probe(recheckTarget, tracked.cancellation)
                                                 if (tracked.cancellation.isCancelled ||
@@ -341,15 +358,19 @@ internal object CommentVisibilityAutoProbeCoordinator {
         else -> ""
     }
 
+    internal fun resolveToastContext(): Context? =
+        resumedActivityRef.get()?.get()
+            ?.takeIf { !it.isFinishing && !it.isDestroyed }
+            ?: applicationRef.get()?.get()
+            ?: runCatching { ReflectAccess.currentApplication() }.getOrNull()
+
     private fun notifyUser(result: PluginCommentProbeResult, isRecheck: Boolean) {
         mainHandler.post {
             HostThreadGuard.run("comment_visibility.auto_toast") {
-                val activity = resumedActivityRef.get()?.get()
-                    ?.takeIf { !it.isFinishing && !it.isDestroyed }
-                    ?: return@run
-                val strings = ReplyTopologyPanelStrings.resolve(activity)
+                val context = resolveToastContext() ?: return@run
+                val strings = ReplyTopologyPanelStrings.resolve(context)
                 val notice = formatAutoProbeNotice(strings, result, isRecheck) ?: return@run
-                activity.toast(notice)
+                context.toast(notice)
             }
         }
     }

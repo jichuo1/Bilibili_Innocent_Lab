@@ -99,9 +99,28 @@ class CommentVisibilityWiringContractTest {
 
         val autoCoordinator = SourceContract.read("hook/feature/comment/CommentVisibilityAutoProbeCoordinator.kt")
         assertTrue(autoCoordinator.contains("WeakReference<Activity>"))
+        assertTrue(autoCoordinator.contains("WeakReference<Application>"))
         assertTrue(autoCoordinator.contains("fun cancelAllPending()"))
         assertTrue(autoCoordinator.contains("https://www.bilibili.com/h5/comment/appeal"))
         assertTrue(autoCoordinator.contains("PluginCommentProbeMode.POST_SEND_INITIAL"))
         assertTrue(autoCoordinator.contains("PluginCommentProbeMode.POST_SEND_RECHECK"))
+
+        assertTrue(sendInstaller.contains("onErrorWithRequest ="))
+        assertTrue(sendInstaller.contains("extractBusinessErrorCode("))
+        val interceptorsAfter = sendInstaller
+            .after("comment.visibility.http.interceptors")
+            .before("private fun proceedSafely(")
+        assertFalse(
+            "OkHttpClient.interceptors() hook must not early-return on activeProvider() before proxy.intercept()",
+            interceptorsAfter.contains("CommentVisibilityProviderBridge.activeProvider()")
+        )
+        assertTrue(sendInstaller.contains("simple == \"KMossException\""))
+        assertTrue(sendInstaller.contains("CommentVisibilityProviderBridge.requestDeferredReprobe()"))
+        assertTrue(autoCoordinator.contains("CommentVisibilityProviderBridge.requestDeferredReprobe()"))
+        val providerFile = SourceContract.read("hook/feature/comment/CommentVisibilityPluginProvider.kt")
+        assertTrue(providerFile.contains("fun requestDeferredReprobe(): Boolean"))
+        assertTrue(providerFile.contains("prev != null && prev !== next"))
+        val coordinator = SourceContract.read("plugin/runtime/HostPluginCoordinator.kt")
+        assertTrue(coordinator.contains("CommentVisibilityProviderBridge.registerDeferredReprobe"))
     }
 }

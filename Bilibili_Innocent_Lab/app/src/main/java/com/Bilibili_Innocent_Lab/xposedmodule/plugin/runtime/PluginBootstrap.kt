@@ -27,6 +27,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.BilpVisualSrCl
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.OFFICIAL_VISUAL_SR_CLS_PLUGIN_ID
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.visual.VisualSrClsProviderBridge
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPackageBudgets
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.capability.HostCapabilityCatalog
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPackageReadException
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPackageVerifier
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpVerifyException
@@ -46,6 +47,7 @@ import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.TierCExtensionSink
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.sandbox.TierCPluginRuntime
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.security.PluginSecurityGateway
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.security.RuntimeRevocationCoordinator
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.state.PluginTrustOrigin
 import com.Bilibili_Innocent_Lab.xposedmodule.provider.PluginPayloadProvider
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.HostThreadGuard
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.StartupTrace
@@ -97,6 +99,22 @@ internal object HostPluginPackageFiles {
         val safeId = entry.pluginId.replace(invalidFileNameChars, "_")
         val shaPrefix = entry.packageSha256.lowercase(Locale.ROOT).take(16)
         return File(packagesDir, "$safeId-$shaPrefix.bilp")
+    }
+
+    fun loadCachedOnly(
+        entry: PluginIndexEntry,
+        cacheDir: File,
+        verify: (File) -> VerifiedBilpBundle
+    ): VerifiedPluginPackageFile? {
+        val packagesDir = File(cacheDir, "packages")
+        if (!SecurePayloadStore.isSafeDirectory(packagesDir, cacheDir)) return null
+        val target = targetFile(packagesDir, entry)
+        if (!SecurePayloadStore.isSafeRegularFile(target)) return null
+        return try {
+            VerifiedPluginPackageFile(target, verify(target))
+        } catch (_: BilpPackageReadException) {
+            null
+        }
     }
 
     fun load(
@@ -327,7 +345,9 @@ internal data class PluginBootstrapResult(
     val activeTierBIds: List<String> = emptyList(),
     val activeTierCIds: List<String> = emptyList(),
     val quarantined: Map<String, PluginQuarantineReason> = emptyMap(),
-    val adaptResolution: PluginAdaptResolution = PluginAdaptResolution.EMPTY
+    val adaptResolution: PluginAdaptResolution = PluginAdaptResolution.EMPTY,
+    val offlineCacheUsed: Boolean = false,
+    val offlineMissingPluginIds: List<String> = emptyList()
 ) {
     val activePlugins: List<String> = Collections.unmodifiableList(activeTierBIds + activeTierCIds)
     val isEmpty: Boolean get() = status == PluginBootstrapStatus.SKIPPED_NO_PLUGINS
@@ -342,6 +362,9 @@ internal data class PluginBootstrapResult(
  * [pluginIndexDigest] is blank, fail-closed index/package verification, and per-plugin isolation.
  */
 internal object PluginBootstrap {
+
+    internal const val CACHED_INDEX_FILE = "index.json"
+    internal const val CACHED_SETTINGS_FILE = "settings.json"
 
     private val DEFAULT_DIAGNOSTIC_SINK = PluginDiagnosticSink { id, tier, status, reason, faults, hooks ->
         PluginRuntimeDiagnostics.record(id, tier, status, reason, faults, hooks)
@@ -550,14 +573,26 @@ internal object PluginBootstrap {
         moduleVersionCode: Long?
     ): PluginBootstrapResult {
 
-        val indexJson = StartupTrace.measure("plugin.index.fetch") {
+        val onlineIndexJson = StartupTrace.measure("plugin.index.fetch") {
             HostThreadGuard.call("plugin.bootstrap.fetch_index", null) { source.fetchIndexJson() }
         }
-        if (indexJson.isNullOrBlank()) {
-            return PluginBootstrapResult(
-                status = PluginBootstrapStatus.INDEX_UNAVAILABLE,
-                indexDigest = pluginIndexDigest
-            )
+        var offlineCacheUsed = false
+        val indexJson = if (!onlineIndexJson.isNullOrBlank()) {
+            onlineIndexJson
+        } else {
+            val cached = cacheDir?.let { dir ->
+                HostThreadGuard.call("plugin.bootstrap.read_cached_index", null) {
+                    readCachedJson(dir, CACHED_INDEX_FILE, BilpPackageVerifier.MAX_JSON_ENTRY_BYTES.toLong())
+                }
+            }
+            if (cached.isNullOrBlank()) {
+                return PluginBootstrapResult(
+                    status = PluginBootstrapStatus.INDEX_UNAVAILABLE,
+                    indexDigest = pluginIndexDigest
+                )
+            }
+            offlineCacheUsed = true
+            cached
         }
 
         val (indexDoc, indexVerified) = StartupTrace.measure("plugin.index.verify") {
@@ -565,6 +600,13 @@ internal object PluginBootstrap {
             decoded to (decoded != null && PluginIndexCodec.verifyDigest(decoded, pluginIndexDigest))
         }
         if (indexDoc == null || !indexVerified) {
+            if (offlineCacheUsed) {
+                return PluginBootstrapResult(
+                    status = PluginBootstrapStatus.INDEX_UNAVAILABLE,
+                    indexDigest = pluginIndexDigest,
+                    offlineCacheUsed = true
+                )
+            }
             if (indexDoc != null) {
                 StartupTrace.mark("plugin.risk.payload_integrity")
                 for (entry in indexDoc.entries) {
@@ -585,24 +627,51 @@ internal object PluginBootstrap {
             )
         }
 
+        if (!offlineCacheUsed && cacheDir != null) {
+            HostThreadGuard.run("plugin.bootstrap.persist_cached_index") {
+                persistCachedJsonAtomically(cacheDir, CACHED_INDEX_FILE, indexJson)
+            }
+        }
+
         if (cacheDir != null) {
             HostThreadGuard.run("plugin.bootstrap.prepare_cache") {
                 source.prepareCache(cacheDir, indexDoc.entries)
             }
         }
         val settingsSnapshot = StartupTrace.measure("plugin.settings.fetch") {
-            val settingsJson = HostThreadGuard.call("plugin.bootstrap.fetch_settings", null) {
+            val onlineSettingsJson = HostThreadGuard.call("plugin.bootstrap.fetch_settings", null) {
                 source.fetchSettingsJson()
             }
-            decodePluginSettingsSnapshot(settingsJson)
+            if (!onlineSettingsJson.isNullOrBlank()) {
+                val decoded = decodePluginSettingsSnapshot(onlineSettingsJson)
+                if (cacheDir != null) {
+                    HostThreadGuard.run("plugin.bootstrap.persist_cached_settings") {
+                        persistCachedJsonAtomically(
+                            cacheDir,
+                            CACHED_SETTINGS_FILE,
+                            serializeFilteredSettingsSnapshot(decoded)
+                        )
+                    }
+                }
+                decoded
+            } else {
+                val cachedSettingsJson = cacheDir?.let { dir ->
+                    HostThreadGuard.call("plugin.bootstrap.read_cached_settings", null) {
+                        readCachedJson(dir, CACHED_SETTINGS_FILE, BilpPackageVerifier.MAX_JSON_ENTRY_BYTES.toLong())
+                    }
+                }
+                decodePluginSettingsSnapshot(cachedSettingsJson)
+            }
         }
 
         val activeTierB = ArrayList<String>()
         val activeTierC = ArrayList<String>()
         val quarantined = LinkedHashMap<String, PluginQuarantineReason>()
+        val offlineMissing = ArrayList<String>()
         val activeQueryMap = LinkedHashMap<String, List<DexQuerySpec>>()
         val activePatchesByPlugin = LinkedHashMap<String, List<AdaptPatchEntry>>()
         val pendingTierC = ArrayDeque<PendingTierCPlugin>()
+        val alreadyActiveTierB = tierBRuntime.activePluginIds()
 
         for (entry in indexDoc.entries) {
             if (entry.targetProcesses.isNotEmpty() &&
@@ -635,6 +704,14 @@ internal object PluginBootstrap {
                 )
                 continue
             }
+            if (entry.tier == PluginTier.DECLARATIVE_BUNDLE && entry.pluginId in alreadyActiveTierB) {
+                activeTierB += entry.pluginId
+                continue
+            }
+            if (entry.tier == PluginTier.SIGNED_CODE && tierCRuntime?.isActive(entry.pluginId) == true) {
+                activeTierC += entry.pluginId
+                continue
+            }
             if (revocationCoordinator?.isRevoked(
                     pluginId = entry.pluginId,
                     versionCode = entry.versionCode,
@@ -661,7 +738,8 @@ internal object PluginBootstrap {
                         signerRegistry = signerRegistry,
                         apiLevel = apiLevel,
                         allowExternalSelfSigned = allowExternalSelfSigned,
-                        expectedPackageSha256 = expectedSha
+                        expectedPackageSha256 = expectedSha,
+                        moduleVersionCode = moduleVersionCode
                     ).also { requireMatchingIndexEntry(entry, it) }
                 }
                 val verifiedFile = when {
@@ -670,13 +748,21 @@ internal object PluginBootstrap {
                     else -> StartupTrace.measure("plugin.package.fetch") {
                         source.fetchPackageFile(entry, cacheDir)
                     }?.let { VerifiedPluginPackageFile(it, verifyFile(it)) }
+                        ?: HostPluginPackageFiles.loadCachedOnly(entry, cacheDir, ::verifyFile)
                 }
                 var resolvedFile = verifiedFile?.file
                 var resolvedBytes: ByteArray? = null
                 val bundle = verifiedFile?.bundle ?: run {
                     val packageBytes = StartupTrace.measure("plugin.package.fetch") {
                         source.fetchPackageBytes(entry)
-                    } ?: throw BilpVerifyException(PluginQuarantineReason.INVALID_PACKAGE, "Plugin package unavailable")
+                    }
+                    if (packageBytes == null) {
+                        if (offlineCacheUsed) {
+                            offlineMissing += entry.pluginId
+                            continue
+                        }
+                        throw BilpVerifyException(PluginQuarantineReason.INVALID_PACKAGE, "Plugin package unavailable")
+                    }
                     val verified = StartupTrace.measure("plugin.package.verify") {
                         BilpPackageVerifier.verify(
                             packageBytes = packageBytes,
@@ -684,7 +770,8 @@ internal object PluginBootstrap {
                             signerRegistry = signerRegistry,
                             apiLevel = apiLevel,
                             allowExternalSelfSigned = allowExternalSelfSigned,
-                            expectedPackageSha256 = expectedSha
+                            expectedPackageSha256 = expectedSha,
+                            moduleVersionCode = moduleVersionCode
                         ).also { requireMatchingIndexEntry(entry, it) }
                     }
                     if (cacheDir != null &&
@@ -720,6 +807,15 @@ internal object PluginBootstrap {
                         mainPackage = hostAppInfo.packageName
                     )
                 ) {
+                    continue
+                }
+                if (HostCapabilityCatalog.unsupportedMandatoryRequirements(bundle.manifest.requires).isNotEmpty()) {
+                    quarantineEntry(
+                        entry,
+                        PluginQuarantineReason.API_LEVEL_INCOMPATIBLE,
+                        quarantined,
+                        diagnosticsSink
+                    )
                     continue
                 }
 
@@ -868,9 +964,9 @@ internal object PluginBootstrap {
                         }.getOrNull() ?: PluginQuarantineReason.INVALID_PACKAGE
                         quarantined[pluginId] = ledgerReason
                     } else {
-                        activeTierC += pluginId
+                        val requiresOfficialBinder = isOfficialPayloadPlugin(pending.bundle)
                         if (pending.packageFile != null && cacheDir != null && mediaPluginBinder != null) {
-                            runCatching {
+                            val handle = runCatching {
                                 StartupTrace.measure("plugin.media.bind") {
                                     if (mediaPluginBinder === DEFAULT_MEDIA_PLUGIN_BINDER) {
                                         bindDefaultOfficialPlugin(
@@ -885,9 +981,31 @@ internal object PluginBootstrap {
                                 }
                             }.onFailure { err ->
                                 HostThreadGuard.report("plugin.media_bind.$pluginId", err)
-                            }.getOrNull()?.let { handle ->
+                            }.getOrNull()
+                            if (handle != null) {
                                 loaded.resourceScope.register("media.binder.$pluginId", handle)
+                                activeTierC += pluginId
+                            } else if (requiresOfficialBinder) {
+                                runCatching { tierCRuntime.unload(pluginId) }
+                                quarantineEntry(
+                                    entry,
+                                    PluginQuarantineReason.API_LEVEL_INCOMPATIBLE,
+                                    quarantined,
+                                    diagnosticsSink
+                                )
+                            } else {
+                                activeTierC += pluginId
                             }
+                        } else if (requiresOfficialBinder && mediaPluginBinder != null) {
+                            runCatching { tierCRuntime.unload(pluginId) }
+                            quarantineEntry(
+                                entry,
+                                PluginQuarantineReason.INVALID_PACKAGE,
+                                quarantined,
+                                diagnosticsSink
+                            )
+                        } else {
+                            activeTierC += pluginId
                         }
                     }
                 } catch (throwable: Throwable) {
@@ -897,10 +1015,11 @@ internal object PluginBootstrap {
             }
         }
 
-        val finalStatus = if (quarantined.isEmpty()) {
-            PluginBootstrapStatus.SUCCEEDED
-        } else {
-            PluginBootstrapStatus.PARTIAL_QUARANTINED
+        val finalStatus = when {
+            quarantined.isNotEmpty() -> PluginBootstrapStatus.PARTIAL_QUARANTINED
+            offlineMissing.isNotEmpty() && activeTierB.isEmpty() && activeTierC.isEmpty() ->
+                PluginBootstrapStatus.INDEX_UNAVAILABLE
+            else -> PluginBootstrapStatus.SUCCEEDED
         }
         return PluginBootstrapResult(
             status = finalStatus,
@@ -908,8 +1027,54 @@ internal object PluginBootstrap {
             activeTierBIds = Collections.unmodifiableList(activeTierB),
             activeTierCIds = Collections.unmodifiableList(activeTierC),
             quarantined = Collections.unmodifiableMap(quarantined),
-            adaptResolution = adaptResolution
+            adaptResolution = adaptResolution,
+            offlineCacheUsed = offlineCacheUsed,
+            offlineMissingPluginIds = Collections.unmodifiableList(offlineMissing)
         )
+    }
+
+    private fun isOfficialPayloadPlugin(bundle: VerifiedBilpBundle): Boolean =
+        bundle.trustOrigin == PluginTrustOrigin.OFFICIAL_SIGNED &&
+            bundle.formatVersion == 2 &&
+            bundle.payloadIndex != null
+
+    internal fun persistCachedJsonAtomically(cacheDir: File, fileName: String, content: String): Boolean =
+        runCatching {
+            if (!cacheDir.exists()) {
+                cacheDir.mkdirs()
+                SecurePayloadStore.enforcePosixMode(cacheDir.toPath(), SecurePayloadStore.MODE_DIR_PRIVATE)
+            }
+            if (!SecurePayloadStore.isSafeDirectory(cacheDir)) return@runCatching false
+            val target = File(cacheDir, fileName)
+            val tempFile = File.createTempFile("bil-meta-", ".tmp", cacheDir)
+            try {
+                tempFile.writeText(content, Charsets.UTF_8)
+                SecurePayloadStore.enforcePosixMode(tempFile.toPath(), SecurePayloadStore.MODE_FILE_READONLY)
+                HostPluginPackageFiles.moveStagedPackage(tempFile, target)
+            } finally {
+                runCatching { Files.deleteIfExists(tempFile.toPath()) }
+            }
+        }.getOrDefault(false)
+
+    internal fun readCachedJson(cacheDir: File, fileName: String, maxBytes: Long): String? =
+        runCatching {
+            if (!SecurePayloadStore.isSafeDirectory(cacheDir)) return@runCatching null
+            val target = File(cacheDir, fileName)
+            if (!SecurePayloadStore.isSafeRegularFile(target)) return@runCatching null
+            val length = target.length()
+            if (length <= 0L || length > maxBytes) return@runCatching null
+            target.readText(Charsets.UTF_8)
+        }.getOrNull()
+
+    internal fun serializeFilteredSettingsSnapshot(snapshot: Map<String, Any>): String {
+        val obj = JSONObject()
+        for ((key, value) in snapshot) {
+            if (!PluginSettingKeySpace.isPluginKey(key)) continue
+            when (value) {
+                is Boolean, is Int, is Long, is String -> obj.put(key, value)
+            }
+        }
+        return obj.toString()
     }
 
     internal fun extractPluginStringSettings(
@@ -919,8 +1084,11 @@ internal object PluginBootstrap {
         if (snapshot.isEmpty()) return emptyMap()
         val scoped = LinkedHashMap<String, String>()
         for ((key, value) in snapshot) {
-            if (value is String && PluginSettingKeySpace.belongsToPlugin(key, pluginId)) {
-                scoped[key] = value
+            if (PluginSettingKeySpace.belongsToPlugin(key, pluginId)) {
+                when (value) {
+                    is String -> scoped[key] = value
+                    is Boolean, is Int, is Long -> scoped[key] = value.toString()
+                }
             }
         }
         return if (scoped.isEmpty()) emptyMap() else Collections.unmodifiableMap(scoped)

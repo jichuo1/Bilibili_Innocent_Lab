@@ -4,6 +4,7 @@
 package com.Bilibili_Innocent_Lab.xposedmodule.plugin.runtime
 
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.common.HostResourceRegistry
+import com.Bilibili_Innocent_Lab.xposedmodule.plugin.capability.HostCapabilityCatalog
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.BilpPackageVerifier
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.container.VerifiedBilpBundle
 import com.bilab.plugin.api.model.AdaptPatchEntry
@@ -201,6 +202,7 @@ internal class TierBPluginRuntime(
             return null
         }
         if (manifest.validate().isNotEmpty()) return null
+        if (HostCapabilityCatalog.unsupportedMandatoryRequirements(manifest.requires).isNotEmpty()) return null
         if (hostVersionCode >= 0L) {
             if (!manifest.isCompatibleWith(hostVersionCode, PluginApiVersion.CURRENT_API_LEVEL)) {
                 return null

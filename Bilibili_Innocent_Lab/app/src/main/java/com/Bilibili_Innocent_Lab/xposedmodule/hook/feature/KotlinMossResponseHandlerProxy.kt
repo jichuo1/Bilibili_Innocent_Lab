@@ -18,17 +18,19 @@ internal object KotlinMossResponseHandlerProxy {
             protoBuf === other.protoBuf && serializer === other.serializer
     }
     private class Step(val bridge: KotlinMossReplyBridge, val transform: (Any) -> Any,
-        val failed: (Throwable) -> Unit, val confirmedTransform: ((Any) -> ConfirmedReply)?)
+        val failed: (Throwable) -> Unit, val confirmedTransform: ((Any) -> ConfirmedReply)?,
+        val onError: ((Throwable) -> Unit)?)
 
     fun wrap(handlerClass: Class<*>, delegate: Any, key: Key, bridge: KotlinMossReplyBridge,
         failed: (Throwable) -> Unit, transform: (Any) -> Any,
-        confirmedTransform: ((Any) -> ConfirmedReply)? = null): Any? {
+        confirmedTransform: ((Any) -> ConfirmedReply)? = null,
+        onError: ((Throwable) -> Unit)? = null): Any? {
         if (!handlerClass.isInterface || !handlerClass.isInstance(delegate)) return null
         val loader = handlerClass.classLoader ?: return null
         val previous = if (Proxy.isProxyClass(delegate.javaClass))
             runCatching { Proxy.getInvocationHandler(delegate) as? Handler }.getOrNull() else null
         val same = previous?.takeIf { it.key.matches(key) }
-        val step = Step(bridge, transform, failed, confirmedTransform)
+        val step = Step(bridge, transform, failed, confirmedTransform, onError)
         val steps = if (same == null) listOf(step) else listOf(step) + same.steps
         return runCatching {
             Proxy.newProxyInstance(loader, arrayOf(handlerClass), Handler(same?.delegate ?: delegate, key, steps))
@@ -67,6 +69,13 @@ internal object KotlinMossResponseHandlerProxy {
                         }
                     }
                     if (current !== original) arguments = arrayOf(current) else receipts = null
+                }
+            } else if (method.name == "onError" && arguments.size == 1) {
+                (arguments[0] as? Throwable)?.let { error ->
+                    for (step in steps) {
+                        val callback = step.onError ?: continue
+                        HostThreadGuard.run("kotlin_moss.handler.error") { callback(error) }
+                    }
                 }
             }
             val returned = try {

@@ -357,13 +357,17 @@ class SponsorBlockClientTest {
         val raw = mapOf<String, Any>(
             "plg.$OFFICIAL_SPONSORBLOCK_PLUGIN_ID.server_preset" to "镜像 2 (bsb.mugendaimewtype.com)",
             "plg.$OFFICIAL_SPONSORBLOCK_PLUGIN_ID.custom_server_url" to "https://sb.example.org",
-            "plg.$OFFICIAL_SPONSORBLOCK_PLUGIN_ID.ignored_int" to 42,
+            "plg.$OFFICIAL_SPONSORBLOCK_PLUGIN_ID.auto_enabled" to true,
+            "plg.$OFFICIAL_SPONSORBLOCK_PLUGIN_ID.retry_count" to 42,
+            "plg.$OFFICIAL_SPONSORBLOCK_PLUGIN_ID.ignored_object" to Any(),
             "plg.com.bilab.plugin.other.server_preset" to "foreign"
         )
         assertEquals(
             mapOf(
                 "plg.$OFFICIAL_SPONSORBLOCK_PLUGIN_ID.server_preset" to "镜像 2 (bsb.mugendaimewtype.com)",
-                "plg.$OFFICIAL_SPONSORBLOCK_PLUGIN_ID.custom_server_url" to "https://sb.example.org"
+                "plg.$OFFICIAL_SPONSORBLOCK_PLUGIN_ID.custom_server_url" to "https://sb.example.org",
+                "plg.$OFFICIAL_SPONSORBLOCK_PLUGIN_ID.auto_enabled" to "true",
+                "plg.$OFFICIAL_SPONSORBLOCK_PLUGIN_ID.retry_count" to "42"
             ),
             PluginBootstrap.extractPluginStringSettings(OFFICIAL_SPONSORBLOCK_PLUGIN_ID, raw)
         )

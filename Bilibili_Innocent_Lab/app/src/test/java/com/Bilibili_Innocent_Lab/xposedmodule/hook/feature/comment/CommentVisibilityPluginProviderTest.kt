@@ -144,6 +144,67 @@ class CommentVisibilityPluginProviderTest {
                 fallbackOid = 170001L
             )
         )
+
+        // When reply JSON has default/zero type=0, fall back to positive request fallbackType instead of keeping 0.
+        val zeroTypeFallback = CommentVisibilitySendFeatureInstaller.parseHttpReplyAddReceipt(
+            rawJson = """{"code":0,"data":{"rpid":555010,"reply":{"rpid":555010,"oid":170001,"type":0}}}""",
+            fallbackType = 11L,
+            fallbackOid = 170001L
+        )
+        assertNotNull(zeroTypeFallback)
+        assertEquals(11L, zeroTypeFallback!!.replyType)
+
+        // Reject when both response and fallback type are <= 0.
+        assertNull(
+            CommentVisibilitySendFeatureInstaller.parseHttpReplyAddReceipt(
+                rawJson = """{"code":0,"data":{"rpid":555010,"reply":{"rpid":555010,"oid":170001,"type":0}}}""",
+                fallbackType = 0L,
+                fallbackOid = 170001L
+            )
+        )
+    }
+
+    private open class FakeKBusinessException(private val errCode: Int) : RuntimeException("biz $errCode") {
+        fun getCode(): Int = errCode
+    }
+
+    private class FakeNestedBusinessSubException(errCode: Int) : FakeKBusinessException(errCode)
+
+    private open class FakeKMossException(message: String) : RuntimeException(message)
+
+    private class FakeObfuscatedKMossSub(private val errCode: Int) : FakeKMossException("kmoss $errCode") {
+        fun getCode(): Int = errCode
+    }
+
+    @Test
+    fun extractBusinessErrorCodeAndToastContextFallbackWorkSafely() {
+        assertEquals(12016, CommentVisibilitySendFeatureInstaller.extractBusinessErrorCode(FakeKBusinessException(12016)))
+        assertEquals(12051, CommentVisibilitySendFeatureInstaller.extractBusinessErrorCode(RuntimeException("wrap", FakeNestedBusinessSubException(12051))))
+        assertEquals(12025, CommentVisibilitySendFeatureInstaller.extractBusinessErrorCode(FakeObfuscatedKMossSub(12025)))
+        assertNull(CommentVisibilitySendFeatureInstaller.extractBusinessErrorCode(FakeKMossException("transport only")))
+        assertNull(CommentVisibilitySendFeatureInstaller.extractBusinessErrorCode(FakeKBusinessException(0)))
+        assertNull(CommentVisibilitySendFeatureInstaller.extractBusinessErrorCode(java.io.IOException("network timeout")))
+
+        val fakeApp = android.app.Application()
+        CommentVisibilityAutoProbeCoordinator.attachApplication(fakeApp)
+        assertEquals(fakeApp, CommentVisibilityAutoProbeCoordinator.resolveToastContext())
+
+        // Deferred bootstrap reprobe bridge on CommentVisibilityProviderBridge
+        CommentVisibilityProviderBridge.reset()
+        try {
+            var reprobeCalls = 0
+            CommentVisibilityProviderBridge.registerDeferredReprobe { reprobeCalls++ }
+            CommentVisibilityProviderBridge.markBootstrapSettled(unavailable = true)
+            assertTrue(CommentVisibilityProviderBridge.isBootstrapUnavailable())
+            assertTrue(CommentVisibilityProviderBridge.requestDeferredReprobe())
+            assertEquals(1, reprobeCalls)
+            CommentVisibilityProviderBridge.markBootstrapSettled(unavailable = false)
+            assertFalse(CommentVisibilityProviderBridge.isBootstrapUnavailable())
+            assertFalse(CommentVisibilityProviderBridge.requestDeferredReprobe())
+            assertEquals(1, reprobeCalls)
+        } finally {
+            CommentVisibilityProviderBridge.reset()
+        }
     }
 
     @Test

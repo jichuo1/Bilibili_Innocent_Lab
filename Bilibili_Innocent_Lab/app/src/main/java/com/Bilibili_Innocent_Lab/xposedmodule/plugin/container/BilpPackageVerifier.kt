@@ -71,7 +71,8 @@ internal data class VerifiedBilpBundle(
     val trustOrigin: PluginTrustOrigin = PluginTrustOrigin.UNSIGNED_DECLARATIVE,
     val formatVersion: Int = 1,
     val payloadIndex: BilpPayloadIndex? = null,
-    val verifiedRotationProof: BilpKeyRotationProof? = null
+    val verifiedRotationProof: BilpKeyRotationProof? = null,
+    val minModuleVersionCode: Long = 0L
 ) {
     fun continuesSigner(previous: String?): Boolean =
         previous.equals(verifiedPublicKeySha256, ignoreCase = true) ||
@@ -162,7 +163,8 @@ internal object BilpPackageVerifier {
         apiLevel: Int = PluginApiVersion.CURRENT_API_LEVEL,
         allowExternalSelfSigned: Boolean = false,
         revokedSignerSha256: Set<String> = emptySet(),
-        expectedPackageSha256: String? = null
+        expectedPackageSha256: String? = null,
+        moduleVersionCode: Long? = null
     ): VerifiedBilpBundle {
         if (packageBytes.isEmpty() || packageBytes.size.toLong() > MAX_PACKAGE_FILE_BYTES) {
             throw BilpPackageReadException(
@@ -190,7 +192,8 @@ internal object BilpPackageVerifier {
             signerRegistry = signerRegistry,
             apiLevel = apiLevel,
             allowExternalSelfSigned = allowExternalSelfSigned,
-            revokedSignerSha256 = revokedSignerSha256
+            revokedSignerSha256 = revokedSignerSha256,
+            moduleVersionCode = moduleVersionCode
         ) { meta, maxBytes ->
             readCapturedEntryBytes(capturedBytes, meta, maxBytes)
         }
@@ -203,7 +206,8 @@ internal object BilpPackageVerifier {
         apiLevel: Int = PluginApiVersion.CURRENT_API_LEVEL,
         allowExternalSelfSigned: Boolean = false,
         revokedSignerSha256: Set<String> = emptySet(),
-        expectedPackageSha256: String? = null
+        expectedPackageSha256: String? = null,
+        moduleVersionCode: Long? = null
     ): VerifiedBilpBundle {
         if (!SecurePayloadStore.isSafeRegularFile(packageFile)) {
             throw BilpPackageReadException(
@@ -262,7 +266,8 @@ internal object BilpPackageVerifier {
             signerRegistry = signerRegistry,
             apiLevel = apiLevel,
             allowExternalSelfSigned = allowExternalSelfSigned,
-            revokedSignerSha256 = revokedSignerSha256
+            revokedSignerSha256 = revokedSignerSha256,
+            moduleVersionCode = moduleVersionCode
         ) { meta, maxBytes ->
             readCapturedEntryBytes(capturedBytes, meta, maxBytes)
         }
@@ -315,6 +320,11 @@ internal object BilpPackageVerifier {
         val rotationProof: BilpKeyRotationProof? = null
     )
 
+    private data class ParsedManifest(
+        val manifest: PluginManifest,
+        val minModuleVersionCode: Long
+    )
+
     private fun verifyResolvedEntries(
         verifiedEntries: List<VerifiedZipEntry>,
         packageSha256: String,
@@ -323,6 +333,7 @@ internal object BilpPackageVerifier {
         apiLevel: Int,
         allowExternalSelfSigned: Boolean,
         revokedSignerSha256: Set<String> = emptySet(),
+        moduleVersionCode: Long? = null,
         readBytesBounded: (VerifiedZipEntry, Int) -> ByteArray
     ): VerifiedBilpBundle {
         val entryByName = verifiedEntries.associateBy { it.name }
@@ -333,7 +344,9 @@ internal object BilpPackageVerifier {
             readBytesBounded(manifestMeta, BilpPackageBudgets.MAX_MANIFEST_JSON_BYTES),
             Charsets.UTF_8
         )
-        val manifest = parseManifest(manifestJson)
+        val parsedManifest = parseManifestWithCompat(manifestJson)
+        val manifest = parsedManifest.manifest
+        val minModuleVersionCode = parsedManifest.minModuleVersionCode
         validateManifestStrict(manifest)
 
         val verifiedOutcome = when (manifest.tier) {
@@ -367,6 +380,12 @@ internal object BilpPackageVerifier {
             throw BilpVerifyException(
                 PluginQuarantineReason.HOST_VERSION_INCOMPATIBLE,
                 "Plugin '${manifest.id}' requires host version ${manifest.minHostVersionCode}..${manifest.maxHostVersionCode}, current=$hostVersionCode"
+            )
+        }
+        if (moduleVersionCode != null && minModuleVersionCode > 0L && moduleVersionCode < minModuleVersionCode) {
+            throw BilpVerifyException(
+                PluginQuarantineReason.API_LEVEL_INCOMPATIBLE,
+                "Plugin '${manifest.id}' requires module version >= $minModuleVersionCode, current=$moduleVersionCode"
             )
         }
 
@@ -426,7 +445,8 @@ internal object BilpPackageVerifier {
             trustOrigin = verifiedOutcome?.trustOrigin ?: PluginTrustOrigin.UNSIGNED_DECLARATIVE,
             formatVersion = if (payloadIndex != null) 2 else 1,
             payloadIndex = payloadIndex,
-            verifiedRotationProof = verifiedOutcome?.rotationProof
+            verifiedRotationProof = verifiedOutcome?.rotationProof,
+            minModuleVersionCode = minModuleVersionCode
         )
     }
 
@@ -1272,7 +1292,7 @@ internal object BilpPackageVerifier {
         }
     }
 
-    private fun parseManifest(json: String): PluginManifest = invalidOnError("manifest.json") {
+    private fun parseManifestWithCompat(json: String): ParsedManifest = invalidOnError("manifest.json") {
         val obj = JSONObject(json)
         val id = reqString(obj, "id")
         val versionCode = reqInt(obj, "versionCode")
@@ -1285,6 +1305,10 @@ internal object BilpPackageVerifier {
         val maxApiLevel = optInt(obj, "maxApiLevel", PluginApiVersion.CURRENT_API_LEVEL)
         val minHostVersionCode = optLong(obj, "minHostVersionCode", 0L)
         val maxHostVersionCode = optLong(obj, "maxHostVersionCode", Long.MAX_VALUE)
+        val minModuleVersionCode = optLong(obj, "minModuleVersionCode", 0L)
+        require(minModuleVersionCode >= 0L) {
+            "minModuleVersionCode must be non-negative, got $minModuleVersionCode"
+        }
 
         val permissions = linkedSetOf<PluginPermission>()
         if (obj.has("permissions") && !obj.isNull("permissions")) {
@@ -1364,23 +1388,26 @@ internal object BilpPackageVerifier {
         val sha256 = optNullableString(obj, "sha256")
         val publicKeySha256 = optNullableString(obj, "publicKeySha256")
 
-        PluginManifest(
-            id = id,
-            versionCode = versionCode,
-            versionName = versionName,
-            displayName = displayName,
-            tier = tier,
-            minApiLevel = minApiLevel,
-            maxApiLevel = maxApiLevel,
-            minHostVersionCode = minHostVersionCode,
-            maxHostVersionCode = maxHostVersionCode,
-            permissions = permissions,
-            capabilities = capabilities,
-            entryClass = entryClass,
-            sha256 = sha256,
-            publicKeySha256 = publicKeySha256,
-            requires = requires,
-            targetProcesses = targetProcesses
+        ParsedManifest(
+            manifest = PluginManifest(
+                id = id,
+                versionCode = versionCode,
+                versionName = versionName,
+                displayName = displayName,
+                tier = tier,
+                minApiLevel = minApiLevel,
+                maxApiLevel = maxApiLevel,
+                minHostVersionCode = minHostVersionCode,
+                maxHostVersionCode = maxHostVersionCode,
+                permissions = permissions,
+                capabilities = capabilities,
+                entryClass = entryClass,
+                sha256 = sha256,
+                publicKeySha256 = publicKeySha256,
+                requires = requires,
+                targetProcesses = targetProcesses
+            ),
+            minModuleVersionCode = minModuleVersionCode
         )
     }
 

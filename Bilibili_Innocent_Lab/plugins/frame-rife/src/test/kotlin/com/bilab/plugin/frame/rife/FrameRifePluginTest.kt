@@ -338,4 +338,45 @@ class FrameRifePluginTest {
         )
         assertEquals(listOf("ensure"), calls)
     }
+
+    @Test
+    fun forcedAhbBudgetAlignsToSingleSourcePeriodInsteadOfDeepPipelineLimit() {
+        val period30 = 33_333_333L
+        val period24 = 41_666_667L
+        // Normal mode caps to capabilityLimitMs when tighter than 1 source period
+        assertEquals(
+            26_000_000L,
+            FrameRifeConfigPolicy.resolveAhbProfileBudgetNs(
+                periodNs = period30,
+                capabilityLimitMs = 26.0,
+                bypassFrameBudget = false
+            )
+        )
+        // Normal mode still caps at 1 period even if capabilityLimitMs is higher
+        assertEquals(
+            period30,
+            FrameRifeConfigPolicy.resolveAhbProfileBudgetNs(
+                periodNs = period30,
+                capabilityLimitMs = 45.0,
+                bypassFrameBudget = false
+            )
+        )
+        // Forced mode lifts capabilityLimitMs headroom, but never exceeds 1 source period (never 120ms)
+        assertEquals(
+            period30,
+            FrameRifeConfigPolicy.resolveAhbProfileBudgetNs(
+                periodNs = period30,
+                capabilityLimitMs = 26.0,
+                bypassFrameBudget = true
+            )
+        )
+        assertEquals(
+            period24,
+            FrameRifeConfigPolicy.resolveAhbProfileBudgetNs(
+                periodNs = period24,
+                capabilityLimitMs = 26.0,
+                bypassFrameBudget = true
+            )
+        )
+    }
 }

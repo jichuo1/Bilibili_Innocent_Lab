@@ -359,11 +359,11 @@ class FrameRifePluginFactory : PluginFrameRifeFactory {
             }
             if (!AndroidMediaSession.isCreationProtocolSupported()) return null
             val period = (1e9 / request.sourceFps).roundToLong()
-            val budget = if (request.bypassFrameBudget) {
-                TimeUnit.MILLISECONDS.toNanos(120)
-            } else {
-                minOf(period, (request.capabilityLimitMs * 1e6).toLong())
-            }
+            val budget = FrameRifeConfigPolicy.resolveAhbProfileBudgetNs(
+                periodNs = period,
+                capabilityLimitMs = request.capabilityLimitMs,
+                bypassFrameBudget = request.bypassFrameBudget
+            )
             val targetFrameNanos = 1_000_000_000L / request.targetFps
             val profile = FrameGenerationProfile(
                 request.sourceWidth,
@@ -836,6 +836,26 @@ internal object FrameRifeConfigPolicy {
         val rawGpuInput: Boolean,
         val adaptiveFlow: Boolean
     )
+
+    fun resolveAhbProfileBudgetNs(
+        periodNs: Long,
+        capabilityLimitMs: Double,
+        bypassFrameBudget: Boolean
+    ): Long {
+        if (periodNs <= 0L) return 0L
+        if (bypassFrameBudget) {
+            // Forced mode lifts capabilityLimitMs headroom, but AHB still executes inside a 1-period
+            // midDue window; rejecting profiles slower than 1 period lets playback fail over cleanly
+            // to the 150ms deep-pipeline RIFE RGB bridge instead of dropping 100% of midpoints.
+            return periodNs
+        }
+        val capNs = if (capabilityLimitMs.isFinite() && capabilityLimitMs > 0.0) {
+            (capabilityLimitMs * 1e6).toLong()
+        } else {
+            periodNs
+        }
+        return minOf(periodNs, capNs)
+    }
 
     fun decodeFlags(flags: Int): DecodedFlags = DecodedFlags(
         fp16 = (flags and 1) != 0,

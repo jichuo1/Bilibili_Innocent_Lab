@@ -8,9 +8,11 @@ import com.bilab.plugin.api.spi.PluginFrameRifeEngine
 import com.bilab.plugin.api.spi.PluginFrameWindowBackend
 import java.io.File
 import java.nio.ByteBuffer
+import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -678,5 +680,116 @@ class FrameEngineGenerationTest {
         runIsolated { s -> s.fp16ProbeAllocationFailureOrDeviceLossDoesNotFallbackToFp32OrExposeEngine() }
         runIsolated { s -> s.fp16CapabilityAllInferenceFailureFallsBackToFp32AfterScratchRelease() }
         runIsolated { s -> s.slowFp16ExceedingBudgetDoesNotTriggerFp32Fallback() }
+        runIsolated { s -> s.warmUpUpgradesInFlightWindowOnlyAndPreservesModelReadyOnQueueFull() }
+        runIsolated { s -> s.surfaceOwnershipFiltersInvalidSurfacesAndRetiredHolderStopsAdvancing() }
+    }
+
+    private fun warmUpUpgradesInFlightWindowOnlyAndPreservesModelReadyOnQueueFull() {
+        val modelGate = CountDownLatch(1)
+        val loadStarted = CountDownLatch(1)
+        val readyLatch = CountDownLatch(1)
+        val holder = FrameInterpolationEngineHolder(
+            moduleApk = File("module.apk"),
+            hostCodeCache = File("cache"),
+            modelSource = { null },
+            log = { _, _ -> },
+            capabilitySizes = listOf(640 to 360),
+            nativePreparer = { FrameInterpolationNative.Status.READY },
+            vulkanOpener = { _, _, _ ->
+                loadStarted.countDown()
+                modelGate.await(3, TimeUnit.SECONDS)
+                FrameInterpolationBackend.OpenResult(
+                    FrameInterpolationBackend.Status.OK,
+                    scriptedEngine(onProbe = { _, _, _ -> FrameInterpolationBackend.Status.OK })
+                )
+            }
+        )
+        try {
+            holder.onReady = { readyLatch.countDown() }
+            holder.warmUp(windowOnly = true)
+            assertTrue(loadStarted.await(3, TimeUnit.SECONDS))
+            // Upgrade while PREPARING(windowOnly = true) must not be dropped.
+            holder.warmUp(windowOnly = false)
+            modelGate.countDown()
+            assertTrue(readyLatch.await(5, TimeUnit.SECONDS))
+            assertEquals(FrameInterpolationEngineHolder.State.READY, holder.state)
+        } finally {
+            holder.retire()
+        }
+
+        // Queue full when upgrading MODEL_READY -> READY must preserve MODEL_READY instead of demoting to FAILED.
+        val modelReadyLatch = CountDownLatch(1)
+        val queueHolder = FrameInterpolationEngineHolder(
+            moduleApk = File("module.apk"),
+            hostCodeCache = File("cache"),
+            modelSource = { null },
+            log = { _, _ -> },
+            capabilitySizes = listOf(640 to 360),
+            nativePreparer = { FrameInterpolationNative.Status.READY },
+            vulkanOpener = { _, _, _ ->
+                FrameInterpolationBackend.OpenResult(
+                    FrameInterpolationBackend.Status.OK,
+                    scriptedEngine(onProbe = { _, _, _ -> FrameInterpolationBackend.Status.OK })
+                )
+            }
+        )
+        val blockQueue = CountDownLatch(1)
+        val workerBusy = CountDownLatch(1)
+        try {
+            queueHolder.onPreparationChanged = { modelReadyLatch.countDown() }
+            queueHolder.warmUp(windowOnly = true)
+            assertTrue(modelReadyLatch.await(3, TimeUnit.SECONDS))
+            assertEquals(FrameInterpolationEngineHolder.State.MODEL_READY, queueHolder.state)
+
+            val executorField = queueHolder.javaClass.getDeclaredField("executor").apply { isAccessible = true }
+            val exec = executorField.get(queueHolder) as java.util.concurrent.ThreadPoolExecutor
+            exec.execute {
+                workerBusy.countDown()
+                blockQueue.await(3, TimeUnit.SECONDS)
+            }
+            assertTrue(workerBusy.await(3, TimeUnit.SECONDS))
+            exec.execute { blockQueue.await(3, TimeUnit.SECONDS) }
+            exec.execute { blockQueue.await(3, TimeUnit.SECONDS) }
+
+            queueHolder.warmUp(windowOnly = false)
+            assertEquals(FrameInterpolationEngineHolder.State.MODEL_READY, queueHolder.state)
+
+            // Retired MODEL_READY holder must NOT return true from rifeCanAdvance() (prevents spin loop).
+            val routes = FramePlaybackRoutes(
+                rife = queueHolder,
+                strategy = FramePlaybackRoutes.Strategy.Forced(FrameInterpolationMode.RIFE)
+            )
+            val attempt = FramePlaybackRoutes.Attempt()
+            assertTrue(routes.rifeCanAdvance(attempt))
+            queueHolder.retire()
+            assertFalse(routes.rifeCanAdvance(attempt))
+        } finally {
+            blockQueue.countDown()
+            queueHolder.retire()
+        }
+    }
+
+    private fun surfaceOwnershipFiltersInvalidSurfacesAndRetiredHolderStopsAdvancing() {
+        val validFlags = mutableMapOf("s1" to true, "s2" to true)
+        val ownership = FrameSurfaceOwnership<Any, String>(surfaceValid = { validFlags[it] == true })
+        val owner1 = Any()
+        val owner2 = Any()
+        assertTrue(ownership.bind(owner1, "s1", inMainPlayer = true))
+        assertTrue(ownership.bind(owner2, "s2", inMainPlayer = true))
+        assertFalse(ownership.hasSingleActiveSurface())
+
+        // Invalidating s1 immediately restores unambiguous single active surface ownership for s2.
+        validFlags["s1"] = false
+        assertTrue(ownership.hasSingleActiveSurface())
+        assertFalse(ownership.contains("s1"))
+        assertTrue(ownership.contains("s2"))
+
+        // Updating speed on owner2 works cleanly when owner1's surface is invalid.
+        ownership.updateSpeed(owner2, 1.5f, allowNew = false)
+        assertEquals(1.5, ownership.rateReader("s2", allowServiceAlias = false)(), 0.001)
+
+        // Releasing owner2 (e.g., on reset/syncReset) clears active surface cleanly.
+        ownership.release(owner2)
+        assertFalse(ownership.hasActiveSurface())
     }
 }

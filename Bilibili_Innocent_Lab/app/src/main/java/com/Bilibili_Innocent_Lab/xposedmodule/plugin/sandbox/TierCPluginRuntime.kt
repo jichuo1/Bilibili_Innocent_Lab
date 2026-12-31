@@ -547,6 +547,7 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
         verifiedSignerSha256 = bundle.verifiedPublicKeySha256,
         trustOrigin = bundle.trustOrigin,
         moduleVersionCode = moduleVersionCode,
+        minModuleVersionCode = bundle.minModuleVersionCode,
         quarantineResetEpoch = quarantineResetEpoch
     )
 
@@ -581,6 +582,7 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
         verifiedSignerSha256 = bundle.verifiedPublicKeySha256,
         trustOrigin = bundle.trustOrigin,
         moduleVersionCode = moduleVersionCode,
+        minModuleVersionCode = bundle.minModuleVersionCode,
         quarantineResetEpoch = quarantineResetEpoch
     )
 
@@ -602,6 +604,7 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
         verifiedSignerSha256: String? = null,
         trustOrigin: PluginTrustOrigin = PluginTrustOrigin.OFFICIAL_SIGNED,
         moduleVersionCode: Long? = null,
+        minModuleVersionCode: Long = 0L,
         quarantineResetEpoch: Long = 0L
     ): LoadedTierCPlugin? {
         val pluginId = manifest.id
@@ -636,6 +639,30 @@ internal class TierCPluginRuntime @JvmOverloads constructor(
                 manifest.tier,
                 PluginRuntimeStatus.QUARANTINED,
                 PluginQuarantineReason.HOST_VERSION_INCOMPATIBLE,
+                faultCount = 0,
+                hookCount = 0
+            )
+            return null
+        }
+        if (moduleVersionCode != null && minModuleVersionCode > 0L && moduleVersionCode < minModuleVersionCode) {
+            reportDiagnostic(
+                diagnosticsSink,
+                pluginId,
+                manifest.tier,
+                PluginRuntimeStatus.QUARANTINED,
+                PluginQuarantineReason.API_LEVEL_INCOMPATIBLE,
+                faultCount = 0,
+                hookCount = 0
+            )
+            return null
+        }
+        if (HostCapabilityCatalog.unsupportedMandatoryRequirements(manifest.requires).isNotEmpty()) {
+            reportDiagnostic(
+                diagnosticsSink,
+                pluginId,
+                manifest.tier,
+                PluginRuntimeStatus.QUARANTINED,
+                PluginQuarantineReason.API_LEVEL_INCOMPATIBLE,
                 faultCount = 0,
                 hookCount = 0
             )

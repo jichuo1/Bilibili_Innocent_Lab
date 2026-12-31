@@ -107,6 +107,15 @@ internal class FrameQcomEgl {
         }
     }
 
+    fun updateFrameRate(display: Surface, fps: Int) {
+        if (!connected || fps <= 0 || Build.VERSION.SDK_INT < 31 || !display.isValid) return
+        try {
+            display.setFrameRate(fps.toFloat(), Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE, Surface.CHANGE_FRAME_RATE_ALWAYS)
+            rateOwner = display
+        } catch (_: Throwable) {
+        }
+    }
+
     /**
      * Switches the window `EGLSurface` colorspace (`DEFAULT_SDR` <-> `BT2020_PQ` / `BT2020_HLG`)
      * on the same `EGLContext` without tearing down compiled shaders or FBOs. Any colorspace

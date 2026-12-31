@@ -29,7 +29,7 @@ internal interface FramePlaybackBridge {
 /** Runs on the attachment worker, with the host still presenting originals until a route takes over. */
 internal class FramePlaybackRoutes(
     val rife: FrameInterpolationEngineHolder?,
-    private val strategy: Strategy = Strategy.Auto,
+    val strategy: Strategy = Strategy.Auto,
     private val interpolationEnabled: Boolean = true,
     private val srConfig: VisualSrConfig = VisualSrConfig.DISABLED,
     private val hdrConfig: VisualHdrConfig = VisualHdrConfig.DISABLED,
@@ -75,7 +75,10 @@ internal class FramePlaybackRoutes(
             private set
         @Volatile var displayLimitHz: Float? = null
             internal set
+        @Volatile var observedSourceFps: Float? = null
+            internal set
         private var consecutiveRifeReopens = 0
+        private var initialColorReopened = false
         private var consecutiveQcomResizes = 0
         private var mediaWaitAttempts = 0
         private var srMetadataWaitAttempts = 0
@@ -108,11 +111,11 @@ internal class FramePlaybackRoutes(
         }
 
         /**
-         * A portrait/fullscreen resize invalidates the EGL window extent but does not mean QCOM is broken.
-         * Allow QCOM to reattach at the new extent, capping consecutive zero-midpoint resizes to bound loops.
+         * A portrait/fullscreen resize or ABR source resolution switch invalidates the current extent
+         * but does not mean QCOM is broken. Allow bounded QCOM reattach at the new extent.
          */
         @Synchronized fun retireQcom(reason: String, hadMidpoint: Boolean, allowRifeFallback: Boolean = true): Boolean {
-            if (reason == "window_size") {
+            if (reason == "window_size" || reason == "source_size") {
                 consecutiveQcomResizes = if (hadMidpoint) 0 else consecutiveQcomResizes + 1
                 if (consecutiveQcomResizes <= MAX_ZERO_MIDPOINT_RESIZES) return true
             }
@@ -120,9 +123,16 @@ internal class FramePlaybackRoutes(
             return false
         }
 
-        /** A window replacement or a new SDR matrix needs a fresh AHB session on the same decoder. */
+        /** A window replacement, initial post-attach color discovery, or SDR matrix change needs a fresh AHB session. */
         @Synchronized fun retireRifeWindow(reason: String, hadMidpoint: Boolean) {
-            if (reason != "window_size" && reason != "color_changed") return
+            if (reason == "color_initialized") {
+                if (!initialColorReopened) {
+                    initialColorReopened = true
+                    rifeAhbTried = false
+                }
+                return
+            }
+            if (reason != "window_size" && reason != "color_changed" && reason != "source_size") return
             consecutiveRifeReopens = if (hadMidpoint) 0 else consecutiveRifeReopens + 1
             if (consecutiveRifeReopens <= MAX_ZERO_MIDPOINT_RESIZES) rifeAhbTried = false
         }
@@ -147,13 +157,15 @@ internal class FramePlaybackRoutes(
                attach: (Surface) -> Boolean, configureFlags: Int = 0, onWindowFailed: (String) -> Unit): Result {
         if (!isCurrent() || crypto != null || !display.isValid) return Result.Original
         val outputFormat = runCatching { codec.outputFormat }.getOrNull()
-        val (width, height) = FrameCaptureBridge.formatExtent(outputFormat)
+        val inputFormat = runCatching { codec.inputFormat }.getOrNull()
+        val configureRotation = FrameCaptureBridge.formatRotation(format)
+        val (width, height) = FrameCaptureBridge.formatExtent(outputFormat, fallbackRotation = configureRotation)
             ?: FrameCaptureBridge.formatExtent(format)
             ?: return Result.Original
         if (width !in 1..4096 || height !in 1..4096 || width.toLong() * height > 4096L * 2160) return Result.Original
 
         val configured = FrameCaptureBridge.values(format)
-        val input = runCatching { FrameCaptureBridge.values(codec.inputFormat) }.getOrNull()
+        val input = inputFormat?.let(FrameCaptureBridge::values)
         val source = input?.let(configured::fillFrom) ?: configured
         val output = outputFormat?.let(FrameCaptureBridge::values)
         val decoded = output?.fillFrom(source) ?: source
@@ -270,7 +282,10 @@ internal class FramePlaybackRoutes(
             return attachSrOnly()
         }
 
-        val fps = FrameCaptureBridge.sourceFpsHint(format) ?: 30f
+        val explicitFps = attempt.observedSourceFps
+            ?: FrameCaptureBridge.resolveFpsHintAcrossFormats(format, inputFormat, outputFormat)
+        val fpsHintExplicit = explicitFps != null
+        val fps = explicitFps ?: 30f
         val target = if (kotlin.math.abs(host.playbackRateReader(display)() - 1.0) <= 0.01)
             FrameRateTarget.midpoint(fps, requestedTargetFps ?: host.maxFps(),
                 FrameCaptureBridge.displayModes(host.context()), host.displayLimitHz()) else null
@@ -291,9 +306,13 @@ internal class FramePlaybackRoutes(
                     displayBounds = displayBounds,
                     hdrConfig = effectiveHdrConfig,
                     targetSurfaceView = surfaceView,
-                    activeDisplayIdProvider = activeDisplayIdProvider) { reason, hadMidpoint ->
+                    activeDisplayIdProvider = activeDisplayIdProvider,
+                    fpsHintExplicit = fpsHintExplicit,
+                    configuredRotation = configureRotation,
+                    outputFormatReadyAtAttach = outputFormat != null,
+                    requestedTargetFps = requestedTargetFps) { reason, hadMidpoint ->
                     val retryQcom = attempt.retireQcom(reason, hadMidpoint, allowRifeFallback = strategy.allowsRife)
-                    if (retryQcom) onWindowFailed("qcom-resize")
+                    if (retryQcom) onWindowFailed(if (reason == "source_size") "qcom-source-size" else "qcom-resize")
                     else if (strategy.allowsRife) onWindowFailed("qcom")
                     else host.onStatus(FrameStatus.Inactive(forcedQcomFailureReason(reason)))
                 }
@@ -333,7 +352,11 @@ internal class FramePlaybackRoutes(
                 displayBounds = displayBounds,
                 hdrConfig = effectiveHdrConfig,
                 targetSurfaceView = surfaceView,
-                activeDisplayIdProvider = activeDisplayIdProvider) { reason, hadMidpoint ->
+                activeDisplayIdProvider = activeDisplayIdProvider,
+                fpsHintExplicit = fpsHintExplicit,
+                configuredRotation = configureRotation,
+                outputFormatReadyAtAttach = outputFormat != null,
+                requestedTargetFps = requestedTargetFps) { reason, hadMidpoint ->
                 attempt.retireRifeWindow(reason, hadMidpoint)
                 onWindowFailed("rife-ahb")
             }
@@ -360,7 +383,8 @@ internal class FramePlaybackRoutes(
             }
         }
         val fallback = FrameCaptureBridge.create(FrameCaptureBridge.Config(bypassFrameBudget = strategy.bypassFrameBudget),
-            codec, format, display, crypto, rife, host, requestedTargetFps, attach, isCurrent, configureFlags)
+            codec, format, display, crypto, rife, host, requestedTargetFps, attach, isCurrent, configureFlags,
+            observedSourceFps = attempt.observedSourceFps)
             ?: return attachSrOnly()
         if (fallback.restoringNative) {
             host.log("route.retiring", "rife-rgb")
@@ -378,6 +402,7 @@ internal class FramePlaybackRoutes(
 
     fun rifeCanAdvance(attempt: Attempt): Boolean {
         val rifeHolder = rife ?: return false
+        if (rifeHolder.isRetired()) return false
         return interpolationEnabled && strategy.allowsRife && (rifeHolder.ready() ||
             rifeHolder.state == FrameInterpolationEngineHolder.State.MODEL_READY ||
             (!attempt.rifeAhbTried && rifeHolder.ahbCandidateLoaded()) ||

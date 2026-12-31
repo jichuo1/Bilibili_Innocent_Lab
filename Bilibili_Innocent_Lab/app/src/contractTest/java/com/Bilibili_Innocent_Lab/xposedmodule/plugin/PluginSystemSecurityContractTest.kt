@@ -612,4 +612,28 @@ class PluginSystemSecurityContractTest {
                 providerRestartCheck.contains("provider.qcomStatus()")
         )
     }
+
+    @Test
+    fun offlineBootstrapCacheAndCapabilityGatesPreserveSecurityBoundaries() {
+        val bootstrap = SourceContract.read("plugin/runtime/PluginBootstrap.kt")
+        assertTrue(bootstrap.contains("CACHED_INDEX_FILE"))
+        assertTrue(bootstrap.contains("CACHED_SETTINGS_FILE"))
+        assertTrue(bootstrap.contains("PluginIndexCodec.verifyDigest(decoded, pluginIndexDigest)"))
+        assertTrue(bootstrap.contains("if (offlineCacheUsed)"))
+        assertTrue(bootstrap.contains("isOfficialPayloadPlugin(pending.bundle)"))
+
+        val pkgCache = SourceContract.read("plugin/runtime/HostPluginPackageCache.kt")
+        val cleanFn = pkgCache.after("fun cleanIfUnused(").before("fun prepare(")
+        assertTrue(cleanFn.contains("deleteCachedMetadataFiles(root)"))
+        assertTrue(cleanFn.contains("processLease == null"))
+
+        val preview = SourceContract.read("plugin/state/PluginInstallPreviewCoordinator.kt")
+        assertTrue(preview.contains("HostCapabilityCatalog.unsupportedMandatoryRequirements("))
+        val runtime = SourceContract.read("plugin/sandbox/TierCPluginRuntime.kt")
+        assertTrue(runtime.contains("HostCapabilityCatalog.unsupportedMandatoryRequirements("))
+        val tierBRuntime = SourceContract.read("plugin/runtime/TierBPluginRuntime.kt")
+        assertTrue(tierBRuntime.contains("HostCapabilityCatalog.unsupportedMandatoryRequirements("))
+        assertTrue(bootstrap.contains("HostCapabilityCatalog.unsupportedMandatoryRequirements("))
+        assertTrue(bootstrap.contains("SecurePayloadStore.MODE_DIR_PRIVATE"))
+    }
 }

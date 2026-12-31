@@ -3,6 +3,7 @@
 
 package com.Bilibili_Innocent_Lab.xposedmodule.plugin.state
 
+import com.Bilibili_Innocent_Lab.xposedmodule.BuildConfig
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.capability.HostCapabilityCatalog
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.catalog.CoreFeatureConflictCatalog
 import com.Bilibili_Innocent_Lab.xposedmodule.plugin.catalog.FeatureSuspensionMode
@@ -71,7 +72,8 @@ internal object PluginInstallPreviewCoordinator {
         signerRegistry: TrustedSignerRegistry = TrustedSignerRegistry(),
         allowExternalSelfSigned: Boolean = false,
         apiLevel: Int = PluginApiVersion.CURRENT_API_LEVEL,
-        abiFilter: String? = defaultPreviewAbiFilter()
+        abiFilter: String? = defaultPreviewAbiFilter(),
+        moduleVersionCode: Long = BuildConfig.VERSION_CODE.toLong()
     ): Result<PluginInstallPreview> = runCatching {
         val bundle = BilpPackageVerifier.verify(
             packageBytes = packageBytes,
@@ -84,7 +86,8 @@ internal object PluginInstallPreviewCoordinator {
             bundle = bundle,
             repo = repo,
             packageBytes = packageBytes,
-            abiFilter = abiFilter
+            abiFilter = abiFilter,
+            moduleVersionCode = moduleVersionCode
         )
     }
 
@@ -95,7 +98,8 @@ internal object PluginInstallPreviewCoordinator {
         signerRegistry: TrustedSignerRegistry = TrustedSignerRegistry(),
         allowExternalSelfSigned: Boolean = false,
         apiLevel: Int = PluginApiVersion.CURRENT_API_LEVEL,
-        abiFilter: String? = defaultPreviewAbiFilter()
+        abiFilter: String? = defaultPreviewAbiFilter(),
+        moduleVersionCode: Long = BuildConfig.VERSION_CODE.toLong()
     ): Result<PluginInstallPreview> = runCatching {
         val bundle = BilpPackageVerifier.verify(
             packageFile = packageFile,
@@ -108,7 +112,8 @@ internal object PluginInstallPreviewCoordinator {
             bundle = bundle,
             repo = repo,
             packageFile = packageFile,
-            abiFilter = abiFilter
+            abiFilter = abiFilter,
+            moduleVersionCode = moduleVersionCode
         )
     }
 
@@ -183,7 +188,8 @@ internal object PluginInstallPreviewCoordinator {
         repo: PluginRepository,
         packageFile: File? = null,
         packageBytes: ByteArray? = null,
-        abiFilter: String? = defaultPreviewAbiFilter()
+        abiFilter: String? = defaultPreviewAbiFilter(),
+        moduleVersionCode: Long = BuildConfig.VERSION_CODE.toLong()
     ): PluginInstallPreview {
         val manifest = bundle.manifest
         val pluginId = manifest.id
@@ -234,6 +240,14 @@ internal object PluginInstallPreviewCoordinator {
         val unknownCaps = manifest.requires
             .filter { HostCapabilityCatalog.spec(it.capabilityId) == null }
             .map { it.capabilityId }
+        val unsupportedMandatoryCaps = HostCapabilityCatalog.unsupportedMandatoryRequirements(manifest.requires)
+        if (blockedReason == null && bundle.minModuleVersionCode > 0L && moduleVersionCode < bundle.minModuleVersionCode) {
+            blockedReason = PluginInstallRejectReason.MODULE_VERSION_INCOMPATIBLE
+            blockedDetail = "requires module >= ${bundle.minModuleVersionCode}, current=$moduleVersionCode"
+        } else if (blockedReason == null && unsupportedMandatoryCaps.isNotEmpty()) {
+            blockedReason = PluginInstallRejectReason.UNSUPPORTED_CAPABILITY
+            blockedDetail = unsupportedMandatoryCaps.joinToString(", ") { it.capabilityId }
+        }
         val requestedFamilies = manifest.requires
             .mapNotNull { HostCapabilityCatalog.spec(it.capabilityId) }
             .flatMapTo(linkedSetOf()) { it.requiredFamilies.map { f -> f.key } }

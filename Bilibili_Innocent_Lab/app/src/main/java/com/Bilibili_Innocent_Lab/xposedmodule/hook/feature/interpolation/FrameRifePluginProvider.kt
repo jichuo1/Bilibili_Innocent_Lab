@@ -716,10 +716,20 @@ internal object FrameInterpolationProviderBridge {
     @Volatile
     private var bootstrapSettled = false
 
+    @Volatile
+    private var bootstrapUnavailable = false
+
+    @Volatile
+    private var deferredReprobe: (() -> Unit)? = null
+
     private val listeners = CopyOnWriteArraySet<(FrameRifePluginProvider?) -> Unit>()
 
     fun install(provider: FrameRifePluginProvider?) {
         this.provider = provider
+        if (provider != null) {
+            bootstrapUnavailable = false
+            deferredReprobe = null
+        }
         val snapshot = listeners.toList()
         for (listener in snapshot) {
             runCatching { listener(provider) }
@@ -728,7 +738,25 @@ internal object FrameInterpolationProviderBridge {
 
     fun isBootstrapSettled(): Boolean = bootstrapSettled
 
-    fun markBootstrapSettled() {
+    fun isBootstrapUnavailable(): Boolean = bootstrapUnavailable && provider == null
+
+    fun registerDeferredReprobe(action: (() -> Unit)?) {
+        deferredReprobe = action
+    }
+
+    fun requestDeferredReprobe(): Boolean {
+        if (provider != null || !bootstrapUnavailable) return false
+        val action = deferredReprobe ?: return false
+        return runCatching {
+            action()
+            true
+        }.getOrDefault(false)
+    }
+
+    fun markBootstrapSettled() = markBootstrapSettled(unavailable = false)
+
+    fun markBootstrapSettled(unavailable: Boolean) {
+        bootstrapUnavailable = unavailable && provider == null
         bootstrapSettled = true
         val active = provider
         val snapshot = listeners.toList()
@@ -795,6 +823,8 @@ internal object FrameInterpolationProviderBridge {
     fun reset() {
         provider = null
         bootstrapSettled = false
+        bootstrapUnavailable = false
+        deferredReprobe = null
         listeners.clear()
     }
 

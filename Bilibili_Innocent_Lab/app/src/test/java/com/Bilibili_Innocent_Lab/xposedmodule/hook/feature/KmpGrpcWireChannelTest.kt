@@ -978,4 +978,45 @@ class KmpGrpcWireChannelTest {
             ) { it }
         )
     }
+
+    @Test
+    fun `onErrorWithRequest receives captured request and forwards error transparently`() {
+        val surface = KmpGrpcWireAdapter.inspectEntry(GrpcEngine::class.java.declaredMethods.single { it.name == "a" })!!
+        val registrar = PlayerPortTestRegistrar()
+        val environment = env(registrar = registrar)
+        var capturedReq: Any? = null
+        var capturedErr: Throwable? = null
+        assertTrue(
+            KmpGrpcWireChannel.install(
+                environment = environment,
+                surface = surface,
+                javaMossClassName = "com.bapis.bilibili.main.community.reply.v1.ReplyMoss",
+                rpc = "addReply",
+                javaReplyClass = WireJavaMessage::class.java,
+                what = "评论发评错误观测",
+                logKey = "reply_add_err",
+                javaRequestClass = WireJavaMessage::class.java,
+                onErrorWithRequest = { req, err ->
+                    capturedReq = req
+                    capturedErr = err
+                }
+            ) { it }
+        )
+        val descriptor = Descriptor("bilibili.main.community.reply.v1", "Reply", "AddReply", WireDescriptor::class, DummyStrategy)
+        val boom = KMossException("biz-rejected", RuntimeException("cause"))
+        var forwardedErr: KMossException? = null
+        val sink = object : Handler {
+            override fun onNext(value: ByteArray?) = Unit
+            override fun onCompleted() = Unit
+            override fun onError(error: KMossException) { forwardedErr = error }
+        }
+        val reqBytes = "req-add-reply".toByteArray(Charsets.UTF_8)
+        registrar.invoke("kmp.grpc.wire.channel", GrpcEngine(emptyList()), arrayOf(Service("grpc.biliapi.net"), descriptor, reqBytes, sink, null)) { callArgs ->
+            (callArgs[3] as Handler).onError(boom)
+            null
+        }
+        assertSame(boom, forwardedErr)
+        assertSame(boom, capturedErr)
+        assertEquals(WireJavaMessage("req-add-reply"), capturedReq)
+    }
 }
