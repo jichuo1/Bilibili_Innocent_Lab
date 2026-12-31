@@ -24,8 +24,10 @@ import android.widget.TextView
 import androidx.core.content.ContextCompat
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.CommentTextIdentity
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.FreeCopySelectionMapper
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.ComposeTouchAnchorTracker
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.FeatureRuntimeStage
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.overlays.HostCopyBubble
+import com.Bilibili_Innocent_Lab.xposedmodule.hook.hostui.overlays.HostCopyBubblePlacement
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.classOf
 
 /**
@@ -46,7 +48,14 @@ internal object FreeCopyPopupBridge {
             !anchor.isAttachedToWindow || !anchor.isShown || !anchor.hasWindowFocus()
         ) return false
         val previous = FreeCopyGestureState.ourBubbleDialogRef?.get()
-        if (!showFreeCopyPopup(anchor, FreeCopyContent(rawText))) return false
+        val composeTouch = ComposeTouchAnchorTracker.readFor(anchor)
+        if (!showFreeCopyPopup(
+                anchor = anchor,
+                rawContent = FreeCopyContent(rawText),
+                composeTouch = composeTouch,
+                preferTouchAnchor = true
+            )
+        ) return false
         val current = FreeCopyGestureState.ourBubbleDialogRef?.get()
         return current !== previous && current?.isShowing == true
     }
@@ -57,7 +66,12 @@ internal object FreeCopyPopupBridge {
         runCatching { FreeCopyGestureState.ourBubbleDialogRef?.get()?.dismiss() }
     }
 
-    fun showFreeCopyPopup(anchor: View, rawContent: FreeCopyContent): Boolean {
+    fun showFreeCopyPopup(
+        anchor: View,
+        rawContent: FreeCopyContent,
+        composeTouch: ComposeTouchAnchorTracker.TouchPoint? = null,
+        preferTouchAnchor: Boolean = false
+    ): Boolean {
         val descId = FreeCopyTextExtractor.descViewId
         val copyCapability = when {
             FreeCopyRuntimeConfig.isDescriptionFreeCopyActive() &&
@@ -97,16 +111,23 @@ internal object FreeCopyPopupBridge {
                 textSize = 15f
                 setLineSpacing((3f * resources.displayMetrics.density).toInt().toFloat(), 1f)
                 maxLines = 12
-                maxWidth = (resources.displayMetrics.widthPixels * .72f).toInt()
+                maxWidth = HostCopyBubblePlacement.maxContentWidth(
+                    resources.displayMetrics.widthPixels,
+                    resources.displayMetrics.density
+                )
             }
             installSemanticCopyAction(content, popupContent)
+            val touchWindowPoint = resolveTouchInHostWindow(act, anchor, composeTouch)
             val bubble = HostCopyBubble(
                 act,
                 anchor,
                 content,
                 useLight,
                 outlined = FreeCopyRuntimeConfig.freeCopyLightMode,
-                backdropBlurEnabled = FreeCopyRuntimeConfig.hostWindowBlurEnabled
+                backdropBlurEnabled = FreeCopyRuntimeConfig.hostWindowBlurEnabled,
+                touchWindowX = touchWindowPoint?.first ?: Float.NaN,
+                touchWindowY = touchWindowPoint?.second ?: Float.NaN,
+                preferTouchAnchor = preferTouchAnchor
             )
             val dialog = bubble.dialog
             val sessionId = FreeCopyGestureState.beginBubbleSession(dialog)
@@ -135,6 +156,27 @@ internal object FreeCopyPopupBridge {
             FreeCopyRuntimeConfig.logError("free_copy_dialog_err", "[BIL] 气泡弹窗失败: $error")
             false
         }
+    }
+
+    private fun resolveTouchInHostWindow(
+        activity: Activity,
+        anchor: View,
+        composeTouch: ComposeTouchAnchorTracker.TouchPoint?
+    ): Pair<Float, Float>? {
+        val hostDecor = activity.window?.decorView
+        if (composeTouch != null) {
+            val anchorLoc = HostCopyBubble.resolveAnchorInHostWindow(anchor, hostDecor)
+            return (anchorLoc[0] + composeTouch.localX) to (anchorLoc[1] + composeTouch.localY)
+        }
+        val rawPoint = FreeCopyGestureState.recentTouchRawPoint() ?: return null
+        if (hostDecor != null && hostDecor.isAttachedToWindow) {
+            val hostScreen = IntArray(2)
+            return runCatching {
+                hostDecor.getLocationOnScreen(hostScreen)
+                (rawPoint.first - hostScreen[0]) to (rawPoint.second - hostScreen[1])
+            }.getOrElse { rawPoint }
+        }
+        return rawPoint
     }
 
     fun installSemanticCopyAction(content: TextView, popupContent: FreeCopyContent) {

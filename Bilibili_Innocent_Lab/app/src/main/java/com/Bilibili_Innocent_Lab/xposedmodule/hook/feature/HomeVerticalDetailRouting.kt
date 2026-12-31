@@ -440,7 +440,8 @@ internal object HomeVerticalDetailRoutePolicy {
     fun isStoryActivityClassName(className: String?): Boolean {
         val simpleName = className?.substringAfterLast('.') ?: return false
         return simpleName.startsWith("StoryVideoActivity") ||
-            simpleName.startsWith("StoryTransparentActivity")
+            simpleName.startsWith("StoryTransparentActivity") ||
+            simpleName.startsWith("StoryVideoCmpActivity")
     }
 
     /** 廉价提取 `from_spmid` 查询参数（若出现详情页主动切竖屏值优先返回之，保障 Issue #9 放行）。 */
@@ -456,6 +457,78 @@ internal object HomeVerticalDetailRoutePolicy {
         raw?.let { extractUniqueQueryParam(it, CID_QUERY, MAX_NUMERIC_QUERY_LENGTH) }
             ?.toLongOrNull()
             ?.takeIf { it > 0L }
+
+    internal data class ExtractedStoryUriTarget(
+        val aid: Long? = null,
+        val bvid: String? = null,
+        val cid: Long? = null,
+        val roomId: Long? = null
+    )
+
+    /**
+     * 从 Story / Video 路由 URI 提取用户显式打开的稿件或直播间身份（复用同一路由根与查询区边界）。
+     * 仅含 `bilibili://story` 根路径且无有效目标参数时返回 null。
+     */
+    internal fun extractStoryUriTarget(raw: String?): ExtractedStoryUriTarget? {
+        if (raw == null || raw.length > MAX_ROUTE_LENGTH) return null
+        val matchedRoot = storyRootFor(raw) ?: videoRootFor(raw) ?: return null
+        var aid: Long? = null
+        var bvid: String? = null
+        when (val parsed = parseRouteResult(raw, matchedRoot)) {
+            is RouteParseResult.Parsed -> {
+                aid = parsed.route.identities
+                    .firstOrNull { it.kind == CanonicalHomeVideoId.Kind.AID }
+                    ?.value?.toLongOrNull()?.takeIf { it > 0L }
+                bvid = parsed.route.identities
+                    .firstOrNull { it.kind == CanonicalHomeVideoId.Kind.BV }
+                    ?.value?.takeIf(String::isNotEmpty)
+            }
+            else -> {
+                // 兼容 `bilibili://story/feed?aid=...` / `bilibili://story/live?room_id=...` 等非视频 ID 子路径。
+                val queryAid = extractUniqueQueryParam(raw, "aid", MAX_NUMERIC_QUERY_LENGTH)
+                    ?: extractUniqueQueryParam(raw, "avid", MAX_NUMERIC_QUERY_LENGTH)
+                aid = canonicalIdentity(queryAid)
+                    ?.takeIf { it.kind == CanonicalHomeVideoId.Kind.AID }
+                    ?.value?.toLongOrNull()?.takeIf { it > 0L }
+                val queryBvid = extractUniqueQueryParam(raw, "bvid", MAX_NUMERIC_QUERY_LENGTH)
+                bvid = canonicalIdentity(queryBvid)
+                    ?.takeIf { it.kind == CanonicalHomeVideoId.Kind.BV }
+                    ?.value?.takeIf(String::isNotEmpty)
+            }
+        }
+        val cid = extractCidQuery(raw) ?: extractPlayerPreloadCidFromUri(raw)
+        if (aid == null) {
+            aid = extractPlayerPreloadAidFromUri(raw)
+        }
+        val roomId = (extractUniqueQueryParam(raw, "room_id", MAX_NUMERIC_QUERY_LENGTH)
+            ?: extractUniqueQueryParam(raw, "roomid", MAX_NUMERIC_QUERY_LENGTH))
+            ?.toLongOrNull()?.takeIf { it > 0L }
+        if (aid == null && bvid == null && cid == null && roomId == null) return null
+        return ExtractedStoryUriTarget(aid = aid, bvid = bvid, cid = cid, roomId = roomId)
+    }
+
+    fun extractPlayerPreloadAidFromUri(raw: String?): Long? {
+        if (raw == null || raw.length > MAX_ROUTE_LENGTH) return null
+        val encoded = extractUniqueRawQueryParam(raw, PLAYER_PRELOAD_QUERY) ?: return null
+        if (encoded.length > MAX_PLAYER_PRELOAD_LENGTH * 3) return null
+        if (!encoded.startsWith('{') && !encoded.startsWith("%7B", ignoreCase = true)) {
+            return null
+        }
+        val decoded = decodeQueryComponent(encoded) ?: return null
+        return parsePlayerPreloadAid(decoded)
+    }
+
+    fun parsePlayerPreloadAid(raw: String?): Long? {
+        val json = raw?.trim()
+            ?.takeIf {
+                it.length in 2..MAX_PLAYER_PRELOAD_LENGTH &&
+                    it.startsWith('{') &&
+                    it.contains("\"aid\"")
+            }
+            ?: return null
+        return runCatching { JSONObject(json).optLong("aid", -1L).takeIf { it > 0L } }
+            .getOrNull()
+    }
 
     fun extractPlayerPreloadCidFromUri(raw: String?): Long? {
         if (raw == null || raw.length > MAX_ROUTE_LENGTH) return null

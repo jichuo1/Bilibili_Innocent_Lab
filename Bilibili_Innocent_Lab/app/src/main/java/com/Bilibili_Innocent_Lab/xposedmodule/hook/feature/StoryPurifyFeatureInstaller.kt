@@ -3,8 +3,14 @@
 
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
 
+import android.app.Activity
+import android.app.Instrumentation
+import android.content.Intent
+import android.os.Bundle
+import android.os.PersistableBundle
 import com.Bilibili_Innocent_Lab.xposedmodule.hook.VersionAdapter
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
+import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.classOf
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 
@@ -22,7 +28,8 @@ internal class StoryPurifyFeatureInstaller(
     private val removeTv: Boolean,
     private val removeVariety: Boolean,
     private val removeMusic: Boolean,
-    private val points: VersionAdapter.StoryFeedPoints?
+    private val points: VersionAdapter.StoryFeedPoints?,
+    private val targetStore: StoryOpenedTargetSessionStore = StoryOpenedTargetSessionStore()
 ) : FeatureInstaller {
 
     override val id: String = ID
@@ -66,6 +73,7 @@ internal class StoryPurifyFeatureInstaller(
             seasonType = resolveOptional(environment, "season_type", adapted.seasonTypeGetter)
         )
         val extra = ExtraAccessors.resolve(accessors.storyClass())
+        val identity = StoryDetailIdentityAccessors.resolve(accessors.storyClass())
         val readable = capabilityIds.associateWith { capability ->
             when (capability) {
                 "story_ads_removed" -> accessors.ad != null || extra.hasAdSignal
@@ -91,7 +99,7 @@ internal class StoryPurifyFeatureInstaller(
                     after {
                         if (hasThrowable) return@after
                         val source = result as? List<*> ?: return@after
-                        filter(source, accessors, extra, memo)?.let { filtered -> result = filtered }
+                        filter(source, accessors, extra, identity, memo)?.let { filtered -> result = filtered }
                     }
                 }
                 installed += 1
@@ -107,7 +115,7 @@ internal class StoryPurifyFeatureInstaller(
                 environment.registrar.adapted("story.pager.$index", point) {
                     before {
                         val source = args.firstOrNull() as? List<*> ?: return@before
-                        filter(source, accessors, extra, memo)?.let { filtered -> args[0] = filtered }
+                        filter(source, accessors, extra, identity, memo)?.let { filtered -> args[0] = filtered }
                     }
                 }
                 installed += 1
@@ -119,6 +127,9 @@ internal class StoryPurifyFeatureInstaller(
             }
         }
         if (installed == 0) return missing(environment, "registration-failed")
+        if (identity.isAvailable) {
+            installOpenedTargetProtectionHooks(environment, identity)
+        }
         // 缺失一个类型时只降级该类型；其他已选判据继续在原有响应/播放器边界工作。
         val expected = adapted.responseItemGetters.size + adapted.pagerListMethods.size
         capabilityIds.forEach { environment.reportCapabilityCoverage(it, readable.getValue(it), installed, expected) }
@@ -131,20 +142,106 @@ internal class StoryPurifyFeatureInstaller(
         return FeatureInstallResult.Installed(installed, complete)
     }
 
+    /**
+     * 安装 Story 显式打开目标追踪辅助钩子：不计入主净化 `complete` 覆盖分母，
+     * 仅记录 Story Activity 入口目标身份，避免主动点开的竖屏稿件被过滤后触发“视频不见了”并换播。
+     */
+    private fun installOpenedTargetProtectionHooks(
+        environment: HookEnvironment,
+        identity: StoryDetailIdentityAccessors
+    ) {
+        val instrumentation = classOf<Instrumentation>()
+        val readSeed: (Any) -> StoryOpenedTarget? = identity::readIdentity
+        fun registerTargetHook(
+            id: String,
+            methodName: String,
+            vararg parameterTypes: Class<*>,
+            block: com.Bilibili_Innocent_Lab.xposedmodule.hook.modern.ModernMemberHookCreator.() -> Unit
+        ) {
+            runCatching {
+                environment.registrar.exact(id, instrumentation, methodName, *parameterTypes, block = block)
+            }.onFailure { throwable ->
+                environment.logError("story_target_hook_$methodName", "[BIL] Story 目标追踪钩子注册失败($id): $throwable")
+            }
+        }
+        registerTargetHook(
+            "story.target.create",
+            "callActivityOnCreate",
+            classOf<Activity>(),
+            classOf<Bundle>()
+        ) {
+            before {
+                val activity = argOrNull(0) as? Activity ?: return@before
+                targetStore.onActivityCreate(activity, activity.intent, readSeed)
+            }
+        }
+        registerTargetHook(
+            "story.target.create_persistable",
+            "callActivityOnCreate",
+            classOf<Activity>(),
+            classOf<Bundle>(),
+            classOf<PersistableBundle>()
+        ) {
+            before {
+                val activity = argOrNull(0) as? Activity ?: return@before
+                targetStore.onActivityCreate(activity, activity.intent, readSeed)
+            }
+        }
+        registerTargetHook(
+            "story.target.new_intent",
+            "callActivityOnNewIntent",
+            classOf<Activity>(),
+            classOf<Intent>()
+        ) {
+            before {
+                val activity = argOrNull(0) as? Activity ?: return@before
+                val intent = argOrNull(1) as? Intent ?: activity.intent
+                targetStore.onActivityNewIntent(activity, intent, readSeed)
+            }
+        }
+        registerTargetHook(
+            "story.target.resume",
+            "callActivityOnResume",
+            classOf<Activity>()
+        ) {
+            before {
+                val activity = argOrNull(0) as? Activity ?: return@before
+                targetStore.onActivityResume(activity)
+            }
+        }
+        registerTargetHook(
+            "story.target.destroy",
+            "callActivityOnDestroy",
+            classOf<Activity>()
+        ) {
+            after {
+                val activity = argOrNull(0) as? Activity ?: return@after
+                targetStore.onActivityDestroy(activity)
+            }
+        }
+    }
+
     private fun filter(
         source: List<*>,
         accessors: Accessors,
         extra: ExtraAccessors,
+        identity: StoryDetailIdentityAccessors,
         memo: FilteredListMemo
     ): List<*>? {
-        memo.reuse(source, EMPTY_RULES)?.let { hit ->
+        val snapshot = targetStore.currentSnapshot()
+        val rules = snapshot.memoRules
+        memo.reuse(source, rules)?.let { hit ->
             return hit.result.takeIf { it !== source }
         }
-        val filtered = CopyOnFilter.list(source) { item -> shouldRemoveItem(item, accessors, extra) }
-        memo.remember(source, EMPTY_RULES, filtered)
+        val activeTarget = snapshot.target
+        val filtered = CopyOnFilter.list(source) { item ->
+            shouldRemoveItem(item, accessors, extra) &&
+                (activeTarget == null || !identity.matches(item, activeTarget))
+        }
+        memo.remember(source, rules, filtered)
         if (filtered !== source) {
             // 响应 getter 过滤产出的列表马上会被送入 pagerListMethods，登记自引用命中免除第二遍全量反射。
-            memo.remember(filtered, EMPTY_RULES, filtered)
+            memo.remember(filtered, rules, filtered)
         }
         return filtered.takeIf { it !== source }
     }
@@ -343,7 +440,6 @@ internal class StoryPurifyFeatureInstaller(
         const val ID = "story_purify"
         private const val TARGET_PACKAGE = "tv.danmaku.bili"
         private const val CHANNEL_STATUS = "story_purify_status"
-        private val EMPTY_RULES = emptyArray<Any?>()
         internal const val SEASON_TYPE_MOVIE = 2
         internal const val SEASON_TYPE_DOCUMENTARY = 3
         internal const val SEASON_TYPE_TV = 5

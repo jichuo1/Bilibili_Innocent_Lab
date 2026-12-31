@@ -38,6 +38,9 @@ internal class FreeCopyGestureDetector(
     private var downY = 0f
     private var slop = 0f
 
+    val lastDownX: Float get() = downX
+    val lastDownY: Float get() = downY
+
     /** 模块主线程实际开始处理本次 DOWN 的时刻；定时器与武装判定不能直接用可能已积压的事件时间。 */
     var observedAtMs = 0L
         private set

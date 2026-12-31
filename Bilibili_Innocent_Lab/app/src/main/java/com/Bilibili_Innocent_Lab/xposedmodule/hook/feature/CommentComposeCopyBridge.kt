@@ -3,6 +3,8 @@
 
 package com.Bilibili_Innocent_Lab.xposedmodule.hook.feature
 
+import android.os.SystemClock
+import android.view.MotionEvent
 import android.view.View
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.KavaMemberLookup
 import com.Bilibili_Innocent_Lab.xposedmodule.runtime.ref.isStatic
@@ -278,7 +280,8 @@ internal class CommentComposeCopyBridge(
         }
         if (renderInstalled == 0 || actionInstalled == 0) return missing("registration-failed")
         val highlightInstalled = installLongPressHighlightGuard(environment, loader)
-        return FeatureInstallResult.Installed(renderInstalled + actionInstalled + highlightInstalled,
+        val touchInstalled = ComposeTouchAnchorTracker.install(environment, loader, enabled)
+        return FeatureInstallResult.Installed(renderInstalled + actionInstalled + highlightInstalled + touchInstalled,
             complete = renderInstalled == renderExpected && actionInstalled == dispatchers.size)
     }
 
@@ -397,5 +400,122 @@ internal object ComposeLongPressHighlightGuard {
         val hasAnimatable = fields.any { it.type.name == animatableClassName }
         val hasDuration = fields.any { it.type == Int::class.javaPrimitiveType }
         return hasAnimatable && hasDuration
+    }
+}
+
+/**
+ * Compose 评论宿主（`AndroidComposeView`）最近触摸点轻量追踪器：
+ * - 仅在评论自由复制启用时记录 `ACTION_DOWN` 与单指 `ACTION_MOVE`，热路径零对象分配（仅同 View 复用弱引用）；
+ * - 不强持任何 `View`，仅在 [FRESHNESS_MS] 内且锚点身份一致时供自由复制气泡精准定位到实际长按的评论行，
+ *   避免平板横屏分栏 / 竖屏半屏 Compose 容器把气泡弹到屏幕顶部或跨栏漂移。
+ */
+internal object ComposeTouchAnchorTracker {
+    private const val ANDROID_COMPOSE_VIEW = "androidx.compose.ui.platform.AndroidComposeView"
+    internal const val FRESHNESS_MS = 5_000L
+
+    internal data class TouchPoint(
+        val localX: Float,
+        val localY: Float,
+        val rawX: Float,
+        val rawY: Float
+    )
+
+    @Volatile private var targetRef: WeakReference<View>? = null
+    @Volatile private var lastDownTime: Long = 0L
+    @Volatile private var lastUptimeMs: Long = 0L
+    @Volatile private var lastLocalX: Float = Float.NaN
+    @Volatile private var lastLocalY: Float = Float.NaN
+    @Volatile private var lastRawX: Float = Float.NaN
+    @Volatile private var lastRawY: Float = Float.NaN
+
+    fun install(
+        environment: HookEnvironment,
+        loader: ClassLoader,
+        enabled: () -> Boolean
+    ): Int {
+        val composeViewClass = KavaMemberLookup.classOrNull(loader, ANDROID_COMPOSE_VIEW) ?: return 0
+        val dispatchTouch = KavaMemberLookup.declaredMethods(composeViewClass) { method ->
+            !method.isStatic &&
+                method.name == "dispatchTouchEvent" &&
+                method.parameterCount == 1 &&
+                method.parameterTypes[0] == classOf<MotionEvent>() &&
+                method.returnType == Boolean::class.javaPrimitiveType
+        }.singleOrNull() ?: return 0
+        return runCatching {
+            environment.registrar.exact(
+                "free.copy.compose.touch",
+                dispatchTouch.declaringClass,
+                dispatchTouch.name,
+                *dispatchTouch.parameterTypes
+            ) {
+                before {
+                    if (!enabled()) return@before
+                    val view = instance as? View ?: return@before
+                    val ev = argOrNull(0) as? MotionEvent ?: return@before
+                    record(view, ev)
+                }
+            }
+            1
+        }.onFailure {
+            environment.logError(
+                "free_copy_compose_touch_register",
+                "[BIL] Compose 评论触点定位桥注册失败"
+            )
+        }.getOrDefault(0)
+    }
+
+    internal fun record(view: View, ev: MotionEvent, nowMs: Long = SystemClock.uptimeMillis()) {
+        val action = ev.actionMasked
+        when (action) {
+            MotionEvent.ACTION_DOWN -> {
+                recordCoordinates(view, ev.downTime, ev.x, ev.y, ev.rawX, ev.rawY, nowMs)
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (ev.pointerCount == 1 && ev.downTime == lastDownTime && targetRef?.get() === view) {
+                    recordCoordinates(view, ev.downTime, ev.x, ev.y, ev.rawX, ev.rawY, nowMs)
+                }
+            }
+        }
+    }
+
+    internal fun recordCoordinates(
+        view: View,
+        downTime: Long,
+        localX: Float,
+        localY: Float,
+        rawX: Float,
+        rawY: Float,
+        nowMs: Long
+    ) {
+        if (!localX.isFinite() || !localY.isFinite()) return
+        if (targetRef?.get() !== view) {
+            targetRef = WeakReference(view)
+        }
+        lastDownTime = downTime
+        lastLocalX = localX
+        lastLocalY = localY
+        lastRawX = rawX
+        lastRawY = rawY
+        lastUptimeMs = nowMs
+    }
+
+    internal fun readFor(anchor: View, nowMs: Long = SystemClock.uptimeMillis()): TouchPoint? {
+        if (targetRef?.get() !== anchor) return null
+        val age = nowMs - lastUptimeMs
+        if (age < 0L || age > FRESHNESS_MS) return null
+        val lx = lastLocalX
+        val ly = lastLocalY
+        if (!lx.isFinite() || !ly.isFinite()) return null
+        return TouchPoint(localX = lx, localY = ly, rawX = lastRawX, rawY = lastRawY)
+    }
+
+    internal fun clear() {
+        targetRef = null
+        lastDownTime = 0L
+        lastUptimeMs = 0L
+        lastLocalX = Float.NaN
+        lastLocalY = Float.NaN
+        lastRawX = Float.NaN
+        lastRawY = Float.NaN
     }
 }

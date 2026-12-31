@@ -34,7 +34,10 @@ import com.lumen.coacervation.engine.widget.BubbleDrawable
 /** 引擎绘制外壳；宿主适配保留原来的定位、独立文字层与 200/150ms 进退场。 */
 internal class HostCopyBubble(private val activity: Activity, private val anchor: View,
     private val content: TextView, private val light: Boolean, private val outlined: Boolean,
-    private val backdropBlurEnabled: Boolean = false) {
+    private val backdropBlurEnabled: Boolean = false,
+    private val touchWindowX: Float = Float.NaN,
+    private val touchWindowY: Float = Float.NaN,
+    private val preferTouchAnchor: Boolean = false) {
     private val density = activity.resources.displayMetrics.density
     private var released = false
     private var closing = false
@@ -67,35 +70,37 @@ internal class HostCopyBubble(private val activity: Activity, private val anchor
     fun show() {
         try {
             val metrics = activity.resources.displayMetrics
+            val hostDecor = activity.window?.decorView
             val bounds = if (Build.VERSION.SDK_INT >= 30)
                 runCatching { activity.windowManager.currentWindowMetrics.bounds }.getOrNull() else null
-            val width = bounds?.width()?.takeIf { it > 0 } ?: metrics.widthPixels
-            val height = bounds?.height()?.takeIf { it > 0 } ?: metrics.heightPixels
-            val safeInsets = ViewCompat.getRootWindowInsets(anchor)
+            val width = hostDecor?.width?.takeIf { it > 0 }
+                ?: bounds?.width()?.takeIf { it > 0 }
+                ?: metrics.widthPixels
+            val height = hostDecor?.height?.takeIf { it > 0 }
+                ?: bounds?.height()?.takeIf { it > 0 }
+                ?: metrics.heightPixels
+            val safeInsets = (ViewCompat.getRootWindowInsets(anchor)
+                ?: hostDecor?.let(ViewCompat::getRootWindowInsets))
                 ?.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             val safeLeft = safeInsets?.left ?: 0
             val safeTop = safeInsets?.top ?: 0
             val safeRight = safeInsets?.right ?: 0
             val safeBottom = safeInsets?.bottom ?: 0
             val safeWidth = (width - safeLeft - safeRight).coerceAtLeast(0)
-            val maxContentWidth = (safeWidth * .72).toInt()
-            val maxBubbleWidth = maxContentWidth + dp(36)
-            val location = IntArray(2).also(anchor::getLocationInWindow)
-            val x = HostCopyBubblePlacement.left(
-                location[0], maxBubbleWidth, width, dp(16), dp(8), safeLeft, safeRight
+            val horizontalChrome = dp(36) + dp(16)
+            val maxInnerWidth = (safeWidth - horizontalChrome).coerceAtLeast(1)
+            val maxContentWidth = minOf(
+                HostCopyBubblePlacement.maxContentWidth(
+                    safeWidth = safeWidth,
+                    density = density,
+                    anchorWidth = if (anchor.isShown) anchor.width else 0,
+                    chromeHorizontal = horizontalChrome
+                ),
+                maxInnerWidth
             )
-            val tailWidth = dp(12).toFloat()
-            val radius = 14f * density
-            val tailMin = tailWidth / 2f + radius
-            val tailMax = (maxBubbleWidth - tailMin).coerceAtLeast(tailMin)
-            val tailOffset = (location[0] + anchor.width / 2f - x).coerceIn(tailMin, tailMax)
-            surface = BubbleDrawable(if (light) Color.WHITE else 0xFF2A2B2E.toInt(),
-                tailWidth, dp(6).toFloat(), radius, tailOffset,
-                if (outlined) Color.BLACK else 0, if (outlined) dp(1).toFloat() else 0f)
             body = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(18), dp(14), dp(18), dp(14))
-                background = surface
                 addView(TextView(activity).apply {
                     setText(content.text, TextView.BufferType.SPANNABLE)
                     textSize = 15f
@@ -107,13 +112,54 @@ internal class HostCopyBubble(private val activity: Activity, private val anchor
             }
             content.maxWidth = maxContentWidth
             content.setTextColor(if (light) 0xFF1C1B1F.toInt() else 0xFFE8E8E8.toInt())
-            body.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.AT_MOST),
-                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
-            val y = HostCopyBubblePlacement.top(
-                location[1], anchor.height, anchor.isShown,
-                body.measuredHeight, height, dp(4), dp(8), safeTop, safeBottom
+            body.measure(
+                View.MeasureSpec.makeMeasureSpec(safeWidth.coerceAtLeast(1), View.MeasureSpec.AT_MOST),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
             )
+            val measuredWidth = body.measuredWidth.coerceAtLeast(1)
+            val measuredHeight = body.measuredHeight.coerceAtLeast(1)
+            val location = resolveAnchorInHostWindow(anchor, hostDecor)
+            val tailWidth = dp(12).toFloat()
+            val radius = 14f * density
+            val placement = HostCopyBubblePlacement.resolve(
+                anchorX = location[0],
+                anchorY = location[1],
+                anchorWidth = anchor.width,
+                anchorHeight = anchor.height,
+                shown = anchor.isShown,
+                bubbleWidth = measuredWidth,
+                bubbleHeight = measuredHeight,
+                screenWidth = width,
+                screenHeight = height,
+                lead = dp(16),
+                gap = dp(4),
+                margin = dp(8),
+                tailWidth = tailWidth,
+                cornerRadius = radius,
+                safeLeft = safeLeft,
+                safeTop = safeTop,
+                safeRight = safeRight,
+                safeBottom = safeBottom,
+                touchX = touchWindowX,
+                touchY = touchWindowY,
+                touchHalfHeight = (HostCopyBubblePlacement.TOUCH_ANCHOR_HALF_HEIGHT_DP * density).toInt(),
+                preferTouchAnchor = preferTouchAnchor
+            )
+            val x = placement.x
+            val y = placement.y
+            surface = BubbleDrawable(
+                if (light) Color.WHITE else 0xFF2A2B2E.toInt(),
+                tailWidth,
+                if (placement.placedBelow) dp(6).toFloat() else 0f,
+                radius,
+                placement.tailOffset,
+                if (outlined) Color.BLACK else 0,
+                if (outlined) dp(1).toFloat() else 0f
+            )
+            body.background = surface
             val root = FrameLayout(activity).apply {
+                clipChildren = false
+                clipToPadding = false
                 addView(body, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
                 addView(content, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             }
@@ -355,4 +401,30 @@ internal class HostCopyBubble(private val activity: Activity, private val anchor
     }
 
     private fun dp(value: Int) = (value * density).toInt()
+
+    internal companion object {
+        /**
+         * 将锚点坐标转换到宿主 Activity 窗口坐标系（与全屏透明 Dialog 同源）：
+         * 同窗直接用 `getLocationInWindow`；跨子窗（如 BottomSheetDialog / PopupWindow / 悬浮窗）
+         * 通过屏幕坐标差对齐宿主 decorView，消除分窗原点漂移。
+         */
+        fun resolveAnchorInHostWindow(anchor: View, hostDecor: View?): IntArray {
+            if (hostDecor != null && anchor.rootView !== hostDecor &&
+                anchor.isAttachedToWindow && hostDecor.isAttachedToWindow
+            ) {
+                val anchorScreen = IntArray(2)
+                val hostScreen = IntArray(2)
+                val translated = runCatching {
+                    anchor.getLocationOnScreen(anchorScreen)
+                    hostDecor.getLocationOnScreen(hostScreen)
+                    intArrayOf(
+                        anchorScreen[0] - hostScreen[0],
+                        anchorScreen[1] - hostScreen[1]
+                    )
+                }.getOrNull()
+                if (translated != null) return translated
+            }
+            return IntArray(2).also(anchor::getLocationInWindow)
+        }
+    }
 }

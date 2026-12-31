@@ -396,6 +396,14 @@ internal object FreeCopyGestureState {
         }
     }
 
+    /** 返回当前手势会话记录的最近触摸屏幕坐标（仅用于超大锚点就近定位，零副作用）。 */
+    fun recentTouchRawPoint(): Pair<Float, Float>? {
+        if (!freeCopyGesture.isTracking) return null
+        val x = freeCopyGesture.lastDownX
+        val y = freeCopyGesture.lastDownY
+        return if (x.isFinite() && y.isFinite()) x to y else null
+    }
+
     fun handleDispatchTouchEvent(v: View, ev: MotionEvent): Boolean {
         val action = ev.actionMasked
         observeFreeCopyTouch(ev)
