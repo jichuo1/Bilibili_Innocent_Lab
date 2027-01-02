@@ -1081,7 +1081,7 @@
     <string name="purify_share_content_tip">Strips tracking parameters from Bilibili links in the share sheet and the share text, keeping only the part and timestamp. Short links are not expanded, so no network request is made.</string>
     <string name="share_mini_program_direct_link">Share mini-program cards as plain links</string>
     <string name="wechat_share_compat">Share to re-signed WeChat</string>
-    <string name="wechat_share_compat_tip">Lets a re-signed WeChat app receive shares to chats and Moments. Only the sharing certificate check is skipped. Sign-in and payment checks still apply. Enable this only if you trust the installed WeChat app. Supports adapted Bilibili versions from 8.84.0 through 9.18.0. Restart Bilibili to apply.</string>
+    <string name="wechat_share_compat_tip">Lets a re-signed WeChat app receive shares to chats and Moments. Only the sharing certificate check is skipped. Sign-in and payment checks still apply. Enable this only if you trust the installed WeChat app. Supports adapted official Bilibili versions and automatically probes newer builds (check status in Diagnostics Center). Restart Bilibili to apply.</string>
     <string name="share_mini_program_direct_link_tip">Sharing to WeChat or QQ sends an ordinary link instead of a mini-program card. The real video title is restored when the card only carried the app name.</string>
     <string name="force_external_browser">Open external links in the system browser</string>
     <string name="force_external_browser_tip">Opens external pages in the system browser when available. Bilibili links and payment links still open as usual, as do external links with no available browser.</string>

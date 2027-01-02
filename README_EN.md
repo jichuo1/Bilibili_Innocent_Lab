@@ -2,7 +2,7 @@
 
 <img src="banner.svg" alt="Bilibili Innocent Lab" width="100%">
 
-[![Stable](https://img.shields.io/github/v/release/jichuo1/Bilibili_Innocent_Lab?style=flat-square&color=FB7299&label=stable)](https://github.com/jichuo1/Bilibili_Innocent_Lab/releases)
+[![Stable](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fjichuo1%2FBilibili_Innocent_Lab%2Fbadges%2Fstable.json&style=flat-square&label=stable)](https://github.com/jichuo1/Bilibili_Innocent_Lab/releases/latest)
 [![License](https://img.shields.io/github/license/jichuo1/Bilibili_Innocent_Lab?style=flat-square&color=00AEEC)](LICENSE)
 [![Platform](https://img.shields.io/badge/Android-8.1%2B-2d3a55?style=flat-square&labelColor=2d3a55)](#requirements)
 [![Framework](https://img.shields.io/badge/Xposed-LSPosed-00AEEC?style=flat-square&labelColor=2d3a55)](#requirements)
@@ -58,7 +58,7 @@ It keeps the official layout and navigation habits intact while clearing out ads
 | 🎨 **Appearance** | Floating glass top/bottom bars, custom page backgrounds, rounded card styles and dark-aware splash screen |
 | ⚡ **Performance** | 4 opt-in host performance switches (off by default): offscreen animation pause, Chronos throttling, preload filtering, and log/cache trimming |
 | 🔒 **Privacy** | Browse without login, incognito sessions, share-link tracking cleanup and plain link cards |
-| 🧰 **Tools** | Reply context map, AI video insight and task assistant, local backup/restore, Diagnostics Center and remote-flag overrides |
+| 🧰 **Tools** | Reply context map, comment visibility check, AI video insight and task assistant, local backup/restore, Diagnostics Center and remote-flag overrides |
 | 📦 **Root-free** | Works via NPatch and JingMatrix LSPatch local (Manager) patching |
 
 > [!IMPORTANT]
@@ -75,7 +75,7 @@ It keeps the official layout and navigation habits intact while clearing out ads
 | **Android version** | Android 8.1 (API 27) or later |
 | **Environment** | Root + LSPosed recommended; [root-free loading](#root-free-support) is also supported |
 | **Target app** | Official Android Bilibili client (`tv.danmaku.bili`) |
-| **Adapted builds** | Verified across official releases **8.84.0 – 9.23.0**; minor client updates usually adapt automatically, while major refactors may require a module update |
+| **Adapted builds** | Verified across official releases **8.84.0 – 9.25.0**; minor client updates usually adapt automatically, while major refactors may require a module update |
 | **Cloning / twins** | Supported only for system multi-user / app twin / work profiles that keep the package name `tv.danmaku.bili`; see [Cloning and multi-user](#cloning-and-multi-user) |
 | **BiliRoaming extension** | Requires a compatible BiliRoaming APK installed and enabled separately |
 
@@ -305,7 +305,7 @@ A built-in 10-bit `BT2020_PQ` (with static metadata, falling back to `BT2020_HLG
 
 Install and enable the official QCOM & RIFE plugin in **Plugin management** to interpolate ordinary videos up to 4K (e.g., 30 fps → 60 fps). Enable interpolation status prompts to see which backend is active.
 
-- **Automatic mode (default)**: Devices with QCOM hardware motion estimation try model-free QCOM interpolation first. Other eligible Vulkan paths use RIFE v4.22 Lite and adjust processing resolution to the frame budget.
+- **Automatic mode (default)**: Devices with QCOM hardware motion estimation try model-free QCOM interpolation first. Other eligible Vulkan paths use RIFE v4.22 Lite (probing Vulkan FP16 inference on load and automatically falling back to FP32 when unsupported) and adjust processing resolution to the frame budget.
 - **Force interpolation mode**: Enable **"Force interpolation mode"** to unlock the **"Interpolation mode"** picker:
   - The module probes your device's GPU architecture and acceleration features (e.g., Adreno / Mali·Immortalis / Xclipse·RDNA / PowerVR, FP16, Subgroup, AHB zero-copy);
   - **On QCOM-capable devices**, both `QCOM` and `RIFE` appear as selectable backends;
@@ -339,7 +339,7 @@ Under **Enhancements → Advanced enhancements → Performance**, four independe
 | Danmaku weight filter / hide gradient danmaku | Drop danmaku below a 1–10 server weight threshold or strip gradient effects while keeping text visible |
 | Live rooms | Disable vertical room-swiping, or remap double-tap to pause/resume instead of liking |
 | Hide live room elements | Choose which live controls, product promotions and game promo cards to hide. Turning the switch off keeps your selection. |
-| Portrait feed filters | Independently hide ads, live, game promos, anime/film, courses, short dramas, shopping, movies, documentaries, TV series, variety or music cards, plus side action/danmaku icons |
+| Portrait feed filters | Independently hide ads, live, game promos, anime/film, courses, short dramas, shopping, movies, documentaries, TV series, variety or music cards, plus side action/danmaku icons (explicitly opened portrait videos remain protected) |
 
 ### 💭 Comments
 
@@ -350,6 +350,7 @@ Under **Enhancements → Advanced enhancements → Performance**, four independe
 | Hide AI spam comments | Scores nickname, level, phrasing and public profile cues locally by default (three sensitivity tiers, Lv5+ protection, custom lists and rules ported from MIT-licensed `dafeiyu-cleaner`) |
 | AI comment detection method | With the classifier plugin enabled, switch between built-in rules and downloaded models in the picker. Choose “Get more detection methods” to download models. Strong mode applies only to rules |
 | Reply context map & classic layout | "Trace" button visualizes full thread trees with pan/zoom and author/keyword search; optionally restore the classic nested reply preview layout |
+| Comment visibility check | Requires the official pure-DEX Comment Visibility plugin in **Plugin management**: probes public visibility anonymously across multiple endpoints, with automatic post-send verification, configurable delayed rechecks (default 60s; off / 30s / 60s / 180s), manual self-comment rechecks in the context map, curated/closed thread notices and an official appeal shortcut |
 
 ### 📋 Free copy
 
@@ -361,7 +362,7 @@ Long-press supported text to open a selection bubble (tap outside to close), the
 | **Video descriptions** | Expands and reads full description paragraphs with clean whitespace | On |
 | **Video titles** | Enable under Enhancements → Free copy to copy full unclipped titles | Off |
 
-Supports **Default dark / Manual light / Auto-follow Bilibili theme** bubbles without blocking image preview taps after dismissal.
+Supports **Default dark / Manual light / Auto-follow Bilibili theme** bubbles, adapts positioning for tablet landscape and split-pane windows, and does not block image preview taps after dismissal.
 
 ### 🤖 Smart filtering and AI features (experimental)
 
@@ -383,7 +384,7 @@ Materials and motion are powered by [Lumen Coacervation Engine](https://github.c
 ### 🔒 Privacy and browsing
 
 - **Browse without login / Incognito mode**: Hide login prompts while keeping manual login, store local history/favorites/follows on device (`Incognito` uses an ephemeral in-memory guest session and disconnects embedded webviews), and optionally skip guest onboarding questionnaires.
-- **Link & share hygiene**: Strip tracking query params cleanly offline without resolving `b23.tv` short links; send plain link cards instead of mini-programs; optional re-signed WeChat share compatibility (`8.84.0–9.18.0`); open external links in the system browser.
+- **Link & share hygiene**: Strip tracking query params cleanly offline without resolving `b23.tv` short links; send plain link cards instead of mini-programs; optional re-signed WeChat share compatibility (adapted official versions with automatic probing for newer builds); open external links in the system browser.
 
 ### 🧩 System and remote flags
 
@@ -413,7 +414,7 @@ If an update changes obfuscated class names and a feature stops responding, open
 | **Source** | [Latest release](https://github.com/jichuo1/Bilibili_Innocent_Lab/releases/latest) | Pre-releases on [Releases](https://github.com/jichuo1/Bilibili_Innocent_Lab/releases) | [Actions Canary](https://github.com/jichuo1/Bilibili_Innocent_Lab/actions/workflows/canary-build.yml) / [Telegram channel](https://t.me/Bilibili_Innocent_LabRelease) |
 | **Recommendation** | ✅ Recommended for most users | Expect rough edges; keep logs/backups ready | Frequent updates, minimal verification |
 
-Canary builds are synced nightly at 22:00 UTC+8 to the Telegram channel when a new verified build is available, and GitHub Actions artifacts remain downloadable for 30 days with SHA-256 checksums.
+Canary builds are synced nightly starting at 22:17 UTC+8 to the Telegram channel when a new verified build is available (actual delivery may be slightly delayed by GitHub Actions scheduling queues), and GitHub Actions artifacts remain downloadable for 30 days with SHA-256 checksums.
 
 ---
 
@@ -696,7 +697,7 @@ cd Bilibili_Innocent_Lab
 
 <br>
 
-- **Framework & stack**: Uses Modern Xposed API (API 102) with the Meguviz library suite (`MeguvizRef`, `MeguvizUI`, `MeguvizAndroid`, `MeguvizMedia`) and [Lumen Coacervation Engine](https://github.com/jichuo1/LumenCoacervationEngine).
+- **Framework & stack**: Uses Modern Xposed API (API 102) with the Meguviz library suite (`MeguvizRef`, `MeguvizUI`, `MeguvizAndroid`, `MeguvizMedia`, `DexMeguviz`) and [Lumen Coacervation Engine](https://github.com/jichuo1/LumenCoacervationEngine).
 - **Zero-blocking hot paths**: Resolved `Class`/`Field`/`Method` handles are cached during background adaptation so scroll, touch, binding and hook callbacks perform no disk, network, IPC or global DEX scans.
 - **Lifecycle & isolation**: Views, Activities, Dialogs and Bindings are weakly held or explicitly detached; Protobuf rewrites copy only modified messages while keeping unknown fields; asynchronous/UI host entries route through `HostThreadGuard` to fail open safely.
 
@@ -707,7 +708,7 @@ cd Bilibili_Innocent_Lab
 
 <br>
 
-- **Structure relocation**: `VersionAdapter` locates obfuscated targets by structural signatures and bounded DexKit fallbacks, persists fingerprinted caches and tracks each feature family independently.
+- **Structure relocation**: `VersionAdapter` locates obfuscated targets by structural signatures and bounded `DexMeguviz` fallbacks, persists fingerprinted caches and tracks each feature family independently.
 - **Root-free config boundaries**: Both NPatch and LSPatch Manager channels enforce signature, version and terms consent checks before installing hooks without trusting stale unverified caches.
 - **Patching utilities**: Local NPatch build/signing scripts and baselines are documented in [scripts/npatch/README.md](scripts/npatch/README.md).
 

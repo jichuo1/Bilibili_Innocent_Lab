@@ -1081,7 +1081,7 @@
     <string name="purify_share_content_tip">開啟後，清理分享內容中嗶哩嗶哩連結的追蹤參數，保留分頁與時間點；不展開短連結、不連網。</string>
     <string name="share_mini_program_direct_link">小程式卡片轉為普通連結</string>
     <string name="wechat_share_compat">相容重新簽署的微信分享</string>
-    <string name="wechat_share_compat_tip">開啟後，可透過重新簽署的微信分享給好友或分享到朋友圈。此功能只略過分享時的憑證檢查，登入和付款驗證仍然有效。請只在信任本機微信時開啟。支援已適配的嗶哩嗶哩 8.84.0 至 9.18.0。重新啟動嗶哩嗶哩後生效。</string>
+    <string name="wechat_share_compat_tip">開啟後，可透過重新簽署的微信分享給好友或分享到朋友圈。此功能只略過分享時的憑證檢查，登入和付款驗證仍然有效。請只在信任本機微信時開啟。支援已適配的官方嗶哩嗶哩版本，新版將自動嘗試結構定位（可在診斷中心檢視狀態）。重新啟動嗶哩嗶哩後生效。</string>
     <string name="share_mini_program_direct_link_tip">開啟後，分享到微信或 QQ 時改用普通連結卡片，標題僅有應用名稱時補上影片標題。</string>
     <string name="force_external_browser">站外連結用系統瀏覽器開啟</string>
     <string name="force_external_browser_tip">開啟後，站外網頁優先在系統瀏覽器中開啟。站內連結、付款連結及無可用瀏覽器的連結仍依原方式開啟。</string>

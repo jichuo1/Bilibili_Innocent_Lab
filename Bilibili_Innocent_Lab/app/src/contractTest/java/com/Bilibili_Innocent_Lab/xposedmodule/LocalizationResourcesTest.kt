@@ -191,6 +191,38 @@ class LocalizationResourcesTest {
         assertEquals(listOf("%"), invalidPercentTokens("100%%%"))
     }
 
+    @Test
+    fun `setting tip strings do not hardcode host version numbers and wechat compat tip stays accurate`() {
+        val locales = listOf(
+            Triple("values", enStrings, "Restart Bilibili to apply."),
+            Triple("values-zh-rCN", zhCnStrings, "重启哔哩哔哩后生效。"),
+            Triple("values-b+zh+Hant", zhHantStrings, "重新啟動嗶哩嗶哩後生效。")
+        )
+        val violations = mutableListOf<String>()
+        locales.forEach { (locale, strings, restartPhrase) ->
+            strings.forEach { (key, value) ->
+                if (key.endsWith("_tip") && HOST_VERSION_STRING_REGEX.containsMatchIn(value)) {
+                    violations += "$locale/$key: ${HOST_VERSION_STRING_REGEX.findAll(value).map { it.value }.toList()}"
+                }
+            }
+            val tip = strings.getValue("wechat_share_compat_tip")
+            assertTrue("$locale wechat_share_compat_tip must end with $restartPhrase", tip.endsWith(restartPhrase))
+        }
+        assertTrue(
+            "Setting *_tip strings must not hardcode specific Bilibili host version ranges (single source of truth): $violations",
+            violations.isEmpty()
+        )
+        val zhTip = zhCnStrings.getValue("wechat_share_compat_tip")
+        listOf("只跳过分享时的证书检查", "登录和支付校验仍然有效", "仅在信任本机微信时开启", "自动尝试结构定位", "诊断中心")
+            .forEach { assertTrue("zh-CN wechat_share_compat_tip missing '$it'", zhTip.contains(it)) }
+        val hantTip = zhHantStrings.getValue("wechat_share_compat_tip")
+        listOf("只略過分享時的憑證檢查", "登入和付款驗證仍然有效", "請只在信任本機微信時開啟", "自動嘗試結構定位", "診斷中心")
+            .forEach { assertTrue("zh-Hant wechat_share_compat_tip missing '$it'", hantTip.contains(it)) }
+        val enTip = enStrings.getValue("wechat_share_compat_tip")
+        listOf("sharing certificate check", "Sign-in and payment checks still apply", "automatically probes newer builds", "Diagnostics Center")
+            .forEach { assertTrue("en wechat_share_compat_tip missing '$it'", enTip.contains(it)) }
+    }
+
     private fun placeholders(value: String): List<String> =
         FORMAT_TOKEN.findAll(value).map { it.value }.sorted().toList()
 
@@ -212,6 +244,7 @@ class LocalizationResourcesTest {
             "http://javax.xml.XMLConstants/property/accessExternalSchema"
         val FORMAT_TOKEN = Regex("%%|%(?:\\d+\\$)?[#+ 0,(<\\-]*\\d*(?:\\.\\d+)?[a-zA-Z]")
         val HAN_REGEX = Regex("\\p{IsHan}")
+        val HOST_VERSION_STRING_REGEX = Regex("\\b[789]\\.\\d+\\.\\d+\\b")
         const val USER_TERMS_BODY = "user_terms_body"
         const val PROJECT_URL = "https://github.com/jichuo1/Bilibili_Innocent_Lab"
 

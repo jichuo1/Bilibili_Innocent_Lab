@@ -1081,7 +1081,7 @@
     <string name="purify_share_content_tip">开启后，清理分享内容中哔哩哔哩链接的追踪参数，保留分页和时间点；不展开短链、不联网。</string>
     <string name="share_mini_program_direct_link">小程序卡片转为普通链接</string>
     <string name="wechat_share_compat">兼容重签名微信分享</string>
-    <string name="wechat_share_compat_tip">开启后，可向重签名的微信分享给好友或朋友圈。此功能只跳过分享时的证书检查，登录和支付校验仍然有效。仅在信任本机微信时开启。支持已适配的哔哩哔哩 8.84.0 至 9.18.0。重启哔哩哔哩后生效。</string>
+    <string name="wechat_share_compat_tip">开启后，可向重签名的微信分享给好友或朋友圈。此功能只跳过分享时的证书检查，登录和支付校验仍然有效。仅在信任本机微信时开启。支持已适配的官方哔哩哔哩版本，新版将自动尝试结构定位（可在诊断中心查看状态）。重启哔哩哔哩后生效。</string>
     <string name="share_mini_program_direct_link_tip">开启后，分享到微信或 QQ 时改用普通链接卡片，标题仅有应用名时补上视频标题。</string>
     <string name="force_external_browser">站外链接用系统浏览器打开</string>
     <string name="force_external_browser_tip">开启后，站外网页优先在系统浏览器中打开。站内链接、支付链接和无可用浏览器的链接仍按原方式打开。</string>
